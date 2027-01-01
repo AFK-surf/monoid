@@ -409,13 +409,14 @@ pub struct TypedChatItem {
   pub has_opened : Option[Bool]
   pub pin_folder : Option[String]
   pub pin_folder_at : Option[Int64]
+  pub router : Option[Bool]
 }
 
 pub fn TypedChatItem::empty(id : String, session : String, station : String, station_name : String, title : String, unread : Bool) -> TypedChatItem {
   TypedChatItem::{
     id, session, thread: None, title, agents: Rows::of([]), last: None, unread, connect: None, station, station_name,
     station_emoji: None, station_icon: None, state: None, origin_text: None, origin_kind: None, origin_thread: None,
-    offline: None, updating: None, reconnecting: None, time: None, pending: None, untitled: None, people: None, creator: None,
+    router: None, offline: None, updating: None, reconnecting: None, time: None, pending: None, untitled: None, people: None, creator: None,
     people_text: None, client_key: None, pinned: None, watch: None, decision: None, ask_seq: None, settled: None,
     swipe_archive: None, swipe_ask: None, kept: None, hidden: None, muted: None, mentioned_seq: None, state_text: None,
     state_lead: None, state_lead_text: None, state_rest: None, unsent: None, state_about: None, tone: None, xshare: None,

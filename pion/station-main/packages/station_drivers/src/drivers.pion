@@ -1994,6 +1994,11 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
 
 pub fn grok_scrubbed() -> Array[String] {
   [
+    "CURSOR_AUTH_TOKEN",
+    "CURSOR_API_KEY",
+    "GROK_MODELS_BASE_URL",
+    "GROK_MODELS_LIST_URL",
+    "GROK_XAI_API_BASE_URL",
     "XAI_API_KEY",
     "GROK_CODE_XAI_API_KEY",
     "GROK_HOME",
@@ -2049,6 +2054,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   }
   match model {
     Some(m) => {
+      if profile_blocks_grok_model(opts.profile, "grok", m) { return Err("Enable third-party models on this Grok subscription first") }
       args.push("--model")
       args.push(m)
     }
@@ -2087,6 +2093,16 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
   env = apply_git_identity_env(env, opts.git_identity)
   let meta = base_codec::json_stringify(base_codec::json_obj([("rules", base_codec::json_str(grok_rules(opts.instructions)))]))
+  let allow = grok_allows_third_party(opts.profile.access_kind is AccessKind::Subscription, opts.profile.third_party_models)
+  let setup = [("thirdPartyModels", base_codec::json_bool(allow))]
+  if takes_fast(opts.profile) {
+    let fast = match opts.speed {
+      Some("standard") => false
+      Some("fast") => true
+      _ => opts.fast.unwrap_or(opts.profile.fast)
+    }
+    setup.push(("fast", base_codec::json_str(fast.to_string())))
+  }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Grok,
     program: "grok",
@@ -2096,13 +2112,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
-    setup_json: if takes_fast(opts.profile) {
-      Some(match opts.speed {
-        Some("standard") => "false"
-        Some("fast") => "true"
-        _ => if opts.fast.unwrap_or(opts.profile.fast) { "true" } else { "false" }
-      })
-    } else { None },
+    setup_json: Some(base_codec::json_stringify(base_codec::json_obj(setup))),
     patch_yaml: None,
     opening_meta_json: Some(meta),
     rules_dir: None,

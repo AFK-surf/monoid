@@ -57,8 +57,8 @@ test "grok_v2 whoami is authoritative and signed-out default is not a model list
 test "grok_v2 usage periods, paid usage and missing billing percentage" {
   let words = host_upkeep::words_for("en")
   for mode in ["unlimited", "capped", "off", "none", "disabled", "", " Unlimited ", "OFF", "None", "DISABLED"] {
-    let q = grok_usage_quota_of(pjson("{\"status\":\"ok\",\"plan\":\"Ultra\",\"period\":\"weekly\",\"usedPercent\":0.0,\"resetsAt\":\"2027-01-08T05:22:53Z\",\"payAsYouGo\":{\"mode\":\"" + mode + "\",\"usedCents\":0}}"), words, 2000L)
-    debug_assert(field(q, "state") == "ok" && field(q, "plan") == "Ultra", "plan")
+    let q = grok_usage_quota_of(pjson("{\"status\":\"ok\",\"plan\":\"Pro\",\"period\":\"weekly\",\"usedPercent\":0.0,\"resetsAt\":\"2027-06-15T12:00:00Z\",\"payAsYouGo\":{\"mode\":\"" + mode + "\",\"usedCents\":0}}"), words, 2000L)
+    debug_assert(field(q, "state") == "ok" && field(q, "plan") == "Pro", "plan")
     let win = match prop(q, "windows") { Arr(xs) => xs[0]; _ => panic("missing window") }
     debug_assert(base_codec::json_stringify(prop(win, "minutes")) == "10080" && prop(win, "resetsAt") is Num(_, _) && base_codec::json_stringify(prop(win, "usedPercent")) == "0", "real zero")
     let credits = prop(q, "credits")
@@ -183,7 +183,7 @@ test "grok_v2 ACP confirms model then effort then Fast before a prompt and retun
   debug_assert(p.warm.current_model == "" && p.warm.current_effort == "", "nothing confirmed yet")
   let turn = fn(asked : String, level : String, speed : Option[String]) -> Result[Unit, String] {
     let given = RunnerInput::{ ..input, model: asked, effort: level, resume: p.session }
-    acp_exchange(None, p, spec, rdl_prompt_json("hello"), given, input.stop, grok_fast=speed)
+    acp_exchange(None, p, spec, rdl_prompt_json("hello"), given, input.stop, grok_setup=speed)
   }
   match turn("g5", "high", None) { Err(e) => panic(e); _ => () }
   debug_assert(trace == ["initialize", "session/new", "model=g5", "reasoning_effort=high", "fast=true", "session/prompt"], trace.join(","))
@@ -226,12 +226,17 @@ test "grok_v2 launch uses speed before session Fast before subscription defaults
   let profile = station_drivers::Profile::{ ..station_drivers::Profile::default("g", Some(station_drivers::RuntimeKind::Grok), "/home"), access_kind: station_drivers::AccessKind::Subscription, fast: true }
   let opts = station_drivers::OpenOptions::new("k", profile, "/work", "http://127.0.0.1:1/mcp", "", "/home", fn(_ : String) -> Bool { false }, fn() -> String { "id" })
   let launch = fn(speed : Option[String], fast : Option[Bool], probe : Bool) -> station_drivers::DriverLaunchSpec {
-    match station_drivers::build_grok_launch(station_drivers::OpenOptions::{ ..opts, model: Some("g5"), effort: Some("minimal"), speed, fast, probe }) { Ok(spec) => spec; Err(e) => panic(e) }
+    match station_drivers::build_grok_launch(station_drivers::OpenOptions::{ ..opts, model: Some("grok-5"), effort: Some("minimal"), speed, fast, probe }) { Ok(spec) => spec; Err(e) => panic(e) }
   }
-  debug_assert(station_drivers::takes_fast(profile) && launch(None, None, false).setup_json == Some("true"), "profile default")
-  debug_assert(launch(None, Some(false), false).setup_json == Some("false"), "explicit off")
-  debug_assert(launch(Some("standard"), Some(true), false).setup_json == Some("false"), "standard")
-  debug_assert(launch(Some("fast"), Some(false), false).setup_json == Some("true"), "fast")
+  let setup = fn(speed : Option[String], fast : Option[Bool]) -> String {
+    let j = pjson(launch(speed, fast, false).setup_json.unwrap_or(""))
+    debug_assert(prop(j, "thirdPartyModels") is Bool(false), "subscription defaults to first-party models")
+    field(j, "fast")
+  }
+  debug_assert(station_drivers::takes_fast(profile) && setup(None, None) == "true", "profile default")
+  debug_assert(setup(None, Some(false)) == "false", "explicit off")
+  debug_assert(setup(Some("standard"), Some(true)) == "false", "standard")
+  debug_assert(setup(Some("fast"), Some(false)) == "true", "fast")
   debug_assert(launch(None, None, true).args.to_array() == ["agent", "--no-leader", "stdio"], "probe does not select a model")
 }
 
@@ -262,14 +267,14 @@ test "grok_v2 profiles_parity reads the login email and opens a session only whe
 test "grok_v2 effort_allowed validates the stored model subset on new chats and handoffs" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("grok-levels")
-  let raw = "{\"profiles\":[{\"id\":\"g\",\"name\":\"Grok\",\"runtime\":\"grok\",\"home\":\"homes/g\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"g5\",\"m\",\"plain\"]}]}"
+  let raw = "{\"profiles\":[{\"id\":\"g\",\"name\":\"Grok\",\"runtime\":\"grok\",\"home\":\"homes/g\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"grok-5\",\"grok-4.7\",\"composer-2.5\"]}]}"
   let db = ccpp_setup(dir, raw)
-  let check = "{\"state\":\"ok\",\"models\":[\"g5\",\"m\",\"plain\"],\"modelEfforts\":{\"grok\":{\"g5\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\"],\"m\":[\"minimal\",\"max\"],\"plain\":[]}}}"
+  let check = "{\"state\":\"ok\",\"models\":[\"grok-5\",\"grok-4.7\",\"composer-2.5\"],\"modelEfforts\":{\"grok\":{\"grok-5\":[\"none\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\"],\"grok-4.7\":[\"minimal\",\"max\"],\"composer-2.5\":[]}}}"
   fo_set_status(db, "g", check, ccpp_quota_ok(clock_now_ms(w), 0, 0))
   let cfg = pjson(raw)
   for level in station_drivers::grok_levels() {
-    for model in ["g5", "m", "plain"] {
-      let allowed = model == "g5" || (model == "m" && (level == "minimal" || level == "max"))
+    for model in ["grok-5", "grok-4.7", "composer-2.5"] {
+      let allowed = model == "grok-5" || (model == "grok-4.7" && (level == "minimal" || level == "max"))
       debug_assert(new_effort_refusal(db, cfg, "grok", Some(model), level, ["g"], "ws1", dir).is_none() == allowed, model + "/" + level)
       debug_assert(cmft_allowed_effort(db, cfg, "grok", Some(model), level, "g").is_some() == allowed, "worker " + model + "/" + level)
     }
@@ -314,9 +319,9 @@ test "grok_v2 Fast requires an offered value and accepts decorated model confirm
   run.absorb(limited)
   debug_assert(grok_next_option(run, "sid", false).length() == 0, "Fast not offered")
   let options = pjson(grok_options_fixture("g5[fast=true]", "low", "true"))
-  debug_assert(grok_confirmed(acp_set_option("sid", "fast", "true"), options, "g5"), "Fast confirmed")
-  debug_assert(grok_confirmed(acp_set_option("sid", "model", "g5", sets_model=true), options, "g5"), "model confirmed")
-  debug_assert(!grok_confirmed(acp_set_option("sid", "fast", "true"), options, "g"), "no partial id match")
+  debug_assert(grok_confirmed(acp_set_option("sid", "fast", "true"), options, "g5", true), "Fast confirmed")
+  debug_assert(grok_confirmed(acp_set_option("sid", "model", "g5", sets_model=true), options, "g5", true), "model confirmed")
+  debug_assert(!grok_confirmed(acp_set_option("sid", "fast", "true"), options, "g", true), "no partial id match")
   run.absorb(options)
   debug_assert(grok_tune(run, "sid").unwrap_or([acp_set_model("", "")]).length() == 0, "no redundant model switch")
 }

@@ -412,6 +412,7 @@ fn handle_connect_inbound_in_db(
   event_at~ : Int64 = 0L,
   hub_relay_stream~ : String = "",
   hub_relay_seq~ : Int64 = 0L,
+  system_directive~ : Bool = false,
   ambient_triage~ : Bool = false,
   ambient_ext_shared~ : Bool = false,
   ambient_out~ : Array[AmbientTriageCandidate] = [],
@@ -494,10 +495,12 @@ fn handle_connect_inbound_in_db(
   }
   let console_only = match console_only { Some(v) => v; None => workspace_pool_console_only(data) }
   let mut moved_thread = 0L
+  let letters : Array[base_codec::Json] = []
   let fresh : Array[Int64] = []
   // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
   let delivered : Array[String] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    letters.clear()
     delivered.clear()
     hub_dup.clear()
     ambient_out.clear()
@@ -514,17 +517,9 @@ fn handle_connect_inbound_in_db(
       } else { ev.connect_id }
       let default_key = key_connect + ":" + ev.channel + ":" + ev.thread_ts
       let key = if single {
-        let args = [base_codec::json_str(ev.connect_id),base_codec::json_str(home_ws_str),base_codec::json_str(target_ws_str)]
-        let binding = t.first("SELECT b.session_key FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",args)?
-        match binding {
-          Some(row) => text_column(row,"session_key")
-          None => {
-            // A handover carries the session with its connector alias, including those from hosts that kept no binding.
-            match t.first("SELECT key FROM sessions WHERE connect=?1 AND COALESCE(ws,?2)=?3 AND scope='all' ORDER BY created_at LIMIT 1",args)? {
-              Some(row) => text_column(row,"key")
-              None => ev.connect_id + ":s-" + host_upkeep::random_hex(8)
-            }
-          }
+        match single_connect_session(t, ev.connect_id, home_ws_str, target_ws_str)? {
+          Some(bound) => bound
+          None => ev.connect_id + ":s-" + host_upkeep::random_hex(8)
         }
       } else { key_in_thread(t, key_connect, default_key)? }
       let (existing_opt, create_surf) = find_workspace_thread_in_tx(
@@ -842,6 +837,7 @@ fn handle_connect_inbound_in_db(
         record_only = true
         triaged_here = true
       }
+      if system_directive && record_only { return Ok(false) }
       let links_patch = station_store::thread_links_patch_json(ev.open_thread_id, ev.message_position)
       if links_patch != "" {
         let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)?
@@ -867,6 +863,14 @@ fn handle_connect_inbound_in_db(
       } else {
         None
       }
+      let letter_title = if system_directive {
+        let mut title = ev.connect_id
+        for name in [field(hub_description, "botNameSaid"), field(hub_description, "botName"),
+          field(prop(hub_description, "identity"), "botName"), field(hub_description, "name"), field(hub_description, "displayName")] {
+          if name.trim() != "" { title = name.trim(); break }
+        }
+        title
+      } else { "" }
       if hit_staged_lookup || use_staged_origin {
         let staged_hid = handoff_connect_staged_inbound_id_in_tx(t, data, target_key)?
         if staged_hid != "" {
@@ -875,6 +879,7 @@ fn handle_connect_inbound_in_db(
             ev.text, ev.files_json, final_attachments, deferred_items,
             quoted, quoted_text, quoted_files_json, record_only,
             ev.connect_id, ev.channel, ev.thread_ts, now,
+            system_directive~, letter_title~,
           )?
           moved_thread = tid
           return Ok(!record_only)
@@ -884,6 +889,13 @@ fn handle_connect_inbound_in_db(
         (ev.text, ev.files_json)
       } else {
         apply_quoted_context_in_tx(t, tid, ev.text, ev.files_json, quoted, quoted_text, quoted_files_json)?
+      }
+      if system_directive {
+        can_accept_letter(t, target_key)?
+        append_letter(t, sql_db::int64_to_json(tid), ev.connect_id, final_text, "in", letter_title, now, ts=ev.message_ts, to=[target_key], told=letters)?
+        delivered.push(target_key)
+        moved_thread = tid
+        return Ok(true)
       }
       let msg = station_store::NewMessage::{
         thread: tid,
@@ -983,6 +995,7 @@ fn handle_connect_inbound_in_db(
             ambient_triage_seen_mark(data, cand.session_key, ev.connect_id, ev.channel, ev.message_ts)
           }
         }
+        if letters.length() > 0 { match on_rows { Some(sink) => sink(letters); None => () } }
         comma_inbound_rows(on_rows, moved_thread, sessions)
         if ev.kind == "plugin" && fresh.length() > 0 { plugin_card_replied(db, home_ws_str, fresh[0]) }
       }

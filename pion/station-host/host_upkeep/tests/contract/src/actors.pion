@@ -130,11 +130,30 @@ fn patrol_start(w : World, root : String, name : String) -> Result[Unit, String]
             let _ = running.recv()
             debug_assert(station_sys::unlink(path), "the database is taken away")
           }
+          let calls = [0]
+          let signaled = [false]
+          let signal_running = fn() -> Unit {
+            if !signaled[0] {
+              signaled[0] = true
+              if ran.fetch_add(1) == 0 { let _ = running.send(true) }
+            }
+          }
           host_upkeep::PatrolWorld::{
             now: fn() -> Int64 { 0L },
-            disk: fn() -> Option[(Int64, Int64)] { None },
-            // (first read once its database is open)
-            mono_now: fn() -> Int64 { if ran.fetch_add(1) == 0 { let _ = running.send(true) }; 0L },
+            disk: fn() -> Option[(Int64, Int64)] { signal_running(); None },
+            // First call sets `started = 0L`; subsequent calls advance past `DISK_EVERY_MS` and `UPKEEP_FIRST_MS`
+            // so the lazy patrol DB open runs immediately under the test clock. Third call runs inside `patrol_tick`
+            // after `Db::attach` succeeded.
+            mono_now: fn() -> Int64 {
+              let n = calls[0]
+              calls[0] = n + 1
+              if n == 0 {
+                0L
+              } else {
+                if n >= 2 { signal_running() }
+                1000000L
+              }
+            },
           }
         })
       })

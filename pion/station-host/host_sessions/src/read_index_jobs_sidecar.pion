@@ -119,7 +119,7 @@ fn JobsSidecarWorkerState::clear_synced(self : JobsSidecarWorkerState) -> Unit {
 }
 
 fn jobs_sig_token(sig : String) -> String {
-  if sig.starts_with("jv3:") && sig.length() > 21 && sig.code_unit_at(20) == 58 { sig.slice(4, 20) } else { "" }
+  if sig.starts_with("jv4:") && sig.length() > 21 && sig.code_unit_at(20) == 58 { sig.slice(4, 20) } else { "" }
 }
 
 fn JobsSidecarWorkerState::close_db(self : JobsSidecarWorkerState) -> Unit {

@@ -680,6 +680,7 @@ fn run_connects(
             io_eprintln(w, "weixin: starting connect " + c.id + " (mode=native)")
             run_weixin_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else if telegram {
+            io_eprintln(w, "telegram: starting connect " + c.id + " (mode=native)")
             run_telegram_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else {
             run_feishu_worker(w, data, c.local(), move h, inbound, on_change, own)

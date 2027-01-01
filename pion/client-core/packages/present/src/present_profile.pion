@@ -1123,7 +1123,7 @@ fn pp_build_typed(
     machine: cj_true(o, "machine"), background_on_message: cj_bool(o, "backgroundOnMessage"),
     claude_artifacts: cj_bool(o, "claudeArtifacts"), max_concurrent_sessions: pp_opt_i64(o, "maxConcurrentSessions"),
     context_default: pp_opt_i64(o, "contextDefault"), new_account_protection: cj_bool(o, "newAccountProtection"),
-    priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), enabled: cj_bool(o, "enabled"),
+    priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), third_party_models: cj_bool(o, "thirdPartyModels"), enabled: cj_bool(o, "enabled"),
     fast: cj_bool(o, "fast"), check: pp_check_of(check_timed), login: pp_login_job(cj_at(o, "login"), known),
     quota: quota_of(if cj_is_obj(quota_timed) { Some(quota_timed) } else { None }),
     team_limit, check_text: ev.check_text, check_tone: ev.check_tone,

@@ -339,3 +339,82 @@ test "absolute paths follow the host platform" {
     expect(resolve_under_for(win, "base", "C:rel") == "base/C:rel", "drive relative")
   }
 }
+
+test "fb304: Windows directory rename retries only until success or the last lock" {
+  let delays = [20, 40, 80, 160, 320, 500]
+  for lock in [
+    ioerr::new(ioerr::ErrorKind::PermissionDenied, "denied"),
+    ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied"),
+    ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "shared"),
+    ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 33, "locked"),
+  ] {
+    for failures in 0..<8 {
+      let mut attempts = 0
+      let waits : Array[Int] = []
+      let result = rename_dir_retrying(true, fn() -> Result[Unit, ioerr::IoError] {
+        attempts = attempts + 1
+        if attempts <= failures { Err(lock) } else { Ok(()) }
+      }, fn(ms) { waits.push(ms) })
+      if failures == 7 {
+        expect(result == Err(lock) && attempts == 7, "return the last lock")
+      } else {
+        expect(result.is_ok() && attempts == failures + 1, "stop on success")
+      }
+      expect(waits.length() == attempts - 1, "one wait between attempts")
+      for i in 0..<waits.length() { expect(waits[i] == delays[i], "directory backoff") }
+    }
+  }
+}
+
+test "fb304: permanent Windows errors and Unix locks stop directory rename immediately" {
+  for pair in [
+    (true, ioerr::new(ioerr::ErrorKind::NotFound, "missing")),
+    (true, ioerr::new(ioerr::ErrorKind::AlreadyExists, "exists")),
+    (true, ioerr::new(ioerr::ErrorKind::CrossesDevices, "cross-device")),
+    (true, ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 170, "busy")),
+    (true, ioerr::with_code(ioerr::ErrorKind::DirectoryNotEmpty, 5, "not empty")),
+    (true, ioerr::with_code(ioerr::ErrorKind::AlreadyExists, 5, "exists")),
+    (true, ioerr::with_code(ioerr::ErrorKind::InvalidInput, 5, "invalid")),
+    (true, ioerr::with_code(ioerr::ErrorKind::AlreadyExists, 32, "exists")),
+    (false, ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 32, "locked")),
+  ] {
+    let (windows, e) = pair
+    let mut calls = 0
+    let result = rename_dir_retrying(windows, fn() -> Result[Unit, ioerr::IoError] {
+      calls = calls + 1
+      Err(e)
+    }, fn(_ms : Int) -> Unit { panic("unexpected wait") })
+    expect(result == Err(e) && calls == 1, "return the first error")
+  }
+}
+
+test "fb304: synchronous rename reports the last lock after 300 ms of backoff" {
+  let waits : Array[Int] = []
+  let result = rename_retrying(true, fn() -> Result[Unit, ioerr::IoError] {
+    if waits.length() < 4 { Err(ioerr::with_code(ioerr::ErrorKind::ResourceBusy, 32, "shared")) }
+    else { Err(ioerr::with_code(ioerr::ErrorKind::PermissionDenied, 5, "denied")) }
+  }, fn(ms) { waits.push(ms) })
+  expect(waits == [20, 40, 80, 160], "same budget as atomic writes")
+  expect(rename_result(result) == Err("denied (os error 5)"), "report last OS error")
+}
+
+test "fb304: IO details include a nonzero OS code exactly once" {
+  let kind = ioerr::ErrorKind::PermissionDenied
+  let detail = "denied (os error 5)"
+  expect(format_io_error(ioerr::with_code(kind, 5, "denied")) == detail, "include OS code")
+  expect(format_io_error(ioerr::with_code(kind, 5, detail)) == detail, "no duplicate code")
+  expect(format_io_error(ioerr::with_code(kind, 5, "")) == ioerr::kind_name(kind) + " (os error 5)", "use kind")
+  expect(format_io_error(ioerr::new(kind, "denied")) == "denied", "omit zero code")
+}
+
+test "fb304: directory rename exposes a missing source error" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-rename-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  let result = rename_dir_waiting_err(root + "/missing", root + "/dest")
+  expect(rename_waiting_err(root + "/missing", root + "/dest") == result, "same error for synchronous callers")
+  expect(rmdir(root), "no destination created")
+  match result {
+    Err(msg) => expect(msg.contains("(os error ") && msg.contains("missing"), "OS error with context")
+    Ok(_) => panic("moved a missing directory")
+  }
+}

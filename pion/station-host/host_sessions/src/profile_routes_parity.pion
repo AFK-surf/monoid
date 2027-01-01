@@ -113,7 +113,7 @@ fn put_profile_should_recheck(
   let has_dec = profile_has_decision_capability(data, profile, prev_check)
   let mut only_scope_or_priority = true
   for k in body_keys {
-    let skippable = k == "name" || k == "labels" || k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
+    let skippable = k == "name" || k == "thirdPartyModels" || k == "labels" || k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
     || k == "disabledRuntimes" || k == "runtimeOrder"
     || (["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].contains(k) && !has_dec)
     if !skippable {
@@ -307,7 +307,7 @@ fn allowlist_view_models(p : base_codec::Json, check : base_codec::Json, runtime
 // Projects `(models, named, model)` without mutating config.json (sessions/config.ts).
 fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json], String) {
   let runtimes = resolved_profile_runtimes(p)
-  if field(p, "modelPolicy") == "allowlist" {
+  if field(p, "modelPolicy") == "allowlist" || (runtimes.contains("grok") && field(prop(p, "access"), "kind") == "subscription") {
     let resolved = allowlist_view_models(p, check, runtimes)
     return (values(strs_json(resolved.models)), values(strs_json(resolved.named)), resolved.model.unwrap_or(""))
   }
@@ -442,7 +442,8 @@ fn profile_model_policy(profile : base_codec::Json) -> String {
 fn profile_model_policy_base(profile : base_codec::Json, listed : Array[String], mode : String) -> Result[base_codec::Json, String] {
   if mode == profile_model_policy(profile) { return Ok(profile) }
   let mut old = driver_profile_of_json(profile)
-  old = station_drivers::Profile::{ ..old, disabled_models: string_items(prop(profile, "disabledModels")) }
+  // Convert the saved model policy independently of the billing switch. Never persist hidden models as disabled.
+  old = station_drivers::Profile::{ ..old, third_party_models: true, disabled_models: string_items(prop(profile, "disabledModels")) }
   let seen : Map[String, Bool] = Map::new()
   let enabled : Array[String] = []
   let disabled : Array[String] = []

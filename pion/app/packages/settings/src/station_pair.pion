@@ -286,7 +286,7 @@ fn pair_code_node(b : view::View, flow : Adding, now : () -> Option[core_bus::Ty
       ("windows", "Windows", "", pair_str(now(), fn(p) { p.install_windows }), tr("android-settings.station.runWindowsNote")),
       ("docker", "Docker", "", pair_str(now(), fn(p) { p.install_docker }), ""),
     ]
-  }, tab, fn(id) { flow.run_tab.set(id) }, typed=fn() { tab() < 2 }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  }, tab, fn(id) { flow.run_tab.set(id) }, header_copy=true, loc="src/sfapp/settings/station_pair.pion@stillfail")
   b.show(fn() { match now() { Some(p) => p.wrong == Some(true); Option::None => false } }, fn(w) {
     sf::words_node(w, fn() { tr("android-settings.station.pairWrong") }, fn() { add_error_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")

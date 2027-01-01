@@ -666,7 +666,7 @@ fn is_scrubbed_login_var(k : String) -> Bool {
   k == "ANTHROPIC_API_KEY" || k == "ANTHROPIC_AUTH_TOKEN" || k == "ANTHROPIC_BASE_URL" ||
   k == "CLAUDE_CONFIG_DIR" || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" ||
   k == "CODEX_HOME" || k == "OPENAI_API_KEY" || k == "CODEX_API_KEY" ||
-  k == "GROK_HOME" || k == "GROK_AUTH" || k == "GROK_AUTH_PATH" || k == "XAI_API_KEY" ||
+  station_drivers::grok_scrubbed().contains(k) ||
   k == "WINDSURF_API_KEY" || k == "XDG_DATA_HOME" || k == "GEMINI_API_KEY" || k == "GOOGLE_API_KEY" ||
   k == "AGY_ADC_AUTH" || k == "AGY_ACCOUNT" || k == "ANTIGRAVITY_GEMINI_DIR" ||
   k == "KIRO_HOME" || k == "KIRO_DATA_DIR" || k == "KIRO_API_KEY" || k == "KIRO_MODEL" || k == "SSH_CONNECTION" ||
@@ -1279,8 +1279,8 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
   let slug = slugify_profile_id(base_raw, 40)
   let profile_id = unique_profile_id(w, self.data, if slug == "" { p.runtime } else { slug })
   let dest = self.data + "/homes/" + profile_id
-  if !station_sys::rename(p.home, dest) {
-    p.create_error = Some("cannot move login home")
+  if let Err(e) = station_sys::rename_waiting_err(p.home, dest) {
+    p.create_error = Some("cannot move login home: " + e)
     // (its home, which no profile has, removed: accounts/index.ts `pendingFailed`)
     self.cleanup_home_async(p.home)
     return

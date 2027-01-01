@@ -241,22 +241,29 @@ fn capture_read_msg_fp_in_burst(b : sql::Burst, st : String, th : Int64, n : Int
   sql::SqlResult::Ok((None, platform_reusable))
 }
 
+fn fp_at(fp : Option[ReadMsgFp], n : Int64) -> Option[ReadMsgFp] {
+  match fp { Some(f) => if f.src_n == n { Some(f) } else { None }; None => None }
+}
+
+fn merge_moved_seq_fp(old_n : Option[Int64], old_fp : Option[ReadMsgFp], new_n : Option[Int64], new_fp : Option[ReadMsgFp]) -> (Option[Int64], Option[ReadMsgFp]) {
+  match (old_n, new_n) {
+    (Some(o), Some(n)) => if o > n {
+      (Some(o), match fp_at(old_fp, o) { Some(f) => Some(f); None => fp_at(new_fp, o) })
+    } else if o == n {
+      (Some(o), match new_fp { Some(f) => Some(f); None => old_fp })
+    } else {
+      (Some(n), fp_at(new_fp, n))
+    }
+    (None, Some(n)) => (Some(n), fp_at(new_fp, n))
+    (Some(o), None) => (Some(o), old_fp)
+    (None, None) => (None, None)
+  }
+}
+
 /// R24 P1-4: monotone merge when writing an `rm:*` key so repeat clicks never overwrite higher seqs or drop fingerprints.
 fn merge_read_moved_records(old : ReadMovedRecord, incoming : ReadMovedRecord) -> ReadMovedRecord {
-  let (pending_n, src_fp) = match (old.pending_n, incoming.pending_n) {
-    (Some(op), Some(np)) if op > np => (Some(op), match old.src_fp { Some(f) if f.src_n == op => Some(f); _ => match incoming.src_fp { Some(f) if f.src_n == op => Some(f); _ => None } })
-    (Some(op), Some(np)) if op == np => (Some(op), match incoming.src_fp { Some(f) => Some(f); None => old.src_fp })
-    (_, Some(np)) => (Some(np), match incoming.src_fp { Some(f) if f.src_n == np => Some(f); _ => None })
-    (Some(op), None) => (Some(op), old.src_fp)
-    (None, None) => (None, None)
-  }
-  let (local_only_n, local_only_fp) = match (old.local_only_n, incoming.local_only_n) {
-    (Some(ol), Some(nl)) if ol > nl => (Some(ol), match old.local_only_fp { Some(f) if f.src_n == ol => Some(f); _ => match incoming.local_only_fp { Some(f) if f.src_n == ol => Some(f); _ => None } })
-    (Some(ol), Some(nl)) if ol == nl => (Some(ol), match incoming.local_only_fp { Some(f) => Some(f); None => old.local_only_fp })
-    (_, Some(nl)) => (Some(nl), match incoming.local_only_fp { Some(f) if f.src_n == nl => Some(f); _ => None })
-    (Some(ol), None) => (Some(ol), old.local_only_fp)
-    (None, None) => (None, None)
-  }
+  let (pending_n, src_fp) = merge_moved_seq_fp(old.pending_n, old.src_fp, incoming.pending_n, incoming.src_fp)
+  let (local_only_n, local_only_fp) = merge_moved_seq_fp(old.local_only_n, old.local_only_fp, incoming.local_only_n, incoming.local_only_fp)
   let cs : Array[(String, String, Int64)] = []
   for v in old.clicked_sigs { cs.push(v) }
   for v in incoming.clicked_sigs {
@@ -331,6 +338,10 @@ fn find_unique_fp_row(db : sql::Sql, q : String, ps : Array[sql::SqlParam], pred
   sql::SqlResult::Ok(if cnt == 1 { FpResolve::Hit(n) } else { FpResolve::Miss })
 }
 
+let RM_ID : String = "((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4)))"
+let RM_NE : String = "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND " + RM_ID + " LIMIT 33"
+let RM_AN : String = "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND " + RM_ID + " LIMIT 33"
+
 /// R26 P1-2 / P1-3: never guess `seq` when `fp` is missing or lacks a usable stable ID; supports `edit` anchored by `target_ts`/`target_ck`.
 fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, target_n : Int64, fp_opt : Option[ReadMsgFp], dest_platform : Bool) -> sql::SqlResult[FpResolve] {
   if target_n <= 0L { return sql::SqlResult::Ok(FpResolve::Hit(0L)) }
@@ -340,7 +351,7 @@ fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, ta
     let tfp = ReadMsgFp::{ ..fp, ts: fp.target_ts, client_key: fp.target_ck, kind: "", author: "" }
     let t_n = match find_unique_fp_row(
       b.db,
-      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 33",
+      RM_NE,
       [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.target_ts), sql::SqlParam::Text(fp.target_ck)],
       fn(ej) { fp_matches_entry(tfp, ej, dest_platform=dest_platform) },
     ) {
@@ -361,7 +372,7 @@ fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, ta
   }
   match find_unique_fp_row(
     b.db,
-    "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 33",
+    RM_AN,
     [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.ts), sql::SqlParam::Text(fp.client_key)],
     fn(ej) { fp_matches_entry(fp, ej, dest_platform=dest_platform) },
   ) {

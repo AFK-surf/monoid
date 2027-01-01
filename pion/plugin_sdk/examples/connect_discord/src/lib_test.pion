@@ -351,3 +351,52 @@ test "connect_discord v2: >95-byte option button uses short custom_id and resolv
   ck(proto::jarr(ev2, "choices").length() == 1 && match proto::jarr(ev2, "choices")[0] { proto::Json::Str(s) => s == comp_label; _ => false }, "label recovered from components fallback")
   ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
 }
+
+test "connect_discord v2: reports authoritative addressed flag and forwards all allowed messages to host" {
+  let hh = new_harness()
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  ck(hh.server_frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}").is_done(), "hello")
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-rm\",\"user\":{\"id\":\"999000111\"}}}").is_done(), "ready")
+
+  let last_msg = fn() -> proto::Json {
+    hh.connect_events[hh.connect_events.length() - 1]
+  }
+  let msg_count = fn() -> Int {
+    let mut n = 0
+    for ev in hh.connect_events {
+      if proto::jstr_or(ev, "type", "") == "message" { n = n + 1 }
+    }
+    n
+  }
+
+  // Guild message with empty mentions -> forwarded with addressed=false.
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2001\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"mentions\":[],\"content\":\"hello room\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "guild unmentioned")
+  ck(msg_count() == 1 && proto::jstr_or(last_msg(), "messageId", "") == "2001" && proto::jbool(last_msg(), "addressed") == Some(false), "unmentioned guild msg forwarded addressed=false")
+
+  // Explicit empty mentions overrides inline code `<@bot>` in MESSAGE_CREATE (addressed=false) and MESSAGE_UPDATE (forwarded).
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":3,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2002\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"mentions\":[],\"content\":\"`<@999000111>`\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "inline code create")
+  ck(msg_count() == 2 && proto::jstr_or(last_msg(), "messageId", "") == "2002" && proto::jbool(last_msg(), "addressed") == Some(false), "inline code create has addressed=false when mentions is empty")
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":4,\"t\":\"MESSAGE_UPDATE\",\"d\":{\"id\":\"2002\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"mentions\":[],\"content\":\"`<@999000111>`\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "inline code update")
+  ck(proto::jstr_or(last_msg(), "type", "") == "message.edited" && proto::jstr_or(last_msg(), "messageId", "") == "2002", "update forwarded for host routing")
+
+  // Guild message mentioning a different user -> forwarded with addressed=false.
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":5,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2003\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"mentions\":[{\"id\":\"888777666\"}],\"content\":\"<@888777666> hi\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "other user mention")
+  ck(msg_count() == 3 && proto::jstr_or(last_msg(), "messageId", "") == "2003" && proto::jbool(last_msg(), "addressed") == Some(false), "other user mention has addressed=false")
+
+  // Guild message with mentions array hit (even without <@bot> in content) -> addressed=true.
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":6,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2004\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"mentions\":[{\"id\":\"999000111\"}],\"content\":\"ping via array\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "mentions array hit")
+  ck(msg_count() == 4 && proto::jstr_or(last_msg(), "messageId", "") == "2004" && proto::jbool(last_msg(), "addressed") == Some(true), "mentions array delivered addressed=true")
+
+  // Missing mentions field falls back to <@bot> and <@!bot> content tokens -> addressed=true.
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":7,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2005\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"content\":\"hi <@999000111>\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "angle mention hit")
+  ck(msg_count() == 5 && proto::jstr_or(last_msg(), "messageId", "") == "2005" && proto::jbool(last_msg(), "addressed") == Some(true), "<@bot> delivered addressed=true")
+
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":8,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2006\",\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"content\":\"hi <@!999000111>\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "nick mention hit")
+  ck(msg_count() == 6 && proto::jstr_or(last_msg(), "messageId", "") == "2006" && proto::jbool(last_msg(), "addressed") == Some(true), "<@!bot> delivered addressed=true")
+
+  // DM (no guild_id) without mention -> addressed=true.
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":9,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"2007\",\"channel_id\":\"1234567890\",\"mentions\":[],\"content\":\"direct hi\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "dm unmentioned")
+  ck(msg_count() == 7 && proto::jstr_or(last_msg(), "messageId", "") == "2007" && proto::jbool(last_msg(), "addressed") == Some(true), "DM delivered addressed=true")
+
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}

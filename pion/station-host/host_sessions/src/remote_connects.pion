@@ -8,6 +8,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_connects"
 import "station_mesh"
+import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -1589,7 +1590,7 @@ fn local_connect_effective_desc(c : host_connects::LiveConnectConfig, workspace 
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None, ambient_triage~ : Bool = false, ambient_out~ : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = [], ambient_skip_out~ : Array[(AmbientTriageCandidate, String)] = [], delivered_out~ : Array[String] = [], closed~ : Array[(Int64, Int64)] = []) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, jobs~ : Option[station_jobs::JobManager] = None, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None, ambient_triage~ : Bool = false, ambient_out~ : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = [], ambient_skip_out~ : Array[(AmbientTriageCandidate, String)] = [], delivered_out~ : Array[String] = [], closed~ : Array[(Int64, Int64)] = []) -> Result[Bool, String] {
   if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
     hub_dup.push(true)
     return Ok(false)
@@ -1722,6 +1723,36 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now, hub_inbox_key~, hub_relay_key~, hub_dup~)
     Some(ev) => {
       let desc = eff_desc
+      let hub_message = from_hub && field(prop(request, "event"), "type") == "message"
+      let control = prop(m, "proactiveLoopControl")
+      let single_hub = hub_message && field(desc, "mode") == "single-session"
+      if single_hub {
+        if let Bool(enable) = control {
+          let manager = match jobs { Some(j) => j; None => return Err("schedule manager unavailable") }
+          if router_patrol(db, manager, local, home_ws.unwrap_or(""), workspace, enable, now, hub_inbox_key, hub_relay_key, hub_dup)? {
+            return Ok(false)
+          }
+        }
+      }
+      // Remove this fallback once all Hubs mark setup messages with systemDirective.
+      let legacy_text = field(m, "text").trim()
+      let legacy_nl = legacy_text.index_of("\n")
+      let legacy_line = (if legacy_nl >= 0 { legacy_text.slice(0, legacy_nl) } else { legacy_text }).trim()
+      let legacy_setup = single_hub && prop(m, "systemDirective") is Null && ev.kind == "slack" &&
+      (field(m, "onboardingReportId").trim() != "" ||
+        ((ev.from_bot || ev.author == "USYSTEM") &&
+          (legacy_line == "Workspace Slack onboarding has just been activated" ||
+            legacy_line == "Workspace Slack onboarding has just been activated." ||
+            (legacy_line.starts_with("Workspace Slack onboarding has just been activated for <@") &&
+              legacy_line.ends_with(">.")) ||
+            legacy_line == "Workspace Slack onboarding V2 has just been activated" ||
+            legacy_line == "Workspace Slack onboarding V2 has just been activated." ||
+            ((legacy_line.starts_with("Workspace Slack onboarding V2 has just been activated in public report channel `") ||
+              legacy_line.starts_with("Workspace Slack onboarding V2 has just been activated in the creator DM `")) &&
+            legacy_line.ends_with(".")) ||
+            legacy_line == "入职摸底：梳理已加入频道的近期进展与待办"))) // non-ui: legacy Hub onboarding directive matcher
+      let system_directive = (hub_message && prop(m, "systemDirective") is Bool(true)) ||
+      (single_hub && control is Bool(_)) || legacy_setup
       let bind = prop(if !(desc is Null) { desc } else { prop(request,"described") },"bind")
       if ev.kind == "feishu" && !ev.from_bot {
         let union_id = field(m, "unionId")
@@ -1771,7 +1802,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         None
       }
       let triage_cands : Array[AmbientTriageCandidate] = []
-      let res = handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~,hub_relay_stream~,hub_relay_seq~,ambient_triage=triage_gate,ambient_ext_shared=triage_ext_shared,ambient_out=triage_cands,delivered_out=delivered_out,mark_ext_entry=mark_ext,closed~)
+      let res = handle_connect_inbound_in_db(db,data,home_ws,now,ev,system_directive~,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~,hub_relay_stream~,hub_relay_seq~,ambient_triage=triage_gate,ambient_ext_shared=triage_ext_shared,ambient_out=triage_cands,delivered_out=delivered_out,mark_ext_entry=mark_ext,closed~)
       match res {
         Ok(_) => {
           if triage_ext_shared {
@@ -2272,7 +2303,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let ambient_skip_out : Array[(AmbientTriageCandidate, String)] = []
   let closed : Array[(Int64, Int64)] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local, ambient_triage=true, ambient_out=ambient_out, ambient_skip_out=ambient_skip_out, delivered_out=delivered_out, closed~) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, jobs=Some(self.jobs), imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local, ambient_triage=true, ambient_out=ambient_out, ambient_skip_out=ambient_skip_out, delivered_out=delivered_out, closed~) {
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {

@@ -412,6 +412,25 @@ fn profile_has_runtime_cfg(p : base_codec::Json, rt : String) -> Bool {
   }
 }
 
+// Keep provider prefixes other than xAI's: a hosted model can have the same bare name.
+pub fn grok_base_model_id(model : String) -> String {
+  let m = station_common::ascii_lower(js_json::trim_js(model.split("[")[0]))
+  if m.starts_with("xai/") { m.slice(4, m.length()) }
+  else if m.starts_with("x-ai/") { m.slice(5, m.length()) }
+  else { m }
+}
+
+pub fn grok_first_party_base(m : String) -> Bool {
+  m == "" || m == "default" || m == "grok" || m.starts_with("grok-") || m.starts_with("grok_") ||
+  m == "composer" || m.starts_with("composer-") || m.starts_with("composer_")
+}
+
+pub fn grok_visible_models(ids : Array[String]) -> Array[String] {
+  let kept : Array[String] = []
+  for m in ids { if grok_first_party_base(grok_base_model_id(m)) { kept.push(m) } }
+  kept
+}
+
 pub fn concrete_model_key(model : String) -> String { jscase::lower(js_json::trim_js(model)) }
 
 pub fn concrete_model_keys(model : String, acp : Bool, agy : Bool, devin : Bool) -> Array[String] {
@@ -438,7 +457,12 @@ pub fn resolve_profile_models(subscription : Bool, profile_json : base_codec::Js
   let is_acp = runs_on("acp")
   let is_agy = runs_on("agy")
   let is_devin = runs_on("devin")
-  let tier = tier_named_models(closed, station_common::json_str_list(profile_json, "models"), default_model, listed, allowed, agy=is_agy)
+  let restrict_grok = subscription && runs_on("grok") && station_common::json_bool_field(profile_json, "thirdPartyModels") != Some(true)
+  let visible = fn(ids : Array[String]) -> Array[String] { if restrict_grok { grok_visible_models(ids) } else { ids } }
+  let listed = visible(listed)
+  let allowed = visible(allowed)
+  let own = match default_model { Some(m) if restrict_grok && !grok_first_party_base(grok_base_model_id(m)) => None; _ => default_model }
+  let tier = tier_named_models(closed, visible(station_common::json_str_list(profile_json, "models")), own, listed, allowed, agy=is_agy)
   if station_common::json_str_field(profile_json, "modelPolicy") == Some("allowlist") {
     let permitted : Map[String, Bool] = Map::new()
     for m in station_common::json_str_list(profile_json, "allowedModels") { permitted.set(concrete_model_key(m), true) }
@@ -486,7 +510,7 @@ pub fn resolve_profile_models(subscription : Bool, profile_json : base_codec::Js
       }
     }
   }
-  let raw_dis = station_common::json_str_list(profile_json, "disabledModels")
+  let raw_dis = visible(station_common::json_str_list(profile_json, "disabledModels"))
   let dis_keys : Map[String, Bool] = Map::new()
   let active_disabled : Array[String] = []
   for i in 0..<raw_dis.length() {

@@ -469,19 +469,19 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 360;
+const R30_JSON_EXTRACT_TOTAL = 328;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
   "packages/store/src/chat_filter.pion": 8,
   "packages/store/src/chat_filter_arc.pion": 2,
-  "packages/store/src/chat_held.pion": 16,
+  "packages/store/src/chat_held.pion": 10,
   "packages/store/src/chat_linked_meta.pion": 5,
   "packages/store/src/chat_list.pion": 11,
   "packages/store/src/chat_named.pion": 23,
   "packages/store/src/chat_opened_delta.pion": 2,
   "packages/store/src/chat_opened_layout.pion": 3,
-  "packages/store/src/chat_opened_pack.pion": 8,
+  "packages/store/src/chat_opened_pack.pion": 5,
   "packages/store/src/chat_reads_many.pion": 7,
   "packages/store/src/chat_summary_plain.pion": 1,
   "packages/store/src/chat_tag.pion": 13,
@@ -492,7 +492,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/connect_active.pion": 2,
   "packages/store/src/connect_sessions.pion": 6,
   "packages/store/src/detail_jobs.pion": 1,
-  "packages/store/src/elsewhere_reads.pion": 5,
+  "packages/store/src/elsewhere_reads.pion": 1,
   "packages/store/src/entry_media.pion": 1,
   "packages/store/src/entry_person.pion": 5,
   "packages/store/src/history_reads.pion": 1,
@@ -508,7 +508,6 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/overview_profiles.pion": 10,
   "packages/store/src/own_said.pion": 5,
   "packages/store/src/pc_accounts.pion": 4,
-  "packages/store/src/person_answered.pion": 6,
   "packages/store/src/said_walk.pion": 5,
   "packages/store/src/schema.pion": 25,
   "packages/store/src/search_listed.pion": 8,
@@ -516,9 +515,9 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/session_detail_meta.pion": 5,
   "packages/store/src/session_job.pion": 4,
   "packages/store/src/slack_said.pion": 3,
-  "packages/store/src/station_page_docs.pion": 2,
+  "packages/store/src/station_page_docs.pion": 1,
   "packages/store/src/station_parts.pion": 1,
-  "packages/store/src/station_parts_slim.pion": 13,
+  "packages/store/src/station_parts_slim.pion": 6,
   "packages/store/src/station_usage_store.pion": 2,
   "packages/store/src/thread_writes.pion": 3,
   "packages/store/src/ws_records.pion": 13,
@@ -529,14 +528,14 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/sync/src/cc_maint_opened.pion": 3,
   "packages/sync/src/cc_pc_allow.pion": 2,
   "packages/sync/src/cc_read_coverage.pion": 4,
-  "packages/sync/src/cc_read_moved.pion": 9,
+  "packages/sync/src/cc_read_moved.pion": 6,
   "packages/sync/src/cc_read_pending.pion": 5,
   "packages/sync/src/cc_topics_chat_list_plugin.pion": 2,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 3,
   "packages/sync/src/cc_topics_folders.pion": 1,
   "packages/sync/src/membership_drop.pion": 4,
   "packages/sync/src/overview_fit_backfill.pion": 3,
-  "packages/sync/src/station_marks_whole.pion": 3,
+  "packages/sync/src/station_marks_whole.pion": 1,
   "packages/sync/src/station_shared_row.pion": 2,
   "packages/views/src/archive_view.pion": 3,
   "packages/views/src/chat_view_params.pion": 2,
@@ -545,7 +544,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 222;
+const R30_JSON_TYPE_TOTAL = 182;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
@@ -556,7 +555,7 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/connect_active.pion": 2,
   "packages/store/src/connect_sessions.pion": 3,
   "packages/store/src/detail_jobs.pion": 2,
-  "packages/store/src/elsewhere_reads.pion": 5,
+  "packages/store/src/elsewhere_reads.pion": 1,
   "packages/store/src/entry_media.pion": 6,
   "packages/store/src/history_reads.pion": 1,
   "packages/store/src/kept_rows.pion": 3,
@@ -572,14 +571,14 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/session_detail_meta.pion": 8,
   "packages/store/src/slack_said.pion": 2,
   "packages/store/src/station_model_row.pion": 6,
-  "packages/store/src/station_page_docs.pion": 13,
-  "packages/store/src/station_parts.pion": 59,
-  "packages/store/src/station_parts_slim.pion": 5,
+  "packages/store/src/station_page_docs.pion": 2,
+  "packages/store/src/station_parts.pion": 39,
+  "packages/store/src/station_parts_slim.pion": 4,
   "packages/sync/src/borrow_preload.pion": 1,
   "packages/sync/src/cc_read_coverage.pion": 4,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 2,
   "packages/sync/src/cc_vault_lock.pion": 1,
-  "packages/sync/src/station_marks_whole.pion": 6,
+  "packages/sync/src/station_marks_whole.pion": 2,
   "packages/views/src/archive_view.pion": 4,
   "packages/views/src/filed_rows.pion": 1,
   "packages/views/src/kept_profiles_items.pion": 2,
@@ -2674,7 +2673,20 @@ function checkOutlinePlans(read) {
   const schema = read("packages/store/src/schema.pion");
   const table = schema.match(/"(CREATE TABLE IF NOT EXISTS entry \([^"]+?\) WITHOUT ROWID;)/)?.[1];
   const index = schema.match(/^pub fn sql_entry_person_index\(\) -> String \{\s*"([^"\n]+)"\s*\}/m)?.[1];
-  const outline = read("packages/store/src/chat_held.pion").match(/^pub fn people_outline\([^\n]*\{\n(?:(?!^\}).)*?^  let q = "([^"\n]+)"$/ms)?.[1];
+  const held = read("packages/store/src/chat_held.pion");
+  const outlineRaw = held.match(/^pub fn people_outline\([^\n]*\{\n(?:(?!^\}).)*?^  let q = "([^"\n]+)"$/ms)?.[1];
+  const outlineConst = !outlineRaw && /^pub fn people_outline\([^\n]*\{\n(?:(?!^\}).)*?\brows_typed\(db, SQL_PEOPLE_OUTLINE,/ms.test(held)
+    ? (() => {
+        const line = held.match(/^pub let SQL_PEOPLE_OUTLINE : String = ([^\n]+)$/m)?.[1];
+        const pred = held.match(/^fn entry_person_msg_sql\(col : String\) -> String \{ entry_kind_sql\(col, "([^"]+)"\) \+ "([^"]+)" \+ col \+ "([^"]+)" \}$/m);
+        const kind = held.match(/^fn entry_kind_sql\(col : String, kind : String\) -> String \{ "([^"]+)" \+ col \+ "([^"]+)" \+ kind \+ "([^"]+)" \}$/m);
+        if (!line || !pred || !kind) return undefined;
+        const expanded = line.replaceAll('entry_person_msg_sql("json")', () => JSON.stringify(kind[1] + "json" + kind[2] + pred[1] + kind[3] + pred[2] + "json" + pred[3]));
+        const parts = [...expanded.matchAll(/"([^"\n]*)"/g)];
+        return expanded.replace(/"[^"\n]*"|\s*\+\s*/g, "").length === 0 ? parts.map((m) => m[1]).join("") : undefined;
+      })()
+    : undefined;
+  const outline = outlineRaw || outlineConst;
   const budget = read("packages/core_gate/src/budgets_schema.pion").match(/^fn ba_covering\([^\n]*\{\s*let q = "([^"\n]+)"$/m)?.[1];
   const person = read("packages/store/src/entry_person.pion");
   const personTable = person.match(/^let ENTRY_PERSON_TABLE : String = "([^"\n]+)"$/m)?.[1];

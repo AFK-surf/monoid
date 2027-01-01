@@ -19,6 +19,8 @@ pionc="${PIONC:-pionc}"
 max_bytes=81920
 # (a plugin people use, not a demonstration: four pages in two languages beside the ~44 KB every module carries)
 max_bytes_view_github_pr=118784
+# (Discord Gateway v2 WS/cards/addressed bridge)
+max_bytes_connect_discord=122880
 # (full Telegram MarkdownV2/UTF-16/parse vector parity + long-poll/card/media/poison-skip handlers beside the ~53 KB v2 base)
 max_bytes_connect_telegram=122880
 # (Weixin iLink v2 long-poll/filter/card/typing/zero-copy media hook bridge)

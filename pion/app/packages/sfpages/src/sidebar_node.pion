@@ -276,20 +276,82 @@ fn grouped_visible_curtain_keys(mlines : Array[String], active_row_key : String,
 }
 
 ///|
-fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase::ChatRef]) -> String {
-  match cur_open {
-    Some(r) => {
+///|
+/// `open_chat()` with any pending `new:` chat resolved through `chat_head` (and `chatRow` when head is absent or
+/// still pending) so auto-station rebinds and landed chats keep matching their sidebar row in collapsed groups.
+fn resolved_open_chat(src : sfbase::Source) -> Option[sfbase::ChatRef] {
+  match open_chat() {
+    Some(r) if r.session.starts_with("new:") => {
+      let mut station = r.station
+      let mut session = r.session
+      let mut chat_id = r.chat_id
+      let mut formal_id = false
+      match sfbase::chat_head(src, r).0 {
+        Some(v) => {
+          station = sfbase::chat_thread_station(r, v)
+          if v.key != "" && !v.key.starts_with("new:") { session = v.key }
+          match v.chat_id {
+            Some(cid) if cid != "" && !cid.starts_with("new:") => { chat_id = cid; formal_id = true }
+            _ => ()
+          }
+        }
+        Option::None => ()
+      }
+      if station == r.station || session.starts_with("new:") {
+        match sfbase::chat_row_typed_of(src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get().value) {
+          Some(row) => {
+            if station == r.station && row.station != "" { station = row.station }
+            if session.starts_with("new:") && row.session != "" && !row.session.starts_with("new:") { session = row.session }
+            if !formal_id && row.id != "" && !row.id.starts_with("new:") { chat_id = row.id; formal_id = true }
+          }
+          Option::None => ()
+        }
+      }
+      if !session.starts_with("new:") && !formal_id { chat_id = "" }
+      if station == r.station && session == r.session && chat_id == r.chat_id {
+        Some(r)
+      } else {
+        Some(sfbase::ChatRef::{ ..r, station, session, chat_id })
+      }
+    }
+    other => other
+  }
+}
+
+///|
+fn open_row_is(item : sfbase::ChatItem, resolved : sfbase::ChatRef, orig : Option[sfbase::ChatRef]) -> Bool {
+  if sfbase::row_is(item, resolved) { return true }
+  match orig {
+    Some(o) if o.session.starts_with("new:") => item.station == resolved.station && item.client_key == o.session
+    _ => false
+  }
+}
+
+///|
+fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase::ChatRef], orig_open : Option[sfbase::ChatRef]) -> String {
+  guard cur_open is Some(r) else { return "" }
+  // Pass 1: exact match on resolved station/session/id (or resolved station + pending clientKey).
+  for d in cur_days {
+    for it in d.items {
+      if open_row_is(it, r, orig_open) {
+        return "r/" + sfbase::row_name(it)
+      }
+    }
+  }
+  // Pass 2: split-frame handoff fallback — match pending new: clientKey regardless of station.
+  match orig_open {
+    Some(o) if o.session.starts_with("new:") => {
       for d in cur_days {
         for it in d.items {
-          if sfbase::row_is(it, r) {
+          if it.client_key == o.session && (r.session.starts_with("new:") || it.id == "" || it.id.starts_with("new:")) {
             return "r/" + sfbase::row_name(it)
           }
         }
       }
-      ""
     }
-    Option::None => ""
+    _ => ()
   }
+  ""
 }
 
 ///|
@@ -361,20 +423,27 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   }
   // (the open chat as the collapsed groups keep it: told in a transition as another opens only when grouped and a
   // collapsed group is actually affected, avoiding synchronous pointer-phase layout on ordinary tab switches)
-  let kept_open : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(signals::untracked(open_chat))
+  let kept_open : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(signals::untracked(fn() { resolved_open_chat(src) }))
   // its days in the order shown, and its rows by their names: worked out once as what is read, or the hand on it,
   // changes (held_order), what its lines and rows read
   let ordered : signals::Signal[Array[sfbase::ChatDay]] = signals::signal([])
+  let active_pending_key = signals::computed(fn(_) {
+    match open_chat() {
+      Some(orig) if orig.session.starts_with("new:") => active_row_key_in(ordered.get(), resolved_open_chat(src), Some(orig))
+      _ => ""
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let group_is_collapsed = fn(ds : Array[sfbase::ChatDay], gk : String) -> Bool {
     !loose_bare_alone(ds, gk) && sfbase::group_collapsed(src, id, gk)
   }
   let chat_in_collapsed = fn(ref_opt : Option[sfbase::ChatRef]) -> Bool {
-    guard ref_opt is Some(chat_ref) else { return false }
     let ds = ordered.untracked()
+    let rk = active_row_key_in(ds, ref_opt, signals::untracked(open_chat))
+    if rk == "" { return false }
     for d in ds {
       if group_is_collapsed(ds, d.key) {
         for it in d.items {
-          if sfbase::row_is(it, chat_ref) {
+          if "r/" + sfbase::row_name(it) == rk {
             return true
           }
         }
@@ -382,7 +451,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     }
     false
   }
-  v.reacts(fn() { open_chat() }, fn(r) {
+  v.reacts(fn() { resolved_open_chat(src) }, fn(r) {
     let old = kept_open.untracked()
     let grouped = signals::untracked(fn() { sfbase::query_grouped(query()) })
     let needs_transition = grouped && (collapsed_kept.v != "" || chat_in_collapsed(old) || chat_in_collapsed(r))
@@ -563,7 +632,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       for k in waiting { pending.set(k, true) }
       if !arrived.is_empty() {
         // Only projects opening here arrived. Their headings and retained rows already stand in the list.
-        let active = active_row_key_in(arrived, kept_open.untracked())
+        let active = active_row_key_in(arrived, kept_open.untracked(), signals::untracked(open_chat))
         let come : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
         let curtain : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
         for k in day_keys(arrived, arc=true) {
@@ -724,7 +793,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   let arm_curtain = fn(next_collapsed : (String) -> Bool) {
     let cur_days = signals::untracked(days)
     let mlines = signals::untracked(fn() { motion.lines(day_lines.get()) })
-    let active_rk = active_row_key_in(cur_days, signals::untracked(open_chat))
+    let active_rk = active_row_key_in(cur_days, signals::untracked(fn() { resolved_open_chat(src) }), signals::untracked(open_chat))
     let pins = signals::untracked(fn() { pin_rows.get() })
     let is_pin = fn(k : String) { collections::ordered_map_contains_mapkey(pins, k) }
     let before = grouped_visible_curtain_keys(mlines, active_rk, fn(k) { motion.gone_item(k) }, fn(gk) { waiting_for_rows(gk) || signals::untracked(fn() { group_is_collapsed(cur_days, gk) }) }, is_pin~, arc=true)
@@ -812,7 +881,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       } else {
         // Keep the currently active chat visible even when its project group is collapsed.
         let cur_days = days()
-        let active_row_key = active_row_key_in(cur_days, kept_open.get())
+        let active_row_key = active_row_key_in(cur_days, kept_open.get(), open_chat())
         let mut cur_collapsed = false
         let mut kept_now = ""
         let mut prev_listed = false
@@ -1070,7 +1139,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     let cur = current()
     let rev = revision.get()
     let grp = is_grouped.get()
-    let open = open_chat()
+    let open = resolved_open_chat(src)
     let collapsed_flags : Array[Bool] = []
     if cur && grp {
       let ds = signals::untracked(days)
@@ -1084,23 +1153,21 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   }, fn(_) {
     if signals::untracked(current) {
       let grp = signals::untracked(fn() { is_grouped.get() })
-      let cur_open = signals::untracked(open_chat)
+      let cur_open = signals::untracked(fn() { resolved_open_chat(src) })
+      let orig_open = signals::untracked(open_chat)
       let vis : Array[sfbase::ChatItem] = []
       let ds = signals::untracked(days)
+      let active_rk = active_row_key_in(ds, cur_open, orig_open)
       for d in ds {
         if !grp || !signals::untracked(fn() { group_is_collapsed(ds, d.key) }) {
           vis.extend(d.items)
 
-        } else {
-          match cur_open {
-            Some(r) =>
-            { for it in d.items {
-              if sfbase::row_is(it, r) {
-                vis.push(it)
-                break
-              }
-            } }
-            None => ()
+        } else if active_rk != "" {
+          for it in d.items {
+            if "r/" + sfbase::row_name(it) == active_rk {
+              vis.push(it)
+              break
+            }
           }
         }
       }
@@ -1171,24 +1238,22 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       // (the list's rows in order as they show, each with its day's words: a collapsed group's none but the open
       // chat's, as `listed` has them)
       let grp = is_grouped.get()
-      let cur_open = open_chat()
+      let cur_open = resolved_open_chat(src)
+      let orig_open = open_chat()
       let rows_in : Array[(String, sfbase::ChatItem)] = []
       let ds = days()
+      let active_rk = active_row_key_in(ds, cur_open, orig_open)
       for d in ds {
         if !grp || !group_is_collapsed(ds, d.key) {
           for item in d.items {
             rows_in.push((d.label, item))
           }
-        } else {
-          match cur_open {
-            Some(r) =>
-            { for item in d.items {
-              if sfbase::row_is(item, r) {
-                rows_in.push((d.label, item))
-                break
-              }
-            } }
-            None => ()
+        } else if active_rk != "" {
+          for item in d.items {
+            if "r/" + sfbase::row_name(item) == active_rk {
+              rows_in.push((d.label, item))
+              break
+            }
           }
         }
       }
@@ -1382,6 +1447,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     let item = fn() { now.get() }
     let on = fn() {
       match open_chat() {
+        Some(orig) if orig.session.starts_with("new:") => active_pending_key.get() == key()
         Some(r) => sfbase::row_is(item(), r)
         Option::None => false
       }
@@ -2668,6 +2734,7 @@ fn sidebar_row_same_motion_shape(a : sfbase::ChatItem, b : sfbase::ChatItem) -> 
   (a.mentioned_seq.unwrap_or(0L) > 0L) == (b.mentioned_seq.unwrap_or(0L) > 0L) &&
   a.connect == b.connect &&
   a.origin_kind == b.origin_kind &&
+  a.router == b.router &&
   (a.muted == Some(true)) == (b.muted == Some(true)) &&
   (a.opener is Some(_)) == (b.opener is Some(_)) &&
   sidebar_station_mark_kind(a.station_emoji, a.station_icon) == sidebar_station_mark_kind(b.station_emoji, b.station_icon) &&

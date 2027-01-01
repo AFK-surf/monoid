@@ -117,7 +117,7 @@ test "opener stopped: a leader hears of a stop once where that ended a turn or l
     if has == "given up on" && how != "pressed" && how != "from the hub" { continue }
     let at = has + ", " + how + ": "
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
-      chat.goes_by(chat.owner)
+      chat.bind_owner()
       chat.led()
       chat.stopped(s, has, how, at)
       // (one that its thread has said alone is done as the actor looks)
@@ -141,7 +141,7 @@ test "opener stopped: a compaction that is stopped ends no turn, but its chat's 
     let at = has + (if kept { ", kept" } else { "" }) + ", " + how + ": "
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let (engine, db, clock) = (chat.engine, chat.db, chat.clock)
-      if has == "a wait" || has == "its tools" { chat.goes_by(nn_due(w, s, engine, db, chat.dir, clock, chat.launches, true, has, at)) } else { chat.goes_by(chat.owner); chat.was_over() }
+      if has == "a wait" || has == "its tools" { chat.goes_by(nn_due(w, s, engine, db, chat.dir, clock, chat.launches, true, has, at)) } else { chat.bind_owner(); chat.was_over() }
       chat.led()
       if has == "its limit" { chat.told("the build", "c1"); chat.meets_limit(s) }
       sched_must(db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok(), "its context")
@@ -199,7 +199,7 @@ test "opener stopped: a leader hears once of a turn that was held and is over: s
     let at = held + ", " + how + ": "
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let (db, owner, clock) = (chat.db, chat.owner, chat.clock)
-      chat.goes_by(owner)
+      chat.bind_owner()
       chat.led()
       r2_seed_turn(db, "chat", "t1", "p1", "message", HCR_NOW - 1000L)
       let run = r2_make_run("p1", "t1", ["p1"])
@@ -259,16 +259,22 @@ test "opener stopped: a leader hears once of a -stop that its chat's turn ended 
 
 // `chat` goes to another station by itself: its turn t1 held for that, its account at its limit ("rate_limit") or signed out
 // ("auth"), or over, and to go on there ("its wait").
-fn NrChat::goes_elsewhere(self : NrChat, why : String) -> Unit {
+fn NrChat::goes_elsewhere(self : NrChat, why : String) -> Option[host_runtime::Mailbox[String]] {
   let owner = self.owner
   owner.failover.owed = self.engine.owed
   r2_seed_turn(self.db, "chat", "t1", "p1", "message", self.clock.now_wall() - 1000L)
-  if why == "its wait" { jno_must_run(self.db, "UPDATE turns SET ended_at=started_at+1,outcome='aborted',detail='" + GOES_ELSEWHERE + "' WHERE id='t1'", []) } else {
-    owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
+  let parked_input = if why == "its wait" {
+    jno_must_run(self.db, "UPDATE turns SET ended_at=started_at+1,outcome='aborted',detail='" + GOES_ELSEWHERE + "' WHERE id='t1'", [])
+    None
+  } else {
+    let parked = r2_make_run("p1", "t1", ["p1"])
+    owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: parked, leaving_id: "", tried: [], on_start: None })
+    Some(parked.input)
   }
   owner.failover.handoff_in_flight.set("chat", 1L)
   owner.failover.handoff_active_jobs.set("chat", true)
   owner.failover.handoff_cancels.set("chat", (1L, host_runtime::CancelToken::new()))
+  parked_input
 }
 
 test "opener stopped: a chat that is stopped on its way to another station is over in its station's next process too, and hears of that once, as its leader does" (w : World) {
@@ -282,9 +288,9 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
     let at = why + ", " + how + ", " + next + (if round { "" } else { ", at once" }) + (if beside { ", a message beside it: " } else { ": " })
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let db = chat.db
-      chat.goes_by(chat.owner)
+      chat.bind_owner()
       chat.led()
-      chat.goes_elsewhere(why)
+      let parked_input = chat.goes_elsewhere(why)
       // (said before a stop that is said in the thread too: `hcr_says`)
       if beside { rwnp_add_person(db, "chat", 1L, 8L, "8.1", "and this, please", 20L) }
       let held = why != "its wait"
@@ -302,6 +308,7 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
       sched_must(told == (if how.starts_with("archived") { 0 } else { 1 }), at + "its chat was told " + hcr_told(db))
       let what = if how == "archived by an agent" { "/" } else { "stopped/stopped" }
       sched_must(chat.leader_heard() == what, at + "its leader heard " + chat.leader_heard())
+      if parked_input is Some(mb) { mb.release(w) }
     })
   } } } } }
   nr_pool_close(pool)
@@ -394,6 +401,7 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
       sched_must(failed.join(" | ").contains(what), at + "not read: " + failed.join(" | "))
       sched_must(all == (1, 1), at + "in all " + hco_both(all))
     })
+    it.release()
   } }
   hco_pool_close(hpool)
 }
@@ -453,9 +461,11 @@ test "opener stopped: a chat that is stopped on its way to another station, and 
       it.moved(s, "stays")
       lr_run(it.a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-2',?1,'message',10600)")
       it.owner.failover.handoff_in_flight.set(LR_KEY, 8L)
-      it.owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ ..held, token: 8L, run: r2_make_run("prof-1", "t-2", ["prof-1"]) })
+      let run2 = r2_make_run("prof-1", "t-2", ["prof-1"])
+      it.owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ ..held, token: 8L, run: run2 })
       it.stops(s, "button", 6)
       it.moved(s, "stays", token=8L, turn="t-2")
+      run2.input.release(w)
       let all = (it.told(), it.heard())
       sched_must(all == (2, 2) && lr_one(it.a, "SELECT count(*) || '' AS v FROM turns WHERE session_key=?1 AND detail='other: stopped'") == "2", why + ": in all " + hco_both(all))
     })
@@ -494,7 +504,7 @@ test "opener stopped: a turn that is stopped to go on with another model or in a
     let (stopped, what) = c
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let (db, owner) = (chat.db, chat.owner)
-      chat.goes_by(owner)
+      chat.bind_owner()
       chat.led()
       r2_seed_turn(db, "chat", "t1", "p1", "message", HCR_NOW - 1000L)
       sched_must(db.exec("UPDATE sessions SET running=1 WHERE key='chat'").is_ok(), "at work")
@@ -536,7 +546,7 @@ test "opener stopped: a leader hears of each stop as one of its own: of two agen
   let pool = nr_pool_new(w, "led-again", mem=true)
   nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
     let (db, clock) = (chat.db, chat.clock)
-    chat.goes_by(chat.owner)
+    chat.bind_owner()
     chat.led()
     rpf_insert_session(db, chat.dir, "other", 5L, "p1", 0)
     sched_must(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'other','ember',1)").is_ok(), "in its thread")

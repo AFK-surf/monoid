@@ -159,10 +159,129 @@ fn ListReads::shared_mark_holds(self : ListReads, db : sql::Sql, marks : ViewerM
   match self.made {
     Some(m) => match m.sm_guard {
       Some(g) => physical_equal(m.db, db) && g.is_current(db) && m.read_sig == marks_read_sig(marks, stations)
-      None => true
+      None => {
+        for r in m.rows {
+          if r.3.is_none() && r.2.is_some() { return false }
+        }
+        true
+      }
     }
     None => true
   }
+}
+
+/// Per-station overlay keys currently baked into `ListReads::made` from `changing`.
+struct StationChangingKeys {
+  ids : Map[String, Bool]
+  threads : Map[Int64, Bool]
+  unkeyed : Bool
+}
+
+/// Summary of `changing` rows present when a list body was built.
+struct ListChangingState {
+  has_any : Bool
+  has_restore : Bool
+  by_station : Map[String, StationChangingKeys]
+}
+
+fn ListChangingState::empty() -> ListChangingState {
+  ListChangingState::{ has_any: false, has_restore: false, by_station: Map::new() }
+}
+
+fn build_changing_state(changing_by_station : Map[String, Array[(store::ChangingRow, base_codec::Json)]]) -> ListChangingState {
+  if changing_by_station.length() == 0 { return ListChangingState::empty() }
+  let mut has_restore = false
+  let by_station : Map[String, StationChangingKeys] = Map::new()
+  for station in changing_by_station.keys() {
+    let items = changing_by_station.get(station).unwrap_or([])
+    let ids : Map[String, Bool] = Map::new()
+    let threads : Map[Int64, Bool] = Map::new()
+    let mut unkeyed = false
+    for item in items {
+      let j = item.1
+      if base_codec::json_get(j, "restore") is Some(base_codec::Json::Obj(_)) {
+        has_restore = true
+      }
+      let (_, is_valid) = apply_changing_row(empty_change_overlay(), j)
+      if !is_valid { continue }
+      let (row_ids, row_th) = changing_row_keys(j)
+      for k in row_ids { ids.set(k, true) }
+      match row_th { Some(th) => threads.set(th, true); None => () }
+      if row_ids.length() == 0 && row_th.is_none() { unkeyed = true }
+    }
+    if ids.length() > 0 || threads.length() > 0 || unkeyed {
+      by_station.set(station, StationChangingKeys::{ ids, threads, unkeyed })
+    }
+  }
+  ListChangingState::{ has_any: true, has_restore, by_station }
+}
+
+/// True when `has_changing` cannot be covered by `DbGuard` alone (`restore` rows read `now_ms`/`shared_mark`,
+/// or `changing_state` was not built alongside `has_changing`).
+fn ListReads::changing_blocks_reuse(self : ListReads) -> Bool {
+  self.has_changing && (!self.changing_state.has_any || self.changing_state.has_restore)
+}
+
+fn changing_keys_allow_target(
+  ck : StationChangingKeys,
+  rows : Array[(String, String, Option[Int64], Option[Int], String)],
+  station : String,
+  thread : Option[Int],
+  session : Option[String],
+  resolved_id : Option[String],
+) -> Bool {
+  if ck.unkeyed { return false }
+  match resolved_id {
+    Some(rid) if rid.length() > 0 && ck.ids.contains(rid) => return false
+    _ => ()
+  }
+  match session {
+    Some(s) if s.length() > 0 && ck.ids.contains(s) => return false
+    _ => ()
+  }
+  match thread {
+    Some(t) if ck.threads.contains(t.to_int64()) => return false
+    _ => ()
+  }
+  // Correlate aliases (`id != session`) and `origin.thread` (consulted only when `raw.thread` is `None`).
+  let mut need_thread_proof = thread.is_none() && ck.threads.length() > 0
+  for r in rows {
+    if r.0 != station { continue }
+    let hit_id = match resolved_id { Some(rid) => rid.length() > 0 && r.1 == rid; None => false }
+    let hit_sess = match session { Some(s) => s.length() > 0 && (r.4 == s || r.1 == s); None => false }
+    let hit_th = match (thread, r.2) { (Some(t), Some(rt)) => t.to_int64() == rt; _ => false }
+    if !hit_id && !hit_sess && !hit_th { continue }
+    if ck.ids.contains(r.1) || (r.4.length() > 0 && ck.ids.contains(r.4)) { return false }
+    match r.2 {
+      Some(rt) => {
+        if ck.threads.contains(rt) { return false }
+        need_thread_proof = false
+      }
+      None => if ck.threads.length() > 0 { return false }
+    }
+  }
+  !need_thread_proof
+}
+
+/// Allow `open_holds` to reuse a body with active non-restore `changing` rows only when `made.guard_` is current
+/// and neither the previous nor requested focus row can be affected by a `changing` overlay on its station.
+fn ListReads::changing_allows_open_switch(self : ListReads, db : sql::Sql, pg : GroupPaging, resolved_new_id : Option[String]) -> Bool {
+  if self.changing_blocks_reuse() { return false }
+  let made = match self.made { Some(m) => m; None => return false }
+  if !physical_equal(made.db, db) || !made.guard_.is_current(db) { return false }
+  if self.open_chat_station.length() > 0 {
+    match self.changing_state.by_station.get(self.open_chat_station) {
+      Some(ck) => if !changing_keys_allow_target(ck, made.rows, self.open_chat_station, self.open_chat_thread, self.open_chat_session, None) { return false }
+      None => ()
+    }
+  }
+  if pg.has_open() && pg.open_station.length() > 0 {
+    match self.changing_state.by_station.get(pg.open_station) {
+      Some(ck) => if !changing_keys_allow_target(ck, made.rows, pg.open_station, pg.open_thread, pg.open_session, resolved_new_id) { return false }
+      None => ()
+    }
+  }
+  true
 }
 
 /// The held body of `list`, made again where nothing it was made of moved; `None` where it must be read again.
@@ -175,7 +294,7 @@ fn ListReads::body_again(
   prepare_body : Option[(core_bus::TypedChatsView) -> core_bus::TypedChatsView],
 ) -> Option[core_bus::TypedChatsView] {
   let made = match self.made { Some(m) => m; None => return None }
-  if self.body.is_none() || self.has_pending || self.has_changing || self.had_outbox || !physical_equal(made.db, db) || !made.guard_.is_current(db) || !self.shared_mark_holds(db, marks, stations) {
+  if self.body.is_none() || self.has_pending || self.changing_blocks_reuse() || self.had_outbox || !physical_equal(made.db, db) || !made.guard_.is_current(db) || !self.shared_mark_holds(db, marks, stations) {
     return None
   }
   for st in stations { if !self.counts.contains(st) { return None } }
@@ -430,4 +549,37 @@ fn ListReads::reconcile_moved(
     }
   }
   self.moved = next
+}
+
+// Only the newest ticket for each row is live. Renumber in queue order, before the clock can wrap.
+fn memo_touch(memo : RowsMemo, key : String) -> Unit {
+  if memo.lru_clock >= 1000000000 || memo.lru_keys.length() >= 4 * (memo.rows.length() + 64) {
+    let kept : Array[(String, Int)] = []
+    for i in memo.lru_head..<memo.lru_keys.length() {
+      let (k, g) = memo.lru_keys[i]
+      if memo.lru_gen.get(k) == Some(g) { kept.push((k, kept.length() + 1)) }
+    }
+    for pair in kept { memo.lru_gen.set(pair.0, pair.1) }
+    memo.lru_keys = kept
+    memo.lru_clock = kept.length()
+    memo.lru_head = 0
+  }
+  memo.lru_clock += 1
+  memo.lru_gen.set(key, memo.lru_clock)
+  memo.lru_keys.push((key, memo.lru_clock))
+}
+
+fn memo_put(memo : RowsMemo, key : String, entry : MemoEntry) -> Unit {
+  if !memo.rows.contains(key) { memo.note_memo_key(key) }
+  memo.rows.set(key, entry)
+  memo_touch(memo, key)
+  while memo.rows.length() > memo_max_entries {
+    let (k, g) = memo.lru_keys[memo.lru_head]
+    memo.lru_head += 1
+    if memo.lru_gen.get(k) == Some(g) {
+      memo.rows.remove(k)
+      memo.drop_memo_key(k)
+      memo.lru_gen.remove(k)
+    }
+  }
 }

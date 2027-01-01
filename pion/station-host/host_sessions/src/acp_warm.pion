@@ -249,6 +249,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
       run.absorb(p.warm.config_options)
       return grok_tune(run, p.session)
     }
+    if !run.grok_allow_third_party && !grok_prompt_model_allowed(run, p.warm.current_model) { return Err(GROK_THIRD_PARTY_ERR) }
     // Legacy Grok only accepts best-effort requests and returns no picker state.
     let asks : Array[AcpAsk] = []
     if run.asked != "" && run.asked != p.warm.current_model {
@@ -542,6 +543,10 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
   self.tools = match prop(snap,"tools") {
     Str(t) if t != "" => t
     _ => if same_peers { tools } else { "(elsewhere)" }
+  }
+  // A crash can leave a live session without its model. Reload it before the next prompt.
+  if self.kept.runtime == "grok" && grok_option(self.warm.config_options, "model").is_none() && self.warm.current_model.trim() == "" {
+    self.tools = "(elsewhere)"
   }
   if snap is Obj(_) {
     let turn_busy = prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != ""

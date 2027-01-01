@@ -1,0 +1,75 @@
+// Zero-sleep cancellation tests for `post_cloud_traces_json` with `stop`.
+
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+fn tct_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn tct_setup(w : World, origin : String, tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/pr25-trace-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  tct_check(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  tct_check(station_sys::write_file_atomic(dir + "/mesh/secret.key", test_seed(7)), "secret.key")
+  let cloud_doc = "{\"station\":\"st-test\",\"origin\":\"" + origin + "\",\"provider\":\"stillfail\"}"
+  tct_check(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_doc.to_bytes()), "cloud.json")
+  let _ = w
+  dir
+}
+
+fn tct_cleanup(dir : String) -> Unit {
+  let _ = station_sys::unlink(dir + "/mesh/secret.key")
+  let _ = station_sys::unlink(dir + "/mesh/cloud.json")
+  let _ = station_sys::rmdir(dir + "/mesh")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "post_cloud_traces_json returns Ok(()) immediately when already cancelled" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  tct_check(lfd >= 0, "tcp_listen")
+  let port = tcp_local_port(w, lfd)
+  let dir = tct_setup(w, "http://127.0.0.1:" + port.to_string(), "precancel")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let t0 = clock_monotonic_us()
+  let res = post_cloud_traces_json(dir, "[{\"name\":\"GET /health\"}]", "0.1.0", 1_700_000_000_000L, stop=Some((w, stop)))
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  let _ = tcp_close(w, lfd)
+  tct_cleanup(dir)
+  tct_check(res is Ok(()), "expected Ok(()) when already cancelled")
+  tct_check(elapsed_ms < 1500L, "pre-cancelled returned too slowly: " + elapsed_ms.to_string() + "ms")
+}
+
+test "post_cloud_traces_json aborts in-flight HTTP POST on cancel without waiting for timeout" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  tct_check(lfd >= 0, "tcp_listen")
+  let port = tcp_local_port(w, lfd)
+  let dir = tct_setup(w, "http://127.0.0.1:" + port.to_string(), "inflight")
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Unit] = Channel::new(1)
+  let mut res : Result[Unit, String] = Err("not run")
+  let mut elapsed_ms = -1L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Accept the request connection, never reply, and cancel `stop` immediately.
+      let fd = tcp_accept(w, lfd)
+      host_runtime::cancel(stop)
+      let _ = done.recv()
+      if fd >= 0 { let _ = tcp_close(w, fd) }
+    })
+    let t0 = clock_monotonic_us()
+    res = post_cloud_traces_json(dir, "[{\"name\":\"GET /health\"}]", "0.1.0", 1_700_000_000_000L, stop=Some((w, stop)))
+    elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    let _ = done.send(())
+  })
+  let _ = tcp_close(w, lfd)
+  tct_cleanup(dir)
+  match res {
+    Ok(()) => ()
+    Err(e) => panic("expected Ok(()) when cancelled in flight, got Err: " + e)
+  }
+  tct_check(elapsed_ms < 1500L, "in-flight cancel waited too long (timeout is 5000ms): " + elapsed_ms.to_string() + "ms")
+}

@@ -37,6 +37,30 @@ pub fn Db::attach_brief(path : String, wait_ms : Int = 250, on_taken~ : () -> Un
   Ok(db)
 }
 
+fn Db::brief_handoff_now(self : Db) -> Bool {
+  !self.closed && !self.raw_handle_exposed && !self.query_only && !self.conn_has_temp &&
+  !self.armed && !self.strict_armed && !self.sticky && self.iter_depth == 0 && !self.stop_said() &&
+  self.raw.autocommit() && (self.stop_word is None || self.raw.stop_off()) &&
+  !self.isolated_shared_writes && self.opened_file_key is Some(_)
+}
+
+/// Closes a clean connection into the `BRIEF` handoff pool even if `set_no_ckpt_on_close` or
+/// `set_busy_timeout_ms` cleared `self.brief`, so the next `Db::attach` reuses its parsed schema.
+/// Falls back to a normal `close()` when any safety invariant fails or pooling is refused.
+pub fn Db::close_to_brief(self : Db) -> Unit {
+  if self.closed { return }
+  if !self.brief_handoff_now() || BRIEF_OFF.load() != 0 || NO_CKPT_ON_CLOSE_ALL.load() != 0 {
+    self.close()
+    return
+  }
+  let was_no_ckpt = self.no_ckpt_on_close
+  if was_no_ckpt && !self.raw.set_no_ckpt_on_close(false) {
+    self.close()
+    return
+  }
+  self.close_inner(true, was_no_ckpt)
+}
+
 fn Db::brief_now(self : Db) -> Bool {
   self.brief && !self.raw_handle_exposed && !self.query_only && !self.conn_has_temp &&
   !self.armed && !self.strict_armed && !self.sticky && self.iter_depth == 0 && !self.stop_said() &&
@@ -68,15 +92,17 @@ fn take_brief(path : String, wait_ms : Int) -> Option[(sqlite_ffi::Db, String)] 
 
 // Closes a connection let go of, held by nobody. Closed even where the taking over failed: the thread is its holder by
 // then, or its handle is a stale one, which the close refuses as it does any.
-fn close_let_go(raw : sqlite_ffi::Db, key : String) -> Unit {
+fn close_let_go(raw : sqlite_ffi::Db, key : String, no_ckpt_on_close~ : Bool = false) -> Unit {
   let _ = raw.take_over(0)
-  let lost_dms = file_open_conns_begin_close(key, no_ckpt_on_close=NO_CKPT_ON_CLOSE_ALL.load() != 0)
+  let skip_ckpt = no_ckpt_on_close || NO_CKPT_ON_CLOSE_ALL.load() != 0
+  if no_ckpt_on_close { let _ = raw.set_no_ckpt_on_close(true) }
+  let lost_dms = file_open_conns_begin_close(key, no_ckpt_on_close=skip_ckpt)
   let _ = raw.close()
   file_open_conns_end_close(key, lost_dms)
 }
 
 // `raw`, idle and its statements let go, kept, or closed where there are enough: false where its closer is to close it.
-fn keep_brief(raw : sqlite_ffi::Db, key : Option[String], path : String, norm_path : String) -> Bool {
+fn keep_brief(raw : sqlite_ffi::Db, key : Option[String], path : String, norm_path : String, no_ckpt_on_close~ : Bool = false) -> Bool {
   let k = match key { Some(k) => k; None => return false }
   // (its file replaced since it was opened: no later job asks for it)
   if BRIEF_OFF.load() != 0 || file_stamp_key_for_path(path) != key { return false }
@@ -93,7 +119,7 @@ fn keep_brief(raw : sqlite_ffi::Db, key : Option[String], path : String, norm_pa
     (true, old)
   })
   for item in old { close_let_go(item.0, item.1) }
-  if !kept_now { close_let_go(next, owned_key) }
+  if !kept_now { close_let_go(next, owned_key, no_ckpt_on_close=no_ckpt_on_close) }
   true
 }
 

@@ -150,7 +150,7 @@ test "personal_arc folders' rows read again where a write within a folder is not
   let _ = carry_check(core, shell, 20, 1, false, "no counts")
   // (counts of a narrower read: neither its thread nor its session said)
   let narrow = views::ListCountRow::{
-    ord: 0.0, pinned_at: None, project: None, thread: None, session: None, unread: false, mine: false, hidden: false,
+    ord: 0.0, pinned_at: None, project: None, thread: None, session: None, unread: false, unread_null: false, mine: false, hidden: false,
     led: false, watched: false, run: false, group_run: false, waiting: false, old_tags: None, ask: false, done: false,
     alert: false, active: false, latest: 0L,
   }

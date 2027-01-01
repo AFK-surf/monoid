@@ -803,5 +803,92 @@ test "w35l_legacy_compat: retired chat_listed lock-free and query_only=0 chat_ru
   db_up.close()
   ps_up.close()
 
+  // (d) Uppercase legal equivalent `CHAT_LISTED_ID` (`WHERE archived=0`, compact spacing) on non-empty DB:
+  //     reopen recognizes it as current with 0 DDL, 0 dirty pages, unchanged `schema_version`, and no queued rebuild.
+  let up_id_path = dir + "/acct-upper-listed-id-ok.db"
+  let (up_id_mixed, _) = match w35l_build_corpus(up_id_path, 300, 3) { Ok(p) => p; Err(e) => panic(e) }
+  let ps_uid_seed = match PhysSql::open(up_id_path) { Ok(p) => p; Err(e) => panic(e) }
+  let _ = match ps_uid_seed.run_sql("DROP INDEX chat_listed_id", []) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = match ps_uid_seed.run_sql("CREATE INDEX \"CHAT_LISTED_ID\" ON chat(station,id,session,ord) WHERE archived=0", []) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = match ps_uid_seed.checkpoint_truncate() { Ok(_) => (); Err(e) => panic(e) }
+  let sv_uid_before = match ps_uid_seed.all_sql("PRAGMA schema_version", []) {
+    Ok(rs) if rs.length() == 1 => match rs[0] {
+      base_codec::Json::Arr(cols) => sql::col_int(cols, 0)
+      _ => panic("sv uid row shape")
+    }
+    Ok(_) => panic("sv uid rows count")
+    Err(e) => panic("sv uid query failed: " + e)
+  }
+  ps_uid_seed.close()
+  let (ps_uid, rt_uid, db_uid, ran_uid, _) = match w35l_open_existing(up_id_path) { Ok(x) => x; Err(e) => panic("upper CHAT_LISTED_ID ok reopen: " + e) }
+  w35l_must(!db_uid.indexes_later.contains("chat_listed_id"), "uppercase legal CHAT_LISTED_ID must not defer rebuild")
+  w35l_must(w35l_count_sql(ran_uid, "CREATE INDEX") == 0 && w35l_count_sql(ran_uid, "DROP INDEX") == 0 && ps_uid.dirty_pages() == 0L, "uppercase legal CHAT_LISTED_ID open ran 0 DDL/dirty")
+  w35l_must(w35l_int(db_uid, "PRAGMA schema_version") == sv_uid_before, "uppercase legal CHAT_LISTED_ID keeps schema_version unchanged")
+  let core_uid = sync::ClientCore::new("ws", "ws/s0", rt_uid, db_uid, noop_transport(), fn() -> Unit {})
+  let _ = core_uid.set_db_account_sub("u-w35l-uid-ok")
+  core_uid.maint_open()
+  w35l_must(!core_uid.maint_has(store::maint_chat_index_task("chat_listed_id")), "uppercase legal CHAT_LISTED_ID does not queue rebuild")
+  match store::chat_listed_active_matches(db_uid, up_id_mixed) {
+    sql::SqlResult::Ok(a) => w35l_must(a.length() == 32, "uppercase legal CHAT_LISTED_ID matches returned 32")
+    sql::SqlResult::Err(e) => panic("uppercase legal CHAT_LISTED_ID matches err: " + e.to_string())
+  }
+  match store::chat_opened_summary_active(db_uid, up_id_mixed) {
+    sql::SqlResult::Ok(m) => w35l_must(m.length() == 32, "uppercase legal CHAT_LISTED_ID summary returned 32")
+    sql::SqlResult::Err(e) => panic("uppercase legal CHAT_LISTED_ID summary err: " + e.to_string())
+  }
+  core_uid.stop()
+  db_uid.close()
+  ps_uid.close()
+
+  // (e) Anomalous uppercase `CHAT_LISTED_ID` with `WHERE archived=1` on non-empty DB:
+  //     open defers rebuild lock-free (0 DDL / 0 dirty), falls back to `chat_named_id` so summary/matches never fail,
+  //     and background `maint_chat_index` atomically replaces it with canonical `WHERE archived = 0`.
+  let bad_id_path = dir + "/acct-upper-listed-id-bad.db"
+  let (bad_id_mixed, _) = match w35l_build_corpus(bad_id_path, 300, 3) { Ok(p) => p; Err(e) => panic(e) }
+  let ps_bid_seed = match PhysSql::open(bad_id_path) { Ok(p) => p; Err(e) => panic(e) }
+  let _ = match ps_bid_seed.run_sql("DROP INDEX chat_listed_id", []) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = match ps_bid_seed.run_sql("CREATE INDEX \"CHAT_LISTED_ID\" ON chat(station,id,session,ord) WHERE archived=1", []) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = match ps_bid_seed.checkpoint_truncate() { Ok(_) => (); Err(e) => panic(e) }
+  let sv_bid_before = match ps_bid_seed.all_sql("PRAGMA schema_version", []) {
+    Ok(rs) if rs.length() == 1 => match rs[0] {
+      base_codec::Json::Arr(cols) => sql::col_int(cols, 0)
+      _ => panic("sv bid row shape")
+    }
+    Ok(_) => panic("sv bid rows count")
+    Err(e) => panic("sv bid query failed: " + e)
+  }
+  ps_bid_seed.close()
+  let (ps_bid, _, db_bid, ran_bid, _) = match w35l_open_existing(bad_id_path) { Ok(x) => x; Err(e) => panic("bad CHAT_LISTED_ID reopen: " + e) }
+  w35l_must(db_bid.indexes_later.contains("chat_listed_id"), "anomalous CHAT_LISTED_ID WHERE archived=1 must defer rebuild")
+  w35l_must(w35l_count_sql(ran_bid, "BEGIN IMMEDIATE") == 0 && w35l_count_sql(ran_bid, "CREATE INDEX") == 0 && w35l_count_sql(ran_bid, "DROP INDEX") == 0 && ps_bid.dirty_pages() == 0L, "anomalous CHAT_LISTED_ID open ran 0 DDL/dirty")
+  w35l_must(w35l_int(db_bid, "PRAGMA schema_version") == sv_bid_before, "anomalous CHAT_LISTED_ID open keeps schema_version unchanged")
+  match store::chat_listed_active_matches(db_bid, bad_id_mixed) {
+    sql::SqlResult::Ok(a) => w35l_must(a.length() == 32, "anomalous CHAT_LISTED_ID fallback matches returned 32")
+    sql::SqlResult::Err(e) => panic("anomalous CHAT_LISTED_ID fallback matches err: " + e.to_string())
+  }
+  match store::chat_opened_summary_active(db_bid, bad_id_mixed) {
+    sql::SqlResult::Ok(m) => w35l_must(m.length() == 32, "anomalous CHAT_LISTED_ID fallback summary returned 32")
+    sql::SqlResult::Err(e) => panic("anomalous CHAT_LISTED_ID fallback summary err: " + e.to_string())
+  }
+  w35l_must(store::maint_chat_index(db_bid, None, "chat_listed_id") is store::MaintStepped::More(false), "maint_chat_index rebuilds anomalous CHAT_LISTED_ID")
+  w35l_must(!db_bid.indexes_later.contains("chat_listed_id"), "rebuilt chat_listed_id cleared from indexes_later")
+  w35l_must(w35l_int(db_bid, "PRAGMA schema_version") > sv_bid_before, "rebuilt chat_listed_id advances schema_version")
+  let rebuilt_ddl = match db_bid.all("SELECT sql FROM main.sqlite_master WHERE type = 'index' AND name = 'chat_listed_id'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    sql::SqlResult::Ok(rs) => panic("expected 1 rebuilt chat_listed_id row, got " + rs.length().to_string())
+    sql::SqlResult::Err(e) => panic("rebuilt chat_listed_id query err: " + e.to_string())
+  }
+  w35l_must(rebuilt_ddl.contains("WHERE archived = 0"), "rebuilt chat_listed_id has canonical WHERE archived = 0: " + rebuilt_ddl)
+  match store::chat_listed_active_matches(db_bid, bad_id_mixed) {
+    sql::SqlResult::Ok(a) => w35l_must(a.length() == 32, "rebuilt chat_listed_id matches returned 32")
+    sql::SqlResult::Err(e) => panic("rebuilt chat_listed_id matches err: " + e.to_string())
+  }
+  match store::chat_opened_summary_active(db_bid, bad_id_mixed) {
+    sql::SqlResult::Ok(m) => w35l_must(m.length() == 32, "rebuilt chat_listed_id summary returned 32")
+    sql::SqlResult::Err(e) => panic("rebuilt chat_listed_id summary err: " + e.to_string())
+  }
+  db_bid.close()
+  ps_bid.close()
+
   phys_test_gone(dir)
 }

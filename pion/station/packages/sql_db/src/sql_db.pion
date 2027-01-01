@@ -1352,8 +1352,11 @@ pub fn Db::with_tracked_wal_truncate[T](self : Db, body : () -> T) -> T {
 }
 
 /// Open an existing SQLite database (no OPEN_CREATE; missing file returns raw SQLite errstr).
+/// Takes over an idle parked `BRIEF` connection for the same file when one is available, leaving
+/// `db.brief = false` so long-lived callers may freely change connection pragmas and close normally.
 pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  open_db(path, 0, wait_ms)
+  let kept = if BRIEF_N.load() > 0 { take_brief(path, wait_ms) } else { None }
+  open_db(path, 0, wait_ms, kept=kept)
 }
 
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
@@ -1765,7 +1768,10 @@ pub fn Db::close(self : Db) -> Unit {
   if self.closed {
     return
   }
-  let brief = self.brief_now()
+  self.close_inner(self.brief_now(), false)
+}
+
+fn Db::close_inner(self : Db, brief : Bool, restore_no_ckpt : Bool) -> Unit {
   self.closed = true
   self.query_only = false
   self.tx_notes_pending.clear()
@@ -1776,14 +1782,17 @@ pub fn Db::close(self : Db) -> Unit {
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
-  let parked = brief && keep_brief(self.raw, self.opened_file_key, self.path, self.norm_path)
+  let parked = brief && keep_brief(self.raw, self.opened_file_key, self.path, self.norm_path, no_ckpt_on_close=restore_no_ckpt)
   let closing_key = if !parked { self.opened_file_key } else { None }
   let stop_no_ckpt = self.stop_said()
   let lost_dms = match closing_key {
     Some(key) => file_open_conns_begin_close(key, no_ckpt_on_close=self.no_ckpt_on_close || stop_no_ckpt || self.raw_handle_exposed || NO_CKPT_ON_CLOSE_ALL.load() != 0)
     None => false
   }
-  if !parked { let _ = self.raw.close() }
+  if !parked {
+    if restore_no_ckpt { let _ = self.raw.set_no_ckpt_on_close(true) }
+    let _ = self.raw.close()
+  }
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
   self.pending_opened_view_all_opened = false

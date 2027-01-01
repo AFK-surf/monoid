@@ -161,6 +161,13 @@ fn image_update_prefix(path : String, home : String, kind : String, found : Foun
   None
 }
 
+// Called after win_shim_update has handled winget, adjacent vp.exe and npm shims.
+fn grok_is_standalone(found : Found, real : String, os : String) -> Bool {
+  let path = if os == "win32" { station_common::ascii_lower(real) } else { real }
+  if os == "win32" && (station_common::ascii_lower(found.on_path).ends_with(".cmd") || basename_of(path) == "vp.exe") { return false }
+  basename_of(path) != "vp" && !path.contains("/node_modules/") && !real.contains("/Caskroom/") && !real.contains("/Cellar/")
+}
+
 /// `howToUpdateSoon` (POSIX and Windows shim dispatch).
 fn how_to_update_for_os(path : String, local_app_data : String, kind : String, found : Found, os : String, data : String = "", serverless_home : String = "") -> Plan {
   let real = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
@@ -177,6 +184,7 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install_for_os(os) } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
   match win_shim_update(path, local_app_data, found, kind_package(kind), name, os, data=data) { Some(p) => return p; None => () }
+  if kind == "grok" && grok_is_standalone(found, real, os) { return how(found.on_path, ["update"]) }
   if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
   if basename_of(real) == "vp" {
     return match vp_of(path, found) { Some(vp) => how(vp, ["install", "-g", kind_package(kind) + "@latest"]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
@@ -380,6 +388,32 @@ fn codex_missing_host(w : World, stop : host_runtime::CancelToken, found : Found
   })
 }
 
+fn grok_update_version(reply : base_codec::Json) -> Option[String] {
+  let latest = station_common::json_str_field(reply, "latest").unwrap_or("").trim()
+  if latest != "" { return Some(latest) }
+  if station_common::json_bool_field(reply, "update_available") == Some(false) {
+    let current = station_common::json_str_field(reply, "current").unwrap_or("").trim()
+    if current != "" { return Some(current) }
+  }
+  None
+}
+
+// A standalone installation tracks its own channel, which can be ahead of npm.
+fn latest_grok(w : World, stop : host_runtime::CancelToken, program : String, path : String) -> Result[Option[String], String] {
+  let plan = How::{ program, args: ["update", "--check", "--json"].to_imm(), node: None, no_update: None }
+  let (ok, out, _) = run_lines(w, stop, plan, path, [("GROK_DISABLE_AUTOUPDATER", "1")], 20000L, fn(_ : String) -> Unit { () }, scrub=station_drivers::grok_scrubbed())
+  if ok {
+    // run_lines combines diagnostics and stdout. Prefer the whole document, including pretty-printed JSON.
+    match base_codec::json_parse(out) {
+      Ok(reply) => if let Some(v) = grok_update_version(reply) { return Ok(Some(v)) }
+      Err(_) => { for line in out.split("\n") {
+        if base_codec::json_parse(line) is Ok(reply) && grok_update_version(reply) is Some(v) { return Ok(Some(v)) }
+      } }
+    }
+  }
+  Err("grok update --check did not report a version")
+}
+
 /// `readRuntime` (`readSdk` for Cursor's and Copilot's SDKs).
 fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, data : String, app : String, kind : String) -> Seen {
   let path = path_with_own_nodes(logins.command_path(w, kind_command(kind)), data)
@@ -415,8 +449,8 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   match found {
     Some(f) => {
       let ver_how = How::{ program: f.on_path, args: ["--version"].to_imm(), node: None, no_update: None }
-      let asked = if kind == "fx" { station_drivers::fx_probe_env() } else if kind == "vibe" { station_drivers::vibe_probe_env() } else { [] } // (fx/vibe never upgrading themselves)
-      let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, asked, 20000L, fn(_line : String) -> Unit { () })
+      let asked = if kind == "grok" { [("GROK_DISABLE_AUTOUPDATER", "1")] } else if kind == "fx" { station_drivers::fx_probe_env() } else if kind == "vibe" { station_drivers::vibe_probe_env() } else { [] } // (fx/vibe never upgrading themselves)
+      let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, asked, 20000L, fn(_line : String) -> Unit { () }, scrub=if kind == "grok" { station_drivers::grok_scrubbed() } else { [] })
       if ver_ok { version = host_upkeep::version_in(ver_out) }
       removal = Some(how_to_uninstall(w, path, kind, f))
       if kind == "codex" && version is Some(_) {
@@ -433,7 +467,20 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   if kind == "hermes" {
     return Seen::{ installed: found is Some(_), version: version, latest: None, latest_unread: false, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, unusable: false, note: Some(said("station.updates.hermesExternal", [])) }
   }
-  let latest = if kind == "agy" {
+  let (how, note) = match missing_host {
+    Some(helper) => codex_missing_said(helper, repairable)
+    None => {
+      let plan = match found { Some(f) => how_to_update(w, path, kind, f, data=data); None => how_to_install(path, own, kind) }
+      (plan_how(plan), plan_why(plan))
+    }
+  }
+  let latest = if kind == "grok" {
+    // Probe the installed channel only when this exact executable would update itself.
+    match (found, how) {
+      (Some(f), Some(plan)) if plan.program == f.on_path && plan.args.to_array() == ["update"] => latest_grok(w, stop, f.on_path, path)
+      _ => latest_of(w, stop, kind)
+    }
+  } else if kind == "agy" {
     host_connects::latest_agy(w, stop, agy_host_build(), None)
   } else if kind == "fx" {
     // (its latest asked only of one installed: an update is what it is for)
@@ -444,13 +491,6 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
     latest_of(w, stop, kind)
   } else {
     Ok(None)
-  }
-  let (how, note) = match missing_host {
-    Some(helper) => codex_missing_said(helper, repairable)
-    None => {
-      let plan = match found { Some(f) => how_to_update(w, path, kind, f, data=data); None => how_to_install(path, own, kind) }
-      (plan_how(plan), plan_why(plan))
-    }
   }
   Seen::{ installed: found is Some(_), version: version, latest: latest.unwrap_or(None), latest_unread: latest is Err(_), how: how, uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: missing_host is Some(_), note: note }
 }
@@ -562,10 +602,11 @@ fn run_runtime_body(w : World, loose : Scope, data : String, app : String, door 
       None => ()
     }
   }
-  let (ok, said_text, code) = run_lines(w, task_stop, plan, path, [], RUNTIME_LIMIT_MS, on_line)
+  let scrub = if kind == "grok" { station_drivers::grok_scrubbed() } else { [] }
+  let (ok, said_text, code) = run_lines(w, task_stop, plan, path, [], RUNTIME_LIMIT_MS, on_line, scrub~)
   // (an index npm cached before the version fetched: read again)
   let (ok, said_text, code) = match fetched {
-    Some(v) if !ok && !host_runtime::cancelled(task_stop) && no_such_version(said_text) => run_lines(w, task_stop, pin_npm_version(asked, kind_package(kind), v, true), path, [], RUNTIME_LIMIT_MS, on_line)
+    Some(v) if !ok && !host_runtime::cancelled(task_stop) && no_such_version(said_text) => run_lines(w, task_stop, pin_npm_version(asked, kind_package(kind), v, true), path, [], RUNTIME_LIMIT_MS, on_line, scrub~)
     _ => (ok, said_text, code)
   }
   host_runtime::cancel(watch_stop)
@@ -693,10 +734,10 @@ fn run_codex_repair_body(w : World, loose : Scope, data : String, app : String, 
 /// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),
 /// what it said line by line (both streams), its exit (-1 a signal/stop, -2 timed out).
 /// (`extra` set in the program's environment beside its PATH)
-fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
+fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit, scrub~ : Array[String] = []) -> (Bool, String, Int) {
   let os = station_sys::os_name()
   let cwd = run_lines_cwd(os, main_env_get(w, "TMPDIR"), main_env_get(w, "TEMP"), main_env_get(w, "TMP"), station_sys::tmpdir())
-  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd }
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd, env_unset: scrub }
   for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))
   let argv = [plan.program]

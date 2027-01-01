@@ -48,6 +48,7 @@ fn OoStation::begins(self : OoStation, turn : String) -> String {
 // Station, runner and agent all went in turn `turn` of `p`: the next station, to where its file was read.
 fn OoStation::cut(self : OoStation, w : World, turn : String) -> OoStation {
   self.engine.close()
+  self.release_owner()
   let next = oo_open(w, self.name, self.data, self.db)
   let log = fn(why : String) -> Unit { panic(why) }
   debug_assert(end_cut_off_in_db(self.db, "p", turn, 3000L) is Ok(true))
@@ -75,8 +76,11 @@ test "opener_owed: one read by a turn still under way is not said again as the s
   let _ = a.begins("p1")
   let b = a.again(w)
   debug_assert(b.heard("p").length() == 0 && b.owes() == "c:t1:all_done", "its turn goes on: " + b.heard("p").join("|"))
-  b.owner.active.set("p", r2_make_run("cc", "p1", ["cc"]))
+  if b.owner.active.get("p") is Some(prev) { prev.input.release(w) }
+  let run = r2_make_run("cc", "p1", ["cc"])
+  b.owner.active.set("p", run)
   let _ = actor_handle_ended_with(None, None, b.engine, b.db, b.owner, "p", "p1", None, b.data, 61000L, 10000L)
+  if (match b.owner.active.get("p") { Some(cur) => cur.turn != "p1"; None => true }) { run.input.release(w) }
   debug_assert(b.owes() == "", "read: " + b.owes())
   let c = b.again(w)
   debug_assert(c.heard("p").length() == 0, "nor after")
@@ -275,7 +279,11 @@ fn OoStation::steered(self : OoStation, w : World) -> String {
 // Turn `turn` of `p` is over: `error` how it failed, `stopped` by a person.
 fn OoStation::turn_over(self : OoStation, turn~ : String = "p1", w~ : Option[World] = None, error~ : Option[String] = None, kind~ : TurnFailKind = TurnFailKind::Other, stopped~ : Bool = false) -> Unit {
   if stopped { self.owner.stopping.set("p", turn) }
+  let prev = self.owner.active.get("p")
   let _ = actor_handle_ended_with(w, None, self.engine, self.db, self.owner, "p", turn, error, self.data, 61000L, 10000L, fail_kind=kind)
+  if prev is Some(r) && r.turn == turn && (match self.owner.active.get("p") { Some(cur) => cur.turn != turn; None => true }) {
+    r.input.release(self.w)
+  }
   // (the store's end of it is the engine's)
   jno_must_run(self.db, "UPDATE turns SET ended_at=COALESCE(ended_at,61000),detail=COALESCE(detail,?2) WHERE id=?1", [base_codec::json_str(turn), match error { Some(e) => base_codec::json_str(failure_detail(kind, e)); None => base_codec::json_null() }])
   owed_look(self.remote, self.db, self.owner)
@@ -380,6 +388,7 @@ test "opener_owed: one unread is said again though its reader spoke since, its s
       let b = oo_station(w, "st-b")
       b.chat("p")
       b.opened("st-a", "c", "", "p")
+      if a.owner.active.get("p") is Some(prev) { prev.input.release(w) }
       let _ = a.owner.active.remove("p")
       a.engine.end_or_owe("p", "p1", "aborted", base_codec::json_str("other: handed_off"), 3000L)
       a.went("p", "st-b")

@@ -554,6 +554,13 @@ fn run_interactive_poll(
   }
 }
 
+fn move_login_home(home : String, dest : String) -> Result[Unit, (String, String)] {
+  match station_sys::rename_dir_waiting_err(home, dest) {
+    Ok(_) => Ok(())
+    Err(e) => Err(("station.login.homeFailed", "cannot move login home: " + e))
+  }
+}
+
 // Off-actor worker step 3: fetch account metadata (`whoIs` / `mintCursorKey`), then atomically under `gate`
 // persist credentials (0600), move fresh home, and update `config.json` — zero disk/config work on the sessions actor.
 fn run_interactive_finish_and_settle_with(
@@ -628,9 +635,7 @@ fn run_interactive_finish_and_settle_with(
       if fresh {
         let profile_id = unique_profile_id_local(data, "opencode-go")
         let dest = data + "/homes/" + profile_id
-        if !station_sys::rename(home, dest) {
-          return Err(("station.login.homeFailed", "cannot move login home"))
-        }
+        move_login_home(home, dest)?
         let display_name = match email { Some(e) => e; None => "OpenCode Go" }
         let made = base_codec::json_obj([
           ("id", base_codec::json_str(profile_id)),
@@ -666,9 +671,7 @@ fn run_interactive_finish_and_settle_with(
       if fresh {
         let profile_id = unique_profile_id_local(data, prov_id)
         let dest = data + "/homes/" + profile_id
-        if !station_sys::rename(home, dest) {
-          return Err(("station.login.homeFailed", "cannot move login home"))
-        }
+        move_login_home(home, dest)?
         let made = base_codec::json_obj([
           ("id", base_codec::json_str(profile_id)),
           ("name", base_codec::json_str("Kimi Code")),
@@ -702,9 +705,7 @@ fn run_interactive_finish_and_settle_with(
         let slug = slugify_profile_id("copilot-subscription", 40)
         let profile_id = unique_profile_id_local(data, if slug == "" { "copilot" } else { slug })
         let dest = data + "/homes/" + profile_id
-        if !station_sys::rename(home, dest) {
-          return Err(("station.login.homeFailed", "cannot move login home"))
-        }
+        move_login_home(home, dest)?
         let made = base_codec::json_obj([
           ("id", base_codec::json_str(profile_id)),
           ("name", base_codec::json_str("copilot")),
@@ -738,9 +739,7 @@ fn run_interactive_finish_and_settle_with(
         let slug = slugify_profile_id(base_raw, 40)
         let profile_id = unique_profile_id_local(data, if slug == "" { "cursor" } else { slug })
         let dest = data + "/homes/" + profile_id
-        if !station_sys::rename(home, dest) {
-          return Err(("station.login.homeFailed", "cannot move login home"))
-        }
+        move_login_home(home, dest)?
         let display_name = match email {
           Some(e) => e
           None => interactive_tr(words, "station.profile.cursorSubscription", [])
@@ -775,9 +774,7 @@ fn run_interactive_finish_and_settle_with(
         let slug = slugify_profile_id(auth.email.unwrap_or("colab"), 40)
         let profile_id = unique_profile_id_local(data, if slug == "" { "colab" } else { slug })
         let dest = data + "/homes/" + profile_id
-        if !station_sys::rename(home, dest) {
-          return Err(("station.login.homeFailed", "cannot move login home"))
-        }
+        move_login_home(home, dest)?
         let display_name = match auth.email { Some(e) if e != "" => e; _ => "Google Colab" }
         let made = base_codec::json_obj([
           ("id", base_codec::json_str(profile_id)),

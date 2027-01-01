@@ -1,0 +1,13 @@
+import "codec"
+import "settings"
+
+test "grok: account preferences offer the switch only on its own subscription" {
+  let key = "thirdPartyModels"
+  let p = Some(settings::obj([(key, codec::Json::False)]))
+  if !pb_has_prefs(p) || !(pb_preference(p, key, codec::Json::True) is Put(_)) { panic("switch") }
+  if pb_preference(p, key, codec::Json::False) != ProfileChange::Same { panic("unchanged") }
+  let copy = Some(settings::obj([(key, codec::Json::False), ("share", settings::obj([("role", settings::str("user"))]))]))
+  for other in [None, copy] {
+    if pb_preference(other, key, codec::Json::True) != ProfileChange::Unsupported { panic("unsupported") }
+  }
+}

@@ -542,6 +542,79 @@ test "w35_job_sse_wal_perf_and_invalidation" {
   w35g_must(store::job_row_read(db, st, stale_id) is sql::SqlResult::Ok(None), "0-row UPDATE must not cache phantom row (hot)")
   w35g_must(w35g_job_cold_read(db, st, stale_id).is_none(), "0-row UPDATE must not cache phantom row (cold)")
 
+  // (5k-2) Stale `held` (`open=true, session=Some("k0"), ord=1.0, chat=None`) must NOT overwrite or mis-cache
+  // rows whose `open`, `session`, `ord`, `chat`, or `open=1.5` changed in SQLite on either `sql_job_open_text` or `sql_job_open_put`.
+  let sg_id = "stale-state-1"
+  let sg_v1 = "{\"id\":\"stale-state-1\",\"v\":1}"
+  let sg_v2 = "{\"id\":\"stale-state-1\",\"v\":2}"
+  let sg_seed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, sg_id, Some("k0"), true, 1.0, None, sg_v1, None)
+  })
+  w35g_must(sg_seed is sql::SqlResult::Ok(_), "sg seed ok")
+  let sg_held = match store::job_row_read(db, st, sg_id) { sql::SqlResult::Ok(v) => v; _ => None }
+  w35g_must(sg_held.is_some(), "sg_held seeded")
+  let sg_check = fn(tag : String, want_open : Bool, want_sess : Option[String], want_ord : Double, want_chat : Option[String]) -> Unit {
+    let hot = match store::job_row_read(db, st, sg_id) { sql::SqlResult::Ok(Some(h)) => h; _ => panic(tag + " hot missing") }
+    let cold = match w35g_job_cold_read(db, st, sg_id) { Some(h) => h; None => panic(tag + " cold missing") }
+    w35g_must(hot.open == want_open && cold.open == want_open, tag + " open mismatch")
+    w35g_must(hot.session == want_sess && cold.session == want_sess, tag + " session mismatch")
+    w35g_must(hot.chat == want_chat && cold.chat == want_chat, tag + " chat mismatch")
+    w35g_must(hot.ord == want_ord && cold.ord == want_ord, tag + " ord mismatch")
+    w35g_must(hot.json == sg_v1 && cold.json == sg_v1, tag + " json overwritten")
+  }
+  let sg_assert_untouched = fn(tag : String, want_open : Bool, want_sess : Option[String], want_chat : Option[String]) -> Unit {
+    let r_text = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::job_put_in_burst(b, st, sg_id, Some("k0"), true, 1.0, None, sg_v2, sg_held)
+    })
+    w35g_must(r_text is sql::SqlResult::Ok(_), tag + " text in_tx ok")
+    sg_check(tag + "_after_text", want_open, want_sess, 1.0, want_chat)
+    let r_put = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::job_put_in_burst(b, st, sg_id, Some("k0"), true, 2.0, Some("c-new"), sg_v2, sg_held)
+    })
+    w35g_must(r_put is sql::SqlResult::Ok(_), tag + " put in_tx ok")
+    sg_check(tag + "_after_put", want_open, want_sess, 1.0, want_chat)
+  }
+  w35g_run_one(db, "UPDATE job SET open = 0 WHERE station = ? AND id = 'stale-state-1'", [base_codec::json_str(st)], "sg close")
+  sg_assert_untouched("stale_closed", false, Some("k0"), None)
+  w35g_run_one(db, "UPDATE job SET open = 1, session = 'k1' WHERE station = ? AND id = 'stale-state-1'", [base_codec::json_str(st)], "sg move session")
+  sg_assert_untouched("stale_session", true, Some("k1"), None)
+  w35g_run_one(db, "UPDATE job SET open = 1.5, session = 'k0' WHERE station = ? AND id = 'stale-state-1'", [base_codec::json_str(st)], "sg open=1.5")
+  sg_assert_untouched("stale_open_1_5", false, Some("k0"), None)
+  w35g_run_one(db, "UPDATE job SET open = 1, session = 'k0', ord = 1.5, chat = NULL WHERE station = ? AND id = 'stale-state-1'", [base_codec::json_str(st)], "sg ord=1.5")
+  let r_ord_text = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, sg_id, Some("k0"), true, 1.0, None, sg_v2, sg_held)
+  })
+  w35g_must(r_ord_text is sql::SqlResult::Ok(_), "stale_ord text in_tx ok")
+  sg_check("stale_ord_after_text", true, Some("k0"), 1.5, None)
+  w35g_run_one(db, "UPDATE job SET open = 1, session = 'k0', ord = 1.0, chat = 'c-ext' WHERE station = ? AND id = 'stale-state-1'", [base_codec::json_str(st)], "sg set chat")
+  let r_chat_text = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, sg_id, Some("k0"), true, 1.0, None, sg_v2, sg_held)
+  })
+  w35g_must(r_chat_text is sql::SqlResult::Ok(_), "stale_chat text in_tx ok")
+  sg_check("stale_chat_after_text", true, Some("k0"), 1.0, Some("c-ext"))
+  // Positive NULL-session open row still matches `session IS NULL` on both text and put paths.
+  let ns_id = "null-sess-open-1"
+  let r_ns1 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, ns_id, None, true, 1.0, None, "{\"id\":\"ns\",\"v\":1}", None)
+  })
+  w35g_must(r_ns1 is sql::SqlResult::Ok(_), "ns v1 in_tx ok")
+  let ns_h1 = match store::job_row_read(db, st, ns_id) { sql::SqlResult::Ok(v) => v; _ => None }
+  w35g_must(ns_h1.is_some(), "ns_h1 must exist before NULL-session text update")
+  let r_ns2 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, ns_id, None, true, 1.0, None, "{\"id\":\"ns\",\"v\":2}", ns_h1)
+  })
+  w35g_must(r_ns2 is sql::SqlResult::Ok(_), "ns v2 in_tx ok")
+  let ns_h2 = match store::job_row_read(db, st, ns_id) { sql::SqlResult::Ok(Some(h)) => h; _ => panic("ns v2 missing") }
+  let ns_c2 = match w35g_job_cold_read(db, st, ns_id) { Some(h) => h; None => panic("ns v2 cold missing") }
+  w35g_must(ns_h2.json == "{\"id\":\"ns\",\"v\":2}" && ns_h2.session.is_none() && ns_c2.json == ns_h2.json && ns_c2.session.is_none(), "NULL-session text update succeeds")
+  let r_ns3 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, ns_id, None, true, 2.0, Some("c-ns"), "{\"id\":\"ns\",\"v\":3}", Some(ns_h2))
+  })
+  w35g_must(r_ns3 is sql::SqlResult::Ok(_), "ns v3 in_tx ok")
+  let ns_h3 = match store::job_row_read(db, st, ns_id) { sql::SqlResult::Ok(Some(h)) => h; _ => panic("ns v3 missing") }
+  let ns_c3 = match w35g_job_cold_read(db, st, ns_id) { Some(h) => h; None => panic("ns v3 cold missing") }
+  w35g_must(ns_h3.json == "{\"id\":\"ns\",\"v\":3}" && ns_h3.ord == 2.0 && ns_h3.chat == Some("c-ns") && ns_c3.json == ns_h3.json && ns_c3.ord == 2.0 && ns_c3.chat == Some("c-ns"), "NULL-session put update succeeds")
+
   // (5l) `-0.0` and `NaN` `ord` hot read must match cold read; `open = 1.5` must read as `open == false`.
   let neg_zero = -1.0 * 0.0
   let nan_val = 0.0 / 0.0

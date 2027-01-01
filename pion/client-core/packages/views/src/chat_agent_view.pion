@@ -480,7 +480,8 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
   let m = tv_str(raw, "model")
   let title = match title_text(raw, "title") {
     Some(t) => t
-    None => chat_title_or_new(match tv_str(raw, "firstText") { Some(f) => Some(clean_text(f)); None => None }, lang)
+    // Only a connect's session may begin with the Hub's activation directive.
+    None => chat_title_or_new(match tv_str(raw, "firstText") { Some(f) if !(connect.is_some() && slack_activation(f)) => Some(clean_text(f)); _ => None }, lang)
   }
   let mark = session_state::badge_of_status(session_state::shown_status(session))
   let effort = tv_str(raw, "effort")

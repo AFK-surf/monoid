@@ -49,6 +49,7 @@ pub struct XshareHandle {
   answers : host_mesh::ReplyQueue
   roster_latch : host_mesh::RosterLatch
   roster_pending : AtomicInt
+  stopped : AtomicInt
   // The chats other workspaces share with each of this station's, as chat_list lists them, by workspace: kept by the
   // actor as they change, read by whoever lists them without asking it.
   listed : Mutex[Map[String, String]]
@@ -212,7 +213,7 @@ struct XShares {
 }
 
 pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> XshareHandle {
-  let h = XshareHandle::{ input: Channel::new(256), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(128), roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()) }
+  let h = XshareHandle::{ input: Channel::new(256), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(128), roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), stopped: AtomicInt::new(0), listed: Mutex::new(Map::new()) }
   spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "xshare_peers", fn(s : Scope) -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(XPeer(r)) { break }; None => break } } }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "xshare_answers", fn(s : Scope) -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(XHeard(r)) { break } }; None => break } } }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "xshare_rosters", fn(s : Scope) -> Unit {
@@ -229,11 +230,16 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let _ = plane.serve_outside(h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.roster_latch)
   spawn(s, fn() -> Unit { host_mesh::owner_thread(s, "xshare", fn(s : Scope) -> Unit {
+    let world = read_world(w, data, plane)
+    if h.stopped.load() != 0 {
+      jobs.close()
+      return
+    }
     match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
       Ok(db) => {
         let now = clock_now_ms(w)
         let x = XShares::{
-          w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: read_world(w, data, plane),
+          w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: world,
           asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
           listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: h.listed, dirty: true,
           reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: jobs,
@@ -242,13 +248,17 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
         jobs.close()
         db.close()
       }
-      Err(e) => io_eprintln(w, "xshare: the store not opened: " + e.message)
+      Err(e) => {
+        jobs.close()
+        io_eprintln(w, "xshare: the store not opened: " + e.message)
+      }
     }
   }) })
   h
 }
 
 pub fn XshareHandle::stop(self : XshareHandle) -> Unit {
+  self.stopped.store(1)
   self.roster_latch.close()
   self.peers.close()
   self.answers.close()

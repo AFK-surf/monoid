@@ -209,7 +209,7 @@ test "tool-asks: a message to another workspace's chat keeps the grant for its a
   let plane = host_mesh::PlaneInbox::new()
   let x = XshareHandle::{
     input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+    roster_pending: AtomicInt::new(0), stopped: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let ch : Channel[host_http::Reply] = Channel::new(1)
   let call = StationTool::{

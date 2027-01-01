@@ -823,3 +823,31 @@ test "添加 station: returning from existing step restores tasks mode before re
     panic("manager station.pair after returning from existing step must restore tasks=false")
   }
 }
+
+///|
+test "添加 station by a code: macOS/Linux, Windows and Docker tabs render commands at the same size" {
+  for screen in sa_screens {
+    let (platform, wide) = screen
+    let at = "platform \{platform} wide \{wide}"
+    let calls : Array[sfapptest::Made] = []
+    let t = sa_open(calls, platform=platform, wide=wide)
+    t.run_for(ui::move_most_ms)
+    let line_h = fn(needle : String) -> Double {
+      let runs = collections::arr_filter(t.text_runs(), fn(r) { r.text.contains(needle) })
+      if runs.is_empty() { panic("\{at}: missing command run containing \{needle}") }
+      runs[0].bottom - runs[0].top
+    }
+    let unix_h = line_h("curl https://still.fail/i")
+    t.tap_text("Windows")
+    t.run_for(ui::move_most_ms)
+    let win_h = line_h("irm https://still.fail/ps")
+    t.tap_text("Docker")
+    t.run_for(ui::move_most_ms)
+    let docker_h = line_h("docker run")
+    if (unix_h - docker_h).abs() > 0.01 || (win_h - docker_h).abs() > 0.01 {
+      panic("\{at}: pairing command line heights differ: unix=\{dmath::format_double_shortest(unix_h)}, win=\{dmath::format_double_shortest(win_h)}, docker=\{dmath::format_double_shortest(docker_h)}")
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic("\{at}: audit faults: " + faults.join(" | ")) }
+  }
+}

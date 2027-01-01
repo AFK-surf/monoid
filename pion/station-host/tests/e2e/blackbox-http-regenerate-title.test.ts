@@ -245,7 +245,7 @@ rl.on("close", () => {
       { id: "ag", name: "AGY", runtime: "agy", home: "homes/ag", access: { kind: "subscription" }, models: ["gemini-4-neon"] },
       { id: "fast-api", name: "Fast API", runtime: "dsh", home: "homes/fast-api", access: { kind: "api-provider", provider: "custom", key: "sk-test-title", endpoint: llmBase, protocol: "chat_completions" }, models: ["sample"] },
       // An account running Grok and Antigravity: a Grok chat's title falls back to its Antigravity CLI.
-      { id: "grok-agy", name: "Grok AGY", runtime: "grok", runtimes: ["grok", "agy"], home: "homes/grok-agy", access: { kind: "subscription" }, models: ["gemini-4-neon", "gemini-4-hydrogen"] },
+      { id: "grok-agy", name: "Grok AGY", runtime: "grok", runtimes: ["grok", "agy"], home: "homes/grok-agy", access: { kind: "subscription" }, thirdPartyModels: true, models: ["gemini-4-neon", "gemini-4-hydrogen"] },
     ],
   });
   const peers2 = [{ id: a2.id, name: "a", ips: [] as string[] }];

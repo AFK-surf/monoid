@@ -541,7 +541,24 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
   let cfg_proto = match proto::parse_json_limited(if live_config_json != "" { live_config_json } else { "{}" }, proto::JSON_MAX_NODES) {
     Ok(j) => j
-    Err(_) => proto::obj([])
+    Err(e) => {
+      let is_singleton = instance_id == ""
+      let inst_key = if is_singleton { id } else { instance_id }
+      io_eprintln(w, "plugins: invalid config for " + connect_id + ": " + e)
+      plugin_connect_status_set_gen(ws, inst_key, r.serial, PluginConnectStatus::{
+        state: "error",
+        bot_id: "",
+        bot_name: "",
+        detail: "invalid config: " + e,
+        updated_at: clock_now_ms(w),
+      }, is_singleton~)
+      // Close inbox so outbound callers fail promptly instead of waiting 35s while parked.
+      r.inbox.close()
+      // Hold this generation until cancelled so reconcile does not spin and the error stays visible.
+      let _ = host_runtime::wait_for_done(w, r.stop, PLUGIN_CONNECTS_STOP)
+      plugin_connect_ended(key, r)
+      return
+    }
   }
   let connect_kind = match m.contributes.connect {
     Some(cc) => cc.kind

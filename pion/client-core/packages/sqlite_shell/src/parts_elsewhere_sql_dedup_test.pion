@@ -1,0 +1,193 @@
+// Real-SQLite regression tests for deduplicated SQL builders in `station_parts`, `station_parts_slim`, `elsewhere_reads`, and `chat_opened_pack`.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn pe_ok[T](r : sql::SqlResult[T], label : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("parts_elsewhere_sql_dedup: " + label + ": " + e.message)
+  }
+}
+
+fn pe_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("parts_elsewhere_sql_dedup: " + msg)
+  }
+}
+
+fn pe_some[T](v : Option[T], label : String) -> T {
+  match v {
+    Some(x) => x
+    None => panic("parts_elsewhere_sql_dedup: expected Some for " + label)
+  }
+}
+
+test "station_parts triggers create idempotently and project all 12 columns on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pe-parts")
+  let db = pe_ok(store::open_account_db(sh.sh, "pe-parts"), "open1").db
+  let ov = "{\"id\":\"s1\",\"name\":\"Alpha\",\"online\":true,\"counts\":{\"running\":2},\"slackUsers\":[\"U1\",9],\"copies\":{\"formerly\":[\"old1\",false]},\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"enabled\":true,\"connection\":{\"state\":\"reconnecting\",\"workspace\":\"W1\",\"lastError\":\"drop\"},\"feishu\":{\"domain\":\"feishu.cn\"}}],\"updates\":[{\"id\":\"station\",\"version\":\"1.0\",\"latest\":\"1.1\"}],\"profiles\":[{\"id\":\"p1\",\"name\":\"Main\",\"runtime\":\"claude\",\"check\":{\"state\":\"login\",\"checkedAt\":123,\"reauthAt\":456},\"enabled\":true,\"machine\":false,\"access\":{\"kind\":\"subscription\"}}],\"connectRuntimeChange\":true,\"telegram\":true,\"comma\":false,\"group\":true,\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true}}},\"mesh\":{\"origin\":\"local\",\"state\":\"active\"},\"schedulingEnforced\":true,\"viewer\":{\"role\":\"owner\"},\"disk\":null,\"ultraRuntimes\":[\"codex\"]}"
+  pe_ok(db.run("INSERT INTO station(address,kind,json) VALUES ('ws/s1','overview',?1)", params=[base_codec::json_str(ov)]), "insert overview")
+  let part_t = store::station_view_part_text(db, "ws/s1", "part").unwrap_or("")
+  pe_must(part_t.contains("\"slackUsers\":[\"U1\"]") && part_t.contains("\"workspace\":\"W1\"") && part_t.contains("\"domain\":\"feishu.cn\""), "part projection mismatch: " + part_t)
+  let row_t = store::station_view_part_text(db, "ws/s1", "row").unwrap_or("")
+  pe_must(row_t.contains("\"viewer\":{\"role\":\"owner\"}") && !row_t.contains("\"disk\""), "row projection mismatch: " + row_t)
+  let chat_t = store::station_view_part_text(db, "ws/s1", "chat").unwrap_or("")
+  pe_must(chat_t.contains("\"disk\":null") && chat_t.contains("\"slackUsers\""), "chat projection mismatch: " + chat_t)
+  let formerly_t = store::station_view_part_text(db, "ws/s1", "formerly").unwrap_or("")
+  pe_must(formerly_t == "[\"old1\"]", "formerly projection mismatch: " + formerly_t)
+  let sw_t = store::station_view_part_text(db, "ws/s1", "software").unwrap_or("")
+  pe_must(sw_t.contains("\"version\":\"1.0\"") && sw_t.contains("\"latest\":\"1.1\""), "software projection mismatch: " + sw_t)
+  let conn_t = store::station_view_part_text(db, "ws/s1", "connects").unwrap_or("")
+  pe_must(conn_t.contains("\"connectRuntimeChange\":true") && conn_t.contains("\"telegram\"") && conn_t.contains("\"group\"") && !conn_t.contains("\"comma\""), "connects projection mismatch: " + conn_t)
+  let set_t = store::station_view_part_text(db, "ws/s1", "settings").unwrap_or("")
+  pe_must(set_t.contains("\"automaticDecisions\""), "settings projection mismatch: " + set_t)
+  let alerts_t = store::station_view_part_text(db, "ws/s1", "alerts").unwrap_or("")
+  pe_must(alerts_t.contains("\"error\":\"drop\"") && alerts_t.contains("\"at\":123") && alerts_t.contains("\"reauthAt\":456"), "alerts projection mismatch: " + alerts_t)
+  let brief_t = store::station_view_part_text(db, "ws/s1", "brief").unwrap_or("")
+  pe_must(brief_t.contains("\"completionReview\":true") && brief_t.contains("\"schedulingEnforced\":true"), "brief projection mismatch: " + brief_t)
+  let origin_t = store::station_view_part_text(db, "ws/s1", "origin").unwrap_or("")
+  pe_must(origin_t == "\"local\"", "origin projection mismatch: " + origin_t)
+  let profiles_t = store::station_view_part_text(db, "ws/s1", "profiles").unwrap_or("")
+  pe_must(profiles_t.contains("\"p1\""), "profiles projection mismatch: " + profiles_t)
+  let profiled_t = store::station_view_part_text(db, "ws/s1", "profiled").unwrap_or("")
+  pe_must(profiled_t.contains("\"profiles\""), "profiled projection mismatch: " + profiled_t)
+  // Re-opening must not drop or rebuild any station_part trigger.
+  let before = sh.ran.length()
+  db.close()
+  let db2 = pe_ok(store::open_account_db(sh.sh, "pe-parts"), "open2").db
+  for i in before..<sh.ran.length() {
+    pe_must(!sh.ran[i].contains("DROP TRIGGER station_part"), "reopen dropped trigger: " + sh.ran[i])
+  }
+  pe_ok(db2.run("DELETE FROM station WHERE address='ws/s1' AND kind='overview'"), "delete overview")
+  pe_must(store::station_view_part_text(db2, "ws/s1", "part").is_none(), "part remained after delete")
+  db2.close()
+  sh.dispose()
+}
+
+test "station_parts_slim batch and chat_gpus queries work on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pe-slim")
+  let db = pe_ok(store::open_account_db(sh.sh, "pe-slim"), "open").db
+  let ov = "{\"id\":\"s1\",\"profiles\":[{\"id\":\"p1\",\"name\":\"Main\",\"quota\":{\"checkedAt\":10,\"machines\":[{\"id\":\"m1\"}]}},{\"id\":\"p2\",\"name\":\"Idle\"}]}"
+  pe_ok(db.run("INSERT INTO station(address,kind,made,json) VALUES ('ws/s1','overview',2,?1)", params=[base_codec::json_str(ov)]), "insert station")
+  pe_ok(db.exec("DELETE FROM station_part_profiles; INSERT INTO station_part_profiles(address,profiles,profiles_rev,profiled,profiled_rev) VALUES ('ws/s1',NULL,1,'{\"profiles\":2}',1)"), "set slim part")
+  pe_ok(db.exec("DELETE FROM station_profile; INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/s1',0,'p1','{\"id\":\"p1\",\"name\":\"Main\",\"quota\":{\"checkedAt\":10,\"machines\":[{\"id\":\"m1\"}]}}'),('ws/s1',1,'p2','{\"id\":\"p2\",\"name\":\"Idle\"}')"), "insert slots")
+  let batch = pe_ok(store::slim_profiles_batch(db, ["ws/s1"]), "slim_profiles_batch")
+  pe_must(batch.get("ws/s1").unwrap_or("").contains("\"p1\""), "slim_profiles_batch missing p1")
+  let one = store::station_view_part_text(db, "ws/s1", "profiles", profile=Some("p1")).unwrap_or("")
+  pe_must(one.contains("\"machines\""), "slim single profile missing machines: " + one)
+  let gpus = pe_ok(store::station_chat_gpus_source(db, "ws/s1"), "chat_gpus_source")
+  pe_must(gpus.0.unwrap_or("").contains("\"m1\"") && !gpus.0.unwrap_or("").contains("\"Idle\""), "chat_gpus_source mismatch: " + gpus.0.unwrap_or(""))
+  let profiled_b = pe_ok(store::station_part_profiled_batch(db, ["ws/s1"]), "profiled_batch")
+  pe_must(profiled_b.contains("ws/s1"), "profiled_batch missing ws/s1")
+  let liked_b = pe_ok(store::station_part_liked_batch(db, ["ws/s1"]), "liked_batch")
+  pe_must(liked_b.contains("ws/s1"), "liked_batch missing ws/s1")
+  db.close()
+  sh.dispose()
+}
+
+test "elsewhere_reads all 5 queries resolve surface correctly on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pe-else")
+  let db = pe_ok(store::open_account_db(sh.sh, "pe-else"), "open").db
+  pe_ok(db.exec(
+    "INSERT INTO session(station,key,listed,ord,summary,detail) VALUES " +
+    "('ws/a','k1',1,0,'{}',NULL),('ws/a','k2',1,1,'{}',NULL),('ws/a','k3',1,2,'{}',NULL),('ws/a','k4',1,3,'{}',NULL);" +
+    "INSERT INTO session_detail(station,key,detail) VALUES " +
+    "('ws/a','k1','{\"session\":{\"key\":\"k1\"}}')," +
+    "('ws/a','k2','{\"session\":{\"key\":\"k2\"}}')," +
+    "('ws/a','k3','{\"session\":{\"key\":\"k3\"},\"threadIds\":[103]}')," +
+    "('ws/a','k4','{\"session\":{\"key\":\"k4\"}}')",
+  ), "insert details")
+  pe_ok(db.exec(
+    "INSERT INTO thread(station,id,listed,last,sort_at,created_at,surface,json) VALUES " +
+    "('ws/a',101,1,NULL,101,101,'slack','{}')," +
+    "('ws/a',102,1,NULL,102,102,NULL,'{\"surface\":\"feishu\"}')," +
+    "('ws/a',103,1,NULL,103,103,NULL,'{\"surface\":\"telegram\"}')," +
+    "('ws/a',9007199254740993,1,NULL,104,104,NULL,'{\"surface\":\"slack\"}')",
+  ), "insert threads")
+  pe_ok(db.exec(
+    "INSERT INTO thread_member(station,thread,session) VALUES " +
+    "('ws/a',101,'k1'),('ws/a',102,'k2'),('ws/a',9007199254740993,'k1'),('ws/a',9007199254740993,'k4')",
+  ), "insert members")
+  let own = fn(s : String) -> Bool { s == "chat" }
+  // Cold join single.
+  let p1 = store::elsewhere_probes_many(db, "ws/a", ["k1"], true, own)
+  pe_must(pe_some(p1.get("k1"), "p1 k1").heard, "cold single k1 should be heard")
+  // Cold join many (also warms cache).
+  let p2 = store::elsewhere_probes_many(db, "ws/a", ["k2", "k3"], true, own)
+  pe_must(pe_some(p2.get("k2"), "p2 k2").heard && pe_some(p2.get("k3"), "p2 k3").heard, "cold many k2/k3 should be heard")
+  // Warm fallback single via unexact-only session k4 (must execute SQL_ELSEWHERE_FALLBACK_ONE).
+  let from_fb1 = sh.ran.length()
+  let p_fb1 = store::elsewhere_probes_many(db, "ws/a", ["k4"], true, own)
+  let mut ran_fb1 = false
+  for i in from_fb1..<sh.ran.length() {
+    if sh.ran[i] == store::SQL_ELSEWHERE_FALLBACK_ONE { ran_fb1 = true }
+  }
+  pe_must(pe_some(p_fb1.get("k4"), "p_fb1 k4").heard, "warm single k4 should be heard")
+  pe_must(ran_fb1, "warm single k4 must execute SQL_ELSEWHERE_FALLBACK_ONE")
+  // Warm fallback single & many via unexact 64-bit thread id, plus threads-by-id lookup.
+  pe_ok(db.exec("INSERT INTO thread_member(station,thread,session) VALUES ('ws/a',9007199254740993,'k2')"), "insert warm unexact k2")
+  let p3 = store::elsewhere_probes_many(db, "ws/a", ["k1"], true, own)
+  let p4 = store::elsewhere_probes_many(db, "ws/a", ["k1", "k2"], true, own)
+  pe_must(pe_some(p3.get("k1"), "p3 k1").heard && pe_some(p4.get("k1"), "p4 k1").heard && pe_some(p4.get("k2"), "p4 k2").heard, "warm fallback failed")
+  // Direct SQL checks for all 5 hoisted constants (order-independent for multi-row queries without ORDER BY).
+  let check_pair = fn(rows : Array[Array[base_codec::Json]], col : Int, label : String) -> Unit {
+    let mut saw_feishu = false
+    let mut saw_slack = false
+    for r in rows {
+      let s = sql::col_text(r, col)
+      if s == "feishu" { saw_feishu = true } else if s == "slack" { saw_slack = true }
+    }
+    pe_must(rows.length() == 2 && saw_feishu && saw_slack, label + " mismatch")
+  }
+  let r_j1 = pe_ok(db.all(store::SQL_ELSEWHERE_MEMBERS_JOIN_ONE, params=[base_codec::json_str("ws/a"), base_codec::json_str("k1")]), "members join one")
+  pe_must(r_j1.length() >= 1 && sql::col_text(r_j1[0], 1) == "slack", "SQL_ELSEWHERE_MEMBERS_JOIN_ONE mismatch")
+  let r_jm = pe_ok(db.all(store::SQL_ELSEWHERE_MEMBERS_JOIN_MANY, params=[base_codec::json_str("[\"k2\"]"), base_codec::json_str("ws/a")]), "members join many")
+  check_pair(r_jm, 2, "SQL_ELSEWHERE_MEMBERS_JOIN_MANY")
+  let r_f1 = pe_ok(db.all(store::SQL_ELSEWHERE_FALLBACK_ONE, params=[base_codec::json_str("ws/a"), base_codec::json_str("k2")]), "fallback one")
+  check_pair(r_f1, 0, "SQL_ELSEWHERE_FALLBACK_ONE")
+  let r_fm = pe_ok(db.all(store::SQL_ELSEWHERE_FALLBACK_MANY, params=[base_codec::json_str("[\"k1\",\"k2\"]"), base_codec::json_str("ws/a")]), "fallback many")
+  pe_must(r_fm.length() >= 2, "SQL_ELSEWHERE_FALLBACK_MANY mismatch")
+  let r_id = pe_ok(db.all(store::SQL_ELSEWHERE_THREADS_BY_ID, params=[base_codec::json_str("[102]"), base_codec::json_str("ws/a")]), "threads by id")
+  pe_must(r_id.length() == 1 && sql::col_text(r_id[0], 1) == "feishu", "SQL_ELSEWHERE_THREADS_BY_ID mismatch")
+  pe_ok(db.exec("PRAGMA reverse_unordered_selects=ON"), "reverse unordered selects")
+  let r_jm_rev = pe_ok(db.all(store::SQL_ELSEWHERE_MEMBERS_JOIN_MANY, params=[base_codec::json_str("[\"k2\"]"), base_codec::json_str("ws/a")]), "members join many rev")
+  check_pair(r_jm_rev, 2, "SQL_ELSEWHERE_MEMBERS_JOIN_MANY rev")
+  let r_f1_rev = pe_ok(db.all(store::SQL_ELSEWHERE_FALLBACK_ONE, params=[base_codec::json_str("ws/a"), base_codec::json_str("k2")]), "fallback one rev")
+  check_pair(r_f1_rev, 0, "SQL_ELSEWHERE_FALLBACK_ONE rev")
+  let p_rev = store::elsewhere_probes_many(db, "ws/a", ["k4"], true, own)
+  pe_must(pe_some(p_rev.get("k4"), "p_rev k4").heard, "reverse unordered k4 should be heard")
+  db.close()
+  sh.dispose()
+}
+
+test "chat_opened_pack inserts and updates edges with both SQL_OPENED_EDGE_ADD statements on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("pe-pack")
+  let db = pe_ok(store::open_account_db(sh.sh, "pe-pack"), "open").db
+  pe_ok(db.exec("INSERT INTO chat(station,id,archived,ord,title,mine,json) VALUES ('ws/a','s1',0,1,'Sub',1,'{\"id\":\"s1\"}')"), "insert chat")
+  pe_ok(db.run(store::sql_chat_opened_named_put(), params=[base_codec::json_str("[[\"ws/a\",\"s1\",0,\"s1\",\"Sub\",null,0,1,\"{\\\"id\\\":\\\"s1\\\"}\"]]")]), "named put")
+  let fields = [
+    base_codec::json_str("ws/a"), base_codec::json_str("p1"),
+    base_codec::json_str("en"), base_codec::json_str("still.fail"),
+    base_codec::json_str("sig1"), base_codec::json_str("[]"),
+    base_codec::json_str("[]"), base_codec::json_str("[]"),
+    base_codec::json_str("[]"), base_codec::json_str("[]"),
+  ]
+  // First write uses SQL_OPENED_EDGE_ADD_NEW (`had=false`).
+  let n1 = pe_ok(store::opened_pack_put(db, fields, "[[\"ws/a\",\"s1\",1],[\"ws/a\",\"s2\",1]]"), "pack put new")
+  pe_must(n1 == 1, "first opened_pack_put failed")
+  let d1 = pe_some(store::opened_pack_dirty(db, [base_codec::json_str("ws/a"), base_codec::json_str("p1")]), "d1")
+  pe_must(d1.contains("ws/a\u{1}s2") && !d1.contains("ws/a\u{1}s1"), "new dirty set mismatch")
+  // Second write uses SQL_OPENED_EDGE_ADD_HAD (`had=true`), flipping s2 to allowed=0 and removing s1.
+  let n2 = pe_ok(store::opened_pack_put(db, fields, "[[\"ws/a\",\"s2\",0]]"), "pack put had")
+  pe_must(n2 == 1, "second opened_pack_put failed")
+  let rows = pe_ok(db.all("SELECT sub_req_id, dirty FROM chat_opened_edge WHERE parent_station='ws/a' AND parent_id='p1'"), "edge rows")
+  pe_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "s2" && sql::col_int(rows[0], 1) == 0, "had update mismatch")
+  db.close()
+  sh.dispose()
+}

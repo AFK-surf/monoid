@@ -41,19 +41,28 @@ pub fn GroupPaging::shown_body(self : GroupPaging) -> Option[core_bus::TypedChat
 
 /// Use only an exact row in this window resolved in this drain. An id can
 /// alias a session, and a session can name more than one row.
-pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : core_bus::TypedChatsView, body : core_bus::TypedChatsView, now : Int64, hits : Array[(String, String, String, Int)], open : Option[(String, String)]) -> Bool {
+pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : core_bus::TypedChatsView, body : core_bus::TypedChatsView, now : Int64, hits : Array[(String, String, String, Int)], open : Option[(String, String)], marks : ViewerMarks) -> Bool {
   let list = match self.reads { Some(l) => l; None => return false }
   let held = match list.body { Some(v) => v; None => return false }
-  if !physical_equal(body, held) || !reuse_trusted(db) || list.query.is_none() || list.shape_paging != Some(self.key) ||
+  let q = match list.query { Some(q) => q; None => return false }
+  if !physical_equal(body, held) || !reuse_trusted(db) || list.shape_paging != Some(self.key) ||
   list.window_gen != db.table_generation("chat") || (list.filter.tag.is_some() && list.tag_gen != db.table_generation("chat_tag")) ||
-  list.open_injected || list.open_extra || list.has_pending || list.has_changing || list.had_outbox ||
+  list.open_injected || list.open_extra || list.has_pending || list.changing_blocks_reuse() || list.had_outbox ||
   list.open_chat_thread.is_some() || list.count_gen != db.table_generation("chat") ||
   (list.expires != 0L && now >= list.expires) || list.told.length() > 0 || list.told_overflow { return false }
   let made = match list.made { Some(m) => m; None => return false }
-  if !physical_equal(db, made.db) || !made.guard_.is_current(db) || made.opener_in.length() > 0 { return false }
+  if !physical_equal(db, made.db) || !made.guard_.is_current(db) || !list.shared_mark_holds(db, marks, q.stations) || made.opener_in.length() > 0 { return false }
+  if rows_marks(made.rows, marks) != made.marks { return false }
   let (station, key) = open.unwrap_or(("", ""))
   if !list.natural(hits, value, station, key) || !list.natural(hits, value, list.open_chat_station, list.open_chat_session.unwrap_or("")) { return false }
   let next = GroupPaging::{ ..self, open_station: station, open_thread: None, open_session: if open.is_some() { Some(key) } else { None } }
+  let mut resolved_id : Option[String] = None
+  if station != "" {
+    for hit in hits {
+      if hit.0 == station && hit.1 == key { resolved_id = Some(hit.2) }
+    }
+  }
+  if list.has_changing && !list.changing_allows_open_switch(db, next, resolved_id) { return false }
   for row in list.open_hidden { if next.is_open(row) { return false } }
   list.open_take(Some(next))
   true
