@@ -308,6 +308,8 @@ fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at
 // declared something, which may have gone as what was read was noted.
 fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, stood~ : Bool) -> Unit {
   let at = r.queue.given_at()
-  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, key, r.turn, at) })
+  // (read before its runner said that it was written, which a queue that numbers them never is: it is what the turn has pending)
+  let picks = match r.pending { Some(p) if !r.queue.numbered => only_picks(p, owner.notices.snapshot_through(key, p.notices_upto, after=r.queue.notices_after)); _ => None }
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, key, r.turn, at, picks~) })
   if stood && (done.is_err() || !turn_said_state(db, key, r.turn)) { cancel_mid_turn_wait(owner, key); told_rows(owner, [comma_session_row(key)]) }
 }

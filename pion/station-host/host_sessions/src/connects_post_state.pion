@@ -231,7 +231,7 @@ struct ConnectPostCommitted {
 }
 
 fn is_missing_turn_seq_col_err(e : sql_db::SqlError) -> Bool {
-  for column in ["state_seq", "progress_seq", "end_seq", "read_seq", "posted"] { if e.message.contains("no such column: " + column) { return true } }
+  for column in ["state_seq", "progress_seq", "end_seq", "read_seq", "posted", "put_off"] { if e.message.contains("no such column: " + column) { return true } }
   false
 }
 

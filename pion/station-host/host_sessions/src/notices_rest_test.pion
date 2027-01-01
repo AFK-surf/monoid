@@ -36,7 +36,7 @@ fn nr_pool_new(w : World, name : String, mem~ : Bool = false) -> NrPool {
   station_sys::set_world(w)
   let cr = cr_pool_new("nr-" + name, mem=mem)
   cr_assert_table_cols(cr.db, "opened_chats", 11)
-  cr_assert_table_cols(cr.db, "turns", 25)
+  cr_assert_table_cols(cr.db, "turns", 26)
   let base_triggers : Map[String, Bool] = Map::new()
   match cr.db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
     Ok(rows) => { for r in rows { base_triggers.set(text_column(r, "name"), true) } }

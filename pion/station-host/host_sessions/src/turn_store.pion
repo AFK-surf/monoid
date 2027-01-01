@@ -76,6 +76,7 @@ fn keep_turn_start(
       key,
     )?
     turn_marked_in_tx(t, turn, false)?
+    carries_put_off(t, key, turn, kind)?
     // (the job runs a turn before it took and left unsettled, saying no state: this one goes on with them)
     let _ = job_runs::job_runs_inherit(job_runs::RunsDb::of(t), key, turn, kind)?
     if arg(args, 6) is Bool(true) {

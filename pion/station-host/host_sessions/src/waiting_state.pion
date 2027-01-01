@@ -23,8 +23,9 @@ let SAID_SEQ_SQL : String = "CASE WHEN ?10>0 THEN ?10 ELSE MAX(COALESCE(read_seq
 // The state ?1 that the agent of turn ?9, under way, says, where it read nothing and said no other since it asked for that with its
 // call ?10 (`says_state_in_tx`). `state_seq`: the number of the last one; `end_seq`: of the last one to end in. That settles what it was
 // given till then, though it reads something since and the state is let go of for it (`read_in_tx`): a move to another station goes by
-// it (handoff_owed.pion).
-let SAYS_STATE_SQL : String = "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=" + SAID_SEQ_SQL + ",end_seq=CASE ?1 WHEN 'waiting' THEN end_seq ELSE " + SAID_SEQ_SQL + " END,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL AND (?10=0 OR ?10>=MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))) RETURNING state_seq,progress_seq"
+// it (handoff_owed.pion). ?11: it is to go on instead, which settles nothing. What was put off of what it said before (`put_off`:
+// open_choice.pion) gives way to it.
+let SAYS_STATE_SQL : String = "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=" + SAID_SEQ_SQL + ",end_seq=CASE WHEN ?1='waiting' OR ?11 THEN end_seq ELSE " + SAID_SEQ_SQL + " END,progress_seq=COALESCE(progress_seq,0)+1,put_off=NULL WHERE id=?9 AND ended_at IS NULL AND (?10=0 OR ?10>=MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))) RETURNING state_seq,progress_seq"
 
 // That state of turn ?1 of session ?2, under way, is let go of: its agent was given something since.
 let UNDECLARE_SQL : String = "UPDATE turns SET declared=NULL, wait_seconds=NULL, need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
@@ -77,6 +78,25 @@ fn wait_seconds_of(row : Map[String, base_codec::Json]) -> Int64 {
     Num(w, _) if w > 0.0 => clamp_wait_seconds(w)
     _ => if is_wait_watch(sql_db::row_val(row, "wait_watch")) { WATCH_WAIT_SECONDS } else { 0L }
   }
+}
+
+// Turn `turn` of `key`, under way and with no state, stands by the one that the turn `before` ended by, a wait for what is left of it
+// since (all of it where that turn is not over: it is this one). How many turns it changed.
+fn stands_as(db : sql_db::Db, key : String, turn : String, before : Map[String, base_codec::Json], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
+  let col = fn(name : String) -> base_codec::Json { sql_db::row_val(before, name) }
+  let waits = text_column(before, "declared") == "waiting"
+  let secs = wait_seconds_of(before)
+  let left = if !waits || secs <= 0L || matches_null(col("ended_at")) { col("wait_seconds") } else {
+    let ms = int_column(before, "ended_at") + secs * 1000L - now_ms
+    sql_db::int64_to_json(if ms <= 1000L { 1L } else { (ms + 999L) / 1000L })
+  }
+  // (a new conversation it asked for is that turn's own to ask)
+  let need = if waits && needs_afresh(before) { base_codec::json_null() } else { col("need") }
+  db.run_outflow_session(
+    "UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10 WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL",
+    [base_codec::json_str(turn), base_codec::json_str(key), col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), left, col("wait_for"), col("wait_watch")],
+    key,
+  )
 }
 
 // True when a failed turn waits to be tried again: at capacity, or its model not reached (sessions_actors

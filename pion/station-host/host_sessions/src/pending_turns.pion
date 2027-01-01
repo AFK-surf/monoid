@@ -512,6 +512,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
+      if first && only_picks(pending, snap_notices) == Some(true) { begun_by_picks(db, key, run.turn)? }
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,read_at=run.queue.given_at())?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
@@ -637,13 +638,13 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let owes = owes_through(notes)
   if in_tx && lacks_rows(notes) { return Err(sql_db::sql_error(1, "the store has yet to take what it was told")) }
   let rows = kept_rows(notes)
-  let writes = (in_tx && rows.length()>0) || pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || remote_runs.length()>0 || (read && turn_said_state(db,key,turn))
+  let writes = (in_tx && rows.length()>0) || pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || remote_runs.length()>0 || (read && (turn_said_state(db,key,turn) || has_put_off(db,turn)))
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[LeftToTake],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
     // (kept with it: its turn, and the number it was read with there. A move to another station goes by both, handoff_owed.pion)
     for its in ["deliveries", "letter_deliveries"] { if !t.has_column(its, "turn_seq")? { station_store::ensure_turn_seq_columns(t)? } }
-    read_in_tx(t, key, turn, read_at)?
+    read_in_tx(t, key, turn, read_at, picks=if read { only_picks(pending, notes) } else { None })?
     for item in pending.deliveries {
       let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
       if item.letter {

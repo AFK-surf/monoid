@@ -404,22 +404,7 @@ fn link_turn_owes(db : sql_db::Db, owner : TurnOwner, key : String, turn : Strin
   if text_column(before, "declared") == "" {
     return if text_column(before, "outcome") == "completed" { false } else { link_turn_done(db, key, turn) }
   }
-  let left = {
-    let secs = wait_seconds_of(before)
-    if text_column(before, "declared") != "waiting" || secs <= 0L { sql_db::row_val(before, "wait_seconds") }
-    else {
-      let ms = int_column(before, "ended_at") + secs * 1000L - now_ms
-      sql_db::int64_to_json(if ms <= 1000L { 1L } else { (ms + 999L) / 1000L })
-    }
-  }
-  let col = fn(name : String) -> base_codec::Json { sql_db::row_val(before, name) }
-  // (a new conversation it asked for is that turn's own to ask)
-  let need = if text_column(before, "declared") == "waiting" && needs_afresh(before) { base_codec::json_null() } else { col("need") }
-  db.run_outflow_session(
-    "UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10 WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL",
-    [id, k, col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), left, col("wait_for"), col("wait_watch")],
-    key,
-  ) is Err(_)
+  stands_as(db, key, turn, before, now_ms) is Err(_)
 }
 
 /// Ends the turn as done. Whether it could not, and so still owes its state.

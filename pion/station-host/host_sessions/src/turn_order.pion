@@ -56,12 +56,18 @@ fn SteerQueue::given_at(self : SteerQueue) -> Int64 { if self.heard > 0L { self.
 fn SteerQueue::read_at(self : SteerQueue, seq : Int) -> Int64 { self.echoes.get(seq).unwrap_or(self.hears()) }
 
 /// That the agent of `turn` read something, the number `at`, in the write `t` that notes what it was: what the turn declared before is let
-/// go of, for a turn under way. (One that is over ended by what it had said.)
-fn read_in_tx(t : sql_db::Db, key : String, turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+/// go of, for a turn under way. (One that is over ended by what it had said.) `picks`: whether that was word of its cards' picks alone, which
+/// only puts a state off (open_choice.pion). None: not known.
+fn read_in_tx(t : sql_db::Db, key : String, turn : String, at : Int64, picks~ : Option[Bool] = None) -> Result[Unit, sql_db::SqlError] {
   if turn == "" || at <= 0L { return Ok(()) }
-  if !t.has_column("turns", "read_seq")? { station_store::ensure_turn_seq_columns(t)? }
+  if !t.has_column("turns", "put_off")? { station_store::ensure_turn_seq_columns(t)? }
   let args = [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)]
   let _ = t.run("UPDATE turns SET read_seq=MAX(COALESCE(read_seq,0),?3) WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", args)?
+  match picks {
+    Some(true) => puts_off(t, key, turn, before=at)?
+    Some(false) => { let _ = t.run("UPDATE turns SET put_off=NULL WHERE id=?1 AND session_key=?2 AND put_off IS NOT NULL AND COALESCE(state_seq,0)<?3", args)? }
+    None => ()
+  }
   let _ = t.run_outflow_session(UNDECLARE_SQL + " AND COALESCE(state_seq,0)<?3", args, key)?
   Ok(())
 }
@@ -88,22 +94,21 @@ fn SaidState::why_not(self : SaidState) -> String {
 }
 
 /// Records the state `said` (what `SAYS_STATE_SQL` takes first) that the agent of `turn` asked for with its call `asked`, 0 for one that has no
-/// call and comes now. What the agent was given before that call is answered by it, recorded or not.
+/// call and comes now. What the agent was given before that call is answered by it, recorded or not, but where it is told to go on: then the
+/// state is put off, and nothing that it said before stands either.
 fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[base_codec::Json], asked : Int64) -> Result[SaidState, sql_db::SqlError] {
   let (id, at) = (base_codec::json_str(turn), sql_db::int64_to_json(asked))
-  if let Some(card) = stops_on_choice(t, key, turn, said, asked)? {
-    if !card.told {
-      card.mark_told(t, turn)?
-      // (nor does what it said before stand, or what it asked for before and comes late: it would end its turn by it, told to go on)
-      let _ = t.run_outflow_session(UNDECLARE_SQL, [id, base_codec::json_str(key)], key)?
-      if asked > 0L { let _ = t.run("UPDATE turns SET state_seq=MAX(COALESCE(state_seq,0),?2) WHERE id=?1 AND ended_at IS NULL", [id, at])? }
-      return Ok(SaidState::GoOn(card.words))
-    }
-  }
+  let card = match stops_on_choice(t, key, turn, said[0], said[3])? { Some(c) if !c.told => Some(c); _ => None }
   let args = said.copy()
-  args.push(id)
-  args.push(at)
-  if t.first_outflow_session(SAYS_STATE_SQL, args, key)? is Some(r) { return Ok(SaidState::Stands(int_column(r, "state_seq"), int_column(r, "progress_seq"))) }
+  for more in [id, at, base_codec::json_int(if card is Some(_) { 1 } else { 0 })] { args.push(more) }
+  if t.first_outflow_session(SAYS_STATE_SQL, args, key)? is Some(r) {
+    if let Some(c) = card {
+      c.mark_told(t, turn)?
+      puts_off(t, key, turn)?
+      return Ok(SaidState::GoOn(c.words))
+    }
+    return Ok(SaidState::Stands(int_column(r, "state_seq"), int_column(r, "progress_seq")))
+  }
   let sql = "UPDATE turns SET end_seq=CASE ?3 WHEN 'waiting' THEN end_seq ELSE MAX(COALESCE(end_seq,0),?2) END WHERE id=?1 AND ended_at IS NULL RETURNING declared IS NOT NULL AND state_seq>?2 AS since"
   Ok(match t.first(sql, [id, at, said[0]])? {
     Some(r) => if int_column(r, "since") > 0L { SaidState::SaidSince } else { SaidState::ReadSince }
@@ -126,7 +131,7 @@ fn turn_marked_in_tx(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit,
 
 /// `what` of `turn`, in the write `t` that makes it so: the number of no call.
 fn turn_says_in_tx(t : sql_db::Db, turn : String, what : String) -> Result[Unit, sql_db::SqlError] {
-  if !t.has_column("turns", "posted")? { station_store::ensure_turn_seq_columns(t)? }
+  if !t.has_column("turns", "put_off")? { station_store::ensure_turn_seq_columns(t)? }
   posted_says(t, turn, what, 0L)
 }
 
