@@ -842,7 +842,7 @@ test "alpha: connect v1.0 runs with experiments off while connect alphas and oth
   ck(api_refusal(ga_m, "connect") == "", "connect v1.0 allowed with alpha off: " + api_refusal(ga_m, "connect"))
   ck(api_issues(ga_m).length() == 0, "connect v1.0 has no api_issues")
   let cps = tools.connect_plugins(WS, locked())
-  ck(cps.length() == 1 && cps[0].0 == ga_id, "only connect v1.0 listed in connect_plugins")
+  ck(cps.length() == 1 && cps[0].0 == ga_id && !cps[0].2 && cps[0].3, "only connect v1.0 listed in connect_plugins with requires_explicit")
   match tools.connect_module(WS, locked(), ga_id) {
     Ok((m, _, _)) => ck(proto::connect_v2(m), "connect_module returns v1.0 connect")
     Err(why) => panic("connect v1.0 refused by connect_module: " + why)
