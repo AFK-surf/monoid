@@ -1,0 +1,271 @@
+// Zero-sleep deterministic unit tests for `member_starting_hold.pion`.
+import "base_codec"
+import "host_runtime"
+import "station_mesh"
+
+fn msh_viewer(sub : String) -> Viewer {
+  Viewer::{
+    managed_by_org: false, org_mode: "", no_download: false,
+    sub, email: sub + "@example.com", name: sub, role: "owner",
+    workspace: "ws-hold", device: "dev-" + sub, home: true, lock_base: None, lock_proof: None,
+  }
+}
+
+fn msh_door(conn : Int64) -> Door {
+  Door::{
+    conn, device: "dev-p2p", state: mesh_door::DoorConn::new(conn),
+    control: conn + 100L, writing: false, queue: station_common::FifoQueue::new(),
+    viewer: Some(msh_viewer("peer")), lock_id: None, named: "owner", exp: 9999999999L, iat: 1L, sid: "sid-1",
+  }
+}
+
+fn msh_hub_stream(id : Int64, token : Int64, path : String) -> HubMember {
+  HubMember::{
+    id, token, viewer: msh_viewer("hub"), expires: 9999999999L, issued: 1L, sid: "sid-h",
+    priority: 0, meta: station_mesh::HubOpenMeta::{ method: "GET", path, credential: None, headers: [], sse: false, duplex: false, raw: base_codec::json_obj([]) },
+    credit: station_mesh::HubCredit::new(), chunks: [], size: 0, unpack_call: 0L,
+    fin_seen: true, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(),
+    continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false,
+    parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0, pump_queued: false,
+    cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), duplex: None,
+  }
+}
+
+fn msh_hub_reset_why(p : Plane, id : Int64) -> Option[String] {
+  for i in p.hub.out_at..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(raw) => match station_mesh::hub_frame_decode(raw) {
+        Ok(frame) if frame.id == id => match frame.payload {
+          Reset(code, why) => if code == station_mesh::HUB_STATION_OFFLINE { return Some(why) }
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
+test "member_starting_hold: startup_hold_ms=0 rejects Hub, P2P, and Local immediately" {
+  let p = wr_plane(wr_cloud(""))
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  let hub_st = msh_hub_stream(1L, -10L, "/events")
+  p.hub.streams.set(1L, hub_st)
+  p.hub.members.set(-10L, 1L)
+  p.hub_use_body(hub_st, Bytes::new(0), true, 1000L, 100L)
+  debug_assert(msh_hub_reset_why(p, 1L) == Some("station is starting"), "hub reset immediately when hold=0")
+  debug_assert(!p.hub.streams.contains(1L), "hub stream removed")
+
+  let door = msh_door(10L)
+  p.members.doors.set(10L, door)
+  p.member_dispatch_ask(door, 11L, msh_viewer("peer"), "GET", "/overview", "{}", "", false, false, false, 1000L)
+  debug_assert(p.members.asked.length() == 0, "peer ask not held when hold=0")
+
+  let local_reply = LocalReply::new()
+  p.local_asked("GET", "/overview", "{}", "", local_reply, 1000L, 100L)
+  match local_reply.notes.try_recv() {
+    Ok(Some(LocalNote::Head(status, _, true))) => debug_assert(status == 503, "local immediately 503")
+    _ => debug_assert(false, "expected immediate local 503")
+  }
+  debug_assert(p.members.startup_holds.length() == 0, "no requests held when startup_hold_ms=0")
+
+  // Sampled message POST records refusal reason "starting".
+  let tp_headers = "{\"traceparent\":\"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\"}"
+  let local_msg_reply = LocalReply::new()
+  p.local_asked("POST", "/threads/t1/messages", tp_headers, "{}", local_msg_reply, 1000L, 100L)
+  debug_assert(p.members.refused.length() == 1 && p.members.refused[0].why == "starting", "refusal reason is starting")
+}
+
+test "member_starting_hold: holds Hub, P2P, Local and drains FIFO on install_members" (w : World) {
+  station_sys::set_world(w)
+  let p = wr_plane(wr_cloud(""))
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.members.startup_hold_ms = 5000L
+  p.members.startup_start_mono_ms = 100L
+  p.members.startup_handover = true
+  let trace_seen : Array[String] = []
+  p.members.serving_on_trace = Some(fn(payload : String) -> Bool { trace_seen.push(payload); true })
+
+  let hub_st = msh_hub_stream(2L, -20L, "/hub-first")
+  p.hub.streams.set(2L, hub_st)
+  p.hub.members.set(-20L, 2L)
+  p.hub_use_body(hub_st, Bytes::new(0), true, 1000L, 100L)
+  debug_assert(msh_hub_reset_why(p, 2L).is_none(), "hub ask held without reset")
+  debug_assert(!hub_st.arrived, "hub stream not yet arrived before install_members")
+
+  let door = msh_door(20L)
+  p.members.doors.set(20L, door)
+  p.member_dispatch_ask(door, 21L, msh_viewer("peer"), "GET", "/peer-second", "{}", "", false, false, false, 1010L)
+
+  let local_reply = LocalReply::new()
+  p.local_asked("GET", "/local-third", "{}", "", local_reply, 1020L, 100L)
+  debug_assert(local_reply.notes.try_recv() is Err(_), "local ask still waiting before install_members")
+  debug_assert(p.members.startup_holds.length() == 3, "3 asks held")
+  debug_assert(p.members.refused.length() == 0, "no refusals while held")
+
+  let q = MemberQueue::new()
+  p.install_members(q, 0L, now_ms=1300L, wall_ms=1700000001300L)
+  debug_assert(p.members.sink_installed, "sink_installed set")
+  debug_assert(p.members.startup_holds.length() == 0 && p.members.startup_hold_bytes == 0, "holds and bytes drained")
+  debug_assert(hub_st.arrived, "hub stream marked arrived after drain")
+  debug_assert(trace_seen.length() == 0, "station.serving not emitted before MarkServing")
+
+  p.mark_serving_now(1300L, 1700000001300L)
+
+  let paths : Array[String] = []
+  let tokens : Array[Int64] = []
+  while true {
+    match q.try_take() {
+      Some(MemberNote::Asked(a)) => { paths.push(a.path); tokens.push(a.token) }
+      Some(_) => ()
+      None => break
+    }
+  }
+  debug_assert(paths.length() == 3, "all 3 asks drained into MemberQueue")
+  debug_assert(paths[0] == "/hub-first" && paths[1] == "/peer-second" && paths[2] == "/local-third", "FIFO order preserved")
+
+  // Replies route cleanly back to each transport.
+  p.member_told(tokens[2], 200, "application/json", "{\"ok\":\"local\"}")
+  match local_reply.notes.try_recv() {
+    Ok(Some(LocalNote::Head(status, _, true))) => debug_assert(status == 200, "local reply 200")
+    _ => debug_assert(false, "expected local 200")
+  }
+
+  // `station.serving` emitted because held_asks > 0 and serving_ms >= 1000.
+  debug_assert(trace_seen.length() == 1, "station.serving trace emitted")
+  let j = match base_codec::json_parse(trace_seen[0]) { Ok(v) => v; Err(_) => panic("valid serving json") }
+  debug_assert(base_codec::json_get(j, "name") is Some(Str("station.serving")), "span name")
+  let attrs = base_codec::json_get(j, "attributes").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(attrs, "stillfail.serving_ms") is Some(Num(n, _)) && n.to_int64() == 1200L, "serving_ms == 1200")
+  debug_assert(base_codec::json_get(attrs, "stillfail.held_asks") is Some(Num(n, _)) && n.to_int() == 3, "held_asks == 3")
+  debug_assert(base_codec::json_get(attrs, "stillfail.handover") is Some(Bool(true)), "handover == true")
+  debug_assert(!trace_seen[0].contains("@example.com"), "zero PII in station.serving trace")
+
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  record_trace_payload(Some(tr), j)
+  debug_assert(tr.spans.length() == 1 && base_codec::json_get(tr.spans[0], "name") is Some(Str("station.serving")), "tail_only keeps station.serving when held_asks > 0 or >= 1000ms")
+
+  let tr_fast = Traces::new(true, tail_only=true, slow_ms=1000)
+  let fast_payload = match base_codec::json_parse(build_serving_trace_payload(1700000001000L, 500L, 0, true)) { Ok(v) => v; Err(_) => panic("valid fast json") }
+  record_trace_payload(Some(tr_fast), fast_payload)
+  debug_assert(tr_fast.spans.length() == 0, "tail_only drops station.serving when < 1000ms and held_asks == 0")
+}
+
+test "member_starting_hold: disconnect, cancel, local shut, deadline, cap, stop, and post-install clear" {
+  // 1) Disconnect / cancel / local shut clean up before install_members.
+  let p = wr_plane(wr_cloud(""))
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.members.startup_hold_ms = 5000L
+  let hs = msh_hub_stream(3L, -30L, "/hub-drop")
+  p.hub.streams.set(3L, hs)
+  p.hub.members.set(-30L, 3L)
+  p.hub_use_body(hs, Bytes::new(0), true, 1000L, 100L)
+  p.hub_remove_member(3L, why="client reset")
+  debug_assert(p.members.startup_holds.length() == 0, "hub remove drops held ask")
+
+  let d1 = msh_door(30L)
+  p.members.doors.set(30L, d1)
+  p.member_dispatch_ask(d1, 31L, msh_viewer("peer"), "GET", "/peer-close", "{}", "", false, false, false, 1000L)
+  p.member_close(d1, 0, "bye")
+  debug_assert(p.members.startup_holds.length() == 0 && p.members.asked.length() == 0, "member_close drops held peer ask")
+
+  let d2 = msh_door(32L)
+  p.members.doors.set(32L, d2)
+  p.member_dispatch_ask(d2, 33L, msh_viewer("peer"), "GET", "/peer-cancel", "{}", "", false, false, false, 1000L)
+  let peer_tok = p.members.asked.keys()[0]
+  p.member_ask_stopped(peer_tok, code=Some(0L))
+  debug_assert(p.members.asked.length() == 0, "ask_stopped removes asked")
+  debug_assert(p.members.startup_holds.length() == 0 && p.members.startup_hold_bytes == 0, "ask_stopped immediately drops held peer ask and bytes without tick")
+
+  let shut_reply = LocalReply::new()
+  p.local_asked("GET", "/local-shut", "{}", "", shut_reply, 1000L, 100L)
+  shut_reply.close()
+  p.tick_held_member_asks(1001L)
+  debug_assert(p.members.startup_holds.length() == 0 && p.members.local.length() == 0, "shut local ask evicted on tick")
+  debug_assert(match shut_reply.notes.try_recv() { Ok(Some(LocalNote::End)) => true; _ => false }, "shut local ask ends cleanly")
+
+  // 2) Deadline expiry rejects all 3 transports with starting.
+  let hs2 = msh_hub_stream(4L, -40L, "/hub-exp")
+  p.hub.streams.set(4L, hs2)
+  p.hub.members.set(-40L, 4L)
+  p.hub_use_body(hs2, Bytes::new(0), true, 2000L, 100L)
+  p.member_dispatch_ask(d2, 34L, msh_viewer("peer"), "GET", "/peer-exp", "{}", "", false, false, false, 2000L)
+  let exp_local = LocalReply::new()
+  p.local_asked("GET", "/local-exp", "{}", "", exp_local, 2000L, 100L)
+  p.tick_held_member_asks(6999L)
+  debug_assert(p.members.startup_holds.length() == 3, "held until exact deadline")
+  p.tick_held_member_asks(7000L)
+  debug_assert(p.members.startup_holds.length() == 0, "all expired at deadline")
+  debug_assert(msh_hub_reset_why(p, 4L) == Some("station is starting"), "expired hub gets starting reset")
+  debug_assert(match exp_local.notes.try_recv() { Ok(Some(LocalNote::Head(503, _, true))) => true; _ => false }, "expired local gets 503")
+  debug_assert(p.members.asked.length() == 0 && p.members.local.length() == 0, "expired maps cleaned")
+
+  // 3) Hard cap (128) refuses the 129th ask immediately.
+  for i in 0..<MEMBER_STARTUP_HOLD_CAP {
+    let r = LocalReply::new()
+    p.local_asked("GET", "/cap/" + i.to_string(), "{}", "", r, 3000L, 100L)
+  }
+  debug_assert(p.members.startup_holds.length() == MEMBER_STARTUP_HOLD_CAP, "queue holds up to cap")
+  let overflow_reply = LocalReply::new()
+  p.local_asked("GET", "/cap/overflow", "{}", "", overflow_reply, 3000L, 100L)
+  debug_assert(match overflow_reply.notes.try_recv() { Ok(Some(LocalNote::Head(503, _, true))) => true; _ => false }, "129th ask rejected immediately")
+
+  // 4) Shutdown (`local_stop`) releases every held ask cleanly.
+  p.local_stop()
+  debug_assert(p.members.startup_holds.length() == 0 && p.members.startup_hold_bytes == 0 && p.members.local.length() == 0, "local_stop clears holds, bytes, and local map")
+
+  // 5) After sink_installed=true and sink cleared, asks reject immediately instead of holding.
+  p.members.sink_installed = true
+  p.members.sink = None
+  let post_reply = LocalReply::new()
+  p.local_asked("GET", "/after-clear", "{}", "", post_reply, 4000L, 100L)
+  debug_assert(p.members.startup_holds.length() == 0, "never hold after sink_installed")
+  debug_assert(match post_reply.notes.try_recv() { Ok(Some(LocalNote::Head(503, _, true))) => true; _ => false }, "immediate 503 after sink cleared")
+}
+
+test "member_starting_hold: drains live Viewer after demotion/org takeover and enforces 64 MiB byte cap" {
+  let p = wr_plane(wr_cloud(""))
+  p.members.startup_hold_ms = 5000L
+
+  let hs = msh_hub_stream(5L, -50L, "/hub-recheck")
+  p.hub.streams.set(5L, hs)
+  p.hub.members.set(-50L, 5L)
+  p.hub_use_body(hs, Bytes::new(0), true, 1000L, 100L)
+
+  let door = msh_door(50L)
+  p.members.doors.set(50L, door)
+  p.member_dispatch_ask(door, 51L, msh_viewer("peer"), "GET", "/peer-recheck", "{}", "", false, false, false, 1000L)
+  let peer_tok = p.members.asked.keys()[0]
+
+  // Demote both viewers and mark org-managed while asks are held.
+  let hub_down = Viewer::{ ..msh_viewer("hub"), role: "member", no_download: true, managed_by_org: true, org_mode: "agent" }
+  let peer_down = Viewer::{ ..msh_viewer("peer"), role: "member", no_download: true, managed_by_org: true, org_mode: "agent" }
+  hs.viewer = hub_down
+  door.viewer = Some(peer_down)
+
+  let q = MemberQueue::new()
+  p.install_members(q, 0L, now_ms=1100L, wall_ms=1700000001100L)
+  let a1 = match q.try_take() { Some(MemberNote::Asked(a)) => a; _ => panic("expected hub ask") }
+  let a2 = match q.try_take() { Some(MemberNote::Asked(a)) => a; _ => panic("expected peer ask") }
+  debug_assert(a1.viewer.role == "member" && a1.viewer.no_download && a1.viewer.managed_by_org, "hub ask uses live viewer")
+  debug_assert(a2.viewer.role == "member" && a2.viewer.no_download && a2.viewer.managed_by_org, "peer ask uses live viewer")
+  debug_assert(p.members.asked[peer_tok].key == viewer_key(peer_down), "asked.key refreshed to live viewer_key")
+
+  // Byte budget cap (MEMBERS_BUFFERED = 64 MiB) rejects overflowing hold immediately.
+  let p2 = wr_plane(wr_cloud(""))
+  p2.members.startup_hold_ms = 5000L
+  p2.members.startup_hold_bytes = MEMBERS_BUFFERED - 4
+  let ok_reply = LocalReply::new()
+  p2.local_asked("GET", "/fits", "{}", "ab", ok_reply, 1000L, 100L)
+  debug_assert(p2.members.startup_holds.length() == 1 && p2.members.startup_hold_bytes == MEMBERS_BUFFERED, "hold fitting exact budget accepted")
+  let over_reply = LocalReply::new()
+  p2.local_asked("GET", "/over", "{}", "x", over_reply, 1000L, 100L)
+  debug_assert(p2.members.startup_holds.length() == 1, "overflowing hold refused")
+  debug_assert(match over_reply.notes.try_recv() { Ok(Some(LocalNote::Head(503, _, true))) => true; _ => false }, "overflowing hold gets immediate 503")
+  p2.local_stop()
+  debug_assert(p2.members.startup_hold_bytes == 0, "stop resets startup_hold_bytes to 0")
+}

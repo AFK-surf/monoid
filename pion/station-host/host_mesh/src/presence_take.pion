@@ -82,6 +82,7 @@ fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
     | WatchSlots(_)
     | WatchSaid(_)
     | Members(_, _)
+    | MarkServing
     | MemberDuplex(_)
     | DuplexWrite(_, _)
     | DuplexPaths(_, _)
@@ -162,6 +163,7 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | WatchSlots(_)
     | WatchSaid(_)
     | Members(_, _)
+    | MarkServing
     | MemberDuplex(_)
     | DuplexWrite(_, _)
     | DuplexPaths(_, _)
@@ -364,7 +366,8 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     WatchSlots(l) => p.net.bus.slot_watchers.push(l)
     WatchSaid(ch) => p.said_watchers.push(ch)
     Rosters(to) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
-    Members(queue,wake) => p.install_members(queue,wake)
+    Members(queue,wake) => p.install_members(queue,wake,now_ms=now,wall_ms=clock_now_ms(w))
+    MarkServing => p.mark_serving_now(now,clock_now_ms(w))
     MemberDuplex(queue) => p.members.duplex_sink = Some(queue)
     DuplexWrite(token,data) => p.duplex_write_push(token,data)
     DuplexPaths(token,answer) => p.duplex_screen_paths(token,answer)
@@ -381,8 +384,12 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     CommitRigDue(ws_csv, rig_only_cleaned, reply) => {
       let ws_list : Array[String] = []
       for t in ws_csv.split(",") { if t.trim() != "" { ws_list.push(t.trim()) } }
-      let res = commit_rig_due_in_store(store, ws_list, rig_only_cleaned)
-      if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
+      let res = commit_rig_due_in_store(store, ws_list, rig_only_cleaned, skip_reload=p.cloud_state_writer_pending())
+      if res.is_ok() {
+        p.supersede_pending_cloud_state()
+        p.members_changed(secs)
+        p.rosters_changed()
+      }
       let _ = reply.send(res)
     }
     PersistRigPendingLock(ws, hash, reply) => {

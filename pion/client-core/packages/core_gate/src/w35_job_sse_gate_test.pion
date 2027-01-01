@@ -225,7 +225,8 @@ fn w35g_job_cold_read(db : sql::Sql, st : String, jid : String) -> Option[store:
   }
 }
 
-test "w35_job_sse_wal_perf_and_invalidation" {
+test "w35_job_sse_wal_perf_and_invalidation" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w35_job_sse.db"
   let (ps, core, st) = match w35g_open_db(p) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }

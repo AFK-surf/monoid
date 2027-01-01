@@ -12,7 +12,7 @@ fn PlaneDiskGate::new() -> PlaneDiskGate {
     entered: Channel::new(32), completed: Channel::new(32), release: Channel::new(32),
     trust_writes: AtomicInt::new(0), peers_writes: AtomicInt::new(0), relay_writes: AtomicInt::new(0),
     mesh_relay_writes: AtomicInt::new(0), presence_writes: AtomicInt::new(0),
-    station_marks_writes: AtomicInt::new(0), ways_writes: AtomicInt::new(0),
+    station_marks_writes: AtomicInt::new(0), ways_writes: AtomicInt::new(0), cloud_state_writes: AtomicInt::new(0),
   }
 }
 
@@ -376,4 +376,197 @@ test "plane disk writer: run_presence_in writes presence while running and flush
   pdw_assert_mode_if_posix(dir + "/rescue/trust.json", 384, "trust.json mode 0600")
   pdw_assert_mode_if_posix(dir + "/rescue", 448, "rescue dir mode 0700")
   pdw_cleanup(dir)
+}
+
+test "plane disk writer: cloud.json async flush suppresses fake reload while in flight and after write" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("cloud-state-async")
+  let self_key = rescue_parity_key(0x71)
+  let peer_key = rescue_parity_key(0x72)
+  let cloud_path = dir + "/mesh/cloud.json"
+  debug_assert(station_sys::write_file_atomic(cloud_path, pdw_cloud_json(self_key.id, peer_key.id).to_bytes(), mode=384), "seed cloud.json")
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_CLOUD_STATE)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let store = station_cloud::CloudStore::open(dir, host_native::cloud_files(w))
+    let p = Plane::{
+      net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+      inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, self_key), version: "0.1.0",
+      serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L,
+      queued: station_common::FifoQueue::new(), next: 0L, last: "", said: [], watchers: [], roster_latches: [],
+      said_watchers: [], synced_person_roots: Map::new(), person_lock_retries: station_cloud::PersonLockRetries::new(),
+      lock_sync: LockSyncState::new(), ways: station_mesh::WaysStore::new(dir, []), ways_sync: WaysSyncState::new(),
+      tools: PresenceTools::new(dir), cloud_entry: CloudEntryWatch::new(dir + "/config.json"),
+      hub: HubRuntime::new(dir, dir + "/config.json", "", host_native::cloud_files(w), 0L),
+      mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+      disk_writer: Some(dw), in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+    }
+    p.client.store.defer_save_state = true
+    match p.client.store.state { Some(st) => st.name = "async-updated"; None => panic("state") }
+    debug_assert(p.client.store.save_state().is_ok(), "deferred save_state")
+    p.flush_presence_frame_dirty(1000L, 1700000000L)
+    match gate.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected cloud_state write entered") }
+    debug_assert(dw.has_pending_cloud_state(), "pending while blocked in flight")
+    debug_assert(!p.reload_cloud_state(1001L, 1700000001L, true), "in-flight cloud_state suppresses fake reload")
+    gate.release.send(())
+    let mut done = false
+    while !done {
+      match gate.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => done = true; Ok(Some(_)) => (); _ => panic("expected cloud_state completion") }
+    }
+    debug_assert(!p.reload_cloud_state(1002L, 1700000002L, true), "own async write does not trigger fake reload")
+    debug_assert(!dw.has_pending_cloud_state(), "cleared after write completes and drained")
+    debug_assert(p.client.store.cloud_raw_text().unwrap_or("").contains("\"async-updated\""), "last_cloud_raw updated after confirmation")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "clean stop")
+  })
+  debug_assert(gate.cloud_state_writes.load() == 1, "wrote cloud.json once")
+  debug_assert(rescue_file_capped(cloud_path).unwrap_or("").contains("\"async-updated\""), "persisted async-updated")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: P1-1 sync save_state supersedes queued cloud.json and P1-2 preserves failed write & external CLI edit" (w : World) {
+  station_sys::set_world(w)
+  // 1) P1-2a: failed async write does NOT pre-set last_cloud_raw, so same-content sync save_state() writes disk.
+  let dir_a = pdw_tmp("cloud-state-fail-noskip")
+  let self_key = rescue_parity_key(0x73)
+  let peer_key = rescue_parity_key(0x74)
+  let path_a = dir_a + "/mesh/cloud.json"
+  debug_assert(station_sys::write_file_atomic(path_a, pdw_cloud_json(self_key.id, peer_key.id).to_bytes(), mode=384), "seed a")
+  let gate_a = PlaneDiskGate::new()
+  gate_a.fail_mask.store(SLOT_CLOUD_STATE)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_a))
+    let p = pdw_cloud_test_plane(w, dir_a, self_key, dw)
+    p.client.store.defer_save_state = true
+    match p.client.store.state { Some(st) => st.name = "async-fail"; None => panic("state") }
+    debug_assert(p.client.store.save_state().is_ok(), "defer async-fail")
+    p.flush_presence_frame_dirty(1000L, 1700000000L)
+    match gate_a.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected fail completion") }
+    debug_assert(!p.client.store.cloud_raw_text().unwrap_or("").contains("\"async-fail\""), "last_cloud_raw NOT pre-set on failed async write")
+    // Sync save_state() with identical content MUST actually persist to disk.
+    debug_assert(p.client.store.save_state().is_ok(), "sync save_state succeeded")
+    p.supersede_pending_cloud_state()
+    debug_assert(rescue_file_capped(path_a).unwrap_or("").contains("\"async-fail\""), "sync save_state wrote async-fail despite failed async slot")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "clean stop a")
+  })
+  pdw_cleanup(dir_a)
+
+  // 2) P1-2b: external CLI modification between base capture and locked write is NEVER overwritten.
+  let dir_b = pdw_tmp("cloud-state-ext-cli")
+  let path_b = dir_b + "/mesh/cloud.json"
+  debug_assert(station_sys::write_file_atomic(path_b, pdw_cloud_json(self_key.id, peer_key.id).to_bytes(), mode=384), "seed b")
+  let gate_b = PlaneDiskGate::new()
+  gate_b.block_mask.store(SLOT_CLOUD_STATE)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_b))
+    let p = pdw_cloud_test_plane(w, dir_b, self_key, dw)
+    p.client.store.defer_save_state = true
+    match p.client.store.state { Some(st) => st.name = "stale-async"; None => panic("state") }
+    debug_assert(p.client.store.save_state().is_ok(), "defer stale-async")
+    p.flush_presence_frame_dirty(1000L, 1700000000L)
+    match gate_b.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected entered b") }
+    // Simulate external CLI writing cloud.json while worker is blocked.
+    let ext_raw = pdw_cloud_json(self_key.id, peer_key.id).replace("\"name\":\"alpha\"", "\"name\":\"external-cli\"")
+    debug_assert(ext_raw.contains("\"external-cli\""), "external cli payload mutated")
+    debug_assert(station_sys::write_file_atomic(path_b, ext_raw.to_bytes(), mode=384), "external cli write")
+    gate_b.release.send(())
+    match gate_b.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected conflict completion") }
+    debug_assert(!dw.has_pending_cloud_state(), "external conflict drops slot with no retry")
+    debug_assert(rescue_file_capped(path_b).unwrap_or("").contains("\"external-cli\""), "external CLI edit preserved")
+    debug_assert(p.reload_cloud_state(1005L, 1700000005L, true), "reload picks up external CLI edit")
+    debug_assert(match p.client.store.state { Some(st) => st.name == "external-cli"; None => false }, "in-memory state matches external-cli")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "clean stop b")
+  })
+  pdw_cleanup(dir_b)
+
+  // 3) P1-1: in-flight stale snapshot cannot overwrite newer sync save_state() from SwitchOrigin / on_open.
+  let dir_c = pdw_tmp("cloud-state-supersede")
+  let path_c = dir_c + "/mesh/cloud.json"
+  debug_assert(station_sys::write_file_atomic(path_c, pdw_cloud_json(self_key.id, peer_key.id, removed_field="\"removed_at\":1700000001,").to_bytes(), mode=384), "seed c")
+  let gate_c = PlaneDiskGate::new()
+  gate_c.block_mask.store(SLOT_CLOUD_STATE)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_c))
+    let p = pdw_cloud_test_plane(w, dir_c, self_key, dw)
+    p.client.store.defer_save_state = true
+    match p.client.store.state { Some(st) => st.name = "before-open"; None => panic("state") }
+    debug_assert(p.client.store.save_state().is_ok(), "defer before-open")
+    p.flush_presence_frame_dirty(1000L, 1700000000L)
+    match gate_c.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected entered c") }
+    // on_open clears removed_at synchronously and supersedes the in-flight snapshot carrying removed_at + before-open.
+    match p.client.store.state { Some(st) => st.name = "after-open"; None => panic("state") }
+    p.client.on_open(42, 1700000002L)
+    p.supersede_pending_cloud_state()
+    gate_c.release.send(())
+    match gate_c.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected stale dropped") }
+    debug_assert(!dw.has_pending_cloud_state(), "superseded in-flight slot must clear in_flight")
+    let after_c = rescue_file_capped(path_c).unwrap_or("").replace("\"after-open\"", "\"post-supersede-ext\"")
+    debug_assert(after_c.contains("\"post-supersede-ext\""), "post-supersede payload mutated")
+    debug_assert(station_sys::write_file_atomic(path_c, after_c.to_bytes(), mode=384), "write post-supersede external edit")
+    debug_assert(p.reload_cloud_state(1006L, 1700000006L, true), "reload_cloud_state resumes after superseded in-flight slot")
+    debug_assert(match p.client.store.state { Some(st) => st.name == "post-supersede-ext"; None => false }, "reloaded post-supersede-ext")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "clean stop c")
+  })
+  let final_c = rescue_file_capped(path_c).unwrap_or("")
+  debug_assert(!final_c.contains("\"removed_at\"") && final_c.contains("\"post-supersede-ext\"") && !final_c.contains("\"before-open\""), "stale snapshot did not overwrite on_open: " + final_c)
+  pdw_cleanup(dir_c)
+}
+
+test "plane disk writer: P1 with_file_lock failure fails closed into failed_job without advancing last_cloud_raw" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("cloud-state-lock-err")
+  let self_key = rescue_parity_key(0x75)
+  let peer_key = rescue_parity_key(0x76)
+  let cloud_path = dir + "/mesh/cloud.json"
+  let lock_path = dir + "/mesh/cloud.lock"
+  debug_assert(station_sys::write_file_atomic(cloud_path, pdw_cloud_json(self_key.id, peer_key.id).to_bytes(), mode=384), "seed lock-err")
+  // Making lock_path a directory forces flock_try -> Error -> with_file_lock Err while parent dir exists.
+  debug_assert(station_sys::mkdir_p(lock_path), "mkdir lock_path obstacle")
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let p = pdw_cloud_test_plane(w, dir, self_key, dw)
+    p.client.store.defer_save_state = true
+    match p.client.store.state { Some(st) => st.name = "lock-fail"; None => panic("state") }
+    debug_assert(p.client.store.save_state().is_ok(), "defer lock-fail")
+    p.flush_presence_frame_dirty(1000L, 1700000000L)
+    match gate.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_CLOUD_STATE => (); _ => panic("expected lock failure completion") }
+    debug_assert(gate.cloud_state_writes.load() == 0, "lock error must not report write success")
+    let mut has_failed_job = false
+    let mut has_cloud_written = false
+    dw.slots.with_lock(fn(sl) {
+      has_failed_job = sl.cloud_state.failed_job.is_some()
+      has_cloud_written = sl.cloud_written.is_some()
+    })
+    debug_assert(has_failed_job, "lock error enters failed_job for retry")
+    debug_assert(!has_cloud_written, "lock error does not set cloud_written")
+    p.drain_cloud_state_written()
+    debug_assert(!p.client.store.cloud_raw_text().unwrap_or("").contains("\"lock-fail\""), "last_cloud_raw does not advance on lock error")
+    debug_assert(!rescue_file_capped(cloud_path).unwrap_or("").contains("\"lock-fail\""), "cloud.json untouched on lock error")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 1 && fails[0] == "cloud_state", "stop retry still fails closed on lock error")
+  })
+  pdw_rmdir(lock_path)
+  pdw_cleanup(dir)
+}
+
+fn pdw_cloud_test_plane(w : World, dir : String, self_key : station_cloud::StationKey, dw : PlaneDiskWriter) -> Plane {
+  let fs = host_native::cloud_files(w)
+  let store = station_cloud::CloudStore::open(dir, fs)
+  Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, self_key), version: "0.1.0",
+    serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L,
+    queued: station_common::FifoQueue::new(), next: 0L, last: "", said: [], watchers: [], roster_latches: [],
+    said_watchers: [], synced_person_roots: Map::new(), person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(), ways: station_mesh::WaysStore::new(dir, []), ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(dir), cloud_entry: CloudEntryWatch::new(dir + "/config.json"),
+    hub: HubRuntime::new(dir, dir + "/config.json", "", fs, 0L),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    disk_writer: Some(dw), in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+  }
 }

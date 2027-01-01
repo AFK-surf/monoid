@@ -1,0 +1,298 @@
+// Bounded startup hold queue for member requests arriving while `Plane` is up
+// before the sessions actor installs `self.members.sink`.
+// Keeps `member_startup_hold_ms == 0` callers (and shutdown after `sink_installed`)
+// on the immediate `503` / `HUB_STATION_OFFLINE` refusal path.
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_mesh"
+
+let MEMBER_STARTUP_HOLD_CAP : Int = 128
+
+enum HeldMemberKind {
+  HeldHub(Int64, Int, Int64, String, String, String, String, host_runtime::CancelToken, AtomicInt)
+  HeldPeer(Int64, Int64, Int64, String, String, String, String, host_runtime::CancelToken, AtomicInt)
+  HeldLocal(Int64, Viewer, String, String, String, String, LocalReply, host_runtime::CancelToken, AtomicInt)
+}
+
+struct HeldMemberAsk {
+  deadline : Int64
+  bytes : Int
+  came : MemberCame
+  kind : HeldMemberKind
+}
+
+fn held_bytes_of(headers : String, body : String) -> Int {
+  headers.length() + body.length()
+}
+
+fn Plane::can_hold_member_ask(self : Plane, add_bytes : Int) -> Bool {
+  !self.members.sink_installed &&
+  self.members.startup_hold_ms > 0L &&
+  self.members.startup_holds.length() < MEMBER_STARTUP_HOLD_CAP &&
+  add_bytes >= 0 &&
+  self.members.startup_hold_bytes <= MEMBERS_BUFFERED - add_bytes
+}
+
+fn Plane::held_release_bytes(self : Plane, h : HeldMemberAsk) -> Unit {
+  let next = self.members.startup_hold_bytes - h.bytes
+  self.members.startup_hold_bytes = if next < 0 { 0 } else { next }
+}
+
+fn Plane::try_hold_hub_ask(self : Plane, stream : HubMember, path : String, headers : String, body : String, came : MemberCame, now : Int64) -> Bool {
+  let bytes = held_bytes_of(headers, body)
+  if !self.can_hold_member_ask(bytes) { return false }
+  self.members.startup_hold_bytes += bytes
+  self.members.startup_holds.push(HeldMemberAsk::{
+    deadline: now + self.members.startup_hold_ms,
+    bytes,
+    came,
+    kind: HeldHub(stream.id, stream.priority, stream.token, stream.meta.method, path, headers, body, stream.cancel, stream.gone),
+  })
+  true
+}
+
+fn Plane::try_hold_peer_ask(
+  self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String,
+  headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool,
+  passive : Bool, came : MemberCame, now : Int64,
+) -> Bool {
+  let bytes = held_bytes_of(headers, body)
+  if !self.can_hold_member_ask(bytes) { return false }
+  self.serial -= 1L
+  let token = self.serial
+  let cancel = host_runtime::CancelToken::new()
+  let gone = AtomicInt::new(0)
+  self.members.asked.set(token, MemberAsked::{
+    conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer),
+    zstd: want_zstd, is_preview, wire_zstd: want_wire_zstd, passive, cancel, gone,
+  })
+  if is_member_read(method, api) {
+    self.member_issue(door.conn, AskStopped(token), mesh_door::direct_istream_stopped(sid))
+  }
+  self.members.startup_hold_bytes += bytes
+  self.members.startup_holds.push(HeldMemberAsk::{
+    deadline: now + self.members.startup_hold_ms,
+    bytes,
+    came,
+    kind: HeldPeer(door.conn, sid, token, method, api, headers, body, cancel, gone),
+  })
+  true
+}
+
+fn Plane::try_hold_local_ask(self : Plane, viewer : Viewer, method : String, path : String, headers : String, body : String, reply : LocalReply, came : MemberCame, now : Int64) -> Bool {
+  let bytes = held_bytes_of(headers, body)
+  if !self.can_hold_member_ask(bytes) { return false }
+  self.serial -= 1L
+  let token = self.serial
+  let cancel = host_runtime::CancelToken::new()
+  let gone = AtomicInt::new(0)
+  self.members.local.set(token, LocalAsked::{ reply, cancel, gone, deadline: now + ASKED_MS, streaming: false })
+  self.members.startup_hold_bytes += bytes
+  self.members.startup_holds.push(HeldMemberAsk::{
+    deadline: now + self.members.startup_hold_ms,
+    bytes,
+    came,
+    kind: HeldLocal(token, viewer, method, path, headers, body, reply, cancel, gone),
+  })
+  true
+}
+
+fn Plane::drop_held_for_hub(self : Plane, id : Int64) -> Unit {
+  if self.members.startup_holds.length() == 0 { return }
+  let keep : Array[HeldMemberAsk] = []
+  for h in self.members.startup_holds {
+    match h.kind {
+      HeldHub(sid, _, _, _, _, _, _, _, _) if sid == id => self.held_release_bytes(h)
+      _ => keep.push(h)
+    }
+  }
+  self.members.startup_holds = keep
+}
+
+fn Plane::drop_held_for_conn(self : Plane, conn : Int64) -> Unit {
+  if self.members.startup_holds.length() == 0 { return }
+  let keep : Array[HeldMemberAsk] = []
+  for h in self.members.startup_holds {
+    match h.kind {
+      HeldPeer(c, _, token, _, _, _, _, cancel, _) if c == conn => {
+        self.held_release_bytes(h)
+        host_runtime::cancel(cancel)
+        let _ = self.members.asked.remove(token)
+      }
+      _ => keep.push(h)
+    }
+  }
+  self.members.startup_holds = keep
+}
+
+fn Plane::drop_held_for_token(self : Plane, tok : Int64) -> Unit {
+  if self.members.startup_holds.length() == 0 { return }
+  let keep : Array[HeldMemberAsk] = []
+  for h in self.members.startup_holds {
+    match h.kind {
+      HeldPeer(_, _, token, _, _, _, _, _, _) if token == tok => self.held_release_bytes(h)
+      _ => keep.push(h)
+    }
+  }
+  self.members.startup_holds = keep
+}
+
+fn Plane::held_is_alive(self : Plane, h : HeldMemberAsk) -> Bool {
+  match h.kind {
+    HeldHub(id, _, token, _, _, _, _, cancel, gone) => match self.hub.streams.get(id) {
+      Some(st) => st.token == token && !host_runtime::cancelled(cancel) && gone.load() == 0 && !st.sent_fin
+      None => false
+    }
+    HeldPeer(conn, _, token, _, _, _, _, cancel, gone) =>
+    if !self.members.asked.contains(token) || host_runtime::cancelled(cancel) || gone.load() != 0 { false }
+    else if !self.members.doors.contains(conn) { let _ = self.members.asked.remove(token); host_runtime::cancel(cancel); false }
+    else { match self.members.doors.get(conn) { Some(d) => d.viewer.is_some(); None => false } }
+    HeldLocal(token, _, _, _, _, _, reply, cancel, gone) => {
+      if !self.members.local.contains(token) || host_runtime::cancelled(cancel) || gone.load() != 0 { false }
+      else if reply.shut.load() != 0 {
+        let _ = self.members.local.remove(token)
+        host_runtime::cancel(cancel)
+        let _ = reply.notes.send(LocalNote::End)
+        false
+      } else { true }
+    }
+  }
+}
+
+fn Plane::refuse_held(self : Plane, h : HeldMemberAsk, why : String, hub_msg : String, http_body : String, queue : Option[MemberQueue] = None) -> Unit {
+  if !self.held_is_alive(h) { return }
+  match h.kind {
+    HeldHub(id, priority, _, method, path, _, _, _, _) => {
+      self.message_refused(method, path, "{}", h.came, why)
+      if let Some(q) = queue { self.warn_member_busy("hub", path, q) }
+      self.hub_reset(id, priority, station_mesh::HUB_STATION_OFFLINE, hub_msg)
+    }
+    HeldPeer(conn, sid, token, method, api, headers, _, cancel, _) => {
+      let _ = self.members.asked.remove(token)
+      host_runtime::cancel(cancel)
+      if let Some(door) = self.members.doors.get(conn) {
+        self.message_refused(method, api, headers, h.came, why)
+        if let Some(q) = queue { self.warn_member_busy(self.conn_via(conn), api, q) }
+        self.member_reply(door, sid, 503, "application/json", http_body)
+      }
+    }
+    HeldLocal(token, _, method, path, headers, _, reply, cancel, _) => {
+      let _ = self.members.local.remove(token)
+      host_runtime::cancel(cancel)
+      self.message_refused(method, path, headers, h.came, why)
+      if let Some(q) = queue { self.warn_member_busy("local", path, q) }
+      local_whole(reply, 503, "application/json", http_body)
+    }
+  }
+}
+
+fn Plane::tick_held_member_asks(self : Plane, now : Int64) -> Unit {
+  if self.members.startup_holds.length() == 0 { return }
+  let pending = self.members.startup_holds
+  self.members.startup_holds = []
+  let keep : Array[HeldMemberAsk] = []
+  let body = "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"
+  for h in pending {
+    if !self.held_is_alive(h) { self.held_release_bytes(h); continue }
+    if h.deadline <= now { self.held_release_bytes(h); self.refuse_held(h, "starting", "station is starting", body) } else { keep.push(h) }
+  }
+  self.members.startup_holds = keep
+}
+
+fn Plane::stop_held_member_asks(self : Plane) -> Unit {
+  if self.members.startup_holds.length() == 0 { return }
+  let pending = self.members.startup_holds
+  self.members.startup_holds = []
+  self.members.startup_hold_bytes = 0
+  for h in pending { self.refuse_held(h, "stopping", "station is stopping", "{\"error\":\"the station is stopping\"}") }
+}
+
+fn Plane::drain_held_member_asks(self : Plane, queue : MemberQueue, wake : Int64, now : Int64) -> Int {
+  if self.members.startup_holds.length() == 0 { return 0 }
+  let pending = self.members.startup_holds
+  self.members.startup_holds = []
+  self.members.startup_hold_bytes = 0
+  let starting_body = "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"
+  let busy_body = "{\"error\":\"the station is busy; try again shortly\"}"
+  let stop_body = "{\"error\":\"the station is stopping\"}"
+  let mut drained = 0
+  for h in pending {
+    if !self.held_is_alive(h) { continue }
+    if h.deadline <= now { self.refuse_held(h, "starting", "station is starting", starting_body); continue }
+    if queue.full() { self.refuse_held(h, "busy", "station is busy", busy_body, queue=Some(queue)); continue }
+    let ask = match h.kind {
+      HeldHub(id, _, token, method, path, headers, body, cancel, gone) => match self.hub.streams.get(id) {
+        Some(st) if st.token == token => MemberAsk::{ viewer: st.viewer, method, path, headers, body, token, inbox: self.inbox, completion: None, once: None, cancel, gone, came: h.came }
+        _ => continue
+      }
+      HeldPeer(conn, _, token, method, api, headers, body, cancel, gone) => match self.members.doors.get(conn) {
+        Some(door) => match door.viewer {
+          Some(cur_viewer) => {
+            if let Some(a) = self.members.asked.get(token) { a.key = viewer_key(cur_viewer) }
+            MemberAsk::{ viewer: cur_viewer, method, path: api, headers, body, token, inbox: self.inbox, completion: None, once: None, cancel, gone, came: h.came }
+          }
+          None => { let _ = self.members.asked.remove(token); host_runtime::cancel(cancel); continue }
+        }
+        None => { let _ = self.members.asked.remove(token); host_runtime::cancel(cancel); continue }
+      }
+      HeldLocal(token, viewer, method, path, headers, body, _, cancel, gone) =>
+      MemberAsk::{ viewer, method, path, headers, body, token, inbox: self.inbox, completion: None, once: None, cancel, gone, came: h.came }
+    }
+    if !queue.put(MemberNote::Asked(ask)) { self.refuse_held(h, "stopping", "station is stopping", stop_body); continue }
+    if let HeldHub(id, _, _, _, _, _, _, _, _) = h.kind {
+      if let Some(st) = self.hub.streams.get(id) { st.arrived = true }
+    }
+    drained += 1
+    if wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
+  }
+  drained
+}
+
+/// Tells the plane that the sessions actor finished `Request::Serving`.
+pub fn PlaneInbox::mark_serving(self : PlaneInbox) -> Bool {
+  self.input.send(PlaneMessage::MarkServing)
+}
+
+fn Plane::mark_serving_now(self : Plane, now_ms : Int64, wall_ms : Int64) -> Unit {
+  self.record_member_serving(self.members.held_drained_total, now_ms, wall_ms)
+}
+
+fn build_serving_trace_payload(wall_ms : Int64, serving_ms : Int64, held_asks : Int, handover : Bool) -> String {
+  let dur = clamp_nonneg_ms(serving_ms)
+  let end_ms = clamp_nonneg_ms(wall_ms)
+  let held = if held_asks < 0 { 0 } else { held_asks }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str("station.serving")),
+    ("startMs", base_codec::json_int64(clamp_nonneg_ms(end_ms - dur))),
+    ("endMs", base_codec::json_int64(end_ms)),
+    ("failed", base_codec::json_bool(false)),
+    ("alwaysKeep", base_codec::json_bool(held > 0)),
+    ("slowMs", base_codec::json_int(1000)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.handover", base_codec::json_bool(handover)),
+      ("stillfail.serving_ms", base_codec::json_int64(dur)),
+      ("stillfail.held_asks", base_codec::json_int(held)),
+    ])),
+  ]))
+}
+
+fn Plane::record_member_serving(self : Plane, held_drained : Int, now_ms : Int64, wall_ms : Int64) -> Unit {
+  if self.members.serving_reported { return }
+  self.members.serving_reported = true
+  if self.members.startup_start_mono_ms < 0L { return }
+  let eff_now = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+  let eff_wall = if wall_ms >= 0L { wall_ms } else { host_shim::wall_ms() }
+  let serving_ms = clamp_nonneg_ms(eff_now - self.members.startup_start_mono_ms)
+  self.emit_mesh_log("INFO", "mesh member door serving", [
+    ("servingMs", base_codec::json_int64(serving_ms)),
+    ("held", base_codec::json_int(held_drained)),
+    ("handover", base_codec::json_bool(self.members.startup_handover)),
+  ])
+  if serving_ms >= 1000L || held_drained > 0 {
+    match self.members.serving_on_trace {
+      Some(send) => { let _ = send(build_serving_trace_payload(eff_wall, serving_ms, held_drained, self.members.startup_handover)) }
+      None => ()
+    }
+  }
+}

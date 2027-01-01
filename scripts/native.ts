@@ -1172,14 +1172,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.27";
+const MAR_VERSION = "0.1.30";
 const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "8915b761ddf05e924047b5b121f486585ecf76af0f9bf69db5b38db5dcf2fc67" },
-  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "65a01b76ece44710f7c955b9008ce9c7a6bf4e0b9bda70e4a14cae8dc0f4ba22" },
-  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "3fd64b4c9559174c2d22660dd28fe3a3e1417211fe8f272d561111bec640d244" },
-  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "31b2fb6d45c442f81f9ee56f8675cef2bcbe1e7060beba5cb33177c17e182ac1" },
-  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "0d8252553c55bc6da81572dea35ec22d20917feca3fc02ebc63f8c38b6178c32" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "97219e1d7722669a0e435edc6165063bdb33cdc7410bc6ca5abc4764329a5657" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "e54c519619cdfb7c0cade4577460290c264860a814ef9dfa628bd8f594ba0fd9" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "83bc931c835e37bdfbbf65107672489dd194fca088e8c209488faea11c027fb7" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "a0b1ab4721d5a95529ef03ec28dd0e774736bc4c78be990d4c3c5ad7210e1cfd" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "7b09feb99b7ff58c6ef9ce83dae99ed78cc97843621308228e33728d90d8c538" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its

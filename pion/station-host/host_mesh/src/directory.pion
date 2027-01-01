@@ -5,7 +5,7 @@ import "station_cloud"
 fn waiting_for_lock(store : station_cloud::CloudStore,ws : String,secs : Int64) -> Bool {
   let home=store.is_home(Some(ws))
   let pending=if home { station_cloud::pending_lock_path(store.data) } else { station_cloud::joined_pending_path(store.data,ws) }
-  if (store.fs.exists)(pending) { return true }
+  if store.file_exists(pending) { return true }
   if !store.disk_lock_matches_loaded(ws=if home { None } else { Some(ws) }) { return true }
   match store.locked(secs.to_double(),ws=Some(ws)) { Some(l) => l.waiting || l.state.is_none(); None => false }
 }

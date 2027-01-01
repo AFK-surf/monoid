@@ -186,7 +186,8 @@ fn w34_measure_archive(path : String, st_ids : Array[String], label : String, us
   Ok((sql_n[0], ops, bytes, dirty, commits, steps, misses))
 }
 
-test "w34_archive_optimistic_rollback_and_o1_scale" {
+test "w34_archive_optimistic_rollback_and_o1_scale" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p1 = dir + "/w34_1x.db"
   let p3 = dir + "/w34_3x.db"
@@ -239,7 +240,8 @@ test "w34_archive_optimistic_rollback_and_o1_scale" {
   phys_test_gone(dir)
 }
 
-test "w34_changing_cache_zero_miss_and_in_place_write" {
+test "w34_changing_cache_zero_miss_and_in_place_write" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let pc = dir + "/w34_changing.db"
   let stc = match w34_build_db(pc, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
@@ -456,7 +458,8 @@ test "w34_changing_cache_zero_miss_and_in_place_write" {
   phys_test_gone(dir)
 }
 
-test "w34_client_focus_changing_zero_miss" {
+test "w34_client_focus_changing_zero_miss" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let pf = dir + "/w34_focus.db"
   let stf = match w34_build_db(pf, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }

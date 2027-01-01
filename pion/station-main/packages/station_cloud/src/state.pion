@@ -1579,7 +1579,7 @@ fn with_cloud_write_lock(
   res
 }
 
-fn cloud_lock_path(data : String, sep : String = "/") -> String {
+pub fn cloud_lock_path(data : String, sep : String = "/") -> String {
   nodepath::join(sep, [data, "mesh", "cloud.lock"])
 }
 
@@ -2064,6 +2064,7 @@ pub struct CloudStore {
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
   mut last_cloud_raw : Option[String]
+  mut last_cloud_ws : String
   mut seen_home_gen : Int64
   mut cached_lock_raw : LockFileState
   mut last_lock_raw : LockFileState
@@ -2075,6 +2076,11 @@ pub struct CloudStore {
   // Cached `station_rules_bridge::person_fold` results `(retired, device_keys)` keyed by owner and
   // SHA-256 of the full serialized chain (avoids repeated Ed25519 folds in rig add recovery/verify).
   pub person_fold_cache : station_common::BoundedFifoMap[(Bool, Array[String])]
+  // Positive-only signature verification cache keyed by `(alg, key, sha256(msg), sha256(sig))`.
+  // Never caches `false`/failed results.
+  pub sig_verify_cache : station_common::BoundedFifoMap[Bool]
+  // Scoped read-only memoization active only during `with_read_pass`.
+  mut read_pass : Option[CloudReadPass]
   pub mut on_person_chains_saved : Option[() -> Unit]
   // A moved return not taken yet (an owner's latest log or a body lacking), by workspace id: tried again as a log is
   // saved or a body taken (`retry_moved_returns`), never on a timer (1:1 with `Cloud.pendingMovedReturns`).
@@ -2086,8 +2092,33 @@ pub struct CloudStore {
   // Coalesce `save_state()` disk writes during a presence WS burst; flushed on burst end, barrier, or removal.
   pub mut defer_save_state : Bool
   pub mut pending_save_state : Bool
+  // Coalesce `save_person_chains()` and `refilter()` during a presence WS burst; flushed on burst end, barrier, or disconnect.
+  pub mut defer_person_chains_save : Bool
+  pub mut pending_person_chains_save : Bool
+  pub mut pending_person_chains_refilter : Bool
+  mut person_chains_rollback : Option[(Array[(String, Array[form::Json])], Option[form::Json], Option[form::Json])]
   // Memoized `read_pending_lock` results keyed by `ws.unwrap_or("")`; cleared on reload/lock mutations.
   mut pending_lock_cache : Map[String, Option[String]]
+}
+
+struct CloudReadPass {
+  secs : Double
+  mut memberships : Option[Array[Membership]]
+  disk_matches : Map[String, Bool]
+  off_checked : Map[String, Result[Option[Kept], String]]
+  exists : Map[String, Bool]
+  texts : Map[String, Result[Option[String], String]]
+}
+
+fn CloudReadPass::new(secs : Double) -> CloudReadPass {
+  CloudReadPass::{
+    secs: secs,
+    memberships: None,
+    disk_matches: Map::new(),
+    off_checked: Map::new(),
+    exists: Map::new(),
+    texts: Map::new(),
+  }
 }
 
 struct PendingMovedReturn {
@@ -2193,6 +2224,7 @@ pub fn CloudStore::open(
     skipped_rig_ws: [],
     skipped_rig_frame: None,
     last_cloud_raw: initial_cloud_raw,
+    last_cloud_ws: match state { Some(s) => s.workspace; None => "" },
     seen_home_gen: match state { Some(s) => s.home_gen; None => 0L },
     cached_lock_raw: initial_lock_raw,
     last_lock_raw: initial_lock_raw,
@@ -2200,12 +2232,18 @@ pub fn CloudStore::open(
     joined_lock_raw: initial_joined_lock_raw,
     rig_hold_cache: station_common::BoundedFifoMap::new(512),
     person_fold_cache: station_common::BoundedFifoMap::new(256),
+    sig_verify_cache: station_common::BoundedFifoMap::new(4096),
+    read_pass: None,
     on_person_chains_saved: None,
     pending_moved_returns: Map::new(),
     wall_secs: None,
     lock_returned: false,
     defer_save_state: false,
     pending_save_state: false,
+    defer_person_chains_save: false,
+    pending_person_chains_save: false,
+    pending_person_chains_refilter: false,
+    person_chains_rollback: None,
     pending_lock_cache: Map::new(),
   }
   let _ = note_in_mem_home_ws(
@@ -2220,6 +2258,67 @@ pub fn CloudStore::open(
 /// Returns the raw `cloud.json` text retained from `open` or the most recent `reload_state_if_changed`.
 pub fn CloudStore::cloud_raw_text(self : CloudStore) -> Option[String] {
   self.last_cloud_raw
+}
+
+/// Wrap `self.verify_fn` (or pure-Pion `raw_verify_sig`) with a bounded positive-only FIFO cache.
+/// Never caches `false`/failed results.
+pub fn CloudStore::cached_verify_fn(self : CloudStore) -> (String, Bytes, Bytes, Bytes) -> Bool {
+  fn(alg : String, key : Bytes, signature : Bytes, message : Bytes) -> Bool {
+    let cache_key = alg + "\u{0}" + crypto::bytes_to_hex(key) + "\u{0}" + crypto::sha256_hex(message) + "\u{0}" + crypto::sha256_hex(signature)
+    match self.sig_verify_cache.get(cache_key) {
+      Some(true) => return true
+      _ => ()
+    }
+    let ok = match self.verify_fn {
+      Some(vf) => vf(alg, key, signature, message)
+      None => station_rules_bridge::raw_verify_sig(alg, key, signature, message)
+    }
+    if ok {
+      let _ = self.sig_verify_cache.put(cache_key, true)
+    }
+    ok
+  }
+}
+
+/// Scope a read-only pass cache for `memberships`, `disk_lock_matches_loaded`, `lock_off_checked`,
+/// and `file_exists` so multi-door / multi-peer checks stay O(workspaces) without external cache plumbing.
+pub fn CloudStore::with_read_pass(self : CloudStore, now_secs : Double, f : () -> Unit) -> Unit {
+  match self.read_pass {
+    Some(rp) if rp.secs == now_secs => { f(); return }
+    _ => ()
+  }
+  let prev = self.read_pass
+  self.read_pass = Some(CloudReadPass::new(now_secs))
+  f()
+  self.read_pass = prev
+}
+
+/// Immutable snapshot describing a pending same-workspace `cloud.json` write for `PlaneDiskWriter`.
+pub struct CloudStateWriteSpec {
+  pub path : String
+  pub lock_path : String
+  pub base_raw : String
+  pub body : String
+  pub workspace : String
+  pub home_gen : Int64
+}
+
+fn ws_pass_key(ws : Option[String]) -> String {
+  match ws { None => "\u{0}home"; Some(w) => "w:" + w }
+}
+
+fn memo_map[V](m : Map[String, V], key : String, f : () -> V) -> V {
+  match m.get(key) { Some(v) => v; None => { let v = f(); m.set(key, v); v } }
+}
+
+/// Check file existence, memoized inside an active `with_read_pass`.
+pub fn CloudStore::file_exists(self : CloudStore, path : String) -> Bool {
+  match self.read_pass { Some(rp) => memo_map(rp.exists, path, fn() { (self.fs.exists)(path) }); None => (self.fs.exists)(path) }
+}
+
+/// Read file text, memoized inside an active `with_read_pass`.
+pub fn CloudStore::read_text_cached(self : CloudStore, path : String) -> Result[Option[String], String] {
+  match self.read_pass { Some(rp) => memo_map(rp.texts, path, fn() { (self.fs.read_text)(path) }); None => (self.fs.read_text)(path) }
 }
 
 /// Fold a personal lock chain for `owner`, caching verified `Ok` results `(retired, device_keys)` in a
@@ -2252,6 +2351,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
       return false
     }
   }
+  self.read_pass = None
   let sp = state_path(self.data, sep=self.sep)
   let raw_opt = match (self.fs.read_text)(sp) {
     Ok(v) => v
@@ -2282,6 +2382,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
   }
   let gen_changed = next_gen != self.seen_home_gen
   self.seen_home_gen = next_gen
+  self.last_cloud_ws = next_ws.unwrap_or("")
   self.state = next_state
   let _ = note_in_mem_home_ws(self.data, next_ws.unwrap_or(""), next_gen)
   sync_station_brand(next_state)
@@ -2414,6 +2515,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
       return false
     }
   }
+  self.read_pass = None
   let prev_ws : Option[String] = match self.state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
@@ -2431,6 +2533,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
     None => 0L
   }
   self.seen_home_gen = next_gen
+  self.last_cloud_ws = next_ws.unwrap_or("")
   self.state = next_state
   let _ = note_in_mem_home_ws(self.data, next_ws.unwrap_or(""), next_gen)
   sync_station_brand(next_state)
@@ -2554,6 +2657,13 @@ pub fn CloudStore::lock_of(self : CloudStore, ws : Option[String]) -> Option[Kep
 /// its `.off` alone, so a text unchanged since the store read it is answered by the `.off` without folding or
 /// verifying the chain again; a text that changed is read and folded as `read_lock` does.
 pub fn CloudStore::disk_lock_matches_loaded(self : CloudStore, ws : Option[String] = None) -> Bool {
+  match self.read_pass {
+    Some(rp) => memo_map(rp.disk_matches, ws_pass_key(ws), fn() { self.disk_lock_matches_loaded_uncached(ws=ws) })
+    None => self.disk_lock_matches_loaded_uncached(ws=ws)
+  }
+}
+
+fn CloudStore::disk_lock_matches_loaded_uncached(self : CloudStore, ws : Option[String] = None) -> Bool {
   let loaded = self.lock_of(ws)
   let loaded_head = match loaded {
     Some(l) => match l.state { Some(st) => Some(st.head); None => return false }
@@ -2602,6 +2712,13 @@ pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Optio
 /// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active lock is pinned for `ws`
 /// (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`): `Err` while `.off` cannot be read or is broken.
 pub fn CloudStore::lock_off_checked(self : CloudStore, ws : Option[String] = None) -> Result[Option[Kept], String] {
+  match self.read_pass {
+    Some(rp) => memo_map(rp.off_checked, ws_pass_key(ws), fn() { self.lock_off_checked_uncached(ws=ws) })
+    None => self.lock_off_checked_uncached(ws=ws)
+  }
+}
+
+fn CloudStore::lock_off_checked_uncached(self : CloudStore, ws : Option[String] = None) -> Result[Option[Kept], String] {
   let pinned = self.chain(ws=ws)
   let path = self.lock_file(ws)
   if pinned is Some(_) {
@@ -3056,6 +3173,16 @@ fn compute_web_window(
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
   // (a store opened without them never writes over the chains kept on disk)
   if !self.person_chains_loaded { return Err("person chains not loaded") }
+  self.read_pass = None
+  if self.defer_person_chains_save {
+    self.pending_person_chains_save = true
+    return Ok(())
+  }
+  self.write_person_chains_now()
+}
+
+fn CloudStore::write_person_chains_now(self : CloudStore) -> Result[Unit, String] {
+  self.read_pass = None
   let res = write_person_chains_doc(
     self.data,
     PersonChainsDoc::{
@@ -3079,6 +3206,50 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
     Err(_) => ()
   }
   res
+}
+
+/// Flush any deferred `person-chains.json` write and `refilter()` accumulated during a presence burst.
+/// If a burst update recorded a rollback snapshot and disk write fails, restores the pre-burst snapshot
+/// atomically so memory never diverges from disk.
+pub fn CloudStore::flush_deferred_person_chains_save(self : CloudStore, now_secs : Double) -> Result[Unit, String] {
+  self.defer_person_chains_save = false
+  if !self.pending_person_chains_save {
+    let need_refilter = self.pending_person_chains_refilter
+    self.pending_person_chains_refilter = false
+    self.person_chains_rollback = None
+    if need_refilter {
+      self.refilter(now_secs)
+    }
+    return Ok(())
+  }
+  self.pending_person_chains_save = false
+  let need_refilter = self.pending_person_chains_refilter
+  match self.write_person_chains_now() {
+    Ok(_) => {
+      self.pending_person_chains_refilter = false
+      self.person_chains_rollback = None
+      if need_refilter {
+        self.refilter(now_secs)
+      }
+      Ok(())
+    }
+    Err(e) => {
+      match self.person_chains_rollback {
+        Some((pc, ph, pa)) => {
+          self.person_chains = pc
+          self.person_chains_heard = ph
+          self.person_chains_aside = pa
+          self.person_chains_rollback = None
+          self.pending_person_chains_refilter = false
+          self.refilter(now_secs)
+        }
+        None => {
+          self.pending_person_chains_save = true
+        }
+      }
+      Err(e)
+    }
+  }
 }
 
 pub fn CloudStore::bodies(self : CloudStore, ws : Option[String] = None) -> LockBodies {
@@ -3990,6 +4161,20 @@ fn CloudStore::joined_membership(
 }
 
 pub fn CloudStore::memberships(self : CloudStore, now_secs : Double) -> Array[Membership] {
+  match self.read_pass {
+    Some(rp) if rp.secs == now_secs => match rp.memberships {
+      Some(ms) => return ms
+      None => {
+        let ms = self.memberships_uncached(now_secs)
+        rp.memberships = Some(ms)
+        return ms
+      }
+    }
+    _ => self.memberships_uncached(now_secs)
+  }
+}
+
+fn CloudStore::memberships_uncached(self : CloudStore, now_secs : Double) -> Array[Membership] {
   let s = match self.state {
     Some(v) => v
     None => return []
@@ -4189,8 +4374,62 @@ pub fn CloudStore::switch_to_monoid_origin(
   }
 }
 
+/// Take a pending `cloud.json` snapshot for asynchronous writing by `PlaneDiskWriter` when `workspace`
+/// is unchanged (`last_cloud_ws == s.workspace`). Does NOT update `last_cloud_raw` until `PlaneDiskWriter`
+/// confirms disk persistence via `note_cloud_state_written`. Returns `None` if nothing needs writing OR
+/// if a first write / workspace switch requires synchronous locked `save_state()`.
+pub fn CloudStore::take_deferred_save_state_snapshot(self : CloudStore) -> Option[CloudStateWriteSpec] {
+  self.defer_save_state = false
+  self.read_pass = None
+  if !self.pending_save_state {
+    return None
+  }
+  match self.state {
+    Some(s) => {
+      let base_raw = match self.last_cloud_raw {
+        Some(r) => r
+        None => return None
+      }
+      if self.last_cloud_ws != s.workspace {
+        return None
+      }
+      let body = serialize_cloud_state(s)
+      self.pending_save_state = false
+      if base_raw == body {
+        return None
+      }
+      Some(CloudStateWriteSpec::{
+        path: state_path(self.data, sep=self.sep),
+        lock_path: cloud_lock_path(self.data, sep=self.sep),
+        base_raw: base_raw,
+        body: body,
+        workspace: s.workspace,
+        home_gen: s.home_gen,
+      })
+    }
+    None => {
+      self.pending_save_state = false
+      None
+    }
+  }
+}
+
+/// Record a `cloud.json` snapshot confirmed written to disk by `PlaneDiskWriter`.
+pub fn CloudStore::note_cloud_state_written(self : CloudStore, body : String, workspace : String, home_gen : Int64) -> Unit {
+  self.read_pass = None
+  self.last_cloud_raw = Some(body)
+  self.last_cloud_ws = workspace
+  self.seen_home_gen = home_gen
+  let _ = note_in_mem_home_ws(self.data, workspace, home_gen)
+  match self.state {
+    Some(s) if s.workspace == workspace => sync_station_brand(Some(s))
+    _ => ()
+  }
+}
+
 pub fn CloudStore::flush_deferred_save_state(self : CloudStore) -> Result[Unit, String] {
   self.defer_save_state = false
+  self.read_pass = None
   if !self.pending_save_state {
     return Ok(())
   }
@@ -4205,6 +4444,7 @@ pub fn CloudStore::flush_deferred_save_state(self : CloudStore) -> Result[Unit, 
 }
 
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
+  self.read_pass = None
   match self.state {
     Some(s) => {
       if self.defer_save_state {
@@ -4246,6 +4486,7 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
         match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
           Ok(_) => {
             self.last_cloud_raw = Some(body)
+            self.last_cloud_ws = s.workspace
             self.seen_home_gen = next_gen
             let _ = note_in_mem_home_ws(self.data, s.workspace, next_gen)
             sync_station_brand(Some(s))

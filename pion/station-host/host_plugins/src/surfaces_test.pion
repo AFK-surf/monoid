@@ -842,7 +842,7 @@ test "alpha: connect v1.0 runs with experiments off while connect alphas and oth
   ck(api_refusal(ga_m, "connect") == "", "connect v1.0 allowed with alpha off: " + api_refusal(ga_m, "connect"))
   ck(api_issues(ga_m).length() == 0, "connect v1.0 has no api_issues")
   let cps = tools.connect_plugins(WS, locked())
-  ck(cps.length() == 1 && cps[0].0 == ga_id, "only connect v1.0 listed in connect_plugins")
+  ck(cps.length() == 1 && cps[0].0 == ga_id && !cps[0].2 && cps[0].3, "only connect v1.0 listed in connect_plugins with requires_explicit")
   match tools.connect_module(WS, locked(), ga_id) {
     Ok((m, _, _)) => ck(proto::connect_v2(m), "connect_module returns v1.0 connect")
     Err(why) => panic("connect v1.0 refused by connect_module: " + why)
@@ -861,11 +861,36 @@ test "alpha: connect v1.0 runs with experiments off while connect alphas and oth
     ck(api_refusal(m, pt).starts_with("api_alpha_disabled"), id + " refused: " + api_refusal(m, pt))
     ck(tools.connect_module(WS, locked(), id) is Err(why) && why.contains("api_alpha_disabled"), id + " connect_module refused")
   }
+  let ga_tally = DiskTally::new()
+  ck(!connect_runs_under(data, WS, ga_id, locked(), tally=Some(ga_tally)) && ga_tally.modules.load() == 0, "connect v1.0 excluded from legacy singleton connect_runs_under without reading module")
   let chat_m = match proto::parse_manifest(chat_text) {
     Ok(m) => m
     Err(xs) => panic(xs[0].message)
   }
   ck(api_refusal(chat_m, "chat").starts_with("api_alpha_disabled"), "chat refused: " + api_refusal(chat_m, "chat"))
+  // With alpha on: connect v1alpha2 requires explicit config and is excluded from connect_runs_under;
+  // v1alpha1 and signal providers retain legacy singleton behavior.
+  set_station_alpha_for_test(Some(true))
+  let alpha_cps = tools.connect_plugins(WS, locked())
+  let mut saw_ga = false
+  let mut saw_a2 = false
+  let mut saw_v1 = false
+  let mut saw_sig = false
+  for entry in alpha_cps {
+    if entry.0 == ga_id {
+      saw_ga = !entry.2 && entry.3
+    } else if entry.0 == a2_id {
+      saw_a2 = !entry.2 && entry.3
+    } else if entry.0 == ECHO_ID {
+      saw_v1 = !entry.2 && !entry.3
+    } else if entry.0 == "monoid.example.provider-sig-ga" {
+      saw_sig = entry.2 && !entry.3
+    }
+  }
+  ck(saw_ga && saw_a2 && saw_v1 && saw_sig, "alpha on: v1.0/v1alpha2 require explicit; v1alpha1 and signal do not")
+  let a2_tally = DiskTally::new()
+  ck(!connect_runs_under(data, WS, a2_id, locked(), tally=Some(a2_tally)) && a2_tally.modules.load() == 0, "connect v1alpha2 excluded from connect_runs_under without reading module")
+  ck(connect_runs_under(data, WS, ECHO_ID, locked()), "connect v1alpha1 allowed by connect_runs_under when alpha on")
   remove_tree(data)
   set_station_alpha_for_test(None)
 }

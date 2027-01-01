@@ -130,10 +130,11 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
 }
 
 /// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `true`), that may run here now,
-/// each with what it runs as (its module, manifest and grants: one granted otherwise since is started anew), from one
-/// reckoning, no module read.
-pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool)] {
-  let out : Array[(String, String, Bool)] = []
+/// each with `(id, run_sha, signals_alone, requires_explicit)` where `run_sha` hashes module, manifest and grants (one
+/// granted otherwise since is started anew) and `requires_explicit` is true for `connect v1alpha2`/`v1.0` plugins
+/// (explicit `config.json` `kind: "plugin"` entries only, never workspace singletons), from one reckoning, no module read.
+pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool, Bool)] {
+  let out : Array[(String, String, Bool, Bool)] = []
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
     Err(_) => return out
@@ -141,7 +142,10 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
   for e in rk.registry.entries {
     match effective_of(e) {
       // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
-      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), signals_alone(m)))
+      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => {
+        let sig = signals_alone(m)
+        out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), sig, !sig && proto::connect_v2(m)))
+      }
       _ => ()
     }
   }
@@ -191,9 +195,10 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
 }
 
-/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
-/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
-/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+/// `connect_runs` under `policy`: whether the effective manifest's legacy singleton connect runs here
+/// (`connect_here` and not `connect v1alpha2`/`v1.0`, which run only as explicit `kind: "plugin"` entries) is asked of
+/// the registry alone first, so one that does not has no module read, hashed or audited; then its module is checked
+/// (`load_entry`).
 pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
   let rk = match reckon(data, ws, policy, tally~) {
     Ok(rk) => rk
@@ -202,7 +207,7 @@ pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg:
   let runs = match rk.usable(id) {
     Ok(e) =>
     match effective_of(e) {
-      Some(m) => connect_here(m)
+      Some(m) => connect_here(m) && !proto::connect_v2(m)
       None => false
     }
     Err(_) => false
