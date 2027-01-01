@@ -416,6 +416,66 @@ test "忽略 where it cannot be taken back (an older station): what was picked i
 }
 
 ///|
+test "a card in place of its post's words (a vault item's, a phone's, a sign-in's, a rig's, a password's, a plugin's) let go of: 已忽略 and 撤销 under it as long as it can be asked again, on an older station nothing" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  let of_ask = fn(ask : String) -> (Bool) -> sfbase::Message {
+    let card = "{\"type\":\"options\",\"" + ask + "\":{\"name\":\"gh\",\"request\":\"r1\"}}"
+    fn(gone) { if gone { bluedot_post(card, false, decision="{\"dismissed\":true}") } else { bluedot_post(card, true) } }
+  }
+  let cards = [
+    ("vault", of_ask("vaultAsk")),
+    ("phone", of_ask("phoneAsk")),
+    ("sign-in", of_ask("signinAsk")),
+    ("rig", of_ask("rigAsk")),
+    ("password", of_ask("passwordAsk")),
+    ("plugin", fn(gone) { dec_plugin_msg("", !gone, gone) }),
+  ]
+  for comma in [true, false] { for card in cards { for undo in [true, false] {
+    let (name, said) = card
+    let at = (if comma { "Comma's look, " } else { "the old look, " }) + name + (if undo { "" } else { ", an older station" })
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = dec_src(signals::signal(Option::None), [], held=held)
+    let m = signals::signal(said(false))
+    let seq = said(false).seq
+    let t = dec_new(390.0, if undo { dec_still(back=seq) } else { dec_still() }, h=900.0, fn(f, here) {
+      sf::set_comma_look(comma)
+      agent_said_node(f, src, here, fn() { "m:ts8" }, fn() { row_side(390.0) }, fn() { 0.0 }, fn() { m.get() }) |> ignore
+    })
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    if !lgu_offers(t, "忽略") || t.find("已忽略") is Some(_) { panic(at + ": not asked") }
+    t.click(.Button, label="忽略")
+    // (the core answers, then says it; each frame, not the end alone: a line that comes and goes is seen)
+    (held[0])(lgu_done())
+    m.set(said(true))
+    for _ in 0..<30 {
+      t.run_for(1000.0 / 60.0)
+      if undo && (t.find("已忽略") is Option::None || !lgu_offers(t, "撤销")) { panic(at + ": 已忽略 and 撤销 gone as the view says it") }
+    }
+    settle()
+    if lgu_offers(t, "忽略") { panic(at + ": asked still") }
+    if !undo {
+      if lgu_offers(t, "撤销") || t.find("已忽略") is Some(_) { panic(at + ": said under it, though it cannot be asked again") }
+      continue
+    }
+    if let_go_said.length() != 0 { panic(at + ": what was pressed kept once the view says it") }
+    t.click(.Button, label="撤销")
+    (held[1])(lgu_done())
+    m.set(said(false))
+    settle()
+    if !lgu_offers(t, "忽略") || lgu_offers(t, "撤销") || t.find("已忽略") is Some(_) || let_go_said.length() != 0 { panic(at + ": not asked again") }
+  } } }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
 test "忽略 and 撤销 pressed before either is answered, neither done: asked all along, never let go of again on its way" {
   for comma in [true, false] {
     let at = if comma { "Comma's look" } else { "the old look" }
