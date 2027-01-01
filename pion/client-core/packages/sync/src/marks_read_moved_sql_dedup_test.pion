@@ -32,8 +32,8 @@ test "station_marks_whole and cc_read_moved SQL constants stay byte-identical" {
   mrm_eq("UN_MK9", UN_MK9, "SELECT 1 FROM shared_mark WHERE station = ?1 AND kind = 'read' LIMIT 9")
   let fp_id = "((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4)))"
   mrm_eq("RM_ID", RM_ID, fp_id)
-  mrm_eq("RM_NE", RM_NE, "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND " + fp_id + " LIMIT 33")
-  mrm_eq("RM_AN", RM_AN, "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND " + fp_id + " LIMIT 33")
+  mrm_eq("RM_NE", RM_NE, "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_valid(json) AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND " + fp_id + " LIMIT 33")
+  mrm_eq("RM_AN", RM_AN, "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_valid(json) AND " + fp_id + " LIMIT 33")
 }
 
 test "backfill_unread_null_in_burst exercises both join orders with reverse_unordered_selects" {
@@ -285,5 +285,61 @@ test "resolve_one_fp_in_burst edit target matches only canonical integer or deci
   }
   rop_must(db.run(sql_entry_put(), params=[base_codec::json_str(st), base_codec::json_int(8403), base_codec::json_int(82), base_codec::json_str("{\"n\":82,\"thread\":8403,\"kind\":\"edit\",\"author\":\"a\",\"target\":7,\"at\":700,\"text\":\"edited\"}")]) is sql::SqlResult::Ok(_), "seed valid target 7 after json5 +7")
   rop_must(match resolve_edit(8403L, efp7) { FpResolve::Hit(82L) => true; _ => false }, "32 JSON5 +7 rows + 1 valid target 7 must hit 82")
+  sq.dispose()
+}
+
+test "RM_NE and RM_AN skip malformed JSON rows on triggerless indexless entry table without SCAN" {
+  let rt = effect::Runtime::new()
+  let st = "ws/mrm-bad-json"
+  let (sq, db) = rop_open_real_sqlite(rt, "mrm-bad-json")
+  match db.all("SELECT type, name FROM sqlite_master WHERE tbl_name = 'entry' AND type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_autoindex_%'") {
+    sql::SqlResult::Ok(objs) => {
+      for o in objs {
+        let kind = if sql::col_text(o, 0) == "index" { "INDEX" } else { "TRIGGER" }
+        rop_must(db.exec("DROP " + kind + " IF EXISTS \"" + sql::col_text(o, 1) + "\"") is sql::SqlResult::Ok(_), "drop entry " + kind)
+      }
+    }
+    sql::SqlResult::Err(e) => panic("list entry objs: " + e.message)
+  }
+  let th = 9101L
+  rop_must(db.run(
+    "INSERT INTO entry(station,thread,n,json) VALUES " +
+    "(?,?,7,'{\"kind\":\"message\",\"author\":\"lin\",\"ts\":\"ts-7\",\"clientKey\":\"ck-7\",\"text\":\"orig\"}')," +
+    "(?,?,10,'{bad json')," +
+    "(?,?,50,'{\"kind\":\"edit\",\"author\":\"lin\",\"target\":\"7\",\"at\":77,\"text\":\"edited\"}')",
+    params=[
+      base_codec::json_str(st), base_codec::json_int64(th),
+      base_codec::json_str(st), base_codec::json_int64(th),
+      base_codec::json_str(st), base_codec::json_int64(th),
+    ],
+  ) is sql::SqlResult::Ok(_), "seed anchor + bad json + edit")
+  let _ = db.flush_soon()
+  let check_all = fn(phase : String) -> Unit {
+    let ps_ne = [sql::SqlParam::Text(st), sql::SqlParam::Int64(th), sql::SqlParam::Text("ts-7"), sql::SqlParam::Text("ck-7")]
+    let ps_an = [sql::SqlParam::Text(st), sql::SqlParam::Int64(th), sql::SqlParam::Text("ts-7"), sql::SqlParam::Text("ck-7")]
+    for pair in [("RM_NE", RM_NE, ps_ne), ("RM_AN", RM_AN, ps_an)] {
+      let (label, q, ps) = pair
+      match store::rows_typed(db, "EXPLAIN QUERY PLAN " + q, ps, fn(r : sql::SqlRow) -> String { r.col_text(3) }) {
+        sql::SqlResult::Ok(plans) => {
+          let detail = plans.join(" | ")
+          rop_must(detail.contains("SEARCH entry USING PRIMARY KEY (station=? AND thread=?)") && !detail.contains("SCAN"), phase + " " + label + " eqp=" + detail)
+        }
+        sql::SqlResult::Err(e) => panic(phase + " " + label + " eqp err: " + e.message)
+      }
+      match store::rows_typed(db, q, ps, fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+        sql::SqlResult::Ok(ns) => rop_must(ns.length() == 1 && ns[0] == 7L, phase + " " + label + " expected [7]")
+        sql::SqlResult::Err(e) => panic(phase + " " + label + " malformed err: " + e.message)
+      }
+    }
+    let fp_ed = ReadMsgFp::{ src_n: 50L, ts: "", author: "lin", client_key: "", kind: "edit", at: 77L, target: "7", text_hash: fp_text_hash("edited"), target_ts: "ts-7", target_ck: "ck-7" }
+    let r_ed = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] { resolve_one_fp_in_burst(b, st, th, 50L, Some(fp_ed), false) })
+    rop_must(match r_ed { sql::SqlResult::Ok(FpResolve::Hit(50L)) => true; _ => false }, phase + " resolve edit via bad json must hit 50")
+    let fp_dir = ReadMsgFp::{ src_n: 7L, ts: "ts-7", author: "lin", client_key: "ck-7", kind: "message", at: 0L, target: "", text_hash: "", target_ts: "", target_ck: "" }
+    let r_dir = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[FpResolve] { resolve_one_fp_in_burst(b, st, th, 7L, Some(fp_dir), false) })
+    rop_must(match r_dir { sql::SqlResult::Ok(FpResolve::Hit(7L)) => true; _ => false }, phase + " resolve direct via bad json must hit 7")
+  }
+  check_all("before-analyze")
+  rop_must(db.exec("ANALYZE") is sql::SqlResult::Ok(_), "analyze")
+  check_all("after-analyze")
   sq.dispose()
 }
