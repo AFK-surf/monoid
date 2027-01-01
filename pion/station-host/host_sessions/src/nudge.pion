@@ -107,6 +107,7 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
       }
     }
   }
+  turn_works(db,run)
   if drop_early_wait(db,key,run.turn) { row.set("declared",base_codec::json_null()) }
   if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return None }
   // (one its monoid.link room alone woke says nothing of its chat: link_rooms.pion)
@@ -114,20 +115,20 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
   let most = max_nudges(w,owner.data)
   // A turn that ended with no state on a card it posted (or the turns it is asked after did), still waiting: end it
   // need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289), but for one that stops nothing,
-  // of which its agent is told first (open_choice.pion). One whose tool told it so, and that said nothing since, is asked too:
-  // that it ends says nothing of what it lacks.
+  // of which its agent is told first (open_choice.pion). One whose tool told it so, and that said nothing since, is asked too,
+  // of a card from a turn before as well: that it ends says nothing of what it lacks.
   let mut choice : Option[OpenChoice] = None
   if text_column(row,"declared") == "" {
     let (asked,since) = match owner.nudging.get(key) { Some(n) if !matches_null(n.since) => (n.count,n.since); _ => (0,sql_db::row_val(row,"started_at")) }
-    if let Some(card) = card_up(db,key,since) {
-      let (thread,number) = (sql_db::row_val(card,"thread"),sql_db::row_val(card,"n"))
-      match open_choice(db,key,run.turn,"choice",thread,number,0L) { Ok(Some(open)) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
-      if choice is None {
-        match db.run_outflow_session("UPDATE turns SET declared='need_help',about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",[thread,number,sql_db::row_val(card,"ts"),id,k], key) {
-          Ok(changed) if changed > 0 => { let _ = owner.nudging.remove(key); return None }
-          Ok(_) => ()
-          Err(err) => io_eprintln(w, "nudge: cardAsks update failed: " + err.message)
-        }
+    // (one that said all_done owes the words it did not post, and nothing of a card from a turn before)
+    let cards = cards_up(db,key,entry_no(since),told=!unposted_all_done)
+    match choice_up(db,key,run.turn,"choice",cards,0L) { Ok(Some(open)) if asked < most && (asked == 0 || !open.told) => choice = Some(open); _ => () }
+    if choice is None && cards.length() > 0 {
+      let card = cards[0]
+      match db.run_outflow_session("UPDATE turns SET declared='need_help',about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5 AND ended_at IS NULL",[sql_db::row_val(card,"thread"),sql_db::row_val(card,"n"),sql_db::row_val(card,"ts"),id,k], key) {
+        Ok(changed) if changed > 0 => { let _ = owner.nudging.remove(key); return None }
+        Ok(_) => ()
+        Err(err) => io_eprintln(w, "nudge: cardAsks update failed: " + err.message)
       }
     }
   }
@@ -229,7 +230,8 @@ fn start_nudge_with(
 fn nudge_words(n : Nudging, replied : Bool) -> (String, String) {
   if n.lost {
     n.lost = false
-    if !replied { return ("resume", station_drivers::TOOLS_LOST) }
+    // (words that say nothing of its card: the turn they begin is told of it as any other)
+    if !replied { n.choice = None; return ("resume", station_drivers::TOOLS_LOST) }
   }
   n.count = n.count + 1
   ("nudge", match n.choice { Some(open) => "Your turn ended without a state: " + open.words; None => station_drivers::NUDGE })

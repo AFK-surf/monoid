@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_sessions"
 import "sql_db"
+import "station_drivers"
 
 // A card chosen in the app (marks.ts closed-card: store.ts `closeCard` then `setRead`): the turn that asked on it final,
 // its need the choice in who chose's words (`station.card.chosen`), and the chat read as far as the card for who chose.
@@ -7,8 +9,8 @@ import "sql_db"
 /// The turn `t`, whose agent just posted a card that has a person choose, ends on it: said again, for the first time it is
 /// told to go on (host_sessions `open_choice.pion`).
 fn HubTestRig::ends_on_its_card(self : HubTestRig, t : FakeTurn) -> Unit {
-  let said = self.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("their choice"))]))
-  rig_assert(said.body.contains("Recorded state need_human"), "on its card: " + said.body)
+  let said = self.needs_their_choice(t)
+  rig_assert(said.contains("Recorded state need_human"), "on its card: " + said)
   t.complete()
 }
 
@@ -35,8 +37,29 @@ fn HubTestRig::chooses(self : HubTestRig, tid : String, label : String) -> Unit 
   rig_assert(st == 200, label + ": " + st.to_string() + " " + body)
 }
 
+/// The agent of `t` writes to chat `to`, then says that it waits for its answer: what that is answered.
+fn HubTestRig::writes_and_waits(self : HubTestRig, t : FakeTurn, to : String) -> (String, String) {
+  let sent = self.mcp(t.credential, "session_send", base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("please test it"))]))
+  let waits = self.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("its answer")), ("seconds", base_codec::json_int(3600))]))
+  (sent.body, waits.body)
+}
+
+/// The agent of `t` says that it needs their choice: what that is answered.
+fn HubTestRig::needs_their_choice(self : HubTestRig, t : FakeTurn) -> String {
+  self.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("their choice"))])).body
+}
+
+/// The turn `t` ends and says nothing. Its process listed the station's tools as it opened, as an agent's does.
+fn HubTestRig::says_nothing(self : HubTestRig, t : FakeTurn) -> Unit {
+  t.mark_written()
+  rig_assert(self.http(host_sessions::Command::Mcp("Bearer " + t.credential, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}")).status == 200, "its tools")
+  t.complete()
+}
+
 /// A choice that sends no message reaches the agent that goes on without it: in the turn it is at work in, and in a turn of its own
-/// where it waits for work it began, a wait that stands with its card up.
+/// where it waits for work it began, a wait that stands with its card up. One for a letter that was refused does not. A later turn
+/// that would stop on that card, and says no more as it is told to go on, is asked once more and then stands by it, though one in
+/// between was told of its tools alone.
 fn suite_card_chosen_going_on(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = HubTestRig::start(w, s)
@@ -46,15 +69,17 @@ fn suite_card_chosen_going_on(w : World) -> Unit {
     let t1 = rig.wait_turn()
     t1.mark_written()
     rig.puts_up_card(t1, tid, "leave it")
+    // (that it needs their choice stands, and it is at work all the same till its turn is over)
+    rig_assert(rig.needs_their_choice(t1).contains("not recorded: your card asks"), "told to go on")
+    rig_assert(rig.needs_their_choice(t1).contains("Recorded state need_human"), "said again")
     rig.chooses(tid, "leave it")
     let heard = t1.take_steer(w).unwrap_or("")
     rig_assert(heard.contains("Chosen: leave it") && heard.contains("was made on your card just now"), "at work: " + heard)
     t1.mark_written()
     t1.mark_read()
     rig.puts_up_card(t1, tid, "stop there")
-    let _ = rig.mcp_ok(t1.credential, "session_send", base_codec::json_obj([("to", base_codec::json_str(other)), ("text", base_codec::json_str("please test it"))]))
-    let waits = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("its answer")), ("seconds", base_codec::json_int(3600))]))
-    rig_assert(waits.body.contains("Recorded state waiting"), "its work goes on: " + waits.body)
+    let (sent, waits) = rig.writes_and_waits(t1, other)
+    rig_assert(sent.contains("Sent to") && waits.contains("Recorded state waiting"), "its work goes on: " + sent + waits)
     let theirs = rig.wait_turn()
     rig_assert(theirs.key == other, "the letter's: " + theirs.key)
     theirs.mark_written()
@@ -64,6 +89,36 @@ fn suite_card_chosen_going_on(w : World) -> Unit {
     let t2 = rig.wait_turn()
     rig_assert(t2.key == key && t2.prompt.contains("Chosen: stop there") && t2.prompt.contains("was made on your card just now"), "while it waits: " + t2.prompt)
     rig_assert(!t2.prompt.contains("Chosen: leave it"), "each once: " + t2.prompt)
+    t2.mark_written()
+    rig.puts_up_card(t2, tid, "leave it")
+    let (refused, told) = rig.writes_and_waits(t2, "chat:nobody")
+    rig_assert(refused.contains("\"isError\":true") && told.contains("not recorded: your card asks"), "nothing goes on: " + refused + told)
+    rig_assert(rig.needs_their_choice(t2).contains("not recorded: your card asks"), "told of each state")
+    rig.ends_on_its_card(t2)
+    rig.wait_idle(key)
+    rig.advance_ms(3000L)
+    let _ = rig.writes_and_waits(theirs, key)
+    let t3 = rig.wait_turn()
+    rig_assert(t3.key == key && t3.prompt.contains("please test it"), "the letter: " + t3.prompt)
+    t3.mark_written()
+    rig_assert(rig.needs_their_choice(t3).contains("not recorded: your card asks"), "a card of the turn before")
+    t3.complete()
+    let t4 = rig.wait_turn()
+    rig_assert(t4.key == key && t4.prompt.contains("your card asks a person to choose"), "asked once more: " + t4.prompt)
+    // (its process never lists the station's tools)
+    t4.mark_written()
+    t4.complete()
+    let t5 = rig.wait_turn()
+    rig_assert(t5.key == key && t5.prompt.contains(station_drivers::TOOLS_LOST), "told of its tools: " + t5.prompt)
+    rig.says_nothing(t5)
+    let t6 = rig.wait_turn()
+    rig_assert(t6.key == key && t6.prompt.contains("your card asks a person to choose"), "and held to its card: " + t6.prompt)
+    rig.says_nothing(t6)
+    rig.wait_idle(key)
+    let db = rig.db()
+    let stands = match db.first("SELECT t.declared||' '||(SELECT COUNT(*) FROM pending_cards c WHERE c.thread=t.about_thread AND c.n=t.about_n) AS v FROM turns t WHERE t.session_key=?1 ORDER BY t.started_at DESC,t.rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => match sql_db::row_val(r, "v") { Str(v) => v; _ => "" }; _ => "" }
+    db.close()
+    rig_assert(stands == "need_help 1", "stands by its card: " + stands)
     rig.close()
   })
 }

@@ -94,8 +94,9 @@ fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[ba
   if let Some(card) = stops_on_choice(t, key, turn, said, asked)? {
     if !card.told {
       card.mark_told(t, turn)?
-      // (nor does what it said before stand: it would end its turn by it, told to go on)
+      // (nor does what it said before stand, or what it asked for before and comes late: it would end its turn by it, told to go on)
       let _ = t.run_outflow_session(UNDECLARE_SQL, [id, base_codec::json_str(key)], key)?
+      if asked > 0L { let _ = t.run("UPDATE turns SET state_seq=MAX(COALESCE(state_seq,0),?2) WHERE id=?1 AND ended_at IS NULL", [id, at])? }
       return Ok(SaidState::GoOn(card.words))
     }
   }

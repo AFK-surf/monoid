@@ -203,10 +203,14 @@ test "a call moved to the background outlives its client; one whose client went 
     (Pending::{ ..Pending::waiting_with_gone(ch, gone), cancel: Some(cancel) }.followed(host_runtime::WakeBell::new()), gone, cancel, ch)
   }
   let (moved, gone, cancel, _) = held()
-  debug_assert(moved.move_on(Reply::{ status: 200, body: "later" }))
+  // (what its work is answered goes in the note, and not what its caller was told meanwhile)
+  let note : Mutex[String] = Mutex::new("")
+  let moved = moved.noted(note)
+  debug_assert(moved.move_on(Reply::{ status: 200, body: "later" }) && note.with_lock(fn(s : String) -> String { s }) == "")
   client_left(Some(gone), Some(cancel))
   debug_assert(!host_runtime::cancelled(cancel) && !moved.is_gone(), "its work goes on")
   debug_assert(moved.send(Reply::{ status: 200, body: "done" }) && moved.said_behind() == Some("done") && moved.said_behind() == Some("done"))
+  debug_assert(!moved.send(Reply::{ status: 200, body: "again" }) && note.with_lock(fn(s : String) -> String { s }) == "done", "the first answer alone")
   moved.let_go()
   debug_assert(host_runtime::cancelled(cancel), "until nobody waits for it")
   let (left, gone2, cancel2, ch2) = held()
@@ -229,6 +233,7 @@ test "a refusal through `takes` ends with what the tool takes, every item kept; 
   }
   // An answer given later says it too, through the request it was asked by.
   let ch : Channel[Reply] = Channel::new(1)
-  debug_assert(Pending::waiting(ch).takes(said).send(Reply::{ status: 200, body: refused }), "sent")
-  match ch.recv() { Some(r) => debug_assert(r.body == want, r.body); None => panic("no answer") }
+  let note : Mutex[String] = Mutex::new("")
+  debug_assert(Pending::waiting(ch).takes(said).noted(note).send(Reply::{ status: 200, body: refused }), "sent")
+  match ch.recv() { Some(r) => debug_assert(r.body == want && note.with_lock(fn(s : String) -> String { s }) == want, r.body); None => panic("no answer") }
 }

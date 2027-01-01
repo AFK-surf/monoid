@@ -63,6 +63,8 @@ fn ask_note(times : Int64, limit : Int64) -> String {
 /// `chat_state` called by the agent of `key`. Kind "afresh" is said as every state is, but refused before the agent was told to ask, and
 /// while work that runs with its process would be lost, of which nobody would then know.
 fn chat_state_called(w : World, stop : host_runtime::CancelToken, waits : WaitPool, db : sql_db::Db, owner : TurnOwner, key : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+  // (as `chat_post` checks it: no other value is looked at as a watch that has to run, and the store keeps some as one)
+  if mcp_val_bool_opt(base_codec::json_get(args, "watch"), "watch") is Err(e) { return Some(text_result(e, true)) }
   if field(args, "kind") != "afresh" { return post_state_async(w, stop, waits, db, owner, key, id, args, done) }
   let leaves = match compacted_enough(db, owner, key) {
     Some((_, _, now)) => ASKS_AFRESH + now
