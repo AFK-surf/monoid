@@ -540,6 +540,39 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   prb_exec(core.db, "UPDATE chat SET unread = 1, tone = 'done' WHERE station = 'ws/a' AND id = 'k46'")
   core.attend_check_due_read(OR_ST, 46, Some("k46"), 10L, false, 10L)
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k46' AND unread = 0 AND tone IS NULL") == 1, "P1-3: attend_check_due_read re-healed k46 after snapshot rewrite")
+  // R4 P1-2: stale snapshot rewrite on window 0 MUST re-heal when window 2 sends a workspace-only client.focus.
+  prb_exec(core.db, "UPDATE chat SET unread = 1, tone = 'done' WHERE station = 'ws/a' AND id = 'k46'")
+  core.history_focus(frhp_json("{\"window\":2,\"visible\":true,\"focused\":false,\"workspace\":\"ws\"}"))
+  frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k46' AND unread = 0 AND tone IS NULL") == 1, "R4 P1-2: workspace-only focus on window 2 re-heals stale unread on window 0")
+  // R4 P1-2: focus_moved_cache invalidates immediately on moved insert, update, delete, and savepoint rollback.
+  let _ = core.db.flush_soon()
+  let _ = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+  let sql_mv_before = sh.ran.length()
+  let (rs0, rth0, _) = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+  frhp_must(rs0 == OR_ST && rth0 == Some(46L) && sh.ran.length() == sql_mv_before, "focus_moved_cache serves warm miss with 0 SQL")
+  let _ = store::put_moved_i64(core.db, OR_ST, "k46", Some(store::MovedToI64::{ station: "ws/b", thread: Some(46L), there: Some(146L), at: Some(1000L), came: false }))
+  let _ = core.db.flush_soon()
+  let (rs1, rth1, _) = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+  frhp_must(rs1 == "ws/b" && rth1 == Some(146L), "focus_moved_cache invalidated on moved insert")
+  let _ = store::put_moved_i64(core.db, OR_ST, "k46", Some(store::MovedToI64::{ station: "ws/c", thread: Some(46L), there: Some(246L), at: Some(2000L), came: false }))
+  let _ = core.db.flush_soon()
+  let (rs2, rth2, _) = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+  frhp_must(rs2 == "ws/c" && rth2 == Some(246L), "focus_moved_cache invalidated on moved update")
+  let entered_mv_sp = [false]
+  let _ = core.db.in_soon_tx(fn(_f : () -> Unit) -> (() -> Unit) { fn() { () } }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    entered_mv_sp[0] = true
+    let _ = b.run("DELETE FROM moved WHERE station = '" + OR_ST + "' AND session = 'k46'")
+    let (rs_sp, _, _) = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+    frhp_must(rs_sp == OR_ST, "inside savepoint sees uncommitted moved delete")
+    sql::SqlResult::Err(shell::ShellError::{ message: "mv_rollback" })
+  })
+  frhp_must(entered_mv_sp[0], "moved rollback savepoint ran")
+  let (rs3, rth3, _) = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+  frhp_must(rs3 == "ws/c" && rth3 == Some(246L), "after rollback sees ws/c:246 again")
+  let _ = store::put_moved_i64(core.db, OR_ST, "k46", None)
+  let _ = core.db.flush_soon()
+  let (rs4, rth4, _) = core.resolve_moved_chat_target_i64(OR_ST, Some(46L), Some("k46"))
+  frhp_must(rs4 == OR_ST && rth4 == Some(46L), "focus_moved_cache invalidated on moved delete")
 
   // 7b. P1-2: inside an uncommitted outer transaction, defer heal completely (no DB write, no inbox keep, no notifications,
   // no `on_settled(Ok)`, no `heal_checked`); once rolled back and back in autocommit, `attend_check_due_read` heals + keeps + notifies.
