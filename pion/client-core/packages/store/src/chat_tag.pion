@@ -657,7 +657,7 @@ fn replace_chat_index_checked(
       }
     }
   }
-  let skip_rebuild = old_name != "" && found_redundant.length() > 0 && chat_index_current(name_lower, old_ddl) && ro_index_ddl_compatible(name_lower, old_ddl)
+  let skip_rebuild = old_name != "" && chat_index_current(name_lower, old_ddl) && ro_index_ddl_compatible(name_lower, old_ddl)
   if !skip_rebuild {
     if old_name != "" {
       match exec_fn("DROP INDEX main." + quote_sql_ident(old_name)) {

@@ -1196,12 +1196,13 @@ pub fn ensure_chat_index_on_open(
     }
     sql::SqlResult::Ok(1)
   }) {
-    sql::SqlResult::Err(e) =>
-    if !fail_hard && is_transient_cache_upgrade_err(e.message) {
+    sql::SqlResult::Err(e) => {
       mark_unverified()
-      sql::SqlResult::Ok(false)
-    } else {
-      sql::SqlResult::Err(e)
+      if !fail_hard && is_transient_cache_upgrade_err(e.message) {
+        sql::SqlResult::Ok(false)
+      } else {
+        sql::SqlResult::Err(e)
+      }
     }
     sql::SqlResult::Ok(1) => {
       chat_index_built(db, name_lower)

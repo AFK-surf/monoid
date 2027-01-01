@@ -1061,7 +1061,80 @@ test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and
   rsio_must(saw_drop_marked, "redundant chat_marked dropped")
   rsio_must(ior_index_tbl(db2, "main", "chat_marked").is_none(), "chat_marked absent after maint")
   rsio_must(store::ro_index_ddl_compatible("chat_marks", ior_index_sql(db2, "main", "chat_marks")), "chat_marks remains canonical")
+  // Second handle that also queued chat.index:chat_marks skips DROP/CREATE idempotently.
+  let db2b = ior_reopen(sh2, "rsio-cm-retire-only")
+  db2b.tasks_later.set("chat.index:chat_marks", true)
+  let at_m2 = sh2.ran.length()
+  let step2 = store::maint_chat_index(db2b, None, "chat_marks")
+  rsio_must(step2 is store::MaintStepped::More(false), "second maint chat_marks completes")
+  rsio_must(rsio_count_batch_prefix(sh2, at_m2, ["drop index", "create index"]) == 0, "second maint chat_marks emits 0 DROP/CREATE INDEX")
+  rsio_must(!db2b.tasks_later.contains("chat.index:chat_marks"), "second maint clears task")
+  db2b.close()
   db2.close()
   sh2.dispose()
   wc_remove_file(dir2)
+
+  // R4 P1: Non-transient SQLITE_ERROR on in-lock owner_sql after dual-WAL swap+insert must still
+  // revoke verified_tables["chat_marks"], set indexes_later["chat_marks"], and set tasks_later["chat.index:chat_marks"].
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-cm-owner-err")
+  let _ = rsio_ok(db3_0.exec(
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "INSERT INTO other_tbl VALUES ('keep');" +
+    "CREATE INDEX main.chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);"
+  ))
+  db3_0.close()
+  let side3 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  side3.keep_wal_file("side-cm-err", dir3 + "/account.db")
+  let swapped3 = [false]
+  let err_hit3 = [false]
+  let err_sh3 = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if !err_hit3[0] && swapped3[0] && q.starts_with("SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index' AND lower(name) IN") => {
+            err_hit3[0] = true
+            return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_ERROR: injected owner read" })
+          }
+          _ => ()
+        }
+      }
+      let res = sh3.answer(op, args)
+      if !swapped3[0] && op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q.starts_with("SELECT EXISTS(SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1), m.name, m.tbl_name, m.sql") => {
+            swapped3[0] = true
+            let sdb = rsio_ok(sql::Sql::open(side3.sh, "side-cm-err"))
+            let _ = rsio_ok(sdb.exec(
+              "BEGIN IMMEDIATE;" +
+              "DROP INDEX main.chat_marks;" +
+              "CREATE UNIQUE INDEX main.chat_marks ON other_tbl (a);" +
+              "INSERT INTO chat (station, id, archived, ord, pin_folder, json) VALUES ('ws/a', 'c-err', 0, 1.0, 'pf-a', '{\"pinFolder\":\"pf-a\"}');" +
+              "COMMIT;"
+            ))
+            sdb.close()
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db3 = match open_checked_account_db(err_sh3, "rsio-cm-owner-err") {
+    Ok((d, false)) => d
+    Ok((_, true)) => panic("expected writable reopen")
+    Err(e) => panic("reopen failed: " + e)
+  }
+  rsio_must(swapped3[0] && err_hit3[0], "owner error race hooks ran")
+  rsio_must(!db3.verified_tables.contains("chat_marks"), "verified_tables revoked on non-transient owner_sql error")
+  rsio_must(db3.indexes_later.contains("chat_marks"), "indexes_later set on non-transient owner_sql error")
+  rsio_must(db3.tasks_later.contains("chat.index:chat_marks"), "tasks_later set on non-transient owner_sql error")
+  let pf3 = rsio_ok(store::query_personal_folder_rows(db3, ["ws/a"]))
+  rsio_must(pf3.length() == 1 && pf3[0].id == "c-err", "query_personal_folder_rows succeeds after non-transient owner_sql error")
+  db3.close()
+  side3.dispose()
+  sh3.dispose()
+  wc_remove_file(dir3)
 }
