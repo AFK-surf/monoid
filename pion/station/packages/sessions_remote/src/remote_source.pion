@@ -507,7 +507,15 @@ async fn RemoteCtx::settle_ended_k(
   since : Double,
   now : Double,
 ) -> effect::Exit[base_codec::Json] {
-  let entry = self.collected_k(self.brought_back_k(path, asked).await?).await?
+  let brought = self.brought_back_k(path, asked).await?
+  // Stop queues a check for this same path. Let it release the mirror with the result we saved.
+  if self.before_stop(path, asked) { return effect::Exit::Succeeded(sessions_core::jstr("over")) }
+  let entry = self.collected_k(brought).await?
+  if self.before_stop(path, asked) {
+    // Stop arrived during task.collected. The peer can already reuse the mirror.
+    let _ = self.update_json_k(path, fn(current) { Some(delivered(current)) }, None).await?
+    return effect::Exit::Succeeded(sessions_core::jstr("over"))
+  }
   let told = match (sessions_core::jget(entry, "brought"), result) {
     (Some(brought), base_codec::Json::Obj(_)) => with_field(result, "back", brought)
     _ => result
@@ -539,7 +547,16 @@ async fn RemoteCtx::brought_back_k(
     effect::Exit::Interrupted => return effect::Exit::Interrupted
   }
   let next = with_field(entry, "brought", brought)
-  if !self.before_stop(path, entry) { self.write_json_k(path, next).await? }
+  if self.before_stop(path, entry) {
+    // Keep the stop record and the completed transfer, whichever one reached the disk first.
+    let save = fn(current : base_codec::Json) -> Option[base_codec::Json] {
+      if is_delivered(current) { return None }
+      Some(with_field(current, "brought", brought))
+    }
+    let _ = self.update_json_k(path, save, None).await?
+  } else {
+    self.write_json_k(path, next).await?
+  }
   effect::Exit::Succeeded(next)
 }
 
@@ -1192,14 +1209,16 @@ async fn RemoteCtx::tool_start_k(
       entry.push(("prefix", sessions_core::jstr(sessions_core::text_of(synced, "prefix"))))
     }
     if generation != self.task_generation(session) { return refuse("chat stopped. Start a new task to continue.") }
-    self.state.following.set(path, session)
-    match self.write_json_k(path, base_codec::json_obj(entry)).await {
-      effect::Exit::Succeeded(_) => ()
-      effect::Exit::Failed(e) => { let _ = self.state.following.remove(path); return effect::Exit::Failed(e) }
-      effect::Exit::Interrupted => return effect::Exit::Interrupted
+    self.write_json_k(path, base_codec::json_obj(entry)).await?
+    // The peer has no start to stop until we send it. Keep this key available for a new attempt.
+    if generation != self.task_generation(session) {
+      let _ = self.start_refused_k(path).await?
+      return refuse("chat stopped. Start a new task to continue.")
     }
+    self.state.following.set(path, session)
+  } else if generation != self.task_generation(session) {
+    return refuse("chat stopped. Start a new task to continue.")
   }
-  if generation != self.task_generation(session) { return refuse("chat stopped. Start a new task to continue.") }
   let file = self.rbasename(path)
   let ref_ = if file.length() >= 5 { file.slice(0, file.length() - 5) } else { file }
   let answer = match self.work_k(station, with_field(request, "push", sessions_core::jstr(ref_))).await {
@@ -1215,6 +1234,15 @@ async fn RemoteCtx::tool_start_k(
   effect::Exit::Succeeded(if synced is Null { answer } else { with_field(answer, "sync", synced) })
 }
 
+// No task started. A later attempt can use this key again.
+async fn RemoteCtx::start_refused_k(self : RemoteCtx, path : String) -> effect::Exit[Bool] {
+  let over = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
+    Some(with_field(delivered(entry), "refused", sessions_core::jbool(true)))
+  }
+  let _ = self.state.following.remove(path)
+  self.update_json_k(path, over, None).await
+}
+
 /// The start of the task of `path` failed with `e`: refused, there is nothing to follow; else that station may have
 /// begun it all the same, which is looked at once a start is given up on.
 async fn RemoteCtx::start_failed_k(
@@ -1224,11 +1252,7 @@ async fn RemoteCtx::start_failed_k(
 ) -> effect::Exit[base_codec::Json] {
   // (whatever comes of these steps, interrupted too, what the agent is told is why its start failed)
   if refused(e) {
-    let over = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
-      Some(with_field(delivered(entry), "refused", sessions_core::jbool(true)))
-    }
-    let _ = self.state.following.remove(path)
-    let _ = self.update_json_k(path, over, None).await
+    let _ = self.start_refused_k(path).await
     return effect::Exit::Failed(e)
   }
   let entry = match self.read_json_k(path).await { effect::Exit::Succeeded(v) => v; _ => base_codec::json_null() }

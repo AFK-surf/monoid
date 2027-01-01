@@ -105,3 +105,60 @@ test "chat stop takes a run in preparation and stops a task on the other station
     host_native::release_shell()
   }
 }
+
+test "chat stop keeps a failed job lookup retryable before it changes a turn" (w : World) {
+  station_sys::set_world(w)
+  for phase in ["active", "auth", "posting", "idle"] {
+    let st = jno_open_mem()
+    let db = st.db
+    let owner = wt_test_owner(scratch("retry-chat-stop-" + phase))
+    let jobs = waiting_jobs(owner.data)
+    abp_seed_session(db, "chat")
+    let token = host_runtime::CancelToken::new()
+    let run = waiting_run("t", token)
+    if phase != "idle" {
+      debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','chat','input',100)").is_ok(), "turn")
+    }
+    let ends = owner.failover.turn_ends
+    if phase == "active" { owner.active.set("chat", run) }
+    if phase == "auth" {
+      owner.failover.auth_recheck_waiters.set("p1", [SuspendedAuthTurn::{ key: "chat", run, error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
+    }
+    if phase == "posting" {
+      ends.pending_connect_settle.set("chat", PendingConnectSettle::{ run, cancel: token, now_ms: 100L, now_mono_ms: 100L, fail_kind: TurnFailKind::Other, afresh_said: false, afresh_end: "", mid_left: None, gives_again: false })
+    }
+    let suspended = peek_suspended_turn(owner, "chat")
+    let stops : Array[String] = []
+    ends.stop_tasks = fn(key) { stops.push(key) }
+    let told : Array[Bool] = []
+    let stop = fn() -> Bool {
+      stop_session_at(db, owner, "chat", jobs, 200L, fn() { told.push(true); Ok(()) }).is_ok()
+    }
+    debug_assert(db.exec("ALTER TABLE active_watch_jobs RENAME TO saved_jobs; CREATE TABLE active_watch_jobs(broken INT)").is_ok(), "break query")
+    debug_assert(!stop(), phase + " reports the error")
+    debug_assert(suspended == peek_suspended_turn(owner, "chat") && !host_runtime::cancelled(token), phase + " keeps the turn")
+    debug_assert(stops.length() == 0 && told.length() == 0 && ends.current_stop_gen("chat") == 0L, phase + " no partial stop")
+    debug_assert(db.exec("DROP TABLE active_watch_jobs; ALTER TABLE saved_jobs RENAME TO active_watch_jobs").is_ok(), "restore query")
+    debug_assert(stop() && stops.length() == 1 && ends.current_stop_gen("chat") == 1L, phase + " stop on retry")
+    if suspended.is_some() { debug_assert(peek_suspended_turn(owner, "chat").is_none() && told.length() == 1, phase + " ended once") }
+    if phase == "active" || phase == "posting" { debug_assert(host_runtime::cancelled(token), phase + " cancelled") }
+    st.close()
+  }
+}
+
+test "chat stop during local task preparation prevents the start" (w : World) {
+  let h = pt_open(w, "stop-local-prepare")
+  let r = h.a.remoting
+  for target in ["self", "station-A"] {
+    let out : Array[Result[base_codec::Json, String]] = []
+    let steps : Array[String] = []
+    let args = sched_task_named(pt_args("run", target, more=[("name", "t"), ("command", "true")]), target)
+    r.tool("station_task", "s1", args, fn(answer) { out.push(answer) }, stepped=Some(fn(step) { steps.push(step) }))
+    ds_must(steps.join(",") == "prepare" && out.length() == 0, target + " preparing")
+    r.stop_chat_tasks(h.a.engine, "s1")
+    h.drain()
+    ds_must(steps.join(",") == "prepare" && out.length() == 1 && out[0] is Err(_), target + " cancelled once before start: " + steps.join(","))
+  }
+  h.close()
+  host_native::release_shell()
+}

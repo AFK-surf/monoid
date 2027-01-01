@@ -270,6 +270,7 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.told = None
   self.chat_made = None
   self.link.start = None
+  self.failover.turn_ends.stop_tasks = fn(_key) { () }
 }
 
 // Makes the write `name` (turn_store.pion) at the engine's clock and tells what it changed. `written`: what follows it

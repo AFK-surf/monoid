@@ -256,6 +256,16 @@ fn stop_session_at(
       Err(e) => return Err((500, e.message))
     }
   }
+  // Stop commands before changing a turn, including one held for login or a pending reply.
+  // A thread stop already in the store and a handoff in flight must finish even if the job query fails.
+  let mut result : Result[Unit, (Int, String)] = Ok(())
+  if !clears {
+    if let Err(e) = stop_waiting_jobs(db, jobs, key, now_ms) {
+      if ended is None && owner.failover.handoff_in_flight.get(key).unwrap_or(0L) <= 0L { return Err((500, e)) }
+      result = Err((500, e))
+    }
+    (owner.failover.turn_ends.stop_tasks)(key)
+  }
   owner.notices.forget_calls(key)
   owner.failover.turn_ends.bump_stop_gen(key)
   // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
@@ -272,27 +282,7 @@ fn stop_session_at(
       None => match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => Ok(b); Err(e) => Err((500, e.message)) }
     }
   }
-  // A command can wake the chat even if the turn never declared a wait. A clear only ends an idle wait.
-  // Stop jobs before we clear a wait so that a failed stop can be tried again.
-  let mut result : Result[Unit, (Int, String)] = Ok(())
-  let stop_jobs = fn(idle : Bool) -> Result[Unit, (Int, String)] {
-    if clears {
-      if !idle { return Ok(()) }
-      if !owner.waiting.contains(key) {
-        match is_waiting_in_db(db, key) { Ok(false) => return Ok(()); Err(e) => return Err((500, e.message)); _ => () }
-      }
-    } else {
-      (owner.failover.turn_ends.stop_tasks)(key)
-    }
-    if let Err(e) = stop_waiting_jobs(db, jobs, key, now_ms) {
-      // A thread command has already committed its stop. Finish it before we report the error.
-      if ended is None { return Err((500, e)) }
-      result = Err((500, e))
-    }
-    Ok(())
-  }
   if stop_suspended_auth_turn(db, owner, key, now_ms) || stop_pending_connect_settle(db, owner, key, now_ms) {
-    stop_jobs(false)?
     cancel_model_switch(owner,key)
     let _ = stop_waits(db, owner, key, anyway=true, ended=waited)
     let _ = owner.failover.tools.cancel_retry(key)
@@ -306,7 +296,6 @@ fn stop_session_at(
   goes_on_no_more(owner,key)
   match owner.active.get(key) {
     Some(run) => {
-      stop_jobs(false)?
       let stopped_wait = stop_waits(db, owner, key, anyway~, ended=waited, turn=turn_to_stop(owner, key))?
       let dropped = drop()?
       rest()
@@ -334,7 +323,11 @@ fn stop_session_at(
       let moving = stop_moving_turn(owner, key)
       if moving { rest() }
       let held = held_turn_over(db, owner, key, now_ms)
-      stop_jobs(true)?
+      // A clear ends only the jobs of an idle wait.
+      if clears {
+        let waiting = owner.waiting.contains(key) || (match is_waiting_in_db(db, key) { Ok(b) => b; Err(e) => return Err((500, e.message)) })
+        if waiting { if let Err(e) = stop_waiting_jobs(db, jobs, key, now_ms) { return Err((500, e)) } }
+      }
       let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
       let rests = rests_here(owner, key)
       let stopped_wait = stop_waits(db, owner, key, anyway~, ended=waited)?

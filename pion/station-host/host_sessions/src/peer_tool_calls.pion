@@ -183,14 +183,16 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
   let calls = self.peer_calls
   let other = asks_other_station(args, field(self.cloud_state(), "station"))
   if other && calls.closing { done(Ok(station_restarts(name, args, false))); return }
-  let n = if other { calls.begin(fn() -> Unit { done(Ok(station_restarts(name, args, true))) }) } else { 0L }
-  let end = fn(r : Result[base_codec::Json,String]) -> Unit { if !other || calls.end(n) { done(r) } }
+  // A local run can also wait for prepare. Stop must prevent its second step.
   let run = name == "station_task" && field(args, "action").trim() == "run"
+  let tracked = other || run
+  let n = if tracked { calls.begin(fn() -> Unit { done(Ok(station_restarts(name, args, true))) }) } else { 0L }
+  let end = fn(r : Result[base_codec::Json,String]) -> Unit { if !tracked || calls.end(n) { done(r) } }
   if !run { let _ = h.remote.tool(name, session, args, end); return }
-  if other { calls.starting.set(n, (session, fn() { done(Err("Chat stopped before the task started.")) })) }
+  calls.starting.set(n, (session, fn() { done(Err("Chat stopped before the task started.")) }))
   station_tools::run_station_task(args, fn(step : base_codec::Json, next : (Result[base_codec::Json,String]) -> Unit) -> Unit {
-    if other && !calls.waits(n) { return }
-    if other && field(step, "action") == "start" { let _ = calls.starting.remove(n) }
+    if !calls.waits(n) { return }
+    if field(step, "action") == "start" { let _ = calls.starting.remove(n) }
     match stepped { Some(told) => told(field(step, "action")); None => () }
     match self.hosts { Some(now) => { let _ = now.remote.tool(name, session, step, next) }; None => next(Err("station stopping")) }
   }, end)
