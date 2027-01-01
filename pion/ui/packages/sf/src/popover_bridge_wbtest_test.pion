@@ -1387,28 +1387,91 @@ test "menu submenu horizontal slide keeps glyph phases and spacing rigid" {
   let rest_sub = bridge_visible_glyphs(t)
   let n_sub = rest_sub.length()
   if !(n_sub >= 12) { panic("assertion failed at popover_bridge_wbtest.mbt:1409: settled submenu has visible glyphs: \{n_sub}") }
+  let win_w = 390.0
+  let same_atlas = fn(a : Array[Double], b : Array[Double]) -> Bool {
+    a[12] == b[12] && a[13] == b[13] && a[14] == b[14] && a[15] == b[15]
+  }
   let has_atlas = fn(ref_gs : Array[Array[Double]], g : Array[Double]) -> Bool {
     for r in ref_gs {
-      if g[12] == r[12] && g[13] == r[13] && g[14] == r[14] && g[15] == r[15] {
+      if same_atlas(g, r) {
         return true
       }
     }
     false
   }
   let mut checked = 0
+  let mut full_checked = 0
   for f in mid_frames {
-    if f.1.length() >= n_sub {
-      // Every visible glyph (both entering and leaving levels) must keep its settled atlas phase.
-      for i in 0..<f.1.length() {
-        let g = f.1[i]
-        if !(has_atlas(rest_sub, g) || has_atlas(rest_root, g)) { panic("assertion failed at popover_bridge_wbtest.mbt:1424: submenu slide t=\{dmath::format_double_shortest(f.0)}ms glyph \{i}: atlas (\{dmath::format_double_shortest(g[12])}, \{dmath::format_double_shortest(g[13])}) rephased outside settled root/submenu slots") }
-      }
-      let active_gs = collections::array_slice_clamp(f.1, 0, n_sub)
-      assert_glyphs_rigid(active_gs, rest_sub, "submenu slide t=\{dmath::format_double_shortest(f.0)}ms")
+    if f.1.is_empty() {
+      continue
+    }
+    let phase = "submenu slide t=\{dmath::format_double_shortest(f.0)}ms"
+    // Every visible glyph (both entering and leaving levels) must keep its settled atlas phase.
+    for i in 0..<f.1.length() {
+      let g = f.1[i]
+      if !(has_atlas(rest_sub, g) || has_atlas(rest_root, g)) { panic("assertion failed at popover_bridge_wbtest.mbt:1424: \{phase} glyph \{i}: atlas (\{dmath::format_double_shortest(g[12])}, \{dmath::format_double_shortest(g[13])}) rephased outside settled root/submenu slots") }
+    }
+    // Entering submenu glyphs stay at full opacity (alpha > 0.99) and are drawn before the fading root layer.
+    let active_gs = collections::arr_filter(f.1, fn(g) { g[11] > 0.99 })
+    if active_gs.is_empty() {
+      continue
+    }
+    if active_gs.length() == n_sub {
+      assert_glyphs_rigid(active_gs, rest_sub, phase)
+      full_checked += 1
       checked += 1
+    } else if active_gs.length() < n_sub {
+      // Match the on-screen entering subset against rest_sub in order; every omitted glyph must lie past win_w.
+      let g0 = active_gs[0]
+      let mut first_j = -1
+      for j in 0..<n_sub {
+        let r = rest_sub[j]
+        if (g0[1] - r[1]).abs() < 0.01 && same_atlas(g0, r) {
+          first_j = j
+          break
+        }
+      }
+      if !(first_j >= 0) {
+        panic("\{phase}: entering glyph 0 at y=\{dmath::format_double_shortest(g0[1])} atlas (\{dmath::format_double_shortest(g0[12])}, \{dmath::format_double_shortest(g0[13])}) did not match any settled submenu glyph")
+      }
+      let shift_x = g0[0] - rest_sub[first_j][0]
+      let expected_sub : Array[Array[Double]] = []
+      let mut next_j = 0
+      for i in 0..<active_gs.length() {
+        let g = active_gs[i]
+        let mut matched = -1
+        for j in next_j..<n_sub {
+          let r = rest_sub[j]
+          if (g[1] - r[1]).abs() < 0.01 && same_atlas(g, r) {
+            matched = j
+            break
+          }
+        }
+        if !(matched >= 0) {
+          panic("\{phase}: entering glyph \{i} at (\{dmath::format_double_shortest(g[0])}, \{dmath::format_double_shortest(g[1])}) did not match remaining settled submenu glyphs from \{next_j}")
+        }
+        for skipped in next_j..<matched {
+          let sx = rest_sub[skipped][0] + shift_x
+          if !(sx > win_w) {
+            panic("\{phase}: on-screen submenu glyph \{skipped} missing (expected x=\{dmath::format_double_shortest(sx)} <= \{dmath::format_double_shortest(win_w)})")
+          }
+        }
+        expected_sub.push(rest_sub[matched])
+        next_j = matched + 1
+      }
+      for skipped in next_j..<n_sub {
+        let sx = rest_sub[skipped][0] + shift_x
+        if !(sx > win_w) {
+          panic("\{phase}: trailing on-screen submenu glyph \{skipped} missing (expected x=\{dmath::format_double_shortest(sx)} <= \{dmath::format_double_shortest(win_w)})")
+        }
+      }
+      assert_glyphs_rigid(active_gs, expected_sub, phase)
+      checked += 1
+    } else {
+      panic("\{phase}: unexpected entering glyph count \{active_gs.length()} > settled \{n_sub}")
     }
   }
-  let result = { if !(checked >= 5) { panic("assertion failed at popover_bridge_wbtest.mbt:1434: checked submenu slide frames: \{checked}") } }
+  let result = { if !(checked >= 5 && full_checked >= 1) { panic("assertion failed at popover_bridge_wbtest.mbt:1434: checked submenu slide frames: \{checked} (full: \{full_checked})") } }
   cleanup()
   result
 }
