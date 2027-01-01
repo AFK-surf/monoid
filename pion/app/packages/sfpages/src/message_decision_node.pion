@@ -33,6 +33,7 @@ enum Asks {
   Options
   Questions
   Text
+  Unknown
   Login
   PluginOff
 }
@@ -42,15 +43,17 @@ enum Asks {
 fn decision_asks(m : sfbase::Message) -> Asks {
   match m.card {
     Option::Some(at) if (at.kind == "login") && (match at.login { login => (login != ""), _ => false }) => match at.login { login => .Login, _ => panic("unreachable") }
-    Option::None if m.options is Option::None => if m.asked { .Alone } else { Asks::Nothing }
+    // (in words: where the core says it here, not at the chat's end, asked still or let go of)
+    Option::None if m.options is Option::None => if m.asked || m.decision is Some(_) { .Alone } else { Asks::Nothing }
     // (a card in place of its words, answered on it (message_card_node): nothing under it but 忽略 while it is asked,
     // so one gone stale, from another station or with nothing left to press is never a way that ends)
     Option::Some(_) if !(in_place_of(m) is InPlace::Words) => card_asks(m)
     // (a plugin's with plugins off here: its post's words, and why there is no card while it waits)
-    Option::Some(at2) if at2.plugin is Some(_) =>
-    if collections::opt_bind(at2.plugin, fn(a) { a.status }).unwrap_or("") == "" && !decision_settled(m) { .PluginOff } else { card_asks(m) }
+    Option::Some(at2) if at2.plugin is Some(_) => if plugin_waits(m) && !decision_settled(m) { .PluginOff } else { card_asks(m) }
     Option::Some(atq) if atq.kind == "questions" && atq.vault == "" => .Questions
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
+    Option::Some(atl) if atl.kind == "login" && atl.vault == "" => card_asks(m)
+    Option::Some(atu) if atu.kind != "" && atu.kind != "options" && atu.vault == "" => .Unknown
     _ => .Options
   }
 }
@@ -60,6 +63,12 @@ fn decision_asks(m : sfbase::Message) -> Asks {
 /// once answered or let go), else nothing.
 fn card_asks(m : sfbase::Message) -> Asks {
   if m.asked && !decision_settled(m) { .Alone } else { Asks::Nothing }
+}
+
+///|
+/// Whether post `m`'s plugin ask waits still and has no card here: plugins are off on this device.
+fn plugin_waits(m : sfbase::Message) -> Bool {
+  in_place_of(m) is InPlace::Words && m.card is Some(c) && c.plugin is Some(a) && a.status.unwrap_or("") == ""
 }
 
 ///|
@@ -136,6 +145,19 @@ fn let_go_told(v : view::View, here : MessageNodeHere, seq : () -> Double, told 
 }
 
 ///|
+/// let_go_told of what post `m` asks, said with the post.
+fn post_let_go_told(v : view::View, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+  let_go_told(v, here, fn() { m().seq }, fn(gone) {
+    let now = m()
+    match now.decision {
+      Some(d) if d.resolved => true
+      Some(d) if d.dismissed.unwrap_or(false) => gone
+      _ => gone != now.asked
+    }
+  })
+}
+
+///|
 /// Whether the viewer let go of what post `m` asks (忽略), nobody having answered it.
 fn decision_let_go(here : MessageNodeHere, m : sfbase::Message) -> Bool {
   match m.decision {
@@ -159,14 +181,16 @@ fn asks_again(here : MessageNodeHere, seq : Double) -> Bool {
 
 ///|
 /// What post `m` asks under it as the viewer has it in the chat `here` is: as the post says (decision_asks), and of a card
-/// let go of the one line that stays while it can be asked again; what it asks with that line alone, of the viewer alone.
+/// let go of the one line that stays while it can be asked again (a plugin's with plugins off: its card, whose last line that
+/// is); what it asks with that line alone, of the viewer alone.
+/// Comma's look: nothing under a request's card, whose own last line that is (request_card_node).
 fn asks_here(here : MessageNodeHere, m : sfbase::Message) -> Asks {
-  let stays = fn() {
-    if decision_let_go(here, m) { asks_again(here, m.seq) } else { decision_asked(here, m) }
-  }
+  if sf::comma_look_now() && !(in_place_of(m) is InPlace::Words) { return Asks::Nothing }
+  let gone = decision_let_go(here, m)
   match decision_asks(m) {
-    Asks::Alone if !decision_asked(here, m) => Asks::Nothing
-    Asks::Nothing if m.card is Some(_) && stays() => Asks::Alone
+    Asks::Alone if !decision_asked(here, m) && !(gone && here.picture is Option::None) => Asks::Nothing
+    Asks::Nothing if m.card is Some(_) && (if gone { asks_again(here, m.seq) } else { decision_asked(here, m) }) =>
+    if plugin_waits(m) { .PluginOff } else { Asks::Alone }
     asks => asks
   }
 }
@@ -342,17 +366,12 @@ fn decision_shut(here : MessageNodeHere) -> String {
 }
 
 ///|
-/// A card that names someone else answered by the viewer (`go`): asked first, lightly, so one press does not answer
-/// in another member's place by mistake; the viewer's own, or one that names no one, goes at once.
+/// A card another member is to decide answered by the viewer (`go`): asked first, lightly, so one press does not answer
+/// in their place by mistake; any other goes at once.
 fn decision_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
-  let named = match m.card {
-    Some(c) => if c.assignee != "" { c.assignee_text.unwrap_or(c.assignee) } else { "" }
-    Option::None => ""
-  }
-  if m.asked || named == "" {
-    go()
-  } else {
-    sf::confirm(sf::t("web-main.decisions.otherTitle"), sf::t("web-main.decisions.otherText", args=[("who", named)]), sf::t("web-main.decisions.otherGo"), go)
+  match m.card {
+    Some(c) if c.assignee_other => sf::confirm(sf::t("web-main.decisions.otherTitle"), sf::t("web-main.decisions.otherText", args=[("who", c.assignee_text.unwrap_or(c.assignee))]), sf::t("web-main.decisions.otherGo"), go)
+    _ => go()
   }
 }
 
@@ -363,15 +382,7 @@ fn decision_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
 /// chat's workspace; None where nothing is answered: a login's post is then as one with no options).
 fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core? : Option[settings::Core], action_src? : sfbase::Source) -> Unit {
   let core = match core { Some(x) => x, None => Option::None }
-  let_go_told(v, here, fn() { m().seq }, fn(gone) {
-    let now = m()
-    match now.decision {
-      Some(d) if d.resolved => true
-      Some(d) if d.dismissed.unwrap_or(false) => gone
-      _ => gone != now.asked
-    }
-  })
-
+  post_let_go_told(v, here, m)
   v.pick(fn() { (asks_here(here, m()), here_moving(here)) }, fn(p, state) {
     let (asks, locked) = state
     let actions = if locked { Option::None } else { core }
@@ -382,7 +393,7 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
         ask_line_node(b, src, here, m, fn() { "" })
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      (Options, _) | (.Questions, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions, action_src?=action_src)
+      (Options, _) | (.Questions, _) | (.Text, _) | (.Unknown, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions, action_src?=action_src)
       (Login, Some(core)) => decision_login_node(p, src, here, core, m, locked)
       (PluginOff, _) => decision_plugin_off_node(p, src, here, m, core)
       _ => ()
@@ -392,18 +403,21 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
 
 ///|
 /// Under a post whose plugin ask waits while 实验性功能 › 工作区插件 is off on this device: a quiet step card telling
-/// the viewer why no approval card is shown and opening 设置 › 实验性功能, with 忽略 under it while asked.
+/// the viewer why no approval card is shown and opening 设置 › 实验性功能, with 忽略 while asked: its last line in Comma's
+/// look, which says whom it waits on where that is another, else under it.
 fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core]) -> Unit {
   v.box(fn(b) {
     sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    let comma = sf::comma_look_now()
+    let others = fn() { match m().card { Some(c) if c.assignee_other => c.assignee_text.unwrap_or(""); _ => "" } }
     sfbase::step_card_node(b, fn() { sf::t("web-pages.plugins.ask.featureOffTitle") }, fn() { sf::t("web-pages.plugins.ask.featureOffNote") }, fn() {
       if here.picture is Option::None && core is Some(_) {
         Some(fn() { sfbase::open_page(.Setting(.Workspace)) })
       } else {
         Option::None
       }
-    }, loc="src/sfpages/message_decision_node.pion@stillfail")
-    ask_line_node(b, src, here, m, fn() { "" })
+    }, foot?=if comma { Some(fn(card, inset) { ask_line_node(card, src, here, m, others, in_card=Some(inset)) }) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    if !comma { ask_line_node(b, src, here, m, fn() { "" }) }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -411,7 +425,8 @@ fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : Message
 ///|
 /// Under post `m`, its login's card (message_decision's login case, as nodes): who is to finish it while it is open, the
 /// card (login_card_node) on the chat's station or another of its workspace (the card's `station`), as the core says it
-/// now, and 忽略 under it while it is asked.
+/// now, and 忽略 under it while it is asked; Comma's look: in the card while there is one, and no 忽略 where the card itself
+/// offers to call the login off.
 fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, core : settings::Core, m : () -> sfbase::Message, locked : Bool) -> Unit {
   let open = fn() {
     match m().decision {
@@ -441,7 +456,9 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       l is Some(_) && !login_carded(l)
     }
     let who = fn() { if open() && !ended() { collections::opt_bind(m().card, fn(c) { c.assignee_text }).unwrap_or("") } else { "" } }
-    b.show(fn() { !sf::comma_look_now() && who() != "" }, fn(w) {
+    let comma = sf::comma_look_now()
+    let stands = fn() { login_stands(login_followed(core, login().0, login().1), logins_of(core, login().0), locked) }
+    b.show(fn() { !comma && who() != "" }, fn(w) {
       sf::words_node(w, who, fn() { settled_line }, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     // (one the core does not know: nothing takes its room, unless while it is asked it is gone from its station or was
@@ -455,10 +472,17 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         .lines_up(.By(fn() { if login_carded(login_followed(core, at.0, at.1)) { Option::None } else { Some(.Start) } }), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
+        if comma {
+          c.lends(sf::ask_foot_lent, fn(card, inset) {
+            let other = fn() { m().card is Some(k) && k.assignee_other }
+            ask_line_node(card, src, here, m, who, shown=fn() { stands() != 2 || other() || decision_let_go(here, m()) }, in_card=Some(inset))
+          })
+          |> ignore
+        }
         login_card_node(c, core, at.0, at.1, read_only=locked)
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
-    ask_line_node(b, src, here, m, who)
+    ask_line_node(b, src, here, m, who, shown=fn() { !(comma && stands() > 1) })
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -528,7 +552,11 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         // box even for none, a gap more in the card than the old view drew. A card's kind is its own all along, so
         // which of the two is read as it is shown)
         let answered_by = fn() {
-          if vault() != "" || decision_thread_any(here) is Option::None {
+          if vault() != "" {
+            0
+          } else if decision_asks(open_m()) is Asks::Unknown {
+            4
+          } else if decision_thread_any(here) is Option::None {
             0
           } else if decision_questions(open_m()).length() > 0 {
             3
@@ -541,7 +569,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           }
         }
         // (Comma's look: a card answered here says it in its own foot)
-        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 }
+        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 && answered_by() != 4 }
         side.box(fn(s) {
           sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           s.box(fn(b) {
@@ -572,6 +600,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
                     decision_options_node(slot, src, here, open_m, action_src?=action_src)
                   }
                 }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                4 => decision_unknown_card_node(o, src, here, open_m, action_src?=action_src)
                 _ => decision_reply_node(o, src, here, open_m, action_src?=action_src)
               }
             }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -583,7 +612,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
                 sf::style_node(a, fn() { vault_actions_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 a.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
                 settings::vault_actions_node(a, core, fn() { settings::workspace_of(here.station) }, vault, fn() {
-                  mine_to_node(here, collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or(""))
+                  mine_to_node(open_m().card)
                 })
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               Option::None => ()
@@ -665,6 +694,8 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
         let kind = fn() {
           if vault() != "" {
             0
+          } else if decision_asks(m()) is Asks::Unknown {
+            4
           } else if decision_questions(m()).length() > 0 {
             3
           } else if decision_choices(m()).length() > 0 {
@@ -786,6 +817,7 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
                 }
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
             }
+            4 => decision_unknown_card_node(o, src, here, m, drop_name=drop_name)
             _ => {
               let placeholder_of = fn() {
                 match m().card {
@@ -827,6 +859,66 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Fallback card for an unknown non-system `card.type`: shows any header (`title`/`context`/`quote`)
+/// plus a clear prompt telling the viewer to reply by message or update the app.
+fn decision_unknown_card_node(
+  v : view::View,
+  src : sfbase::Source,
+  here : MessageNodeHere,
+  m : () -> sfbase::Message,
+  drop_name? : Option[(String) -> Bool],
+  action_src? : sfbase::Source,
+) -> Unit {
+  let drop_name = match drop_name { Some(x) => x, None => Option::None }
+  let comma = sf::comma_look_now()
+  sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  v.box(fn(r) {
+    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    let body = fn(k : view::View) {
+      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name, action_src?=action_src)
+      k.box(fn(box) {
+        box
+        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .padding(.Is((if comma { 16.0 } else { 18.0 }, 12.0, if comma { 16.0 } else { 18.0 }, 14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+        box.box(fn(title) {
+          title
+          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words(.By(fn() { sf::t("web-main.decisions.unsupportedTitle") }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words_look(.By(fn() {
+            let t = sf::theme()
+            view::WordsLook::{ ..view::words_plain, size: t.t.body, line: t.t.body * 1.4, weight: 600, wrap: true }
+          }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+        box.box(fn(note) {
+          note
+          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words(.By(fn() { sf::t("web-main.decisions.unsupportedNote") }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words_look(.By(fn() {
+            let t = sf::theme()
+            view::WordsLook::{ ..view::words_plain, size: t.t.meta, line: t.t.meta * 1.45, wrap: true }
+          }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+    }
+    if comma {
+      sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    } else {
+      sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
@@ -1820,7 +1912,7 @@ fn decision_question_context_and_quote_node(
 
 ///|
 /// Question header line inside a multi-question card (active or history): exact native origin/main layout,
-/// showing optional combined muted caption hint (`可多选`, `可跳过`, `可多选 · 可跳过`) only when set.
+/// showing optional combined muted caption hint (`可多选`, `可跳过`, `可多选，可跳过`) only when set.
 fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus::TypedDecisionQuestion, first : Bool, comma : Bool, pad_x_override? : () -> Double, qi_of? : () -> Int) -> Unit {
   let qi_read = match qi_of { Some(f) => f, None => fn() { qi } }
   parent.box(fn(h) {
@@ -3150,15 +3242,19 @@ fn ask_dismiss_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
 ///|
 /// The line under post `m` where no card under it is answered: whom it waits for (`who`, 待你决策 where that is not said)
 /// and 忽略 beside it while the viewer is asked; let go of, that, and 撤销 beside it while it can be asked again. The old
-/// look says 忽略 alone (ask_dismiss_node). `stands`: while it is here, not leaving, what it says held from then on.
-fn ask_line_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, who : () -> String, stands~ : () -> Bool = fn() { true }) -> Unit {
+/// look says 忽略 alone (ask_dismiss_node). `stands`: while it is here, not leaving, what it says held from then on;
+/// `shown`: whether it is here that it is said. `in_card`: the last line of a card (`v`, what it holds laid out so far in
+/// from its edges), its words where the card's are and 忽略 at its end, as far from the card's foot as from its sides.
+fn ask_line_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, who : () -> String, stands~ : () -> Bool = fn() { true }, shown~ : () -> Bool = fn() { true }, in_card~ : Option[Double] = Option::None) -> Unit {
   let loc = "src/sfpages/message_decision_node.pion@stillfail"
   let comma = sf::comma_look_now()
   let gone = v.memo(said_while(stands, fn() { decision_let_go(here, m()) }))
   let asked = v.memo(said_while(stands, fn() { !decision_let_go(here, m()) && decision_asked(here, m()) }))
   if !comma { ask_dismiss_node(v, src, here, fn() { m().seq }, asked, false) }
   let said = said_while(stands, fn() {
-    if gone() {
+    if !shown() {
+      ""
+    } else if gone() {
       if asks_again(here, m().seq) { sf::t("web-main.decisions.dismissed") } else { "" }
     } else if !comma {
       ""
@@ -3168,14 +3264,25 @@ fn ask_line_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
       who()
     }
   })
-  v.show(fn() { said() != "" }, fn(line) {
+  let fill = fn(line : view::View) {
     line.row(.Is(true), loc=loc).width_share(.Is(1.0), loc=loc).lines_up_baseline(.Is(true), loc=loc).gap(.Is(ui::Space::S3.px()), loc=loc) |> ignore
     line.box(fn(w) {
       w.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+      if in_card is Some(_) { w.grow(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc) |> ignore }
       sf::words_node(w, said, fn() { settled_line }, loc=loc) |> ignore
     }, loc=loc)
     |> ignore
-    ask_act_node(line, src, here, fn() { m().seq }, fn() { gone() || asked() }, gone, fn() { standing_act })
+    ask_act_node(line, src, here, fn() { m().seq }, fn() { gone() || asked() }, gone, fn() { if in_card is Some(_) { sfbase::away_words } else { standing_act } })
+  }
+  v.show(fn() { said() != "" }, fn(place) {
+    guard in_card is Some(inset) else { return fill(place) }
+    place.width_share(.Is(1.0), loc=loc).padding(.Is((16.0 - inset, 0.0, 16.0 - inset, 12.0 - inset)), loc=loc) |> ignore
+    place.box(fn(line) {
+      // (the card keeps 16 under what is over it, a foot's buttons: this line, taller than its words, 12 under them)
+      line.margin(.Is((0.0, sf::dmin(0.0, inset - 4.0), 0.0, 0.0)), loc=loc) |> ignore
+      fill(line)
+    }, loc=loc)
+    |> ignore
   }, loc=loc)
 }
 
@@ -3247,15 +3354,12 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double, undo~ : Bo
   let_go_said.put(k, LetGoSaid::{ gone: !undo, press: press, answered: false })
   ui::haptic(.Confirm)
   let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])
-  if undo { p.set("undo", codec::Json::True) }
-  let what = if undo { sf::t("android-chat.archived.undo") } else { sf::t("web-main.decisions.dismissWhat") }
   // (this press's alone: one pressed since stands)
   let stands = fn() { last() is Some(s) && s.press == press }
   // (what was pressed is said in every window: its answer is taken once the one it was pressed in closed too)
   let was = settings::answer_process.v
   settings::answer_process.v = true
-  sfbase::act(src, what, "", "decision.dismiss", codec::Json::Object(p), ok=fn(_) {
+  sfbase::dismiss_ask(src, th_st, thread.to_int64(), seq.to_int64(), undo=undo, ok=fn(_) {
     if stands() { let_go_said.put(k, LetGoSaid::{ gone: !undo, press: press, answered: true }) }
   }, failed=fn() {
     // (how it was before, said till the view says it too: that says what was pressed still, and what was picked in the

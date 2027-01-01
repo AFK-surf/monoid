@@ -262,6 +262,7 @@ test "Comma desktop chat float pill aligns with subchats capsule, uses 32pt full
   for dark in [false, true] {
     let at = "dark=\{dark}"
     let t = screen_in("chat-subchats-jobs", win, "zh", dark=dark, comma=true, loc="src/sfapp/chat_floats_wbtest.mbt:270:11-270:60@stillfail")
+    sffixture::fix_asks_viewer()
     t.move_to(640.0, 260.0)
     t.wheel(640.0, 260.0, -600.0)
     t.run_for(ui::move_most_ms)

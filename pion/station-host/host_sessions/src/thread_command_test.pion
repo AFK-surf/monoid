@@ -559,6 +559,7 @@ fn tc_came(w : World, pool : CrPool, said : Array[String], change~ : Option[(Int
     let given : Array[String] = []
     for prompt in bpr_launched(launched) { given.push(if prompt.contains("<message") { prompt.slice(prompt.index_of("<message"), prompt.length()) } else { prompt }) }
     came = "given " + given.join("|") + ", cleared " + cleared.to_string() + ", " + cr_stands(db, owner) + ", waits " + has_pending_delivery(db, "chat").to_string() + ", told " + hcr_told(db)
+    release_test_owner(w, owner)
   })
   came
 }

@@ -31,6 +31,12 @@ pub struct FocusWindow {
   /// The one station its page is about, by address, in whichever workspace (`station`; 关于's, this machine's): linked
   /// while shown though the device follows only the workspace in view (`links_workspace`). It puts no workspace in view.
   mut station : Option[String]
+  /// Monotonic sequence of the window's latest real focus/chat-switch/newChat event.
+  mut open_seq : Int64
+  /// Account epoch owning the window's current open choice (keeps old account windows isolated).
+  mut open_epoch : Int64
+  /// Workspace this window's open view belongs to (`chat` station's workspace, else `newChat` workspace).
+  mut open_ws : Option[String]
 }
 
 fn FocusWindow::new() -> FocusWindow {
@@ -47,6 +53,9 @@ fn FocusWindow::new() -> FocusWindow {
     chat_ws: None,
     workspace: None,
     station: None,
+    open_seq: 0L,
+    open_epoch: -1L,
+    open_ws: None,
   }
 }
 
@@ -343,6 +352,10 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     }
   }
   let (was_chat, was_visible) = (f.chat, f.visible)
+  let was_chat_ident : Option[(String, Option[String])] = match f.chat {
+    Some(c) => Some((c.station, c.session))
+    None => None
+  }
   push_attend_chat_target(touched_targets, f.chat)
   match base_codec::json_get(params, "visible") {
     Some(base_codec::Json::Bool(b)) => {
@@ -450,6 +463,24 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   match base_codec::json_get(params, "station") {
     Some(base_codec::Json::Str(st)) => f.station = if st.length() > 0 { Some(st) } else { None }
     _ => ()
+  }
+  let now_chat_ident : Option[(String, Option[String])] = match f.chat {
+    Some(c) => Some((c.station, c.session))
+    None => None
+  }
+  let new_chat_ws = proto_str(params, "newChat").unwrap_or("")
+  f.open_ws = match f.chat {
+    Some(ch) => Some(self.membership.station_workspace(ch.station, fallback_ws=self.workspace))
+    None => if new_chat_ws.length() > 0 { Some(new_chat_ws) } else { None }
+  }
+  let explicit_focused = match base_codec::json_get(params, "focused") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if explicit_focused || now_chat_ident != was_chat_ident || new_chat_ws.length() > 0 {
+    self.chats_windows.focus_open_seq += 1L
+    f.open_seq = self.chats_windows.focus_open_seq
+    f.open_epoch = self.account_epoch
   }
   self.focus_windows_summed()
   if f.visible == was_visible && same_attend_chat(was_chat, f.chat) {

@@ -175,12 +175,12 @@ fn tell_background(agent : WarmAgent, input : RunnerInput, stamp : String) -> Un
 // Fast and the context cap, each its profile's where the session has none of its own. "" for another runtime.
 fn claude_tuned(spec : station_drivers::DriverLaunchSpec) -> String {
   if !(spec.runtime is Claude) { return "" }
-  let settings = match base_codec::json_parse(claude_arg(spec, "--settings").unwrap_or("{}")) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  let model = match claude_arg(spec, "--model") { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+  let settings = match base_codec::json_parse(launch_arg(spec, "--settings").unwrap_or("{}")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let model = match launch_arg(spec, "--model") { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
   base_codec::json_stringify(base_codec::json_arr([model, prop(settings, "fastMode"), prop(settings, "autoCompactWindow")]))
 }
 
-fn claude_arg(spec : station_drivers::DriverLaunchSpec, name : String) -> Option[String] {
+fn launch_arg(spec : station_drivers::DriverLaunchSpec, name : String) -> Option[String] {
   let args = spec.args.to_array()
   for i in 0..<args.length() { if args[i] == name && i + 1 < args.length() { return Some(args[i + 1]) } }
   None
@@ -193,7 +193,7 @@ fn signed_as(signature : String, tuned : String) -> String { if tuned == "" { si
 // is named (`spec`). Another effort, Fast or context cap needs a new process.
 fn claude_retuned(spec : station_drivers::DriverLaunchSpec, tui : Bool, was : String, now : String) -> Option[String] {
   if !(spec.runtime is Claude) || tui || was == now || but_model(was) != but_model(now) { return None }
-  claude_arg(spec, "--model")
+  launch_arg(spec, "--model")
 }
 
 // What a Claude Code process is held to with no model said, nor what its row says of Fast (`claude_tuned` has it).

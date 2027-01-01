@@ -147,9 +147,10 @@ fn tos_link(t : ui::Tester, path : String, led~ : Bool = false) -> Unit {
 }
 
 ///|
-/// The step in view, by the first line of its title: 1 or 2, 0 for none.
+/// The step in view, by the first line of its title: 1 or 2, 3 where it is at what came of them (the choice the Hub asks in
+/// Slack), 0 for none.
 fn tos_step(t : ui::Tester) -> Int {
-  for i, key in ["title", "channelsTitle"] {
+  for i, key in ["title", "channelsTitle", "debrief.choosing.title"] {
     if t.find(sf::t("web-main.onboarding." + key).split("\n")[0].to_string()).is_some() { return i + 1 }
   }
   0
@@ -398,7 +399,7 @@ test "team onboarding in the app: where the window's own buttons are in the app'
 }
 
 ///|
-test "team onboarding in the app: the whole way in a browser's tab, Slack's page opened in the browser, on at its connector's page, which says what it was put to" {
+test "team onboarding in the app: the whole way in a browser's tab, Slack's page opened in the browser, what came of it where it was done" {
   let on = tos_world()
   let t = tos_app(on, h=840.0, platform=4, link="/onboarding")
   tos_is(t, 1, "begun")
@@ -413,15 +414,25 @@ test "team onboarding in the app: the whole way in a browser's tab, Slack's page
   tos_press(t, "web-main.onboarding.joinAndStart")
   t.run_for(tos_settled_ms)
   if on.kept.untracked() != "done:hub-slack-1" { panic("kept `\{on.kept.untracked()}`") }
-  tos_at_connector(t, "hub-slack-1", .Home, "put to work")
+  tos_is(t, 3, "put to work")
   let asked = on.work.untracked()
   if settings::field(asked, "reportChannel") is Some(_) || settings::strings(asked, "channelIds") != ["C01", "C02"] || !settings::flag(asked, "startOnboarding") || !settings::flag(asked, "proactiveLoop") {
     panic("expected the selected channels and patrol while waiting for a Slack DM")
   }
   // Slack was opened once: for its leave, and never again by itself.
   if t.opened().length() != 1 { panic("Slack opened at \{t.opened().join(",")}") }
-  // (its address no more, nor an entry added: loaded again, or gone back in, the tab never opens it)
+  // The choice is made in Slack, in the messages the Hub asks in.
+  tos_press(t, "web-main.onboarding.debrief.choosing.act")
+  if t.opened().length() != 2 || t.opened()[1] != "https://slack.com/app_redirect?channel=D01" { panic("the choice opened at \{t.opened().join(",")}") }
+  // (left, its address no more, nor an entry added; opened by its address after that, it is at the same)
+  let back = sf::t("web-main.onboarding.backTo", args=[("app", sf::product())])
+  t.click(.Button, label=back)
+  t.run_for(ui::move_most_ms)
+  tos_is(t, 0, "left")
   let places = web_places(t)
-  if places[places.length() - 1] != ("replace", "/", 0) { panic("put to work, the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+  if places[places.length() - 1] != ("replace", "/", 0) { panic("left, the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+  tos_link(t, "/w/ws1/onboarding")
+  t.run_for(tos_settled_ms)
+  tos_is(t, 3, "opened again")
   if named(on.calls, "workspace.addServerless").length() != 0 { panic("a workspace that is there starts no cloud station") }
 }

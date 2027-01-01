@@ -909,7 +909,3 @@ fn push_chat_classified(out : Array[(String, base_codec::Json)], classified : ba
     _ => ()
   }
 }
-
-fn chat_viewer(email : String) -> base_codec::Json {
-  base_codec::json_obj([("id", base_codec::json_str(email)), ("email", base_codec::json_str(email))])
-}

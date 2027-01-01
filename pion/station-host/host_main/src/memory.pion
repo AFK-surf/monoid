@@ -149,7 +149,7 @@ fn sample_self_memory_once(
   let verdict = governor.sample(
     clock_now_ms(w),
     total,
-    host_upkeep::SelfMemUsage::{ rss: host_rss, footprint: host_footprint, heap_used: 0L, external: 0L, array_buffers: 0L },
+    host_upkeep::SelfMemUsage::{ rss: host_rss, footprint: host_footprint },
     children,
     front_bytes,
     level,

@@ -1,0 +1,106 @@
+// Byte-identity regression tests for deduplicated SQL helpers in `station_page_docs`, `chat_held`, and `person_answered`.
+
+fn pha_eq(label : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("page_held_answered_sql_dedup_test: " + label + " mismatch:\n  got:  " + got + "\n  want: " + want)
+  }
+}
+
+test "station_page_docs JSON predicate and mask SQL strings stay byte-identical" {
+  let wl_key = "工作区白名单" // non-ui: station label key matching host_upkeep share_selector.pion
+  pha_eq("ENF_S", ENF_S, "json_type(s.json,'$.schedulingEnforced')")
+  pha_eq("ENF_B", ENF_B, "json_type(p.brief,'$.schedulingEnforced')")
+  pha_eq("ENFORCING_COLUMN", ENFORCING_COLUMN, "json_type(s.json,'$.schedulingEnforced')='true'")
+  pha_eq("BRIEF_ENFORCING", BRIEF_ENFORCING, "json_type(p.brief,'$.schedulingEnforced')='true'")
+  pha_eq("AUTO_CHATS_COLUMN", AUTO_CHATS_COLUMN, "json_type(s.json,'$.autoChats.enabled')='true'")
+  pha_eq("ROW_AUTO_CHATS", ROW_AUTO_CHATS, "json_type(p.row,'$.autoChats.enabled')='true'")
+  pha_eq("WHITELIST_LABEL_COLUMN", WHITELIST_LABEL_COLUMN, "json_extract(s.json,'$.scheduling.station.labels.\"" + wl_key + "\"')='true'")
+  pha_eq("ROW_WHITELIST_LABEL", ROW_WHITELIST_LABEL, "json_extract(p.row,'$.scheduling.station.labels.\"" + wl_key + "\"')='true'")
+  pha_eq("jt overview", jt("s.json", "overview"), "json_type(s.json,'$.overview')")
+  pha_eq(
+    "PAGE_CLEAN_MASK_SQL",
+    PAGE_CLEAN_MASK_SQL,
+    "CASE WHEN NOT json_valid(s.json) THEN NULL WHEN json_type(s.json) != 'object' THEN 0 ELSE (CASE WHEN json_type(s.json,'$.software') IS NULL AND json_type(s.json,'$.dismissedUpdate') IS NULL AND json_type(s.json,'$.overview.software') IS NULL AND json_type(s.json,'$.overview.dismissedUpdate') IS NULL THEN 1 ELSE 0 END)+(CASE WHEN json_type(s.json,'$.overview.copies.formerly') IS NULL THEN 2 ELSE 0 END) END",
+  )
+  pha_eq(
+    "ROW_AUTO_WHITELIST_MASK",
+    ROW_AUTO_WHITELIST_MASK,
+    "(CASE WHEN json_type(p.row,'$.autoChats.enabled')='true' THEN 1 ELSE 0 END)+(CASE WHEN json_extract(p.row,'$.scheduling.station.labels.\"" + wl_key + "\"')='true' THEN 2 ELSE 0 END)",
+  )
+  pha_eq(
+    "AUTO_WHITELIST_MASK_COLUMN",
+    AUTO_WHITELIST_MASK_COLUMN,
+    "(CASE WHEN json_type(s.json,'$.autoChats.enabled')='true' THEN 1 ELSE 0 END)+(CASE WHEN json_extract(s.json,'$.scheduling.station.labels.\"" + wl_key + "\"')='true' THEN 2 ELSE 0 END)",
+  )
+}
+
+test "chat_held SQL constants stay byte-identical" {
+  let person_j = "json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
+  let person_e = "json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person'"
+  pha_eq("entry_kind_sql", entry_kind_sql("json", "message"), "json_extract(json, '$.kind') = 'message'")
+  pha_eq("entry_person_msg_sql", entry_person_msg_sql("e.json"), person_e)
+  pha_eq(
+    "SQL_PEOPLE_OUTLINE",
+    SQL_PEOPLE_OUTLINE,
+    "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND " + person_j + " ORDER BY n",
+  )
+  pha_eq(
+    "SQL_PEOPLE_ENTRIES_MSG",
+    SQL_PEOPLE_ENTRIES_MSG,
+    "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e WHERE e.station = ?2 AND e.thread = ?3 AND e.n = k.value AND e.n BETWEEN 1 AND ?4 AND " + person_e + " AND coalesce(json_extract(e.json, '$.fromBot'), 0) != 1",
+  )
+  pha_eq(
+    "PE_EI",
+    PE_EI,
+    "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4",
+  )
+  pha_eq(
+    "PE_EU",
+    PE_EU,
+    "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4",
+  )
+  pha_eq(
+    "AG_R",
+    AG_R,
+    "SELECT e.n, e.json FROM entry_person_row p JOIN entry e ON e.station = p.station AND e.thread = p.thread AND e.n = p.n WHERE p.station = ? AND p.thread = ? AND coalesce(json_extract(e.json, '$.text'), '') = '' AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n",
+  )
+  pha_eq(
+    "AG_F",
+    AG_F,
+    "SELECT e.n, e.json FROM entry e WHERE e.station = ? AND e.thread = ? AND " + person_e + " AND coalesce(json_extract(e.json, '$.text'), '') = '' AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n",
+  )
+  pha_eq(
+    "SQL_MESSAGE_AT",
+    SQL_MESSAGE_AT,
+    "SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1",
+  )
+}
+
+test "person_answered all 5 SQL constants stay byte-identical" {
+  let person_e = "json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person'"
+  pha_eq(
+    "SQL_PERSON_ANSWERED_SPANNED_FAST",
+    SQL_PERSON_ANSWERED_SPANNED_FAST,
+    "SELECT j.key FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS (j.value ->> 0) AND e.thread IS (j.value ->> 1) AND e.n > j.value ->> 2) AND EXISTS (SELECT 1 FROM entry_span s WHERE s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2)) AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS (j.value ->> 0) AND t.id IS (j.value ->> 1) AND t.surface = 'chat')",
+  )
+  pha_eq(
+    "SQL_PERSON_ANSWERED_SPANNED_SLOW",
+    SQL_PERSON_ANSWERED_SPANNED_SLOW,
+    "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND " + person_e + ")",
+  )
+  pha_eq(
+    "SQL_PERSON_ANSWERED_INDEXED_FAST",
+    SQL_PERSON_ANSWERED_INDEXED_FAST,
+    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS (j.value ->> 0) AND e.thread IS (j.value ->> 1) AND e.n > j.value ->> 2) AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS (j.value ->> 0) AND t.id IS (j.value ->> 1) AND t.surface = 'chat')",
+  )
+  pha_eq(
+    "SQL_PERSON_ANSWERED_INDEXED_SLOW",
+    SQL_PERSON_ANSWERED_INDEXED_SLOW,
+    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND " + person_e + ")",
+  )
+  pha_eq(
+    "SQL_PERSON_ANSWERED_FALLBACK",
+    SQL_PERSON_ANSWERED_FALLBACK,
+    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND " + person_e + " AND e.n <= (j.value ->> 2) + ?2)",
+  )
+}

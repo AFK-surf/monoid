@@ -448,7 +448,7 @@ test "file_sidecar live worker serves startup and inotify updates" (w : World) {
     let try_corrupt = file_search_try_sidecar(active_before, home, [], ["liveworkerseed"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop)
     debug_assert(match try_corrupt { FileSidecarTry::FellBack("corrupt_posting") => true; _ => false }, "corrupt posting detected on live DB")
     let rebuilt = fst_wait_until(stop, 100, 50L, fn() {
-      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(rebuilt, "eventfd woke blocked worker and rebuilt higher gen without fs writes")
     let recovered = match builders_search::file_sidecar_active_path(data) {
@@ -462,7 +462,7 @@ test "file_sidecar live worker serves startup and inotify updates" (w : World) {
     host_runtime::cancel(stop)
     let _ = done.recv()
     // P0-4: worker exit clears live ready and watch_overflow flags.
-    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "worker exit clears live state")
+    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "worker exit clears live state")
   })
   fst_rm_tree(w, root)
 }
@@ -692,11 +692,11 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
       )
       let _ = done_e.send(true)
     })
-    let ready_e = fst_wait_until(stop_e, 100, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let ready_e = fst_wait_until(stop_e, 100, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(ready_e, "P1-1 worker starts healthy")
     st_e.with_lock(fn(c) { c.fail = true })
     let _ = station_sys::write_file_atomic(e_home + "/during_err.txt", "duringerrword\n".to_bytes())
-    let ov_set = fst_wait_until(stop_e, 60, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let ov_set = fst_wait_until(stop_e, 60, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(ov_set, "P1-1 refresh error sets watch_overflow=true")
     // P2-G: trigger recovery from a DIFFERENT dir (`e_home/other`) so only full reconcile recovers `e_home/during_err.txt`.
     st_e.with_lock(fn(c) { c.fail = false; c.now_ms = 20000L })
@@ -767,7 +767,7 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
     let g2_calls = l_gen2.with_lock(fn(c) { c.calls })
     debug_assert(g2_calls == 1, "R3b gen2 rebuild stayed in backoff (got " + g2_calls.to_string() + ")")
     debug_assert(g1_calls <= 6, "R3b no reconcile busy loop during rebuild backoff (gen1 calls=" + g1_calls.to_string() + ")")
-    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4 P2-D compaction-only rebuild keeps watch_overflow=false")
+    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4 P2-D compaction-only rebuild keeps watch_overflow=false")
     host_runtime::cancel(stop_l)
     let _ = done_l.recv()
   })

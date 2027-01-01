@@ -31,6 +31,7 @@ let FILE_SIDECAR_ERR_EACCES : Int = -13
 let FILE_SIDECAR_ERR_EPERM : Int = -1
 let FILE_SIDECAR_FLAG_DIRTY : Int = 1
 let FILE_SIDECAR_FLAG_IGNORED : Int = 2
+let FILE_SIDECAR_UNWATCHED_CAP : Int = 4096
 
 struct FileSidecarLiveCell {
   mut ready : Bool
@@ -39,6 +40,9 @@ struct FileSidecarLiveCell {
   mut watch_cap_gen : Int
   mut rebuild_requested : Bool
   mut wake_fd : Int
+  mut unwatched_dirs : ImmArray[String]
+  mut unwatched_overflow : Bool
+  mut unwatched_ready : Bool
 }
 
 pub struct FileSidecarLiveState {
@@ -46,30 +50,62 @@ pub struct FileSidecarLiveState {
 }
 
 pub fn FileSidecarLiveState::new() -> FileSidecarLiveState {
-  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, watch_overflow: false, watch_capped: false, watch_cap_gen: 0, rebuild_requested: false, wake_fd: -1 }) }
+  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, watch_overflow: false, watch_capped: false, watch_cap_gen: 0, rebuild_requested: false, wake_fd: -1, unwatched_dirs: ImmArray::from_array([]), unwatched_overflow: false, unwatched_ready: false }) }
 }
 
 pub fn FileSidecarLiveState::set(self : FileSidecarLiveState, ready : Bool, watch_overflow : Bool, watch_capped~ : Bool = false) -> Unit {
   self.cell.with_lock(fn(c) {
     c.ready = ready
     c.watch_overflow = watch_overflow
-    if c.watch_capped != watch_capped {
-      c.watch_capped = watch_capped
-      c.watch_cap_gen = c.watch_cap_gen + 1
-    }
+    if c.watch_capped != watch_capped { c.watch_capped = watch_capped; c.watch_cap_gen = c.watch_cap_gen + 1 }
+    if !ready || !watch_capped { c.unwatched_dirs = ImmArray::from_array([]); c.unwatched_overflow = false; c.unwatched_ready = false }
   })
+}
+
+fn file_sidecar_has_ancestor(seen : Map[String, Bool], p : String) -> Bool {
+  let mut cur = p
+  while true {
+    let next = file_search_dirname(cur)
+    if next == cur { return false }
+    if seen.contains(next) { return true }
+    cur = next
+  }
+  false
+}
+
+fn file_sidecar_prune_unwatched(paths : Array[String]) -> (Array[String], Bool) {
+  let seen : Map[String, Bool] = Map::new()
+  for p in paths { if p != "" { seen.set(p, true) } }
+  let out : Array[String] = []
+  for p in seen.keys() { if !file_sidecar_has_ancestor(seen, p) { if out.length() >= FILE_SIDECAR_UNWATCHED_CAP { return ([], true) }; out.push(p) } }
+  (out, false)
+}
+
+pub fn FileSidecarLiveState::set_unwatched(self : FileSidecarLiveState, paths : Array[String], overflow~ : Bool = false, ready~ : Bool = true) -> Unit {
+  let (pruned, ov) = if !ready || overflow { ([], overflow) } else { file_sidecar_prune_unwatched(paths) }
+  self.cell.with_lock(fn(c) { c.unwatched_dirs = ImmArray::from_array(pruned); c.unwatched_overflow = ov; c.unwatched_ready = ready })
+}
+
+pub fn FileSidecarLiveState::note_unwatched(self : FileSidecarLiveState, path : String) -> Unit {
+  if path == "" { return }
+  self.cell.with_lock(fn(c) {
+    if !c.unwatched_ready || c.unwatched_overflow { return }
+    let cur = c.unwatched_dirs.to_array()
+    if file_sidecar_root_covered(path, cur) { return }
+    if cur.length() >= FILE_SIDECAR_UNWATCHED_CAP { c.unwatched_dirs = ImmArray::from_array([]); c.unwatched_overflow = true } else { cur.push(path); c.unwatched_dirs = ImmArray::from_array(cur) }
+  })
+}
+
+pub fn FileSidecarLiveState::unwatched_snapshot(self : FileSidecarLiveState) -> (ImmArray[String], Bool, Bool) {
+  self.cell.with_lock(fn(c) { (c.unwatched_dirs, c.unwatched_overflow, c.unwatched_ready) })
+}
+
+pub fn FileSidecarLiveState::query_snapshot(self : FileSidecarLiveState) -> (Bool, Bool, ImmArray[String], Bool, Bool) {
+  self.cell.with_lock(fn(c) { (c.watch_overflow, c.watch_capped, c.unwatched_dirs, c.unwatched_overflow, c.unwatched_ready) })
 }
 
 pub fn FileSidecarLiveState::is_ready(self : FileSidecarLiveState) -> Bool {
   self.cell.with_lock(fn(c) { c.ready })
-}
-
-pub fn FileSidecarLiveState::has_watch_overflow(self : FileSidecarLiveState) -> Bool {
-  self.cell.with_lock(fn(c) { c.watch_overflow })
-}
-
-pub fn FileSidecarLiveState::has_watch_capped(self : FileSidecarLiveState) -> Bool {
-  self.cell.with_lock(fn(c) { c.watch_capped })
 }
 
 pub fn FileSidecarLiveState::watch_cap_gen(self : FileSidecarLiveState) -> Int {
@@ -658,21 +694,13 @@ fn file_sidecar_sync_watches_from_db(ws : FileSidecarWatchSet, db_path : String,
     total = total + 1
     if !any_capped {
       let p = cur.raw_str(0)
-      if p != "" {
-        match ws.ensure(p) { EnsureWatch::Capped => any_capped = true; EnsureWatch::WatchedNew => any_new = true; _ => () }
-      }
+      if p != "" { match ws.ensure(p) { EnsureWatch::Capped => any_capped = true; EnsureWatch::WatchedNew => any_new = true; _ => () } }
     }
   })
   db.close()
   match r2 {
-    Ok(_) => {
-      ws.capped = any_capped
-      match drain_flags { Some(fl) => if any_new { fl.has_dirty = true }; None => () }
-    }
-    Err(_) => {
-      ws.capped = true
-      match drain_flags { Some(fl) => { fl.q_ov = true; if any_new { fl.has_dirty = true } }; None => () }
-    }
+    Ok(_) => { ws.capped = any_capped; match drain_flags { Some(fl) => if any_new { fl.has_dirty = true }; None => () } }
+    Err(_) => { ws.capped = true; match drain_flags { Some(fl) => { fl.q_ov = true; if any_new { fl.has_dirty = true } }; None => () } }
   }
   total
 }

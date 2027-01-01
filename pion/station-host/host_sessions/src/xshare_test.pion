@@ -190,6 +190,7 @@ fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_ru
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(32), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
+    busy_pending: false, busy_retry_at: -1L, busy_retry_ms: XSHARE_BUSY_RETRY_MS,
     listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false,
     reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: Channel::new(16),
   }
@@ -608,4 +609,75 @@ test "xshare: explicit roster policy takes precedence and missing policy uses th
   debug_assert(share_workspaces_of(empty, empty) == None, "an unmanaged station needs no policy")
   let open_org = base_codec::json_obj([("managed", base_codec::json_bool(true)), ("allow_external_xshare", base_codec::json_bool(true))])
   debug_assert(share_workspaces_of(empty, base_codec::json_obj([("org", open_org)])) == None, "respect local permission for external shares")
+}
+
+test "xshare: read_world builds XWorld solely from in-memory rosters without cloud.json and roster skips when self is absent" (w : World) {
+  station_sys::set_world(w)
+  let rosters = base_codec::json_obj([
+    ("station", base_codec::json_str("st-b")),
+    ("home", base_codec::json_str("w2")),
+    ("current", base_codec::json_bool(true)),
+    ("origin", base_codec::json_str("https://still.fail")),
+    ("share_workspaces", base_codec::json_null()),
+    ("workspaces", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("w2")),
+        ("workspace_name", base_codec::json_str("Guests")),
+        ("stations", base_codec::json_arr([base_codec::json_str("st-d")])),
+        ("peers", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("st-b")), ("name", base_codec::json_str("B"))]),
+          base_codec::json_obj([("id", base_codec::json_str("st-d")), ("name", base_codec::json_str("D"))]),
+        ])),
+      ]),
+    ])),
+  ])
+  let rosters_raw = base_codec::json_stringify(rosters)
+  let plane = host_mesh::PlaneInbox::new_unopened()
+  let got : Array[XWorld] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match plane.input.recv_timeout(5000L) {
+        Ok(Some(host_mesh::PlaneMessage::Rosters(to))) => {
+          let parsed = match base_codec::json_parse(rosters_raw) { Ok(j) => j; Err(e) => panic(e) }
+          to.tell(Ok(host_mesh::PeerAnswer::of(parsed, None)))
+        }
+        _ => panic("expected Rosters request")
+      }
+    })
+    got.push(read_world(plane))
+  })
+  let live = got[0]
+  debug_assert(live.station == "st-b" && live.home == "w2" && live.current && live.origin == "https://still.fail", "world metadata from rosters")
+  debug_assert(live.name_of("w2") == "Guests", "workspace_name from rosters")
+  debug_assert(live.peers.get("w2").unwrap_or([]) == [("st-b", "B"), ("st-d", "D")], "live peers from rosters without cloud.json")
+
+  let (_, x, _, box) = xs_harness("roster-self-guard")
+  x.world = live
+  match x.roster("w2") {
+    Some((stations, hash)) => debug_assert(stations == [("st-b", "B"), ("st-d", "D")] && hash != "", "roster emitted when self is present")
+    None => panic("expected roster when self is in peers")
+  }
+  let without_self = base_codec::json_obj([
+    ("station", base_codec::json_str("st-c")),
+    ("home", base_codec::json_str("w2")),
+    ("current", base_codec::json_bool(true)),
+    ("origin", base_codec::json_str("https://still.fail")),
+    ("share_workspaces", base_codec::json_null()),
+    ("workspaces", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("w2")),
+        ("workspace_name", base_codec::json_str("Guests")),
+        ("stations", base_codec::json_arr([base_codec::json_str("st-b"), base_codec::json_str("st-d")])),
+        ("peers", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("st-b")), ("name", base_codec::json_str("B"))]),
+          base_codec::json_obj([("id", base_codec::json_str("st-d")), ("name", base_codec::json_str("D"))]),
+        ])),
+      ]),
+    ])),
+  ])
+  x.world = world_from_rosters(without_self)
+  debug_assert(x.world.member("w2"), "home workspace still present in world")
+  debug_assert(x.roster("w2").is_none(), "roster returns None when self is absent from peers")
+  x.db.close()
+  box.release(w)
 }

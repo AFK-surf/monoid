@@ -3003,6 +3003,7 @@ test "is_non_outflow_chats_table excludes hub, enroll, folder, vault repair, and
     "folder_organize_proposals",
     "vault_card_repair",
     "search_jobs_sidecar_epoch",
+    "search_jobs_sidecar_at_bumps",
   ]
   let db = Db::mock_for_test(99L)
   let g0 = outflow_chats_write_gen()
@@ -3021,6 +3022,10 @@ test "is_non_outflow_chats_table excludes hub, enroll, folder, vault repair, and
   }
   db.publish_shared_writes()
   expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == g0, "publish stays silent")
+  let at_tbl = "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_at_bumps (subchunk INTEGER PRIMARY KEY, max_at INTEGER NOT NULL, unprunable INTEGER NOT NULL)"
+  let at_trg = "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at AND NEW.rowid >= 0 AND (typeof(NEW.started_at) = 'real' OR (typeof(NEW.started_at) = 'integer' AND (typeof(OLD.started_at) != 'integer' OR NEW.started_at > OLD.started_at))) BEGIN INSERT INTO search_jobs_sidecar_at_bumps(subchunk, max_at, unprunable) VALUES (NEW.rowid >> 8, CASE WHEN typeof(NEW.started_at) = 'integer' THEN NEW.started_at ELSE 0 END, CASE WHEN typeof(NEW.started_at) = 'integer' THEN 0 ELSE 1 END) ON CONFLICT(subchunk) DO UPDATE SET max_at = CASE WHEN excluded.unprunable = 0 AND excluded.max_at > search_jobs_sidecar_at_bumps.max_at THEN excluded.max_at ELSE search_jobs_sidecar_at_bumps.max_at END, unprunable = CASE WHEN excluded.unprunable != 0 THEN 1 ELSE search_jobs_sidecar_at_bumps.unprunable END; END"
+  let old_trg = "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END"
+  expect(is_non_shared_ddl(at_tbl) && is_non_shared_ddl(at_trg) && !is_non_shared_ddl(old_trg), "is_non_shared_ddl matches new at_bumps DDL and rejects legacy trigger")
 }
 
 test "note_file_write_sql treats sqlite catalog writes and non-pure DML as untracked" {

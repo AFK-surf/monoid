@@ -551,6 +551,7 @@ fn builtin_tg_report_err(w : World, cid : String, handle : Option[host_connects:
 }
 
 fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connects::LiveConnectConfig, tools : host_plugins::PluginTools, wasm : Bytes, handle : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, media_dir : String, clock~ : Option[() -> Int64] = None, async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None, in_inbound_wait~ : Option[AtomicInt] = None, conflict_flag~ : Option[AtomicInt] = None, connected_flag~ : Option[AtomicInt] = None) -> TgDriverExit {
+  io_eprintln(w, "telegram: starting connect " + cfg.id + " (mode=builtin_plugin)")
   let m = match proto::parse_manifest(BUILTIN_TG_MANIFEST) {
     Ok(v) => v
     Err(xs) => { builtin_tg_report_err(w, cfg.id, handle, on_change, "invalid manifest: " + xs[0].message); return TgDriverExit::Fatal }

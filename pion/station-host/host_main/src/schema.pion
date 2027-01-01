@@ -418,7 +418,7 @@ fn open_schema_db_detail(
     _ => None
   }
   let indexed = match check { Ok(_) => host_sessions::read_indexes(db, fresh_schema=fresh_schema); Err(e) => Err(e.message) }
-  db.close()
+  if check.is_ok() && !fresh_schema && no_ckpt_on_close { db.close_to_brief() } else { db.close() }
   let warn_parts : Array[String] = []
   match indexed { Err(e) => warn_parts.push(e); Ok(_) => () }
   match merge_warn { Some(m) => warn_parts.push(m); None => () }

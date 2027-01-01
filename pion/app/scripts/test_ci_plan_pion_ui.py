@@ -1269,6 +1269,10 @@ class JobInputsTest(unittest.TestCase):
                     # (every group that runs what reads it: a step of the smoke one group gates, that group; the
                     # smoke's other steps both)
                     for g in sorted(groups):
+                        if name == "pion-app-fullstack" and g == "ui_suites" and planned["fullstack"]:
+                            # Shared pion-app-fullstack preamble hashes/prunes fullstack's own trees;
+                            # the ui_suites-gated step runs only sfpages 120fps motion judge.
+                            continue
                         if not planned[g]:
                             bad.add(f"{name} reads {p} for {g}, which main does not plan")
         self.assertEqual(sorted(bad), [])
@@ -1972,6 +1976,7 @@ class WorkflowTableTest(unittest.TestCase):
                 "python3",
                 ["--keep-app-target-tests",
                  "--keep-tests", "pion/fullstack/packages/sffullstack/",
+                 "--keep-tests", "pion/app/packages/sfpages/",
                  "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
             ),
             "pion-app-replay-flows": (
@@ -2229,8 +2234,9 @@ class WorkflowTableTest(unittest.TestCase):
                 '          else\n'
                 '            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"\n'
                 '          fi', block, job)
-        for job in ("pion-app-sfpages", "pion-ui-check"):
-            self.assertIn("--motion-fps 60,120", self.blocks[job], job)
+        self.assertIn("--motion-fps 60 ", self.blocks["pion-app-sfpages"], "pion-app-sfpages")
+        self.assertIn("--fps 120 --judge", self.blocks["pion-app-fullstack"], "pion-app-fullstack")
+        self.assertIn("--motion-fps 60,120", self.blocks["pion-ui-check"], "pion-ui-check")
 
     def test_build_only_reaches_every_test_run_of_its_groups_and_no_other(self) -> None:
         for name, block in self.blocks.items():
@@ -2246,8 +2252,11 @@ class WorkflowTableTest(unittest.TestCase):
                     if re.search(r"ci_run_sharded_tests\.py pion/|ci_run_replay_motion\.sh |\"\$PIONC\" test ", x)]
             self.assertTrue(runs, name)
             for x in runs:
-                # (`pionc test --no-run` leaves its C objects out of the CAS main saves: stillfail always runs)
+                # (`pionc test --no-run` leaves its C objects out of the CAS main saves: stillfail always runs;
+                # sffullstack belongs to fullstack, which is not in BUILD_ONLY_GROUPS)
                 if x.rstrip().endswith('"$PIONC" test --release --json pion/app/packages/stillfail'):
+                    continue
+                if "pion/fullstack/packages/sffullstack" in x:
                     continue
                 self.assertRegex(x, r"\$BUILD_ONLY|\"\$BUILD_ONLY\"", name)
             # (`true` alone means it: a plan that failed, was skipped or is older says nothing, and the tests run)
@@ -2490,7 +2499,10 @@ class WorkflowTableTest(unittest.TestCase):
                 "pion/app/packages/stillfail_host/src/person_browser_test.pion",
                 "pion/app/packages/stillfail_host/src/readonly_test.pion",
             ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
-            "pion-app-fullstack": (True, ["pion/fullstack/packages/sffullstack/src/stack_test.pion"], [
+            "pion-app-fullstack": (True, [
+                "pion/fullstack/packages/sffullstack/src/stack_test.pion",
+                "pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion",
+            ], [
                 "pion/app/packages/sfapp/src/home_wbtest_test.pion",
                 "pion/station/packages/sessions_actors/src/actors_test.pion",
                 "pion/station-main/packages/station_ops/src/ops_test.pion",
@@ -2698,20 +2710,20 @@ class MainPlanTest(unittest.TestCase):
             self.assertIsNotNone(group_evidence(api)["ui_check"], c)
 
     def test_realsize_and_fullstack_are_each_their_own_groups_evidence(self) -> None:
-        # (pion-app-realsize runs for ui_suites alone, pion-app-fullstack for fullstack alone: no job two groups share)
-        for name, bad, good in (("pion-app-realsize", "ui_suites", "fullstack"),
-                                ("pion-app-fullstack", "fullstack", "ui_suites")):
-            for c in ("failure", "skipped", "cancelled"):
-                ev = group_evidence(_api_jobs(lambda n: c if n == name else "success"))
-                self.assertIsNotNone(ev[bad], (name, c))
-                self.assertIsNone(ev[good], (name, c))
-        self.assertEqual(GROUP_RUNS["fullstack"], {"pion-app-fullstack": ()})
+        # (pion-app-realsize runs for ui_suites alone; pion-app-fullstack carries sffullstack for fullstack and the
+        # sfpages 120fps motion judge step for ui_suites)
+        for c in ("failure", "skipped", "cancelled"):
+            ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-realsize" else "success"))
+            self.assertIsNotNone(ev["ui_suites"], ("pion-app-realsize", c))
+            self.assertIsNone(ev["fullstack"], ("pion-app-realsize", c))
+        for c in ("failure", "skipped", "cancelled"):
+            ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-fullstack" else "success"))
+            self.assertIsNotNone(ev["fullstack"], ("pion-app-fullstack", c))
+            self.assertIsNotNone(ev["ui_suites"], ("pion-app-fullstack", c))
+        self.assertEqual(GROUP_RUNS["fullstack"], {"pion-app-fullstack": ("Ensure sqlite dev library", "Run sffullstack (the whole stack's journeys)")})
+        self.assertEqual(GROUP_RUNS["ui_suites"]["pion-app-fullstack"], ("Run sfpages motion judge (120fps)",))
         self.assertEqual(GROUP_RUNS["ui_suites"]["pion-app-realsize"], ())
         self.assertNotIn("pion-app-replay-motion", GROUP_RUNS["ui_suites"])
-        self.assertEqual(
-            [job_of(r) for g, runs in GROUP_RUNS.items() for r, steps in runs.items() if steps], [],
-            "no group gates steps of a job another group runs",
-        )
 
     def test_sfapp_smoke_and_rules_sched_are_each_their_own_groups_evidence(self) -> None:
         # (pion-app-sfapp-smoke runs for ui_smoke alone, pion-rules-sched for rules_sched alone,
@@ -3204,7 +3216,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
         self.assertEqual(
             _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
-            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+            ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
         )
         for job_name, artifact_prefix, build_only_out, run_step_id, write_step_id in (
             ("pion-app-sfapp-smoke", "app-smoke-reach-linux-x64-", "ui_smoke_build_only", "run-smoke", "run-smoke"),
@@ -3272,7 +3284,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
         self.assertEqual(
             _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
-            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+            ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
         )
         self.assertEqual(
             _APP_SCRIPT_GROUPS["pion/app/scripts/ci_run_sharded_tests.py"],
@@ -3280,6 +3292,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         )
         specs = (
             ("pion-app-sfpages", "app-sfpages-reach-linux-x64-", "run-sfpages", "timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}", True),
+            ("pion-app-fullstack", "app-sfpages-120-reach-linux-x64-", "run-sfpages-120", "timeout-minutes: 3", False),
             ("pion-app-pages-test", "app-pages-test-reach-linux-x64-", "run-pages-test", "timeout-minutes: 3", True),
             ("pion-app-pages-motion", "app-pages-motion-reach-linux-x64-", "run-pages-motion", "timeout-minutes: 3", False),
             ("pion-app-ui-motion", "app-ui-motion-", "run-ui-motion", "timeout-minutes: 3", False),
@@ -3350,6 +3363,7 @@ class WorkflowConditionsTest(unittest.TestCase):
     def test_pion_app_reach_write_cache_headroom_and_smoke_link_order(self) -> None:
         jobs_and_steps = (
             ("pion-app-sfpages", ("run-sfpages",)),
+            ("pion-app-fullstack", ("run-sfpages-120",)),
             ("pion-app-pages-test", ("run-pages-test",)),
             ("pion-app-sfapp-smoke", ("run-smoke",)),
             ("pion-app-ui-motion", ("run-ui-motion",)),

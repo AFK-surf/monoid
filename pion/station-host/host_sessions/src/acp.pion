@@ -166,7 +166,7 @@ fn acp_refusal(run : AcpRun, method : String, error : base_codec::Json) -> Strin
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
 // `stop` cancels the process (second stop / shutdown / eviction); `input.stop` cancels the running turn via
 // `session/cancel`, giving the process `stop_grace_ms` (default `STOP_GRACE_MS`) to answer before ending it.
-fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, force_fold~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, grok_fast~ : Option[String] = None, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
+fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, force_fold~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, grok_setup~ : Option[String] = None, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   if prompt != "" {
     p.last_said = ""
     p.said_in_msg = ""
@@ -177,7 +177,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     Some(_) => skills_dir
     None => input.skills_dir
   }
-  let run = AcpRun::of(spec,input,grok_fast=grok_fast)
+  let run = AcpRun::of(spec,input,grok_setup=grok_setup)
   // (fx's context as its last call left it: fx.ts keeps it with the session)
   if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
   run.agy_retry_experiments = retry_open && p.session == ""
@@ -206,6 +206,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     else { run.fx_named(kept.sid,false) }
   }
   let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:"",written:false}
+  let mut pre_turn_pending = 0
   if prompt != "" { p.opening = true }
   if p.session == "" {
     o.send(p.io,o.waiting)?
@@ -220,6 +221,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.stage = 3
     o.session = p.session
     // (another model or thinking level asked since: set in the running process first, agy.ts/devin.ts/grok.ts `retune`)
+    if spec.runtime is Grok && p.pending_lines.length() > 0 {
+      pre_turn_pending = p.pending_lines.length()
+      grok_absorb_pending_options(p, o.session)
+    }
     let retune_asks = match acp_retune(run,p) {
       Ok(asks) => asks
       Err(e) => {
@@ -354,7 +359,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         None => ()
       }
     }
+    let mut pre_turn = 0
     let lines : Array[ScannedLine] = if p.pending_lines.length() > 0 {
+      pre_turn = pre_turn_pending
+      pre_turn_pending = 0
       let drained : Array[ScannedLine] = []
       for item in p.pending_lines { drained.push(item) }
       p.pending_lines.clear()
@@ -407,6 +415,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
       if acked_bytes > 0L { (p.io.consumed)(acked_bytes) }
     }
+    let mut grok_next = false
+    let guard_grok = spec.runtime is Grok && !run.grok_allow_third_party
     let mut acked = 0L
     for idx in 0..<lines.length() {
       let item = lines[idx]
@@ -463,8 +473,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             None => ()
           }
         }
+        // The previous turn's options already informed retune. Only new updates can contradict its request.
+        if idx < pre_turn && spec.runtime is Grok && field(up,"sessionUpdate") == "config_option_update" { continue }
         run.updated(kept,params,o.session,o.prompt_id)
-        if spec.runtime is Grok && field(up,"sessionUpdate") == "config_option_update" { p.warm.grok_options(run.options) }
+        if spec.runtime is Grok && field(up,"sessionUpdate") == "config_option_update" {
+          p.warm.grok_options(run.options)
+          // A later reply can repeat stale settings. Do not let it erase a conflicting update.
+          if guard_grok && o.stage == 3 && (field(params, "sessionId") == "" || field(params, "sessionId") == o.session) &&
+          !grok_prompt_model_allowed(run, p.warm.current_model) {
+            finish_chunk(idx,acked)
+            return Err(GROK_THIRD_PARTY_ERR)
+          }
+        }
         if spec.runtime is Acp && run.model != "" { p.warm.current_model = run.model }
         if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp {
           if run.context[0] > 0 { p.warm.fx_context[0] = run.context[0] }
@@ -617,7 +637,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           finish_chunk(idx,acked)
           return Err(refused)
         }
-        o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
+        if guard_grok && o.stage == 3 { grok_next = true } else { o.next(w,p,spec,run,input,said,skills_dir=eff_skills)? }
         continue
       }
       if o.stage == 0 {
@@ -677,7 +697,9 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         p.opened_on(res)
         if spec.runtime is Grok && grok_option(p.warm.config_options, "model").is_none() {
           // Legacy sessions only have their launch flags and the model id returned by the agent.
-          if p.warm.current_model == "" { p.warm.current_model = input.model }
+          if p.warm.current_model.trim() == "" {
+            p.warm.current_model = optional(input.model.trim()).unwrap_or(launch_arg(spec, "--model").unwrap_or(""))
+          }
           p.warm.current_effort = input.effort
         }
         if spec.runtime is Kiro && run.model != "" { p.warm.current_model = run.model }
@@ -708,7 +730,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       } else if o.stage == 3 {
         if spec.runtime is Grok && !o.waiting.optional && o.waiting.method == "session/set_config_option" {
           let options = prop(res, "configOptions")
-          if !grok_confirmed(o.waiting, options, run.asked) {
+          if !grok_confirmed(o.waiting, options, run.asked, run.grok_allow_third_party) {
             finish_chunk(idx,acked)
             return Err("Grok did not confirm the requested session settings")
           }
@@ -768,9 +790,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           _ => return Err("agent interrupted the ACP turn")
         }
       }
-      o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
+      // Read updates delivered with the confirmation before sending a Grok prompt.
+      if guard_grok && o.stage == 3 { grok_next = true } else { o.next(w,p,spec,run,input,said,skills_dir=eff_skills)? }
     }
     if acked > 0L { (p.io.consumed)(acked) }
+    if grok_next { o.next(w,p,spec,run,input,said,skills_dir=eff_skills)? }
   }
   Err("agent stopped")
 }

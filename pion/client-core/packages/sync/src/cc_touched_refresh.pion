@@ -153,7 +153,9 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
       touched.contains(of(topic)) || slack_names.contains(topic_text(topic, "station"))
     }))
     if sessions_touched.length() > 0 {
-      out.push(("chatWatch", fn(topic : protocol::Topic) -> Bool { self.chat_watch_live_touched(topic, sessions_touched) }))
+      for name in ["chatWatch", "connect"] {
+        out.push((name, fn(topic : protocol::Topic) -> Bool { self.chat_watch_live_touched(topic, sessions_touched) }))
+      }
       for name in ["live", "session", "agentCard"] {
         out.push((name, fn(topic : protocol::Topic) -> Bool { touched.contains(of(topic)) }))
       }

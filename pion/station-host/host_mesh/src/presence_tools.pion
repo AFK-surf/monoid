@@ -105,6 +105,7 @@ pub struct PresenceTools {
   mut next_id : Int64
   exec_clock_ms : Option[AtomicInt]
   exec_on_tick : Option[(Bool, Bool) -> Unit]
+  desk_alert : DeskAlertState
 }
 
 pub fn PresenceTools::new(
@@ -130,6 +131,7 @@ pub fn PresenceTools::new(
     next_id: 1L,
     exec_clock_ms: exec_clock_ms,
     exec_on_tick: exec_on_tick,
+    desk_alert: DeskAlertState::new(),
   }
 }
 

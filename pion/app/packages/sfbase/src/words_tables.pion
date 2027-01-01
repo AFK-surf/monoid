@@ -1179,6 +1179,8 @@ let words_keys : String =
 "web-main.decisions.shutOffline\u{1e}" +
 "web-main.decisions.shutUpdating\u{1e}" +
 "web-main.decisions.skipped\u{1e}" +
+"web-main.decisions.unsupportedNote\u{1e}" +
+"web-main.decisions.unsupportedTitle\u{1e}" +
 "web-main.decisions.yours\u{1e}" +
 "web-main.doing.failed\u{1e}" +
 "web-main.draft.notSent\u{1e}" +
@@ -1719,6 +1721,67 @@ let words_keys : String =
 "web-main.onboarding.connectSlack\u{1e}" +
 "web-main.onboarding.customBotAction\u{1e}" +
 "web-main.onboarding.customBotQuiet\u{1e}" +
+"web-main.onboarding.debrief.asks.act\u{1e}" +
+"web-main.onboarding.debrief.asks.label\u{1e}" +
+"web-main.onboarding.debrief.asks.next\u{1e}" +
+"web-main.onboarding.debrief.away.lead\u{1e}" +
+"web-main.onboarding.debrief.away.title\u{1e}" +
+"web-main.onboarding.debrief.card.canvas\u{1e}" +
+"web-main.onboarding.debrief.card.choose\u{1e}" +
+"web-main.onboarding.debrief.card.direct\u{1e}" +
+"web-main.onboarding.debrief.card.empty\u{1e}" +
+"web-main.onboarding.debrief.card.toDirect\u{1e}" +
+"web-main.onboarding.debrief.card.toNew\u{1e}" +
+"web-main.onboarding.debrief.card.toOld\u{1e}" +
+"web-main.onboarding.debrief.change\u{1e}" +
+"web-main.onboarding.debrief.choosing.act\u{1e}" +
+"web-main.onboarding.debrief.choosing.lead\u{1e}" +
+"web-main.onboarding.debrief.choosing.otherLead\u{1e}" +
+"web-main.onboarding.debrief.choosing.otherTitle\u{1e}" +
+"web-main.onboarding.debrief.choosing.title\u{1e}" +
+"web-main.onboarding.debrief.found.none\u{1e}" +
+"web-main.onboarding.debrief.found.title\u{1e}" +
+"web-main.onboarding.debrief.loading.lead\u{1e}" +
+"web-main.onboarding.debrief.loading.title\u{1e}" +
+"web-main.onboarding.debrief.place.direct\u{1e}" +
+"web-main.onboarding.debrief.pulse.title\u{1e}" +
+"web-main.onboarding.debrief.read.at\u{1e}" +
+"web-main.onboarding.debrief.read.channels\u{1e}" +
+"web-main.onboarding.debrief.read.docs\u{1e}" +
+"web-main.onboarding.debrief.read.later\u{1e}" +
+"web-main.onboarding.debrief.read.messages\u{1e}" +
+"web-main.onboarding.debrief.read.next\u{1e}" +
+"web-main.onboarding.debrief.read.now\u{1e}" +
+"web-main.onboarding.debrief.read.pinned\u{1e}" +
+"web-main.onboarding.debrief.read.replies\u{1e}" +
+"web-main.onboarding.debrief.read.threads\u{1e}" +
+"web-main.onboarding.debrief.read.title\u{1e}" +
+"web-main.onboarding.debrief.reading.lead\u{1e}" +
+"web-main.onboarding.debrief.reading.title\u{1e}" +
+"web-main.onboarding.debrief.ready.look\u{1e}" +
+"web-main.onboarding.debrief.ready.title\u{1e}" +
+"web-main.onboarding.debrief.report.by\u{1e}" +
+"web-main.onboarding.debrief.silent.act\u{1e}" +
+"web-main.onboarding.debrief.silent.ask\u{1e}" +
+"web-main.onboarding.debrief.silent.lead\u{1e}" +
+"web-main.onboarding.debrief.silent.title\u{1e}" +
+"web-main.onboarding.debrief.starting.lead\u{1e}" +
+"web-main.onboarding.debrief.starting.title\u{1e}" +
+"web-main.onboarding.debrief.step.canvas\u{1e}" +
+"web-main.onboarding.debrief.step.doc\u{1e}" +
+"web-main.onboarding.debrief.step.history\u{1e}" +
+"web-main.onboarding.debrief.step.pins\u{1e}" +
+"web-main.onboarding.debrief.step.private\u{1e}" +
+"web-main.onboarding.debrief.step.thread\u{1e}" +
+"web-main.onboarding.debrief.step.times\u{1e}" +
+"web-main.onboarding.debrief.step.title\u{1e}" +
+"web-main.onboarding.debrief.unread.act\u{1e}" +
+"web-main.onboarding.debrief.unread.lead\u{1e}" +
+"web-main.onboarding.debrief.unread.title\u{1e}" +
+"web-main.onboarding.debrief.untaken.ask\u{1e}" +
+"web-main.onboarding.debrief.untaken.lead\u{1e}" +
+"web-main.onboarding.debrief.untaken.title\u{1e}" +
+"web-main.onboarding.debrief.why.title\u{1e}" +
 "web-main.onboarding.defaultName\u{1e}" +
 "web-main.onboarding.demo.answer\u{1e}" +
 "web-main.onboarding.demo.answerCalled\u{1e}" +
@@ -3280,6 +3343,7 @@ let words_keys : String =
 "web-pages.connect.made.oauth\u{1e}" +
 "web-pages.connect.made.openOauth\u{1e}" +
 "web-pages.connect.made.openSocket\u{1e}" +
+"web-pages.connect.mainSession\u{1e}" +
 "web-pages.connect.manualApp\u{1e}" +
 "web-pages.connect.manualShort\u{1e}" +
 "web-pages.connect.mentionOff\u{1e}" +
@@ -3330,13 +3394,12 @@ let words_keys : String =
 "web-pages.connect.replaceTitle\u{1e}" +
 "web-pages.connect.replaceToken\u{1e}" +
 "web-pages.connect.report.anyone\u{1e}" +
-"web-pages.connect.report.brief\u{1e}" +
 "web-pages.connect.report.called\u{1e}" +
 "web-pages.connect.report.channel\u{1e}" +
 "web-pages.connect.report.channels\u{1e}" +
-"web-pages.connect.report.chat\u{1e}" +
 "web-pages.connect.report.direct\u{1e}" +
 "web-pages.connect.report.directNote\u{1e}" +
+"web-pages.connect.report.duty\u{1e}" +
 "web-pages.connect.report.hears\u{1e}" +
 "web-pages.connect.report.invited\u{1e}" +
 "web-pages.connect.report.nobody\u{1e}" +
@@ -3348,16 +3411,8 @@ let words_keys : String =
 "web-pages.connect.report.patrolOnDirect\u{1e}" +
 "web-pages.connect.report.patrolOnNote\u{1e}" +
 "web-pages.connect.report.patrolUntold\u{1e}" +
-"web-pages.connect.report.post\u{1e}" +
-"web-pages.connect.report.posted\u{1e}" +
-"web-pages.connect.report.postedDirect\u{1e}" +
-"web-pages.connect.report.postedNote\u{1e}" +
-"web-pages.connect.report.preparing\u{1e}" +
-"web-pages.connect.report.preparingNote\u{1e}" +
 "web-pages.connect.report.title\u{1e}" +
-"web-pages.connect.report.untaken\u{1e}" +
-"web-pages.connect.report.untakenAsk\u{1e}" +
-"web-pages.connect.report.untakenNote\u{1e}" +
+"web-pages.connect.report.unchosen\u{1e}" +
 "web-pages.connect.retrying\u{1e}" +
 "web-pages.connect.run\u{1e}" +
 "web-pages.connect.runtimeChanges\u{1e}" +
@@ -7196,7 +7251,7 @@ let zh_packed : String =
 "不再提醒\u{1e}" +
 "已忽略\u{1e}" +
 "可多选\u{1e}" +
-"可多选 · 可跳过\u{1e}" +
+"可多选，可跳过\u{1e}" +
 "补充说明（可选）\u{1e}" +
 "可跳过\u{1e}" +
 "代为回答\u{1e}" +
@@ -7212,6 +7267,8 @@ let zh_packed : String =
 "Station 离线，恢复连接后可回复\u{1e}" +
 "Station 更新中，恢复后可回复\u{1e}" +
 "已跳过\u{1e}" +
+"当前版本暂不支持此卡片类型，你可以直接发消息回复，或更新应用后查看。\u{1e}" +
+"需要更新应用\u{1e}" +
 "待你决策\u{1e}" +
 "失败\u{1e}" +
 "发送失败：{error}\u{1e}" +
@@ -7752,6 +7809,67 @@ let zh_packed : String =
 "连接 Slack\u{1e}" +
 "用配置码连接\u{1e}" +
 "用配置码建专属机器人\u{1e}" +
+"去 Slack 回复\u{1e}" +
+"{name} 想问你\u{1e}" +
+"下一步先推进哪件事，选项在 Slack 里。\u{1e}" +
+"{name} 的进展存在那台站点上，上线后会自动出现在这里。现在可以先去 Slack 看。\u{1e}" +
+"站点离线了，\n报告晚点到。\u{1e}" +
+"完整报告\u{1e}" +
+"我进频道了。首份简报发到哪里？\u{1e}" +
+"{name} 的私信\u{1e}" +
+"报告会出现在这里。\u{1e}" +
+"直接私信我\u{1e}" +
+"新建公开频道\u{1e}" +
+"选已有的频道\u{1e}" +
+"重新选频道\u{1e}" +
+"打开 Slack 去选\u{1e}" +
+"{name} 已经进了频道，刚在 Slack 私信里问你首份简报发到哪。选好后它就开始读消息。\u{1e}" +
+"{name} 已经进了频道，正在 Slack 私信里问接入它的同事。选好后它就开始读消息，报告会出现在这里。\u{1e}" +
+"等接入它的同事\n选简报发到哪。\u{1e}" +
+"去 Slack 私信里，\n选简报发到哪。\u{1e}" +
+"所选频道近期没有待处理事项，{name} 先保持旁听。\u{1e}" +
+"发现与下一步\u{1e}" +
+"报告存在你们自己的站点上，连上就能看到。\u{1e}" +
+"正在取回述职报告\u{1e}" +
+"Slack 私信\u{1e}" +
+"记住的团队分工与习惯\u{1e}" +
+"正在读\u{1e}" +
+"频道\u{1e}" +
+"文档\u{1e}" +
+"待读\u{1e}" +
+"消息\u{1e}" +
+"准备查阅\u{1e}" +
+"正在查阅\u{1e}" +
+"看过置顶内容\u{1e}" +
+"翻看了 {n} 个讨论\u{1e}" +
+"讨论\u{1e}" +
+"查阅了哪些资料\u{1e}" +
+"{name} 这一轮只读不发言，通常一两分钟写完。写好会直接出现在这里，也会发到 {place}。\u{1e}" +
+"正在逐个频道读，边读边写述职报告\u{1e}" +
+"在 Slack 里查看\u{1e}" +
+"第一份述职报告写好了\u{1e}" +
+"{name} 的入职述职\u{1e}" +
+"让它重新开始\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者请管理员让它重新开始。\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者让它重新开始。\u{1e}" +
+"等了一阵，\n还没见到报告。\u{1e}" +
+"{name} 的第一条消息会发到 {place}，然后开始读频道。\u{1e}" +
+"它正在就位，马上开始读\u{1e}" +
+"整理成完整报告\u{1e}" +
+"读群内文档\u{1e}" +
+"翻看 {channel} 的消息\u{1e}" +
+"核对 {channel} 的置顶\u{1e}" +
+"一个私密频道\u{1e}" +
+"读 {channel} 里的讨论\u{1e}" +
+"{n} 次\u{1e}" +
+"阅读记录\u{1e}" +
+"重新获取\u{1e}" +
+"这次没从站点读到报告。可以重新获取，或先去 Slack 看。\u{1e}" +
+"还没取回\n述职报告。\u{1e}" +
+"站点当时没接住这份工作，请管理员打开这个页面再试一次。\u{1e}" +
+"站点当时没接住这份工作。频道都还在，再试一次就行。\u{1e}" +
+"它还没能\n开始工作。\u{1e}" +
+"为什么要做这些决定\u{1e}" +
 "团队 AI 同事\u{1e}" +
 "十分钟没人接，我先看了：昨晚改过重试间隔，超时是从那时开始的。要我改回来吗？\u{1e}" +
 "看了：昨晚改过重试间隔，超时是从那时开始的。要我改回来吗？\u{1e}" +
@@ -9313,6 +9431,7 @@ let zh_packed : String =
 "app 已创建。将其安装到工作区：在 Slack 中点击「允许」，bot token 会自动发送给 station。\u{1e}" +
 "打开 OAuth 页\u{1e}" +
 "打开 Socket Mode\u{1e}" +
+"{name}的主会话\u{1e}" +
 "在 Slack 中自行创建 app 并粘贴 token\u{1e}" +
 "不使用配置 token，手动创建 app\u{1e}" +
 "频道中它可见的每条消息都会进入会话。\u{1e}" +
@@ -9363,13 +9482,12 @@ let zh_packed : String =
 "更换 Slack token\u{1e}" +
 "更换 token\u{1e}" +
 "公开频道，同事可以自己加入\u{1e}" +
-"首轮简报\u{1e}" +
 "被 @ 时才回复\u{1e}" +
-"汇报频道\u{1e}" +
+"汇报去向\u{1e}" +
 "常驻频道\u{1e}" +
-"打开主会话\u{1e}" +
 "私信\u{1e}" +
 "只有发起人能看到\u{1e}" +
+"值守安排\u{1e}" +
 "不用 @ 也会跟进，有人已经回了就跳过\u{1e}" +
 "已邀请 {n} 位同事\u{1e}" +
 "没能自动邀请，打开频道就能加入\u{1e}" +
@@ -9381,16 +9499,8 @@ let zh_packed : String =
 "没人接的在原消息下回复\u{1e}" +
 "没人接的在原消息下回复，跨频道汇总发到 {channel}\u{1e}" +
 "已保存，但站点还没收到。过一会儿再切一次。\u{1e}" +
-"查看首帖\u{1e}" +
-"首帖已发到 {channel}\u{1e}" +
-"首帖已发到私信\u{1e}" +
-"简报接在这条帖子的回复里\u{1e}" +
-"正在准备首帖\u{1e}" +
-"发出后会出现在 {channel}\u{1e}" +
 "入职述职\u{1e}" +
-"还没送达\u{1e}" +
-"站点当时没接住，请管理员再试一次\u{1e}" +
-"站点当时没接住，过一会儿再试一次\u{1e}" +
+"待选择\u{1e}" +
 "正在重新连接：{error}\u{1e}" +
 "运行方式\u{1e}" +
 "运行于 {runtime}。新会话用新设置，单会话的当前会话下一条起切换。\u{1e}" +
@@ -13229,7 +13339,7 @@ let zh_tw_packed : String =
 "不再提醒\u{1e}" +
 "已忽略\u{1e}" +
 "可多選\u{1e}" +
-"可多選 · 可略過\u{1e}" +
+"可多選，可略過\u{1e}" +
 "補充說明（可選）\u{1e}" +
 "可略過\u{1e}" +
 "代為回答\u{1e}" +
@@ -13245,6 +13355,8 @@ let zh_tw_packed : String =
 "Station 離線，恢復連線後可回覆\u{1e}" +
 "Station 更新中，恢復後可回覆\u{1e}" +
 "已略過\u{1e}" +
+"目前版本暫不支援此卡片類型，你可以直接傳送訊息回覆，或更新應用後查看。\u{1e}" +
+"需要更新應用\u{1e}" +
 "待你決策\u{1e}" +
 "失敗\u{1e}" +
 "傳送失敗：{error}\u{1e}" +
@@ -13785,6 +13897,67 @@ let zh_tw_packed : String =
 "連接 Slack\u{1e}" +
 "用設定碼連接\u{1e}" +
 "用設定碼建專屬機器人\u{1e}" +
+"去 Slack 回覆\u{1e}" +
+"{name} 想問你\u{1e}" +
+"下一步先推進哪件事，選項在 Slack 裡。\u{1e}" +
+"{name} 的進展存在那台站點上，上線後會自動出現在這裡。現在可以先去 Slack 看。\u{1e}" +
+"站點離線了，\n報告晚點到。\u{1e}" +
+"完整報告\u{1e}" +
+"我進頻道了。第一份簡報要發到哪裡？\u{1e}" +
+"{name} 的私訊\u{1e}" +
+"報告會出現在這裡。\u{1e}" +
+"直接私訊我\u{1e}" +
+"新建公開頻道\u{1e}" +
+"選現有的頻道\u{1e}" +
+"重新選頻道\u{1e}" +
+"開啟 Slack 去選\u{1e}" +
+"{name} 已經進了頻道，剛在 Slack 私訊裡問你第一份簡報要發到哪裡。選好後它就開始讀訊息。\u{1e}" +
+"{name} 已經進了頻道，正在 Slack 私訊裡問接入它的同事。選好後它就開始讀訊息，報告會出現在這裡。\u{1e}" +
+"等接入它的同事\n選簡報發到哪。\u{1e}" +
+"去 Slack 私訊裡，\n選簡報發到哪。\u{1e}" +
+"所選頻道近期沒有待處理事項，{name} 先保持旁聽。\u{1e}" +
+"發現與下一步\u{1e}" +
+"報告存在你們自己的站點上，連上就能看到。\u{1e}" +
+"正在取回述職報告\u{1e}" +
+"Slack 私訊\u{1e}" +
+"記住的團隊分工與習慣\u{1e}" +
+"正在讀\u{1e}" +
+"頻道\u{1e}" +
+"文件\u{1e}" +
+"待讀\u{1e}" +
+"訊息\u{1e}" +
+"準備查閱\u{1e}" +
+"正在查閱\u{1e}" +
+"看過置頂內容\u{1e}" +
+"翻看了 {n} 個討論\u{1e}" +
+"討論\u{1e}" +
+"查閱了哪些資料\u{1e}" +
+"{name} 這一輪只讀不發言，通常一兩分鐘寫完。寫好會直接出現在這裡，也會發到 {place}。\u{1e}" +
+"正在逐個頻道讀，邊讀邊寫述職報告\u{1e}" +
+"在 Slack 裡查看\u{1e}" +
+"第一份述職報告寫好了\u{1e}" +
+"{name} 的入職述職\u{1e}" +
+"讓它重新開始\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者請管理員讓它重新開始。\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者讓它重新開始。\u{1e}" +
+"等了一陣，\n還沒見到報告。\u{1e}" +
+"{name} 的第一則訊息會發到 {place}，然後開始讀頻道。\u{1e}" +
+"它正在就位，馬上開始讀\u{1e}" +
+"整理成完整報告\u{1e}" +
+"讀群內文件\u{1e}" +
+"翻看 {channel} 的訊息\u{1e}" +
+"核對 {channel} 的置頂\u{1e}" +
+"一個私密頻道\u{1e}" +
+"讀 {channel} 裡的討論\u{1e}" +
+"{n} 次\u{1e}" +
+"閱讀記錄\u{1e}" +
+"重新取得\u{1e}" +
+"這次沒從站點讀到報告。可以重新取得，或先去 Slack 看。\u{1e}" +
+"還沒取回\n述職報告。\u{1e}" +
+"站點當時沒接住這份工作，請管理員打開這個頁面再試一次。\u{1e}" +
+"站點當時沒接住這份工作。頻道都還在，再試一次就行。\u{1e}" +
+"它還沒能\n開始工作。\u{1e}" +
+"為什麼要做這些決定\u{1e}" +
 "團隊 AI 同事\u{1e}" +
 "十分鐘沒人接，我先看了：昨晚改過重試間隔，逾時是從那時開始的。要我改回來嗎？\u{1e}" +
 "看了：昨晚改過重試間隔，逾時是從那時開始的。要我改回來嗎？\u{1e}" +
@@ -15346,6 +15519,7 @@ let zh_tw_packed : String =
 "app 已建立。將其安裝至工作區：在 Slack 中點擊「允許」，bot token 會自動傳送給 station。\u{1e}" +
 "開啟 OAuth 頁面\u{1e}" +
 "開啟 Socket Mode\u{1e}" +
+"{name}的主會話\u{1e}" +
 "在 Slack 中自行建立 app 並貼上 token\u{1e}" +
 "不使用設定 token，手動建立 app\u{1e}" +
 "頻道中它可見的每則訊息都會進入會話。\u{1e}" +
@@ -15396,13 +15570,12 @@ let zh_tw_packed : String =
 "更換 Slack token\u{1e}" +
 "更換 token\u{1e}" +
 "公開頻道，同事可以自己加入\u{1e}" +
-"首輪簡報\u{1e}" +
 "被 @ 時才回覆\u{1e}" +
-"匯報頻道\u{1e}" +
+"匯報去向\u{1e}" +
 "常駐頻道\u{1e}" +
-"開啟主會話\u{1e}" +
 "私訊\u{1e}" +
 "只有發起人看得到\u{1e}" +
+"值守安排\u{1e}" +
 "不用 @ 也會跟進，有人已經回了就略過\u{1e}" +
 "已邀請 {n} 位同事\u{1e}" +
 "沒能自動邀請，開啟頻道就能加入\u{1e}" +
@@ -15414,16 +15587,8 @@ let zh_tw_packed : String =
 "沒人接的在原訊息下回覆\u{1e}" +
 "沒人接的在原訊息下回覆，跨頻道彙整發到 {channel}\u{1e}" +
 "已儲存，但站點還沒收到。過一會兒再切換一次。\u{1e}" +
-"查看首則訊息\u{1e}" +
-"首則訊息已發到 {channel}\u{1e}" +
-"首則訊息已發到私訊\u{1e}" +
-"簡報接在這則訊息的回覆裡\u{1e}" +
-"正在準備首則訊息\u{1e}" +
-"發出後會出現在 {channel}\u{1e}" +
 "入職述職\u{1e}" +
-"還沒送達\u{1e}" +
-"站點當時沒接住，請管理員再試一次\u{1e}" +
-"站點當時沒接住，過一會兒再試一次\u{1e}" +
+"待選擇\u{1e}" +
 "正在重新連線：{error}\u{1e}" +
 "執行方式\u{1e}" +
 "執行於 {runtime}。新會話使用新設定，單會話的目前會話自下一則訊息起切換。\u{1e}" +
@@ -19262,7 +19427,7 @@ let en_packed : String =
 "dismiss it\u{1e}" +
 "Dismissed\u{1e}" +
 "Multiple\u{1e}" +
-"Multiple · Optional\u{1e}" +
+"Multiple, optional\u{1e}" +
 "Add a note (optional)\u{1e}" +
 "Optional\u{1e}" +
 "Answer anyway\u{1e}" +
@@ -19278,6 +19443,8 @@ let en_packed : String =
 "Station offline. You can answer once it reconnects\u{1e}" +
 "Station updating. You can answer once it is back\u{1e}" +
 "Skipped\u{1e}" +
+"This version does not support this card type yet. Reply with a message, or update the app to view it.\u{1e}" +
+"Update the app to view this card\u{1e}" +
 "Your call\u{1e}" +
 "Failed\u{1e}" +
 "Couldn't send: {error}\u{1e}" +
@@ -19818,6 +19985,67 @@ let en_packed : String =
 "Connect Slack\u{1e}" +
 "Use a config token\u{1e}" +
 "Use a config token instead\u{1e}" +
+"Answer in Slack\u{1e}" +
+"{name} asks\u{1e}" +
+"What to take on next. The options are in Slack.\u{1e}" +
+"The work of {name} is kept there and shows here when the station is back. You can look in Slack now.\u{1e}" +
+"The station\nis offline.\u{1e}" +
+"Full report\u{1e}" +
+"I have joined the channels. Where should the first brief go?\u{1e}" +
+"DM from {name}\u{1e}" +
+"The report will appear here.\u{1e}" +
+"Send it here\u{1e}" +
+"New public channel\u{1e}" +
+"Existing channel\u{1e}" +
+"Change channels\u{1e}" +
+"Open Slack to choose\u{1e}" +
+"{name} has joined the channels and asked you in a Slack DM. It starts to read once you choose.\u{1e}" +
+"{name} asked the teammate who set it up in a Slack DM. It starts to read once they choose, and the report appears here.\u{1e}" +
+"Waiting for\na choice in Slack.\u{1e}" +
+"Choose where\nthe brief goes.\u{1e}" +
+"Nothing in the chosen channels needs action for now. {name} keeps listening.\u{1e}" +
+"Findings and next steps\u{1e}" +
+"It is kept on your own station and shows once the station answers.\u{1e}" +
+"Getting the report\u{1e}" +
+"a Slack DM\u{1e}" +
+"Who does what, and how\u{1e}" +
+"Reading\u{1e}" +
+"Channels\u{1e}" +
+"Docs\u{1e}" +
+"Next\u{1e}" +
+"Messages\u{1e}" +
+"To read\u{1e}" +
+"Reading now\u{1e}" +
+"Pinned items checked\u{1e}" +
+"{n} threads opened\u{1f}{n} thread opened\u{1e}" +
+"Threads\u{1e}" +
+"What it read\u{1e}" +
+"{name} only reads for now. The brief usually takes a minute or two. It appears here and in {place}.\u{1e}" +
+"Reading channel by channel and writing the report\u{1e}" +
+"View in Slack\u{1e}" +
+"The first report is ready\u{1e}" +
+"First report by {name}\u{1e}" +
+"Start again\u{1e}" +
+"See in Slack how far {name} got, or ask an admin to start it again.\u{1e}" +
+"See in Slack how far {name} got, or have it start again.\u{1e}" +
+"No report\nhas come yet.\u{1e}" +
+"{name} posts its first message in {place}, then reads the channels.\u{1e}" +
+"Getting started in Slack\u{1e}" +
+"Writing the full report\u{1e}" +
+"Reading a shared document\u{1e}" +
+"Reading messages in {channel}\u{1e}" +
+"Checking pinned items in {channel}\u{1e}" +
+"a private channel\u{1e}" +
+"Following threads in {channel}\u{1e}" +
+"{n} times\u{1e}" +
+"Reading log\u{1e}" +
+"Get it again\u{1e}" +
+"It did not come from your station. Get it again, or look in Slack.\u{1e}" +
+"The report\ndid not load.\u{1e}" +
+"The station did not take the work. Ask an admin to open this page and try again.\u{1e}" +
+"The station did not take the work. The channels are kept, so try again.\u{1e}" +
+"It has not\nstarted yet.\u{1e}" +
+"Why it decided this\u{1e}" +
 "Team AI\u{1e}" +
 "No one picked this up for ten minutes, so I looked. The retry interval changed last night and the timeouts began then. Shall I change it back?\u{1e}" +
 "I looked. The retry interval changed last night and the timeouts began then. Shall I change it back?\u{1e}" +
@@ -21379,6 +21607,7 @@ let en_packed : String =
 "App created. Install it to the workspace and click “Allow” in Slack; the bot token goes to the station automatically.\u{1e}" +
 "Open OAuth page\u{1e}" +
 "Open Socket Mode\u{1e}" +
+"{name}'s main session\u{1e}" +
 "Create the app in Slack and paste tokens\u{1e}" +
 "Create the app yourself\u{1e}" +
 "Every message it sees in channels goes into the session.\u{1e}" +
@@ -21429,13 +21658,12 @@ let en_packed : String =
 "Replace Slack tokens\u{1e}" +
 "Replace tokens\u{1e}" +
 "Public, so teammates can join on their own\u{1e}" +
-"First brief\u{1e}" +
 "Replies only when someone @mentions it\u{1e}" +
-"Report channel\u{1e}" +
+"Reports go to\u{1e}" +
 "Channels\u{1e}" +
-"Open main session\u{1e}" +
 "Direct messages\u{1e}" +
 "Only the person who set it up can read them\u{1e}" +
+"Day to day\u{1e}" +
 "Follows up without an @mention, and skips what someone has answered\u{1e}" +
 "{n} teammates invited\u{1f}{n} teammate invited\u{1e}" +
 "No one was added. Open the channel to join\u{1e}" +
@@ -21447,16 +21675,8 @@ let en_packed : String =
 "Replies under what no one has answered. Nothing new, nothing sent\u{1e}" +
 "Replies under what no one has answered, and sums up in {channel}. Nothing new, nothing sent\u{1e}" +
 "Saved, but the station has not heard yet. Switch it again in a moment.\u{1e}" +
-"View post\u{1e}" +
-"First post is in {channel}\u{1e}" +
-"First post is in direct messages\u{1e}" +
-"The brief comes in the replies to it\u{1e}" +
-"Preparing first post\u{1e}" +
-"It will appear in {channel}\u{1e}" +
 "Onboarding report\u{1e}" +
-"Not delivered yet\u{1e}" +
-"The station did not take it. Ask an admin to try again\u{1e}" +
-"The station did not take it. Try again in a moment\u{1e}" +
+"Not chosen yet\u{1e}" +
 "Reconnecting: {error}\u{1e}" +
 "Runtime settings\u{1e}" +
 "Runs on {runtime}. New chats use the new settings; a single session switches from its next message.\u{1e}" +
@@ -25295,7 +25515,7 @@ let ja_packed : String =
 "非表示にする\u{1e}" +
 "非表示にしました\u{1e}" +
 "複数選択可\u{1e}" +
-"複数選択可 · 任意\u{1e}" +
+"複数選択可、任意\u{1e}" +
 "補足メモ（任意）\u{1e}" +
 "任意\u{1e}" +
 "代わりに回答\u{1e}" +
@@ -25311,6 +25531,8 @@ let ja_packed : String =
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
 "Station を更新中です。復帰後に回答できます\u{1e}" +
 "スキップ\u{1e}" +
+"現在のバージョンはこのカード形式に対応していません。メッセージで直接返信するか、アプリを更新して確認してください。\u{1e}" +
+"アプリの更新が必要です\u{1e}" +
 "あなたの判断待ち\u{1e}" +
 "失敗\u{1e}" +
 "送信できませんでした：{error}\u{1e}" +
@@ -25851,6 +26073,67 @@ let ja_packed : String =
 "Slack をつなぐ\u{1e}" +
 "設定トークンでつなぐ\u{1e}" +
 "設定トークンで専用ボットを作る\u{1e}" +
+"Slack で答える\u{1e}" +
+"{name} からの質問\u{1e}" +
+"次に何を進めるか、選択肢は Slack にあります。\u{1e}" +
+"{name} の記録はそのステーションにあり、復帰するとここに表示されます。今は Slack で確認できます。\u{1e}" +
+"ステーションが\nオフラインです\u{1e}" +
+"報告の全文\u{1e}" +
+"参加しました。最初のレポートはどこに送りますか？\u{1e}" +
+"{name} からの DM\u{1e}" +
+"レポートはここに表示されます。\u{1e}" +
+"この DM\u{1e}" +
+"新しい公開チャンネル\u{1e}" +
+"既存のチャンネル\u{1e}" +
+"チャンネルを選び直す\u{1e}" +
+"Slack を開いて選ぶ\u{1e}" +
+"{name} がチャンネルに参加し、Slack の DM で送り先を聞いています。選ぶと読み始めます。\u{1e}" +
+"{name} が、招いた人に Slack の DM で送り先を聞いています。選ばれると読み始め、レポートはここに表示されます。\u{1e}" +
+"送り先の選択を\n待っています\u{1e}" +
+"レポートの送り先を\nSlack で選ぶ\u{1e}" +
+"選んだチャンネルに、いま対応が必要なことはありません。{name} は引き続き見守ります。\u{1e}" +
+"分かったことと次の一手\u{1e}" +
+"レポートは自分たちのステーションにあり、つながると表示されます。\u{1e}" +
+"報告を取得しています\u{1e}" +
+"Slack の DM\u{1e}" +
+"チームの分担と習慣\u{1e}" +
+"確認中\u{1e}" +
+"チャンネル\u{1e}" +
+"文書\u{1e}" +
+"これから\u{1e}" +
+"メッセージ\u{1e}" +
+"これから読む資料\u{1e}" +
+"確認中の資料\u{1e}" +
+"ピン留めを確認\u{1e}" +
+"{n} 件のスレッドを確認\u{1e}" +
+"スレッド\u{1e}" +
+"確認した資料\u{1e}" +
+"{name} は今は読むだけです。通常 1、2 分で書き終え、ここと {place} に表示されます。\u{1e}" +
+"チャンネルを順に読みながら、報告を書いています\u{1e}" +
+"Slack で見る\u{1e}" +
+"最初の報告ができました\u{1e}" +
+"{name} の着任報告\u{1e}" +
+"もう一度始める\u{1e}" +
+"Slack で {name} の進み具合を確認するか、管理者に再開を頼んでください。\u{1e}" +
+"Slack で {name} の進み具合を確認するか、もう一度始められます。\u{1e}" +
+"レポートが\nまだ届いていません\u{1e}" +
+"{name} は {place} に最初の投稿をしてから、チャンネルを読みます。\u{1e}" +
+"まもなく読み始めます\u{1e}" +
+"報告にまとめる\u{1e}" +
+"共有された文書を確認\u{1e}" +
+"{channel} のメッセージを確認\u{1e}" +
+"{channel} のピン留めを確認\u{1e}" +
+"非公開チャンネル\u{1e}" +
+"{channel} のスレッドを確認\u{1e}" +
+"{n} 回\u{1e}" +
+"閲覧の記録\u{1e}" +
+"もう一度取得\u{1e}" +
+"ステーションから届きませんでした。もう一度取得するか、Slack で確認できます。\u{1e}" +
+"レポートを\n取得できません\u{1e}" +
+"ステーションが受け取れませんでした。管理者にこのページを開いて、もう一度試してもらってください。\u{1e}" +
+"ステーションが受け取れませんでした。チャンネルはそのままなので、もう一度お試しください。\u{1e}" +
+"まだ始まって\nいません\u{1e}" +
+"この判断の理由\u{1e}" +
 "チームの AI\u{1e}" +
 "10 分間返信がなかったので見ておきました。昨夜リトライ間隔が変わり、そこからタイムアウトが出ています。元に戻しましょうか？\u{1e}" +
 "見ました。昨夜リトライ間隔が変わり、そこからタイムアウトが出ています。元に戻しましょうか？\u{1e}" +
@@ -27412,6 +27695,7 @@ let ja_packed : String =
 "アプリを作成しました。ワークスペースにインストールして Slack で「許可する」をクリックすると、ボットトークンが自動的に station へ送られます。\u{1e}" +
 "OAuth ページを開く\u{1e}" +
 "Socket Mode を開く\u{1e}" +
+"{name} のメインセッション\u{1e}" +
 "Slack でアプリを手動作成してトークンを貼り付ける\u{1e}" +
 "設定トークンを使わず手動でアプリを作成\u{1e}" +
 "チャンネル内の閲覧可能なすべてのメッセージがセッションに入ります。\u{1e}" +
@@ -27462,13 +27746,12 @@ let ja_packed : String =
 "Slack トークンを更新\u{1e}" +
 "トークンを更新\u{1e}" +
 "公開チャンネルなので、誰でも参加できます\u{1e}" +
-"最初の報告\u{1e}" +
 "@ で呼ばれたときだけ返信します\u{1e}" +
-"報告チャンネル\u{1e}" +
+"報告先\u{1e}" +
 "常駐チャンネル\u{1e}" +
-"メインセッションを開く\u{1e}" +
 "ダイレクトメッセージ\u{1e}" +
 "設定した本人だけが読めます\u{1e}" +
+"日々の対応\u{1e}" +
 "@ なしでも対応し、返信済みのものは飛ばします\u{1e}" +
 "{n} 人を招待しました\u{1e}" +
 "自動で招待できませんでした。開けば参加できます\u{1e}" +
@@ -27480,16 +27763,8 @@ let ja_packed : String =
 "返事のないものにはその場で返信します\u{1e}" +
 "返事のないものにはその場で返信し、まとめは {channel} へ\u{1e}" +
 "保存しましたが、ステーションにまだ届いていません。少し待ってもう一度切り替えてください。\u{1e}" +
-"投稿を見る\u{1e}" +
-"最初の投稿は {channel} にあります\u{1e}" +
-"最初の投稿は DM にあります\u{1e}" +
-"報告はこの投稿への返信に届きます\u{1e}" +
-"最初の投稿を準備中\u{1e}" +
-"{channel} に届きます\u{1e}" +
 "着任報告\u{1e}" +
-"まだ届いていません\u{1e}" +
-"ステーションが受け取れませんでした。管理者に再試行を頼んでください\u{1e}" +
-"ステーションが受け取れませんでした。少し待ってもう一度お試しください\u{1e}" +
+"未選択\u{1e}" +
 "再接続中：{error}\u{1e}" +
 "実行設定\u{1e}" +
 "{runtime} で実行されます。新しいセッションには新しい設定が適用され、単一セッションの現在進行中のセッションは次のメッセージから切り替わります。\u{1e}" +
@@ -31328,7 +31603,7 @@ let ko_packed : String =
 "알림 해제\u{1e}" +
 "무시됨\u{1e}" +
 "복수 선택\u{1e}" +
-"복수 선택 · 선택\u{1e}" +
+"복수 선택, 선택 사항\u{1e}" +
 "추가 메모 (선택)\u{1e}" +
 "선택\u{1e}" +
 "대신 답하기\u{1e}" +
@@ -31344,6 +31619,8 @@ let ko_packed : String =
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
 "Station 업데이트 중입니다. 돌아오면 답할 수 있습니다\u{1e}" +
 "건너뜀\u{1e}" +
+"현재 버전에서는 이 카드 유형을 지원하지 않습니다. 메시지로 바로 답장하거나 앱을 업데이트해 확인하세요.\u{1e}" +
+"앱 업데이트가 필요합니다\u{1e}" +
 "내 결정 대기\u{1e}" +
 "실패\u{1e}" +
 "전송할 수 없습니다: {error}\u{1e}" +
@@ -31884,6 +32161,67 @@ let ko_packed : String =
 "Slack 연결\u{1e}" +
 "설정 토큰으로 연결\u{1e}" +
 "설정 토큰으로 전용 봇 만들기\u{1e}" +
+"Slack에서 답하기\u{1e}" +
+"{name} 님의 질문\u{1e}" +
+"다음에 무엇을 할지, 선택지는 Slack에 있어요.\u{1e}" +
+"{name} 님의 기록은 그 스테이션에 있어요. 다시 연결되면 여기에 표시돼요. 지금은 Slack에서 볼 수 있어요.\u{1e}" +
+"스테이션이\n오프라인이에요\u{1e}" +
+"전체 보고서\u{1e}" +
+"참여했어요. 첫 보고서를 어디로 보낼까요?\u{1e}" +
+"{name} 님의 DM\u{1e}" +
+"보고서가 여기에 표시돼요.\u{1e}" +
+"이 DM\u{1e}" +
+"새 공개 채널\u{1e}" +
+"기존 채널\u{1e}" +
+"채널 다시 선택\u{1e}" +
+"Slack에서 선택하기\u{1e}" +
+"{name} 님이 채널에 참여해 Slack DM으로 보낼 곳을 물었어요. 선택하면 메시지를 읽기 시작해요.\u{1e}" +
+"{name} 님이 연결한 동료에게 Slack DM으로 물었어요. 선택하면 읽기 시작하고 보고서가 여기에 표시돼요.\u{1e}" +
+"보고서 받을 곳\n선택을 기다려요\u{1e}" +
+"보고서 받을 곳을\nSlack에서 선택\u{1e}" +
+"선택한 채널에 지금 처리할 일이 없어요. {name} 님은 계속 지켜봐요.\u{1e}" +
+"발견한 점과 다음 할 일\u{1e}" +
+"보고서는 팀 스테이션에 있어요. 연결되면 바로 표시돼요.\u{1e}" +
+"보고서를 불러오는 중이에요\u{1e}" +
+"Slack DM\u{1e}" +
+"팀의 역할과 습관\u{1e}" +
+"읽는 중\u{1e}" +
+"채널\u{1e}" +
+"문서\u{1e}" +
+"대기\u{1e}" +
+"메시지\u{1e}" +
+"살펴볼 자료\u{1e}" +
+"살펴보는 중\u{1e}" +
+"고정 항목 확인\u{1e}" +
+"스레드 {n}개 확인\u{1e}" +
+"스레드\u{1e}" +
+"살펴본 자료\u{1e}" +
+"{name} 님은 지금 읽기만 해요. 보통 1~2분이면 여기와 {place}에 보고서가 올라와요.\u{1e}" +
+"채널을 하나씩 읽으며 보고서를 쓰고 있어요\u{1e}" +
+"Slack에서 보기\u{1e}" +
+"첫 보고서가 준비됐어요\u{1e}" +
+"{name} 님의 첫 보고\u{1e}" +
+"다시 시작\u{1e}" +
+"Slack에서 {name} 님의 진행 상황을 보거나 관리자에게 다시 시작해 달라고 하세요.\u{1e}" +
+"Slack에서 {name} 님의 진행 상황을 보거나 다시 시작할 수 있어요.\u{1e}" +
+"아직 보고서가\n오지 않았어요\u{1e}" +
+"{name} 님이 {place}에 첫 메시지를 올린 뒤 채널을 읽어요.\u{1e}" +
+"준비 중이에요, 곧 읽기 시작해요\u{1e}" +
+"보고서로 정리\u{1e}" +
+"공유 문서 읽기\u{1e}" +
+"{channel} 메시지 읽기\u{1e}" +
+"{channel} 고정 항목 확인\u{1e}" +
+"비공개 채널\u{1e}" +
+"{channel} 스레드 읽기\u{1e}" +
+"{n}회\u{1e}" +
+"읽은 기록\u{1e}" +
+"다시 불러오기\u{1e}" +
+"스테이션에서 받지 못했어요. 다시 불러오거나 Slack에서 볼 수 있어요.\u{1e}" +
+"보고서를\n불러오지 못했어요\u{1e}" +
+"스테이션이 작업을 받지 못했어요. 관리자에게 이 페이지에서 다시 시도해 달라고 하세요.\u{1e}" +
+"스테이션이 작업을 받지 못했어요. 채널은 그대로이니 다시 시도하세요.\u{1e}" +
+"아직 시작하지\n못했어요\u{1e}" +
+"이렇게 판단한 이유\u{1e}" +
 "팀 AI 동료\u{1e}" +
 "10분 동안 답이 없어 먼저 봤어요. 어젯밤 재시도 간격을 바꾼 뒤부터 시간 초과가 시작됐습니다. 되돌릴까요?\u{1e}" +
 "봤습니다. 어젯밤 재시도 간격을 바꾼 뒤부터 시간 초과가 시작됐어요. 되돌릴까요?\u{1e}" +
@@ -33445,6 +33783,7 @@ let ko_packed : String =
 "앱이 생성되었습니다. 워크스페이스에 설치하고 Slack에서 ‘허용’을 클릭하면 봇 토큰이 station으로 자동 전달됩니다.\u{1e}" +
 "OAuth 페이지 열기\u{1e}" +
 "Socket Mode 열기\u{1e}" +
+"{name}의 기본 세션\u{1e}" +
 "Slack에서 직접 앱을 생성하고 토큰 붙여넣기\u{1e}" +
 "구성 토큰 없이 직접 앱 생성\u{1e}" +
 "채널에서 볼 수 있는 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
@@ -33495,13 +33834,12 @@ let ko_packed : String =
 "Slack 토큰 교체\u{1e}" +
 "토큰 교체\u{1e}" +
 "공개 채널이라 누구나 참여할 수 있습니다\u{1e}" +
-"첫 보고\u{1e}" +
 "@로 부를 때만 답합니다\u{1e}" +
-"보고 채널\u{1e}" +
+"보고 위치\u{1e}" +
 "상주 채널\u{1e}" +
-"메인 세션 열기\u{1e}" +
 "다이렉트 메시지\u{1e}" +
 "설정한 사람만 볼 수 있습니다\u{1e}" +
+"일상 업무\u{1e}" +
 "@ 없이도 챙기고, 이미 답이 있으면 넘어갑니다\u{1e}" +
 "동료 {n}명을 초대했습니다\u{1e}" +
 "자동으로 초대하지 못했습니다. 채널을 열면 참여할 수 있습니다\u{1e}" +
@@ -33513,16 +33851,8 @@ let ko_packed : String =
 "답이 없는 글 아래에 답합니다\u{1e}" +
 "답이 없는 글 아래에 답하고, 요약은 {channel}에 올립니다\u{1e}" +
 "저장했지만 스테이션에 아직 전달되지 않았습니다. 잠시 후 다시 바꿔 주세요.\u{1e}" +
-"글 보기\u{1e}" +
-"첫 글이 {channel}에 있습니다\u{1e}" +
-"첫 글이 다이렉트 메시지에 있습니다\u{1e}" +
-"보고는 이 글의 답글로 올라옵니다\u{1e}" +
-"첫 글을 준비하는 중\u{1e}" +
-"{channel}에 올라옵니다\u{1e}" +
 "온보딩 보고\u{1e}" +
-"아직 전달되지 않음\u{1e}" +
-"스테이션이 받지 못했습니다. 관리자에게 재시도를 부탁하세요\u{1e}" +
-"스테이션이 받지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
+"선택 대기 중\u{1e}" +
 "다시 연결하는 중: {error}\u{1e}" +
 "실행 설정\u{1e}" +
 "{runtime}에서 실행됩니다. 새 세션은 새 설정을 사용하며, 단일 세션의 현재 세션은 다음 메시지부터 전환됩니다.\u{1e}" +

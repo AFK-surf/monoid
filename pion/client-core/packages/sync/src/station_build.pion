@@ -15,6 +15,9 @@ pub let BUILD_HEADER : String = "stillfail-build"
 /// The client's runtime vocabulary (`requests.ts:237`, `runtime-compat.ts` `RUNTIMES_HEADER`).
 pub let RUNTIMES_HEADER : String = "stillfail-runtimes"
 
+/// The client's supported interactive card types (`runtime_compat.pion` `CARD_TYPES_HEADER`).
+pub let CARD_TYPES_HEADER : String = "stillfail-card-types"
+
 /// Advertises support for `access.kind: "service"` profiles (`requests.ts:238`, `runtime-compat.ts`).
 pub let PROFILE_SERVICES_HEADER : String = "stillfail-profile-services"
 
@@ -195,6 +198,9 @@ pub fn with_station_headers(
   if !station_preview_path(path) {
     if header_said(out, RUNTIMES_HEADER).is_none() {
       out.push((RUNTIMES_HEADER, present::supported_runtimes_header()))
+    }
+    if header_said(out, CARD_TYPES_HEADER).is_none() {
+      out.push((CARD_TYPES_HEADER, present::supported_card_types_header()))
     }
     if header_said(out, PROFILE_SERVICES_HEADER).is_none() {
       out.push((PROFILE_SERVICES_HEADER, "1"))

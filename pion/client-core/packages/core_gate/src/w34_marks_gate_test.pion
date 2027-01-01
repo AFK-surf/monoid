@@ -222,7 +222,8 @@ fn w34g_measure_cold(path : String, st_ids : Array[String], label : String) -> R
   Ok(W34MarksSample::{ sql_n: sql_n[0], miss_n: miss_n[0], pa_n: pa_n[0], ops, bytes, steps, us, out_b, badge })
 }
 
-test "w34_marks_cold_warm_and_1x_3x_scale" {
+test "w34_marks_cold_warm_and_1x_3x_scale" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p1 = dir + "/w34_1x.db"
   let p3 = dir + "/w34_3x.db"
@@ -267,7 +268,8 @@ test "w34_marks_cold_warm_and_1x_3x_scale" {
   phys_test_gone(dir)
 }
 
-test "w34_marks_partial_failure_retains_backfill" {
+test "w34_marks_partial_failure_retains_backfill" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w34_recover.db"
   let (st_ids, _) = match w34g_build_db(p, 15, 80, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
@@ -329,7 +331,8 @@ test "w34_marks_partial_failure_retains_backfill" {
   phys_test_gone(dir)
 }
 
-test "w34_marks_routine_unread_update_measures_option_b_cost" {
+test "w34_marks_routine_unread_update_measures_option_b_cost" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w34_unread.db"
   let (st_ids, _) = match w34g_build_db(p, 15, 80, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }

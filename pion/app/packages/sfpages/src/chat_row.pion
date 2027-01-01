@@ -412,7 +412,13 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       (Some(th), Some(seq)) if sfbase::row_tone(item) == "wait" => {
         items.push(Some(sf::menu_item_of(sf::t("web-main.chat.dismissAsk"), icon="bell", fn() {
           ui::haptic(.Confirm)
-          sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+          // (its station says whether it can be asked again: one before that cannot)
+          let (th, seq) = (th.to_int64(), seq.to_int64())
+          sfbase::dismiss_ask(src, item.station, th, seq, ok=fn(answer) {
+            if settings::flag(Some(answer), "undo") {
+              sfbase::dismissed_said(fn() { sfbase::dismiss_ask(src, item.station, th, seq, undo=true) })
+            }
+          })
         }),))
       }
       _ => ()

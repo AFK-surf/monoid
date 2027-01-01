@@ -692,34 +692,39 @@ fn stop_archived_session_db_jobs(
   } else {
     station_store::up_job_ids(db, archived).unwrap_or([])
   }
+  let mut first_err : Option[sql_db::SqlError] = None
   for id in db_ids {
     if stopped_ids.contains(id) { continue }
     match stop_db_job {
       Some(stop_fn) => {
         match stop_fn(id) {
           Ok(_) => stopped_ids.set(id, true)
-          Err(e) => return Err(reject(e))
+          Err(e) => if first_err is None { first_err = Some(reject(e)) }
         }
       }
       None => {
         match jobs.stop(id, now, true) {
-          Ok(_) => stopped_ids.set(id, true)
-          Err(_) => {
-            let was_running = job_store_state(db, id) == "running"
-            let n = db.run(
-              "UPDATE jobs SET state = 'stopped', ended_at = COALESCE(ended_at, ?1) WHERE id = ?2 AND state <> 'stopped'",
-              [sql_db::int64_to_json(now), base_codec::json_str(id)],
-            )?
-            if n > 0 {
-              note_job_committed(jobs, id, prev_running=Some(was_running))
-              stopped_ids.set(id, true)
+          Ok(stopped_j) => {
+            match settle_stopped_archived_job(db, jobs, stopped_j, archived, now, stopped_ids) {
+              Ok(_) => ()
+              Err(e) => if first_err is None { first_err = Some(e) }
             }
           }
+          Err(e) if e.starts_with("unknown job:") => {
+            match settle_db_only_job_stop(db, jobs, id, archived, now, clear_watch=false, allow_retry=false) {
+              Ok(_) => stopped_ids.set(id, true)
+              Err(err) => if first_err is None { first_err = Some(err) }
+            }
+          }
+          Err(e) => if first_err is None { first_err = Some(reject(e)) }
         }
       }
     }
   }
-  Ok(())
+  match first_err {
+    Some(e) => Err(e)
+    None => Ok(())
+  }
 }
 
 /// Completes deferred DB up-job stopping once `ReadIndexBuilder` finishes (or fails) preparing
@@ -783,14 +788,19 @@ fn stop_archived_session_jobs(
     note_job_committed(jobs, id, prev_running=Some(prev_sched_running.contains(id)))
     stopped_ids.set(id, true)
   }
+  let mut first_err : Option[sql_db::SqlError] = None
   for j in jobs.list(Some(archived)) {
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
       match jobs.stop(j.id, now, true) {
-        Ok(_) => {
-          stopped_ids.set(j.id, true)
-          let _ = station_sys::write_file_mode(j.log_path, ("\n"+jobs.note("stopped: its chat ended\n")).to_bytes(), 384, true)
+        Ok(stopped_j) => {
+          match settle_stopped_archived_job(db, jobs, stopped_j, archived, now, stopped_ids) {
+            Ok(_) => {
+              let _ = station_sys::write_file_mode(j.log_path, ("\n"+jobs.note("stopped: its chat ended\n")).to_bytes(), 384, true)
+            }
+            Err(e) => if first_err is None { first_err = Some(e) }
+          }
         }
-        Err(e) => return Err(reject(e))
+        Err(e) => if first_err is None { first_err = Some(reject(e)) }
       }
     }
   }
@@ -811,7 +821,7 @@ fn stop_archived_session_jobs(
             match active_read_index_builder() {
               Some(b) if b.handover_open.load() != 0 && defer_archived_session_up_jobs(b.db_path, archived, now, stopped_csv) => {
                 b.enqueue_keys([KEY_SESSION_PREFIX + archived])
-                return Ok(())
+                return match first_err { Some(e) => Err(e); None => Ok(()) }
               }
               _ => {
                 let _ = default_prepare_session_up_jobs(archived)
@@ -824,7 +834,11 @@ fn stop_archived_session_jobs(
       Err(_) => ()
     }
   }
-  stop_archived_session_db_jobs(db, jobs, archived, now, stopped_ids, use_up_index, stop_db_job=stop_db_job)
+  let db_res = stop_archived_session_db_jobs(db, jobs, archived, now, stopped_ids, use_up_index, stop_db_job=stop_db_job)
+  match first_err {
+    Some(e) => Err(e)
+    None => db_res
+  }
 }
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {
@@ -856,6 +870,7 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
       told_session(owner,parent)
     }
   }
+  let mut first_err : Option[sql_db::SqlError] = None
   for archived in outcome.sessions {
     told_session(owner,archived)
     owner.archived.push(archived)
@@ -870,10 +885,19 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
     background_forgotten(owner,archived)
     abandon_session_retries(owner,archived)
     let _ = stop_put_off_resume(owner, archived)
-    crash_wait_over(db, archived)?
-    stop_archived_session_jobs(db, jobs, archived, now)?
+    match crash_wait_over(db, archived) {
+      Ok(_) => ()
+      Err(e) => if first_err is None { first_err = Some(e) }
+    }
+    match stop_archived_session_jobs(db, jobs, archived, now) {
+      Ok(_) => ()
+      Err(e) => if first_err is None { first_err = Some(e) }
+    }
   }
-  Ok("Archived "+key)
+  match first_err {
+    Some(e) => Err(e)
+    None => Ok("Archived "+key)
+  }
 }
 
 let ARCHIVE_LED_ONLY : String = "host-isolated sessions can only archive chats they lead"

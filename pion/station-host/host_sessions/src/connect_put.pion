@@ -418,6 +418,18 @@ fn plugin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Opti
   Ok(Some(base_codec::json_obj(out)))
 }
 
+fn validate_plugin_config(own : base_codec::Json) -> Result[Unit, Refusal] {
+  let cfg_val = match base_codec::json_get(own, "config") {
+    Some(v) => v
+    None => base_codec::json_obj([])
+  }
+  let sref = field(own, "secretRef").trim()
+  match codec_to_proto_json(merge_plugin_secret_ref_obj(cfg_val, sref)) {
+    Ok(_) => Ok(())
+    Err(e) => Err(refusal(400, "invalid plugin.config: " + e))
+  }
+}
+
 // A kind's part, as `deps.entry` makes it (None: a kind this station does not know, kept as it was).
 fn kind_entry(words : host_upkeep::Words, kind : String, given : base_codec::Json, had : base_codec::Json) -> Result[Option[base_codec::Json],Refusal] {
   match kind {
@@ -814,7 +826,8 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   for c in connects { if field(c,"id") == id { return Err(refusal(409,"connect " + id + " is there already")) } }
   let owner = owner_of(asker,base_codec::json_null(),base_codec::json_get(input,"owner"))?
   let next : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id))]
-  next.push(("enabled",base_codec::json_bool(match prop(input,"enabled") { Bool(b) => b; _ => true })))
+  let enabled = match prop(input,"enabled") { Bool(b) => b; _ => true }
+  next.push(("enabled",base_codec::json_bool(enabled)))
   let kind = match prop(input,"kind") { Str(k) => k; _ => "slack" }
   if kind == "plugin" && id.starts_with("plugin:") { return Err(refusal(400, "plugin connect id must not start with 'plugin:'")) }
   next.push(("kind",base_codec::json_str(kind)))
@@ -830,6 +843,9 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   let own_opt = kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null())?
   match own_opt {
     Some(own) => {
+      if kind == "plugin" && enabled {
+        validate_plugin_config(own)?
+      }
       if kind == "feishu" && feishu_shared_of(own) && !asker.viewer.manages() {
         return Err(refusal(403,"Only workspace owners and admins can mark a Feishu connect as shared"))
       }
@@ -965,6 +981,9 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
   }
   match own_opt {
     Some(own) => {
+      if kind == "plugin" && enabled {
+        validate_plugin_config(own)?
+      }
       let ws = {
         let ew = host_connects::connect_workspace(existing)
         if ew != "" { ew } else if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }

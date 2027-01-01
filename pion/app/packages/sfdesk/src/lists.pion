@@ -82,10 +82,13 @@ let foot_fade_top : Double = 12.0
 /// How tall the lists' foot band is where it shows (lists_foot_node's: foot_band's room round its line, the trouble's
 /// row or the chip, the taller), none where it does not: what the lists under it leave clear at their foot, their last
 /// row and their bar.
-fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], chats_view_of? : () -> Option[sfbase::ChatsView], trouble_of? : () -> Option[(String, String)]) -> Double {
+fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], chats_view_of? : () -> Option[sfbase::ChatsView], restart_count_of? : () -> Int, trouble_of? : () -> Option[(String, String)]) -> Double {
   if sfbase::local_space_alone(src) { return sf::theme().chat_list.band_h + foot_sign_in_under }
   let live = foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
-  let restart = foot_restart_of(src, workspace, chats_view_of?=chats_view_of) > 0
+  let restart = match restart_count_of {
+    Some(f) => f() > 0
+    Option::None => foot_restart_of(src, workspace, chats_view_of?=chats_view_of) > 0
+  }
   let trouble = match trouble_of {
     Some(f) => f()
     Option::None => foot_trouble_of(src, workspace)
@@ -129,7 +132,7 @@ fn foot_sign_in_node(foot : view::View, src : sfbase::Source, at : () -> SideAt,
 /// to them), and 运行中 N (OpenJobsChip: the services left up long, their panel over it, wide.jobs_open). Nothing when
 /// neither is, nor with the bell in the rail (they are in its panel). On the sidebar's own ground, whole, as the band
 /// over the lists (the closed bar's as it closes, where `at` says the block has it).
-fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer, ground? : () -> Int64, chats_view_of? : () -> Option[sfbase::ChatsView], trouble_of? : () -> Option[(String, String)]) -> Unit {
+fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, tips : sf::TipLayer, ground? : () -> Int64, chats_view_of? : () -> Option[sfbase::ChatsView], restart_count_of? : () -> Int, restart_items_of? : () -> Array[(String, Int)], trouble_of? : () -> Option[(String, String)]) -> Unit {
   let foot_bg = fn() {
     let a = at()
     if a.tape {
@@ -148,7 +151,12 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
   }
   let jobs = fn() { foot_jobs_of(src, workspace) }
   let live_shows = fn() { foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
-  let restart_shows = fn() { foot_restart_of(src, workspace, chats_view_of?=chats_view_of) > 0 }
+  let restart_shows = fn() {
+    match restart_count_of {
+      Some(f) => f() > 0
+      Option::None => foot_restart_of(src, workspace, chats_view_of?=chats_view_of) > 0
+    }
+  }
   let band_shows = fn() { trouble() is Some(_) || jobs() > 0 }
   // Keep the optional foot rows grouped in one child of `o` (whose `lies_along(.Between)` separates top band and foot).
   o.show(at_once=true, fn() { live_shows() || restart_shows() || band_shows() }, fn(foot) {
@@ -180,7 +188,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
         scrim.ground(.By(fn() { if scrim_active() { foot_bg() } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
       }, loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
-      foot_restart_node(line, src, workspace, chats_view_of?=chats_view_of)
+      foot_restart_node(line, src, workspace, chats_view_of?=chats_view_of, restart_items_of?=restart_items_of)
     }, loc="src/sfdesk/lists.pion@stillfail")
     foot.show(at_once=true, band_shows, fn(band) {
       sf::style_node(band, fn() {
@@ -300,10 +308,14 @@ let foot_live_list_w : Double = 280.0
 /// The foot's line of chats restarts cut off (lists_foot_node's) in `line`: the amber mark and how many (the cards'
 /// summary), pressed the panel over it of each station's (sfpages' restart_interrupted_panel_node: its chats, each
 /// taken up or let be, and all of them at once), closed as the last is gone.
-fn foot_restart_node(line : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], chats_view_of? : () -> Option[sfbase::ChatsView]) -> Unit {
+fn foot_restart_node(line : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], chats_view_of? : () -> Option[sfbase::ChatsView], restart_items_of? : () -> Array[(String, Int)]) -> Unit {
   let chats_view = match chats_view_of {
     Some(f) => f
     Option::None => fn() { foot_chats_view(src, workspace) }
+  }
+  let restart_items = match restart_items_of {
+    Some(f) => f
+    Option::None => fn() { collections::arr_map(sfpages::restart_interrupted_left(chats_view()), fn(item) { (item.station, item.count) }) }
   }
   let shown : signals::Ref[Int] = signals::ref_new(0)
   let chip : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -313,10 +325,10 @@ fn foot_restart_node(line : view::View, src : sfbase::Source, workspace : () -> 
   let total = fn() {
     let here = left_here.get()
     let mut n = 0
-    for item in sfpages::restart_interrupted_left(chats_view()) {
-      let one = match collections::arr_iter(here).find_first(fn(h) { h.0 == item.station && h.2 == item.count }) {
+    for item in restart_items() {
+      let one = match collections::arr_iter(here).find_first(fn(h) { h.0 == item.0 && h.2 == item.1 }) {
         Some(h) => h.1
-        Option::None => item.count
+        Option::None => item.1
       }
       n += one
     }

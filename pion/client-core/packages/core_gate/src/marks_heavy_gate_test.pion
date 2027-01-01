@@ -8,7 +8,8 @@ import "store"
 import "sync"
 import "wire"
 
-test "heavy-payload workspaceMarks stays compact without WITHOUT ROWID overflow amplification" {
+test "heavy-payload workspaceMarks stays compact without WITHOUT ROWID overflow amplification" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/marks_heavy.db"
   let ws = "ws1"

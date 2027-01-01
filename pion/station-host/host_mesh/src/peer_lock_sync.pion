@@ -76,19 +76,14 @@ fn LockSyncState::new() -> LockSyncState {
 
 fn lock_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
 
-fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, cache~ : Option[RecheckCache] = None) -> Option[base_codec::Json] {
+fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String, id : String) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
-  let named = match cache {
-    Some(rc) => match rc.off_stations_of(ws) { Some(m) => m; None => return None }
-    None => {
-      let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
-      let off = match store.lock_off_checked(ws=ws_opt) {
-        Ok(Some(o)) if o.entries.length() > 0 => o
-        _ => return None
-      }
-      stations_of_off(off)
-    }
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  let off = match store.lock_off_checked(ws=ws_opt) {
+    Ok(Some(o)) if o.entries.length() > 0 => o
+    _ => return None
   }
+  let named = stations_of_off(off)
   if !named.contains(self_id) || !named.contains(id) { return None }
   let st = match store.state { Some(s) => s; None => return None }
   if ws == st.workspace {
@@ -104,19 +99,19 @@ fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String
   None
 }
 
-fn peer_has_off_eligible(store : station_cloud::CloudStore, self_id : String, id : String, cache~ : Option[RecheckCache] = None) -> Bool {
+fn peer_has_off_eligible(store : station_cloud::CloudStore, self_id : String, id : String) -> Bool {
   match store.state {
     Some(st) => {
-      if off_eligible(store, self_id, st.workspace, id, cache=cache).is_some() { return true }
-      for j in st.joined { if off_eligible(store, self_id, j.workspace, id, cache=cache).is_some() { return true } }
+      if off_eligible(store, self_id, st.workspace, id).is_some() { return true }
+      for j in st.joined { if off_eligible(store, self_id, j.workspace, id).is_some() { return true } }
       false
     }
     None => false
   }
 }
 
-fn peer_exchange_eligible_ok(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, secs : Int64, allow_lock_off : Bool, cache~ : Option[RecheckCache] = None) -> Bool {
-  eligible_ok(store, ws, id, secs, cache=cache) || (allow_lock_off && off_eligible(store, self_id, ws, id, cache=cache).is_some())
+fn peer_exchange_eligible_ok(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, secs : Int64, allow_lock_off : Bool) -> Bool {
+  eligible_ok(store, ws, id, secs) || (allow_lock_off && off_eligible(store, self_id, ws, id).is_some())
 }
 
 // Single source of truth for peer admission across dial (`ask_start`), response (`answer_head`),

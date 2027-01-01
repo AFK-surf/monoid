@@ -1360,10 +1360,17 @@ fn open_job_row_alone() -> ui::Style {
   css_kept("row w=Full px=S3 py=S1_5 gap=S2 radius=Inner align=AStart")
 }
 
-// The 运行中 list alone (open_jobs_alone_node): one column of marks (a chat head's icon, the foot's icon), 16 wide, each in
-// its middle, 8 before the words; the words of heads and the foot on one line down, a chat's jobs' dots on it too, their
-// ends on another; the states' chips over it out to the panel's own padding, a hairline under them across the panel.
+// The 运行中 list alone (open_jobs_alone_node): one column of marks (a chat head's icon, a job's dot, the foot's icon),
+// 16 wide, each centered in it, 8 before the words; the words of heads, jobs and the foot all start on one line down
+// (x = 36), their ends on another; the states' tabs sit over it in a quiet borderless row, a hairline under them across
+// the panel with `panel_pad` below it.
 let open_job_dot_alone : Double = 6.0
+
+let open_job_py_alone : Double = 5.0
+
+let open_jobs_kind_h : Double = 28.0
+
+let open_jobs_kind_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, tabular=true)
 
 fn open_job_mark_alone() -> ui::Style {
   css_kept("w=S4 align=ACenter justify=JCenter")
@@ -1408,14 +1415,10 @@ fn open_chat_head_corner() -> Double {
   sf::small_panel_inner(sf::look_corner(sf::r_menu))
 }
 
-// (how tall a chat's head and a row of one line are: twice the head's corner, as least as a press needs)
+// (how tall a chat's head is: 32 in Comma's look, else as least as a press needs; always at least twice its corner)
 fn open_chat_head_h() -> Double {
-  sf::dmax(2.0 * open_chat_head_corner(), sf::theme().items.least)
-}
-
-// A job's dot under its chat's head: as wide as the dot, at the start of its column, where the head's title starts.
-fn open_job_dot_col() -> ui::Style {
-  css_kept("align=AStart justify=JCenter")
+  let least = if sf::comma_look() { 32.0 } else { sf::theme().items.least }
+  sf::dmax(2.0 * open_chat_head_corner(), least)
 }
 
 let open_jobs_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)

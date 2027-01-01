@@ -107,3 +107,30 @@ test "shutdown watch: threads' waits counted by name and wait, event loops' apar
   debug_assert(said[0] == "t100:w=1", "equal counts by name")
   debug_assert(said[15] == "t115:w=1", "equal counts by name, to the last")
 }
+
+test "shutdown watch: shared stop_started_mono_ms eliminates late-detection drift (virtual clock)" {
+  debug_assert(anchor_owners_start_ms(-1L, 0L, 2000L) == 2000L, "unset origin falls back to now")
+  debug_assert(anchor_owners_start_ms(-1L, 1000L, 1950L) == 1000L, "uses shared origin despite 950ms late detection")
+  debug_assert(anchor_owners_start_ms(1950L, 1000L, 2100L) == 1000L, "pulls back when shared origin appears after detection")
+  debug_assert(anchor_owners_start_ms(-1L, 2500L, 2000L) == 2000L, "ignores future shared origin")
+
+  let done : Channel[Unit] = Channel::new(1)
+  let clock = [1950L]
+  let recorded_at = [0L]
+  // Stop truly started at 1000ms, watch detected it at 1950ms with most_ms=1000ms -> only 50ms remain, not 1000ms.
+  let got = watch_owners(
+    fn() -> Bool { true },
+    fn(at : Int64) -> Unit { recorded_at[0] = at },
+    done,
+    1000L,
+    1L,
+    stop_started_mono_ms=fn() -> Int64 { 1000L },
+    now_mono_ms=fn() -> Int64 {
+      let cur = clock[0]
+      clock[0] = cur + 60L
+      cur
+    },
+  )
+  debug_assert(recorded_at[0] == 1_000_000L, "tracker anchored to shared origin us")
+  debug_assert(sw_overdue_ms(got) == 1010L, "overdue measured from shared origin, not detection: " + sw_overdue_ms(got).to_string())
+}

@@ -1207,11 +1207,22 @@ pub let away_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, col
 /// How wide a card that waits for a person is at most in a chat.
 pub let ask_card_most : Double = 480.0
 
+/// How far in from its edges that card lays out what it holds.
+let lc_waits_in : ui::Space = .S1_5
+
 /// A login's card that waits under an agent's message, in Comma's look: its words 16 from each edge, as every card
 /// that waits there.
-let lc_waits : ui::Style = ui::css("w=Full px=S1_5 pt=S1 pb=S1_5 gap=S0_5 align=AStart")
+let lc_waits : ui::Style = ui::css("w=Full pt=S1 gap=S0_5 align=AStart").then(ui::style(px=lc_waits_in, pb=lc_waits_in))
 
 let lc_waits_marked : ui::Style = lc_waits.then(ui::css("bg=A(Accent,O10)"))
+
+let lc_waits_lit : ui::Style = lc_waits.then(ui::css("bg=Hover"))
+
+/// Its title where nothing is under it: as far from the card's foot as from its top.
+let lc_waits_title_alone : ui::Style = login_title_room.then(ui::css("pb=S2"))
+
+/// The › of one that leads somewhere: where the words end, in the middle of its title's line.
+let lc_waits_way : ui::Style = ui::css("w=S6 h=S5 mt=S2_5 align=ACenter justify=JCenter").then(ui::style(mr=sf::room_of(5.0)))
 
 let lc_waits_foot : ui::Style = ui::css("row w=Full p=S2_5 gap=S1_5 align=ACenter")
 

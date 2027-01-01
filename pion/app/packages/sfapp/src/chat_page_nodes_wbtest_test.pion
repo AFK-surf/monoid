@@ -3224,6 +3224,7 @@ fn float_glass_make(t : ui::Tester, a : Array[Double]) -> ((Double, Int64, Doubl
 fn float_pill_read_up(win : (String, Double, Double, Int, String), dark : Bool) -> ui::Tester {
   let (_, w, h, _, _) = win
   let t = screen_in("chat-subchats-jobs", win, "zh", dark=dark, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2591:11-2591:60@stillfail")
+  sffixture::fix_asks_viewer()
   // (twice: on 小屏 once leaves the cards that wait in sight)
   t.move_to(w / 2.0, h / 3.0)
   t.wheel(w / 2.0, h / 3.0, -600.0)

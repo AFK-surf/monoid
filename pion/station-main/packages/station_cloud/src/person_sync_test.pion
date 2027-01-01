@@ -2047,3 +2047,180 @@ test "chain.retire Phase 1 (Refs #11352): global recovery dominance & preserves_
     Err(_) => assert_true(false)
   }
 }
+
+test "person_sync: 35-frame burst hits sig_verify_cache, coalesces save/refilter to 1, rejects forged, and rolls back on error" {
+  let mem = MemCloudFs::new()
+  let raw_fs = mem.as_fs()
+  let pc_path = person_chains_path("/d")
+  let pc_writes = AtomicInt::new(0)
+  let fail_pc = AtomicInt::new(0)
+  let fs = CloudFs::{
+    ..raw_fs,
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      if p == pc_path {
+        if fail_pc.load() != 0 {
+          return Err("injected ENOSPC")
+        }
+        let _ = pc_writes.fetch_add(1)
+      }
+      (raw_fs.write_private_text)(p, text)
+    },
+  }
+  let _ = write_state("/d", sample_cloud_state("ws_burst"), fs)
+  let vf_calls = AtomicInt::new(0)
+  let counting_vf = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    let _ = vf_calls.fetch_add(1)
+    station_rules_bridge::raw_verify_sig(alg, key, sig, msg)
+  }
+  let store = CloudStore::open("/d", fs, verify_fn=Some(counting_vf))
+  let g0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-0")
+  let gh = hash_of_entry(g0)
+  store.set_person_chains([(gh, [g0])])
+  let _ = store.save_person_chains()
+  pc_writes.store(0)
+  vf_calls.store(0)
+
+  let mut prev = gh
+  let out : Array[base_codec::Json] = []
+  store.defer_person_chains_save = true
+  for i in 1..<36 {
+    let e = ps_make_add_device("alice", ps_dev1_seed, i.to_double(), prev, 1700000000.0 + i.to_double(), ps_pub_of(ps_dev2_seed), "d-" + i.to_string())
+    prev = hash_of_entry(e)
+    let frame = form::Json::Obj([
+      ("type", form::Json::Str("person_lock")),
+      ("sub", form::Json::Str("alice")),
+      ("head", form::Json::Obj([("genesis", form::Json::Str(gh)), ("hash", form::Json::Str(prev))])),
+      ("entries", form::Json::Arr([e])),
+    ])
+    let o = handle_person_lock_frame(store, frame, 1700000100.0, out)
+    assert_true(!o.persist_failed)
+  }
+  // 36 distinct entries total (genesis + 35 incremental adds) -> exactly 36 signature verifications, NOT 36*37/2 = 666!
+  debug_assert(vf_calls.load() == 36, "expected 36 vf calls, got " + vf_calls.load().to_string())
+  debug_assert(pc_writes.load() == 0, "expected 0 pc_writes before flush, got " + pc_writes.load().to_string())
+  debug_assert(store.pending_person_chains_save && store.pending_person_chains_refilter, "expected pending save & refilter")
+  debug_assert(store.flush_deferred_person_chains_save(1700000100.0).is_ok(), "flush ok")
+  debug_assert(pc_writes.load() == 1, "expected 1 pc_write after flush, got " + pc_writes.load().to_string())
+  debug_assert(!store.pending_person_chains_save && !store.pending_person_chains_refilter, "expected pending cleared")
+  match person_sync_find_kept(store.person_chains, gh) {
+    Some(es) => debug_assert(es.length() == 36, "expected 36 kept entries, got " + es.length().to_string())
+    None => panic("missing chain")
+  }
+
+  // Forged signature (false) is never cached and strictly rejected; cross-ws entry is rejected.
+  let forged = make_signed_entry(ps_dev2_seed, ps_pub_of(ps_dev1_seed), [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(36.0)),
+    ("prev", form::Json::Str(prev)), ("at", form::Json::Num(1700000136.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([("key", form::Json::Str("ed25519:" + ps_pub_of(ps_dev2_seed))), ("id", form::Json::Str(ps_pub_of(ps_dev2_seed))), ("label", form::Json::Str("forged"))])),
+  ])
+  let bad_frame = form::Json::Obj([
+    ("type", form::Json::Str("person_lock")), ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("genesis", form::Json::Str(gh)), ("hash", form::Json::Str(hash_of_entry(forged)))])),
+    ("entries", form::Json::Arr([forged])),
+  ])
+  let bad_before = vf_calls.load()
+  let _ = handle_person_lock_frame(store, bad_frame, 1700000200.0, out)
+  let bad_once = vf_calls.load()
+  debug_assert(bad_once > bad_before, "forged called verify once: " + bad_before.to_string() + "->" + bad_once.to_string())
+  let _ = handle_person_lock_frame(store, bad_frame, 1700000200.0, out)
+  debug_assert(vf_calls.load() > bad_once, "forged not cached: " + bad_once.to_string() + "->" + vf_calls.load().to_string())
+  match person_sync_find_kept(store.person_chains, gh) {
+    Some(es) => debug_assert(es.length() == 36, "forged not appended")
+    None => panic("missing chain")
+  }
+
+  // Burst flush failure rolls memory back to pre-burst snapshot atomically.
+  let e36 = ps_make_add_device("alice", ps_dev1_seed, 36.0, prev, 1700000136.0, ps_pub_of(ps_dev2_seed), "d-36")
+  let f36 = form::Json::Obj([
+    ("type", form::Json::Str("person_lock")), ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("genesis", form::Json::Str(gh)), ("hash", form::Json::Str(hash_of_entry(e36)))])),
+    ("entries", form::Json::Arr([e36])),
+  ])
+  store.defer_person_chains_save = true
+  let _ = handle_person_lock_frame(store, f36, 1700000200.0, out)
+  match person_sync_find_kept(store.person_chains, gh) {
+    Some(es) => debug_assert(es.length() == 37, "deferred entry appended in memory: " + es.length().to_string())
+    None => panic("missing chain")
+  }
+  fail_pc.store(1)
+  debug_assert(store.flush_deferred_person_chains_save(1700000200.0).is_err(), "expected flush err")
+  match person_sync_find_kept(store.person_chains, gh) {
+    Some(es) => debug_assert(es.length() == 36, "rolled back to 36: " + es.length().to_string())
+    None => panic("missing chain")
+  }
+  // Non-burst path persists immediately (and rolls back on failure).
+  fail_pc.store(0)
+  let _ = handle_person_lock_frame(store, f36, 1700000200.0, out)
+  debug_assert(pc_writes.load() == 2, "expected 2 pc_writes, got " + pc_writes.load().to_string())
+  match person_sync_find_kept(store.person_chains, gh) {
+    Some(es) => debug_assert(es.length() == 37, "non-burst appended 37")
+    None => panic("missing chain")
+  }
+}
+
+test "person_sync: P1-3 burst flush failure preserves deferred retry cancellation and refilters after rollback" {
+  let mem = MemCloudFs::new()
+  let raw_fs = mem.as_fs()
+  let pc_path = person_chains_path("/d-p13")
+  let fail_pc = AtomicInt::new(0)
+  let fs = CloudFs::{
+    ..raw_fs,
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      if p == pc_path && fail_pc.load() != 0 {
+        return Err("injected ENOSPC")
+      }
+      (raw_fs.write_private_text)(p, text)
+    },
+  }
+  let _ = write_state("/d-p13", sample_cloud_state("ws_p13"), fs)
+  let store = CloudStore::open("/d-p13", fs)
+  let g0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-0")
+  let gh = hash_of_entry(g0)
+  store.set_person_chains([(gh, [g0])])
+  assert_true(store.save_person_chains().is_ok())
+
+  let retries = PersonLockRetries::new()
+  assert_true(retries.schedule(store, "alice", gh, 1000L, 1700000100.0))
+  assert_true(retries.has_armed())
+
+  // Simulate burst: person_lock arrives (reply_root deferred), then state frame updates peers, then flush fails.
+  let e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, ps_pub_of(ps_dev2_seed), "d-1")
+  let frame = form::Json::Obj([
+    ("type", form::Json::Str("person_lock")), ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("genesis", form::Json::Str(gh)), ("hash", form::Json::Str(hash_of_entry(e1)))])),
+    ("entries", form::Json::Arr([e1])),
+  ])
+  let out : Array[base_codec::Json] = []
+  store.defer_person_chains_save = true
+  let o = handle_person_lock_frame(store, frame, 1700000100.0, out)
+  match o.reply_root {
+    Some((sub, root)) => retries.defer_cancel_root(sub, root)
+    None => panic("expected reply_root")
+  }
+  // A state frame arrives in the same burst before flush; home_plane starts None so refilter sets it on rollback.
+  match store.state {
+    Some(st) => st.peers = [base_codec::json_obj([("id", base_codec::json_str("peer-burst"))])]
+    None => panic("state")
+  }
+  store.home_plane = None
+  fail_pc.store(1)
+  debug_assert(store.flush_deferred_person_chains_save(1700000100.0).is_err(), "expected flush err")
+  retries.finish_deferred_cancels(false)
+  debug_assert(retries.has_armed(), "retry must stay armed after failed burst flush")
+  match person_sync_find_kept(store.person_chains, gh) {
+    Some(es) => debug_assert(es.length() == 1, "chain rolled back to 1")
+    None => panic("missing chain")
+  }
+  debug_assert(store.home_plane.is_some(), "refilter ran after rollback and populated home_plane")
+
+  // Once disk recovers, deferred cancel clears retry only after Ok flush.
+  fail_pc.store(0)
+  let o2 = handle_person_lock_frame(store, frame, 1700000100.0, out)
+  match o2.reply_root {
+    Some((sub, root)) => retries.defer_cancel_root(sub, root)
+    None => panic("expected reply_root 2")
+  }
+  debug_assert(store.flush_deferred_person_chains_save(1700000100.0).is_ok(), "flush succeeds after recovery")
+  retries.finish_deferred_cancels(true)
+  debug_assert(!retries.has_armed(), "retry cancelled after successful flush")
+}

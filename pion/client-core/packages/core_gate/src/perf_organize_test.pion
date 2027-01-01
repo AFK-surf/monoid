@@ -6,7 +6,8 @@ fn org_count(op : String, statements : Int, writes : Int = 0, transactions : Int
   c
 }
 
-test "check_organize_gate accepts O(1) read-only multi-station counts and rejects regressions" {
+test "check_organize_gate accepts O(1) read-only multi-station counts and rejects regressions" (world : World) {
+  gate_session::gate_sql_set_world(world)
   // Baseline passing cases.
   match check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 1), 20, 20, 20) {
     Ok(_) => ()

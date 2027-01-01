@@ -66,6 +66,7 @@ struct AcpRun {
   asked : String
   effort : String
   fast : String
+  grok_allow_third_party : Bool
   mut instructions : String
   // The `_meta` of initialize, session/new and session/load (Grok Build's rules, Antigravity CLI's systemPrompt), and what the opening carries besides
   // (Devin's folder of the station's rules).
@@ -116,7 +117,7 @@ struct AcpRun {
   data : String
 }
 
-fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput, grok_fast~ : Option[String] = None) -> AcpRun {
+fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput, grok_setup~ : Option[String] = None) -> AcpRun {
   let runtime = station_drivers::runtime_kind_to_str(spec.runtime)
   let caps = station_drivers::driver_capabilities(spec.runtime)
   let meta = if caps.opening_meta && (spec.runtime is Grok || spec.runtime is Agy) {
@@ -168,7 +169,10 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput, gro
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
   let init_model = if spec.runtime is Devin && input.model != "" { station_sessions::devin_fusion_base(input.model) } else { input.model }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,fast:if spec.runtime is Grok { grok_fast.unwrap_or(spec.setup_json.unwrap_or("")) } else { "" },instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_auth:agy_auth,agy_retry_experiments:false,agy_version:"",agy_lazy_mcp:false,agy_fold_tools:true,agy_force_fold:false,agy_eager_fallback:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
+  let (fast, allow) = if spec.runtime is Grok {
+    grok_turn_setup(match grok_setup { Some(_) => grok_setup; None => spec.setup_json })
+  } else { ("", true) }
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,fast:fast,grok_allow_third_party:allow,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_auth:agy_auth,agy_retry_experiments:false,agy_version:"",agy_lazy_mcp:false,agy_fold_tools:true,agy_force_fold:false,agy_eager_fallback:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -599,7 +603,7 @@ fn AcpRun::absorb(self : AcpRun, options : base_codec::Json) -> Unit {
     Arr(_) => {
       self.options = options
       if self.runtime == "grok" {
-        match grok_option(options, "model") { Some(o) => self.model = grok_base_model(field(o, "currentValue")); None => () }
+        match grok_option(options, "model") { Some(o) if field(o, "currentValue").trim() != "" => self.model = grok_base_model(field(o, "currentValue").trim()); _ => () }
       }
       if self.runtime == "acp" {
         let current = match station_drivers::kiro_option(options,"model") { Some(opt) => field(opt,"currentValue"); None => "" }

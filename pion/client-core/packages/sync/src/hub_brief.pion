@@ -1,0 +1,224 @@
+// A connect reads only the first exchange in its own reporting thread. The
+// thread number is local to the bound station. A session can span many threads.
+import "base_codec"
+import "core_bus"
+import "effect"
+import "present"
+import "protocol"
+import "store"
+import "views"
+
+// Slack gives the fractional part six digits. Compare the seconds by
+// length first, so a change in their number of digits preserves order.
+fn hub_after(ts : String, root : String) -> Bool {
+  let a = ts.index_of(".")
+  let b = root.index_of(".")
+  if a >= 0 && b >= 0 && a != b { a > b } else { ts > root }
+}
+
+struct HubExchange {
+  mut last : Option[base_codec::Json]
+  mut seq : Int
+  mut answered : Bool
+}
+
+fn HubExchange::new() -> HubExchange {
+  HubExchange::{ last: None, seq: 0, answered: false }
+}
+
+fn HubExchange::read(self : HubExchange, n : Int, e : base_codec::Json, root : String, session : String) -> Unit {
+  let kind = j_str(e, "kind")
+  if kind == "edit" || kind == "delete" {
+    guard self.last is Some(old) && j_int(e, "target") == self.seq else { return }
+    if kind == "delete" { self.last = None; return }
+    let mut next = old
+    for field in ["text", "card"] {
+      if base_codec::json_get(e, field) is Some(value) { next = j_set_field(next, field, value) }
+    }
+    self.last = Some(next)
+    return
+  }
+  if self.answered || kind != "message" || !hub_after(j_str(e, "ts"), root) || j_bool(e, "letter") { return }
+  let author = j_str(e, "authorKind")
+  if self.last.is_some() && author == "person" && !j_bool(e, "fromBot") { self.answered = true }
+  if author == "agent" && j_str(e, "author") == session && j_str(e, "text") != "" {
+    self.last = Some(e)
+    self.seq = n
+  }
+}
+
+fn HubExchange::message(self : HubExchange) -> Option[(base_codec::Json, Option[String])] {
+  guard self.last is Some(msg) && j_str(msg, "text") != "" else { return None }
+  let card = hub_field(msg, "card")
+  let ask = if !self.answered && ["options", "questions"].contains(j_str(card, "type")) && !j_bool(card, "answered") && !j_bool(card, "withdrawn") { Some(views::card_explicit_title(card).unwrap_or("")) } else { None }
+  Some((msg, ask))
+}
+
+fn hub_canvas(text : String) -> Option[String] {
+  for link in views::bare_link_urls(text) {
+    if !link.starts_with("https://") { continue }
+    let path = link.slice(8, link.length())
+    let slash = path.index_of("/")
+    if slash > 10 && path.slice(0, slash).ends_with(".slack.com") && path.slice(slash, path.length()).starts_with("/docs/") { return Some(link) }
+  }
+  None
+}
+
+/// How long after each read that brought nothing of a brief it is asked for again. Past the last, only the session's going
+/// on, its station's stream opening or the page asked for anew reads it.
+let hub_brief_waits : Array[Int] = [2000, 5000, 15000, 30000]
+
+/// What a page waits to ask for again, how often it was, and the wait under way.
+struct HubBriefRetry {
+  request : String
+  tries : Int
+  timer : Option[effect::Fiber[Unit]]
+}
+
+/// Nothing more of `page`'s brief is waited for.
+fn ClientCore::hub_brief_rest(self : ClientCore, page : String) -> Unit {
+  let waits = self.hub_connects.brief_retries
+  guard waits.get(page) is Some(now) else { return }
+  waits.remove(page)
+  if now.timer is Some(timer) { timer.interrupt() }
+}
+
+/// What a page asked of its brief let go of: its next evaluation reads anew.
+fn ClientCore::hub_brief_let_go(self : ClientCore, page : String) -> Unit {
+  self.hub_connects.brief_reads.remove(page)
+  self.hub_brief_rest(page)
+}
+
+/// `request`, which brought `page` nothing of the brief in session `key` of `st`, asked for again after a while, a few
+/// times at most.
+fn ClientCore::hub_brief_retry(self : ClientCore, page : String, request : String, st : String, key : String) -> Unit {
+  let held = self.hub_connects
+  let tries = match held.brief_retries.get(page) {
+    Some(now) if now.request == request => {
+      if now.timer is Some(_) { return }
+      now.tries
+    }
+    Some(now) => {
+      if now.timer is Some(timer) { timer.interrupt() }
+      0
+    }
+    None => 0
+  }
+  if tries >= hub_brief_waits.length() { return }
+  let epoch = self.account_epoch
+  // timer: read a brief again with backoff
+  let timer = self.rt.fork_quiet_named("hub-brief-retry", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(hub_brief_waits[tries], fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) && self.account_epoch == epoch {
+        held.brief_retries.set(page, HubBriefRetry::{ request, tries: tries + 1, timer: None })
+        if held.brief_reads.get(page) == Some(request) { held.brief_reads.remove(page) }
+        self.chat_page_reads.deps.changed(page_session(self.page_station(st), key))
+      }
+      done(ex)
+    })
+  })
+  held.brief_retries.set(page, HubBriefRetry::{ request, tries, timer: Some(timer) })
+}
+
+fn ClientCore::hub_brief(self : ClientCore, topic : protocol::Topic, bound : core_bus::TypedConnectSession, o : core_bus::TypedConnectOnboarding, infos : Array[present::StationInfo], c : present::PresentClock) -> core_bus::TypedOnboardingBrief {
+  let st = bound.station.unwrap_or("")
+  let mut online = false
+  for s in infos { if s.address == st && s.online { online = true } }
+  let waiting = core_bus::TypedOnboardingBrief::{
+    state: if online { "loading" } else { "away" }, ts: None, time: None, text: None, md: None, canvas_url: None, asks: None, report: None, report_reading: None, trail: None,
+  }
+  if st == "" || !self.can_read_station(st) { return waiting }
+  let key = bound.key
+  self.page_read_target(st, None, Some(key))
+  let page = protocol::topic_key(topic)
+  let asked = self.hub_connects.brief_reads
+  let prefix = tk(st, key) + ":" + o.report_id + ":" + o.report_channel_id + ":" + o.report_thread_ts + ":"
+  let forget = fn(path : String) {
+    if asked.get(page) == Some(prefix + path) { asked.remove(page) }
+    self.hub_brief_retry(page, prefix + path, st, key)
+  }
+  let once = fn(path : String) -> Bool {
+    if !online || self.chat_page_reads.deps.reading.is_none() || !self.station_read_open(st) { return false }
+    let request = prefix + path
+    if asked.get(page) == Some(request) { return false }
+    asked.set(page, request)
+    true
+  }
+  let threads = store::session_detail_threads_many(self.db, st, [(key, [])], external_only=true)
+  for thread in threads.get(key).unwrap_or([]) {
+    if j_str(thread, "channel") != o.report_channel_id || j_str(thread, "threadTs") != o.report_thread_ts { continue }
+    let th = j_int(thread, "id")
+    if th <= 0 { continue }
+    self.page_read_target(st, Some(th), Some(key))
+    // The indexed last sequence changes as entries arrive, even when
+    // the thread JSON kept with the session has not changed.
+    let last = match store::get_thread_read_i64(self.db, st, th.to_int64()) {
+      sql::SqlResult::Ok(Some((Some(n), _, _))) => n
+      _ => j_int(thread, "last")
+    }
+    let exchange = HubExchange::new()
+    let mut held = 0
+    while !exchange.answered && (held == 0 || held < last) {
+      let end = held + ENTRIES_PAGE
+      guard store::log_entry_page_after(self.db, st, th, held, end, ENTRIES_PAGE) is sql::SqlResult::Ok(rows) else { return waiting }
+      for pair in rows {
+        if pair.0 != held + 1 { break }
+        guard base_codec::json_parse(pair.1) is base_codec::JsonParseResult::Ok(e) else { return waiting }
+        held = pair.0
+        exchange.read(held, e, o.report_thread_ts, key)
+      }
+      if exchange.answered || held >= end || (held > 0 && held >= last) { continue }
+      // A tail page can contain a later answer. Fill the gap without
+      // opening the chat, changing attention or advancing a read mark.
+      let path = entries_path(th, TRead::Range(held + 1, end, false))
+      if !j_bool(thread, "cloudEvicted") && once(path) {
+        let _ = self.read_entries_page_k(st, th, path, fn(result) {
+          // A failure permits the next change to read again, and brings one itself after a while.
+          match result {
+            Err(_) => forget(path)
+            Ok(_) => self.page_thread_changed(st, th)
+          }
+        }, quiet=true)
+      }
+      return waiting
+    }
+    // (its thread is whole: only its report may still be waited for)
+    if self.hub_connects.brief_retries.get(page) is Some(retry) && retry.request != hub_report_request(prefix) { self.hub_brief_rest(page) }
+    guard exchange.message() is Some((msg, title)) else {
+      return core_bus::TypedOnboardingBrief::{ ..waiting, state: "none", trail: self.hub_trail(topic, st, key, o, None, None, online) }
+    }
+    let text = j_str(msg, "text")
+    let md = views::md_for_origin(views::parse_md_ast(text), self.cloud_origin)
+    let at = j_int64(msg, "at", j_int64(msg, "createdAt"))
+    let (report, reading) = self.hub_report(page, prefix, st, key, o, at, c.now, online, fn() { once("report") })
+    let trail = if report is Some(_) {
+      self.set_chat_watch_sources(topic, "", [])
+      None
+    } else {
+      self.hub_trail(topic, st, key, o, if reading { None } else { Some(at) }, if reading { None } else { hub_canvas(text) }, online)
+    }
+    return core_bus::TypedOnboardingBrief::{
+      report, trail, report_reading: if reading { Some(true) } else { None },
+      state: "ready", ts: Some(j_str(msg, "ts")), text: Some(text),
+      time: Some(views::format_relative_time(at, c.now, c.offset_min, c.lang)),
+      md: Some(core_bus::TypedMd::{ raw: base_codec::json_stringify(md) }),
+      canvas_url: hub_canvas(text),
+      asks: match title { Some(t) => Some(core_bus::TypedOnboardingAsk::{ title: t }); None => None },
+    }
+  }
+  // A successful detail may predate the new thread. Its own page notification
+  // must not start a loop. Read again as the session advances, or a few times after a while.
+  let activity = match store::session_summary(self.db, st, key) {
+    Some(s) => j_int64(s, "lastActiveAt").to_string() + ":" + j_int64(s, "turns").to_string() + ":" + j_str(s, "status")
+    None => ""
+  }
+  let detail = "detail:" + activity
+  if self.transcripts.detail_reading.get(tk(st, key)).is_none() {
+    if once(detail) {
+      self.session_detail_read(st, key, on_failure=fn() { forget(detail) })
+    } else if online && asked.get(page) == Some(prefix + detail) {
+      self.hub_brief_retry(page, prefix + detail, st, key)
+    }
+  }
+  waiting
+}

@@ -59,9 +59,16 @@ fn new_epoch(run : Int) -> Epoch {
 struct Taking {
   mut epoch : Epoch
   mut draining : Bool
+  // Set once shutdown fences local FS ops for exit so a concurrent shell restart (`resume_local`) cannot reopen them.
+  mut sealed : Bool
 }
 
-let TAKING : Mutex[Taking] = Mutex::new(Taking::{ epoch: new_epoch(0), draining: false })
+let TAKING : Mutex[Taking] = Mutex::new(Taking::{ epoch: new_epoch(0), draining: false, sealed: false })
+
+// Process-wide in-flight local FS op counter across epochs so `quiesce_local`/`resume_local`
+// cannot let a stuck op from a superseded epoch slip past the shutdown fence.
+let IN_FLIGHT_FS : AtomicInt = AtomicInt::new(0)
+let IN_FLIGHT_ZERO : Channel[Int] = Channel::new(1)
 
 /// Answers made here, by `<run>:<id>`: (error, json).
 let LOCAL_DONE : Mutex[Map[String, (String, String)]] = Mutex::new(Map::new())
@@ -113,6 +120,7 @@ fn take_local() -> Option[Epoch] {
       return None
     }
     t.epoch.work.with_lock(fn(k : Work) -> Unit { k.busy = k.busy + 1 })
+    let _ = IN_FLIGHT_FS.fetch_add(1)
     Some(t.epoch)
   })
 }
@@ -131,8 +139,12 @@ fn settle_local(ep : Epoch) -> Unit {
     }
     false
   })
+  let global_left = IN_FLIGHT_FS.fetch_add(-1) - 1
   if tell {
     ep.settled.send(0)
+  }
+  if global_left == 0 {
+    let _ = IN_FLIGHT_ZERO.try_send(0)
   }
 }
 
@@ -204,11 +216,49 @@ fn close_gate(ep : Epoch) -> Unit {
   }
 }
 
-/// After the shell was stopped or started: the next run begins and ops are taken again.
+/// Seals local FS ops before releasing `run/`: refuses new ops, voids queued worker tasks that have not started,
+/// and waits up to `timeout_ms` for in-flight ops (up to `FS_WORKERS` pool tasks plus any direct callers) to settle.
+/// Returns `true` immediately when nothing is in flight; `false` on timeout so the caller keeps `run/` locked.
+fn fence_local_fs_writes_with(timeout_ms : Int64, now_fn : () -> Int64, on_draining~ : () -> Unit = fn() -> Unit {}) -> Bool {
+  let (old, busy, global_busy) = TAKING.with_lock(fn(t : Taking) -> (Epoch, Int, Int) {
+    t.sealed = true
+    t.draining = true
+    let ep_busy = t.epoch.work.with_lock(fn(k : Work) -> Int {
+      k.draining = true
+      k.busy
+    })
+    (t.epoch, ep_busy, IN_FLIGHT_FS.load())
+  })
+  on_draining()
+  if busy == 0 && global_busy == 0 {
+    return true
+  }
+  let started = now_fn()
+  let cap = if timeout_ms > 0L { timeout_ms } else { 0L }
+  while old.work.with_lock(fn(k : Work) -> Int { k.busy }) > 0 || IN_FLIGHT_FS.load() > 0 {
+    let left = cap - (now_fn() - started)
+    if left <= 0L {
+      return false
+    }
+    let step = if left > 100L { 100L } else { left }
+    if old.work.with_lock(fn(k : Work) -> Int { k.busy }) > 0 {
+      let _ = old.settled.recv_timeout(step)
+    } else {
+      let _ = IN_FLIGHT_ZERO.recv_timeout(step)
+    }
+  }
+  true
+}
+
+pub fn fence_local_fs_writes(timeout_ms : Int64) -> Bool {
+  fence_local_fs_writes_with(timeout_ms, now_ms)
+}
+
+/// After the shell was stopped or started: the next run begins and ops are taken again unless shutdown sealed them.
 fn resume_local() -> Unit {
   TAKING.with_lock(fn(t : Taking) -> Unit {
     t.epoch = new_epoch(t.epoch.run + 1)
-    t.draining = false
+    t.draining = t.sealed
   })
   LIFE.unlock()
 }
@@ -373,18 +423,7 @@ fn codec(epoch : Epoch) -> station_fs_ops::Codec {
 
 /// (error, json) of an op taken already, as a shell's completion carries them.
 fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> (String, String) {
-  let r = match world() {
-    Some(w) =>
-    match station_fs_ops::parse_args(json) {
-      Ok(a) => station_fs_ops::run(w, codec(epoch), op, a, bytes, stopped=stopped)
-      Err(e) => Err(e)
-    }
-    None => Err(op + " needs host_shim::set_world")
-  }
-  match r {
-    Ok(v) => ("", station_fs_ops::stringify(v))
-    Err(e) => (if e.length() == 0 { "failed" } else { e }, "")
-  }
+  answer_of_with(epoch, codec, op, json, bytes, stopped=stopped)
 }
 
 fn run_local(op : String, json : String, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> (String, String) {
@@ -749,24 +788,56 @@ fn next_event(side : Bool, ms : Int64) -> Option[HostEvent] {
   None
 }
 
-fn fs_worker(ch : Channel[Option[FsTask]]) -> Unit {
+fn answer_of_with(
+  epoch : Epoch,
+  make_codec : (Epoch) -> station_fs_ops::Codec,
+  op : String,
+  json : String,
+  bytes : Option[Bytes],
+  stopped : () -> Bool = fn() -> Bool { false },
+) -> (String, String) {
+  let r = match world() {
+    Some(w) =>
+    match station_fs_ops::parse_args(json) {
+      Ok(a) => station_fs_ops::run(w, make_codec(epoch), op, a, bytes, stopped=stopped)
+      Err(e) => Err(e)
+    }
+    None => Err(op + " needs host_shim::set_world")
+  }
+  match r {
+    Ok(v) => ("", station_fs_ops::stringify(v))
+    Err(e) => (if e.length() == 0 { "failed" } else { e }, "")
+  }
+}
+
+fn fs_worker_with(
+  ch : Channel[Option[FsTask]],
+  make_codec : (Epoch) -> station_fs_ops::Codec,
+  on_done : (Int64, Epoch, String, String) -> Unit,
+) -> Unit {
   while true {
     match ch.recv() {
       Some(Some(t)) => {
-        // (one of a run that ended is not done: no one waits for it any more)
-        if t.epoch.run == current_run() {
+        // Reject queued tasks once their run ended or draining/shutdown fence began (lock order: TAKING -> ep.work).
+        let same_run = t.epoch.run == current_run()
+        let run_task = same_run && t.epoch.work.with_lock(fn(k : Work) -> Bool { !k.draining })
+        if run_task {
           let bytes : Option[Bytes] = match t.bytes {
             Some(b) => Some(b.to_bytes())
             None => None
           }
-          let (error, json) = answer_of(t.epoch, t.op, t.json, bytes)
-          done_local(t.id, t.epoch, error, json)
+          let (error, json) = answer_of_with(t.epoch, make_codec, t.op, t.json, bytes)
+          on_done(t.id, t.epoch, error, json)
         }
         settle_local(t.epoch)
       }
       _ => break
     }
   }
+}
+
+fn fs_worker(ch : Channel[Option[FsTask]]) -> Unit {
+  fs_worker_with(ch, codec, done_local)
 }
 
 /// `body` run with `w` set for the ops and `shell_call`'s ops answered on worker threads, which end once it returns.

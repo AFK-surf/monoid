@@ -99,6 +99,7 @@ fn XShares::reconcile(self : XShares) -> Unit {
     debug_assert(self.outstanding == 0, "xshare: new round started with non-zero outstanding")
     self.again = false
     self.pending = false
+    self.busy_pending = false
   }
   self.outstanding += 1
   self.authorized.clear()
@@ -325,6 +326,7 @@ fn XShares::roster(self : XShares, as_ws : String) -> Option[(Array[(String, Str
   let stations = match self.world.peers.get(as_ws) { Some(p) if p.length() > 0 => p; _ => return None }
   let ids : Array[String] = []
   for s in stations { let (id, _) = s; ids.push(id) }
+  if !ids.contains(self.world.station) { return None }
   ids.sort()
   Some((stations, xs_hash(str_list(ids))))
 }
@@ -375,9 +377,17 @@ fn XShares::round_done(self : XShares) -> Unit {
   }
   for key in self.state.roster.list() { if !self.authorized.get(key).unwrap_or(false) { self.state.roster.remove(key) } }
   self.save()
+  let now = self.now()
   if !self.pending { self.retry_ms = XSHARE_RETRY_MS } else if self.retry_at < 0L {
-    self.retry_at = self.now() + self.retry_ms
+    self.retry_at = now + self.retry_ms
     self.retry_ms = if self.retry_ms * 2L > XSHARE_RETRY_MAX_MS { XSHARE_RETRY_MAX_MS } else { self.retry_ms * 2L }
+  }
+  if !self.busy_pending {
+    self.busy_retry_at = -1L
+    self.busy_retry_ms = XSHARE_BUSY_RETRY_MS
+  } else if self.busy_retry_at < 0L {
+    self.busy_retry_at = now + self.busy_retry_ms
+    self.busy_retry_ms = if self.busy_retry_ms * 2L > XSHARE_BUSY_RETRY_MAX_MS { XSHARE_BUSY_RETRY_MAX_MS } else { self.busy_retry_ms * 2L }
   }
   if self.again { self.reconcile() }
 }

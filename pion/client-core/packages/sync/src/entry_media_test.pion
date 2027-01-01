@@ -112,7 +112,7 @@ fn em_pictures(ms : Array[base_codec::Json], full : Bool = false) -> String {
   let members = views::Members::none()
   let order = present::ImageOrder::new()
   if full {
-    let people = present::PagePeople::{ viewer: base_codec::json_null(), slack_users: [], members, bots: [], creator: base_codec::json_null() }
+    let people = present::PagePeople::{ viewer: base_codec::json_null(), slack_users: [], members, bots: [], creator: base_codec::json_null(), led: false }
     for m in present::things_shown(ms, agents, people, fn(_ : String) -> base_codec::Json { base_codec::json_null() }, "en", "") { order.append(m) }
   } else {
     order.append_messages(ms, agents, members)

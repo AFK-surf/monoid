@@ -400,10 +400,11 @@ test "history_sidecar_v9: racy_retry preemption with staged rows continues on sa
   // racy_retry item popped with from_urgent==false while wr.has_in_session_staged() gets preempted by fg_writes.
   let f_preempt = dir + "/prof/projects/-w-s/preempt_staged.jsonl"
   let preempt_sz = rhsv8_write_rich(f_preempt, 4718592L, "V9_PR_HEAD", "V9_PR_MID", "V9_PR_TAIL")
-  let wr = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall) {
+  let wr = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall, now_ms=now_v) {
     Ok(x) => x
     Err(e) => panic("ensure_writer_open: " + e)
   }
+  debug_assert(st.last_seal_ms == now_v, "ensure_writer_open uses synthetic now_v")
   st.need_prune_on_open = false
   let mut c1 = 0
   match wr.index_file(f_preempt, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; wr.has_in_session_staged() })) {

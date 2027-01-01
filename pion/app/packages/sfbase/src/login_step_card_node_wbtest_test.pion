@@ -427,6 +427,28 @@ test "a step left: the whole card pressed where it goes somewhere, a card alone 
 }
 
 ///|
+test "a step left in a chat, in Comma's look: 16 from each edge to its words, as wide as the cards beside it" {
+  for phone in [false, true] { for line in ["开启后就能在这里审批", ""] {
+    let t = u16_case(w=if phone { 358.0 } else { 900.0 }, fn(root) {
+      sf::set_comma_look(true)
+      step_card_node(root, fn() { "开启插件" }, fn() { line }, fn() { Some(fn() { }) }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+    })
+    t.run_for(ui::move_most_ms)
+    let (x, y, w, h) = u16_card_at("开启插件")
+    let title = collections::opt_unwrap(t.rect_of("开启插件"))
+    let last = if line == "" { title } else { collections::opt_unwrap(t.rect_of(line)) }
+    // (its words stand 2 to 3 in from their line's edges)
+    let stands = [w, title.0 - x, title.1 - y, last.0 - x, y + h - last.1 - last.3]
+    let want = [if phone { 358.0 } else { ask_card_most }, 16.0, 14.0, 16.0, if line == "" { 14.0 } else { 13.0 }]
+    if stands != want { panic("phone=\{phone} 「\{line}」: \{collections::arr_map(stands, fn(v) { dmath::format_double_shortest(v) }).join(", ")}") }
+    let faults = t.audit()
+    if !faults.is_empty() { panic("phone=\{phone} 「\{line}」: \{faults.join("\n")}") }
+    t.dispose()
+  } }
+  sf::set_comma_look(false)
+}
+
+///|
 /// How wide the card holding `title` is drawn: the least of its liquid glass card rects round the title's words.
 fn u16_card_w(t : ui::Tester, title : String) -> Double {
   let (tx, ty, tw, th) = collections::opt_unwrap(t.rect_of(title))

@@ -60,6 +60,7 @@ fn cer_old_count(r : Array[base_codec::Json], id : String, read : views::CountRe
     thread: if width == 5 { sql::col_opt_int64(r, at + 2) } else { None },
     session: if width != 5 { None } else if (flags & 32) != 0 { Some(id) } else { sql::col_opt_text(r, at + 3) },
     unread: sql::col_opt_int64(r, 1) == Some(1L),
+    unread_null: sql::col_opt_int64(r, 1).is_none(),
     mine: sql::col_opt_int64(r, 2) == Some(1L),
     watched: (flags & 4) != 0,
     old_tags: if tags { sql::col_opt_text(r, at + width) } else { None },
@@ -81,7 +82,7 @@ fn cer_same_count(a : Option[views::ListCountRow], b : Option[views::ListCountRo
     (None, None) => true
     (Some(x), Some(y)) =>
     x.ord == y.ord && x.pinned_at == y.pinned_at && x.project == y.project && x.thread == y.thread && x.session == y.session &&
-    x.unread == y.unread && x.mine == y.mine && x.watched == y.watched && x.old_tags == y.old_tags && x.waiting == y.waiting &&
+    x.unread == y.unread && x.unread_null == y.unread_null && x.mine == y.mine && x.watched == y.watched && x.old_tags == y.old_tags && x.waiting == y.waiting &&
     x.hidden == y.hidden && x.led == y.led && x.run == y.run && x.group_run == y.group_run && x.ask == y.ask && x.done == y.done &&
     x.alert == y.alert && x.active == y.active && x.latest == y.latest
     _ => false

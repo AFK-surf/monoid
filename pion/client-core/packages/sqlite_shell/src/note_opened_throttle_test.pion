@@ -1,0 +1,261 @@
+// `MdStore::note_opened` throttles repeat opens of the same entry in one process while preserving
+// first-open durability, non-sliding windows, backwards clocks, and `drop_stations` resets.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn not_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("note_opened throttle: " + msg) }
+}
+
+fn not_open(s : SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("note_opened throttle: open " + name + ": " + e.message)
+  }
+}
+
+fn not_opened_in_db(db : sql::Sql, st : String, id : String) -> Int64 {
+  match db.all(
+    "SELECT opened FROM log_use WHERE kind = 'entry' AND station = ? AND id = ?",
+    params=[base_codec::json_str(st), base_codec::json_str(id)],
+  ) {
+    sql::SqlResult::Ok(rows) => {
+      not_must(rows.length() == 1, "expected 1 log_use row")
+      sql::col_int64(rows[0], 0)
+    }
+    sql::SqlResult::Err(e) => panic("note_opened throttle: read log_use: " + e.message)
+  }
+}
+
+fn not_count_log_use_writes(s : SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with("INSERT INTO log_use") { n = n + 1 }
+  }
+  n
+}
+
+test "note_opened throttles repeat opens within 60s without sliding window, resets past window or clock step or drop_stations" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "note-opened-throttle")
+  let st = "ws/a"
+  let stores = store::MdStores::new(db, st)
+  let ms = stores.for_station(st)
+
+  let from0 = s.ran.length()
+  ms.note_opened("entry", "42", 100000L)
+  not_must(ms.pending(), "first open is pending")
+  not_must(ms.flush_turn() is sql::SqlResult::Ok(true), "first flush writes")
+  not_must(not_count_log_use_writes(s, from0) == 1, "first open writes log_use once")
+  not_must(not_opened_in_db(db, st, "42") == 100000L, "first opened persisted")
+
+  let from1 = s.ran.length()
+  ms.note_opened("entry", "42", 150000L)
+  not_must(!ms.pending(), "repeat within 60s is not pending")
+  not_must(ms.flush_turn() is sql::SqlResult::Ok(false), "repeat flush is noop")
+  not_must(not_count_log_use_writes(s, from1) == 0, "repeat within 60s writes log_use 0 times")
+  not_must(not_opened_in_db(db, st, "42") == 100000L, "opened unchanged in db")
+
+  let from2 = s.ran.length()
+  ms.note_opened("entry", "42", 160000L)
+  not_must(ms.pending(), "open at +60s from original is pending")
+  not_must(ms.flush_turn() is sql::SqlResult::Ok(true), "flush at +60s writes")
+  not_must(not_count_log_use_writes(s, from2) == 1, "open at +60s writes log_use once")
+  not_must(not_opened_in_db(db, st, "42") == 160000L, "opened updated to 160000")
+
+  let from3 = s.ran.length()
+  ms.note_opened("entry", "42", 155000L)
+  not_must(ms.pending(), "backwards clock is pending")
+  not_must(ms.flush_turn() is sql::SqlResult::Ok(true), "backwards clock flush writes")
+  not_must(not_count_log_use_writes(s, from3) == 1, "backwards clock writes log_use once")
+  not_must(not_opened_in_db(db, st, "42") == 155000L, "opened updated to 155000")
+
+  stores.drop_stations([st])
+  let from4 = s.ran.length()
+  ms.note_opened("entry", "42", 155001L)
+  not_must(ms.pending(), "open after drop_stations is pending")
+  not_must(ms.flush_turn() is sql::SqlResult::Ok(true), "flush after drop_stations writes")
+  not_must(not_count_log_use_writes(s, from4) == 1, "open after drop_stations writes log_use once")
+  not_must(not_opened_in_db(db, st, "42") == 155001L, "opened updated after drop_stations")
+
+  s.dispose()
+}
+
+test "audit retry failed insert" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "fail")
+  let ms = store::MdStores::new(db, "a").for_station("a")
+  let _ = db.run("CREATE TRIGGER fail_first BEFORE INSERT ON log_use BEGIN SELECT RAISE(ABORT,'failed'); END")
+  ms.note_opened("entry", "42", 100000L)
+  not_must(ms.flush_turn() is sql::SqlResult::Err(_), "expected failed flush")
+  let _ = db.run("DROP TRIGGER fail_first")
+  not_must(!ms.pending(), "queue drained")
+  not_must(ms.last_opened("entry", "42") is sql::SqlResult::Ok(Some(100000L)), "memory")
+  ms.note_opened("entry", "42", 100001L)
+  let _ = ms.flush_turn()
+  not_must(not_opened_in_db(db, "a", "42") == 100001L, "retried row persisted")
+  s.dispose()
+}
+
+test "audit retry deferred rollback" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "rollback")
+  let ms = store::MdStores::new(db, "a").for_station("a")
+  let no_sched = fn(_f : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  ms.note_opened("entry", "42", 100000L)
+  let res = ms.flush_turn(in_soon=Some(fn(f : (sql::Burst) -> sql::SqlResult[Bool]) -> sql::SqlResult[Bool] { db.in_soon_tx(no_sched, f) }))
+  not_must(res is sql::SqlResult::Ok(true), "flush")
+  not_must(not_opened_in_db(db, "a", "42") == 100000L, "before rollback")
+  let _ = db.rollback_soon()
+  not_must(ms.last_opened("entry", "42") is sql::SqlResult::Ok(Some(100000L)), "memory")
+  ms.note_opened("entry", "42", 100001L)
+  let _ = ms.flush_turn()
+  not_must(not_opened_in_db(db, "a", "42") == 100001L, "after rollback retry persisted")
+  s.dispose()
+}
+
+test "audit open_chat last_opened" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "view")
+  let ms = store::MdStores::new(db, "a").for_station("a")
+  for at in [100000L, 120000L, 130000L] {
+    match store::open_chat(ms, 42, at) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      sql::SqlResult::Ok(v) => if at == 130000L {
+        let last = v.last_opened.unwrap_or(-1L)
+        not_must(last == 120000L, "last_opened=" + last.to_string())
+      }
+    }
+    let _ = ms.flush_turn()
+  }
+  s.dispose()
+}
+
+test "audit extreme" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "extreme")
+  let ms = store::MdStores::new(db, "a").for_station("a")
+  ms.note_opened("entry", "42", -9223372036854775807L)
+  let _ = ms.flush_turn()
+  ms.note_opened("entry", "42", 9223372036854775807L)
+  not_must(ms.pending(), "extreme not pending")
+  let _ = ms.flush_turn()
+  ms.note_opened("entry", "42", 9223372036854775802L)
+  let _ = ms.flush_turn()
+  ms.note_opened("entry", "42", 9223372036854775807L)
+  not_must(!ms.pending(), "max - 5 to max must throttle without overflow")
+  s.dispose()
+}
+
+test "audit retry burst commit failure" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "burst-fail")
+  let ms = store::MdStores::new(db, "a").for_station("a")
+  let no_sched = fn(_f : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  ms.note_opened("entry", "42", 100000L)
+  let res = ms.flush_turn(in_soon=Some(fn(f : (sql::Burst) -> sql::SqlResult[Bool]) -> sql::SqlResult[Bool] { sql::Burst::new(db).in_soon_tx(no_sched, f) }))
+  not_must(res is sql::SqlResult::Ok(true), "flush")
+  not_must(not_opened_in_db(db, "a", "42") == 100000L, "before rollback")
+  s.fail_commits = 1
+  not_must(db.flush_soon() is sql::SqlResult::Err(_), "commit fails")
+  not_must(ms.last_opened("entry", "42") is sql::SqlResult::Ok(Some(100000L)), "memory")
+  ms.note_opened("entry", "42", 100001L)
+  let _ = ms.flush_turn()
+  not_must(not_opened_in_db(db, "a", "42") == 100001L, "after burst commit fail retry persisted")
+  s.dispose()
+}
+
+test "audit restart within 1 second" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "reopen")
+  let ms = store::MdStore::new(db, "s1")
+  let now = 1700000005555L
+  match store::open_chat(ms, 42, now) {
+    sql::SqlResult::Ok(v) => not_must(v.last_opened.is_none(), "None")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  not_must(ms.flush_turn() is sql::SqlResult::Ok(true), "flush")
+  db.close()
+  let again = not_open(s, "reopen")
+  let ms2 = store::MdStore::new(again, "s1")
+  match store::open_chat(ms2, 42, now + 1000L) {
+    sql::SqlResult::Ok(v) => not_must(v.last_opened.unwrap_or(-1L) == now, "persisted")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  not_must(ms2.flush_turn() is sql::SqlResult::Ok(true), "reopen pending")
+  not_must(not_opened_in_db(again, "s1", "42") == now + 1000L, "reopened")
+  s.dispose()
+}
+
+test "audit rollback mixed batch" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "mixed")
+  let stores = store::MdStores::new(db, "a")
+  let one = stores.for_station("a")
+  let two = stores.for_station("b")
+  one.note_opened("entry", "42", 100000L)
+  two.note_opened("entry", "42", 100000L)
+  let _ = db.run("CREATE TRIGGER fail_b BEFORE INSERT ON log_use WHEN NEW.station='b' BEGIN SELECT RAISE(ABORT,'abort'); END")
+  stores.flush_all()
+  let _ = db.run("DROP TRIGGER fail_b")
+  one.note_opened("entry", "42", 100001L)
+  two.note_opened("entry", "42", 100001L)
+  stores.flush_all()
+  not_must(not_opened_in_db(db, "a", "42") == 100001L, "station a retried")
+  not_must(not_opened_in_db(db, "b", "42") == 100001L, "station b retried")
+  s.dispose()
+}
+
+fn r2proof_schedule(_f : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+
+test "r2proof nested rollback" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "nested")
+  let ms = store::MdStore::new(db, "a")
+  let outer = sql::Burst::new(db).in_soon_tx(r2proof_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    not_must(b.begin() is sql::SqlResult::Ok(_), "begin")
+    ms.note_opened("entry", "42", 100000L)
+    not_must(ms.flush_turn(in_soon=Some(fn(f) { sql::Burst::new(db).in_soon_tx(r2proof_schedule, f) })) is sql::SqlResult::Ok(true), "inside")
+    not_must(not_opened_in_db(db, "a", "42") == 100000L, "inner ok")
+    b.run("INSERT INTO missing_table VALUES (1)")
+  })
+  not_must(outer is sql::SqlResult::Err(_), "outer fail")
+  not_must(db.flush_soon() is sql::SqlResult::Ok(_), "commit outer batch")
+  ms.note_opened("entry", "42", 100001L)
+  let _ = ms.flush_turn()
+  not_must(not_opened_in_db(db, "a", "42") == 100001L, "after nested rollback retry persisted")
+  s.dispose()
+}
+
+test "r2proof external after earlier ordinary save and clock reversal" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "externalold")
+  let ms = store::MdStore::new(db, "a")
+  ms.note_opened("entry", "42", 100000L)
+  let _ = ms.flush_turn()
+  ms.note_opened("entry", "42", 200000L)
+  not_must(ms.flush_turn(burst=Some(sql::Burst::new(db))) is sql::SqlResult::Ok(true), "external")
+  not_must(not_opened_in_db(db, "a", "42") == 200000L, "external write")
+  ms.note_opened("entry", "42", 100001L)
+  let _ = ms.flush_turn()
+  let n = not_opened_in_db(db, "a", "42")
+  not_must(n == 100001L, "backwards clock disk=" + n.to_string())
+  s.dispose()
+}
+
+test "r2proof read only" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = not_open(s, "readonly")
+  let ms = store::MdStore::new(db, "a")
+  db.set_read_only(true)
+  ms.note_opened("entry", "42", 100000L)
+  let _ = ms.flush_turn()
+  db.set_read_only(false)
+  ms.note_opened("entry", "42", 100001L)
+  let _ = ms.flush_turn()
+  not_must(not_opened_in_db(db, "a", "42") == 100001L, "writable retry persisted")
+  s.dispose()
+}

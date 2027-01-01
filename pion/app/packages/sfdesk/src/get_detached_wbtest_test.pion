@@ -1,5 +1,11 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "sf"
 import "sfbase"
 import "signals"
+import "ui"
+import "view"
 
 ///|
 test "get_detached: outside a reader a followed computed is read as held, never worked out again, never stale" {
@@ -120,4 +126,168 @@ test "pane_room: outside a reader the held room is read while it is followed, an
   if room.watched() { panic("a read outside any reader made the held room followed again") }
   room.dispose()
   room_held.v = Option::None
+}
+
+///|
+test "lists_side_node memo: pure single-line chats text update stops band/foot fan-out and keeps transitions exact" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = sfbase::Workspace::{ id: "ws1", name: "Acme", emoji: "", icon: "", email: "lin@example.com" }
+  let make_chats = fn(title : String, stations_n : Int, interrupted_n : Int) -> codec::Json {
+    let sts = if stations_n > 0 {
+      codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("station", codec::Json::String("ws1/st1")),
+          ("name", codec::Json::String("Willow")),
+          ("online", codec::Json::True),
+        ])),
+      ])
+    } else {
+      codec::Json::Array([])
+    }
+    let row = codec::Json::Object(collections::ordered_map_from_array([
+      ("station", codec::Json::String("ws1/st1")),
+      ("session", codec::Json::String("s1")),
+      ("title", codec::Json::String(title)),
+      ("last", codec::Json::String("hello")),
+      ("updatedAt", codec::Json::Number(1.7e12, Option::None)),
+    ]))
+    let pairs : Array[(String, codec::Json)] = [
+      ("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Today")), ("items", codec::Json::Array([row]))]))])),
+      ("stations", sts),
+    ]
+    if interrupted_n > 0 {
+      pairs.push(("interrupted", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("station", codec::Json::String("ws1/st1")),
+          ("stationName", codec::Json::String("Willow")),
+          ("count", codec::Json::Number(interrupted_n.to_double(), Option::None)),
+          ("chats", codec::Json::Array([])),
+        ])),
+      ])))
+    }
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let ver = signals::ref_new(1)
+  let chats_sig = signals::signal(sfbase::TopicState::{ value: Some(make_chats("Row a", 1, 2)), error: Option::None, version: 1, waiting: false })
+  let base_src = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        return chats_sig.get().snapshot()
+      }
+      if name == "workspaces" {
+        let j = codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String(ws.email))]))),
+            ("loaded", codec::Json::True),
+            ("invitations", codec::Json::Array([])),
+            ("workspaces", codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("id", codec::Json::String(ws.id)),
+                ("name", codec::Json::String(ws.name)),
+                ("role", codec::Json::String("owner")),
+              ])),
+            ])),
+          ])),
+        ])
+        return sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
+      }
+      if name == "prefs" {
+        let j = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws.id))]))
+        return sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
+      }
+      base_src.topic(name, params).get().snapshot()
+    },
+  }
+  let t = ui::Tester::new(
+    fn(c) { sf::begin(c) |> ignore },
+    tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfbase::app.picked.set(ws.id)
+      let side = root.box(fn(v) { v.width(.Is(Some(280.0))).height(.Is(Some(480.0))) |> ignore })
+      let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      let at = fn() {
+        SideAt::{
+          box: (0.0, 0.0, 280.0, 480.0),
+          laid_w: 280.0,
+          rail_w: 0.0,
+          block: (0.0, 0.0, 720.0, 480.0),
+          ground: sf::theme().p.bg,
+          shadow: (0.0, 0.0, 0L),
+          links: Option::None,
+          round: 0.0,
+          edge: (0.0, 0L),
+          shown: true,
+          brand: 0.0,
+          band: 0.0,
+          list_brand: 0.0,
+          list_band: 0.0,
+          bar: false,
+          tape: true,
+          glass: 0.0,
+          seen: 1.0,
+        }
+      }
+      lists_side_node(side, src, tips, at, fn() { false })
+    },
+    w=280.0,
+    h=480.0,
+    platform=0,
+    pointing=.Mouse,
+    loc="src/sfdesk/get_detached_wbtest_test.pion:205@stillfail",
+  )
+  t.motion_unjudged(true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let w0 = tree.work()
+  let mut wn = 0
+  let mut en = 0
+  let mut an = 0
+  for i in 1..<21 {
+    ver.v += 1
+    signals::start_batch()
+    chats_sig.set(sfbase::TopicState::{ value: Some(make_chats(if i % 2 == 0 { "Row a" } else { "Row b" }, 1, 2)), error: Option::None, version: ver.v, waiting: false })
+    let prof = signals::end_batch_profiled(hostapi::wall_ms)
+    wn += prof.watch_n
+    en += prof.effect_n
+    an += prof.after_n
+    t.frame()
+  }
+  let w1 = tree.work()
+  let measure = "LISTS_SIDE_CHURN20 run=\{w1.bindings_run - w0.bindings_run} comp=\{w1.computes - w0.computes} wn=\{wn} en=\{en} an=\{an} made=\{w1.made - w0.made} laid=\{w1.laid - w0.laid}"
+  ui::log(measure)
+
+  // Verify updated title rendered and separately drive stations 1 -> 0 -> 1 and interrupted 0 -> 2 -> 3 -> 0
+  let filter_label = sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.all"))])
+  let has_filter = fn() { t.query(.Button, label=filter_label) is Some(_) }
+  let push_state = fn(title : String, stations_n : Int, interrupted_n : Int) {
+    ver.v += 1
+    chats_sig.set(sfbase::TopicState::{ value: Some(make_chats(title, stations_n, interrupted_n)), error: Option::None, version: ver.v, waiting: false })
+    t.run_for(ui::move_most_ms)
+  }
+  if t.find("Row a") is None && t.find("Row b") is None { panic("expected chat row title visible | " + measure) }
+  if !has_filter() { panic("expected filter button visible when stations=1 | " + measure) }
+  if t.find("2 个对话中断") is None { panic("expected interrupted=2 visible after churn | " + measure) }
+  push_state("Row c", 1, 0)
+  if t.find("Row c") is None { panic("expected updated title Row c visible | " + measure) }
+  if t.find("2 个对话中断") is Some(_) || t.find("个对话中断") is Some(_) { panic("expected interrupted=0 cleared | " + measure) }
+  push_state("Row c", 0, 0)
+  if has_filter() { panic("expected filter button hidden when stations=0 | " + measure) }
+  push_state("Row c", 1, 0)
+  if !has_filter() { panic("expected filter button visible again when stations=1 | " + measure) }
+  push_state("Row c", 1, 2)
+  if t.find("2 个对话中断") is None { panic("expected interrupted=2 visible | " + measure) }
+  push_state("Row c", 1, 3)
+  if t.find("3 个对话中断") is None || t.find("2 个对话中断") is Some(_) { panic("expected interrupted=3 visible | " + measure) }
+  push_state("Row c", 1, 0)
+  if t.find("个对话中断") is Some(_) { panic("expected interrupted=0 cleared again | " + measure) }
+  t.dispose()
+  if w1.bindings_run - w0.bindings_run > 60 || w1.made - w0.made != 0 {
+    panic("unexpected lists_side_node churn | " + measure)
+  }
 }

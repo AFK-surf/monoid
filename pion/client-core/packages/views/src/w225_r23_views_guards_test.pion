@@ -251,7 +251,7 @@ test "w225 ListMade: body_again, moved_gen_matches, advance_committed_span, take
   let pg_live = GroupPaging::{ ..pg_init, reads: Some(lg) }
   let body_g = match pg_live.shown_body() { Some(b) => b; None => panic("w225v: missing shown_body") }
   let hits : Array[(String, String, String, Int)] = []
-  w225v_must(pg_live.take_visible(db1, vg, body_g, 1000L, hits, None), "take_visible hits before rollback")
+  w225v_must(pg_live.take_visible(db1, vg, body_g, 1000L, hits, None, marks), "take_visible hits before rollback")
 
   // Collision across independent SqliteShells with identical (db.id, BODY_TABLES gens, losses).
   let _ = cab_ok(project_chats(db2, "ws", briefs, 1000L, memo2, marks, lang="en"))
@@ -261,13 +261,13 @@ test "w225 ListMade: body_again, moved_gen_matches, advance_committed_span, take
   w225v_must(list1.body_again(db2, [st], marks, None, None).is_none(), "db2 rejects db1 body_again")
   w225v_must(list2.body_again(db1, [st], marks, None, None).is_none(), "db1 rejects db2 body_again")
   w225v_must(!moved_gen_matches(made1, db2), "db2 rejects db1 moved_gen_matches")
-  w225v_must(!pg_live.take_visible(db2, vg, body_g, 1000L, hits, None), "db2 rejects db1 take_visible")
+  w225v_must(!pg_live.take_visible(db2, vg, body_g, 1000L, hits, None, marks), "db2 rejects db1 take_visible")
 
   // ROLLBACK observer check: table gens unchanged, losses incremented -> body_again, moved_gen_matches, take_visible fail.
   w225v_rollback_check(db1, made1.guard_, "ListMade", fn() -> Bool {
     list1.body_again(db1, [st], marks, None, None).is_none() &&
     !moved_gen_matches(made1, db1) &&
-    !pg_live.take_visible(db1, vg, body_g, 1000L, hits, None) &&
+    !pg_live.take_visible(db1, vg, body_g, 1000L, hits, None, marks) &&
     mg.guard_.losses != db1.soon_rollback_count()
   })
   w225v_must(list1.body_again(db1, [st], marks, None, None).is_none(), "body_again rejects after rollback")

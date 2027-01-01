@@ -444,6 +444,31 @@ test "sessions_jobs_live: #jobs stop, exited service restart timer, and relaunch
   assert(n.gen.counters.active == 0)
 }
 
+test "job_stop_k marks queued job with no live process as stopped and notifies remote_changed" {
+  let n = FakeNode::new()
+  let jstate = JobsState::new()
+  let jctx = JobsCtx::new(n.host, n.gen, jstate, n.dispatch())
+  let ended : Array[String] = []
+  jctx.handle_call(20.0, "stop", [sessions_core::jstr("remote_q1")])
+  n.drive_rpcs(fn(_actor : String, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+    if f == "store.getJob" {
+      let st = if ended.length() > 0 { "stopped" } else { "queued" }
+      return Ok(base_codec::json_obj([
+        ("id", sessions_core::jstr("remote_q1")),
+        ("state", sessions_core::jstr(st)),
+        ("exitCode", base_codec::json_null()),
+      ]))
+    }
+    if f == "store.jobEnded" {
+      ended.push(sessions_core::str_of(Some(args[0])).unwrap_or("") + ":" + sessions_core::str_of(Some(args[1])).unwrap_or(""))
+      return Ok(base_codec::json_null())
+    }
+    Err("unexpected: " + f)
+  })
+  assert(ended.contains("remote_q1:stopped"))
+  assert(n.remote_pushed.length() == 1 && n.remote_pushed[0].0 == "q1" && n.remote_pushed[0].1 == "stopped")
+}
+
 // ── Test 3 (Astra P1-4): LRate.quiet survives real unwatch on a REAL watched transcript ──
 
 test "sessions_jobs_live: LRate.quiet survives real unwatch and resets to 0 on virtual clock expiry" {

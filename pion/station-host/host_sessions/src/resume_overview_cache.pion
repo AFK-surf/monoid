@@ -7,7 +7,7 @@ import "sql_db"
 // status write, DB write (commit seq / total_changes), or TTL expiry invalidates
 // the cache immediately so stale overview bytes are never served.
 
-let RESUME_OVERVIEW_TTL_MS : Int64 = 1000L
+let RESUME_OVERVIEW_TTL_MS : Int64 = 2000L
 
 struct ResumeOverviewEntry {
   batch : OverviewBatch
@@ -37,10 +37,44 @@ fn ResumeOverviewCache::invalidate(self : ResumeOverviewCache) -> Unit {
   self.entry = None
 }
 
+/// Fail-closed allowlist of actor `Request` variants verified not to mutate overview-visible state
+/// directly (any SQLite write they trigger is caught by `db_commit_seq` / `db.total_changes()`).
+fn actor_request_keeps_resume_cache(req : Request) -> Bool {
+  match req {
+    Request::SharedOfRead(_)
+    | Request::SessionsOfRead(_)
+    | Request::TracePayload(_)
+    | Request::TimelineEnd(_, _, _)
+    | Request::LocalEventsGone(_)
+    | Request::IsSessionRunning(_, _)
+    | Request::RunningSessions(_) => true
+    _ => false
+  }
+}
+
 fn ResumeOverviewCache::invalidate_for_method(self : ResumeOverviewCache, method : String) -> Unit {
   if method != "GET" && method != "HEAD" {
     self.invalidate()
   }
+}
+
+/// Seeds a freshly built `OverviewBatch` stamped with the `(db_commit_seq, db_total_changes)`
+/// sampled before `overview_batch` ran. Callers must check no DB write or pending status write
+/// occurred in between.
+fn ResumeOverviewCache::seed_batch(
+  self : ResumeOverviewCache,
+  batch : OverviewBatch,
+  now_mono : Int64,
+  db_commit_seq : Int,
+  db_total_changes : Int64,
+) -> Unit {
+  self.entry = Some(ResumeOverviewEntry::{
+    batch,
+    docs: Map::new(),
+    created_mono_ms: now_mono,
+    db_commit_seq,
+    db_total_changes,
+  })
 }
 
 // Covers every `Viewer` field read by `build_overview_json`, `build_overview_fields`,

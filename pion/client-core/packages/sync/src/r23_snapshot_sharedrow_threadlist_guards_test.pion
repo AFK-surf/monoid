@@ -121,7 +121,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
       })
     }
     let fired = [0]
-    ev.on_chat_client_key = fn(b : sql::Burst, id : String, _k : String) -> sql::SqlResult[Unit] {
+    ev.on_chat_client_key = fn(b : sql::Burst, id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] {
       if id == "c1" {
         fired[0] += 1
         if mode == "write" {
@@ -141,7 +141,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
     let _ = r23sst_meter_take(sh.sh)
     let res = ev.write_chat_listing_in_burst(b, [r1, r2], changed, first, skip_unchanged=Some(skip))
     let stmts = r23sst_meter_sqls(sh.sh)
-    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
+    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
     if mode == "readonly" {
       core.db.set_read_only(false)
       b.rollback()
@@ -175,7 +175,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
       })
     }
     let fired = [0]
-    ev.on_chat_client_key = fn(b : sql::Burst, id : String, _k : String) -> sql::SqlResult[Unit] {
+    ev.on_chat_client_key = fn(b : sql::Burst, id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] {
       if id == "k1" {
         fired[0] += 1
         if mode == "write" {
@@ -192,7 +192,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
     let affected : Array[String] = []
     let b = sql::Burst::new(core.db)
     let n = r23sst_ok(ev.confirm_kept_listing_in_burst(b, [r1, r2], viewer, affected, listing, false, 0), "confirm_kept " + mode)
-    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
+    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
     if mode == "readonly" { core.db.set_read_only(false) }
     b.rollback()
     r23sst_must(fired[0] == 1 && n == 2, "confirm_kept ran row 1 " + mode)
@@ -221,7 +221,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
       })
     }
     let fired = [0]
-    ev.on_chat_client_key = fn(b : sql::Burst, id : String, _k : String) -> sql::SqlResult[Unit] {
+    ev.on_chat_client_key = fn(b : sql::Burst, id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] {
       if id == "a1" {
         fired[0] += 1
         if mode == "write" {
@@ -241,7 +241,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
     let affected : Array[String] = []
     let moved = [false]
     r23sst_ok(ev.apply_shared_row_in_burst(b, "a1", r1, ChatWriteSource::Live, held_marks, viewer, known, seen, affected, moved), "apply_shared_row " + mode)
-    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
+    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
     if mode == "readonly" { core.db.set_read_only(false) }
     b.rollback()
     r23sst_must(fired[0] == 1, "apply_shared_row callback fired " + mode)
@@ -272,7 +272,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
       })
     }
     let fired = [0]
-    ev.on_chat_client_key = fn(b : sql::Burst, _id : String, _k : String) -> sql::SqlResult[Unit] {
+    ev.on_chat_client_key = fn(b : sql::Burst, _id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] {
       if fired[0] == 0 {
         fired[0] += 1
         if mode == "write" {
@@ -290,7 +290,7 @@ test "r23_sst: on_chat_client_key guards fail closed on chat write, rollback, an
     let _ = r23sst_meter_take(sh.sh)
     let res = ev.apply_retold_shared_rows(b, viewer, affected)
     let stmts = r23sst_meter_sqls(sh.sh)
-    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
+    ev.on_chat_client_key = fn(_b : sql::Burst, _id : String, _k : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
     if mode == "readonly" { core.db.set_read_only(false) }
     b.rollback()
     if mode == "rollback" {
@@ -559,6 +559,7 @@ test "r23_sst: ThreadHeld rejects colliding db.id handles and rollback; ThreadWh
       ev: c1.events,
       delta,
       held: None,
+      watch: None,
       ext_writes: store::ThreadWrites::new(),
       prev_db: db1,
       prev_guard,
@@ -568,6 +569,12 @@ test "r23_sst: ThreadHeld rejects colliding db.id handles and rollback; ThreadWh
       finish: fn(ok : Bool, retry : Bool) -> Unit { finished.push((ok, retry)) },
       finalize: fn() -> Unit {},
       cursor: None,
+      thread_bytes: 0L,
+      deferred: false,
+      deferred_added: false,
+      allow_defer: false,
+      on_defer: None,
+      defer_needs_catchup: false,
     }
     let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
       tx.run("DELETE FROM chat_row WHERE 0", params=[])

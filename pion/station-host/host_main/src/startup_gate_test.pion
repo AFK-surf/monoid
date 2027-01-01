@@ -89,3 +89,128 @@ test "startup_gate: abort, close, and cancel unblock waiters without starting wr
     on_ready_3.close()
   })
 }
+
+test "startup_gate: run_serving_bg_fanout waits for on_serving, cancels immediately, and defers wal_ckpt on handover only" (w : World) {
+  // Case 1: Cold start sends wal_ckpt_start immediately on presence_ready, while serving_bg_gate waits for on_serving.
+  let on_ready_1 : Channel[Bool] = Channel::new(1)
+  let wal_1 : Channel[Bool] = Channel::new(1)
+  let on_serv_1 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let tok_1 = host_runtime::CancelToken::new()
+  let pg_1 = PresenceReadyGate::new()
+  let sg_1 = PresenceReadyGate::new()
+  let once_1 = AtomicInt::new(0)
+  let res_1 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_ready_fanout(on_ready_1, tok_1, wal_1, pg_1, defer_wal_ckpt=fn() { false }, wal_ckpt_once=Some(once_1))
+    })
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(pg_1, on_serv_1, tok_1, sg_1, wal_ckpt_start=Some(wal_1), wal_ckpt_once=Some(once_1), grace_ms=fn() { 0L })
+    })
+    spawn(s, fn() -> Unit { let _ = res_1.send(sg_1.wait(tok_1)) })
+    debug_assert(on_ready_1.send(true), "send on_ready_1=true")
+    debug_assert(match wal_1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "cold start fires wal_ckpt_start on presence_ready")
+    debug_assert(res_1.try_recv() is Err(_), "serving_bg_gate still waits for on_serving")
+    debug_assert(on_serv_1.send(true), "send on_serv_1=true")
+    debug_assert(match res_1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "serving_bg_gate releases after on_serving")
+    debug_assert(once_1.load() >= 1 && wal_1.try_recv() is Err(_), "wal_ckpt_start sent exactly once")
+    on_ready_1.close()
+    on_serv_1.close()
+  })
+
+  // Case 2: Handover defers wal_ckpt_start until on_serving settles.
+  let on_ready_2 : Channel[Bool] = Channel::new(1)
+  let wal_2 : Channel[Bool] = Channel::new(1)
+  let on_serv_2 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let tok_2 = host_runtime::CancelToken::new()
+  let pg_2 = PresenceReadyGate::new()
+  let sg_2 = PresenceReadyGate::new()
+  let once_2 = AtomicInt::new(0)
+  let res_2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_ready_fanout(on_ready_2, tok_2, wal_2, pg_2, defer_wal_ckpt=fn() { true }, wal_ckpt_once=Some(once_2))
+    })
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(pg_2, on_serv_2, tok_2, sg_2, wal_ckpt_start=Some(wal_2), wal_ckpt_once=Some(once_2), grace_ms=fn() { 0L })
+    })
+    spawn(s, fn() -> Unit { let _ = res_2.send(sg_2.wait(tok_2)) })
+    debug_assert(on_ready_2.send(true), "send on_ready_2=true")
+    debug_assert(pg_2.wait(tok_2), "presence_gate settled")
+    debug_assert(wal_2.try_recv() is Err(_), "handover defers wal_ckpt_start past presence_ready")
+    debug_assert(res_2.try_recv() is Err(_), "serving_bg_gate waits for on_serving")
+    debug_assert(on_serv_2.send(true), "send on_serv_2=true")
+    debug_assert(match wal_2.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "handover sends wal_ckpt_start after on_serving")
+    debug_assert(match res_2.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "serving_bg_gate settled true")
+    debug_assert(once_2.load() == 1 && wal_2.try_recv() is Err(_), "wal_ckpt_start sent exactly once")
+    on_ready_2.close()
+    on_serv_2.close()
+  })
+
+  // Case 3: Cancel interrupts handover grace wait immediately and returns false without hanging.
+  let on_serv_3 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let wal_3 : Channel[Bool] = Channel::new(1)
+  let tok_3 = host_runtime::CancelToken::new()
+  let pg_3 = PresenceReadyGate::new()
+  let sg_3 = PresenceReadyGate::new()
+  let once_3 = AtomicInt::new(0)
+  let entered_grace : Channel[Bool] = Channel::new(1)
+  let res_3 : Channel[Bool] = Channel::new(1)
+  pg_3.settle(true)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(
+        pg_3, on_serv_3, tok_3, sg_3,
+        wal_ckpt_start=Some(wal_3), wal_ckpt_once=Some(once_3),
+        grace_ms=fn() { let _ = entered_grace.send(true); 60000L },
+      )
+    })
+    spawn(s, fn() -> Unit { let _ = res_3.send(sg_3.wait(tok_3)) })
+    debug_assert(on_serv_3.send(true), "send on_serv_3=true")
+    debug_assert(match entered_grace.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "entered grace window")
+    host_runtime::cancel(tok_3)
+    debug_assert(match res_3.recv_timeout(5000L) { Ok(Some(false)) => true; _ => false }, "cancel exits wait immediately with false")
+    debug_assert(match wal_3.recv_timeout(5000L) { Ok(None) => true; _ => false }, "wal_3 closed on cancel")
+    on_serv_3.close()
+  })
+
+  // Case 4: on_serving closes without sending true -> settles false and closes wal_ckpt_start.
+  let on_serv_4 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let wal_4 : Channel[Bool] = Channel::new(1)
+  let tok_4 = host_runtime::CancelToken::new()
+  let pg_4 = PresenceReadyGate::new()
+  let sg_4 = PresenceReadyGate::new()
+  let res_4 : Channel[Bool] = Channel::new(1)
+  pg_4.settle(true)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(pg_4, on_serv_4, tok_4, sg_4, wal_ckpt_start=Some(wal_4), grace_ms=fn() { 0L })
+    })
+    spawn(s, fn() -> Unit { let _ = res_4.send(sg_4.wait(tok_4)) })
+    on_serv_4.close()
+    debug_assert(match res_4.recv_timeout(5000L) { Ok(Some(false)) => true; _ => false }, "close on_serving settles false")
+    debug_assert(match wal_4.recv_timeout(5000L) { Ok(None) => true; _ => false }, "wal_4 closed on on_serving close")
+  })
+
+  // Case 5: token cancelled while presence_gate is true and on_serving is neither sent nor closed.
+  let on_serv_5 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let wal_5 : Channel[Bool] = Channel::new(1)
+  let tok_5 = host_runtime::CancelToken::new()
+  let pg_5 = PresenceReadyGate::new()
+  let sg_5 = PresenceReadyGate::new()
+  let res_5 : Channel[Bool] = Channel::new(1)
+  let waiting_5 : Channel[Bool] = Channel::new(1)
+  pg_5.settle(true)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = waiting_5.send(true)
+      run_serving_bg_fanout(pg_5, on_serv_5, tok_5, sg_5, wal_ckpt_start=Some(wal_5), grace_ms=fn() { 0L })
+    })
+    spawn(s, fn() -> Unit { let _ = res_5.send(sg_5.wait(tok_5)) })
+    debug_assert(match waiting_5.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "fanout entered")
+    host_runtime::cancel(tok_5)
+    debug_assert(match res_5.recv_timeout(5000L) { Ok(Some(false)) => true; _ => false }, "cancel unblocks on_serving wait with false")
+    debug_assert(match wal_5.recv_timeout(5000L) { Ok(None) => true; _ => false }, "wal_5 closed when cancelled during on_serving wait")
+    on_serv_5.close()
+  })
+}

@@ -98,59 +98,33 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
           sql::SqlResult::Err(_) => None
         }
       }
-    } else if i == made.length() {
-      let has_entry = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
-        sql::SqlResult::Ok(any) => any
-        sql::SqlResult::Err(_) => false
-      }
+    } else if i <= made.length() + 1 {
+      let has_entry = held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") is sql::SqlResult::Ok(true)
+      let is_edit = i == made.length()
+      let idx_q = if is_edit { "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'" } else { "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'" }
       let needs = if has_entry {
-        match row_typed(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'", [], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+        match row_typed(db, idx_q, [], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
           sql::SqlResult::Ok(None) => true
-          sql::SqlResult::Ok(Some(stmt)) => !sql_entry_edit_current(stmt)
+          sql::SqlResult::Ok(Some(stmt)) => if is_edit { !sql_entry_edit_current(stmt) } else { !sql_entry_person_current(stmt) }
           sql::SqlResult::Err(_) => false
         }
       } else {
         false
       }
       if needs {
-        upgrade_entry_edit(db)
-        db.indexes_later.remove("entry_edit")
-        return Some(i + 1)
-      }
-    } else if i == made.length() + 1 {
-      let has_entry = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
-        sql::SqlResult::Ok(any) => any
-        sql::SqlResult::Err(_) => false
-      }
-      let needs = if has_entry {
-        match row_typed(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'", [], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-          sql::SqlResult::Ok(None) => true
-          sql::SqlResult::Ok(Some(stmt)) => !sql_entry_person_current(stmt)
-          sql::SqlResult::Err(_) => false
+        if is_edit {
+          upgrade_entry_edit(db)
+          db.indexes_later.remove("entry_edit")
+        } else {
+          upgrade_entry_person(db)
         }
-      } else {
-        false
-      }
-      if needs {
-        upgrade_entry_person(db)
         return Some(i + 1)
       }
-    } else if i == made.length() + 2 {
-      let has_said = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
-        sql::SqlResult::Ok(any) => any
-        sql::SqlResult::Err(_) => false
-      }
-      if has_said && !ss_has_index(db, "said_station_at") {
-        let _ = db.exec(sql_said_station_at_index())
-        return Some(i + 1)
-      }
-    } else if i == made.length() + 3 {
-      let has_said = match held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
-        sql::SqlResult::Ok(any) => any
-        sql::SqlResult::Err(_) => false
-      }
-      if has_said && !ss_has_index(db, "said_at") {
-        let _ = db.exec(sql_said_at_index())
+    } else if i <= made.length() + 3 {
+      let has_said = held_any(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") is sql::SqlResult::Ok(true)
+      let is_st = i == made.length() + 2
+      if has_said && !ss_has_index(db, if is_st { "said_station_at" } else { "said_at" }) {
+        let _ = db.exec(if is_st { sql_said_station_at_index() } else { sql_said_at_index() })
         return Some(i + 1)
       }
     } else if i == made.length() + 4 {
@@ -960,13 +934,21 @@ pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, it
   sql::SqlResult::Ok(())
 }
 
+fn entry_kind_sql(col : String, kind : String) -> String { "json_extract(" + col + ", '$.kind') = '" + kind + "'" }
+fn entry_person_msg_sql(col : String) -> String { entry_kind_sql(col, "message") + " AND json_extract(" + col + ", '$.authorKind') = 'person'" }
+let pe_head : String = "SELECT e.n, e.json FROM "
+let PE_J : String = pe_head + "json_each(?1) AS k CROSS JOIN entry AS e"
+let PE_EW : String = " WHERE e.station = ?2 AND e.thread = ?3 AND " + entry_kind_sql("e.json", "edit") + " AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
+let PE_EI : String = PE_J + " INDEXED BY entry_edit" + PE_EW
+let PE_EU : String = PE_J + PE_EW
+pub let SQL_PEOPLE_OUTLINE : String = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND " + entry_person_msg_sql("json") + " ORDER BY n"
+pub let SQL_PEOPLE_ENTRIES_MSG : String = PE_J + " WHERE e.station = ?2 AND e.thread = ?3 AND e.n = k.value AND e.n BETWEEN 1 AND ?4 AND " + entry_person_msg_sql("e.json") + " AND coalesce(json_extract(e.json, '$.fromBot'), 0) != 1"
 /// People's `(seq, at, author)` metadata in chat `thread` up to entry `up_to`, read solely from covering index
 /// `entry_person` (`peopleOutline`, zero `entry` table reads, zero `JSON.parse`, zero edits).
 pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int, low : Int = 1) -> sql::SqlResult[Array[(Int, Option[Double], String)]] {
   if up_to <= 0 {
     return sql::SqlResult::Ok([])
   }
-  let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
   let q_params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(up_to), sql::SqlParam::Int(low)]
   // (a bot's message left out: `fromBot` a number not 0, or `true` where the row is JSON; `at` kept only as a whole
   // non-negative number)
@@ -985,9 +967,9 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
   let first = if db.verified_tables.contains(ENTRY_PERSON_READY) {
     rows_typed(db, ENTRY_PERSON_ROWS, q_params, of)
   } else {
-    match rows_typed(db, q, q_params, of) {
+    match rows_typed(db, SQL_PEOPLE_OUTLINE, q_params, of) {
       sql::SqlResult::Err(e) => if e.message.contains("no such index") {
-        rows_typed(db, q.replace(" INDEXED BY entry_person", ""), q_params, of)
+        rows_typed(db, SQL_PEOPLE_OUTLINE.replace(" INDEXED BY entry_person", ""), q_params, of)
       } else {
         sql::SqlResult::Err(e)
       }
@@ -1026,63 +1008,44 @@ pub fn people_entries_of(db : sql::Sql, station : String, thread : Int, up_to : 
   if unique.length() == 0 {
     return sql::SqlResult::Ok([])
   }
-  let chunk = 400
   let out : Array[(Int, String)] = []
   let person_seqs : Array[Int] = []
-  let msg_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e WHERE e.station = ?2 AND e.thread = ?3 AND e.n = k.value AND e.n BETWEEN 1 AND ?4 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' AND coalesce(json_extract(e.json, '$.fromBot'), 0) != 1"
-  let mut i = 0
-  while i < unique.length() {
-    let end = if i + chunk < unique.length() { i + chunk } else { unique.length() }
-    let arr : Array[base_codec::Json] = []
-    for j in i..<end {
-      arr.push(base_codec::json_int(unique[j]))
+  let run_chunks = fn(ids : Array[Int], q : String, take : (sql::SqlRow) -> Bool) -> sql::SqlResult[Unit] {
+    let mut i = 0
+    while i < ids.length() {
+      let end = if i + 400 < ids.length() { i + 400 } else { ids.length() }
+      let arr : Array[base_codec::Json] = []
+      for j in i..<end { arr.push(base_codec::json_int(ids[j])) }
+      let ps = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))), sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(up_to)]
+      if db.query_each(q, ps, take) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      i = end
     }
-    match db.query_each(msg_q, [
-      sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))),
-      sql::SqlParam::Text(station),
-      sql::SqlParam::Int(thread),
-      sql::SqlParam::Int(up_to),
-    ], fn(r : sql::SqlRow) -> Bool {
-      let n = r.col_int(0)
-      out.push((n, r.col_text(1)))
-      person_seqs.push(n)
-      true
-    }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    i = end
+    sql::SqlResult::Ok(())
+  }
+  let take_msg = fn(r : sql::SqlRow) -> Bool {
+    let n = r.col_int(0)
+    out.push((n, r.col_text(1)))
+    person_seqs.push(n)
+    true
+  }
+  if run_chunks(unique, SQL_PEOPLE_ENTRIES_MSG, take_msg) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
   }
   if person_seqs.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let edit_idx = if db.indexes_later.contains("entry_edit") { "" } else { " INDEXED BY entry_edit" }
-  let edit_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e" + edit_idx + " WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
+  let edit_q = if db.indexes_later.contains("entry_edit") { PE_EU } else { PE_EI }
   let seen_edit : Map[Int, Bool] = Map::new()
-  let mut k = 0
-  while k < person_seqs.length() {
-    let end = if k + chunk < person_seqs.length() { k + chunk } else { person_seqs.length() }
-    let arr : Array[base_codec::Json] = []
-    for j in k..<end {
-      arr.push(base_codec::json_int(person_seqs[j]))
+  let take_edit = fn(r : sql::SqlRow) -> Bool {
+    let n = r.col_int(0)
+    if seen_edit.get(n).is_none() {
+      seen_edit.set(n, true)
+      out.push((n, r.col_text(1)))
     }
-    match db.query_each(edit_q, [
-      sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(arr))),
-      sql::SqlParam::Text(station),
-      sql::SqlParam::Int(thread),
-      sql::SqlParam::Int(up_to),
-    ], fn(r : sql::SqlRow) -> Bool {
-      let n = r.col_int(0)
-      if seen_edit.get(n).is_none() {
-        seen_edit.set(n, true)
-        out.push((n, r.col_text(1)))
-      }
-      true
-    }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    k = end
+    true
+  }
+  if run_chunks(person_seqs, edit_q, take_edit) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
   }
   for s_i in 1..<out.length() {
     let v = out[s_i]
@@ -1461,26 +1424,20 @@ pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : Str
   thread_db_run_typed(db, station, thread, "row", "UPDATE thread SET json = ? WHERE station = ? AND id = ?", [sql::SqlParam::Text(json), sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
+let AG_T : String = " AND coalesce(json_extract(e.json, '$.text'), '') = '' AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
+let AG_R : String = pe_head + "entry_person_row p JOIN entry e ON e.station = p.station AND e.thread = p.thread AND e.n = p.n WHERE p.station = ? AND p.thread = ?" + AG_T
+let AG_F : String = pe_head + "entry e WHERE e.station = ? AND e.thread = ? AND " + entry_person_msg_sql("e.json") + AG_T
+pub let SQL_MESSAGE_AT : String = "SELECT n FROM entry WHERE station = ? AND thread = ? AND " + entry_kind_sql("json", "message") + " AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1"
+
 /// Person entries in `(station, thread)` whose `text` is empty, `agyText` is absent, and JSON carries an Antigravity
 /// file input attachment (`pasted-text-a9f10000-`). Uses `entry_person_row` when ready (else the `entry_person` index predicate).
 pub fn agy_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[(Int, String)]] {
-  let from_where = if db.verified_tables.contains(ENTRY_PERSON_READY) {
-    "entry_person_row p JOIN entry e ON e.station = p.station AND e.thread = p.thread AND e.n = p.n " +
-    "WHERE p.station = ? AND p.thread = ?"
-  } else {
-    "entry e WHERE e.station = ? AND e.thread = ? " +
-    "AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person'"
-  }
-  let q = "SELECT e.n, e.json FROM " + from_where +
-  " AND coalesce(json_extract(e.json, '$.text'), '') = '' " +
-  "AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
-  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
+  held_pairs(db, if db.verified_tables.contains(ENTRY_PERSON_READY) { AG_R } else { AG_F }, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
 pub fn message_at(db : sql::Sql, station : String, thread : Int, ts : String) -> Option[Int] {
-  let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(ts)]
-  match row_typed(db, "SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1", params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+  match row_typed(db, SQL_MESSAGE_AT, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(ts)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Ok(found) => found
     _ => None
   }

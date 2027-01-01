@@ -12,6 +12,7 @@ import "station_sys"
 // (Node `station/src/connects/workspace.ts` and `station/src/connects/remote.ts`).
 
 let REMOTE_CONNECT_UPLOADS_DIR : String = "remote-connect-uploads"
+let REMOTE_CONNECT_UPLOADS_STALE_PREFIX : String = "remote-connect-uploads.stale."
 let CONNECT_BOTS_MAX : Int = 200
 
 struct ConnectUploadRecord {
@@ -24,8 +25,33 @@ fn connect_upload_owner(workspace : String, local : String, peer : String) -> St
   workspace + "\n" + local + "\n" + peer
 }
 
+fn rotate_stale_connect_uploads(data : String) -> Option[String] {
+  let active = data + "/" + REMOTE_CONNECT_UPLOADS_DIR
+  if station_sys::lstat_raw(active).is_none() { return None }
+  let tomb = data + "/" + REMOTE_CONNECT_UPLOADS_STALE_PREFIX + host_shim::pid().to_string() + "." + clock_monotonic_us().to_string()
+  if station_sys::rename(active, tomb) { Some(tomb) } else { None }
+}
+
+fn cleanup_stale_connect_uploads_tombstones(data : String, current_tomb : Option[String] = None) -> Unit {
+  let fs = station_jobs::sys_fs()
+  if let Some(tomb) = current_tomb {
+    let _ = (fs.remove_dir_all)(tomb)
+  }
+  match (fs.read_dir)(data) {
+    Some(names) => {
+      for name in names {
+        if name.starts_with(REMOTE_CONNECT_UPLOADS_STALE_PREFIX) {
+          let _ = (fs.remove_dir_all)(data + "/" + name)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 fn cleanup_stale_connect_uploads(data : String) -> Unit {
-  let _ = (station_jobs::sys_fs().remove_dir_all)(data + "/" + REMOTE_CONNECT_UPLOADS_DIR)
+  let tomb = rotate_stale_connect_uploads(data)
+  cleanup_stale_connect_uploads_tombstones(data, current_tomb=tomb)
 }
 
 fn connect_effective_ws(entry : host_connects::LiveConnectConfig, home_ws : Option[String]) -> String {

@@ -292,7 +292,8 @@ fn w35_measure_archive(path : String, st_ids : Array[String], label : String, us
   Ok((sql_n[0], ov_sql_n[0], steps, ops, wall_us))
 }
 
-test "w35_archive_overlay_skips_redundant_resolve_sqls_and_scales_o1" {
+test "w35_archive_overlay_skips_redundant_resolve_sqls_and_scales_o1" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p1 = dir + "/w35_1x.db"
   let p3 = dir + "/w35_3x.db"
@@ -317,7 +318,8 @@ test "w35_archive_overlay_skips_redundant_resolve_sqls_and_scales_o1" {
   phys_test_gone(dir)
 }
 
-test "w35_multi_ws_history_focus_and_marks_hoisting" {
+test "w35_multi_ws_history_focus_and_marks_hoisting" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let ws0 = "01J00000000000000000000000"
   let ws1 = "01J00000000000000000000001"

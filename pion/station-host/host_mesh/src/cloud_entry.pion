@@ -173,6 +173,8 @@ fn Plane::cancel_cloud_dials(self : Plane) -> Unit {
 
 /// Reloads `cloud.json` when changed on disk and cancels any in-flight presence opening immediately.
 fn Plane::reload_cloud_state(self : Plane, now : Int64, secs : Int64, clear_peers_current : Bool) -> Bool {
+  self.drain_cloud_state_written()
+  if self.cloud_state_writer_pending() { return false }
   let store = self.client.store
   if !store.reload_state_if_changed() {
     return false

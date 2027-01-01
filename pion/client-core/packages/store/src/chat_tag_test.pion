@@ -171,6 +171,19 @@ test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX 
   }
   chat_tag_must(ran.length() == 2 && ran[0].starts_with("CREATE INDEX IF NOT EXISTS main.chat_at_work"), "main.chat_at_work made first")
   chat_tag_must(ran[1] == "DROP INDEX main.\"chat_listed\"", "the retired dropped after")
+
+  // Branch 5: canonical chat_marks with redundant chat_marked skips DROP/CREATE of chat_marks and only drops chat_marked.
+  ran.clear()
+  db.present_indexes.clear()
+  db.present_index_sql.clear()
+  db.present_indexes.set("chat_marks", true)
+  db.present_indexes.set("chat_marked", true)
+  db.present_index_sql.set("chat_marks", CHAT_MARKS_INDEX)
+  match replace_chat_index_with(s, exec_ok, "chat_marks", CHAT_MARKS_INDEX) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => chat_tag_must(false, "canonical chat_marks retire-only ok")
+  }
+  chat_tag_must(ran.length() == 1 && ran[0] == "DROP INDEX main.\"chat_marked\"", "only redundant chat_marked dropped")
 }
 
 /// A check kept in `--release` builds too.

@@ -1,0 +1,530 @@
+// Store SQL plan registries and EQP regression checks split from `perf_gate.pion`.
+
+import "base_codec"
+import "store"
+
+// ── the gaps known today (each only falls) ──
+
+/// Statements that read a table whole or sort in a temporary B-tree, by `<file>:<the statement's first 72 characters,
+/// spaced> #<6 hex of its SHA-1>` (`ran:` for one built of parts, seen as the reads below ran it) → what the plan
+/// says. Those of the chat list's tables apart (`KNOWN_CHAT_PLAN_GAPS`): never one reading `chat` whole but those
+/// `KNOWN_CHAT_SCANS` names.
+fn known_plan_gaps() -> Array[(String, String)] {
+  [
+    ("chat_list.pion:SELECT station, thread, json FROM outbox ORDER BY station, thread #baa373", "SCAN outbox USING INDEX sqlite_autoindex_outbox_1"),
+    ("chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a", "SCAN pending USING INDEX pending_station"),
+    ("chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2", "SCAN changing USING INDEX sqlite_autoindex_changing_1"),
+    ("chat_list.pion:SELECT id, json, confirmed FROM workspace ORDER BY id #9997cc", "SCAN workspace USING INDEX sqlite_autoindex_workspace_1"),
+    ("jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177", "SCAN job"),
+    ("md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9", "SCAN md_kept USING COVERING INDEX md_kept_of"),
+    ("md.pion:SELECT station, key, size FROM md_kept ORDER BY used, station, key #ab1ca4", "SCAN md_kept USING COVERING INDEX md_kept_used"),
+    ("ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3", "SCAN said USING INDEX said_at"),
+    ("slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073", "SCAN transcript USING COVERING INDEX transcript_n"),
+    ("slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633", "USE TEMP B-TREE FOR ORDER BY"),
+    ("transcript.pion:SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CRO #a8d1cf", "USE TEMP B-TREE FOR ORDER BY"),
+    ("transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe", "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY"),
+  ]
+}
+
+// SQLite 3.46 started reporting the number of trailing ORDER BY terms. Only the expected
+// partial sorts change spelling. Compare the actual plan details verbatim.
+fn partial_sort_detail(version : String) -> Result[String, String] {
+  let parts = version.split(".")
+  if parts.length() < 2 {
+    return Err("invalid SQLite version: " + version)
+  }
+  let major = match base_codec::parse_int64_str(parts[0]) {
+    Some(n) => n
+    None => return Err("invalid SQLite major version: " + version)
+  }
+  let minor = match base_codec::parse_int64_str(parts[1]) {
+    Some(n) => n
+    None => return Err("invalid SQLite minor version: " + version)
+  }
+  if major < 3L || (major == 3L && minor < 46L) {
+    Ok("USE TEMP B-TREE FOR RIGHT PART OF ORDER BY")
+  } else {
+    Ok("USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY")
+  }
+}
+
+/// (every one but `chat_tag.pion`'s fill of `chat_agent`, which runs once as the columns come, sorts as the TypeScript
+/// core's own declarations do on this database: `chat-reads.ts`' `window*` the stations' order after the index's,
+/// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
+fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
+  [
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #adaa63", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #a055e5", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #29574d", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #0de0d8", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #6bfdd0", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #263ddb", partial_sort + "; " + partial_sort),
+    ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4", partial_sort),
+    ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7", partial_sort),
+    ("chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637", "USE TEMP B-TREE FOR ORDER BY"),
+    ("chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6", "SCAN c"),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e2609d", partial_sort),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #8845f4", partial_sort),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #83788b", partial_sort),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #cfbf94", partial_sort),
+    ("ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #68b827", partial_sort),
+    ("ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #e4d197", partial_sort),
+  ]
+}
+
+/// The statements allowed to read `chat` whole: `chat_tag.pion`'s fill of `chat_agent`, which runs once as the
+/// columns come (`ensure_chat_tag`), as the TypeScript core's `ensureChatColumns` does.
+let KNOWN_CHAT_SCANS : Array[String] = ["chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6 → SCAN c"]
+
+/// A filtered window may fill up as the workspace grows. The statement count must stay fixed. (`slack.said`: the
+/// session's sayings are read whole, as the TypeScript core read them.)
+fn grows() -> Array[(String, String)] {
+  [
+    ("chats.1:{\"unread\":true}", "rows 49→101, bytes 4002→8500"),
+    ("chats.3:{\"project\":\"Alpha\"}", "rows 61→101, bytes 4779→8137"),
+    ("chats.4:{\"unclassified\":true}", "rows 61→101, bytes 4688→7987"),
+    ("chats.5:{\"tag\":\"red\"}", "rows 61→101, bytes 4688→7987"),
+    ("chats.6:{\"unread\":true,\"tag\":\"red\"}", "rows 13→37, bytes 949→2896"),
+    ("slack.said", "rows 1093→3423, bytes 87847→276617"),
+  ]
+}
+
+// The threads a reconnect's tally finds behind among the first of a station (`history_reads.pion`
+// `history_first_found`, byte for byte `sessions-threads.ts` `FIRST_FOUND`: `fixtures/ts-core-made.json` `historySql`),
+// by the same plan on a database the TypeScript core made, one the Pion core's `open_account_db` made, and one from
+// before (`chat_recent` of the first schema's three columns, `thread_unread` made after the first views): each looked
+// up by the thread's key, of those unread by `thread_unread`, the latest by `thread_listed` as far as its LIMIT and the
+// pinned by `chat_recent`. Never every listed thread of the station walked, nor every chat of it, and nothing sorted.
+let FIRST_FOUND_PLAN : Array[String] = [
+  "SEARCH t USING INDEX sqlite_autoindex_thread_1 (station=? AND id=?)",
+  "LIST SUBQUERY 4",
+  "COMPOUND QUERY",
+  "LEFT-MOST SUBQUERY",
+  "SEARCH thread USING COVERING INDEX thread_unread (station=?)",
+  "UNION ALL",
+  "CO-ROUTINE (subquery-2)",
+  "SEARCH thread USING COVERING INDEX thread_listed (station=? AND listed=?)",
+  "SCAN (subquery-2)",
+  "UNION ALL",
+  "SEARCH chat USING INDEX chat_recent (archived=? AND pinned_at>?)",
+  "CORRELATED SCALAR SUBQUERY 5",
+  "SEARCH entry USING COVERING INDEX entry_n (station=? AND thread=?)",
+]
+
+/// The store's statements written out whole, in its sources' order (`*.pion` but tests, by name).
+fn store_statements(world : World, root : String) -> Result[(Array[StoreStatement], Int), String] {
+  let dir = root + "/pion/client-core/packages/store/src"
+  let names : Array[String] = []
+  for f in fs_list_dir(world, dir) {
+    if f.ends_with(".pion") && !f.ends_with("_test.pion") {
+      names.push(f)
+    }
+  }
+  names.sort()
+  let whole : Array[StoreStatement] = []
+  let parts = [0]
+  for f in names {
+    let text = match fs_read(world, dir + "/" + f) {
+      Ok(t) => t
+      Err(e) => return Err("read " + f + ": " + e)
+    }
+    source_statements(f, text, whole, parts)
+  }
+  Ok((whole, parts[0]))
+}
+
+/// Runs all four store-plan checks and joins every failure so an early chat-plan mismatch never hides unprepared
+/// statements or non-chat plan regressions.
+fn check_store_plan_results(
+  chat_scans : Array[String],
+  chat_gaps : Array[(String, String)],
+  unprepared : Array[(String, String)],
+  gaps : Array[(String, String)],
+  partial_sort : String,
+) -> Result[Unit, String] {
+  let errs : Array[String] = []
+  for r in [
+    ensure_same_list(chat_scans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)"),
+    ensure_same_map(chat_gaps, known_chat_plan_gaps(partial_sort), "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)"),
+    ensure_same_map(unprepared, [], "statements that do not prepare (KNOWN_UNPREPARED only falls)"),
+    ensure_same_map(gaps, known_plan_gaps(), "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)"),
+  ] {
+    match r {
+      Ok(_) => ()
+      Err(e) => errs.push(e)
+    }
+  }
+  if errs.length() == 0 {
+    Ok(())
+  } else {
+    Err(errs.join("\n"))
+  }
+}
+
+fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
+  measured_once(g)?
+  let (whole, parts) = store_statements(world, g.root)?
+  ensure(whole.length() > 150, "the store's statements were found (" + whole.length().to_string() + ", " + parts.to_string() + " built of parts)")?
+  let gs = g.dbs[1].gs
+  let partial_sort = match cell(gs.all("SELECT sqlite_version()", [])?, 0, 0) {
+    base_codec::Json::Str(version) => partial_sort_detail(version)?
+    _ => return Err("missing SQLite version")
+  }
+  // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
+  gs.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
+  // (made as a workspace's records are first asked of: `ws_records.pion` `ws_records_ready`)
+  for ddl in store::WS_RECORDS_TABLES { gs.exec(ddl)? }
+  // (a row's stamp by its whole key under each key asked, the live rows by the workspace's and kinds' key: never the
+  // table scanned, nor a key looked through the table)
+  let plan_of = fn(q : String, params : Array[base_codec::Json]) -> Result[String, String] {
+    let out : Array[String] = []
+    for r in gs.all("EXPLAIN QUERY PLAN " + q, params)? {
+      match cell([r], 0, 3) { base_codec::Json::Str(d) => out.push(d); _ => () }
+    }
+    Ok(out.join(" | "))
+  }
+  let stamps = plan_of(store::WS_RECORD_STAMPS, [base_codec::json_str("ws"), base_codec::json_str("[[\"k\",\"team\",\"\",\"i\"]]")])?
+  ensure(stamps.contains("SEARCH r USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=? AND scope=? AND owner=? AND id=?)") && !stamps.contains("SCAN r"), "ws_record stamps: " + stamps)?
+  let live = plan_of(store::WS_RECORD_LIVE, [base_codec::json_str("ws"), base_codec::json_str("[\"k\"]"), base_codec::json_str("v")])?
+  ensure(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "ws_record live: " + live)?
+  let any = plan_of(store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])?
+  ensure(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "ws_record any: " + any)?
+  // (made by a workspace's first inbox write: `inbox_items.pion` `inbox_items_write`; a workspace's rows by their key)
+  gs.exec(store::INBOX_ITEM_DDL)?
+  let ws = base_codec::json_str("ws")
+  let reads = [
+    (store::INBOX_ITEMS_OF_WS, [ws]), (store::PREF_MANY_WITH_INBOX, [base_codec::json_str("[\"inboxState\"]"), ws]),
+    (store::PREF_MANY_WORKSPACES_WITH_INBOX, [base_codec::json_str("{\"ws\":[\"inboxState\"]}")]), (store::INBOX_ITEMS_DROP_WS, [ws]),
+  ]
+  for read in reads {
+    let (q, params) = read
+    let p = plan_of(q, params)?
+    ensure(p.contains("USING INDEX sqlite_autoindex_inbox_item_1 (ws=?)") && !p.contains("SCAN inbox_item") && !p.contains("SCAN i ") && !p.contains("SCAN m"), "inbox_item: " + q + ": " + p)?
+  }
+  let one = plan_of(store::INBOX_ITEM_DROP, [ws, ws, ws, ws])?
+  ensure(one.contains("INDEX sqlite_autoindex_inbox_item_1 (ws=? AND sub=? AND kind=? AND key=?)"), "inbox_item drop: " + one)?
+  // (made by a position's first write: `station_heard.pion`; a station's by its key, a workspace's by the key's head)
+  gs.exec(store::STATION_HEARD_DDL)?
+  let heard = base_codec::json_str("[\"heard:ws/a\"]")
+  let groups = base_codec::json_str("{\"ws\":[\"heard:ws/a\"]}")
+  for read in [
+    (store::PREF_MANY_WITH_HEARD, [heard, ws]), (store::PREF_MANY_WITH_INBOX_HEARD, [heard, ws]),
+    (store::PREF_MANY_WORKSPACES_WITH_HEARD, [groups]), (store::PREF_MANY_WORKSPACES_WITH_INBOX_HEARD, [groups]),
+  ] {
+    let (q, params) = read
+    let p = plan_of(q, params)?
+    ensure(p.contains("SEARCH h USING PRIMARY KEY (ws=? AND station=?)") && !p.contains("SCAN h") && !p.contains("SCAN i ") && !p.contains("SCAN m"), "station_heard: " + q + ": " + p)?
+  }
+  let at = plan_of(store::STATION_HEARD_GET, [ws, ws])?
+  ensure(at.contains("SEARCH station_heard USING PRIMARY KEY (ws=? AND station=?)"), "station_heard one: " + at)?
+  // (made as a notice is first kept: `notice_rows.pion`)
+  gs.exec(store::NOTICE_ITEM_DDL)?
+  let notices = plan_of(store::NOTICE_ITEMS_GET, [base_codec::json_str("ws")])?
+  ensure(notices.contains("SEARCH notice_item USING INDEX sqlite_autoindex_notice_item_1 (ws=?)") && !notices.contains("SCAN notice_item"), "notice_item: " + notices)?
+  // Only present during the bounded copy. Check both ordered range plans against the real shadow.
+  gs.exec("SAVEPOINT md_copy_plan")?
+  // Both profile tables exist only while the open copies the old arrays.
+  gs.exec("CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")?
+  gs.exec(made_lines(g.made, ["mdStart"]))?
+  gs.exec("DELETE FROM meta WHERE key = 'md_kept_copy'")?
+  // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
+  gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  // (only while `opened.layout` or `letter.layout` moves an older database's tables)
+  for t in ["chat_opened_next", "chat_opened_was"] { gs.exec("CREATE TABLE " + t + " " + store::OPENED_COLUMNS)? }
+  for t in ["letter_next", "letter_was"] { gs.exec("CREATE TABLE " + t + " " + store::LETTER_COLUMNS)? }
+  gs.exec(store::MARKS_SUM_TABLE)?
+  gs.exec(store::TAG_FILL_TABLE)?
+  gs.exec(store::RUN_FILL_TABLE)?
+  let asked : Array[StoreStatement] = []
+  for s in whole {
+    asked.push(s)
+  }
+  // (`chat_filter.pion` makes these of parts, so `store_statements` reads none of them whole: asked as they are made)
+  for sql in [
+    store::sql_chat_window_groups(),
+    store::sql_chat_window_groups_unread(),
+    store::sql_chat_window_groups_tag(),
+    store::sql_chat_window_groups_tag_unread(),
+    store::sql_chat_window_groups_active(),
+    store::sql_chat_window_groups_tag_active(),
+  ] {
+    asked.push(StoreStatement::{ file: "chat_filter.pion", line: 0, sql })
+  }
+  // (`ops.pion` builds these from shared SQL fragments, so `store_statements` reads none of them whole: asked as made)
+  for sql in [
+    store::sql_chat_set_unread(),
+    store::sql_chat_set_unread_legacy_json(),
+    store::sql_chat_materialize_unread_null(),
+    store::sql_chat_rows_read_asked(),
+    store::sql_chat_stale_unread_ids(),
+    store::sql_chat_row_unread_again(),
+    store::sql_chat_row_unread_again_legacy(),
+    store::SQL_STATION_DOCS_PLAIN,
+  ] {
+    asked.push(StoreStatement::{ file: "ops.pion", line: 0, sql })
+  }
+  // (`chat_named.pion` and `ws_records.pion` build these from shared SQL fragments: register them here so EQP covers all 11)
+  for sql in [
+    store::sql_chat_job_listed_many(),
+    store::sql_chat_job_fallback_many(),
+    store::sql_chat_records_many(),
+    store::sql_chat_opened_named_put(),
+    store::sql_chat_opened_named_put_none(),
+    store::SQL_CHAT_LINEAGE_ONE,
+    store::sql_chat_running_of(),
+    store::sql_chat_agent_many(),
+  ] {
+    asked.push(StoreStatement::{ file: "chat_named.pion", line: 0, sql })
+  }
+  for sql in [store::WS_RECORD_STAMPS, store::WS_RECORD_VISIBLES] {
+    asked.push(StoreStatement::{ file: "ws_records.pion", line: 0, sql })
+  }
+  // (`elsewhere_reads.pion` and `chat_opened_pack.pion` build these from shared SQL fragments: register them here so EQP covers all 7)
+  for sql in [
+    store::SQL_ELSEWHERE_MEMBERS_JOIN_ONE,
+    store::SQL_ELSEWHERE_MEMBERS_JOIN_MANY,
+    store::SQL_ELSEWHERE_FALLBACK_ONE,
+    store::SQL_ELSEWHERE_FALLBACK_MANY,
+    store::SQL_ELSEWHERE_THREADS_BY_ID,
+  ] {
+    asked.push(StoreStatement::{ file: "elsewhere_reads.pion", line: 0, sql })
+  }
+  for sql in [store::SQL_OPENED_EDGE_ADD_HAD, store::SQL_OPENED_EDGE_ADD_NEW] {
+    asked.push(StoreStatement::{ file: "chat_opened_pack.pion", line: 0, sql })
+  }
+  // (`chat_held.pion` and `person_answered.pion` build these from shared SQL helpers: register them here so EQP covers all 8)
+  for sql in [store::SQL_PEOPLE_OUTLINE, store::SQL_PEOPLE_ENTRIES_MSG, store::SQL_MESSAGE_AT] {
+    asked.push(StoreStatement::{ file: "chat_held.pion", line: 0, sql })
+  }
+  for sql in [
+    store::SQL_PERSON_ANSWERED_SPANNED_FAST,
+    store::SQL_PERSON_ANSWERED_SPANNED_SLOW,
+    store::SQL_PERSON_ANSWERED_INDEXED_FAST,
+    store::SQL_PERSON_ANSWERED_INDEXED_SLOW,
+    store::SQL_PERSON_ANSWERED_FALLBACK,
+  ] {
+    asked.push(StoreStatement::{ file: "person_answered.pion", line: 0, sql })
+  }
+  for db in g.dbs {
+    for sql in db.gs.seen.keys() {
+      asked.push(StoreStatement::{ file: "ran", line: 0, sql })
+    }
+  }
+  let gaps : Array[(String, String)] = []
+  let chat_gaps : Array[(String, String)] = []
+  let unprepared : Array[(String, String)] = []
+  let chat_scans : Array[String] = []
+  let done : Map[String, Bool] = Map::new()
+  let mut dup : Option[String] = None
+  for s in asked {
+    let key = key_of(s.file, s.sql)
+    let sp = spaced(s.sql)
+    if done.contains(sp) {
+      continue
+    }
+    done.set(sp, true)
+    if is_schema_or_transaction(s.sql) {
+      continue
+    }
+    let plan = match gs.plan(s.sql, []) {
+      Ok(p) => p
+      Err(e) => {
+        unprepared.push((key, u16_head(e, 120)))
+        continue
+      }
+    }
+    let bad = bad_of(plan)
+    if bad.length() == 0 {
+      continue
+    }
+    let said = joined(bad, "; ")
+    if reads_chat(s.sql, bad) {
+      chat_scans.push(key + " → " + said)
+    }
+    let into = if of_chat(s.sql) { chat_gaps } else { gaps }
+    for x in into {
+      if x.0 == key {
+        dup = Some(key)
+      }
+    }
+    into.push((key, said))
+  }
+  if g.print {
+    let obj = fn(xs : Array[(String, String)]) -> base_codec::Json {
+      let fs : Array[(String, base_codec::Json)] = []
+      for x in xs {
+        fs.push((x.0, js(x.1)))
+      }
+      jobj(fs)
+    }
+    print_line(world, g, jobj([("chatGaps", obj(chat_gaps)), ("gaps", obj(gaps)), ("unprepared", obj(unprepared))]))
+  }
+  gs.exec("ROLLBACK TO md_copy_plan; RELEASE md_copy_plan")?
+  match dup {
+    Some(k) => return fail("two statements share the key " + k)
+    None => ()
+  }
+  check_store_plan_results(chat_scans, chat_gaps, unprepared, gaps, partial_sort)
+}
+
+/// A history read of `t_first_found`: its label in `historySql`, what it asks and the parameters its plan is asked with.
+struct HistoryOp {
+  label : String
+  what : String
+  n : Int
+  older : Bool
+  params : Array[base_codec::Json]
+  same_sql : Bool
+  exact : Bool
+}
+
+fn t_first_found(g : PerfGate, world : World) -> Result[Unit, String] {
+  let ops = [
+    HistoryOp::{ label: "threadsBehind", what: "threadsBehind", n: 20, older: false, params: [js("w/a"), ji(20)], same_sql: true, exact: true },
+    HistoryOp::{ label: "threadIds(false)", what: "threadIds", n: 20, older: false, params: [js("w/a"), ji(20)], same_sql: true, exact: false },
+    HistoryOp::{ label: "threadIds(true)", what: "threadIds", n: 20, older: true, params: [js("w/a"), ji(20)], same_sql: true, exact: false },
+    HistoryOp::{ label: "entriesBatch", what: "entriesBatch", n: 0, older: false, params: [js("[1,2]"), js("w/a")], same_sql: false, exact: false },
+    HistoryOp::{ label: "threadPage", what: "threadPage", n: 0, older: false, params: [js("w/a"), ji(9), ji(64)], same_sql: true, exact: false },
+    HistoryOp::{ label: "sessionPage", what: "sessionPage", n: 0, older: false, params: [js("w/a"), js("k"), ji(32)], same_sql: true, exact: false },
+    HistoryOp::{ label: "numbersBelow", what: "numbersBelow", n: 0, older: false, params: [js("w/a"), ji(1), ji(600), ji(512)], same_sql: true, exact: false },
+  ]
+  for name in ["ts", "pion", "before"] {
+    let gs = gate_session::GateSql::open(g.dir + "/first-found-" + name + ".db")?
+    if name == "ts" {
+      ts_made(g, gs, "firstFound")?
+    } else if name == "pion" {
+      op_init_pion_db(gs)?
+    } else {
+      ts_made(g, gs, "before")?
+    }
+    let recent = match cell(gs.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'", [])?, 0, 0) {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    if name != "pion" {
+      ensure(recent.contains("WHERE archived = 0") == (name == "ts"), name + ": chat_recent " + recent)?
+    }
+    ensure(gs.all("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'", [])?.length() == 0, name + ": no sqlite_stat1")?
+    for op in ops {
+      let ran : Array[String] = []
+      gs.watch = Some(fn(o : String, sql : String) -> Unit {
+        if o == "sql.all" {
+          ran.push(sql)
+        }
+      })
+      let r = op_history(gs, op.what, "w/a", op.n, op.older)
+      gs.watch = None
+      r?
+      let mut pion_stmt = ""
+      for s in ran {
+        if pion_stmt.length() == 0 && !s.contains("sqlite_master") {
+          pion_stmt = s
+        }
+      }
+      let ts_stmt = if op.same_sql { made_lines(g.made, ["historySql", op.label]) } else { "(not compared)" }
+      ensure(ts_stmt.length() > 0 && pion_stmt.length() > 0, name + " " + op.label + ": captured both SQL statements")?
+      if op.same_sql {
+        ensure_eq_str(spaced(pion_stmt), spaced(ts_stmt), name + " " + op.label + ": identical SQL in TS and Pion")?
+      }
+      let rows = gs.plan(pion_stmt, op.params)?
+      let shown : Array[base_codec::Json] = []
+      for r in rows {
+        shown.push(js(r))
+      }
+      print_line(world, g, jobj([("plan", js(name + ":" + op.label)), ("rows", jarr(shown))]))
+      if op.exact {
+        let got : Array[String] = []
+        for r in rows {
+          got.push(replace_first(r, "COVERING INDEX chat_recent", "INDEX chat_recent"))
+        }
+        ensure_same_list(got, FIRST_FOUND_PLAN, name + ": " + op.label)?
+      } else {
+        ensure_same_list(bad_of(rows), [], name + ": " + op.label + " plan has no scan or temp B-tree: " + strs_json(rows))?
+      }
+      if op.label == "entriesBatch" {
+        let mut correlated = 0
+        for r in rows {
+          if r.contains("CORRELATED SCALAR SUBQUERY") {
+            correlated += 1
+          }
+        }
+        ensure_eq_int(correlated, 3, name + ": entriesBatch evaluates lo/hi once each (3 correlated subqueries, not 5)")?
+      }
+    }
+    gs.close()
+  }
+  Ok(())
+}
+
+fn replace_first(s : String, from : String, to : String) -> String {
+  let at = s.index_of(from)
+  if at < 0 { s } else { s.slice(0, at) + to + s.slice(at + from.length(), s.length()) }
+}
+
+/// The first two literals from `let <name>` on in `file` joined (a statement kept as two joined by `+`), or the first
+/// literal beginning `head` where `name` is empty.
+fn source_sql(world : World, root : String, file : String, name : String, head : String) -> Result[String, String] {
+  let text = match fs_read(world, root + "/" + file) {
+    Ok(t) => t
+    Err(e) => return Err("read " + file + ": " + e)
+  }
+  if name.length() > 0 {
+    let at = text.index_of("let " + name)
+    if at < 0 {
+      return Err(name + " not found in " + file)
+    }
+    let lits = literals(u16_of(text.slice(at, text.length())))
+    if lits.length() < 2 {
+      return Err(name + ": no statement")
+    }
+    return Ok(lits[0].value + lits[1].value)
+  }
+  for l in literals(u16_of(text)) {
+    if l.value.starts_with(head) {
+      return Ok(l.value)
+    }
+  }
+  Err(head + " not found in " + file)
+}
+
+fn t_scoped_marks(g : PerfGate, world : World) -> Result[Unit, String] {
+  let sql = source_sql(world, g.root, "pion/client-core/packages/sync/src/station_shared_row.pion", "shared_mark_points_sql", "")?
+  let gs = gate_session::GateSql::open(":memory:")?
+  let r = scoped_marks(gs, sql)
+  gs.close()
+  r
+}
+
+fn scoped_marks(gs : gate_session::GateSql, sql : String) -> Result[Unit, String] {
+  gs.exec("CREATE TABLE shared_mark (station TEXT, kind TEXT, k TEXT, v TEXT, PRIMARY KEY (station, kind, k)) WITHOUT ROWID")?
+  let plan = gs.plan(sql, [])?
+  ensure_same_list(bad_of(plan), [], "scoped marks' plan")?
+  let mut probes = false
+  for d in plan {
+    if d.contains("SEARCH m USING PRIMARY KEY (station=? AND kind=? AND k=?)") {
+      probes = true
+    }
+  }
+  ensure(probes, strs_json(plan))?
+  let put = fn(st : String, kind : String, k : String, v : String) -> Result[Int, String] {
+    gs.run("INSERT INTO shared_mark VALUES (?, ?, ?, ?)", [js(st), js(kind), js(k), js(v)])
+  }
+  let _ = put("example", "pin", "row-key", "9000")?
+  let _ = put("example", "read", "2", "7")?
+  let _ = put("other", "pin", "row-key", "1234")?
+  let keys = "[[\"pin\",\"row-key\"],[\"read\",\"2\"],[\"hidden\",\"2\"],[\"dismissed\",\"2:12\"]]"
+  let add = fn(from : Int, to : Int) -> Result[Unit, String] {
+    for i in from..<to {
+      let _ = put("example", "read", (100 + i).to_string(), "1")?
+    }
+    Ok(())
+  }
+  add(0, 10)?
+  let small = all_json(gs, sql, [js(keys), js("example")])?
+  add(10, 1000)?
+  ensure_eq_str(small, "[[\"pin\",\"row-key\",\"9000\"],[\"read\",\"2\",\"7\"]]", "scoped marks at 10")?
+  ensure_eq_str(all_json(gs, sql, [js(keys), js("example")])?, small, "scoped marks at 1000")
+}

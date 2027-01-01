@@ -216,6 +216,7 @@ fn sample_cloud_state(ws : String) -> CloudState {
     home_move: None,
     controlled_workspaces: [],
     inbound_controllers: [],
+    desk_workspaces: [],
     agent_limits: None,
     managed: None,
   }
@@ -2565,4 +2566,92 @@ test "a workspace a mode no longer lets the station serve is left as one that le
   let _ = apply_frame(store, body, 101L)
   assert_true(match store.state { Some(st) => st.joined.length() == 0; None => false })
   assert_true(!store.plane_lock_seqs.contains("w2") && !store.moved_offered.contains("w2"))
+}
+
+test "desk_workspaces: parse, persist, fail-closed access validation, revoke, and desk_alert frame" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let base_st = CloudState::{
+    ..sample_cloud_state("ws_mon"),
+    org: Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["ws_mon"] }),
+  }
+  match write_state("/desk", base_st, fs) { Ok(_) => (); Err(e) => panic(e) }
+  let store = CloudStore::open("/desk", fs)
+
+  let frame_raw =
+  "{\"type\":\"state\",\"workspace\":\"ws_mon\",\"workspace_name\":\"Monitor\",\"name\":\"st-mon\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
+  "\"org\":{\"id\":\"org_acme\",\"name\":\"Acme\",\"managed\":true,\"mode\":\"agent\",\"allow_external_xshare\":false,\"workspaces\":[\"ws_mon\"]}," +
+  "\"desk_workspaces\":[" +
+  "{\"workspace\":\"ws_d1\",\"workspace_name\":\"Support\",\"station\":\"st_d1\",\"station_name\":\"desk-1\",\"access\":\"read\"}," +
+  "{\"workspace\":\"ws_d2\",\"workspace_name\":\"VIP Support\",\"station\":\"st_d2\",\"station_name\":\"desk-2\",\"access\":\"operate\"}," +
+  "{\"workspace\":\"ws_bad1\",\"station\":\"st_bad1\",\"access\":\"admin\"}," +
+  "{\"workspace\":\"ws_bad2\",\"station\":\"\",\"access\":\"read\"}," +
+  "{\"workspace\":\"\",\"station\":\"st_bad3\",\"access\":\"operate\"}" +
+  "]}"
+  let frame = match base_codec::json_parse(frame_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let _ = apply_frame(store, frame, 1700000000L)
+
+  let desks = match store.state { Some(s) => authorized_desk_workspaces(s); None => panic("missing state") }
+  assert_true(desks.length() == 2)
+  assert_true(desks[0].workspace == "ws_d1" && desks[0].workspace_name == "Support" && desks[0].station == "st_d1" && desks[0].station_name == "desk-1" && desks[0].access == "read")
+  assert_true(desks[1].workspace == "ws_d2" && desks[1].workspace_name == "VIP Support" && desks[1].station == "st_d2" && desks[1].station_name == "desk-2" && desks[1].access == "operate")
+
+  // Round-trip through cloud.json preserves desk_workspaces.
+  let reloaded = CloudStore::open("/desk", fs)
+  let rdesks = match reloaded.state { Some(s) => authorized_desk_workspaces(s); None => panic("missing reloaded state") }
+  assert_true(rdesks.length() == 2 && rdesks[0].access == "read" && rdesks[1].access == "operate")
+
+  // Raw desk_alert frames (matching Cloud station.ts frame delivery) are accepted only on org-managed agent stations.
+  let alert_frame = match base_codec::json_parse("{\"type\":\"desk_alert\",\"kind\":\"health_down\",\"desk_workspace\":\"ws_d1\",\"station\":\"st_d1\",\"message\":\"unhealthy\"}") { Ok(j) => j; Err(e) => panic(e) }
+  assert_true(apply_frame(reloaded, alert_frame, 1700000005L).desk_alert.is_some())
+  let targeted_frame = match base_codec::json_parse("{\"type\":\"desk_alert\",\"kind\":\"escalation_stale\",\"desk_workspace\":\"ws_d1\",\"station\":\"st_d1\",\"target_chat\":\"s_mon\"}") { Ok(j) => j; Err(e) => panic(e) }
+  match apply_frame(reloaded, targeted_frame, 1700000005L).desk_alert {
+    Some(inner) => assert_true(station_common::json_str_field(inner, "target_chat") == Some("s_mon"))
+    None => panic("expected raw desk_alert frame")
+  }
+  // Mode != agent, unmanaged org, and removed station fail closed for both desk_workspaces and desk_alert.
+  match reloaded.state {
+    Some(s) => {
+      s.org = Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["ws_mon"] })
+      assert_true(authorized_desk_workspaces(s).length() == 0)
+      assert_true(apply_frame(reloaded, alert_frame, 1700000006L).desk_alert.is_none())
+      assert_true(apply_frame(reloaded, targeted_frame, 1700000006L).desk_alert.is_none())
+      s.org = None
+      assert_true(authorized_desk_workspaces(s).length() == 0)
+      assert_true(apply_frame(reloaded, alert_frame, 1700000007L).desk_alert.is_none())
+      s.org = Some(OrgPolicy::{ id: "org_acme", name: "Acme", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["ws_mon"] })
+      s.removed_at = Some(1700000010L)
+      assert_true(authorized_desk_workspaces(s).length() == 0)
+      assert_true(apply_frame(reloaded, alert_frame, 1700000011L).desk_alert.is_none())
+    }
+    None => panic("missing reloaded state")
+  }
+
+  // State frame omitting desk_workspaces clears them (revocation).
+  let revoke_raw =
+  "{\"type\":\"state\",\"workspace\":\"ws_mon\",\"workspace_name\":\"Monitor\",\"name\":\"st-mon\",\"origin\":\"https://app.still.fail\",\"peers\":[]," +
+  "\"org\":{\"id\":\"org_acme\",\"name\":\"Acme\",\"managed\":true,\"mode\":\"agent\",\"allow_external_xshare\":false,\"workspaces\":[\"ws_mon\"]}}"
+  let revoke_frame = match base_codec::json_parse(revoke_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let _ = apply_frame(store, revoke_frame, 1700000020L)
+  match store.state {
+    Some(s) => {
+      assert_true(authorized_desk_workspaces(s).length() == 0)
+      assert_true(s.desk_workspaces.length() == 0)
+    }
+    None => panic("missing state after revoke")
+  }
+
+  // 404 removal clears desk_workspaces immediately.
+  let _ = apply_frame(store, frame, 1700000030L)
+  assert_true(match store.state { Some(s) => authorized_desk_workspaces(s).length() == 2; None => false })
+  let st_key = match StationKey::from_seed(must_hex(test_station_seed)) { Ok(k) => k; Err(e) => panic(e) }
+  let client = PresenceClient::new(store, st_key)
+  let _ = client.on_http_error(404, 1700000031L, 1000L)
+  match store.state {
+    Some(s) => {
+      assert_true(authorized_desk_workspaces(s).length() == 0)
+      assert_true(s.desk_workspaces.length() == 0)
+    }
+    None => panic("missing state after 404")
+  }
 }

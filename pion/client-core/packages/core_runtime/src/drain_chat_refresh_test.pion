@@ -355,3 +355,34 @@ test "runtime: new:<clientKey> subscriptions converge on same IDs 61..63 when pe
   let _ = drain_and_emit(sess)
   dc_must(base_codec::json_stringify(emitted_view(71L)).contains("Late Shared Row"), "new:<clientKey> subscription resolves after pending row removed")
 }
+
+test "runtime: drain refreshes a new: chat's chats list when its first message is queued" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let key = "new:it-list-q"
+  send(h, sess, "{\"id\":80,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"id\":80,\"value\"") == 1, "initial chats emitted: " + emitted_text())
+  match sess.core.local_outbox.ask_new_chat(h.rt, key, base_codec::json_obj([("runtime", base_codec::json_str("codex"))]), 1L, station, dispatch=false) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat: " + e)
+  }
+  let _ = drain_and_emit(sess)
+  fsl_wakes(sess)
+  unsafe { pion_rt_test_emitted_clear() }
+  match sess.core.local_outbox.pending_queue(key, base_codec::json_obj([("idem", base_codec::json_str("m-q1")), ("text", base_codec::json_str("first-msg-list"))]), 2L) {
+    Ok(Some(_)) => ()
+    _ => panic("pending_queue")
+  }
+  let pq_json = "{\"ask\":{\"runtime\":\"codex\"},\"createdAt\":1,\"queue\":[{\"idem\":\"m-q1\",\"text\":\"first-msg-list\",\"state\":\"queued\"}]}"
+  let pq_rows = [base_codec::json_arr([base_codec::json_str(key), base_codec::json_str(station), base_codec::json_str(pq_json)])]
+  h.canned.set(store::sql_pending_by_stations(), pq_rows)
+  h.canned.set(store::sql_pending_unlisted(), pq_rows)
+  let _ = drain_and_emit(sess)
+  fsl_wakes(sess)
+  dc_must(emitted("\"id\":80") >= 1 && emitted(key) >= 1, "chats list refreshed with new: row on pending_queue: " + emitted_text())
+}

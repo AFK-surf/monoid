@@ -130,6 +130,11 @@ fn session_has_up_job_for_archive(
     Err(_) => return true
     _ => ()
   }
+  match session_has_left_jobs_source(db, key) {
+    Ok(true) => return true
+    Err(_) => return true
+    _ => ()
+  }
   if db.has_schema("table", "session_up_job_meta").unwrap_or(false) {
     match readops_chats::session_up_jobs_ready(db, base_codec::json_str(key)) {
       Ok(true) => match db.first("SELECT 1 FROM session_up_job_rows WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
@@ -744,6 +749,7 @@ fn autoarchive_commit_tx(t : sql_db::Db, anchor : String, members : Array[String
   for m in tx_members {
     if !members.contains(m) { return Ok(None) }
     if job_runs::schedules_paused_of(t, m)? > 0 { return Ok(None) }
+    if session_has_left_jobs_source(t, m)? { return Ok(None) }
     let mj = base_codec::json_str(m)
     if t.first("SELECT 1 FROM archive_pin_rows WHERE session = ?1 LIMIT 1", [mj])?.is_some() { return Ok(None) }
     let (quiet_done, quiet_slack) = session_idle_past_cutoffs(t, mj, cutoff, has_cutoff, slack_cutoff)?

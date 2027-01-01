@@ -86,7 +86,7 @@ test "chat_end_state hides dismissed need when that agent is actively working ag
   }
 }
 
-test "chat_end_state says a need let go of; one a card asks says so under its post alone" {
+test "chat_end_state says nothing of what was let go of: the page does, where it can be asked again; a card asked keeps what its agent needs said" {
   let raw = pst_parse(
     #|{"key":"k1","runtime":"claude","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"block","ending":"need_help","need":"Approve deploy","startedAt":1000,"endedAt":2000}}
   )
@@ -94,16 +94,14 @@ test "chat_end_state says a need let go of; one a card asks says so under its po
   let need = op_with(ces_row([raw]), "need", pst_parse(
     #|{"seq":3,"dismissed":true,"message":{"seq":3,"text":"Approve deploy"}}
   ))
-  let out = chat_end_state(ces_view([shown]), need, "en")
-  if out.state_lead != Some("dismissed") || out.state_rest != Some("Approve deploy") {
-    panic("a need let go of must say so: " + base_codec::json_stringify(pct_json(out)))
-  }
   let card = pst_parse(
     #|{"seq":3,"dismissed":true,"options":["Deploy","Wait"],"message":{"seq":3,"text":"Approve deploy"}}
   )
-  let out = chat_end_state(ces_view([shown]), op_with(ces_row([raw]), "decision", card), "en")
-  if out.state_lead.is_some() || out.state_text.is_some() || out.state_rest.is_some() {
-    panic("a card let go of must not say so twice: " + base_codec::json_stringify(pct_json(out)))
+  for row in [need, op_with(ces_row([raw]), "decision", card)] {
+    let out = chat_end_state(ces_view([shown]), row, "en")
+    if out.state_lead.is_some() || out.state_text.is_some() || out.state_rest.is_some() {
+      panic("what was let go of must not say so twice: " + base_codec::json_stringify(pct_json(out)))
+    }
   }
   let asked = pst_parse(
     #|{"seq":3,"options":["Deploy","Wait"],"message":{"seq":3,"text":"Approve deploy"}}

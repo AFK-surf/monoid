@@ -412,8 +412,7 @@ pub fn project_chat_row_of_record(
   // What waits on the viewer, card or need, by its post (`views.ts` `#chatRow` whole's `askSeq`, `forViewer`): its
   // menu's 忽略待处理 (a need has no `decision` to say it); what the viewer let go of from here laid over it first.
   let asked_of = apply_card_overlay(raw, overlay)
-  let me_json = base_codec::json_obj([("id", base_codec::json_str(marks.me)), ("email", base_codec::json_str(marks.me))])
-  let ask_seq = match decision_for_viewer(asked_of, me_json) {
+  let ask_seq = match decision_for_viewer(asked_of, marks.me_json()) {
     Some(d) => match j_opt_int64(d, "seq") { Some(n) => Some(n); None => row_j.ask_seq }
     None => row_j.ask_seq
   }

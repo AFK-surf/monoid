@@ -387,13 +387,20 @@ test "a file card in the chat opens its preview" {
 }
 
 ///|
-test "what waits to be decided and is out of view: a bell over the way to the end; tapped, the first one's post" {
-  let t = chat_tester("chat")
-  t.draw()
+test "what waits to be decided and is out of view: a bell over the way to the end, none for what waits on a colleague; tapped, the first one's post" {
   let shows = fn(t : ui::Tester, label : String) {
     collections::arr_iter(t.semantics()).any(fn(s) { s.role == .Button && s.label == label })
   }
+  let others = chat_tester("chat")
   let bell = sf::t("web-main.chat.asks.go")
+  others.draw()
+  others.drag(195.0, 150.0, 195.0, 750.0)
+  others.drag(195.0, 150.0, 195.0, 750.0)
+  if shows(others, bell) || !shows(others, sf::t("web-main.chat.toLatest")) { panic("a bell for what waits on a colleague") }
+  let t = chat_tester("chat")
+  t.draw()
+  sffixture::fix_asks_viewer()
+  t.draw()
   // both cards in view at the end: no bell
   if !(!shows(t, bell)) { panic("assertion failed at chat_wbtest.mbt:388: expected true") }
   // dragged down (a finger's: no easing to wait for), the cards below what shows

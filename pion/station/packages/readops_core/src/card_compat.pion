@@ -1,0 +1,956 @@
+// Single source of truth for client<->station card capability negotiation (`stillfail-card-types`
+// with legacy `stillfail-build` floor) and outbound conversational card degradation across
+// shared chat rows, thread entries/edits, SSE frames, and external connects.
+import "base_codec"
+import "jscase"
+
+// First build that introduced multi-question decision cards (`type: "questions"`, PR #18605, commit 596478a0db).
+// Verified via `git rev-list --count 596478a0db` == 19892.
+pub let QUESTIONS_CARD_FIRST_BUILD : Int64 = 19892L
+
+let CARD_QUOTE_AUTO_MAX : Int = 240
+
+/// Supported conversational card capabilities negotiated by a client.
+/// System cards (`login`, `vault`, `vaultAsk`, `passwordAsk`, `signinAsk`, `phoneAsk`,
+/// `rigAsk`, `pluginAsk`, `enrollAsk`, `folderOrganizeAsk`) are never degraded by `CardCompat`.
+#derive(Eq)
+pub struct CardCompat {
+  pub supports_options : Bool
+  pub supports_questions : Bool
+  pub supports_text : Bool
+  pub lang : String
+}
+
+/// Localized labels used when formatting conversational cards into Markdown fallback text.
+pub struct CardFallbackWords {
+  pub single : String
+  pub multiple : String
+  pub optional : String
+  pub allow_text : String
+  pub recommended : String
+  pub reply_hint : String
+}
+
+pub fn CardCompat::full(lang~ : String = "en") -> CardCompat {
+  CardCompat::{ supports_options: true, supports_questions: true, supports_text: true, lang }
+}
+
+pub fn CardCompat::is_full(self : CardCompat) -> Bool {
+  self.supports_options && self.supports_questions && self.supports_text
+}
+
+/// Stable cache/ETag scope suffix; empty for full-capability clients so existing tags stay unchanged.
+pub fn CardCompat::scope_key(self : CardCompat) -> String {
+  if self.is_full() { return "" }
+  "c:" +
+  (if self.supports_options { "1" } else { "0" }) +
+  (if self.supports_questions { "1" } else { "0" }) +
+  (if self.supports_text { "1" } else { "0" }) +
+  ":" + self.lang
+}
+
+pub fn CardCompat::to_json(self : CardCompat) -> base_codec::Json {
+  base_codec::json_obj([
+    ("options", base_codec::json_bool(self.supports_options)),
+    ("questions", base_codec::json_bool(self.supports_questions)),
+    ("text", base_codec::json_bool(self.supports_text)),
+    ("lang", base_codec::json_str(self.lang)),
+  ])
+}
+
+pub fn CardCompat::from_json(v : base_codec::Json, default_lang~ : String = "en") -> CardCompat {
+  match v {
+    base_codec::Json::Obj(_) => {
+      let opts = match json_val(v, "options") { Some(base_codec::Json::Bool(b)) => b; _ => true }
+      let qs = match json_val(v, "questions") { Some(base_codec::Json::Bool(b)) => b; _ => true }
+      let txt = match json_val(v, "text") { Some(base_codec::Json::Bool(b)) => b; _ => true }
+      let lang = match json_val(v, "lang") { Some(base_codec::Json::Str(s)) if s != "" => s; _ => default_lang }
+      CardCompat::{ supports_options: opts, supports_questions: qs, supports_text: txt, lang }
+    }
+    _ => CardCompat::full(lang=default_lang)
+  }
+}
+
+pub fn card_compat_from_args(args : base_codec::Json, default_lang~ : String = "en") -> CardCompat {
+  match json_val(args, "cardCompat") {
+    Some(v) => CardCompat::from_json(v, default_lang=default_lang)
+    None => CardCompat::full(lang=default_lang)
+  }
+}
+
+fn cc_ascii_lower(s : String) -> String {
+  jscase::lower(s)
+}
+
+fn cc_header_ci(headers : base_codec::Json, name : String) -> Option[String] {
+  match headers {
+    base_codec::Json::Obj(fs) => {
+      let want = cc_ascii_lower(name)
+      for f in fs {
+        if cc_ascii_lower(f.0) == want {
+          match f.1 {
+            base_codec::Json::Str(s) => return Some(s)
+            _ => return None
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn cc_all_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn cc_parse_build_number(raw : String) -> Option[Int64] {
+  let s = raw.trim()
+  if s == "" { return None }
+  let parts = s.split(".")
+  let digits = if parts.length() == 1 {
+    parts[0]
+  } else if parts.length() == 3 && parts[0] == "0" && cc_all_digits(parts[1]) {
+    parts[2]
+  } else {
+    return None
+  }
+  if !cc_all_digits(digits) { return None }
+  if digits.length() > 18 { return Some(9223372036854775807L) }
+  let mut acc = 0L
+  for i in 0..<digits.length() {
+    let d = digits.code_unit_at(i) - 48
+    acc = acc * 10L + d.to_int64()
+  }
+  Some(acc)
+}
+
+/// Parses `CardCompat` from request headers.
+/// - Non-empty `stillfail-card-types` explicitly declares supported conversational types.
+/// - Otherwise falls back to `stillfail-build`: counted releases `< QUESTIONS_CARD_FIRST_BUILD`
+///   (e.g. `0.1.19868`) support `options` and `text`, not `questions`.
+pub fn card_compat_from_headers(headers : base_codec::Json, lang : String) -> CardCompat {
+  match cc_header_ci(headers, "stillfail-card-types") {
+    Some(raw) if raw.trim() != "" => {
+      let mut has_options = false
+      let mut has_questions = false
+      let mut has_text = false
+      for part in raw.split(",") {
+        let k = cc_ascii_lower(part.trim())
+        if k == "options" { has_options = true }
+        if k == "questions" { has_questions = true }
+        if k == "text" { has_text = true }
+      }
+      CardCompat::{ supports_options: has_options, supports_questions: has_questions, supports_text: has_text, lang }
+    }
+    _ => match cc_header_ci(headers, "stillfail-build") {
+      Some(b_raw) => match cc_parse_build_number(b_raw) {
+        Some(b) if b >= 1000L && b < QUESTIONS_CARD_FIRST_BUILD =>
+        CardCompat::{ supports_options: true, supports_questions: false, supports_text: true, lang }
+        _ => CardCompat::full(lang=lang)
+      }
+      None => CardCompat::full(lang=lang)
+    }
+  }
+}
+
+/// Localized labels matching `client/i18n/catalog/*/station.json` `station.questions.*`.
+pub fn card_fallback_words(lang : String) -> CardFallbackWords {
+  match lang {
+    "zh" => CardFallbackWords::{
+      single: "单选",
+      multiple: "多选",
+      optional: "可跳过",
+      allow_text: "可补充说明",
+      recommended: "推荐",
+      reply_hint: "请在同一条消息中按题号回复您的选择（例如：1. 选项A / 2. 选项B、选项C）。",
+    }
+    "zh-TW" => CardFallbackWords::{
+      single: "單選",
+      multiple: "多選",
+      optional: "可略過",
+      allow_text: "可補充說明",
+      recommended: "推薦",
+      reply_hint: "請在同一則訊息中按題號回覆您的選擇（例如：1. 選項A / 2. 選項B、選項C）。",
+    }
+    "ja" => CardFallbackWords::{
+      single: "単一選択",
+      multiple: "複数選択",
+      optional: "任意",
+      allow_text: "メモ可",
+      recommended: "推奨",
+      reply_hint: "1件のメッセージに番号付きでまとめて返信してください（例：1. 選択肢A / 2. 選択肢B、選択肢C）。",
+    }
+    "ko" => CardFallbackWords::{
+      single: "단일 선택",
+      multiple: "복수 선택",
+      optional: "선택",
+      allow_text: "메모 가능",
+      recommended: "추천",
+      reply_hint: "한 메시지에 번호별로 답변을 적어 회신해 주세요 (예: 1. 선택A / 2. 선택B, 선택C).",
+    }
+    _ => CardFallbackWords::{
+      single: "single choice",
+      multiple: "multiple choice",
+      optional: "optional",
+      allow_text: "note allowed",
+      recommended: "recommended",
+      reply_hint: "Reply in one message with numbered answers (e.g. 1. Option A / 2. Option B, Option C).",
+    }
+  }
+}
+
+fn cc_str(v : base_codec::Json, k : String) -> String {
+  match json_val(v, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn cc_is_obj(v : base_codec::Json) -> Bool {
+  v is base_codec::Json::Obj(_)
+}
+
+fn cc_with_key(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for f in fs {
+        if f.0 == k {
+          out.push((k, x))
+          replaced = true
+        } else {
+          out.push(f)
+        }
+      }
+      if !replaced { out.push((k, x)) }
+      base_codec::json_obj(out)
+    }
+    _ => v
+  }
+}
+
+fn cc_without_key(v : base_codec::Json, k : String) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 != k { out.push(f) }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => v
+  }
+}
+
+fn cc_is_system_card(card : base_codec::Json) -> Bool {
+  if !cc_is_obj(card) { return false }
+  if cc_str(card, "type") == "login" { return true }
+  // Match readops_core/src/cards.pion `system_card_sql` object fields.
+  for k in ["vault", "adb", "rig", "signin", "password", "plugin", "enroll", "folderOrganize"] {
+    match json_val(card, k) {
+      Some(base_codec::Json::Obj(_)) => return true
+      _ => ()
+    }
+  }
+  for k in ["vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"] {
+    match json_val(card, k) {
+      Some(base_codec::Json::Null) | None => ()
+      _ => return true
+    }
+  }
+  false
+}
+
+pub fn CardCompat::needs_degrade(self : CardCompat, card : base_codec::Json) -> Bool {
+  if self.is_full() || !cc_is_obj(card) || cc_is_system_card(card) {
+    return false
+  }
+  match cc_str(card, "type") {
+    "questions" => !self.supports_questions
+    "options" => !self.supports_options
+    "text" => !self.supports_text
+    _ => false
+  }
+}
+
+fn cc_md_fence_open(line : String) -> Option[(Int, Int)] {
+  let mut i = 0
+  let n = line.length()
+  while i < 3 && i < n && line.code_unit_at(i) == 32 { i = i + 1 }
+  if i >= n { return None }
+  let c = line.code_unit_at(i)
+  if c != 96 && c != 126 { return None }
+  let mut len = 0
+  while i + len < n && line.code_unit_at(i + len) == c { len = len + 1 }
+  if len < 3 { return None }
+  if c == 96 && line.slice(i + len, n).contains("`") { return None }
+  Some((c, len))
+}
+
+fn cc_md_fence_close(line : String, c : Int, open_len : Int) -> Bool {
+  let mut i = 0
+  let n = line.length()
+  while i < 3 && i < n && line.code_unit_at(i) == 32 { i = i + 1 }
+  let mut len = 0
+  while i + len < n && line.code_unit_at(i + len) == c { len = len + 1 }
+  if len < open_len { return false }
+  let mut j = i + len
+  while j < n {
+    let b = line.code_unit_at(j)
+    if b != 32 && b != 9 && b != 13 { return false }
+    j = j + 1
+  }
+  true
+}
+
+fn cc_md_is_ascii_punct(c : Int) -> Bool {
+  (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+fn cc_md_unescape_dest(s : String) -> String {
+  if !s.contains("\\") { return s }
+  let out = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    if s.code_unit_at(i) == 92 && i + 1 < n && cc_md_is_ascii_punct(s.code_unit_at(i + 1)) {
+      out.write_string(s.slice(i + 1, i + 2))
+      i = i + 2
+    } else {
+      out.write_string(s.slice(i, i + 1))
+      i = i + 1
+    }
+  }
+  out.to_string()
+}
+
+fn cc_md_has_external_scheme(u : String) -> Bool {
+  let n = u.length()
+  if n == 0 { return false }
+  let c0 = u.code_unit_at(0)
+  if !((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) { return false }
+  let mut i = 1
+  while i < n {
+    let c = u.code_unit_at(i)
+    if c == 58 { return true }
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46
+    if !ok { return false }
+    i = i + 1
+  }
+  false
+}
+
+fn cc_md_scan_image_at(s : String, i : Int) -> Option[(String, String, Int)] {
+  let n = s.length()
+  if i + 1 >= n || s.code_unit_at(i) != 33 || s.code_unit_at(i + 1) != 91 { return None }
+  let rest = s.slice(i + 2, n)
+  let close_br = rest.index_of("](")
+  if close_br < 0 { return None }
+  let raw_alt = rest.slice(0, close_br)
+  if raw_alt.contains("\n") || raw_alt.contains("![") { return None }
+  let mut j = i + 2 + close_br + 2
+  while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) { j = j + 1 }
+  if j >= n || s.code_unit_at(j) == 10 { return None }
+  let mut raw_dest = ""
+  if s.code_unit_at(j) == 60 {
+    let start_d = j + 1
+    j = start_d
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 10 { return None }
+      if c == 92 {
+        if j + 1 < n && s.code_unit_at(j + 1) != 10 { j = j + 2; continue }
+        return None
+      }
+      if c == 60 { return None }
+      if c == 62 { break }
+      j = j + 1
+    }
+    if j >= n || s.code_unit_at(j) != 62 { return None }
+    raw_dest = s.slice(start_d, j)
+    j = j + 1
+  } else {
+    let start_d = j
+    let mut depth = 0
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 10 { return None }
+      if c == 32 || c == 9 { break }
+      if c == 92 {
+        if j + 1 < n && s.code_unit_at(j + 1) != 10 { j = j + 2; continue }
+        break
+      }
+      if c == 40 { depth = depth + 1 } else if c == 41 {
+        if depth == 0 { break }
+        depth = depth - 1
+      }
+      j = j + 1
+    }
+    if depth != 0 { return None }
+    raw_dest = s.slice(start_d, j)
+  }
+  while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) { j = j + 1 }
+  if j < n {
+    let tc = s.code_unit_at(j)
+    if tc == 34 || tc == 39 || tc == 40 {
+      let closer = if tc == 40 { 41 } else { tc }
+      j = j + 1
+      while j < n {
+        let c = s.code_unit_at(j)
+        if c == 10 { return None }
+        if c == 92 {
+          if j + 1 < n && s.code_unit_at(j + 1) != 10 { j = j + 2; continue }
+          return None
+        }
+        if c == closer { break }
+        j = j + 1
+      }
+      if j >= n || s.code_unit_at(j) != closer { return None }
+      j = j + 1
+      while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) { j = j + 1 }
+    }
+  }
+  if j >= n || s.code_unit_at(j) != 41 { return None }
+  Some((raw_alt, raw_dest, j + 1))
+}
+
+pub fn clean_external_md_images(s : String) -> String {
+  if !s.contains("![") { return s }
+  let out = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  let mut open_fence : Option[(Int, Int)] = None
+  let mut line_start = true
+  while i < n {
+    if line_start {
+      let mut eol = i
+      while eol < n && s.code_unit_at(eol) != 10 { eol = eol + 1 }
+      let line = s.slice(i, eol)
+      match open_fence {
+        Some((fc, flen)) => {
+          if cc_md_fence_close(line, fc, flen) { open_fence = None }
+          out.write_string(line)
+          if eol < n { out.write_string("\n"); i = eol + 1 } else { i = eol }
+          line_start = true
+          continue
+        }
+        None => match cc_md_fence_open(line) {
+          Some(f) => {
+            open_fence = Some(f)
+            out.write_string(line)
+            if eol < n { out.write_string("\n"); i = eol + 1 } else { i = eol }
+            line_start = true
+            continue
+          }
+          None => ()
+        }
+      }
+      line_start = false
+    }
+    let b = s.code_unit_at(i)
+    if b == 10 {
+      out.write_string("\n")
+      line_start = true
+      i = i + 1
+      continue
+    }
+    if b == 96 {
+      let mut ticks = 0
+      while i + ticks < n && s.code_unit_at(i + ticks) == 96 { ticks = ticks + 1 }
+      let marker = s.slice(i, i + ticks)
+      let after = s.slice(i + ticks, n)
+      let end = after.index_of(marker)
+      if end >= 0 {
+        let span = s.slice(i, i + ticks + end + ticks)
+        out.write_string(span)
+        line_start = span.ends_with("\n")
+        i = i + ticks + end + ticks
+        continue
+      } else {
+        out.write_string(marker)
+        i = i + ticks
+        continue
+      }
+    }
+    match cc_md_scan_image_at(s, i) {
+      Some((raw_alt, raw_target, end_idx)) => {
+        let alt = raw_alt.trim()
+        let mut target = cc_md_unescape_dest(raw_target).trim()
+        let label = if alt != "" {
+          alt
+        } else if target.starts_with("//") || (cc_md_has_external_scheme(target) && !target.starts_with("file://")) {
+          target
+        } else {
+          if target.starts_with("file://") { target = target.slice(7, target.length()) }
+          let q = target.index_of("?")
+          if q >= 0 { target = target.slice(0, q) }
+          let h = target.index_of("#")
+          if h >= 0 { target = target.slice(0, h) }
+          let mut slash = -1
+          for k in 0..<target.length() {
+            if target.code_unit_at(k) == 47 { slash = k }
+          }
+          target.slice(slash + 1, target.length())
+        }
+        if label != "" { out.write_string("[" + label + "]") }
+        i = end_idx
+        continue
+      }
+      None => ()
+    }
+    out.write_string(s.slice(i, i + 1))
+    i = i + 1
+  }
+  out.to_string()
+}
+
+fn cc_truncate_utf8_chars(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 { return "" }
+  let bytes = s.to_bytes()
+  let n = bytes.length()
+  let mut i = 0
+  let mut count = 0
+  while i < n && count < max_chars {
+    let b = bytes[i].to_int() & 0xFF
+    let step = if b < 0x80 { 1 } else if (b & 0xE0) == 0xC0 { 2 } else if (b & 0xF0) == 0xE0 { 3 } else { 4 }
+    if i + step > n { break }
+    i = i + step
+    count = count + 1
+  }
+  if i >= n { s } else { s.slice(0, i) + "…" }
+}
+
+fn cc_normalize_quote_excerpt(text : String) -> String {
+  let clean = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+  let parts : Array[String] = []
+  for line in clean.split("\n") {
+    for tok in line.split(" ") {
+      let t = tok.trim()
+      if t != "" { parts.push(t) }
+    }
+  }
+  parts.join(" ")
+}
+
+fn cc_format_quote_line(q : base_codec::Json) -> String {
+  let author = cc_str(q, "author").trim()
+  let text = cc_str(q, "text").trim()
+  if text == "" { return "" }
+  let clean_lines : Array[String] = []
+  for l in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+    let t = l.trim()
+    if t != "" { clean_lines.push(t) }
+  }
+  let excerpt = cc_truncate_utf8_chars(clean_lines.join(" / "), CARD_QUOTE_AUTO_MAX)
+  if excerpt == "" { return "" }
+  if author != "" { "> " + author + ": " + excerpt } else { "> " + excerpt }
+}
+
+fn cc_quote_dedup_key(q : base_codec::Json) -> Option[String] {
+  let qts = cc_str(q, "ts").trim()
+  if qts == "" { return None }
+  Some(qts + "\u{1}" + cc_normalize_quote_excerpt(cc_str(q, "text")))
+}
+
+fn cc_quotes_raw_contains(quotes_raw : Option[String], target : base_codec::Json) -> Bool {
+  let want = match cc_quote_dedup_key(target) { Some(k) => k; None => return false }
+  let raw = match quotes_raw { Some(s) => s; None => return false }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+      for q in xs {
+        if cc_quote_dedup_key(q) == Some(want) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn cc_card_quote_line(card : base_codec::Json, quotes_raw : Option[String]) -> String {
+  let q = json_val_or_null(card, "quote")
+  if !cc_is_obj(q) { return "" }
+  if cc_quotes_raw_contains(quotes_raw, q) { return "" }
+  cc_format_quote_line(q)
+}
+
+fn cc_push_card_header_lines(
+  card : base_codec::Json,
+  quotes_raw : Option[String],
+  keep_images : Bool,
+  lines : Array[String],
+  seen_quotes : Map[String, Bool],
+) -> Bool {
+  let title = cc_str(card, "title").trim()
+  let raw_ctx = cc_str(card, "context").trim()
+  let ctx = if keep_images { raw_ctx } else { clean_external_md_images(raw_ctx) }
+  let quote_line = cc_card_quote_line(card, quotes_raw)
+  let q_obj = json_val_or_null(card, "quote")
+  if cc_str(q_obj, "text").trim() != "" {
+    if let Some(dk) = cc_quote_dedup_key(q_obj) { seen_quotes.set(dk, true) }
+  }
+  if title != "" { lines.push("**" + title + "**") }
+  if ctx != "" { lines.push(ctx) }
+  if quote_line != "" { lines.push(quote_line) }
+  title != "" || ctx != "" || quote_line != ""
+}
+
+/// Formats a `type: "questions"` card into localized numbered Markdown text.
+/// - `keep_images=false`: replaces Markdown images with `[alt]` labels (external connects).
+/// - `keep_images=true`: preserves `![alt](file.png)` for native clients.
+/// - `include_reply_hint=false`: omits trailing reply-hint line when an interactive `text` card
+///   carries the hint in its `placeholder`.
+pub fn format_questions_card_fallback(
+  card : base_codec::Json,
+  quotes_raw : Option[String],
+  words : CardFallbackWords,
+  keep_images~ : Bool = false,
+  include_reply_hint~ : Bool = true,
+) -> Option[String] {
+  if cc_str(card, "type") != "questions" { return None }
+  let qs = match json_val(card, "questions") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => xs
+    _ => return None
+  }
+  let lines : Array[String] = []
+  let seen_quotes : Map[String, Bool] = Map::new()
+  if cc_push_card_header_lines(card, quotes_raw, keep_images, lines, seen_quotes) {
+    lines.push("")
+  }
+  for qi in 0..<qs.length() {
+    let q = qs[qi]
+    let q_text = cc_str(q, "question").trim()
+    let is_multi = json_val(q, "multiple") is Some(base_codec::Json::Bool(true))
+    let is_opt = json_val(q, "optional") is Some(base_codec::Json::Bool(true))
+    let allow_text = json_val(q, "allowText") is Some(base_codec::Json::Bool(true))
+    let tags : Array[String] = [if is_multi { words.multiple } else { words.single }]
+    if is_opt { tags.push(words.optional) }
+    if allow_text { tags.push(words.allow_text) }
+    lines.push((qi + 1).to_string() + ". " + q_text + " (" + tags.join(" · ") + ")")
+    let raw_q_ctx = cc_str(q, "context").trim()
+    let q_ctx = if keep_images { raw_q_ctx } else { clean_external_md_images(raw_q_ctx) }
+    if q_ctx != "" {
+      let mut q_fence : Option[(Int, Int)] = None
+      for cl in q_ctx.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        match q_fence {
+          Some((fc, flen)) => {
+            if cc_md_fence_close(cl, fc, flen) { q_fence = None }
+            lines.push("   " + cl)
+            continue
+          }
+          None => match cc_md_fence_open(cl) {
+            Some(f) => {
+              q_fence = Some(f)
+              lines.push("   " + cl)
+              continue
+            }
+            None => ()
+          }
+        }
+        if cl.trim() != "" { lines.push("   " + cl) }
+      }
+    }
+    let q_quote = json_val_or_null(q, "quote")
+    if cc_is_obj(q_quote) {
+      let dk = cc_quote_dedup_key(q_quote)
+      let dup = match dk {
+        Some(key) => seen_quotes.contains(key) || cc_quotes_raw_contains(quotes_raw, q_quote)
+        None => false
+      }
+      if !dup {
+        let q_line = cc_format_quote_line(q_quote)
+        if q_line != "" {
+          lines.push("   " + q_line)
+          if let Some(key) = dk { seen_quotes.set(key, true) }
+        }
+      }
+    }
+    let opts = match json_val(q, "options") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    let ordered : Array[base_codec::Json] = []
+    if is_multi {
+      for o in opts { ordered.push(o) }
+    } else {
+      for o in opts { if !(json_val(o, "recommended") is Some(base_codec::Json::Bool(true))) { ordered.push(o) } }
+      for o in opts { if json_val(o, "recommended") is Some(base_codec::Json::Bool(true)) { ordered.push(o) } }
+    }
+    for o in ordered {
+      let label = cc_str(o, "label").trim()
+      let detail = cc_str(o, "detail").trim()
+      let rec = if json_val(o, "recommended") is Some(base_codec::Json::Bool(true)) { " (" + words.recommended + ")" } else { "" }
+      let suffix = if detail != "" { " — " + detail } else { "" }
+      lines.push("   - " + label + rec + suffix)
+    }
+  }
+  if include_reply_hint {
+    lines.push("")
+    lines.push(words.reply_hint)
+  }
+  Some(lines.join("\n"))
+}
+
+/// Formats a `type: "options"` card into Markdown text when a client does not advertise `options`.
+pub fn format_options_card_fallback(
+  card : base_codec::Json,
+  quotes_raw : Option[String],
+  words : CardFallbackWords,
+  keep_images~ : Bool = false,
+  include_reply_hint~ : Bool = true,
+) -> Option[String] {
+  if cc_str(card, "type") != "options" { return None }
+  let opts = match json_val(card, "options") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => xs
+    _ => return None
+  }
+  let lines : Array[String] = []
+  let seen_quotes : Map[String, Bool] = Map::new()
+  if cc_push_card_header_lines(card, quotes_raw, keep_images, lines, seen_quotes) {
+    lines.push("")
+  }
+  let is_multi = json_val(card, "multiple") is Some(base_codec::Json::Bool(true))
+  let ordered : Array[base_codec::Json] = []
+  if is_multi {
+    for o in opts { ordered.push(o) }
+  } else {
+    for o in opts { if !(json_val(o, "recommended") is Some(base_codec::Json::Bool(true))) { ordered.push(o) } }
+    for o in opts { if json_val(o, "recommended") is Some(base_codec::Json::Bool(true)) { ordered.push(o) } }
+  }
+  for o in ordered {
+    let label = cc_str(o, "label").trim()
+    let detail = cc_str(o, "detail").trim()
+    let rec = if json_val(o, "recommended") is Some(base_codec::Json::Bool(true)) { " (" + words.recommended + ")" } else { "" }
+    let suffix = if detail != "" { " — " + detail } else { "" }
+    lines.push("- " + label + rec + suffix)
+  }
+  if include_reply_hint {
+    lines.push("")
+    lines.push(words.reply_hint)
+  }
+  Some(lines.join("\n"))
+}
+
+/// Formats a `type: "text"` card's header (`title`/`context`/`quote`) when a client does not advertise `text`.
+pub fn format_text_card_fallback(
+  card : base_codec::Json,
+  quotes_raw : Option[String],
+  keep_images~ : Bool = false,
+) -> Option[String] {
+  if cc_str(card, "type") != "text" { return None }
+  let lines : Array[String] = []
+  let seen_quotes : Map[String, Bool] = Map::new()
+  let has_hdr = cc_push_card_header_lines(card, quotes_raw, keep_images, lines, seen_quotes)
+  if !has_hdr { return None }
+  Some(lines.join("\n"))
+}
+
+pub fn format_card_fallback(
+  card : base_codec::Json,
+  quotes_raw : Option[String],
+  words : CardFallbackWords,
+  keep_images~ : Bool = false,
+  include_reply_hint~ : Bool = true,
+) -> Option[String] {
+  match cc_str(card, "type") {
+    "questions" => format_questions_card_fallback(card, quotes_raw, words, keep_images=keep_images, include_reply_hint=include_reply_hint)
+    "options" => format_options_card_fallback(card, quotes_raw, words, keep_images=keep_images, include_reply_hint=include_reply_hint)
+    "text" => format_text_card_fallback(card, quotes_raw, keep_images=keep_images)
+    _ => None
+  }
+}
+
+fn cc_append_fallback(orig_text : String, block : String) -> String {
+  if block == "" { return orig_text }
+  if orig_text.contains(block) { return orig_text }
+  if orig_text.trim() == "" { block } else { orig_text + "\n\n" + block }
+}
+
+fn cc_degraded_text_card(card : base_codec::Json, words : CardFallbackWords) -> base_codec::Json {
+  let card_fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("text")),
+    ("placeholder", base_codec::json_str(words.reply_hint)),
+  ]
+  match json_val(card, "assignee") {
+    Some(a) if !(a is base_codec::Json::Null) => card_fields.push(("assignee", a))
+    _ => ()
+  }
+  match json_val(card, "assigneeText") {
+    Some(at) if !(at is base_codec::Json::Null) => card_fields.push(("assigneeText", at))
+    _ => ()
+  }
+  base_codec::json_obj(card_fields)
+}
+
+fn cc_entry_seq(item : base_codec::Json) -> Option[Int64] {
+  let raw = match json_val(item, "seq") {
+    Some(v) => v
+    None => match json_val(item, "n") { Some(v) => v; None => return None }
+  }
+  match raw {
+    base_codec::Json::Num(n, _) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn cc_entry_target(item : base_codec::Json) -> Option[Int64] {
+  match json_val(item, "target") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+/// Projects a single thread entry's card for `compat` (outbound-only, strictly idempotent).
+pub fn project_entry_card(
+  item : base_codec::Json,
+  compat : CardCompat,
+  words_opt~ : Option[CardFallbackWords] = None,
+) -> base_codec::Json {
+  if compat.is_full() || !cc_is_obj(item) { return item }
+  let card = json_val_or_null(item, "card")
+  if !compat.needs_degrade(card) { return item }
+  let words = match words_opt { Some(w) => w; None => card_fallback_words(compat.lang) }
+  let quotes_raw = match json_val(item, "quotes") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => Some(base_codec::json_stringify(base_codec::json_arr(xs)))
+    _ => None
+  }
+  let include_reply_hint = !compat.supports_text
+  let mut out = item
+  if let Some(block) = format_card_fallback(card, quotes_raw, words, keep_images=true, include_reply_hint=include_reply_hint) {
+    out = cc_with_key(out, "text", base_codec::json_str(cc_append_fallback(cc_str(item, "text"), block)))
+  }
+  if compat.supports_text {
+    cc_with_key(out, "card", cc_degraded_text_card(card, words))
+  } else {
+    cc_without_key(out, "card")
+  }
+}
+
+/// Projects an array of thread entries for `compat`, including `kind: "edit"` entries that replace
+/// text on a degraded card target (using same-page targets plus optional `target_cards` for cross-page edits).
+pub fn project_entries_cards(
+  items : Array[base_codec::Json],
+  compat : CardCompat,
+  target_cards~ : Map[Int64, base_codec::Json] = Map::new(),
+  words_opt~ : Option[CardFallbackWords] = None,
+) -> Array[base_codec::Json] {
+  if compat.is_full() { return items }
+  let words = match words_opt { Some(w) => w; None => card_fallback_words(compat.lang) }
+  let cards_by_seq : Map[Int64, base_codec::Json] = Map::new()
+  for k in target_cards.keys() {
+    if let Some(c) = target_cards.get(k) {
+      if compat.needs_degrade(c) { cards_by_seq.set(k, c) }
+    }
+  }
+  for item in items {
+    if !cc_is_obj(item) || cc_str(item, "kind") == "edit" { continue }
+    let card = json_val_or_null(item, "card")
+    if compat.needs_degrade(card) {
+      if let Some(seq) = cc_entry_seq(item) { cards_by_seq.set(seq, card) }
+    }
+  }
+  let include_reply_hint = !compat.supports_text
+  let out : Array[base_codec::Json] = Array::with_capacity(items.length())
+  for item in items {
+    if cc_is_obj(item) && cc_str(item, "kind") == "edit" && !cc_is_obj(json_val_or_null(item, "card")) {
+      if let Some(base_codec::Json::Str(orig_text)) = json_val(item, "text") {
+        if let Some(t) = cc_entry_target(item) {
+          if let Some(orig_card) = cards_by_seq.get(t) {
+            let quotes_raw = match json_val(item, "quotes") {
+              Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => Some(base_codec::json_stringify(base_codec::json_arr(xs)))
+              _ => None
+            }
+            if let Some(block) = format_card_fallback(orig_card, quotes_raw, words, keep_images=true, include_reply_hint=include_reply_hint) {
+              out.push(cc_with_key(item, "text", base_codec::json_str(cc_append_fallback(orig_text, block))))
+              continue
+            }
+          }
+        }
+      }
+    }
+    out.push(project_entry_card(item, compat, words_opt=Some(words)))
+  }
+  out
+}
+
+fn cc_project_shared_ask(
+  ask : base_codec::Json,
+  orig_card : base_codec::Json,
+  new_card : base_codec::Json,
+  block_opt : Option[String],
+) -> base_codec::Json {
+  if !cc_is_obj(ask) { return ask }
+  let mut out = ask
+  if cc_is_obj(json_val_or_null(out, "card")) {
+    out = cc_with_key(out, "card", new_card)
+  }
+  let msg = json_val_or_null(out, "message")
+  if cc_is_obj(msg) {
+    let mut next_msg = msg
+    if let Some(block) = block_opt {
+      next_msg = cc_with_key(next_msg, "text", base_codec::json_str(cc_append_fallback(cc_str(msg, "text"), block)))
+    }
+    if cc_is_obj(json_val_or_null(msg, "card")) && cc_str(json_val_or_null(msg, "card"), "type") == cc_str(orig_card, "type") {
+      next_msg = cc_with_key(next_msg, "card", new_card)
+    }
+    out = cc_with_key(out, "message", next_msg)
+  }
+  out
+}
+
+/// Projects a single shared chat row's `card` (and matching `decision`) for `compat`.
+/// Must run BEFORE `shared_slim_list` so slimming and digest calculation see the projected row.
+pub fn project_shared_row_cards(
+  row : base_codec::Json,
+  compat : CardCompat,
+  words_opt~ : Option[CardFallbackWords] = None,
+) -> base_codec::Json {
+  if compat.is_full() || !cc_is_obj(row) { return row }
+  let card_wrap = json_val_or_null(row, "card")
+  if !cc_is_obj(card_wrap) { return row }
+  let inner_card = json_val_or_null(card_wrap, "card")
+  if !compat.needs_degrade(inner_card) { return row }
+  let words = match words_opt { Some(w) => w; None => card_fallback_words(compat.lang) }
+  let dec_wrap = json_val_or_null(row, "decision")
+  let same_dec = cc_is_obj(dec_wrap) && same_ask(row, dec_wrap)
+  if !compat.supports_text {
+    let mut out = cc_without_key(row, "card")
+    if same_dec { out = cc_without_key(out, "decision") }
+    return out
+  }
+  let block_opt = format_card_fallback(inner_card, None, words, keep_images=true, include_reply_hint=false)
+  let new_card = cc_degraded_text_card(inner_card, words)
+  let mut out = cc_with_key(row, "card", cc_project_shared_ask(card_wrap, inner_card, new_card, block_opt))
+  if same_dec {
+    out = cc_with_key(out, "decision", cc_project_shared_ask(dec_wrap, inner_card, new_card, block_opt))
+  }
+  out
+}
+
+/// Projects a list of shared chat rows (`[...]`) or a wrapper object (`{"rows": [...]}`) for `compat`.
+pub fn project_shared_list_cards(
+  value : base_codec::Json,
+  compat : CardCompat,
+  words_opt~ : Option[CardFallbackWords] = None,
+) -> base_codec::Json {
+  if compat.is_full() { return value }
+  match value {
+    base_codec::Json::Arr(rows) => {
+      let out : Array[base_codec::Json] = Array::with_capacity(rows.length())
+      for row in rows { out.push(project_shared_row_cards(row, compat, words_opt=words_opt)) }
+      base_codec::json_arr(out)
+    }
+    base_codec::Json::Obj(_) => match json_val(value, "rows") {
+      Some(base_codec::Json::Arr(rows)) => {
+        let out : Array[base_codec::Json] = Array::with_capacity(rows.length())
+        for row in rows { out.push(project_shared_row_cards(row, compat, words_opt=words_opt)) }
+        cc_with_key(value, "rows", base_codec::json_arr(out))
+      }
+      _ => value
+    }
+    _ => value
+  }
+}

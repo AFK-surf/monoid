@@ -437,7 +437,9 @@ test "zstd-budget: real .zst pre-limits decompression at exact fit, +1B, cross-f
   let st_cf = builders_search::HistoriesStepper::new(dir, "/", ["needle"], asker, 8, 0, host_shim::now_ms(), max_collect_bytes=cf_cap)
   p3a_assert_truncated_group(p3a_run_hist_step(st_cf, db, client, finder), "hist_step_prod cross-file 1B")
   debug_assert(st_cf.reread_truncated(), "hist_step_prod cross-file reread_truncated")
-  debug_assert(st_cf.stats().collect_bytes == cf_cap, "hist_step_prod cross-file collect_bytes == cf_cap, got " + st_cf.stats().collect_bytes.to_string())
+  let plain_n = match_line.length().to_int64()
+  debug_assert(st_cf.stats().collect_bytes == plain_n, "hist_step_prod cross-file pre-skips .zst at 0 B, got " + st_cf.stats().collect_bytes.to_string())
+  debug_assert(st_cf.stats().reread_skipped == 1, "hist_step_prod cross-file reread_skipped == 1")
 
   // (d) 0 B direct open on real .zst: empty frame -> Ok(None), non-empty frame -> Err("reread_budget_exceeded") & bytes_read == 0.
   let p_empty = dir + "/empty.jsonl"

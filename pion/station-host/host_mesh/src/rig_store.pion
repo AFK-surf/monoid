@@ -153,19 +153,13 @@ pub fn take_rig_add_in_store(
 /// Returns `(admitted_rigs, waiting_rigs)` for workspace `ws` on a full station.
 /// Unlocked workspaces admit all listed rigs; locked workspaces admit only rigs verified by
 /// `station_rig::RigAdds::holds` (including persisted `rig_adds` rows in `stillfail.db`).
-fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
-  match cache {
-    Some(rc) => match rc.rigs_info.get(ws) { Some(v) => return v; None => () }
-    None => ()
-  }
+fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
   let self_id = match store.state { Some(s) => s.station; None => return ([], []) }
-  let ms = match cache { Some(rc) => rc.all_memberships(); None => store.memberships(secs.to_double()) }
   let mut out : (Array[station_cloud::Rig], Array[station_cloud::Rig]) = ([], [])
-  for m in ms {
+  for m in store.memberships(secs.to_double()) {
     if m.workspace != ws { continue }
     if m.is_restricted() { break }
-    let wait = match cache { Some(rc) => rc.waiting(ws); None => waiting_for_lock(store, ws, secs) }
-    if wait || (m.locked && store.chain(ws=Some(ws)).is_none()) { break }
+    if waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { break }
     let eff_lock = store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) })
     let admitted : Array[station_cloud::Rig] = []
     let waiting : Array[station_cloud::Rig] = []
@@ -192,7 +186,6 @@ fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64, ca
     out = (admitted, waiting)
     break
   }
-  match cache { Some(rc) => rc.rigs_info.set(ws, out); None => () }
   out
 }
 
@@ -341,8 +334,8 @@ pub fn persist_rig_pending_lock_in_store(store : station_cloud::CloudStore, ws :
 /// rigs/module.ts `POST /mode`: this station to run only tasks in `ws` from now on, asked by `rig`'s person
 /// (`rig_pending[ws]`, which presence's rig listing turns into `rig_due`, then `commit_rig_due`). Refused (409) unless
 /// it is a whole station there; `rig_due` of `ws` dropped, as Node's `cloud.update`.
-pub fn persist_rig_pending_in_store(store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, now_secs : Double) -> Result[Unit, (Int, String)] {
-  let _ = store.reload_state_if_changed()
+pub fn persist_rig_pending_in_store(store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, now_secs : Double, skip_reload~ : Bool = false) -> Result[Unit, (Int, String)] {
+  if !skip_reload { let _ = store.reload_state_if_changed() }
   if store.managed_by_org() || store.membership(ws, now_secs) is None || store.rig_in(ws) is Some(_) { return Err((409, "this station is not a whole station in this workspace")) }
   let st = match store.state { Some(st) => st; None => return Err((409, "this station is not a whole station in this workspace")) }
   let prev = st.rig_pending.get(ws)
@@ -363,7 +356,7 @@ pub fn persist_rig_pending_in_store(store : station_cloud::CloudStore, ws : Stri
 
 // The plane's own: `rig_pending` kept, and those who follow the members and rosters told.
 fn Plane::rig_pending_asked(self : Plane, store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, secs : Int64, reply : Channel[Result[Unit, (Int, String)]]) -> Unit {
-  let res = persist_rig_pending_in_store(store, ws, rig, at_s, secs.to_double())
+  let res = persist_rig_pending_in_store(store, ws, rig, at_s, secs.to_double(), skip_reload=self.cloud_state_writer_pending())
   if res.is_ok() { self.members_changed(secs); self.rosters_changed() }
   let _ = reply.send(res)
 }
@@ -381,8 +374,8 @@ pub fn PlaneInbox::persist_rig_pending(self : PlaneInbox, ws : String, rig : sta
 
 /// 1:1 with `rig_persistence.pion::persist_rig_full_pending`:
 /// transactionally records `full_pending[ws] = at_s` in `CloudStore` and saves `cloud.json`.
-pub fn persist_rig_full_pending_in_store(store : station_cloud::CloudStore, ws : String, at_s : Int64) -> Result[Unit, String] {
-  let _ = store.reload_state_if_changed()
+pub fn persist_rig_full_pending_in_store(store : station_cloud::CloudStore, ws : String, at_s : Int64, skip_reload~ : Bool = false) -> Result[Unit, String] {
+  if !skip_reload { let _ = store.reload_state_if_changed() }
   match store.state {
     Some(st) => {
       let prev = st.full_pending.get(ws)
@@ -657,7 +650,7 @@ fn refuse_rig_plane_msg(msg : PlaneMessage) -> Unit {
 }
 
 fn Plane::handle_persist_rig_full_pending(self : Plane, store : station_cloud::CloudStore, ws : String, at_s : Int64, secs : Int64, reply : Channel[Result[Unit, String]]) -> Unit {
-  let res = persist_rig_full_pending_in_store(store, ws, at_s)
+  let res = persist_rig_full_pending_in_store(store, ws, at_s, skip_reload=self.cloud_state_writer_pending())
   if res.is_ok() { self.members_changed(secs); self.rosters_changed() }
   let _ = reply.send(res)
 }
@@ -731,8 +724,8 @@ pub fn PlaneInbox::reload_cloud(self : PlaneInbox) -> Unit {
 // Refuses to commit a whole-station `rig_only` yield if `!rig_only_cleaned` (concurrent membership removal
 // escalated mixed-mode into rig-only before full-station job cleanup ran).
 // Returns `Ok(rig_only)` when saved.
-pub fn commit_rig_due_in_store(store : station_cloud::CloudStore, due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
-  let _ = store.reload_state_if_changed()
+pub fn commit_rig_due_in_store(store : station_cloud::CloudStore, due_ws : Array[String], rig_only_cleaned : Bool, skip_reload~ : Bool = false) -> Result[Bool, String] {
+  if !skip_reload { let _ = store.reload_state_if_changed() }
   let st = match store.state {
     Some(s) => s
     None => return Err("cloud state not loaded")

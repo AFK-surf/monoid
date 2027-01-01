@@ -477,15 +477,17 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         follow_mesh_lookup(sess)
         sess.telemetry.steps.note_part("prefs", "mesh_lookup", ml_from, unsafe { pion_core_mono_us() })
       }
-    } else if call_name == "client.focus" {
+    } else if call_name == "client.focus" && call_ok {
       let focus_ws_changed = sess.core.focus_workspaces() != prev_focus_ws
-      if (focus_ws_changed || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
+      let focus_stations_changed = !focus_ws_changed && sess.core.focus_stations() != prev_focus_stations
+      let waking_from_hidden = was_hidden && sess.core.attend_shown_now()
+      if (focus_ws_changed || focus_stations_changed) && !sess.core.other_workspaces_on() {
         let autodial_from = unsafe { pion_core_mono_us() }
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
         sess.telemetry.steps.note_part("focus", "autodial", autodial_from, unsafe { pion_core_mono_us() })
-      } else if was_hidden && sess.core.attend_shown_now() && sess.autodial_paused_hidden {
+      } else if waking_from_hidden && sess.autodial_paused_hidden {
         let autodial_from = unsafe { pion_core_mono_us() }
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         sess.telemetry.steps.note_part("focus", "autodial", autodial_from, unsafe { pion_core_mono_us() })
@@ -493,9 +495,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`; what their links set
       // going, as what the one above dialed, left to the wake after the message)
-      let autodial_moved_from = unsafe { pion_core_mono_us() }
-      autodial_focus_moved(sess, frame_alone=true)
-      sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, unsafe { pion_core_mono_us() })
+      if focus_ws_changed || waking_from_hidden {
+        let autodial_moved_from = unsafe { pion_core_mono_us() }
+        autodial_focus_moved(sess, frame_alone=true)
+        sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, unsafe { pion_core_mono_us() })
+      }
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
       let shown = sess.core.attend_shown()
       if classify_focus {

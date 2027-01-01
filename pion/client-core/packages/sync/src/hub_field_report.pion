@@ -1,0 +1,453 @@
+// What the colleague's first brief is told with beside its words in Slack: the report it wrote for this page
+// (`colleague/onboarding-brief.json` of its session's directory), and what its session looked at on the way, as its own
+// transcript says. The first is read once the brief stands; the second while it is being made, and where no report is.
+import "base_codec"
+import "core_bus"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+let hub_report_path : String = "colleague/onboarding-brief.json"
+
+/// The most of it read: its contract's fullest is a quarter of this.
+let hub_report_room : Int64 = 65536L
+
+/// How long after the brief its report may still come: one of before is not waited for.
+let hub_report_late_ms : Int64 = 300000L
+
+/// How far the clock its transcript is timed by may be from the Hub's.
+let hub_report_skew_ms : Int64 = 60000L
+
+/// The fewest pages of its transcript read back to where its work began.
+let hub_trail_pages : Int = 5
+
+/// The latest of its looks told one by one.
+let hub_trail_steps : Int = 16
+
+/// The most of its Canvas drawn here, in UTF-16 units.
+let hub_canvas_room : Int = 4000
+
+/// What was found of a page's report: `report` none where it is not there. `of`: the brief it is of.
+struct HubReportHeld {
+  of : String
+  report : Option[core_bus::TypedOnboardingReport]
+}
+
+/// One look at Slack, entry `n` of its transcript, `call` by name. `thread`: which thread, or which document. What came
+/// of it: `ok` as Slack answered, none till it does, and the id of the Canvas it `made`.
+struct HubLook {
+  n : Int
+  call : String
+  mut ok : Option[Bool]
+  mut made : String
+  at : Option[Double]
+  kind : String
+  channel : String
+  thread : String
+  text : String
+}
+
+/// The looks read so far of entries `from ..< to`. `holed`: some between were not held.
+struct HubTrailHeld {
+  of : String
+  from : Int
+  mut to : Int
+  mut holed : Bool
+  mut asked : Int
+  mut pages : Int
+  mut first_at : Option[Double]
+  looks : Array[HubLook]
+}
+
+fn hub_cut(text : String, most : Int) -> String {
+  let s = text.trim()
+  if s.length() <= most { s } else { s.slice(0, most - 1) + "…" }
+}
+
+fn hub_link(text : String) -> String {
+  if text.starts_with("https://") && text.length() <= 300 { text } else { "" }
+}
+
+/// The report as `json` says it, each of its texts and lists held to what the page shows; none where it says none.
+fn hub_report_of(json : base_codec::Json) -> Option[core_bus::TypedOnboardingReport] {
+  if j_int(json, "version") != 1 { return None }
+  let text = fn(j : base_codec::Json, key : String, most : Int) -> String { hub_cut(j_str(j, key), most) }
+  let count = fn(key : String) -> Int64 {
+    let n = j_int64(hub_field(json, "stats"), key)
+    if n < 0L { 0L } else { n }
+  }
+  let decisions : Array[core_bus::TypedOnboardingDecision] = []
+  for d in present::cj_arr(json, "decisions") {
+    let title = text(d, "title", 120)
+    if title == "" || decisions.length() == 5 { continue }
+    let citations : Array[core_bus::TypedOnboardingCitation] = []
+    for c in present::cj_arr(d, "citations") {
+      let label = text(c, "label", 60)
+      if label != "" && citations.length() < 4 { citations.push(core_bus::TypedOnboardingCitation::{ label, url: hub_link(j_str(c, "url")) }) }
+    }
+    decisions.push(core_bus::TypedOnboardingDecision::{ title, badge: text(d, "badge", 40), why: text(d, "why", 400), action: text(d, "action", 200), citations: core_bus::Rows::of(citations) })
+  }
+  let sources : Array[core_bus::TypedOnboardingSource] = []
+  for s in present::cj_arr(json, "sources") {
+    let label = text(s, "label", 80)
+    if label != "" && sources.length() < 12 {
+      sources.push(core_bus::TypedOnboardingSource::{ kind: if j_str(s, "kind") == "doc" { "doc" } else { "channel" }, label, detail: text(s, "detail", 80), note: text(s, "note", 160), url: hub_link(j_str(s, "url")) })
+    }
+  }
+  let pulse : Array[core_bus::TypedOnboardingPulse] = []
+  for p in present::cj_arr(json, "pulse") {
+    let label = text(p, "label", 40)
+    if label != "" && pulse.length() < 5 { pulse.push(core_bus::TypedOnboardingPulse::{ label, detail: text(p, "detail", 160) }) }
+  }
+  let headline = text(json, "headline", 200)
+  if headline == "" || (decisions.length() == 0 && sources.length() == 0) { return None }
+  Some(core_bus::TypedOnboardingReport::{
+    headline,
+    stats: core_bus::TypedOnboardingStats::{ channels: count("channels"), messages: count("messages"), threads: count("threads"), docs: count("docs") },
+    sources: core_bus::Rows::of(sources), decisions: core_bus::Rows::of(decisions), pulse: core_bus::Rows::of(pulse),
+  })
+}
+
+/// Whether `json`, written at `mtime`, is the report of the work `o`, its brief said `at`: one session may be put to work
+/// again, even under the same id, and what it wrote then stays in its directory till it writes anew.
+fn hub_report_is(json : base_codec::Json, mtime : Option[Int64], o : core_bus::TypedConnectOnboarding, at : Int64) -> Bool {
+  let of = j_str(json, "reportId")
+  if of != "" && of != o.report_id { return false }
+  guard mtime is Some(written) else { return false }
+  if o.triggered_at > 0L { written >= o.triggered_at } else { at > 0L && written >= at - 5000L }
+}
+
+/// Where the report of `key`'s brief is kept on this device, for while its station is away.
+fn hub_report_pref(st : String, key : String) -> String { "hub-report:" + st + "\u{1}" + key }
+
+/// The report of the brief `of`, at `at`, and whether that is not known yet.
+fn ClientCore::hub_report(self : ClientCore, page : String, of : String, st : String, key : String, o : core_bus::TypedConnectOnboarding, at : Int64, now : Int64, online : Bool, once : () -> Bool) -> (Option[core_bus::TypedOnboardingReport], Bool) {
+  let held = self.hub_connects.brief_reports
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  // (a session put to work again is, under the same id, at another work)
+  let work = of + o.triggered_at.to_string()
+  if held.get(page) is None || held.get(page) is Some(was) && was.of != work {
+    if held.get(page) is Some(_) && self.hub_connects.brief_reads.get(page) == Some(hub_report_request(of)) { self.hub_brief_let_go(page) }
+    held.remove(page)
+    if store::get_workspace_pref(self.db, ws, hub_report_pref(st, key)) is sql::SqlResult::Ok(Some(text)) &&
+    base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(kept) && j_str(kept, "of") == work && hub_report_of(hub_field(kept, "report")) is Some(report) {
+      held.set(page, HubReportHeld::{ of: work, report: Some(report) })
+    }
+  }
+  if once() {
+    let recent = now - at < hub_report_late_ms
+    let epoch = self.account_epoch
+    self.file_open_k(st, key, hub_report_path, Some((0L, hub_report_room)), None, fn(got : Result[FileOpened, protocol::CoreError]) -> Unit {
+      if self.account_epoch != epoch { return }
+      let json = match got {
+        Ok(f) if f.size <= hub_report_room => match base_codec::json_parse(bytes_to_str(f.bytes)) {
+          base_codec::JsonParseResult::Ok(j) if hub_report_is(j, f.mtime, o, at) => Some(j)
+          _ => None
+        }
+        _ => None
+      }
+      let report = match json { Some(j) => hub_report_of(j); None => None }
+      match (json, report) {
+        (Some(j), Some(_)) => {
+          let _ = store::put_workspace_pref(self.db, ws, hub_report_pref(st, key), base_codec::json_stringify(base_codec::json_obj([("of", base_codec::json_str(work)), ("report", j)])))
+          held.set(page, HubReportHeld::{ of: work, report })
+        }
+        _ => {
+          // (one kept of this brief stays: its directory may have been tidied since)
+          if held.get(page) is None { held.set(page, HubReportHeld::{ of: work, report: None }) }
+          // A brief just said may have its report a moment later, and a station not reached is asked again.
+          // One this person may not read never comes.
+          let code = match got { Err(e) => e.code; Ok(_) => "" }
+          let refused = ["http_403", "forbidden", "no_download", "download_disabled"].contains(code)
+          let missing = code == "" || code == "http_404" || code == "not_found"
+          if !refused && (recent || !missing) {
+            self.hub_brief_retry(page, hub_report_request(of), st, key)
+          }
+        }
+      }
+      self.chat_page_reads.deps.changed(page_session(self.page_station(st), key))
+    })
+  }
+  match held.get(page) {
+    Some(h) => (h.report, false)
+    None => (None, online)
+  }
+}
+
+fn hub_report_request(of : String) -> String { of + "report" }
+
+/// What a tool call asked of Slack: `slack_api`'s `method` and `params`, however its runtime wraps a tool's arguments.
+fn hub_slack_call(text : String, depth : Int) -> Option[(String, base_codec::Json)] {
+  guard depth < 4 && base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(json) else { return None }
+  hub_slack_call_in(json, depth)
+}
+
+fn hub_slack_call_in(json : base_codec::Json, depth : Int) -> Option[(String, base_codec::Json)] {
+  let method = j_str(json, "method")
+  if method != "" {
+    return match hub_field(json, "params") {
+      base_codec::Json::Str(text) => match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(params) => Some((method, params))
+        base_codec::JsonParseResult::Err(_) => None
+      }
+      params => Some((method, params))
+    }
+  }
+  for name in ["arguments", "Arguments", "args", "input"] {
+    match hub_field(json, name) {
+      base_codec::Json::Str(text) => return hub_slack_call(text, depth + 1)
+      base_codec::Json::Obj(_) => return if depth < 4 { hub_slack_call_in(hub_field(json, name), depth + 1) } else { None }
+      _ => ()
+    }
+  }
+  None
+}
+
+/// The look entry `n` of a transcript is; none where it is another thing.
+fn hub_look_of(n : Int, e : base_codec::Json) -> Option[HubLook] {
+  let text = j_str(e, "text")
+  // (Slack's own tool, by its name or by the one a runtime's wrapper calls)
+  if j_str(e, "kind") != "tool_call" || !text.contains("method") || !(j_str(e, "tool").contains("slack") || text.contains("slack_api")) { return None }
+  guard hub_slack_call(text, 0) is Some((method, params)) else { return None }
+  let kind = match method {
+    "conversations.history" => "history"
+    "conversations.replies" => "thread"
+    "pins.list" | "bookmarks.list" => "pins"
+    "files.info" | "canvases.sections.lookup" => "doc"
+    "canvases.create" | "conversations.canvases.create" | "canvases.edit" => "canvas"
+    _ => return None
+  }
+  let first = fn(names : Array[String]) -> String {
+    for name in names { if j_str(params, name) != "" { return j_str(params, name) } }
+    ""
+  }
+  let content = hub_field(params, "document_content")
+  let said = match content {
+    base_codec::Json::Str(text) => match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => j_str(j, "markdown"); base_codec::JsonParseResult::Err(_) => "" }
+    _ => j_str(content, "markdown")
+  }
+  Some(HubLook::{
+    n, kind, call: j_str(e, "callId"), ok: None, made: "", at: present::epoch_ms(j_str(e, "at")),
+    channel: first(["channel", "channel_id"]),
+    thread: if kind == "thread" { j_str(params, "ts") } else { first(["file", "canvas_id"]) },
+    text: if kind == "canvas" && method != "canvases.edit" { said } else { "" },
+  })
+}
+
+/// What Slack answered in `text`, however its runtime wraps a tool's result: whether it did what it was asked, and the id
+/// of the Canvas it made. None where no answer of Slack's is read.
+fn hub_slack_answer(text : String, depth : Int) -> Option[(Bool, String)] {
+  if depth >= 12 { return None }
+  if base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(json) { return hub_slack_answer_in(json, depth) }
+  if text.trim().ends_with(" more characters)") {
+    // (its station keeps the beginning of a long one, where Slack says it)
+    let head = text.replace("\\n", "").replace("\\", "").replace("\n", "").replace(" ", "")
+    let at = head.index_of("{\"ok\":")
+    return if at < 0 { None } else { Some((head.slice(at + 6, head.length()).starts_with("true"), "")) }
+  }
+  // (words before it, and after)
+  let parts = text.split("{")
+  let end = text.split("}")
+  let last = text.length() - end[end.length() - 1].length()
+  let mut from = parts[0].length()
+  for i in 1..<(if parts.length() < 6 { parts.length() } else { 6 }) {
+    if from < last && base_codec::json_parse(text.slice(from, last)) is base_codec::JsonParseResult::Ok(json) { return hub_slack_answer_in(json, depth + 1) }
+    from += parts[i].length() + 1
+  }
+  None
+}
+
+fn hub_slack_answer_in(json : base_codec::Json, depth : Int) -> Option[(Bool, String)] {
+  if depth >= 12 { return None }
+  match json {
+    base_codec::Json::Str(text) => hub_slack_answer(text, depth + 1)
+    base_codec::Json::Arr(items) => {
+      for item in items { if hub_slack_answer_in(item, depth + 1) is Some(said) { return Some(said) } }
+      None
+    }
+    base_codec::Json::Obj(_) => {
+      let ok = present::cj_bool(json, "ok")
+      for name in ["content", "result", "output", "text"] {
+        let inner = hub_field(json, name)
+        // (a file's own words, in what Slack says of it)
+        if ok is Some(_) && name == "content" && inner is base_codec::Json::Str(_) && hub_field(json, "file") is base_codec::Json::Obj(_) { continue }
+        if hub_slack_answer_in(inner, depth + 1) is Some((did, id)) { return Some((did && ok != Some(false), id)) }
+      }
+      guard ok is Some(did) else { return None }
+      Some((did, j_str(json, "canvas_id")))
+    }
+    _ => None
+  }
+}
+
+/// What entry `n` says came of a look: Slack's own refusal is an answer as any other to the tool that asked. One kept
+/// without its words was too long to be a refusal: its tool's own mark says it.
+fn hub_look_answered(looks : Array[HubLook], n : Int, e : base_codec::Json) -> Unit {
+  if j_str(e, "kind") != "tool_result" { return }
+  let call = j_str(e, "callId")
+  let mut i = looks.length() - 1
+  while i >= 0 {
+    let look = looks[i]
+    if if call == "" { look.n == n - 1 } else { look.call == call } {
+      let text = j_str(e, "text")
+      let ran = present::cj_bool(e, "ok")
+      let (ok, made) = if text == "" { (ran == Some(true), "") } else { hub_slack_answer(text, 0).unwrap_or((false, "")) }
+      look.ok = Some(ok && ran != Some(false))
+      look.made = made
+      return
+    }
+    i -= 1
+  }
+}
+
+/// The looks of `key`'s transcript as far as it is held here, read on from where they were.
+fn ClientCore::hub_looks(self : ClientCore, page : String, st : String, key : String) -> Option[HubTrailHeld] {
+  let trails = self.hub_connects.brief_trails
+  guard self.transcript_ends_cached(st, key) is Some((low, high)) else { return None }
+  let of = tk(st, key) + "\n" + self.transcript_revision(st, key).to_string()
+  let from = if high - low >= TRANSCRIPT_PAGE * hub_trail_pages { high + 1 - TRANSCRIPT_PAGE * hub_trail_pages } else { low }
+  let was = trails.get(page)
+  let trail = match was {
+    Some(t) if t.of == of && !t.holed && (t.from == from || (from > t.from && from == high + 1 - TRANSCRIPT_PAGE * hub_trail_pages)) => t
+    _ => {
+      let (asked, pages) = match was { Some(t) if t.of == of => (t.asked, t.pages); _ => (-1, 0) }
+      let t = HubTrailHeld::{ of, from, to: from, holed: false, asked, pages, first_at: None, looks: [] }
+      trails.set(page, t)
+      t
+    }
+  }
+  // (the latest are read again: a call is kept as it begins, its words as they come)
+  let again = if trail.to - 8 > trail.from { trail.to - 8 } else { trail.from }
+  let rows = store::transcript_range(self.db, st, key, again, high)
+  while trail.looks.length() > 0 && trail.looks[trail.looks.length() - 1].n >= again { let _ = trail.looks.pop() }
+  for n in again..<(high + 1) {
+    match rows.get(n) {
+      Some(e) => {
+        if trail.first_at is None { trail.first_at = present::epoch_ms(j_str(e, "at")) }
+        if hub_look_of(n, e) is Some(look) { trail.looks.push(look) } else { hub_look_answered(trail.looks, n, e) }
+      }
+      None => trail.holed = true
+    }
+  }
+  trail.to = high + 1
+  Some(trail)
+}
+
+/// `text`, a Canvas's Markdown, with the people and channels it names by what they are called here.
+fn hub_canvas_words(text : String, people : Array[(String, String)], channels : Map[String, String]) -> String {
+  let parts = text.split("![](")
+  let out = StringBuilder::new()
+  out.write_string(parts[0])
+  for i in 1..<parts.length() {
+    let part = parts[i]
+    let end = part.index_of(")")
+    let id = if end > 1 { part.slice(1, end) } else { "" }
+    let mut name = ""
+    if part.starts_with("#") {
+      if channels.get(id) is Some(n) && n != "" { name = "#" + n }
+    } else if part.starts_with("@") {
+      for p in people { if p.0 == id { name = p.1 } }
+    }
+    out.write_string(name + if end >= 0 { part.slice(end + 1, part.length()) } else { "" })
+  }
+  let kept = StringBuilder::new()
+  let mut room = hub_canvas_room
+  for line in out.to_string().trim().split("\n") {
+    room -= line.length() + 1
+    if room < 0 { break }
+    kept.write_string(line + "\n")
+  }
+  kept.to_string().trim()
+}
+
+/// Whether the Canvas at `link` is the one Slack said this look made, by its id.
+fn HubLook::wrote(self : HubLook, link : String) -> Bool {
+  let parts = link.split("?")[0].split("#")[0].split("/")
+  let id = parts[parts.length() - 1]
+  self.text != "" && self.ok == Some(true) && id != "" && self.made == id
+}
+
+/// What `key`'s session looked at in Slack for the work `o`, up to `until` where that is known: its transcript is
+/// followed meanwhile, and read back to where the work began. Of the Canvas it wrote, only the one its first post links to
+/// (`posted`) is told: another is a draft.
+fn ClientCore::hub_trail(self : ClientCore, topic : protocol::Topic, st : String, key : String, o : core_bus::TypedConnectOnboarding, until : Option[Int64], posted : Option[String], online : Bool) -> Option[core_bus::TypedOnboardingTrail] {
+  let page = protocol::topic_key(topic)
+  let shown = self.chat_page_reads.deps.reading.is_some()
+  if shown { self.set_chat_watch_sources(topic, if online { st } else { "" }, if online { [key] } else { [] }) }
+  guard self.hub_looks(page, st, key) is Some(trail) else { return None }
+  let began = (o.triggered_at - hub_report_skew_ms).to_double()
+  if shown && online && trail.from > 0 && trail.pages < hub_trail_pages && trail.asked != trail.from && trail.first_at is Some(at) && at >= began {
+    trail.asked = trail.from
+    trail.pages += 1
+    let _ = self.transcript_read_k(st, key, TRead::Before(trail.from), true, fn(got : Result[Int, protocol::CoreError]) -> Unit {
+      if got is Ok(_) { self.chat_page_reads.deps.changed(page_session(self.page_station(st), key)) }
+    })
+  }
+  let names : Map[String, String] = Map::new()
+  for c in o.signal_channels.items { names.set(c.id, c.name) }
+  let order : Array[String] = []
+  let threads : Map[String, Map[String, Bool]] = Map::new()
+  let pins : Map[String, Bool] = Map::new()
+  let docs : Map[String, Bool] = Map::new()
+  let steps : Array[core_bus::TypedOnboardingStep] = []
+  let mut last = ""
+  let mut canvas = ""
+  for look in trail.looks {
+    // (one not answered yet is being read; once its work is done, it never was)
+    if look.ok == Some(false) || (look.ok is None && until is Some(_)) { continue }
+    if look.at is Some(at) {
+      if at < began { continue }
+      if until is Some(end) && at > end.to_double() { continue }
+    }
+    // (the chat it reports in is none of its sources, unless it is also a chosen signal channel, where only the report thread itself is excluded)
+    if look.kind != "canvas" && look.channel != "" && look.channel == o.report_channel_id {
+      if !names.contains(look.channel) || (look.kind == "thread" && o.report_thread_ts != "" && look.thread == o.report_thread_ts) { continue }
+    }
+    match look.kind {
+      "doc" => docs.set(look.thread, true)
+      "canvas" => if posted is Some(link) && look.wrote(link) { canvas = look.text }
+      _ => {
+        if look.channel == "" || !names.contains(look.channel) { continue }
+        let of = match threads.get(look.channel) {
+          Some(of) => of
+          None => {
+            let of : Map[String, Bool] = Map::new()
+            threads.set(look.channel, of)
+            order.push(look.channel)
+            of
+          }
+        }
+        if look.kind == "thread" { of.set(look.thread, true) }
+        if look.kind == "pins" { pins.set(look.channel, true) }
+      }
+    }
+    let same = look.kind + "\n" + look.channel
+    if same == last {
+      let n = steps.length() - 1
+      steps[n] = core_bus::TypedOnboardingStep::{ ..steps[n], count: steps[n].count + 1L }
+    } else {
+      last = same
+      steps.push(core_bus::TypedOnboardingStep::{ kind: look.kind, name: names.get(look.channel).unwrap_or(""), count: 1L })
+    }
+  }
+  let channels : Array[core_bus::TypedOnboardingLook] = []
+  for id in order {
+    channels.push(core_bus::TypedOnboardingLook::{ id, name: names.get(id).unwrap_or(""), threads: threads.get(id).unwrap_or(Map::new()).length().to_int64(), pins: pins.contains(id) })
+  }
+  if steps.length() == 0 { return None }
+  let shown_steps : Array[core_bus::TypedOnboardingStep] = []
+  for i in (if steps.length() > hub_trail_steps { steps.length() - hub_trail_steps } else { 0 })..<steps.length() { shown_steps.push(steps[i]) }
+  let (canvas, canvas_text) = if canvas != "" {
+    let text = hub_canvas_words(canvas, self.slack_names_of(st), names)
+    let md = views::md_for_origin(views::parse_md_ast(text), self.cloud_origin)
+    (Some(core_bus::TypedMd::{ raw: base_codec::json_stringify(md) }), Some(text))
+  } else {
+    (None, None)
+  }
+  Some(core_bus::TypedOnboardingTrail::{
+    channels: core_bus::Rows::of(channels), steps: core_bus::Rows::of(shown_steps), docs: docs.length().to_int64(),
+    canvas, canvas_text,
+  })
+}

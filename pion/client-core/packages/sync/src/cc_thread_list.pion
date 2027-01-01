@@ -10,10 +10,48 @@ fn thread_guard_snap(db : sql::Sql, require_trusted~ : Bool = false) -> store::D
   g
 }
 
+fn history_take_deferred_threads(link : HistoryLink) -> Unit {
+  if link.catching.is_some() { return }
+  match link.deferred_threads {
+    Some(cb) => { link.deferred_threads = None; cb() }
+    None => ()
+  }
+}
+
+fn history_clear_deferred_threads(link : HistoryLink) -> Unit {
+  if link.deferred_threads.is_some() {
+    link.deferred_threads = None
+    match link.thread_watch {
+      Some(w) => { w.release(); link.thread_watch = None }
+      None => ()
+    }
+  }
+}
+
 fn HistoryLink::clear_thread_list(self : HistoryLink) -> Unit {
+  self.deferred_threads = None
   match self.thread_watch { Some(w) => w.release(); None => () }
   self.thread_watch = None
   self.thread_held = None
+}
+
+fn ClientCore::clear_deferred_threads(self : ClientCore, st : String) -> Unit {
+  match self.history.links.get(st) {
+    Some(link) => history_clear_deferred_threads(link)
+    None => ()
+  }
+}
+
+fn ClientCore::note_history_round_bytes(self : ClientCore, st : String, path : String, bytes : Int64) -> Unit {
+  match self.history.links.get(st) {
+    Some(link) if link.catching.is_some() => {
+      link.round_total_bytes = link.round_total_bytes + bytes
+      if path.starts_with("/threads?archived=0") || path.starts_with("/changed/threads") {
+        link.round_threads_bytes = link.round_threads_bytes + bytes
+      }
+    }
+    _ => ()
+  }
 }
 
 fn HistoryState::clear_thread_lists(self : HistoryState) -> Unit {
@@ -59,9 +97,13 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       None => false
     }
   }
+  let round_released : Array[Bool] = [false]
   let finish_with = fn(published : Bool, retry : Bool, schedule_retry : Bool) -> Bool {
     if !current() { return false }
-    guard heard_epoch is Some(epoch) else { listed(published); return false }
+    guard heard_epoch is Some(epoch) else {
+      listed(published)
+      return false
+    }
     // Answers with a conflict can publish the other rows. Only a complete list pays the cursor.
     match self.station_events(st) {
       Some(ev) => {
@@ -71,7 +113,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
       None => ()
     }
     if attempt == 0 {
-      listed(published)
+      if !round_released[0] { listed(published) }
     } else if published {
       self.history_retry_succeeded(st, turn)
     }
@@ -180,7 +222,26 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     })
     prepare(fire)
   }
-  self.ask_thread_list(st, link, offered, gen, watch, valid, connected, finish, complete_retry_with_digests=Some(retry_with_digests))
+  let on_defer = fn() -> Unit {
+    if current() && !round_released[0] {
+      round_released[0] = true
+      if attempt == 0 && heard_epoch.is_some() { listed(true) }
+    }
+  }
+  self.ask_thread_list(
+    st,
+    link,
+    offered,
+    gen,
+    watch,
+    valid,
+    connected,
+    finish,
+    complete_retry_with_digests=Some(retry_with_digests),
+    allow_defer=true,
+    on_defer=Some(on_defer),
+    defer_needs_catchup=heard_epoch.is_none(),
+  )
 }
 
 /// Only a whole read can follow a bad change reply. Never retry a change as another change here.
@@ -195,16 +256,30 @@ fn ClientCore::ask_thread_list(
   connected : Bool,
   complete : (Bool, Bool) -> Unit,
   complete_retry_with_digests : Option[((() -> Unit) -> Unit) -> Unit] = None,
+  prior_bytes : Int64 = 0L,
+  allow_defer : Bool = false,
+  on_defer : Option[() -> Unit] = None,
+  defer_needs_catchup : Bool = false,
 ) -> Unit {
-  let finish = fn(ok : Bool, retry : Bool) -> Unit {
-    if !ok {
-      match watch {
-        Some(w) => {
-          self.sync_thread_lasts_if_present(st)
-          w.release()
-        }
-        None => ()
+  let release_watch_only = fn() -> Unit {
+    match watch {
+      Some(w) => {
+        self.sync_thread_lasts_if_present(st)
+        w.release()
       }
+      None => ()
+    }
+  }
+  let watch_replaced = fn() -> Bool {
+    self.thread_watch_replaced(st, watch)
+  }
+  let finish = fn(ok : Bool, retry : Bool) -> Unit {
+    if watch_replaced() {
+      release_watch_only()
+      return
+    }
+    if !ok {
+      release_watch_only()
     }
     complete(ok, retry)
   }
@@ -220,7 +295,7 @@ fn ClientCore::ask_thread_list(
   // empty): a station from before answers it whole, one that pages `{ rows, next }` (`thread_page_next`).
   let path = if body.is_some() { "/changed/threads?archived=0" } else { "/threads?archived=0&page=" }
   let may = fn() -> Bool {
-    if !valid() || !writable() { return false }
+    if !valid() || !writable() || watch_replaced() { return false }
     match held {
       Some(h) if body.is_some() => self.thread_held_valid(st, h) && (match store::thread_since(self.db, st, gen) {
         Some(w) => w.rows.length() == 0 && w.water.length() == 0
@@ -229,13 +304,36 @@ fn ClientCore::ask_thread_list(
       _ => true
     }
   }
+  let req_bytes : Array[Int64] = [0L]
   let fallback = fn() -> Unit {
-    if valid() && writable() { self.ask_thread_list(st, link, None, gen, watch, valid, connected, complete, complete_retry_with_digests=complete_retry_with_digests) } else { finish(false, false) }
+    if watch_replaced() { release_watch_only(); return }
+    if valid() && writable() {
+      self.client_reports.first_round_threads_fallback(st)
+      self.ask_thread_list(
+        st,
+        link,
+        None,
+        gen,
+        watch,
+        valid,
+        connected,
+        complete,
+        complete_retry_with_digests=complete_retry_with_digests,
+        prior_bytes=prior_bytes + req_bytes[0],
+        allow_defer=allow_defer,
+        on_defer=on_defer,
+        defer_needs_catchup=defer_needs_catchup,
+      )
+    } else {
+      finish(false, false)
+    }
   }
   let dropped = fn() -> Unit {
+    if watch_replaced() { release_watch_only(); return }
     if body.is_some() && valid() { fallback() } else { finish(false, false) }
   }
   let lost = fn() -> Unit {
+    if watch_replaced() { release_watch_only(); return }
     if !valid() || !writable() { finish(false, false); return }
     // A lost response pays no cursor. Keep only the offer that went on the wire.
     // valid() checks the same connected stream when the read started connected.
@@ -260,7 +358,7 @@ fn ClientCore::ask_thread_list(
   }
   let summary_cut = self.revision_cut(st)
   let parse_reply = fn(status : Int) -> Bool {
-    if !valid() || !writable() { return false }
+    if !valid() || !writable() || watch_replaced() { return false }
     if status == 401 || status == 403 { return false }
     if status < 200 || status >= 300 {
       return body.is_some() && status == 404
@@ -271,6 +369,7 @@ fn ClientCore::ask_thread_list(
     }
   }
   let sent = self.station_read_k(st, path, "threads", fn(got : StationGot) -> Unit {
+    if watch_replaced() { release_watch_only(); return }
     if !valid() || !writable() { finish(false, false); return }
     let ev = match self.station_events(st) { Some(e) => e; None => { finish(false, false); return } }
     match got {
@@ -314,6 +413,7 @@ fn ClientCore::ask_thread_list(
           }
         }
         let finalize = fn() -> Unit {
+          if watch_replaced() { release_watch_only(); return }
           // Discard the list's own writes before tracking the next offer, the positions held brought up past them first.
           // Every row `fresh` names is as the list wrote it, or found it written, and no write since names it (a write
           // since leaves `fresh` and lets go of what is held of it): where the watch accounts for every write to this
@@ -366,6 +466,7 @@ fn ClientCore::ask_thread_list(
           ev,
           delta,
           held: sent_held,
+          watch,
           ext_writes: writes,
           prev_db: self.db,
           prev_guard: writes_guard,
@@ -375,6 +476,12 @@ fn ClientCore::ask_thread_list(
           finish,
           finalize,
           cursor,
+          thread_bytes: prior_bytes + req_bytes[0],
+          deferred: false,
+          deferred_added: false,
+          allow_defer,
+          on_defer,
+          defer_needs_catchup,
         }
         if cursor.is_some() || delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
           let _ = self.rt.fork_quiet_named("thread-list-apply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -398,7 +505,7 @@ fn ClientCore::ask_thread_list(
         })
       }
     }
-  }, held=body, may=may, on_drop=dropped, on_lost_post=Some(lost), parse_reply=parse_reply)
+  }, held=body, may=may, on_drop=dropped, on_lost_post=Some(lost), parse_reply=parse_reply, on_body_bytes=Some(fn(n : Int64) -> Unit { req_bytes[0] = n }))
   if !sent { finish(false, false) }
 }
 
@@ -410,11 +517,33 @@ fn ClientCore::thread_list_changed(self : ClientCore, st : String) -> Unit {
   }
 }
 
+/// First-round (`catching`) budget for paged `GET /threads?archived=0&page=` responses:
+/// real telemetry (`0.1.20452`) showed non-thread first-round traffic at ~0.47 MB (`overview` 0.28 MB,
+/// `other` 0.10 MB, `shared` 70 KB, `sessions` 22.6 KB) and 5 paged `/threads` replies at 1.42 MB
+/// (~285 KB/page), pushing total to 1.90 MB. Accumulate decoded response bytes per `catching_epoch`
+/// independently of telemetry reporting (`HistoryLink.round_threads_bytes` / `round_total_bytes`),
+/// and defer the next page once either hard threshold is reached: `256 KiB` of thread replies or
+/// `512 KiB` total across the open `catching` round. Keep applied pages visible and hand off the
+/// remaining cursor via `HistoryLink.deferred_threads` until `catching` closes, then continue at
+/// `priority_idle()` with preemptible cancellation. `unlist`, `list('threads')`, `heard_list_read`,
+/// `checking_list`, and `ThreadHeld` wait for the final page so no unreached thread is ever unlisted.
+pub let FIRST_ROUND_THREADS_BUDGET_BYTES : Int64 = 262144L
+pub let FIRST_ROUND_TOTAL_BUDGET_BYTES : Int64 = 524288L
+
+fn thread_first_round_should_defer(
+  round_threads_bytes : Int64,
+  round_total_bytes : Int64,
+) -> Bool {
+  round_threads_bytes >= FIRST_ROUND_THREADS_BUDGET_BYTES ||
+  round_total_bytes >= FIRST_ROUND_TOTAL_BUDGET_BYTES
+}
+
 struct ThreadWholeApply {
   st : String
   ev : StationEvents
   delta : ThreadChanges
   held : Option[ThreadHeld]
+  watch : Option[store::ThreadWatch]
   ext_writes : store::ThreadWrites
   prev_db : sql::Sql
   prev_guard : store::DbGuard
@@ -426,6 +555,16 @@ struct ThreadWholeApply {
   // The next page's cursor while a paged list has more (`thread_page_next`): until its last page, no slice is the last
   // (nothing unlisted, the list not marked, nothing settled).
   mut cursor : Option[Int]
+  // Decoded response bytes accumulated across `/changed/threads` fallback + `/threads?page=` replies.
+  mut thread_bytes : Int64
+  // True once the first-round budget paused paging and handed the remaining cursor to `priority_idle()`.
+  mut deferred : Bool
+  // True if any deferred page (or page 1 when `defer_needs_catchup`) changed rows so final settle refreshes history once.
+  mut deferred_added : Bool
+  allow_defer : Bool
+  on_defer : Option[() -> Unit]
+  // True when `on_defer` did not release `listed(true)` (`heard_epoch.is_none()`), so page-1 changes still need final catch-up.
+  defer_needs_catchup : Bool
 }
 
 fn merge_thread_writes(into : store::ThreadWrites, more : store::ThreadWrites) -> Unit {
@@ -460,6 +599,10 @@ fn ClientCore::apply_thread_whole_k(
     done(effect::Exit::Succeeded(()))
     return
   }
+  if self.release_deferred_if_replaced(s) {
+    done(effect::Exit::Succeeded(()))
+    return
+  }
   if !physical_equal(self.db, s.prev_db) || !s.prev_guard.same_epoch(self.db) {
     (s.finish)(false, true)
     done(effect::Exit::Succeeded(()))
@@ -488,7 +631,13 @@ fn ClientCore::apply_thread_whole_k(
     s.prev_guard.clear()
   }
   if page_end && !is_last {
-    self.thread_page_next(s)
+    if s.deferred {
+      self.thread_page_next_idle(s)
+    } else if self.should_defer_thread_page(s) {
+      self.defer_thread_page_next(s)
+    } else {
+      self.thread_page_next(s)
+    }
     done(effect::Exit::Succeeded(()))
     return
   }
@@ -507,13 +656,57 @@ fn ClientCore::apply_thread_whole_k(
   })
 }
 
-/// A page of a paged list put, the next asked (`GET /threads?archived=0&page=<cursor>`) under the same watch, writes
-/// and checks: the rows put so far are shown at once, and only the last page unlists what no page named, marks the
-/// list and settles it. A page that fails, is refused or is not one (its cursor not below the last, a cursor with no
-/// rows) ends the read with nothing unlisted, as a whole list's failure does.
-fn ClientCore::thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit {
-  let cursor = match s.cursor { Some(c) => c; None => return }
+fn ClientCore::thread_watch_replaced(self : ClientCore, st : String, watch : Option[store::ThreadWatch]) -> Bool {
+  match (watch, self.history.links.get(st)) {
+    (Some(w), Some(link)) => match link.thread_watch {
+      Some(now) => !physical_equal(w, now)
+      None => true
+    }
+    (Some(_), None) => true
+    (None, _) => false
+  }
+}
+
+fn ClientCore::thread_page_same_watch(self : ClientCore, s : ThreadWholeApply) -> Bool {
+  !self.thread_watch_replaced(s.st, s.watch)
+}
+
+/// If a request's `ThreadWatch` was superseded (by a newer `read_threads_list`, reconnect, or clear)
+/// at any point in its lifecycle, release only its own watch without calling `finish`
+/// (which would otherwise mark the newer list read failed or clear its owed cursor).
+fn ClientCore::release_deferred_if_replaced(self : ClientCore, s : ThreadWholeApply) -> Bool {
+  if !self.thread_watch_replaced(s.st, s.watch) {
+    return false
+  }
+  match s.watch {
+    Some(w) => {
+      self.sync_thread_lasts_if_present(s.st)
+      w.release()
+    }
+    None => ()
+  }
+  true
+}
+
+fn ClientCore::should_defer_thread_page(self : ClientCore, s : ThreadWholeApply) -> Bool {
+  if !s.allow_defer || s.deferred || s.cursor.is_none() {
+    return false
+  }
+  let link = match self.history.links.get(s.st) {
+    Some(l) => l
+    None => return false
+  }
+  if link.catching.is_none() {
+    return false
+  }
+  let threads_bytes = if link.round_threads_bytes > s.thread_bytes { link.round_threads_bytes } else { s.thread_bytes }
+  let total_bytes = if link.round_total_bytes > threads_bytes + link.first_batch_bytes { link.round_total_bytes } else { threads_bytes + link.first_batch_bytes }
+  thread_first_round_should_defer(threads_bytes, total_bytes)
+}
+
+fn ClientCore::release_thread_page_buffer(self : ClientCore, s : ThreadWholeApply) -> Unit {
   if s.delta.changed {
+    if s.deferred { s.deferred_added = true }
     s.delta.changed = false
     self.thread_list_changed(s.st)
   }
@@ -523,9 +716,139 @@ fn ClientCore::thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit
     let _ = s.delta.fresh.pop()
     s.delta.partial = true
   }
-  let may = fn() -> Bool { (s.valid)() && (s.writable)() }
+}
+
+/// Pause paged `/threads` at the first-round byte budget: publish applied rows immediately,
+/// release `listed(true)` so history catching can finish (without paying `heard_list_read`,
+/// without unlisting, and without marking `list('threads')`), then store the continuation in
+/// `HistoryLink.deferred_threads` to resume at `priority_idle()` as soon as `catching` closes
+/// (via `history_lull`, `history_rest`, `history_tally_end`, or `history_caught_up`).
+fn ClientCore::defer_thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit {
+  // Flush page 1's own `delta.changed` BEFORE marking `s.deferred = true`, so only pages 2..N set `deferred_added`
+  // (except `heard_epoch.is_none()`, where `on_defer` does not release `listed(true)` to start a page-1 sweep).
+  let page1_changed = s.delta.changed
+  self.release_thread_page_buffer(s)
+  s.deferred = true
+  if page1_changed && s.defer_needs_catchup { s.deferred_added = true }
+  self.client_reports.first_round_threads_deferred(s.st)
+  match s.on_defer {
+    Some(cb) => cb()
+    None => ()
+  }
+  if !(s.valid)() || !(s.writable)() {
+    if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+    return
+  }
+  if self.release_deferred_if_replaced(s) { return }
+  let resume = fn() -> Unit {
+    if !(s.valid)() || !(s.writable)() {
+      if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+      return
+    }
+    if self.release_deferred_if_replaced(s) { return }
+    self.thread_page_next_idle(s)
+  }
+  match self.history.links.get(s.st) {
+    Some(link) if link.catching.is_some() => link.deferred_threads = Some(resume)
+    _ => self.thread_page_next_idle(s)
+  }
+}
+
+fn ClientCore::thread_page_next_idle(self : ClientCore, s : ThreadWholeApply) -> Unit {
+  let sy = match self.station_sync(s.st) {
+    Some(x) => x
+    None => { self.thread_page_send(s, fn() -> Unit {}); return }
+  }
+  let key = s.st + ":threads/page/" + s.cursor.unwrap_or(0).to_string()
+  self.fork_after_message(key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !(s.valid)() || !(s.writable)() {
+      if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    if self.release_deferred_if_replaced(s) {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    sy.lane.run_k(key, effect::priority_idle(), fn(preempt : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let ended : Array[Bool] = [false]
+      let preempted : Array[Bool] = [false]
+      let req_handle : Array[Option[RequestHandle]] = [None]
+      let release = fn() -> Unit {
+        if !ended[0] {
+          ended[0] = true
+          tk(effect::Exit::Succeeded(()))
+        }
+      }
+      let yield_now = fn() -> Unit {
+        if ended[0] { return }
+        ended[0] = true
+        preempted[0] = true
+        match req_handle[0] {
+          Some(h) => h.cancel()
+          None => ()
+        }
+        tk(effect::Exit::Succeeded(()))
+        if self.release_deferred_if_replaced(s) { return }
+        if !(s.valid)() || !(s.writable)() {
+          (s.finish)(false, false)
+          return
+        }
+        self.thread_page_next_idle(s)
+      }
+      if preempt.is_preempted() {
+        yield_now()
+        return
+      }
+      preempt.wait_k(fn(_ex : effect::Exit[Unit]) -> Unit { yield_now() })
+      self.thread_page_send(
+        s,
+        release,
+        is_preempted=fn() -> Bool { preempted[0] },
+        on_request=Some(fn(h : RequestHandle) -> Unit {
+          req_handle[0] = Some(h)
+          if preempted[0] { h.cancel() }
+        }),
+      )
+    }, fk)
+  })
+}
+
+/// A page of a paged list put, the next asked (`GET /threads?archived=0&page=<cursor>`) under the same watch, writes
+/// and checks: the rows put so far are shown at once, and only the last page unlists what no page named, marks the
+/// list and settles it. A page that fails, is refused or is not one (its cursor not below the last, a cursor with no
+/// rows) ends the read with nothing unlisted, as a whole list's failure does.
+fn ClientCore::thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit {
+  self.thread_page_send(s, fn() -> Unit {})
+}
+
+fn ClientCore::thread_page_send(
+  self : ClientCore,
+  s : ThreadWholeApply,
+  on_release : () -> Unit,
+  is_preempted : () -> Bool = fn() -> Bool { false },
+  on_request : Option[(RequestHandle) -> Unit] = None,
+) -> Unit {
+  let cursor = match s.cursor { Some(c) => c; None => { on_release(); return } }
+  self.release_thread_page_buffer(s)
+  let may = fn() -> Bool {
+    !is_preempted() && (s.valid)() && (s.writable)() && self.thread_page_same_watch(s)
+  }
+  if !may() {
+    if !is_preempted() {
+      on_release()
+      if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+    }
+    return
+  }
+  let page_bytes : Array[Int64] = [0L]
   let sent = self.station_read_k(s.st, "/threads?archived=0&page=" + cursor.to_string(), "threads", fn(got : StationGot) -> Unit {
-    if !may() { (s.finish)(false, false); return }
+    if is_preempted() { return }
+    on_release()
+    if !may() {
+      if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+      return
+    }
     match got {
       StationGot::NotAnswered(_) => (s.finish)(false, true)
       StationGot::Answered(status, value) => {
@@ -537,6 +860,7 @@ fn ClientCore::thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit
           ThreadPageAnswer::Page(rows, next) => {
             let below = match next { Some(n) => n < cursor; None => true }
             if !below || !thread_page_take(s.delta, rows) { (s.finish)(false, false); return }
+            s.thread_bytes = s.thread_bytes + page_bytes[0]
             s.cursor = next
             let _ = self.rt.fork_quiet_named("thread-list-apply:" + s.st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
               self.apply_thread_whole_k(s, 0, done)
@@ -546,12 +870,23 @@ fn ClientCore::thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit
         }
       }
     }
-  }, may=may, on_drop=fn() -> Unit { (s.finish)(false, false) }, parse_reply=fn(status : Int) -> Bool { may() && status >= 200 && status < 300 })
-  if !sent { (s.finish)(false, false) }
+  }, may=may, on_request=on_request, on_drop=fn() -> Unit {
+    if is_preempted() { return }
+    on_release()
+    if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+  }, parse_reply=fn(status : Int) -> Bool { may() && status >= 200 && status < 300 },
+  on_body_bytes=Some(fn(n : Int64) -> Unit { page_bytes[0] = n }))
+  if !sent && !is_preempted() {
+    on_release()
+    if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
+  }
 }
 
 /// Drop any earlier-slice `fresh` row that an external concurrent write later modified, then publish.
 fn ClientCore::settle_thread_whole(self : ClientCore, s : ThreadWholeApply) -> Unit {
+  if self.release_deferred_if_replaced(s) {
+    return
+  }
   if s.ext_writes.rows.length() > 0 || s.ext_writes.water.length() > 0 {
     let filtered : Array[base_codec::Json] = []
     for row in s.delta.fresh {
@@ -565,7 +900,15 @@ fn ClientCore::settle_thread_whole(self : ClientCore, s : ThreadWholeApply) -> U
     s.delta.fresh.clear()
     for row in filtered { s.delta.fresh.push(row) }
   }
+  let need_catchup = s.deferred && (s.deferred_added || s.delta.changed)
+  let sweep_before = match self.history.links.get(s.st) { Some(l) => l.sweep; None => -1 }
   (s.finalize)()
+  // Re-sweep priority/unread history once for threads newly discovered in deferred pages 2..N
+  // without reopening `station.first_round` (skip if `history_retry_succeeded` already swept).
+  let sweep_after = match self.history.links.get(s.st) { Some(l) => l.sweep; None => -1 }
+  if need_catchup && sweep_after == sweep_before {
+    self.history_start(s.st)
+  }
 }
 
 /// Unlist `s.delta.unlist_left[at..]` a `THREAD_UNLIST_SLICE` a turn, each slice under the same checks as a row
@@ -580,6 +923,10 @@ fn ClientCore::unlist_thread_k(
 ) -> Unit {
   if !(s.valid)() || !(s.writable)() {
     (s.finish)(false, false)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  if self.release_deferred_if_replaced(s) {
     done(effect::Exit::Succeeded(()))
     return
   }

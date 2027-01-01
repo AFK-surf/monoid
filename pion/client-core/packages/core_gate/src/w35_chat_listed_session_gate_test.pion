@@ -628,7 +628,8 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
   (before_sum, after_sum, before_mat, after_mat, idx_pages, idx_kb, total_n)
 }
 
-test "w35_chat_listed_session_gate (w35l_): real 4 KiB WAL 300/900 upgrade, UNION ALL EQP, RO, rollback, and O(1) lock" {
+test "w35_chat_listed_session_gate (w35l_): real 4 KiB WAL 300/900 upgrade, UNION ALL EQP, RO, rollback, and O(1) lock" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
 
   let (_, a300, _, m300, p300, _, n300) = w35l_run_size(dir, "300", 300)
@@ -714,7 +715,8 @@ test "w35_chat_listed_session_gate (w35l_): real 4 KiB WAL 300/900 upgrade, UNIO
   phys_test_gone(dir)
 }
 
-test "w35l_legacy_compat: retired chat_listed lock-free and query_only=0 chat_running readonly degradation" {
+test "w35l_legacy_compat: retired chat_listed lock-free and query_only=0 chat_running readonly degradation" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
 
   // (a) Non-empty DB with retired `chat_listed` + missing `chat_listed_session`: takes lock-free fast path

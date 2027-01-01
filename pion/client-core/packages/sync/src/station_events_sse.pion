@@ -1477,11 +1477,7 @@ fn StationEvents::apply_shared_row(
         sql::SqlResult::Ok(_) => ()
       }
       changed_chats.push(cid)
-      let cb = self.on_chat_client_key
-      match cb(b, cid, j_opt_str(payload, "clientKey").unwrap_or("")) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
+      if self.reconcile_chat_row(b, cid, payload) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       return sql::SqlResult::Ok(1)
     }
   }

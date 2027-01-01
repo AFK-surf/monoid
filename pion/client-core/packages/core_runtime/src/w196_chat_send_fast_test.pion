@@ -740,6 +740,7 @@ test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fai
   must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, state_lead: Some("dismissed") }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "stateLead=dismissed guard")
   must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, newer: true }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "newer guard")
   must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, asks: core_bus::Rows::of([ask0]) }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "asks guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, core_bus::TypedChatView::{ ..base_val, ask_back: Some(1L) }, base_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "askBack guard")
   let jobs_stamp = sync::ChatRenderStamp::{ ..base_stamp, has_agent_jobs: true }
   must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, base_val, jobs_stamp, W196_ST, 43, "ck-unit", pre_w, host).is_none(), "has_agent_jobs guard")
   w196_cleanup(s_unit)

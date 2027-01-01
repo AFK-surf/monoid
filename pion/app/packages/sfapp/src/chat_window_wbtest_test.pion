@@ -121,7 +121,7 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
     v.set("unreadLine", codec::Json::Number(l.unread.to_double(), Option::None))
     v.set("at", codec::Json::Number(l.unread.to_double(), Option::None))
   }
-  v.set("asks", codec::Json::Array(collections::arr_map(l.asks, fn(s) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(s.to_double(), Option::None))])) })))
+  v.set("asks", codec::Json::Array(collections::arr_map(l.asks, fn(s) { codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(s.to_double(), Option::None)), ("mine", codec::Json::True)])) })))
   if l.asks.length() > 0 {
     v.set("askClear", codec::Json::True)
     if v.get("stateAsk") is Some(_) {

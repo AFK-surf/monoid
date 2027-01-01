@@ -823,7 +823,7 @@ fn finish_chat_change(
     None
   } else {
     let next = Some(views::ListCountRow::{
-      ord, pinned_at, project: j_opt_str(merged, "project"), session, thread, unread: match unread { Some(u) => u != 0L; None => false },
+      ord, pinned_at, project: j_opt_str(merged, "project"), session, thread, unread: match unread { Some(u) => u != 0L; None => false }, unread_null: unread.is_none(),
       mine: mine == 1, watched, waiting, old_tags: None, hidden: j_bool(merged, "hidden"), led: is_led,
       run: state == Some("run"), group_run: state == Some("run") || (state.is_none() && running == 1),
       ask: asks == 1, done: tone == Some("done"), alert: tone == Some("alert"),

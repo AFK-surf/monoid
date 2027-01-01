@@ -296,6 +296,7 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
   if reason.starts_with("legacy_check_error:") { return "legacy_check_error" }
   if reason.starts_with("anchor_error:") { return "anchor_error" }
   if reason.starts_with("delta_error:") { return "delta_error" }
+  if reason.starts_with("at_bumps_error:") { return "at_bumps_error" }
   if reason.starts_with("att_delta_error:") { return "att_delta_error" }
   match reason {
     "short_query"
@@ -311,6 +312,7 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "epoch_not_installed"
     | "epoch_changed"
     | "delta_too_large"
+    | "at_bumps_error"
     | "att_delta_too_large"
     | "rowid_at_int64_max"
     | "schema_changed"
@@ -361,6 +363,7 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "epoch_not_installed"
     | "epoch_changed"
     | "delta_too_large"
+    | "at_bumps_error"
     | "att_delta_too_large"
     | "schema_changed"
     | "at_trigger_missing"

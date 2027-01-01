@@ -1352,8 +1352,11 @@ pub fn Db::with_tracked_wal_truncate[T](self : Db, body : () -> T) -> T {
 }
 
 /// Open an existing SQLite database (no OPEN_CREATE; missing file returns raw SQLite errstr).
+/// Takes over an idle parked `BRIEF` connection for the same file when one is available, leaving
+/// `db.brief = false` so long-lived callers may freely change connection pragmas and close normally.
 pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  open_db(path, 0, wait_ms)
+  let kept = if BRIEF_N.load() > 0 { take_brief(path, wait_ms) } else { None }
+  open_db(path, 0, wait_ms, kept=kept)
 }
 
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
@@ -1765,7 +1768,10 @@ pub fn Db::close(self : Db) -> Unit {
   if self.closed {
     return
   }
-  let brief = self.brief_now()
+  self.close_inner(self.brief_now(), false)
+}
+
+fn Db::close_inner(self : Db, brief : Bool, restore_no_ckpt : Bool) -> Unit {
   self.closed = true
   self.query_only = false
   self.tx_notes_pending.clear()
@@ -1776,14 +1782,17 @@ pub fn Db::close(self : Db) -> Unit {
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
-  let parked = brief && keep_brief(self.raw, self.opened_file_key, self.path, self.norm_path)
+  let parked = brief && keep_brief(self.raw, self.opened_file_key, self.path, self.norm_path, no_ckpt_on_close=restore_no_ckpt)
   let closing_key = if !parked { self.opened_file_key } else { None }
   let stop_no_ckpt = self.stop_said()
   let lost_dms = match closing_key {
     Some(key) => file_open_conns_begin_close(key, no_ckpt_on_close=self.no_ckpt_on_close || stop_no_ckpt || self.raw_handle_exposed || NO_CKPT_ON_CLOSE_ALL.load() != 0)
     None => false
   }
-  if !parked { let _ = self.raw.close() }
+  if !parked {
+    if restore_no_ckpt { let _ = self.raw.set_no_ckpt_on_close(true) }
+    let _ = self.raw.close()
+  }
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
   self.pending_opened_view_all_opened = false
@@ -2418,97 +2427,98 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       let untracked = self.note_file_write_sql(sql)
       self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked || multi)
       if multi || !is_non_shared_ddl(sql) {
-        let touches = match sql_write_target_table(sql) {
+        let target = sql_write_target_table(sql)
+        let touches = match target {
           Some(tbl) => opened_view_write_touches(tbl, sql)
           None => true
         }
         if touches { self.begin_opened_view_commit() }
-        let plive = match sql_write_target_table(sql) {
+        let plive = match target {
           Some(tbl) => projects_live_write_touches(tbl, sql)
           None => true
         }
         if plive { self.begin_projects_live_commit() }
-        let answers = match sql_write_target_table(sql) {
+        let answers = match target {
           Some(tbl) => answers_write_touches(tbl, sql)
           None => true
         }
         if answers { self.begin_answers_commit() }
-        let tproj = match sql_write_target_table(sql) {
+        let tproj = match target {
           Some(tbl) => thread_project_write_touches(tbl, sql)
           None => true
         }
         if tproj { self.begin_thread_project_commit() }
-        let rig_adds = match sql_write_target_table(sql) {
+        let rig_adds = match target {
           Some(tbl) => tbl == "rig_adds"
           None => true
         }
         if rig_adds { self.begin_rig_adds_commit() }
-        let identities = match sql_write_target_table(sql) {
+        let identities = match target {
           Some(tbl) => tbl == "identities"
           None => true
         }
         if identities { self.begin_identities_commit() }
-        let account_emails = match sql_write_target_table(sql) {
+        let account_emails = match target {
           Some(tbl) => tbl == "account_emails"
           None => true
         }
         if account_emails { self.begin_account_emails_commit() }
-        let chat_shares = match sql_write_target_table(sql) {
+        let chat_shares = match target {
           Some(tbl) => tbl == "chat_shares"
           None => true
         }
         if chat_shares { self.begin_chat_shares_commit() }
-        let session_paths = match sql_write_target_table(sql) {
+        let session_paths = match target {
           Some(tbl) => session_paths_write_touches(tbl, sql)
           None => true
         }
         if session_paths { self.begin_session_paths_commit() }
-        let sessions_conv = match sql_write_target_table(sql) {
+        let sessions_conv = match target {
           Some(tbl) => sessions_conv_write_touches(tbl, sql)
           None => true
         }
         if sessions_conv { self.begin_sessions_conv_commit() }
-        let profile_status = match sql_write_target_table(sql) {
+        let profile_status = match target {
           Some(tbl) => tbl == "profile_status"
           None => true
         }
         if profile_status { self.begin_profile_status_commit() }
-        let pending_cards = match sql_write_target_table(sql) {
+        let pending_cards = match target {
           Some(tbl) => pending_cards_write_touches(tbl, sql)
           None => true
         }
         if pending_cards { self.begin_pending_cards_commit() }
-        let search_threads = match sql_write_target_table(sql) {
+        let search_threads = match target {
           Some(tbl) => search_threads_write_touches(tbl, sql)
           None => true
         }
         if search_threads { self.begin_search_threads_commit() }
-        let search_jobs = match sql_write_target_table(sql) {
+        let search_jobs = match target {
           Some(tbl) => search_jobs_write_touches(tbl, sql)
           None => true
         }
         if search_jobs { self.begin_search_jobs_commit() }
-        let search_entries = match sql_write_target_table(sql) {
+        let search_entries = match target {
           Some(tbl) => search_entries_write_touches(tbl, sql)
           None => true
         }
         if search_entries { self.begin_search_entries_commit() }
-        let jobs_added = match sql_write_target_table(sql) {
+        let jobs_added = match target {
           Some(tbl) => jobs_added_write_touches(tbl, sql)
           None => true
         }
         if jobs_added { self.begin_jobs_added_commit() }
-        let outflow = match sql_write_target_table(sql) {
+        let outflow = match target {
           Some(tbl) => outflow_chats_write_touches(tbl, sql)
           None => true
         }
         if outflow { self.begin_outflow_commit() }
-        let hist = match sql_write_target_table(sql) {
+        let hist = match target {
           Some(tbl) => usage_15m_hist_touches(tbl, sql)
           None => true
         }
         if hist { self.begin_usage_15m_commit() }
-        let ranged = match sql_write_target_table(sql) {
+        let ranged = match target {
           Some(tbl) => usage_range_kinds(tbl, sql) != 0
           None => true
         }

@@ -160,7 +160,7 @@ test "float stand: the capsule's buttons coming, going and moving over a chat's 
   // an ask out of sight: its bell comes on the capsule beside the way down, and goes (pill_keys' transition)
   let ask_seq = base_cv.messages[2].seq
   // (the first frame of each change of the chat's view lays out what else shows it: the message asking marked in the list)
-  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq] })
+  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq], mine_asks: [ask_seq] })
   t.frame_as_host() |> ignore
   float_frames_alone(t, tree, "the bell coming", 30)
   if !(float_buttons(t).length() == 2) { panic("the bell came: two buttons on the capsule, got \{float_rects_said(float_buttons(t))}") }
@@ -170,10 +170,10 @@ test "float stand: the capsule's buttons coming, going and moving over a chat's 
   if !(float_buttons(t).length() == 1) { panic("the bell went: one button on the capsule, got \{float_rects_said(float_buttons(t))}") }
   // newer messages counted: the round button with its count comes under the capsule, which moves up over it (its
   // way `over`), and goes; the first frame of each also puts a stand into the foot or takes it out, with the page
-  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq], newer: true, unread: 3.0 })
+  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq], mine_asks: [ask_seq], newer: true, unread: 3.0 })
   t.frame_as_host() |> ignore
   float_frames_alone(t, tree, "the capsule moving up over the count", 30)
-  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq] })
+  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq], mine_asks: [ask_seq] })
   t.frame_as_host() |> ignore
   float_frames_alone(t, tree, "the capsule moving down as the count goes", 30)
   t.run_for(1000.0)
@@ -194,7 +194,7 @@ test "float stand: the bell coming and going as the list scrolls lays out the fl
   let first = collections::opt_unwrap(place.sight_now()).first
   let first_at = collections::opt_unwrap(collections::arr_search_by(base_cv.messages, fn(m) { "m:" + m.ts == first }))
   let ask_seq = base_cv.messages[first_at - 1].seq
-  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq] })
+  view.set(sfbase::ChatView::{ ..base_cv, asks: [ask_seq], mine_asks: [ask_seq] })
   t.run_for(1000.0)
   let shown = fn() { float_buttons(t).length() }
   if !(shown() == 2) { panic("the ask out of sight: its bell on the capsule, got \{float_rects_said(float_buttons(t))}") }
@@ -231,10 +231,13 @@ test "float stand: the stands laid out alone stand where a layout of the whole p
   sfbase::reset()
   reset()
   let base_cv = sfbase::chat_view_made(scale_chat(40))
-  let cv = sfbase::ChatView::{ ..base_cv, asks: [base_cv.messages[2].seq], newer: true, unread: 3.0 }
-  let view = signals::signal(cv)
+  let cv = sfbase::ChatView::{ ..base_cv, asks: [base_cv.messages[2].seq], mine_asks: [base_cv.messages[2].seq], newer: true, unread: 3.0 }
+  // (opened at its foot, and asked then: a chat opens at what waits on the viewer)
+  let view = signals::signal(base_cv)
   let width = signals::signal(351.0)
   let t = float_stand_new(351.0, 805.0, view, width)
+  view.set(cv)
+  t.run_for(1000.0)
   let tree = collections::opt_unwrap(ui::view_tree())
   let at_351 = float_buttons(t)
   if !(at_351.length() == 2) { panic("the bell on the capsule and the way down with its count under it: got \{float_rects_said(at_351)}") }
@@ -256,7 +259,10 @@ test "float stand: the stands laid out alone stand where a layout of the whole p
   // the same at 390 by 844 from the first frame
   sfbase::reset()
   reset()
-  let fresh = float_stand_new(390.0, 844.0, signals::signal(cv), signals::signal(390.0))
+  let asked = signals::signal(base_cv)
+  let fresh = float_stand_new(390.0, 844.0, asked, signals::signal(390.0))
+  asked.set(cv)
+  fresh.run_for(1000.0)
   let made = float_buttons(fresh)
   if !(made.length() == 2) { panic("made at 390: the bell on the capsule and the way down with its count under it: got \{float_rects_said(made)}") }
   if !(float_rects_said(resized) == float_rects_said(made)) { panic("resized to 390 by 844: the floats where a layout of the whole page made at that size puts them, got \{float_rects_said(resized)}, made \{float_rects_said(made)}") }

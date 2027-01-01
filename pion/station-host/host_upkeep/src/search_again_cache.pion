@@ -432,44 +432,47 @@ fn search_summary_fields(
   ]
   match hist_stats {
     Some(hs) => {
-      fields.push((
-        "histStats",
-        base_codec::json_obj([
-          ("initMs", base_codec::json_int64(hs.init_ms)),
-          ("enumMs", base_codec::json_int64(hs.enum_ms)),
-          ("openReadMs", base_codec::json_int64(hs.open_read_ms)),
-          ("matchMs", base_codec::json_int64(hs.match_ms)),
-          ("visMs", base_codec::json_int64(hs.vis_ms)),
-          ("collectMs", base_codec::json_int64(hs.collect_ms)),
-          ("sessions", base_codec::json_int(hs.sessions)),
-          ("totalSessions", base_codec::json_int(hs.total_sessions)),
-          ("files", base_codec::json_int(hs.files)),
-          ("bytes", base_codec::json_int64(hs.bytes)),
-          ("prefilterSkips", base_codec::json_int(hs.prefilter_skips)),
-          ("prefilterMisses", base_codec::json_int(hs.prefilter_misses)),
-          ("prefilterMissNone", base_codec::json_int(hs.prefilter_miss_none)),
-          ("prefilterMissChanged", base_codec::json_int(hs.prefilter_miss_changed)),
-          ("prefilterMissMaybe", base_codec::json_int(hs.prefilter_miss_maybe)),
-          ("prefilterMissMaybeSmall", base_codec::json_int(hs.prefilter_miss_maybe_small)),
-          ("prefilterMissMaybeBlock", base_codec::json_int(hs.prefilter_miss_maybe_block)),
-          ("prefilterMissBudget", base_codec::json_int(hs.prefilter_miss_budget)),
-          ("collectBytes", base_codec::json_int64(hs.collect_bytes)),
-          ("collectFastLines", base_codec::json_int(hs.collect_fast_lines)),
-          ("collectFallbackLines", base_codec::json_int(hs.collect_fallback_lines)),
-          ("dcHandled", base_codec::json_int(hs.dc_handled)),
-          ("dcDefer", base_codec::json_int(hs.dc_defer)),
-          ("dcFallbackZst", base_codec::json_int(hs.dc_fallback_zst)),
-          ("dcFallbackHdr", base_codec::json_int(hs.dc_fallback_hdr)),
-          ("dcFallbackOther", base_codec::json_int(hs.dc_fallback_other)),
-          ("dcNoGrams", base_codec::json_int(hs.dc_no_grams)),
-          ("hsHandled", base_codec::json_int(hs.hs_handled)),
-          ("hsSkipped", base_codec::json_int(hs.hs_skipped)),
-          ("hsFallback", base_codec::json_int(hs.hs_fallback)),
-          ("hsBlocks", base_codec::json_int(hs.hs_blocks)),
-          ("hsZstFrames", base_codec::json_int(hs.hs_zst_frames)),
-          ("hsSrcBytes", base_codec::json_int64(hs.hs_src_bytes)),
-        ]),
-      ))
+      let hs_fields : Array[(String, base_codec::Json)] = [
+        ("initMs", base_codec::json_int64(hs.init_ms)),
+        ("enumMs", base_codec::json_int64(hs.enum_ms)),
+        ("openReadMs", base_codec::json_int64(hs.open_read_ms)),
+        ("matchMs", base_codec::json_int64(hs.match_ms)),
+        ("visMs", base_codec::json_int64(hs.vis_ms)),
+        ("collectMs", base_codec::json_int64(hs.collect_ms)),
+        ("sessions", base_codec::json_int(hs.sessions)),
+        ("totalSessions", base_codec::json_int(hs.total_sessions)),
+        ("files", base_codec::json_int(hs.files)),
+        ("bytes", base_codec::json_int64(hs.bytes)),
+        ("prefilterSkips", base_codec::json_int(hs.prefilter_skips)),
+        ("prefilterMisses", base_codec::json_int(hs.prefilter_misses)),
+        ("prefilterMissNone", base_codec::json_int(hs.prefilter_miss_none)),
+        ("prefilterMissChanged", base_codec::json_int(hs.prefilter_miss_changed)),
+        ("prefilterMissMaybe", base_codec::json_int(hs.prefilter_miss_maybe)),
+        ("prefilterMissMaybeSmall", base_codec::json_int(hs.prefilter_miss_maybe_small)),
+        ("prefilterMissMaybeBlock", base_codec::json_int(hs.prefilter_miss_maybe_block)),
+        ("prefilterMissBudget", base_codec::json_int(hs.prefilter_miss_budget)),
+        ("collectBytes", base_codec::json_int64(hs.collect_bytes)),
+        ("collectFastLines", base_codec::json_int(hs.collect_fast_lines)),
+        ("collectFallbackLines", base_codec::json_int(hs.collect_fallback_lines)),
+        ("dcHandled", base_codec::json_int(hs.dc_handled)),
+        ("dcDefer", base_codec::json_int(hs.dc_defer)),
+        ("dcFallbackZst", base_codec::json_int(hs.dc_fallback_zst)),
+        ("dcFallbackHdr", base_codec::json_int(hs.dc_fallback_hdr)),
+        ("dcFallbackOther", base_codec::json_int(hs.dc_fallback_other)),
+        ("dcNoGrams", base_codec::json_int(hs.dc_no_grams)),
+        ("hsHandled", base_codec::json_int(hs.hs_handled)),
+        ("hsSkipped", base_codec::json_int(hs.hs_skipped)),
+        ("hsFallback", base_codec::json_int(hs.hs_fallback)),
+        ("hsBlocks", base_codec::json_int(hs.hs_blocks)),
+        ("hsZstFrames", base_codec::json_int(hs.hs_zst_frames)),
+        ("hsSrcBytes", base_codec::json_int64(hs.hs_src_bytes)),
+      ]
+      if hs.reread_skipped > 0 {
+        hs_fields.push(("rereadSkipped", base_codec::json_int(hs.reread_skipped)))
+        hs_fields.push(("rereadReason", base_codec::json_str(hs.reread_reason)))
+        hs_fields.push(("rereadMaxBytes", base_codec::json_int64(hs.reread_max_bytes)))
+      }
+      fields.push(("histStats", base_codec::json_obj(hs_fields)))
     }
     None => ()
   }

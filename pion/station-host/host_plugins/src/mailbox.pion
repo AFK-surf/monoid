@@ -494,12 +494,12 @@ pub fn SyncBox::worked(self : SyncBox, ws : String, peer : String) -> Bool {
   was
 }
 
-/// An exchange with `peer` failed at `now_ms`: due again after a backoff (the longest at once when `quiet`: a station
-/// from before plugins); whether to say it (only the first time, never when quiet).
-pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int64, quiet : Bool) -> Bool {
+/// An exchange with `peer` failed at `now_ms`: due again after a backoff (the longest at once when `long_backoff`: a
+/// station from before plugins); whether to say it (only the first time, never when `quiet`).
+pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int64, quiet : Bool, long_backoff : Bool) -> Bool {
   let k = pair_key(ws, peer)
   self.state.with_lock(fn(st) {
-    let wait = if quiet {
+    let wait = if long_backoff {
       RETRY_MOST_MS
     } else {
       match retry_of(st, k) {

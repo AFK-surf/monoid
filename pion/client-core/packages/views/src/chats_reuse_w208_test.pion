@@ -72,7 +72,7 @@ fn w208_list_for_last(memo : RowsMemo) -> ListReads {
 
 fn w208_count_row(ord : Double, latest : Int64, project : Option[String] = None, active : Bool = false, pinned_at : Option[Int64] = None) -> ListCountRow {
   ListCountRow::{
-    ord, pinned_at, project, thread: None, session: None, unread: false, mine: false, hidden: false,
+    ord, pinned_at, project, thread: None, session: None, unread: false, unread_null: false, mine: false, hidden: false,
     led: false, watched: false, run: false, group_run: false, waiting: false, old_tags: None,
     ask: false, done: false, alert: false, active, latest,
   }

@@ -253,12 +253,15 @@ pub fn kept_for_language(db : sql::Sql, lang : String, tables~ : Array[String] =
   let guard_ = DbGuard::new(["__kept_language__"], require_trusted=false)
   if guard_.settle(db) is DbSettle::Unusable { return }
   let gen = guard_.gen_at(0).to_string() + "/" + guard_.losses.to_string()
+  let pending : Array[(String, String, String, String, Array[sql::SqlParam])] = []
+  let seen : Map[String, Bool] = Map::new()
+  let (probes, probe_params) : (Array[String], Array[sql::SqlParam]) = ([], [])
   for table in tables {
-    if !KEPT_LANGUAGE_TABLES.contains(table) { continue }
+    if !KEPT_LANGUAGE_TABLES.contains(table) || seen.contains(table) { continue }
     let prefix = "kept language/" + table + "/"
     let checked = prefix + gen + "/" + lang
-    if db.verified_tables.contains(checked) { continue }
-    if !db.verified_tables.contains(table) { continue }
+    if db.verified_tables.contains(checked) || !db.verified_tables.contains(table) { continue }
+    seen.set(table, true)
     let current = match table {
       "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"
       "station_fit" => OVERVIEW_FIT_KEY
@@ -267,19 +270,25 @@ pub fn kept_for_language(db : sql::Sql, lang : String, tables~ : Array[String] =
     // (a Pion key not of this language: `pion/` up to it, and from past it up to `pion0`, '0' the byte after '/', both
     // ranges of `<table>_key` alone; `current` ends in '/', so `current_end` is the first key after every one it begins)
     let (clause, params) = if table == "station_fit" {
-      ("shapes GLOB 'pion/*' AND shapes<>?", [base_codec::json_str(current)])
+      ("shapes GLOB 'pion/*' AND shapes<>?", [sql::SqlParam::Text(current)])
     } else {
       let current_end = current.slice(0, current.length() - 1) + "0"
-      ("(key >= 'pion/' AND key < ?1) OR (key >= ?2 AND key < 'pion0')", [base_codec::json_str(current), base_codec::json_str(current_end)])
+      ("(key >= 'pion/' AND key < ?) OR (key >= ? AND key < 'pion0')", [sql::SqlParam::Text(current), sql::SqlParam::Text(current_end)])
     }
-    match db.all("SELECT 1 FROM " + table + " WHERE " + clause + " LIMIT 1", params=params) {
-      sql::SqlResult::Ok(rs) => {
-        if rs.length() > 0 {
-          if db.run("DELETE FROM " + table + " WHERE " + clause, params=params) is sql::SqlResult::Err(_) { return }
-        }
-      }
-      sql::SqlResult::Err(_) => return
-    }
+    probes.push("EXISTS(SELECT 1 FROM " + table + " WHERE " + clause + ")")
+    for p in params { probe_params.push(p) }
+    pending.push((table, prefix, checked, clause, params))
+  }
+  if pending.length() == 0 { return }
+  let dirty : Array[Bool] = []
+  if db.query_each("SELECT " + probes.join(", "), probe_params, fn(r : sql::SqlRow) -> Bool {
+    for i in 0..<pending.length() { dirty.push(r.col_int(i) != 0) }
+    false
+  }) is sql::SqlResult::Err(_) { return }
+  if dirty.length() != pending.length() { return }
+  for i in 0..<pending.length() {
+    let (table, prefix, checked, clause, params) = pending[i]
+    if dirty[i] && db.run_typed("DELETE FROM " + table + " WHERE " + clause, params=params) is sql::SqlResult::Err(_) { return }
     for k in db.verified_tables.keys() {
       if k.starts_with(prefix) { db.verified_tables.remove(k) }
     }

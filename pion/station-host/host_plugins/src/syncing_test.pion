@@ -236,8 +236,8 @@ test "mailbox: threads claim any workspace not in flight; one held up holds no o
     None => panic("lost")
   }
   // a failure is due again after its backoff, for that station alone
-  ck(box.failed("ws_c", "st1", 1000L, false), "said the first time")
-  ck(!box.failed("ws_c", "st1", 1000L, false), "said once")
+  ck(box.failed("ws_c", "st1", 1000L, false, false), "said the first time")
+  ck(!box.failed("ws_c", "st1", 1000L, false, false), "said once")
   ck(box.claim(1000L) is None && box.next_wait(1000L) == 10000L, "the backoff doubled to 10 s")
   match box.claim(11000L) {
     Some(j) => ck(j.ws == "ws_c" && j.due == ["st1"] && !j.all && j.offer is None, "due again")
@@ -253,7 +253,7 @@ test "mailbox: threads claim any workspace not in flight; one held up holds no o
 
 test "mailbox: off the mesh a syncing thread waits for the plane, even with retries due, and wakes when told" {
   let box = SyncBox::new()
-  let _ = box.failed("ws_a", "st1", 0L, false)
+  let _ = box.failed("ws_a", "st1", 0L, false, false)
   ck(box.next_wait(1000000L) == 0L, "a retry is due")
   ck(box.wait_ms(false, 1000000L) == -1L, "off the mesh: no deadline, no spinning on what is due")
   ck(box.wait_ms(true, 1000000L) == 0L, "on the mesh: due now")
@@ -267,7 +267,7 @@ test "mailbox: off the mesh a syncing thread waits for the plane, even with retr
 test "mailbox: an ask this station had no slot for is due as slots free, its backoff never grown by it" {
   let box = SyncBox::new()
   // (a first failure of the station's own, then no slot here again and again: the backoff stays 5 s)
-  let _ = box.failed("ws_a", "st1", 0L, false)
+  let _ = box.failed("ws_a", "st1", 0L, false, false)
   for i in 0..<5 {
     ck(!box.turned_away("ws_a", "st1", 1000L * i.to_int64()), "said already")
   }
@@ -290,7 +290,7 @@ test "mailbox: an ask this station had no slot for is due as slots free, its bac
   let _ = box.worked("ws_b", "st2")
   ck(box.claim(4200L) is None && box.next_wait(4200L) == 5000L, "nothing spins")
   // a station that then fails for itself is not brought forward by a slot
-  let _ = box.failed("ws_a", "st1", 5000L, false)
+  let _ = box.failed("ws_a", "st1", 5000L, false, false)
   box.slots_freed(5100L)
   ck(box.claim(5100L) is None && box.next_wait(5100L) == 9900L, "its own failure keeps its backoff, grown to 10 s")
   // slots freed between a refusal and its being noted are not lost, and bring one ask alone
@@ -388,9 +388,9 @@ test "syncing: a module damaged in place under a warm cache is found and brought
 
 test "mailbox: a workspace left is never due again; a better copy let go for its bytes flags the rosters; the rosters' word is due" {
   let box = SyncBox::new()
-  let _ = box.failed("ws_gone", "st1", 0L, false)
-  let _ = box.failed("ws_gone", "st2", 0L, false)
-  let _ = box.failed("ws_kept", "st1", 0L, false)
+  let _ = box.failed("ws_gone", "st1", 0L, false, false)
+  let _ = box.failed("ws_gone", "st2", 0L, false, false)
+  let _ = box.failed("ws_kept", "st1", 0L, false, false)
   match box.claim(1000000L) {
     Some(j) => {
       box.forget_workspace(j.ws)
@@ -479,4 +479,32 @@ test "syncing: two good heads over one body still bring back a module missing he
   ck(must(load_registry(b, WS), "b").epoch == r1.epoch && load_plugin(b, WS, VN, locked()) is Ok(_), "same epoch, loads")
   remove_tree(a)
   remove_tree(b)
+}
+
+test "mailbox: not on the mesh yet stays quiet with normal backoff; unsupported peer request uses longest backoff" {
+  let now = 1000L
+  let mesh_box = SyncBox::new()
+  let (mesh_quiet, mesh_long) = peer_failure_policy("peer is not on the mesh yet")
+  ck(mesh_quiet && !mesh_long, "not on the mesh yet is quiet without long backoff")
+  ck(!mesh_box.failed("ws_mesh", "st1", now, mesh_quiet, mesh_long), "not on the mesh yet is silent")
+  ck(mesh_box.next_wait(now) == RETRY_FIRST_MS, "not on the mesh yet retries after RETRY_FIRST_MS, not RETRY_MOST_MS")
+  ck(mesh_box.claim(now + RETRY_FIRST_MS - 1L) is None, "not due before RETRY_FIRST_MS")
+  ck(mesh_box.claim(now + RETRY_FIRST_MS) is Some(_), "due at RETRY_FIRST_MS")
+  mesh_box.release("ws_mesh")
+  ck(!mesh_box.failed("ws_mesh", "st1", now + RETRY_FIRST_MS, mesh_quiet, mesh_long), "second not on the mesh yet stays silent")
+  ck(mesh_box.next_wait(now + RETRY_FIRST_MS) == RETRY_FIRST_MS * 2L, "doubles normally instead of jumping to RETRY_MOST_MS")
+
+  let old_box = SyncBox::new()
+  let (old_quiet, old_long) = peer_failure_policy("unsupported peer request: plugin.registry.head")
+  ck(old_quiet && old_long, "unsupported peer request is quiet with long backoff")
+  ck(!old_box.failed("ws_old", "st2", now, old_quiet, old_long), "unsupported peer request is silent")
+  ck(old_box.next_wait(now) == RETRY_MOST_MS, "unsupported peer request waits RETRY_MOST_MS")
+  ck(old_box.claim(now + RETRY_MOST_MS - 1L) is None, "not due before RETRY_MOST_MS")
+  ck(old_box.claim(now + RETRY_MOST_MS) is Some(_), "due at RETRY_MOST_MS")
+
+  let err_box = SyncBox::new()
+  let (other_quiet, other_long) = peer_failure_policy("connection reset")
+  ck(!other_quiet && !other_long, "ordinary failure is neither quiet nor long backoff")
+  ck(err_box.failed("ws_err", "st3", now, other_quiet, other_long), "ordinary failure is said once")
+  ck(err_box.next_wait(now) == RETRY_FIRST_MS, "ordinary failure starts at RETRY_FIRST_MS")
 }

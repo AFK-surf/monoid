@@ -191,6 +191,15 @@ fn worked(w : World, box : SyncBox, ws : String, peer : String) -> Unit {
   }
 }
 
+/// Returns `(quiet, long_backoff)` for a peer exchange failure.
+/// A station from before plugins (`unsupported peer request`) stays silent at the longest backoff; a transient
+/// `not on the mesh yet` failure stays silent but uses the normal exponential backoff.
+fn peer_failure_policy(why : String) -> (Bool, Bool) {
+  let unsupported = why.contains("unsupported peer request")
+  let quiet = unsupported || why.contains("not on the mesh yet")
+  (quiet, unsupported)
+}
+
 fn failed(w : World, box : SyncBox, ws : String, peer : String, why : String) -> Unit {
   if why == host_mesh::PEER_TRANSPORT_BUSY {
     if box.turned_away(ws, peer, host_shim::wall_ms()) {
@@ -198,10 +207,8 @@ fn failed(w : World, box : SyncBox, ws : String, peer : String, why : String) ->
     }
     return
   }
-  // (a station from before plugins: asked again only at the longest backoff, never said; one not on the mesh yet, this
-  // station or the other: asked again, never said)
-  let quiet = why.contains("unsupported peer request") || why.contains("not on the mesh yet")
-  if box.failed(ws, peer, host_shim::wall_ms(), quiet) {
+  let (quiet, long_backoff) = peer_failure_policy(why)
+  if box.failed(ws, peer, host_shim::wall_ms(), quiet, long_backoff) {
     io_eprintln(w, "plugins: " + ws + " with " + peer + ": " + why + " (tried again with a backoff)")
   }
 }

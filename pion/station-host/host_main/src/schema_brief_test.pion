@@ -153,12 +153,12 @@ test "a brief connection given settings, a word said, a transaction or a file no
     Ok(d) => { debug_assert(open() == one_kept, "the one kept closed, this one open"); d.close() }
     Err(e) => panic("create_isolated: " + e.message)
   }
-  sbt_brief(path).close()
   // A store written whole over: what was kept of it is closed first, one of another file is not.
   let beside = sbt_dir("beside") + "/s.db"
   sbt_store(beside)
   let from = match sql_db::Db::attach(beside) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
   let into = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  sbt_brief(path).close()
   sbt_brief(beside).close()
   let (two, _, _, _) = sqlite_ffi::table_use()
   debug_assert(into.backup_from(from).is_ok(), "written over")

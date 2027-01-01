@@ -2,8 +2,8 @@
 // shared baseline must still be replayable to a device that needs the full row.
 import "base_codec"
 
-pub fn shared_scope(lang : String, runtimes : String, slim : Bool) -> String {
-  lang + "\u{0}" + runtimes + (if slim { "\u{0}slim" } else { "" })
+pub fn shared_scope(lang : String, runtimes : String, slim : Bool, card_scope~ : String = "") -> String {
+  lang + "\u{0}" + runtimes + (if slim { "\u{0}slim" } else { "" }) + (if card_scope != "" { "\u{0}" + card_scope } else { "" })
 }
 
 fn slim_flag(row : base_codec::Json, key : String) -> Bool {

@@ -96,6 +96,27 @@ pub fn film_file(name : String, w : Int, h : Int, size : Int, ms : Int, frames :
 // moved to 00_init_order.pion: rich_chat_pages
 
 ///|
+/// What the made-up chat asks is its viewer's to decide from now on, as when an agent asks while the chat shows: one
+/// opened while something waits on its viewer opens at that.
+pub fn fix_asks_viewer() -> Unit {
+  fix_now(fn() { fix_asks_mine.v = true })
+}
+
+///|
+/// Chat view `v`, what it asks its viewer's to decide (fix_asks_viewer).
+fn with_asks_mine(v : codec::Json) -> codec::Json {
+  guard v is codec::Json::Object(m) && m.get("asks") is Some(codec::Json::Array(asks)) else { return v }
+  let o = m.copy()
+  o.set("asks", codec::Json::Array(collections::arr_map(asks, fn(a) {
+    guard a is codec::Json::Object(ask) else { return a }
+    let mine = ask.copy()
+    mine.set("mine", codec::Json::True)
+    codec::Json::Object(mine)
+  })))
+  codec::Json::Object(o)
+}
+
+///|
 /// The first row's chat, its page of `older` pages back included.
 pub fn rich_chat(older : Int) -> codec::Json {
   let claude = by_agent("anthropic", "claude", "s-c1")
@@ -1995,6 +2016,7 @@ pub fn rig_post(mine : Bool, device? : Bool, asked? : Bool) -> codec::Json {
   let card : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::String("options")), ("rigAsk", codec::Json::Object(ask)), ("assignee", if mine { codec::Json::String("lin@example.com") } else { codec::Json::String("chen@example.com") })])
   if !mine {
     card.set("assigneeText", codec::Json::String("等 陈 决定"))
+    card.set("assigneeOther", codec::Json::True)
   }
   msg(63, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请使用 station「build-box」：在 Linux 上跑一遍完整的 station 测试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(card)), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; let m = collections::ordered_map_from_array(pairs); if asked { m.set("asked", codec::Json::True) }; m }))
 }
