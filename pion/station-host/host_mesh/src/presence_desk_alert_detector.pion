@@ -202,7 +202,12 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
   match sample.healthy {
     Some(h) => {
       if !h {
+        let partial_rec = match self.pending.get("health_recovered") {
+          Some(p) => p.partially_delivered
+          None => false
+        }
         let _ = self.pending.remove("health_recovered")
+        if partial_rec { let _ = self.last_sent.remove("health_down") }
         let reason = station_common::truncate_utf8(sample.health_reason, 128)
         let sig = "down:" + reason
         if self.confirmed_healthy != Some(false) || !self.cooldown_active("health_down", sig, mono_ms) {

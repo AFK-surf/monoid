@@ -201,6 +201,65 @@ test "desk_alert detector: ACK-confirmed baselines, partial delivery, revert can
   }, 61000L, wall0 + 60000L)
   debug_assert(d_fail.due_pending(61000L).length() == 0, "0-delivered health_down emits no health_recovered")
 
+  // 7b. Symmetric case: 2/2/0 down -> 2/1/1 partial recovery -> same-reason relapse at 60s
+  //     MUST clear health_down cooldown and emit a fresh health_down (no pending health_recovered);
+  //     2/2/0 down -> 2/0/2 zero-delivered recovery -> same-reason relapse at 60s keeps cooldown.
+  let d_rel_part = DeskAlertDetector::new()
+  d_rel_part.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0)
+  d_rel_part.observe(DeskAlertSample::{
+    healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 10000L, wall0 + 10000L)
+  let hd_rel_1 = d_rel_part.due_pending(10000L)[0]
+  d_rel_part.mark_sent("health_down", hd_rel_1.event_id, 10000L)
+  d_rel_part.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 30000L, wall0 + 30000L)
+  let hr_rel_1 = d_rel_part.due_pending(30000L)[0]
+  debug_assert(hr_rel_1.kind == "health_recovered", "recovery queued")
+  let _ = d_rel_part.mark_partial("health_recovered", hr_rel_1.event_id, 30000L)
+  d_rel_part.observe(DeskAlertSample::{
+    healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 60000L, wall0 + 60000L)
+  let relapse_ev = d_rel_part.due_pending(60000L)
+  debug_assert(relapse_ev.length() == 1 && relapse_ev[0].kind == "health_down", "partial recovery relapse emits health_down only")
+  debug_assert(relapse_ev[0].event_id != hd_rel_1.event_id, "relapse health_down gets a fresh event_id")
+
+  let d_rel_zero = DeskAlertDetector::new()
+  d_rel_zero.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 1000L, wall0)
+  d_rel_zero.observe(DeskAlertSample::{
+    healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 10000L, wall0 + 10000L)
+  let hd_rel_2 = d_rel_zero.due_pending(10000L)[0]
+  d_rel_zero.mark_sent("health_down", hd_rel_2.event_id, 10000L)
+  d_rel_zero.observe(DeskAlertSample::{
+    healthy: Some(true), health_reason: "", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 30000L, wall0 + 30000L)
+  let _ = d_rel_zero.mark_failed("health_recovered", 30000L)
+  d_rel_zero.observe(DeskAlertSample::{
+    healthy: Some(false), health_reason: "timeout", escalation_count: Some(0),
+    oldest_escalation_ms: None, oldest_escalation_session_id: "",
+    turn_errors: Some(0L), webhook_failures: Some(0L),
+  }, 60000L, wall0 + 60000L)
+  debug_assert(d_rel_zero.due_pending(60000L).length() == 0, "0-delivered recovery relapse keeps health_down cooldown")
+
   // 8. Escalation fresh vs stale wait using wall_ms against real escalated_ms.
   let wall_now = wall0 + 1000000L
   d.observe(DeskAlertSample::{
