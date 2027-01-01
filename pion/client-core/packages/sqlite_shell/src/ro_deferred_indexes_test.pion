@@ -306,3 +306,258 @@ test "read-only open defers narrower WHERE and wrong-table entry_edit, chat_pin_
     s.dispose()
   }
 }
+
+fn rdi_index_sql(db : sql::Sql, name : String) -> String {
+  let rows = rdi_ok(db.all("SELECT sql FROM main.sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]), "index sql " + name)
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn rdi_index_owner(db : sql::Sql, name : String) -> String {
+  let rows = rdi_ok(db.all("SELECT tbl_name FROM main.sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]), "index owner " + name)
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn rdi_count_ddl(s : SqliteShell, from : Int, prefix : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(prefix) { n += 1 }
+  }
+  n
+}
+
+fn rdi_dbstat_pages(db : sql::Sql, name : String) -> Int {
+  match db.all("SELECT count(*) FROM dbstat WHERE name = ?", params=[base_codec::json_str(name)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_int(rows[0], 0)
+    _ => -1
+  }
+}
+
+fn rdi_seed_window_rows(db : sql::Sql, active_n : Int, archived_n : Int) -> Unit {
+  rdi_ok(db.exec("BEGIN IMMEDIATE"), "begin seed window")
+  let put_active =
+  "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + active_n.to_string() + ") " +
+  "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, mine, hidden, led, watched, made, json) " +
+  "SELECT 'ws/a', 'a-'||i, 0, CAST(i AS REAL), i, 'sa-'||i, 'ck-'||i, 10000+i, CASE WHEN i <= 5 THEN 90000+i ELSE NULL END, i % 2, 0, 0, 0, 8, " +
+  "json_object('id','a-'||i,'pad',hex(zeroblob(1024))) FROM r"
+  let put_arch =
+  "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + archived_n.to_string() + ") " +
+  "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, mine, hidden, led, watched, made, json) " +
+  "SELECT 'ws/a', 'z-'||i, 1, CAST(i AS REAL), 10000+i, 'sz-'||i, NULL, 1000+i, NULL, 0, 0, 0, 0, 8, " +
+  "json_object('id','z-'||i,'archived',json_object('at',1000+i),'pad',hex(zeroblob(1024))) FROM r"
+  rdi_ok(db.exec(put_active), "seed active chats")
+  rdi_ok(db.exec(put_arch), "seed archived chats")
+  rdi_ok(db.exec("COMMIT"), "commit seed window")
+}
+
+fn rdi_explain_has_table_col(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Bool {
+  let rows = rdi_ok(db.all("EXPLAIN " + q, params~), "explain window")
+  let mut table_cursor = -1
+  for r in rows {
+    if sql::col_text(r, 1) == "OpenRead" {
+      let p1 = sql::col_int(r, 2)
+      let p4 = sql::col_text(r, 5)
+      if p4 == "chat" { table_cursor = p1 }
+    }
+    if sql::col_text(r, 1) == "Column" && sql::col_int(r, 2) == table_cursor && table_cursor >= 0 {
+      return true
+    }
+  }
+  false
+}
+
+fn rdi_window_query() -> store::ChatWindowQuery {
+  store::ChatWindowQuery::{
+    stations: ["ws/a"],
+    mine: false,
+    hidden: 0,
+    watching: false,
+    apart_threads: [],
+    apart_sessions: [],
+    limit: 50,
+  }
+}
+
+fn rdi_plan_of(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let rows = rdi_ok(db.all("EXPLAIN QUERY PLAN " + q, params~), "eqp")
+  let parts : Array[String] = []
+  for r in rows { parts.push(sql::col_text(r, 3)) }
+  parts.join(" | ")
+}
+
+test "fresh open_account_db on 4 KiB WAL disk creates 12-col covering chat_recent, chat_client, and chat_marks directly" {
+  let dir = clb_mk_wal_dir("rdi-fresh-recent")
+  let path = dir + "/account.db"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.keep_wal_file("fresh", path)
+  let h = rdi_ok(store::open_account_db(sh.sh, "fresh"), "fresh open_account_db")
+  let db = h.db
+  rdi_must(h.created && !h.read_only, "fresh db created writable")
+  let ps = rdi_ok(db.all("PRAGMA page_size"), "page_size")
+  let jm = rdi_ok(db.all("PRAGMA journal_mode"), "journal_mode")
+  rdi_must(sql::col_int(ps[0], 0) == 4096, "expected 4 KiB page_size")
+  rdi_must(sql::col_text(jm[0], 0) == "wal", "expected WAL mode")
+
+  let recent_ddl = rdi_index_sql(db, "chat_recent")
+  let client_ddl = rdi_index_sql(db, "chat_client")
+  let marks_ddl = rdi_index_sql(db, "chat_marks")
+  rdi_must(store::ro_index_ddl_compatible("chat_recent", recent_ddl), "chat_recent must be canonical 12-col covering: " + recent_ddl)
+  rdi_must(store::ro_index_ddl_compatible("chat_client", client_ddl), "chat_client must be canonical: " + client_ddl)
+  rdi_must(store::ro_index_ddl_compatible("chat_marks", marks_ddl), "chat_marks must be canonical: " + marks_ddl)
+  rdi_must(rdi_index_sql(db, "chat_marked") == "", "legacy chat_marked must not be created on fresh db")
+  rdi_must(!db.indexes_later.contains("chat_recent") && !db.indexes_later.contains("chat_client") && !db.indexes_later.contains("chat_marks"), "fresh indexes not deferred")
+  rdi_must(db.verified_tables.contains("chat_client") && db.verified_tables.contains("chat_marks"), "fresh chat_client/chat_marks verified")
+
+  rdi_seed_window_rows(db, 100, 300)
+  let params = [
+    base_codec::json_str("\u{1}ws/a\u{1}"),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_str(""),
+    base_codec::json_str(""),
+    base_codec::json_int(50),
+  ]
+  let q = store::sql_chat_window()
+  let plan = rdi_plan_of(db, q, params)
+  rdi_must(plan.contains("USING COVERING INDEX chat_recent"), "fresh window plan must hit COVERING INDEX chat_recent: " + plan)
+  rdi_must(!rdi_explain_has_table_col(db, q, params), "fresh window query must not read chat table columns")
+  // Partial index excludes archived rows: forcing INDEXED BY chat_recent for archived = 1 has no query solution.
+  let arch_probe = db.all("SELECT id FROM chat INDEXED BY chat_recent WHERE archived = 1 LIMIT 1")
+  rdi_must(arch_probe is sql::SqlResult::Err(_), "archived rows must not be covered by partial chat_recent")
+  let rows = rdi_ok(store::query_chat_window(db, rdi_window_query()), "fresh query_chat_window")
+  rdi_must(rows.length() == 50 && rows[0].id == "a-5", "fresh window returns top pinned active chat")
+  // Legacy whole=false migrations keep compatibility without requiring chat_added_columns.
+  let legacy_migs = store::migrations()
+  rdi_must(legacy_migs.length() == 1 && legacy_migs[0].contains("CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);"), "whole=false migration preserved")
+
+  db.close()
+  sh.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "populated legacy 3-col chat_recent WAL DB upgrades non-blockingly via indexes_later and maint_chat_index" {
+  let dir = clb_mk_wal_dir("rdi-legacy-recent")
+  let path = dir + "/account.db"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.keep_wal_file("legacy", path)
+  let db0 = rdi_ok(store::open_account_db(sh.sh, "legacy"), "init legacy db").db
+  rdi_seed_window_rows(db0, 500, 2000)
+  rdi_ok(db0.exec("DROP INDEX chat_recent; CREATE INDEX chat_recent ON chat (archived, pinned_at DESC, last_active DESC);"), "plant legacy 3-col chat_recent")
+  let pages_before = rdi_dbstat_pages(db0, "chat_recent")
+  db0.close()
+
+  // Cold open: 0 DROP INDEX, 0 CREATE INDEX, legacy 3-col stays on disk, indexes_later queued, reads succeed.
+  let at_open = sh.ran.length()
+  let db = rdi_ok(store::open_account_db(sh.sh, "legacy"), "reopen legacy db").db
+  rdi_must(rdi_count_ddl(sh, at_open, "DROP INDEX") == 0, "cold open must emit 0 DROP INDEX")
+  rdi_must(rdi_count_ddl(sh, at_open, "CREATE INDEX") == 0, "cold open must emit 0 CREATE INDEX")
+  rdi_must(db.indexes_later.contains("chat_recent"), "legacy 3-col chat_recent must be queued in indexes_later")
+  rdi_must(store::chat_index_waits(db, "chat_recent"), "chat_index_waits reports chat_recent")
+  rdi_must(store::maint_chat_index_task("chat_recent") == "index:chat_recent", "maint task name is index:chat_recent")
+  let old_ddl = rdi_index_sql(db, "chat_recent")
+  rdi_must(!old_ddl.contains("WHERE archived = 0"), "legacy 3-col index remains on disk before maint: " + old_ddl)
+
+  let q_off = store::sql_chat_window() + " OFFSET 200"
+  let p_off = [
+    base_codec::json_str("\u{1}ws/a\u{1}"),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_int(0),
+    base_codec::json_str(""),
+    base_codec::json_str(""),
+    base_codec::json_int(50),
+  ]
+  let plan_before = rdi_plan_of(db, q_off, p_off)
+  rdi_must(!plan_before.contains("USING COVERING INDEX chat_recent"), "legacy plan must not claim covering: " + plan_before)
+  let s_before = sh.ran_steps.length()
+  let win_before = rdi_ok(store::query_chat_window(db, rdi_window_query()), "cold open query_chat_window succeeds")
+  rdi_must(win_before.length() == 50 && win_before[0].id == "a-5", "cold open window rows valid")
+  let mut steps_before = 0L
+  for i in s_before..<sh.ran_steps.length() { steps_before += sh.ran_steps[i] }
+
+  // Drive background maintenance step to atomically replace chat_recent.
+  let step = store::maint_chat_index(db, None, "chat_recent")
+  rdi_must(step is store::MaintStepped::More(false), "maint_chat_index completes")
+  rdi_must(!db.indexes_later.contains("chat_recent"), "chat_recent cleared from indexes_later after maint")
+  let new_ddl = rdi_index_sql(db, "chat_recent")
+  rdi_must(store::ro_index_ddl_compatible("chat_recent", new_ddl), "upgraded chat_recent is canonical 12-col covering: " + new_ddl)
+  let pages_after = rdi_dbstat_pages(db, "chat_recent")
+  let plan_after = rdi_plan_of(db, q_off, p_off)
+  rdi_must(plan_after.contains("USING COVERING INDEX chat_recent"), "upgraded plan hits COVERING INDEX chat_recent: " + plan_after)
+  rdi_must(!rdi_explain_has_table_col(db, q_off, p_off), "upgraded query performs 0 chat table column lookups")
+  let s_after = sh.ran_steps.length()
+  let win_after = rdi_ok(store::query_chat_window(db, rdi_window_query()), "post-maint query_chat_window succeeds")
+  rdi_must(win_after.length() == 50 && win_after[0].id == "a-5", "post-maint window rows identical")
+  let mut steps_after = 0L
+  for i in s_after..<sh.ran_steps.length() { steps_after += sh.ran_steps[i] }
+  rdi_must(steps_after < steps_before, "steps dropped after covering upgrade: before=" + steps_before.to_string() + " after=" + steps_after.to_string())
+  if pages_before >= 0 && pages_after >= 0 {
+    rdi_must(pages_after < pages_before, "partial chat_recent pages dropped (2000 archived excluded): before=" + pages_before.to_string() + " after=" + pages_after.to_string())
+  }
+  db.close()
+
+  // Reopen again: 0 DDL, 0 writes, not re-queued.
+  let at_reopen = sh.ran.length()
+  let db2 = rdi_ok(store::open_account_db(sh.sh, "legacy"), "reopen after maint").db
+  rdi_must(!db2.indexes_later.contains("chat_recent"), "reopen does not re-queue chat_recent")
+  rdi_must(rdi_count_ddl(sh, at_reopen, "DROP INDEX") == 0 && rdi_count_ddl(sh, at_reopen, "CREATE INDEX") == 0, "reopen performs 0 index DDL")
+  db2.close()
+  sh.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "read-only open handles legacy 3-col and canonical 12-col chat_recent, and foreign-table chat_recent is never dropped" {
+  // Read-only legacy 3-col vs canonical 12-col (both query_only=ON and user_version=9999).
+  for mode in ["query_only", "future_ver"] {
+    for is_legacy in [true, false] {
+      let tag = mode + (if is_legacy { "-old" } else { "-new" })
+      let dir = clb_mk_wal_dir("rdi-ro-" + tag)
+      let path = dir + "/account.db"
+      let sh = SqliteShell::new(effect::Runtime::new())
+      sh.keep_wal_file(tag, path)
+      let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
+      rdi_seed_window_rows(db0, 30, 50)
+      if is_legacy {
+        rdi_ok(db0.exec("DROP INDEX chat_recent; CREATE INDEX chat_recent ON chat (archived, pinned_at DESC, last_active DESC);"), "plant legacy " + tag)
+      }
+      if mode == "future_ver" {
+        rdi_ok(db0.exec("PRAGMA user_version = 9999"), "bump version " + tag)
+      }
+      db0.close()
+      let ro_sh = if mode == "query_only" { rdi_query_only_shell(sh) } else { sh.sh }
+      let ro = rdi_ok(store::open_account_db(ro_sh, tag), "open ro " + tag).db
+      rdi_must(ro.is_read_only(), tag + ": read-only")
+      rdi_must(ro.indexes_later.contains("chat_recent") == is_legacy, tag + ": indexes_later state")
+      let rows = rdi_ok(store::query_chat_window(ro, rdi_window_query()), tag + ": read window ok")
+      rdi_must(rows.length() == 30 && rows[0].id == "a-5", tag + ": window rows ok")
+      ro.close()
+      sh.dispose()
+      clb_rm_wal(dir, path)
+    }
+  }
+
+  // Foreign-table chat_recent is preserved on both empty and populated open, and refused by maint_chat_index.
+  for populated in [false, true] {
+    let tag = if populated { "foreign-pop" } else { "foreign-empty" }
+    let dir = clb_mk_wal_dir("rdi-" + tag)
+    let path = dir + "/account.db"
+    let sh = SqliteShell::new(effect::Runtime::new())
+    sh.keep_wal_file(tag, path)
+    let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
+    rdi_ok(db0.exec("CREATE TABLE other_tbl (x TEXT); DROP INDEX chat_recent; CREATE INDEX chat_recent ON other_tbl (x);"), "plant foreign " + tag)
+    if populated { rdi_seed_window_rows(db0, 20, 20) }
+    db0.close()
+
+    let db = rdi_ok(store::open_account_db(sh.sh, tag), "reopen " + tag).db
+    rdi_must(rdi_index_owner(db, "chat_recent") == "other_tbl", tag + ": foreign owner preserved on open")
+    rdi_must(db.indexes_later.contains("chat_recent"), tag + ": foreign chat_recent deferred")
+    let res = store::maint_chat_index(db, None, "chat_recent")
+    rdi_must(res is store::MaintStepped::Failed("other"), tag + ": maint refuses foreign chat_recent")
+    rdi_must(rdi_index_owner(db, "chat_recent") == "other_tbl", tag + ": foreign owner preserved after maint refusal")
+    let rows = rdi_ok(store::query_chat_window(db, rdi_window_query()), tag + ": fallback window read ok")
+    rdi_must(rows.length() == (if populated { 20 } else { 0 }), tag + ": fallback window rows ok")
+    db.close()
+    sh.dispose()
+    clb_rm_wal(dir, path)
+  }
+}

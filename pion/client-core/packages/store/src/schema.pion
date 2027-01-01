@@ -22,6 +22,10 @@ fn account_migrations(whole : Bool) -> Array[String] {
 let ACCOUNT_MIGRATIONS_BASE : Array[String] = build_account_migrations(false)
 let ACCOUNT_MIGRATIONS_WHOLE : Array[String] = build_account_migrations(true)
 
+let CHAT_RECENT_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"
+let CHAT_CLIENT_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"
+let CHAT_MARKS_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"
+
 // On account open, create new tables with the columns that the same open adds to older tables.
 // SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
 // need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
@@ -47,12 +51,18 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     (if whole { "  " + chat_added_columns().join(", ") + ",\n" } else { "" }) +
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
-    "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n" +
+    (if whole {
+      CHAT_RECENT_INDEX + ";\n" +
+      CHAT_CLIENT_INDEX + ";\n" +
+      CHAT_MARKS_INDEX + ";\n"
+    } else {
+      "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n"
+    }) +
     "CREATE INDEX IF NOT EXISTS chat_ord ON chat (station, archived, ord);\n" +
     "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;\n" +
     "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session);\n" +
     "CREATE INDEX IF NOT EXISTS chat_running ON chat (station) WHERE running = 1;\n" +
-    "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
+    (if whole { "" } else { "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n" }) +
     "CREATE INDEX IF NOT EXISTS chat_desk ON chat (station) WHERE archived = 0 AND desk = 1;\n" +
     "CREATE TABLE IF NOT EXISTS session (\n" +
     "  station TEXT NOT NULL, key TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n" +
@@ -402,8 +412,8 @@ pub fn sql_drop_chat_opened_meta() -> String {
 /// DDL adding derived `chat` columns and covering partial `chat_recent` index (schema.ts `ensureChatColumns`).
 pub fn sql_ensure_chat_window_indexes() -> String {
   "DROP INDEX IF EXISTS chat_recent;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;"
+  CHAT_RECENT_INDEX + ";\n" +
+  CHAT_CLIENT_INDEX + ";"
 }
 
 pub fn ensure_kept(db : sql::Sql) -> sql::SqlResult[Unit] {
@@ -990,15 +1000,17 @@ pub fn open_account_db(
     sql::SqlResult::Ok(v) => v
   }
   // A database at version zero can already have data. Only a writable, empty schema qualifies.
-  let create = if found == 0 && !rebuilding {
+  let empty_schema = if found == 0 {
     match db.all(EMPTY_WRITABLE_SCHEMA) {
       sql::SqlResult::Err(e) => { db.close(); return sql::SqlResult::Err(e) }
       sql::SqlResult::Ok(rows) => !rows.is_empty()
     }
   } else { false }
+  let create = empty_schema && !rebuilding
+  let whole = empty_schema || found >= schema_version()
   let result = if create {
     db.initialize(fn() -> sql::SqlResult[AccountDbHandle] {
-      let h = match open_account_schema(db, name, found, slack_read, true) {
+      let h = match open_account_schema(db, name, found, slack_read, true, true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(h) => h
       }
@@ -1008,7 +1020,7 @@ pub fn open_account_db(
       sql::SqlResult::Ok(h)
     })
   } else {
-    open_account_schema(db, name, found, slack_read, false)
+    open_account_schema(db, name, found, slack_read, false, whole)
   }
   if result is sql::SqlResult::Err(_) { db.close() }
   result
@@ -1028,8 +1040,8 @@ let RO_INDEX_CANONICAL_SPEC : Map[String, String] = build_ro_index_canonical_spe
   (STATION_PART_BRIEF_NAME, STATION_PART_BRIEF),
 ])
 
-fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool) -> sql::SqlResult[AccountDbHandle] {
-  let writable = match migrate_from(db, found, true) {
+fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool, whole : Bool) -> sql::SqlResult[AccountDbHandle] {
+  let writable = match migrate_from(db, found, whole) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(w) => w
   }

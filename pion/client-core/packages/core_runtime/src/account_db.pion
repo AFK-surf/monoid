@@ -291,11 +291,11 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
         let tbl = sql::col_text(row, 3)
         objects.set(name, ddl)
         if typ == "index" && store::ascii_lower_eq(tbl, "chat") {
-          if name == "chat_recent" && ddl.contains("WHERE archived = 0") {
+          if name == "chat_recent" && store::ro_index_ddl_compatible("chat_recent", ddl) {
             chat_recent_ok = true
-          } else if name == "chat_marks" && ddl.contains("coalesce(led, 0) = 0") {
+          } else if name == "chat_marks" && store::ro_index_ddl_compatible("chat_marks", ddl) {
             chat_marks_ok = true
-          } else if name == "chat_client" && store::chat_client_index_ok(ddl) {
+          } else if name == "chat_client" && store::ro_index_ddl_compatible("chat_client", ddl) {
             chat_client_ok = true
           } else if name == "chat_marked" {
             chat_marked_on_chat = true
