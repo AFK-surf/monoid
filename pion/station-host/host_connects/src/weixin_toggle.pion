@@ -72,37 +72,22 @@ pub fn load_builtin_weixin_wasm() -> Result[Bytes, String] {
     }
     None => Err("embedded builtin weixin wasm base64 invalid")
   }
-  BUILTIN_WX_WASM_CACHE.with_lock(fn(c) {
-    c.loaded = true
-    match res {
-      Ok(b) => {
+  match res {
+    Ok(b) => {
+      BUILTIN_WX_WASM_CACHE.with_lock(fn(c) {
+        c.loaded = true
         c.ok = true
         c.bytes = b
         c.err = ""
-      }
-      Err(e) => {
-        c.ok = false
-        c.err = e
-      }
+      })
+      Ok(b.to_bytes())
     }
-  })
-  match res {
-    Ok(b) => Ok(b.to_bytes())
     Err(e) => Err(e)
   }
 }
 
-pub fn weixin_plugin_active() -> Bool {
-  if !weixin_plugin_enabled() {
-    return false
-  }
-  match load_builtin_weixin_wasm() {
-    Ok(_) => true
-    Err(_) => false
-  }
-}
-
-/// Like `weixin_plugin_active()`, logging once when falling back to the native worker.
+/// Returns true when built-in Weixin plugin mode is enabled and the verified Wasm loads,
+/// logging once when falling back to the native worker.
 pub fn weixin_plugin_active_with_log(w : World) -> Bool {
   if !weixin_plugin_enabled() {
     io_eprintln(w, "weixin: built-in plugin mode disabled (opt-in; set STILLFAIL_WEIXIN_PLUGIN=1 to enable); falling back to native worker")

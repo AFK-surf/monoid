@@ -765,18 +765,18 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
         tcp_close(w, cfd)
       }
     })
-    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
+    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in, plugin_owned=true)
     let r1 = match BUILTIN_TG_REGISTRY.get("tg-lc") { Some(r) => r; None => panic("lc start missing") }
     // Forced Reconnect restarts even when fingerprint is unchanged.
     request_builtin_telegram_reconnect("tg-lc")
-    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
+    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in, plugin_owned=true)
     let r2 = match BUILTIN_TG_REGISTRY.get("tg-lc") { Some(r) => r; None => panic("lc reconnect missing") }
     tgdiff_ck(r2.gen != r1.gen, "forced Reconnect replaced gen")
     // Move pause stops & prevents restart until released.
     let p_gen = plugin_move_pause_register_sync("op-lc", ["tg-lc"].to_imm())
     let p_gone = BUILTIN_TG_REGISTRY.collect_for_move_pause(["tg-lc"].to_imm(), "op-lc", p_gen)
     tgdiff_ck(p_gone.length() == 1 && BUILTIN_TG_REGISTRY.drained_in(p_gone, 5000L), "move pause drained built-in telegram")
-    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
+    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in, plugin_owned=true)
     tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "paused connect stays stopped")
     let _ = plugin_move_pause_release_op("op-lc")
     // Unsettled move record blocks restart.
@@ -784,18 +784,18 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     tgdiff_ck(station_sys::mkdir_p(mv_dir), "mkdir connects-moving")
     let mv_file = mv_dir + "/" + crypto::sha256_hex("tg-lc".to_bytes()).slice(0, 32) + ".json"
     tgdiff_ck(station_sys::write_file_atomic(mv_file, "{\"id\":\"tg-lc\",\"to\":\"peer-2\",\"ws\":\"ws-tgdiff\"}".to_bytes(), mode=384), "write move record")
-    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
+    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in, plugin_owned=true)
     tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "moving connect stays stopped")
     let _ = station_sys::unlink(mv_file)
     // Disable removes run; re-enable starts fresh run.
     let orig_cfg = match station_sys::read_file_strict(d_lc + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read lc config") }
     let dis_cfg = orig_cfg.replace("\"enabled\":true", "\"enabled\":false")
     tgdiff_ck(station_sys::write_file_atomic(d_lc + "/config.json", dis_cfg.to_bytes(), mode=384), "disable config")
-    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
+    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in, plugin_owned=true)
     tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "disabled connect stopped")
     let en_cfg = dis_cfg.replace("\"enabled\":false", "\"enabled\":true")
     tgdiff_ck(station_sys::write_file_atomic(d_lc + "/config.json", en_cfg.to_bytes(), mode=384), "re-enable config")
-    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
+    settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in, plugin_owned=true)
     let r3 = match BUILTIN_TG_REGISTRY.get("tg-lc") { Some(r) => r; None => panic("re-enable failed") }
     tgdiff_ck(r3.gen != r2.gen, "re-enable started new gen")
     tgdiff_ck(drain_builtin_telegram_connects(budget_ms=5000L), "drain_builtin_telegram_connects ok")

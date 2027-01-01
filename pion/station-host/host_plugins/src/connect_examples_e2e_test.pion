@@ -288,7 +288,7 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
           if ask.url.ends_with("/getMe") {
             let resp = "{\"ok\":true,\"result\":{\"id\":4200,\"is_bot\":true,\"username\":\"monoid_tg_bot\"}}"
             Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
-          } else if ask.url.ends_with("/answerCallbackQuery") {
+          } else if ask.url.ends_with("/answerCallbackQuery") || ask.url.ends_with("/editMessageReplyMarkup") || ask.url.ends_with("/editMessageText") {
             let resp = "{\"ok\":true,\"result\":true}"
             Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " + resp.length().to_string() + "\r\n\r\n" + resp], fn() { () }))
           } else if ask.url.ends_with("/sendPhoto") {

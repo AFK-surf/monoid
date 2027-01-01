@@ -381,6 +381,8 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
             Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":true}"))
           } else if ask.url.ends_with("/editMessageReplyMarkup") {
             Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":true}"))
+          } else if ask.url.ends_with("/editMessageText") {
+            Ok(pcv2w_http_resp(200, "{\"ok\":true,\"result\":true}"))
           } else {
             Ok(pcv2w_http_resp(404, "{\"ok\":false}"))
           }

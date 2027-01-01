@@ -217,10 +217,10 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
         tcp_close(w, cfd)
       }
     })
-    settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in)
+    settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in, plugin_owned=true)
     let r1 = match BUILTIN_TG_REGISTRY.get("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r1 missing") }
     request_builtin_telegram_reconnect("tg-tok-rc")
-    settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in)
+    settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in, plugin_owned=true)
     let r2 = match BUILTIN_TG_REGISTRY.get("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r2 missing") }
     r4_tg_ck(r2.gen != r1.gen, "same-token reconnect rebuilt driver with new gen")
     let out_dl = clock_monotonic_us() / 1000L + 3000L
@@ -303,7 +303,7 @@ test "builtin telegram r4: 10-item batch fuel guard (42.5KB ok, 240KB falls back
           host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
           host_plugins::CallEnv::{
             secret: fn(_p, k, h) { if k == "bot_token" && h == "api.telegram.org" { Ok(host_plugins::Secret::{ value: "1:TOK", active: fn() { true } }) } else { Err(proto::policy_err("denied", "")) } },
-            net, stop, now_ms: 10000L, clock: fn() { 10000L },
+            net, stop, now_ms: clock_monotonic_us() / 1000L, clock: fn() { clock_monotonic_us() / 1000L },
           },
           fn(_m) { () },
           instance_id="tg-fuel-" + pad_len.to_string(),
