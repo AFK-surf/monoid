@@ -43,7 +43,8 @@ fn rig_tmpdir() -> String {
   dir
 }
 
-fn rig(under : String = "") -> Rig {
+fn rig(under : String = "", world : Option[World] = None) -> Rig {
+  let _ = world
   install()
   // (`SQN_FORCE_WAL_WORKER=1`: every test's databases on the worker, the SQLite linked whatever its version)
   let forced = unsafe { rig_getenv(str_data_ptr("SQN_FORCE_WAL_WORKER\u{0}")) }
