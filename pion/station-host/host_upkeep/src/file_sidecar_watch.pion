@@ -108,7 +108,6 @@ pub fn FileSidecarLiveState::is_ready(self : FileSidecarLiveState) -> Bool {
   self.cell.with_lock(fn(c) { c.ready })
 }
 
-
 pub fn FileSidecarLiveState::watch_cap_gen(self : FileSidecarLiveState) -> Int {
   self.cell.with_lock(fn(c) { c.watch_cap_gen })
 }
