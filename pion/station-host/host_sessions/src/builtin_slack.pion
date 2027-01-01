@@ -11,13 +11,13 @@
 // |---|-----------------------|----------------------------------------------|------------------------------------|------------------------|
 // | 1 | Native rollback       | `STILLFAIL_SLACK_PLUGIN=0`                   | —                                  | Logs `mode=native`; `slack_plugin_active=false`; native `run_slack_worker` runs unchanged |
 // | 2 | Stopped -> Starting   | Default (unset or `!= "0"`) + verified Wasm  | Enabled Slack cfg with both tokens | Logs `mode=builtin_plugin`; `plugin_handled_kinds` includes `"slack"`; native skipped; `auth.test` (`bot_token`) |
-// | 3 | Auth check            | `auth.test` 200 `{ok:true}`                  | —                                  | Host tap syncs `slack_set_bot_id`, `slack_set_seen`, `sync_slack_identity` (`users.info` -> `config.json`) immediately before `apps.connections.open` / WS dial (even if WS is unreachable); calls `apps.connections.open` (`app_token`) |
+// | 3 | Auth check            | `auth.test` 200 `{ok:true}`                  | —                                  | Host tap syncs `slack_set_bot_id`, `slack_set_seen`, and waits for first `sync_slack_identity` (`users.info` -> `config.json`) on `connect:slack-bg` BEFORE returning `/auth.test` to Wasm (strictly before `apps.connections.open` / WS dial, matching `live_connects.pion:100`) |
 // | 4 | Auth / Open WS        | Fatal auth error or HTTP 401                 | —                                  | Emits `stopped_auth`; `ConnectDriver.auth_stopped=true`; no retry loop |
 // | 5 | Auth / Open WS        | Transient error / 5xx / network              | —                                  | Emits `error`; supervisor backs off and restarts with fresh inbox |
 // | 6 | Opening Socket Mode   | `apps.connections.open` returns `wss://...`  | Valid `wss://*.slack.com/...`      | `ws_connect(ws_url, "")` (no token on WS URL or header) |
 // | 7 | Connected             | WS frame `hello`                             | —                                  | Triggers `slack_on_connect_opened` (app manifest auto-upgrade); emits `connected` -> `SocketEvent::Opened` |
 // | 8 | Keepalive / Watchdog  | 5s tick / 20s silent socket                  | `SlackSocketLiveness`              | Sends masked WS Ping every 5s; closes silent socket at 20s for automatic reconnect |
-// | 9 | Inbound `events_api`  | `app_mention`/`message`/DM/`message_changed`/`agent_session_stopped` | New `envelope_id` | Hydrates `check_file_info` (`files.info`), learns person (`people_names`), delivers FIRST (2500ms `INBOUND_TAKEN_MS`), ACKs unless `Refused`/timeout/`delivery_failed`; persists person + `conversations.info` post-ACK |
+// | 9 | Inbound `events_api`  | `app_mention`/`message`/DM/`message_changed`/`agent_session_stopped` | New `envelope_id` | WS reader records `(conn, gen, raw)` in single `inflight[envelope_id]` table; Wasm caps bridge text at `<= 48,000 B` (`<< 131,072 B` `effect_policy`); 4-worker per-thread-FIFO pool restores lossless text + all raw files (>16), hydrates `files.info` onto full list, learns person + checks `ambient_triage`/`ext_shared`, delivers FIRST (2500ms `INBOUND_TAKEN_MS`); ACKs ONLY on `Taken`/`Dropped` for live `(conn, gen)` (stale gen drops silently with zero retry; any emit `Err(_)` omits ACK & dedup) |
 // |10 | Inbound duplicate     | Repeat `envelope_id` (cap 256 ring buffer)   | Already seen                       | ACK immediately, zero duplicate emit |
 // |11 | Interactive / `/sf`   | `slash_commands`, `block_suggestion`, `view_submission`, `block_actions` (>40 KB) | Host live reader | Routed directly to `slack_handle_slash_with_ack` / `slack_handle_interactive_with_ack` (ACK payload w/ `options` or `response_action: errors`; zero fake chats, zero truncation) |
 // |12 | Interactive (normal)  | `block_actions` (<=40 KB)                    | Valid envelope                     | ACK immediately; emits `card.answered` / `slack-press` (`ack: None`); Wasm preserves `slackPayload` up to 60 KB |
@@ -34,7 +34,7 @@
 // - Host peer `download` (`connect_peer.pion`) stays on native `slack_download_private` so large downloads
 //   never block the single-threaded `ConnectDriver` loop or stall move-pause drains.
 // - Old Slack app manifest auto-upgrade runs via `host_connects::slack_on_connect_opened` from `SlackBgTask::Opened` (after WS `hello`, matching native `live_connects.pion:158`).
-// - `sync_slack_identity` runs via `SlackBgTask::Identity` immediately on HTTP 2xx `/auth.test` `{ok:true}` before `apps.connections.open` / WS dial (matching native `live_connects.pion:100`).
+// - `sync_slack_identity` runs via priority slot in `SlackBgPriority` (drained strictly before `pending_opened` and `post_ack_q`), and the first `/auth.test` waits for it before returning to Wasm / `apps.connections.open` (matching native `live_connects.pion:100`).
 // - `allowPrivateIp` is `true` in the built-in manifest (matching Telegram/Weixin) so fake-IP DNS proxies
 //   (e.g. Clash/Surge `198.18.x.x`) can reach Slack; the standalone example manifest stays `false`.
 
@@ -75,7 +75,7 @@ struct SlackPoolCell {
 }
 
 struct SlackBgPriority {
-  mut pending_identity : Option[(String, String, String, String)]
+  mut pending_identity : Option[(String, String, String, String, Option[Channel[Bool]])]
   mut pending_opened : Option[String]
   mut closed : Bool
 }
@@ -323,6 +323,7 @@ pub fn run_builtin_slack_driver(
   let bg_wake : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
   let post_ack_q : host_runtime::BoundedChan[SlackBgTask] = host_runtime::BoundedChan::new(64)
   let cfg_id = cfg.id
+  let first_id_done = AtomicInt::new(0)
   let on_auth_test = fn(raw : String) -> Unit {
     if host_runtime::cancelled(stop) { return }
     if (bot_token != "" && raw.contains(bot_token)) || (app_token != "" && raw.contains(app_token)) {
@@ -344,12 +345,28 @@ pub fn run_builtin_slack_driver(
         if bot_id != "" { host_connects::slack_set_bot_id(cfg_id, bot_id) }
         if auth_url != "" || bot_uid != "" { host_connects::slack_set_seen(cfg_id, auth_url, bot_uid) }
         if team_id != "" {
-          bg_prio.with_lock(fn(bp) {
+          let wait_ch : Option[Channel[Bool]] = if first_id_done.load() == 0 {
+            Some(Channel::new(1))
+          } else {
+            None
+          }
+          let queued = bg_prio.with_lock(fn(bp) {
             if !bp.closed {
-              bp.pending_identity = Some((team_id, team_name, bot_uid, auth_user))
+              bp.pending_identity = Some((team_id, team_name, bot_uid, auth_user, wait_ch))
+              true
+            } else {
+              false
             }
           })
-          let _ = bg_wake.try_send(true)
+          if queued {
+            let _ = bg_wake.try_send(true)
+            // Align with native `live_connects.pion:100`: wait for first identity sync
+            // before returning `/auth.test` to Wasm (prior to `apps.connections.open` / WS dial).
+            match wait_ch {
+              Some(ch) => { let _ = ch.recv_timeout(15000L) }
+              None => ()
+            }
+          }
         }
       }
       Err(_) => ()
@@ -451,16 +468,15 @@ pub fn run_builtin_slack_driver(
     }
     let ev_team = proto::jstr_or(ev.payload, "teamId", "")
     let payload_json = proto::json_text(ev.payload)
-    let corr_key = slack_ev_corr_key_from_inbound(in_ev)
+    let eid = proto::jstr_or(ev.payload, "envelopeId", "")
     let pool_opt = pool_slot.with_lock(fn(o) { o.inner })
-    match (pool_opt, ack_gate.claim_raw(corr_key)) {
-      (Some(pool), Some((conn, gen, eid, raw))) => {
-        ack_gate.begin_deferred(conn, gen, eid)
-        let job = SlackPoolJob::{ conn, gen, eid, raw, direct_ack: false, ev: in_ev, payload_json, ev_team }
+    match (pool_opt, ack_gate.take_raw_for_submit(eid)) {
+      (Some(pool), Some((conn, gen, raw))) => {
+        let job = SlackPoolJob::{ conn, gen, eid, raw, ev: in_ev, payload_json, ev_team }
         if pool.submit(job) {
           Ok(())
         } else {
-          ack_gate.resolve_deferred(conn, gen, eid, false, None)
+          ack_gate.remove_inflight(eid)
           io_eprintln(w, "builtin slack " + cfg.id + ": WARN inbound worker pool full, declining ACK for retry")
           Err(("delivery_failed", "slack inbound worker pool full"))
         }
@@ -477,6 +493,7 @@ pub fn run_builtin_slack_driver(
     api_base,
     connect_id: cfg.id,
     workspace: cfg.workspace,
+    ambient_triage: cfg.ambient_triage,
     bind_runtime: cfg.bind_runtime,
     bind_profile: cfg.bind_profile,
     bot_token,
@@ -525,22 +542,7 @@ pub fn run_builtin_slack_driver(
                     Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => true
                     _ => false
                   }
-                  let live_ok = ok && !host_runtime::cancelled(stop) && ack_gate.is_live(cur.conn, cur.gen)
-                  if cur.direct_ack {
-                    if live_ok {
-                      ack_gate.send_ack_direct(cur.conn, cur.gen, cur.eid)
-                    } else if !host_runtime::cancelled(stop) {
-                      ack_gate.put_retryable(cur.eid, cur.raw, cur.ev, cur.payload_json)
-                    }
-                  } else {
-                    ack_gate.resolve_deferred(
-                      cur.conn,
-                      cur.gen,
-                      cur.eid,
-                      live_ok,
-                      if live_ok { None } else { Some((cur.raw, cur.ev, cur.payload_json)) },
-                    )
-                  }
+                  ack_gate.resolve_inflight(cur.conn, cur.gen, cur.eid, ok && !host_runtime::cancelled(stop))
                 }
                 match pool_w.next_in_thread(tkey) {
                   Some(nxt) => cur = nxt
@@ -556,27 +558,27 @@ pub fn run_builtin_slack_driver(
     pool_slot.with_lock(fn(o) { o.inner = Some(pool) })
     spawn(ps, fn() -> Unit { host_upkeep::sessions_thread(ps, "connect:slack-bg", fn(bg_s : Scope) -> Unit {
       while true {
-        // Priority 1: identity sync (never dropped on full post-ack queue).
-        let id_opt = bg_prio.with_lock(fn(bp) {
-          let got = bp.pending_identity
-          bp.pending_identity = None
-          got
+        // Priority 1 & 2 popped strictly in order under a single lock (`identity` before `opened`).
+        let (id_opt, op_opt) = bg_prio.with_lock(fn(bp) {
+          match bp.pending_identity {
+            Some(v) => { bp.pending_identity = None; (Some(v), None) }
+            None => match bp.pending_opened {
+              Some(v) => { bp.pending_opened = None; (None, Some(v)) }
+              None => (None, None)
+            }
+          }
         })
         match id_opt {
-          Some((tid, tname, buid, auser)) if !host_runtime::cancelled(stop) => {
-            if tid != "" {
+          Some((tid, tname, buid, auser, done_ch)) => {
+            if !host_runtime::cancelled(stop) && tid != "" {
               host_connects::sync_slack_identity(w, stop, data, cfg_id, api_base, bot_token, tid, tname, buid, auser, oc_bg)
             }
+            first_id_done.store(1)
+            match done_ch { Some(ch) => { let _ = ch.try_send(true) }; None => () }
             continue
           }
-          _ => ()
+          None => ()
         }
-        // Priority 2: app-manifest auto-upgrade after WS hello (never dropped).
-        let op_opt = bg_prio.with_lock(fn(bp) {
-          let got = bp.pending_opened
-          bp.pending_opened = None
-          got
-        })
         match op_opt {
           Some(buid) if !host_runtime::cancelled(stop) => {
             if data != "" {
@@ -636,12 +638,18 @@ pub fn run_builtin_slack_driver(
         ping_ms=ping_ms,
         stale_ms=stale_ms,
         ack_gate=Some(ack_gate),
-        pool=Some(pool),
       )
     }
     pool.close()
     pool_slot.with_lock(fn(o) { o.inner = None })
-    bg_prio.with_lock(fn(bp) { bp.closed = true })
+    bg_prio.with_lock(fn(bp) {
+      bp.closed = true
+      match bp.pending_identity {
+        Some((_, _, _, _, Some(ch))) => { let _ = ch.try_send(true) }
+        _ => ()
+      }
+      bp.pending_identity = None
+    })
     post_ack_q.close()
     bg_wake.close()
   })
@@ -671,15 +679,25 @@ fn builtin_slack_process_inbound(
   let eff_team = {
     if ev_team_hint != "" { ev_team_hint } else { team_id_slot.with_lock(fn(c) { c.inner }) }
   }
-  if is_talk && payload_json != "" && bot_token != "" {
-    match proto::parse_json(payload_json) {
-      Ok(pl) =>
-      if proto::jbool(pl, "needHydrate").unwrap_or(false) {
-        let hydrated_json = builtin_slack_hydrate_event_files(w, stop, api_base, bot_token, cfg_id, pl)
-        if host_runtime::cancelled(stop) { return None }
-        in_ev = host_connects::ConnectInboundEvent::{ ..in_ev, files_json: hydrated_json }
+  if is_talk && bot_token != "" {
+    if raw_frame != "" {
+      match slack_hydrate_raw_event_files(w, stop, api_base, bot_token, cfg_id, raw_frame) {
+        Some(hydrated_json) => {
+          if host_runtime::cancelled(stop) { return None }
+          in_ev = host_connects::ConnectInboundEvent::{ ..in_ev, files_json: hydrated_json }
+        }
+        None => ()
       }
-      Err(_) => ()
+    } else if payload_json != "" {
+      match proto::parse_json(payload_json) {
+        Ok(pl) =>
+        if proto::jbool(pl, "needHydrate").unwrap_or(false) {
+          let hydrated_json = builtin_slack_hydrate_event_files(w, stop, api_base, bot_token, cfg_id, pl)
+          if host_runtime::cancelled(stop) { return None }
+          in_ev = host_connects::ConnectInboundEvent::{ ..in_ev, files_json: hydrated_json }
+        }
+        Err(_) => ()
+      }
     }
   }
   let asked_at = clock_monotonic_us()
@@ -689,6 +707,30 @@ fn builtin_slack_process_inbound(
     None
   }
   if host_runtime::cancelled(stop) { return None }
+  // Match native `slack_file_hydration.pion:321-345`: check `ambient_triage` + `slack_ensure_channel_ext_shared`
+  // when a non-mention channel message arrives without `ext_shared` already set.
+  if is_talk && !in_ev.is_mention && !in_ev.ext_shared && (in_ev.channel.starts_with("C") || in_ev.channel.starts_with("G")) {
+    let (ambient_triage_on, config_read_err) = if data != "" {
+      match host_connects::find_connect_by_kind_id_strict(data, "slack", cfg_id) {
+        Ok(Some(live)) => (live.mode == "single-session" && !live.require_mention && live.ambient_triage, false)
+        Ok(None) => (false, false)
+        Err(_) => (true, true)
+      }
+    } else {
+      (false, false)
+    }
+    if config_read_err {
+      in_ev = host_connects::ConnectInboundEvent::{ ..in_ev, ext_shared: true }
+    } else if ambient_triage_on {
+      let left_ms = host_connects::inbound_taken_left(asked_at)
+      let ch_tmo = if left_ms < 800L { left_ms.to_int() } else { 800 }
+      let ch_ext = host_connects::slack_ensure_channel_ext_shared(w, stop, people_cache, api_base, bot_token, cfg_id, in_ev.channel, timeout_ms=ch_tmo)
+      if host_runtime::cancelled(stop) { return None }
+      if ch_ext {
+        in_ev = host_connects::ConnectInboundEvent::{ ..in_ev, ext_shared: true }
+      }
+    }
+  }
   let ack : Channel[host_connects::InboundAck] = Channel::new(host_connects::INBOUND_ACK_ROOM)
   in_ev = host_connects::ConnectInboundEvent::{ ..in_ev, ack: Some(ack) }
   let author_for_post = in_ev.author

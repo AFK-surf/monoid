@@ -24,12 +24,26 @@ fn slr3_ws_send_text(w : World, fd : Int, payload : String) -> Unit {
     b[0] = (0x81).to_byte()
     b[1] = n.to_byte()
     b
-  } else {
+  } else if n < 65536 {
     let b = Bytes::new(4)
     b[0] = (0x81).to_byte()
     b[1] = (126).to_byte()
     b[2] = ((n >> 8) & 0xFF).to_byte()
     b[3] = (n & 0xFF).to_byte()
+    b
+  } else {
+    let b = Bytes::new(10)
+    let nl = n.to_int64()
+    b[0] = (0x81).to_byte()
+    b[1] = (127).to_byte()
+    b[2] = ((nl >> 56) & 0xFFL).to_int().to_byte()
+    b[3] = ((nl >> 48) & 0xFFL).to_int().to_byte()
+    b[4] = ((nl >> 40) & 0xFFL).to_int().to_byte()
+    b[5] = ((nl >> 32) & 0xFFL).to_int().to_byte()
+    b[6] = ((nl >> 24) & 0xFFL).to_int().to_byte()
+    b[7] = ((nl >> 16) & 0xFFL).to_int().to_byte()
+    b[8] = ((nl >> 8) & 0xFFL).to_int().to_byte()
+    b[9] = (nl & 0xFFL).to_int().to_byte()
     b
   }
   let frame = Bytes::new(head.length() + n)

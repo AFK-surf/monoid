@@ -318,7 +318,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
       let u = proto::jstr_or(ev, "user", "")
       if u != "" { u } else { "system" }
     }
-    return fx.connect_event(proto::obj([
+    let fs : Array[(String, proto::Json)] = [
       ("type", proto::js("message")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -327,7 +327,9 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
       ("text", proto::js(ets)),
       ("teamId", proto::js(ev_team)),
       ("slackKind", proto::js("slack-stop")),
-    ]))
+    ]
+    if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
+    return fx.connect_event(proto::obj(fs))
   }
   let subtype = proto::jstr_or(ev, "subtype", "")
   if etype == "message" && subtype == "message_changed" {
@@ -344,7 +346,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
     let ch = proto::jstr_or(ev, "channel", "")
     let tts = proto::jstr_or(changed, "thread_ts", cts)
     let text = sl_cut_utf8_bytes(sl_message_text(changed), SLACK_MAX_TEXT_BYTES)
-    return fx.connect_event(proto::obj([
+    let fs : Array[(String, proto::Json)] = [
       ("type", proto::js("message.edited")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -353,7 +355,9 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
       ("text", proto::js(text)),
       ("teamId", proto::js(ev_team)),
       ("slackKind", proto::js("slack-edit")),
-    ]))
+    ]
+    if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
+    return fx.connect_event(proto::obj(fs))
   }
   let is_talk = subtype == "" || subtype == "file_share" || subtype == "thread_broadcast" || subtype == "bot_message"
   if (etype != "app_mention" && etype != "message") || !is_talk { return 0L }
@@ -368,7 +372,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
   if is_own {
     if !sl_is_notice(text) { return 0L }
     let uid = if ev_user != "" { ev_user } else { ev_bot }
-    return fx.connect_event(proto::obj([
+    let fs : Array[(String, proto::Json)] = [
       ("type", proto::js("message")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -378,11 +382,13 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
       ("teamId", proto::js(ev_team)),
       ("fromBot", proto::Json::Bool(true)),
       ("slackKind", proto::js("slack-own-notice")),
-    ]))
+    ]
+    if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
+    return fx.connect_event(proto::obj(fs))
   }
   if ev_bot != "" && sl_is_notice(text) {
     let uid = if ev_user != "" { ev_user } else { ev_bot }
-    return fx.connect_event(proto::obj([
+    let fs : Array[(String, proto::Json)] = [
       ("type", proto::js("message")),
       ("channel", proto::js(sl_sanitize_channel(ch))),
       ("threadId", proto::js(sl_sanitize_id(tts, 128))),
@@ -392,7 +398,9 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
       ("teamId", proto::js(ev_team)),
       ("fromBot", proto::Json::Bool(true)),
       ("slackKind", proto::js("slack-bot-notice")),
-    ]))
+    ]
+    if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
+    return fx.connect_event(proto::obj(fs))
   }
   let author = if ev_user != "" { ev_user } else { ev_bot }
   if author == "" { return 0L }
@@ -420,7 +428,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
   let emd = proto::jstr_or(ev_model, "model", "")
   if ert != "" { fs.push(("explicitRuntime", proto::js(sl_sanitize_id(ert, 64)))) }
   if emd != "" { fs.push(("explicitModel", proto::js(sl_sanitize_id(emd, 128)))) }
-  let _ = eid
+  if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
   fx.connect_event(proto::obj(fs))
 }
 
@@ -656,9 +664,10 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     ST.pending_ack_id = 0L
     if ev_id > 0L {
       match sdk::failure(results, ev_id) {
-        // Leave envelope un-ACKed and un-deduplicated on host delivery failure so Slack retries.
-        Some(("delivery_failed", _)) => return sdk::done(proto::Json::Null)
-        _ => ()
+        // Leave envelope un-ACKed and un-deduplicated on ANY emit failure (`delivery_failed`,
+        // `connect_event_too_large`, etc.) so Slack retries naturally.
+        Some(_) => return sdk::done(proto::Json::Null)
+        None => ()
       }
     }
     if eid != "" {

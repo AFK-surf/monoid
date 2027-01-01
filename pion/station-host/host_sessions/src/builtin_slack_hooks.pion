@@ -286,6 +286,7 @@ pub struct SlackLiveHostCtx {
   pub api_base : String
   pub connect_id : String
   pub workspace : String
+  pub ambient_triage : Bool
   pub bind_runtime : String
   pub bind_profile : String
   pub bot_token : String
@@ -305,6 +306,7 @@ fn slack_host_ctx_cfg(ctx : SlackLiveHostCtx) -> host_connects::LiveConnectConfi
     hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: false,
+    ambient_triage: ctx.ambient_triage,
     bind_runtime: ctx.bind_runtime,
     bind_profile: ctx.bind_profile,
     bind_json: base_codec::json_obj([]),
@@ -646,7 +648,6 @@ fn slack_read_live_link(
   ping_ms : Int64,
   stale_ms : Int64,
   ack_gate : Option[SlackAckGate],
-  pool : Option[SlackBuiltinPool],
 ) -> Unit {
   let conn_stop = host_runtime::CancelToken::new()
   let last_heard_ms : Mutex[SlackInt64Cell] = Mutex::new(SlackInt64Cell::{ inner: clock_monotonic_us() / 1000L })
@@ -703,42 +704,23 @@ fn slack_read_live_link(
             if slack_is_host_routed_frame(txt) {
               let _ = slack_enqueue_host_frame(w, iqueue, host_ctx.connect_id, txt)
             } else {
-              let mut bypassed = false
-              match (ack_gate, pool) {
-                (Some(g), Some(p)) =>
+              match ack_gate {
+                Some(g) =>
                 if txt.contains("\"events_api\"") {
                   match base_codec::json_parse(txt) {
                     Ok(msg) => {
                       let mtype = match base_codec::json_get(msg, "type") { Some(Str(s)) => s; _ => "" }
                       if mtype == "events_api" {
-                        match slack_ev_corr_key_from_raw(msg) {
-                          Some((eid, ckey)) =>
-                          match g.take_retryable(eid) {
-                            Some((saved_raw, saved_ev, saved_payload)) => {
-                              bypassed = true
-                              let ev_team = {
-                                let pl = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
-                                match base_codec::json_get(pl, "team_id") { Some(Str(s)) => s; _ => "" }
-                              }
-                              let job = SlackPoolJob::{ conn, gen: conn_gen, eid, raw: if saved_raw != "" { saved_raw } else { txt }, direct_ack: true, ev: saved_ev, payload_json: saved_payload, ev_team }
-                              if !p.submit(job) {
-                                g.put_retryable(eid, job.raw, saved_ev, saved_payload)
-                              }
-                            }
-                            None => g.stash_raw(conn, conn_gen, ckey, eid, txt)
-                          }
-                          None => ()
-                        }
+                        let eid = match base_codec::json_get(msg, "envelope_id") { Some(Str(s)) => s; _ => "" }
+                        if eid != "" { g.record_inflight(conn, conn_gen, eid, txt) }
                       }
                     }
                     Err(_) => ()
                   }
                 }
-                _ => ()
+                None => ()
               }
-              if !bypassed {
-                (sink.frame)(conn, txt, false)
-              }
+              (sink.frame)(conn, txt, false)
             }
             host_plugins::LinkEvent::Binary(b) => (sink.frame)(conn, base_codec::base64_encode(b), true)
             host_plugins::LinkEvent::Pong(b) => {
@@ -788,7 +770,6 @@ pub fn builtin_slack_with_live_readers(
   ping_ms~ : Int64 = host_connects::SLACK_PING_MS,
   stale_ms~ : Int64 = host_connects::SLACK_STALE_MS,
   ack_gate~ : Option[SlackAckGate] = None,
-  pool~ : Option[SlackBuiltinPool] = None,
 ) -> Unit {
   let opened : host_runtime::BoundedChan[SlackOpenedLiveLink] = host_runtime::BoundedChan::new(16)
   let next_gen = AtomicInt::new(1)
@@ -798,7 +779,7 @@ pub fn builtin_slack_with_live_readers(
         let (conn, h, wmu, first) = (link.conn, link.h, link.wmu, link.first)
         let conn_gen = next_gen.fetch_add(1).to_int64()
         spawn(ls, fn() -> Unit { host_upkeep::sessions_thread(ls, "connect:slack-reader", fn(_rs : Scope) -> Unit {
-          slack_read_live_link(w, inbox.connect_sink(), conn, conn_gen, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms, ack_gate, pool)
+          slack_read_live_link(w, inbox.connect_sink(), conn, conn_gen, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms, ack_gate)
         }) })
       }
     }) })

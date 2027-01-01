@@ -932,3 +932,299 @@ test "builtin_slack_p2_http_date_and_shared_people_cache" (w : World) {
     sldiff_set_env("STILLFAIL_SLACK_API", "")
   })
 }
+
+test "builtin_slack_r5_consecutive_edits_claim_distinct_inflight_frames" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("r5-edits")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let acks : Mutex[Array[String]] = Mutex::new([])
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    let pad_a = StringBuilder::new()
+    for _ in 0..<500 { pad_a.write_string("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") }
+    let pad_b = StringBuilder::new()
+    for _ in 0..<500 { pad_b.write_string("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB") }
+    let text_a = pad_a.to_string() + "_EDIT_A"
+    let text_b = pad_b.to_string() + "_EDIT_B"
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            // Two consecutive edits to the SAME channel + message ts (80.1) with distinct envelope_ids.
+            slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"edit-env-a\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"subtype\":\"message_changed\",\"channel\":\"C1\",\"message\":{\"ts\":\"80.1\",\"thread_ts\":\"80.1\",\"user\":\"U1\",\"text\":\"" + text_a + "\"}}}}")
+            slr3_ws_send_text(w, cfd, "{\"type\":\"events_api\",\"envelope_id\":\"edit-env-b\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"subtype\":\"message_changed\",\"channel\":\"C1\",\"message\":{\"ts\":\"80.1\",\"thread_ts\":\"80.1\",\"user\":\"U1\",\"text\":\"" + text_b + "\"}}}}")
+            let wsr = Slp2WsReader::new(cfd)
+            for _ in 0..<2 {
+              match wsr.read_frame(w) {
+                Some((1, txt)) => acks.with_lock(fn(xs) { xs.push(txt) })
+                _ => ()
+              }
+            }
+            let _ = done.send(true)
+            tcp_close(w, cfd)
+          } else if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=edits\"}")
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-r5-edits"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+    })
+    // Both edits share thread_ts 80.1, so FIFO delivers A then B with distinct lossless bodies.
+    match inbound.recv_timeout(5000L) {
+      Ok(Some(ev_a)) => {
+        sldiff_ck(ev_a.kind == "slack-edit" && ev_a.text.ends_with("_EDIT_A") && ev_a.text.length() == 50007, "edit A restored its own 50 KB frame (len=" + ev_a.text.length().to_string() + ")")
+        match ev_a.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for edit A")
+    }
+    match inbound.recv_timeout(5000L) {
+      Ok(Some(ev_b)) => {
+        sldiff_ck(ev_b.kind == "slack-edit" && ev_b.text.ends_with("_EDIT_B") && ev_b.text.length() == 50007, "edit B restored its own 50 KB frame (len=" + ev_b.text.length().to_string() + ")")
+        match ev_b.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for edit B")
+    }
+    match done.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => sldiff_ck(false, "timeout waiting for both edit ACKs")
+    }
+    acks.with_lock(fn(xs) {
+      sldiff_ck(xs.length() == 2 && xs[0] == "{\"envelope_id\":\"edit-env-a\"}" && xs[1] == "{\"envelope_id\":\"edit-env-b\"}", "both edit envelopes ACKed in order (got " + xs.join(",") + ")")
+    })
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+}
+
+test "builtin_slack_r5_stale_conn_late_taken_drops_ack_and_no_retry" (w : World) {
+  station_sys::set_world(w)
+  let gate = SlackAckGate::new(-1)
+  gate.set_live_conn(1L, 1L)
+  gate.record_inflight(1L, 1L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\"}")
+  let claimed = gate.take_raw_for_submit("env-stale-1")
+  sldiff_ck(claimed.is_some(), "conn 1 gen 1 claims inflight frame")
+  sldiff_ck(match gate.on_wasm_ack(1L, "{\"envelope_id\":\"env-stale-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "ACK held while worker runs")
+  // Connection 1 drops and reconnects as connection 2 gen 2.
+  gate.close_conn(1L, 1L)
+  gate.set_live_conn(2L, 2L)
+  // Late worker completion from conn 1 gen 1 resolves Taken -> must neither ACK nor keep any retry entry.
+  gate.resolve_inflight(1L, 1L, "env-stale-1", true)
+  // A fresh envelope on conn 2 with the same eid can claim cleanly and is NOT polluted by gen 1.
+  gate.record_inflight(2L, 2L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\",\"v\":2}")
+  match gate.take_raw_for_submit("env-stale-1") {
+    Some((c, g, raw)) => sldiff_ck(c == 2L && g == 2L && raw.contains("\"v\":2"), "conn 2 gen 2 owns fresh entry cleanly")
+    None => sldiff_ck(false, "conn 2 gen 2 failed to claim fresh entry")
+  }
+  // Old gen 1 resolving again must NOT touch conn 2 gen 2's entry!
+  gate.resolve_inflight(1L, 1L, "env-stale-1", false)
+  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-stale-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "conn 2 gen 2 ACK still held (unaffected by stale gen 1)")
+  // Also verify unsubmitted entry (ignored or seen duplicate) ACKs immediately.
+  gate.record_inflight(2L, 2L, "env-dup-2", "{\"type\":\"events_api\",\"envelope_id\":\"env-dup-2\"}")
+  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-dup-2\"}") { SlackWasmAckOutcome::AllowNow => true; _ => false }, "unsubmitted duplicate/ignored envelope ACKs immediately")
+}
+
+test "builtin_slack_r5_64k_newlines_and_18_files_lossless_under_effect_policy" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("r5-nl18")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  let acked : Channel[String] = Channel::new(1)
+  let hydrated_hits = AtomicInt::new(0)
+  // Build 64,900 B pure `\n` (in JSON: 129,800 chars escaped!) + table + 18 attachments (F17 & F18 need files.info).
+  let nl_raw_sb = StringBuilder::new()
+  for _ in 0..<649 { nl_raw_sb.write_string("\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n") }
+  let files_sb = StringBuilder::new()
+  files_sb.write_string("[")
+  for fi in 1..<19 {
+    if fi > 1 { files_sb.write_string(",") }
+    if fi == 17 || fi == 18 {
+      files_sb.write_string("{\"id\":\"F" + fi.to_string() + "\",\"file_access\":\"check_file_info\"}")
+    } else {
+      files_sb.write_string("{\"id\":\"F" + fi.to_string() + "\",\"name\":\"doc-" + fi.to_string() + ".txt\",\"size\":10,\"url_private_download\":\"https://files.slack.com/files-pri/T1/f" + fi.to_string() + ".txt\"}")
+    }
+  }
+  files_sb.write_string("]")
+  let raw_ev_json = "{\"type\":\"message\",\"channel_type\":\"im\",\"channel\":\"D1\",\"ts\":\"90.1\",\"user\":\"U1\",\"text\":\"" + nl_raw_sb.to_string() + "\",\"blocks\":[{\"type\":\"table\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"H1\"},{\"type\":\"raw_text\",\"text\":\"H2\"}],[{\"type\":\"raw_text\",\"text\":\"R1\"},{\"type\":\"raw_text\",\"text\":\"R2\"}]]}],\"files\":" + files_sb.to_string() + "}"
+  let ws_frame = "{\"type\":\"events_api\",\"envelope_id\":\"nl-18-env\",\"payload\":{\"team_id\":\"T1\",\"event\":" + raw_ev_json + "}}"
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            slr3_ws_send_text(w, cfd, ws_frame)
+            let wsr = Slp2WsReader::new(cfd)
+            match wsr.read_frame(w) {
+              Some((1, txt)) => { let _ = acked.send(txt) }
+              _ => ()
+            }
+            tcp_close(w, cfd)
+          } else if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=nl18\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/files.info") {
+            let n = hydrated_hits.fetch_add(1) + 1
+            let fid = if req.contains("F18") { "F18" } else { "F17" }
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"file\":{\"id\":\"" + fid + "\",\"name\":\"hydrated-" + fid + ".png\",\"size\":99,\"original_w\":640,\"original_h\":480,\"thumb_720\":\"https://files.slack.com/th-" + fid + ".png\",\"url_private_download\":\"https://files.slack.com/files-pri/T1/" + fid + ".png\"}}")
+            let _ = n
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-r5-nl18"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+    })
+    match inbound.recv_timeout(8000L) {
+      Ok(Some(ev)) => {
+        let native_ev = match base_codec::json_parse(raw_ev_json) { Ok(j) => j; Err(_) => base_codec::json_null() }
+        let native_text = host_connects::slack_message_text(native_ev)
+        sldiff_ck(ev.text == native_text, "64,900 B pure newlines + table restored verbatim (got=" + ev.text.length().to_string() + " native=" + native_text.length().to_string() + ")")
+        match base_codec::json_parse(ev.files_json) {
+          Ok(Arr(fs)) => {
+            sldiff_ck(fs.length() == 18, "all 18 attachments preserved (not truncated to 16), got " + fs.length().to_string())
+            sldiff_ck(ev.files_json.contains("hydrated-F17.png") && ev.files_json.contains("hydrated-F18.png"), "F17 & F18 hydrated via files.info onto full 18-item list")
+            sldiff_ck(ev.files_json.contains("\"width\":640") && ev.files_json.contains("\"height\":480") && ev.files_json.contains("th-F17.png"), "hydrated thumbUrl/width/height preserved")
+          }
+          _ => sldiff_ck(false, "files_json invalid: " + ev.files_json)
+        }
+        match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for 64.9KB newlines + 18 files event (effect_policy overflow?)")
+    }
+    match acked.recv_timeout(5000L) {
+      Ok(Some(txt)) => sldiff_ck(txt == "{\"envelope_id\":\"nl-18-env\"}", "ACK sent after Taken (got " + txt + ")")
+      _ => sldiff_ck(false, "timeout waiting for ACK on nl-18-env")
+    }
+    sldiff_ck(hydrated_hits.load() == 2, "files.info called for both F17 and F18 (got " + hydrated_hits.load().to_string() + ")")
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+}
+
+test "builtin_slack_r5_first_identity_before_open" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("r5-id-order")
+  sldiff_write_config(dir, "sl-r5-order")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
+  let events : Mutex[Array[String]] = Mutex::new([])
+  let opened : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            let _ = opened.send(true)
+            let wsr = Slp2WsReader::new(cfd)
+            let _ = wsr.read_frame(w)
+            tcp_close(w, cfd)
+          } else if req.contains("/api/auth.test") {
+            events.with_lock(fn(xs) { xs.push("auth.test") })
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"team\":\"Acme\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/users.info") {
+            events.with_lock(fn(xs) { xs.push("users.info") })
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"user\":{\"id\":\"U_BOT\",\"real_name\":\"FirstBot\",\"profile\":{\"display_name\":\"FirstBot\"}}}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            events.with_lock(fn(xs) { xs.push("apps.connections.open") })
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=ord\"}")
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-r5-order"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+    })
+    match opened.recv_timeout(5000L) {
+      Ok(Some(true)) => ()
+      _ => sldiff_ck(false, "timeout waiting for WS hello")
+    }
+    events.with_lock(fn(xs) {
+      let idx_id = {
+        let mut idx = -1
+        for i in 0..<xs.length() { if xs[i] == "users.info" && idx < 0 { idx = i } }
+        idx
+      }
+      let idx_open = {
+        let mut idx = -1
+        for i in 0..<xs.length() { if xs[i] == "apps.connections.open" && idx < 0 { idx = i } }
+        idx
+      }
+      sldiff_ck(idx_id >= 0 && idx_open >= 0 && idx_id < idx_open, "users.info identity sync completed before apps.connections.open (order=" + xs.join(",") + ")")
+    })
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+}

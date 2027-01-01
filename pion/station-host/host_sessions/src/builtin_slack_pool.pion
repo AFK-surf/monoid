@@ -1,18 +1,16 @@
-// Non-blocking per-thread-FIFO inbound pool, deferred WS ACK gate, lossless raw-frame
-// correlation, and HTTP Date extraction for the built-in Slack plugin bridge.
+// Non-blocking per-thread-FIFO inbound pool, single-table `envelope_id` deferred ACK gate,
+// lossless raw-frame restoration (full text + all raw attachments incl. >16 + `files.info` hydration),
+// and HTTP Date extraction for the built-in Slack plugin bridge.
 
 import "base_codec"
 import "host_connects"
 import "host_plugins"
 import "host_runtime"
-import "host_upkeep"
 import "plugin_proto" as proto
 
 let SLACK_BUILTIN_EVENT_WORKERS : Int = 4
 let SLACK_BUILTIN_EVENT_HEAD_CAP : Int = 64
-let SLACK_BUILTIN_RAW_CAP : Int = 512
-let SLACK_BUILTIN_PENDING_CAP : Int = 512
-let SLACK_BUILTIN_RETRY_CAP : Int = 256
+let SLACK_BUILTIN_INFLIGHT_CAP : Int = 512
 
 fn slack_extract_http_date(headers : Array[proto::Header]) -> String {
   for h in headers {
@@ -22,32 +20,6 @@ fn slack_extract_http_date(headers : Array[proto::Header]) -> String {
     }
   }
   ""
-}
-
-fn slack_ev_corr_key_from_raw(msg : base_codec::Json) -> Option[(String, String)] {
-  let eid = match base_codec::json_get(msg, "envelope_id") { Some(Str(s)) => s; _ => "" }
-  if eid == "" { return None }
-  let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
-  let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
-  let etype = match base_codec::json_get(ev, "type") { Some(Str(s)) => s; _ => "" }
-  let subtype = match base_codec::json_get(ev, "subtype") { Some(Str(s)) => s; _ => "" }
-  let ch = match base_codec::json_get(ev, "channel") { Some(Str(s)) => s; _ => "" }
-  let mid = if etype == "agent_session_stopped" {
-    let ets = match base_codec::json_get(ev, "event_ts") { Some(Str(s)) => s; _ => "" }
-    if ets != "" { "stop:" + ets } else { "" }
-  } else if etype == "message" && subtype == "message_changed" {
-    let changed = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
-    match base_codec::json_get(changed, "ts") { Some(Str(s)) => s; _ => "" }
-  } else {
-    match base_codec::json_get(ev, "ts") { Some(Str(s)) => s; _ => "" }
-  }
-  if mid == "" { return None }
-  Some((eid, ch + "\n" + mid))
-}
-
-fn slack_ev_corr_key_from_inbound(ev : host_connects::ConnectInboundEvent) -> String {
-  let mid = if ev.kind == "slack-stop" { "stop:" + ev.message_ts } else { ev.message_ts }
-  ev.channel + "\n" + mid
 }
 
 fn slack_thread_key_from_inbound(ev : host_connects::ConnectInboundEvent) -> String {
@@ -70,25 +42,14 @@ fn slack_ack_eid_of_payload(payload : String) -> String {
   }
 }
 
-struct SlackRawStash {
+struct SlackInflightEntry {
   conn : Int64
   gen : Int64
-  eid : String
   raw : String
-}
-
-struct SlackPendingAck {
-  conn : Int64
-  gen : Int64
+  mut submitted : Bool
   mut decided : Bool
   mut allow : Bool
   mut held : Option[String]
-}
-
-struct SlackRetryEntry {
-  raw : String
-  ev : host_connects::ConnectInboundEvent
-  payload_json : String
 }
 
 enum SlackWasmAckOutcome {
@@ -101,15 +62,22 @@ enum SlackWasmAckOutcome {
 struct SlackAckGateState {
   mut live_conn : Int64
   mut live_gen : Int64
-  raw_order : Array[String]
-  raw_by_key : Map[String, SlackRawStash]
-  pending : Map[String, SlackPendingAck]
-  retry_order : Array[String]
-  retry_by_eid : Map[String, SlackRetryEntry]
+  inflight_order : Array[String]
+  inflight : Map[String, SlackInflightEntry]
 }
 
-/// Coordinates deferred Socket Mode ACKs and lossless raw `events_api` frames across the
-/// single-threaded `ConnectDriver` and the 4-worker inbound pool.
+/// Single-table deferred Socket Mode ACK gate keyed strictly by globally unique `envelope_id`.
+///
+/// Lifecycle:
+/// 1. WS reader records `(conn, conn_gen, raw)` via `record_inflight(eid)` on `events_api`.
+/// 2. `on_event` claims the entry via `take_raw_for_submit(eid)` (marks `submitted = true`) and
+///    submits to `SlackBuiltinPool`. If the pool refuses, `remove_inflight(eid)` cleans up and
+///    `on_event` returns `Err("delivery_failed")`; Wasm leaves the envelope un-ACKed and un-seen.
+/// 3. If Wasm sends an ACK for an unsubmitted entry (ignored event or `seen_envelopes` duplicate),
+///    `on_wasm_ack` removes it and returns `AllowNow`.
+/// 4. If Wasm sends an ACK for a submitted entry, `on_wasm_ack` holds it until the worker calls
+///    `resolve_inflight(conn, gen, eid, allow)`. Stale `(conn, gen)` entries are silently dropped
+///    without ACK or retry so reconnects never double-deliver.
 pub struct SlackAckGate {
   wake : Int
   st : Mutex[SlackAckGateState]
@@ -121,11 +89,8 @@ pub fn SlackAckGate::new(wake : Int) -> SlackAckGate {
     st: Mutex::new(SlackAckGateState::{
       live_conn: 0L,
       live_gen: 0L,
-      raw_order: [],
-      raw_by_key: Map::new(),
-      pending: Map::new(),
-      retry_order: [],
-      retry_by_eid: Map::new(),
+      inflight_order: [],
+      inflight: Map::new(),
     }),
   }
 }
@@ -143,144 +108,125 @@ pub fn SlackAckGate::close_conn(self : SlackAckGate, conn : Int64, gen : Int64) 
       s.live_conn = 0L
       s.live_gen = 0L
     }
-    let keep_keys : Array[String] = []
-    for k in s.raw_order {
-      match s.raw_by_key.get(k) {
-        Some(v) if v.conn == conn && v.gen == gen => { let _ = s.raw_by_key.remove(k) }
-        Some(_) => keep_keys.push(k)
+    let keep : Array[String] = []
+    for eid in s.inflight_order {
+      match s.inflight.get(eid) {
+        Some(e) if e.conn == conn && e.gen == gen => { let _ = s.inflight.remove(eid) }
+        Some(_) => keep.push(eid)
         None => ()
       }
     }
-    s.raw_order.clear()
-    for k in keep_keys { s.raw_order.push(k) }
-    let drop_eids : Array[String] = []
-    for eid in s.pending.keys() {
-      match s.pending.get(eid) {
-        Some(p) if p.conn == conn && p.gen == gen => drop_eids.push(eid)
-        _ => ()
-      }
-    }
-    for eid in drop_eids { let _ = s.pending.remove(eid) }
+    s.inflight_order.clear()
+    for eid in keep { s.inflight_order.push(eid) }
   })
 }
 
-pub fn SlackAckGate::is_live(self : SlackAckGate, conn : Int64, gen : Int64) -> Bool {
-  self.st.with_lock(fn(s) { s.live_conn == conn && s.live_gen == gen })
-}
-
-pub fn SlackAckGate::stash_raw(self : SlackAckGate, conn : Int64, gen : Int64, corr_key : String, eid : String, raw : String) -> Unit {
-  self.st.with_lock(fn(s) {
-    if !s.raw_by_key.contains(corr_key) {
-      if s.raw_order.length() >= SLACK_BUILTIN_RAW_CAP {
-        let old = s.raw_order.remove(0)
-        let _ = s.raw_by_key.remove(old)
-      }
-      s.raw_order.push(corr_key)
-    }
-    s.raw_by_key.set(corr_key, SlackRawStash::{ conn, gen, eid, raw })
-  })
-}
-
-pub fn SlackAckGate::claim_raw(self : SlackAckGate, corr_key : String) -> Option[(Int64, Int64, String, String)] {
-  self.st.with_lock(fn(s) {
-    match s.raw_by_key.get(corr_key) {
-      Some(v) => {
-        let _ = s.raw_by_key.remove(corr_key)
-        Some((v.conn, v.gen, v.eid, v.raw))
-      }
-      None => None
-    }
-  })
-}
-
-pub fn SlackAckGate::begin_deferred(self : SlackAckGate, conn : Int64, gen : Int64, eid : String) -> Unit {
+pub fn SlackAckGate::record_inflight(self : SlackAckGate, conn : Int64, gen : Int64, eid : String, raw : String) -> Unit {
   if eid == "" { return }
   self.st.with_lock(fn(s) {
-    if s.pending.length() >= SLACK_BUILTIN_PENDING_CAP {
-      let mut drop_k = ""
-      for k in s.pending.keys() { drop_k = k; break }
-      if drop_k != "" { let _ = s.pending.remove(drop_k) }
+    if !s.inflight.contains(eid) {
+      if s.inflight_order.length() >= SLACK_BUILTIN_INFLIGHT_CAP {
+        let old = s.inflight_order.remove(0)
+        let _ = s.inflight.remove(old)
+      }
+      s.inflight_order.push(eid)
     }
-    s.pending.set(eid, SlackPendingAck::{ conn, gen, decided: false, allow: false, held: None })
+    s.inflight.set(eid, SlackInflightEntry::{
+      conn,
+      gen,
+      raw,
+      submitted: false,
+      decided: false,
+      allow: false,
+      held: None,
+    })
   })
+}
+
+pub fn SlackAckGate::take_raw_for_submit(self : SlackAckGate, eid : String) -> Option[(Int64, Int64, String)] {
+  if eid == "" { return None }
+  self.st.with_lock(fn(s) {
+    match s.inflight.get(eid) {
+      Some(e) if !e.submitted && s.live_conn == e.conn && s.live_gen == e.gen => {
+        e.submitted = true
+        Some((e.conn, e.gen, e.raw))
+      }
+      _ => None
+    }
+  })
+}
+
+pub fn SlackAckGate::remove_inflight(self : SlackAckGate, eid : String) -> Unit {
+  if eid == "" { return }
+  self.st.with_lock(fn(s) { let _ = s.inflight.remove(eid) })
 }
 
 pub fn SlackAckGate::on_wasm_ack(self : SlackAckGate, conn : Int64, payload : String) -> SlackWasmAckOutcome {
   let eid = slack_ack_eid_of_payload(payload)
   if eid == "" { return SlackWasmAckOutcome::NotDeferred }
   self.st.with_lock(fn(s) {
-    match s.pending.get(eid) {
+    match s.inflight.get(eid) {
       None => SlackWasmAckOutcome::NotDeferred
-      Some(p) => {
-        if p.conn != conn {
-          let _ = s.pending.remove(eid)
+      Some(e) => {
+        if e.conn != conn {
+          // Do not remove a newer connection's entry on a mismatched old ACK.
           return SlackWasmAckOutcome::DropNow
         }
-        if p.decided {
-          let allow = p.allow
-          let _ = s.pending.remove(eid)
-          if allow && s.live_conn == p.conn && s.live_gen == p.gen {
+        if !e.submitted {
+          // Ignored event or `seen_envelopes` duplicate: ACK immediately.
+          let _ = s.inflight.remove(eid)
+          return if s.live_conn == e.conn && s.live_gen == e.gen {
             SlackWasmAckOutcome::AllowNow
           } else {
             SlackWasmAckOutcome::DropNow
           }
-        } else {
-          p.held = Some(payload)
-          SlackWasmAckOutcome::Held
         }
+        if e.decided {
+          let allow = e.allow && s.live_conn == e.conn && s.live_gen == e.gen
+          let _ = s.inflight.remove(eid)
+          return if allow {
+            SlackWasmAckOutcome::AllowNow
+          } else {
+            SlackWasmAckOutcome::DropNow
+          }
+        }
+        e.held = Some(payload)
+        SlackWasmAckOutcome::Held
       }
     }
   })
 }
 
-/// Resolves a deferred `eid` after inbound delivery completes. If `allow` is true and Wasm
-/// already handed the ACK frame to `Wire.send`, emits it immediately when `(conn, gen)` is still live.
-/// If `allow` is false, drops any held ACK and records `retry_opt` so Slack retries bypass Wasm dedupe.
-pub fn SlackAckGate::resolve_deferred(
+pub fn SlackAckGate::resolve_inflight(
   self : SlackAckGate,
   conn : Int64,
   gen : Int64,
   eid : String,
   allow : Bool,
-  retry_opt : Option[(String, host_connects::ConnectInboundEvent, String)],
 ) -> Unit {
   if eid == "" { return }
   let to_send : Option[(Int64, String)] = self.st.with_lock(fn(s) {
-    if !allow {
-      match retry_opt {
-        Some((raw, ev, payload_json)) => {
-          if !s.retry_by_eid.contains(eid) {
-            if s.retry_order.length() >= SLACK_BUILTIN_RETRY_CAP {
-              let old = s.retry_order.remove(0)
-              let _ = s.retry_by_eid.remove(old)
-            }
-            s.retry_order.push(eid)
-          }
-          s.retry_by_eid.set(eid, SlackRetryEntry::{ raw, ev, payload_json })
-        }
-        None => ()
-      }
-    }
-    match s.pending.get(eid) {
+    match s.inflight.get(eid) {
       None => None
-      Some(p) => {
-        if p.conn != conn || p.gen != gen {
-          None
-        } else {
-          match p.held {
-            Some(frame) => {
-              let _ = s.pending.remove(eid)
-              if allow && s.live_conn == conn && s.live_gen == gen {
-                Some((conn, frame))
-              } else {
-                None
-              }
+      Some(e) => {
+        if e.conn != conn || e.gen != gen {
+          // Stale connection generation: leave any newer entry alone; never ACK or retry.
+          return None
+        }
+        let live = s.live_conn == conn && s.live_gen == gen
+        match e.held {
+          Some(frame) => {
+            let _ = s.inflight.remove(eid)
+            if allow && live { Some((conn, frame)) } else { None }
+          }
+          None => {
+            if !live {
+              let _ = s.inflight.remove(eid)
+            } else {
+              e.decided = true
+              e.allow = allow
             }
-            None => {
-              p.decided = true
-              p.allow = allow
-              None
-            }
+            None
           }
         }
       }
@@ -292,62 +238,31 @@ pub fn SlackAckGate::resolve_deferred(
   }
 }
 
-pub fn SlackAckGate::send_ack_direct(self : SlackAckGate, conn : Int64, gen : Int64, eid : String) -> Unit {
-  if eid == "" { return }
-  let to_send : Option[(Int64, String)] = self.st.with_lock(fn(s) {
-    if s.live_conn == conn && s.live_gen == gen {
-      Some((conn, "{\"envelope_id\":" + base_codec::json_stringify(base_codec::json_str(eid)) + "}"))
-    } else {
-      None
-    }
-  })
-  match to_send {
-    Some((c, frame)) => builtin_slack_send_conn_text(c, frame, self.wake)
-    None => ()
-  }
-}
-
-pub fn SlackAckGate::take_retryable(self : SlackAckGate, eid : String) -> Option[(String, host_connects::ConnectInboundEvent, String)] {
-  self.st.with_lock(fn(s) {
-    match s.retry_by_eid.get(eid) {
-      Some(ent) => {
-        let _ = s.retry_by_eid.remove(eid)
-        Some((ent.raw, ent.ev, ent.payload_json))
-      }
-      None => None
-    }
-  })
-}
-
-pub fn SlackAckGate::put_retryable(self : SlackAckGate, eid : String, raw : String, ev : host_connects::ConnectInboundEvent, payload_json : String) -> Unit {
-  if eid == "" { return }
-  self.st.with_lock(fn(s) {
-    if !s.retry_by_eid.contains(eid) {
-      if s.retry_order.length() >= SLACK_BUILTIN_RETRY_CAP {
-        let old = s.retry_order.remove(0)
-        let _ = s.retry_by_eid.remove(old)
-      }
-      s.retry_order.push(eid)
-    }
-    s.retry_by_eid.set(eid, SlackRetryEntry::{ raw, ev, payload_json })
-  })
-}
-
-/// Restores lossless full message/edit text and native attachment metadata from the original
-/// Socket Mode `events_api` frame `raw` so payloads > 64 KiB or heavily escaped never truncate.
-pub fn slack_restore_lossless_event(raw : String, in_ev : host_connects::ConnectInboundEvent) -> host_connects::ConnectInboundEvent {
-  if raw == "" || (in_ev.kind != "slack" && in_ev.kind != "slack-edit") {
-    return in_ev
-  }
+fn slack_raw_event_obj(raw : String, kind : String) -> Option[(base_codec::Json, base_codec::Json)] {
+  if raw == "" { return None }
   match base_codec::json_parse(raw) {
     Ok(msg) => {
       let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
       let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
-      let src = if in_ev.kind == "slack-edit" {
+      let src = if kind == "slack-edit" {
         base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
       } else {
         ev
       }
+      Some((payload, src))
+    }
+    Err(_) => None
+  }
+}
+
+/// Restores lossless full message/edit text, full raw attachment list (including >16 files),
+/// and native `ext_shared` flags from the original Socket Mode `events_api` frame `raw`.
+pub fn slack_restore_lossless_event(raw : String, in_ev : host_connects::ConnectInboundEvent) -> host_connects::ConnectInboundEvent {
+  if raw == "" || (in_ev.kind != "slack" && in_ev.kind != "slack-edit") {
+    return in_ev
+  }
+  match slack_raw_event_obj(raw, in_ev.kind) {
+    Some((payload, src)) => {
       let full_text = host_connects::slack_message_text(src)
       let next_text = if full_text.length() > in_ev.text.length() { full_text } else { in_ev.text }
       let next_files = if in_ev.kind == "slack" {
@@ -360,9 +275,62 @@ pub fn slack_restore_lossless_event(raw : String, in_ev : host_connects::Connect
       } else {
         in_ev.files_json
       }
-      host_connects::ConnectInboundEvent::{ ..in_ev, text: next_text, files_json: next_files }
+      let next_ext = in_ev.ext_shared || {
+        let ev_team = match base_codec::json_get(payload, "team_id") { Some(Str(s)) => s.trim(); _ => "" }
+        let user_team = match base_codec::json_get(src, "user_team") { Some(Str(s)) => s.trim(); _ => "" }
+        let is_ext_ch = match base_codec::json_get(payload, "is_ext_shared_channel") { Some(Bool(b)) => b; _ => false }
+        let is_ext_ev = match base_codec::json_get(src, "is_ext_shared_channel") { Some(Bool(b)) => b; _ => false }
+        is_ext_ch || is_ext_ev || (user_team != "" && ev_team != "" && user_team != ev_team)
+      }
+      host_connects::ConnectInboundEvent::{ ..in_ev, text: next_text, files_json: next_files, ext_shared: next_ext }
     }
-    Err(_) => in_ev
+    None => in_ev
+  }
+}
+
+/// Hydrates `file_access == "check_file_info"` entries via `files.info` directly onto the FULL
+/// raw `files[]` list from `raw_frame` (never truncating at Wasm's 16-attachment cap).
+pub fn slack_hydrate_raw_event_files(
+  w : World,
+  stop : host_runtime::CancelToken,
+  api_base : String,
+  bot_token : String,
+  connect_id : String,
+  raw_frame : String,
+) -> Option[String] {
+  if raw_frame == "" || bot_token == "" { return None }
+  match slack_raw_event_obj(raw_frame, "slack") {
+    Some((_, src)) => {
+      let raw_files = match base_codec::json_get(src, "files") {
+        Some(Arr(fs)) => fs
+        _ => return None
+      }
+      if raw_files.length() == 0 { return None }
+      let lookup : Array[String] = []
+      for f in raw_files {
+        let id = match base_codec::json_get(f, "id") { Some(Str(s)) => s; _ => "" }
+        let access = match base_codec::json_get(f, "file_access") { Some(Str(s)) => s; _ => "" }
+        if id != "" && access == "check_file_info" && !lookup.contains(id) {
+          lookup.push(id)
+        }
+      }
+      if lookup.length() == 0 { return None }
+      let hydrated = host_connects::slack_hydrate_files_json(w, stop, api_base, bot_token, connect_id, lookup)
+      let out : Array[base_codec::Json] = []
+      for f in raw_files {
+        let id = match base_codec::json_get(f, "id") { Some(Str(s)) => s; _ => "" }
+        match hydrated.get(id) {
+          Some(hj) => out.push(hj)
+          None => {
+            let wrap = base_codec::json_obj([("files", base_codec::json_arr([f]))])
+            let mapped = host_connects::slack_message_files(wrap)
+            if mapped.length() > 0 { out.push(mapped[0]) }
+          }
+        }
+      }
+      Some(base_codec::json_stringify(base_codec::json_arr(out)))
+    }
+    None => None
   }
 }
 
@@ -371,7 +339,6 @@ pub struct SlackPoolJob {
   pub gen : Int64
   pub eid : String
   pub raw : String
-  pub direct_ack : Bool
   pub ev : host_connects::ConnectInboundEvent
   pub payload_json : String
   pub ev_team : String

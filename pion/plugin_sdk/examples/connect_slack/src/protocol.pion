@@ -6,7 +6,10 @@ import "plugin_proto" as proto
 pub let SLACK_API_ORIGIN : String = "https://slack.com/api"
 pub let SLACK_NOTICE_MARK : String = "\u{2063}"
 pub let SLACK_MAX_SEEN_ENVELOPES : Int = 256
-pub let SLACK_MAX_TEXT_BYTES : Int = 65536
+// Kept <= 48,000 B so even worst-case JSON escaping (all `\n` -> 96,000 B) plus 16 attachments stays
+// strictly under `effect_policy` `MAX_CONNECT_EVENT_BYTES` (131,072 B). The host restores full lossless
+// text and all raw files (>16) from the original Socket Mode frame keyed by `envelopeId`.
+pub let SLACK_MAX_TEXT_BYTES : Int = 48000
 pub let SLACK_UPDATE_TEXT_BYTES : Int = 3500
 pub let SLACK_UPDATE_FALLBACK_BYTES : Int = 200
 pub let SLACK_MAX_ATTACHMENTS : Int = 16
