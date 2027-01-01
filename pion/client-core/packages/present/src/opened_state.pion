@@ -153,7 +153,7 @@ fn op_row_tone(asks : (Option[base_codec::Json], Bool), state : Option[String], 
 }
 
 /// `presentRow(row)` for no viewer, as `rowStateLine` and `tone` read it: its card shown as a list shows it (`shown`:
-/// its `seq`, and its line or that it was let go), its agent asking let go not its state.
+/// its `seq`, its post, and its line or that it was let go), its agent asking let go not its state.
 fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
   let card = op_of_row(row)
   let mut out = op_without(op_without(row, "card"), "decision")
@@ -162,13 +162,14 @@ fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
   }
   match card {
     Some(c) => {
-      let fields : Array[(String, base_codec::Json)] = [("seq", hw_at(c, "seq"))]
+      let message = hw_at(c, "message")
+      let fields : Array[(String, base_codec::Json)] = [("seq", hw_at(c, "seq")), ("message", message)]
       if op_dismissed(c) {
         fields.push(("dismissed", base_codec::json_bool(true)))
       } else {
         let card_obj = hw_at(c, "card")
         fields.push(("card", card_obj))
-        fields.push(("text", base_codec::json_str(views::card_decision_line(card_obj, hw_s(hw_at(c, "message"), "text"), lang))))
+        fields.push(("text", base_codec::json_str(views::card_decision_line(card_obj, hw_s(message, "text"), lang))))
       }
       out = op_with(out, "decision", base_codec::json_obj(fields))
     }
@@ -321,6 +322,12 @@ fn op_settled(row : base_codec::Json, pending : Option[base_codec::Json], stood 
   true
 }
 
+/// What the card `c` asks, in its own words, as what needs the viewer: said where it is no agent's that needs help for it.
+fn op_card_asks(c : base_codec::Json, lang : String) -> (String, Option[OpLead]) {
+  let words = views::card_ask_summary(hw_at(c, "card"), hw_s(hw_at(c, "message"), "text"), lang)
+  (i18n::tr(lang, "core-views.present.need_help", args=[("need", words)]), Some(OpLead::{ kind: "need", text: None, rest: words }))
+}
+
 /// `rowStateLine(row)`: where a chat stands in words and what leads them (the message it is about not read here), of
 /// its record and its agents (`row.agents`, made `RawSession`s once by the caller, `stood` where each stands, `asks`
 /// what its card asks: `op_asks(row)`).
@@ -337,13 +344,10 @@ fn op_row_state_line(
 ) -> Option[(String, Option[OpLead])] {
   let (pending, let_go) = asks
   let p = if keep_card { pending } else { None }
-  let mut card_has_title = false
   let card : Option[(String, Option[OpLead])] = match p {
     Some(c) => {
       let card_obj = hw_at(c, "card")
-      let explicit = views::card_explicit_title(card_obj)
-      card_has_title = explicit.is_some()
-      let line = match explicit {
+      let line = match views::card_explicit_title(card_obj) {
         Some(t) => i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)])
         None => match hw_str(c, "text") {
           Some(g) => g
@@ -385,13 +389,11 @@ fn op_row_state_line(
     // (what it asks let go by the viewer: its agent asking says nothing on their row)
     if !let_go {
       for i in 0..<agents.length() {
-        if stood[i].status == "block" {
-          let need = op_turn_said(agents[i].as_json(), "need").is_some()
-          if card.is_some() && (card_has_title || !need) {
-            return card
-          }
-          return said(agents[i])
+        if stood[i].status != "block" { continue }
+        if !keep_card && pending is Some(c) {
+          return match views::row_asker(row, c, agents) { Some(a) => said(a); None => Some(op_card_asks(c, lang)) }
         }
+        return match views::ask_said_by(row, views::asked_of_row(row), agents, agents[i]) { Some(a) => said(a); None => card }
       }
     }
     for i in 0..<agents.length() {

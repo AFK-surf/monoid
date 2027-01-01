@@ -719,7 +719,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     let _ = install_optional_table(db, WS_CHAT_REF_TABLE, WS_CHAT_REF_DDL)
   }
   if marks_row_ready(names) {
-    if !db.is_read_only() && sql_has_without_rowid(station_triggers.get(CHAT_MARKS_ROW).unwrap_or("")) {
+    if !db.is_read_only() && marks_row_behind(station_triggers.get(CHAT_MARKS_ROW).unwrap_or("")) {
       rebuild_chat_marks_row(db)
     } else {
       db.verified_tables.set(CHAT_MARKS_ROW, true)

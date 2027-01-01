@@ -246,6 +246,7 @@ test "chat decider: once its card is over, the ask in words is let go of and tak
 
 test "chat decider: what is asked is what the agent asking needs, never what another needs or finished, else the post's own words" {
   let (need, wait) = ("need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -", "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | ")
+  let card = " | end - | back 3 | bell - | mine true | post asked | 待你决策"
   let colour = Some("Pick a colour")
   let cases : Array[(String, base_codec::Json, String, String)] = [
     ("their own, another finished", cd_page(CD_LIN, finished=true), need, "Try the new list"),
@@ -259,9 +260,12 @@ test "chat decider: what is asked is what the agent asking needs, never what ano
     ("a post of none of them, one needs help", cd_page(CD_LIN, author="k9"), need, "Try the new list"),
     ("a post of none of them, two need help", cd_page(CD_LIN, beside=colour, author="k9"), "need | 需要你处理：Is the new list right? | end 3 | back 3 | bell - | mine true | post - | -", "Is the new list right?"),
     ("the same, let go of", cd_page(CD_LIN, beside=colour, author="k9", let_go=true), "dismissed | 已忽略：Is the new list right? | end - | back 3 | bell - | mine - | post - | -", "-"),
-    ("a card of none of them, two need help", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour, author="k9"), "need | 需要你处理：Pick a colour | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
-    ("the same, one not saying what it needs", cd_page(CD_LIN, card=CD_OPTIONS, beside=Some(""), author="k9"), "need | 需要你处理 | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
+    ("a card of theirs, another needs help before its agent", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour), "need | 需要你处理：Try the new list" + card, "Try the new list"),
+    ("a card of none of them, two need help", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour, author="k9"), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
+    ("the same, one not saying what it needs", cd_page(CD_LIN, card=CD_OPTIONS, beside=Some(""), author="k9"), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
     ("a colleague's card of one who is not here, another needs help", cd_page(CD_WU, card=CD_OPTIONS, author="k9"), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
+    ("a request of theirs, its agent stopped for it", cd_page(CD_LIN, card=cd_request("lin@example.com"), about=Some((7, 3))), "need | 需要你处理：Try the new list" + card, "Try the new list"),
+    ("a request of theirs, its agent stopped for another post", cd_page(CD_LIN, card=cd_request("lin@example.com"), about=Some((7, 5))), "need | 需要你处理：Is the new list right?" + card, "Is the new list right?"),
     ("a request for a colleague, its agent stopped for it", cd_page(CD_LIN, card=cd_request("wu@example.com"), about=Some((7, 3))), wait + "待 Wu 决策, another", "Try the new list"),
     ("a request for a colleague, its agent stopped for another post", cd_page(CD_LIN, card=cd_request("wu@example.com"), about=Some((7, 5))), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
     ("a request for a colleague, its agent stopped for a post elsewhere", cd_page(CD_LIN, card=cd_request("wu@example.com"), about=Some((8, 3))), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
@@ -278,10 +282,12 @@ test "chat decider: what is asked is what the agent asking needs, never what ano
 test "chat decider: a request owners and admins alone decide is theirs and who began the chat's, no other member's" {
   let wait = "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策"
   let card = "need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | "
+  let admins = "wait | 等管理员处理：Try the new list | end - | back - | bell - | mine false | post - | 尚未指定决策人"
   let full = cd_request("", mode="full")
   let cases : Array[(String, base_codec::Json, String)] = [
     ("a station's, to a member", cd_page(CD_WU, card=full, role="member"), wait),
     ("a station's, to one who only looks", cd_page(CD_WU, card=full, role="viewer"), wait),
+    ("a station's, to a member known by their address alone", cd_page(CD_WU, card=full, role="member", viewer=("lin@example.com", "")), wait),
     ("a station's, to an admin", cd_page(CD_WU, card=full, role="admin"), card + "待 Wu 决策"),
     ("a station's, to an owner", cd_page(CD_WU, card=full, role="owner"), card + "待 Wu 决策"),
     ("a station's, the viewer's part not known", cd_page(CD_WU, card=full), card + "待 Wu 决策"),
@@ -292,6 +298,9 @@ test "chat decider: a request owners and admins alone decide is theirs and who b
     ("one for tasks alone, to a member", cd_page(CD_WU, card=cd_request(""), role="member"), card + "待 Wu 决策"),
     ("a vault's, to a member", cd_page(CD_WU, card=CD_VAULT, role="member"), card + "待 Wu 决策"),
     ("a station's let go of, to a member", cd_page(CD_WU, card=full, role="member", let_go=true), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine - | post - | 待 Wu 决策"),
+    ("a station's in a chat nobody is known to have begun, to a member", cd_page("", card=full, role="member"), admins),
+    ("a plugin's in one, to a member", cd_page("", card=CD_PLUGIN, role="member"), admins),
+    ("a plugin's in one, to an admin", cd_page("", card=CD_PLUGIN, role="admin"), card + "尚未指定决策人"),
   ]
   let wrong : Array[String] = []
   for c in cases {

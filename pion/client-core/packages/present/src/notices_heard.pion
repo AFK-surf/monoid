@@ -713,11 +713,12 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     None => None
   }
   // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it decides
-  // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs)
+  // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs but for
+  // what admins alone may answer)
   let asks_me = if mine_row {
     match decider {
       Some(d) => notice_is_viewer(me, d, slack_users)
-      None => true
+      None => asked_card is None || views::asks_viewer(row, me, fn() { members })
     }
   } else if watching {
     match decider {
@@ -771,29 +772,25 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     if !asks_me {
       return None
     }
+    // (of those that need help, what the one that asks it says where that is known: `views::row_asker`)
+    let agents = session_state::raw_sessions_of_row(row)
+    let asker = match views::asked_of_row(row) { Some(d) => views::row_asker(row, d, agents); None => None }
     let mut need : Option[String] = None
-    match base_codec::json_get(row, "agents") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for a in xs {
-          if session_state::session_status(session_state::raw_session(a)) != "block" {
-            continue
-          }
-          match base_codec::json_get(a, "lastTurn") {
-            Some(t) => match nh_str(base_codec::json_get(t, "need")) {
-              Some(n) => {
-                let tn = nh_js_trim(n)
-                if tn.length() > 0 {
-                  need = Some(tn)
-                  break
-                }
-              }
-              None => ()
+    for a in match asker { Some(by) => [by]; None => agents } {
+      if session_state::session_status(a) != "block" { continue }
+      match base_codec::json_get(a.as_json(), "lastTurn") {
+        Some(t) => match nh_str(base_codec::json_get(t, "need")) {
+          Some(n) => {
+            let tn = nh_js_trim(n)
+            if tn.length() > 0 {
+              need = Some(tn)
+              break
             }
-            None => ()
           }
+          None => ()
         }
+        None => ()
       }
-      _ => ()
     }
     return match need {
       Some(n) => Some(("block", notice_body("block", "", n, lang)))

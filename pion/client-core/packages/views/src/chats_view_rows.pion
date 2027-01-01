@@ -310,19 +310,18 @@ fn managers_decide(card : base_codec::Json) -> Bool {
 
 /// Whether the viewer `me` is known here as a member who is neither an owner nor an admin.
 fn is_plain_member(me : base_codec::Json, members : Members) -> Bool {
-  for m in members.list {
-    if is_viewer_match(me, j_str(m, "sub")) || is_viewer_match(me, j_str(m, "email")) {
-      let role = j_str(m, "role")
-      return role != "" && role != "owner" && role != "admin"
-    }
+  let email = j_str(me, "email")
+  let role = match members.of_id_ascii(j_str(me, "id")) {
+    Some(m) => j_str(m, "role")
+    None => match members.of_email_ascii(email) { Some(m) if email != "" => j_str(m, "role"); _ => "" }
   }
-  false
+  role != "" && role != "owner" && role != "admin"
 }
 
 /// Whether what the row asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销 for.
 /// What nobody known here decides is anyone's, but what owners and admins alone do (`managers_decide`) no other member's,
 /// unless they began the chat: it is among what waits on them, to be let go of there.
-fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
+pub fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
   let (card, by_lead) = asked_card_of_row(row)
   if by_lead || !(card is base_codec::Json::Obj(_)) { return false }
   let request = is_system_card(card) && j_str(card, "type") != "login"

@@ -135,13 +135,11 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
   let thread = lr_u64(base_codec::json_get(row, "thread"))
   let lead_line = i18n::tr(lang, "core-logic.decisions.line", args=[("text", "")])
   let word = i18n::tr(lang, "core-logic.decisions.line.empty")
-  let mut card_has_title = false
   let card : Option[RowLine] = match card_of_row(row) {
     Some(p) if !j_bool(p, "dismissed") => {
       let given = lr_str(p, "text")
       let card_obj = base_codec::json_get(p, "card").unwrap_or(base_codec::Json::Null)
       let card_title = card_explicit_title(card_obj)
-      card_has_title = card_title.is_some()
       let message = lr_str(base_codec::json_get(p, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or("")
       let (card_line, what) = match card_title {
         Some(t) => (i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)]), t)
@@ -170,13 +168,12 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
   }
   if !at_work {
     // (what it asks let go by the viewer: its agent asking says nothing on their row)
-    let let_go = match asked_of_row(row) { Some(d) => j_bool(d, "dismissed"); None => false }
+    let asked = asked_of_row(row)
+    let let_go = match asked { Some(d) => j_bool(d, "dismissed"); None => false }
     if !let_go {
       for a in agents {
         if session_state::shown_status(a) != "block" { continue }
-        let need = lr_non_empty(lr_turn(a.as_json(), "need")).is_some()
-        if card.is_some() && (card_has_title || !need) { return card }
-        return lr_said(a, None, lang)
+        return match ask_said_by(row, asked, agents, a) { Some(by) => lr_said(by, None, lang); None => card }
       }
     }
     if let Some(a) = lr_stopped_agent(agents) { return lr_said(a, lr_state_about(a, thread), lang) }
@@ -216,13 +213,10 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
 /// `agents` are the row's own (`session_state::raw_sessions_of_row(row)`), stated as `agent_stated` would state them,
 /// though only the one whose words it says is put in words, and nothing of the row or its agents is made again.
 pub fn row_state_what(row : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
-  let mut card_has_title = false
   let card : Option[String] = match card_of_row(row) {
     Some(p) if !j_bool(p, "dismissed") => {
       let card_obj = base_codec::json_get(p, "card").unwrap_or(base_codec::Json::Null)
-      let explicit = card_explicit_title(card_obj)
-      card_has_title = explicit.is_some()
-      Some(match explicit {
+      Some(match card_explicit_title(card_obj) {
         Some(t) => t
         None => match lr_str(p, "text") {
           Some(g) => {
@@ -240,13 +234,12 @@ pub fn row_state_what(row : base_codec::Json, agents : Array[session_state::RawS
     if a.at_work() { at_work = true }
   }
   if !at_work {
-    let let_go = match asked_of_row(row) { Some(d) => j_bool(d, "dismissed"); None => false }
+    let asked = asked_of_row(row)
+    let let_go = match asked { Some(d) => j_bool(d, "dismissed"); None => false }
     if !let_go {
       for a in agents {
         if session_state::shown_status(a) != "block" { continue }
-        let need = lr_non_empty(lr_turn(a.as_json(), "need")).is_some()
-        match card { Some(w) if card_has_title || !need => return w; _ => () }
-        return lr_said_what(a, lang)
+        return match ask_said_by(row, asked, agents, a) { Some(by) => lr_said_what(by, lang); None => card.unwrap_or("") }
       }
     }
     if let Some(a) = lr_stopped_agent(agents) { return lr_said_what(a, lang) }
@@ -344,32 +337,46 @@ fn lr_other_decider(row : base_codec::Json, card : base_codec::Json, me : base_c
 }
 
 /// What a chat waits on another for, `asked`, in words: the chat that leads it, or the person who decides it, which what the
-/// station itself asks (a sign-in, a device) always is. None where that is the viewer, or nobody is known to.
+/// station itself asks (a sign-in, a device) always is, or the admins where nobody is named and the viewer may not. None
+/// where that is the viewer, or nobody is known to.
 fn waits_on_other(row : base_codec::Json, me : base_codec::Json, members : () -> Members, asked : String, lang : String) -> Option[String] {
   let (card, by_lead) = asked_card_of_row(row)
   if by_lead { return Some(i18n::tr(lang, "core-views.waits_on_lead", args=[("text", asked)])) }
   match lr_other_decider(row, card, me, members) {
     Some(name) => Some(i18n::tr(lang, "core-views.waits_on", args=[("name", name), ("text", asked)]))
-    None => None
+    None => if asks_viewer(row, me, members) { None } else { Some(i18n::tr(lang, "core-views.waits_on_admins", args=[("text", asked)])) }
   }
 }
 
-/// What the agent that asks `d` of the chat of `row` says it needs: of those that need help the one whose post it is, else
-/// the only one there is, as the last post can be another's. A card is its own agent's alone, and said so only where that
-/// one stopped for it: an agent can have more than one out, each another's to decide.
-fn lr_asker_need(row : base_codec::Json, d : base_codec::Json) -> Option[String] {
+/// The agent that asks `d` of the chat of `row`, of its `agents` that need help: the one whose post it is, else the only one
+/// there is, as the last post can be another's. A card is its own agent's alone, and that one's only where it stopped for it:
+/// an agent can have more than one out, each another's to decide.
+pub fn row_asker(row : base_codec::Json, d : base_codec::Json, agents : Array[session_state::RawSession]) -> Option[session_state::RawSession] {
   let card = card_of_row(row) is Some(_)
   let author = lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "author").unwrap_or("")
   let asking : Array[session_state::RawSession] = []
   let mut asker : Option[session_state::RawSession] = None
-  for a in session_state::raw_sessions_of_row(row) {
+  for a in agents {
     if session_state::shown_status(a) != "block" { continue }
     asking.push(a)
-    if a.key() == author { asker = Some(a) }
+    if author != "" && a.key() == author { asker = Some(a) }
   }
   if asker is None && asking.length() == 1 && (!card || author == "") { asker = Some(asking[0]) }
   match asker {
-    Some(a) if !card || lr_stopped_for(a, row, d) => lr_non_empty(lr_turn(a.as_json(), "need"))
+    Some(a) if !card || lr_stopped_for(a, row, d) => asker
+    _ => None
+  }
+}
+
+/// Whose words say what the chat of `row` asks (`asked`), `first` of its `agents` needing help: its asker's, and where no
+/// card is out `first`'s with none known. None: the card's own, which has a title, or an asker that does not say its need.
+pub fn ask_said_by(row : base_codec::Json, asked : Option[base_codec::Json], agents : Array[session_state::RawSession], first : session_state::RawSession) -> Option[session_state::RawSession] {
+  let d = match asked { Some(d) => d; None => return Some(first) }
+  let asker = row_asker(row, d, agents)
+  if card_of_row(row) is None { return Some(asker.unwrap_or(first)) }
+  if card_explicit_title(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)) is Some(_) { return None }
+  match asker {
+    Some(a) if lr_non_empty(lr_turn(a.as_json(), "need")) is Some(_) => asker
     _ => None
   }
 }
@@ -387,7 +394,8 @@ fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> S
   if let Some(t) = card_explicit_title(card_obj) {
     return t
   }
-  match lr_asker_need(row, d) {
+  let need = match row_asker(row, d, session_state::raw_sessions_of_row(row)) { Some(a) => lr_non_empty(lr_turn(a.as_json(), "need")); None => None }
+  match need {
     Some(n) => n
     None => card_ask_summary(card_obj, lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
   }
@@ -881,15 +889,16 @@ pub fn listed_row_stood(
   match card {
     Some(c) => {
       let card_obj = base_codec::json_get(c, "card").unwrap_or(base_codec::json_obj([]))
+      let message = base_codec::json_get(c, "message").unwrap_or(base_codec::Json::Null)
       let shown : Array[(String, base_codec::Json)] = [
         ("seq", base_codec::json_get(c, "seq").unwrap_or(base_codec::Json::Null)),
         ("card", card_obj),
+        ("message", message),
       ]
       if j_bool(c, "dismissed") {
         shown.push(("dismissed", base_codec::json_bool(true)))
       } else {
-        let message = lr_str(base_codec::json_get(c, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or("")
-        shown.push(("text", base_codec::json_str(card_decision_line(card_obj, message, lang))))
+        shown.push(("text", base_codec::json_str(card_decision_line(card_obj, lr_str(message, "text").unwrap_or(""), lang))))
       }
       stood.push(("decision", base_codec::json_obj(shown)))
     }

@@ -137,7 +137,7 @@ fn ref_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
   }
   match card {
     Some(c) => {
-      let fields : Array[(String, base_codec::Json)] = [("seq", hw_at(c, "seq"))]
+      let fields : Array[(String, base_codec::Json)] = [("seq", hw_at(c, "seq")), ("message", hw_at(c, "message"))]
       if op_dismissed(c) {
         fields.push(("dismissed", base_codec::json_bool(true)))
       } else {
@@ -163,6 +163,28 @@ fn ref_settled(row : base_codec::Json, agents : Array[session_state::RawSession]
     }
   }
   true
+}
+
+/// Of the agents that need help, the one that asks what `row` does: its post's author, else, where none says whose the post
+/// is or it asks in words, the only one. Its card only where it says no other post it stopped for.
+fn ref_asker(row : base_codec::Json, agents : Array[session_state::RawSession]) -> Option[session_state::RawSession] {
+  let card = op_of_row(row)
+  let asked = card.unwrap_or(hw_at(row, "need"))
+  let author = hw_s(hw_at(asked, "message"), "author")
+  let asking : Array[session_state::RawSession] = []
+  let mut by : Option[session_state::RawSession] = None
+  for a in agents {
+    if session_state::shown_status(a) != "block" { continue }
+    asking.push(a)
+    if author != "" && a.key() == author { by = Some(a) }
+  }
+  if by.is_none() && asking.length() == 1 && (author == "" || card.is_none()) { by = Some(asking[0]) }
+  let by = match by { Some(a) => a; None => return None }
+  let about = hw_at(hw_at(by.as_json(), "lastTurn"), "about")
+  // (a row that says no thread is its agents' own)
+  let same_thread = base_codec::json_get(row, "thread").is_none() || base_codec::json_eq(hw_at(about, "thread"), hw_at(row, "thread"))
+  let here = same_thread && base_codec::json_eq(hw_at(about, "seq"), hw_at(asked, "seq"))
+  if card.is_some() && op_obj(about) && !here { None } else { Some(by) }
 }
 
 fn ref_row_state_line(
@@ -217,11 +239,15 @@ fn ref_row_state_line(
     if !ref_let_go(row) {
       for i in 0..<agents.length() {
         if session_state::shown_status(agents[i]) == "block" {
-          let need = op_turn_said(agents[i].as_json(), "need").is_some()
-          if card.is_some() && !need {
-            return card
+          return match (ref_pending(row), ref_asker(row, agents)) {
+            (None, by) => said(by.unwrap_or(agents[i]))
+            (Some(_), Some(by)) if !keep_card || op_turn_said(by.as_json(), "need").is_some() => said(by)
+            (Some(c), None) if !keep_card => {
+              let words = views::card_ask_summary(hw_at(c, "card"), hw_s(hw_at(c, "message"), "text"), lang)
+              Some((i18n::tr(lang, "core-views.present.need_help", args=[("need", words)]), Some(OpLead::{ kind: "need", text: None, rest: words })))
+            }
+            _ => card
           }
-          return said(agents[i])
         }
       }
     }
@@ -422,6 +448,8 @@ let OST_AGENTS : Array[String] = [
   "{\"startFailed\":true,\"pending\":1}",
   "{\"startFailed\":true,\"pending\":0,\"lastTurn\":{\"ending\":\"all_done\",\"endedAt\":4}}",
   "{\"lastTurn\":{}}",
+  "{\"key\":\"a\",\"lastTurn\":{\"ending\":\"need_help\",\"need\":\"look\",\"endedAt\":4,\"about\":{\"thread\":7,\"seq\":1}}}",
+  "{\"key\":\"a\",\"lastTurn\":{\"ending\":\"need_help\",\"need\":\"choose\",\"endedAt\":4,\"about\":{\"thread\":7,\"seq\":5}}}",
 ]
 
 let OST_MODELS : Array[String] = [
@@ -452,6 +480,8 @@ test "opened_state in one pass says what reading each agent and card again and a
     "{}", "{\"card\":{\"seq\":1,\"card\":{},\"message\":{\"text\":\"决定：合入吗\"}}}", "{\"card\":{\"seq\":1,\"text\":\"given\",\"card\":{}}}",
     "{\"decision\":{\"seq\":2,\"message\":{\"text\":\"pick\"}}}", "{\"need\":{\"seq\":3,\"message\":{\"text\":\"key\"}}}",
     "{\"need\":{\"seq\":3,\"message\":\"plain\"},\"state\":\"block\"}",
+    "{\"thread\":7,\"card\":{\"seq\":1,\"card\":{},\"message\":{\"author\":\"a\",\"text\":\"决定：合入吗\"}}}",
+    "{\"thread\":7,\"need\":{\"seq\":3,\"message\":{\"author\":\"a\",\"text\":\"key\"}}}",
   ]
   let tviews : Array[(base_codec::Json, core_bus::TypedChatView)] = [
     (

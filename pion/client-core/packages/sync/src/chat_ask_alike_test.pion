@@ -1,0 +1,73 @@
+import "base_codec"
+import "present"
+import "session_state"
+import "store"
+import "views"
+
+// What a chat asks is said in the same words wherever its record is read: its row in the list, 待处理 (of the slimmed record
+// the bell keeps), its line among the chats another leads, and its notice (`chat_decider_test.pion` has its page's).
+
+/// An agent of chat 7 that needs help: what it says it needs, and the post it says it stopped for, 0 where it says none.
+fn cal_agent(key : String, need : String, about : Int) -> String {
+  "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"startedAt\":2,\"endedAt\":3,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"" + need + "\"" +
+  (if about == 0 { "" } else { ",\"about\":{\"thread\":7,\"seq\":" + about.to_string() + "}" }) + "}}"
+}
+
+/// The record of chat 7, which agent `author` asks at its message 3, with `card` or in words, as its station says it. `whose`:
+/// who began it, Lin left out.
+fn cal_row(agents : Array[String], author~ : String = "a", card~ : String = "", whose~ : String = CD_LIN) -> String {
+  "{\"id\":\"c\",\"session\":\"c\",\"thread\":7,\"title\":\"Example\",\"mine\":true,\"unread\":false,\"lastActiveAt\":3," + (if whose == "" { "" } else { whose + "," }) +
+  "\"agents\":[" + agents.join(",") + "]," + (if card == "" { "\"need\":{\"seq\":3" } else { "\"card\":{\"seq\":3,\"card\":" + card }) +
+  ",\"message\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"Is the new list right?\"}}," +
+  "\"last\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"Is the new list right?\"}}"
+}
+
+/// What the record `text` says is asked to Lin, whose part in the workspace is `role`: in the list, in 待处理, among the
+/// chats another leads, and in its notice.
+fn cal_said(text : String, role~ : String = "owner") -> String {
+  let lang = "zh"
+  let raw = nr_json(text)
+  let members = views::Members::of(match nr_json(cd_members(role)) { base_codec::Json::Arr(list) => list; _ => [] })
+  let marks = views::ViewerMarks::new("lin@example.com").with_sub("u-alice").with_member_index(members)
+  let brief = views::StationBrief::{ address: "ws/st", id: "ws/st", name: "Maple", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
+  let slim = match store::chat_marks_slim_parsed(text) { Some(j) => j; None => panic("no record: " + text) }
+  [
+    views::listed_chat_row(brief, false, "c", raw, None, 3L, marks, None, "done", lang).state_text.unwrap_or("-"),
+    views::row_state_what(slim, session_state::raw_sessions_of_row(slim), lang),
+    present::opened_state(raw, lang).text.unwrap_or("-"),
+    match present::noticed(raw, None, marks.me_json(), [], members, lang) { Some((_, body)) => body; None => "-" },
+  ].join(" | ")
+}
+
+test "a chat's ask is said in the words of the agent that asks it wherever its record is read, else in its own" {
+  let titled = CD_OPTIONS.replace("{\"type\":\"options\",", "{\"type\":\"options\",\"title\":\"Which list?\",")
+  let (a, b) = (cal_agent("a", "Try the new list", 0), cal_agent("b", "Pick a colour", 0))
+  let card = "Is the new list right?"
+  // (the line in both lists, what 待处理 says of it, and the notice, which says a card's own words whoever asks it)
+  let said = fn(line : String, what : String, notice : String) -> String { [line + what, what, line + what, notice].join(" | ") }
+  let cases : Array[(String, String, String)] = [
+    ("a card its agent stopped for", cal_row([cal_agent("a", "Try the new list", 3)], card=CD_OPTIONS), said("需要你处理：", "Try the new list", "待你决定 · " + card)),
+    ("a card, its agent stopped for another post", cal_row([cal_agent("a", "Try the new list", 5)], card=CD_OPTIONS), said("待处理 · ", card, "待你决定 · " + card)),
+    ("a card, another needs help before its agent", cal_row([b, a], card=CD_OPTIONS), said("需要你处理：", "Try the new list", "待你决定 · " + card)),
+    ("a card of one that needs no help, another does", cal_row([b], card=CD_OPTIONS), said("待处理 · ", card, "待你决定 · " + card)),
+    ("a card of none of them, two need help", cal_row([b, a], author="k9", card=CD_OPTIONS), said("待处理 · ", card, "待你决定 · " + card)),
+    ("a card with a title, its agent stopped for it", cal_row([a], card=titled), said("待处理 · ", "Which list?", "待你决定 · Which list?")),
+    ("in words", cal_row([a]), said("需要你处理：", "Try the new list", "需要你处理 · Try the new list")),
+    ("in words, another needs help before its agent", cal_row([b, a]), said("需要你处理：", "Try the new list", "需要你处理 · Try the new list")),
+    ("in words of none of them, two need help", cal_row([b, a], author="k9"), said("需要你处理：", "Pick a colour", "需要你处理 · Pick a colour")),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cal_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got + "\n  not " + c.2) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "a request admins alone answer, in a chat nobody is known to have begun, waits on an admin to any other member, and is no news to them" {
+  let row = cal_row([cal_agent("a", "Try the new list", 3)], card=CD_PLUGIN, whose="")
+  for c in [("member", "等管理员处理：", "-"), ("viewer", "等管理员处理：", "-"), ("admin", "需要你处理：", "待你决定 · Is the new list right?"), ("owner", "需要你处理：", "待你决定 · Is the new list right?")] {
+    let said = cal_said(row, role=c.0).split(" | ")
+    ch_must(said[0] == c.1 + "Try the new list" && said[3] == c.2, c.0 + ": " + said[0] + " | " + said[3])
+  }
+}
