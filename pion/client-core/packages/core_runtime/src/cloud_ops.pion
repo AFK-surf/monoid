@@ -581,7 +581,7 @@ fn reread_after_write_k(
           Ok(true) => {
             sess.core.memberships_workspace_committed(ws, from_full_read=false)
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
-            let _ = reconcile_station_autodial(sess)
+            let _ = reconcile_station_autodial(sess, prune_connected=true)
           }
           Err(msg) => {
             log_runtime_warn("took_cloud_write failed (" + ws + "): " + msg)
@@ -661,7 +661,7 @@ fn cloud_commit_told_soon(sess : RuntimeSession, ws : String) -> Unit {
       return
     }
     cloud_committed_told(sess, wss)
-    let _ = reconcile_station_autodial(sess)
+    let _ = reconcile_station_autodial(sess, prune_connected=true)
     fk(effect::Exit::Succeeded(()))
   })
 }
@@ -762,7 +762,7 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
                 cloud_commit_told_soon(sess, w.id)
               } else {
                 emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
-                let _ = reconcile_station_autodial(sess)
+                let _ = reconcile_station_autodial(sess, prune_connected=true)
               }
             }
             Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {
