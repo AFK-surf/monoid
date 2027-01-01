@@ -789,7 +789,8 @@ test "archive backoff: archive_changed and muted SSE during 503 retry preserve b
   let addr = OPS_WS + "/st1"
   let slot = archive_test_slot(core, addr)
 
-  // Repeated 503 responses interleaved with alternating muted SSE (and one SSE-only round) must keep backoff timing and stop after 5 retries.
+  // Repeated 503 responses interleaved with alternating muted SSE (attempt 0 & 1 rely purely on SSE
+  // starting from !dirty) must keep backoff timing and stop after 5 retries.
   let expected_waits = [2000, 4000, 8000, 16000, 32000]
   for attempt in 0..<expected_waits.length() {
     let before = st.seen.length()
@@ -798,9 +799,9 @@ test "archive backoff: archive_changed and muted SSE during 503 retry preserve b
     archive_test_assert(slot.reading && slot.request.is_none() && slot.retry.is_some(), "attempt " + attempt.to_string() + " sleeping on retry")
     let muted_val = if attempt % 2 == 0 { "true" } else { "false" }
     let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "muted", data: "{\"thread\":1,\"muted\":" + muted_val + "}" }])
-    if attempt != 1 { core.archive_changed(addr) }
+    if attempt >= 2 { core.archive_changed(addr) }
     let _ = rt.run_ready()
-    archive_test_assert(st.seen.length() == before && (attempt == 1 || slot.dirty), "attempt " + attempt.to_string() + " does not cancel retry or dispatch early")
+    archive_test_assert(st.seen.length() == before && (attempt < 2 || slot.dirty), "attempt " + attempt.to_string() + " does not cancel retry or dispatch early")
     let wait = expected_waits[attempt]
     rt.advance(wait - 1)
     let _ = rt.run_ready()
@@ -1029,4 +1030,76 @@ test "archive paging: mixed cached removal, uncached session-removed, and thread
   ])
   let _ = rt.run_ready()
   archive_test_assert(slot.sweep == before_sweep + 2, "next batch resets dedup flag and bumps sweep again")
+}
+
+test "archive paging: archive_topics_moved(chatSubchats) skips chat_opened_source on healthy slots (O(1) across 3 vs 9 stations)" {
+  for count in [3, 9] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let st0 = HeldStation::new()
+    let core = archive_live(rt, sh, st0, "archive-subchats-o1-" + count.to_string())
+    let ws = OPS_WS
+    let target = ws + "/st-target"
+    let _ = core.membership.bind_station(ws, target)
+    for i in 0..<count {
+      let addr = ws + "/extra-" + i.to_string()
+      let _ = core.membership.bind_station(ws, addr)
+      core.attach_station_transport(addr, archive_test_wire(HeldStation::new(), [], [false]), workspace=ws)
+      core.archives.set(addr, ArchiveSlot::{
+        position: None, retry: None, dirty: false, page1_owed: false, blocked_until: 0L,
+        failures: 0, resweeps: 0, sweep: 1, reading: false, current: true, floor: None, failure: None, request: None,
+      })
+    }
+    let sub_topic = protocol::Topic::{
+      name: "chatSubchats",
+      params: [
+        ("station", base_codec::json_str(target)),
+        ("session", base_codec::json_str("parent-session")),
+        ("q", base_codec::json_str("")),
+      ],
+    }
+    let start = sh.ran.length()
+    core.archive_topics_moved(sub_topic, opening=false)
+    let queries = mdd_count(sh, start, "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1")
+    // Only the single slotless station (st1) probes chat_opened_source; all count healthy slots short-circuit to 0.
+    archive_test_assert(queries == 1, "count=" + count.to_string() + " expected constant 1 sql_chat_by_session_any query (0 on healthy slots), got " + queries.to_string())
+  }
+}
+
+test "archive backoff: opening unrelated workspace B does not wake stopped 503 failure slot A even with dirty=true" {
+  let rt = effect::Runtime::new()
+  let st_a = HeldStation::new()
+  let st_b = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st_a, "archive-ws-503-stopped")
+  let ws_b = "ws-other"
+  let addr_a = OPS_WS + "/st1"
+  let addr_b = ws_b + "/st2"
+  let _ = core.membership.bind_station(ws_b, addr_b)
+  core.attach_station_transport(addr_b, archive_test_wire(st_b, [], [false]), workspace=ws_b)
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { ARCHIVE_TEST_NOW })
+
+  archive_test_sub(core, 1, "fleet")
+  archive_tick(rt)
+  // Advance to page 2 (non-empty cursor) so archive_changed sets slot_a.dirty = true.
+  st_a.answer(200, archive_batch(0, "p1", false))
+  archive_tick(rt)
+  // Exhaust all 5 retries with 503s while leaving slot dirty=true via archive_changed.
+  for wait in [2000, 4000, 8000, 16000, 32000] {
+    st_a.answer(503, "{}")
+    let _ = rt.run_ready()
+    core.archive_changed(addr_a)
+    rt.advance(wait)
+    let _ = rt.run_ready()
+  }
+  st_a.answer(503, "{}")
+  let _ = rt.run_ready()
+  let slot_a = archive_test_slot(core, addr_a)
+  let stopped_seen = st_a.seen.length()
+  archive_test_assert(!slot_a.reading && slot_a.dirty && slot_a.failure.is_some(), "workspace A stopped with dirty=true and failure set")
+
+  // Opening unrelated workspace B archive must not wake stopped A.
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + ws_b + "\"}}")
+  let _ = rt.run_ready()
+  archive_test_assert(st_b.seen.length() == 1, "workspace B starts reading")
+  archive_test_assert(st_a.seen.length() == stopped_seen && !slot_a.reading, "workspace A stays stopped after opening B")
 }

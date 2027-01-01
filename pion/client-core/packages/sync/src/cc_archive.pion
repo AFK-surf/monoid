@@ -213,26 +213,28 @@ fn ClientCore::archive_tune(self : ClientCore, st : String, opening : Option[pro
     (ArchiveDemand::Fleet(needed), Some(covered)) if covered <= needed => return
     _ => ()
   }
-  let names_opening = match opening {
-    Some(t) => self.archive_names_station(t, st)
-    None => true
-  }
-  if !mark_dirty && !slot.dirty && slot.failure.is_some() { return }
-  let reopen_bypass = match opening {
-    Some(t) => names_opening && t.name != "fleet" && !(self.archive_demand(st) is ArchiveDemand::Whole)
-    None => false
-  }
-  if self.rt.now() < slot.blocked_until && !reopen_bypass {
-    if confirmed && !slot.dirty && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
-    if mark_dirty && names_opening {
-      slot.dirty = true
-      if slot.retry.is_none() {
-        let rem = slot.blocked_until - self.rt.now()
-        let wait = if rem <= 1L { 1 } else if rem > 64000L { 64000 } else { rem.to_int() }
-        self.archive_arm_retry(st, slot, wait)
-      }
+  if !mark_dirty && slot.failure.is_some() { return }
+  if self.rt.now() < slot.blocked_until {
+    let names_opening = match opening {
+      Some(t) => self.archive_names_station(t, st)
+      None => true
     }
-    return
+    let reopen_bypass = match opening {
+      Some(t) => names_opening && t.name != "fleet" && !(self.archive_demand(st) is ArchiveDemand::Whole)
+      None => false
+    }
+    if !reopen_bypass {
+      if confirmed && !slot.dirty && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
+      if mark_dirty && names_opening {
+        slot.dirty = true
+        if slot.retry.is_none() {
+          let rem = slot.blocked_until - self.rt.now()
+          let wait = if rem <= 1L { 1 } else if rem > 64000L { 64000 } else { rem.to_int() }
+          self.archive_arm_retry(st, slot, wait)
+        }
+      }
+      return
+    }
   }
   if confirmed && self.client_reporting() != Some(false) { self.view_refresh.reports.archive.confirm += 1 }
   let retry = slot.retry
@@ -260,9 +262,15 @@ fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, open
   let stations = self.extra_sync.keys()
   if !stations.contains(self.station) { stations.push(self.station) }
   for st in stations {
-    let names = self.archive_names_station(t, st)
-    if self.archives.get(st).is_some() || names {
-      self.archive_tune(st, opening=if opening { Some(t) } else { None }, mark_dirty=names)
+    match self.archives.get(st) {
+      Some(slot) => {
+        let need_names = !slot.reading && (self.rt.now() < slot.blocked_until || slot.failure.is_some())
+        let mark_dirty = if need_names { self.archive_names_station(t, st) } else { true }
+        self.archive_tune(st, opening=if opening { Some(t) } else { None }, mark_dirty=mark_dirty)
+      }
+      None => if self.archive_names_station(t, st) {
+        self.archive_tune(st, opening=if opening { Some(t) } else { None }, mark_dirty=true)
+      }
     }
   }
 }
