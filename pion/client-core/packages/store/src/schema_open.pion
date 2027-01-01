@@ -544,9 +544,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   (trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_upd", "chat", "chat_opened_named_was") ||
     trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_upd_v2", "chat", "chat_opened_named_was"))
   let moved_trigs_ok =
-  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_ins", "moved", "_was") &&
-  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_upd", "moved", "_was") &&
-  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_del", "moved", "_was")
+  moved_trigger_canonical(trigger_owner, trigger_sql, "chat_opened_pack_moved_ins") &&
+  moved_trigger_canonical(trigger_owner, trigger_sql, "chat_opened_pack_moved_upd") &&
+  moved_trigger_canonical(trigger_owner, trigger_sql, "chat_opened_pack_moved_del")
   let pack_trigs_ok =
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_edge_del", CHAT_OPENED_NAMED, "_was") &&
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_edge_ins", CHAT_OPENED_NAMED, "_was") &&
@@ -569,33 +569,30 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.tasks_later.set("opened.layout", true)
     } else {
       // Empty legacy tables are dropped directly under BEGIN IMMEDIATE (zero *_was residue, zero ALTER TABLE).
-      // Non-empty legacy tables are parked via ALTER TABLE ... RENAME TO *_was wrapped in PRAGMA legacy_alter_table = ON/OFF.
+      // Non-empty legacy tables are parked via ALTER TABLE main.* RENAME TO *_was wrapped in PRAGMA legacy_alter_table = ON/OFF.
       let named_idx = pick_free_index_name(occupied_names, "chat_opened_named_id", false)
       occupied_names.set(ascii_lower_preserve(named_idx), true)
       index_owner.set(ascii_lower_preserve(named_idx), CHAT_OPENED_NAMED)
       let tables : Array[(String, String)] = [("chat_opened_named", "chat_opened_named_was")]
-      let mut drop_trigs = sql_drop_present_triggers(trigger_owner, named_trigs) + sql_drop_present_triggers(trigger_owner, edge_trigs)
-      let mut after_ddl = sql_ensure_chat_opened_named_idx(false, named_idx, drop_legacy_upd=false)
       let rebuild_pack_here = has_pack || pack_missing || pack_legacy_wo
+      let mut pack_idx = ""
+      let mut edge_parent_idx = ""
+      let mut edge_dirty_idx = ""
       if rebuild_pack_here {
-        let pack_idx = pick_free_index_name(occupied_names, "chat_opened_pack_at", !has_pack)
+        pack_idx = pick_free_index_name(occupied_names, "chat_opened_pack_at", !has_pack)
         occupied_names.set(ascii_lower_preserve(pack_idx), true)
         index_owner.set(ascii_lower_preserve(pack_idx), CHAT_OPENED_PACK)
-        let edge_parent_idx = pick_free_index_name(occupied_names, "chat_opened_edge_parent", !has_edge)
+        edge_parent_idx = pick_free_index_name(occupied_names, "chat_opened_edge_parent", !has_edge)
         occupied_names.set(ascii_lower_preserve(edge_parent_idx), true)
         index_owner.set(ascii_lower_preserve(edge_parent_idx), "chat_opened_edge")
-        let edge_dirty_idx = pick_free_index_name(occupied_names, "chat_opened_edge_dirty", !has_edge)
+        edge_dirty_idx = pick_free_index_name(occupied_names, "chat_opened_edge_dirty", !has_edge)
         occupied_names.set(ascii_lower_preserve(edge_dirty_idx), true)
         index_owner.set(ascii_lower_preserve(edge_dirty_idx), "chat_opened_edge")
-        if !moved_trigs_ok {
-          drop_trigs = drop_trigs + sql_drop_present_triggers(trigger_owner, moved_trigs)
-        }
         if has_pack { tables.push(("chat_opened_pack", "chat_opened_pack_was")) }
         if has_edge { tables.push(("chat_opened_edge", "chat_opened_edge_was")) }
-        after_ddl = after_ddl + "\n" + sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx, include_moved_trigs=!moved_trigs_ok)
       }
-      match exec_retire_opened_tables(db, tables, drop_trigs, after_ddl) {
-        sql::SqlResult::Ok(parked) => {
+      match exec_retire_opened_tables(db, CHAT_OPENED_NAMED, named_legacy_wo, tables, true, rebuild_pack_here, named_idx, pack_idx, edge_parent_idx, edge_dirty_idx) {
+        sql::SqlResult::Ok(RetireOutcome::Done(parked)) => {
           db.verified_tables.set(CHAT_OPENED_NAMED, true)
           if parked.length() > 0 { db.tasks_later.set("opened.layout", true) }
           if rebuild_pack_here {
@@ -606,6 +603,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
             db.verified_tables.set(CHAT_OPENED_PACK, true)
           }
         }
+        sql::SqlResult::Ok(RetireOutcome::Deferred) => db.tasks_later.set("opened.layout", true)
+        sql::SqlResult::Ok(RetireOutcome::Changed) => ()
         sql::SqlResult::Err(e) => if !is_transient_cache_upgrade_err(e.message) { return sql::SqlResult::Err(e) }
       }
     }
@@ -673,13 +672,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let tables : Array[(String, String)] = []
         if has_pack { tables.push(("chat_opened_pack", "chat_opened_pack_was")) }
         if has_edge { tables.push(("chat_opened_edge", "chat_opened_edge_was")) }
-        let drop_trigs = sql_drop_present_triggers(trigger_owner, edge_trigs) + (if !moved_trigs_ok { sql_drop_present_triggers(trigger_owner, moved_trigs) } else { "" })
-        let after_ddl = sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx, include_moved_trigs=!moved_trigs_ok)
-        match exec_retire_opened_tables(db, tables, drop_trigs, after_ddl) {
-          sql::SqlResult::Ok(parked) => {
+        let primary_tbl = if has_pack { CHAT_OPENED_PACK } else { "chat_opened_edge" }
+        match exec_retire_opened_tables(db, primary_tbl, pack_legacy_wo, tables, false, true, "", pack_idx, edge_parent_idx, edge_dirty_idx) {
+          sql::SqlResult::Ok(RetireOutcome::Done(parked)) => {
             db.verified_tables.set(CHAT_OPENED_PACK, true)
             if parked.length() > 0 { db.tasks_later.set("opened.layout", true) }
           }
+          sql::SqlResult::Ok(RetireOutcome::Deferred) => db.tasks_later.set("opened.layout", true)
+          sql::SqlResult::Ok(RetireOutcome::Changed) => ()
           sql::SqlResult::Err(e) => if !is_transient_cache_upgrade_err(e.message) { return sql::SqlResult::Err(e) }
         }
       }
@@ -968,7 +968,8 @@ fn is_transient_cache_upgrade_err(msg : String) -> Bool {
   if m.contains("sqlite_corrupt") || m.contains("sqlite_notadb") ||
   m.contains("disk image is malformed") || m.contains("file is not a database") ||
   m.contains("malformed") || m.contains("corrupt") ||
-  m.contains("sqlite_error") || m.contains("error in trigger") || m.contains("no such table") {
+  m.contains("sqlite_error") || m.contains("error in trigger") || m.contains("no such table") ||
+  m.contains("legacy_alter_table reset failed") {
     return false
   }
   // Match exact transient SQLite / quota error phrases (avoid bare "quota" or "preempted" substring false positives).
@@ -1024,38 +1025,135 @@ fn pick_free_index_name(occupied_names : Map[String, Bool], base : String, prefe
   base + "_v2"
 }
 
+fn moved_trigger_canonical(
+  trigger_owner : Map[String, String],
+  trigger_sql : Map[String, String],
+  name : String,
+) -> Bool {
+  if trigger_owner.get(name) != Some("moved") { return false }
+  let actual = spaced(trigger_sql.get(name).unwrap_or(""))
+  let expected = spaced(sql_chat_opened_pack_moved_trigger(name).replace(" IF NOT EXISTS", "").replace("END;", "END"))
+  actual == expected
+}
+
 fn sql_drop_present_triggers(trigger_owner : Map[String, String], trigs : Array[String]) -> String {
   let mut s = ""
   for t in trigs {
     if trigger_owner.contains(t) {
-      s = s + "DROP TRIGGER " + t + ";\n"
+      s = s + "DROP TRIGGER IF EXISTS main." + t + ";\n"
     }
   }
   s
 }
 
+enum RetireOutcome {
+  Done(Map[String, Bool])
+  Deferred
+  Changed
+}
+
 /// Retire legacy `WITHOUT ROWID` opened-cache tables (`chat_opened_named`, `chat_opened_pack`, `chat_opened_edge`)
-/// under a `BEGIN IMMEDIATE` write lock.
-/// - Empty tables are dropped directly via `DROP TABLE IF EXISTS main.<table>` (no `ALTER TABLE`, no `*_was` residue).
-/// - Non-empty tables are parked via `ALTER TABLE <table> RENAME TO <was_table>` wrapped in `PRAGMA legacy_alter_table = ON/OFF`
-///   so SQLite skips trigger/view rewriting. Because `legacy_alter_table` is connection-scoped and NOT rolled back by
-///   `ROLLBACK`, any error after attempting `ON` unconditionally resets it back to `OFF` outside the transaction.
-/// Returns the set of `*_was` table names actually parked so callers only enqueue background draining when non-empty.
+/// under a `BEGIN IMMEDIATE` write lock after re-verifying `main.sqlite_master` state inside the lock:
+/// - Concurrent `*_was` tables defer without touching live tables; concurrent upgrades or schema fixes return `Changed`.
+/// - Empty live tables are dropped directly (`DROP TABLE IF EXISTS main.<table>`, zero `*_was`, zero `legacy_alter_table`).
+/// - Non-empty live tables are parked via `ALTER TABLE main.<table> RENAME TO <was_table>` wrapped in
+///   `PRAGMA legacy_alter_table = ON/OFF`. Because `legacy_alter_table` is connection-scoped and NOT reverted by
+///   `ROLLBACK`, any failure after attempting `ON` resets it to `OFF` outside the transaction; if that reset fails,
+///   an unswallowable hard error (`legacy_alter_table reset failed`) is returned so the caller closes the connection.
 fn exec_retire_opened_tables(
   db : sql::Sql,
+  primary_tbl : String,
+  primary_was_wo : Bool,
   tables : Array[(String, String)],
-  drop_trigs_ddl : String,
-  after_ddl : String,
-) -> sql::SqlResult[Map[String, Bool]] {
+  do_named : Bool,
+  do_pack : Bool,
+  named_idx : String,
+  pack_idx : String,
+  edge_parent_idx : String,
+  edge_dirty_idx : String,
+) -> sql::SqlResult[RetireOutcome] {
+  let named_trigs = ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_upd_v2", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]
+  let edge_trigs = ["chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd"]
+  let moved_trigs = ["chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]
+  let snap_sql = "SELECT type, name, tbl_name, sql FROM main.sqlite_master WHERE " +
+  "(type = 'table' AND name IN ('chat_opened_named','chat_opened_pack','chat_opened_edge','chat_opened_named_was','chat_opened_pack_was','chat_opened_edge_was')) OR " +
+  "(type = 'index' AND tbl_name IN ('chat_opened_named','chat_opened_pack','chat_opened_edge') AND sql IS NOT NULL) OR " +
+  "(type = 'trigger' AND name IN ('chat_opened_named_drop_ins','chat_opened_named_drop_upd','chat_opened_named_drop_upd_v2','chat_opened_named_drop_key','chat_opened_named_drop_del','chat_opened_pack_edge_del','chat_opened_pack_edge_ins','chat_opened_pack_edge_upd','chat_opened_pack_moved_ins','chat_opened_pack_moved_upd','chat_opened_pack_moved_del'))"
   let parked : Map[String, Bool] = Map::new()
   let mut attempted_legacy = false
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[RetireOutcome] {
     match b.begin() {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-    let mut probe_parts : Array[String] = []
+    let snap = match b.all(snap_sql) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(r) => r
+    }
+    let live_tables : Map[String, String] = Map::new()
+    let live_was : Map[String, Bool] = Map::new()
+    let live_idx : Map[String, String] = Map::new()
+    let live_trig_names : Map[String, Bool] = Map::new()
+    let live_trigs : Map[String, String] = Map::new()
+    let live_trig_sql : Map[String, String] = Map::new()
+    for row in snap {
+      let typ = sql::col_text(row, 0)
+      let nm = ascii_lower_preserve(sql::col_text(row, 1))
+      let tbl = ascii_lower_preserve(sql::col_text(row, 2))
+      let def = sql::col_text(row, 3)
+      if typ == "table" {
+        if nm.ends_with("_was") { live_was.set(nm, true) } else { live_tables.set(nm, def) }
+      } else if typ == "index" {
+        live_idx.set(nm, tbl)
+      } else if typ == "trigger" {
+        live_trig_names.set(nm, true)
+        live_trigs.set(nm, tbl)
+        live_trig_sql.set(nm, def)
+      }
+    }
+    let has_any_was = if do_named {
+      live_was.contains("chat_opened_named_was") || live_was.contains("chat_opened_pack_was") || live_was.contains("chat_opened_edge_was")
+    } else {
+      live_was.contains("chat_opened_pack_was") || live_was.contains("chat_opened_edge_was")
+    }
+    if has_any_was { return sql::SqlResult::Ok(RetireOutcome::Deferred) }
+    let moved_ok =
+    moved_trigger_canonical(live_trigs, live_trig_sql, "chat_opened_pack_moved_ins") &&
+    moved_trigger_canonical(live_trigs, live_trig_sql, "chat_opened_pack_moved_upd") &&
+    moved_trigger_canonical(live_trigs, live_trig_sql, "chat_opened_pack_moved_del")
+    if !live_tables.contains(primary_tbl) { return sql::SqlResult::Ok(RetireOutcome::Changed) }
+    if primary_was_wo && !sql_has_without_rowid(live_tables.get(primary_tbl).unwrap_or("")) {
+      return sql::SqlResult::Ok(RetireOutcome::Changed)
+    }
+    if !primary_was_wo {
+      let named_ok = !do_named || (
+        has_index_on_table(live_idx, "chat_opened_named_id", CHAT_OPENED_NAMED) &&
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_ins", "chat", "chat_opened_named_was") &&
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_key", "chat", "chat_opened_named_was") &&
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_del", "chat", "chat_opened_named_was") &&
+        (trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_upd", "chat", "chat_opened_named_was") ||
+          trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_upd_v2", "chat", "chat_opened_named_was"))
+      )
+      let pack_ok = !do_pack || (
+        live_tables.contains(CHAT_OPENED_PACK) &&
+        live_tables.contains("chat_opened_edge") &&
+        !sql_has_without_rowid(live_tables.get(CHAT_OPENED_PACK).unwrap_or("")) &&
+        has_index_on_table(live_idx, "chat_opened_pack_at", CHAT_OPENED_PACK) &&
+        has_index_on_table(live_idx, "chat_opened_edge_parent", "chat_opened_edge") &&
+        has_index_on_table(live_idx, "chat_opened_edge_dirty", "chat_opened_edge") &&
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_pack_edge_del", CHAT_OPENED_NAMED, "_was") &&
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_pack_edge_ins", CHAT_OPENED_NAMED, "_was") &&
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_pack_edge_upd", CHAT_OPENED_NAMED, "_was") &&
+        moved_ok
+      )
+      if named_ok && pack_ok { return sql::SqlResult::Ok(RetireOutcome::Changed) }
+    }
+    let active : Array[(String, String)] = []
     for pair in tables {
+      if live_tables.contains(pair.0) { active.push(pair) }
+    }
+    let mut probe_parts : Array[String] = []
+    for pair in active {
       probe_parts.push("EXISTS(SELECT 1 FROM main." + pair.0 + " LIMIT 1)")
     }
     let mut drop_tables = ""
@@ -1068,31 +1166,50 @@ fn exec_retire_opened_tables(
       if rows.length() != 1 {
         return sql::SqlResult::Err(shell::ShellError::{ message: "opened table emptiness probe returned unexpected rows" })
       }
-      for i in 0..<tables.length() {
-        let pair = tables[i]
+      for i in 0..<active.length() {
+        let pair = active[i]
         if sql::col_int(rows[0], i) == 0 {
           drop_tables = drop_tables + "DROP TABLE IF EXISTS main." + pair.0 + ";\n"
         } else {
-          rename_stmts = rename_stmts + "ALTER TABLE " + pair.0 + " RENAME TO " + pair.1 + ";\n"
+          rename_stmts = rename_stmts + "ALTER TABLE main." + pair.0 + " RENAME TO " + pair.1 + ";\n"
           parked.set(pair.1, true)
         }
       }
     }
-    let mut ddl = drop_trigs_ddl + drop_tables
+    let mut drop_trigs = (if do_named { sql_drop_present_triggers(live_trigs, named_trigs) } else { "" }) +
+    sql_drop_present_triggers(live_trigs, edge_trigs) +
+    (if do_pack && !moved_ok { sql_drop_present_triggers(live_trigs, moved_trigs) } else { "" })
+    let mut after_ddl = ""
+    if do_named {
+      after_ddl = sql_ensure_chat_opened_named_idx(false, named_idx, drop_legacy_upd=false)
+    }
+    if do_pack {
+      let pack_ddl = sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx, include_moved_trigs=!moved_ok)
+      after_ddl = if after_ddl == "" { pack_ddl } else { after_ddl + "\n" + pack_ddl }
+    }
+    let mut ddl = drop_trigs + drop_tables
     if rename_stmts != "" {
       attempted_legacy = true
       ddl = ddl + "PRAGMA legacy_alter_table = ON;\n" + rename_stmts + "PRAGMA legacy_alter_table = OFF;\n"
     }
     ddl = ddl + after_ddl
-    b.exec(ddl)
+    match b.exec(ddl) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(RetireOutcome::Done(parked))
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
   })
-  if attempted_legacy && res is sql::SqlResult::Err(_) {
-    let _ = db.exec("PRAGMA legacy_alter_table = OFF")
+  if attempted_legacy {
+    if res is sql::SqlResult::Err(orig) {
+      match db.exec("PRAGMA legacy_alter_table = OFF") {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(reset_err) =>
+        return sql::SqlResult::Err(shell::ShellError::{
+          message: "legacy_alter_table reset failed after: " + orig.message + " (reset: " + reset_err.message + ")",
+        })
+      }
+    }
   }
-  match res {
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(parked)
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
+  res
 }
 
 /// Ensure one canonical `chat` index (`chat_recent`, `chat_client`, `chat_marks`) during open:

@@ -827,7 +827,7 @@ test "opened_rowid_upgrade R4: orphan edge trigger drop locked error returns Err
   oru_ok(db0.exec("DROP TABLE chat_opened_edge"), "drop edge leaving orphan triggers")
   db0.close()
 
-  let fsh = oru_fault_shell(s, "DROP TRIGGER chat_opened_pack_edge_", "database table is locked", true)
+  let fsh = oru_fault_shell(s, "DROP TRIGGER IF EXISTS main.chat_opened_pack_edge_", "database table is locked", true)
   match store::open_account_db(fsh, name) {
     Ok(_) => panic("expected open_account_db to fail when orphan edge trigger drop hits database table is locked")
     Err(e) => oru_must(e.to_string().contains("locked"), "expected locked error, got: " + e.to_string())
@@ -989,7 +989,7 @@ test "opened_rowid_upgrade R5: dropping named_drop_ins trigger locked error retu
   oru_ok(db0.exec("DROP TABLE chat_opened_named"), "drop chat_opened_named leaving orphan trigger")
   db0.close()
 
-  let fsh = oru_fault_shell(s, "DROP TRIGGER chat_opened_named_drop_ins", "database table is locked", true)
+  let fsh = oru_fault_shell(s, "DROP TRIGGER IF EXISTS main.chat_opened_named_drop_ins", "database table is locked", true)
   match store::open_account_db(fsh, name) {
     Ok(_) => panic("expected open_account_db Err when orphan chat_opened_named_drop_ins drop is locked")
     Err(e) => oru_must(e.to_string().contains("locked"), "expected locked error, got: " + e.to_string())
