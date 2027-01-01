@@ -26,7 +26,7 @@ pub fn is_allowed_pref_field(f : String) -> Bool {
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
-  f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
+  f == "filesTabs" || f == "driveFavorites" ||
   f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "loneWindows" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "gardenAsksClosed" || f == "christmasRecapSeen" || f == "snowballBest" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
@@ -52,7 +52,7 @@ fn is_valid_lone_windows(value : base_codec::Json) -> Bool {
 fn is_map_pref_field(f : String) -> Bool {
   f == "listFilter" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "chatViewOptions" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
-  f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
+  f == "dropFiles" || f == "driveViews" || f == "filesTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "gardenAsksClosed" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||

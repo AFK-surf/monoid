@@ -401,8 +401,8 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
   }) }
   // what is open now (远程's 已打开), each by its name: remote_live_offered
-  // (the new 远程's alone: 实验性功能's remoteWorkspace; none where the workspace's org hid 远程)
-  for o in if sfbase::remote_workspace_on(src) && remote_ok { remote_live_offered() } else { [] } {
+  // (none where the workspace's org hid 远程)
+  for o in if remote_ok { remote_live_offered() } else { [] } {
     all.push(o)
   }
   // every workspace of the person's but the one in view, by its name: switched to (the rail's and the list's switch)

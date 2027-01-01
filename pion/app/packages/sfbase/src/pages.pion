@@ -1865,7 +1865,6 @@ pub fn reset() -> Unit {
   last_reset()
   ahead_reset()
   remote_space_reset()
-  remote_tabs_reset()
   switch_reset()
   app.picked.set("")
   ui::set_motion_chosen(Option::None)
@@ -1979,7 +1978,6 @@ pub fn reset() -> Unit {
   absolute_times.set(false)
   // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
-  remote_workspace_feature.set(false)
   cmd_quote_feature.set(false)
   plugins_feature.set(false)
   christmas_recap_feature.set(false)

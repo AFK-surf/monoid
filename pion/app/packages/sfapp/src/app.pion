@@ -178,9 +178,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
     },
     open: fn(p) { open_where(src, wide, p) },
     open_over: fn(p) { open_over_where(src, wide, p) },
-    // (the new 远程's alone, 实验性功能's remoteWorkspace: off, every page opens where it ever did)
-    window: fn(p) { sfbase::remote_workspace_on(src) && ((wide && open_in_window_where(p)) || open_in_remote_space(src, wide, p)) },
-    tab: fn(p) { wide && sfbase::remote_workspace_on(src) && take_to_remote_space(src, p) },
+    window: fn(p) { (wide && open_in_window_where(p)) || open_in_remote_space(src, wide, p) },
+    tab: fn(p) { wide && take_to_remote_space(src, p) },
     release: fn(p) { page_release(src, p) },
     detail: fn(s, r, tab) { detail_where(s, wide, r, tab) },
     open_job: fn(s, r, job_id) {
@@ -260,8 +259,6 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   }
   // (never beside a chat that did not ask it: what another window asks, another chat's own too, is a page here)
   if sfbase::chat_asked_here() is Some(r) && sfdesk::station_page_beside(src, r, p) { return }
-  // (the new 远程 off: a screen or a terminal opened from 远程 a tab of its workbench, as it ever was)
-  if sfbase::app.nav.top() == .Place("remote") && !sfbase::remote_workspace_on(src) && sfdesk::remote_page_in_workbench(src, p) { return }
   // (a chat put in the page pane's place from the board (待处理's, ⌘K's, ⌘N, a row of the list beside it): the list
   // again, so that the board shows as Home again only as 看板 is pressed; on the tape over the board in use, back
   // coming to it again: page_goes_on's)
@@ -549,7 +546,7 @@ fn pages_left(src : sfbase::Source) -> Unit {
       // (shown still in its chat's side panel, its 全屏 from there gone back to it: kept for the panel)
       sfbase::Page::Screen(at) =>
       // (a tab of 远程's holds it still: let go of as the tab closes, page_release)
-      if !kept && !sfdesk::side_screen_shown(src, at.station, at.screen) && !(sfbase::remote_workspace_on(src) && sfbase::remote_space_has_screen(at.station, at.screen)) {
+      if !kept && !sfdesk::side_screen_shown(src, at.station, at.screen) && !sfbase::remote_space_has_screen(at.station, at.screen) {
         sfpages::screen_left(src, at.station, at.screen)
       }
       _ => ()
@@ -2160,7 +2157,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       }
     }, dock=lone_dock(root, wid, src), dock_label=fn() {
       match sfbase::window_here_page(wid) {
-        Some(sfbase::Page::Screen(_)) | Some(sfbase::Page::Terminal(_)) if sfbase::remote_workspace_on(src) => sf::t("web-pages.remote.arc.toTab")
+        Some(sfbase::Page::Screen(_)) | Some(sfbase::Page::Terminal(_)) => sf::t("web-pages.remote.arc.toTab")
         _ => sf::t("web-pages.window.backToMain")
       }
     }, loc="src/sfapp/app.pion@stillfail")

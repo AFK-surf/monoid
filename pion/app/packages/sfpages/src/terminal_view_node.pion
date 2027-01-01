@@ -1620,7 +1620,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         } else {
           sf::t("web-pages.screen.look")
         }
-      }, take_label, take, act_in_turn=take_says, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { if sfbase::remote_workspace_on_now() { sf::t("web-pages.remote.arc.toTab") } else { sf::t("web-pages.window.backToMain") } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, take_label, take, act_in_turn=take_says, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { sf::t("web-pages.remote.arc.toTab") }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
   }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))

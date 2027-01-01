@@ -7831,8 +7831,6 @@ let init_remote_node : Unit = {
     remote_agent_station.clear()
     remote_agent_last.clear()
   })
-  // (the new 远程 turned off: its panel closed, 一键整理's plan and a carry put away)
-  sfbase::remote_workspace_off_hook.v = remote_workspace_transient_reset
 }
 
 // origin: remote_node.mbt:1343:1:32:32
@@ -7844,21 +7842,6 @@ let arc_note_gives_first : Double = 1000000.0
 
 // origin: remote_node.mbt:1348:1:27:27
 let remote_dot : Double = 8.0
-
-// origin: remote_node.mbt:1353:1:34:34
-let remote_add_finger : Double = 32.0
-
-// origin: remote_node.mbt:1357:1:39:39
-let remote_add_finger_icon : Double = 18.0
-
-// origin: remote_node.mbt:1362:1:31:31
-let remote_add_gap : Double = 8.0
-
-// origin: remote_node.mbt:1368:1:40:40
-let remote_whole_heading_in : Double = 20.0
-
-// origin: remote_node.mbt:1372:1:37:37
-let remote_whole_row_end : Double = 16.0
 
 // origin: resources.mbt:19:1:44:44
 let rs_columns : Array[(String, String)] = [("cpu", "cpuText"), ("memory", "memoryText"), ("net", "netText"), ("disk", "diskText")]

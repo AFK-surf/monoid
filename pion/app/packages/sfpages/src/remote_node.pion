@@ -102,13 +102,6 @@ fn remote_offline_stations(src : sfbase::Source, ws : String) -> Array[RemoteAwa
 ///|
 /// Station `address`'s own mark in workspace `ws` (its `emoji` and `icon`, as the stations' list says them; "" where
 /// it has none, sfbase::station_mark_at_node's monitor or server then). Followed.
-fn remote_station_marks(src : sfbase::Source, ws : String, address : String) -> (String, String) {
-  match settings::station_row_find(sfbase::stations_view_of(sfbase::station_rows(src, ws).value), address) {
-    Some(r) => (r.emoji.unwrap_or(""), r.icon.unwrap_or(""))
-    None => ("", "")
-  }
-}
-
 ///|
 /// Station `address`'s `(emoji, icon, os, name, os_icon)` in workspace `ws` for colour hardware icon resolution. Followed.
 fn remote_station_meta(src : sfbase::Source, ws : String, address : String) -> (String, String, String, String, Option[Bool]) {
@@ -119,25 +112,9 @@ fn remote_station_meta(src : sfbase::Source, ws : String, address : String) -> (
 }
 
 ///|
-/// Whether `r`'s backing station topic (`terminals` or `screens`) is fresh and confirmed by the station
-/// and still lists `r.id` as a real (non-ended / non-optimistic) target.
-fn remote_row_confirmed(src : sfbase::Source, r : RemoteRow) -> Bool {
-  if r.kind == "terminal" {
-    let tr = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get()
-    tr.is_confirmed_known() &&
-    match sfbase::terminals_view(tr.value) {
-      Some(tv) => remote_live_terminal(tv.terminals, r.id) is Some(_)
-      None => false
-    }
-  } else {
-    sfbase::live_screen_confirmed(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get(), r.id)
-  }
-}
-
-///|
 /// A row of the remote list: a station's display or simulator (always there, one press opens it), a tab of its
-/// browser, a terminal open on it; what it says on its two lines, whether an agent drives it, whether it can be closed
-/// from here, and whether it is its station's last (no room under it).
+/// browser, a terminal open on it; what it says on its two lines, whether an agent drives it, and whether it can be
+/// closed from here.
 
 #derive(Eq)
 struct RemoteRow {
@@ -159,7 +136,6 @@ struct RemoteRow {
   closable : Bool
   cwd : String
   watch : Bool
-  last : Bool
 }
 
 ///|
@@ -230,7 +206,6 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       closable: false,
       cwd: "",
       watch: false,
-      last: false,
     })
   }
   for sc in screens {
@@ -284,7 +259,6 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       closable: settings::flag(sv, "closable"),
       cwd: "",
       watch: false,
-      last: false,
     })
   }
   if asks_t {
@@ -335,7 +309,6 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
             closable: !watch,
             cwd: cwd,
             watch: watch,
-            last: false,
           })
         }
       }
@@ -588,12 +561,6 @@ fn remote_can_term(src : sfbase::Source, address : String) -> Bool {
 }
 
 ///|
-/// Whether a new tab of station `address`'s browser can be asked for from here (sfbase::new_tab_offered). Followed.
-fn remote_can_new_tab(src : sfbase::Source, address : String) -> Bool {
-  sfbase::new_tab_offered(src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get())
-}
-
-///|
 /// Whether station `address`'s browser can be reached from here, by what it said in this run or last (sfbase::cap_said):
 /// a new tab of it, or the tabs it has, to look at. Pressed, remote_browser_view's. Followed.
 fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
@@ -680,7 +647,6 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       closable: true,
       cwd: "",
       watch: false,
-      last: false,
     })
   }
   for w in sfbase::open_remote_windows() {

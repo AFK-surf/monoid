@@ -28,10 +28,8 @@ struct ActiveFloatAt {
 fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
   let up = fn() {
     match sfbase::workspace_in_view(src).0 {
-      // (the new 远程's alone: 实验性功能's remoteWorkspace)
       Some(w) => {
         let top = sfbase::app.nav.top()
-        sfbase::remote_workspace_on(src) &&
         !sfpages::remote_strip_rows(src).is_empty() &&
         !sfpages::search_over_on() &&
         narrow_gate_kind(src, w, top) == .None &&

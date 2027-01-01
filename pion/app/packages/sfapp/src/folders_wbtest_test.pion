@@ -1448,7 +1448,10 @@ test "folders: with no prefs said, the list and frame 0 are the Arc sidebar's; n
   sfbase::cached_list_query.v = ""
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   if settings::experimental_items_from(prefs).length() == 0 { panic("实验性功能 listed") }
-  for item in settings::experimental_items_from(prefs) { if item.0 == "arcSidebar" { panic("no Arc switch under 实验性功能") } }
+  for item in settings::experimental_items_from(prefs) {
+    if item.0 == "arcSidebar" { panic("no Arc switch under 实验性功能") }
+    if item.0 == "remoteWorkspace" { panic("no remoteWorkspace switch under 实验性功能") }
+  }
   t.click(.Button, label="筛选会话：全部")
   t.run_for(ui::move_most_ms)
   if t.find("分组方式") is Some(_) { panic("no grouping to choose") }
