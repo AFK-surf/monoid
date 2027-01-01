@@ -152,6 +152,7 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
               if let Some(raw_row) = rows.get(id) {
                 if raw_row.contains("\"questions\"") {
                   ev.shared.needs_active_questions_hydrate = true
+                  ev.queue_shared_dirty([], [], true)
                   break
                 }
               }
@@ -219,7 +220,11 @@ fn MemberEvents::open_doc(self : MemberEvents, ask : host_mesh::MemberAsk, overv
     return
   }
   self.shared.pending_opens.push(ask)
-  if !self.shared.reading {
+  if self.shared.reading {
+    if self.shared.needs_active_questions_hydrate {
+      self.shared.pending_whole = true
+    }
+  } else {
     let is_baseline = self.shared.told.is_none()
     match self.submit_shared_job([], [], true, is_baseline) {
       LaneAccepted => ()

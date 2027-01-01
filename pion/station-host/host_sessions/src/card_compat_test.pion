@@ -445,18 +445,29 @@ test "card-compat R3: handover hydration (legacy 0.1.20459 & new->new), DB-backe
   debug_assert(station_sys::write_file_atomic(f.dir + "/run/events.json", base_codec::json_stringify(legacy_events).to_bytes(), sync=false), "write legacy events.json")
   let ev_legacy = open_member_events(f.dir, f.db, Some(host_shim::pid().to_int64()))
   debug_assert(ev_legacy.shared.told.is_some(), "legacy handover restores shared rows")
-  debug_assert(ev_legacy.shared.needs_active_questions_hydrate, "legacy handover without activeQuestions must trigger hydration")
+  debug_assert(ev_legacy.shared.needs_active_questions_hydrate && ev_legacy.shared.pending_whole, "legacy handover without activeQuestions must trigger hydration and queue pending_whole")
+
+  // Scoped job completing while needs_active_questions_hydrate is true keeps flag set and preserves pending_whole so flush_shared schedules whole read.
+  attach_test_lane(ev_legacy, pool, box)
+  let scoped_done = SharedOfDone::{
+    dirty_gen: 1L, seq: 1L, is_baseline: false, ok: true, status: 200,
+    body: "{\"rows\":[],\"scope\":[\"c-other\"]}",
+  }
+  ev_legacy.shared.seq = 1L
+  ev_legacy.shared.reading = true
+  ev_legacy.shared.pending_whole = true
+  ev_legacy.shared_read_done(scoped_done, fn(_) { None }, fn(_) { () })
+  debug_assert(ev_legacy.shared.needs_active_questions_hydrate, "scoped diff must not clear needs_active_questions_hydrate")
 
   // Hydrate via SharedOfJob (whole=true, is_baseline=false) -> clears needs_active_questions_hydrate and populates active_questions.
-  attach_test_lane(ev_legacy, pool, box)
   let req_box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic(e) }
   let done_ch : Channel[SharedOfDone] = Channel::new(4)
   let hjob = SharedOfJob::{
-    dirty_gen: 1L, data: f.dir, db_path: f.dir + "/stillfail.db",
+    dirty_gen: 2L, data: f.dir, db_path: f.dir + "/stillfail.db",
     names: ImmArray::new(), sessions: ImmArray::new(), threads: ImmArray::new(),
-    whole: true, seq: 1L, is_baseline: false, box: req_box, reply: done_ch, cancel: host_runtime::CancelToken::new(),
+    whole: true, seq: 2L, is_baseline: false, box: req_box, reply: done_ch, cancel: host_runtime::CancelToken::new(),
   }
-  ev_legacy.shared.seq = 1L
+  ev_legacy.shared.seq = 2L
   ev_legacy.shared.reading = true
   hjob.execute(conn, now)
   let hdone = match done_ch.recv() { Some(d) => d; None => panic("expected hydrate done") }
