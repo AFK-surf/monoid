@@ -32,13 +32,26 @@ struct ScreenSnapshot {
 // Where they are not followed it begins that, as who is told the list asks for none after it; it keeps no following going.
 // With no `viewers` that is all it does: a stream was resumed, which reads no list, and nothing is new to tell.
 fn ScreenSnapshot::run(self : ScreenSnapshot, w : World, stop : host_runtime::CancelToken) -> Unit {
+  self.run_with_live(w, stop)
+}
+
+fn ScreenSnapshot::run_with_live(
+  self : ScreenSnapshot,
+  w : World,
+  stop : host_runtime::CancelToken,
+  live_override : Option[ImmArray[host_connects::BrowserScreenInfo]] = None,
+) -> Unit {
   let rows : Array[ScreenProjection] = []
   self.connects.android_going_look(w,stop)
   // (the desktop looked at once before it is first told: a machine that cannot be shown says so from its first list)
   if self.viewers.length() > 0 { self.connects.desktop_look(w,stop,first=true) }
   let store = if self.viewers.length() == 0 { None } else { Some(sql_db::Db::attach(self.data+"/stillfail.db")) }
   if let Some(Ok(db)) = store {
-    if let Ok(live) = self.connects.agent_browser_screens() {
+    let live_res = match live_override {
+      Some(live) => Ok(live)
+      None => self.connects.agent_browser_screens()
+    }
+    if let Ok(live) = live_res {
       let simulators = if self.simulators { self.connects.simulator_cached(w,stop) } else { [] }
       let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
       let snapshots : Map[String,String] = Map::new()
@@ -75,6 +88,10 @@ struct ScreenUpdates {
 fn ScreenUpdates::new(connects : Option[host_connects::ConnectsHandle], simulators~ : Bool = true) -> ScreenUpdates {
   if let Some(handle) = connects { handle.screen_views.wake_told_with(1) }
   ScreenUpdates::{connects,result:Mutex::new(None),sent:Map::new(),simulators,version:-1,audiences:[],underway:false}
+}
+
+fn ScreenUpdates::note_changed(self : ScreenUpdates) -> Unit {
+  if let Some(handle) = self.connects { handle.screen_views.changed() }
 }
 
 fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEvents, wait : WaitPool) -> Unit {

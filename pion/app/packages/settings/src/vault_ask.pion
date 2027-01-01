@@ -275,21 +275,32 @@ fn vault_save_to_set(core : Core, ws : String, id : String) -> Unit {
 }
 
 ///|
-/// The place of `targets` the secret asked by `request` goes to: the one picked on its card, else the one last chosen
-/// in workspace `ws` where it is one of them; and whether it was chosen so (picked or last chosen), the only way a vault
-/// is named to the core. Chosen neither way, it goes where the core keeps it with none named (its own rule: the
-/// request's, else the person's own vault): shown as the first not shared (one of id "" where `targets` has none).
+/// The place of `targets` the secret asked by `request` goes to: the one picked on its card, else the non-shared place
+/// last chosen in workspace `ws` (e.g. a personal vault or Bitwarden) where it is one of them; and whether it was
+/// chosen so (picked or last chosen), the only way a vault is named to the core. A shared workspace vault (`t.2`) never
+/// carries over across cards via `prefs.saveTo[ws]`: a newly opened card always defaults back to the person's own vault
+/// (the first not shared, or one of id "" where `targets` has none).
 fn vault_save_target_of(core : Core, ws : String, request : String, targets : Array[(String, String, Bool)]) -> ((String, String, Bool), Bool) {
   if targets.is_empty() {
     return (("", "", false), false)
   }
-  let want = match vault_target_picked.get(request) {
-    Option::Some((id, _, _)) => id
-    Option::None => vault_save_to(core, ws)
-  }
-  for t in targets {
-    if t.0 == want && want != "" {
-      return (t, true)
+  match vault_target_picked.get(request) {
+    Option::Some((id, _, _)) => {
+      for t in targets {
+        if t.0 == id && id != "" {
+          return (t, true)
+        }
+      }
+    }
+    Option::None => {
+      let want = vault_save_to(core, ws)
+      if want != "" {
+        for t in targets {
+          if t.0 == want && !t.2 {
+            return (t, true)
+          }
+        }
+      }
     }
   }
   for t in targets {

@@ -641,8 +641,11 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           match collections::arr_iter(signals::untracked(save_targets)).find_first(fn(t) { t.0 == id }) {
             Some(t) => {
               vault_target_picked.put(signals::untracked(request), t)
-              // (and the next one asked in this workspace goes there too, until another is chosen)
-              vault_save_to_set(core, signals::untracked(ws), t.0)
+              // Only non-shared targets (personal vault or Bitwarden) carry over across cards.
+              // A shared workspace vault (`t.2`) applies only to this card so the next card defaults back to personal.
+              if !t.2 {
+                vault_save_to_set(core, signals::untracked(ws), t.0)
+              }
             }
             None => ()
           }

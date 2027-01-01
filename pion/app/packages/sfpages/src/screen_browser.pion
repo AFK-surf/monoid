@@ -84,10 +84,14 @@ enum TabAct {
 ///|
 /// Tab action `act` done (in a press's handler): `close` closes the viewer where its last tab closes.
 fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Unit {
+  let keep_until_gone = match u.at {
+    Some(at) => at.until_gone
+    Option::None => false
+  }
   match act {
     // (at once, whether its station answered in this run or this is what it said last: the core asks it before it
     // shows any of the tab)
-    .Show(id, title) => if id != s.screen { switch_screen_to(s, u, id, title, false) }
+    .Show(id, title) => if id != s.screen { switch_screen_to(s, u, id, title, keep_until_gone) }
     .Close(id) => close_tab(s, u, id, browser_tabs_of(s).1, close)
     .Add => new_tab_from(s, u)
   }
@@ -713,6 +717,10 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
   let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() || !sfbase::new_tab_offered(sr) { return sfbase::station_wait_said(s.src, s.station, sr) }
 
+  let keep_until_gone = match u.at {
+    Some(at) => at.until_gone
+    Option::None => false
+  }
   let cur_listed = collections::arr_iter(settings::items(sr.value, "screens")).find_first(fn(item) { settings::text(Some(item), "id") == s.screen })
   let is_login_tab = s.screen.starts_with("browser:") &&
   !s.screen.starts_with("browser:u_") &&
@@ -735,7 +743,7 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
           if next != "" {
             let nu = screen_ui(screen_key(s.station, next))
             nu.address_asked.set(nu.address_asked.untracked() + 1)
-            switch_screen_to(s, u, next, "", false)
+            switch_screen_to(s, u, next, "", keep_until_gone)
           }
         }
         Err(_) => failed_said(sf::t("web-pages.screen.openBrowserWhat"))(res)
@@ -747,7 +755,7 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
   guard sfbase::station_new_tab(s.src, s.station, sr) is Some(next) else { return }
   let nu = screen_ui(screen_key(s.station, next))
   nu.address_asked.set(nu.address_asked.untracked() + 1)
-  switch_screen_to(s, u, next, "", false)
+  switch_screen_to(s, u, next, "", keep_until_gone)
 }
 
 ///|
@@ -788,7 +796,11 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json
     close()
   } else {
     let next = rest[if at >= 0 && at < rest.length() { at } else { rest.length() - 1 }]
-    switch_screen_to(s, u, settings::text(Some(next), "id"), settings::text(Some(next), "title"), false)
+    let keep_until_gone = match u.at {
+      Some(at) => at.until_gone
+      Option::None => false
+    }
+    switch_screen_to(s, u, settings::text(Some(next), "id"), settings::text(Some(next), "title"), keep_until_gone)
   }
   (s.src.call)("screen.close", codec::Json::Object(p), fn(res) {
     match res {
@@ -812,6 +824,21 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
 /// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]; with ⇧ [ and ] and ⌃Tab a step between its tabs) on a
 /// tab of the station's browser: what they do here, at their key-down; true where `code` is one of them (its keys not sent to the page).
 fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : Bool) -> Bool {
+  let is_browser_tab = s.open_now() && (s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser")
+  // Always handle ⌘W / Ctrl+W locally on live browser tabs before `browser_shown(s)` so KeyW is never forwarded into
+  // remote Chrome when the browser bar is hidden (e.g. >2048-char OAuth/SAML URLs where the station omits `address`).
+  if is_browser_tab && code == "KeyW" && (mods & (mod_meta | mod_ctrl)) != 0 && (mods & mod_alt) == 0 {
+    if down {
+      let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
+      let listed = collections::arr_filter(settings::items(sr.value, "screens"), fn(item) { is_browser_screen(Some(item)) })
+      if sfbase::cap_said(sr) is Some(_) && tab_closable(s, sr.value, listed, s.screen) {
+        browser_key_do(s, u, "KeyW")
+      } else {
+        browser_key_do(s, u, if u.at is Some(at) && at.until_gone { "CloseView" } else { "Ignore" })
+      }
+    }
+    return true
+  }
   guard browser_shown(s) else { return false }
   let code = match code {
     "F5" if mods == 0 && ui::keys_system() != 0 => "KeyR"
@@ -828,7 +855,6 @@ fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : B
     "Tab" if (mods & mod_ctrl) != 0 && (mods & mod_meta) == 0 => Some(if shift { "TabBack" } else { "TabNext" })
     "KeyL" | "KeyR" | "BracketLeft" | "BracketRight" if settings::flag(s.state, "openUrl") => Some(code)
     "KeyT" if view_tabs(s).1 => Some(code)
-    "KeyW" if collections::arr_iter(view_tabs(s).0).any(fn(t) { t.current && t.close is Some(_) }) => Some(code)
     _ => Option::None
   }
   match act {
@@ -901,6 +927,8 @@ fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
     "BracketRight" => browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat"))
     "KeyT" => tab_do(s, u, .Add, u.leave_page)
     "KeyW" => tab_do(s, u, .Close(s.screen), u.leave_page)
+    "CloseView" => (u.leave_page)()
+    "Ignore" => ()
     "TabNext" | "TabBack" =>
     match browser_tab_step(s, if code == "TabNext" { 1 } else { -1 }) {
       Some(act) => tab_do(s, u, act, u.close_page)

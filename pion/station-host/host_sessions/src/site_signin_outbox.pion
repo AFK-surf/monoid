@@ -51,6 +51,12 @@ fn wake_signin_outbox(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   }
 }
 
+fn notify_screens_changed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
+  if let Some(mail) = box {
+    if mail.try_send(Request::ScreensChanged) { wake() }
+  }
+}
+
 fn site_signins_replay(w : World, db : sql_db::Db, _now : Int64, box : host_runtime::Mailbox[Request], after : String) -> (Int64,String) {
   let (save_result, latest) = next_pending_signin_save(w,db,box,after)
   match save_result {
