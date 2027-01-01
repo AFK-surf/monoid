@@ -1797,7 +1797,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     collections::arr_filter_map(efforts_src.get(), fn(e) { if e is codec::Json::String(e) { Some((e, effort_text(e))) } else { Option::None } })
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let all_efforts = fn() { all_efforts_c.get() }
-  let kept_effort = fn() { triple_effort_kept(v()) }
+  let kept_effort_c = signals::computed(fn(_) { triple_effort_kept(v()) }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
+  let kept_effort = fn() { kept_effort_c.get() }
   // (a row for each level, and one for the one kept)
   let effort_rows = fn() { all_efforts().length() + (if kept_effort() == "" { 0 } else { 1 }) }
   // (none picked, the model's own where its runtime says it: 2026-11-02 用户「能拿到默认档就勾上它」)
