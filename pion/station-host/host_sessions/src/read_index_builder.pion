@@ -924,15 +924,30 @@ fn ReadIndexBuilder::run_work_with(
     SessionListAudit => self.step_session_list_audit(db)
     SearchSidecar => match sidecar_state {
       Some(st) => self.step_search_sidecar(db, st, w_opt=w_opt)
-      None => self.step_search_sidecar(db, SearchSidecarWorkerState::new(), w_opt=w_opt)
+      None => {
+        let st = SearchSidecarWorkerState::new()
+        let res = self.step_search_sidecar(db, st, w_opt=w_opt)
+        st.close_db_discard()
+        res
+      }
     }
     JobsSearchSidecar => match jobs_sidecar_state {
       Some(st) => self.step_jobs_search_sidecar(db, st, w_opt=w_opt)
-      None => self.step_jobs_search_sidecar(db, JobsSidecarWorkerState::new(), w_opt=w_opt)
+      None => {
+        let st = JobsSidecarWorkerState::new()
+        let res = self.step_jobs_search_sidecar(db, st, w_opt=w_opt)
+        st.close_db_discard()
+        res
+      }
     }
     HistorySidecar => match history_sidecar_state {
       Some(st) => self.step_history_sidecar(Some(db), st, w_opt=w_opt)
-      None => self.step_history_sidecar(Some(db), HistorySidecarWorkerState::new(), w_opt=w_opt)
+      None => {
+        let st = HistorySidecarWorkerState::new()
+        let res = self.step_history_sidecar(Some(db), st, w_opt=w_opt)
+        st.close_writer_discard()
+        res
+      }
     }
     PageLetters(tid) => builders_stateful::Letters::new(db).step(tid, limit=64)
     ClosedCards(tid) => builders_core::closed_cards_step(db, tid, limit=64)
