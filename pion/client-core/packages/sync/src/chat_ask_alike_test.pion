@@ -98,13 +98,15 @@ fn cal_heard(at_work : Bool, asks : String, last : Int, names~ : Int = 0, read~ 
 }
 
 /// What Lin, whose part in the workspace is `role` and whose address there is `email`, is told as the records `rows` of
-/// chat 7 come one after another: each notice and the message it is about.
-fn cal_told(role : String, rows : Array[String], email~ : String = "lin@example.com") -> String {
+/// chat 7 come one after another: each notice and the message it is about. `first`: what there is of it as the chats are
+/// first looked at, another beside it: none, it comes later.
+fn cal_told(role : String, rows : Array[String], email~ : String = "lin@example.com", first~ : Array[String] = [nr_row("c", 7, "run", 1, false, "agent", "on it")]) -> String {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role).replace("lin@example.com", email) + "}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
-  nr_listed(core, [nr_row("c", 7, "run", 1, false, "agent", "on it")])
-  for row in rows { nr_listed(core, [row]) }
+  let old = nr_row("old", 8, "run", 1, false, "agent", "on it")
+  nr_listed(core, if first.length() > 0 { [old, first[0]] } else { [old] })
+  for row in rows { nr_listed(core, [old, row]) }
   let mut told = ""
   for n in core.notices_items(None) { told = told + n.kind + ":" + n.seq.unwrap_or(0L).to_string() + ";" }
   told
@@ -125,10 +127,8 @@ test "what a chat asks is told once, to whom it asks alone: the message it asks 
     let (card, asked, role, email) = c
     let asks = cal_asks(card)
     let one = if asked { "wait:3;" } else { "" }
-    let told = fn(what : String, rows : Array[String], want : String) {
-      let got = cal_told(role, rows, email=email)
-      ch_must(got == want, what + ", " + role + " " + email + " asked with " + card + ": " + got)
-    }
+    let same = fn(what : String, got : String, want : String) { ch_must(got == want, what + ", " + role + " " + email + " asked with " + card + ": " + got) }
+    let told = fn(what : String, rows : Array[String], want : String) { same(what, cal_told(role, rows, email=email), want) }
     told("as it comes, as the turn ends on it and once more is said", [cal_heard(true, asks, 3), cal_heard(false, asks, 3), cal_heard(false, asks, 4)], one + "done:4;")
     told("as the turn ends on it", [cal_heard(false, asks, 3), cal_heard(false, asks, 3)], one)
     told("with what is said after it, all at once", [cal_heard(false, asks, 4), cal_heard(false, asks, 4)], if asked { one } else { "done:4;" })
@@ -145,25 +145,50 @@ test "what a chat asks is told once, to whom it asks alone: the message it asks 
     told("after a message that names them, and that they read", [cal_heard(false, asks, 3, names=2, read=2)], one)
     told("before a message that names them, its mark heard of first", [cal_heard(false, asks, 3), cal_heard(false, asks, 3, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
     told("with the mark of a message that names them, still to come", [cal_heard(false, asks, 3, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
+    told("naming them, its mark heard of after it", [cal_heard(false, asks, 3), cal_heard(false, asks, 3, names=3)], named)
+    told("naming them, its mark heard of as it is taken back", [cal_heard(false, asks, 3), cal_heard(false, "", 3, names=3)], named)
+    let of_wu = cal_asks(card_of("wu@example.com"), at=4)
+    told("with the mark of what it asks somebody else next, naming them", [cal_heard(true, asks, 3, names=4), cal_heard(true, of_wu, 4, names=4), cal_heard(false, of_wu, 4, names=4)], one + "done:4;")
+    told("under a request of somebody else that names them, as that is done", [cal_heard(true, of_wu, 4, names=4), cal_heard(true, asks, 4, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
+    told("naming them, in a chat they have muted till then", [cal_heard(true, asks, 3, names=3).replace("\"mine\":true", "\"mine\":true,\"muted\":true"), cal_heard(false, asks, 3, names=3)], "message:3;")
+    let later = fn(rows : Array[String]) -> String { cal_told(role, rows, email=email, first=[]) }
+    same("in a chat that comes later", later([cal_heard(true, asks, 3), cal_heard(false, asks, 3)]), one)
+    same("in a chat that comes later, naming them", later([cal_heard(true, asks, 3, names=3), cal_heard(false, asks, 3, names=3)]), named)
+    same("naming them, its mark there at the first look", cal_told(role, [cal_heard(true, asks, 3, names=3), cal_heard(false, asks, 3, names=3)], email=email, first=[cal_heard(true, "", 2, names=3)]), named)
     if asked {
-      told("naming them, and let go of before it was heard of", [cal_heard(false, cal_asks(card, gone=true), 3, names=3)], "")
-      told("shown again once a request of somebody else that names them is done", [cal_heard(true, asks, 3), cal_heard(true, cal_asks(card_of("wu@example.com"), at=4), 4, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
+      told("naming them, and let go of before it was heard of", [cal_heard(false, cal_asks(card, gone=true), 3, names=3), cal_heard(false, "", 3, names=3)], "")
+      told("shown again once a request of somebody else that names them is done", [cal_heard(true, asks, 3), cal_heard(true, of_wu, 4, names=4), cal_heard(false, asks, 4, names=4)], one + "done:4;")
     }
   }
   for c in [("wu@example.com", false), ("lin@example.com", true)] {
     let (who, asked) = c
     let asks = cal_asks("", decider=who)
-    let told = fn(what : String, rows : Array[String], want : String) {
-      let got = cal_told("member", rows)
-      ch_must(got == want, what + ", in words, " + who + ": " + got)
-    }
+    let same = fn(what : String, got : String, want : String) { ch_must(got == want, what + ", in words, " + who + ": " + got) }
+    let told = fn(what : String, rows : Array[String], want : String) { same(what, cal_told("member", rows), want) }
     told("heard at work, and as the turn ends on it", [cal_heard(true, "", 3), cal_heard(false, asks, 3)], if asked { "block:3;" } else { "" })
     told("and once more is said", [cal_heard(false, asks, 3), cal_heard(false, asks, 4)], if asked { "block:3;done:4;" } else { "done:4;" })
     told("with what is said after it, all at once", [cal_heard(false, asks, 4), cal_heard(false, asks, 4)], if asked { "block:4;" } else { "done:4;" })
     told("let go of before it was heard of", [cal_heard(false, cal_asks("", decider=who, gone=true), 3)], "")
     told("asked no more as the turn ends", [cal_heard(true, asks, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "done:3;")
     told("naming them as well", [cal_heard(true, asks, 3, names=3), cal_heard(false, asks, 3, names=3), cal_heard(false, asks, 3, names=3)], if asked { "block:3;" } else { "done:3;" })
+    told("naming them, its mark heard of after it", [cal_heard(false, asks, 3), cal_heard(false, asks, 3, names=3)], if asked { "block:3;" } else { "done:3;" })
+    if asked { told("naming them, and let go of before it was heard of", [cal_heard(false, cal_asks("", decider=who, gone=true), 3, names=3), cal_heard(false, "", 3, names=3)], "") }
+    let later = fn(rows : Array[String]) -> String { cal_told("member", rows, first=[]) }
+    same("in a chat that comes later", later([cal_heard(true, asks, 3), cal_heard(false, asks, 3), cal_heard(false, asks, 3)]), if asked { "block:3;" } else { "" })
+    same("in a chat that comes later, naming them", later([cal_heard(true, asks, 3, names=3), cal_heard(false, asks, 3, names=3), cal_heard(false, asks, 3, names=3)]), if asked { "block:3;" } else { "done:3;" })
   }
+}
+
+test "what a chat of others asks somebody by name, and what names them next, are both told, the next's mark heard of first" {
+  let of_others = fn(last : Int) -> String { cal_heard(true, cal_asks("{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]}"), last, names=4).replace("\"mine\":true", "\"mine\":false") }
+  let got = cal_told("member", [of_others(3), of_others(4)])
+  ch_must(got == "wait:3;message:4;", got)
+}
+
+test "a message told by its mark while its chat was muted is told no more once it is not" {
+  let muted = cal_heard(true, "", 3, names=3).replace("\"mine\":true", "\"mine\":true,\"muted\":true")
+  let got = cal_told("member", [muted, cal_heard(true, "", 3, names=3), cal_heard(false, "", 3, names=3), cal_heard(false, "", 4, names=3)])
+  ch_must(got == "message:3;done:4;", got)
 }
 
 test "an account with no address is not who wrote a message that names nobody" {
