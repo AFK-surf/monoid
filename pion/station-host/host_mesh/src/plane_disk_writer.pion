@@ -1,9 +1,9 @@
 import "station_sys"
 
 // Coalescing background writer for Plane persistence snapshots so the Plane event loop never blocks on fsync.
-// Five fixed latest-wins slots (`trust` with a separate `trust_clear_first` so an empty-workspace wipe is never dropped
-// behind a newer snapshot, `peers`, `relay_token`, `mesh_relay_token`, `presence`) give O(1) bounded memory and 100%
-// non-blocking submit.
+// Seven fixed latest-wins slots (`trust` with a separate `trust_clear_first` so an empty-workspace wipe is never dropped
+// behind a newer snapshot, `peers`, `relay_token`, `mesh_relay_token`, `presence`, `station_marks`, `ways`) give O(1)
+// bounded memory and 100% non-blocking submit.
 //
 // Handover guarantee boundary:
 // 1) The launcher's single-data-dir lock prevents old and new processes from overlapping on non-presence files after
@@ -19,11 +19,75 @@ let SLOT_PRESENCE : Int = 8
 let SLOT_MESH_RELAY : Int = 16
 let SLOT_EMPTY_WAIT : Int = 32
 let SLOT_AFTER_FAIL : Int = 64
+let SLOT_STATION_MARKS : Int = 128
+let SLOT_WAYS : Int = 256
 let PRESENCE_RETRY_BACKOFF_MS : Int64 = 1000L
 let PRESENCE_WARN_INTERVAL_MS : Int64 = 30000L
 
 struct RescueTrustJob { dir : String; next : String }
 struct PathBodyJob { dir : String; body : String }
+
+struct RetrySlotState {
+  mut job : Option[PathBodyJob]
+  mut failed_job : Option[PathBodyJob]
+  mut failed : Bool
+  mut has_retry_at : Bool
+  mut retry_at : Int64
+  mut has_warn_at : Bool
+  mut warn_at : Int64
+}
+
+fn empty_retry_slot() -> RetrySlotState {
+  RetrySlotState::{
+    job: None, failed_job: None, failed: false,
+    has_retry_at: false, retry_at: 0L, has_warn_at: false, warn_at: 0L,
+  }
+}
+
+fn RetrySlotState::submit(self : RetrySlotState, path : String, body : String) -> Unit {
+  self.job = Some(PathBodyJob::{ dir: path, body })
+  self.failed = false
+  self.failed_job = None
+  self.has_retry_at = false
+}
+
+fn RetrySlotState::promote_on_stop(self : RetrySlotState) -> Unit {
+  if self.job.is_none() { self.job = self.failed_job }
+  self.failed_job = None
+  self.has_retry_at = false
+}
+
+fn RetrySlotState::poll(self : RetrySlotState, stopping : Bool, now : Int64) -> (Bool, Bool) {
+  if stopping { return (false, false) }
+  if self.failed {
+    self.failed = false
+    if self.failed_job.is_some() && self.job.is_none() {
+      self.has_retry_at = true
+      self.retry_at = now + PRESENCE_RETRY_BACKOFF_MS
+    }
+    let mut warn = false
+    if !self.has_warn_at || now - self.warn_at >= PRESENCE_WARN_INTERVAL_MS {
+      self.has_warn_at = true
+      self.warn_at = now
+      warn = true
+    }
+    return (warn, false)
+  }
+  if self.has_retry_at && now >= self.retry_at {
+    self.has_retry_at = false
+    match self.failed_job {
+      Some(j) => {
+        self.failed_job = None
+        if self.job.is_none() {
+          self.job = Some(j)
+          return (false, true)
+        }
+      }
+      None => ()
+    }
+  }
+  (false, false)
+}
 
 struct PlaneDiskSlots {
   mut trust_clear_first : Option[RescueTrustJob]
@@ -34,6 +98,8 @@ struct PlaneDiskSlots {
   mut mesh_relay_token : Option[PathBodyJob]
   mut presence : Option[PathBodyJob]
   mut presence_seq : Int64
+  station_marks : RetrySlotState
+  ways : RetrySlotState
   mut failed_trust : Option[RescueTrustJob]
   mut failed_peers : Option[PathBodyJob]
   mut failed_relay_token : Option[PathBodyJob]
@@ -63,6 +129,8 @@ struct DiskBatch {
   mesh_relay_token : Option[PathBodyJob]
   presence : Option[PathBodyJob]
   presence_seq : Int64
+  station_marks : Option[PathBodyJob]
+  ways : Option[PathBodyJob]
 }
 
 // Deterministic test synchronization gate for PlaneDiskWriter (unused in production).
@@ -71,6 +139,7 @@ struct PlaneDiskGate {
   entered : Channel[Int]; completed : Channel[Int]; release : Channel[Unit]
   trust_writes : AtomicInt; peers_writes : AtomicInt; relay_writes : AtomicInt
   mesh_relay_writes : AtomicInt; presence_writes : AtomicInt
+  station_marks_writes : AtomicInt; ways_writes : AtomicInt
 }
 
 struct PlaneDiskWriter {
@@ -83,7 +152,8 @@ struct PlaneDiskWriter {
 fn empty_disk_slots() -> PlaneDiskSlots {
   PlaneDiskSlots::{
     trust_clear_first: None, trust_clear_blocked: false, trust: None, peers: None, relay_token: None, mesh_relay_token: None, presence: None,
-    presence_seq: 0L, failed_trust: None, failed_peers: None, failed_relay_token: None, failed_mesh_relay_token: None, failed_presence: None,
+    presence_seq: 0L, station_marks: empty_retry_slot(), ways: empty_retry_slot(),
+    failed_trust: None, failed_peers: None, failed_relay_token: None, failed_mesh_relay_token: None, failed_presence: None,
     trust_failed: false, peers_failed: false, relay_token_failed: false, mesh_relay_token_failed: false, presence_failed: false,
     presence_last_status: "", presence_failed_status: "",
     presence_has_retry_at: false, presence_retry_at: 0L,
@@ -97,16 +167,20 @@ fn take_batch_or_finish(slots : Mutex[PlaneDiskSlots]) -> Option[DiskBatch] {
   slots.with_lock(fn(s) {
     let take_trust = s.stopping || !s.trust_clear_blocked
     let trust_empty = !take_trust || (s.trust_clear_first.is_none() && s.trust.is_none())
-    let other_empty = s.peers.is_none() && s.relay_token.is_none() && s.mesh_relay_token.is_none() && s.presence.is_none()
+    let other_empty = s.peers.is_none() && s.relay_token.is_none() && s.mesh_relay_token.is_none() &&
+    s.presence.is_none() && s.station_marks.job.is_none() && s.ways.job.is_none()
     if trust_empty && other_empty && s.stopping { return }
     out = Some(DiskBatch::{
       trust_clear_first: if take_trust { s.trust_clear_first } else { None },
       trust: if take_trust { s.trust } else { None },
       peers: s.peers, relay_token: s.relay_token, mesh_relay_token: s.mesh_relay_token, presence: s.presence,
       presence_seq: s.presence_seq,
+      station_marks: s.station_marks.job,
+      ways: s.ways.job,
     })
     if take_trust { s.trust_clear_first = None; s.trust = None; s.trust_clear_blocked = false }
     s.peers = None; s.relay_token = None; s.mesh_relay_token = None; s.presence = None
+    s.station_marks.job = None; s.ways.job = None
   })
   out
 }
@@ -119,8 +193,9 @@ fn gate_wait(gate : Option[PlaneDiskGate], bit : Int) -> Bool {
         let _ = g.release.recv()
       }
       if bit == SLOT_AFTER_FAIL || bit == SLOT_EMPTY_WAIT { return false }
-      if (g.fail_once_mask.load() & bit) != 0 {
-        g.fail_once_mask.store(g.fail_once_mask.load() & (bit ^ 255))
+      let cur = g.fail_once_mask.load()
+      if (cur & bit) != 0 {
+        g.fail_once_mask.store(cur & (cur ^ bit))
         return true
       }
       (g.fail_mask.load() & bit) != 0
@@ -139,6 +214,8 @@ fn gate_done(gate : Option[PlaneDiskGate], bit : Int, wrote : Bool) -> Unit {
           4 => { let _ = g.relay_writes.fetch_add(1) }
           8 => { let _ = g.presence_writes.fetch_add(1) }
           16 => { let _ = g.mesh_relay_writes.fetch_add(1) }
+          128 => { let _ = g.station_marks_writes.fetch_add(1) }
+          256 => { let _ = g.ways_writes.fetch_add(1) }
           _ => ()
         }
       }
@@ -186,6 +263,68 @@ fn parent_dir_of(path : String) -> String {
   if last < 0 { "" } else if last == 0 { "/" } else { path.slice(0, last) }
 }
 
+fn ensure_parent_dir_private(path : String) -> Bool {
+  let parent = parent_dir_of(path)
+  if parent == "" { return true }
+  match station_sys::mkdir_mode(parent, 448) {
+    station_sys::MkdirModeResult::Ok | station_sys::MkdirModeResult::AlreadyExists => true
+    _ => {
+      let grand = parent_dir_of(parent)
+      if grand == "" || !station_sys::mkdir_p(grand) { return false }
+      match station_sys::mkdir_mode(parent, 448) {
+        station_sys::MkdirModeResult::Ok | station_sys::MkdirModeResult::AlreadyExists => true
+        _ => false
+      }
+    }
+  }
+}
+
+fn write_private_path_body(path : String, body : String) -> Bool {
+  ensure_parent_dir_private(path) && station_sys::write_file_atomic(path, body.to_bytes(), mode=384)
+}
+
+fn retry_slot_by_bit(s : PlaneDiskSlots, bit : Int) -> RetrySlotState {
+  if bit == SLOT_STATION_MARKS { s.station_marks } else { s.ways }
+}
+
+fn run_retry_path_slot(
+  slots : Mutex[PlaneDiskSlots],
+  gate : Option[PlaneDiskGate],
+  job : Option[PathBodyJob],
+  bit : Int,
+  name : String,
+) -> Unit {
+  let j = match job { Some(v) => v; None => return }
+  let ok = !gate_wait(gate, bit) && write_private_path_body(j.dir, j.body)
+  if !ok { let _ = gate_wait(gate, SLOT_AFTER_FAIL) }
+  let mut need_stop_retry = false
+  let mut superseded = false
+  slots.with_lock(fn(s) {
+    let slot = retry_slot_by_bit(s, bit)
+    if slot.job.is_some() { superseded = true; return }
+    if ok {
+      slot.failed = false; slot.failed_job = None; slot.has_retry_at = false
+    } else if s.stopping {
+      need_stop_retry = true
+    } else {
+      slot.failed = true; slot.failed_job = Some(j)
+    }
+  })
+  let mut final_ok = ok
+  if !ok && !superseded && need_stop_retry {
+    let ok2 = !gate_wait(gate, bit) && write_private_path_body(j.dir, j.body)
+    final_ok = ok2
+    slots.with_lock(fn(s) {
+      let slot = retry_slot_by_bit(s, bit)
+      if slot.job.is_some() { superseded = true; return }
+      slot.failed = !ok2
+      slot.has_retry_at = false
+      if ok2 { slot.failed_job = None } else { s.final_failures.push(name) }
+    })
+  }
+  gate_done(gate, bit, final_ok)
+}
+
 fn allow_presence_write(slots : Mutex[PlaneDiskSlots], retired : AtomicInt) -> Bool {
   if retired.load() == 2 { return false }
   let mut ok = true
@@ -197,7 +336,8 @@ fn run_disk_writer_worker(slots : Mutex[PlaneDiskSlots], wake : Channel[Unit], r
   while true {
     let batch = match take_batch_or_finish(slots) { Some(b) => b; None => break }
     let any = batch.trust_clear_first.is_some() || batch.trust.is_some() || batch.peers.is_some() ||
-    batch.relay_token.is_some() || batch.mesh_relay_token.is_some() || batch.presence.is_some()
+    batch.relay_token.is_some() || batch.mesh_relay_token.is_some() || batch.presence.is_some() ||
+    batch.station_marks.is_some() || batch.ways.is_some()
 
     // 1. Pending empty-workspace clear MUST finish both files before any newer non-empty trust snapshot rotates `.bak`.
     let mut clear_ok = true
@@ -417,6 +557,12 @@ fn run_disk_writer_worker(slots : Mutex[PlaneDiskSlots], wake : Channel[Unit], r
       _ => ()
     }
 
+    // 6. Hub station marks snapshot (`<data>/mesh/station-marks.json`).
+    run_retry_path_slot(slots, gate, batch.station_marks, SLOT_STATION_MARKS, "station_marks")
+
+    // 7. Workspace ways snapshot (`<data>/mesh/ways.json`).
+    run_retry_path_slot(slots, gate, batch.ways, SLOT_WAYS, "ways")
+
     if !any {
       let _ = gate_wait(gate, SLOT_EMPTY_WAIT)
       match wake.recv() { Some(_) => (); None => break }
@@ -481,6 +627,48 @@ fn PlaneDiskWriter::submit_mesh_relay_token(self : PlaneDiskWriter, dir : String
     s.mesh_relay_token = Some(PathBodyJob::{ dir, body })
   })
   if accepted { let _ = self.wake.try_send(()) }
+}
+
+fn PlaneDiskWriter::submit_station_marks(self : PlaneDiskWriter, path : String, body : String) -> Unit {
+  let mut accepted = false
+  self.slots.with_lock(fn(s) {
+    if s.stopping { return }
+    accepted = true
+    s.station_marks.submit(path, body)
+  })
+  if accepted { let _ = self.wake.try_send(()) }
+}
+
+fn PlaneDiskWriter::submit_ways(self : PlaneDiskWriter, path : String, body : String) -> Unit {
+  let mut accepted = false
+  self.slots.with_lock(fn(s) {
+    if s.stopping { return }
+    accepted = true
+    s.ways.submit(path, body)
+  })
+  if accepted { let _ = self.wake.try_send(()) }
+}
+
+fn PlaneDiskWriter::poll_station_marks(self : PlaneDiskWriter, now : Int64) -> Bool {
+  let mut warn = false
+  let mut wake = false
+  self.slots.with_lock(fn(s) {
+    let res = s.station_marks.poll(s.stopping, now)
+    warn = res.0; wake = res.1
+  })
+  if wake { let _ = self.wake.try_send(()) }
+  warn
+}
+
+fn PlaneDiskWriter::poll_ways(self : PlaneDiskWriter, now : Int64) -> Bool {
+  let mut warn = false
+  let mut wake = false
+  self.slots.with_lock(fn(s) {
+    let res = s.ways.poll(s.stopping, now)
+    warn = res.0; wake = res.1
+  })
+  if wake { let _ = self.wake.try_send(()) }
+  warn
 }
 
 fn PlaneDiskWriter::submit_presence(self : PlaneDiskWriter, path : String, status : String) -> Unit {
@@ -578,6 +766,8 @@ fn PlaneDiskWriter::begin_stop(self : PlaneDiskWriter, drop_presence : Bool = tr
     s.failed_relay_token = None
     if s.mesh_relay_token.is_none() { s.mesh_relay_token = s.failed_mesh_relay_token }
     s.failed_mesh_relay_token = None
+    s.station_marks.promote_on_stop()
+    s.ways.promote_on_stop()
   })
   let _ = self.wake.try_send(())
 }

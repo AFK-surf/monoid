@@ -227,9 +227,9 @@ test "hub_sync_admit: unlocked state.sync.ok checks lock in O(1) and coalesces d
   hsa_reset_counts(counts)
   p.hub_peer_frame(hsa_sync_frame(seq, items), 1000L, 100L)
 
-  // 1 in state.sync.ok + 1 in admitted_full_membership + 1 in hub_sync_carried (never O(N)=400).
-  debug_assert(counts.pending_exists.load() == 3, "pending exists == 3: " + counts.pending_exists.load().to_string())
-  debug_assert(counts.lock_reads.load() == 3, "lock.json read == 3: " + counts.lock_reads.load().to_string())
+  // 1 in state.sync.ok (reused via lock_checked=true in admitted_full_membership) + 1 in hub_sync_carried (never O(N)=400).
+  debug_assert(counts.pending_exists.load() == 2, "pending exists == 2: " + counts.pending_exists.load().to_string())
+  debug_assert(counts.lock_reads.load() == 2, "lock.json read == 2: " + counts.lock_reads.load().to_string())
 
   for pid in peers {
     debug_assert(p.hub.describes.contains("w1\ndescribe\n" + pid), "peer describe saved: " + pid)

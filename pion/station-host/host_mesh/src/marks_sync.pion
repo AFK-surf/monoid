@@ -371,6 +371,10 @@ fn Plane::drain_marks_sync_replies(self : Plane, now : Int64, secs : Int64) -> U
 }
 
 fn Plane::sync_marks_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  match self.disk_writer {
+    Some(dw) => if dw.poll_station_marks(now) { self.said.push("station mark could not be saved") }
+    None => ()
+  }
   self.drain_marks_sync_replies(now, secs)
   if self.net.endpoint < 0L { return }
   self.marks_sync_step_with(now, secs, fn(ws : String, peer : String, req : base_codec::Json, token : Int64) -> Result[Unit, String] {
