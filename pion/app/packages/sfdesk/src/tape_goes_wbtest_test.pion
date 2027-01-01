@@ -1,3 +1,7 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
 import "ui"
 
 ///|
@@ -24,4 +28,104 @@ test "the one pulled over on the tape let go: over landing past its share on fro
   if !(tape_goes_over(-70.0 + f, -400.0, -tape_fling - 1.0)) { panic("assertion failed at tape_goes_wbtest.mbt:22: expected true") }
   if tape_goes_over(200.0, 400.0, -tape_fling - 1.0) { panic("assertion failed at tape_goes_wbtest.mbt:23: expected false") }
   if tape_goes_over(-200.0, -400.0, tape_fling + 1.0) { panic("assertion failed at tape_goes_wbtest.mbt:24: expected false") }
+}
+
+///|
+test "tape_side_node defers offscreen panel mount on Side and latches mounted once near" {
+  reset()
+  sf::set_words(sfbase::fill)
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-side-defer", title: "defer", station_name: "Willow", chat_id: "" }
+  let chat_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("title", codec::Json::String("defer")),
+    ("tabs", codec::Json::Object(collections::ordered_map_from_array([
+      ("open", codec::Json::Array([codec::Json::String("jobs")])),
+      ("shown", codec::Json::String("jobs")),
+    ]))),
+    ("agents", codec::Json::Array([])),
+    ("messages", codec::Json::Array([])),
+  ]))
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    if name == "chat" { Some(chat_val) } else { Option::None }
+  })
+  sfbase::app.nav.replace(.Chat(r))
+  wide.tape_at.set(.Side)
+  wide.tape_ask.set(Option::None)
+  wide.tape_pull.set(Option::None)
+  tape_goes.panel_of = fn() { Some(SideOf::ChatSide(r)) }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=692.0, h=763.0, platform=0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    tape_goes.node = Some(root)
+    root.box(fn(pane) { tape_side_node(pane, src) }, loc="src/sfdesk/tape_goes_wbtest_test.pion:58@stillfail") |> ignore
+  }, loc="src/sfdesk/tape_goes_wbtest_test.pion:55@stillfail")
+  t.draw()
+  let alive_side = collections::opt_unwrap(ui::view_tree()).alive()
+  // While on Side with no ask/pull and at rest, tape_side_node mounts 0 side panel content nodes.
+  if alive_side > 4 {
+    t.dispose()
+    reset()
+    panic("expected <=4 nodes while panel offscreen on Side, got \{alive_side}")
+  }
+  // Asking for Side must still keep the offscreen panel deferred.
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { wide.tape_ask.set(Some(TapePane::Side)) })
+  t.frame()
+  let alive_ask_side = collections::opt_unwrap(ui::view_tree()).alive()
+  if alive_ask_side != alive_side {
+    t.dispose()
+    reset()
+    panic("expected tape_ask=Some(Side) to stay deferred, got \{alive_side} -> \{alive_ask_side}")
+  }
+  // Clearing ask and entering Page brings panel edge near viewport: mounts immediately.
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    wide.tape_ask.set(Option::None)
+    wide.tape_at.set(.Page)
+  })
+  t.frame()
+  let alive_page = collections::opt_unwrap(ui::view_tree()).alive()
+  if alive_page <= alive_side + 5 {
+    let ts = tape_side_shown(src, r)
+    let sh = tape_shown_side() is Some(_)
+    t.dispose()
+    reset()
+    panic("expected side panel content to mount when entering Page, got \{alive_side} -> \{alive_page} shown_side=\{sh} tabs=\{ts.0.length()} front=\{ts.1}")
+  }
+  // Returning to Side must keep the already-mounted panel alive (latched, never tearing down active tabs).
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { wide.tape_at.set(.Side) })
+  t.frame()
+  let alive_back_side = collections::opt_unwrap(ui::view_tree()).alive()
+  if alive_back_side != alive_page {
+    t.dispose()
+    reset()
+    panic("expected mounted side panel to stay latched when returning to Side: \{alive_page} -> \{alive_back_side}")
+  }
+  t.dispose()
+  reset()
+  // While on Side during an active slide (tape_goes.rest = false), mount immediately so the 24px peek is never blank.
+  sfbase::app.nav.replace(.Chat(r))
+  wide.tape_at.set(.Side)
+  wide.tape_ask.set(Option::None)
+  wide.tape_pull.set(Option::None)
+  tape_goes.rest.set(true)
+  tape_goes.panel_of = fn() { Some(SideOf::ChatSide(r)) }
+  let t2 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=692.0, h=763.0, platform=0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    tape_goes.node = Some(root)
+    root.box(fn(pane) { tape_side_node(pane, src) }, loc="src/sfdesk/tape_goes_wbtest_test.pion:112@stillfail") |> ignore
+  }, loc="src/sfdesk/tape_goes_wbtest_test.pion:109@stillfail")
+  t2.draw()
+  let alive_rest = collections::opt_unwrap(ui::view_tree()).alive()
+  if alive_rest > 4 {
+    t2.dispose()
+    reset()
+    panic("expected <=4 nodes at rest on Side before slide, got \{alive_rest}")
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { tape_goes.rest.set(false) })
+  t2.frame()
+  let alive_sliding = collections::opt_unwrap(ui::view_tree()).alive()
+  if alive_sliding <= alive_rest + 5 {
+    t2.dispose()
+    reset()
+    panic("expected side panel content to mount when tape_goes.rest=false on Side, got \{alive_rest} -> \{alive_sliding}")
+  }
+  t2.dispose()
+  reset()
 }

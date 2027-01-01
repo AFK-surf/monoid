@@ -1483,8 +1483,15 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
     }, None => break } } }
     kept
   }
+  let mounted_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let panel_near = fn() {
+    wide.tape_at.get() != TapePane::Side ||
+    !tape_goes.rest.get() ||
+    (match wide.tape_ask.get() { Some(TapePane::Page) | Some(TapePane::Panel) => true, _ => false }) ||
+    wide.tape_pull.get() is Some(_)
+  }
   let shown_keys = fn() -> Array[String] {
-    match tape_shown_side() {
+    let want = match tape_shown_side() {
       Some(.ChatSide(r)) =>
       match entry_for(r) {
         Some((k, page_src)) =>
@@ -1500,6 +1507,15 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
       Some(.NewSide(ws)) => ["n:" + ws]
       Option::None => []
     }
+    if want.is_empty() {
+      return []
+    }
+    let key = want[0]
+    if collections::ordered_map_contains_mapkey(mounted_keys, key) || panel_near() {
+      want
+    } else {
+      []
+    }
   }
   let kept_keys = fn() -> Array[String] {
     tape_chat_entries_rev.get() |> ignore
@@ -1514,6 +1530,8 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
   pane.each(shown_keys, fn(id) { id }, at_once=true, keeps=kept_keys, fn(q, id_sig) {
     q.grow(.Is(1.0), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
     let id = id_sig.untracked()
+    mounted_keys.set(id, true)
+    q.owns(fn() { mounted_keys.remove(id) }) |> ignore
     let shown = if id.starts_with("e:") {
       let mut found : Option[(sfbase::ChatRef, sfbase::Source)] = Option::None
       { let it = collections::ordered_map_iter_lazy(tape_chat_entries); while true { match (it.next)() { Some((k, e)) => {

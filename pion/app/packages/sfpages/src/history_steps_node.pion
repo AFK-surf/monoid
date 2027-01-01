@@ -70,22 +70,28 @@ pub fn history_steps_node(v : view::View, src : sfbase::Source, station : String
   v.pick(at_once=true, fn() { steps_state(head()) }, fn(p, state) {
     steps_fills(p)
     match state {
-      0 =>
-      steps_box_node(p, steps_waiting(), fn(b) {
-        sf::waiting_node(b, fn(s) { steps_sample_node(s, station, key, tips) }, note=fn() {
-          sf::WaitNote::{
-            reading: true,
-            text: match head().edge {
-              "" => sf::t("web-main.history.reading")
-              e => e
-            },
-            failing: match head().failed {
-              "" => []
-              f => [f]
-            },
-          }
-        }, loc="src/sfpages/history_steps_node.mbt:57:11-69:13@stillfail")
-      })
+      0 => {
+        let since = p.cause_at()
+        let waited = sf::waited_past_node(p, fn() { since }, sf::later_ms, going=fn() { head().failed == "" })
+        p.show(at_once=true, fn() { head().failed != "" || waited() }, fn(w) {
+          steps_fills(w)
+          steps_box_node(w, steps_waiting(), fn(b) {
+            sf::waiting_node(b, fn(s) { steps_sample_node(s, station, key, tips) }, note=fn() {
+              sf::WaitNote::{
+                reading: true,
+                text: match head().edge {
+                  "" => sf::t("web-main.history.reading")
+                  e => e
+                },
+                failing: match head().failed {
+                  "" => []
+                  f => [f]
+                },
+              }
+            }, loc="src/sfpages/history_steps_node.mbt:57:11-69:13@stillfail")
+          })
+        }, loc="src/sfpages/history_steps_node.pion@stillfail")
+      }
       1 =>
       steps_box_node(p, steps_box(), fn(b) {
         // (in the middle across, as steps_edge says: center)

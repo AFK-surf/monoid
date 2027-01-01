@@ -1400,44 +1400,6 @@ fn chat_splice_blocks(last : ChatAssembly, blocks : Array[ChatKeyBlock], left : 
 }
 
 ///|
-/// Reuse the set only when all old keys occur once in order. Check the
-/// complete candidate before adding to it, so a failed check leaves it intact.
-fn chat_insert_rows(blocks : Array[Array[(Array[String], Int)]], over : Array[String], under : Array[String], owners : collections::OrderedMap[String, String], prev : Array[String], seen : collections::OrderedMap[String, Bool]) -> Option[Array[String]] {
-  let out : Array[String] = Array::with_capacity(prev.length() + 64)
-  for k in over {
-    if !collections::ordered_map_contains_mapkey(owners, k) { out.push(k) }
-  }
-  for block in blocks {
-    for row in block {
-      let (ks, fold_kind) = row
-      if fold_kind > 0 || ks.length() != 1 { return None }
-      let k = ks[0]
-      if k == "line" || k.starts_with("s:") { return None }
-      out.push(k)
-    }
-  }
-  for k in under {
-    if !collections::ordered_map_contains_mapkey(owners, k) { out.push(k) }
-  }
-  if out.length() <= prev.length() { return None }
-  let added : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(out.length() - prev.length())
-  let mut i = 0
-  for k in out {
-    if i < prev.length() && (physical_equal(k, prev[i]) || k == prev[i]) {
-      i += 1
-    } else {
-      if collections::ordered_map_contains_mapkey(seen, k) || collections::ordered_map_contains_mapkey(added, k) { return None }
-      added.set(k, true)
-    }
-  }
-  if i != prev.length() { return None }
-  for k in added.keys() {
-    seen.set(k, true)
-  }
-  Some(out)
-}
-
-///|
 fn chat_key_chunk(keys : Array[String], read : (String) -> (Array[String], Int)) -> ChatKeyChunk {
   let rows = signals::computed_by(fn(was) {
     let out : Array[(Array[String], Int)] = Array::with_capacity(keys.length())
