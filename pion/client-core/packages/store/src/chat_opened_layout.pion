@@ -113,7 +113,7 @@ fn opened_layout_drain_range(db : sql::Sql, table : String, cols : Array[String]
   for c in cols {
     sel.push(c)
     sel.push("typeof(" + c + ")")
-    sel.push("CASE WHEN typeof(" + c + ") = 'blob' THEN hex(" + c + ") ELSE NULL END")
+    sel.push("CASE WHEN typeof(" + c + ") IN ('blob', 'text') THEN hex(CAST(" + c + " AS BLOB)) ELSE NULL END")
   }
   let q = "SELECT " + sel.join(", ") + " FROM " + table + " ORDER BY " + pk + " LIMIT 1 OFFSET " + (limit - 1).to_string()
   let mut exprs : Array[String] = []
@@ -142,8 +142,12 @@ fn opened_layout_drain_range(db : sql::Sql, table : String, cols : Array[String]
         }
         exprs.push("X'" + hx + "'")
       } else {
-        exprs.push("?")
-        bound.push(sql::SqlParam::Text(r.col_text(base)))
+        let hx = r.col_text(base + 2)
+        if !opened_hex_valid(hx) {
+          has_bound = false
+          return false
+        }
+        exprs.push("CAST(X'" + hx + "' AS TEXT)")
       }
     }
     false

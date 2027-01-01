@@ -356,12 +356,16 @@ pub fn sql_ensure_chat_opened_named() -> String {
 }
 
 fn sql_ensure_chat_opened_named_with(clear_existing : Bool, index_suffix : String) -> String {
+  sql_ensure_chat_opened_named_idx(clear_existing, "chat_opened_named_id" + index_suffix)
+}
+
+fn sql_ensure_chat_opened_named_idx(clear_existing : Bool, idx_name : String) -> String {
   let mut s = sql_create_chat_opened_named() + "\n"
   if clear_existing {
     s = s + "DELETE FROM chat_opened_named;\n"
   }
   s +
-  "CREATE INDEX IF NOT EXISTS chat_opened_named_id" + index_suffix + " ON chat_opened_named (station, id);\n" +
+  "CREATE INDEX IF NOT EXISTS " + idx_name + " ON chat_opened_named (station, id);\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_ins AFTER INSERT ON chat\n" +
   "BEGIN\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id = NEW.id;\n" +

@@ -182,3 +182,57 @@ test "opened layout: the register moves it in steps that give way, and a workspa
   db.close()
   sh.dispose()
 }
+
+test "opened layout: finishing schedules room.trim when auto_vacuum=2 and freelist >= ROOM_BACK_PAGES" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ol-trim")
+  let db0 = css_real_db(sh, "ol-trim")
+  match db0.exec("PRAGMA page_size = 4096; PRAGMA auto_vacuum = INCREMENTAL; VACUUM;") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  oct_must(om_int(db0, "PRAGMA auto_vacuum") == 2, "auto_vacuum incremental")
+  // Seed a parked table with > ROOM_BACK_PAGES (256) 4 KiB pages so draining frees >= 256 pages.
+  match db0.exec(
+    "CREATE TABLE chat_opened_named_was (station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL, json TEXT, PRIMARY KEY (station, req_id)) WITHOUT ROWID;" +
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 450) " +
+    "INSERT INTO chat_opened_named_was SELECT 'ws/a', printf('r%04d', i), 1, 0, printf('c%04d', i), hex(zeroblob(2200)), i, 0, 1, '{}' FROM r;"
+  ) { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  db0.close()
+
+  let db = css_real_db(sh, "ol-trim")
+  let core = ClientCore::new("ws", "ws/a", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.maint_open()
+  oct_must(core.maint_has("opened.layout"), "opened.layout registered")
+  oct_must(!core.maint_has("room.trim"), "room.trim not registered before drain")
+  core.maint_only("opened.layout")
+  core.maint_begin()
+  mt_waiting(sh, false)
+  let pc_before = om_int(db, "PRAGMA page_count")
+  let mut steps = 0
+  while core.maint_has("opened.layout") && steps < 40 {
+    let _ = core.maint_turn(core.rt.now(), None, false)
+    steps += 1
+  }
+  oct_must(!core.maint_has("opened.layout"), "opened.layout finished: " + steps.to_string())
+  oct_must(om_int(db, "PRAGMA freelist_count") >= store::ROOM_BACK_PAGES, "freelist >= ROOM_BACK_PAGES")
+  oct_must(core.maint_has("room.trim"), "room.trim scheduled after opened.layout")
+  let _ = core.maint_run()
+  oct_must(!core.maint_has("room.trim"), "room.trim completed")
+  let pc_after = om_int(db, "PRAGMA page_count")
+  oct_must(pc_before - pc_after >= store::ROOM_BACK_PAGES, "room.trim returned pages: " + pc_before.to_string() + " -> " + pc_after.to_string())
+  db.close()
+
+  // Steady-state reopen queues no opened.layout and issues no extra PRAGMA auto_vacuum
+  // beyond the single pre-existing room.vacuum check in maint_open().
+  let db2 = css_real_db(sh, "ol-trim")
+  let from = sh.ran.length()
+  let core2 = ClientCore::new("ws", "ws/a", rt, db2, SimStation::new(rt).transport(), fn() -> Unit {})
+  core2.maint_open()
+  oct_must(!core2.maint_has("opened.layout"), "steady state has no opened.layout")
+  let mut av_calls = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("PRAGMA auto_vacuum") { av_calls += 1 }
+  }
+  oct_must(av_calls <= 1, "steady state ran unexpected extra PRAGMA auto_vacuum calls: " + av_calls.to_string())
+  db2.close()
+  sh.dispose()
+}

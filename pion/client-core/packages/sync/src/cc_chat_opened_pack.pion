@@ -42,12 +42,17 @@ fn OpenedPackPending::forget(self : OpenedPackPending, ws : String, stations : A
   }
 }
 
-fn drop_opened_packs(b : sql::Burst, ws : String, stations : Array[String]) -> sql::SqlResult[Unit] {
+fn drop_opened_packs(b : sql::Burst, ws : String, stations : Array[String], has_edge : Bool = true) -> sql::SqlResult[Unit] {
   let ids : Array[base_codec::Json] = []
   for st in stations { ids.push(base_codec::json_str(st)) }
   let args = [base_codec::json_str(ws + "/"), base_codec::json_str(pack_array(ids))]
-  let parents = "SELECT parent_station,parent_id FROM chat_opened_pack WHERE instr(parent_station,?1)=1 OR parent_station IN (SELECT value FROM json_each(?2)) UNION SELECT parent_station,parent_id FROM chat_opened_edge WHERE instr(sub_station,?1)=1 OR sub_station IN (SELECT value FROM json_each(?2))"
+  let parents = if has_edge {
+    "SELECT parent_station,parent_id FROM chat_opened_pack WHERE instr(parent_station,?1)=1 OR parent_station IN (SELECT value FROM json_each(?2)) UNION SELECT parent_station,parent_id FROM chat_opened_edge WHERE instr(sub_station,?1)=1 OR sub_station IN (SELECT value FROM json_each(?2))"
+  } else {
+    "SELECT parent_station,parent_id FROM chat_opened_pack WHERE instr(parent_station,?1)=1 OR parent_station IN (SELECT value FROM json_each(?2))"
+  }
   match b.run("DELETE FROM chat_opened_pack WHERE (parent_station,parent_id) IN (" + parents + ")", params=args) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  if !has_edge { return sql::SqlResult::Ok(()) }
   match b.run("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) NOT IN (SELECT parent_station,parent_id FROM chat_opened_pack)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())

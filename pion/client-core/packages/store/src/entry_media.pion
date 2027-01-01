@@ -46,7 +46,7 @@ fn entry_media_spec() -> EntryCompanionSpec {
     ready_key: ENTRY_MEDIA_READY,
     fill_key: ENTRY_MEDIA_FILL_KEY,
     defs: entry_media_defs(),
-    compat_triggers: [("entry_media_put", ENTRY_MEDIA_PUT_PRE_19065), ("entry_media_set", ENTRY_MEDIA_SET_PRE_19065)],
+    compat_triggers: [("entry_media_put", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT), ("entry_media_set", ENTRY_MEDIA_SET_PRE_19065, ENTRY_MEDIA_SET)],
     pred: ENTRY_MEDIA_PRED,
     insert_cols: "(station, thread, n, media)",
     select_cols: "station, thread, n, " + ENTRY_MEDIA_FILL_MEDIA,

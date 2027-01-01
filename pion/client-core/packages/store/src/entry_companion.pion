@@ -17,9 +17,9 @@ struct EntryCompanionSpec {
   ready_key : String
   fill_key : String
   defs : Array[(String, String)]
-  /// Explicit `(trigger_name, legacy_sqlite_master_sql)` pairs proven to be a safe superset of the current
-  /// triggers. Any trigger SQL matching neither the current definition nor an entry here forces a full rebuild.
-  compat_triggers : Array[(String, String)]
+  /// Explicit `(trigger_name, legacy_sqlite_master_sql, expected_new_sql)` triples proven to be a safe superset
+  /// ONLY when upgrading from `legacy_sqlite_master_sql` to `expected_new_sql`. Any other source or target forces rebuild.
+  compat_triggers : Array[(String, String, String)]
   pred : String
   insert_cols : String
   select_cols : String
@@ -29,9 +29,9 @@ struct EntryCompanionSpec {
   legacy : EntryLegacyIndex
 }
 
-fn entry_companion_trigger_compat(spec : EntryCompanionSpec, name : String, actual : String) -> Bool {
-  for pair in spec.compat_triggers {
-    if pair.0 == name && actual == pair.1 { return true }
+fn entry_companion_trigger_compat(spec : EntryCompanionSpec, name : String, actual : String, expected_new : String) -> Bool {
+  for triple in spec.compat_triggers {
+    if triple.0 == name && actual == triple.1 && expected_new == triple.2 { return true }
   }
   false
 }
@@ -55,9 +55,10 @@ fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[Str
         needs_rebuild = true
       }
       Some(actual) => {
-        if actual != pair.1.replace(" IF NOT EXISTS", "") {
+        let expected_new = pair.1.replace(" IF NOT EXISTS", "")
+        if actual != expected_new {
           changed.push(pair)
-          if pair.0 == spec.table || !entry_companion_trigger_compat(spec, pair.0, actual) {
+          if pair.0 == spec.table || !entry_companion_trigger_compat(spec, pair.0, actual, expected_new) {
             needs_rebuild = true
           }
         }
@@ -236,4 +237,13 @@ fn maint_entry_companion(db : sql::Sql, b : Option[sql::Budget], spec : EntryCom
     _ => ()
   }
   step
+}
+
+test "entry_companion_trigger_compat requires exact legacy source and exact target definition" {
+  let spec = entry_media_spec()
+  assert(entry_companion_trigger_compat(spec, "entry_media_put", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT))
+  assert(entry_companion_trigger_compat(spec, "entry_media_set", ENTRY_MEDIA_SET_PRE_19065, ENTRY_MEDIA_SET))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_put", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT + " "))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_put", ENTRY_MEDIA_PUT_PRE_19065.replace(".png", ".heic"), ENTRY_MEDIA_PUT))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_set", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT))
 }

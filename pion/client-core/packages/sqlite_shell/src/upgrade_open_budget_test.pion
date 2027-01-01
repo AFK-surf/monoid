@@ -167,7 +167,12 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-open"), "cold upgrade open").db
   let open_us = clock_monotonic_us() - t0
   let open_ms = open_us / 1000L
+  uob_test_count_stmts()
   let open_sql_count = s_open.ran.length()
+  let mut open_top_stmts = 0
+  for i in 0..<s_open.ran.length() {
+    open_top_stmts += uob_count_stmts(s_open.ran[i])
+  }
   let open_changes = uob_int(db, "SELECT total_changes()")
   let wal_open_bytes = uob_file_bytes(wal_path) - wal_before
   let freelist_after_open = uob_int(db, "PRAGMA freelist_count")
@@ -202,8 +207,14 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   oru_check_all_objects(db, "budget gate open")
   // Deterministic page-churn gate: old synchronous DROP freed ~1,498 pages (5.85 MB); park-and-rename frees ~0-12 pages.
   uob_must(freelist_after_open < 100, "freelist after open stayed bounded: " + freelist_after_open.to_string())
-  // Deterministic SQL-count gate avoids shared-runner wall-clock flake (open_ms is logged for tracking).
-  uob_must(open_sql_count <= 32, "cold upgrade open ran too many statements: " + open_sql_count.to_string())
+  // Deterministic SQL-call and real top-level statement gates avoid shared-runner wall-clock flake.
+  uob_must(open_sql_count <= 32, "cold upgrade open ran too many sql.exec calls: " + open_sql_count.to_string())
+  // Exact irreducible cold-upgrade SQL budget (16 exec/query calls, 44 top-level statements):
+  // 1 PRAGMA user_version + 1 SCHEMA_OBJECTS_SQL + 6 entry_media trigger compat tx
+  // + 31 park tx (BEGIN/COMMIT + 29 statements: 9 DROP TRIGGER, 3 ALTER RENAME,
+  //   3 CREATE TABLE, 4 CREATE INDEX, 1 DROP TRIGGER inside sql_ensure_chat_opened_named_idx,
+  //   9 CREATE TRIGGER for named/edge/moved) + 5 post-park probes.
+  uob_must(open_top_stmts <= 44, "cold upgrade open ran too many top-level SQL statements: " + open_top_stmts.to_string())
 
   // Incremental background drain via maint_opened_layout uses range-prefix deletes and obeys per-step caps.
   let drain_from = s_open.ran.length()
@@ -282,5 +293,128 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   db2.close()
   s_two.dispose()
   clb_rm_wal(dir, path)
-  uob_log("UPGRADE_OPEN_BUDGET open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_changes=" + open_changes.to_string() + " wal_open_kb=" + (wal_open_bytes / 1024L).to_string() + " open2_ms=" + open2_ms.to_string() + " freelist_open=" + freelist_after_open.to_string() + " drain_steps=" + steps.to_string() + " drain_ms=" + drain_ms.to_string() + " max_step_ms=" + (max_step_us / 1000L).to_string() + " max_delta=" + max_named_delta.to_string() + "/" + max_pack_delta.to_string() + "/" + max_edge_delta.to_string() + " freelist_drain=" + freelist_after_drain.to_string())
+  uob_log("UPGRADE_OPEN_BUDGET open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_top_stmts=" + open_top_stmts.to_string() + " open_changes=" + open_changes.to_string() + " wal_open_kb=" + (wal_open_bytes / 1024L).to_string() + " open2_ms=" + open2_ms.to_string() + " freelist_open=" + freelist_after_open.to_string() + " drain_steps=" + steps.to_string() + " drain_ms=" + drain_ms.to_string() + " max_step_ms=" + (max_step_us / 1000L).to_string() + " max_delta=" + max_named_delta.to_string() + "/" + max_pack_delta.to_string() + "/" + max_edge_delta.to_string() + " freelist_drain=" + freelist_after_drain.to_string())
+}
+
+fn uob_ascii_upper(s : String) -> String {
+  let out = Bytes::new(s.length())
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
+    out[i] = (if b >= 97 && b <= 122 { b - 32 } else { b }).to_byte()
+  }
+  out.to_string()
+}
+
+fn uob_is_ident_char(u : Int) -> Bool {
+  (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+}
+
+/// Counts top-level SQL statements in a potentially multi-statement SQLite script.
+/// Handles `'...'` (`''`), `"..."` (`""`), `` `...` `` (`` `` ``), `--` line comments, `/* ... */` block comments,
+/// and `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... [CASE ... END] ... END;` nesting.
+fn uob_count_stmts(sql : String) -> Int {
+  let n = sql.length()
+  let mut i = 0
+  let mut count = 0
+  let mut has_token = false
+  let mut is_create = false
+  let mut in_trigger = false
+  let mut trigger_body = false
+  let mut case_depth = 0
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      i += 1
+      continue
+    }
+    // Line comment: -- ... \n
+    if c == 45 && i + 1 < n && sql.code_unit_at(i + 1) == 45 {
+      i += 2
+      while i < n && sql.code_unit_at(i) != 10 { i += 1 }
+      continue
+    }
+    // Block comment: /* ... */
+    if c == 47 && i + 1 < n && sql.code_unit_at(i + 1) == 42 {
+      i += 2
+      while i + 1 < n && !(sql.code_unit_at(i) == 42 && sql.code_unit_at(i + 1) == 47) { i += 1 }
+      i = if i + 1 < n { i + 2 } else { n }
+      continue
+    }
+    // Quoted literal or identifier: '...', "...", `...`
+    if c == 39 || c == 34 || c == 96 {
+      has_token = true
+      let q = c
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == q {
+          if i + 1 < n && sql.code_unit_at(i + 1) == q {
+            i += 2
+          } else {
+            i += 1
+            break
+          }
+        } else {
+          i += 1
+        }
+      }
+      continue
+    }
+    // Semicolon
+    if c == 59 {
+      if !trigger_body {
+        if has_token { count += 1 }
+        has_token = false
+        is_create = false
+        in_trigger = false
+        case_depth = 0
+      }
+      i += 1
+      continue
+    }
+    if uob_is_ident_char(c) {
+      let start = i
+      while i < n && uob_is_ident_char(sql.code_unit_at(i)) { i += 1 }
+      let w = uob_ascii_upper(sql.slice(start, i))
+      if !has_token {
+        has_token = true
+        if w == "CREATE" { is_create = true }
+      } else if is_create && !in_trigger && w == "TRIGGER" {
+        in_trigger = true
+      } else if in_trigger && !trigger_body && w == "BEGIN" {
+        trigger_body = true
+        case_depth = 0
+      } else if trigger_body {
+        if w == "CASE" {
+          case_depth += 1
+        } else if w == "END" {
+          if case_depth > 0 {
+            case_depth -= 1
+          } else {
+            trigger_body = false
+            in_trigger = false
+            is_create = false
+          }
+        }
+      }
+      continue
+    }
+    has_token = true
+    i += 1
+  }
+  if has_token { count += 1 }
+  count
+}
+
+fn uob_test_count_stmts() -> Unit {
+  uob_must(uob_count_stmts("") == 0, "empty script")
+  uob_must(uob_count_stmts("  -- hi;\n/* a;b */ ; ; ") == 0, "comments and empty semis")
+  uob_must(uob_count_stmts("SELECT 1; SELECT 'a;b''c'; SELECT 2") == 3, "multi stmt with quoted semi")
+  uob_must(
+    uob_count_stmts("CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM y WHERE z = ';'; INSERT INTO y SELECT CASE WHEN 1=1 THEN 1 ELSE 2 END; END; SELECT 9;") == 2,
+    "trigger with nested CASE END and trailing stmt",
+  )
+  uob_must(
+    uob_count_stmts("CREATE TEMP TRIGGER t2 BEFORE UPDATE ON x BEGIN UPDATE y SET a = \"p;q\"; END") == 1,
+    "temp trigger without trailing semi",
+  )
 }

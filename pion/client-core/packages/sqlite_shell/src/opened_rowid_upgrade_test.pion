@@ -548,17 +548,25 @@ test "opened_rowid_upgrade R2: corrupt error mentioning busy propagates; quota/r
   oru_seed_state(seed)
   seed.close()
 
-  // SQLITE_CORRUPT containing "busy" MUST propagate (never swallowed as transient).
-  let corrupt_sh = oru_fault_shell(s, "RENAME TO chat_opened_named_was", "SQLITE_CORRUPT: malformed database schema (busy_log)", false)
-  match store::open_account_db(corrupt_sh, name) {
-    sql::SqlResult::Ok(_) => panic("opened_rowid_upgrade: corrupt error mentioning busy was swallowed")
-    sql::SqlResult::Err(e) => oru_must(e.message.contains("SQLITE_CORRUPT"), "expected corrupt error, got: " + e.message)
+  // Corrupt errors (even mentioning busy/quota) and unrelated bare "quota" substrings MUST propagate.
+  for bad_msg in [
+    "SQLITE_CORRUPT: malformed database schema (busy_log)",
+    "SQLITE_CORRUPT: malformed database schema (quota_log)",
+    "SQLITE_ERROR: missing column quota_used",
+  ] {
+    let bad_sh = oru_fault_shell(s, "RENAME TO chat_opened_named_was", bad_msg, false)
+    match store::open_account_db(bad_sh, name) {
+      sql::SqlResult::Ok(_) => panic("opened_rowid_upgrade: fatal error swallowed: " + bad_msg)
+      sql::SqlResult::Err(e) => oru_must(e.message.contains(bad_msg), "unexpected error: " + e.message)
+    }
   }
 
-  // QuotaExceededError, database is locked, and attempt to write a readonly database degrade safely.
+  // Exact transient errors (quota exceeded, locked variants, readonly) degrade safely.
   for msg in [
     "QuotaExceededError: disk quota exceeded",
     "database is locked",
+    "database table is locked",
+    "database schema is locked",
     "attempt to write a readonly database",
   ] {
     let sh = oru_fault_shell(s, "RENAME TO chat_opened_named_was", msg, false)
@@ -619,5 +627,148 @@ test "opened_rowid_upgrade R2: mid-transaction real SQLite fault rolls back rena
   oru_must(oru_int(ro, "SELECT count(*) FROM chat_opened_pack") == 1, "pack row restored")
   oru_must(oru_int(ro, "SELECT count(*) FROM chat_opened_edge") == 1, "edge row restored")
   ro.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R3: orphan chat_opened_pack_edge_* triggers are dropped when chat_opened_edge is missing" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-orphan-edge-trigs"
+  s.seed_empty_account(name)
+  let seed = oru_ok(store::open_account_db(s.sh, name), "seed").db
+  oru_seed_state(seed)
+  // Simulate deferred pack upgrade with missing chat_opened_edge but leftover edge triggers.
+  oru_ok(seed.exec(
+    "DROP TABLE chat_opened_edge;" +
+    "CREATE TABLE chat_opened_pack_was (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID;"
+  ), "drop edge and add pack_was")
+  oru_must(oru_has_obj(seed, "trigger", "chat_opened_pack_edge_del"), "orphan del trigger present")
+  oru_must(oru_has_obj(seed, "trigger", "chat_opened_pack_edge_ins"), "orphan ins trigger present")
+  oru_must(oru_has_obj(seed, "trigger", "chat_opened_pack_edge_upd"), "orphan upd trigger present")
+  seed.close()
+
+  let db = oru_ok(store::open_account_db(s.sh, name), "reopen with orphan triggers").db
+  oru_must(!oru_has_obj(db, "trigger", "chat_opened_pack_edge_del"), "orphan del trigger dropped")
+  oru_must(!oru_has_obj(db, "trigger", "chat_opened_pack_edge_ins"), "orphan ins trigger dropped")
+  oru_must(!oru_has_obj(db, "trigger", "chat_opened_pack_edge_upd"), "orphan upd trigger dropped")
+  // Writes to chat and chat_opened_named must not fail on missing chat_opened_edge.
+  oru_ok(db.exec(
+    "INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/s1', 'c-orphan', 0, 1, '{}');" +
+    "UPDATE chat SET ord = 2 WHERE station = 'ws/s1' AND id = 'c-orphan';" +
+    "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('ws/s1', 'r-orphan', 1, 0, 'c-orphan', 't', 1, 0, 1, '{}');" +
+    "DELETE FROM chat WHERE station = 'ws/s1' AND id = 'c-orphan';"
+  ), "chat and chat_opened_named writes succeed")
+  db.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R3: partial downgrade after drain picks free index names without losing live indexes" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-partial-downgrade"
+  s.seed_empty_account(name)
+  let seed = oru_ok(store::open_account_db(s.sh, name), "seed").db
+  oru_downgrade_table(seed, false, true, true)
+  oru_seed_state(seed)
+  seed.close()
+
+  // First upgrade + full drain (live tables now hold _v2 indexes).
+  let db1 = oru_ok(store::open_account_db(s.sh, name), "upgrade 1").db
+  let _ = oru_drain_all(db1, 64)
+  db1.close()
+
+  // Downgrade ONLY chat_opened_pack back to legacy WITHOUT ROWID (keeping chat_opened_pack_at_v2 attached to it).
+  let prep = oru_ok(store::open_account_db(s.sh, name), "prep partial downgrade").db
+  oru_ok(prep.exec(
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_ins;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_upd;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_del;" +
+    "DROP TABLE chat_opened_pack;" +
+    "CREATE TABLE chat_opened_pack (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL, moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL, targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID;" +
+    "CREATE INDEX chat_opened_pack_at_v2 ON chat_opened_pack (updated_at);" +
+    "INSERT INTO chat_opened_pack VALUES ('ws/s0', 'p-pd', 'zh', 'monoid', 0, 's', '[]', '[]', '[]', '[]', '[]', 1);"
+  ), "downgrade pack only")
+  prep.close()
+
+  let db2 = oru_ok(store::open_account_db(s.sh, name), "upgrade 2 partial").db
+  oru_must(!store::sql_has_without_rowid(oru_ddl(db2, "chat_opened_pack")), "live pack is rowid")
+  oru_must(oru_has_obj(db2, "table", "chat_opened_pack_was"), "pack_was parked")
+  oru_must(db2.tasks_later.contains("opened.layout"), "opened.layout queued")
+  let _ = oru_drain_all(db2, 64)
+  oru_must(!oru_has_obj(db2, "table", "chat_opened_pack_was"), "pack_was drained")
+  // Live chat_opened_pack MUST still have its updated_at index after pack_was is dropped.
+  oru_must(oru_int(db2, "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='chat_opened_pack' AND sql IS NOT NULL") >= 1, "live pack kept its index")
+  oru_must(oru_int(db2, "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='chat_opened_edge' AND sql IS NOT NULL") >= 2, "live edge kept its indexes")
+  db2.close()
+
+  let db3 = oru_ok(store::open_account_db(s.sh, name), "steady reopen").db
+  oru_must(!db3.tasks_later.contains("opened.layout"), "no layout task queued on steady reopen")
+  oru_must(db3.verified_tables.contains(store::CHAT_OPENED_PACK), "pack verified")
+  db3.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R3: missing trigger on live rowid table with *_was present defers with zero sync DELETE" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-defer-no-delete"
+  s.seed_empty_account(name)
+  let seed = oru_ok(store::open_account_db(s.sh, name), "seed").db
+  oru_seed_state(seed)
+  oru_ok(seed.exec(
+    "DROP TRIGGER chat_opened_named_drop_ins;" +
+    "CREATE TABLE chat_opened_pack_was (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID;"
+  ), "drop trigger and add pack_was")
+  seed.close()
+
+  let from = s.ran.length()
+  let db = oru_ok(store::open_account_db(s.sh, name), "reopen deferred").db
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    oru_must(!q.contains("DELETE FROM chat_opened_named"), "sync DELETE on chat_opened_named forbidden: " + q)
+    oru_must(!q.contains("DELETE FROM chat_opened_pack"), "sync DELETE on chat_opened_pack forbidden: " + q)
+  }
+  oru_must(db.tasks_later.contains("opened.layout"), "opened.layout queued")
+  oru_must(!db.verified_tables.contains(store::CHAT_OPENED_NAMED), "named unverified until drained")
+  oru_must(oru_int(db, "SELECT count(*) FROM chat_opened_named") == 1, "named row preserved")
+  db.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R3: 2-step hex drain handles 1000 invalid UTF-8 keys strictly <= 64 per step" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-utf8-drain"
+  s.seed_empty_account(name)
+  let db = oru_ok(store::open_account_db(s.sh, name), "open").db
+  oru_ok(db.exec(
+    "CREATE TABLE chat_opened_named_was (station TEXT NOT NULL, req_id TEXT NOT NULL, PRIMARY KEY (station, req_id)) WITHOUT ROWID;" +
+    "BEGIN;" +
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 500) " +
+    "INSERT INTO chat_opened_named_was SELECT CAST(X'80' AS TEXT) || printf('%04d', i), 'r' FROM r;" +
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 500) " +
+    "INSERT INTO chat_opened_named_was SELECT CAST(X'FF' AS TEXT) || printf('%04d', i), 'r' FROM r;" +
+    "COMMIT;"
+  ), "seed 1000 invalid UTF-8 keys")
+  oru_must(oru_int(db, "SELECT count(*) FROM chat_opened_named_was") == 1000, "1000 rows seeded")
+  let mut steps = 0
+  while steps < 40 {
+    steps += 1
+    let before = if oru_has_obj(db, "table", "chat_opened_named_was") { oru_int(db, "SELECT count(*) FROM chat_opened_named_was") } else { -1 }
+    if before < 0 { break }
+    let more = match store::maint_opened_layout(db, None, 64) {
+      store::MaintStepped::More(m) => m
+      store::MaintStepped::Failed(msg) => panic("utf8 drain failed: " + msg)
+      store::MaintStepped::Out => panic("utf8 drain out")
+      store::MaintStepped::Refused(msg) => panic("utf8 drain refused: " + msg)
+    }
+    let after = if oru_has_obj(db, "table", "chat_opened_named_was") { oru_int(db, "SELECT count(*) FROM chat_opened_named_was") } else { -1 }
+    let delta = if after < 0 { before } else { before - after }
+    oru_must(delta > 0 && delta <= 64, "invalid UTF-8 step delta out of bounds: " + delta.to_string())
+    if after < 0 { oru_must(before < 64, "dropped with >= 64 rows: " + before.to_string()) }
+    if !more { break }
+  }
+  oru_must(!oru_has_obj(db, "table", "chat_opened_named_was"), "named_was dropped")
+  oru_must(steps == 16, "expected exactly 16 steps for 1000 rows at limit=64, got " + steps.to_string())
+  db.close()
   s.dispose()
 }
