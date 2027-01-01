@@ -1,0 +1,175 @@
+// Real-SQLite regression tests for deduplicated queries in `chat_list` and `chat_held`.
+
+import "effect"
+import "sql"
+import "store"
+
+fn csd_sql_ok[T](r : sql::SqlResult[T], label : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("chat_sql_dedup: " + label + ": " + e.message)
+  }
+}
+
+fn csd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_sql_dedup: " + msg)
+  }
+}
+
+fn csd_ran_contains(sh : SqliteShell, from : Int, needle : String) -> Bool {
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+test "chat_listed_at_parts and chat_woken_snooze_state cover thread, session, id fallback, and session-without-ts" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("csd-list")
+  let db = csd_sql_ok(store::open_account_db(sh.sh, "csd-list"), "open").db
+
+  // Plain unmarked chat by thread: timestamp returned, JSON omitted.
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,session,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','t-plain','s-plain',10,0,1.0,0,NULL,0,'{\"id\":\"t-plain\",\"lastActiveAt\":1234,\"last\":{\"seq\":10}}')",
+  ), "insert t-plain")
+  // Marked chat with boolean lastActiveAt: json_type excludes boolean (must be None, not 1), JSON kept for card.
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,session,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','t-bool','s-bool',11,0,1.0,1,NULL,0,'{\"id\":\"t-bool\",\"lastActiveAt\":true,\"card\":{\"k\":1},\"last\":{\"seq\":11}}')",
+  ), "insert t-bool")
+  // Session without timestamp MUST win over an active chat whose id matches the same name and has a timestamp.
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,session,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','sess-no-ts','shared',20,0,2.0,0,'warn',0,'{\"id\":\"sess-no-ts\",\"session\":\"shared\",\"last\":{\"seq\":22}}')",
+  ), "insert sess-no-ts")
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,session,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','shared','other-sess',21,0,1.0,0,NULL,0,'{\"id\":\"shared\",\"session\":\"other-sess\",\"lastActiveAt\":9999,\"last\":{\"seq\":99}}')",
+  ), "insert id-collision")
+  // Active row reachable only by id fallback.
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,session,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','id-only','sess-other',30,0,1.0,0,NULL,1,'{\"id\":\"id-only\",\"lastActiveAt\":3000,\"last\":{\"seq\":33}}')",
+  ), "insert id-only")
+  // Archived row must never match any of the 3 paths.
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,session,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','arch-id','arch-sess',77,1,1.0,1,'warn',1,'{\"id\":\"arch-id\",\"lastActiveAt\":5555,\"last\":{\"seq\":55}}')",
+  ), "insert arch")
+
+  // 1. Thread path (plain unmarked + boolean lastActiveAt)
+  let r0 = sh.ran.length()
+  let plain = store::chat_listed_at_parts(db, "ws/a", "ignored", Some(10))
+  csd_must(csd_ran_contains(sh, r0, "INDEXED BY chat_thread"), "thread path uses chat_thread index")
+  csd_must(match plain { Some((Some(ts), None)) => ts == 1234L; _ => false }, "t-plain returns ts with None json")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "ignored", Some(10)) == Some((false, Some(10L))), "t-plain snooze state")
+
+  let b = store::chat_listed_at_parts(db, "ws/a", "ignored", Some(11))
+  csd_must(match b { Some((None, Some(j))) => j.contains("\"card\""); _ => false }, "boolean lastActiveAt excluded, card keeps json")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "ignored", Some(11)) == Some((true, Some(11L))), "t-bool snooze state")
+
+  // 2. Session-without-timestamp wins over id collision
+  let r1 = sh.ran.length()
+  let shared = store::chat_listed_at_parts(db, "ws/a", "shared", None)
+  csd_must(csd_ran_contains(sh, r1, "WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"), "session path sql")
+  csd_must(!csd_ran_contains(sh, r1, "WHERE station = ? AND archived = ? AND id = ?"), "session hit skips id fallback")
+  csd_must(match shared { Some((None, Some(j))) => j.contains("sess-no-ts"); _ => false }, "session without timestamp wins over id with 9999")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "shared", None) == Some((true, Some(22L))), "session snooze wins over id")
+
+  // 3. Id fallback path
+  let r2 = sh.ran.length()
+  let id_hit = store::chat_listed_at_parts(db, "ws/a", "id-only", None)
+  csd_must(csd_ran_contains(sh, r2, "WHERE station = ? AND session = ? AND archived = 0"), "id fallback tries session first")
+  csd_must(csd_ran_contains(sh, r2, "WHERE station = ? AND archived = ? AND id = ?"), "id fallback runs id query")
+  csd_must(match id_hit { Some((Some(ts), Some(j))) => ts == 3000L && j.contains("id-only"); _ => false }, "id fallback returns row")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "id-only", None) == Some((true, Some(33L))), "id fallback snooze state")
+
+  // 4. Archived row excluded on thread, session, and id paths
+  csd_must(store::chat_listed_at_parts(db, "ws/a", "ignored", Some(77)) is None, "archived excluded by thread")
+  csd_must(store::chat_listed_at_parts(db, "ws/a", "arch-sess", None) is None, "archived excluded by session")
+  csd_must(store::chat_listed_at_parts(db, "ws/a", "arch-id", None) is None, "archived excluded by id")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "ignored", Some(77)) is None, "archived snooze excluded by thread")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "arch-sess", None) is None, "archived snooze excluded by session")
+  csd_must(store::chat_woken_snooze_state(db, "ws/a", "arch-id", None) is None, "archived snooze excluded by id")
+
+  db.close()
+  sh.dispose()
+}
+
+test "people_outline matches with and without entry_person index, and agy_entries_in_thread matches with and without entry_person_row" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("csd-held")
+  let db = csd_sql_ok(store::open_account_db(sh.sh, "csd-held"), "open").db
+
+  let agy_name = "pasted-text-a9f10000-2222-4333-8444-555555555555.txt"
+  csd_sql_ok(db.exec(
+    "INSERT INTO entry(station,thread,n,json) VALUES " +
+    "('ws/a',5,1,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":100,\"author\":\"lin\",\"text\":\"\",\"attachments\":[{\"name\":\"" + agy_name + "\"}]}')," +
+    "('ws/a',5,2,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":200,\"author\":\"bot\",\"fromBot\":true,\"text\":\"\",\"attachments\":[{\"name\":\"" + agy_name + "\"}]}')," +
+    "('ws/a',5,3,'{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":300,\"author\":\"ag\",\"text\":\"\",\"attachments\":[{\"name\":\"" + agy_name + "\"}]}')," +
+    "('ws/a',5,4,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":400,\"author\":\"ann\",\"text\":\"\",\"agyText\":\"done\",\"attachments\":[{\"name\":\"" + agy_name + "\"}]}')," +
+    "('ws/a',5,5,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":500.5,\"author\":\"bo\",\"text\":\"hi\",\"attachments\":[{\"name\":\"" + agy_name + "\"}]}')," +
+    "('ws/a',5,6,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":600,\"author\":\"cy\",\"text\":\"\"}')",
+  ), "insert entries")
+
+  // agy_entries_in_thread with entry_person_row ready
+  let a0 = sh.ran.length()
+  let agy_ready = csd_sql_ok(store::agy_entries_in_thread(db, "ws/a", 5), "agy ready")
+  csd_must(csd_ran_contains(sh, a0, "FROM entry_person_row p JOIN entry e"), "agy ready uses entry_person_row")
+  csd_must(agy_ready.length() == 2 && agy_ready[0].0 == 1 && agy_ready[1].0 == 2, "agy ready rows: " + agy_ready.length().to_string())
+
+  // agy_entries_in_thread without entry_person_row ready (fallback predicate)
+  db.verified_tables.remove(store::ENTRY_PERSON_READY)
+  let a1 = sh.ran.length()
+  let agy_fb = csd_sql_ok(store::agy_entries_in_thread(db, "ws/a", 5), "agy fallback")
+  csd_must(csd_ran_contains(sh, a1, "FROM entry e WHERE e.station = ?"), "agy fallback scans entry")
+  csd_must(agy_fb == agy_ready, "agy fallback matches ready path")
+
+  // people_outline with entry_person index present
+  let p0 = sh.ran.length()
+  let po_idx = csd_sql_ok(store::people_outline(db, "ws/a", 5, 10), "people_outline indexed")
+  csd_must(csd_ran_contains(sh, p0, "INDEXED BY entry_person"), "people_outline uses entry_person index")
+  csd_must(po_idx.length() == 4, "people_outline indexed count: " + po_idx.length().to_string())
+  csd_must(po_idx[0] == (1, Some(100.0), "lin") && po_idx[1] == (4, Some(400.0), "ann") && po_idx[2] == (5, None, "bo") && po_idx[3] == (6, Some(600.0), "cy"), "people_outline indexed rows")
+
+  // people_outline after DROP INDEX entry_person (no such index fallback)
+  csd_sql_ok(db.exec("DROP INDEX entry_person"), "drop entry_person")
+  let p1 = sh.ran.length()
+  let po_fb = csd_sql_ok(store::people_outline(db, "ws/a", 5, 10), "people_outline fallback")
+  csd_must(csd_ran_contains(sh, p1, "FROM entry WHERE station = ?1"), "people_outline fallback drops INDEXED BY")
+  csd_must(po_fb == po_idx, "people_outline fallback matches indexed path")
+
+  db.close()
+  sh.dispose()
+}
+
+test "chat_listed_at_parts and chat_woken_snooze_state do not fall back to id on session query error" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = csd_sql_ok(sql::Sql::open(sh.sh, "csd-list-err"), "open")
+  csd_sql_ok(db.exec(
+    "CREATE TABLE chat (station TEXT, id TEXT, thread INTEGER, archived INTEGER, ord REAL, unread INTEGER, tone TEXT, asks INTEGER, json TEXT)",
+  ), "create chat without session")
+  csd_sql_ok(db.exec(
+    "INSERT INTO chat(station,id,thread,archived,ord,unread,tone,asks,json) VALUES " +
+    "('ws/a','hit',10,0,1.0,1,'warn',1,'{\"id\":\"hit\",\"lastActiveAt\":1234,\"last\":{\"seq\":42}}')",
+  ), "insert hit")
+
+  let r0 = sh.ran.length()
+  let listed = store::chat_listed_at_parts(db, "ws/a", "hit", None)
+  csd_must(listed is None, "listed returns None on session SQL error")
+  csd_must(sh.ran.length() - r0 == 1, "listed executes exactly 1 SQL on error, got " + (sh.ran.length() - r0).to_string())
+  csd_must(!csd_ran_contains(sh, r0, "WHERE station = ? AND archived = ? AND id = ?"), "listed must not fall back to id on error")
+
+  let r1 = sh.ran.length()
+  let snooze = store::chat_woken_snooze_state(db, "ws/a", "hit", None)
+  csd_must(snooze is None, "snooze returns None on session SQL error")
+  csd_must(sh.ran.length() - r1 == 1, "snooze executes exactly 1 SQL on error, got " + (sh.ran.length() - r1).to_string())
+  csd_must(!csd_ran_contains(sh, r1, "WHERE station = ? AND archived = ? AND id = ?"), "snooze must not fall back to id on error")
+
+  db.close()
+  sh.dispose()
+}
