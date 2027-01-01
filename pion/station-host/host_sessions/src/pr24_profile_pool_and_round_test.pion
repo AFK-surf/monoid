@@ -1,0 +1,323 @@
+// Deterministic zero-sleep tests for PR-24:
+// 1. Background `profile_pool` isolation from interactive `waits` (4x64 each).
+// 2. `ProfileDoor::round()` O(1) `profile_status` SQL count + semantic parity
+//    (paused states, pending `status_writes` overlay, `auth_revoked`,
+//    `account_unconfirmed`, multi-copy same-account rotation order).
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn pr24_drain_jobs(pool : WaitPool) -> Array[ProfileJob] {
+  let out : Array[ProfileJob] = []
+  for _ in 0..<128 {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::Profile(pj))) => out.push(pj)
+      _ => break
+    }
+  }
+  out
+}
+
+fn pr24_quota_ids(jobs : Array[ProfileJob]) -> Array[String] {
+  let ids : Array[String] = []
+  for pj in jobs {
+    match pj.work {
+      QuotaAny(id, _, _, _) => ids.push(id)
+      _ => ()
+    }
+  }
+  ids
+}
+
+fn pr24_has_id(ids : Array[String], target : String) -> Bool {
+  for id in ids {
+    if id == target { return true }
+  }
+  false
+}
+
+fn pr24_new_door(dir : String, pool : WaitPool) -> ProfileDoor {
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  ProfileDoor::{
+    data: dir,
+    stop: host_runtime::CancelToken::new(),
+    box: box,
+    pool: pool,
+    share: None,
+    logins: open_profile_logins(dir),
+    machine: open_logins(dir),
+    tokens: TokenQuotas::new(),
+    login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(),
+    pending_overviews: PendingOverviews::new(),
+    next: 0L,
+    next_round: 0L,
+    next_kimi_renew: 0L,
+    kimi_scan_in_flight: false,
+    kimi_backoff: Map::new(),
+  }
+}
+
+fn pr24_seed_row(
+  db : sql_db::Db,
+  id : String,
+  check_json : String,
+  quota_json : String,
+  checked_at : Int64,
+) -> Unit {
+  let sql = "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES(?1, ?2, ?3, ?4, ?3)"
+  let params = [
+    base_codec::json_str(id),
+    base_codec::json_str(check_json),
+    sql_db::int64_to_json(checked_at),
+    base_codec::json_str(quota_json),
+  ]
+  debug_assert(db.run_profile_status_profile(sql, params, id).is_ok(), "seed profile_status " + id)
+}
+
+fn pr24_make_prof(id : String, runtime : String, kind : String, provider : String) -> base_codec::Json {
+  let access_fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
+  if provider != "" {
+    access_fields.push(("provider", base_codec::json_str(provider)))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("enabled", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj(access_fields)),
+  ])
+}
+
+fn pr24_ok_check(account : String, at : Int64) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("account", base_codec::json_str(account)),
+    ("models", base_codec::json_arr([base_codec::json_str("m1")])),
+    ("checkedAt", sql_db::int64_to_json(at)),
+  ]))
+}
+
+fn pr24_ok_quota(at : Int64) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(at)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("5h")),
+        ("label", base_codec::json_str("5h")),
+        ("usedPercent", base_codec::json_int(10)),
+        ("resetsAt", sql_db::int64_to_json(at + 3600000L)),
+      ]),
+    ])),
+  ]))
+}
+
+fn pr24_build_profiles_cfg() -> base_codec::Json {
+  let ps : Array[base_codec::Json] = [
+    pr24_make_prof("agy-ok-1", "agy", "subscription", ""),
+    pr24_make_prof("agy-ok-2", "agy", "subscription", ""),
+    pr24_make_prof("agy-paused-login", "agy", "subscription", ""),
+    pr24_make_prof("agy-paused-blocked", "agy", "subscription", ""),
+    pr24_make_prof("claude-ok-1", "claude", "subscription", ""),
+    pr24_make_prof("claude-ok-2", "claude", "subscription", ""),
+    pr24_make_prof("claude-revoked", "claude", "subscription", ""),
+    pr24_make_prof("claude-pending-paused", "claude", "subscription", ""),
+    pr24_make_prof("claude-pending-fresh", "claude", "subscription", ""),
+    pr24_make_prof("codex-dup-a", "codex", "subscription", ""),
+    pr24_make_prof("codex-dup-b", "codex", "subscription", ""),
+    pr24_make_prof("codex-unconf", "codex", "subscription", ""),
+    pr24_make_prof("codex-pending-ov", "codex", "subscription", ""),
+  ]
+  for i in 0..<12 {
+    let id = "or-ok-" + i.to_string()
+    ps.push(pr24_make_prof(id, "codex", "api-provider", "openrouter"))
+  }
+  base_codec::json_obj([("profiles", base_codec::json_arr(ps))])
+}
+
+fn pr24_seed_round_db(db : sql_db::Db, door : ProfileDoor, now : Int64) -> Unit {
+  let t_old = now - 7200000L
+  // Strictly less than CLAUDE_QUOTA_MIN_MS (1800000L) so claude-ok-1 is deterministically deferred.
+  let t_new = now - 900000L
+  pr24_seed_row(db, "agy-ok-1", pr24_ok_check("agy1@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(db, "agy-ok-2", pr24_ok_check("agy2@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(
+    db,
+    "agy-paused-login",
+    base_codec::json_stringify(base_codec::json_obj([
+      ("state", base_codec::json_str("login")),
+      ("account", base_codec::json_str("agy-login@example.com")),
+      ("checkedAt", sql_db::int64_to_json(t_new)),
+    ])),
+    pr24_ok_quota(t_new),
+    t_new,
+  )
+  pr24_seed_row(
+    db,
+    "agy-paused-blocked",
+    pr24_ok_check("agy-blocked@example.com", t_new),
+    base_codec::json_stringify(base_codec::json_obj([
+      ("state", base_codec::json_str("blocked")),
+      ("checkedAt", sql_db::int64_to_json(t_new)),
+    ])),
+    t_new,
+  )
+  pr24_seed_row(db, "claude-ok-1", pr24_ok_check("cl1@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(db, "claude-ok-2", pr24_ok_check("cl2@example.com", t_new), pr24_ok_quota(t_old), t_old)
+  pr24_seed_row(db, "claude-revoked", pr24_ok_check("cl-rev@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(db, "claude-pending-paused", pr24_ok_check("cl-pend@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(db, "claude-pending-fresh", pr24_ok_check("cl-fresh@example.com", t_old), pr24_ok_quota(t_old), t_old)
+  // Multi-copy same-account rotation: codex-dup-b has an older last_ok_checked_at so it must dispatch before codex-dup-a.
+  pr24_seed_row(db, "codex-dup-a", pr24_ok_check("shared-cx@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(db, "codex-dup-b", pr24_ok_check("shared-cx@example.com", t_old), pr24_ok_quota(t_old), t_old)
+  pr24_seed_row(db, "codex-unconf", pr24_ok_check("stale-unconf@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  pr24_seed_row(db, "codex-pending-ov", pr24_ok_check("stale-ov@example.com", t_old), pr24_ok_quota(t_old), t_old)
+  for i in 0..<12 {
+    let id = "or-ok-" + i.to_string()
+    pr24_seed_row(db, id, pr24_ok_check("or" + i.to_string() + "@example.com", t_new), pr24_ok_quota(t_new), t_new)
+  }
+
+  door.tokens.borrowed.auth_revoked.set("claude-revoked", now)
+  door.tokens.account_unconfirmed.set("codex-unconf", true)
+  door.tokens.status_writes.queue(
+    "claude-pending-paused",
+    Some((base_codec::json_stringify(base_codec::json_obj([
+      ("state", base_codec::json_str("login")),
+      ("account", base_codec::json_str("cl-pend@example.com")),
+      ("checkedAt", sql_db::int64_to_json(now)),
+    ])), Some(now))),
+    None,
+    now,
+  )
+  door.tokens.status_writes.queue(
+    "claude-pending-fresh",
+    None,
+    Some((pr24_ok_quota(now), Some(now))),
+    now,
+  )
+  door.tokens.status_writes.queue(
+    "codex-pending-ov",
+    Some((pr24_ok_check("override@example.com", now), Some(now))),
+    Some((pr24_ok_quota(now), Some(now))),
+    now,
+  )
+}
+
+test "pr24 pool isolation: saturated profile_pool never blocks interactive waits accepting 32+ tasks" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("pr24-pool-iso")
+  let waits = WaitPool::new(4, 64, name="waits")
+  let profile_pool = WaitPool::new(4, 64, name="profiles", forwards=waits.forwards)
+  debug_assert(waits.most == 64 && profile_pool.most == 64, "both pools keep 64-slot queue depth")
+
+  let door = pr24_new_door(dir, profile_pool)
+  // Fill all 64 slots of profile_pool without starting workers (deterministic saturation).
+  let mut filled = 0
+  for i in 0..<64 {
+    let p = pr24_make_prof("p-" + i.to_string(), "codex", "api-provider", "openrouter")
+    debug_assert(door.submit_quota("p-" + i.to_string(), p, None, now_ms=1000L), "profile_pool accepts job " + i.to_string())
+    filled = filled + 1
+  }
+  debug_assert(filled == 64 && profile_pool.held.load() == 64, "profile_pool fully saturated at 64")
+  let overflow = pr24_make_prof("p-overflow", "codex", "api-provider", "openrouter")
+  debug_assert(!door.submit_quota("p-overflow", overflow, None, now_ms=1000L), "65th profile job rejected by profile_pool alone")
+
+  // Interactive waits pool stays completely unaffected and serves 32+ concurrent member tasks.
+  scope(w, fn(s : Scope) -> Unit {
+    waits.start(w, s, None)
+    let replies : Array[Channel[host_http::Reply]] = []
+    for i in 0..<36 {
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      replies.push(ch)
+      debug_assert(
+        waits.submit(Job::JobLogRead("/nonexistent-pr24-" + i.to_string(), 10, "", host_http::Pending::waiting(ch))),
+        "waits accepts interactive task " + i.to_string(),
+      )
+    }
+    for i in 0..<replies.length() {
+      match replies[i].recv() {
+        Some(rep) => debug_assert(rep.status != 503, "interactive reply must not be 503 for task " + i.to_string())
+        None => panic("missing reply for task " + i.to_string())
+      }
+    }
+    waits.stop()
+  })
+  profile_pool.stop()
+  let _ = pr24_drain_jobs(profile_pool)
+  door.box.stop()
+  door.box.release(w)
+}
+
+test "pr24 ProfileDoor::round batches profile_status SQL to O(1) with exact semantic parity" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("pr24-round-sql")
+  let db = events_db(dir)
+  let now = 1700000000000L
+  let cfg = pr24_build_profiles_cfg()
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  let profile_pool = WaitPool::new(4, 64, name="profiles")
+  let door = pr24_new_door(dir, profile_pool)
+  let owner = wt_test_owner(dir)
+  pr24_seed_round_db(db, door, now)
+
+  // Case A: quota_round only (24 enabled profiles) -> at most 1 profile_status SQL query.
+  let mut sql_quota_only = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("profile_status") { sql_quota_only = sql_quota_only + 1 }
+  }))
+  let ran_a = door.round(w, db, owner, now, true, random=fn() { 0.0 })
+  db.set_query_observer(None)
+  debug_assert(ran_a, "quota_round dispatched work")
+  debug_assert(sql_quota_only <= 1, "quota_round profile_status SQL must be O(1) <= 1, got " + sql_quota_only.to_string())
+  let _ = host_shim::write_stderr_line("pr24-measure: quota_round_only profile_status_sql=" + sql_quota_only.to_string())
+
+  let ids_a = pr24_quota_ids(pr24_drain_jobs(profile_pool))
+  let agy_dispatched = (if pr24_has_id(ids_a, "agy-ok-1") { 1 } else { 0 }) + (if pr24_has_id(ids_a, "agy-ok-2") { 1 } else { 0 })
+  debug_assert(agy_dispatched == 1, "staggered agy round dispatches exactly one due healthy profile now, got " + agy_dispatched.to_string())
+  let agy_deferred = (if door.tokens.agy.due.get("agy-ok-1").unwrap_or(0L) > now { 1 } else { 0 }) + (if door.tokens.agy.due.get("agy-ok-2").unwrap_or(0L) > now { 1 } else { 0 })
+  debug_assert(agy_deferred == 1, "other healthy agy profile is staggered past now")
+  debug_assert(!pr24_has_id(ids_a, "agy-paused-login"), "login check pauses agy")
+  debug_assert(!pr24_has_id(ids_a, "agy-paused-blocked"), "blocked quota pauses agy")
+  debug_assert(pr24_has_id(ids_a, "claude-ok-2") && !pr24_has_id(ids_a, "claude-ok-1"), "stale claude-ok-2 dispatched while recent claude-ok-1 deferred")
+  debug_assert(!pr24_has_id(ids_a, "claude-pending-fresh"), "pending status_writes quota.checkedAt defers claude-pending-fresh")
+  debug_assert(!pr24_has_id(ids_a, "claude-revoked"), "auth_revoked pauses claude")
+  debug_assert(!pr24_has_id(ids_a, "claude-pending-paused"), "pending status_writes login pauses claude")
+  debug_assert(pr24_has_id(ids_a, "codex-dup-b") && !pr24_has_id(ids_a, "codex-dup-a"), "older copy codex-dup-b rotates ahead and coalesces codex-dup-a")
+  debug_assert(pr24_has_id(ids_a, "codex-unconf"), "unconfirmed codex still polls")
+  debug_assert(!door.tokens.profile_account_keys.contains("codex-unconf"), "account_unconfirmed must not cache stale DB account")
+  debug_assert(door.tokens.profile_account_keys.get("codex-pending-ov") == Some("override@example.com"), "pending status_writes account overrides stale DB row")
+  debug_assert(pr24_has_id(ids_a, "or-ok-0") && pr24_has_id(ids_a, "or-ok-11"), "all openrouter profiles dispatched")
+  profile_pool.stop()
+  door.box.stop()
+  door.box.release(w)
+  db.close()
+
+  // Case B: models_round + quota_round on a fresh cold DB -> at most 2 profile_status SQL queries.
+  let dir_b = scratch("pr24-round-models-sql")
+  let db_b = events_db(dir_b)
+  debug_assert(station_sys::write_file_atomic(dir_b + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg b")
+  let pool_b = WaitPool::new(4, 64, name="profiles")
+  let door_b = pr24_new_door(dir_b, pool_b)
+  let owner_b = wt_test_owner(dir_b)
+  pr24_seed_round_db(db_b, door_b, now)
+  door_b.tokens.next_models_round = now
+  let mut sql_both = 0
+  db_b.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("profile_status") { sql_both = sql_both + 1 }
+  }))
+  let ran_b = door_b.round(w, db_b, owner_b, now, true, random=fn() { 0.0 })
+  db_b.set_query_observer(None)
+  debug_assert(ran_b, "models+quota round dispatched work")
+  debug_assert(sql_both <= 2, "models+quota round profile_status SQL must be O(1) <= 2, got " + sql_both.to_string())
+  let _ = host_shim::write_stderr_line("pr24-measure: models_and_quota_round profile_status_sql=" + sql_both.to_string())
+  let _ = pr24_drain_jobs(pool_b)
+  pool_b.stop()
+  door_b.box.stop()
+  door_b.box.release(w)
+  db_b.close()
+}
