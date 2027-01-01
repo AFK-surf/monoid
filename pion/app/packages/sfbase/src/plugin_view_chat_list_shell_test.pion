@@ -1107,7 +1107,7 @@ test "p2a-r18: wrapped hyphen/path breaks use UAX #14 and narrow paragraph keeps
     }
     panic("missing hit for " + k)
   }
-  let one_line = ui::style_words(ui::text_style(size=.Body, weight=.Medium, wrap=false))
+  let one_line = ui::style_words(ui::text_style(size=.Ui, weight=.Medium, wrap=false))
   // Hyphen break: should break after a hyphen via text::line_breaks
   let hyph_title = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc"
   let hyph_w = ui::host_words_measure(hyph_title, one_line, -1.0, 1.0).0

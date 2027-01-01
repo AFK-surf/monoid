@@ -3707,12 +3707,12 @@ test "p2a-r6: same-install DATA/locale rebuild keeps scroll with zero flash and 
       panic("lang switch flashed scroll: x=" + get_x().to_string() + " saved=" + v.kept_scroll_x.v.to_string())
     }
   }
-  // Shrink 10 -> 6 lanes: expected max scroll is 6 * 280 - 12 + 32 - 1224 = 476.
+  // Shrink 10 -> 6 lanes: expected max scroll is 6 * 268 + 5 * 16 + 32 - 1224 = 496.
   lanes_n.set(6)
   t.draw()
   t.run_for(ui::move_most_ms)
   let shrunk = get_x()
-  if (shrunk - 476.0).abs() > 2.0 || (v.kept_scroll_x.v - shrunk).abs() > 2.0 {
+  if (shrunk - 496.0).abs() > 2.0 || (v.kept_scroll_x.v - shrunk).abs() > 2.0 {
     panic("10->6 shrink did not clamp cleanly: x=" + shrunk.to_string() + " saved=" + v.kept_scroll_x.v.to_string())
   }
   sfbase::plugin_views_clear()
@@ -3985,8 +3985,9 @@ test "p2a-r7: widening viewport 1280->1440 mid-glide settles and saves clamped l
   t.run_for(2000.0)
   let v = pvw_chat_list()
   let after = get_x()
-  if (after - 1900.0).abs() > 2.0 || (v.kept_scroll_x.v - after).abs() > 1.0 {
-    panic("widening 1280->1440 saved stale overshoot: x=" + after.to_string() + " saved=" + v.kept_scroll_x.v.to_string())
+  let (at, most) = p2a_r8_phys()
+  if (after - 1936.0).abs() > 2.0 || (at - most).abs() > 1.0 || (v.kept_scroll_x.v - after).abs() > 1.0 {
+    panic("widening 1280->1440 saved stale overshoot: x=" + after.to_string() + " at=" + at.to_string() + " most=" + most.to_string() + " saved=" + v.kept_scroll_x.v.to_string())
   }
   sfbase::plugin_views_clear()
 }

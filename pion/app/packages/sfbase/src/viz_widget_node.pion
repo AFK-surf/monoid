@@ -2410,6 +2410,10 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             sf::style_node(col, fn() { ui::style(w=.Full, gap=sf::room_of(gap), align=align) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             for let mut i = 0; i < children.length(); i = i + 1 {
               let child = children[i]
+              // (the bar stands apart by its room: no rule under it)
+              if i > 0 && store.chat_slot is Some(_) && viz_bar_type(child) == "divider" && viz_is_chat_bar_node(store, children[i - 1]) {
+                continue
+              }
               let cpath = path + "/c\{i}"
               if pin_chrome && !viz_node_contains_lanes(child, 0) {
                 viz_pin_box(col, store, fn(pin) {
@@ -2428,6 +2432,10 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let children = viz_admitted_children(viz_children_of(obj))
           if host_search {
             viz_render_filter_bar(parent, store, hears, children, path, depth, chat, in_row, in_card)
+            return
+          }
+          if !host_search && viz_is_chat_bar(store, obj) {
+            viz_render_chat_bar(parent, store, hears, children, path, depth, chat, in_card)
             return
           }
           let last_text = viz_last_text_index(children)
@@ -3210,6 +3218,8 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             sf::style_node(b, fn() { if in_card && is_check { viz_control_row() } else { ui::style(w=.Full) } }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             if is_check {
               sf::check_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, chat, key, (if next { codec::Json::True } else { codec::Json::False })) }, note=fn() { viz_interp(store, note) }, disabled=fn() { disabled }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+            } else if store.chat_ui.popover_inner_w > 0.0 {
+              viz_render_popover_switch(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, chat, key, (if next { codec::Json::True } else { codec::Json::False })) }, fn() { disabled })
             } else {
               sf::switch_row_node(b, fn() { viz_interp(store, label) }, fn() { viz_json_truthy(sig.get()) }, fn(next) { viz_state_set(store, hears, chat, key, (if next { codec::Json::True } else { codec::Json::False })) }, note=fn() { viz_interp(store, note) }, disabled=fn() { disabled }, in_words=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
             }
@@ -3259,109 +3269,43 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           if raw_variant == "chip" {
             viz_render_filter_chip_btn(parent, store, hears, obj, label_said, icon, chat)
           } else if host_toggle == "search" {
-            let ic = if icon != "" { icon } else { "search" }
-            sf::action_box_node(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
-              let cu = store.chat_ui
-              let next = !cu.search_open.untracked()
-              cu.search_open.set(next)
-              if next {
-                cu.open_popover.set("")
-                cu.search_field.focus()
-              } else {
-                cu.search_field.set("")
-                cu.search_text.set("")
-              }
-            }, fn(btn) {
-              btn
-              .shrink(.Is(0.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .height(.Is(Some(28.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .radius(.Is(7.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .row(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .gap(.Is(5.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .lies_along(.Is(.Middle), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .ground(.By(fn() {
-                let p = sf::theme().p
-                if store.chat_ui.search_open.get() { sf::over(p.bg, sf::alpha(p.text, 0.07)) } else { 0L }
-              }), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .edge(.By(fn() {
-                let p = sf::theme().p
-                if store.chat_ui.search_open.get() { (1.0, sf::alpha(p.text, 0.22)) } else { (0.0, 0L) }
-              }), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              |> ignore
-              sf::hover_ground_node(btn, on=fn() { !store.chat_ui.search_open.get() })
-              sf::icon_node(btn, ic, 13.0, .By(fn() {
-                let p = sf::theme().p
-                if store.chat_ui.search_open.get() { p.text } else { p.muted }
-              }), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-              if label_given && label != "" {
-                sf::read_words_node(btn, fn() { viz_interp(store, label) }, fn() {
-                  ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false)
-                }, loc="src/sfbase/viz_widget_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-              }
-            }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-            |> ignore
+            let cu = store.chat_ui
+            let in_bar = cu.bar_tier
+            let toggle = fn(at : view::View) {
+              viz_render_quiet_btn(at, fn() { viz_interp(store, label_said()) }, fn(btn) {
+                if cu.search_open.untracked() {
+                  viz_close_search(cu)
+                } else {
+                  cu.open_popover.set("")
+                  // (in a bar, the view's first line; else on the line the button is on)
+                  cu.search_top.set(if in_bar is Some(_) { 0.0 } else { sf::dmax(0.0, btn.placed_window_now().1 - viz_root_top(cu)) })
+                  cu.search_open.set(true)
+                  cu.search_field.focus()
+                }
+              }, icon=if icon != "" { icon } else { "search" }, words=if label_given && label != "" { Some(fn() { viz_interp(store, label) }) } else { Option::None }, folded=fn() { match in_bar { Some(t) => t() > 0, Option::None => false } })
+            }
+            // (the field takes its place while it is open: never the two side by side)
+            parent.show(fn() { !cu.search_open.get() }, toggle, along_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
           } else if popover_json is Some(pop_content) {
-            let pid = viz_json_str(obj, "popoverId", viz_json_str(obj, "id", path + "/pop"))
-            let pop_w = sf::dclamp(viz_json_num(obj, "popoverWidth", 272.0), 220.0, 380.0)
-            store.chat_ui.popovers.set(pid, (pop_content, pop_w))
-            let tone = viz_btn_tone(raw_variant)
-            sf::action_box_node(parent, fn() { viz_interp(store, label_said()) }, fn(btn) {
-              let cu = store.chat_ui
+            let cu = store.chat_ui
+            let (pid, pop_w) = viz_popover_said(obj, path)
+            cu.popovers.set(pid, (pop_content, pop_w))
+            let in_bar = cu.bar_tier
+            // (a tone of its own says it holds something: a filter on)
+            let held = viz_btn_tone(raw_variant) is .Plain
+            let is_open = fn() { cu.open_popover.get() == pid }
+            viz_render_quiet_btn(parent, fn() { viz_interp(store, label_said()) }, fn(btn) {
               if cu.open_popover.untracked() == pid {
                 cu.open_popover.set("")
               } else {
                 cu.popover_anchor = btn.placed_window_now()
                 cu.open_popover.set(pid)
               }
-            }, fn(btn) {
-              let is_open = fn() { store.chat_ui.open_popover.get() == pid }
-              btn
-              .shrink(.Is(0.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .height(.Is(Some(28.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .padding(.Is((9.0, 0.0, 9.0, 0.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .radius(.Is(7.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .row(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .gap(.Is(5.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .lies_along(.Is(.Middle), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .ground(.By(fn() {
-                let p = sf::theme().p
-                if is_open() {
-                  sf::over(p.bg, sf::alpha(p.accent, 0.12))
-                } else if tone is .Plain {
-                  sf::over(p.bg, sf::alpha(p.text, 0.05))
-                } else {
-                  0L
-                }
-              }), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              .edge(.By(fn() {
-                let p = sf::theme().p
-                if is_open() {
-                  (1.0, sf::alpha(p.accent, 0.45))
-                } else if tone is .Plain {
-                  (1.0, p.line)
-                } else {
-                  (0.0, 0L)
-                }
-              }), loc="src/sfbase/viz_widget_node.pion@stillfail")
-              |> ignore
-              sf::hover_ground_node(btn, on=fn() { !is_open() })
-              if icon != "" {
-                sf::icon_node(btn, icon, 13.0, .By(fn() {
-                  let p = sf::theme().p
-                  if is_open() { p.accent_text } else { p.muted }
-                }), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-              }
-              if label_given && label != "" {
-                sf::read_words_node(btn, fn() { viz_interp(store, label_said()) }, fn() {
-                  let p = sf::theme().p
-                  ui::text_style(size=.Meta, weight=.Medium, color=if is_open() { .Data(p.accent_text) } else { .Fg }, wrap=false)
-                }, loc="src/sfbase/viz_widget_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-              }
-            }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-            |> ignore
+            }, icon=icon, words=if label_given && label != "" { Some(fn() { viz_interp(store, label_said()) }) } else { Option::None }, lit=fn() { held || is_open() }, folded=fn() { match in_bar { Some(t) => t() > 0 || cu.search_open.get(), Option::None => false } }, expanded=is_open)
+          } else if label_given && label.trim() == "" && icon != "" && store.chat_ui.has_bar {
+            viz_render_quiet_btn(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
+              viz_run_action(store, hears, obj, chat?=chat)
+            }, icon=icon)
           } else if label_given && label.trim() == "" && icon != "" {
             let tone = viz_btn_tone(raw_variant)
             sf::action_box_node(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
@@ -3390,51 +3334,13 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           } else {
             let tone = viz_btn_tone(raw_variant)
             let pop_max_w = store.chat_ui.popover_inner_w
+            let works = collections::ordered_map_contains_mapkey(obj, "busy")
             if pop_max_w > 0.0 {
-              sf::action_box_node(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
+              viz_render_popover_choice(parent, store, label_said, icon, tone, pop_max_w, fn() { viz_run_action(store, hears, obj, chat?=chat) })
+            } else if store.chat_ui.has_bar && !works && (tone is .Plain || tone is .Ghost) {
+              viz_render_quiet_btn(parent, fn() { viz_interp(store, label_said()) }, fn(_) {
                 viz_run_action(store, hears, obj, chat?=chat)
-              }, fn(btn) {
-                let is_sec = tone is .Plain
-                btn
-                .shrink(.Is(1.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .min_width(.Is(Some(0.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .max_width(.Is(Some(pop_max_w)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .clips(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .height(.Is(Some(28.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .padding(.Is((9.0, 0.0, 9.0, 0.0)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .radius(.Is(7.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .row(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .gap(.Is(5.0), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .lies_along(.Is(.Middle), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .ground(.By(fn() {
-                  let p = sf::theme().p
-                  if tone is .Primary {
-                    p.primary
-                  } else if is_sec {
-                    sf::over(p.bg, sf::alpha(p.text, 0.06))
-                  } else {
-                    0L
-                  }
-                }), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                .edge(.By(fn() {
-                  let p = sf::theme().p
-                  if is_sec { (1.0, p.line) } else if tone is .Danger { (1.0, sf::alpha(p.red, 0.45)) } else { (0.0, 0L) }
-                }), loc="src/sfbase/viz_widget_node.pion@stillfail")
-                |> ignore
-                sf::hover_ground_node(btn, on=fn() { !(tone is .Primary) })
-                if icon != "" {
-                  sf::icon_node(btn, icon, 13.0, .By(fn() {
-                    let p = sf::theme().p
-                    if tone is .Primary { p.on_primary } else if tone is .Danger { p.red } else { p.muted }
-                  }), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                }
-                sf::read_words_node(btn, fn() { viz_interp(store, label_said()) }, fn() {
-                  let p = sf::theme().p
-                  ui::text_style(size=.Meta, weight=.Medium, color=if tone is .Primary { .Data(p.on_primary) } else if tone is .Danger { .Data(p.red) } else { .Fg }, wrap=false)
-                }, loc="src/sfbase/viz_widget_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/viz_widget_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/viz_widget_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-              }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-              |> ignore
+              }, icon=icon, words=Some(fn() { viz_interp(store, label_said()) }), small=store.chat_ui.in_chips)
             } else {
               // (a state value, as `show`'s `cond`: at work, its icon's place turns and its words stay)
               let at_work = collections::ordered_map_get_mapkey(obj, "busy")
@@ -3640,14 +3546,17 @@ pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, 
       }, loc="src/sfbase/viz_widget_node.pion@stillfail")
     }, loc="src/sfbase/viz_widget_node.pion@stillfail")
     let chat = collections::opt_map(inline_load, fn(l) { VizInline::{ root: root, load: l } })
-    viz_render_host_search_bar(root, store)
+    store.chat_ui.root_view = Some(root)
     root.pick(fn() { if on_defaults { 0 } else { store.tree_ver.get() } }, fn(p, _) {
       store.chat_ui.popovers.clear()
+      store.chat_ui.has_bar = false
+      store.chat_ui.bar_keys = []
       store.chat_ui.kb_can_new = false
       sf::style_node(p, fn() { viz_root_col() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
       viz_render_node(p, store, hears, store.root_sig.untracked(), place, 0, chat?=chat)
       store.chat_ui.popover_ver.set(store.chat_ui.popover_ver.untracked() + 1)
     }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+    viz_render_host_search_bar(root, store)
     viz_render_chat_overlays(root, store, hears, chat)
     if !viz_root_has_meta(store.root_sig.untracked(), widget.source, widget.observed_at) {
       viz_render_meta_footer(root, store, widget.source, widget.observed_at)

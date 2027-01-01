@@ -166,14 +166,10 @@ test "plugins built in: R2 display groupBy persists to list, sortBy resets curso
   t.type_text("发布清单")
   r2_tick(t)
   r2_must(t.find("整理发布清单") is Some(_) && t.find("#android") is Option::None && t.find("#bug") is Option::None && t.find("待处理 0") is Some(_), "timeline search hides unmatched groups and updates waiting: " + r2_said(t))
-  let mut close_s : Option[(Double, Double)] = Option::None
-  for w in t.words() {
-    if w.0 == "搜索" { close_s = Some((w.1, w.2)) }
-  }
-  match close_s {
-    Some((sx, sy)) => t.tap(sx, sy)
-    Option::None => panic("plugin_team_views_r2_test: 搜索 toolbar button missing")
-  }
+  // The field stands in the bar where its button was: its one key clears what is typed, then closes it.
+  r2_must(!collections::arr_iter(t.words()).any(fn(w) { w.0 == "搜索" }), "the button gives its place to the field: " + r2_said(t))
+  r2_press(t, "清除搜索")
+  r2_press(t, "关闭")
   r2_tick(t)
   // Step right to next blank week (09/26 - 10/02)
   match t.find("今天") {
@@ -1051,4 +1047,13 @@ test "plugins built in: R4 41-row non-hostSearch truncated=false fallback and so
   r2_must(t.find("FinalNeedleRow41") is Some(_) && t.find("RowItem 0") is Option::None, "Kai pushdown finds FinalNeedleRow41: " + r2_said(t))
   sfbase::plugin_view_clock.v = prev_clock
   sfbase::plugin_views_clear()
+}
+
+/// Presses the button named `label`.
+fn r2_press(t : ui::Tester, label : String) -> Unit {
+  match t.query(.Button, label=label) {
+    Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+    Option::None => panic("plugin_team_views_r2_test: button missing: " + label)
+  }
+  t.run_for(ui::move_most_ms)
 }

@@ -231,14 +231,14 @@ test "viz team views v4: card status icon aligns with first-line title ink and t
   let mut bar_rect : Option[(Double, Double, Double, Double)] = Option::None
   for r in t2.drawn_rects() {
     let (x, y, w, h, _) = r
-    if (h - 20.0).abs() <= 0.5 && w >= 120.0 {
+    if (h - 22.0).abs() <= 0.5 && w >= 120.0 {
       bar_rect = Some((x, y, x + w, y + h))
       break
     }
   }
   let (bx0, by0, bx1, by1) = match bar_rect {
     Some(r) => r
-    Option::None => panic("timeline 20pt bar rect not found")
+    Option::None => panic("timeline 22pt bar rect not found")
   }
   let mut bar_has_real_date = false
   for w in t2.words() {
@@ -760,7 +760,7 @@ test "viz team views r6: Moonbeam hostSearch keeps summary visible across board,
     t.draw()
     t.run_for(ui::move_most_ms)
     if layout_case.0 == "timeline" {
-      v4_must(t.find("Lin") is Some(_), "Moonbeam timeline row stays visible under hostSearch")
+      v4_must(t.find("Later page talk") is Some(_), "Moonbeam timeline row stays visible under hostSearch")
     } else {
       v4_must(t.find("Later page talk") is Some(_), "Moonbeam " + layout_case.0 + " row stays visible under hostSearch")
       v4_must(t.find("Moonbeam tail summary") is Some(_), "Moonbeam " + layout_case.0 + " displays summary text")
@@ -789,7 +789,7 @@ test "viz team views r6: Moonbeam hostSearch keeps summary visible across board,
       let mut bar_rect : Option[(Double, Double, Double, Double)] = Option::None
       for r in tt.drawn_rects() {
         let (x, y, w, h, _) = r
-        if (h - 20.0).abs() <= 0.5 && w >= 120.0 {
+        if (h - 22.0).abs() <= 0.5 && w >= 120.0 {
           bar_rect = Some((x, y, x + w, y + h))
           break
         }
@@ -859,7 +859,8 @@ test "v4: desktop single-column lanes cap at 340pt while narrow stays full width
   let board_json =
   #|{"type":"lanes","layout":"board","columns":[{"id":"#release","title":"#release","children":[{"type":"chat_section","variant":"card","keys":["ws1/st1/r1","ws1/st1/r2"]}]}]}
 
-  let measure_col_w = fn(win_w : Double) -> Double {
+  // (a wide board's column is its slot; a narrow one has none round its cards, so the cards are measured)
+  let measure_col_w = fn(win_w : Double, least_h : Double) -> Double {
     let st = v4_store(board_json, items, opened, events)
     let hears = viz_plugin_hears()
     let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=win_w, h=480.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
@@ -875,7 +876,7 @@ test "v4: desktop single-column lanes cap at 340pt while narrow stays full width
     let mut best_w = 0.0
     for r in t.drawn_rects() {
       let (_, _, rw, rh, _) = r
-      if rh >= 120.0 && rw > best_w && rw < win_w - 8.0 {
+      if rh >= least_h && rw > best_w && rw < win_w - 8.0 {
         best_w = rw
       }
     }
@@ -883,9 +884,9 @@ test "v4: desktop single-column lanes cap at 340pt while narrow stays full width
     best_w
   }
 
-  let desk_w = measure_col_w(1280.0)
+  let desk_w = measure_col_w(1280.0, 120.0)
   v4_must(desk_w >= 268.0 && desk_w <= 340.5, "desktop single-column lane width should cap at 340pt, got \{desk_w}")
-  let mob_w = measure_col_w(390.0)
+  let mob_w = measure_col_w(390.0, 60.0)
   v4_must(mob_w >= 350.0 && mob_w <= 360.0, "mobile narrow single-column lane should stay full width (~358pt), got \{mob_w}")
   ui::run_let_go()
 }
@@ -925,7 +926,7 @@ test "v4: list view omits top divider when earlier group is hidden by search" {
     n
   }
   let hrs_all = count_hrs()
-  v4_must(hrs_all == 3, "two visible list groups should draw 2 sub-headers + 1 inter-group divider (got \{hrs_all})")
+  v4_must(hrs_all == 2, "two visible list groups should draw one hairline under each title and no other (got \{hrs_all})")
   st.chat_ui.search_text.set("Beta target")
   t.run_for(ui::move_most_ms)
   v4_must(t.find("#alpha") is Option::None && t.find("#beta") is Some(_), "search should hide #alpha and keep #beta")
@@ -1060,7 +1061,7 @@ test "v4: ui-2 filter popover clips and ellipsizes 45-char tag and member labels
   ui::run_let_go()
 }
 
-test "v4: ui-3 search bar uses Cancel text button instead of duplicate close icon" {
+test "v4: ui-3 search field has one key, which clears what is typed and then closes it" {
   sf::set_words(fill)
   let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
   let opened : Array[String] = []
@@ -1082,27 +1083,32 @@ test "v4: ui-3 search bar uses Cancel text button instead of duplicate close ico
   t.draw()
   t.run_for(ui::move_most_ms)
   let cancel_label = sf::t("common.cancel")
+  let close_label = sf::t("common.close")
   let clear_label = sf::t("web-pages.viz.chatSearchClear")
-  v4_must(t.find(cancel_label) is Some(_), "ui-3 outer close button must show localized Cancel text (" + cancel_label + ")")
-  // With empty search_text, inner clear button is hidden; Cancel stays visible.
-  let a11y_empty = t.a11y_said()
-  v4_must(!a11y_empty.contains(clear_label), "ui-3 empty search bar must hide inner clear button, got: " + a11y_empty)
-  // Non-empty search_text: inner clear button appears while outer button remains Cancel text.
+  let press = fn(label : String) {
+    match t.query(.Button, label=label) {
+      Some(n) => t.tap(n.rect.0 + n.rect.2 * 0.5, n.rect.1 + n.rect.3 * 0.5)
+      Option::None => panic("ui-3 button missing: " + label)
+    }
+    t.run_for(ui::move_most_ms)
+  }
+  let buttons = fn() -> Int { collections::arr_iter(t.semantics()).filter(fn(n) { !n.hidden && n.role == .Button }).count() }
+  v4_must(t.find(cancel_label) is Option::None && buttons() == 1, "ui-3 the field has one key and no words beside it")
+  v4_must(t.query(.Button, label=close_label) is Some(_) && t.query(.Button, label=clear_label) is Option::None, "ui-3 empty, its key closes it")
   st.chat_ui.search_text.set("alpha")
   t.run_for(ui::move_most_ms)
-  let a11y_filled = t.a11y_said()
-  v4_must(a11y_filled.contains(clear_label), "ui-3 non-empty search bar must show inner clear button, got: " + a11y_filled)
-  v4_must(t.find(cancel_label) is Some(_), "ui-3 Cancel text stays visible with non-empty search text")
+  v4_must(t.query(.Button, label=clear_label) is Some(_) && buttons() == 1, "ui-3 with words in it, the same key clears them")
   let faults = t.audit()
   v4_must(faults == [], "ui-3 audit faults: " + faults.join(" ; "))
-  t.tap_text(cancel_label)
-  t.run_for(ui::move_most_ms)
-  v4_must(!st.chat_ui.search_open.untracked() && st.chat_ui.search_text.untracked() == "", "ui-3 tapping Cancel closes search bar and clears text")
+  press(clear_label)
+  v4_must(st.chat_ui.search_open.untracked() && st.chat_ui.search_text.untracked() == "", "ui-3 cleared, the field stays open")
+  press(close_label)
+  v4_must(!st.chat_ui.search_open.untracked() && st.chat_ui.search_text.untracked() == "", "ui-3 pressed again, it closes")
   viz_widget_states_clear()
   ui::run_let_go()
 }
 
-test "v4: ui-4 timeline group header clips ultra-long title before label_w divider" {
+test "v4: ui-4 timeline group header clips an ultra-long title inside the titles' column" {
   sf::set_words(fill)
   let base = chat_item(codec::Json::Null)
   let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
@@ -1135,17 +1141,13 @@ test "v4: ui-4 timeline group header clips ultra-long title before label_w divid
     }
   }
   v4_must(grp_x >= 0.0, "ui-4 timeline group header word not found")
-  // Find the 1px vertical divider at label_w() on the group header row
-  let mut div_x = -1.0
+  // No rule stands between the titles and the days: the column itself (26% of the room, 200 to 300) holds the title.
+  let col_end = 16.0 + sf::dclamp(928.0 * 0.26, 200.0, 300.0)
+  v4_must(grp_x + grp_w <= col_end + 0.5, "ui-4 group header text overflows the titles' column: right=\{grp_x + grp_w}, end=\{col_end}")
   for r in t.drawn_rects() {
-    let (rx, ry, rw, rh, _) = r
-    if rw >= 0.9 && rw <= 1.1 && rh >= 24.0 && rh <= 36.0 && rx > 100.0 && rx < 400.0 && ry <= grp_y + 12.0 && ry + rh >= grp_y {
-      div_x = rx
-      break
-    }
+    let (rx, _, rw, rh, _) = r
+    v4_must(!(rw <= 1.1 && rh >= 20.0 && (rx - col_end).abs() <= 2.0), "ui-4 no rule between the titles and the days (x=\{rx})")
   }
-  v4_must(div_x > 0.0, "ui-4 vertical divider on group header row not found")
-  v4_must(grp_x + grp_w <= div_x + 0.5, "ui-4 group header text overflows vertical divider: right=\{grp_x + grp_w}, div_x=\{div_x}")
   viz_widget_states_clear()
   ui::run_let_go()
 }
@@ -1224,7 +1226,7 @@ test "v4: r3 timeline kb focus survives group fold/expand and search hide/clear 
   ui::run_let_go()
 }
 
-test "v4: list and timeline frames inset embedded rows and top/bottom children by 1pt" {
+test "v4: list and timeline stand on the page with no frame; what is selected has a ground, the keyboard alone a ring" {
   sf::set_words(fill)
   let base = chat_item(codec::Json::Null)
   let items : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
@@ -1232,138 +1234,59 @@ test "v4: list and timeline frames inset embedded rows and top/bottom children b
   items.set("ws1/st1/r2", ChatItem::{ ..base, id: "r2", session: "r2", station: "ws1/st1", title: "Row beta", ago: "5m", state: "idle", tone: "done" })
   let opened : Array[String] = []
   let events : Array[(String, String, String)] = []
-  let find_frame_rect = fn(tt : ui::Tester, min_w : Double) -> (Double, Double, Double, Double) {
-    for inst in tt.drawn_instances_keyed() {
-      if inst.length() >= 8 && inst[2] >= min_w && (inst[4] - 10.0).abs() < 0.01 && inst[5].abs() < 0.01 && (inst[6] - 1.0).abs() < 0.01 {
-        return (inst[0], inst[1], inst[2], inst[3])
-      }
-    }
-    panic("outer 1pt/10r frame instance not found")
-  }
-  let find_inner_frame_rect = fn(tt : ui::Tester, min_w : Double) -> (Double, Double, Double, Double) {
-    for inst in tt.drawn_instances_keyed() {
-      if inst.length() >= 8 && inst[2] >= min_w && (inst[4] - 9.0).abs() < 0.01 && inst[5].abs() < 0.01 && inst[6].abs() < 0.01 {
-        return (inst[0], inst[1], inst[2], inst[3])
-      }
-    }
-    panic("inner 0pt/9r clip frame instance not found")
-  }
-  let find_kb_rect = fn(tt : ui::Tester, min_w : Double) -> (Double, Double, Double, Double) {
-    for inst in tt.drawn_instances_keyed() {
-      if inst.length() >= 8 && inst[2] >= min_w && inst[3] >= 28.0 && inst[3] <= 60.0 && inst[5].abs() < 0.01 && (inst[6] - 1.5).abs() < 0.01 {
-        return (inst[0], inst[1], inst[2], inst[3])
-      }
-    }
-    panic("1.5pt kb-focus border instance not found")
-  }
-  // 1. List frame: outer 1pt border with 1pt padding on all 4 sides
   let list_json =
   #|{"type":"lanes","layout":"list","columns":[{"id":"g1","title":"#release","count":2,"children":[{"type":"chat_section","variant":"row","keys":["ws1/st1/r1","ws1/st1/r2"]}]}]}
-  let st_list = v4_store(list_json, items, opened, events)
-  let hears = viz_plugin_hears()
-  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=360.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
-  ui::set_view_app(fn(root) {
-    ui::set_tree_theme(sf::ui_theme_now)
-    root.box(fn(b) {
-      b.width(.Is(Some(960.0))).height(.Is(Some(360.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
-      b.on_key(fn(k) { viz_chat_handle_key(b, st_list, hears, k) }) |> ignore
-      viz_render_node(b, st_list, hears, st_list.root_sig.untracked(), "r", 0)
-    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
-  })
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  let (lfx, lfy, lfw, lfh) = find_frame_rect(t, 900.0)
-  let (lix, liy, liw, lih) = find_inner_frame_rect(t, 900.0)
-  v4_must((lix - (lfx + 1.0)).abs() < 0.05 && (liy - (lfy + 1.0)).abs() < 0.05 && (liw - (lfw - 2.0)).abs() < 0.05 && (lih - (lfh - 2.0)).abs() < 0.05, "list inner clip frame must inset 1pt on all 4 sides")
-  // First child inside list frame is the 36pt group header; confirm top inset == 1.0pt
-  let mut list_hdr_top = -1.0
-  match ui::view_tree() {
-    Some(tree) => {
-      let stack : Array[view::View] = [tree.root()]
-      while stack.length() > 0 {
-        let cur = match stack.pop() { Some(v) => v, Option::None => break }
-        let (vx, vy, vw, vh) = cur.placed_window_now()
-        if (vx - (lfx + 1.0)).abs() < 0.05 && (vw - (lfw - 2.0)).abs() < 0.05 && (vh - 36.0).abs() < 0.05 && vy >= lfy && vy <= lfy + 4.0 {
-          list_hdr_top = vy
-          break
-        }
-        for k in cur.kids() { stack.push(k) }
-      }
-    }
-    Option::None => ()
-  }
-  v4_must(list_hdr_top >= 0.0 && (list_hdr_top - (lfy + 1.0)).abs() < 0.05, "list hdr top must inset 1pt from frame (hdr_top=\{list_hdr_top}, frame_y=\{lfy})")
-  // Focus first row (r1): left/right inset 1.0pt
-  t.key(ui::key_of_char('j'))
-  t.run_for(ui::move_most_ms)
-  let (lr1x, _, lr1w, _) = find_kb_rect(t, 900.0)
-  v4_must((lr1x - (lfx + 1.0)).abs() < 0.05, "list first row left must inset 1pt (row_x=\{lr1x}, frame_x=\{lfx})")
-  v4_must(((lr1x + lr1w) - (lfx + lfw - 1.0)).abs() < 0.05, "list first row right must inset 1pt (row_r=\{lr1x + lr1w}, frame_r=\{lfx + lfw})")
-  // Focus last row (r2): left/right/bottom inset 1.0pt
-  t.key(ui::key_of_char('j'))
-  t.run_for(ui::move_most_ms)
-  let (lr2x, lr2y, lr2w, lr2h) = find_kb_rect(t, 900.0)
-  v4_must((lr2x - (lfx + 1.0)).abs() < 0.05, "list last row left must inset 1pt (row_x=\{lr2x}, frame_x=\{lfx})")
-  v4_must(((lr2x + lr2w) - (lfx + lfw - 1.0)).abs() < 0.05, "list last row right must inset 1pt (row_r=\{lr2x + lr2w}, frame_r=\{lfx + lfw})")
-  v4_must(((lr2y + lr2h) - (lfy + lfh - 1.0)).abs() < 0.05, "list last row bottom must inset 1pt (row_b=\{lr2y + lr2h}, frame_b=\{lfy + lfh})")
-  viz_widget_states_clear()
-  ui::run_let_go()
-
-  // 2. Timeline frame: outer 1pt border with 1pt padding and track_w accounting for 2pt frame + 1pt divider
   let tl_json =
   #|{"type":"range_bar","axisPosition":"top","groupTitle":"话题","min":1798416000000,"max":1799020800000,"unit":"ms","now":1798816000000,"lanes":[{"group":"#release","label":"Row alpha","start":1798502400000,"end":1798934400000,"tone":"accent","chatKey":"ws1/st1/r1"},{"group":"#release","label":"Row beta","start":1798588800000,"end":1798934400000,"tone":"muted","chatKey":"ws1/st1/r2"}]}
-  let st_tl = v4_store(tl_json, items, opened, events)
-  let t2 = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=360.0, scale=2.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
-  ui::set_view_app(fn(root) {
-    ui::set_tree_theme(sf::ui_theme_now)
-    root.box(fn(b) {
-      b.width(.Is(Some(960.0))).height(.Is(Some(360.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
-      b.on_key(fn(k) { viz_chat_handle_key(b, st_tl, hears, k) }) |> ignore
-      viz_render_node(b, st_tl, hears, st_tl.root_sig.untracked(), "r", 0)
-    }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
-  })
-  t2.draw()
-  t2.run_for(ui::move_most_ms)
-  let (tfx, tfy, tfw, tfh) = find_frame_rect(t2, 900.0)
-  let (tix, tiy, tiw, tih) = find_inner_frame_rect(t2, 900.0)
-  v4_must((tix - (tfx + 1.0)).abs() < 0.05 && (tiy - (tfy + 1.0)).abs() < 0.05 && (tiw - (tfw - 2.0)).abs() < 0.05 && (tih - (tfh - 2.0)).abs() < 0.05, "timeline inner clip frame must inset 1pt on all 4 sides")
-  // First child inside timeline frame is the 32pt header; confirm top inset == 1.0pt and header right child ends at frame_r - 1.0pt
-  let mut tl_hdr_top = -1.0
-  let mut tl_rh_right = -1.0
-  match ui::view_tree() {
-    Some(tree) => {
-      let stack : Array[view::View] = [tree.root()]
-      while stack.length() > 0 {
-        let cur = match stack.pop() { Some(v) => v, Option::None => break }
-        let (vx, vy, vw, vh) = cur.placed_window_now()
-        if (vx - (tfx + 1.0)).abs() < 0.05 && (vw - (tfw - 2.0)).abs() < 0.05 && (vh - 32.0).abs() < 0.05 && vy >= tfy && vy <= tfy + 4.0 {
-          tl_hdr_top = vy
-          for k in cur.kids() {
-            let (kx, _, kw, _) = k.placed_window_now()
-            if kx + kw > tl_rh_right { tl_rh_right = kx + kw }
-          }
-          break
-        }
-        for k in cur.kids() { stack.push(k) }
+  for view_case in [("list", list_json), ("timeline", tl_json)] {
+    for dark in [false, true] {
+      let (name, json) = view_case
+      let sel = signals::signal("")
+      let st = v4_store(json, items, opened, events)
+      if st.chat_slot is Some(slot) {
+        st.chat_slot = Some(VizChatSlot::{ ..slot, selected: fn() { sel.get() } })
       }
+      let hears = viz_plugin_hears()
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=960.0, h=360.0, scale=2.0, platform=0, dark=dark, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/viz_team_views_v4_test.pion@stillfail")
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.box(fn(b) {
+          b.width(.Is(Some(960.0))).height(.Is(Some(360.0))).padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+          b.on_key(fn(k) { viz_chat_handle_key(b, st, hears, k) }) |> ignore
+          viz_render_node(b, st, hears, st.root_sig.untracked(), "r", 0)
+        }, loc="src/sfbase/viz_team_views_v4_test.pion@stillfail") |> ignore
+      })
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      // What is as wide as the view: (its box, the width of its line), a hairline under a title aside
+      let wide = fn() -> Array[(Double, Double, Double, Double)] {
+        let out : Array[(Double, Double, Double, Double)] = []
+        for inst in t.drawn_instances_keyed() {
+          if inst.length() >= 8 && inst[2] >= 900.0 && inst[2] < 950.0 && inst[3] > 2.0 && inst[5].abs() < 0.01 {
+            out.push((inst[0], inst[2], inst[3], inst[6]))
+          }
+        }
+        out
+      }
+      let at = " (" + name + (if dark { ", dark)" } else { ")" })
+      v4_must(wide().length() == 0, "no frame nor band round the rows" + at)
+      sel.set("ws1/st1/r1")
+      t.run_for(ui::move_most_ms)
+      let chosen = wide()
+      v4_must(chosen.length() == 1 && chosen[0].3 == 0.0 && chosen[0].2 >= 34.0, "selected: one ground with no line" + at + " got \{chosen.length()}")
+      v4_must((chosen[0].0 - 16.0).abs() < 0.05 && (chosen[0].1 - 928.0).abs() < 0.05, "selected: as wide as the view" + at)
+      t.key(ui::key_of_char('j'))
+      t.run_for(ui::move_most_ms)
+      if st.chat_ui.kb_focus_key.untracked() == "ws1/st1/r1" {
+        v4_must(!collections::arr_iter(wide()).any(fn(r) { r.3 > 0.0 }), "the keyboard on what is selected adds no ring" + at)
+        t.key(ui::key_of_char('j'))
+        t.run_for(ui::move_most_ms)
+      }
+      v4_must(st.chat_ui.kb_focus_key.untracked() == "ws1/st1/r2", "the keyboard on the second row" + at)
+      let rings = collections::arr_iter(wide()).filter(fn(r) { (r.3 - 1.5).abs() < 0.01 }).count()
+      v4_must(rings == 1, "the keyboard alone: one ring" + at + " got \{rings}")
+      viz_widget_states_clear()
+      ui::run_let_go()
     }
-    Option::None => ()
   }
-  v4_must(tl_hdr_top >= 0.0 && (tl_hdr_top - (tfy + 1.0)).abs() < 0.05, "timeline hdr top must inset 1pt from frame (hdr_top=\{tl_hdr_top}, frame_y=\{tfy})")
-  v4_must((tl_rh_right - (tfx + tfw - 1.0)).abs() < 0.05, "timeline hdr track right must align to frame inner edge (rh_r=\{tl_rh_right}, frame_r=\{tfx + tfw})")
-  // Focus first row (r1): left/right inset 1.0pt
-  t2.key(ui::key_of_char('j'))
-  t2.run_for(ui::move_most_ms)
-  let (tr1x, _, tr1w, _) = find_kb_rect(t2, 900.0)
-  v4_must((tr1x - (tfx + 1.0)).abs() < 0.05, "timeline first row left must inset 1pt (row_x=\{tr1x}, frame_x=\{tfx})")
-  v4_must(((tr1x + tr1w) - (tfx + tfw - 1.0)).abs() < 0.05, "timeline first row right must inset 1pt (row_r=\{tr1x + tr1w}, frame_r=\{tfx + tfw})")
-  // Focus last row (r2): left/right/bottom inset 1.0pt
-  t2.key(ui::key_of_char('j'))
-  t2.run_for(ui::move_most_ms)
-  let (tr2x, tr2y, tr2w, tr2h) = find_kb_rect(t2, 900.0)
-  v4_must((tr2x - (tfx + 1.0)).abs() < 0.05, "timeline last row left must inset 1pt (row_x=\{tr2x}, frame_x=\{tfx})")
-  v4_must(((tr2x + tr2w) - (tfx + tfw - 1.0)).abs() < 0.05, "timeline last row right must inset 1pt (row_r=\{tr2x + tr2w}, frame_r=\{tfx + tfw})")
-  v4_must(((tr2y + tr2h) - (tfy + tfh - 1.0)).abs() < 0.05, "timeline last row bottom must inset 1pt (row_b=\{tr2y + tr2h}, frame_b=\{tfy + tfh})")
-  viz_widget_states_clear()
-  ui::run_let_go()
 }
