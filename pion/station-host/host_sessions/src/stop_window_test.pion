@@ -397,8 +397,8 @@ test "stop window: a Codex update done in it begins nothing, and its turn is end
   debug_assert(ma_row(rig.st.db, "SELECT ended_at FROM turns WHERE id='t'")["ended_at"] is Null, "not ended without a word")
   settle_auth_recheck_for_handover(w, rig.engine, rig.st.db, rig.owner)
   let turn = ma_row(rig.st.db, "SELECT outcome,about_n FROM turns WHERE id='t'")
-  let codes = rig.codes()
-  debug_assert(!has_suspended_turn(rig.owner, "s") && text_column(turn, "outcome") == "failed" && codes.length() == 2, "settled, its chat told: " + text_column(turn, "outcome") + " " + codes.join(","))
+  debug_assert(!has_suspended_turn(rig.owner, "s") && text_column(turn, "outcome") == "failed", "settled: " + text_column(turn, "outcome"))
+  sw_must(rig.codes().join(","), "failedWhy", "its chat told why, and nothing of the update")
   debug_assert(int_column(turn, "about_n") > 0L, "to be taken up again from what it was told")
   rig.close()
 }

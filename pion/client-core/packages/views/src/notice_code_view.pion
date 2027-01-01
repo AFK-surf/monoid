@@ -53,14 +53,18 @@ fn nc_none() -> i18n::NoticeCodeClass {
   i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, passing: false, hidden: false }
 }
 
+fn nc_gone(key : String) -> Bool {
+  i18n::notice_code_class(key) is Some(c) && c.hidden
+}
+
 /// Whether no chat shows the entry `raw`: a notice of a key `notice-codes.json` hides, which stations wrote once and an
-/// older one writes still.
+/// older one writes still. One from before codes is known by its words, where still.fail says them (but an account changed
+/// by itself: its words are those of one that somebody chose).
 pub fn notice_hidden(raw : base_codec::Json) -> Bool {
-  guard base_codec::json_get(raw, "noticeCode") is Some(code) else { return false }
-  match nc_key(code) {
-    Some(k) => match i18n::notice_code_class(k) { Some(c) => c.hidden; None => false }
-    None => false
+  if base_codec::json_get(raw, "noticeCode") is Some(code) && code is Obj(_) {
+    return nc_key(code) is Some(key) && nc_gone(key)
   }
+  is_system_author(j_str(raw, "authorKind")) && notice_code_before(j_str(raw, "text"), gone=true) is Some(_)
 }
 
 /// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
@@ -373,15 +377,15 @@ fn nc_filled(words : String, said : String) -> Option[Array[(String, base_codec:
   None
 }
 
-/// The code a station from before codes would send with `text`, one of `NC_BEFORE_CODES` in any language; none where it
-/// says something else.
-fn notice_code_before(text : String) -> Option[base_codec::Json] {
+/// The code a station from before codes would send with `text`, one of `NC_BEFORE_CODES` in any language (`gone`: one no
+/// chat shows); none where it says something else.
+fn notice_code_before(text : String, gone~ : Bool = false) -> Option[base_codec::Json] {
   let (failed, words, _) = nv_parts(text)
   let (own, under, _) = nv_under(words)
   for before in NC_BEFORE_CODES {
     let (key, fails) = before
     // (one alone has somebody's words under its own)
-    if fails != failed || (under != "") != (key == "station.notice.noResultSaid") { continue }
+    if fails != failed || (under != "") != (key == "station.notice.noResultSaid") || (gone && !nc_gone(key)) { continue }
     for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
       match nc_filled(i18n::tr(lang, key), own) {
         Some(args) => {

@@ -2,7 +2,7 @@
 // test/notice-codes.test.ts holds this list to. A store keeps the ones written before; what people read of a chat
 // leaves them out.
 
-let GONE_KEYS : String = "'station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused'"
+let GONE_KEYS : String = "'station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused', 'station.notice.codexUpdating'"
 
 // How far after a message what it was made to say instead stands, in entries: one restated as gone is so before anything
 // more is said in its chat (host_sessions' `stop_turn_back`). It bounds the look on a store with no index of its edits.

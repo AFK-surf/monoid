@@ -3269,7 +3269,7 @@ fn actor_handle_ended_with(
     return false
   }
   // Its Codex is too old for its model: updated here, the turn kept until it is (codex_update.pion)
-  if !is_compact && codex_update_asked(w_opt, db, owner, key, run, error, fail_kind, now_ms) { on_suspended(); return true }
+  if !is_compact && codex_update_asked(db, owner, key, run, error, fail_kind) { on_suspended(); return true }
   // A borrowed sign-in expired during a turn, or its agent is heard no more. Resume in a new process.
   if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, fail_kind=fail_kind, on_start=on_start) {
     if owner.active.contains(key) {
