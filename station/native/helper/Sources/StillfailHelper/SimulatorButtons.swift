@@ -503,7 +503,7 @@ final class SimulatorOpQueue: @unchecked Sendable {
     await releaseHub()
   }
 
-  private static func isReleaseOp(_ op: [String: Any]) -> Bool {
+  static func isReleaseOp(_ op: [String: Any]) -> Bool {
     switch op["op"] as? String {
     case "hid":
       return (op["down"] as? Bool) == false

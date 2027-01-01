@@ -1,11 +1,11 @@
 // What a simulator's views share of its input beside the buttons (SimulatorButtons.swift), and a view's wheel bursts.
 import Foundation
 
-/// Which view of a simulator last gave it input. An agent's view pastes through `simctl pbcopy`, which takes up to
-/// seconds outside any lock; a person who takes the simulator from another view meanwhile is never held back by it,
-/// and the agent's ⌘V, once the text is on the pasteboard, is sent only if no other view gave input since its paste
-/// began (it would land in whatever the person picked). The ⌘V's four keys and another view's next input take turns
-/// here, so their keys never interleave.
+/// How many steps of input a simulator's views have given it, all together. An agent's view pastes through `simctl
+/// pbcopy`, which takes up to seconds outside any lock; a person who takes the simulator from another view meanwhile is
+/// never held back by it, and the agent's ⌘V, once the text is on the pasteboard, is sent only if nobody else gave input
+/// since its batch began (it would land in whatever the person picked): `SimulatorBatch`. Each step is counted in a
+/// turn here, and the ⌘V's four keys are sent in one, so another view's next input never interleaves with them.
 final class SimulatorInputTurns: @unchecked Sendable {
   private static let registry = NSLock()
   nonisolated(unsafe) private static var shared: [String: (turns: SimulatorInputTurns, refs: Int)] = [:]
@@ -26,29 +26,33 @@ final class SimulatorInputTurns: @unchecked Sendable {
   }
 
   private let lock = NSLock()
-  private var generation: UInt64 = 0
-  private var last: UInt64?
+  private var total: UInt64 = 0
   private var held = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
-  /// `viewID` gives the simulator input: a view other than the last one moves the generation on. Answers it.
-  func input(viewID: UInt64) async -> UInt64 {
-    await take()
-    defer { give() }
-    if last != viewID {
-      generation &+= 1
-      last = viewID
-    }
-    return generation
+  /// The steps given so far.
+  func current() -> UInt64 {
+    lock.withLock { total }
   }
 
-  /// `send` run in the turn, only while no other view gave input since `generation`; whether it ran.
-  func ifStill(_ generation: UInt64, viewID: UInt64, _ send: @Sendable () async -> Void) async -> Bool {
+  /// A step of a view that guards nothing (a person's): counted, whatever came before.
+  func step() async {
+    await take()
+    lock.withLock { total &+= 1 }
+    give()
+  }
+
+  /// A step counted, and `send` run in its turn, only while the steps given are still `expected`; whether it was.
+  func step(ifStill expected: UInt64, _ send: @Sendable () async -> Void) async -> Bool {
     await take()
     defer { give() }
-    guard self.generation == generation, last == viewID else { return false }
-    await send()
-    return true
+    let still = lock.withLock {
+      guard total == expected else { return false }
+      total &+= 1
+      return true
+    }
+    if still { await send() }
+    return still
   }
 
   private func take() async {
@@ -75,6 +79,58 @@ final class SimulatorInputTurns: @unchecked Sendable {
     lock.unlock()
     // (held stays: handed on to the next)
     next.resume()
+  }
+}
+
+/// An agent's view's batch (the ops up to its next fence): the simulator's steps when it began and those it gave since.
+/// The steps given are those two together only while no other view gave any: from the first that another view gives,
+/// each op of the batch is refused (said with its fence), and none of its steps counts over that view's.
+final class SimulatorBatch: @unchecked Sendable {
+  static let takenOver = "another view took over the simulator, so the rest of this input was not sent"
+  let turns: SimulatorInputTurns
+  private let lock = NSLock()
+  private var base: UInt64
+  private var own: UInt64 = 0
+
+  init(turns: SimulatorInputTurns) {
+    self.turns = turns
+    base = turns.current()
+  }
+
+  /// A new batch, from the steps given now (as a fence is said back).
+  func reset() {
+    let now = turns.current()
+    lock.withLock {
+      base = now
+      own = 0
+    }
+  }
+
+  private var expected: UInt64 { lock.withLock { base &+ own } }
+  private func counted() { lock.withLock { own &+= 1 } }
+
+  /// Whether an op of the batch may go: counted as its step if nobody else gave input since the batch began; a release
+  /// goes anyway (a key left down would be worse), any other op is refused and said through `queue`.
+  func step(release: Bool, queue: SimulatorOpQueue) async -> Bool {
+    let mine = await turns.step(ifStill: expected) { self.counted() }
+    if !mine && !release { queue.fail(Self.takenOver) }
+    return mine || release
+  }
+
+  /// A paste of the batch: the text put on the pasteboard (`copy`, seconds, outside every turn) only while nobody else
+  /// gave input since the batch began, and ⌘V (`command`) sent in its turn only if still nobody has. Said through
+  /// `queue` when it is not sent.
+  func paste(queue: SimulatorOpQueue, copy: () async -> Bool, command: @escaping @Sendable () async -> Void) async {
+    guard turns.current() == expected else { return queue.fail(Self.takenOver) }
+    guard await copy() else {
+      if !Task.isCancelled { queue.fail("the simulator did not take the pasted text") }
+      return
+    }
+    let sent = await turns.step(ifStill: expected) {
+      self.counted()
+      await command()
+    }
+    if !sent { queue.fail(Self.takenOver) }
   }
 }
 

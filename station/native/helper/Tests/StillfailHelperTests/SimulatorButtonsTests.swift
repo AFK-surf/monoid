@@ -1316,7 +1316,7 @@ func aPersonTakingOverDuringAnAgentsSlowPasteIsNotHeldBackAndTheAgentsCommandVIs
   let udid = "TEST-\(UUID().uuidString)"
   let turns = SimulatorInputTurns.acquire(udid: udid)
   defer { SimulatorInputTurns.release(udid: udid) }
-  let agent: UInt64 = 1, person: UInt64 = 2
+  let batch = SimulatorBatch(turns: turns)
   let queue = SimulatorOpQueue()
   let trace = StringLog()
   let copying = Signal()
@@ -1324,32 +1324,82 @@ func aPersonTakingOverDuringAnAgentsSlowPasteIsNotHeldBackAndTheAgentsCommandVIs
   let said = Signal()
   queue.dropsAfterFailure = true
   queue.start(perform: { op in
-    let given = await turns.input(viewID: agent)
-    guard op["op"] as? String == "paste" else { return }
-    // (`simctl pbcopy`, seconds, outside every lock)
-    copying.fire()
-    await copied.wait()
-    let sent = await turns.ifStill(given, viewID: agent) { trace.append("command-v") }
-    if !sent { queue.fail("another view took over the simulator") }
+    if op["op"] as? String == "paste" {
+      // (`simctl pbcopy`, seconds, outside every turn)
+      await batch.paste(queue: queue, copy: {
+        copying.fire()
+        await copied.wait()
+        return true
+      }, command: { trace.append("command-v") })
+      return
+    }
+    guard await batch.step(release: SimulatorOpQueue.isReleaseOp(op), queue: queue) else { return }
+    trace.append("key-\(op["type"] as? String ?? "")-\(op["usage"] as? Int ?? 0)")
   }, fenced: { id, failed in
+    batch.reset()
     trace.append("fenced-\(id)\(failed.map { ":" + $0 } ?? "")")
     said.fire()
   })
-  queue.yield(["op": "paste", "text": "first piece"])
-  queue.yield(["op": "paste", "text": "second piece"])
+  queue.yield(["op": "key", "type": "down", "usage": 4])
+  queue.yield(["op": "paste", "text": "hello"])
+  queue.yield(["op": "key", "type": "down", "usage": 5])
+  queue.yield(["op": "key", "type": "up", "usage": 4])
   queue.yield(["op": "fence", "id": "f"])
   await copying.wait()
   // The person's click from another view goes at once, with the agent's pbcopy still under way.
-  _ = await turns.input(viewID: person)
+  await turns.step()
   trace.append("person")
   copied.fire()
   await said.wait()
-  #expect(trace.values == ["person", "fenced-f:another view took over the simulator"])
+  // No ⌘V; the key after it dropped, the lift of the one before sent.
+  #expect(trace.values == ["key-down-4", "person", "key-up-4", "fenced-f:\(SimulatorBatch.takenOver)"])
   await queue.stop()?.value
+}
 
-  // Nobody else gave input: the agent's ⌘V goes.
-  let given = await turns.input(viewID: agent)
-  let sent = await turns.ifStill(given, viewID: agent) { trace.append("command-v") }
-  #expect(sent)
-  #expect(trace.values.last == "command-v")
+@Test
+func aPersonsSecondClickBetweenAnAgentsPastePiecesStopsTheRestAndANewBatchGoesAgain() async {
+  let udid = "TEST-\(UUID().uuidString)"
+  let turns = SimulatorInputTurns.acquire(udid: udid)
+  defer { SimulatorInputTurns.release(udid: udid) }
+  // The person's view clicked before the agent's opened: the same view clicking again must still count.
+  await turns.step()
+  let batch = SimulatorBatch(turns: turns)
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let firstDone = Signal()
+  let secondGo = Signal()
+  let firstSaid = Signal()
+  let secondSaid = Signal()
+  queue.dropsAfterFailure = true
+  queue.start(perform: { op in
+    let text = op["text"] as? String ?? ""
+    if text == "second" {
+      firstDone.fire()
+      await secondGo.wait()
+    }
+    await batch.paste(queue: queue, copy: {
+      trace.append("pbcopy-\(text)")
+      return true
+    }, command: { trace.append("command-v-\(text)") })
+  }, fenced: { id, failed in
+    batch.reset()
+    trace.append("fenced-\(id)\(failed.map { ":" + $0 } ?? "")")
+    (id == "f" ? firstSaid : secondSaid).fire()
+  })
+  queue.yield(["op": "paste", "text": "first"])
+  queue.yield(["op": "paste", "text": "second"])
+  queue.yield(["op": "fence", "id": "f"])
+  await firstDone.wait()
+  await turns.step()
+  trace.append("person")
+  secondGo.fire()
+  await firstSaid.wait()
+  // The second piece is neither copied nor pasted; the fence says why.
+  #expect(trace.values == ["pbcopy-first", "command-v-first", "person", "fenced-f:\(SimulatorBatch.takenOver)"])
+  // The next batch begins from the steps given now.
+  queue.yield(["op": "paste", "text": "third"])
+  queue.yield(["op": "fence", "id": "g"])
+  await secondSaid.wait()
+  #expect(Array(trace.values.suffix(3)) == ["pbcopy-third", "command-v-third", "fenced-g"])
+  await queue.stop()?.value
 }

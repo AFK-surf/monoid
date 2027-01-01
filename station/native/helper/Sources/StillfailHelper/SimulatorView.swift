@@ -62,6 +62,8 @@ final class SimulatorView: ScreenView {
   private let turns: SimulatorInputTurns
   private let scrolls = SimulatorScrolls()
   private let fences: Bool
+  /// An agent's view's batch (`fences`): its steps against the other views'.
+  private let batch: SimulatorBatch?
   /// The bounds and the part of the device's screen as the capture reads them (on its own queue), and the part the
   /// latest picture shows (nil: the whole).
   let scaling = NSLock()
@@ -89,6 +91,7 @@ final class SimulatorView: ScreenView {
     self.buttonViewID = acquired.viewID
     self.turns = SimulatorInputTurns.acquire(udid: udid)
     self.fences = options["fences"] as? Bool ?? false
+    self.batch = fences ? SimulatorBatch(turns: turns) : nil
     super.init(channel: channel, options: options)
     limits = (maxWidth, maxHeight)
   }
@@ -172,7 +175,8 @@ final class SimulatorView: ScreenView {
     opQueue.dropsAfterFailure = fences
     opQueue.start(perform: { [self] op in
       await self.perform(op)
-    }, fenced: { [channel] id, failed in
+    }, fenced: { [channel, batch] id, failed in
+      batch?.reset()
       var said: [String: Any] = ["fenced": id]
       if let failed { said["error"] = failed }
       channel.sendJSON(4, said)
@@ -400,7 +404,13 @@ final class SimulatorView: ScreenView {
     let name = op["op"] as? String
     // (a wheel's bursts end before anything else is done: SimulatorScrolls; the next burst does not wait for them)
     if name != "scroll" { await scrolls.drain() }
-    let given = await turns.input(viewID: buttonViewID)
+    // Each step counted against the other views' (SimulatorInputTurns.swift): an agent's refused once another view took
+    // the simulator in its batch (a paste looks for itself), a person's never.
+    if let batch {
+      if name != "paste", !(await batch.step(release: SimulatorOpQueue.isReleaseOp(op), queue: opQueue)) { return }
+    } else {
+      await turns.step()
+    }
     let (width, height) = queue.sync { screen }
     let turn = turnNow()
     let unit = { (key: String) in min(1, max(0, (op[key] as? NSNumber)?.doubleValue ?? 0)) }
@@ -478,10 +488,6 @@ final class SimulatorView: ScreenView {
       }
     case "paste":
       guard let text = op["text"] as? String, !text.isEmpty else { return }
-      guard await pasteboard(text) else {
-        if !Task.isCancelled { opQueue.fail("the simulator did not take the pasted text") }
-        return
-      }
       // ⌘V: the left GUI key held round V.
       let command: @Sendable () async -> Void = { [injector] in
         await injector.sendKey(type: "down", usage: 0xE3)
@@ -489,10 +495,12 @@ final class SimulatorView: ScreenView {
         await injector.sendKey(type: "up", usage: 0x19)
         await injector.sendKey(type: "up", usage: 0xE3)
       }
-      guard fences else { return await command() }
-      if !(await turns.ifStill(given, viewID: buttonViewID, command)) {
-        opQueue.fail("another view took over the simulator while its text was pasted, so it was not pasted")
+      if let batch { return await batch.paste(queue: opQueue, copy: { await self.pasteboard(text) }, command: command) }
+      guard await pasteboard(text) else {
+        if !Task.isCancelled { opQueue.fail("the simulator did not take the pasted text") }
+        return
       }
+      await command()
     default:
       return
     }
