@@ -365,24 +365,29 @@ fn edit_slot(
   key : String,
   edit : JobsEdit,
   known_job~ : Option[(String, Option[JobRowHeld])] = None,
+  pre~ : Option[SlotEditPre] = None,
 ) -> sql::SqlResult[(Bool, Int64)] {
   match edit {
     JobsEdit::Out(want) => job_write(b.run_typed("DELETE" + JOB_BY_ID, jobs_params(st, key, sj_quote(want))))
     JobsEdit::In(job, id, open_row) => {
-      let text = base_codec::json_stringify(job)
-      let left = open_row && sj_leaves(job)
+      let text = match pre { Some(p) => p.text; None => base_codec::json_stringify(job) }
+      let left = match pre { Some(p) => p.left; None => open_row && sj_leaves(job) }
       let want_text = if left { text + SJ_LEFT } else { text }
-      let with_meta = has_session_job_meta(b.db)
-      let cols = session_job_cols(job)
+      let with_meta = match pre { Some(p) => p.with_meta; None => has_session_job_meta(b.db) }
+      let cols = match pre { Some(p) => p.cols; None => session_job_cols(job) }
       match id {
         Some(want) => {
-          let known_open_opt : Option[Option[String]] = match known_job {
-            Some((kj_id, held_opt)) if want == "\"" + kj_id + "\"" =>
-            match held_opt {
-              Some(h) if h.open && h.session == Some(key) => Some(Some(h.json))
-              _ => Some(None)
+          let known_open_opt : Option[Option[String]] = match pre {
+            Some(p) => p.known_open
+            None =>
+            match known_job {
+              Some((kj_id, held_opt)) if want == "\"" + kj_id + "\"" =>
+              match held_opt {
+                Some(h) if h.open && h.session == Some(key) => Some(Some(h.json))
+                _ => Some(None)
+              }
+              _ => None
             }
-            _ => None
           }
           let text_expr = match known_open_opt {
             Some(Some(_)) => "CASE WHEN substr(sj.json,-1)=' ' THEN '' ELSE sj.json END"
@@ -500,7 +505,7 @@ fn apply_split_jobs(
   edit : JobsEdit,
   known_job~ : Option[(String, Option[JobRowHeld])] = None,
 ) -> sql::SqlResult[(Bool, Int64)] {
-  match edit {
+  let pre : Option[SlotEditPre] = match edit {
     JobsEdit::In(job, Some(want), open_row) if has_session_job(b.db) => {
       let known_open_opt : Option[Option[String]] = match known_job {
         Some((kj_id, held_opt)) if want == "\"" + kj_id + "\"" =>
@@ -517,8 +522,9 @@ fn apply_split_jobs(
       if let Some(changed) = slot_cache_hit(b.db, st, key, want, left, text, known_open_opt, with_meta, cols) {
         return sql::SqlResult::Ok((changed, 0L))
       }
+      Some(SlotEditPre::{ text, left, with_meta, cols, known_open: known_open_opt })
     }
-    _ => ()
+    _ => None
   }
   let (hit, raw) = match row_typed(b.db, JOBS_EDIT_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
     (r.col_int(0) == 1, r.col_opt_text(1))
@@ -527,7 +533,7 @@ fn apply_split_jobs(
     sql::SqlResult::Ok(row) => row.unwrap_or((false, None))
   }
   if hit && raw == Some("s") && has_session_job(b.db) {
-    return edit_slot(b, st, key, edit, known_job~)
+    return edit_slot(b, st, key, edit, known_job~, pre~)
   }
   let jobs = match parsed_opt(raw) {
     Some(base_codec::Json::Arr(xs)) => xs

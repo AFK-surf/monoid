@@ -3,17 +3,23 @@
 //   - Uses real 4 KiB WAL disk (`rt_open_core` / `PhysSql`).
 //   - Measures total SQL reads + writes, `job` PK lookups (`42ff1f88`), `sj_text` correlated subquery (`7797006e`),
 //     `JOBS_EDIT_READ`, VM steps, WAL dirty pages, read ops/bytes, and microseconds across:
-//     (1) running 5 KB open job receiving 20 progress ticks;
+//     (1) running 5 KB open job receiving 20 progress ticks (with `on_job_detail` count);
 //     (2) duplicate 5 KB heartbeat (20 identical SSE events);
 //     (3) 50 background `!open` short tasks (no detail: first + repeat; split `'s'` detail: first + repeat);
-//     (4) `job-removed`, external SQL mutations (`job`, `session_job`, `session_detail_jobs`, `session_job_meta`),
-//         and `ROLLBACK TO savepoint` invalidation.
+//     (4) invalidation: `job-removed`, external SQL mutations (`job`, `session_job`, `session_detail_jobs`,
+//         `session_job_meta`, `session_detail` via single `db.run`, `session_detail_put` without `jobs`),
+//         managed savepoint rollback, `Burst::in_tx` failure rollback, `Soon` rollback, stale `held` 0-row update,
+//         `-0.0`/`NaN` `ord`, `open = 1.5`, escaped/numeric/`chat` jobs, `>64KB` bypass, and key+value byte bounds.
 
 import "base_codec"
+import "effect"
+import "shell"
 import "sql"
 import "store"
 import "sync"
 import "wire"
+
+let W35_JOB_PK_SQL : String = "SELECT ord, json, chat, open = 1, session FROM job WHERE station = ? AND id = ?"
 
 fn w35g_say(line : String) -> Unit {
   let held = line + "\u{0}"
@@ -86,15 +92,9 @@ fn w35g_measure(ps : PhysSql, core : sync::ClientCore, label : String, run : () 
   let t0 = clock_monotonic_us()
   let res = core.db.with_read_trace(fn(q : String) -> Unit {
     read_n[0] += 1
-    if q == "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?" {
-      job_pk_n[0] += 1
-    }
-    if q.contains("SELECT oj.json FROM job oj") {
-      sj_subq_n[0] += 1
-    }
-    if q.contains("FROM session_detail_jobs WHERE station=?1 AND key=?2") {
-      jobs_edit_n[0] += 1
-    }
+    if q == W35_JOB_PK_SQL { job_pk_n[0] += 1 }
+    if q.contains("SELECT oj.json FROM job oj") { sj_subq_n[0] += 1 }
+    if q.contains("FROM session_detail_jobs WHERE station=?1 AND key=?2") { jobs_edit_n[0] += 1 }
   }, run)
   let us = clock_monotonic_us() - t0
   core.db.on_write = prev_on_write
@@ -135,6 +135,77 @@ fn w35g_measure(ps : PhysSql, core : sync::ClientCore, label : String, run : () 
   s
 }
 
+fn w35g_job_row_key(st : String, jid : String) -> String {
+  st.length().to_string() + ":" + st + "\u{0}" + jid
+}
+
+fn w35g_sum_map_bytes(m : Map[String, (Option[Int64], String)]) -> (Int, Int) {
+  let mut count = 0
+  let mut total = 0
+  for k in m.keys() {
+    if k == "" { continue }
+    count += 1
+    match m.get(k) {
+      Some((Some(_), v)) => total += k.length() + v.length()
+      Some((None, _)) => total += k.length()
+      None => ()
+    }
+  }
+  (count, total)
+}
+
+fn w35g_check_job_row_bytes(db : sql::Sql, label : String) -> (Int, Int) {
+  match db.row_caches.get("job_row_held") {
+    Some((_, m)) => {
+      let (cnt, sum_b) = w35g_sum_map_bytes(m)
+      let sent_b = match m.get("") { Some((Some(b), _)) => b.to_int(); _ => -1 }
+      w35g_must(sent_b == sum_b, label + " job_row_held sentinel mismatch: sent=" + sent_b.to_string() + " sum=" + sum_b.to_string())
+      w35g_must(cnt <= 128 && sum_b <= 524288, label + " job_row_held exceeded bound: entries=" + cnt.to_string() + " bytes=" + sum_b.to_string())
+      (cnt, sum_b)
+    }
+    None => panic("w35_job_sse_gate: " + label + " missing job_row_held cache")
+  }
+}
+
+fn w35g_check_job_slot_bytes(db : sql::Sql, label : String) -> (Int, Int) {
+  match db.row_caches.get("job_slot_held") {
+    Some((_, m)) => {
+      let (cnt, sum_b) = w35g_sum_map_bytes(m)
+      let meta_s = match m.get("") { Some((Some(_), s)) => s; _ => "" }
+      let parts = meta_s.split(":")
+      let sent_b = if parts.length() == 5 { base_codec::parse_int64_str(parts[4]).unwrap_or(-1L).to_int() } else { -1 }
+      w35g_must(sent_b == sum_b, label + " job_slot_held sentinel mismatch: sent=" + sent_b.to_string() + " sum=" + sum_b.to_string() + " meta=" + meta_s)
+      w35g_must(cnt <= 256 && sum_b <= 262144, label + " job_slot_held exceeded bound: entries=" + cnt.to_string() + " bytes=" + sum_b.to_string())
+      (cnt, sum_b)
+    }
+    None => panic("w35_job_sse_gate: " + label + " missing job_slot_held cache")
+  }
+}
+
+fn w35g_tone(db : sql::Sql, st : String, key : String, jid_q : String) -> String {
+  match db.all("SELECT tone FROM session_job_meta WHERE station = ? AND key = ? AND jid = ?", params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(jid_q)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    sql::SqlResult::Ok(rs) => panic("w35_job_sse_gate: expected 1 tone row, got " + rs.length().to_string())
+    sql::SqlResult::Err(e) => panic("w35_job_sse_gate: " + e.to_string())
+  }
+}
+
+fn w35g_sdj_marker(db : sql::Sql, st : String, key : String) -> Option[String] {
+  match db.all("SELECT jobs FROM session_detail_jobs WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(key)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => Some(sql::col_text(rs[0], 0))
+    sql::SqlResult::Ok(_) => None
+    sql::SqlResult::Err(e) => panic("w35_job_sse_gate: " + e.to_string())
+  }
+}
+
+fn w35g_job_cold_read(db : sql::Sql, st : String, jid : String) -> Option[store::JobRowHeld] {
+  db.row_caches.clear()
+  match store::job_row_read(db, st, jid) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w35_job_sse_gate: cold read: " + e.to_string())
+  }
+}
+
 test "w35_job_sse_wal_perf_and_invalidation" {
   let dir = phys_test_dir()
   let p = dir + "/w35_job_sse.db"
@@ -146,6 +217,9 @@ test "w35_job_sse_wal_perf_and_invalidation" {
       _ => ()
     }
     perf_flushed(db, "w35")
+  }
+  let say_must = fn(evs : Array[wire::Event], label : String) -> Unit {
+    match say(evs) { Ok(()) => (); Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(label + ": " + e) } }
   }
 
   // Seed session k0 with split session_job slot left to open 5 KB job runs-0.
@@ -161,14 +235,12 @@ test "w35_job_sse_wal_perf_and_invalidation" {
     ("threads", base_codec::json_arr([])),
     ("jobs", base_codec::json_arr(short_seed)),
   ])), "seed k0 detail")
-  match say([perf_job_with_runs(0, 30, "running")]) { Ok(()) => (); Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e) } }
+  say_must([perf_job_with_runs(0, 30, "running")], "seed runs-0")
   let _ = ps.checkpoint_truncate()
 
   // (1) Running 5 KB job continuous progress updates (20 ticks).
   let s_prog = w35g_measure(ps, core, "progress_5kb_20", fn() -> Result[Unit, String] {
-    for i in 0..<20 {
-      say([perf_job_with_runs(0, 40 + i, "running")])?
-    }
+    for i in 0..<20 { say([perf_job_with_runs(0, 40 + i, "running")])? }
     Ok(())
   })
   let jobs_after_prog = store::session_jobs(db, st, "k0").unwrap_or([])
@@ -178,21 +250,15 @@ test "w35_job_sse_wal_perf_and_invalidation" {
   // (2) Duplicate heartbeats (20 identical SSE events for open 5 KB job).
   let dup_ev = perf_job_with_runs(0, 59, "running")
   let s_dup = w35g_measure(ps, core, "heartbeat_dup_20", fn() -> Result[Unit, String] {
-    for _ in 0..<20 {
-      say([dup_ev])?
-    }
+    for _ in 0..<20 { say([dup_ev])? }
     Ok(())
   })
 
   // (3) 50 background !open short tasks (no session detail): first pass and repeat pass.
   let bg_evs : Array[wire::Event] = []
   for i in 0..<50 { bg_evs.push(w35g_short_job("bg-nd-" + i.to_string(), "k-nodetail", i)) }
-  let s_bg_nd1 = w35g_measure(ps, core, "bg_short_50_nodetail_first", fn() -> Result[Unit, String] {
-    say(bg_evs)
-  })
-  let s_bg_nd2 = w35g_measure(ps, core, "bg_short_50_nodetail_repeat", fn() -> Result[Unit, String] {
-    say(bg_evs)
-  })
+  let s_bg_nd1 = w35g_measure(ps, core, "bg_short_50_nodetail_first", fn() -> Result[Unit, String] { say(bg_evs) })
+  let s_bg_nd2 = w35g_measure(ps, core, "bg_short_50_nodetail_repeat", fn() -> Result[Unit, String] { say(bg_evs) })
 
   // (4) 50 background !open short tasks (split 's' detail): first pass and repeat pass.
   w35g_must(store::session_detail_put(db, st, "k-bg", base_codec::json_obj([
@@ -201,16 +267,45 @@ test "w35_job_sse_wal_perf_and_invalidation" {
   ])), "seed k-bg detail")
   let bg_s_evs : Array[wire::Event] = []
   for i in 0..<50 { bg_s_evs.push(w35g_short_job("bg-s-" + i.to_string(), "k-bg", i)) }
-  let s_bg_s1 = w35g_measure(ps, core, "bg_short_50_split_first", fn() -> Result[Unit, String] {
-    say(bg_s_evs)
-  })
-  let s_bg_s2 = w35g_measure(ps, core, "bg_short_50_split_repeat", fn() -> Result[Unit, String] {
-    say(bg_s_evs)
-  })
+  let s_bg_s1 = w35g_measure(ps, core, "bg_short_50_split_first", fn() -> Result[Unit, String] { say(bg_s_evs) })
+  let s_bg_s2 = w35g_measure(ps, core, "bg_short_50_split_repeat", fn() -> Result[Unit, String] { say(bg_s_evs) })
   w35g_must(store::session_jobs(db, st, "k-bg").unwrap_or([]).length() == 50, "k-bg has 50 jobs")
+  let _ = w35g_check_job_row_bytes(db, "after_bg_split")
+  let _ = w35g_check_job_slot_bytes(db, "after_bg_split")
 
-  // (5) Correctness & invalidation checks:
-  // (5a) External SQL UPDATE on `job` must invalidate job row cache and update session_jobs / detail.
+  // (5a) External single-statement UPDATE on `session_detail` (whole slot k-bg -> {"jobs":[]})
+  // triggers cascade delete of session_detail_jobs/session_job and MUST invalidate CACHE_JOB_SLOT.
+  match db.run("UPDATE session_detail SET detail = ? WHERE station = ? AND key = ?", params=[base_codec::json_str("{\"jobs\":[]}"), base_codec::json_str(st), base_codec::json_str("k-bg")]) {
+    sql::SqlResult::Ok(1) => ()
+    _ => panic("w35_job_sse_gate: update k-bg session_detail")
+  }
+  say_must([w35g_short_job("bg-s-0", "k-bg", 0)], "re-apply bg-s-0 after parent UPDATE session_detail")
+  w35g_must(store::session_jobs(db, st, "k-bg").unwrap_or([]).length() == 1, "k-bg has 1 job after parent UPDATE session_detail")
+
+  // (5b) `session_detail_put` replacing left slot k0 with no `jobs` field MUST invalidate CACHE_JOB_SLOT.
+  w35g_must(store::session_detail_put(db, st, "k0", base_codec::json_obj([("threads", base_codec::json_arr([]))])), "replace k0 without jobs")
+  say_must([perf_job_with_runs(0, 60, "running")], "re-apply runs-0 after no-jobs detail")
+  w35g_must(store::session_jobs(db, st, "k0").is_none(), "k0 without jobs has no session_jobs")
+  // Restore k0 with split jobs + open left slot for subsequent tests.
+  w35g_must(store::session_detail_put(db, st, "k0", base_codec::json_obj([
+    ("threads", base_codec::json_arr([])),
+    ("jobs", base_codec::json_arr(short_seed)),
+  ])), "restore k0 detail")
+  say_must([perf_job_with_runs(0, 61, "running")], "restore runs-0 open left slot")
+  // Also verify single db.run UPDATE session_detail invalidates LEFT slot cache (k0).
+  match db.run("UPDATE session_detail SET detail = ? WHERE station = ? AND key = ?", params=[base_codec::json_str("{\"threads\":[]}"), base_codec::json_str(st), base_codec::json_str("k0")]) {
+    sql::SqlResult::Ok(1) => ()
+    _ => panic("w35_job_sse_gate: update k0 session_detail")
+  }
+  say_must([perf_job_with_runs(0, 62, "running")], "re-apply runs-0 after left-slot parent UPDATE")
+  w35g_must(store::session_jobs(db, st, "k0").is_none(), "k0 left-slot parent UPDATE must invalidate CACHE_JOB_SLOT")
+  w35g_must(store::session_detail_put(db, st, "k0", base_codec::json_obj([
+    ("threads", base_codec::json_arr([])),
+    ("jobs", base_codec::json_arr(short_seed)),
+  ])), "re-restore k0 detail")
+  say_must([perf_job_with_runs(0, 62, "running")], "re-restore runs-0 slot")
+
+  // (5c) External SQL UPDATE on `job` must invalidate job row cache and update session_jobs / detail.
   let ext_json = base_codec::json_stringify(base_codec::json_obj([
     ("id", base_codec::json_str("runs-0")),
     ("session", base_codec::json_str("k0")),
@@ -223,13 +318,12 @@ test "w35_job_sse_wal_perf_and_invalidation" {
   ]))
   let _ = db.run("UPDATE job SET json = ? WHERE station = ? AND id = 'runs-0'", params=[base_codec::json_str(ext_json), base_codec::json_str(st)])
   w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "777", "external job update visible via sj_text")
-  // Now send an SSE update matching the external json: unchanged must be true (0 write), different must report change.
   let s_ext = w35g_measure(ps, core, "after_ext_job_update", fn() -> Result[Unit, String] {
     say([wire::Event::{ id: None, name: "job", data: ext_json }])
   })
   w35g_must(s_ext.job_pk_n == 1, "external UPDATE job must invalidate job row cache")
 
-  // (5b) External SQL UPDATE on `session_job` removing trailing space must invalidate slot-left cache.
+  // (5d) External SQL UPDATE on `session_job` removing trailing space must invalidate slot cache.
   let raw_whole = base_codec::json_stringify(base_codec::json_obj([
     ("id", base_codec::json_str("runs-0")),
     ("session", base_codec::json_str("k0")),
@@ -241,30 +335,77 @@ test "w35_job_sse_wal_perf_and_invalidation" {
     ("runCount", base_codec::json_int(888)),
   ]))
   let _ = db.run("UPDATE session_job SET json = ? WHERE station = ? AND key = 'k0' AND jid = '\"runs-0\"'", params=[base_codec::json_str(raw_whole), base_codec::json_str(st)])
-  let _ = say([wire::Event::{ id: None, name: "job", data: ext_json }])
+  say_must([wire::Event::{ id: None, name: "job", data: ext_json }], "re-apply after slot write")
   w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "777", "SSE update after external slot write must update slot")
 
-  // (5c) Savepoint rollback must invalidate cached job row & slot-left state.
-  let _ = say([perf_job_with_runs(0, 65, "running")])
-  match db.exec("SAVEPOINT w35_sp") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
-  let sp_ev = perf_job_with_runs(0, 66, "running")
-  let _ = core.events.apply_sse_batch([sp_ev])
-  match db.exec("ROLLBACK TO SAVEPOINT w35_sp") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
-  match db.exec("RELEASE SAVEPOINT w35_sp") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  // (5e) Managed savepoint rollback (inside `in_soon_tx`), `Burst::in_tx` failure rollback, and `Soon` rollback.
+  say_must([perf_job_with_runs(0, 65, "running")], "seed before rollback tests")
+  let sched : (() -> Unit) -> () -> Unit = fn(_ : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let sp_res = db.in_soon_tx(sched, fn(_mb : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.begin() { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+      w35g_must(db.in_savepoint(), "must be inside managed savepoint")
+      // Change metadata columns too (running -> exited, endedAt null -> 2000).
+      match core.events.apply_sse_batch([perf_job_with_runs(0, 66, "exited")]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      w35g_must(w35g_tone(db, st, "k0", "\"runs-0\"") == "fail", "savepoint wrote exited tone=fail")
+      w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "66", "savepoint hot read sees 66")
+      match store::job_row_read(db, st, "runs-0") {
+        sql::SqlResult::Ok(Some(h)) => w35g_must(!h.open, "savepoint job_row_read sees open=false")
+        _ => panic("w35_job_sse_gate: savepoint job row missing")
+      }
+      sql::SqlResult::Err(shell::ShellError::{ message: "force managed savepoint rollback" })
+    })
+    w35g_must(inner is sql::SqlResult::Err(_), "managed savepoint rolled back")
+    sql::SqlResult::Ok(())
+  })
+  w35g_must(sp_res is sql::SqlResult::Ok(_), "outer soon tx succeeded after savepoint rollback")
+  match perf_flushed(db, "flush after sp rollback") { Ok(()) => (); Err(e) => panic("w35_job_sse_gate: " + e) }
+  w35g_must(w35g_tone(db, st, "k0", "\"runs-0\"") == "live", "after savepoint rollback tone=live")
   w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "65", "after savepoint rollback runCount=65")
   let s_rb = w35g_measure(ps, core, "after_savepoint_rollback", fn() -> Result[Unit, String] {
     say([perf_job_with_runs(0, 65, "running")])
   })
   w35g_must(s_rb.job_pk_n == 1, "savepoint rollback must invalidate job row cache")
 
-  // (5d) External DELETE FROM session_detail_jobs must invalidate slot-left cache.
-  let _ = say([perf_job_with_runs(0, 67, "running")])
-  let _ = db.run("DELETE FROM session_detail_jobs WHERE station = ? AND key = 'k0'", params=[base_codec::json_str(st)])
-  let _ = say([perf_job_with_runs(0, 68, "running")])
-  let after_del_sdj = store::session_jobs(db, st, "k0").unwrap_or([])
-  w35g_must(after_del_sdj.length() > 0, "after deleting session_detail_jobs, SSE update rebuilds split row")
+  // Normal Burst::in_tx failure rollback.
+  let bt_res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match store::session_detail_job_in_burst(b, st, "k0", base_codec::json_obj([
+      ("id", base_codec::json_str("runs-0")), ("state", base_codec::json_str("exited")), ("runCount", base_codec::json_int(999)),
+    ])) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Err(shell::ShellError::{ message: "force burst rollback" })
+  })
+  w35g_must(bt_res is sql::SqlResult::Err(_), "Burst::in_tx rolled back")
+  w35g_must(w35g_tone(db, st, "k0", "\"runs-0\"") == "live", "after Burst rollback tone=live")
+  w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "65", "after Burst rollback runCount=65")
 
-  // (5e) External DELETE FROM job must invalidate job row cache and preserve slot text via rtrim(sj.json).
+  // Deferred `Soon` transaction rollback.
+  let soon_res = db.in_soon_tx(sched, fn(_mb : sql::Burst) -> sql::SqlResult[Unit] {
+    match core.events.apply_sse_batch([perf_job_with_runs(0, 67, "exited")]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  w35g_must(soon_res is sql::SqlResult::Ok(_), "soon tx staged 67")
+  db.rollback_soon()
+  w35g_must(w35g_tone(db, st, "k0", "\"runs-0\"") == "live", "after soon rollback tone=live")
+  w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "65", "after soon rollback runCount=65")
+  w35g_must(match w35g_job_cold_read(db, st, "runs-0") { Some(h) => h.open; None => false }, "cold read after soon rollback open=true")
+
+  // (5f) External DELETE FROM session_detail_jobs must invalidate slot cache and rebuild 's' with runCount=68.
+  say_must([perf_job_with_runs(0, 67, "running")], "seed 67")
+  let _ = db.run("DELETE FROM session_detail_jobs WHERE station = ? AND key = 'k0'", params=[base_codec::json_str(st)])
+  say_must([perf_job_with_runs(0, 68, "running")], "re-apply 68 after delete sdj")
+  w35g_must(w35g_sdj_marker(db, st, "k0") == Some("s"), "rebuilt session_detail_jobs marker must be 's'")
+  let after_del_sdj = store::session_jobs(db, st, "k0").unwrap_or([])
+  w35g_must(after_del_sdj.length() > 0 && base_codec::json_stringify(j_get(after_del_sdj[0], "id")) == "\"runs-0\"" && base_codec::json_stringify(j_get(after_del_sdj[0], "runCount")) == "68", "after deleting session_detail_jobs, runs-0 runCount==68")
+
+  // (5g) External DELETE FROM job must invalidate job row cache and preserve slot text via rtrim(sj.json).
   let _ = db.run("DELETE FROM job WHERE station = ? AND id = 'runs-0'", params=[base_codec::json_str(st)])
   let s_del = w35g_measure(ps, core, "after_ext_job_delete", fn() -> Result[Unit, String] {
     say([perf_job_with_runs(0, 69, "running")])
@@ -272,73 +413,78 @@ test "w35_job_sse_wal_perf_and_invalidation" {
   w35g_must(s_del.job_pk_n == 1, "external DELETE FROM job must invalidate job row cache")
   w35g_must(base_codec::json_stringify(j_get(store::session_jobs(db, st, "k0").unwrap_or([])[0], "runCount")) == "69", "after DELETE job, next SSE updates runCount=69")
 
-  // (5f) job-removed must delete both job row and session_job slot.
+  // (5h) job-removed must delete both job row and session_job slot.
   let s_rm = w35g_measure(ps, core, "job_removed", fn() -> Result[Unit, String] {
     say([w35g_job_removed("runs-0", "k0")])
   })
   w35g_must(store::session_jobs(db, st, "k0").unwrap_or([]).length() == 3, "job-removed leaves 3 seed jobs")
   w35g_must(store::job_held(db, st, "runs-0").is_none(), "job-removed deletes job row")
 
-  // (5g) External UPDATE on `session_job_meta` must invalidate slot cache so stale cols are repaired.
-  let _ = say([perf_job_with_runs(0, 70, "running")])
+  // (5i) External UPDATE on `session_job_meta` must invalidate slot cache so stale cols are repaired.
+  say_must([perf_job_with_runs(0, 70, "running")], "seed 70")
   let _ = db.run("UPDATE session_job_meta SET tone = 'broken' WHERE station = ? AND key = 'k0' AND jid = '\"runs-0\"'", params=[base_codec::json_str(st)])
-  let _ = say([perf_job_with_runs(0, 71, "running")])
-  let tone_rows = match db.all("SELECT tone FROM session_job_meta WHERE station = ? AND key = 'k0' AND jid = '\"runs-0\"'", params=[base_codec::json_str(st)]) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => panic(e.to_string())
-  }
-  w35g_must(tone_rows.length() == 1 && sql::col_text(tone_rows[0], 0) == "live", "external UPDATE session_job_meta must invalidate slot cache and repair tone")
+  say_must([perf_job_with_runs(0, 71, "running")], "repair 71")
+  w35g_must(w35g_tone(db, st, "k0", "\"runs-0\"") == "live", "external UPDATE session_job_meta must invalidate slot cache and repair tone")
 
-  // (5h) Escaped id, numeric id, and non-canonical job (with `chat` field) keep exact semantics.
-  let esc_ev = wire::Event::{
-    id: None,
-    name: "job",
-    data: base_codec::json_stringify(base_codec::json_obj([
-      ("id", base_codec::json_str("esc\"id\\1")),
-      ("session", base_codec::json_str("k0")),
-      ("state", base_codec::json_str("running")),
-      ("port", base_codec::json_null()),
-    ])),
+  // (5j) Escaped id, numeric id, and non-canonical job (with `chat` field): insert, dup heartbeat, update, remove.
+  let mk_special = fn(id_json : base_codec::Json, name : String, with_chat : Bool) -> wire::Event {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", id_json), ("session", base_codec::json_str("k0")), ("name", base_codec::json_str(name)),
+      ("state", base_codec::json_str("running")), ("port", base_codec::json_null()),
+    ]
+    if with_chat { fs.push(("chat", base_codec::json_str("c-1"))) }
+    wire::Event::{ id: None, name: "job", data: base_codec::json_stringify(base_codec::json_obj(fs)) }
   }
-  let num_ev = wire::Event::{
-    id: None,
-    name: "job",
-    data: base_codec::json_stringify(base_codec::json_obj([
-      ("id", base_codec::json_int(42)),
-      ("session", base_codec::json_str("k0")),
-      ("state", base_codec::json_str("running")),
-      ("port", base_codec::json_null()),
-    ])),
-  }
-  let chat_ev = wire::Event::{
-    id: None,
-    name: "job",
-    data: base_codec::json_stringify(base_codec::json_obj([
-      ("id", base_codec::json_str("with-chat-1")),
-      ("session", base_codec::json_str("k0")),
-      ("chat", base_codec::json_str("c-1")),
-      ("state", base_codec::json_str("running")),
-      ("port", base_codec::json_null()),
-    ])),
-  }
-  let _ = say([esc_ev, num_ev, chat_ev])
-  let k0_special = store::session_jobs(db, st, "k0").unwrap_or([])
-  w35g_must(k0_special.length() == 7, "escaped/numeric/chat jobs all inserted into k0, got " + k0_special.length().to_string())
+  let esc_v1 = mk_special(base_codec::json_str("esc\"id\\1"), "v1", false)
+  let num_v1 = mk_special(base_codec::json_int(42), "v1", false)
+  let chat_v1 = mk_special(base_codec::json_str("with-chat-1"), "v1", true)
+  say_must([esc_v1, num_v1, chat_v1], "insert special jobs")
+  w35g_must(store::session_jobs(db, st, "k0").unwrap_or([]).length() == 7, "escaped/numeric/chat jobs inserted into k0")
+  let s_sp_dup = w35g_measure(ps, core, "special_dup", fn() -> Result[Unit, String] { say([esc_v1, num_v1, chat_v1]) })
+  w35g_must(s_sp_dup.sql_n == 0, "special dup heartbeat must be 0 SQL")
+  say_must([mk_special(base_codec::json_str("esc\"id\\1"), "v2", false), mk_special(base_codec::json_int(42), "v2", false), mk_special(base_codec::json_str("with-chat-1"), "v2", true)], "update special jobs")
+  w35g_must(store::session_jobs(db, st, "k0").unwrap_or([]).length() == 7, "special updates keep 7 jobs")
+  say_must([w35g_job_removed("esc\"id\\1", "k0"), w35g_job_removed("with-chat-1", "k0")], "remove escaped and chat jobs")
+  w35g_must(store::job_held(db, st, "esc\"id\\1").is_none() && store::job_held(db, st, "with-chat-1").is_none(), "special jobs removed from job table")
 
-  // (5i) Special delimiter characters and IEEE-754 -0.0 round-trip cleanly through job_row_read cache.
+  // (5k) Stale `held` on deleted row (0-row UPDATE) must NOT cache phantom row.
+  let stale_id = "stale-ghost-1"
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, stale_id, Some("k0"), true, 1.0, None, "{\"id\":\"stale-ghost-1\",\"v\":1}", None)
+  })
+  let stale_held = match store::job_row_read(db, st, stale_id) { sql::SqlResult::Ok(v) => v; _ => None }
+  w35g_must(stale_held.is_some(), "stale_held seeded")
+  let _ = db.run("DELETE FROM job WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(stale_id)])
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, stale_id, Some("k0"), true, 1.0, None, "{\"id\":\"stale-ghost-1\",\"v\":2}", stale_held)
+  })
+  w35g_must(store::job_row_read(db, st, stale_id) is sql::SqlResult::Ok(None), "0-row UPDATE must not cache phantom row (hot)")
+  w35g_must(w35g_job_cold_read(db, st, stale_id).is_none(), "0-row UPDATE must not cache phantom row (cold)")
+
+  // (5l) `-0.0` and `NaN` `ord` hot read must match cold read; `open = 1.5` must read as `open == false`.
+  let neg_zero = -1.0 * 0.0
+  let nan_val = 0.0 / 0.0
   let weird_sess = "s:a;b\u{0}c"
   let weird_chat = "ch:1;2\u{0}3"
-  let neg_zero = 0.0 - 0.0
   let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     store::job_put_in_burst(b, st, "weird:id\u{0}1", Some(weird_sess), true, neg_zero, Some(weird_chat), "{\"id\":\"weird\"}", None)
   })
-  match store::job_row_read(db, st, "weird:id\u{0}1") {
-    sql::SqlResult::Ok(Some(h)) => {
-      w35g_must(h.open && h.session == Some(weird_sess) && h.chat == Some(weird_chat) && h.ord.to_bits() == neg_zero.to_bits() && h.json == "{\"id\":\"weird\"}", "job_row_read round-trip preserves delimiters and -0.0 bits")
-    }
-    _ => panic("w35_job_sse_gate: weird job missing")
+  let hot_nz = match store::job_row_read(db, st, "weird:id\u{0}1") { sql::SqlResult::Ok(Some(h)) => h; _ => panic("weird missing") }
+  let cold_nz = match w35g_job_cold_read(db, st, "weird:id\u{0}1") { Some(h) => h; None => panic("weird cold missing") }
+  w35g_must(hot_nz.open && hot_nz.session == Some(weird_sess) && hot_nz.chat == Some(weird_chat) && hot_nz.ord.to_bits() == cold_nz.ord.to_bits() && hot_nz.ord.to_bits() == 0L, "-0.0 hot/cold ord match (+0.0)")
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(b, st, "nan-job-1", Some("k0"), true, nan_val, None, "{\"id\":\"nan\"}", None)
+  })
+  let hot_nan = match store::job_row_read(db, st, "nan-job-1") { sql::SqlResult::Ok(Some(h)) => h; _ => panic("nan missing") }
+  let cold_nan = match w35g_job_cold_read(db, st, "nan-job-1") { Some(h) => h; None => panic("nan cold missing") }
+  w35g_must(hot_nan.ord.to_bits() == cold_nan.ord.to_bits(), "NaN hot/cold ord match")
+  let _ = db.run("UPDATE job SET open = 1.5 WHERE station = ? AND id = 'nan-job-1'", params=[base_codec::json_str(st)])
+  match store::job_row_read(db, st, "nan-job-1") {
+    sql::SqlResult::Ok(Some(h)) => w35g_must(!h.open, "external open=1.5 must evaluate to open=false")
+    _ => panic("w35_job_sse_gate: open=1.5 row missing")
   }
-  // Over-64KB job row is never cached, yet always returned intact.
+
+  // (5m) Over-64KB job row is never cached, yet always returned intact.
   let big_json = "{\"id\":\"big-1\",\"pad\":\"" + perf_repeat_char("z", 70000) + "\"}"
   let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     store::job_put_in_burst(b, st, "big-1", Some("k0"), true, 1.5, None, big_json, None)
@@ -347,21 +493,26 @@ test "w35_job_sse_wal_perf_and_invalidation" {
     sql::SqlResult::Ok(Some(h)) => w35g_must(h.json.length() == big_json.length(), "big >64KB job returned intact")
     _ => panic("w35_job_sse_gate: big job missing")
   }
-
-  // (5j) Memory bound: pushing 200 distinct 5 KB open jobs keeps job_row_held bounded (<=128 entries, <=512 KB).
-  for j in 0..<200 {
-    let ev = perf_job_with_runs(100 + j, 10, "running")
-    let _ = say([ev])
-  }
   match db.row_caches.get("job_row_held") {
-    Some((_, m)) => {
-      let real_n = m.length() - (if m.contains("") { 1 } else { 0 })
-      let total_b = match m.get("") { Some((Some(b), _)) => b; _ => 0L }
-      w35g_must(real_n <= 128 && total_b <= 524288L, "job_row_held exceeded bound: entries=" + real_n.to_string() + " bytes=" + total_b.to_string())
-      w35g_say("W35|mem_bound|entries=" + real_n.to_string() + "|bytes=" + total_b.to_string())
-    }
+    Some((_, m)) => w35g_must(!m.contains(w35g_job_row_key(st, "big-1")), "big >64KB job must not be cached")
     None => ()
   }
+
+  // (5n) Memory bound + eviction re-read proof: push 200 distinct 5 KB open jobs.
+  say_must([perf_job_with_runs(0, 72, "running")], "re-populate job_slot_held before 200-job bound check")
+  for j in 0..<200 { say_must([perf_job_with_runs(100 + j, 10, "running")], "evict seed") }
+  let (row_cnt, row_b) = w35g_check_job_row_bytes(db, "after_200_5kb")
+  let (slot_cnt, slot_b) = w35g_check_job_slot_bytes(db, "after_200_5kb")
+  w35g_say("W35|mem_bound|row_entries=" + row_cnt.to_string() + "|row_bytes=" + row_b.to_string() + "|slot_entries=" + slot_cnt.to_string() + "|slot_bytes=" + slot_b.to_string())
+  // Oldest job (runs-100) was evicted -> re-reading it must hit SQLite (`job_pk == 1`).
+  let s_evict = w35g_measure(ps, core, "evicted_reread", fn() -> Result[Unit, String] {
+    match store::job_row_read(db, st, "runs-100") {
+      sql::SqlResult::Ok(Some(_)) => Ok(())
+      sql::SqlResult::Ok(None) => Err("runs-100 missing")
+      sql::SqlResult::Err(e) => Err(e.to_string())
+    }
+  })
+  w35g_must(s_evict.job_pk_n == 1, "evicted job runs-100 must re-read from SQLite")
 
   // Permanent regression gates on real 4 KiB WAL metrics.
   w35g_must(s_prog.job_pk_n == 0 && s_prog.sj_subq_n == 0 && s_prog.jobs_edit_n == 0, "progress_5kb_20 must have 0 job_pk / 0 sj_subq / 0 jobs_edit")
