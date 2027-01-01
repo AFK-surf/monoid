@@ -469,3 +469,25 @@ test "composer history: a read left unshown is read again once a message is sent
   t.run_for(motion::pop_ms)
   if f.text() != "草稿继续写" { panic("↑ after sending shows the newest, got \{utf16::debug_quote(f.text())}") }
 }
+
+test "composer history: a late reply keeps the input method's marked text and caret" {
+  let calls : Array[Made] = []
+  let (t, src) = recall_tester(calls, hold_history=true)
+  let f = recall_field(src)
+  t.type_text("甲乙")
+  t.key(ui::key_code_left)
+  recall_up(t)
+  t.compose("ni")
+  if !f.composing() || f.composed_said() != "甲ni乙" { panic("expected marked text in the draft") }
+  answer_recall_page(calls)
+  t.run_for(motion::pop_ms)
+  if !f.composing() || f.composed_said() != "甲ni乙" || f.selection() != (1, 1) {
+    panic("history interrupted composition: " + f.composed_said())
+  }
+  t.type_text("你")
+  if f.text() != "甲你乙" || f.selection() != (2, 2) { panic("commit at the wrong caret") }
+  recall_up(t)
+  if f.text() != "历史消息" { panic("the next Up should recall the message") }
+  recall_down(t)
+  if f.text() != "甲你乙" { panic("Down should restore the completed draft") }
+}
