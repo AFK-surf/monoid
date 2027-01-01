@@ -494,3 +494,103 @@ test "selective burst flush: Rosters, MeshRosters, and Roster avoid mid-burst fl
   debug_assert(plane_msg_needs_carried_flush(PlaneMessage::MeshRosters(Reply::{ queue: pq2, token: 2L, wake: 0L })), "MeshRosters flushes carried only")
   debug_assert(plane_msg_needs_carried_flush(PlaneMessage::Roster(None, Reply::{ queue: pq3, token: 3L, wake: 0L })), "Roster flushes carried only")
 }
+
+test "selective burst flush: MeshOp skips all flushes and Ask* flushes carried only" (w : World) {
+  station_sys::set_world(w)
+  let pq = ReplyQueue::new(16)
+  let rep = fn(tok : Int64) -> Reply { Reply::{ queue: pq, token: tok, wake: 0L } }
+  let msg_mesh_op = PlaneMessage::MeshOp("iroh.meshConfigure", "{}", rep(1L))
+  let msg_ask = PlaneMessage::Ask(Some("w1"), "peer-0", "{\"method\":\"ping\"}", None, false, rep(2L))
+  let msg_ask_bg = PlaneMessage::AskBackground(Some("w1"), "peer-0", "{\"method\":\"ping\"}", Some("bg"), false, rep(3L))
+  let msg_ask_metered = PlaneMessage::AskMetered(Some("w1"), "peer-0", "{\"method\":\"ping\"}", None, rep(4L), AskMeter::new())
+  let msg_ask_file = PlaneMessage::AskFile(Some("w1"), "peer-0", "{\"method\":\"file.put\"}", -1L, 0L, false, false, rep(5L))
+
+  // Predicate truth table.
+  debug_assert(!plane_msg_needs_presence_flush(msg_mesh_op), "MeshOp skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(msg_mesh_op), "MeshOp skips full hub sync flush")
+  debug_assert(!plane_msg_needs_carried_flush(msg_mesh_op), "MeshOp skips carried flush")
+  debug_assert(!plane_msg_needs_presence_flush(msg_ask), "Ask skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(msg_ask), "Ask skips full hub sync flush")
+  debug_assert(plane_msg_needs_carried_flush(msg_ask), "Ask flushes carried only")
+  debug_assert(!plane_msg_needs_presence_flush(msg_ask_bg), "AskBackground skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(msg_ask_bg), "AskBackground skips full hub sync flush")
+  debug_assert(plane_msg_needs_carried_flush(msg_ask_bg), "AskBackground flushes carried only")
+  debug_assert(!plane_msg_needs_presence_flush(msg_ask_metered), "AskMetered skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(msg_ask_metered), "AskMetered skips full hub sync flush")
+  debug_assert(plane_msg_needs_carried_flush(msg_ask_metered), "AskMetered flushes carried only")
+  debug_assert(!plane_msg_needs_presence_flush(msg_ask_file), "AskFile skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(msg_ask_file), "AskFile skips full hub sync flush")
+  debug_assert(plane_msg_needs_carried_flush(msg_ask_file), "AskFile flushes carried only")
+
+  let dir = pdw_tmp("pbsf-mesh-op-ask")
+  let file_path = dir + "/ask-file.bin"
+  debug_assert(station_sys::write_file_atomic(file_path, "hello".to_bytes()), "write AskFile fixture")
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let peers = "[{\"id\":\"peer-0\",\"name\":\"P0\",\"ips\":[]}]"
+    let (p, c, _, rq, fs) = pbsf_make_presence_counted_plane(dir, disk_writer=Some(dw), peers_json=peers)
+    let ml = HubMemoryLatch::new()
+    p.inbox.watch_hub_memory(ml)
+    p.net.bus.wait_ms = 0L
+    p.hub.reading = -20L
+    p.in_burst = true
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("moa-live", peers)), None), 4000L, 1700000000L)
+    let sync0 = hsbc_sync_ws_frame("w1", 3, [
+      hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("MMark", 1000)),
+      hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://m.example")),
+      hsa_item("memory", "m0", "peer-0", 3, hsbc_mem_rec("m0")),
+    ])
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync0), None), 4001L, 1700000000L)
+    debug_assert(p.presence_frame_dirty && p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "all dirty flags armed before MeshOp")
+    debug_assert(!p.hub.sync_carried_rosters_dirty, "sync_carried_rosters_dirty clear before MeshOp")
+
+    // 1. MeshOp triggers zero flushes, zero config reads, zero watcher wakeups; all dirty flags stay armed.
+    let rq_op = ReplyQueue::new(4)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::MeshOp("iroh.meshConfigure", "{}", Reply::{ queue: rq_op, token: 10L, wake: 0L }), 4002L, 1700000000L)
+    debug_assert(p.mesh_ops.held.length() == 1, "MeshOp queued while endpoint unbound")
+    debug_assert(c.cloud_writes.load() == 0, "MeshOp: cloud.json not written mid-burst")
+    debug_assert(c.cfg_reads.load() == 0, "MeshOp: config.json not read mid-burst")
+    debug_assert(gate.station_marks_writes.load() == 0 && gate.ways_writes.load() == 0, "MeshOp: marks/ways not written mid-burst")
+    debug_assert(pbc_drain_count(rq) == 0, "MeshOp: rosters_changed not fired mid-burst")
+    debug_assert(hsbc_mem_pending(ml).length() == 0, "MeshOp: memory latch not fired mid-burst")
+    debug_assert(hsbc_carried_snapshot(p).length() == 0, "MeshOp: carried not flushed mid-burst")
+    debug_assert(p.presence_frame_dirty && p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty && !p.hub.sync_carried_rosters_dirty, "MeshOp: all dirty flags stay armed")
+
+    // 2. Ask, AskBackground, AskMetered, and AskFile flush carried only with zero disk/config/watcher churn.
+    let rq_ask = ReplyQueue::new(8)
+    let ask_rep = fn(tok : Int64) -> Reply { Reply::{ queue: rq_ask, token: tok, wake: 0L } }
+    let f = match station_sys::file_open_ro(file_path) { Ok(v) => v; Err(_) => panic("open AskFile fixture") }
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Ask(Some("w1"), "peer-0", "{\"method\":\"ping\"}", None, false, ask_rep(11L)), 4003L, 1700000000L)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::AskBackground(Some("w1"), "peer-0", "{\"method\":\"ping\"}", Some("bg"), false, ask_rep(12L)), 4004L, 1700000000L)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::AskMetered(Some("w1"), "peer-0", "{\"method\":\"ping\"}", None, ask_rep(13L), AskMeter::new()), 4005L, 1700000000L)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::AskFile(Some("w1"), "peer-0", "{\"method\":\"file.put\"}", f.handle, f.size, false, false, ask_rep(14L)), 4006L, 1700000000L)
+    debug_assert(f.pread(0L, 1L).is_err(), "AskFile handle closed cleanly without leaking fd")
+    debug_assert(c.cloud_writes.load() == 0, "Ask*: cloud.json not written mid-burst")
+    debug_assert(c.cfg_reads.load() == 0, "Ask*: config.json not read mid-burst")
+    debug_assert(gate.station_marks_writes.load() == 0 && gate.ways_writes.load() == 0, "Ask*: marks/ways not written mid-burst")
+    debug_assert(pbc_drain_count(rq) == 0, "Ask*: rosters_changed not fired mid-burst")
+    debug_assert(hsbc_mem_pending(ml).length() == 0, "Ask*: memory latch not fired mid-burst")
+    debug_assert(p.presence_frame_dirty && p.hub.sync_marks_dirty && p.hub.sync_ways_dirty, "Ask*: presence/marks/ways stay armed")
+    debug_assert(!p.hub.sync_carried_dirty && p.hub.sync_carried_rosters_dirty, "Ask*: carried consumed and rosters notify deferred")
+    debug_assert(hsbc_same_strings(hsbc_carried_snapshot(p), ["w1"]), "Ask*: carried state visible immediately")
+
+    // 3. Burst end flushes cloud.json, marks, ways, config read, rosters_changed, and memory latch once.
+    p.in_burst = false
+    p.flush_hub_sync_dirty()
+    debug_assert(!p.hub.sync_carried_rosters_dirty, "sync_carried_rosters_dirty cleared on burst end")
+    debug_assert(hsbc_drain_count(rq) == 1, "hub burst end fires rosters_changed once")
+    debug_assert(hsbc_same_strings(hsbc_mem_pending(ml), ["w1"]), "memory latch notified once on burst end")
+    p.flush_presence_frame_dirty(4010L, 1700000000L)
+    debug_assert(c.cloud_writes.load() == 1, "cloud.json written once at burst end")
+    debug_assert(c.cfg_reads.load() == 1, "config.json read once at burst end")
+    debug_assert(pbc_drain_count(rq) == 1, "presence burst end fires rosters_changed once")
+    debug_assert(!p.presence_frame_dirty && !p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "all dirty flags cleared at burst end")
+    debug_assert(pbc_persisted_state(dir, fs).name == "moa-live", "persisted state is moa-live")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "disk writer stopped cleanly")
+  })
+  debug_assert(gate.station_marks_writes.load() == 1, "marks written once at burst end")
+  debug_assert(gate.ways_writes.load() == 1, "ways written once at burst end")
+  pdw_cleanup(dir)
+}

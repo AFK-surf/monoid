@@ -113,12 +113,13 @@ fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
     | SetRigRevokeSink(_)
     | Roster(_, _)
     | Rosters(_)
-    | MeshRosters(_) => false
-    List(_, _, _)
+    | MeshRosters(_)
+    | MeshOp(_, _, _)
     | Ask(_, _, _, _, _, _)
     | AskBackground(_, _, _, _, _, _)
     | AskMetered(_, _, _, _, _, _)
-    | AskFile(_, _, _, _, _, _, _, _)
+    | AskFile(_, _, _, _, _, _, _, _) => false
+    List(_, _, _)
     | ListControlled(_)
     | AskControlled(_, _, _, _, _)
     | AskControlledFile(_, _, _, _, _, _)
@@ -139,7 +140,6 @@ fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
     | Fanout(_, _, _, _)
     | ConnectorAsk(_, _, _, _)
     | ConnectorStream(_, _, _, _, _, _)
-    | MeshOp(_, _, _)
     | WaysRelays(_, _, _, _, _)
     | RescueTarget(_, _, _)
     | RescueDial(_, _, _, _)
@@ -193,12 +193,13 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | SetRigRevokeSink(_)
     | Roster(_, _)
     | Rosters(_)
-    | MeshRosters(_) => false
-    List(_, _, _)
+    | MeshRosters(_)
+    | MeshOp(_, _, _)
     | Ask(_, _, _, _, _, _)
     | AskBackground(_, _, _, _, _, _)
     | AskMetered(_, _, _, _, _, _)
-    | AskFile(_, _, _, _, _, _, _, _)
+    | AskFile(_, _, _, _, _, _, _, _) => false
+    List(_, _, _)
     | ListControlled(_)
     | AskControlled(_, _, _, _, _)
     | AskControlledFile(_, _, _, _, _, _)
@@ -219,7 +220,6 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | Fanout(_, _, _, _)
     | ConnectorAsk(_, _, _, _)
     | ConnectorStream(_, _, _, _, _, _)
-    | MeshOp(_, _, _)
     | WaysRelays(_, _, _, _, _)
     | RescueTarget(_, _, _)
     | RescueDial(_, _, _, _)
@@ -231,7 +231,13 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
 
 fn plane_msg_needs_carried_flush(msg : PlaneMessage) -> Bool {
   match msg {
-    Roster(_, _) | Rosters(_) | MeshRosters(_) => true
+    Roster(_, _)
+    | Rosters(_)
+    | MeshRosters(_)
+    | Ask(_, _, _, _, _, _)
+    | AskBackground(_, _, _, _, _, _)
+    | AskMetered(_, _, _, _, _, _)
+    | AskFile(_, _, _, _, _, _, _, _) => true
     _ => false
   }
 }
