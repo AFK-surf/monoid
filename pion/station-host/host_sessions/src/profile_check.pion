@@ -662,6 +662,9 @@ fn check_profile_into(
   // On a key of its own nothing before says the CLI runs: its session is the check.
   let runtime = field(profile, "runtime")
   let checked = field(check, "state") == "ok" || field(check, "state") == "unknown"
+  if runtime == "grok" && checked && !is_borrowed(profile) {
+    return grok_catalog_apply(check, grok_catalog(w, stop, data, profile), prev_check)
+  }
   if runtime == "agy" && checked && !is_borrowed(profile) {
     let subscription = field(prop(profile, "access"), "kind") == "subscription"
     let words = host_upkeep::config_lang(w, data)
@@ -919,25 +922,9 @@ fn check_profile_checked(
           Ok(_) => ()
           Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
         }
-        match run_status_cmd(w, stop, ["grok", "models"], env_set, unset, home) {
-          None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
-          Some((code, stdout, stderr)) => {
-            let text = stdout + stderr
-            if status_signed_out("grok", stdout, stderr) {
-              return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
-            }
-            if code != 0 {
-              return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
-            }
-            let models = grok_models_in(text)
-            let email = match disk_json(w, auth_file) {
-              Ok(Obj(fs)) => { let mut e = ""; for kv in fs { let v = field(kv.1, "email"); if v != "" { e = v; break } }; e }
-              _ => ""
-            }
-            let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
-            return check_result(w, "ok", detail, if models.length() > 0 { Some(models) } else { None }, None)
-          }
-        }
+        return grok_sign_in(w, words, auth_file, fn(args : Array[String]) -> Option[(Int, String, String)] {
+          run_status_cmd(w, stop, args, env_set, unset, home)
+        })
       }
       "cursor" => {
         let login = match fs_read(w, home + "/cursor/auth.json") {

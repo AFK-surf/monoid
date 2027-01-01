@@ -1,0 +1,126 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_drivers"
+
+// Grok names Fast by id. A reasoning picker can also have a category and a different id.
+fn grok_option(options : base_codec::Json, name : String) -> Option[base_codec::Json] {
+  if name != "fast" {
+    match station_drivers::kiro_option(options, name) { Some(o) => return Some(o); None => () }
+  }
+  let id = if name == "thought_level" { "reasoning_effort" } else { name }
+  match options {
+    Arr(xs) => { for o in xs { if field(o, "id") == id { return Some(o) } } }
+    _ => ()
+  }
+  None
+}
+
+// Unified describes choices with value, id and an optional default. Older agents send strings.
+fn grok_values(items : base_codec::Json) -> (Array[String], String) {
+  let values : Array[String] = []
+  let mut marked = ""
+  let rows = match items { Arr(xs) => xs; _ => return (values, marked) }
+  for item in rows {
+    let value = match item {
+      Str(v) => v
+      Obj(_) => optional(field(item, "value")).unwrap_or(field(item, "id"))
+      _ => continue
+    }
+    if value == "" { continue }
+    values.push(value)
+    if prop(item, "default") is Bool(true) { marked = value }
+  }
+  (values, marked)
+}
+
+fn grok_choices(option : base_codec::Json) -> Array[String] {
+  let choices = station_drivers::kiro_choices(option)
+  if choices.length() > 0 { choices } else { grok_values(prop(option, "values")).0 }
+}
+
+fn grok_offers_fast(options : base_codec::Json) -> Bool {
+  match grok_option(options, "fast") {
+    Some(o) => grok_choices(o).contains("true")
+    None => false
+  }
+}
+
+fn grok_catalog_of(result : base_codec::Json) -> Result[base_codec::Json, String] {
+  let init = prop(prop(result, "_meta"), "modelState")
+  let state = if prop(init, "availableModels") is Arr(_) { init } else { prop(result, "models") }
+  let rows = match prop(state, "availableModels") { Arr(xs) => xs; _ => return Err("empty_catalog") }
+  let opts = prop(result, "configOptions")
+  let picker = grok_option(opts, "model").unwrap_or(base_codec::json_null())
+  let current = optional(field(picker, "currentValue")).unwrap_or(field(state, "currentModelId"))
+  let thought = grok_option(opts, "thought_level").unwrap_or(base_codec::json_null())
+  let models : Array[String] = []
+  let fast : Array[String] = []
+  let efforts : Array[(String, base_codec::Json)] = []
+  let defaults : Array[(String, base_codec::Json)] = []
+  let mut real = false
+  for row in rows {
+    let id = field(row, "modelId").trim()
+    if id != "" && id != "default" { real = true; break }
+  }
+  for row in rows {
+    let id = field(row, "modelId").trim()
+    if id == "" || (id == "default" && real) || models.contains(id) { continue }
+    models.push(id)
+    let meta = prop(row, "_meta")
+    // Session options describe the active model alone. Do not copy them to the rest.
+    let active = grok_model_matches(current, id) || (current == "" && rows.length() == 1)
+    if grok_offers_fast(prop(meta, "modelOptions")) || (active && grok_offers_fast(opts)) { fast.push(id) }
+    let listed = prop(meta, "reasoningEfforts")
+    let supports = prop(meta, "supportsReasoningEffort")
+    // Unified omits both reasoning fields for non-reasoning models. A bare legacy row is unknown.
+    let described = field(meta, "agentType") != "" || prop(meta, "totalContextTokens") is Num(_, _)
+    let no_effort = supports is Bool(false) || (described && !(listed is Arr(_)) && !(supports is Bool(true)))
+    let (values, marked) = grok_values(listed)
+    let choices = if active && !(listed is Arr(_)) && !no_effort { grok_choices(thought) } else { values }
+    if !no_effort && !(listed is Arr(_)) && choices.length() == 0 { continue }
+    let levels : Array[String] = []
+    if !no_effort {
+      for level in station_drivers::grok_levels() { if choices.contains(level) { levels.push(level) } }
+    }
+    efforts.push((id, station_common::json_str_arr(levels)))
+    let fallback = if marked != "" { marked } else if active { field(thought, "currentValue") } else { "" }
+    let level = optional(field(meta, "reasoningEffort")).unwrap_or(fallback)
+    if levels.contains(level) { defaults.push((id, base_codec::json_str(level))) }
+  }
+  if models.length() == 0 { return Err("empty_catalog") }
+  Ok(base_codec::json_obj([
+    ("models", station_common::json_str_arr(models)),
+    ("modelEfforts", base_codec::json_obj([("grok", base_codec::json_obj(efforts))])),
+    ("modelEffortDefaults", base_codec::json_obj([("grok", base_codec::json_obj(defaults))])),
+    ("grokFastModels", station_common::json_str_arr(fast)),
+  ]))
+}
+
+fn grok_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[base_codec::Json, String] {
+  let (argv, env, home) = acp_catalog_launch(w, data, profile, station_drivers::RuntimeKind::Grok, "grok")?
+  let mut catalog = base_codec::json_null()
+  acp_catalog_run(w, stop, argv, env, home, ACP_CATALOG_ASK_MS, fn(id : String, result : base_codec::Json, error : base_codec::Json) -> Result[Option[AcpCatalogAsk], String] {
+    if !(error is Null) { return Err(acp_error_text(error)) }
+    if id == "init" {
+      match prop(prop(prop(result, "_meta"), "modelState"), "availableModels") {
+        Arr(xs) if xs.length() > 0 => ()
+        _ => return Ok(Some(acp_ask_open(home)))
+      }
+    }
+    catalog = grok_catalog_of(result)?
+    Ok(None)
+  })?
+  Ok(catalog)
+}
+
+fn grok_catalog_apply(check : base_codec::Json, read : Result[base_codec::Json, String], prev : Option[base_codec::Json]) -> base_codec::Json {
+  let fs = match check { Obj(xs) => xs.copy(); _ => return check }
+  let source = match read { Ok(c) => c; Err(_) => prev.unwrap_or(base_codec::json_null()) }
+  for k in ["models", "modelEfforts", "modelEffortDefaults", "grokFastModels"] {
+    if k == "models" && read is Err(_) && !(prop(check, k) is Null) { continue }
+    match prop(source, k) { Null => (); v => base_codec::json_obj_set(fs, k, v) }
+  }
+  let updated = base_codec::json_obj(fs)
+  match read { Ok(_) => clear_model_effort_error(updated, "grok"); Err(e) => set_model_effort_error(updated, "grok", e) }
+}

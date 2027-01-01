@@ -433,7 +433,7 @@ fn cmft_fallback_efforts(runtime : String) -> Array[String] {
   match runtime {
     "codex" => ["minimal", "low", "medium", "high", "xhigh"]
     "dsh" => ["low", "medium", "high", "max"]
-    "grok" => ["low", "medium", "high", "xhigh"]
+    "grok" => station_drivers::grok_levels()
     "mar" => ["low", "medium", "high"]
     "cursor" | "hermes" | "agy" | "kiro" | "fx" | "vibe" => []
     _ => ["low", "medium", "high", "xhigh", "max"]
@@ -453,7 +453,7 @@ fn cmft_allowed_effort(db : sql_db::Db, runtime : String, model : Option[String]
     _ => None
   }
   let allowed = reported.unwrap_or(cmft_fallback_efforts(runtime))
-  if allowed.length() > 0 && !allowed.contains(level) { None } else { Some(level) }
+  if (allowed.length() > 0 || (runtime == "grok" && reported.is_some())) && !allowed.contains(level) { None } else { Some(level) }
 }
 
 fn cmft_tier_rank(tier : String) -> Int {
