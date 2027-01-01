@@ -821,7 +821,7 @@ fn stop_archived_session_jobs(
             match active_read_index_builder() {
               Some(b) if b.handover_open.load() != 0 && defer_archived_session_up_jobs(b.db_path, archived, now, stopped_csv) => {
                 b.enqueue_keys([KEY_SESSION_PREFIX + archived])
-                return Ok(())
+                return match first_err { Some(e) => Err(e); None => Ok(()) }
               }
               _ => {
                 let _ = default_prepare_session_up_jobs(archived)

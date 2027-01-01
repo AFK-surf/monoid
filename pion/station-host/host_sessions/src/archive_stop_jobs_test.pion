@@ -558,17 +558,16 @@ test "origin left-jobs handlers prevent terminal shadowing, settle DB-only rows 
   db.close()
 }
 
-test "R3: stop_stored_group never spawns, pgid reuse is ignored, stale Stopped cache detects live group, and conflicts do not abort sibling cleanup" (w : World) {
+test "R4: ensure_db_job_group_gone enforces ESRCH/EPERM/reuse/stale-cache guards with zero spawn and conflicts do not abort sibling cleanup" (w : World) {
   station_sys::set_world(w)
-  let d = scratch("asj-r3-edges")
+  let d = scratch("asj-r4-edges")
   let _ = station_sys::mkdir_p(d + "/jobs/state")
   let db = wt_setup_db(d)
   abp_seed_session(db, "chat:r3-a")
   abp_seed_session(db, "chat:r3-b")
   let spawns = [0]
   let sigs : Array[(Int, Int)] = []
-  let probe_calls = [0]
-  let probe_sequence : Array[Int] = [0, -1]
+  let probe_rc = [station_sys::ERR_ESRCH]
   let fake_start_ms : Array[Option[Int64]] = [Some(1000L)]
   let real_b = station_jobs::real_proc_backend()
   let fake_backend = station_jobs::ProcBackend::{
@@ -580,9 +579,7 @@ test "R3: stop_stored_group never spawns, pgid reuse is ignored, stale Stopped c
     spawn_proc_log: None,
     kill_pid: fn(pgid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE {
-        let idx = probe_calls[0]
-        probe_calls[0] = idx + 1
-        if idx < probe_sequence.length() { probe_sequence[idx] } else { -1 }
+        probe_rc[0]
       } else {
         sigs.push((pgid, sig))
         0
@@ -599,24 +596,39 @@ test "R3: stop_stored_group never spawns, pgid reuse is ignored, stale Stopped c
     fn(_ : station_jobs::JobRecord) -> Unit {},
   )
 
-  // (1) P1-1: Group alive on first probe, vanishes on second probe -> ZERO spawns, DB settles to stopped.
-  let vanishing = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-vanish", "chat:r3-a", "tok-r3-v", station_jobs::JobState::Running, Some(1000L)), pgid: Some(7100) }
-  asj_must(station_store::insert_job(db, saved_job(vanishing)).is_ok(), "insert vanishing job")
-  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7100, 1000, 'job', 'job: vanish')", []).is_ok(), "insert vanish process")
-  let vanish_res = settle_db_only_job_stop(db, jobs, "j-r3-vanish", "chat:r3-a", 5000L)
-  asj_must(match vanish_res { Ok(("stopped", true)) => true; _ => false }, "vanished live group settles stopped")
-  asj_must(spawns[0] == 0, "stop_stored_group must NEVER spawn")
-  match db.first("SELECT state FROM jobs WHERE id = 'j-r3-vanish'", []) {
-    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped", "vanishing job persisted stopped")
-    _ => panic("missing j-r3-vanish")
+  // (a) Probe returns real ESRCH (-3) -> deletes processes row and settles DB to stopped (0 spawns).
+  asj_must(station_sys::proc_kill_is_esrch(station_sys::ERR_ESRCH), "ERR_ESRCH recognized by proc_kill_is_esrch")
+  probe_rc[0] = station_sys::ERR_ESRCH
+  let gone = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r4-esrch", "chat:r3-a", "tok-r4-e", station_jobs::JobState::Running, Some(1000L)), pgid: Some(7100) }
+  asj_must(station_store::insert_job(db, saved_job(gone)).is_ok(), "insert esrch job")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7100, 1000, 'job', 'job: esrch')", []).is_ok(), "insert esrch process")
+  let esrch_res = settle_db_only_job_stop(db, jobs, "j-r4-esrch", "chat:r3-a", 5000L)
+  asj_must(match esrch_res { Ok(("stopped", true)) => true; _ => false }, "ESRCH group settles stopped")
+  asj_must(spawns[0] == 0, "ESRCH stop must never spawn")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7100", []) is Ok(None), "ESRCH removes stale processes row")
+  match db.first("SELECT state FROM jobs WHERE id = 'j-r4-esrch'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped", "esrch job persisted stopped")
+    _ => panic("missing j-r4-esrch")
   }
 
-  // (2) P1-2(a): pgid reused by task B whose leader exited (proc_start_time_ms=None, SIG_PROBE=0) ->
+  // (b) Probe returns EPERM (-1, not ESRCH) -> returns Err, leaves state='running', pgid, and processes intact.
+  asj_must(!station_sys::proc_kill_is_esrch(-1), "-1 is not ESRCH")
+  probe_rc[0] = -1
+  sigs.clear()
+  let eperm = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r4-eperm", "chat:r3-a", "tok-r4-p", station_jobs::JobState::Running, Some(1000L)), pgid: Some(7150) }
+  asj_must(station_store::insert_job(db, saved_job(eperm)).is_ok(), "insert eperm job")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7150, 1000, 'job', 'job: eperm')", []).is_ok(), "insert eperm process")
+  asj_must(settle_db_only_job_stop(db, jobs, "j-r4-eperm", "chat:r3-a", 5050L).is_err(), "EPERM probe must return Err")
+  asj_must(sigs.length() == 0, "EPERM must send 0 signals")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7150", []) is Ok(Some(_)), "EPERM preserves processes row")
+  match db.first("SELECT state, pgid FROM jobs WHERE id = 'j-r4-eperm'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "pgid") == 7150L, "EPERM preserves running state and pgid")
+    _ => panic("missing j-r4-eperm")
+  }
+
+  // (c) pgid reused by task B whose leader exited (proc_start_time_ms=None, rc=0, B started_at=90000 vs A started_at=1000) ->
   //     stopping old task A sends 0 signals, preserves B's processes row, and settles A to stopped.
-  probe_calls[0] = 0
-  probe_sequence.clear()
-  probe_sequence.push(0)
-  probe_sequence.push(0)
+  probe_rc[0] = 0
   fake_start_ms[0] = None
   sigs.clear()
   let reused_a = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-old-a", "chat:r3-a", "tok-r3-a", station_jobs::JobState::Running, Some(1000L)), pgid: Some(7200) }
@@ -626,25 +638,25 @@ test "R3: stop_stored_group never spawns, pgid reuse is ignored, stale Stopped c
   asj_must(sigs.length() == 0, "must send 0 signals to reused pgid")
   asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7200 AND started_at = 90000", []) is Ok(Some(_)), "task B processes row must stay intact")
 
-  // (3) P1-2(b): Stale Stopped memory cache masking DB running + live matching process group ->
-  //     strict path detects live group, sends SIG_TERM via stop_stored_group, returns ("stopping", true),
-  //     and keeps processes row intact.
-  probe_calls[0] = 0
-  probe_sequence.clear()
-  probe_sequence.push(0)
-  probe_sequence.push(0)
-  fake_start_ms[0] = Some(2000L)
+  // (d) Stale Stopped memory cache masking DB running + live matching process group
+  //     (including ran_at=10000, proc=14000, actual=16000) -> strict path returns Err directly
+  //     with zero recursion, zero signals, zero spawns, preserving DB running and processes row.
+  probe_rc[0] = 0
+  fake_start_ms[0] = Some(16000L)
   sigs.clear()
-  let live_db = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-stale-cache", "chat:r3-a", "tok-r3-sc", station_jobs::JobState::Running, Some(2000L)), pgid: Some(7300) }
+  let live_db = station_jobs::JobRecord::{ ..asj_make_record(d, "j-r3-stale-cache", "chat:r3-a", "tok-r3-sc", station_jobs::JobState::Running, Some(10000L)), pgid: Some(7300) }
   let stale_mem = station_jobs::JobRecord::{ ..live_db, state: station_jobs::JobState::Stopped, pgid: None }
   asj_must(station_store::insert_job(db, saved_job(live_db)).is_ok(), "insert live_db")
-  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7300, 2000, 'job', 'job: sc')", []).is_ok(), "insert live_db process")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7300, 14000, 'job', 'job: sc')", []).is_ok(), "insert live_db process")
   asj_must(jobs.load_from_store(stale_mem), "load stale Stopped cache")
-  let sc_res = settle_stopped_local_job(db, jobs, stale_mem, "chat:r3-a", 5200L)
-  asj_must(match sc_res { Ok(("stopping", true)) => true; _ => false }, "stale cache with live group must return stopping")
-  asj_must(sigs.length() == 1 && sigs[0].0 == 7300 && sigs[0].1 == station_sys::SIG_TERM, "must send SIG_TERM to 7300")
-  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7300", []) is Ok(Some(_)), "live processes row must stay intact while stopping")
-  asj_must(spawns[0] == 0, "stop_stored_group must still have 0 spawns")
+  asj_must(settle_stopped_local_job(db, jobs, stale_mem, "chat:r3-a", 5200L).is_err(), "stale cache with live group must return Err")
+  asj_must(sigs.length() == 0, "ensure_db_job_group_gone must not signal")
+  asj_must(spawns[0] == 0, "must have 0 spawns")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7300 AND started_at = 14000", []) is Ok(Some(_)), "live processes row must stay intact")
+  match db.first("SELECT state, pgid FROM jobs WHERE id = 'j-r3-stale-cache'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "pgid") == 7300L, "live_db must stay running with pgid=7300")
+    _ => panic("missing j-r3-stale-cache")
+  }
 
   // (4) P1-3(a): Single conflict inside stop_archived_session_db_jobs must not skip sibling job.
   let c1_db = asj_make_record(d, "j-r3-c1", "chat:r3-b", "tok-r3-c1-new", station_jobs::JobState::Running, Some(3000L))

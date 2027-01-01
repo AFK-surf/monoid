@@ -470,63 +470,6 @@ pub fn JobManager::unfollow(self : JobManager, id : String) -> Bool {
   true
 }
 
-/// Tracks and stops an existing stored job's live process group without ever spawning or
-/// restarting its command. If the process group is still alive and matches the job's start
-/// time (when readable; caller must have verified `processes.started_at` otherwise), registers
-/// it in `followed_jobs`, sends `SIG_TERM`, and enters `JobState::Stopping`. If the group has
-/// already exited, marks the copy `Stopped` with zero spawns.
-pub fn JobManager::stop_stored_group(
-  self : JobManager,
-  rec : JobRecord,
-  now_ms : Int64,
-) -> Result[JobRecord, String] {
-  match self.jobs.get(rec.id) {
-    Some(existing) => {
-      if job_state_is_up(existing.state) || existing.state is JobState::Stopping || self.active_by_job.contains(rec.id) || self.followed_jobs.contains(rec.id) {
-        return Err("job " + rec.id + " has an active in-memory instance")
-      }
-      if existing.token != rec.token || existing.ran_at != rec.ran_at {
-        return Err("job " + rec.id + " has a conflicting in-memory record")
-      }
-    }
-    None => ()
-  }
-  let pg = match rec.pgid { Some(p) if p > 0 => p; _ => 0 }
-  let alive_ours = if pg > 0 && (self.backend.kill_pid)(pg, station_sys::SIG_PROBE, true) == 0 {
-    let expected = match rec.start_time_ms {
-      Some(t) => t
-      None => match rec.ran_at { Some(t) => t; None => rec.started_at }
-    }
-    match (self.backend.proc_start_time_ms)(pg) {
-      Some(actual) => {
-        let diff = if actual >= expected { actual - expected } else { expected - actual }
-        diff < STILL_OURS_TOLERANCE_MS
-      }
-      None => true
-    }
-  } else {
-    false
-  }
-  if !alive_ours {
-    rec.pgid = None
-    rec.state = JobState::Stopped
-    rec.ended_at = Some(now_ms)
-    self.set_restart(rec, None)
-    return Ok(rec)
-  }
-  if self.jobs.contains(rec.id) {
-    self.forget([rec.id])
-  }
-  let _ = self.load_from_store(rec)
-  self.set_restart(rec, None)
-  self.followed_jobs.set(rec.id, pg)
-  self.set_state(rec, JobState::Stopping)
-  let _ = (self.backend.kill_pid)(pg, station_sys::SIG_TERM, true)
-  self.set_stop_deadline(rec, Some(now_ms + JOB_STOP_GRACE_MS))
-  self.persist_job(rec)
-  Ok(rec)
-}
-
 /// Checks adopted (followed) jobs for `.exit` file appearance or leader exit (`leaderGone`).
 pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[String] {
   let ended : Array[String] = []

@@ -1,9 +1,9 @@
 // Shared local job-stop settlement helpers for session archive (`chats.pion`) and
 // origin-side left-job stop RPCs (`left_jobs_control.pion`).
 // Preserves instance identity (`session_key`, `token`, `ran_at`), never swallows SQLite
-// errors into fallback writes, never overwrites a live or conflicting instance, never spawns
-// or restarts a vanished job, preserves natural terminal states (`exited` plain jobs,
-// `failed`, `stopped`), and emits `note_job_committed` at most once per real DB state transition.
+// errors, never overwrites a live or conflicting instance, never spawns or restarts a job,
+// preserves natural terminal states (`exited` plain jobs, `failed`, `stopped`), and emits
+// `note_job_committed` at most once per real DB state transition.
 
 import "base_codec"
 import "sql_db"
@@ -16,14 +16,12 @@ enum ImmediateStopOutcome {
   AlreadyStopped(String)
   Missing
   Conflict
-  LiveProcess(String, Option[Int64])
 }
 
 enum DbOnlyStopOutcome {
   Updated(Bool)
   AlreadySettled(String)
   ActiveConflict
-  LiveProcess(String, Option[Int64])
 }
 
 fn opt_i64_col(row : Map[String, base_codec::Json], col : String) -> Option[Int64] {
@@ -80,7 +78,7 @@ fn clear_stopping_watch_for_instance(
   Ok(())
 }
 
-fn delete_job_process_row(t : sql_db::Db, cur : Map[String, base_codec::Json], id : String) -> Result[Unit, sql_db::SqlError] {
+fn delete_job_process_row(t : sql_db::Db, cur : Map[String, base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
   match (opt_i64_col(cur, "pgid"), opt_i64_col(cur, "started_at")) {
     (Some(old_pgid), Some(job_started)) => {
       let _ = t.run(
@@ -90,7 +88,6 @@ fn delete_job_process_row(t : sql_db::Db, cur : Map[String, base_codec::Json], i
     }
     _ => ()
   }
-  let _ = id
   Ok(())
 }
 
@@ -101,69 +98,39 @@ fn has_active_mem_job(jobs : station_jobs::JobManager, id : String) -> Bool {
   }
 }
 
-/// Checks whether `pgid` is still a live OS process group belonging to the job started at `job_started_at`.
-/// Propagates SQLite errors instead of swallowing them into `false`.
-fn db_job_group_alive(
+/// Verifies that `pgid` no longer holds a live OS process group owned by this job.
+/// Returns `Ok(())` only when the process row is absent, belongs to another runtime/job,
+/// probe returns `ESRCH`, or OS start time proves PID reuse. Returns `Err` when still alive
+/// or when probing fails with a non-`ESRCH` error (e.g. `EPERM`), leaving DB untouched.
+fn ensure_db_job_group_gone(
   t : sql_db::Db,
   jobs : station_jobs::JobManager,
   pgid : Int,
   job_started_at : Option[Int64],
-) -> Result[Bool, sql_db::SqlError] {
-  if pgid <= 0 { return Ok(false) }
+) -> Result[Unit, sql_db::SqlError] {
+  if pgid <= 0 { return Ok(()) }
   let proc_rec = match station_store::process_by_group(t, pgid.to_int64())? {
     Some(p) if p.runtime == "job" => p
-    _ => return Ok(false)
+    _ => return Ok(())
   }
   let expected_started = match job_started_at {
     Some(s) => s
-    None => return Ok(false)
+    None => return Ok(())
   }
   if abs_i64(proc_rec.started_at - expected_started) >= station_jobs::STILL_OURS_TOLERANCE_MS {
-    return Ok(false)
+    return Ok(())
   }
-  if (jobs.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) != 0 {
-    return Ok(false)
+  let rc = (jobs.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true)
+  if station_sys::proc_kill_is_esrch(rc) {
+    return Ok(())
   }
-  let outlives = station_sys::os_name() != "win32"
-  let ours = match (jobs.backend.proc_start_time_ms)(pgid) {
-    Some(actual_ms) => abs_i64(actual_ms - proc_rec.started_at) < station_jobs::STILL_OURS_TOLERANCE_MS
-    None => outlives
-  }
-  Ok(ours)
-}
-
-fn stop_live_stored_instance(
-  db : sql_db::Db,
-  jobs : station_jobs::JobManager,
-  id : String,
-  expected_session : String,
-  expected_token : String,
-  expected_ran_at : Option[Int64],
-  now_ms : Int64,
-  clear_watch : Bool,
-) -> Result[(String, Bool), sql_db::SqlError] {
-  let rec_opt = match station_store::get_job(db, id)? {
-    Some(r) => Some(stored_job(r))
-    None => None
-  }
-  let rec = match rec_opt {
-    Some(r) => r
-    None => return Ok(("stopped", false))
-  }
-  if (expected_session != "" && rec.session != expected_session) || rec.token != expected_token || rec.ran_at != expected_ran_at {
-    return Err(reject("job " + id + " has a version conflict"))
-  }
-  let stopped_j = match jobs.stop_stored_group(rec, now_ms) {
-    Ok(j) => j
-    Err(e) => return Err(reject(e))
-  }
-  if stopped_j.state is station_jobs::JobState::Stopping {
-    if clear_watch {
-      clear_stopping_watch_for_instance(db, stopped_j, expected_session)?
+  if rc == 0 {
+    match (jobs.backend.proc_start_time_ms)(pgid) {
+      Some(actual_ms) if abs_i64(actual_ms - proc_rec.started_at) >= station_jobs::STILL_OURS_TOLERANCE_MS => return Ok(())
+      _ => return Err(reject("job process group " + pgid.to_string() + " is still alive"))
     }
-    return Ok(("stopping", true))
   }
-  settle_stopped_local_job_no_retry(db, jobs, stopped_j, expected_session, now_ms, clear_watch=clear_watch)
+  Err(reject("failed to probe job process group " + pgid.to_string()))
 }
 
 fn try_persist_local_immediate_stop_strict(
@@ -201,10 +168,8 @@ fn try_persist_local_immediate_stop_strict(
       return Ok(ImmediateStopOutcome::AlreadyStopped(cur_state))
     }
     let cur_pgid = opt_i64_col(cur, "pgid").unwrap_or(0L).to_int()
-    if cur_pgid > 0 && db_job_group_alive(t, jobs, cur_pgid, opt_i64_col(cur, "started_at"))? {
-      return Ok(ImmediateStopOutcome::LiveProcess(cur_token, cur_ran_at))
-    }
-    delete_job_process_row(t, cur, j.id)?
+    ensure_db_job_group_gone(t, jobs, cur_pgid, opt_i64_col(cur, "started_at"))?
+    delete_job_process_row(t, cur)?
     let exit_j = match j.exit_code { Some(c) => sql_db::int64_to_json(c.to_int64()); None => base_codec::json_null() }
     let n = t.run(
       "UPDATE jobs SET state = 'stopped', pgid = NULL, exit_code = ?1, ended_at = COALESCE(ended_at, ?2), restarts = ?3" + watch_sql + " WHERE id = ?4 AND COALESCE(token, '') = ?5 AND COALESCE(ran_at, -1) = ?6 AND (state IN ('running','queued','starting','restarting','stopping') OR (port IS NOT NULL AND state = 'exited'))",
@@ -246,17 +211,13 @@ fn settle_stopped_local_job_no_retry(
     }
     ImmediateStopOutcome::AlreadyStopped(actual_state) => Ok((actual_state, false))
     ImmediateStopOutcome::Missing => Ok(("stopped", false))
-    ImmediateStopOutcome::LiveProcess(tok, ran_at) => {
-      stop_live_stored_instance(db, jobs, stopped_j.id, expected_session, tok, ran_at, now_ms, clear_watch)
-    }
     ImmediateStopOutcome::Conflict => Err(reject("job " + stopped_j.id + " has a version conflict"))
   }
 }
 
 /// Settles a true DB-only row (`jobs.stop` returned `"unknown job:"`).
-/// Refuses to overwrite DB when an active in-memory instance exists or when `processes` +
-/// OS checks show a live job process group (delegates to zero-spawn `stop_stored_group`).
-/// Terminal non-service rows (`exited`/`failed`/`stopped`) stay untouched with zero SSE.
+/// Refuses to overwrite DB when an active in-memory instance exists or when `ensure_db_job_group_gone`
+/// cannot confirm the process group is gone. Terminal non-service rows stay untouched with zero SSE.
 fn settle_db_only_job_stop(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -293,10 +254,8 @@ fn settle_db_only_job_stop(
       return Ok(DbOnlyStopOutcome::ActiveConflict)
     }
     let cur_pgid = opt_i64_col(cur, "pgid").unwrap_or(0L).to_int()
-    if cur_pgid > 0 && db_job_group_alive(t, jobs, cur_pgid, opt_i64_col(cur, "started_at"))? {
-      return Ok(DbOnlyStopOutcome::LiveProcess(cur_token, cur_ran_at))
-    }
-    delete_job_process_row(t, cur, id)?
+    ensure_db_job_group_gone(t, jobs, cur_pgid, opt_i64_col(cur, "started_at"))?
+    delete_job_process_row(t, cur)?
     let n = t.run(
       "UPDATE jobs SET state = 'stopped', pgid = NULL, ended_at = COALESCE(ended_at, ?1)" + watch_sql + " WHERE id = ?2 AND session_key = ?3 AND COALESCE(token, '') = ?4 AND COALESCE(ran_at, -1) = ?5 AND (state IN ('running','queued','starting','restarting','stopping') OR (port IS NOT NULL AND state = 'exited'))",
       [
@@ -319,9 +278,6 @@ fn settle_db_only_job_stop(
       Ok(("stopped", true))
     }
     DbOnlyStopOutcome::AlreadySettled(actual_state) => Ok((actual_state, false))
-    DbOnlyStopOutcome::LiveProcess(tok, ran_at) => {
-      stop_live_stored_instance(db, jobs, id, expected_session, tok, ran_at, now_ms, clear_watch)
-    }
     DbOnlyStopOutcome::ActiveConflict => {
       if allow_retry {
         match jobs.stop(id, now_ms, true) {
