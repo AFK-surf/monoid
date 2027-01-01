@@ -464,8 +464,9 @@ fn release_version(w : World, program : String) -> String {
 }
 
 // How long `stillfail-station-pion --version` may take: a new release's first run on a loaded Mac pages in its whole
-// image and waits on code-signing checks, which took over 3 s, so the release was passed over. As long as the front's probe.
-let version_probe_ms : Int = 10000
+// image and waits on code-signing checks, which took over 3 s, so the release was passed over. On Windows, Defender
+// (MsMpEng) real-time scanning of a newly written ~54 MB executable can push the first probe past 10 s.
+let version_probe_ms : Int = if win { 30000 } else { 10000 }
 
 fn version_timed_out() -> String {
   "stillfail-station-pion --version timed out after " + (version_probe_ms / 1000).to_string() + "s"
