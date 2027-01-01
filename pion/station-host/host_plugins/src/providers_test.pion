@@ -189,7 +189,7 @@ test "signal provider: its signals are read by a live decision until their time,
   install_tools(d, signal_provider_manifest(), cred_wasm(), fn(_k) { true })
   let tools = PluginTools::new(d, SyncBox::new())
   let found = tools.connect_plugins(WS, locked())
-  ck(found.length() == 1 && found[0].0 == CRED && found[0].2, "run here as a signal provider, no claim made")
+  ck(found.length() == 1 && found[0].0 == CRED && found[0].2 && !found[0].3, "run here as a signal provider, no claim made")
   let net = FakeNet::new()
   net.serve = fn(r) { if r.starts_with("GET /v1/busy ") { ok_json("{\"busy\":[\"vn-hcm-1\"]}") } else { "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n" } }
   let (m, sha, wasm) = must(tools.connect_module(WS, locked(), CRED), "module")

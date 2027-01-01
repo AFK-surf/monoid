@@ -84,12 +84,13 @@ fn plugin_secrets_digest(m : Map[String, String]) -> String {
 }
 
 /// Plans singleton (`found`) and explicit instance (`explicit_targets`) connect plugins for one workspace.
-/// Suppresses a workspace singleton whenever a local config entry OR a cross-station directory claim exists.
+/// `connect v1alpha2`/`v1.0` plugins (`requires_explicit == true`, non-`signals`) never plan a workspace singleton;
+/// legacy `v1alpha1` singletons are suppressed whenever a local config entry OR a cross-station directory claim exists.
 fn plan_plugin_connects(
   data : String,
   ws : String,
   home : String,
-  plugins : Array[(String, String, Bool)],
+  plugins : Array[(String, String, Bool, Bool)],
   cfg_connects : Array[host_connects::LiveConnectConfig],
   explicit_plugins : Map[String, Bool],
 ) -> (Array[(String, String, String, Bool)], Array[PluginConnectTarget]) {
@@ -97,9 +98,9 @@ fn plan_plugin_connects(
   let explicit_targets : Array[PluginConnectTarget] = []
   let runnable : Map[String, (String, Bool)] = Map::new()
   for f in plugins {
-    let (id, sha, signals) = f
+    let (id, sha, signals, requires_explicit) = f
     runnable.set(id, (sha, signals))
-    if signals || (!explicit_plugins.contains(ws + "\n" + id) && !host_upkeep::plugin_has_explicit_instance(data, ws, id)) {
+    if signals || (!requires_explicit && !explicit_plugins.contains(ws + "\n" + id) && !host_upkeep::plugin_has_explicit_instance(data, ws, id)) {
       found.push((ws, id, sha, signals))
     }
   }
@@ -528,6 +529,11 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     }
   }
   let is_v2 = proto::connect_v2(m)
+  if is_v2 && instance_id == "" {
+    io_eprintln(w, "plugins: the connect of " + id + " requires an explicit connection; skipping singleton")
+    plugin_connect_ended(key, r)
+    return
+  }
   let caps : Array[String] = match m.contributes.connect {
     Some(cc) => cc.capabilities.copy()
     None => []
