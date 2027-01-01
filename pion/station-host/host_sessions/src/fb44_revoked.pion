@@ -518,7 +518,7 @@ fn try_switch_missing_profile_locally(
           Ok(1) => {
             row_switched(db, key, row, next_rt, next_p.id)
             told_session(owner, key)
-            told_billed_switch(w_opt, db, cfg, owner, key, row, rt, prof_id, now_ms)
+            told_billed_switch(w_opt, db, cfg, owner, key, row, prof_id, now_ms)
             Some(row)
           }
           _ => None

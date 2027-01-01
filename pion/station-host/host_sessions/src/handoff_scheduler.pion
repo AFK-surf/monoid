@@ -12,7 +12,8 @@ pub struct HandoffLocal {
 }
 
 fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String, home : String, row : Map[String,base_codec::Json], now : Int64, policy : String, refused~ : Array[RefusedAccount] = [], model~ : String = "", w_opt~ : Option[World] = None) -> HandoffLocal {
-  if policy == "" { return HandoffLocal::{ input:"",account:"" } }
+  let account = text_column(row,"profile")
+  if policy == "" { return HandoffLocal::{ input:"",account } }
   let cfg = base_codec::json_obj(read_config_fields_local(owner.data))
   let (held,_,pending) = backlog_by_account(db,owner)
   let scheduling = with_key(host_upkeep::station_scheduling_of(cfg),"activeSessions",base_codec::json_int(owner.active.length() + pending))
@@ -26,7 +27,7 @@ fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String,
     usable.push(if out { UsableAccount::{ ..a, circuit: AccountCircuit::{ word: "open", spent: true } } } else { a })
   }
   let input = sched_world_input([station],cfg,here,ws,optional(home),usable=Some(usable))
-  HandoffLocal::{ input:base_codec::json_stringify(input), account:text_column(row,"profile") }
+  HandoffLocal::{ input:base_codec::json_stringify(input), account }
 }
 
 fn handoff_request(key : String, here : String, reason : String, runtime : String, model : String, account : String, connect : String, surface : String, channel : String, ts : String, speed~ : String = "") -> base_codec::Json {

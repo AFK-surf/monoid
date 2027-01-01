@@ -2,19 +2,26 @@
 // whichever way it came there; nobody of one that was on such an account before, nor of one a person put there.
 
 import "base_codec"
+import "host_runtime"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
-// Accounts `ids`: subscriptions `a` and `b` and keys `or` and `or2` run Claude Code, key `cx` Codex.
-fn bsw_config(ids : Array[String]) -> base_codec::Json {
+// Accounts `ids`: subscriptions `a`, `b` and `shut`, which is turned off, and keys `or`, `or2`, `off`, which is turned off, and
+// `part`, turned off for Claude Code alone, run Claude Code, key `cx` Codex.
+// It answers a Feishu bot too, whose new chats of tier high keep to accounts `high`, where there are any.
+fn bsw_config(ids : Array[String], high~ : Array[String] = []) -> base_codec::Json {
   let out : Array[String] = []
   for id in ids {
     let runtime = if id == "cx" { "codex" } else { "claude" }
-    let access = if id == "a" || id == "b" { "{\"kind\":\"subscription\"}" } else { "{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-" + id + "\"}" }
-    out.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtime + "\"],\"home\":\"homes/" + id + "\",\"models\":[\"opus\"],\"access\":" + access + "}")
+    let access = if id == "a" || id == "b" || id == "shut" { "{\"kind\":\"subscription\"}" } else { "{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-" + id + "\"}" }
+    out.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtime + "\"],\"home\":\"homes/" + id + "\",\"models\":[\"opus\"],\"enabled\":" + (id != "off" && id != "shut").to_string() + (if id == "part" { ",\"disabledRuntimes\":[\"claude\"]" } else { "" }) + ",\"access\":" + access + "}")
   }
-  match base_codec::json_parse("{\"profiles\":[" + out.join(",") + "]}") { Ok(j) => j; Err(e) => panic(e) }
+  let tier = fn(kept : Array[String]) -> String { "{\"runtime\":\"claude\",\"model\":\"opus\",\"profiles\":[\"" + kept.join("\",\"") + "\"]}" }
+  let bind = if high.length() == 0 { "" } else { ",\"bind\":{\"auto\":{\"decisionModel\":\"m\",\"tiers\":{\"low\":" + tier(["a"]) + ",\"medium\":" + tier(["a"]) + ",\"high\":" + tier(high) + "}}}" }
+  let bot = "{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"enabled\":true" + bind + "}"
+  match base_codec::json_parse("{\"profiles\":[" + out.join(",") + "],\"connects\":[" + bot + "]}") { Ok(j) => j; Err(e) => panic(e) }
 }
 
 // A station of workspace ws1 with accounts `ids`.
@@ -41,9 +48,9 @@ fn bsw_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] { ma_
 
 test "billed switch: an account the station takes for a chat is told of where it is billed per use and the one left is not" (w : World) {
   station_sys::set_world(w)
-  let (dir, store) = bsw_station("billed-switch", ["a", "b", "or", "or2", "cx"])
+  let (dir, store) = bsw_station("billed-switch", ["a", "b", "or", "or2", "off", "part", "cx"])
   let db = store.db
-  for c in [("a", "or", "or"), ("a", "cx", "cx"), ("a", "b", ""), ("or", "or2", ""), ("or", "cx", ""), ("or", "a", "")] {
+  for c in [("a", "or", "or"), ("a", "cx", "cx"), ("a", "b", ""), ("or", "or2", ""), ("off", "or2", ""), ("part", "or2", ""), ("or", "cx", ""), ("or", "a", "")] {
     let (left, on, told) = c
     let (owner, heard) = bsw_owner(dir)
     let key = left + "-" + on
@@ -102,20 +109,208 @@ test "billed switch: a chat whose account is there no more goes to another runti
   jno_rm_dir(dir)
 }
 
-test "billed switch: a chat back on a key among its own accounts: told where a subscription is among them, not where it is kept to keys" (w : World) {
+test "billed switch: a chat or a bot's new chat that goes on with a key of its own list: told where that list has a subscription, not where it has keys alone" (w : World) {
   station_sys::set_world(w)
-  let ids = ["a", "b", "or"]
+  let ids = ["a", "b", "or", "shut"]
   let (dir, store) = bsw_station("billed-own", ids)
   let db = store.db
   fo_set_status(db, "b", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}],\"checkedAt\":100}")
-  for c in [(["b", "or"], "or"), (["or"], "")] {
-    let (kept, told) = c
-    let (owner, heard) = bsw_owner(dir)
-    let key = kept.join("-")
-    fo_seed_session(db, key, "claude", "a", 0, "'[\"" + kept.join("\",\"") + "\"]'", "opus")
-    let back = maybe_return_to_pool(None, db, owner, bsw_config(ids), Some("ws1"), 200L, bsw_row(db, key), key, "claude", "a", Some("opus"), kept, Some("ws1"))
-    debug_assert(back == Some("or") && heard.join(" ") == told, key + " on " + back.unwrap_or("") + ", heard: " + heard.join(" "))
+  for c in [(["b", "or"], "back spent tier", "or"), (["shut", "or"], "back spent", "or"), (["or"], "back spent tier", "")] {
+    let (kept, hows, told) = c
+    for how in hows.split(" ") {
+      let (owner, heard) = bsw_owner(dir)
+      let key = how + "-" + kept.join("-")
+      if how == "tier" {
+        hs_seed_connect(db, key, "a", key)
+        tier_decided_connect(Some(w), db, owner, bsw_config(ids, high=kept), bsw_row(db, key), Some("ws1"), Some("ws1"), TierDecided::{ key, kind: "connect", tier: "high", decided: true, why: "", targets: "", hidden: false, held: true, thread: 0L, due_mono_ms: 0L }, 200L)
+      } else {
+        fo_seed_session(db, key, "claude", "a", 0, "'[\"" + kept.join("\",\"") + "\"]'", "opus")
+        if how == "back" {
+          let _ = maybe_return_to_pool(None, db, owner, bsw_config(ids), Some("ws1"), 200L, bsw_row(db, key), key, "claude", "a", Some("opus"), kept, Some("ws1"))
+        } else {
+          let _ = commit_account_switch_tx(db, owner, key, "a", "or", 200L)
+        }
+      }
+      debug_assert(fo_session_profile(db, key) == "or" && heard.join(" ") == told, key + " on " + fo_session_profile(db, key) + ", heard: " + heard.join(" "))
+    }
   }
   store.close()
   jno_rm_dir(dir)
+}
+
+test "billed switch: the only account of a station whose config.json names none is billed per use, as it runs" {
+  let none = base_codec::json_obj([("connects", base_codec::json_arr([]))])
+  let runs = match parse_profile_config(none, "/d", "default", "claude") { Ok(p) => station_drivers::billed_per_use(p); Err(e) => panic(e) }
+  debug_assert(runs && is_billed(none, "default"), "the one there is")
+  debug_assert(!is_billed(none, "gone") && !is_billed(bsw_config([]), "default"), "one that is not there")
+}
+
+test "billed switch: a chat of account `default` goes on: it leaves a subscription where config.json says so or cannot be read, not where there is none or it names no account" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("billed-default")
+  let goes = fn(how : String, leaves : Bool) -> Unit {
+    let said = handoff_billing_said(base_codec::json_obj([]), dir, "auth", false, "default")
+    debug_assert((prop(said, LEFT_SUBSCRIPTION) is Bool(true)) == leaves, how + ": " + base_codec::json_stringify(said))
+  }
+  goes("no config.json", false)
+  for c in [("{\"connects\":[]}", false), ("{\"profiles\":[{\"id\":\"default\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}", true), ("{\"profiles\":[", true)] {
+    let (text, leaves) = c
+    debug_assert(station_sys::write_file_mode(dir + "/config.json", text.to_bytes(), 384, false), "write config")
+    goes(text, leaves)
+  }
+  jno_rm_dir(dir)
+}
+
+/// Station st2, which chats of st1 come to, and what its workspace's managers heard of.
+struct BswThere {
+  dir : String
+  db : sql_db::Db
+  owner : TurnOwner
+  heard : Array[String]
+}
+
+fn bsw_there(dir : String, db : sql_db::Db) -> BswThere {
+  let (owner, heard) = bsw_owner(dir)
+  // (no turn begins there with what waits)
+  host_runtime::cancel(owner.stop)
+  BswThere::{ dir, db, owner, heard }
+}
+
+/// The same station, started again.
+fn BswThere::again(self : BswThere) -> BswThere {
+  let now = bsw_there(self.dir, self.db)
+  handoff_load_prepared_on_start(now.db, now.dir, now.owner)
+  now
+}
+
+/// What it answers st1 to `req` at `now`; `history`: it takes that of a bot's thread too.
+fn BswThere::asked(self : BswThere, req : base_codec::Json, now : Int64, history~ : Bool = false) -> Result[base_codec::Json, String] {
+  let what = field(req, "method")
+  let (db, owner, dir, cloud) = (self.db, self.owner, self.dir, chh_cloud("ws1", "st2"))
+  if what == "describe" {
+    return Ok(with_key(with_key(chh_peer_desc(history), "sessionChatHandoff", base_codec::json_bool(true)), HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true)))
+  }
+  if what == HANDOFF_CHAT_PREPARE { return handoff_handle_chat_prepare(None, db, owner, dir, cloud, "st2", "Two", "st1", "ws1", req, now) }
+  if what == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(db, owner, dir, "st1", "ws1", req, now) }
+  if what == HANDOFF_CHAT_ACTIVATE { return handoff_handle_chat_activate(None, db, owner, dir, "st1", "ws1", req, now_ms=now) }
+  if what == HANDOFF_PREPARE { return handoff_handle_prepare(None, db, owner, dir, cloud, "st2", "Two", "st1", "ws1", req, now) }
+  if what == HANDOFF_ACTIVATE { return handoff_handle_activate(db, owner, dir, "st1", "ws1", req, now) }
+  if what == HANDOFF_ABORT { return handoff_handle_abort(db, owner, dir, "st1", "ws1", req) }
+  handoff_handle_connect_rows(db, owner, dir, "st1", "ws1", req, now)
+}
+
+/// Chat `key` of st1 (`from`, `db`) on account `left`, a person's own (`kind` "chat") or a bot's ("bot", "history": that goes with it),
+/// goes to `there` for `why` and is staged there, where nobody is told yet: its key there, and what st1 asks for it to begin.
+fn bsw_goes(w : World, from : String, db : sql_db::Db, there : BswThere, kind : String, key : String, left : String, why : String) -> (String, base_codec::Json) {
+  if kind == "chat" {
+    fo_seed_session(db, key, "claude", left, 0, "NULL", "opus")
+    ss_keep_auto(db, key)
+  } else {
+    hs_seed_connect(db, key, left, key)
+    hs_message(db, key)
+  }
+  let goes = hs_owner(from)
+  let heard = there.heard.length()
+  debug_assert(try_submit_cross_station_handoff(Some(w), db, goes, key, why, "", 200L, "", "", TurnFailKind::Auth, None) is Ok(_), key + " goes")
+  let ask = fn(_to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { there.asked(req, 300L, history=kind == "history") }
+  let to = ImmArray::from_array([("st2", "Two")])
+  let staged = match hk_next_job(goes) {
+    Some(HandoffPoolJob::StartChat(j)) => {
+      let out = execute_native_chat_handoff_with(NativeChatHandoffJob::{ ..j, candidates: to }, ask)
+      debug_assert(out.ok, key + ": " + out.error)
+      (key, handoff_chat_activate_request("ws1", out.handoff_id, key, base_codec::json_obj([(HANDOFF_DELTAS[0], base_codec::json_arr([]))])))
+    }
+    Some(HandoffPoolJob::Start(j)) => {
+      let out = execute_cross_station_handoff_with(CrossStationHandoffJob::{ ..j, candidates: to }, ask, fn(_c, _ch, _ts, _st, _exp) { Ok(()) })
+      debug_assert(out.ok, key + ": " + out.error)
+      (out.target_session, handoff_threads_request(match handoff_threads_go(db, goes, sched_j(out.record), 300L, home_ws="ws1") { Ok(rec) => rec; Err(e) => panic(key + ": " + e) }))
+    }
+    _ => panic(key + " does not go")
+  }
+  debug_assert(there.heard.length() == heard, key + ": told before it began there")
+  staged
+}
+
+// (the next one is told of, should it be told twice)
+let BSW_LATER : Int64 = 400L + 2L * BILLED_NOTIFY_COOLDOWN_MS
+
+test "billed switch: a chat that goes to another station by itself: told as it begins there, where it leaves a subscription and goes on with a key, and not of one called off" (w : World) {
+  station_sys::set_world(w)
+  let (from, store) = bsw_station("billed-from", ["a", "or", "off"])
+  for c in [("a", "auth", "or", "or"), ("a", "auth", "b", ""), ("or", "auth", "or", ""), ("off", "auth", "or", ""), ("a", "manual", "or", "")] {
+    let (left, why, on, told) = c
+    for kind in ["chat", "bot", "history"] {
+      // (a person moves a bot's thread with its history alone)
+      if kind == "bot" && why == "manual" { continue }
+      let name = [kind, left, why, on].join("-")
+      let (dir, st2) = bsw_station("billed-to", [on])
+      let there = bsw_there(dir, st2.db)
+      let (off, its) = bsw_goes(w, from, store.db, there, kind, name + "-off", left, why)
+      let gone = there.asked(handoff_abort_request("ws1", field(its, "handoffId"), off), 400L)
+      debug_assert(gone is Ok(r) && prop(r, "aborted") is Bool(true) && there.heard.length() == 0, name + " called off, heard: " + there.heard.join(" "))
+      let (key, begins) = bsw_goes(w, from, store.db, there, kind, name, left, why)
+      for at in [400L, BSW_LATER] {
+        debug_assert(there.asked(begins, at) is Ok(_), name + " begins")
+        debug_assert(fo_session_profile(st2.db, key) == on && there.heard.join(" ") == told, name + " at " + at.to_string() + ", heard: " + there.heard.join(" "))
+      }
+      st2.close()
+      jno_rm_dir(dir)
+    }
+  }
+  store.close()
+  jno_rm_dir(from)
+}
+
+test "billed switch: a chat of another station that begins here once this one started again: told once, however that is known" (w : World) {
+  station_sys::set_world(w)
+  let (from, store) = bsw_station("billed-restart", ["a"])
+  for c in [("chat", "itself"), ("bot", "itself"), ("history", "itself"), ("history", "swept"), ("history", "asked")] {
+    let (kind, how) = c
+    let name = kind + "-" + how
+    let (dir, st2) = bsw_station("billed-started", ["or"])
+    let (key, begins) = bsw_goes(w, from, store.db, bsw_there(dir, st2.db), kind, name, "a", "auth")
+    let file = handoff_in_path(dir, key)
+    let before = handoff_read_json(file).unwrap_or(base_codec::json_null())
+    if how != "itself" {
+      // (it began, and this station stopped before it kept that in its record)
+      debug_assert(bsw_there(dir, st2.db).asked(begins, 400L) is Ok(_) && handoff_write_json(file, before), name + " began")
+    }
+    let there = bsw_there(dir, st2.db).again()
+    if how == "itself" {
+      let engine = hs_engine(dir)
+      let said = "{\"" + HANDOFF_DELTAS[0] + "\":[]}"
+      scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, st2.db, there.owner, dir, key, field(begins, "handoffId"), true, false, answer=said) })
+      engine.close()
+    } else if how == "swept" {
+      let _ = handoff_sweep_stale_files(st2.db, there.owner, dir, 400L, repaired_out=Some([]))
+    } else {
+      debug_assert(there.asked(begins, 400L) is Ok(_), name + " asked again")
+    }
+    debug_assert(there.heard == ["or"], name + " heard: " + there.heard.join(" "))
+    debug_assert(there.asked(begins, BSW_LATER) is Ok(_) && there.heard == ["or"], name + " asked later, heard: " + there.heard.join(" "))
+    st2.close()
+    jno_rm_dir(dir)
+  }
+  store.close()
+  jno_rm_dir(from)
+}
+
+test "billed switch: a chat that comes back by itself to the accounts it was kept to: told where one is a subscription, not where all are keys" (w : World) {
+  station_sys::set_world(w)
+  let (from, store) = bsw_station("billed-back", ["a"])
+  for c in [(["shut", "or"], "or"), (["or", "or2"], "")] {
+    let (kept, told) = c
+    let (dir, st2) = bsw_station("billed-home", ["or", "or2", "shut"])
+    let there = bsw_there(dir, st2.db)
+    let key = "home-" + kept.join("-")
+    fo_seed_session(st2.db, key, "claude", "or", 0, "'[\"" + kept.join("\",\"") + "\"]'", "opus")
+    jno_must_run(st2.db, "UPDATE sessions SET ws='handed:ws1' WHERE key=?1", [base_codec::json_str(key)])
+    jno_must_run(st2.db, "INSERT INTO handed_over(session,station,ws,thread,at) SELECT home,'st1','ws1',id,1 FROM threads WHERE home=?1", [base_codec::json_str(key)])
+    let (_, begins) = bsw_goes(w, from, store.db, there, "chat", key, "a", "auth")
+    debug_assert(there.asked(begins, 400L) is Ok(_) && fo_session_profile(st2.db, key) == "or" && there.heard.join(" ") == told, key + " heard: " + there.heard.join(" "))
+    st2.close()
+    jno_rm_dir(dir)
+  }
+  store.close()
+  jno_rm_dir(from)
 }

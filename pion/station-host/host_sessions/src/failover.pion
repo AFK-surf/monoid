@@ -799,7 +799,7 @@ fn maybe_failover_before_turn_with_config(
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.release_slot(key)
           owner.claim_profile(key, next_p.id)
-          told_billed_switch(w_opt, db, cfg, owner, key, row, rt, prof_id, now_ms)
+          told_billed_switch(w_opt, db, cfg, owner, key, row, prof_id, now_ms)
           post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), next_rt, next_p.id, profile_label_in_cfg(cfg, next_p.id), now_ms)
           told_session(owner, key)
           (next_rt, next_p.id)
@@ -1135,11 +1135,10 @@ fn commit_account_switch_tx(
   now_ms : Int64,
   next_runtime~ : Option[String] = None,
 ) -> Option[(Map[String, base_codec::Json], Option[String])] {
-  let left_runtime = session_runtime_of(db, key)
   match commit_account_switch_tx_checked(db, owner, key, from_profile, next, now_ms, next_runtime=next_runtime) {
     AccountSwitchCommit::SwitchCommitted(row, afresh_note) => {
       match failover_disk_json(None, owner.data + "/config.json") {
-        Ok(cfg) => told_billed_switch(None, db, cfg, owner, key, row, left_runtime, from_profile, now_ms)
+        Ok(cfg) => told_billed_switch(None, db, cfg, owner, key, row, from_profile, now_ms)
         Err(_) => ()
       }
       Some((row, afresh_note))

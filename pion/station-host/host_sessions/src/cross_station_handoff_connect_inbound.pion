@@ -223,7 +223,7 @@ fn handoff_connect_save_reserve_start_in_tx(
   here~ : String = "",
 ) -> Result[Unit, String] {
   let _ = src_max_map; let _ = src_lmax_map
-  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  if handoff_id == "" { return Ok(()) }
   let eff_tids : Array[Int64] = if tids.length() > 0 {
     tids
   } else {

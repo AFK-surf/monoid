@@ -599,7 +599,7 @@ fn handoff_connect_sweep_repair(
   } else if !handoff_write_json(fpath, began) {
     return false
   }
-  handoff_settle_prepared(owner, sk)
+  handoff_begun(None, db, owner, sk, meta, now_ms)
   if let Some(out) = repaired_out { out.push(sk) }
   if let Some(r) = remoting {
     let ws_here = field(meta, "workspace")

@@ -148,6 +148,8 @@ fn handoff_chat_begin(
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
   let (cleared_moved, changed_jobs) = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said, now_ms~, w_opt~, notices=owner.notices)?
+  // (at once: the store says from now on that it began, so none asks again should this station stop before its managers heard)
+  handoff_begun(w_opt, db, owner, key, meta, now_ms)
   // (for a station from before, should this one go back to it: that takes the file's word that the chat began here, so none says so
   // before it did. This one asks it only who refused the chat, which it says on: one that cannot be read stays as it is)
   let file = handoff_in_path(data, key)
@@ -155,7 +157,6 @@ fn handoff_chat_begin(
     let refused = match was { Some(m) => prop(m, "refused"); None => base_codec::json_null() }
     let _ = handoff_write_json(file, if refused is Null { came } else { with_key(came, "refused", refused) })
   }
-  handoff_settle_prepared(owner, key)
   // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)
   if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key) }
   if let Some(j) = jobs {
@@ -228,6 +229,14 @@ fn handoff_settle_prepared(owner : TurnOwner, session_key : String) -> Unit {
   let _ = owner.failover.handoff_prepared.remove(session_key)
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
   if owner.failover.handoff_prepared.length() == 0 { owner.failover.handoff_sweep_backoff_ms = 0L }
+}
+
+/// Session `session_key`, staged here with record `came`, began here. The first time that is known its managers hear of an account
+/// billed per use that it came to by itself: never before, as it may be called off still.
+fn handoff_begun(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session_key : String, came : base_codec::Json, now_ms : Int64) -> Unit {
+  let waited = owner.failover.handoff_prepared.contains(session_key)
+  handoff_settle_prepared(owner, session_key)
+  if waited { told_billed_arrival(w_opt, db, owner, session_key, came, now_ms) }
 }
 
 /// One statement of a clean-up. A store made without its table, as a bare core schema is, has nothing there to let go of.

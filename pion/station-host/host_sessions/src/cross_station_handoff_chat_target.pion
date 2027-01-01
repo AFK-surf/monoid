@@ -490,6 +490,7 @@ fn handoff_handle_chat_prepare(
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
       ("leftJobs", left_jobs),
       ("leftJobSources", prop(request, "leftJobSources")),
+      (LEFT_SUBSCRIPTION, prop(request, LEFT_SUBSCRIPTION)),
     ])
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=in_meta))?
     Ok(in_meta)

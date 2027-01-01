@@ -179,7 +179,7 @@ fn handle_handoff_prepared_verified(
       }
       for tid in self_touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
     } else if !handoff_write_json(handoff_in_path(data, session_key), began) { look_again(); return }
-    handoff_settle_prepared(owner, session_key)
+    handoff_begun(Some(w), db, owner, session_key, meta, owner.wall_ms(w))
     if preserved && handoff_ws_of(db, session_key) == Ok(Some(ws)) {
       match remoting {
         Some(r) => handoff_connect_emit_activated_events(db, r, session_key, ws, failover_home_ws(Some(w), data).unwrap_or(""), cleared_moved, handoff_connect_bound_tids(db, session_key))
@@ -602,7 +602,7 @@ fn handoff_handle_prepare(
         primary_src_tid, primary_dst_tid, created_tids, rebound, here, link, note,
       )
     }
-    let in_meta = base_codec::json_obj(meta_fields)
+    let in_meta = with_key(base_codec::json_obj(meta_fields), LEFT_SUBSCRIPTION, prop(request, LEFT_SUBSCRIPTION))
     handoff_keep_staged(
       data, session_key, handoff_id,
       if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta },
@@ -702,7 +702,7 @@ fn handoff_handle_activate(
   let arrived_hid = if preserve_session { match at { Some(i) => field(values(prop(rec, "chain"))[i], "handoffId"); None => field(rec, "handoffId") } } else { "" }
   if preserve_session {
     if let Some((done_e, done_l)) = handoff_connect_load_hop_done(db, field(rec, "handoffId"), arrived_hid)? {
-      return handoff_connect_finish_hop_done(db, owner, data, session_key, record, at, done_e, done_l, cids~)
+      return handoff_connect_finish_hop_done(db, owner, data, session_key, rec, record, at, done_e, done_l, now_ms, cids~)
     }
   }
   let mut wake_by_itself = false
@@ -745,7 +745,7 @@ fn handoff_handle_activate(
   told_rows(owner, told)
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)
   if record is Some(rec) && !handoff_write_json(handoff_in_path(data, session_key), rec) { return Err("the handoff could not be kept on the target station") }
-  handoff_settle_prepared(owner, session_key)
+  handoff_begun(None, db, owner, session_key, rec, now_ms)
   if preserve_session { return Ok(handoff_connect_activate_reply(db, session_key, touched, was_coming, cleared_moved)) }
   Ok(said(session_key))
 }
