@@ -61,3 +61,38 @@ test "shared shutdown budget limits plane stop after agents drain" (_w : World) 
   adb_check(plane_stop_budget_ms(start, start + 11_900_000L) == 250L, "slow exporter")
   adb_check(AGENTS_DRAIN_RESERVED_MS == PLANE_STOP_RESERVED_MS + PLANE_STOP_MAX_MS, "reserves agree")
 }
+
+test "ensure_stop_began and stop_started_mono_ms_from_word share one first-writer monotonic origin" (_w : World) {
+  let word = sql_db::stop_word()
+  let word_id = unsafe { sql_db::stop_word_id(word) }
+  let stop_at : Array[Int64] = [0L, 0L]
+  adb_check(stop_started_mono_ms_from_word(word_id) == 0L, "unset word returns 0")
+  let marked : Array[Int64] = []
+  let on_began = fn(at : Int64) -> Unit { marked.push(at) }
+  stop_at[0] = 42_500_000L
+  let now_us = fn() -> Int64 { 50_000_000L }
+  let began = ensure_stop_began_with(word_id, stop_at, on_began, now_fn=now_us)
+  adb_check(began == 42_500_000L, "adopts existing stop_at[0]")
+  adb_check(stop_started_mono_ms_from_word(word_id) == 42_500L, "ms view matches word")
+  // Subsequent call with different stop_at[0] keeps first writer AND backfills other[0].
+  let other : Array[Int64] = [99_000_000L, 0L]
+  adb_check(ensure_stop_began_with(word_id, other, on_began, now_fn=now_us) == 42_500_000L, "first writer wins")
+  adb_check(other[0] == 42_500_000L, "other[0] backfilled with first writer")
+  adb_check(marked.length() == 2 && marked[0] == 42_500_000L && marked[1] == 42_500_000L, "both calls propagate same origin")
+
+  // Future stop_at[0] is ignored on a fresh stop word and falls back to now.
+  let fresh = sql_db::stop_word()
+  let fresh_id = unsafe { sql_db::stop_word_id(fresh) }
+  let future_at : Array[Int64] = [80_000_000L, 0L]
+  let b2 = ensure_stop_began_with(fresh_id, future_at, on_began, now_fn=now_us)
+  adb_check(b2 == 50_000_000L && future_at[0] == 50_000_000L, "future timestamp ignored and replaced with now")
+
+  // begin_shutdown_watch sets stop_at[0]/stop_at[1] and cancels shutdown_started.
+  let watch_word = sql_db::stop_word()
+  let watch_id = unsafe { sql_db::stop_word_id(watch_word) }
+  let watch_at : Array[Int64] = [0L, 0L]
+  let watch_tok = host_runtime::CancelToken::new()
+  let wb = begin_shutdown_watch(watch_id, watch_at, watch_tok, now_fn=now_us)
+  adb_check(wb == 50_000_000L && watch_at[0] == 50_000_000L && watch_at[1] == 50_000_000L, "begin_shutdown_watch anchors stop_at")
+  adb_check(host_runtime::cancelled(watch_tok), "begin_shutdown_watch cancels shutdown_started")
+}

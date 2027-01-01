@@ -230,3 +230,36 @@ test "handover_trace: record_trace_payload keeps >=1000ms handover under tail_on
   debug_assert(ht_attr_int(span, "stillfail.wait_owner_ms") is Some(600L), "wait_owner_ms=600")
   tr.close()
 }
+
+test "handover_trace: allowlists phase and actor_serving_ms and rejects PII strings" {
+  let obj = base_codec::json_obj([
+    ("stillfail.handover", base_codec::json_bool(true)),
+    ("stillfail.phase", base_codec::json_str("actor_serving")),
+    ("stillfail.actor_serving_ms", base_codec::json_int64(1420L)),
+    // Illegal string values and removed/unknown keys must be dropped (zero PII).
+    ("stillfail.phase", base_codec::json_str("lin@example.com")),
+    ("stillfail.phase", base_codec::json_str("first_actor_req")),
+  ])
+  let attrs = handover_trace_attrs(obj)
+  debug_assert(attrs.length() == 3, "expected 3 allowlisted attrs, got " + attrs.length().to_string())
+
+  let bad = base_codec::json_obj([
+    ("stillfail.phase", base_codec::json_str("arbitrary")),
+    ("stillfail.actor_serving_ms", base_codec::json_num(-1.0)),
+  ])
+  debug_assert(handover_trace_attrs(bad).length() == 0, "invalid attrs dropped")
+}
+
+test "handover_trace: build_handover_availability_payload records actor_serving_ms under tail_only" (w : World) {
+  station_sys::set_world(w)
+  let raw_ok = build_handover_availability_payload(1000L, true, false, true, "actor_serving", 1250L, actor_serving_ms=1250L)
+  let j_ok = match base_codec::json_parse(raw_ok) { Ok(j) => j; Err(_) => panic("valid ok json") }
+  debug_assert(base_codec::json_get(j_ok, "failed") is Some(Bool(false)), "serving payload not failed")
+
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  record_trace_payload(Some(tr), j_ok)
+  debug_assert(tr.spans.length() == 1, "slow actor_serving span recorded under tail_only")
+  let span = tr.spans[0]
+  debug_assert(ht_attr_int(span, "stillfail.actor_serving_ms") is Some(1250L), "actor_serving_ms kept")
+  tr.close()
+}

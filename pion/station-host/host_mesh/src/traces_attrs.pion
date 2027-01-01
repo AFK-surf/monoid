@@ -215,8 +215,8 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
   attrs
 }
 
-/// Zero-PII startup/handover attributes for `station.handover`: only closed-allowlist booleans
-/// and exact non-negative integer millisecond timings (`0..9007199254740991`).
+/// Zero-PII startup/handover attributes for `station.handover`: only closed-allowlist booleans,
+/// closed-allowlist phase strings, and exact non-negative integer millisecond timings (`0..9007199254740991`).
 fn handover_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
   let attrs : Array[(String, TraceAttr)] = []
   let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
@@ -228,12 +228,15 @@ fn handover_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)]
       (k, Bool(b)) if [
         "stillfail.handover", "stillfail.fresh_schema", "stillfail.counts_ready",
       ].contains(k) => Some(BoolAttr(b))
+      (k, Str(s)) if k == "stillfail.phase" && [
+        "presence_ready", "actor_serving",
+      ].contains(s) => Some(StrAttr(s))
       (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && [
         "stillfail.total_ms", "stillfail.wait_owner_ms", "stillfail.schema_ms",
         "stillfail.actors_ms", "stillfail.setup_ms", "stillfail.sessions_ready_ms",
         "stillfail.prewarm_ms", "stillfail.presence_init_ms", "stillfail.cloud_store_ms",
         "stillfail.hub_init_ms", "stillfail.ways_ms", "stillfail.hub_change_ms",
-        "stillfail.inbox_db_ms",
+        "stillfail.inbox_db_ms", "stillfail.actor_serving_ms",
       ].contains(k) => Some(IntAttr(n.to_int64()))
       _ => None
     }
