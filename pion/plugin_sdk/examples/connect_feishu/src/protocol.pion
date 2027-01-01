@@ -221,22 +221,73 @@ fn mention_text(name : String, open_id : String, bot_open_id : String) -> String
   }
 }
 
+fn is_ws_byte(b : Int) -> Bool {
+  b == 32 || b == 9 || b == 10 || b == 13
+}
+
 fn strip_at_tokens(s : String) -> String {
   let out = StringBuilder::new()
   let mut wrote = false
-  for tok in s.split(" ") {
-    if tok != "" && !tok.starts_with("@") {
-      if wrote { out.write_string(" ") }
-      out.write_string(tok)
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    while i < n && is_ws_byte(s.code_unit_at(i) & 0xFF) {
+      i = i + 1
+    }
+    if i >= n { break }
+    let start = i
+    while i < n && !is_ws_byte(s.code_unit_at(i) & 0xFF) {
+      i = i + 1
+    }
+    if (s.code_unit_at(start) & 0xFF) != 64 {
+      if wrote { out.write_byte(32 as Byte) }
+      for j in start..<i {
+        out.write_byte((s.code_unit_at(j) & 0xFF) as Byte)
+      }
       wrote = true
     }
   }
-  fs_trim(out.to_string())
+  out.to_string()
 }
 
 fn is_fresh_cmd(s : String) -> Bool {
   let l = fs_lower(fs_trim(s))
   l == "\u{65B0}\u{4F1A}\u{8BDD}" || l == "\u{65B0}\u{5BF9}\u{8BDD}" || l == "new session" || l == "/new"
+}
+
+/// Zero-allocation equivalent of `is_fresh_cmd(strip_at_tokens(s))`: skips ASCII whitespace
+/// and `@`-prefixed tokens, stopping immediately once collected bytes exceed the longest command (11 B).
+fn is_fresh_after_strip_at(s : String) -> Bool {
+  let n = s.length()
+  let mut i = 0
+  let kept = StringBuilder::new()
+  let mut kept_len = 0
+  let mut wrote = false
+  while i < n {
+    while i < n && is_ws_byte(s.code_unit_at(i) & 0xFF) {
+      i = i + 1
+    }
+    if i >= n { break }
+    let start = i
+    while i < n && !is_ws_byte(s.code_unit_at(i) & 0xFF) {
+      i = i + 1
+    }
+    if (s.code_unit_at(start) & 0xFF) != 64 {
+      if wrote {
+        if kept_len + 1 > 16 { return false }
+        kept.write_byte(32 as Byte)
+        kept_len = kept_len + 1
+      }
+      let tok_len = i - start
+      if kept_len + tok_len > 16 { return false }
+      for j in start..<i {
+        kept.write_byte((s.code_unit_at(j) & 0xFF) as Byte)
+      }
+      kept_len = kept_len + tok_len
+      wrote = true
+    }
+  }
+  is_fresh_cmd(kept.to_string())
 }
 
 fn att_json(id : String, name : String, ref_str : String, content_type : String) -> proto::Json {
@@ -279,7 +330,7 @@ pub fn fs_parse_im_event(
   let chat_id = proto::jstr_or(m, "chat_id", "")
   if user == "" || msg_id == "" || chat_id == "" { return None }
   let content_raw = proto::jstr_or(m, "content", "{}")
-  let content = match proto::parse_json(if content_raw != "" { content_raw } else { "{}" }) {
+  let content = match proto::parse_json_within(if content_raw != "" { content_raw } else { "{}" }) {
     Ok(j) => j
     Err(_) => proto::obj([])
   }
@@ -298,7 +349,10 @@ pub fn fs_parse_im_event(
   let mut has_non_text = false
   let mut addressed = false
   let mut said = ""
+  let mut post_orig_len = 0
+  let mut post_truncated = false
   let cmd = StringBuilder::new()
+  let mut cmd_len = 0
 
   if msg_type == "text" {
     let mut out = proto::jstr_or(content, "text", "")
@@ -313,26 +367,48 @@ pub fn fs_parse_im_event(
   } else if msg_type == "post" {
     let body = unwrap_post(content)
     let sb = StringBuilder::new()
+    let max_said = proto::MAX_MESSAGE_TEXT - 64
+    let mut sb_len = 0
+    let push_sb = fn(chunk : String) -> Unit {
+      post_orig_len = post_orig_len + chunk.length()
+      if sb_len < max_said {
+        let room = max_said - sb_len
+        if chunk.length() <= room {
+          sb.write_string(chunk)
+          sb_len = sb_len + chunk.length()
+        } else {
+          let p = fs_utf8_prefix(chunk, room)
+          sb.write_string(p)
+          sb_len = sb_len + p.length()
+          post_truncated = true
+        }
+      } else if chunk.length() > 0 {
+        post_truncated = true
+      }
+    }
     let title = fs_trim(proto::jstr_or(body, "title", ""))
-    if title != "" { has_non_text = true; sb.write_string("**" + title + "**") }
+    if title != "" { has_non_text = true; push_sb("**" + title + "**") }
     let paras = proto::jarr(body, "content")
     for pi in 0..<paras.length() {
-      if title != "" || pi > 0 { cmd.write_string("\n"); sb.write_string("\n") }
+      if title != "" || pi > 0 {
+        if cmd_len < 64 { cmd.write_string("\n"); cmd_len = cmd_len + 1 }
+        push_sb("\n")
+      }
       for el in proto::json_items(paras[pi]) {
         let tag = proto::jstr_or(el, "tag", "")
         let styles = proto::jarr(el, "style")
         if tag != "at" && tag != "text" { has_non_text = true }
         if tag == "text" {
           let mut t = proto::jstr_or(el, "text", "")
-          cmd.write_string(t)
+          if cmd_len < 64 { cmd.write_string(t); cmd_len = cmd_len + t.length() }
           if has_style(styles, "bold") { t = "**" + t + "**" }
           if has_style(styles, "italic") { t = "*" + t + "*" }
           if has_style(styles, "lineThrough") { t = "~~" + t + "~~" }
-          sb.write_string(t)
+          push_sb(t)
         } else if tag == "a" {
           let href = proto::jstr_or(el, "href", "")
           let t = proto::jstr_or(el, "text", "")
-          sb.write_string("[" + (if t != "" { t } else { href }) + "](" + href + ")")
+          push_sb("[" + (if t != "" { t } else { href }) + "](" + href + ")")
         } else if tag == "at" {
           let mut id = proto::jstr_or(el, "user_id", "")
           if id == "" { id = proto::jstr_or(el, "open_id", "") }
@@ -347,7 +423,7 @@ pub fn fs_parse_im_event(
             }
           }
           if id != "" && id == bot_open_id { addressed = true }
-          sb.write_string(mention_text(uname, id, bot_open_id))
+          push_sb(mention_text(uname, id, bot_open_id))
         } else if tag == "img" {
           let k = proto::jstr_or(el, "image_key", "")
           if k != "" {
@@ -365,13 +441,13 @@ pub fn fs_parse_im_event(
           let lang = fs_lower(proto::jstr_or(el, "language", ""))
           let mut code = proto::jstr_or(el, "text", "")
           if code.ends_with("\n") { code = code.slice(0, code.length() - 1) }
-          sb.write_string("\n```" + lang + "\n" + code + "\n```\n")
+          push_sb("\n```" + lang + "\n" + code + "\n```\n")
         } else if tag == "md" {
-          sb.write_string(proto::jstr_or(el, "text", ""))
+          push_sb(proto::jstr_or(el, "text", ""))
         } else if tag == "emotion" {
-          sb.write_string("[" + proto::jstr_or(el, "emoji_type", "") + "]")
+          push_sb("[" + proto::jstr_or(el, "emoji_type", "") + "]")
         } else if tag == "hr" {
-          sb.write_string("\n---\n")
+          push_sb("\n---\n")
         }
       }
     }
@@ -409,18 +485,30 @@ pub fn fs_parse_im_event(
   }
   let p2p = proto::jstr_or(m, "chat_type", "") == "p2p"
   let mut bare = if msg_type == "text" { proto::jstr_or(content, "text", "") } else { said }
-  for mn in mentions {
-    let key = proto::jstr_or(mn, "key", "")
-    if key != "" { bare = fs_replace_all(bare, key, "") }
-  }
-  let fresh = !from_bot && (addressed || p2p) && is_fresh_cmd(strip_at_tokens(bare))
-  if !from_bot && (addressed || p2p) && atts.length() == 0 && (msg_type == "text" || (msg_type == "post" && !has_non_text)) {
-    let cb = fs_trim(if msg_type == "text" { bare } else { cmd.to_string() })
-    let cl = fs_lower(cb)
-    if cl == "-stop" || cl == "-compact" || cl == "-clear" { said = cb }
+  let mut fresh = false
+  if !from_bot && (addressed || p2p) {
+    if bare.length() <= 512 {
+      for mn in mentions {
+        let key = proto::jstr_or(mn, "key", "")
+        if key != "" { bare = fs_replace_all(bare, key, "") }
+      }
+    }
+    fresh = is_fresh_after_strip_at(bare)
+    if atts.length() == 0 && bare.length() <= 512 && (msg_type == "text" || (msg_type == "post" && !has_non_text)) {
+      let cb = fs_trim(if msg_type == "text" { bare } else { cmd.to_string() })
+      let cl = fs_lower(cb)
+      if cl == "-stop" || cl == "-compact" || cl == "-clear" { said = cb }
+    }
   }
   // Truncate oversized message text safely on a UTF-8 boundary under proto::MAX_MESSAGE_TEXT (64 KiB)
-  said = fs_utf8_prefix(said, proto::MAX_MESSAGE_TEXT - 64)
+  // and append a clear notice showing the original and allowed byte counts.
+  let max_said = proto::MAX_MESSAGE_TEXT - 64
+  if post_truncated || said.length() > max_said {
+    let orig_len = if post_truncated && post_orig_len > said.length() { post_orig_len } else { said.length() }
+    let note = "\n\n[truncated: " + orig_len.to_string() + " bytes total, limit " + max_said.to_string() + " bytes]"
+    let keep = max_said - note.length()
+    said = fs_utf8_prefix(said, if keep > 0 { keep } else { 0 }) + note
+  }
   let topic = fs_trim(proto::jstr_or(m, "thread_id", ""))
   let root_id = proto::jstr_or(m, "root_id", "")
   let parent_id = proto::jstr_or(m, "parent_id", "")

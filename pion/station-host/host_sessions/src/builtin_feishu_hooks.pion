@@ -2,7 +2,6 @@
 // Split from `builtin_feishu.pion` to keep both files concise and under 800 lines.
 
 import "base_codec"
-import "crypto"
 import "host_connects"
 import "host_native"
 import "host_plugins"
@@ -151,55 +150,6 @@ pub fn builtin_fs_wire(
   )
 }
 
-pub fn fs_content_type_for_name(name : String) -> String {
-  let l = proto::ascii_lower(name)
-  if l.ends_with(".png") { "image/png" }
-  else if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" }
-  else if l.ends_with(".gif") { "image/gif" }
-  else if l.ends_with(".webp") { "image/webp" }
-  else if l.ends_with(".pdf") { "application/pdf" }
-  else if l.ends_with(".mp4") { "video/mp4" }
-  else if l.ends_with(".opus") { "audio/opus" }
-  else { "application/octet-stream" }
-}
-
-/// Stages outbound Feishu files into `media_dir` for zero-copy `bodyFile` multipart upload.
-pub fn builtin_fs_stage_files(media_dir : String, paths : Array[String]) -> Result[(Array[String], Array[String]), String] {
-  let atts : Array[String] = []
-  let handles : Array[String] = []
-  let max_bytes : Int64 = 30L * 1024L * 1024L
-  for p in paths {
-    let name = host_connects::file_basename(p)
-    match station_sys::read_file_strict_capped(p, max_bytes) {
-      Ok(bytes) => {
-        let fid = "fs-" + crypto::sha256_hex((p + "\n" + clock_monotonic_us().to_string()).to_bytes()).slice(0, 24)
-        let _ = station_sys::mkdir_p(media_dir)
-        let dst = media_dir + "/" + fid
-        if !station_sys::write_file_atomic(dst, bytes, mode=384) {
-          host_plugins::release_staged_media(media_dir, handles.to_imm())
-          return Err("cannot stage outbound feishu file")
-        }
-        handles.push(fid)
-        atts.push(base_codec::json_stringify(base_codec::json_obj([
-          ("fileId", base_codec::json_str(fid)),
-          ("name", base_codec::json_str(name)),
-          ("contentType", base_codec::json_str(fs_content_type_for_name(name))),
-          ("size", base_codec::json_num(bytes.length().to_double())),
-        ])))
-      }
-      Err(station_sys::StrictReadErr::TooLarge) => {
-        host_plugins::release_staged_media(media_dir, handles.to_imm())
-        return Err("feishu outbound file exceeds 30 MiB limit: " + name)
-      }
-      Err(_) => {
-        host_plugins::release_staged_media(media_dir, handles.to_imm())
-        return Err("feishu outbound file unreadable: " + name)
-      }
-    }
-  }
-  Ok((atts, handles))
-}
-
 /// Reconstructs native `files_json` from `v1alpha2` `message` event `attachments`.
 pub fn builtin_fs_files_json_from_event(payload : proto::Json) -> String {
   let arr : Array[base_codec::Json] = []
@@ -236,24 +186,122 @@ pub fn builtin_fs_eff_base(w : World, domain : String) -> String {
   }
 }
 
-pub fn builtin_fs_cached_host_token(
+let BUILTIN_FS_TOK_TTL_MS : Int64 = 3000000L
+let BUILTIN_FS_TOK_REFRESH_SLACK_MS : Int64 = 300000L
+let BUILTIN_FS_TOK_BACKOFF_MIN_MS : Int64 = 1000L
+let BUILTIN_FS_TOK_BACKOFF_MAX_MS : Int64 = 30000L
+
+struct BuiltinFsTokState {
+  mut token : String
+  mut expire_ms : Int64
+  mut retry_after_ms : Int64
+  mut backoff_ms : Int64
+  mut refreshing : Bool
+}
+
+/// Non-blocking host `tenant_access_token` cache with single-flight refresh flag and
+/// exponential failure backoff (1s -> 30s), keeping the `ConnectDriver` event thread
+/// strictly lock-and-read only.
+pub struct BuiltinFsTokenCache {
+  inner : Mutex[BuiltinFsTokState]
+}
+
+pub fn BuiltinFsTokenCache::new() -> BuiltinFsTokenCache {
+  BuiltinFsTokenCache::{
+    inner: Mutex::new(BuiltinFsTokState::{
+      token: "",
+      expire_ms: 0L,
+      retry_after_ms: 0L,
+      backoff_ms: BUILTIN_FS_TOK_BACKOFF_MIN_MS,
+      refreshing: false,
+    }),
+  }
+}
+
+/// Returns `(cached_token_if_unexpired, should_kick_background_refresh)` without blocking.
+pub fn BuiltinFsTokenCache::peek(self : BuiltinFsTokenCache, now_ms : Int64) -> (String, Bool) {
+  self.inner.with_lock(fn(s) {
+    let valid = if s.token != "" && now_ms < s.expire_ms { s.token } else { "" }
+    let stale = s.token == "" || now_ms + BUILTIN_FS_TOK_REFRESH_SLACK_MS >= s.expire_ms
+    let need = stale && !s.refreshing && now_ms >= s.retry_after_ms
+    (valid, need)
+  })
+}
+
+pub fn BuiltinFsTokenCache::is_refreshing(self : BuiltinFsTokenCache) -> Bool {
+  self.inner.with_lock(fn(s) { s.refreshing })
+}
+
+pub fn BuiltinFsTokenCache::retry_left_ms(self : BuiltinFsTokenCache, now_ms : Int64) -> Int64 {
+  self.inner.with_lock(fn(s) {
+    let left = s.retry_after_ms - now_ms
+    if left > 0L { left } else { 0L }
+  })
+}
+
+pub fn BuiltinFsTokenCache::try_begin_refresh(self : BuiltinFsTokenCache, now_ms : Int64) -> Bool {
+  self.inner.with_lock(fn(s) {
+    let stale = s.token == "" || now_ms + BUILTIN_FS_TOK_REFRESH_SLACK_MS >= s.expire_ms
+    if !stale || s.refreshing || now_ms < s.retry_after_ms {
+      false
+    } else {
+      s.refreshing = true
+      true
+    }
+  })
+}
+
+pub fn BuiltinFsTokenCache::record_ok(self : BuiltinFsTokenCache, tok : String, now_ms : Int64, ttl_ms~ : Int64 = BUILTIN_FS_TOK_TTL_MS) -> Unit {
+  self.inner.with_lock(fn(s) {
+    s.token = tok
+    s.expire_ms = now_ms + ttl_ms
+    s.retry_after_ms = 0L
+    s.backoff_ms = BUILTIN_FS_TOK_BACKOFF_MIN_MS
+    s.refreshing = false
+  })
+}
+
+pub fn BuiltinFsTokenCache::record_err(self : BuiltinFsTokenCache, now_ms : Int64) -> Int64 {
+  self.inner.with_lock(fn(s) {
+    let d = s.backoff_ms
+    s.retry_after_ms = now_ms + d
+    s.backoff_ms = if d * 2L > BUILTIN_FS_TOK_BACKOFF_MAX_MS { BUILTIN_FS_TOK_BACKOFF_MAX_MS } else { d * 2L }
+    s.refreshing = false
+    d
+  })
+}
+
+/// Event-thread read: returns cached unexpired token immediately and calls `kick` at most
+/// once when a refresh is needed and allowed by backoff. Never performs network I/O.
+pub fn BuiltinFsTokenCache::peek_or_kick(self : BuiltinFsTokenCache, now_ms : Int64, kick : () -> Unit) -> String {
+  let (tok, need) = self.peek(now_ms)
+  if need { kick() }
+  tok
+}
+
+/// Background-thread token refresh sharing `cache`. Single-flight and backoff-gated so
+/// failures never hammer the auth endpoint or double-wait across background threads.
+pub fn builtin_fs_fetch_host_token(
   w : World,
   stop : host_runtime::CancelToken,
-  cache : Mutex[(String, Int64)],
+  cache : BuiltinFsTokenCache,
   base : String,
   app_id : String,
   app_secret : String,
 ) -> String {
   if app_id == "" || app_secret == "" { return "" }
   let now = clock_monotonic_us() / 1000L
-  let cur = cache.with_lock(fn(p) { p })
-  if cur.0 != "" && now < cur.1 { return cur.0 }
+  let (valid, _) = cache.peek(now)
+  if !cache.try_begin_refresh(now) { return valid }
   match host_connects::feishu_tenant_token_cancel(w, stop, base, app_id, app_secret) {
     Ok(tok) => {
-      cache.with_lock(fn(_) { cache.set((tok, now + 3000000L)) })
+      cache.record_ok(tok, clock_monotonic_us() / 1000L)
       tok
     }
-    Err(_) => ""
+    Err(_) => {
+      let _ = cache.record_err(clock_monotonic_us() / 1000L)
+      valid
+    }
   }
 }
 

@@ -307,6 +307,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/fault-replica-retire-move.test.ts",
     "pion/station-host/tests/e2e/fault-replica-retire.test.ts",
     "pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts",
+    "pion/station-host/tests/e2e/feishu-dual-mode.test.ts",
     "pion/station-host/tests/e2e/group-worker.test.ts",
     "pion/station-host/tests/e2e/hub-fanout-sleep.test.ts",
     "pion/station-host/tests/e2e/hub-streams.test.ts",

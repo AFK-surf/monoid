@@ -274,8 +274,14 @@ test "builtin_feishu_toggle_and_wasm_verify" (w : World) {
   station_sys::set_world(w)
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN_WASM".as_cstr()) }
-  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "default toggle OFF")
-  fsdiff_ck(!host_connects::feishu_plugin_active(), "default active OFF")
+  fsdiff_ck(host_connects::feishu_plugin_enabled(), "default toggle ON")
+  fsdiff_ck(host_connects::feishu_plugin_active(), "default active ON")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=0 disables toggle")
+  fsdiff_ck(!host_connects::feishu_plugin_active(), "STILLFAIL_FEISHU_PLUGIN=0 disables active")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "false".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=false disables toggle")
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
   let wasm = match load_builtin_feishu_wasm() {
     Ok(b) => b
     Err(e) => panic("load_builtin_feishu_wasm failed: " + e)
@@ -336,7 +342,6 @@ test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
   let uploaded_imgs = AtomicInt::new(0)
   let uploaded_files = AtomicInt::new(0)
   let sent_msgs : Mutex[Array[String]] = Mutex::new([])
-  let dl_hits = AtomicInt::new(0)
   let echo_mode = AtomicInt::new(0)
   let reconnect_mode = AtomicInt::new(0)
   let burst_mode = AtomicInt::new(0)
@@ -461,7 +466,6 @@ test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
             let _ = uploaded_files.fetch_add(1)
             fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"file_key\":\"file_up_1\"}}")
           } else if path.starts_with("/open-apis/im/v1/messages/") && path.contains("/resources/") {
-            let _ = dl_hits.fetch_add(1)
             fsdiff_reply_bytes(ch, srv_wake, "image/png", png_imm.to_bytes())
           } else if path.starts_with("/open-apis/im/v1/messages") {
             sent_msgs.with_lock(fn(xs) { xs.push(body.to_string()) })
@@ -574,24 +578,34 @@ test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
     }
     fsdiff_ck(ws_conns.load() >= 2, "plugin reconnected after WS #1 close")
     fsdiff_ck(ws_pings.load() > 0, "plugin sent pbbp2 control ping")
-    // Outbound post with zero-copy image + file upload
+    // Outbound post with pre-uploaded image + file upload
+    let par_cfg = base_codec::json_stringify(base_codec::json_obj([
+      ("connects", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-par")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-1")),
+          ("enabled", base_codec::json_bool(true)),
+          ("feishu", base_codec::json_obj([
+            ("appId", base_codec::json_str("cli_test")),
+            ("appSecret", base_codec::json_str(sneaky_secret)),
+            ("domain", base_codec::json_str("feishu")),
+            ("botOpenId", base_codec::json_str("ou_bot")),
+          ])),
+        ]),
+      ])),
+    ]))
+    fsdiff_ck(station_sys::write_file_atomic(data + "/config.json", par_cfg.to_bytes()), "write fs-par config.json")
     let img_path = data + "/shot.png"
     let pdf_path = data + "/doc.pdf"
     fsdiff_ck(station_sys::write_file_atomic(img_path, png_bytes), "write shot.png")
     fsdiff_ck(station_sys::write_file_atomic(pdf_path, "%PDF-1.4\n".to_bytes()), "write doc.pdf")
-    match builtin_fs_post("fs-par", "oc_a", "om_r1", true, "hello plugin", None, [img_path, pdf_path]) {
+    match builtin_fs_post("fs-par", "oc_a", "om_r1", true, "hello plugin", None, [img_path, pdf_path], data=data, w=Some(w)) {
       Some(Ok((mid, _))) => fsdiff_ck(mid == "om_sent_1", "outbound post returned message_id: " + mid)
       Some(Err(e)) => panic("builtin_fs_post failed: " + e)
       None => panic("builtin_fs_post returned None")
     }
     fsdiff_ck(uploaded_imgs.load() == 1 && uploaded_files.load() == 1, "zero-copy image + file uploaded")
-    // Inbound zero-copy media_download
-    match builtin_fs_download_media("fs-par", "feishu:image:om_rp:img_k1", 1024L * 1024L) {
-      Some(Ok(bs)) => fsdiff_ck(bs.length() == png_bytes.length(), "media_download returned staged bytes")
-      Some(Err(e)) => panic("builtin_fs_download_media failed: " + e)
-      None => panic("builtin_fs_download_media returned None")
-    }
-    fsdiff_ck(dl_hits.load() == 1, "resource download hit server")
     // Shutdown drain within STOP_BUDGET_MS
     let t_stop = clock_monotonic_us() / 1000L
     host_runtime::cancel(p_stop)
@@ -899,6 +913,23 @@ test "builtin_feishu_post_v2_contract_att_refresh_and_reconnect" (w : World) {
       None => panic("card post None")
     }
     // E: Multi-attachment send where first attachment hits 99991663 token expired -> zero attachments lost!
+    let contract_cfg = base_codec::json_stringify(base_codec::json_obj([
+      ("connects", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-contract")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-1")),
+          ("enabled", base_codec::json_bool(true)),
+          ("feishu", base_codec::json_obj([
+            ("appId", base_codec::json_str("cli_test")),
+            ("appSecret", base_codec::json_str("sec-contract")),
+            ("domain", base_codec::json_str("feishu")),
+            ("botOpenId", base_codec::json_str("ou_bot")),
+          ])),
+        ]),
+      ])),
+    ]))
+    fsdiff_ck(station_sys::write_file_atomic(data + "/config.json", contract_cfg.to_bytes()), "write fs-contract config.json")
     let img_path = data + "/keep.png"
     let pdf_path = data + "/keep.pdf"
     fsdiff_ck(station_sys::write_file_atomic(img_path, png_bytes), "write keep.png")
@@ -1187,4 +1218,48 @@ test "builtin_feishu_r3_secret_path_and_redelivery" (w : World) {
     host_runtime::unsubscribe(w, srv_stop, srv_wake)
   })
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+}
+
+test "builtin_feishu_token_cache_and_config_error" (w : World) {
+  station_sys::set_world(w)
+  let c = BuiltinFsTokenCache::new()
+  let (t0, need0) = c.peek(1000L)
+  fsdiff_ck(t0 == "" && need0, "cold cache requests background refresh")
+  fsdiff_ck(c.try_begin_refresh(1000L), "first refresh acquires single-flight")
+  fsdiff_ck(!c.try_begin_refresh(1000L), "second refresh skipped while in flight")
+  let (t1, need1) = c.peek(1000L)
+  fsdiff_ck(t1 == "" && !need1, "peek does not re-kick while refreshing")
+  let d1 = c.record_err(1000L)
+  fsdiff_ck(d1 == 1000L && c.retry_left_ms(1500L) == 500L, "first error backs off 1s")
+  fsdiff_ck(!c.try_begin_refresh(1500L), "backoff suppresses retry")
+  let d2 = c.record_err(2000L)
+  fsdiff_ck(d2 == 2000L && c.retry_left_ms(2500L) == 1500L, "second error backs off 2s")
+  c.record_ok("tok-ok", 5000L, ttl_ms=600000L)
+  let (t2, need2) = c.peek(6000L)
+  fsdiff_ck(t2 == "tok-ok" && !need2, "fresh token served without refresh")
+  let (t3, need3) = c.peek(310000L)
+  fsdiff_ck(t3 == "tok-ok" && need3, "within refresh slack keeps serving token and kicks refresh")
+  let (t4, need4) = c.peek(700000L)
+  fsdiff_ck(t4 == "" && need4, "expired token not served")
+  // Config-read / missing-world failure returns Err directly (no fallback stage-and-send).
+  let data = fsdiff_tmpdir("cfg-err")
+  let fp = data + "/f.bin"
+  fsdiff_ck(station_sys::write_file_atomic(fp, "hello".to_bytes()), "write f.bin")
+  let p_stop = host_runtime::CancelToken::new()
+  let p_inbox = host_plugins::ConnectInbox::new()
+  let run = BuiltinConnectRun::{
+    connect_id: "fs-cfgerr", gen: 1L, config_hash: "h", media_dir: data,
+    stop: p_stop, ended: Channel::new(1), inbox: Mutex::new(Some(p_inbox)), connected: AtomicInt::new(1),
+  }
+  BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { m.set("fs-cfgerr", run) })
+  match builtin_fs_post("fs-cfgerr", "oc_1", "", false, "text", None, [fp], data=data, w=None) {
+    Some(Err(e)) => fsdiff_ck(e.contains("missing world"), "missing world returns Err: " + e)
+    _ => panic("expected missing world Err")
+  }
+  match builtin_fs_post("fs-cfgerr", "oc_1", "", false, "text", None, [fp], data=data, w=Some(w)) {
+    Some(Err(e)) => fsdiff_ck(e.contains("missing feishu credentials") || e.contains("config unreadable"), "missing config returns Err: " + e)
+    _ => panic("expected config Err")
+  }
+  BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("fs-cfgerr") })
+  p_inbox.close()
 }

@@ -222,3 +222,57 @@ test "connect_feishu: R3 regressions (dedup mark, post json, fresh cmds, 500-lin
   ck(POST.att_idx == 1, "pre-uploaded attachment index advanced")
   ck(fx_pre.len() == 1, "exactly one send effect emitted (no upload)")
 }
+
+test "connect_feishu: whitespace @Bot fresh cmds, 140KB short-word strip, truncation notice" {
+  // 1. strip_at_tokens splits on all ASCII whitespace (space, tab, LF, CR)
+  ck(strip_at_tokens("@Bot\n\u{65B0}\u{4F1A}\u{8BDD}") == "\u{65B0}\u{4F1A}\u{8BDD}", "newline after @Bot")
+  ck(strip_at_tokens("@Bot\r\n/new\t") == "/new", "CRLF + tab around /new")
+  ck(strip_at_tokens("  @a\n@b\tnew session  ") == "new session", "multiple @ mentions with mixed whitespace")
+  ck(is_fresh_cmd(strip_at_tokens("@Bot\n\u{65B0}\u{4F1A}\u{8BDD}")), "@Bot\\n新会话 triggers fresh cmd")
+
+  // 2. Real im.message.receive_v1 with @Bot\n新会话 in text and post
+  let nl_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_nl\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_nl\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"content\":\"{\\\"text\\\":\\\"@_user_1\\\\n\\u65b0\\u4f1a\\u8bdd\\\"}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let nl_ev = match fs_parse_im_event(nl_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("nl event missing") }
+  ck(proto::jbool(proto::jget(nl_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "text @Bot\\n新会话 fresh=true")
+
+  // Literal @Bot\n新会话 (without mention placeholder replacement)
+  let nl_lit_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_nllit\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_nllit\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"text\"," +
+    "\"content\":\"{\\\"text\\\":\\\"@Bot\\\\n\\u65b0\\u4f1a\\u8bdd\\\"}\"}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let nl_lit_ev = match fs_parse_im_event(nl_lit_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("nl lit event missing") }
+  ck(proto::jbool(proto::jget(nl_lit_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "literal @Bot\\n新会话 fresh=true")
+
+  let nlp_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_nlp\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_nlp\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"post\"," +
+    "\"content\":\"{\\\"title\\\":\\\"\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"at\\\",\\\"user_id\\\":\\\"@_user_1\\\",\\\"user_name\\\":\\\"Bot\\\"}],[{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\"\\u65b0\\u4f1a\\u8bdd\\\"}]]}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let nlp_ev = match fs_parse_im_event(nlp_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("nlp event missing") }
+  ck(proto::jbool(proto::jget(nlp_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "post @Bot\\n新会话 fresh=true")
+
+  // 3. 140KB short-word message truncates with explicit notice under MAX_MESSAGE_TEXT - 64
+  let sb140 = StringBuilder::new()
+  for _ in 0..<70000 { sb140.write_string("a ") }
+  let big_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_140k\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_140k\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"text\"," +
+    "\"content\":" + proto::json_text(proto::js(proto::json_text(proto::obj([("text", proto::js(sb140.to_string()))])))) + "}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let big_ev = match fs_parse_im_event(big_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("140k event missing") }
+  let big_txt = proto::jstr_or(big_ev, "text", "")
+  ck(big_txt.length() <= proto::MAX_MESSAGE_TEXT - 64, "140k truncated within limit: " + big_txt.length().to_string())
+  ck(big_txt.contains("[truncated: 140000 bytes total, limit 65472 bytes]"), "truncation notice present")
+  ck(proto::jbool(proto::jget(big_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "140k not fresh cmd")
+}

@@ -1,7 +1,7 @@
 // Built-in Feishu plugin toggle and verified Wasm loader.
-// Opt-in via `STILLFAIL_FEISHU_PLUGIN=1` (default off). Optional override via
-// `STILLFAIL_FEISHU_PLUGIN_WASM=<path>`; otherwise decodes the embedded bytes from
-// `builtin_feishu_wasm.pion` and verifies `BUILTIN_FS_WASM_SHA256`.
+// Enabled by default; set `STILLFAIL_FEISHU_PLUGIN=0` or `false` to roll back to native
+// `feishu_worker`. Optional override via `STILLFAIL_FEISHU_PLUGIN_WASM=<path>`; otherwise
+// decodes the embedded bytes from `builtin_feishu_wasm.pion` and verifies `BUILTIN_FS_WASM_SHA256`.
 
 import "base_codec"
 import "crypto"
@@ -25,9 +25,9 @@ pub fn feishu_plugin_enabled() -> Bool {
   match station_sys::env_get("STILLFAIL_FEISHU_PLUGIN") {
     Some(v) => {
       let t = v.trim()
-      t == "1" || t == "true"
+      t != "0" && t != "false" && t != "FALSE"
     }
-    None => false
+    None => true
   }
 }
 
@@ -86,5 +86,20 @@ pub fn feishu_plugin_active() -> Bool {
   match load_builtin_feishu_wasm() {
     Ok(_) => true
     Err(_) => false
+  }
+}
+
+/// Like `feishu_plugin_active()`, logging once whether built-in plugin mode is active or why it fell back.
+pub fn feishu_plugin_active_with_log(w : World) -> Bool {
+  if !feishu_plugin_enabled() {
+    io_eprintln(w, "feishu: built-in plugin mode disabled by STILLFAIL_FEISHU_PLUGIN; falling back to native worker")
+    return false
+  }
+  match load_builtin_feishu_wasm() {
+    Ok(_) => true
+    Err(why) => {
+      io_eprintln(w, "feishu: built-in plugin mode disabled (" + why + "); falling back to native worker")
+      false
+    }
   }
 }

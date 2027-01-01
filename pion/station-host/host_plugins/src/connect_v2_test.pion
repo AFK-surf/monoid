@@ -1215,7 +1215,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
     if pair.0 == -1 && pair.1 == "{\"bot\":\"B\"}" { saw_init_b = true }
   }
   ck(saw_init_a && saw_init_b, "both instances received their exact config in monoid_plugin_init")
-  let v_run = Run::{ tools: dual_tools, ws: WS, id: CV2_ID, m: dual_m, cls: proto::OpClass::Connect, op: proto::OP_CONNECT_VERIFY, env: cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), given: [], deadline: 99999L, signalled: 0, fx: None, chat: None, config: proto::obj([("k", proto::js("v"))]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
+  let v_run = Run::{ tools: dual_tools, ws: WS, id: CV2_ID, m: dual_m, cls: proto::OpClass::Connect, op: proto::OP_CONNECT_VERIFY, env: cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), given: [], deadline: 99999L, budget_ms: 99999L, signalled: 0, fx: None, chat: None, config: proto::obj([("k", proto::js("v"))]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   ck(v_run.check_effect_allowed(proto::Effect::KvPut(1L, "bad", "x")) is Err(pe) && pe.code == "effect_forbidden", "connect_verify KvPut returns effect_forbidden")
   // (f) Two trailing long-polls recycled through real finish_async_http_job + inbox; closed async_transport does not leak.
   let lp1 = "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/p1\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
