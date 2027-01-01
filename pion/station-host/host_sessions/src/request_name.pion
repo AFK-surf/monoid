@@ -23,7 +23,7 @@ fn request_name(req : Request) -> String {
     Request::CrossStationHandoffDone(_) => "CrossStationHandoffDone"
     Request::NativeChatHandoffStage(_, _, _) => "NativeChatHandoffStage"
     Request::NativeChatHandoffPrepared(_) => "NativeChatHandoffPrepared"
-    Request::HandoffChatActivateDone(_, _, _, _, _, _, _, _, _, _) => "HandoffChatActivateDone"
+    Request::HandoffChatActivateDone(_, _, _, _, _, _, _, _, _, _, _) => "HandoffChatActivateDone"
     Request::CancelHandoff(_) => "CancelHandoff"
     Request::CrossStationHandoffRecovered(_, _, _, _, _) => "CrossStationHandoffRecovered"
     Request::HandoffLocalRouteCas(_, _, _, _, _, _) => "HandoffLocalRouteCas"

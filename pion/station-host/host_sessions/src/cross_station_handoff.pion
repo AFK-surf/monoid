@@ -191,6 +191,31 @@ fn handoff_record(path : String) -> Result[Option[base_codec::Json], String] {
 
 fn handoff_read_json(path : String) -> Option[base_codec::Json] { handoff_record(path).unwrap_or(None) }
 
+enum HandoffUnlinkResult {
+  Removed
+  DifferentId
+  Failed
+}
+
+/// Removes `path` only when it parses as JSON whose `handoffId` matches `expected_handoff_id`.
+/// Returns `Removed` when unlinked or already absent, `DifferentId` when disk holds valid JSON
+/// with another `handoffId`, and `Failed` for empty expected id, read/parse errors, or unlink failure.
+fn handoff_unlink_if_id(path : String, expected_handoff_id : String) -> HandoffUnlinkResult {
+  if expected_handoff_id == "" { return HandoffUnlinkResult::Failed }
+  match station_sys::read_file_strict(path) {
+    Ok(bs) => match base_codec::json_parse(bs.to_string()) {
+      Ok(rec) => if field(rec, "handoffId") == expected_handoff_id {
+        if station_sys::unlink(path) { HandoffUnlinkResult::Removed } else { HandoffUnlinkResult::Failed }
+      } else {
+        HandoffUnlinkResult::DifferentId
+      }
+      Err(_) => HandoffUnlinkResult::Failed
+    }
+    Err(station_sys::StrictReadErr::NotFound) => HandoffUnlinkResult::Removed
+    Err(_) => HandoffUnlinkResult::Failed
+  }
+}
+
 fn handoff_write_json(path : String, v : base_codec::Json) -> Bool {
   let mut idx = -1
   for i in 0..<path.length() {
