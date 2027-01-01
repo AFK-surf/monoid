@@ -126,6 +126,7 @@ struct Taken {
 // `#take`: what another station said of `ws`'s files taken here; whether anything changed. One that failed part way (a
 // stop) keeps the records of the files it wrote: each stands by itself, and the rest is taken at the next exchange.
 fn Memory::take(self : Memory, ws : String, theirs : Map[String, Rec], given : Map[String, Bytes]) -> Result[Bool, String] {
+  if self.program.stop.said() { return Err(MEMORY_STOPPED) }
   let did = Taken::{ changed: false, projects: false }
   let end = self.take_each(ws, theirs, given, did)
   if did.changed { self.save(ws) }
@@ -135,9 +136,11 @@ fn Memory::take(self : Memory, ws : String, theirs : Map[String, Rec], given : M
 }
 
 fn Memory::take_each(self : Memory, ws : String, theirs : Map[String, Rec], given : Map[String, Bytes], did : Taken) -> Result[Unit, String] {
+  if self.program.stop.said() { return Err(MEMORY_STOPPED) }
   let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(()) }
   self.apart(ws, theirs, given, did)?
   for path in theirs.keys() {
+    if self.program.stop.said() { return Err(MEMORY_STOPPED) }
     let rec = match theirs.get(path) { Some(r) => r; None => continue }
     let mine = kept.files.get(path)
     match mine { Some(m) if (if m.hash == rec.hash { !rec_newer(rec, m) } else { rec_descends(m, rec) }) => continue; _ => () }
