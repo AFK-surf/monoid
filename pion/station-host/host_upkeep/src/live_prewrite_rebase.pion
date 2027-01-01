@@ -177,13 +177,19 @@ fn live_load_cached_old_leaf(
   init_pages : Map[String, String],
   bucket : String,
 ) -> Option[Map[String, String]] {
-  match init_pages.get(bucket) {
-    Some(old_pid) if old_pid != "" => match cat.load("P1", old_pid, allow_remote=false) {
-      Ok(rows) => Some(rows)
-      Err(_) => None
+  let mut prefix = bucket
+  while true {
+    match init_pages.get(prefix) {
+      Some(old_pid) if old_pid != "" => match cat.load("P1", old_pid, allow_remote=false) {
+        Ok(rows) => return Some(rows)
+        Err(_) => return None
+      }
+      _ => ()
     }
-    _ => None
+    if prefix.length() == 0 { return None }
+    prefix = prefix.slice(0, prefix.length() - 1)
   }
+  None
 }
 
 fn live_reverify_moved_bundles(
@@ -198,6 +204,7 @@ fn live_reverify_moved_bundles(
 ) -> Result[Bool, String] {
   for new_loc in reverify_by_loc.keys() {
     if stop() { return Err(S3_STOPPED) }
+    if is_stale_snapshot() { return Err(s3_error_text(station_replica::S3ErrorKind::NotFound)) }
     let hashes = reverify_by_loc[new_loc]
     // Always bypass vp.covers and cat.opened so moved locators do 1 remote Range GET
     // (existence + exact length + ETag + AEAD directory integrity) and fail closed on loss/corruption.
@@ -476,16 +483,42 @@ fn live_rebase_prewrite_loop(
       for h in reverified_small.keys() { m.set(h, reverified_small[h]) }
       m
     } else { cur_plan.verified_small }
-    let next_verified_c_pages = if reverified_small.length() > 0 {
-      let m = cur_plan.verified_c_pages.copy()
-      for h in reverified_small.keys() { m.set(h, live_page_id(fresh.cat, "c:" + h)) }
-      m
-    } else { cur_plan.verified_c_pages }
-    let next_verified_b_pages = if reverified_small.length() > 0 {
-      let m = cur_plan.verified_b_pages.copy()
-      for h in reverified_small.keys() { m.set(h, live_page_id(fresh.cat, "b:s:" + h)) }
-      m
-    } else { cur_plan.verified_b_pages }
+    let mut next_verified_c_pages = cur_plan.verified_c_pages
+    let mut c_copied = false
+    let mut next_verified_b_pages = cur_plan.verified_b_pages
+    let mut b_copied = false
+    for h in reverified_small.keys() {
+      if !c_copied { next_verified_c_pages = cur_plan.verified_c_pages.copy(); c_copied = true }
+      next_verified_c_pages.set(h, live_page_id(fresh.cat, "c:" + h))
+      if !b_copied { next_verified_b_pages = cur_plan.verified_b_pages.copy(); b_copied = true }
+      next_verified_b_pages.set(h, live_page_id(fresh.cat, "b:s:" + h))
+    }
+    for h in cur_plan.verified_cas.keys() {
+      if !checked_inv.present.contains(h) { continue }
+      if live_same_page(fresh.cat, "c:" + h, next_verified_c_pages, h) { continue }
+      let c_pid = live_page_id(fresh.cat, "c:" + h)
+      if c_pid != "" {
+        if !c_copied { next_verified_c_pages = cur_plan.verified_c_pages.copy(); c_copied = true }
+        next_verified_c_pages.set(h, c_pid)
+      }
+    }
+    for h in cur_plan.verified_small.keys() {
+      if !checked_inv.present.contains(h) { continue }
+      if !live_same_page(fresh.cat, "c:" + h, next_verified_c_pages, h) {
+        let c_pid = live_page_id(fresh.cat, "c:" + h)
+        if c_pid != "" {
+          if !c_copied { next_verified_c_pages = cur_plan.verified_c_pages.copy(); c_copied = true }
+          next_verified_c_pages.set(h, c_pid)
+        }
+      }
+      if !live_same_page(fresh.cat, "b:s:" + h, next_verified_b_pages, h) {
+        let b_pid = live_page_id(fresh.cat, "b:s:" + h)
+        if b_pid != "" {
+          if !b_copied { next_verified_b_pages = cur_plan.verified_b_pages.copy(); b_copied = true }
+          next_verified_b_pages.set(h, b_pid)
+        }
+      }
+    }
     let next_plan = LivePlan::{
       ..cur_plan,
       cat: fresh.cat,
@@ -497,6 +530,7 @@ fn live_rebase_prewrite_loop(
       verified_small: next_verified_small,
       verified_c_pages: next_verified_c_pages,
       verified_b_pages: next_verified_b_pages,
+      init_pages: fresh.cat.pages.copy(),
       prior_objects: fresh_prior_objects,
       inv_refreshed: true,
       mod_seq: fresh.mod_seq,
