@@ -1019,6 +1019,7 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
     Ok(left) => {
+      if left { note_left_job_store_changed() }
       note_job_committed(jobs, id, prev_running=Some(state == "running"))
       match tells { Some(n) if !left => schedule_tell(jobs,n,key,words,""); _ => () }
       told(key)
@@ -1078,6 +1079,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   match result {
     Ok((remote,run,left_enqueued)) => {
       if left_enqueued {
+        note_left_job_store_changed()
         match jobs.get(job_id) {
           Some(j) => j.notices.push(station_jobs::JobNotice::{ at: now, text: text })
           None => ()

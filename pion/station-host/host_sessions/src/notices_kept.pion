@@ -341,18 +341,20 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
   }
   if self.owes_store() {
     let rows : Array[Int64] = []
+    let mut bound_remote = false
     if !taken(fn() -> Result[Unit, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
         // (a turn that went with its chat has none)
-        for b in self.unbound { if t.first("SELECT 1 FROM turns WHERE id=?1", [base_codec::json_str(b.2)])?.is_some() { runs_bound_in_tx(t, b.0, [b.1], b.2, b.3)? } }
+        for b in self.unbound { if t.first("SELECT 1 FROM turns WHERE id=?1", [base_codec::json_str(b.2)])?.is_some() { if b.1.starts_with(REMOTE_RUN_PREFIX) { bound_remote = true }; runs_bound_in_tx(t, b.0, [b.1], b.2, b.3)? } }
         for u in self.unsaved { if u.1.kept is Some(k) {
           rows.push(kept_put(t, u.0, u.1, k)?)
-          if k.has_run(u.1) { runs_bound_in_tx(t, u.0, [u.1.run], k.turn, k.given_at)? }
+          if k.has_run(u.1) { if u.1.run.starts_with(REMOTE_RUN_PREFIX) { bound_remote = true }; runs_bound_in_tx(t, u.0, [u.1.run], k.turn, k.given_at)? }
         } }
         Ok(())
       })
     }) { return }
+    if bound_remote { note_left_job_store_changed() }
     for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
     self.unsaved = []
     self.dropped = []

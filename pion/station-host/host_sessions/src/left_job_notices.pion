@@ -29,10 +29,12 @@ let HANDOFF_MOVE_PENDING_DDL : String = "CREATE TABLE IF NOT EXISTS handoff_move
 let APPLIED_HANDOFF_SCHEDULES_DDL : String = "CREATE TABLE IF NOT EXISTS applied_handoff_schedules(move_id TEXT NOT NULL, job_id TEXT NOT NULL, over INTEGER NOT NULL DEFAULT 0, adopted_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (move_id, job_id))"
 
 fn ensure_left_job_tables(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let mut changed = false
   if !db.has_schema("table", "left_job_notices")? {
     db.exec(LEFT_JOB_NOTICES_DDL)?
     db.exec(LEFT_JOB_NOTICES_PENDING_IDX)?
     db.exec(LEFT_JOB_NOTICES_SESSION_IDX)?
+    changed = true
   }
   if !db.has_schema("table", "received_job_notices")? {
     db.exec(RECEIVED_JOB_NOTICES_DDL)?
@@ -40,6 +42,7 @@ fn ensure_left_job_tables(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "remote_schedule_runs")? {
     db.exec(REMOTE_SCHEDULE_RUNS_DDL)?
     db.exec(REMOTE_SCHEDULE_RUNS_PENDING_IDX)?
+    changed = true
   }
   if !db.has_schema("table", "session_left_jobs_sources")? {
     db.exec(SESSION_LEFT_JOBS_SOURCES_DDL)?
@@ -53,6 +56,7 @@ fn ensure_left_job_tables(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "applied_handoff_schedules")? {
     db.exec(APPLIED_HANDOFF_SCHEDULES_DDL)?
   }
+  if changed { note_left_job_store_changed() }
   Ok(())
 }
 
@@ -232,32 +236,6 @@ fn decode_remote_run(tag : String) -> Option[(String, String, String)] {
   Some((parts[0], parts[1], parts[2]))
 }
 
-fn left_job_next_due_ms(db : sql_db::Db) -> Option[Int64] {
-  let mut best : Option[Int64] = None
-  if db.has_schema("table", "left_job_notices") is Ok(true) {
-    match db.first("SELECT MIN(next_at) AS next_at FROM left_job_notices WHERE acked_at IS NULL", []) {
-      Ok(Some(r)) => match sql_db::row_val(r, "next_at") {
-        Num(n, _) => best = Some(n.to_int64())
-        _ => ()
-      }
-      _ => ()
-    }
-  }
-  if db.has_schema("table", "remote_schedule_runs") is Ok(true) {
-    match db.first("SELECT MIN(next_at) AS next_at FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NOT NULL", []) {
-      Ok(Some(r)) => match sql_db::row_val(r, "next_at") {
-        Num(n, _) => {
-          let at = n.to_int64()
-          best = match best { Some(cur) if cur <= at => Some(cur); _ => Some(at) }
-        }
-        _ => ()
-      }
-      _ => ()
-    }
-  }
-  best
-}
-
 /// Durably enqueues a job/schedule notice for a `handed_over`, non-archived session inside an existing transaction.
 fn enqueue_left_job_notice_in_tx(
   t : sql_db::Db,
@@ -293,7 +271,7 @@ fn enqueue_left_job_notice_in_tx(
   }
   let eff_kind = if kind != "" { kind } else if run_id != "" { "schedule" } else { "job" }
   ensure_left_job_tables(t)?
-  let _ = t.run(
+  let inserted = t.run(
     "INSERT OR IGNORE INTO left_job_notices(id, session, ws, job_id, run_id, kind, text, at, tries, next_at, acked_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?8, NULL)",
     [
       base_codec::json_str(eff_id),
@@ -306,6 +284,7 @@ fn enqueue_left_job_notice_in_tx(
       sql_db::int64_to_json(now),
     ],
   )?
+  if inserted > 0 { note_left_job_store_changed() }
   Ok(true)
 }
 
@@ -328,7 +307,7 @@ fn enqueue_left_job_notice(
   match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     enqueue_left_job_notice_in_tx(t, here, home_ws, session, text, now, run_id, job_id=job_id, kind=kind, seq=seq, notice_id=notice_id)
   }) {
-    Ok(b) => Ok(b)
+    Ok(b) => { if b { note_left_job_store_changed() }; Ok(b) }
     Err(e) => Err(e.message)
   }
 }
@@ -356,10 +335,10 @@ fn deliver_returned_left_job_notice_at(
 ) -> Bool {
   let backoff = fn() -> Unit {
     let next_tries = tries + 1
-    let _ = db.run(
+    match db.run(
       "UPDATE left_job_notices SET tries = ?1, next_at = ?2 WHERE id = ?3 AND acked_at IS NULL",
       [base_codec::json_int(next_tries), sql_db::int64_to_json(now + left_job_backoff_ms(next_tries)), base_codec::json_str(id)],
-    )
+    ) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
   }
   // Outcome codes: 0 = re-handed-over (do not ACK), 1 = coming/not-live (backoff, do not ACK),
   // 2 = inserted & acked (push to notices), 3 = duplicate or archived (acked).
@@ -392,12 +371,14 @@ fn deliver_returned_left_job_notice_at(
     Ok(0) => false
     Ok(1) => { backoff(); false }
     Ok(2) => {
+      note_left_job_store_changed()
       let prev = notices.waking
       notices.waking = run_id
       let pushed = notices.push(db, session, text, now).unwrap_or(false)
       notices.waking = prev
       pushed
     }
+    Ok(3) => { note_left_job_store_changed(); false }
     Ok(_) => false
     Err(_) => { notices.ahead = None; backoff(); false }
   }
@@ -410,70 +391,6 @@ fn Remoting::deliver_returned_left_job_notice(
   let here = field(self.cloud_state(), "station")
   if deliver_returned_left_job_notice_at(self.db, self.notices, here, id, session, text, run_id, tries, now) {
     self.notified = true
-  }
-}
-
-/// Origin-side async pump: forwards due `left_job_notices` over peer RPC `session.job.notice`
-/// with multi-hop `movedTo` following and exponential backoff until `{ ok: true }` ACK.
-fn Remoting::pump_left_job_notices(self : Remoting, now : Int64) -> Unit {
-  let plane = match self.plane { Some(p) => p; None => return }
-  if !(self.db.has_schema("table", "left_job_notices") is Ok(true)) { return }
-  let rows = match self.db.all(
-    "SELECT id, session, ws, job_id, run_id, kind, text, at, tries FROM left_job_notices WHERE acked_at IS NULL AND next_at <= ?1 ORDER BY next_at ASC, at ASC LIMIT ?2",
-    [sql_db::int64_to_json(now), base_codec::json_int(LEFT_JOB_NOTICE_BATCH)],
-  ) {
-    Ok(rs) => rs
-    Err(_) => return
-  }
-  if rows.length() == 0 { return }
-  let cloud = self.cloud_state()
-  let here = field(cloud, "station")
-  let here_name = { let n = field(cloud, "name"); if n != "" { n } else { here } }
-  let home_ws = field(cloud, "workspace")
-  for r in rows {
-    let id = text_column(r, "id")
-    if id == "" || self.left_job_in_flight.contains(id) { continue }
-    let session = text_column(r, "session")
-    let row_ws = text_column(r, "ws")
-    let hrow = match self.db.first(
-      "SELECT h.station, COALESCE(NULLIF(h.ws,''), ?2) AS ws, s.archived_at FROM handed_over h JOIN sessions s ON s.key = h.session WHERE h.session = ?1 LIMIT 1",
-      [base_codec::json_str(session), base_codec::json_str(home_ws)],
-    ) {
-      Ok(Some(hr)) => hr
-      Ok(None) => {
-        // Session returned locally or no longer handed over: deliver durably locally before ACKing.
-        self.deliver_returned_left_job_notice(id, session, text_column(r, "text"), text_column(r, "run_id"), int_column(r, "tries").to_int(), now)
-        continue
-      }
-      Err(_) => continue
-    }
-    if !(sql_db::row_val(hrow, "archived_at") is Null) {
-      let _ = self.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        settle_archived_left_job_run_in_tx(t, session, text_column(r, "run_id"), now)?
-        let _ = t.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(now), base_codec::json_str(id)])?
-        Ok(())
-      })
-      continue
-    }
-    let target = text_column(hrow, "station")
-    let ws = { let w = text_column(hrow, "ws"); if w != "" { w } else { row_ws } }
-    if target == "" || ws == "" { continue }
-    let tries = int_column(r, "tries").to_int()
-    let req = base_codec::json_obj([
-      ("method", base_codec::json_str(LEFT_JOB_NOTICE_METHOD)),
-      ("workspace", base_codec::json_str(ws)),
-      ("noticeId", base_codec::json_str(id)),
-      ("session", base_codec::json_str(session)),
-      ("sourceStation", base_codec::json_str(here)),
-      ("sourceStationName", base_codec::json_str(here_name)),
-      ("jobId", base_codec::json_str(text_column(r, "job_id"))),
-      ("runId", base_codec::json_str(text_column(r, "run_id"))),
-      ("kind", base_codec::json_str(text_column(r, "kind"))),
-      ("text", base_codec::json_str(text_column(r, "text"))),
-      ("at", sql_db::int64_to_json(int_column(r, "at"))),
-    ])
-    self.left_job_in_flight.set(id, true)
-    self.send_left_job_notice(plane, id, ws, target, req, tries, 0)
   }
 }
 
@@ -497,6 +414,7 @@ fn Remoting::send_left_job_notice(
           let here = field(self.cloud_state(), "station")
           if here != "" && moved == here {
             let _ = self.left_job_in_flight.remove(id)
+            self.left_job_due_cache.notices_inflight_until = 0L
             self.deliver_returned_left_job_notice(id, field(req, "session"), field(req, "text"), field(req, "runId"), tries, now)
             return
           }
@@ -504,37 +422,39 @@ fn Remoting::send_left_job_notice(
           return
         }
         let _ = self.left_job_in_flight.remove(id)
+        self.left_job_due_cache.notices_inflight_until = 0L
         if prop(ans, "ok") is Bool(true) {
           let run_id = field(req, "runId")
           if prop(ans, "archived") is Bool(true) && run_id != "" {
-            let _ = self.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            if self.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
               settle_archived_left_job_run_in_tx(t, field(req, "session"), run_id, now)?
               let _ = t.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(now), base_codec::json_str(id)])?
               Ok(())
-            })
+            }) is Ok(()) { note_left_job_store_changed() }
           } else {
-            let _ = self.db.run(
+            match self.db.run(
               "UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL",
               [sql_db::int64_to_json(now), base_codec::json_str(id)],
-            )
+            ) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
           }
         } else {
           let next_tries = tries + 1
           let next_at = now + left_job_backoff_ms(next_tries)
-          let _ = self.db.run(
+          match self.db.run(
             "UPDATE left_job_notices SET tries = ?1, next_at = ?2 WHERE id = ?3 AND acked_at IS NULL",
             [base_codec::json_int(next_tries), sql_db::int64_to_json(next_at), base_codec::json_str(id)],
-          )
+          ) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
         }
       }
       Err(_) => {
         let _ = self.left_job_in_flight.remove(id)
+        self.left_job_due_cache.notices_inflight_until = 0L
         let next_tries = tries + 1
         let next_at = now + left_job_backoff_ms(next_tries)
-        let _ = self.db.run(
+        match self.db.run(
           "UPDATE left_job_notices SET tries = ?1, next_at = ?2 WHERE id = ?3 AND acked_at IS NULL",
           [base_codec::json_int(next_tries), sql_db::int64_to_json(next_at), base_codec::json_str(id)],
-        )
+        ) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
       }
     }
   })
@@ -643,12 +563,14 @@ fn bind_remote_schedule_runs_in_tx(
   }
   if remote.length() == 0 { return Ok(()) }
   ensure_left_job_tables(t)?
+  let mut inserted = 0
   for item in remote {
-    let _ = t.run(
+    inserted = inserted + t.run(
       "INSERT OR IGNORE INTO remote_schedule_runs(turn_id, session, source_station, ws, run_id, settled, next_at) VALUES(?1, ?2, ?3, ?4, ?5, 0, 0)",
       [base_codec::json_str(turn_id), base_codec::json_str(session), base_codec::json_str(item.0), base_codec::json_str(item.1), base_codec::json_str(item.2)],
     )?
   }
+  if inserted > 0 { note_left_job_store_changed() }
   Ok(())
 }
 
@@ -665,6 +587,7 @@ fn mark_remote_schedule_runs_ended_in_tx(
     "UPDATE remote_schedule_runs SET ended_at = COALESCE(ended_at, ?1), outcome = COALESCE(outcome, ?2), detail = COALESCE(detail, ?3), next_at = ?1 WHERE turn_id = ?4 AND settled = 0",
     [sql_db::int64_to_json(now), base_codec::json_str(outcome), base_codec::json_str(detail), base_codec::json_str(turn_id)],
   )?
+  if n > 0 { note_left_job_store_changed() }
   Ok(n > 0)
 }
 
@@ -680,63 +603,7 @@ fn reconcile_remote_schedule_runs(db : sql_db::Db, now : Int64) -> Int {
   match db.run(
     "UPDATE remote_schedule_runs SET ended_at = COALESCE((SELECT t.ended_at FROM turns t WHERE t.id = remote_schedule_runs.turn_id), ?1), outcome = COALESCE(outcome, (SELECT CASE WHEN t.outcome IN ('failed', 'aborted') THEN 'failed' WHEN t.declared IN ('all_done', 'final') THEN 'changed' ELSE 'ok' END FROM turns t WHERE t.id = remote_schedule_runs.turn_id)), detail = COALESCE(detail, (SELECT COALESCE(t.need, t.detail, '') FROM turns t WHERE t.id = remote_schedule_runs.turn_id)), next_at = ?1 WHERE settled = 0 AND ended_at IS NULL AND EXISTS(SELECT 1 FROM turns t WHERE t.id = remote_schedule_runs.turn_id AND t.ended_at IS NOT NULL AND (t.outcome IN ('failed', 'aborted') OR (t.outcome = 'completed' AND COALESCE(t.declared, '') != '')))",
     [sql_db::int64_to_json(now)],
-  ) { Ok(n) => n; Err(_) => 0 }
-}
-
-/// Target-side async pump: sends `session.job.wakeDone` for ended `remote_schedule_runs` until acked.
-fn Remoting::pump_remote_wake_done(self : Remoting, now : Int64) -> Unit {
-  let plane = match self.plane { Some(p) => p; None => return }
-  if !(self.db.has_schema("table", "remote_schedule_runs") is Ok(true)) { return }
-  let _ = reconcile_remote_schedule_runs(self.db, now)
-  let rows = match self.db.all(
-    "SELECT turn_id, session, source_station, ws, run_id, ended_at, COALESCE(outcome, 'ok') AS outcome, COALESCE(detail, '') AS detail FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NOT NULL AND next_at <= ?1 ORDER BY next_at ASC LIMIT ?2",
-    [sql_db::int64_to_json(now), base_codec::json_int(LEFT_JOB_NOTICE_BATCH)],
-  ) {
-    Ok(rs) => rs
-    Err(_) => return
-  }
-  for r in rows {
-    let turn_id = text_column(r, "turn_id")
-    let source = text_column(r, "source_station")
-    let run_id = text_column(r, "run_id")
-    let inflight_key = turn_id + ":" + source + ":" + run_id
-    if self.remote_wake_in_flight.contains(inflight_key) { continue }
-    let ws = text_column(r, "ws")
-    let session = text_column(r, "session")
-    let req = base_codec::json_obj([
-      ("method", base_codec::json_str(LEFT_JOB_WAKE_DONE_METHOD)),
-      ("workspace", base_codec::json_str(ws)),
-      ("session", base_codec::json_str(session)),
-      ("runId", base_codec::json_str(run_id)),
-      ("turnId", base_codec::json_str(turn_id)),
-      ("outcome", base_codec::json_str(text_column(r, "outcome"))),
-      ("detail", base_codec::json_str(text_column(r, "detail"))),
-      ("endedAt", sql_db::int64_to_json(int_column(r, "ended_at"))),
-    ])
-    self.remote_wake_in_flight.set(inflight_key, true)
-    let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer, String]) -> Unit {
-      let _ = self.remote_wake_in_flight.remove(inflight_key)
-      let t_now = (self.now_fn)()
-      let acked = match result {
-        Ok(got) => prop(got.json(), "ok") is Bool(true)
-        Err(_) => false
-      }
-      if acked {
-        let _ = self.db.run(
-          "UPDATE remote_schedule_runs SET settled = 1 WHERE turn_id = ?1 AND source_station = ?2 AND run_id = ?3",
-          [base_codec::json_str(turn_id), base_codec::json_str(source), base_codec::json_str(run_id)],
-        )
-      } else {
-        let _ = self.db.run(
-          "UPDATE remote_schedule_runs SET next_at = ?1 WHERE turn_id = ?2 AND source_station = ?3 AND run_id = ?4 AND settled = 0",
-          [sql_db::int64_to_json(t_now + 15000L), base_codec::json_str(turn_id), base_codec::json_str(source), base_codec::json_str(run_id)],
-        )
-      }
-    })
-    if !plane.try_enqueue_ask_to(Some(ws), source, req, None, reply) {
-      let _ = self.remote_wake_in_flight.remove(inflight_key)
-    }
-  }
+  ) { Ok(n) => { if n > 0 { note_left_job_store_changed() }; n }; Err(_) => 0 }
 }
 
 /// Origin-side handler for `session.job.wakeDone`: idempotently settles the `job_runs` record.
