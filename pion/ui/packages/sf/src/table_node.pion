@@ -222,7 +222,8 @@ pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, ble
 /// those of its rows (from, up to, not; its head's row 0), a piece of it a block of a page's list, its columns' widths
 /// those of all of it, scrolled across with the others (`across`: what they scroll beside, Scroll::beside), its copy key
 /// with its head's row and its bar under its last row (as it is now: its last as its table grows past it no longer),
-/// its columns measured and shared out once for all its pieces (`tracks_kept`: what they keep together, View::tracks).
+/// its columns measured and shared out once for all its pieces (`tracks_kept`: what they keep together, View::tracks;
+/// omitted for a single-block or standalone table, which keeps its own per-node TracksKept).
 
 struct TableCellEnv {
   ty : MdTypography
@@ -423,6 +424,12 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
     (Some((_, upto)), None) => Some(fn() { collections::opt_map_or(table(), true, fn(t) { upto >= t.rows.length() + 1 }) })
     (None, _) => None
   }
+  // (a table without a shared `tracks_kept` keeps its own per-node cache so streaming appends and single-row edits
+  // reuse unchanged row measurements by value without sharing across unrelated pieces or polluting chat_table_kept)
+  let tracks_kept = match tracks_kept {
+    Some(k) => k
+    Option::None => view::TracksKept::new()
+  }
   // (table id shared across all 4-row slices of the same table: taken from the parent `across` before `beside()`)
   let table_id = across.serial()
   let across = match rows {
@@ -614,7 +621,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
       table_widths_extents(extents, avail, fit, fn(x) {
         node_sp(outer, x)
       })
-    }, kept?=tracks_kept)
+    }, kept=tracks_kept)
     let widths = tracks.widths
     let widths_for = fn(t : MdTable) { (tracks.of)(cells_of(t)) }
     // (its head's row's height, as it comes to in its room: where its copy key's middle is)

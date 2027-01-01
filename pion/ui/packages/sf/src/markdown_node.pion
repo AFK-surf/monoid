@@ -943,7 +943,8 @@ fn md_block_node(slot : view::View, p : view::View, md : MdNode, kind : Int, blo
     7 =>
     // (a long table's pieces scrolled across as one, by the block it is (never one block of a list taken for another's
     // row); a table in one block scrolled across on its own, as far as the message it is of has it where its block is
-    // taken for another's: the list's, reused_state.mbt)
+    // taken for another's: the list's, reused_state.mbt; its row extents kept per node in md_table_body_node, never
+    // asking `tracks_of` or `across_of`)
     md_table_body_node(p, fn() {
       match block() {
         Some(MdBlock::Table(t)) => Some(t)
