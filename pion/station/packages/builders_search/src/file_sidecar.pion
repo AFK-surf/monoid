@@ -16,7 +16,7 @@ import "fs"
 import "host_shim"
 import "sql_db"
 
-pub let FILE_SIDECAR_FORMAT_VERSION : String = "2"
+pub let FILE_SIDECAR_FORMAT_VERSION : String = "3"
 pub let FILE_SIDECAR_POINTER_NAME : String = "files-current"
 pub let FILE_SIDECAR_GEN_PREFIX : String = "files-v1-"
 pub let FILE_SIDECAR_KIND_NAME : Int = 0
@@ -340,7 +340,8 @@ pub fn ensure_file_sidecar_schema(db : sql_db::Db) -> Result[Unit, String] {
   }
   db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
     let existing = meta_get_all(tx)?
-    if existing.get("format_version") != Some(FILE_SIDECAR_FORMAT_VERSION) {
+    let fv = existing.get("format_version")
+    if fv != Some("2") && fv != Some(FILE_SIDECAR_FORMAT_VERSION) {
       meta_put(tx, "format_version", FILE_SIDECAR_FORMAT_VERSION)?
       meta_put(tx, "ready", "0")?
       meta_put(tx, "roots", "")?

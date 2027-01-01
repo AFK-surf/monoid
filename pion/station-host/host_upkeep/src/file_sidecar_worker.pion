@@ -57,6 +57,7 @@ pub struct FileSidecarRefreshStats {
   pub files_deleted : Int
   pub bytes_read : Int64
   pub needs_rebuild : Bool
+  pub format_upgrade : Bool
   pub early_stop : Bool
   pub has_pending : Bool
   pub pending_count : Int
@@ -128,14 +129,15 @@ pub fn file_sidecar_build_once(
   let db = builders_search::open_file_sidecar_writer(db_path, open_db~)?
   let cfg_roots = builders_search::file_sidecar_normalize_roots(roots)
   let pairs = file_sidecar_resolve_root_pairs(w, cfg_roots, skip_remote=true, is_remote~)
-  let stack : Array[FileSidecarBuildQueueItem] = []
+  let mut queue : Array[FileSidecarBuildQueueItem] = []
+  let mut q_head = 0
   let entered_roots : Array[String] = []
   for rp in pairs {
-    if file_sidecar_is_protected(rp.orig, rp.real, protect) { continue }
+    if file_sidecar_is_protected(rp.orig, rp.real, protect) || file_search_is_go_cache_path(rp.orig) || file_search_is_go_cache_path(rp.real) { continue }
     if entered_roots.contains(rp.orig) { continue }
     entered_roots.push(rp.orig)
     match root_ids_out { Some(m) => m.set(rp.orig, (rp.dev, rp.ino)); None => () }
-    stack.push(FileSidecarBuildQueueItem::{ dir: rp.orig, real: rp.real, depth: 0, root_dev: rp.dev })
+    queue.push(FileSidecarBuildQueueItem::{ dir: rp.orig, real: rp.real, depth: 0, root_dev: rp.dev })
   }
   let mut dirs_scanned = 0
   let mut files_indexed = 0
@@ -164,13 +166,20 @@ pub fn file_sidecar_build_once(
     batch_dirs = 0
     Ok(())
   }
-  while stack.length() > 0 && !files_capped {
+  while q_head < queue.length() && !files_capped {
     if host_runtime::cancelled(stop) {
       db.close()
       host_shim::malloc_trim()
       return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
     }
-    let item = match stack.pop() { Some(it) => it; None => break }
+    let item = queue[q_head]
+    q_head = q_head + 1
+    if q_head >= 1024 && q_head * 2 >= queue.length() {
+      let next_q : Array[FileSidecarBuildQueueItem] = []
+      for qi in q_head..<queue.length() { next_q.push(queue[qi]) }
+      queue = next_q
+      q_head = 0
+    }
     if item.depth >= FILE_SIDECAR_MAX_DEPTH { continue }
     let dir_meta = match fs::lstat(w, item.real) {
       Ok(m) if m.kind is fs::FileKind::Dir => m
@@ -222,8 +231,8 @@ pub fn file_sidecar_build_once(
       if m.kind is fs::FileKind::Dir {
         batch_upserts.push(file_sidecar_make_dir_input(dir_id, full_path, entry, m))
         files_indexed = files_indexed + 1
-        if !file_sidecar_skip_entry(entry, true) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH - 1 && !entered_roots.contains(full_path) {
-          stack.push(FileSidecarBuildQueueItem::{ dir: full_path, real: full_real, depth: item.depth + 1, root_dev: item.root_dev })
+        if !file_sidecar_skip_entry(entry, true) && !file_search_is_go_cache_path(full_path) && !(full_real != full_path && file_search_is_go_cache_path(full_real)) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH - 1 && !entered_roots.contains(full_path) {
+          queue.push(FileSidecarBuildQueueItem::{ dir: full_path, real: full_real, depth: item.depth + 1, root_dev: item.root_dev })
         }
       } else if m.kind is fs::FileKind::File {
         let (inp, rlen, terr) = match dh_opt {
@@ -395,7 +404,7 @@ pub fn run_file_sidecar_worker(
           next_reconcile_try_ms = now_ms_fn() + reconcile_retry_ms
         }
       }
-      let compact_only = rs.needs_rebuild && !root_changed
+      let compact_only = rs.needs_rebuild && !root_changed && !rs.format_upgrade
       arm_rebuild(compact_only)
       GLOBAL_FILE_SIDECAR_LIVE.set(true, !rebuild_is_compact || reconcile_full, watch_capped=ws.capped)
       return true
@@ -496,9 +505,10 @@ pub fn run_file_sidecar_worker(
     if !cfg_loaded || cfg_roots.length() == 0 {
       if cfg_loaded {
         GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
-        ws.sync_diff([], data)
-        needs_reconcile = true
-        reconcile_full = true
+        let (c_c, c_o, c_f) = file_sidecar_clear_watches_batched(ws, data)
+        if c_f { break }
+        if c_c || c_o { cfg_dirty_next = true; continue }
+        needs_reconcile = true; reconcile_full = true
         let _ = r.wait(w, -1)
       } else {
         cfg_retry_ms = file_sidecar_backoff_next(cfg_retry_ms)
@@ -506,9 +516,9 @@ pub fn run_file_sidecar_worker(
         cfg_dirty_next = true
       }
       if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
-      let (_d, cfg_d, _ov, fatal) = ws.drain()
+      let (_d, cfg_d, ov_w, fatal) = file_sidecar_drain_all(ws)
       if fatal { break }
-      if cfg_d { cfg_dirty_next = true }
+      if cfg_d || ov_w { cfg_dirty_next = true }
       continue
     }
     let cur_path = if cur_gen > 0L { builders_search::file_sidecar_gen_path(data, cur_gen) } else { "" }
@@ -531,6 +541,18 @@ pub fn run_file_sidecar_worker(
       } else {
         // R4b-4: mark overflow right as the real build starts (never during low-disk compaction wait).
         GLOBAL_FILE_SIDECAR_LIVE.set(cur_gen > 0L, true, watch_capped=ws.capped)
+        let ws_cleared_for_build = ws.capped || ws.count() >= ws.max_watches
+        let mut clear_ov = false
+        if ws_cleared_for_build {
+          let (c_cfg, c_ov, c_fatal) = file_sidecar_clear_watches_batched(ws, data)
+          if c_fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+          if c_cfg || c_ov {
+            cfg_dirty_next = true
+            if cur_gen > 0L { needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L }
+            continue
+          }
+          clear_ov = c_ov
+        }
         file_sidecar_unlink_db_family(next_path)
         let next_root_ids : Map[String, (Int64, Int64)] = Map::new()
         let t0 = now_ms_fn()
@@ -541,44 +563,47 @@ pub fn run_file_sidecar_worker(
             if station_sys::write_file_atomic(ptr, ptr_val.to_bytes()) {
               prev_gen = cur_gen
               cur_gen = next_gen
+              let mut build_hit_cap = ws.capped || clear_ov
+              if !ws_cleared_for_build && prev_gen > 0L {
+                if ws.capped {
+                  let (c_cfg, c_ov, c_ft) = file_sidecar_clear_watches_batched(ws, data)
+                  if c_ft { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+                  if c_cfg || c_ov { cfg_dirty_next = true }
+                }
+                let df = FileSidecarDrainFlags::new()
+                let _ = file_sidecar_sync_watches_from_db(ws, next_path, data, open_db~, drain_flags=Some(df))
+                if df.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+                if df.cfg_dirty || df.q_ov { cfg_dirty_next = true }
+                if df.has_dirty || df.q_ov { build_hit_cap = true }
+              }
               root_ids.clear()
               for k in next_root_ids.keys() { root_ids.set(k, next_root_ids[k]) }
               file_sidecar_cleanup_old_gens(data, cur_gen, prev_gen)
               let _ = GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested()
-              rebuild_pending = false
-              rebuild_is_compact = false
-              next_rebuild_try_ms = 0L
-              retry_ms = 0L
-              needs_reconcile = true
-              reconcile_full = false
-              pending_only = false
-              next_reconcile_try_ms = 0L
-              reconcile_retry_ms = 0L
+              rebuild_pending = false; rebuild_is_compact = false; next_rebuild_try_ms = 0L; retry_ms = 0L
+              needs_reconcile = true; reconcile_full = build_hit_cap; pending_only = false; next_reconcile_try_ms = 0L; reconcile_retry_ms = 0L
               capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
               known_dir_count = bs.dirs_scanned
               built_ok = true
               io_eprintln(w, "file_sidecar: built gen=" + cur_gen.to_string() + " dirs=" + bs.dirs_scanned.to_string() + " files=" + bs.files_indexed.to_string() + " ms=" + (now_ms_fn() - t0).to_string() + " watches=" + ws.count().to_string() + " capped=" + (bs.files_capped || bs.content_capped || ws.capped).to_string())
             } else {
               file_sidecar_unlink_db_family(next_path)
-              rebuild_pending = true
-              retry_ms = file_sidecar_backoff_next(retry_ms)
-              next_rebuild_try_ms = now_ms_fn() + retry_ms
+              rebuild_pending = true; retry_ms = file_sidecar_backoff_next(retry_ms); next_rebuild_try_ms = now_ms_fn() + retry_ms
             }
           }
           Ok(bs) => {
             file_sidecar_unlink_db_family(next_path)
             if bs.aborted { break }
-            rebuild_pending = true
-            retry_ms = file_sidecar_backoff_next(retry_ms)
-            next_rebuild_try_ms = now_ms_fn() + retry_ms
+            rebuild_pending = true; retry_ms = file_sidecar_backoff_next(retry_ms); next_rebuild_try_ms = now_ms_fn() + retry_ms
           }
           Err(e) => {
             file_sidecar_unlink_db_family(next_path)
             io_eprintln(w, "file_sidecar: build error: " + e)
-            rebuild_pending = true
-            retry_ms = file_sidecar_backoff_next(retry_ms)
-            next_rebuild_try_ms = now_ms_fn() + retry_ms
+            rebuild_pending = true; retry_ms = file_sidecar_backoff_next(retry_ms); next_rebuild_try_ms = now_ms_fn() + retry_ms
           }
+        }
+        if !built_ok && cur_gen > 0L {
+          needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L
         }
       }
       if built_ok { continue }
@@ -589,9 +614,9 @@ pub fn run_file_sidecar_worker(
         GLOBAL_FILE_SIDECAR_LIVE.set(false, true)
         stop.wait_ms(retry_ms)
         if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
-        let (_d0, cfg_d0, _o0, f0) = ws.drain()
+        let (_d0, cfg_d0, o0, f0) = file_sidecar_drain_all(ws)
         if f0 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-        if cfg_d0 { cfg_dirty_next = true }
+        if cfg_d0 || o0 { cfg_dirty_next = true }
         continue
       }
     }
@@ -603,16 +628,21 @@ pub fn run_file_sidecar_worker(
       if pending_only && !do_full {
         init_dirty = Some([])
       } else if do_full {
-        known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~)
+        let df = FileSidecarDrainFlags::new()
+        known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~, drain_flags=Some(df))
+        if df.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+        if df.cfg_dirty { cfg_dirty_next = true; continue }
+        if df.q_ov && reload_cfg() { continue }
         host_shim::malloc_trim()
       } else {
-        let (post_dirty, post_cfg, post_ov, post_fatal) = ws.drain()
+        let (post_dirty, post_cfg, post_ov, post_fatal) = file_sidecar_drain_all(ws)
         if post_fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
-        if post_cfg { cfg_dirty_next = true }
         if post_cfg || post_ov {
-          do_full = true
-          known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~)
-          host_shim::malloc_trim()
+          cfg_dirty_next = true
+          reconcile_full = true
+          pending_only = false
+          next_reconcile_try_ms = 0L
+          continue
         } else {
           init_dirty = Some(post_dirty)
         }
@@ -657,7 +687,7 @@ pub fn run_file_sidecar_worker(
     if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
     if host_runtime::cancelled(stop) { break }
     if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false); continue }
-    let (d1, c1, o1, f1) = ws.drain()
+    let (d1, c1, o1, f1) = file_sidecar_drain_all(ws)
     if f1 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
     let now_wake = now_ms_fn()
     let has_rebuild_due = rebuild_pending && now_wake >= next_rebuild_try_ms
@@ -675,7 +705,7 @@ pub fn run_file_sidecar_worker(
       stop.wait_ms(FILE_SIDECAR_DEBOUNCE_MS.to_int64())
       if host_runtime::cancelled(stop) { break }
       if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false) }
-      let (d2, c2, o2, f2) = ws.drain()
+      let (d2, c2, o2, f2) = file_sidecar_drain_all(ws)
       if f2 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
       for p in d2 { dirty.push(p) }
       dirty = file_sidecar_dedup_paths(dirty)
@@ -684,6 +714,7 @@ pub fn run_file_sidecar_worker(
     }
     if cfg_dirty && reload_cfg() { continue }
     if q_ov {
+      cfg_dirty_next = true
       needs_reconcile = true
       reconcile_full = true
       pending_only = false
@@ -727,10 +758,7 @@ pub fn run_file_sidecar_worker(
           match on_pass_done { Some(f) => f("capped_fallback", chg, now_after); None => () }
           if cont { continue }
         }
-        Err(e) => {
-          if was_capped { ws.capped = true }
-          on_refresh_err("capped fallback", e)
-        }
+        Err(e) => { if was_capped { ws.capped = true }; on_refresh_err("capped fallback", e) }
       }
     }
     if recent_dirs.length() > 0 && cur_gen > 0L && now_after - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
