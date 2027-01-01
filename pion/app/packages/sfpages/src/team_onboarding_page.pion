@@ -65,7 +65,7 @@ fn TobFrame::apart(self : TobFrame) -> Double {
 /// How far under the head a wide page's title stands: the higher the window, the nearer its middle the step is. The second
 /// step asks for more, so its title stands near the head till its list is as high as it gets.
 fn TobFrame::under_head(self : TobFrame, step : Int) -> Double {
-  if step == 2 { return tob_between(24.0 + ((self.h)() - 888.0) * 0.5, 24.0, 120.0) }
+  if step == 2 { return tob_between(24.0 + ((self.h)() - 820.0) * 0.5, 24.0, 120.0) }
   tob_between(tob_between((self.h)() * 0.24, 104.0, 240.0) - self.head_top() - self.head_h(), 24.0, 400.0)
 }
 
@@ -580,14 +580,12 @@ fn tob_row_h() -> Double {
   if sf::touch_input() { 44.0 } else { 36.0 }
 }
 
-/// How high a wide page's box of `n` rows is: as high as they are, three at least. Where the page has less for it than that
-/// (with two lines of people under it, all of the step is still in sight), its last row is cut through its words: it is
-/// seen to go on. The channels are what the step is for: four of them are whole however low the window is, and what is over
-/// the button scrolls then.
+/// Leave room for the heading, search, patrol switch and button. Show at least four whole rows
+/// when available and part of the next row if the list scrolls.
 fn TobFrame::list_h(self : TobFrame, n : Int) -> Double {
   let row = tob_row_h() + sf::rule_w
   let all = (if n < 3 { 3 } else { n }).to_double() * row - sf::rule_w + 8.0
-  let room = tob_between((self.h)() - 623.0, 8.0, 264.0)
+  let room = tob_between((self.h)() - 493.0, 8.0, 394.0)
   if all <= room { return all }
   let whole = ((room - 8.0) / row - 0.6).floor()
   let cut = 8.0 + ((if whole < 4.0 { 4.0 } else { whole }) + 0.6) * row

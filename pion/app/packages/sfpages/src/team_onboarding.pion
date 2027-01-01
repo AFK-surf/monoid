@@ -223,7 +223,7 @@ fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboar
         }
         let now = fn() { team_onboarding_step(src, core, w, st) }
         let on = TobPage::{
-          src, core, w, st, step: signals::signal(signals::untracked(now)),
+          src, core, w, st, step: signals::signal(signals::untracked(now)), before: signals::ref_new(None),
           page: v, invite: ui::Field::new(), redeeming: signals::signal(false), unlocked: signals::signal(false), invite_seq: signals::ref_new(0), invite_error: signals::signal(("", false)),
         }
         on.follows(v, now)
@@ -694,6 +694,8 @@ struct TobPage {
   st : TeamOnboardingWs
   /// The step shown (a moment behind Slack's coming, so its tick is seen).
   step : signals::Signal[Int]
+  /// The first connector snapshot on step two, including the absence of a delivered brief.
+  before : signals::Ref[Option[(String, Option[(String, Int64)])]]
   // The code never outlives this page or passes through workspace preferences.
   page : view::View
   invite : ui::Field
@@ -1126,6 +1128,15 @@ fn TobPage::pick(self : TobPage, id : String) -> Unit {
   }
 }
 
+/// Only restart a brief that had already arrived when this step opened. A newer one can
+/// belong to a different tab, or to an earlier request whose reply was lost.
+fn TobPage::did_before(self : TobPage, id : String) -> Bool {
+  guard self.before.v is Some((seen, Some(stamp))) && seen == id else { return false }
+  let current = signals::untracked(fn() { settings::connect_read(self.core, self.here(), "hub", id).value })
+  guard sfbase::connect_view_of(current) is Some(v) && v.onboarding is Some(work) else { return false }
+  work.status == "delivered" && (work.report_id, work.triggered_at) == stamp
+}
+
 /// The Hub asks the creator by DM where to send the brief. It can resolve the Slack user from the
 /// email or the installation. Remember acceptance even when the creator has already left this page.
 fn TobPage::join(self : TobPage) -> Unit {
@@ -1143,6 +1154,7 @@ fn TobPage::join(self : TobPage) -> Unit {
     ("startOnboarding", codec::Json::True),
     ("proactiveLoop", hub_bool(st.patrol.untracked())),
   ]
+  if self.did_before(connect) { fields.push(("forceOnboarding", codec::Json::True)) }
   let email = utf16::trim(self.w.email, chars=" \t\n")
   if email != "" { fields.push(("recipientEmail", settings::str(email))) }
   (self.core.call)("connect.hubAdmin", hub_params(self.w.id, connect, [
@@ -1221,6 +1233,21 @@ let tob_tick_ms : Double = 700.0
 /// next of that till its channels are there.
 fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
   let st = self.st
+  v.reacts(fn() -> Option[(String, Option[(String, Int64)])] {
+    if self.step.get() != 2 { return None }
+    let id = st.channels_connect_id.get()
+    if id == "" { return None }
+    let current = settings::connect_read(self.core, self.here(), "hub", id).value
+    guard sfbase::connect_view_of(current) is Some(row) else { return None }
+    Some((id, match row.onboarding {
+      Some(work) if work.status == "delivered" => Some((work.report_id, work.triggered_at))
+      _ => None
+    }))
+  }, fn(read) {
+    guard read is Some((id, _)) else { return }
+    if self.before.v is Some((seen, _)) && seen == id { return }
+    self.before.v = read
+  })
   v.reacts(now, fn(to) {
     let was = self.step.untracked()
     if to == 0 || to == was { return }

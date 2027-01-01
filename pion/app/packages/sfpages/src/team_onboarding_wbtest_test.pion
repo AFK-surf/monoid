@@ -83,7 +83,8 @@ struct ToRunsOn {
 /// What stands beside the connects: the device's own record of where onboarding stands (`kept`, "" none), whether the
 /// person may set the Hub's (`manages`) and its list is being read again (`rereads`), how often that was read (`reads`), what
 /// each of its connectors runs on (`runs_on`, by id; none said, Gemini's alone), how each takes its chats since it was set
-/// again (`modes`, by id; none said, as its row has it), what its stations run (`runs`) and
+/// again (`modes`, by id; none said, as its row has it) and the work the Hub keeps each was last put to (`works`, by id; none
+/// said, none), what its stations run (`runs`) and
 /// what a model control stands on of itself (`stands`: its runtime and its model), a new connector's pick as it was saved,
 /// the settings pages opened (`opened`), what time it is (`now`), and, of the calls `holds`
 /// names (of `connect.hubAdmin`, its action), those not answered yet (`held`: what each asked, and its answer's way).
@@ -94,6 +95,7 @@ struct ToWorld {
   reads : signals::Ref[Int]
   runs_on : signals::Signal[Array[(String, ToRunsOn)]]
   modes : signals::Signal[Array[(String, String)]]
+  works : signals::Signal[Array[(String, codec::Json)]]
   runs : Array[codec::Json]
   stands : (String, String)
   picked : signals::Signal[Option[codec::Json]]
@@ -103,10 +105,10 @@ struct ToWorld {
   held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]
 }
 
-fn to_world(kept? : String, runs? : Array[codec::Json], stands? : (String, String), manages? : Bool, runs_on? : Array[(String, ToRunsOn)]) -> ToWorld {
+fn to_world(kept? : String, runs? : Array[codec::Json], stands? : (String, String), manages? : Bool, runs_on? : Array[(String, ToRunsOn)], works? : Array[(String, codec::Json)]) -> ToWorld {
   ToWorld::{
     kept: signals::signal(kept.unwrap_or("")), manages: manages.unwrap_or(true), rereads: signals::signal(false), reads: signals::ref_new(0),
-    runs_on: signals::signal(runs_on.unwrap_or([])), modes: signals::signal([]),
+    runs_on: signals::signal(runs_on.unwrap_or([])), modes: signals::signal([]), works: signals::signal(works.unwrap_or([])),
     runs: runs.unwrap_or(to_runs()),
     stands: stands.unwrap_or(("claude", "claude-opus-5-5")), picked: signals::signal(None), opened: [], now: signals::ref_new(0.0),
     holds: signals::ref_new([]), held: [],
@@ -157,12 +159,13 @@ fn ToWorld::connector(self : ToWorld, rows : Array[codec::Json], id : String) ->
     let run = settings::obj([("decisionModel", settings::str("gemini-3-flash")), ("decisionName", settings::str("Gemini 3 Flash")), ("tiers", settings::obj([
       ("high", settings::str("claude-opus-5-5")), ("medium", settings::str(on.model)), ("low", settings::str("claude-haiku-5-5")),
     ]))])
-    return settings::obj([
+    let work = collections::arr_filter_map(self.works.get(), fn(x) { if x.0 == id { Some(("onboarding", x.1)) } else { None } })
+    return settings::obj(collections::arr_concat(work, [
       ("station", settings::str("hub")), ("stationName", settings::str("Monoid Hub")), ("hubHosted", codec::Json::True), ("connect", codec::Json::Object(of)),
       ("revision", codec::Json::Number(on.revision, Option::None)), ("hubCanManage", if self.rereads.get() { codec::Json::Null } else { codec::Json::True }),
       ("auto", settings::obj(collections::arr_concat([("models", codec::Json::Array([]))], if on.auto { [("run", run)] } else { [] }))),
       ("sessions", codec::Json::Array([])), ("changes", codec::Json::Array([])),
-    ])
+    ]))
   }
   codec::Json::Null
 }
@@ -560,7 +563,7 @@ fn to_way_through(w : Double, h : Double) -> Unit {
   to_expect(t, "web-main.onboarding.slackWaiting", at + "the list read again")
   signals::batch(fn() {
     on.rereads.set(false)
-    rows.set([to_new_slack("hub-slack-1", state="st-1")])
+    rows.set([to_new_slack("hub-slack-1", name=sf::t("web-main.onboarding.defaultName"), state="st-1")])
   })
   t.run_for(300.0)
   to_expect(t, "web-main.onboarding.slackReady", at + "ticked")
@@ -597,7 +600,7 @@ fn to_way_through(w : Double, h : Double) -> Unit {
   if st.selected_ids.untracked() != ["C01", "C02", "C03", "C04", "C05", "C06"] || to_no_more(t) { panic(at + "six picked: " + cw_words(t)) }
   if hcc_calls(calls, "connect.hubAdmin", "suggestOnboarding") != [] { panic(at + "requested channel suggestions") }
   if t.get(.Switch, label=sf::t("web-main.onboarding.patrol.title")).check != Some(view::Check::On) { panic(at + "its patrol on of itself") }
-  if w > 1000.0 && (t.find("#product  #random").is_none() || t.find("#amu").is_none()) { panic(at + "its cards name them: " + cw_words(t)) }
+  if w > 1000.0 && (t.find("#product  #random").is_none() || t.find("#team-ai").is_none()) { panic(at + "its cards name them: " + cw_words(t)) }
   to_looked_at(t, at + "step 2")
 
   to_press(t, sf::t("web-main.onboarding.joinAndStart"))
@@ -722,7 +725,7 @@ test "team onboarding: every language fits the first step, a wide window and a p
 }
 
 test "team onboarding: every language fits the channels, a wide window and a phone, larger type too" {
-  to_fits(["b", "more", "none", "looked"])
+  to_fits(["b", "many", "more", "none", "looked", "off"])
 }
 
 /// The box the channels are listed in on a wide page: how far down it begins and ends.
@@ -733,13 +736,13 @@ fn to_list_box(t : ui::Tester) -> (Double, Double) {
 }
 
 test "team onboarding: a wide page lists four channels whole however low its window, the next cut through; more where there is room" {
-  let ten = collections::arr_concat(to_channels, [("C07", "growth"), ("C08", "data"), ("C09", "general"), ("C10", "sales")])
-  for case in [(680.0, 4), (720.0, 4), (800.0, 4), (860.0, 5), (900.0, 6), (1080.0, 6)] {
+  let eleven = collections::arr_concat(to_channels, [("C07", "growth"), ("C08", "data"), ("C09", "general"), ("C10", "sales"), ("C11", "mobile")])
+  for case in [(680.0, 4), (720.0, 5), (800.0, 7), (860.0, 9), (900.0, 9), (1080.0, 9)] {
     let (h, whole) = case
     let at = h.to_int().to_string() + " high: "
-    let t = to_tester(1280.0, h, signals::signal([to_new_slack("hub-slack-1")]), [], [], fn(name, params) { to_hub_of(ten, name, params) }, on=to_world(kept="asked:hub-slack-1"))
+    let t = to_tester(1280.0, h, signals::signal([to_new_slack("hub-slack-1")]), [], [], fn(name, params) { to_hub_of(eleven, name, params) }, on=to_world(kept="asked:hub-slack-1"))
     let (_, foot) = to_list_box(t)
-    let row = fn(i : Int) { t.get(.Button, label="#" + ten[i].1).rect }
+    let row = fn(i : Int) { t.get(.Button, label="#" + eleven[i].1).rect }
     let (_, last_y, _, last_h) = row(whole - 1)
     let (_, next_y, _, next_h) = row(whole)
     if last_y + last_h > foot { panic(at + "its row " + whole.to_string() + " is not whole") }
@@ -755,9 +758,9 @@ test "team onboarding: a wide page lists four channels whole however low its win
   }
   // As few as there are, all of them, and room kept for three.
   for case in [(2, 1000.0), (5, 1000.0)] {
-    let t = to_tester(1280.0, case.1, signals::signal([to_new_slack("hub-slack-1")]), [], [], fn(name, params) { to_hub_of(collections::array_slice_clamp(ten, 0, case.0), name, params) }, on=to_world(kept="asked:hub-slack-1"))
+    let t = to_tester(1280.0, case.1, signals::signal([to_new_slack("hub-slack-1")]), [], [], fn(name, params) { to_hub_of(collections::array_slice_clamp(eleven, 0, case.0), name, params) }, on=to_world(kept="asked:hub-slack-1"))
     let (head, foot) = to_list_box(t)
-    let (_, y, _, row_h) = t.get(.Button, label="#" + ten[case.0 - 1].1).rect
+    let (_, y, _, row_h) = t.get(.Button, label="#" + eleven[case.0 - 1].1).rect
     if y + row_h > foot || foot - head < 110.0 || foot - y - row_h > (if case.0 < 3 { 50.0 } else { 10.0 }) { panic(case.0.to_string() + " channels: the box is " + (foot - head).to_string() + " high") }
   }
 }
@@ -1192,6 +1195,7 @@ test "team onboarding: a bot in Slack already keeps its name, or has the one wri
     if sets != (if name == "" { [] } else { [to_colleague(name=name)] }) || on.kept.untracked() != "asked:hub-amu" { panic(at + "set: " + codec::Json::Array(sets).stringify() + ", kept " + on.kept.untracked()) }
     // Its cards use its new name even before the Hub list catches up.
     let called = if name == "" { "阿木" } else { name }
+    if name == "Nova" && t.find("#nova").is_none() { panic("brief header did not follow the new name") }
     for there in ["阿木", called] {
       rows.set([to_new_slack("hub-amu", name=there, own=true)])
       t.run_for(ui::move_most_ms)
@@ -2256,12 +2260,12 @@ test "team onboarding: only channels and the patrol switch, in both skins and on
       t.run_for(to_settled_ms)
       let join = sf::t("web-main.onboarding.joinAndStart")
       let button = t.get(.Button, label=join).rect
-      if size.0 > 1000.0 && (t.find("#amu").is_none() || t.find("14:12").is_none()) { panic("missing Slack examples") }
+      if size.0 > 1000.0 && (t.find("#maya").is_none() || t.find("14:12").is_none()) { panic("missing Slack examples") }
       to_looked_at(t, "patrol on")
       t.click(.Switch, label=title)
       t.run_for(ui::move_most_ms)
       if t.get(.Button, label=join).rect != button || t.get(.Switch, label=title).check != Some(view::Check::Off) { panic("button moved or switch stayed on") }
-      if size.0 > 1000.0 && (t.find("#amu").is_none() || t.find("14:06").is_none()) { panic("missing mention example") }
+      if size.0 > 1000.0 && (t.find("#maya").is_none() || t.find("14:06").is_none()) { panic("missing mention example") }
       to_looked_at(t, "patrol off")
       if hcc_calls(calls, "connect.hubAdmin", "suggestOnboarding") != [] { panic("unexpected member lookup") }
       to_press(t, join)
@@ -2277,4 +2281,75 @@ test "team onboarding: only channels and the patrol switch, in both skins and on
     }
   }
   sf::set_comma_look(saved)
+}
+
+fn to_prior_brief(status : String, mode : String, at : Double) -> codec::Json {
+  let number = fn(n : Double) -> codec::Json { codec::Json::Number(n, Option::None) }
+  settings::obj([
+    ("reportId", settings::str("onb_0")),
+    ("status", settings::str(status)),
+    ("triggeredAt", number(at)),
+    ("mode", settings::str(mode)),
+    ("reportChannelId", settings::str("C10")),
+    ("reportChannelName", settings::str(if mode == "dm" { "" } else { "amu" })),
+    ("reportThreadTs", settings::str("1798740005.123456")),
+    ("invitedCount", number(2.0)),
+    ("signalChannels", codec::Json::Array([settings::obj([("id", settings::str("C02")), ("name", settings::str("product"))])])),
+    ("restrictedChannelCount", number(0.0)),
+    ("proactiveLoop", codec::Json::True),
+  ])
+}
+
+test "team onboarding: only restart a brief delivered before this step opened" {
+  for case in [
+    ("delivered", "dm", false, true),
+    ("delivered", "public_channel", false, true),
+    ("delivered", "dm", true, false),
+    ("choosing", "ask_dm", false, false),
+    ("retryable", "public_channel", false, false),
+  ] {
+    let (status, mode, changed, force) = case
+    let id = "hub-slack-1"
+    let calls : Array[(String, codec::Json)] = []
+    let on = to_world(kept="asked:" + id, works=[(id, to_prior_brief(status, mode, 1000.0))])
+    let t = to_tester(1120.0, 860.0, signals::signal([to_new_slack(id)]), calls, [], to_hub, on=on)
+    to_press(t, "#random")
+    if changed {
+      on.works.set([(id, to_prior_brief("delivered", mode, 2000.0))])
+      t.run_for(ui::move_most_ms)
+    }
+    to_press(t, sf::t("web-main.onboarding.joinAndStart"))
+    t.run_for(to_settled_ms)
+    let asked = to_joins(calls)[0]
+    if settings::field(asked, "forceOnboarding") != (if force { Some(codec::Json::True) } else { None }) || settings::has(asked, "reportChannel") { panic(status + " " + mode + ": unexpected restart or destination") }
+    to_at_work(t, on, id, status)
+  }
+}
+
+test "team onboarding: taps while joining cannot change the selection or send a second request" {
+  let on = to_world(kept="asked:hub-slack-1")
+  on.holds.v = ["joinChannels"]
+  let t = to_tester(1120.0, 860.0, signals::signal([to_new_slack("hub-slack-1")]), [], [], to_hub, on=on)
+  to_press(t, "#random")
+  let join = sf::t("web-main.onboarding.joinAndStart")
+  let places = [t.get(.Button, label=join).rect, t.get(.Button, label="#product").rect, t.get(.Switch, label=sf::t("web-main.onboarding.patrol.title")).rect]
+  to_press(t, join)
+  t.run_for(ui::move_most_ms)
+  for place in places {
+    let (x, y, w, h) = place
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.frame()
+  }
+  let st = team_onboarding_state("ws1")
+  if !st.joining.untracked() || st.selected_ids.untracked() != ["C03"] || !st.patrol.untracked() || on.held.length() != 1 { panic("changed while joining") }
+  to_looked_at(t, "joining")
+  (on.held[0].1)(to_begun())
+  t.run_for(to_settled_ms)
+  to_at_work(t, on, "hub-slack-1", "joined once")
+}
+
+test "team onboarding: the brief example uses the colleague name" {
+  for pair in [("Amu", "#amu"), ("Team AI", "#team-ai"), ("Nova", "#nova"), ("Nova-2", "#nova-2"), (sf::t("web-main.onboarding.defaultName"), "#team-ai")] {
+    if tob_example_channel(pair.0) != pair.1 { panic("channel for " + pair.0) }
+  }
 }

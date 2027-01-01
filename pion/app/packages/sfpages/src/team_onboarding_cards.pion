@@ -1,5 +1,6 @@
 import "sf"
 import "ui"
+import "utf16"
 import "view"
 
 // The cards beside the AI colleague's onboarding (team_onboarding_page.pion): the colleague as it is met in Slack, where
@@ -290,9 +291,32 @@ fn tob_mention_node(t : view::View, m : TobCard) -> Unit {
 
 // --- 2: an example brief -----------------------------------------------------------------------------------------------
 
+/// This is only a sample title. Slack asks for the actual destination later.
+fn tob_example_channel(name : String) -> String {
+  let out = StringBuilder()
+  let mut begun = false
+  let mut apart = false
+  let mut at = 0
+  while at < name.length() {
+    let (ch, next) = utf16::cursor_step(name, at)
+    at = next
+    if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+      if apart { out.write_char('-') }
+      out.write_char(ch)
+      begun = true
+      apart = false
+    } else if ch == ' ' || ch == '-' {
+      apart = begun
+    } else {
+      return "#team-ai"
+    }
+  }
+  if !begun { "#team-ai" } else { "#" + utf16::to_lower(out.to_string()) }
+}
+
 /// What it read of all the channels, summed up: a table, the whole of it to open, and what may be handed to it.
 fn tob_report_card(card : view::View, m : TobCard) -> Unit {
-  tob_card_head(card, fn() { "#amu" }, tob_sample)
+  tob_card_head(card, fn() { tob_example_channel((m.name)()) }, tob_sample)
   card.box(fn(b) {
     b.padding(.Is((tob_card_pad, 14.0, tob_card_pad, 16.0))) |> ignore
     tob_message_node(b, m, Option::None, fn() { "14:30" }, fn(t) { tob_said_node(t, fn() { sf::t("web-main.onboarding.demo.brief") }) }, under=fn(t) {

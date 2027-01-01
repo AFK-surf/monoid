@@ -63,15 +63,13 @@ fn tos_connector(id : String, work : Option[codec::Json]) -> codec::Json {
 let tos_channels : Array[(String, String)] = [("C01", "engineering"), ("C02", "product"), ("C03", "random")]
 
 ///|
-/// The work a connector was put to by `asked`, as the Hub keeps it once its first post is in the channel made for it.
+/// The connector while the Hub waits for a choice in Slack.
 fn tos_work(asked : codec::Json) -> codec::Json {
   let number = fn(n : Int) { codec::Json::Number(n.to_double(), Option::None) }
-  let report = settings::field(Some(asked), "reportChannel")
   let ids = settings::strings(Some(asked), "channelIds")
   settings::obj([
-    ("reportId", settings::str("onb_1")), ("status", settings::str("delivered")), ("triggeredAt", number(0)), ("mode", settings::str("public_channel")),
-    ("reportChannelId", settings::str("C10")), ("reportChannelName", settings::str(settings::text(report, "name"))), ("reportThreadTs", settings::str("1798740005.123456")),
-    ("invitedCount", number(settings::strings(report, "inviteUserIds").length())),
+    ("reportId", settings::str("onb_1")), ("status", settings::str("choosing")), ("triggeredAt", number(0)), ("mode", settings::str("ask_dm")),
+    ("reportChannelId", settings::str("")), ("reportChannelName", settings::str("")), ("reportThreadTs", settings::str("")), ("invitedCount", number(0)),
     ("signalChannels", codec::Json::Array(collections::arr_map(collections::arr_filter(tos_channels, fn(ch) { ids.contains(ch.0) }), fn(ch) { tos_channel(ch.0, ch.1) }))),
     ("restrictedChannelCount", number(0)), ("proactiveLoop", settings::field(Some(asked), "proactiveLoop").unwrap_or(codec::Json::False)),
   ])
@@ -82,19 +80,17 @@ fn tos_channel(id : String, name : String) -> codec::Json {
 }
 
 ///|
-/// What the Hub answers: Slack's page, the channels, a channel to report in and who to let into it, the work begun; and what a
-/// link opens, as the core says it.
+/// The Hub opens Slack, lists public channels and asks the creator where to send the first brief.
 fn tos_answer(name : String, params : codec::Json) -> Option[codec::Json] {
   let p = Some(params)
   match (name, settings::text(p, "action")) {
     ("link.parse", _) => Some(sffixture::fixture_link_parse(settings::text(p, "url")))
     ("connect.hubSharedSlackOAuthStart", _) => Some(settings::obj([("authorizeUrl", settings::str("https://slack.com/oauth/v2/authorize?state=st-1")), ("state", settings::str("st-1"))]))
     ("connect.hubAdmin", "channels") => Some(settings::obj([("channels", codec::Json::Array(collections::arr_map(tos_channels, fn(ch) { tos_channel(ch.0, ch.1) })))]))
-    ("connect.hubAdmin", "suggestOnboarding") => Some(settings::obj([
-      ("suggestedChannelName", settings::str("team-ai")), ("suggestedInviteUserIds", codec::Json::Array([settings::str("U2")])), ("installerUserId", settings::str("U1")),
-      ("members", codec::Json::Array([settings::obj([("id", settings::str("U2")), ("name", settings::str("kenji")), ("displayName", settings::str("Kenji")), ("avatar", codec::Json::Null)])])),
+    ("connect.hubAdmin", "joinChannels") => Some(settings::obj([
+      ("onboardingTriggered", codec::Json::False), ("status", settings::str("choosing")), ("reportId", settings::str("onb_1")),
+      ("dmChannelId", settings::str("D01")), ("threadTs", settings::str("1700000000.000001")), ("suggestedChannelName", settings::str("team-ai")),
     ]))
-    ("connect.hubAdmin", "joinChannels") => Some(settings::obj([("onboardingTriggered", codec::Json::True), ("reportId", settings::str("onb_1"))]))
     _ => Option::None
   }
 }
@@ -414,17 +410,13 @@ test "team onboarding in the app: the whole way in a browser's tab, Slack's page
   tos_is(t, 2, "its connector there")
   t.click(.Button, label="#engineering")
   t.click(.Button, label="#product")
-  // (as those have stood a moment, who to let into its channel comes of them)
-  t.run_for(tos_settled_ms)
-  tos_press(t, "web-main.onboarding.makeAndStart")
+  tos_press(t, "web-main.onboarding.joinAndStart")
   t.run_for(tos_settled_ms)
   if on.kept.untracked() != "done:hub-slack-1" { panic("kept `\{on.kept.untracked()}`") }
   tos_at_connector(t, "hub-slack-1", .Home, "put to work")
-  for says in [
-    sf::t("web-pages.connect.report.title"), "#team-ai", sf::t("web-pages.connect.report.invited", args=[("n", "1")]), "#engineering", "#product",
-    sf::t("web-pages.connect.report.posted", args=[("channel", "#team-ai")]), sf::t("web-pages.connect.report.patrolOn"),
-  ] {
-    if !collections::arr_any(t.words(), fn(w) { w.0 == says }) { panic("its page does not say `\{says}`: \{tos_drawn(t)}") }
+  let asked = on.work.untracked()
+  if settings::field(asked, "reportChannel") is Some(_) || settings::strings(asked, "channelIds") != ["C01", "C02"] || !settings::flag(asked, "startOnboarding") || !settings::flag(asked, "proactiveLoop") {
+    panic("expected the selected channels and patrol while waiting for a Slack DM")
   }
   // Slack was opened once: for its leave, and never again by itself.
   if t.opened().length() != 1 { panic("Slack opened at \{t.opened().join(",")}") }
