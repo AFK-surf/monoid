@@ -296,7 +296,7 @@ fn signin_record_state(db : sql_db::Db, now : Int64, row : base_codec::Json, sta
     queue_signin_card_in_tx(tx,now,body,close)
   })
   match result {
-    Ok(_) => { wake_signin_outbox(box); Ok(()) }
+    Ok(_) => { wake_signin_outbox(box); notify_screens_changed(box); Ok(()) }
     Err(e) => Err(e.message)
   }
 }
@@ -416,7 +416,7 @@ fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::J
     Ok((thread,card_thread_entry(thread,n,ts,session,text,card,now)))
   })
   match posted {
-    Ok((thread,entry)) => { thread_told(Some(owner.box),thread,[entry]); if wake_outbox { wake_signin_outbox(Some(owner.box)) }; Ok(()) }
+    Ok((thread,entry)) => { thread_told(Some(owner.box),thread,[entry]); notify_screens_changed(Some(owner.box)); if wake_outbox { wake_signin_outbox(Some(owner.box)) }; Ok(()) }
     Err(e) => Err(e.message)
   }
 }

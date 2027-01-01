@@ -173,6 +173,7 @@ fn request_name(req : Request) -> String {
     Request::SiteSigninRechecked(_) => "SiteSigninRechecked"
     Request::SiteSigninPostFailed(_) => "SiteSigninPostFailed"
     Request::ReplaySiteSignins => "ReplaySiteSignins"
+    Request::ScreensChanged => "ScreensChanged"
     Request::SiteSigninFilled(_) => "SiteSigninFilled"
     Request::Titled(_) => "Titled"
     Request::LoginRelayed(_, _) => "LoginRelayed"

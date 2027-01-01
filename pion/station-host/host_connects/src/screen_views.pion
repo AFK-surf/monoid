@@ -477,7 +477,7 @@ pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }
 
 pub fn ScreenViews::wake_told_with(self : ScreenViews, event : Int) -> Unit { self.wake_changed.store(event) }
 
-fn ScreenViews::changed(self : ScreenViews) -> Unit {
+pub fn ScreenViews::changed(self : ScreenViews) -> Unit {
   let _ = self.change.fetch_add(1)
   let wake = self.wake_changed.load()
   if wake != 0 { unsafe { sth_push_sys(wake.to_int64(),ptr_null(),0L) } }

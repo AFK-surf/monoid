@@ -305,4 +305,105 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
     panic("⌘W on non-until_gone non-closable tab should keep viewer open")
   }
   screen_done(r3.t)
+
+  // 5. Defense-in-depth: even if `browser_shown(s)` is false (omitted `address` for >2048-char OAuth URL) AND the
+  //    client's cached `screens` list still reports `closable: true`, ⌘W / Ctrl+W is consumed locally via `screen.close`
+  //    (where the station re-checks `signin_asks` live) and NEVER forwards raw KeyW into remote Chrome.
+  let r_stale = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
+  r_stale.state("live", more=long_oauth_state())
+  r_stale.config()
+  r_stale.frame(1000.0)
+  if browser_shown(r_stale.sess()) { panic("expected browser_shown=false when address is omitted") }
+  let before_stale = r_stale.inputs().length()
+  r_stale.key_in(true, "w", "KeyW", mod_meta)
+  r_stale.key_in(false, "w", "KeyW", mod_meta)
+  r_stale.t.run_for(ui::move_most_ms)
+  if r_stale.told("screen.close").length() != 1 {
+    panic("expected ⌘W on hidden-bar closable browser tab to route through screen.close locally")
+  }
+  let sent_stale = collections::array_slice_clamp(r_stale.inputs(), before_stale, r_stale.inputs().length())
+  if collections::arr_iter(sent_stale).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+    panic("⌘W on hidden-bar browser tab must NEVER forward raw KeyW into remote Chrome")
+  }
+  screen_done(r_stale.t)
+
+  // 6. Standalone desktop window (`sfbase::lone_page`): switching A -> B -> A preserves `until_gone: true`
+  //    so ⌘W back on sign-in tab A still closes only the standalone window without `screen.close` or forwarded KeyW.
+  let r_win = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=signin_screens)
+  r_win.state("live", more=unlisted_state(false, false, "Sign in · Example"))
+  r_win.config()
+  r_win.frame(1000.0)
+  windows_of_run(r_win)
+  if !sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Sign in · Example", until_gone: true })) {
+    panic("expected standalone window to open for sign-in tab A")
+  }
+  r_win.t.run_for(ui::move_most_ms)
+  let wid = r_win.t.windows_beside()[0].0
+  // Switch A -> B inside standalone window
+  r_win.t.in_window(wid, fn() {
+    let sa = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+    tab_do(sa, screen_ui(screen_key("ws-1/st-1", "browser:tab-1")), .Show("browser:u_mail", "收件箱 - Proton Mail"), fn() { })
+  })
+  r_win.t.run_for(ui::move_most_ms)
+  let page_b = signals::ref_new(None)
+  r_win.t.in_window(wid, fn() { page_b.v = sfbase::lone_page.v })
+  match page_b.v {
+    Some(sfbase::Page::Screen(at)) => {
+      if at.screen != "browser:u_mail" || !at.until_gone {
+        panic("standalone window A -> B must preserve until_gone=true on tab B")
+      }
+    }
+    _ => panic("expected standalone window to show tab B")
+  }
+  // Switch B -> A inside standalone window
+  r_win.t.in_window(wid, fn() {
+    let sb = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:u_mail")))
+    let st_b = unlisted_state(true, true, "收件箱 - Proton Mail")
+    st_b.set("phase", codec::Json::String("live"))
+    sb.state = Some(codec::Json::Object(st_b))
+    tab_do(sb, screen_ui(screen_key("ws-1/st-1", "browser:u_mail")), .Show("browser:tab-1", "Sign in · Example"), fn() { })
+  })
+  r_win.t.run_for(ui::move_most_ms)
+  let page_a2 = signals::ref_new(None)
+  r_win.t.in_window(wid, fn() { page_a2.v = sfbase::lone_page.v })
+  match page_a2.v {
+    Some(sfbase::Page::Screen(at)) => {
+      if at.screen != "browser:tab-1" || !at.until_gone {
+        panic("standalone window B -> A must preserve until_gone=true on sign-in tab A")
+      }
+    }
+    _ => panic("expected standalone window to show sign-in tab A again")
+  }
+  // Press ⌘W inside standalone window on sign-in tab A: closes only the standalone window, 0 screen.close, 0 KeyW.
+  let before_win = r_win.inputs().length()
+  r_win.t.in_window(wid, fn() {
+    let sa2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+    let st_a2 = unlisted_state(false, false, "Sign in · Example")
+    st_a2.set("phase", codec::Json::String("live"))
+    sa2.state = Some(codec::Json::Object(st_a2))
+    sa2.said.set(sa2.said.untracked() + 1)
+  })
+  r_win.t.run_for(ui::move_most_ms)
+  r_win.t.in_window(wid, fn() {
+    let sa2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+    let ua2 = screen_ui(screen_key("ws-1/st-1", "browser:tab-1"))
+    if !browser_key(sa2, ua2, "KeyW", mod_meta, true) {
+      panic("standalone window ⌘W on sign-in tab A must be consumed locally")
+    }
+    if !browser_key(sa2, ua2, "KeyW", mod_meta, false) {
+      panic("standalone window ⌘W keyup on sign-in tab A must be consumed locally")
+    }
+  })
+  r_win.t.run_for(sf::later_ms)
+  if !r_win.told("screen.close").is_empty() {
+    panic("standalone window ⌘W on sign-in tab A must never send screen.close")
+  }
+  let sent_win = collections::array_slice_clamp(r_win.inputs(), before_win, r_win.inputs().length())
+  if collections::arr_iter(sent_win).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+    panic("standalone window ⌘W on sign-in tab A must never forward KeyW")
+  }
+  if !r_win.t.windows_beside().is_empty() {
+    panic("standalone window ⌘W on sign-in tab A must close only the standalone window")
+  }
+  screen_done(r_win.t)
 }

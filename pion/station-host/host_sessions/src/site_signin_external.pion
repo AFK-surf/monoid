@@ -41,6 +41,7 @@ fn signin_post_external_with(
   let kept = db.run("INSERT INTO signin_asks(id,session,owner,status,body) VALUES(?1,?2,?3,'pending',?4)",
     [base_codec::json_str(id), base_codec::json_str(value.session), base_codec::json_str(value.starter), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fields)))])
   if let Err(e) = kept { return Err(e.message) }
+  notify_screens_changed(Some(owner.box))
   let hint = match screen_link(pages, "browser:" + value.page.target) {
     Some(link) => words.tr("station.signin.card.hintLink", [("link", link)])
     None => words.tr("station.signin.card.hintApp", [])
