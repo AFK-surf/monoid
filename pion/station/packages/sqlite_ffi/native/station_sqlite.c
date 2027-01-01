@@ -1378,6 +1378,10 @@ typedef struct stq_budget {
     // The word that stops this connection (`stq_stop_on`): above 0, every statement and every wait for a lock is given
     // up (`STQ_BY_STOP`), armed or not. Set by the owner thread; the word itself is written by any (`stq_word_store`).
     const int64_t *stop;
+    // The word from which on (above 0) all its waits for locks together are at most `most_left_ns`, what is left of them
+    // (`stq_waits_most`).
+    const int64_t *most;
+    int64_t most_left_ns;
 } stq_budget_t;
 
 #define STQ_BY_STEPS 1
@@ -1597,8 +1601,12 @@ static int64_t now_ns(void) {
 #endif
 }
 
+static int word_said(const int64_t *word) {
+    return word != NULL && __atomic_load_n(word, __ATOMIC_ACQUIRE) > 0;
+}
+
 static int stop_said(const stq_budget_t *b) {
-    return b->stop != NULL && __atomic_load_n(b->stop, __ATOMIC_ACQUIRE) > 0;
+    return word_said(b->stop);
 }
 
 static int budget_look(void *arg) {
@@ -1627,7 +1635,8 @@ static int budget_look(void *arg) {
 static int query_busy_timeout_ms(sqlite3 *db, int fallback_ms);
 
 // Waiting on another's lock under a budget: given up (SQLITE_BUSY, `by` the budget's) once its time is out or the app
-// waits for a budget that gives way, else as the connection's own busy timeout would, a few ms at a time.
+// waits for a budget that gives way, else as the connection's own busy timeout would, a few ms at a time, and no longer
+// than is left of all it may wait (`most`), looked at here alone: whatever waits on the connection asks this.
 static int budget_busy(void *arg, int count) {
     stq_budget_t *b = (stq_budget_t *)arg;
     int64_t now = now_ns();
@@ -1648,6 +1657,8 @@ static int budget_busy(void *arg, int count) {
         }
     }
     int64_t left = (int64_t)b->busy_ms * 1000000 - (now - b->busy_since_ns);
+    int counted = word_said(b->most);
+    if (counted && b->most_left_ns < left) left = b->most_left_ns;
     if (left <= 0) return 0;
     int64_t nap = left < 2000000 ? left : 2000000;
     if (b->deadline_ns >= 0 && b->deadline_ns - now < nap) nap = b->deadline_ns - now;
@@ -1657,6 +1668,7 @@ static int budget_busy(void *arg, int count) {
     struct timespec ts = {0, (long)nap};
     nanosleep(&ts, NULL);
 #endif
+    if (counted) b->most_left_ns -= now_ns() - now;
     return 1;
 }
 
@@ -1671,6 +1683,30 @@ static stq_budget_t *budget_of(int64_t db_h, sqlite3 **out_db) {
     }
     *out_db = db;
     return &g_budgets[slot];
+}
+
+// Whether the connection's waits for locks are `budget_busy`'s, `busy_ms` how long one may be: `PRAGMA busy_timeout`
+// reads 0 of it then.
+static int waits_watched(const stq_budget_t *b) {
+    return b->stop != NULL || b->most != NULL || b->busy_held;
+}
+
+// How long (ms) the connection waits for a lock as it stands, `PRAGMA busy_timeout` too where SQLite itself waits.
+static int32_t wait_now(int64_t db_h, sqlite3 *db, const stq_budget_t *b) {
+    if (waits_watched(b)) return b->busy_ms;
+    int32_t own = 0;
+    (void)lookup_db(db_h, &own);
+    return (int32_t)query_busy_timeout_ms(db, (int)own);
+}
+
+// `ms` is how long the connection waits for a lock from now on, by the handler that looks at its waits meanwhile (put
+// back where a `PRAGMA busy_timeout` took its place), else by SQLite's own: the one way a wait is set.
+static int32_t wait_from_now(sqlite3 *db, stq_budget_t *b, int32_t ms) {
+    if (waits_watched(b)) {
+        b->busy_ms = ms > 0 ? ms : 0;
+        return (int32_t)sqlite3_busy_handler(db, budget_busy, b);
+    }
+    return (int32_t)sqlite3_busy_timeout(db, (int)ms);
 }
 
 int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way) {
@@ -1692,34 +1728,27 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
     b->by = 0;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);
     if (ms >= 0 || b->give_way) {
-        // (the connection's busy timeout as it is now, `PRAGMA busy_timeout` too, put back as the budget is let go of)
-        int32_t own = 0;
-        (void)lookup_db(db_h, &own);
-        // (with a stop word its handler is `budget_busy` already, which `PRAGMA busy_timeout` reads as 0: kept as
-        // `stq_stop_on` read it)
-        if (b->stop == NULL) {
-            sqlite3_progress_handler(db, 0, NULL, NULL);
-            b->busy_ms = query_busy_timeout_ms(db, (int)own);
-            sqlite3_progress_handler(db, (int)b->every, budget_look, b);
-        }
+        // (the connection's wait as it is now, put back as the budget is let go of; asked with nothing looking)
+        sqlite3_progress_handler(db, 0, NULL, NULL);
+        int32_t before = wait_now(db_h, db, b);
+        sqlite3_progress_handler(db, (int)b->every, budget_look, b);
         b->busy_held = 1;
-        sqlite3_busy_handler(db, budget_busy, b);
+        (void)wait_from_now(db, b, before);
     }
     return 0;
 }
 
-// A connection with a stop word and no budget armed: a budget of nothing but the word, looked at as an armed one's is
-// (`budget_look`, `budget_busy` waiting as the connection's own busy timeout would).
+// No budget armed: its statements are looked at for a stop word alone (`budget_look`), and its waits bounded by nothing
+// of a budget's.
 static void stop_watch(sqlite3 *db, stq_budget_t *b) {
-    if (b->stop == NULL) {
-        return;
-    }
     b->steps_most = -1;
     b->deadline_ns = -1;
     b->give_way = 0;
+    if (b->stop == NULL) {
+        return;
+    }
     b->every = STQ_EVERY;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);
-    sqlite3_busy_handler(db, budget_busy, b);
 }
 
 int32_t stq_budget_disarm(int64_t db_h) {
@@ -1731,12 +1760,13 @@ int32_t stq_budget_disarm(int64_t db_h) {
     if (b->armed) {
         sqlite3_progress_handler(db, 0, NULL, NULL);
     }
-    if (b->busy_held) {
-        sqlite3_busy_timeout(db, (int)b->busy_ms);
-        b->busy_held = 0;
-    }
+    int watched = waits_watched(b);
+    b->busy_held = 0;
     b->armed = 0;
     stop_watch(db, b);
+    if (watched) {
+        (void)wait_from_now(db, b, b->busy_ms);
+    }
     return b->by;
 }
 
@@ -1750,29 +1780,25 @@ int32_t stq_stop_on(int64_t db_h, const int64_t *word) {
         return STQ_SQLITE_MISUSE;
     }
     sqlite3_progress_handler(db, 0, NULL, NULL);
-    if (b->stop == NULL) {
-        int32_t own = 0;
-        (void)lookup_db(db_h, &own);
-        b->busy_ms = query_busy_timeout_ms(db, (int)own);
-    }
+    int32_t before = wait_now(db_h, db, b);
     b->stop = word;
     b->looks = 0;
     b->by = 0;
-    if (word == NULL) {
-        sqlite3_busy_timeout(db, (int)b->busy_ms);
-    }
     stop_watch(db, b);
-    return 0;
+    return wait_from_now(db, b, before);
 }
 
-// `ms` is how long the connection waits from now on, by the handler that looks at its waits meanwhile (`budget_busy`, put
-// back where a `PRAGMA busy_timeout` took its place), else by SQLite's own.
-static int32_t wait_from_now(sqlite3 *db, stq_budget_t *b, int32_t ms) {
-    if (b->stop != NULL || b->busy_held) {
-        b->busy_ms = ms > 0 ? ms : 0;
-        return (int32_t)sqlite3_busy_handler(db, budget_busy, b);
+int32_t stq_waits_most(int64_t db_h, const int64_t *word, int32_t ms) {
+    sqlite3 *db = NULL;
+    stq_budget_t *b = budget_of(db_h, &db);
+    if (b == NULL || b->armed) {
+        return STQ_SQLITE_MISUSE;
     }
-    return (int32_t)sqlite3_busy_timeout(db, (int)ms);
+    int32_t before = wait_now(db_h, db, b);
+    b->most = word;
+    b->most_left_ns = ms > 0 ? (int64_t)ms * 1000000 : 0;
+    stop_watch(db, b);
+    return wait_from_now(db, b, before);
 }
 
 int32_t stq_set_busy_timeout(int64_t db_h, int32_t ms) {
@@ -2825,8 +2851,9 @@ release_derived:
 
 // An idle connection let go of by its holder, for another thread to take over (`stq_take_over`) instead of a close: its
 // handle is refused from here on as a closed one's is, and what it is known by from now on is returned (0: not let go
-// of, and its holder closes it: a statement still on it, a transaction open, a budget or stop word held, or an SQLite
-// built for one thread). Its sums are told as a closed one's; what it holds of memory stays counted.
+// of, and its holder closes it: a statement still on it, a transaction open, a budget, a stop word or a limit on its
+// waits held, or an SQLite built for one thread). Its sums are told as a closed one's; what it holds of memory stays
+// counted.
 int64_t stq_let_go(int64_t db_h) {
 #ifdef STQ_USE_SF_SQLITE3
     (void)db_h; // (an app's shell exports neither `sqlite3_threadsafe` nor `sqlite3_next_stmt`)
@@ -2835,7 +2862,7 @@ int64_t stq_let_go(int64_t db_h) {
     uint32_t slot = 0, gen = 0;
     sqlite3 *db = lookup_db(db_h, NULL);
     if (db == NULL || !decode_handle(db_h, STQ_MAX_DBS, &slot, &gen) || !sqlite3_get_autocommit(db) ||
-        g_budgets[slot].armed || g_budgets[slot].stop != NULL || sqlite3_threadsafe() == 0 ||
+        g_budgets[slot].armed || waits_watched(&g_budgets[slot]) || sqlite3_threadsafe() == 0 ||
         sqlite3_next_stmt(db, NULL) != NULL) {
         return 0;
     }
@@ -3388,17 +3415,17 @@ int32_t stq_wal_checkpoint_hard(
     int32_t temp_busy_ms,
     int32_t *out_log,
     int32_t *out_ckpt) {
-    int32_t open_busy = 0;
-    sqlite3 *db = lookup_db(db_h, &open_busy);
-    if (db == NULL) {
+    sqlite3 *db = NULL;
+    stq_budget_t *b = budget_of(db_h, &db);
+    if (b == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    int prev_busy = query_busy_timeout_ms(db, (int)open_busy);
-    sqlite3_busy_timeout(db, (int)(temp_busy_ms > 0 ? temp_busy_ms : 1000));
+    int32_t before = wait_now(db_h, db, b);
+    (void)wait_from_now(db, b, temp_busy_ms > 0 ? temp_busy_ms : 1000);
     int log_frames = -1;
     int ckpt_frames = -1;
     int rc = sqlite3_wal_checkpoint_v2(db, "main", (int)mode, &log_frames, &ckpt_frames);
-    sqlite3_busy_timeout(db, prev_busy);
+    (void)wait_from_now(db, b, before);
     if (out_log != NULL) {
         *out_log = (int32_t)log_frames;
     }

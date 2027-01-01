@@ -194,9 +194,6 @@ fn sql_has_internal_semicolon(sql : String) -> Bool {
   false
 }
 
-// The statement that begins a write transaction, waiting for the lock on the store.
-fn takes_write_lock(sql : String) -> Bool { sql == "BEGIN IMMEDIATE" }
-
 /// Whether `sql` begins a transaction (`BEGIN ...` or top-level `SAVEPOINT ...`), case-insensitive.
 fn is_begin_or_savepoint_word(sql : String) -> Bool {
   let (w0, _) = tg_next_word(sql, 0)
@@ -346,11 +343,6 @@ pub struct Db {
   mut timing_clock : Option[() -> Int64]
   mut timing_global : Bool
   mut timing_label : String
-  /// What is left (ms) of all this connection may wait for others' locks (`lock_waits_most`), -1 with no such bound.
-  mut lock_left : Int64
-  /// When that bound begins (`clock_monotonic_us`, 0 not yet), and how long it is (ms); None once it began.
-  mut lock_from : Option[(() -> Int64, Int64)]
-  mut lock_began_us : Int64
   /// How long (ms) this connection waits for another's lock, as `open_db` and `set_busy_timeout_ms` left it: known here,
   /// for a statement asking SQLite would be one more on every connection it is asked on.
   mut busy_ms : Int
@@ -1124,9 +1116,6 @@ fn open_db(
     timing_clock: None,
     timing_global: false,
     timing_label: "",
-    lock_left: -1L,
-    lock_from: None,
-    lock_began_us: 0L,
     busy_ms: wait_ms,
     schema: SchemaKnown::new(),
     cols: Map::new(),
@@ -1578,9 +1567,6 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     timing_clock: None,
     timing_global: false,
     timing_label: "",
-    lock_left: -1L,
-    lock_from: None,
-    lock_began_us: 0L,
     busy_ms: 0,
     schema: SchemaKnown::new(),
     cols: Map::new(),
@@ -2025,14 +2011,20 @@ pub fn stop_word_from_id(id : Int64) -> Ptr {
   word
 }
 
-/// `word` said (any thread): every connection stopped on it gives up what it runs and waits for.
-pub unsafe fn stop_word_say(word : Ptr) -> Unit {
-  sqlite_ffi::word_store(word, 1L)
+/// `word` said (any thread), and when (`at`, above 0) for whoever asks (`stop_word_when`): every connection stopped on it
+/// gives up what it runs and waits for.
+pub unsafe fn stop_word_say(word : Ptr, at~ : Int64 = 1L) -> Unit {
+  sqlite_ffi::word_store(word, at)
 }
 
 /// Whether `word` was said.
 pub unsafe fn stop_word_said(word : Ptr) -> Bool {
-  sqlite_ffi::word_load(word) > 0L
+  stop_word_when(word) > 0L
+}
+
+/// When `word` was said, as it was said with it (`stop_word_say`); 0 where it was not.
+pub unsafe fn stop_word_when(word : Ptr) -> Int64 {
+  sqlite_ffi::word_load(word)
 }
 
 /// `sqlite_ffi::Db::stop_on`: while `word` is above 0 every statement here fails and every wait for a lock gives up (a
@@ -2049,6 +2041,15 @@ pub fn Db::stop_off(self : Db) -> Bool {
   if !self.raw.stop_off() { return false }
   self.stop_word = None
   true
+}
+
+/// From when `word` (`stop_word`) is said on, this connection waits for others' locks `ms` in all, one wait after another
+/// and one under way then too, however long it waits for one: with nothing left, what finds the store locked fails at
+/// once. For what many writes in a row may not hold up (a stop), where a lock may stay for as long as its holder likes.
+/// SQLite's layer looks at it as it waits, so nothing done on the connection goes round it. `None`: no such limit. Called
+/// by the connection's thread outside any `*_within` call.
+pub unsafe fn Db::lock_waits_most(self : Db, ms : Int, word : Option[Ptr]) -> Bool {
+  self.raw.waits_most(word, ms)
 }
 
 /// Whether the word this connection was stopped on was said: a statement is not begun then (`exec`, `prepared`).
@@ -2681,9 +2682,15 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
     return Err(sql_error(1, "busy timeout must not be below 0 ms"))
   }
-  self.setting("PRAGMA busy_timeout = " + self.lock_most(ms).to_string())?
+  self.setting("PRAGMA busy_timeout = " + ms.to_string())?
   self.waits(ms)
   Ok(())
+}
+
+// The wait for another's lock from now on. No statement of this connection's: its observer, meter and clock are told
+// nothing, and a stop word, a budget or a limit on all its waits goes on looking at them.
+fn Db::waits(self : Db, ms : Int) -> Unit {
+  if self.raw.set_busy_timeout(ms) { self.busy_ms = ms }
 }
 
 /// Runs `body` waiting for another's lock up to `ms`, then waits as before, whatever came meanwhile: a stop word said

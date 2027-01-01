@@ -320,6 +320,7 @@ extern "C" fn stq_budget_by(db : Int64) -> Int
 extern "C" fn stq_budget_steps(db : Int64) -> Int64
 extern "C" fn stq_stop_on(db : Int64, word : Ptr) -> Int
 extern "C" fn stq_set_busy_timeout(db : Int64, ms : Int) -> Int
+extern "C" fn stq_waits_most(db : Int64, word : Ptr, ms : Int) -> Int
 extern "C" fn stq_word_store(word : Ptr, v : Int64) -> Unit
 extern "C" fn stq_word_load(word : Ptr) -> Int64
 extern "C" fn stq_set_waiting(word : Ptr) -> Unit
@@ -605,6 +606,13 @@ pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Int {
 /// or a budget goes on looking at the waits, and it is set where the word was said too.
 pub fn Db::set_busy_timeout(self : Db, ms : Int) -> Bool {
   unsafe { stq_set_busy_timeout(self.handle, ms) } == 0
+}
+
+/// Waits for others' locks `ms` in all from when `word` is above 0 on, one under way then too: with nothing left, a lock
+/// another holds is given up at once. Looked at as the connection waits, whatever it waits for. Called by its thread with
+/// no budget armed, the word set from any (`word_store`) and never freed; `None`: no such limit.
+pub unsafe fn Db::waits_most(self : Db, word : Option[Ptr], ms : Int) -> Bool {
+  stq_waits_most(self.handle, match word { Some(w) => w; None => ptr_null() }, ms) == 0
 }
 
 /// `word` set to `v`, atomically (any thread).

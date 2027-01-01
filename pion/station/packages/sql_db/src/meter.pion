@@ -499,8 +499,7 @@ fn meter_lines(json : String, key : String, most : Int) -> Array[String] {
 /// Where a statement's timing began (ms), of the meter's start (`meter_start`) where the meter read the clock: one
 /// clock read for both; 0 with no timing on.
 fn Db::timing_t0(self : Db, began : Int64) -> Int64 {
-  self.lock_bound_begins()
-  if !self.timing_global && self.timing.is_none() && !self.lock_bounded() {
+  if !self.timing_global && self.timing.is_none() {
     return 0L
   }
   match self.timing_clock {
