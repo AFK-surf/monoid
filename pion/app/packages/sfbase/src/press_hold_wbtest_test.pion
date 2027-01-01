@@ -275,3 +275,61 @@ test "independent window press_wait ignores main window nav changes and cancels 
     sf::presenters_reset()
   }
 }
+
+///|
+test "a press in a panel that stays while it waits: the panel closed, or gone a step on or back, it waits no more and opens nothing, answered then or never; the panel as it was, it opens at the answer or at its deadline; a press that closes its own panel waits on" {
+  for c in [
+    // (what comes of the panel halfway, whether the press is in one that stays, whether it opens)
+    ("nothing", true, true), ("closed", true, false), ("a step on", true, false), ("a step back", true, false), ("a menu over it", true, false),
+    ("nothing, a menu over it closed before", true, true), ("closed, as the press itself does", false, true),
+  ] {
+    for answered in [true, false] {
+      let (what, in_panel, opens) = c
+      let what = "\{what}, \{if answered { "answered after" } else { "never answered" }}"
+      reset()
+      sf::presenters_reset()
+      let t = ui::Tester::tree(fn(root) { sf::presented_nodes(root, loc="src/sfbase/press_hold_wbtest_test.pion@stillfail") }, w=390.0, h=844.0, platform=2, loc="src/sfbase/press_hold_wbtest_test.pion:in_panel@stillfail")
+      let act = fn(f : () -> Unit) { collections::opt_unwrap(ui::view_tree()).event(t.time(), f) }
+      let menu = fn() { sf::menu([Some(sf::menu_item_of("Other menu", fn() { }))], from=sf::at_point(20.0, 20.0)) }
+      let holds = fn(v : view::View) { sf::words_node(v, fn() { "A row" }, fn() { ui::text_style() }, loc="src/sfbase/press_hold_wbtest_test.pion@stillfail") |> ignore }
+      let shut : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+      act(fn() {
+        sf::panel_nodes("A list", from=.Unanchored, steps=true, fn(v, close) {
+          shut.v = close
+          holds(v)
+        })
+      })
+      t.run_for(ui::move_most_ms)
+      if what.starts_with("a step back") { act(fn() { sf::panel_go_nodes("A step", fn(v, _) { holds(v) }) }) }
+      if what.starts_with("nothing, a menu") {
+        act(menu)
+        t.run_for(ui::move_most_ms)
+        t.back()
+      }
+      t.run_for(ui::move_most_ms)
+      let ready = signals::signal(false)
+      let (opened, released) = (signals::ref_new(0), signals::ref_new(0))
+      let wait : signals::Ref[Option[PressWait]] = signals::ref_new(Option::None)
+      act(fn() { wait.v = Some(press_wait(fn() { ready.get() }, fn() { opened.v += 1 }, let_go=fn() { released.v += 1 }, most=press_hold_budget_ms, in_panel=in_panel)) })
+      let press = collections::opt_unwrap(wait.v)
+      t.run_for(press_hold_answer_ms)
+      if !press.waiting() || opened.v != 0 { panic("\{what}: it does not wait") }
+      match c.0 {
+        "closed" | "closed, as the press itself does" => act(shut.v)
+        "a step on" => act(fn() { sf::panel_go_nodes("A step", fn(v, _) { holds(v) }) })
+        "a step back" => act(fn() { sf::panel_back() |> ignore })
+        "a menu over it" => act(menu)
+        _ => ()
+      }
+      t.frame()
+      if answered { ready.set(true) }
+      t.run_for(press_hold_budget_ms)
+      if press.waiting() || opened.v != (if opens { 1 } else { 0 }) || released.v != (if opens { 0 } else { 1 }) {
+        panic("\{what}: opened \{opened.v} times, let go \{released.v} times, still waiting \{press.waiting()}")
+      }
+      t.dispose()
+    }
+  }
+  reset()
+  sf::presenters_reset()
+}

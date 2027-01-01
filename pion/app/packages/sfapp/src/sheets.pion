@@ -269,12 +269,13 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // (kept by their session's key once, each row reading its own, told only as that one changes: an agent come or
     // gone makes or lets go its row alone)
     let agent_key = fn(a : core_bus::TypedChatAgent) { a.session.key }
+    let open_listed = listed_agent_opens(src, r, close)
     col.show(fn() { agents().length() > 0 }, fn(p) {
       info_agent_section_node(p, fn(k) {
         let by_key = k.keyed_by(agents, agent_key)
         k.each(fn() { by_key.keys() }, fn(key) { key }, fn(row, key) {
           let key = key.untracked()
-          info_agent_row_node(row, src, fn() { by_key.get(key) }, flat=true, fn() { open_listed_agent(src, r, key, by_key.get(key), close) })
+          info_agent_row_node(row, src, fn() { by_key.get(key) }, flat=true, fn() { open_listed(key, by_key.get(key)) })
         }, loc="src/sfapp/sheets.pion@stillfail")
       })
     }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1235,17 +1236,32 @@ fn card_tiles_node(v : view::View, card : () -> core_bus::TypedAgentCardView, to
 }
 
 ///|
-/// Agent `key` (`a`, as its chat says it) pressed in a sheet that lists it (`close` closes that one): the agent's card in
-/// its place. A sheet put in another's place is seen from the first and goes at once from as tall as that one to its own
-/// height, so the press waits for what its card says it did (@sf.open_hold_ms at most), which the core says a moment after
-/// the card's first answer: come while the sheet goes down without them, those lines sent it up again.
-fn open_listed_agent(src : sfbase::Source, r : sfbase::ChatRef, key : String, a : Option[core_bus::TypedChatAgent], close : () -> Unit) -> Unit {
-  let ran = a is Some(x) && (x.status == "running" || x.session.last_turn is Some(_))
-  sfbase::present_answered(src, [sfpages::agent_card_ask(sfbase::chat_station_now(src, r), key)], fn() {
-    close()
-    open_agent(src, r, key)
-  }, most=sf::open_hold_ms, whole=fn(said) { !ran || said[0] is Option::None || sfbase::agent_card_of(said[0]).latest.items.length() > 0 })
-  |> ignore
+/// What a press on agent `key` (`a`, as its chat says it) does in a sheet that lists chat `r`'s agents (`close` closes that
+/// one), one of these a list: the agent's card comes in the sheet's place. A sheet put in another's place is seen from the
+/// first and goes at once from as tall as that one to its own height, so the press waits for what its card says it did
+/// (@sf.open_hold_ms at most), which the core says a moment after the card's first answer: come while the sheet goes down
+/// without them, those lines sent it up again. (The line of the step it is at, where it has no entry yet, is none of them:
+/// told before them.) One that never ran did nothing to wait for. Only the last press waits, and only while the list is
+/// there: none that an agent pressed after it or the sheet closed has done with opens anything.
+fn listed_agent_opens(src : sfbase::Source, r : sfbase::ChatRef, close : () -> Unit) -> (String, Option[core_bus::TypedChatAgent]) -> Unit {
+  let waiting : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
+  fn(key, a) {
+    match waiting.v {
+      Some(w) => w.give_up()
+      Option::None => ()
+    }
+    waiting.v = Option::None
+    let open = fn() {
+      close()
+      open_agent(src, r, key)
+    }
+    guard a is Some(x) && (x.status == "running" || x.session.last_turn is Some(_)) else {
+      open()
+      return
+    }
+    let w = sfbase::present_answered(src, [sfpages::agent_card_ask(sfbase::chat_station_now(src, r), key)], open, most=sf::open_hold_ms, in_panel=true, whole=fn(said) { said[0] is Option::None || collections::arr_any(sfbase::agent_card_of(said[0]).latest.items.to_array(), fn(l) { l.key != "now" }) })
+    waiting.v = if w.waiting() { Some(w) } else { Option::None }
+  }
 }
 
 ///|
@@ -1269,6 +1285,7 @@ fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let chat = fn() { sfbase::chat_head_raw(src, r) }
   let agents = fn() { match chat() { Some(s) => s.agents.to_array(); _ => [] } }
   let agent_key = fn(a : core_bus::TypedChatAgent) { a.session.key }
+  let open_listed = listed_agent_opens(src, r, close)
   v.box(fn(col) {
     sf::style_node(col, fn() { title_row_whole() }, loc="src/sfapp/sheets.pion@stillfail")
     col.show(fn() { agents().length() > 0 }, fn(p) {
@@ -1276,7 +1293,7 @@ fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
         let by_key = k.keyed_by(agents, agent_key)
         k.each(fn() { by_key.keys() }, fn(key) { key }, fn(row, key) {
           let key = key.untracked()
-          info_agent_row_node(row, src, fn() { by_key.get(key) }, fn() { open_listed_agent(src, r, key, by_key.get(key), close) })
+          info_agent_row_node(row, src, fn() { by_key.get(key) }, fn() { open_listed(key, by_key.get(key)) })
         }, loc="src/sfapp/sheets.pion@stillfail")
       }, loc="src/sfapp/sheets.pion@stillfail")
     }, loc="src/sfapp/sheets.pion@stillfail")

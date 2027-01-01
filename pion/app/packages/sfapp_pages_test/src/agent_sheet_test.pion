@@ -19,9 +19,9 @@ import "view"
 
 ///|
 /// The agent's sheet of fixture `mode` over its chat, in window `win` (its width, height and platform) in `lang`, in
-/// Comma's look or still.fail's, at rest; its core's answers as `over` has them, its core's now `now`; its motion as
-/// people see it where it `moves`.
-fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? : Bool, over? : (String, sfbase::Topic) -> sfbase::Topic, now? : Double, moves? : Bool) -> ui::Tester {
+/// Comma's look or still.fail's, at rest; its core's answers as `over` has them, each agent's card as `card` has it, by
+/// its key, its core's now `now`; its motion as people see it where it `moves`.
+fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? : Bool, over? : (String, sfbase::Topic) -> sfbase::Topic, card? : (String) -> sfbase::Topic, now? : Double, moves? : Bool) -> ui::Tester {
   let (w, h, platform) = win
   sfapp::new_run()
   // (its source made as the tester's tree is, after the tester has set up: what it reads of the look then is told)
@@ -30,7 +30,12 @@ fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? 
     if kept.is_empty() {
       let base = sffixture::fixture(mode)
       let src = match over {
-        Some(f) => sfbase::Source::{ ..base, now: fn() { now.unwrap_or(0.0) }, topic_read: fn(name, params) { f(name, base.topic(name, params).get().snapshot()) } }
+        Some(f) => sfbase::Source::{ ..base, now: fn() { now.unwrap_or(0.0) }, topic_read: fn(name, params) {
+          match card {
+            Some(c) if name == "agentCard" => c(settings::text(Some(codec::Json::Object(params)), "key"))
+            _ => f(name, base.topic(name, params).get().snapshot())
+          }
+        } }
         None => base
       }
       sfapp::open_fixture_over(mode, src)
@@ -239,9 +244,12 @@ fn ast_now() -> Double {
 }
 
 ///|
-/// A line of what an agent did as its card says it, its words `text`, its entry in its history `key`.
-fn ast_line(key : String, text : String) -> codec::Json {
-  settings::obj([("key", settings::str(key)), ("text", settings::str(text))])
+/// A line of what an agent did as its card says it, its words `text`, its entry in its history `key` ("now": in none
+/// yet); `at`: marked as the step it is at.
+fn ast_line(key : String, text : String, at? : Bool) -> codec::Json {
+  let line = [("key", settings::str(key)), ("text", settings::str(text))]
+  if at == Some(true) { line.push(("now", codec::Json::True)) }
+  settings::obj(line)
 }
 
 ///|
@@ -254,21 +262,24 @@ fn ast_session(agent : collections::OrderedMap[String, codec::Json], fields : Ar
 }
 
 ///|
-/// A core's answers of an agent whose turn began `turn` seconds before ast_now, its card's latest lines `latest`, `step`
-/// what it does now as its line in the chat reads it (its words, whether it is a call, how many seconds ago it began;
-/// none: not read yet), the rest of it as `edit` has it.
+/// A core's answers of an agent whose turn began `turn` seconds before ast_now, at `step` (its words, whether it is a call,
+/// how many seconds ago it began; none: at none) as its line in the chat and its card say it, its card's latest lines
+/// `latest`, the rest of it as `edit` has it.
 fn ast_at_work(turn : Double, latest : Array[codec::Json], step : Option[(String, Bool, Double)], edit : (collections::OrderedMap[String, codec::Json]) -> Unit) -> (String, sfbase::Topic) -> sfbase::Topic {
   let ago = fn(s : Double) { codec::Json::Number(ast_now() - s * 1000.0, Option::None) }
+  let now = collections::opt_map(step, fn(at) {
+    let (text, call, since) = at
+    settings::obj([("key", settings::str(text)), ("text", settings::str(text)), ("mono", if call { codec::Json::True } else { codec::Json::False }), ("since", ago(since)), ("lastProgressAt", ago(since))])
+  })
+  let card = [("latest", codec::Json::Array(latest)), ("attention", codec::Json::Array([]))]
+  if now is Some(n) { card.push(("now", n)) }
   let over = ast_over(fn(agent) {
     agent.set("since", ago(turn))
     edit(agent)
-  }, Some(settings::obj([("latest", codec::Json::Array(latest)), ("attention", codec::Json::Array([]))])))
+  }, Some(settings::obj(card)))
   fn(name, got) {
-    match (name, step) {
-      ("live", Some((text, call, since))) => {
-        let now = settings::obj([("key", settings::str(text)), ("text", settings::str(text)), ("mono", if call { codec::Json::True } else { codec::Json::False }), ("since", ago(since)), ("lastProgressAt", ago(since))])
-        sfbase::Topic::{ ..got, value: Some(settings::obj([("activity", settings::obj([("now", now)]))])) }
-      }
+    match (name, now) {
+      ("live", Some(n)) => sfbase::Topic::{ ..got, value: Some(settings::obj([("activity", settings::obj([("now", n)]))])) }
       _ => over(name, got)
     }
   }
@@ -305,23 +316,33 @@ fn ast_parted(t : ui::Tester, parts : Array[(String, Double, Double, Double, Dou
 }
 
 ///|
-test "an agent's sheet says what it does as its line in the chat does, with that line's clock, then what it did before, the latest first, never that step again; at no step or with its station away, where it stands and since when" {
+test "an agent's sheet says what it does as its line in the chat does, with that line's clock, then what it did before, the latest first, never that step again, whichever of the two is read first; at no step or with its station away, where it stands and since when" {
   let (read, edited, call) = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release")
   let did = [ast_line("10", read), ast_line("11", edited)]
-  let asks = collections::arr_concat(did, [settings::obj([("key", settings::str("now")), ("text", settings::str("请求中")), ("now", codec::Json::True)])])
-  let calls = collections::arr_concat(did, [ast_line("12", call)])
+  let at_call = collections::arr_concat(did, [ast_line("12", call, at=true)])
+  let at_none = fn(words : String) { collections::arr_concat(did, [ast_line("now", words, at=true)]) }
   let same = fn(_ : collections::OrderedMap[String, codec::Json]) { }
-  let thinks = ast_at_work(22.0, asks, Some(("思考中", false, 4.0)), same)
+  let calls = ast_at_work(185.0, at_call, Some((call, true, 12.0)), same)
+  let thinks = ast_at_work(22.0, at_none("思考中"), Some(("思考中", false, 4.0)), same)
+  // (the answers of `calls`, one topic's as `value` has it: `kept` from when it was last shown, or the core's own)
+  let but = fn(topic : String, value : Option[codec::Json], kept : Bool) {
+    fn(name : String, got : sfbase::Topic) {
+      if name == topic { sfbase::Topic::{ value: value, error: Option::None, version: if kept { -3 } else { got.version } } } else { calls(name, got) }
+    }
+  }
+  let before = settings::obj([("now", settings::obj([("key", settings::str(edited)), ("text", settings::str(edited))])), ("latest", codec::Json::Array([ast_line("10", read), ast_line("11", edited, at=true)])), ("attention", codec::Json::Array([]))])
   for c in [
-    ("at a command, its latest line too", ast_at_work(185.0, calls, Some((call, true, 12.0)), same), [call, "本步 12s", "回合 3m 5s", edited, read]),
-    ("past its latest line", thinks, ["思考中", "22s", edited, read]),
-    ("nothing new for long", ast_at_work(4025.0, asks, Some(("请求中", false, 725.0)), same), ["请求中", "可能卡住", "12 分钟无进展", edited, read]),
-    ("its line in the chat not read yet", ast_at_work(22.0, asks, Option::None, same), ["请求中", "22s", edited, read]),
-    ("waiting", ast_at_work(185.0, calls, Some((call, true, 12.0)), fn(agent) {
+    ("at a command", calls, [call, "本步 12s", "回合 3m 5s", edited, read]),
+    ("at no command", thinks, ["思考中", "22s", edited, read]),
+    ("nothing new for long", ast_at_work(4025.0, at_none("请求中"), Some(("请求中", false, 725.0)), same), ["请求中", "可能卡住", "12 分钟无进展", edited, read]),
+    ("its line in the chat not read yet", but("live", Option::None, false), [call, "本步 12s", "回合 3m 5s", edited, read]),
+    ("its card not read yet", but("agentCard", Option::None, false), [call, "本步 12s", "回合 3m 5s"]),
+    ("its card as it was a step ago, when it was last shown", but("agentCard", Some(before), true), [call, "本步 12s", "回合 3m 5s", edited, read]),
+    ("waiting", ast_at_work(185.0, at_call, Some((call, true, 12.0)), fn(agent) {
       agent.set("wait", settings::obj([("since", codec::Json::Number(ast_now() - 77000.0, Option::None)), ("seconds", codec::Json::Number(360.0, Option::None))]))
       ast_session(agent, [("statusLead", settings::str("wait")), ("statusText", settings::str("等待：合并验证"))])
     }), ["等待：合并验证", "1m 17s / 6m", call, edited, read]),
-    ("at rest", ast_at_work(185.0, calls, Option::None, fn(agent) {
+    ("at rest", ast_at_work(185.0, collections::arr_concat(did, [ast_line("12", call)]), Option::None, fn(agent) {
       agent.set("status", settings::str("final"))
       agent.set("since", codec::Json::Null)
       ast_session(agent, [("tone", settings::str("green")), ("statusText", settings::str("已完成")), ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("3 分钟前"))]))]))])
@@ -348,59 +369,107 @@ test "an agent's sheet says what it does as its line in the chat does, with that
 }
 
 ///|
-test "an agent's sheet as its steps go on, one command straight after another too: in every frame, at 60 and at 120 a second, its step, that step's clock and what was before it are of one moment, none of them said twice" {
+test "an agent's sheet as its steps go on, one command straight after another too, its card told with its line in the chat, before it or after: in every frame, at 60 and at 120 a second, its step, that step's clock and what was before it are of one moment, none of them said twice" {
   let (read, edited, call, looked) = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release", "读取 output.txt")
-  let (first, second, third, fourth) = (ast_line("10", read), ast_line("11", edited), ast_line("12", call), ast_line("13", looked))
-  let asks = settings::obj([("key", settings::str("now")), ("text", settings::str("请求中")), ("now", codec::Json::True)])
   let goes = [
-    ([first, second], ("思考中", false, 4.0), ["思考中", "本步 4s", "回合 3m 5s", edited, read]),
-    ([first, second, third], (call, true, 12.0), [call, "本步 12s", "回合 3m 5s", edited, read]),
-    ([second, third, fourth], (looked, true, 1.0), [looked, "本步 1s", "回合 3m 5s", call, edited]),
-    ([third, fourth, asks], ("请求中", false, 2.0), ["请求中", "本步 2s", "回合 3m 5s", looked, call]),
+    // (its card's lines, its step, what its sheet says of the two)
+    ([ast_line("10", read), ast_line("11", edited), ast_line("now", "思考中", at=true)], ("思考中", false, 4.0), ["思考中", "本步 4s", "回合 3m 5s", edited, read]),
+    ([ast_line("10", read), ast_line("11", edited), ast_line("12", call, at=true)], (call, true, 12.0), [call, "本步 12s", "回合 3m 5s", edited, read]),
+    ([ast_line("11", edited), ast_line("12", call), ast_line("13", looked, at=true)], (looked, true, 1.0), [looked, "本步 1s", "回合 3m 5s", call, edited]),
+    ([ast_line("12", call), ast_line("13", looked), ast_line("now", "请求中", at=true)], ("请求中", false, 2.0), ["请求中", "本步 2s", "回合 3m 5s", looked, call]),
   ]
   for hz in [60.0, 120.0] {
-    let at = signals::signal(0)
-    let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), now=ast_now(), over=fn(name, got) {
-      let k = at.get()
-      let (latest, step, _) = goes[k]
-      sfbase::Topic::{ ..ast_at_work(185.0, latest, Some(step), fn(_) { })(name, got), version: got.version + k }
-    })
-    t.set_frame_period(1000.0 / hz)
-    for k in 0..<goes.length() {
-      at.set(k)
-      let mut gone_on = k == 0
-      for i in 0..<hz.to_int() {
-        t.run_for(1000.0 / hz)
+    // (how many frames after its line in the chat its card is told; before that line where under 0)
+    for after in [0, 1, -1] {
+      let (lives, cards) = (signals::signal(0), signals::signal(0))
+      let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), now=ast_now(), over=fn(name, got) {
+        let k = if name == "live" { lives.get() } else { cards.get() }
+        let (latest, step, _) = goes[k]
+        sfbase::Topic::{ ..ast_at_work(185.0, latest, Some(step), fn(_) { })(name, got), version: got.version + k }
+      })
+      t.set_frame_period(1000.0 / hz)
+      for k in 0..<goes.length() {
+        if after >= 0 { lives.set(k) }
+        if after <= 0 { cards.set(k) }
+        let mut gone_on = k == 0
+        for i in 0..<hz.to_int() {
+          t.run_for(1000.0 / hz)
+          let said = ast_doing_said(t)
+          let what = "\{hz} a second, its card \{after} frames after, to \{goes[k].2[0]}, frame \{i}: \{said.join(" | ")}"
+          for w in said { if collections::arr_filter(said, fn(x) { x == w }).length() != 1 { panic(what) } }
+          // (its first line, its clock and the line under it: as they were before, or all as they are now, for good)
+          let of = fn(j : Int) { said.length() >= 4 && collections::array_slice_clamp(said, 0, 4) == collections::array_slice_clamp(goes[j].2, 0, 4) }
+          if of(k) { gone_on = true } else if gone_on || !of(k - 1) { panic(what) }
+          lives.set(k)
+          cards.set(k)
+        }
+        t.run_for(ui::move_most_ms)
         let said = ast_doing_said(t)
-        let what = "\{hz} a second, to \{goes[k].2[0]}, frame \{i}: \{said.join(" | ")}"
-        for w in said { if collections::arr_filter(said, fn(x) { x == w }).length() != 1 { panic(what) } }
-        // (its first line, its clock and the line under it: as they were before, or all as they are now, for good)
-        let of = fn(j : Int) { said.length() >= 4 && collections::array_slice_clamp(said, 0, 4) == collections::array_slice_clamp(goes[j].2, 0, 4) }
-        if of(k) { gone_on = true } else if gone_on || !of(k - 1) { panic(what) }
+        if said != goes[k].2 { panic("\{hz} a second, its card \{after} frames after, at \{goes[k].2[0]}: \{said.join(" | ")}") }
       }
-      t.run_for(ui::move_most_ms)
-      let said = ast_doing_said(t)
-      if said != goes[k].2 { panic("\{hz} a second, at \{goes[k].2[0]}: \{said.join(" | ")}") }
+      t.dispose()
     }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent's sheet as its turn ends, its chat, its line in it and its card told a frame apart in any order: its last step is said in every frame, once, and the latest of what it did in the end" {
+  let (read, edited, call) = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release")
+  let did = [ast_line("10", read), ast_line("11", edited)]
+  let works = ast_at_work(185.0, collections::arr_concat(did, [ast_line("12", call, at=true)]), Some((call, true, 12.0)), fn(_) { })
+  let rests = ast_at_work(185.0, collections::arr_concat(did, [ast_line("12", call)]), Option::None, fn(agent) {
+    agent.set("status", settings::str("final"))
+    agent.set("since", codec::Json::Null)
+    ast_session(agent, [("tone", settings::str("green")), ("statusText", settings::str("已完成")), ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("3 分钟前"))]))]))])
+  })
+  for order in [["chat", "live", "agentCard"], ["chat", "agentCard", "live"], ["live", "chat", "agentCard"], ["live", "agentCard", "chat"], ["agentCard", "chat", "live"], ["agentCard", "live", "chat"]] {
+    let told = signals::signal(0)
+    let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), now=ast_now(), over=fn(name, got) {
+      guard collections::array_slice_clamp(order, 0, told.get()).contains(name) else { return works(name, got) }
+      let said = if name == "live" { Some(settings::obj([("activity", codec::Json::Null)])) } else { rests(name, got).value }
+      sfbase::Topic::{ ..got, value: said, version: got.version + 1 }
+    })
+    for i in 0..<45 {
+      if i < order.length() { told.set(i + 1) }
+      t.run_for(1000.0 / 60.0)
+      let said = ast_doing_said(t)
+      let what = "\{order.join(", ")}, frame \{i}: \{said.join(" | ")}"
+      for w in said { if collections::arr_filter(said, fn(x) { x == w }).length() != 1 { panic(what) } }
+      if !said.contains(call) { panic(what) }
+    }
+    t.run_for(ui::move_most_ms)
+    let said = ast_doing_said(t)
+    if said != ["已完成", "3 分钟前", call, edited, read] { panic("\{order.join(", ")}: \{said.join(" | ")}") }
     t.dispose()
   }
   sf::set_comma_look(false)
 }
 
 ///|
-test "an agent chosen in its chat's sheet: its own sheet comes with what it did in it, told a moment after its card, and goes one way from as tall as that one to its own height, never down and up again; told nothing in time it comes without, and one that never ran comes at once" {
-  let did = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release")
-  let latest = [ast_line("10", did.0), ast_line("11", did.1), ast_line("12", did.2)]
-  // (what its core says, whether it ever ran, the frame its lines are told before, the first its sheet is drawn in)
-  for c in [("its lines a moment later", true, 6, 6), ("no lines at all", true, -1, 7), ("that it never ran", false, -1, 0)] {
-    let (what, ran, told, seen) = c
+test "an agent chosen in its chat's sheet: its own sheet comes with what it did in it, told a moment after its card or after its step, and goes one way from as tall as that one to its own height, never down and up again; told nothing in time it comes without, and one that never ran comes at once, its card read or not" {
+  let (read, edited, call) = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release")
+  let did = [ast_line("10", read), ast_line("11", edited), ast_line("12", call)]
+  let asks = ast_line("now", "请求中", at=true)
+  for c in [
+    // (what its core says, whether it is at work, whether it ever ran, its card's lines first told (none: its card not
+    // read yet), the frame the rest of them is told before, the first its sheet is drawn in)
+    ("its lines a moment later", false, true, Some([]), 6, 6), ("its step first", true, true, Some([asks]), 6, 6), ("no lines at all", false, true, Some([]), -1, 7),
+    ("nothing", false, true, Option::None, -1, 7), ("that it never ran", false, false, Some([]), -1, 0), ("that it never ran, its card not read yet", false, false, Option::None, -1, 0),
+  ] {
+    let (what, works, ran, first_told, told, seen) = c
     let lines = signals::signal(0)
-    let t = ast_sheet("chat-info", (390.0, 844.0, 2), now=ast_now(), moves=true, over=fn(name, got) {
+    let t = ast_sheet("chat-info", (390.0, 844.0, 2), now=ast_now(), moves=true, over=ast_over(fn(agent) {
+      if works { agent.set("status", settings::str("running")) }
+      if ran { ast_session(agent, [("lastTurn", settings::obj([("id", settings::str("turn-1")), ("kind", settings::str("message"))]))]) }
+    }, Option::None), card=fn(_) {
       let k = lines.get()
-      let card = settings::obj([("latest", codec::Json::Array(if k > 0 { latest } else { [] })), ("attention", codec::Json::Array([]))])
-      sfbase::Topic::{ ..ast_over(fn(agent) {
-        if ran { ast_session(agent, [("lastTurn", settings::obj([("id", settings::str("turn-1")), ("kind", settings::str("message"))]))]) }
-      }, Some(card))(name, got), version: got.version + k }
+      let latest = if k > 0 { Some(if works { collections::arr_concat(did, [asks]) } else { did }) } else { first_told }
+      let card = collections::opt_map(latest, fn(l) {
+        let now = if works { [("now", settings::obj([("key", settings::str("requesting")), ("text", settings::str("请求中"))]))] } else { [] }
+        settings::obj(collections::arr_concat(now, [("latest", codec::Json::Array(l)), ("attention", codec::Json::Array([]))]))
+      })
+      sfbase::Topic::{ value: card, error: Option::None, version: 1 + k }
     })
     let top = fn() { t.get(view::Role::Dialog).rect.1 }
     // (drawn at all: what it holds comes in from the side)
@@ -415,7 +484,7 @@ test "an agent chosen in its chat's sheet: its own sheet comes with what it did 
       tops.push(top())
       if first < 0 && said(sfbase::tr("android-chat.agent.account")) {
         first = i
-        if said(did.0) != (told >= 0) { panic("\{what}: drawn first \{if told >= 0 { "without" } else { "with" }} them") }
+        if said(edited) != (told >= 0) { panic("\{what}: drawn first \{if told >= 0 { "without" } else { "with" }} them") }
       }
     }
     if first != seen { panic("\{what}: its sheet drawn first in frame \{first}, not \{seen}") }
@@ -425,6 +494,93 @@ test "an agent chosen in its chat's sheet: its own sheet comes with what it did 
     t.dispose()
   }
   sf::set_comma_look(false)
+}
+
+///|
+/// A list of a chat's two agents open on a phone in Comma's look or still.fail's, at rest: in the chat's sheet, or from
+/// the agents' key over its message field (`by_key`). Both have run, Opus 5.5 · High and Sonnet 5.5 · High; what each did
+/// is told once `told` says so (1 the first's, 2 the second's, 3 both), its card without it before.
+fn ast_listed(by_key : Bool, comma : Bool, told : signals::Signal[Int]) -> ui::Tester {
+  let named = fn(agent : codec::Json, key : String, id : String, name : String) {
+    guard agent is codec::Json::Object(m) else { return agent }
+    let one = m.copy()
+    let said = [("key", key), ("model", id), ("modelName", name), ("modelShort", name), ("effort", "high"), ("agentText", name + " · high")]
+    ast_session(one, collections::arr_concat(collections::arr_map(said, fn(kv) { (kv.0, settings::str(kv.1)) }), [("lastTurn", settings::obj([("id", settings::str("turn-1")), ("kind", settings::str("message"))]))]))
+    codec::Json::Object(one)
+  }
+  let t = ast_sheet(if by_key { "chat" } else { "chat-info" }, (390.0, 844.0, 2), comma=comma, moves=true, over=fn(name, got) {
+    guard name == "chat" && got.value is Some(codec::Json::Object(m)) else { return got }
+    let first = settings::items(got.value, "agents")[0]
+    let chat = m.copy()
+    chat.set("agents", codec::Json::Array([named(first, "s-c1", "claude-opus-5-5", "Opus 5.5"), named(first, "s-c2", "claude-sonnet-5-5", "Sonnet 5.5")]))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(chat)) }
+  }, card=fn(key) {
+    let n = told.get()
+    let did = if (n & (if key == "s-c2" { 2 } else { 1 })) != 0 { [ast_line("10", "编辑 src/ui/list.mbt")] } else { [] }
+    sfbase::Topic::{ value: Some(settings::obj([("latest", codec::Json::Array(did)), ("attention", codec::Json::Array([]))])), error: Option::None, version: 1 + n }
+  })
+  if by_key {
+    t.click(view::Role::Button, has="Sonnet 5.5")
+    sfapptest::sheet_rested(t, "sf-present")
+  }
+  t
+}
+
+///|
+test "an agent pressed in a list of its chat's, what it did told a moment after: the list closed meanwhile, by back or by a press beside it, stays closed, told or not; another one pressed meanwhile is whose sheet comes, whichever of them is told first, and one pressed twice comes once; what was over the list before, and closed, stops nothing" {
+  let (names, account) = (["Opus 5.5 · High", "Sonnet 5.5 · High"], sfbase::tr("android-chat.agent.account"))
+  let faults : Array[String] = []
+  for by_key in [false, true] {
+    for comma in [true, false] {
+      for c in [
+        // (what is done 83 ms after the first is pressed, whose are told before that press, whose 100 ms after it, whose
+        // sheet comes (-1: none), the first frame it is drawn in)
+        ("back", 0, 1, -1, -1), ("back", 0, 0, -1, -1), ("a press beside it", 0, 1, -1, -1), ("a press beside it", 0, 0, -1, -1),
+        ("the second pressed", 0, 2, 1, 6), ("the second pressed", 2, 1, 1, 5), ("the second pressed", 0, 1, 1, 12), ("the second pressed", 0, 0, 1, 12),
+        ("the first pressed again", 0, 1, 0, 6), ("the first pressed again", 0, 0, 0, 12), ("nothing, a menu over the list closed before", 0, 1, 0, 6),
+      ] {
+        let (act, before, then, whose, seen) = c
+        let what = "\{if by_key { "from the agents' key" } else { "in the chat's sheet" }}, \{if comma { "Comma's look" } else { "still.fail's" }}, \{act}, told \{before} then \{then}"
+        let told = signals::signal(before)
+        let t = ast_listed(by_key, comma, told)
+        let press = fn(i : Int) {
+          let (x, y, w, h) = t.get(view::Role::Button, label=names[i]).rect
+          t.tap(x + w / 2.0, y + h / 2.0)
+        }
+        if act.contains("menu") {
+          collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sf::menu([Some(sf::menu_item_of("复制链接", fn() { }))], from=sf::at_point(195.0, 400.0)) })
+          t.run_for(ui::move_most_ms)
+          t.back()
+          t.run_for(ui::move_most_ms)
+        }
+        let mut first = -1
+        press(0)
+        for i in 0..<84 {
+          if i == 5 {
+            match act {
+              "back" => t.back()
+              "a press beside it" => t.tap(8.0, 20.0)
+              "the second pressed" => press(1)
+              "the first pressed again" => press(0)
+              _ => ()
+            }
+          }
+          if i == 6 { told.set(before | then) }
+          t.run_for(1000.0 / 60.0)
+          if first < 0 && collections::arr_any(t.words_said(), fn(w) { w.0 == account }) { first = i }
+        }
+        let open = t.all(view::Role::Dialog)
+        let words = if open.length() == 1 { collections::arr_map(ast_words(t), fn(w) { w.0 }) } else { [] }
+        let comes = if words.contains(account) { collections::arr_filter([0, 1], fn(i) { words.contains(names[i]) }) } else { [] }
+        if first != seen || open.length() != (if whose < 0 { 0 } else { 1 }) || comes != (if whose < 0 { [] } else { [whose] }) {
+          faults.push("\{what}: a sheet drawn first in frame \{first}, not \{seen}; \{open.length()} open in the end: \{words.join(" | ")}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() { panic("\{faults.length()} of them:\n" + faults.join("\n")) }
 }
 
 ///|
@@ -454,13 +610,14 @@ test "where an agent stands is said whole in its sheet, however long: what it as
 ///|
 test "what an agent does in its sheet, at any width, in every language and size of words: a long command on three lines at most, each part of its clock on one, all of it in the sheet, nothing squeezed or over anything" {
   let call = "运行 pionc test --release --json pion/app/packages/sf --filter agent_sheet > .out/agent_sheet.json && python3 scripts/read.py && git diff --stat"
-  let latest = [ast_line("10", "先看看列表的测试是怎么写的，再看它在窄屏上怎么排"), ast_line("11", "编辑 src/ui/list.mbt"), ast_line("12", call)]
+  let did = [ast_line("10", "先看看列表的测试是怎么写的，再看它在窄屏上怎么排"), ast_line("11", "编辑 src/ui/list.mbt")]
   let faults : Array[String] = []
   for lang in ["zh", "en", "ja", "ko", "zh-TW"] {
     for w in [320.0, 390.0] {
       // (how high a step on one line is, at each size of words)
       let line : Array[Double] = []
       for step in [("请求中", false, 725.0), (call, true, 72.0)] {
+        let latest = collections::arr_concat(did, [ast_line(if step.1 { "12" } else { "now" }, step.0, at=true)])
         let t = ast_sheet("chat-agent-first", (w, 860.0, 2), lang=lang, over=ast_at_work(4025.0, latest, Some(step), fn(_) { }), now=ast_now())
         for k, scale in [1.0, sfapptest::words_large_scale] {
           t.set_font_scale(scale)
@@ -468,8 +625,8 @@ test "what an agent does in its sheet, at any width, in every language and size 
           let what = "\{w} wide, \{lang}, words at \{scale}, \{if step.1 { "at a command" } else { "stuck" }}"
           let said = ast_doing(t)
           if !step.1 { line.push(said[0].4) }
-          // (the step, the two parts of its clock, what it did before but that step)
-          if said.length() != (if step.1 { 5 } else { 6 }) || said[0].0 != step.0 { faults.push("\{what}: \{collections::arr_map(said, fn(x) { x.0 }).join(" | ")}") } else {
+          // (the step, the two parts of its clock, the two lines before it)
+          if said.length() != 5 || said[0].0 != step.0 { faults.push("\{what}: \{collections::arr_map(said, fn(x) { x.0 }).join(" | ")}") } else {
             for part in ast_parted(t, [said[1], said[2]]) { faults.push("\{what}: not on one line: \{part}") }
             if step.1 && (said[0].4 < line[k] * 2.0 - 1.0 || said[0].4 > line[k] * 3.0 + 1.0) { faults.push("\{what}: \{said[0].4} high, one line \{line[k]}") }
           }
