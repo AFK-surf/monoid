@@ -1,13 +1,13 @@
-// Regression tests for auth failover switch notices and rollback on failed launch:
-// - Auth failover emits `station.notice.runAccountChanged` only once the new runner starts (0 before borrowed ready, 1 on launch).
-// - When `begin_failover` fails without switching onward, `sessions.profile` is restored, `owner.read_back` is not leaked, and no switch notice is posted.
+// Regression tests for auth failover and its rollback on a failed launch:
+// - A chat whose turn goes on with another account is told nothing.
+// - When `begin_failover` fails without switching onward, `sessions.profile` is restored and `owner.read_back` is not leaked.
 // - When `handle_open_failure_failover` switches onward to a 3rd profile before returning `false`, rollback does not clobber the 3rd profile.
 
 import "base_codec"
 import "station_jobs"
 import "station_sys"
 
-test "auth_failover_notice: emits runAccountChanged on launch, none before borrowed ready" (w : World) {
+test "auth_failover_notice: goes on with a borrowed account once that is ready, its chat told nothing" (w : World) {
   station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("auth-notice-bor")
   let db = st.db
@@ -20,17 +20,15 @@ test "auth_failover_notice: emits runAccountChanged on launch, none before borro
   })
   let handled = actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some("auth: sign-in expired"), owner.data, 100L, 10L, fail_kind=TurnFailKind::Auth, on_start=launch)
   debug_assert(handled && has_suspended_turn(owner, "s") && starts.length() == 0, "suspended waiting for borrowed account")
-  debug_assert(fo_notices(db, "s").length() == 0, "no runAccountChanged notice before borrowed account is ready")
   borrowed_ready(owner, db, engine)
   debug_assert(starts == ["copy"] && fo_session_profile(db, "s") == "copy", "launched on copy")
-  let notices = fo_notices(db, "s")
-  debug_assert(notices.length() == 1 && notices[0].1.contains("station.notice.runAccountChanged"), "one runAccountChanged notice after launch")
+  debug_assert(fo_notices(db, "s").length() == 0, "its chat is told nothing")
   engine.close()
   st.close()
   jno_rm_dir(owner.data)
 }
 
-test "auth_failover_notice: rolls back profile and emits no switch notice when launch fails" (w : World) {
+test "auth_failover_notice: rolls back profile when launch fails" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("auth-rollback")
   let cfg = "{\"profiles\":[" +
@@ -44,7 +42,7 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
   let engine = r2_test_engine(dir, owner.events)
   owner.failover.on_recheck_profile = Some(fn(_id : String, _force : Bool, _reason : String) -> String { "login" })
 
-  // Case 1: launch fails with non-failover error -> restores p1, clears read_back, emits no switch notice.
+  // Case 1: launch fails with non-failover error -> restores p1, clears read_back, tells its chat nothing.
   fo_seed_session(db, "s-rb", "codex", "p1", 0, "NULL", "gpt-6.2-astra")
   r2_seed_turn(db, "s-rb", "t-rb", "p1", "input", 10L)
   fo_set_status(db, "p1", "{\"state\":\"ok\",\"models\":[\"gpt-6.2-astra\"]}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
@@ -58,7 +56,7 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
   debug_assert(!rb, "failed launch returns false")
   debug_assert(fo_session_profile(db, "s-rb") == "p1", "profile restored to p1")
   debug_assert(!owner.read_back.get("s-rb").unwrap_or(false), "read_back not leaked on rollback")
-  debug_assert(fo_notices(db, "s-rb").length() == 0, "no runAccountChanged notice on failed launch")
+  debug_assert(fo_notices(db, "s-rb").length() == 0, "its chat is told nothing")
 
   // Case 2: p2 fails with missing-profile error, handle_open_failure_failover switches onward to p3, then p3 fails -> stays on p3 (not clobbered back to p1).
   fo_seed_session(db, "s-keep3", "codex", "p1", 0, "NULL", "gpt-6.2-astra")
@@ -89,7 +87,7 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
   restore_profile_if_unchanged(db, owner, "s-rb-pin", "p1", "p2", false)
   debug_assert(fo_session_profile(db, "s-rb-pin") == "p2", "pinned session not rolled back")
 
-  // Case 4: auth_paid_fallback posts runAccountChanged on launch and rolls back on failed launch.
+  // Case 4: auth_paid_fallback launches, and rolls back on failed launch.
   let dir2 = fo_temp("auth-paid-fb")
   hs_config(dir2, false, true)
   let store2 = hs_store(dir2)
@@ -103,8 +101,7 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
     Ok(())
   }))
   debug_assert(ok_paid && fo_session_profile(db2, "s-paid-ok") == "or", "paid fallback launched on or")
-  let paid_notices = fo_notices(db2, "s-paid-ok")
-  debug_assert(paid_notices.length() == 1 && paid_notices[0].1.contains("station.notice.runAccountChanged"), "paid fallback emitted runAccountChanged")
+  debug_assert(fo_notices(db2, "s-paid-ok").length() == 0, "its chat is told nothing")
 
   fo_seed_session(db2, "s-paid-fail", "claude", "a", 0, "NULL", "opus")
   hs_turn(eng2, db2, "s-paid-fail", "t-paid-fail", "a")
@@ -112,9 +109,8 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
     Err("openrouter failed")
   }))
   debug_assert(!fail_paid && fo_session_profile(db2, "s-paid-fail") == "a", "failed paid fallback rolled back to a")
-  debug_assert(fo_notices(db2, "s-paid-fail").length() == 0, "failed paid fallback emitted no switch notice")
 
-  // Case 5: settle_auth_recheck_failed_switch emits runAccountChanged on launch and rolls back on failure.
+  // Case 5: settle_auth_recheck_failed_switch launches, and rolls back on failure.
   fo_seed_session(db2, "s-rc-ok", "claude", "a", 0, "NULL", "opus")
   hs_turn(eng2, db2, "s-rc-ok", "t-rc-ok", "a")
   let wt_ok = SuspendedAuthTurn::{ key: "s-rc-ok", run: r2_make_run("a", "t-rc-ok", ["a"]), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 100L }
@@ -123,7 +119,7 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
     Ok(())
   }))
   debug_assert(ok_rc && fo_session_profile(db2, "s-rc-ok") == "or", "recheck failed switch launched on or")
-  debug_assert(fo_notices(db2, "s-rc-ok").length() == 1 && fo_notices(db2, "s-rc-ok")[0].1.contains("station.notice.runAccountChanged"), "recheck failed switch emitted runAccountChanged")
+  debug_assert(fo_notices(db2, "s-rc-ok").length() == 0, "its chat is told nothing")
 
   fo_seed_session(db2, "s-rc-fail", "claude", "a", 0, "NULL", "opus")
   hs_turn(eng2, db2, "s-rc-fail", "t-rc-fail", "a")
@@ -132,7 +128,6 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
     Err("openrouter failed")
   }))
   debug_assert(!fail_rc && fo_session_profile(db2, "s-rc-fail") == "a", "failed recheck switch rolled back to a")
-  debug_assert(fo_notices(db2, "s-rc-fail").length() == 0, "failed recheck switch emitted no switch notice")
 
   eng2.close()
   store2.close()
@@ -142,7 +137,7 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "auth_failover_notice: chained open failure keeps original account label in runAccountChanged" (w : World) {
+test "auth_failover_notice: an account that cannot be opened is left for the next" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("auth-chain-label")
   let cfg = "{\"profiles\":[" +
@@ -179,11 +174,6 @@ test "auth_failover_notice: chained open failure keeps original account label in
   )
   debug_assert(ok && calls == ["p2", "p3"], "chained failover switched from p2 to p3")
   debug_assert(fo_session_profile(db, "s-chain") == "p3", "session settled on p3")
-  let notices = fo_notices(db, "s-chain")
-  debug_assert(notices.length() == 1, "one switch notice emitted")
-  debug_assert(notices[0].1.contains("station.notice.runAccountChanged"), "runAccountChanged notice emitted")
-  debug_assert(notices[0].1.contains("One") && notices[0].1.contains("Three") && !notices[0].1.contains("Two"), "notice names One -> Three: " + notices[0].1)
-
   engine.close()
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

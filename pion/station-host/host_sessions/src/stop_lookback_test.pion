@@ -175,7 +175,7 @@ test "stop look back: words its agent never answered are told so, through a proc
   }
 }
 
-test "stop look back: what an agent wrote stays as it wrote it, and its chat is told after" (w : World) {
+test "stop look back: what an agent wrote stays as it wrote it, and its chat, which heard of no failure, is told nothing" (w : World) {
   station_sys::set_world(w)
   let rig = sw_rig(w, "slb-own-words", ["a"])
   rig.fails("a", SLB_TERM, None)
@@ -192,7 +192,19 @@ test "stop look back: what an agent wrote stays as it wrote it, and its chat is 
   }
   slb_must(entries() == "|message agent waiting for the build", "not edited: " + entries())
   crash_resumed_said(None, rig.db, rig.owner, "a", "t-a", 3000L)
-  slb_must(entries() == "|message agent waiting for the build|message station " + CRASH_RESUMED, "told after: " + entries())
+  slb_must(entries() == "|message agent waiting for the build", "told: " + entries())
+  rig.close()
+}
+
+test "stop look back: words posted to a platform stand, and its thread is told after that it goes on, once" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig(w, "slb-platform", ["a"])
+  slb_must(rig.db.exec("UPDATE threads SET surface='feishu:T1',channel='oc_1',thread_ts='om_1' WHERE id=1").is_ok(), "a platform's thread")
+  rig.fails("a", SLB_TERM, None)
+  let failed = rig.told("a").split(" ")[1]
+  slb_must(rig.next(2005L) == " a" && rig.told("a") == "aborted " + failed, "its words stand: " + rig.told("a"))
+  for _ in 0..<2 { crash_resumed_said(None, rig.db, rig.owner, "a", "t-a", 3000L) }
+  slb_must(rig.told("a") == "aborted " + failed + " " + CRASH_RESUMED, "told after: " + rig.told("a"))
   rig.close()
 }
 

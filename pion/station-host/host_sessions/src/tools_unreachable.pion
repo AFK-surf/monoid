@@ -273,7 +273,6 @@ fn tools_unreachable_switch(
           owner.borrow.release_slot(key)
           let from_l = profile_label_in_cfg(cfg, left)
           let to_l = profile_label_in_cfg(cfg, next_p.id)
-          post_account_switch_notice(w_opt, db, owner.data, key, from_l, to_l, now_ms)
           return Some((from_l, to_l))
         }
         None => return None
@@ -340,7 +339,7 @@ fn start_tools_resume_turn(
   let res = if on_start.is_none() && (w_opt.is_none() || s_opt.is_none()) {
     Err("no runner context")
   } else {
-    let launch = PendingFailover::{ row: srow, turn, prompt, tried, pending, thread_id, trigger_ts, unsupported_from: None, on_start }
+    let launch = PendingFailover::{ row: srow, turn, prompt, tried, pending, thread_id, trigger_ts, on_start }
     begin_failover_result(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   match res {

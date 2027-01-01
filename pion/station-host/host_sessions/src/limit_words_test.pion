@@ -50,8 +50,7 @@ test "an API key out of credits waits a moment on its own account before the cha
       at += c.1 * 1000L
     }
   }
-  let told = fo_notices(db, "s")
-  debug_assert(fo_session_profile(db, "s") == "sub" && told.length() == 1 && told[0].0.contains("sub"), "then another account, and the chat is told")
+  debug_assert(fo_session_profile(db, "s") == "sub" && fo_notices(db, "s").length() == 0, "then another account, and the chat is told nothing")
   engine.close()
   db.close()
   nce_rm(dir)

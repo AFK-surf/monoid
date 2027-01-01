@@ -1,5 +1,5 @@
 // Going afresh after repeated compactions reads config.json strictly (session_context.pion
-// `maybe_clear_cold_context_with`, member_settings.pion `config_strict`): none at all takes the default of 0 (off), one
+// `maybe_clear_cold_context`, member_settings.pion `config_strict`): none at all takes the default of 0 (off), one
 // that cannot be parsed clears nothing that turn, and one set to 8 clears at the 8th.
 
 import "base_codec"
@@ -40,35 +40,35 @@ test "compactions afresh: none takes the default of 0 (off), a config.json that 
   // no config.json at all: the default of 0 keeps the context however many compactions
   let _ = (station_jobs::sys_fs().remove_file)(dir + "/config.json")
   cac_at(db, key, 10)
-  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1000.0) is Ok(false), "none: off, not cleared")
+  cac_check(maybe_clear_cold_context(db, owner, cac_row(db, key), key, 1000.0) is Ok(false), "none: off, not cleared")
   cac_check(af_row(db, key).0 == "rs-1", "none: its runtime session kept")
 
   // an empty config.json: the default too
   cac_config(dir, "{}")
-  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1001.0) is Ok(false), "{}: off, not cleared")
+  cac_check(maybe_clear_cold_context(db, owner, cac_row(db, key), key, 1001.0) is Ok(false), "{}: off, not cleared")
   cac_check(af_row(db, key).0 == "rs-1", "{}: its runtime session kept")
 
   // config.json that is not JSON: read as nothing, never as the defaults
   cac_config(dir, "{\"afreshAfterCompactions\":8,")
-  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1002.0) is Ok(false), "corrupt: not cleared")
+  cac_check(maybe_clear_cold_context(db, owner, cac_row(db, key), key, 1002.0) is Ok(false), "corrupt: not cleared")
   cac_check(af_row(db, key).0 == "rs-1", "corrupt: its runtime session kept")
   cac_config(dir, "[]")
-  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1003.0) is Ok(false), "not an object: not cleared")
+  cac_check(maybe_clear_cold_context(db, owner, cac_row(db, key), key, 1003.0) is Ok(false), "not an object: not cleared")
   cac_check(af_row(db, key).0 == "rs-1", "not an object: its runtime session kept")
 
   // set to 8: 7 compactions keep it
   cac_config(dir, "{\"afreshAfterCompactions\":8}")
   cac_at(db, key, 7)
-  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1004.0) is Ok(false), "7 under 8: not cleared")
+  cac_check(maybe_clear_cold_context(db, owner, cac_row(db, key), key, 1004.0) is Ok(false), "7 under 8: not cleared")
   cac_check(af_row(db, key).0 == "rs-1", "7: its runtime session kept")
 
   // set to 8: the 8th clears it, read back, and what its chat waits for stands: the turn it is cleared for may not begin
   cac_at(db, key, 8)
   cac_check(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread) VALUES('t-wait','chat:c1','message',900,901,'completed','waiting',600,5)").is_ok(), "waits")
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 600000L, seconds: 600L })
-  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1005.0) is Ok(true), "8: cleared")
+  cac_check(maybe_clear_cold_context(db, owner, cac_row(db, key), key, 1005.0) is Ok(true), "8: cleared")
   cac_check(af_row(db, key) == ("", 1L), "8: cleared to read back")
   cac_check(owner.waiting.contains(key) && is_waiting_in_db(db, key) is Ok(true), "8: its wait stands")
-  cac_check(af_said(db, key).contains("station.notice.afreshCompactions"), "said why: " + af_said(db, key))
+  cac_check(af_said(db, key) == "", "its chat is told nothing: " + af_said(db, key))
   engine.close()
 }

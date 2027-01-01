@@ -107,11 +107,11 @@
   it hands over, before handover.json, or it would be taken up again. Writes done elsewhere (`kept_writes`,
   `write_receipts.pion`) are kept as begun first, ten minutes: no answer is unknown, never redone. No credential there.
 - A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
-- The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
-  through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
-  station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
-  lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
-  written straight to the store never reached people's Slack or Feishu thread.
+- The station's own words in a chat (a turn that failed or was cut off, an account chosen or spent, a stop; never what
+  came right by itself) are written through `station_says_in_tx` alone, which keeps them and says them in the platform
+  thread they are in, marked as the station's (`station_says.pion`); `station_says_test.pion` refuses a station entry
+  written any other way but those it lists with why. An entry kept for the app alone (a card's, an agent's word) is
+  never posted by default. Why: notices written straight to the store never reached people's Slack or Feishu thread.
 - A connect message is told taken (`ack`) only once kept: written here, or answered by its thread's station (except
   `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1alpha2`: see below)
   and comes again, kept once by its ts. The actor pins and marks (`connect_route_intents`) a thread's first station

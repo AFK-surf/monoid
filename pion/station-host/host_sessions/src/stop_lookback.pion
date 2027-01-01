@@ -126,7 +126,7 @@ fn stop_turns_back(db : sql_db::Db, stop : StationStop, runs : Array[String], st
 
 // One of them, whole or not at all: under way as `leave_to_next` leaves it, its words marked unread where they were, with
 // what its chat was told of its failure saying that it goes on instead. In a platform's thread those words stand as they
-// were posted, and it is told after; so it is where that notice was never kept and the turn is about its agent's own words.
+// were posted, and it is told after (`crash_resumed_said`). Where that notice was never kept, there is nothing to take back.
 fn stop_turn_back(db : sql_db::Db, key : String, turn : String, said : Int64, lettered : Int64, words : host_upkeep::Words, now : Int64) -> Result[Bool, sql_db::SqlError] {
   if session_runtime_of(db, key) == "mar" || resumable_session(db, key)?.is_none() { return Ok(false) }
   let k = base_codec::json_str(key)
@@ -146,8 +146,8 @@ fn stop_turn_back(db : sql_db::Db, key : String, turn : String, said : Int64, le
     if !crash_resumable(t, key, by_stop=true) { return Err(reject(STOP_TURN_STANDS)) }
     let tid = int_column(row, "about_thread")
     let ts = text_column(row, "about_ts")
-    let restated = told && ts != "" && !(thread_post_place(t, tid, key) is Some(p) && p.surface.contains(":")) &&
-    edit_opening_in_tx(t, tid, ts, words.tr(CRASH_RESUMED, []), Some(base_codec::json_stringify(station_ops::notice_code(CRASH_RESUMED))), now)?.is_some()
+    let restated = !told || (ts != "" && !(thread_post_place(t, tid, key) is Some(p) && p.surface.contains(":")) &&
+      edit_opening_in_tx(t, tid, ts, words.tr(CRASH_RESUMED, []), Some(base_codec::json_stringify(station_ops::notice_code(CRASH_RESUMED))), now)?.is_some())
     let _ = t.run("INSERT OR REPLACE INTO stopped_back(session,turn,restated) VALUES(?1,?2,?3)", [k, id, base_codec::json_int(if restated { 1 } else { 0 })])?
     Ok(())
   })

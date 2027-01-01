@@ -117,7 +117,7 @@ test "crash resumes: as many begin at once as may, the next as one is at work, e
     let started = bpr_launched(r.told)
     crs_must(started.length() == 7, "each once: " + started.length().to_string())
     for l in started { crs_must(l.contains(station_drivers::RESUME_AFTER_RESTART), "told that it was cut off") }
-    crs_must(r.said() == [1L, 2L, 3L, 4L, 5L, 6L, 7L], "each chat told once")
+    crs_must(r.said() == [], "their chats are told nothing")
   })
 }
 
@@ -149,7 +149,6 @@ test "crash resumes: a person's stop, an archive and a hand-over let go of one t
     jno_must_run(r.db, "UPDATE sessions SET ws='handed:W1' WHERE key='c-3'", [])
     let _ = r.tick(w, s)
     crs_must(r.owner.active.keys() == ["c-4"], "the one nobody let go of alone: " + r.owner.active.keys().join(","))
-    crs_must(r.said() == [4L], "the others told nothing")
   })
 }
 
@@ -267,7 +266,7 @@ test "crash resumes: those that come up one after another go on a few at a time 
   })
 }
 
-test "crash resumes: those whose room was held as the station started go on a few at a time too, and are told" (w : World) {
+test "crash resumes: those whose room was held as the station started go on a few at a time too" (w : World) {
   crs_run(w, "room", 6, fn(s, r) {
     let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
     for key in keys { crs_must(r.owner.rooms.start(key, true), key + " held") }
@@ -276,7 +275,7 @@ test "crash resumes: those whose room was held as the station started go on a fe
     crs_must(r.owner.active.length() == 0, "none begins while its room is held")
     for key in keys { r.let_go(w, s, key) }
     let _ = r.tick(w, s)
-    crs_must(r.owner.active.length() == CRASH_RESUMES_AT_ONCE && r.said().length() == CRASH_RESUMES_AT_ONCE, "a few at a time, each told")
+    crs_must(r.owner.active.length() == CRASH_RESUMES_AT_ONCE, "a few at a time")
   })
 }
 
@@ -306,18 +305,16 @@ test "crash resumes: one whose room was taken while it waited goes on once it is
     crs_must(stop_put_off_resume(r.owner, stopped), "a stop finds it")
     jno_must_run(r.db, "UPDATE sessions SET ws='handed:x' WHERE key=?1", [base_codec::json_str(moved)])
     jno_must_run(r.db, "UPDATE sessions SET runtime='mar' WHERE key=?1", [base_codec::json_str(mar)])
-    crs_must(r.said().length() == 5, "none held is told that it goes on")
+    crs_must(bpr_launched(r.told).length() == 5, "none held is begun")
     for key in taken { r.let_go(w, s, key) }
     for _ in 0..<3 { let _ = r.tick(w, s); r.clock.advance(CRASH_RESUME_OPENS_MS) }
     crs_must(r.owner.active.contains(free), "the one let go of goes on")
     for key in [stopped, moved, mar] { crs_must(!r.owner.active.contains(key) && !resume_put_off(r.owner, key), key + " does not go on") }
-    crs_must(r.said().length() == 6, "each that goes on told once, no other: " + r.said().length().to_string())
     crs_must(r.owner.interrupted.contains(mar) && !r.owner.interrupted.contains(moved), "one switched to a runtime that does not go on is left for a person, one moved says nothing")
     let left = match r.db.all("SELECT session FROM crash_waits WHERE session IN (?1,?2,?3)", [base_codec::json_str(free), base_codec::json_str(moved), base_codec::json_str(mar)]) { Ok(rows) => rows.length(); Err(e) => panic(e.message) }
     crs_must(left == 0, "none of them kept for the next station")
-    let mut times = 0
-    for g in bpr_launched(r.told) { if g.starts_with(free + ":") { times = times + 1 } }
-    crs_must(times == 1, "given once")
+    let given = bpr_launched(r.told)
+    crs_must(given.length() == 1 && given[0].starts_with(free + ":"), "it alone, given once: " + given.length().to_string())
   })
 }
 
@@ -429,7 +426,7 @@ test "crash resumes: a runtime that does not go on by itself is left for a perso
     crs_must(r.manual == ["c-1"], "left for a person: " + r.manual.join(","))
     end_cut_off(w, r.engine, r.db, r.owner, "c-1", "t-1")
     let _ = r.tick(w, s)
-    crs_must(r.owner.active.keys() == ["c-2"] && r.said() == [2L], "the other alone goes on, and its chat alone is told so")
+    crs_must(r.owner.active.keys() == ["c-2"], "the other alone goes on")
     let told = ma_row(r.db, "SELECT text,notice FROM entries WHERE thread=1 AND author_kind='station'")
     crs_must(text_column(told, "notice").contains("station.notice.cutOffRestart"), "told to reply: " + text_column(told, "text"))
   })

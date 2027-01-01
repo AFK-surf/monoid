@@ -165,13 +165,6 @@ fn uhf_seed_session_with_turn(db : sql_db::Db, key : String, tid : Int64, rt : S
   )
 }
 
-fn uhf_switch_notice_count(db : sql_db::Db) -> Int64 {
-  match db.first("SELECT COUNT(*) AS n FROM entries WHERE notice LIKE '%runAccountChanged%'", []) {
-    Ok(Some(r)) => int_column(r, "n")
-    _ => -1L
-  }
-}
-
 fn uhf_session_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
   match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -261,7 +254,6 @@ test "unreachable borrowed host: preturn stays put without switch loop and prese
       debug_assert(rt_out == "agy" && prof_out == "p1", "expected to stay on p1, got " + prof_out)
     }
     debug_assert(text_column(uhf_session_row(db, "s1"), "profile") == "p1", "db profile stayed p1")
-    debug_assert(uhf_switch_notice_count(db) == 0L, "zero switch notices emitted")
 
     // Exact production preturn_prepare_turn loop: slotClaim short-circuits with fallback while host is down.
     // Pass 1 claims the slot; Pass 2 must keep p1 and slot_ready so preturn advances instead of looping.
@@ -276,7 +268,6 @@ test "unreachable borrowed host: preturn stays put without switch loop and prese
     let row2 = uhf_session_row(db, "s1")
     debug_assert(preturn_prepare_turn(Some(w), db, owner, row2, "s1", "agy", "p1", false, now, preloaded=Some((cfg, Some("ws1")))), "pass 2 advances using kept slot_ready")
     debug_assert(text_column(uhf_session_row(db, "s1"), "profile") == "p1", "profile still p1 after preturn")
-    debug_assert(uhf_switch_notice_count(db) == 0L, "still zero switch notices after preturn")
 
     share.stop()
     plane.input.close()
@@ -328,11 +319,9 @@ test "unreachable borrowed host: failover moves once to reachable profile and re
     let row1 = uhf_session_row(db, "s1")
     let (rt1, prof1) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_with_local, Some("ws1"), now, row1, "s1", "agy", "p1", false)
     debug_assert(rt1 == "agy" && prof1 == "local-ok", "expected failover to local-ok, got " + prof1)
-    debug_assert(uhf_switch_notice_count(db) == 1L, "one switch notice after moving to local-ok")
     let row1b = uhf_session_row(db, "s1")
     let (_, prof1b) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_with_local, Some("ws1"), now, row1b, "s1", "agy", "local-ok", false)
     debug_assert(prof1b == "local-ok", "stays on local-ok")
-    debug_assert(uhf_switch_notice_count(db) == 1L, "no second switch notice")
 
     // 2. Return-to-pool from billed API key must skip unreachable borrowed subscriptions,
     //    but still returns once a reachable subscription is available.
@@ -340,7 +329,6 @@ test "unreachable borrowed host: failover moves once to reachable profile and re
     let row2 = uhf_session_row(db, "s2")
     let (_, prof2) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_api_only, Some("ws1"), now, row2, "s2", "claude", "api-ok", false)
     debug_assert(prof2 == "api-ok", "must not return from api-ok to unreachable borrowed profile, got " + prof2)
-    debug_assert(uhf_switch_notice_count(db) == 1L, "no switch notice for api-ok")
 
     let cfg_api_and_local = base_codec::json_obj([
       ("language", base_codec::json_str("en")),
@@ -357,7 +345,6 @@ test "unreachable borrowed host: failover moves once to reachable profile and re
     let row2b = uhf_session_row(db, "s2")
     let (_, prof2b) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_api_and_local, Some("ws1"), now, row2b, "s2", "claude", "api-ok", false)
     debug_assert(prof2b == "local-claude", "returns to reachable subscription local-claude, got " + prof2b)
-    debug_assert(uhf_switch_notice_count(db) == 2L, "one switch notice for returning to local-claude")
 
     share.stop()
     plane.input.close()

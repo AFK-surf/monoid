@@ -11,7 +11,8 @@
 //   quotes: the words the station quotes after its own (`restAt`) are an agent's, shown apart
 //   mark: what comes before its words (a relay's ↗)
 //   passing: true, of a wait in a queue: nothing is left to say of it once that is over
-//   hidden: true, and nothing beside it: no chat shows it (nobody needs it, and only a station from before writes it)
+//   hidden: true, and nothing beside it: no chat shows it (nobody needs it: a station from before writes it, this one at most for a
+//     platform's thread, where words that a turn failed stand as they were posted)
 // A key it does not name is said as it is (a failure one reportable).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

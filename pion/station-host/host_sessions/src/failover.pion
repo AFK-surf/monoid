@@ -726,7 +726,6 @@ fn maybe_failover_before_turn_with_config(
     match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
       Some(back_id) => {
         owner.claim_profile(key, back_id)
-        post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), rt, back_id, profile_label_in_cfg(cfg, back_id), now_ms)
         return (rt, back_id)
       }
       None => ()
@@ -896,13 +895,12 @@ fn switch_unsupported_with(
 ) -> Bool {
   match switch_unsupported_target(w_opt, db, owner, key, run.profile, run.tried, now_ms) {
     None => false
-    Some((from_label, _next_label, next)) => {
+    Some((_, _, next)) => {
       let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms) {
         Some(pair) => pair
         None => return false
       }
-      let launch = failover_launch(updated, run, run.tried, on_start)
-      begin_failover(w_opt, group_opt, engine, db, owner, key, PendingFailover::{ ..launch, unsupported_from: Some(from_label) }, now_ms)
+      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, run.tried, on_start), now_ms)
     }
   }
 }
@@ -1007,11 +1005,10 @@ fn spend_profile_commit(
         Some((updated, afresh_note)) => {
           let to_label = profile_label_in_cfg(cfg, next.id)
           if paid_fallback && station_drivers::billed_per_use(next) { cloud_notify_billed_fallback_for(w, db, cfg, owner, key, ws, runtime, failed_profile, runtime, next, now_ms) }
-          post_account_switch_notice(w, db, owner.data, key, from_label, to_label, now_ms)
           let next_status = ProfileStatusSnapshot::load_one(db, next.id)
           let next_acc = next_status.resolve_account_key(next)
           let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc)
-          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms + 1L, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
+          let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, model), now_ms, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
           return (Switched(from_label, to_label, runtime, next.id), Some((updated, afresh_note)))
         }
         None => return (Exhausted, None)

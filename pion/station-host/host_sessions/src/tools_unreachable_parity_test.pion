@@ -197,6 +197,7 @@ test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profil
   let launches : Array[(String, String, String)] = []
   let t1_end = fb66_misses_thrice(engine, db, owner, "s1", "t1", 10000L, 10000L, launches)
   debug_assert(fb66_session_rt_prof(db, "s1") == ("agy", "ag2"), "same-runtime ag2 tried before claude")
+  debug_assert(fb66_station_texts(db, "s1").length() == 0, "its chat is told nothing of another account of its runtime")
   let t_ag2 = launches[launches.length() - 1].2
   let _ = fb66_misses_thrice(engine, db, owner, "s1", t_ag2, 20000L, t1_end + 1000L, launches)
   debug_assert(fb66_session_rt_prof(db, "s1") == ("claude", "cc"), "both agy profiles missed -> claude/cc")

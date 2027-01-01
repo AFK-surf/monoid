@@ -157,7 +157,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
     Err(e) => panic(e)
   }
 
-  // 2) When cx-inc hits rate_limit, spend switches to cx-over (beating API key) and posts switch notice STRICTLY BEFORE overage notice.
+  // 2) When cx-inc hits rate_limit, spend switches to cx-over (beating API key), which its chat is not told, and posts the overage notice.
   now += 5000L
   let inc_100 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":100,\"resetsAt\":" + resets_at.to_string() + ",\"minutes\":10080}],\"checkedAt\":" + now.to_string() + "}"
   fo_set_status(db1, "cx-inc", ok_chk, inc_100)
@@ -166,9 +166,8 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
     _ => panic("expected Switched to cx-over")
   }
   let notices1 = fo_notices(db1, "s-over")
-  debug_assert(notices1.length() == 2, "expected 2 notices (switch + overage), got " + notices1.length().to_string())
-  debug_assert(notices1[0].1.contains("station.notice.runAccountChanged"), "first notice is runAccountChanged: " + notices1[0].1)
-  debug_assert(notices1[1].1.contains("station.notice.overageCredits") && notices1[1].1.contains("60,822.81"), "second notice is overageCredits with 60,822.81: " + notices1[1].1)
+  debug_assert(notices1.length() == 1, "expected the overage notice alone, got " + notices1.length().to_string())
+  debug_assert(notices1[0].1.contains("station.notice.overageCredits") && notices1[0].1.contains("60,822.81"), "it is overageCredits with 60,822.81: " + notices1[0].1)
 
   // 3) Restart (new TurnOwner over same SQLite DB): calling maybe_post_overage_notice again does NOT duplicate!
   store1.close()
@@ -178,7 +177,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   now += 5000L
   let h_over = candidate_health_at(db2, "cx-over", Some(owner2), now)
   debug_assert(!maybe_post_overage_notice(None, db2, owner2, "s-over", "cx-over", "over@example.com", h_over.quota, now), "deduped across restart")
-  debug_assert(fo_notices(db2, "s-over").length() == 2, "still 2 notices after restart")
+  debug_assert(fo_notices(db2, "s-over").length() == 1, "still 1 notice after restart")
 
   // 4) If cx-over itself fails with rate_limit, newer 100%+credits quota refresh does NOT clear spent; reset_allowance DOES!
   let _ = spend_profile_plan(None, db2, owner2, "s-over", "cx-over", "usage limit reached", now)
@@ -202,8 +201,8 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   owner2.active.set("s-over", Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cx-over", prompt: "", steerable: false, input: dummy_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "t5", thread_id: 1L, trigger_ts: "", opening: false, direct_ack: 0, compact: false})
   on_quota_updated_at(None, db2, owner2, "cx-over", now)
   let notices2 = fo_notices(db2, "s-over")
-  debug_assert(notices2.length() == 4, "re-posted overage notice after reset + mid-turn cross, got " + notices2.length().to_string())
-  debug_assert(notices2[3].1.contains("59,100.5"), "fresh overage notice has 59,100.5: " + notices2[3].1)
+  debug_assert(notices2.length() == 2, "re-posted overage notice after reset + mid-turn cross, got " + notices2.length().to_string())
+  debug_assert(notices2[1].1.contains("59,100.5"), "fresh overage notice has 59,100.5: " + notices2[1].1)
 
   store2.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

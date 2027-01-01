@@ -156,7 +156,7 @@ test "nothing begins in a chat whose turn asked for a new conversation till that
     co_put(db, "ALTER TABLE turns RENAME COLUMN away TO detail", [])
     cac_check(aa_woken(db, owner) != "resume: " + GO_ON_AS_ASKED, "nothing to go on with in the old one")
     cac_check(co_starts(db, owner) == "anew" && af_row(db, CO_KEY) == ("", 1L), "a new conversation, to read this one back in: " + af_row(db, CO_KEY).0)
-    cac_check(af_said(db, CO_KEY).contains("station.notice.afreshCompactions"), "its chat told why: " + af_said(db, CO_KEY))
+    cac_check(!af_said(db, CO_KEY).contains("station.notice.afresh"), "its chat is told nothing: " + af_said(db, CO_KEY))
     // (its turn is not written then, as it could not begin: asked once more)
     for _ in 0..<2 {
       cac_check(co_starts(db, owner) == "as it is" && af_row(db, CO_KEY) == ("", 1L), "once")
