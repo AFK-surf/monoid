@@ -1231,17 +1231,17 @@ test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge 
   let q_done = proto::json_text(build_query(proto::obj([("focus", proto::js("all")), ("fStates", proto::Json::Arr([proto::js("done")]))]), "", BASE_WEEK))
   ck(q_done.contains("\"states\":[\"done\",\"watching\"]"), "fStates=done expands to done+watching: " + q_done)
 
-  // P2-2: mineLocked does not overwrite user mineOnly; lock clears waitSub; unlock restores mineOnly=false
+  // P2-2: mineLocked does not overwrite user mineOnly or clear waitSub; unlock keeps mineOnly=false
   let hh_lk = h()
   let st_u = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(false))])
   ck(hh_lk.call(proto::OP_UI_DATA, proto::obj([("state", st_u), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t]))])).is_done(), "lock on")
   let p_on = proto::json_text(hh_lk.ui_patches[hh_lk.ui_patches.length() - 1])
-  ck(p_on.contains("\"mineLocked\":true") && p_on.contains("\"waitSub\":\"\"") && !p_on.contains("\"mineOnly\":true"), "lock clears waitSub without setting mineOnly: " + p_on)
-  let st_lk = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])
+  ck(p_on.contains("\"mineLocked\":true") && !p_on.contains("\"waitSub\"") && !p_on.contains("\"mineOnly\":true"), "lock preserves waitSub without setting mineOnly: " + p_on)
+  let st_lk = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])
   ck(hh_lk.call(proto::OP_UI_DATA, proto::obj([("state", st_lk), ("policy", proto::obj([("mineOnly", proto::Json::Bool(false))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t]))])).is_done(), "lock off")
   let p_off = proto::json_text(hh_lk.ui_patches[hh_lk.ui_patches.length() - 1])
   let t_off = proto::json_text(hh_lk.ui_trees[hh_lk.ui_trees.length() - 1])
-  ck(p_off.contains("\"mineLocked\":false") && !p_off.contains("\"mineOnly\":true") && t_off.contains("lin_card_wu") && t_off.contains("wu_card_lin"), "unlock restores full list: " + p_off + " / " + t_off)
+  ck(p_off.contains("\"mineLocked\":false") && !p_off.contains("\"waitSub\"") && !p_off.contains("\"mineOnly\":true") && t_off.contains("lin_card_wu") && !t_off.contains("wu_card_lin"), "unlock preserves waitSub and keeps mineOnly=false: " + p_off + " / " + t_off)
 
   // R3: cross-page parallel topic in focus="all" omits bogus "0/10" badge while preserving count and alert
   let d100 : Array[proto::Json] = []
@@ -1265,19 +1265,19 @@ test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge 
   }
   ck(saw_hot, "missing cross-page hot column")
 
-  // R3: runtime policy.mineOnly flip clears cursor, sliceOffset, and (on lock) waitSub in ui_patch
+  // R4: runtime policy.mineOnly flip clears cursor/sliceOffset while preserving waitSub
   // Note: plugin_proto forbids ui_query inside OP_UI_DATA (effect_policy.pion:858), so on_data emits ui_patch only.
   let hh_flip = h()
   let st_f0 = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(false)), ("cursor", proto::js("c1:x:1:40")), ("sliceOffset", proto::ji(40L))])
   ck(hh_flip.call(proto::OP_UI_DATA, proto::obj([("state", st_f0), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "runtime lock on")
   let pf_on = proto::json_text(hh_flip.ui_patches[hh_flip.ui_patches.length() - 1])
-  ck(pf_on.contains("\"mineLocked\":true") && pf_on.contains("\"waitSub\":\"\"") && pf_on.contains("\"cursor\":\"\"") && pf_on.contains("\"sliceOffset\":0") && hh_flip.ui_queries.length() == 0, "lock flip clears paging and waitSub without OP_UI_DATA ui_query: " + pf_on)
-  let st_f1 = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true)), ("cursor", proto::js("c1:y:1:40")), ("sliceOffset", proto::ji(40L))])
+  ck(pf_on.contains("\"mineLocked\":true") && !pf_on.contains("\"waitSub\"") && pf_on.contains("\"cursor\":\"\"") && pf_on.contains("\"sliceOffset\":0") && hh_flip.ui_queries.length() == 0, "lock flip clears paging and preserves waitSub without OP_UI_DATA ui_query: " + pf_on)
+  let st_f1 = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true)), ("cursor", proto::js("c1:y:1:40")), ("sliceOffset", proto::ji(40L))])
   ck(hh_flip.call(proto::OP_UI_DATA, proto::obj([("state", st_f1), ("policy", proto::obj([("mineOnly", proto::Json::Bool(false))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "runtime lock off")
   let pf_off = proto::json_text(hh_flip.ui_patches[hh_flip.ui_patches.length() - 1])
-  ck(pf_off.contains("\"mineLocked\":false") && pf_off.contains("\"cursor\":\"\"") && pf_off.contains("\"sliceOffset\":0") && hh_flip.ui_queries.length() == 0, "unlock flip clears paging without OP_UI_DATA ui_query: " + pf_off)
+  ck(pf_off.contains("\"mineLocked\":false") && !pf_off.contains("\"waitSub\"") && pf_off.contains("\"cursor\":\"\"") && pf_off.contains("\"sliceOffset\":0") && hh_flip.ui_queries.length() == 0, "unlock flip clears paging and preserves waitSub without OP_UI_DATA ui_query: " + pf_off)
 
-  // R2: mineLocked=true stays orthogonal to decider filtering/pushdown/sub-filter buttons
+  // R4: mineLocked=true stays orthogonal to decider filtering/pushdown and build_query never encodes policy mineLocked as scope:mine
   let c_m_dm_t = proto::obj([("k", proto::js("mine_dm_me")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(true))])
   let c_m_dm_f = proto::obj([("k", proto::js("mine_dm_wu")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(false))])
   let hh_ml = h()
@@ -1285,7 +1285,7 @@ test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge 
   let st_ml = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("mineLocked", proto::Json::Bool(true)), ("waitSub", proto::js(""))])
   ck(hh_ml.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("wsub_mine")), ("state", st_ml)])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "mineLocked wsub_mine")
   let q_ml_m = proto::json_text(hh_ml.ui_queries[hh_ml.ui_queries.length() - 1])
-  ck(q_ml_m.contains("\"scope\":\"mine\"") && q_ml_m.contains("\"needsHuman\":true") && q_ml_m.contains("\"decider\":\"me\""), "mineLocked wsub_mine pushes decider=me: " + q_ml_m)
+  ck(q_ml_m.contains("\"scope\":\"all\"") && q_ml_m.contains("\"needsHuman\":true") && q_ml_m.contains("\"decider\":\"me\""), "mineLocked wsub_mine keeps scope=all and pushes decider=me: " + q_ml_m)
   let t_ml_m = proto::json_text(render_tree(proto::obj([
     ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("mineLocked", proto::Json::Bool(true)), ("waitSub", proto::js("mine"))])),
     ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])),
@@ -1294,11 +1294,39 @@ test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge 
   ck(t_ml_m.contains("mine_dm_me") && !t_ml_m.contains("mine_dm_wu") && t_ml_m.contains("wsub_others"), "mineLocked wsub_mine keeps only dm=true: " + t_ml_m)
   ck(hh_ml.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("wsub_others")), ("state", st_ml)])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "mineLocked wsub_others")
   let q_ml_o = proto::json_text(hh_ml.ui_queries[hh_ml.ui_queries.length() - 1])
-  ck(q_ml_o.contains("\"scope\":\"mine\"") && q_ml_o.contains("\"needsHuman\":true") && q_ml_o.contains("\"decider\":\"others\""), "mineLocked wsub_others pushes decider=others: " + q_ml_o)
+  ck(q_ml_o.contains("\"scope\":\"all\"") && q_ml_o.contains("\"needsHuman\":true") && q_ml_o.contains("\"decider\":\"others\""), "mineLocked wsub_others keeps scope=all and pushes decider=others: " + q_ml_o)
   let t_ml_o = proto::json_text(render_tree(proto::obj([
     ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("mineLocked", proto::Json::Bool(true)), ("waitSub", proto::js("others"))])),
     ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])),
     ("chats", proto::Json::Arr([c_m_dm_t, c_m_dm_f])),
   ])))
   ck(t_ml_o.contains("mine_dm_wu") && !t_ml_o.contains("mine_dm_me"), "mineLocked wsub_others keeps only dm=false: " + t_ml_o)
+
+  // R4 (Astra R3): (1) 3 chats Lin->Wu, Lin->Lin, Wu->Lin: waitSub=others survives lock->unlock with scope=all (no sticky scope:mine)
+  let c_lin_wu = proto::obj([("k", proto::js("lin_wu")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(false))])
+  let c_lin_lin = proto::obj([("k", proto::js("lin_lin")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(true))])
+  let c_wu_lin = proto::obj([("k", proto::js("wu_lin")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(false)), ("dm", proto::Json::Bool(true))])
+  let hh_r4 = h()
+  let st_r4_a = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(false))])
+  ck(hh_r4.call(proto::OP_UI_DATA, proto::obj([("state", st_r4_a), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("chats", proto::Json::Arr([c_lin_wu, c_lin_lin]))])).is_done(), "r4 lock")
+  let p_r4_l = proto::json_text(hh_r4.ui_patches[hh_r4.ui_patches.length() - 1])
+  ck(p_r4_l.contains("\"mineLocked\":true") && !p_r4_l.contains("\"waitSub\""), "r4 lock keeps waitSub=others: " + p_r4_l)
+  let q_r4_l = proto::json_text(build_query(proto::obj([("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))]), "", BASE_WEEK))
+  ck(q_r4_l.contains("\"scope\":\"all\"") && q_r4_l.contains("\"decider\":\"others\""), "r4 locked query stays scope=all decider=others: " + q_r4_l)
+  let st_r4_b = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])
+  ck(hh_r4.call(proto::OP_UI_DATA, proto::obj([("state", st_r4_b), ("policy", proto::obj([("mineOnly", proto::Json::Bool(false))])), ("chats", proto::Json::Arr([c_lin_wu, c_lin_lin, c_wu_lin]))])).is_done(), "r4 unlock")
+  let p_r4_u = proto::json_text(hh_r4.ui_patches[hh_r4.ui_patches.length() - 1])
+  let t_r4_u = proto::json_text(hh_r4.ui_trees[hh_r4.ui_trees.length() - 1])
+  ck(p_r4_u.contains("\"mineLocked\":false") && !p_r4_u.contains("\"waitSub\"") && t_r4_u.contains("lin_wu") && !t_r4_u.contains("lin_lin") && !t_r4_u.contains("wu_lin"), "r4 unlock matches waitSub=others: " + p_r4_u)
+
+  // R4 (Astra R3): (2) language-switch OP_UI_INIT without policy must keep mineLocked=true and waitSub=mine across next OP_UI_DATA
+  let hh_lang = h()
+  let st_lang = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("mine")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])
+  ck(hh_lang.call(proto::OP_UI_INIT, proto::obj([("state", st_lang), ("locale", proto::js("en"))])).is_done(), "lang switch init without policy")
+  let p_lang_i = proto::json_text(hh_lang.ui_patches[hh_lang.ui_patches.length() - 1])
+  let q_lang_i = proto::json_text(hh_lang.ui_queries[hh_lang.ui_queries.length() - 1])
+  ck(!p_lang_i.contains("\"mineLocked\":false") && !p_lang_i.contains("\"waitSub\"") && q_lang_i.contains("\"decider\":\"me\"") && q_lang_i.contains("\"scope\":\"all\""), "init without policy preserves mineLocked and waitSub=mine: " + p_lang_i + " / " + q_lang_i)
+  ck(hh_lang.call(proto::OP_UI_DATA, proto::obj([("state", proto::obj([("locale", proto::js("en")), ("focus", proto::js("waiting")), ("waitSub", proto::js("mine")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true))])), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("chats", proto::Json::Arr([c_lin_wu, c_lin_lin]))])).is_done(), "data after lang switch")
+  let t_lang_d = proto::json_text(hh_lang.ui_trees[hh_lang.ui_trees.length() - 1])
+  ck(t_lang_d.contains("lin_lin") && !t_lang_d.contains("lin_wu") && hh_lang.ui_patches.length() == 1, "data after lang switch keeps waitSub=mine with zero extra patch: " + t_lang_d)
 }

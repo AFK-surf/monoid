@@ -51,12 +51,12 @@ fn clp_sort_strings(xs : Array[String]) -> Array[String] {
   out
 }
 
-fn clp2_query_fingerprint(q : Clp2Query) -> String {
+fn clp2_query_fingerprint(q : Clp2Query, mine_only_policy : Bool) -> String {
   let sorted_tags = clp_sort_strings(q.tags)
   let sorted_people = clp_sort_strings(q.people)
   let sorted_states = clp_sort_strings(q.states)
   let sorted_stations = clp_sort_strings(q.stations)
-  let canon = q.q_scope + (if q.mine { "|mi=1" } else { "" }) + "|" + sorted_tags.join(",") + "|" + (if q.tag_all { "all" } else { "any" }) +
+  let canon = q.q_scope + (if q.mine { "|mi=1" } else { "" }) + (if mine_only_policy { "|mp=1" } else { "" }) + "|" + sorted_tags.join(",") + "|" + (if q.tag_all { "all" } else { "any" }) +
   "|" + (if q.unread { "1" } else { "0" }) + (if q.needs_human { "|nh=1" } else { "" }) +
   (if q.active_only { "|ao=1" } else { "" }) +
   (if q.decider.length() > 0 { "|dc=" + q.decider } else { "" }) +
@@ -356,7 +356,8 @@ fn ClientCore::evaluate_chat_list_plugin_v2(
       message: msg,
     }))
   }
-  let qfp = clp2_query_fingerprint(q)
+  let mine_only_policy = self.membership.chats_mine_only(ws)
+  let qfp = clp2_query_fingerprint(q, mine_only_policy)
   let snap_ver = opened_chat_gen(self.db)
   let (start_offset, cursor_reset) = clp2_resolve_cursor(q.cursor, qfp, snap_ver)
   let reset_opt : Option[Bool] = if cursor_reset { Some(true) } else { None }
@@ -366,7 +367,6 @@ fn ClientCore::evaluate_chat_list_plugin_v2(
   let include_people = topic.param_bool("includePeople").unwrap_or(false)
   let include_folders = topic.param_bool("includeFolders").unwrap_or(false)
   let max_bytes = clp_max_bytes(topic)
-  let mine_only_policy = self.membership.chats_mine_only(ws)
   let mine_forced = mine_only_policy || q.q_scope == "mine" || q.mine
   let can_write = !self.membership.is_revoked(ws) && !self.membership.is_unauthenticated()
   let policy = core_bus::TypedClpPolicy::{ mineOnly: mine_only_policy, canWrite: can_write }

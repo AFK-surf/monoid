@@ -1508,8 +1508,7 @@ fn push_arr_q(fs : Array[(String, proto::Json)], st : proto::Json, key : String,
 }
 
 fn build_query(state : proto::Json, cursor : String, now_ms : Int64) -> proto::Json {
-  let locked = jb(state, FILTER_MINE_LOCKED)
-  let mine = locked || jb(state, FILTER_MINE)
+  let mine = jb(state, FILTER_MINE)
   let archived = jb(state, FILTER_ARCHIVED)
   let focus = focus_of(state)
   let qs = sort_by_of(state)
@@ -1628,8 +1627,11 @@ fn set_focus_ev(fx : sdk::Effects, st : proto::Json, nf : String, now_ms : Int64
 fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
   let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
   let locale = if is_zh_of(proto::jstr_or(ctx.request, "locale", proto::jstr_or(state, LOCALE, "en"))) { "zh" } else { "en" }
-  let policy = proto::jget(ctx.request, "policy").unwrap_or(proto::Json::Null)
-  let locked = jb(policy, "mineOnly")
+  let policy_opt = proto::jget(ctx.request, "policy")
+  let has_policy = match policy_opt { Some(proto::Json::Obj(_)) => true; _ => false }
+  let policy = policy_opt.unwrap_or(proto::Json::Null)
+  let prev_lk = jb(state, FILTER_MINE_LOCKED)
+  let locked = if has_policy { jb(policy, "mineOnly") } else { prev_lk }
   let m = mode_of(state)
   let f = focus_of(state)
   let now_ms = proto::jint_or(ctx.request, "nowMs", 0L)
@@ -1639,12 +1641,8 @@ fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
     (GROUP_BY, proto::js(group_by_of(state))), (SORT_BY, proto::js(sort_by_of(state))),
     (FOCUS, proto::js(f)), (LOCALE, proto::js(locale)),
   ]
-  let prev_lk = jb(state, FILTER_MINE_LOCKED)
-  if locked {
-    patch_fs.push((FILTER_MINE_LOCKED, proto::Json::Bool(true)))
-    if !prev_lk { patch_fs.push((WAIT_SUB, proto::js(""))) }
-  } else if prev_lk {
-    patch_fs.push((FILTER_MINE_LOCKED, proto::Json::Bool(false)))
+  if has_policy && locked != prev_lk {
+    patch_fs.push((FILTER_MINE_LOCKED, proto::Json::Bool(locked)))
   }
   fx.ui_patch(proto::Json::Obj(patch_fs))
   let cur_cursor = proto::jstr_or(state, CURSOR, "")
@@ -1670,10 +1668,11 @@ fn patch_add(sb : StringBuilder, n : Array[Int], s : String) -> Unit {
 fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
   let fx = sdk::effects()
-  let policy = proto::jget(req, "policy").unwrap_or(proto::Json::Null)
-  let locked = jb(policy, "mineOnly")
+  let policy_opt = proto::jget(req, "policy")
+  let has_policy = match policy_opt { Some(proto::Json::Obj(_)) => true; _ => false }
   let state = proto::jget(req, "state").unwrap_or(proto::Json::Null)
   let prev_locked = jb(state, FILTER_MINE_LOCKED)
+  let locked = if has_policy { jb(policy_opt.unwrap_or(proto::Json::Null), "mineOnly") } else { prev_locked }
   let was_reset = jb(proto::jget(req, "page").unwrap_or(proto::Json::Null), "reset")
   let patch_sb = StringBuilder::new()
   patch_sb.write_byte(123 as Byte)
@@ -1682,7 +1681,7 @@ fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   let clr_cur = (was_reset || locked != prev_locked) && proto::jstr_or(state, CURSOR, "").length() > 0
   let clr_off = (was_reset || locked != prev_locked) && proto::jint_or(state, SLICE_OFFSET, 0L) != 0L
   if locked != prev_locked {
-    patch_add(patch_sb, patch_n, if locked { "\"mineLocked\":true,\"waitSub\":\"\"" } else { "\"mineLocked\":false" })
+    patch_add(patch_sb, patch_n, if locked { "\"mineLocked\":true" } else { "\"mineLocked\":false" })
   }
   if clr_cur { patch_add(patch_sb, patch_n, "\"cursor\":\"\"") }
   if clr_off { patch_add(patch_sb, patch_n, "\"sliceOffset\":0") }

@@ -313,3 +313,32 @@ test "astra: P2-7 head_entry budget probe computes exact dm bytes with 0-byte dr
     c.stop()
   }
 }
+
+test "astra: R4 mine_only_policy flip invalidates old cursor and returns page.reset=true" {
+  let rt = effect::Runtime::new()
+  let (c, st) = astra_setup_core(rt, "astra-r4-mp")
+  let base = 1790000000000L
+  for i in 1..=5 {
+    astra_seed_need(c, st, "mp_m" + i.to_string(), base + i.to_int64(), base + 100L + i.to_int64(), 1, "")
+    astra_seed_need(c, st, "mp_o" + i.to_string(), base + 10L + i.to_int64(), base + 200L + i.to_int64(), 0, "")
+  }
+  r12_flush(c.db)
+  let p1 = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"limit\":2}")
+  let cur_un = match p1.page.cursor {
+    Some(cur) if cur.length() > 0 => cur
+    _ => panic("expected cursor from first unlocked page")
+  }
+  // Flip mine_only_policy false -> true with old cursor
+  let _ = c.membership.note_ui_config(LW_WS, base_codec::json_obj([("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(true))]))]))
+  let p_lk = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"limit\":2,\"cursor\":\"" + cur_un + "\"}")
+  r9t_must(p_lk.page.reset == Some(true) && p_lk.policy.mineOnly && p_lk.page.total == 5, "lock flip must reset cursor and return 5 mine rows")
+  let cur_lk = match p_lk.page.cursor {
+    Some(cur) if cur.length() > 0 => cur
+    _ => panic("expected cursor from locked page")
+  }
+  // Flip mine_only_policy true -> false with locked cursor
+  let _ = c.membership.note_ui_config(LW_WS, base_codec::json_obj([("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(false))]))]))
+  let p_ul = r18_clp_view(c, "{\"scope\":\"all\",\"needsHuman\":true,\"limit\":2,\"cursor\":\"" + cur_lk + "\"}")
+  r9t_must(p_ul.page.reset == Some(true) && !p_ul.policy.mineOnly && p_ul.page.total == 10, "unlock flip must reset cursor and return all 10 rows")
+  c.stop()
+}
