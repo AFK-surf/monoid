@@ -300,6 +300,29 @@ test "reuse_chat_msgs preserves unchanged message pointers across fresh decodes 
   rtch_must(physical_equal(reused2.messages.items[1], snap.messages.items[0]), "shifted index 1 reused")
   rtch_must(physical_equal(reused2.messages.items[2], snap.messages.items[1]), "shifted index 2 reused")
   rtch_must(!physical_equal(reused2.messages.items[0], snap.messages.items[0]), "prepended msg distinct")
+  // Sliding window (shift == 0: drop oldest, append newest): unchanged middle messages must reuse pointers via ts map.
+  let fresh_win = [
+    core_bus::TypedChatMessage::{ ..fms[1] },
+    core_bus::TypedChatMessage::{ ..fms[2] },
+    core_bus::TypedChatMessage::{ ..fms[0], seq: 9L, ts: "1797000099.0", text: "newest tail" },
+  ]
+  let slid = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of(fresh_win) }
+  let reused3 = reuse_chat_msgs(Some(snap), slid)
+  rtch_must(physical_equal(reused3.messages.items[0], snap.messages.items[1]), "sliding window index 0 reused")
+  rtch_must(physical_equal(reused3.messages.items[1], snap.messages.items[2]), "sliding window index 1 reused")
+  rtch_must(!physical_equal(reused3.messages.items[2], snap.messages.items[2]), "sliding window tail distinct")
+  // Middle insert after decoding fresh copy: tail after insert must still reuse pointers.
+  let mid_msg = core_bus::TypedChatMessage::{ ..fms[0], seq: 15L, ts: "1797000015.0", text: "mid" }
+  let mid_view = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of([
+    core_bus::TypedChatMessage::{ ..fms[0] },
+    mid_msg,
+    core_bus::TypedChatMessage::{ ..fms[1] },
+    core_bus::TypedChatMessage::{ ..fms[2] },
+  ]) }
+  let reused4 = reuse_chat_msgs(Some(snap), mid_view)
+  rtch_must(physical_equal(reused4.messages.items[0], snap.messages.items[0]), "mid insert prefix reused")
+  rtch_must(physical_equal(reused4.messages.items[2], snap.messages.items[1]), "mid insert suffix 1 reused")
+  rtch_must(physical_equal(reused4.messages.items[3], snap.messages.items[2]), "mid insert suffix 2 reused")
   core_bus::disable()
 }
 

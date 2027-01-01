@@ -279,3 +279,12 @@ pub fn typed_lock_valid(v : TypedLockView) -> Bool {
   }
   true
 }
+
+/// Encode single `TypedLockView` list items matching `view_text(TypedView::Lock(_))`.
+pub fn lock_station_to_json(s : TypedLockStation) -> String { strip_null_fields(json::to_string(s)) }
+pub fn lock_person_to_json(p : TypedLockPerson) -> String { strip_null_fields(json::to_string(p)) }
+pub fn lock_group_to_json(g : TypedLockGroup) -> String { strip_null_fields(json::to_string(g)) }
+pub fn lock_device_to_json(d : TypedLockDevice) -> String { strip_null_fields(json::to_string(d)) }
+pub fn lock_waiting_person_to_json(w : TypedLockWaitingPerson) -> String { strip_null_fields(json::to_string(w)) }
+pub fn lock_pending_to_json(p : TypedLockPending) -> String { strip_null_fields(json::to_string(p)) }
+pub fn lock_own_device_to_json(d : TypedLockOwnDevice) -> String { strip_null_fields(json::to_string(d)) }

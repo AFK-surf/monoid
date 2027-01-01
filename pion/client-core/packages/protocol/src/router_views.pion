@@ -333,14 +333,167 @@ fn rv_composer_as_json_from(
   }
 }
 
+fn rv_history_as_json_from(
+  pv : core_bus::TypedHistoryView,
+  pj : base_codec::Json,
+  nv : core_bus::TypedHistoryView,
+) -> base_codec::Json {
+  if physical_equal(pv, nv) { return pj }
+  let fresh = fn() { view_as_json(core_bus::TypedView::History(nv)) }
+  guard pj is base_codec::Json::Obj(pf) else { return fresh() }
+  let ii = obj_find_key(pf, "items")
+  guard ii >= 0 else { return fresh() }
+  guard rv_rows_from(pf[ii].1, pv.items, nv.items, fn(it) { it.key }, core_bus::history_item_to_json) is Some(items_j) else {
+    return fresh()
+  }
+  if core_bus::typed_history_same(core_bus::TypedHistoryView::{ ..nv, items: pv.items }, pv) {
+    let out = pf.copy()
+    out[ii] = ("items", items_j)
+    return base_codec::Json::Obj(out)
+  }
+  let slim = core_bus::TypedHistoryView::{ ..nv, items: core_bus::Rows::of([]) }
+  guard view_as_json(core_bus::TypedView::History(slim)) is base_codec::Json::Obj(sf) else { return fresh() }
+  let out = sf.copy()
+  if rv_set(out, "items", items_j) { base_codec::Json::Obj(out) } else { fresh() }
+}
+
+fn rv_lock_person_from(
+  o : core_bus::TypedLockPerson,
+  oj : base_codec::Json,
+  n : core_bus::TypedLockPerson,
+) -> Option[base_codec::Json] {
+  if o.groups == n.groups || !(o == core_bus::TypedLockPerson::{ ..n, groups: o.groups }) { return None }
+  rv_share_field(
+    oj, "groups", o.groups.items, n.groups.items, fn(g) { g.app_text }, rv_eq,
+    fn(og, ogj, ng) {
+      if og.devices == ng.devices || og.app_text != ng.app_text { return None }
+      rv_share_field(ogj, "devices", og.devices.items, ng.devices.items, fn(d) { d.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::lock_device_to_json)
+    },
+    core_bus::lock_group_to_json,
+  )
+}
+
+fn rv_lock_rows_opt[T : Eq](
+  pf : Array[(String, base_codec::Json)],
+  key : String,
+  old : core_bus::Rows[T],
+  now : core_bus::Rows[T],
+  kfn : (T) -> String,
+  to_json : (T) -> String,
+) -> Option[base_codec::Json] {
+  let i = obj_find_key(pf, key)
+  if i < 0 { return None }
+  rv_rows_from(pf[i].1, old, now, kfn, to_json)
+}
+
+fn rv_lock_as_json_from(
+  pv : core_bus::TypedLockView,
+  pj : base_codec::Json,
+  nv : core_bus::TypedLockView,
+) -> base_codec::Json {
+  if physical_equal(pv, nv) { return pj }
+  let fresh = fn() { view_as_json(core_bus::TypedView::Lock(nv)) }
+  guard pj is base_codec::Json::Obj(pf) else { return fresh() }
+  let members_j = if physical_equal(pv.members.items, nv.members.items) {
+    let mi = obj_find_key(pf, "members")
+    if mi >= 0 { Some(pf[mi].1) } else { None }
+  } else {
+    match rv_share_field(
+      pj, "members", pv.members.items, nv.members.items, fn(p) { p.sub }, rv_eq,
+      rv_lock_person_from, core_bus::lock_person_to_json,
+    ) {
+      Some(base_codec::Json::Obj(nf)) => {
+        let mi = obj_find_key(nf, "members")
+        if mi >= 0 { Some(nf[mi].1) } else { None }
+      }
+      _ => None
+    }
+  }
+  guard members_j is Some(mj) else { return fresh() }
+  guard rv_lock_rows_opt(pf, "stations", pv.stations, nv.stations, fn(s) { s.id }, core_bus::lock_station_to_json) is Some(sj) else { return fresh() }
+  guard rv_lock_rows_opt(pf, "renew", pv.renew, nv.renew, fn(d) { d.id }, core_bus::lock_device_to_json) is Some(rj) else { return fresh() }
+  guard rv_lock_rows_opt(pf, "pending", pv.pending, nv.pending, fn(p) { p.id }, core_bus::lock_pending_to_json) is Some(penj) else { return fresh() }
+  let waiting_j : Option[base_codec::Json] = match (pv.waiting_people, nv.waiting_people) {
+    (Some(pw), Some(nw)) => rv_lock_rows_opt(pf, "waitingPeople", pw, nw, fn(w) { w.base }, core_bus::lock_waiting_person_to_json)
+    _ => None
+  }
+  let own_dev_j : Option[base_codec::Json] = match (pv.own, nv.own, obj_find_key(pf, "own")) {
+    (Some(po), Some(no), oi) if oi >= 0 => match pf[oi].1 {
+      base_codec::Json::Obj(pof) => rv_lock_rows_opt(pof, "devices", po.devices, no.devices, fn(d) { d.id }, core_bus::lock_own_device_to_json)
+      _ => None
+    }
+    _ => None
+  }
+  let head_same = pv == core_bus::TypedLockView::{
+    ..nv,
+    members: pv.members,
+    stations: pv.stations,
+    renew: pv.renew,
+    pending: pv.pending,
+    waiting_people: pv.waiting_people,
+    own: pv.own,
+  } && pv.waiting_people.is_some() == nv.waiting_people.is_some() &&
+  match (pv.own, nv.own) {
+    (Some(po), Some(no)) => po.checking == no.checking && po.standing == no.standing
+    (None, None) => true
+    _ => false
+  }
+  if head_same {
+    let out = pf.copy()
+    let mut ok = rv_set(out, "members", mj) && rv_set(out, "stations", sj) && rv_set(out, "renew", rj) && rv_set(out, "pending", penj)
+    if waiting_j is Some(wj) { ok = ok && rv_set(out, "waitingPeople", wj) }
+    else if nv.waiting_people.is_some() { ok = false }
+    match (nv.own, obj_find_key(out, "own")) {
+      (Some(_), oi) if oi >= 0 => match (own_dev_j, out[oi].1) {
+        (Some(dj), base_codec::Json::Obj(pof)) => {
+          let nof = pof.copy()
+          if rv_set(nof, "devices", dj) { out[oi] = ("own", base_codec::Json::Obj(nof)) } else { ok = false }
+        }
+        _ => ok = false
+      }
+      (None, _) => ()
+      _ => ok = false
+    }
+    if ok { return base_codec::Json::Obj(out) }
+  }
+  let slim_waiting = if waiting_j.is_some() { Some(core_bus::Rows::of([])) } else { nv.waiting_people }
+  let slim_own = match (own_dev_j, nv.own) {
+    (Some(_), Some(o)) => Some(core_bus::TypedLockOwn::{ ..o, devices: core_bus::Rows::of([]) })
+    (_, o) => o
+  }
+  let slim = core_bus::TypedLockView::{
+    ..nv,
+    members: core_bus::Rows::of([]),
+    stations: core_bus::Rows::of([]),
+    renew: core_bus::Rows::of([]),
+    pending: core_bus::Rows::of([]),
+    waiting_people: slim_waiting,
+    own: slim_own,
+  }
+  guard view_as_json(core_bus::TypedView::Lock(slim)) is base_codec::Json::Obj(sf) else { return fresh() }
+  let out = sf.copy()
+  let mut ok = rv_set(out, "members", mj) && rv_set(out, "stations", sj) && rv_set(out, "renew", rj) && rv_set(out, "pending", penj)
+  if waiting_j is Some(wj) { ok = ok && rv_set(out, "waitingPeople", wj) }
+  if own_dev_j is Some(dj) {
+    let oi = obj_find_key(out, "own")
+    if oi >= 0 && out[oi].1 is base_codec::Json::Obj(sof) {
+      let nof = sof.copy()
+      if rv_set(nof, "devices", dj) { out[oi] = ("own", base_codec::Json::Obj(nof)) } else { ok = false }
+    } else { ok = false }
+  }
+  if ok { base_codec::Json::Obj(out) } else { fresh() }
+}
+
 /// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (returning `pj` directly
-/// when `same_view` holds, and sharing unchanged rows for `Chats`, `Stations`, `WorkspaceMarks`, `Rigs`, `Devices`, and `Composer`).
+/// when `same_view` holds, and sharing unchanged rows for `Chats`, `Stations`, `WorkspaceMarks`, `History`, `Lock`, `Rigs`, `Devices`, `Vaults`, and `Composer`).
 pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)], now : core_bus::TypedView) -> base_codec::Json {
   match prev {
     Some((pv, pj)) => {
       if core_bus::same_view(Some(pv), Some(now)) { return pj }
       match (pv, now) {
         (core_bus::TypedView::Chats(pc), core_bus::TypedView::Chats(nc)) => rv_chats_as_json_from(pc, pj, nc)
+        (core_bus::TypedView::History(ph), core_bus::TypedView::History(nh)) => rv_history_as_json_from(ph, pj, nh)
+        (core_bus::TypedView::Lock(pl), core_bus::TypedView::Lock(nl)) => rv_lock_as_json_from(pl, pj, nl)
         (core_bus::TypedView::Stations(ps), core_bus::TypedView::Stations(ns)) =>
         if pj is base_codec::Json::Arr(pja) && pja.length() == ps.length() {
           base_codec::Json::Arr(rv_share_by_key(
