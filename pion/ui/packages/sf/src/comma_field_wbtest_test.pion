@@ -47,7 +47,7 @@ test "solid input and textarea keep the skin's border, ring and placeholder in b
         check("padding", hot, none)
         if comma && t.cursor() != view::Cursor::IBeam { panic("padding cursor") }
         bad.set(true)
-        check("invalid", if comma { (1.0, c.border_error) } else { hot }, none)
+        check("invalid", if comma { (1.0, c.border_error) } else { (1.0, ui::tree_theme().color(.Danger)) }, none)
         bad.set(false)
         t.tap(28.0, 65.0)
         if comma {
@@ -63,7 +63,7 @@ test "solid input and textarea keep the skin's border, ring and placeholder in b
         }
         check("focus", if comma { (1.0, c.border_brand) } else { hot }, none)
         bad.set(true)
-        check("invalid focus", if comma { (1.0, c.border_error_solid) } else { hot }, none)
+        check("invalid focus", if comma { (1.0, c.border_error_solid) } else { (1.0, ui::tree_theme().color(.Danger)) }, none)
         t.move_to(590.0, 350.0)
         bad.set(false)
         off.set(true)
