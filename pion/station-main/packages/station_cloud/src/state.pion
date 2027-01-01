@@ -293,6 +293,29 @@ pub struct InboundController {
   pub workspace_name : String
 }
 
+pub struct DeskWorkspaceAccess {
+  pub workspace : String
+  pub workspace_name : String
+  pub station : String
+  pub station_name : String
+  pub access : String
+}
+
+pub fn authorized_desk_workspaces(state : CloudState) -> Array[DeskWorkspaceAccess] {
+  let out : Array[DeskWorkspaceAccess] = []
+  if state.removed_at.is_some() || state.workspace == "" { return out }
+  match state.org {
+    Some(o) if o.managed && o.mode == "agent" => ()
+    _ => return out
+  }
+  for dw in state.desk_workspaces {
+    if dw.workspace == "" || dw.station == "" { continue }
+    if dw.access != "read" && dw.access != "operate" { continue }
+    out.push(dw)
+  }
+  out
+}
+
 pub fn CloudStore::controlled_workspaces(self : CloudStore) -> Array[ControlledWorkspace] {
   let out : Array[ControlledWorkspace] = []
   let s = match self.state { Some(v) => v; None => return out }
@@ -362,6 +385,7 @@ pub struct CloudState {
   pub mut home_move : Option[HomeMove]
   pub mut controlled_workspaces : Array[ControlledWorkspace]
   pub mut inbound_controllers : Array[InboundController]
+  pub mut desk_workspaces : Array[DeskWorkspaceAccess]
   pub mut agent_limits : Option[AgentLimits]
   pub mut managed : Option[CloudManaged]
 }
@@ -1144,6 +1168,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     home_move: parse_home_move(base_codec::json_obj_get(fields, "home_move")),
     controlled_workspaces: parse_controlled_workspaces(base_codec::json_obj_get(fields, "controlled_workspaces")),
     inbound_controllers: parse_inbound_controllers(base_codec::json_obj_get(fields, "inbound_controllers")),
+    desk_workspaces: parse_desk_workspaces(base_codec::json_obj_get(fields, "desk_workspaces")),
     agent_limits: parse_agent_limits(base_codec::json_obj_get(fields, "agent_limits")),
     managed: parse_cloud_managed(base_codec::json_obj_get(fields, "managed")),
   })
@@ -1218,6 +1243,44 @@ fn parse_inbound_controllers(raw : Option[base_codec::Json]) -> Array[InboundCon
     _ => ()
   }
   out
+}
+
+fn parse_desk_workspaces(raw : Option[base_codec::Json]) -> Array[DeskWorkspaceAccess] {
+  let out : Array[DeskWorkspaceAccess] = []
+  match raw {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let ws = json_str_or(base_codec::json_get(item, "workspace"), "")
+        let station = json_str_or(base_codec::json_get(item, "station"), "")
+        let access = json_str_or(base_codec::json_get(item, "access"), "")
+        if ws == "" || station == "" { continue }
+        if access != "read" && access != "operate" { continue }
+        out.push(DeskWorkspaceAccess::{
+          workspace: ws,
+          workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ""),
+          station: station,
+          station_name: json_str_or(base_codec::json_get(item, "station_name"), ""),
+          access: access,
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn desk_workspaces_to_json(xs : Array[DeskWorkspaceAccess]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for dw in xs {
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(dw.workspace)),
+      ("workspace_name", base_codec::json_str(dw.workspace_name)),
+      ("station", base_codec::json_str(dw.station)),
+      ("station_name", base_codec::json_str(dw.station_name)),
+      ("access", base_codec::json_str(dw.access)),
+    ]))
+  }
+  base_codec::json_arr(out)
 }
 
 fn controlled_workspaces_to_json(xs : Array[ControlledWorkspace]) -> base_codec::Json {
@@ -1534,6 +1597,9 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   }
   if s.inbound_controllers.length() > 0 {
     fields.push(("inbound_controllers", inbound_controllers_to_json(s.inbound_controllers)))
+  }
+  if s.desk_workspaces.length() > 0 {
+    fields.push(("desk_workspaces", desk_workspaces_to_json(s.desk_workspaces)))
   }
   match s.agent_limits {
     Some(l) => fields.push(("agent_limits", agent_limits_to_json(l)))

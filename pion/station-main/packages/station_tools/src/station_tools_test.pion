@@ -75,7 +75,7 @@ test "speaks: unbound outward guard refuses OUTWARD and dynamic outward tools" {
     unbound_reason: Some(UNBOUND_REFUSAL),
     host_isolated: false,
   }
-  let out_list = ["chat_post", "slack_api", "job_start", "org_control"]
+  let out_list = ["chat_post", "slack_api", "job_start", "org_control", "org_desk"]
   for i in 0..<out_list.length() {
     match check_call_guard(unbound_ctx, out_list[i], false, base_codec::json_obj([])) {
       Some(msg) => assert_eq_str(msg, UNBOUND_REFUSAL, "unbound refusal " + out_list[i])
