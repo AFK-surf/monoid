@@ -164,7 +164,8 @@ fn opened_layout_drain_range(db : sql::Sql, table : String, cols : Array[String]
     let del = "DELETE FROM " + table + " WHERE (" + pk + ") <= (" + exprs.join(", ") + ")"
     match db.run_typed(del, params=bound) {
       sql::SqlResult::Err(e) => {
-        let _ = db.exec("ROLLBACK TO SAVEPOINT opened_layout_rng; RELEASE SAVEPOINT opened_layout_rng")
+        let _ = db.exec("ROLLBACK TO SAVEPOINT opened_layout_rng")
+        let _ = db.exec("RELEASE SAVEPOINT opened_layout_rng")
         return sql::SqlResult::Err(e)
       }
       sql::SqlResult::Ok(gone) => {
@@ -176,7 +177,11 @@ fn opened_layout_drain_range(db : sql::Sql, table : String, cols : Array[String]
         }
         // Range delete violated bound (e.g. COLLATE NOCASE table ordering differs from binary hex bound):
         // roll back and delete at most `limit` rows by exact typed/byte equality.
-        match db.exec("ROLLBACK TO SAVEPOINT opened_layout_rng; RELEASE SAVEPOINT opened_layout_rng") {
+        match db.exec("ROLLBACK TO SAVEPOINT opened_layout_rng") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        match db.exec("RELEASE SAVEPOINT opened_layout_rng") {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }

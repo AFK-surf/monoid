@@ -52,9 +52,12 @@ fn drop_opened_packs(b : sql::Burst, ws : String, stations : Array[String], has_
   let ids : Array[base_codec::Json] = []
   for st in stations { ids.push(base_codec::json_str(st)) }
   let args = [base_codec::json_str(ws + "/"), base_codec::json_str(pack_array(ids))]
-  let parents = "SELECT parent_station,parent_id FROM chat_opened_pack WHERE instr(parent_station,?1)=1 OR parent_station IN (SELECT value FROM json_each(?2)) OR (?1<>'/' AND instr(ws_sig,?1)>0) OR EXISTS (SELECT 1 FROM json_each(?2) AS j WHERE j.value<>'' AND instr(ws_sig,j.value)>0) UNION SELECT parent_station,parent_id FROM chat_opened_edge WHERE instr(sub_station,?1)=1 OR sub_station IN (SELECT value FROM json_each(?2))"
-  match b.run("DELETE FROM chat_opened_pack WHERE (parent_station,parent_id) IN (" + parents + ")", params=args) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-  match b.run("DELETE FROM chat_opened_edge WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack p WHERE p.parent_station = chat_opened_edge.parent_station AND p.parent_id = chat_opened_edge.parent_id)") {
+  let ws_sig_match = "(NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR (?1<>'/' AND instr(json_extract(j.value, '$[0]'), ?1)=1) OR json_extract(j.value, '$[0]') IN (SELECT value FROM json_each(?2))))"
+  let pack_match = "((?1<>'/' AND instr(parent_station,?1)=1) OR parent_station IN (SELECT value FROM json_each(?2)) OR " + ws_sig_match + ")"
+  let edge_sub_parents = "SELECT parent_station,parent_id FROM chat_opened_edge WHERE (?1<>'/' AND instr(sub_station,?1)=1) OR sub_station IN (SELECT value FROM json_each(?2))"
+  match b.run("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) IN (SELECT parent_station,parent_id FROM chat_opened_pack WHERE " + pack_match + ")", params=args) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match b.run("DELETE FROM chat_opened_pack WHERE " + pack_match + " OR (parent_station,parent_id) IN (" + edge_sub_parents + ")", params=args) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match b.run("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) IN (" + edge_sub_parents + ")", params=args) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
   }

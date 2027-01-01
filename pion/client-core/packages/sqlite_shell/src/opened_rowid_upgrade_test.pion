@@ -931,3 +931,147 @@ test "opened_rowid_upgrade R4: COLLATE NOCASE 128-row drain deletes strictly <= 
   db.close()
   s.dispose()
 }
+
+test "opened_rowid_upgrade R5: coexisting live and _was tables drop rewritten triggers on reopen and drain" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-r5-coexist"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "open0").db
+  oru_ok(db0.exec(
+    "ALTER TABLE chat_opened_named RENAME TO chat_opened_named_was;" +
+    "CREATE TABLE chat_opened_named (station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL, json TEXT, PRIMARY KEY (station, req_id));" +
+    "ALTER TABLE chat_opened_edge RENAME TO chat_opened_edge_was;" +
+    "CREATE TABLE chat_opened_edge (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id));",
+  ), "coexist live + _was")
+  db0.close()
+
+  let db1 = oru_ok(store::open_account_db(s.sh, name), "reopen with coexisting _was").db
+  oru_ok(db1.exec(
+    "INSERT INTO chat (station, archived, id, ord, thread, session, title, archived_mark, mine, made, json) " +
+    "VALUES ('ws/s1', 0, 'c1', 1, 1, 'sess1', 't1', 0, 0, 1, '{}')",
+  ), "INSERT INTO chat succeeds immediately after reopen")
+  let mut steps = 0
+  while steps < 20 && (oru_has_obj(db1, "table", "chat_opened_named_was") || oru_has_obj(db1, "table", "chat_opened_edge_was")) {
+    steps += 1
+    match store::maint_opened_layout(db1, None, 64) {
+      store::MaintStepped::Failed(msg) => panic("drain failed: " + msg)
+      store::MaintStepped::Out => panic("drain out")
+      store::MaintStepped::Refused(msg) => panic("drain refused: " + msg)
+      store::MaintStepped::More(m) => if !m { break }
+    }
+  }
+  db1.close()
+
+  let db2 = oru_ok(store::open_account_db(s.sh, name), "reopen after drain").db
+  oru_ok(db2.exec(
+    "INSERT INTO chat (station, archived, id, ord, thread, session, title, archived_mark, mine, made, json) " +
+    "VALUES ('ws/s1', 0, 'c2', 2, 2, 'sess2', 't2', 0, 0, 1, '{}')",
+  ), "INSERT INTO chat succeeds after drain + reopen")
+  db2.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R5: dropping named_drop_ins trigger locked error returns Err" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-r5-named-trig-locked"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "open0").db
+  oru_ok(db0.exec("DROP TABLE chat_opened_named"), "drop chat_opened_named leaving orphan trigger")
+  db0.close()
+
+  let fsh = oru_fault_shell(s, "DROP TRIGGER chat_opened_named_drop_ins", "database table is locked", true)
+  match store::open_account_db(fsh, name) {
+    Ok(_) => panic("expected open_account_db Err when orphan chat_opened_named_drop_ins drop is locked")
+    Err(e) => oru_must(e.to_string().contains("locked"), "expected locked error, got: " + e.to_string())
+  }
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R5: view named chat_opened_pack_edge_del does not trigger DROP TRIGGER failure" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-r5-view-shadow"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "open0").db
+  oru_ok(db0.exec(
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_ins;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_upd;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_del;" +
+    "DROP TABLE chat_opened_pack;" +
+    "DROP TABLE chat_opened_edge;" +
+    "CREATE VIEW chat_opened_pack_edge_del AS SELECT 1 AS v;",
+  ), "seed view shadowing trigger name")
+  db0.close()
+
+  let db1 = oru_ok(store::open_account_db(s.sh, name), "reopen with shadowing view").db
+  oru_must(oru_has_obj(db1, "view", "chat_opened_pack_edge_del"), "view untouched")
+  db1.close()
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R5: SQLITE_ERROR trigger preempted_history returns Err" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-r5-preempted-trigger-err"
+  s.seed_empty_account(name)
+  let db0 = oru_ok(store::open_account_db(s.sh, name), "open0").db
+  oru_ok(db0.exec("DROP TABLE chat_opened_named; " + ORU_LEGACY_NAMED_DDL), "seed legacy named")
+  db0.close()
+
+  let fsh = oru_fault_shell(s, "RENAME TO chat_opened_named_was", "SQLITE_ERROR: error in trigger preempted_history: no such table: main.missing", true)
+  match store::open_account_db(fsh, name) {
+    Ok(_) => panic("expected open_account_db Err on SQLITE_ERROR preempted_history trigger error")
+    Err(e) => oru_must(e.to_string().contains("preempted_history"), "unexpected error: " + e.to_string())
+  }
+  s.dispose()
+}
+
+test "opened_rowid_upgrade R5: COLLATE NOCASE column with COLLATE BINARY PK drains <= 64/step under Some(budget)" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "oru-r5-nocase-bin-pk"
+  s.seed_empty_account(name)
+  let db = oru_ok(store::open_account_db(s.sh, name), "open").db
+  oru_ok(db.exec(
+    "CREATE TABLE chat_opened_named_was (station TEXT COLLATE NOCASE NOT NULL, req_id TEXT NOT NULL, PRIMARY KEY (station COLLATE BINARY, req_id)) WITHOUT ROWID;" +
+    "BEGIN;" +
+    "WITH RECURSIVE bits(m) AS (VALUES(0) UNION ALL SELECT m + 1 FROM bits WHERE m < 127) " +
+    "INSERT INTO chat_opened_named_was SELECT " +
+    "CASE WHEN m & 1 != 0 THEN 'A' ELSE 'a' END || " +
+    "CASE WHEN m & 2 != 0 THEN 'B' ELSE 'b' END || " +
+    "CASE WHEN m & 4 != 0 THEN 'C' ELSE 'c' END || " +
+    "CASE WHEN m & 8 != 0 THEN 'D' ELSE 'd' END || " +
+    "CASE WHEN m & 16 != 0 THEN 'E' ELSE 'e' END || " +
+    "CASE WHEN m & 32 != 0 THEN 'F' ELSE 'f' END || " +
+    "CASE WHEN m & 64 != 0 THEN 'G' ELSE 'g' END, " +
+    "'same-req' FROM bits;" +
+    "COMMIT;",
+  ), "seed 128 COLLATE NOCASE / BINARY PK rows")
+  oru_must(oru_int(db, "SELECT count(*) FROM chat_opened_named_was") == 128, "128 rows seeded")
+  let b = Some(sql::budget(steps=Some(50000L), ms=Some(5000L)))
+  let mut steps = 0
+  while steps < 20 {
+    steps += 1
+    let before = if oru_has_obj(db, "table", "chat_opened_named_was") { oru_int(db, "SELECT count(*) FROM chat_opened_named_was") } else { -1 }
+    if before < 0 { break }
+    let more = match store::maint_opened_layout(db, b, 64) {
+      store::MaintStepped::More(m) => m
+      store::MaintStepped::Failed(msg) => panic("nocase bin pk drain failed: " + msg)
+      store::MaintStepped::Out => panic("nocase bin pk drain out")
+      store::MaintStepped::Refused(msg) => panic("nocase bin pk drain refused: " + msg)
+    }
+    let after = if oru_has_obj(db, "table", "chat_opened_named_was") { oru_int(db, "SELECT count(*) FROM chat_opened_named_was") } else { -1 }
+    if after < 0 {
+      oru_must(before == 0, "nocase bin pk dropped with remaining rows: " + before.to_string())
+      oru_must(!more, "nocase bin pk expected more=false after drop")
+      break
+    }
+    let delta = before - after
+    oru_must(delta > 0 && delta <= 64, "nocase bin pk step delta out of bounds: " + delta.to_string())
+    if !more { break }
+  }
+  oru_must(!oru_has_obj(db, "table", "chat_opened_named_was"), "nocase bin pk table dropped after drain")
+  oru_must(steps >= 2, "expected at least 2 steps for 128 rows, got " + steps.to_string())
+  db.close()
+  s.dispose()
+}

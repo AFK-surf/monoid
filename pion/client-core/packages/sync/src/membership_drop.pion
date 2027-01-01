@@ -150,9 +150,10 @@ pub fn drop_workspace_sql_plan(
   }
   if has_pack {
     if has_edge {
+      plan.push(("DELETE FROM chat_opened_edge WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_pack WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR (json_extract(j.value, '$[0]') >= ? AND json_extract(j.value, '$[0]') < ?))))", bounds))
       plan.push(("DELETE FROM chat_opened_pack WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge WHERE sub_station >= ? AND sub_station < ?)", bounds))
       plan.push(("DELETE FROM chat_opened_pack WHERE parent_station >= ? AND parent_station < ?", bounds))
-      plan.push(("DELETE FROM chat_opened_pack WHERE instr(ws_sig, ?) > 0", [base_codec::json_str(prefix)]))
+      plan.push(("DELETE FROM chat_opened_pack WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR (json_extract(j.value, '$[0]') >= ? AND json_extract(j.value, '$[0]') < ?)))", bounds))
     } else {
       // Without reverse edges we cannot prove which parent packs depend on this workspace.
       plan.push(("DELETE FROM chat_opened_pack", []))
@@ -160,7 +161,8 @@ pub fn drop_workspace_sql_plan(
   }
   if has_edge {
     if has_pack {
-      plan.push(("DELETE FROM chat_opened_edge WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack p WHERE p.parent_station = chat_opened_edge.parent_station AND p.parent_id = chat_opened_edge.parent_id)", []))
+      plan.push(("DELETE FROM chat_opened_edge WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge WHERE sub_station >= ? AND sub_station < ?)", bounds))
+      plan.push(("DELETE FROM chat_opened_edge WHERE parent_station >= ? AND parent_station < ?", bounds))
     } else {
       plan.push(("DELETE FROM chat_opened_edge WHERE sub_station >= ? AND sub_station < ?", bounds))
       plan.push(("DELETE FROM chat_opened_edge WHERE parent_station >= ? AND parent_station < ?", bounds))
@@ -168,16 +170,18 @@ pub fn drop_workspace_sql_plan(
   }
   if has_pack_was {
     if has_edge_was {
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_pack_was WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR (json_extract(j.value, '$[0]') >= ? AND json_extract(j.value, '$[0]') < ?))))", bounds))
       plan.push(("DELETE FROM chat_opened_pack_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge_was WHERE sub_station >= ? AND sub_station < ?)", bounds))
       plan.push(("DELETE FROM chat_opened_pack_was WHERE parent_station >= ? AND parent_station < ?", bounds))
-      plan.push(("DELETE FROM chat_opened_pack_was WHERE instr(ws_sig, ?) > 0", [base_codec::json_str(prefix)]))
+      plan.push(("DELETE FROM chat_opened_pack_was WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR (json_extract(j.value, '$[0]') >= ? AND json_extract(j.value, '$[0]') < ?)))", bounds))
     } else {
       plan.push(("DELETE FROM chat_opened_pack_was", []))
     }
   }
   if has_edge_was {
     if has_pack_was {
-      plan.push(("DELETE FROM chat_opened_edge_was WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack_was p WHERE p.parent_station = chat_opened_edge_was.parent_station AND p.parent_id = chat_opened_edge_was.parent_id)", []))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge_was WHERE sub_station >= ? AND sub_station < ?)", bounds))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station >= ? AND parent_station < ?", bounds))
     } else {
       plan.push(("DELETE FROM chat_opened_edge_was WHERE sub_station >= ? AND sub_station < ?", bounds))
       plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station >= ? AND parent_station < ?", bounds))
@@ -194,23 +198,31 @@ pub fn drop_workspace_sql_plan(
       plan.push(("DELETE FROM profile_pace WHERE address = ?", sv))
     }
     if has_pack && has_edge {
+      if station != "" {
+        plan.push(("DELETE FROM chat_opened_edge WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_pack WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?)))", sv))
+      }
       plan.push(("DELETE FROM chat_opened_pack WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge WHERE sub_station = ?)", sv))
       plan.push(("DELETE FROM chat_opened_pack WHERE parent_station = ?", sv))
       if station != "" {
-        plan.push(("DELETE FROM chat_opened_pack WHERE instr(ws_sig, ?) > 0", sv))
+        plan.push(("DELETE FROM chat_opened_pack WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?))", sv))
       }
-      plan.push(("DELETE FROM chat_opened_edge WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack p WHERE p.parent_station = chat_opened_edge.parent_station AND p.parent_id = chat_opened_edge.parent_id)", []))
+      plan.push(("DELETE FROM chat_opened_edge WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge WHERE sub_station = ?)", sv))
+      plan.push(("DELETE FROM chat_opened_edge WHERE parent_station = ?", sv))
     } else if !has_pack && has_edge {
       plan.push(("DELETE FROM chat_opened_edge WHERE sub_station = ?", sv))
       plan.push(("DELETE FROM chat_opened_edge WHERE parent_station = ?", sv))
     }
     if has_pack_was && has_edge_was {
+      if station != "" {
+        plan.push(("DELETE FROM chat_opened_edge_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_pack_was WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?)))", sv))
+      }
       plan.push(("DELETE FROM chat_opened_pack_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge_was WHERE sub_station = ?)", sv))
       plan.push(("DELETE FROM chat_opened_pack_was WHERE parent_station = ?", sv))
       if station != "" {
-        plan.push(("DELETE FROM chat_opened_pack_was WHERE instr(ws_sig, ?) > 0", sv))
+        plan.push(("DELETE FROM chat_opened_pack_was WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?))", sv))
       }
-      plan.push(("DELETE FROM chat_opened_edge_was WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack_was p WHERE p.parent_station = chat_opened_edge_was.parent_station AND p.parent_id = chat_opened_edge_was.parent_id)", []))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge_was WHERE sub_station = ?)", sv))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station = ?", sv))
     } else if !has_pack_was && has_edge_was {
       plan.push(("DELETE FROM chat_opened_edge_was WHERE sub_station = ?", sv))
       plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station = ?", sv))
@@ -233,12 +245,16 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   for table in tables { plan.push(("DELETE FROM " + table + " WHERE station = ?", value)) }
   if has_pack {
     if has_edge {
+      if station != "" {
+        plan.push(("DELETE FROM chat_opened_edge WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_pack WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?)))", value))
+      }
       plan.push(("DELETE FROM chat_opened_pack WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge WHERE sub_station = ?)", value))
       plan.push(("DELETE FROM chat_opened_pack WHERE parent_station = ?", value))
       if station != "" {
-        plan.push(("DELETE FROM chat_opened_pack WHERE instr(ws_sig, ?) > 0", value))
+        plan.push(("DELETE FROM chat_opened_pack WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?))", value))
       }
-      plan.push(("DELETE FROM chat_opened_edge WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack p WHERE p.parent_station = chat_opened_edge.parent_station AND p.parent_id = chat_opened_edge.parent_id)", []))
+      plan.push(("DELETE FROM chat_opened_edge WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge WHERE sub_station = ?)", value))
+      plan.push(("DELETE FROM chat_opened_edge WHERE parent_station = ?", value))
     } else {
       plan.push(("DELETE FROM chat_opened_pack", []))
     }
@@ -248,12 +264,16 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   }
   if has_pack_was {
     if has_edge_was {
+      if station != "" {
+        plan.push(("DELETE FROM chat_opened_edge_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_pack_was WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?)))", value))
+      }
       plan.push(("DELETE FROM chat_opened_pack_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge_was WHERE sub_station = ?)", value))
       plan.push(("DELETE FROM chat_opened_pack_was WHERE parent_station = ?", value))
       if station != "" {
-        plan.push(("DELETE FROM chat_opened_pack_was WHERE instr(ws_sig, ?) > 0", value))
+        plan.push(("DELETE FROM chat_opened_pack_was WHERE (NOT json_valid(ws_sig) OR json_type(ws_sig) <> 'array' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR json_type(j.value, '$[0]') <> 'text' OR json_extract(j.value, '$[0]') = ?))", value))
       }
-      plan.push(("DELETE FROM chat_opened_edge_was WHERE NOT EXISTS (SELECT 1 FROM chat_opened_pack_was p WHERE p.parent_station = chat_opened_edge_was.parent_station AND p.parent_id = chat_opened_edge_was.parent_id)", []))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM chat_opened_edge_was WHERE sub_station = ?)", value))
+      plan.push(("DELETE FROM chat_opened_edge_was WHERE parent_station = ?", value))
     } else {
       plan.push(("DELETE FROM chat_opened_pack_was", []))
     }

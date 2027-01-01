@@ -457,13 +457,32 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let has_named = names.contains(CHAT_OPENED_NAMED)
   let has_pack = names.contains(CHAT_OPENED_PACK)
   let mut has_edge = names.contains("chat_opened_edge")
+  let named_trigs = ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_upd_v2", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]
   let edge_trigs = ["chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd"]
-  if !has_edge && !db.is_read_only() {
-    let drop_orphan = sql_drop_present_triggers(names, edge_trigs)
-    if drop_orphan != "" {
-      match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(drop_orphan) }) {
+  let moved_trigs = ["chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]
+  let pack_trigs = ["chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]
+  if !db.is_read_only() {
+    let bad_trigs : Array[String] = []
+    for t in named_trigs {
+      if trigger_owner.contains(t) && (!has_named || trigger_owner.get(t) != Some("chat") || ascii_lower_preserve(trigger_sql.get(t).unwrap_or("")).contains("_was")) {
+        bad_trigs.push(t)
+      }
+    }
+    for t in edge_trigs {
+      if trigger_owner.contains(t) && (!has_edge || !has_named || trigger_owner.get(t) != Some(CHAT_OPENED_NAMED) || ascii_lower_preserve(trigger_sql.get(t).unwrap_or("")).contains("_was")) {
+        bad_trigs.push(t)
+      }
+    }
+    for t in moved_trigs {
+      if trigger_owner.contains(t) && (trigger_owner.get(t) != Some("moved") || ascii_lower_preserve(trigger_sql.get(t).unwrap_or("")).contains("_was")) {
+        bad_trigs.push(t)
+      }
+    }
+    if bad_trigs.length() > 0 {
+      let drop_bad = sql_drop_present_triggers(trigger_owner, bad_trigs)
+      match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(drop_bad) }) {
         sql::SqlResult::Ok(_) => {
-          for t in edge_trigs {
+          for t in bad_trigs {
             names.remove(t)
             trigger_owner.remove(t)
             trigger_sql.remove(t)
@@ -477,9 +496,6 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let pack_idx_ok = has_index_on_table(index_owner, "chat_opened_pack_at", CHAT_OPENED_PACK)
   let edge_parent_ok = has_index_on_table(index_owner, "chat_opened_edge_parent", "chat_opened_edge")
   let edge_dirty_ok = has_index_on_table(index_owner, "chat_opened_edge_dirty", "chat_opened_edge")
-  let named_trigs = ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_upd_v2", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]
-  let moved_trigs = ["chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]
-  let pack_trigs = ["chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]
   let named_trigs_ok =
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_ins", "chat", "chat_opened_named_was") &&
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_key", "chat", "chat_opened_named_was") &&
@@ -528,7 +544,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         occupied_names.set(ascii_lower_preserve(edge_dirty_idx), true)
         index_owner.set(ascii_lower_preserve(edge_dirty_idx), "chat_opened_edge")
         if !pack_trigs_ok {
-          let drop_moved = sql_drop_present_triggers(names, moved_trigs)
+          let drop_moved = sql_drop_present_triggers(trigger_owner, moved_trigs)
           if drop_moved != "" { ddl = drop_moved + ddl }
         }
         if has_pack {
@@ -558,7 +574,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   } else if named_missing {
     if !db.is_read_only() {
       let named_idx = pick_free_index_name(occupied_names, "chat_opened_named_id", true)
-      let drop_named = sql_drop_present_triggers(names, named_trigs)
+      let drop_named = sql_drop_present_triggers(trigger_owner, named_trigs)
       let res = if drop_named != "" {
         let ddl = drop_named + sql_ensure_chat_opened_named_idx(false, named_idx)
         match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) }) {
@@ -617,7 +633,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let edge_dirty_idx = pick_free_index_name(occupied_names, "chat_opened_edge_dirty", !has_edge)
         occupied_names.set(ascii_lower_preserve(edge_dirty_idx), true)
         index_owner.set(ascii_lower_preserve(edge_dirty_idx), "chat_opened_edge")
-        let mut ddl = sql_drop_chat_opened_pack_edge_triggers() + "\n" + (if !pack_trigs_ok { sql_drop_present_triggers(names, moved_trigs) } else { "" })
+        let mut ddl = sql_drop_chat_opened_pack_edge_triggers() + "\n" + (if !pack_trigs_ok { sql_drop_present_triggers(trigger_owner, moved_trigs) } else { "" })
         if has_pack {
           ddl = ddl + sql_park_table_for_drain("chat_opened_pack", "chat_opened_pack_was", "") + "\n"
         }
@@ -638,7 +654,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let pack_idx = pick_free_index_name(occupied_names, "chat_opened_pack_at", true)
         let edge_parent_idx = pick_free_index_name(occupied_names, "chat_opened_edge_parent", true)
         let edge_dirty_idx = pick_free_index_name(occupied_names, "chat_opened_edge_dirty", true)
-        let drop_pack = sql_drop_present_triggers(names, pack_trigs)
+        let drop_pack = sql_drop_present_triggers(trigger_owner, pack_trigs)
         let res = if drop_pack != "" {
           let ddl = drop_pack + sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx)
           match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) }) {
@@ -914,10 +930,11 @@ fn is_transient_cache_upgrade_err(msg : String) -> Bool {
   // Always reject corruption / fatal errors first, even if a path/detail mentions "quota", "busy", or "locked".
   if m.contains("sqlite_corrupt") || m.contains("sqlite_notadb") ||
   m.contains("disk image is malformed") || m.contains("file is not a database") ||
-  m.contains("malformed") || m.contains("corrupt") {
+  m.contains("malformed") || m.contains("corrupt") ||
+  m.contains("sqlite_error") || m.contains("error in trigger") || m.contains("no such table") {
     return false
   }
-  // Match exact transient SQLite / quota error phrases (avoid bare "quota" substring matching unrelated paths).
+  // Match exact transient SQLite / quota error phrases (avoid bare "quota" or "preempted" substring false positives).
   m.contains("sqlite_busy") || m.contains("sqlite_locked") ||
   m.contains("database is locked") || m.contains("database is busy") ||
   m.contains("database table is locked") || m.contains("database schema is locked") ||
@@ -925,7 +942,8 @@ fn is_transient_cache_upgrade_err(msg : String) -> Bool {
   m.contains("quotaexceedederror") || m.contains("disk quota exceeded") ||
   m.contains("sqlite_readonly") || m.contains("attempt to write a readonly database") || m.contains("database is read-only") ||
   m.contains("sqlite_ioerr") || m.contains("disk i/o error") ||
-  m.contains("sqlite_interrupt") || m == "interrupted" || m.ends_with(": interrupted") || m.contains("query interrupted") || m.contains("operation interrupted") || m.contains("preempted")
+  m.contains("sqlite_interrupt") || m == "interrupted" || m.ends_with(": interrupted") || m.contains("query interrupted") || m.contains("operation interrupted") ||
+  m.starts_with("preempted: ") || m == "preempted"
 }
 
 fn has_index_on_table(index_owner : Map[String, String], base : String, table : String) -> Bool {
@@ -969,10 +987,10 @@ fn pick_free_index_name(occupied_names : Map[String, Bool], base : String, prefe
   base + "_v2"
 }
 
-fn sql_drop_present_triggers(names : Map[String, Bool], trigs : Array[String]) -> String {
+fn sql_drop_present_triggers(trigger_owner : Map[String, String], trigs : Array[String]) -> String {
   let mut s = ""
   for t in trigs {
-    if names.contains(t) {
+    if trigger_owner.contains(t) {
       s = s + "DROP TRIGGER " + t + ";\n"
     }
   }
