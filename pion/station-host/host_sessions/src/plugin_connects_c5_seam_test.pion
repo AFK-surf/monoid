@@ -678,7 +678,8 @@ test "C5 P1-6: handle_plugin_card_event settles claimed card with isolation and 
       channel: "tg_-1001", thread_ts: "tg_-1001", message_ts: mid,
       author: "plugin:" + C5_TG_ID + ":" + uid, text: ans, attachments: None, is_mention: false,
       bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "",
-      ack, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+      ack, files_json: "", quoted: "", from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
       card_choices: [ans],
     }
   }
@@ -687,7 +688,7 @@ test "C5 P1-6: handle_plugin_card_event settles claimed card with isolation and 
   for bad in [(ws, inst, "9002"), (ws, "tg-b", "9001"), ("ws_other", inst, "9001")] {
     let a : Channel[host_connects::InboundAck] = Channel::new(1)
     c5_ck(!handle_plugin_card_event(w, db, data, owner, remoting, None, None, pool, pool, stop, mk_card_ev(bad.0, bad.1, bad.2, "777", "Approve", Some(a))), "unmatched must not press")
-    c5_ck(a.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "unmatched card press handled cleanly")
+    c5_ck(a.try_recv() is Ok(Some(host_connects::InboundAck::Dropped)), "unmatched card press returns Dropped (no false check)")
   }
   c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 0L, "isolation kept closed_cards empty")
 

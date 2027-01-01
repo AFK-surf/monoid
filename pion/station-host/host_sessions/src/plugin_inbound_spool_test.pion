@@ -53,6 +53,7 @@ fn p2b_mk_ev(ws : String, cid : String, ch : String, thread_ts : String, mid : S
     files_json,
     quoted: "q-" + mid,
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "ot-" + mid,
     message_position: "pos-" + mid,
     card_choices: [],
@@ -404,7 +405,7 @@ test "P2-2b P1-3: hand_plugin_connect refuses move on non-empty or corrupt spool
   c5_ck(resumed.with_lock(fn(xs) { xs[0] }) == 2, "original station resumed after corrupt refusal")
 
   // Delete cleanup removes spool file cleanly.
-  plugin_inbound_spool_remove(data, ws, "plugin:" + pid)
+  c5_ck(plugin_inbound_spool_remove(data, ws, "plugin:" + pid).is_ok(), "remove spool")
   c5_ck(station_sys::read_file_strict(sp_path) is Err(NotFound), "spool removed on connect delete")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
@@ -647,5 +648,239 @@ test "P2-2b R3 P2-1: claim yield keeps spool while real delete removes spool" (w
   let del_plan = begin_plugin_delete_cleanup(w, data, ws, pid, cid, remove_spool=true)
   c5_ck(complete_plugin_delete_cleanup(w, del_plan), "delete cleanup completed")
   c5_ck(station_sys::read_file_strict(sp_path) is Err(NotFound), "real delete must remove spool file")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "plugin_inbound_spool_remove distinguishes ENOENT from real IO error" (w : World) {
+  station_sys::set_world(w)
+  let data = c5_mkdata("spool-rm-err")
+  let ws = "ws_rm"
+  let cid = "bot-rm"
+  // Missing spool file (ENOENT) is Ok(()).
+  c5_ck(plugin_inbound_spool_remove(data, ws, cid).is_ok(), "ENOENT must return Ok")
+  // Spool path replaced by a directory fails unlink with EISDIR (must return Err, never silent Ok).
+  let sp_path = plugin_inbound_spool_path(data, ws, cid)
+  c5_ck(station_sys::mkdir_p(sp_path), "create dir blocking spool path")
+  match plugin_inbound_spool_remove(data, ws, cid) {
+    Err(e) => c5_ck(e.contains("errno="), "expected errno detail, got: " + e)
+    Ok(_) => panic("non-ENOENT unlink error must return Err")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+
+  // Spool directory itself replaced by a regular file (ENOTDIR must return Err, never silent Ok).
+  let data2 = c5_mkdata("spool-rm-enotdir")
+  c5_ck(station_sys::mkdir_p(data2 + "/replica"), "mkdir replica")
+  c5_ck(station_sys::write_file_atomic(data2 + "/replica/plugin-inbox", "not-a-dir".to_bytes(), mode=384), "write blocking file")
+  match plugin_inbound_spool_remove(data2, ws, cid) {
+    Err(e) => c5_ck(e.contains("not a directory"), "expected ENOTDIR detail, got: " + e)
+    Ok(_) => panic("ENOTDIR spool dir must return Err")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data2)
+}
+
+test "plugin inbound spool: 16 slow lanes do not starve 17th healthy lane" (w : World) {
+  station_sys::set_world(w)
+  let data = c5_mkdata("spool-16slow")
+  let ws = "ws_16slow"
+  let cid = "bot-16slow"
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+  let sp = p2b_open_ok(data, ws, cid, inbound, stop, ack_wait_ms=4000L, retry_ms=[50L])
+  let healthy_done : Channel[Int64] = Channel::new(1)
+  let slow_in_flight = AtomicInt::new(0)
+  let all_16_blocked : Channel[Bool] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    sp.start(w, sc)
+    spawn(sc, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        match inbound.recv_timeout(100L) {
+          Ok(Some(ev)) =>
+          if ev.channel == "healthy-17" {
+            match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+            let _ = healthy_done.send(clock_monotonic_us() / 1000L)
+          } else {
+            // Intentionally hold slow-0..15 unacked and signal once all 16 are genuinely in flight.
+            if slow_in_flight.fetch_add(1) + 1 == 16 {
+              let _ = all_16_blocked.send(true)
+            }
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
+    for i in 0..<16 {
+      let ch = "slow-" + i.to_string()
+      c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, ch, ch, "s-" + i.to_string(), "slow")) is Ok(_), "enq slow " + i.to_string())
+    }
+    match all_16_blocked.recv_timeout(2000L) {
+      Ok(Some(true)) => ()
+      _ => panic("expected all 16 slow lanes to be genuinely in flight, got " + slow_in_flight.load().to_string())
+    }
+    let h_t0 = clock_monotonic_us() / 1000L
+    c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, "healthy-17", "healthy-17", "h-17", "fast")) is Ok(_), "enq healthy-17")
+    let h_done = match healthy_done.recv_timeout(1500L) {
+      Ok(Some(ts)) => ts
+      _ => panic("17th healthy lane starved by 16 slow lanes")
+    }
+    let elapsed_ms = h_done - h_t0
+    io_eprintln(w, "SPOOL_16_SLOW healthy_17_ms=" + elapsed_ms.to_string() + " slow_in_flight=" + slow_in_flight.load().to_string())
+    c5_ck(elapsed_ms < 1000L, "17th healthy lane must complete well before slow ack_wait_ms, got " + elapsed_ms.to_string() + "ms")
+    sp.stop()
+    host_runtime::cancel(stop)
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "plugin inbound spool: due retry advances under continuous 17-lane fresh traffic" (w : World) {
+  station_sys::set_world(w)
+  let data = c5_mkdata("spool-retry-fair")
+  let ws = "ws_rfair"
+  let cid = "bot-rfair"
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(128)
+  let sp = p2b_open_ok(data, ws, cid, inbound, stop, ack_wait_ms=2000L, retry_ms=[250L])
+  let retry_seen = AtomicInt::new(0)
+  let retry_done : Channel[Bool] = Channel::new(1)
+  let first_fail_ack : Channel[Channel[host_connects::InboundAck]] = Channel::new(1)
+  let fresh_in_flight = AtomicInt::new(0)
+  let fresh_acked = AtomicInt::new(0)
+  let active_fresh_on_retry = AtomicInt::new(0)
+  let t0_ms = clock_monotonic_us() / 1000L
+  let sat_offset_ms = AtomicInt::new(0)
+  let retry_elapsed_ms = AtomicInt::new(-1)
+  let fresh_17_active : Channel[Bool] = Channel::new(1)
+  let release_fresh = AtomicInt::new(0)
+  let fresh_acks : Mutex[Array[Channel[host_connects::InboundAck]]] = Mutex::new([])
+  scope(w, fn(sc : Scope) -> Unit {
+    sp.start(w, sc)
+    spawn(sc, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        match inbound.recv_timeout(50L) {
+          Ok(Some(ev)) =>
+          if ev.channel == "retry-lane" {
+            let n = retry_seen.fetch_add(1) + 1
+            if n == 1 {
+              // Hold the first failure ack until all 17 fresh lanes are actively in-flight
+              // so the retry backoff deterministically starts ONLY after full saturation.
+              match ev.ack { Some(ch) => { let _ = first_fail_ack.send(ch) }; None => () }
+            } else {
+              let active_fresh = sp.state.with_lock(fn(st) { st.active_fresh })
+              active_fresh_on_retry.store(active_fresh)
+              retry_elapsed_ms.store((clock_monotonic_us() / 1000L - t0_ms).to_int() - sat_offset_ms.load())
+              c5_ck(active_fresh == 17 && release_fresh.load() == 0, "retry attempt #2 must run while sp.state.active_fresh == 17 and unreleased, got " + active_fresh.to_string())
+              match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+              let _ = retry_done.send(true)
+            }
+          } else {
+            // Hold all 17 concurrent fresh lanes active until the retry actually completes,
+            // proving the due retry is dispatched BEFORE the fresh flood drains.
+            let cnt = fresh_in_flight.fetch_add(1) + 1
+            if cnt == 17 { let _ = fresh_17_active.send(true) }
+            if release_fresh.load() != 0 {
+              match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken); let _ = fresh_acked.fetch_add(1) }; None => () }
+            } else {
+              match ev.ack { Some(ch) => fresh_acks.with_lock(fn(xs) { xs.push(ch) }); None => () }
+            }
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
+    c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, "retry-lane", "retry-lane", "r-1", "retry me")) is Ok(_), "enq retry-lane")
+    let held_first = match first_fail_ack.recv_timeout(1000L) {
+      Ok(Some(ch)) => ch
+      _ => panic("retry-lane first attempt must arrive")
+    }
+    // Saturate 17 distinct concurrent fresh lanes BEFORE releasing the first failed attempt.
+    for i in 0..<17 {
+      let ch = "fresh-" + i.to_string()
+      c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, ch, ch, "f-" + i.to_string(), "fresh")) is Ok(_), "enq fresh " + i.to_string())
+    }
+    match fresh_17_active.recv_timeout(2000L) {
+      Ok(Some(true)) => ()
+      _ => panic("expected 17 concurrent fresh lanes active, got " + fresh_in_flight.load().to_string())
+    }
+    // Now fail attempt #1 so retry-lane enters `attempts == 1` while all 17 fresh lanes are held.
+    sat_offset_ms.store((clock_monotonic_us() / 1000L - t0_ms).to_int())
+    let _ = held_first.send(host_connects::InboundAck::Refused)
+    // Retry MUST complete within 1500ms (before the 2000ms ack_wait_ms expires on ANY held fresh lane).
+    match retry_done.recv_timeout(1500L) {
+      Ok(Some(true)) => ()
+      _ => panic("due retry starved by 17 active fresh lanes, attempts=" + retry_seen.load().to_string() + " active_fresh=" + (fresh_in_flight.load() - fresh_acked.load()).to_string())
+    }
+    c5_ck(active_fresh_on_retry.load() == 17, "expected active_fresh == 17 on retry #2, got " + active_fresh_on_retry.load().to_string())
+    c5_ck(retry_elapsed_ms.load() >= 0 && retry_elapsed_ms.load() < 2000, "retry #2 must finish before fresh ack_wait_ms=2000L expires, got " + retry_elapsed_ms.load().to_string() + "ms")
+    release_fresh.store(1)
+    fresh_acks.with_lock(fn(xs) {
+      for ch in xs { let _ = ch.send(host_connects::InboundAck::Taken); let _ = fresh_acked.fetch_add(1) }
+      xs.clear()
+    })
+    sp.stop()
+    host_runtime::cancel(stop)
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "plugin inbound spool: 512-entry backlog restart delivers every ID with 0 loss and 0 dup" (w : World) {
+  station_sys::set_world(w)
+  let data = c5_mkdata("spool-512")
+  let ws = "ws_512"
+  let cid = "bot-512"
+  let stop1 = host_runtime::CancelToken::new()
+  let in1 : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+  let sp1 = p2b_open_ok(data, ws, cid, in1, stop1)
+  for i in 0..<512 {
+    let lane = "lane-" + (i % 8).to_string()
+    c5_ck(sp1.enqueue(p2b_mk_ev(ws, cid, lane, lane, "id-" + i.to_string(), "msg " + i.to_string())) is Ok(_), "enq id-" + i.to_string())
+  }
+  c5_ck(p2b_pending_count(sp1) == 512, "all 512 queued before restart")
+  sp1.stop()
+  host_runtime::cancel(stop1)
+
+  // Reopen from disk and replay all 512 items.
+  let stop2 = host_runtime::CancelToken::new()
+  let in2 : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+  let sp2 = p2b_open_ok(data, ws, cid, in2, stop2, ack_wait_ms=2000L, retry_ms=[20L])
+  c5_ck(p2b_pending_count(sp2) == 512, "all 512 survived restart")
+  let seen : Map[String, Int] = Map::new()
+  scope(w, fn(sc : Scope) -> Unit {
+    sp2.start(w, sc)
+    let mut got = 0
+    let dl = clock_monotonic_us() / 1000L + 15000L
+    let mut last_progress = clock_monotonic_us() / 1000L
+    while got < 512 && clock_monotonic_us() / 1000L < dl {
+      match in2.recv_timeout(200L) {
+        Ok(Some(ev)) => {
+          let prev = seen.get(ev.message_ts).unwrap_or(0)
+          seen.set(ev.message_ts, prev + 1)
+          got = got + 1
+          last_progress = clock_monotonic_us() / 1000L
+          match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => panic("missing ack") }
+        }
+        Ok(None) => break
+        Err(_) => {
+          if clock_monotonic_us() / 1000L - last_progress > 5000L {
+            break
+          }
+        }
+      }
+    }
+    let mut tries = 0
+    while p2b_pending_count(sp2) > 0 && tries < 200 {
+      let _ = stop2.wait_ms(10L)
+      tries = tries + 1
+    }
+    sp2.stop()
+    host_runtime::cancel(stop2)
+    c5_ck(got == 512, "expected 512 delivered, got " + got.to_string())
+  })
+  for i in 0..<512 {
+    let k = "id-" + i.to_string()
+    let n = seen.get(k).unwrap_or(0)
+    c5_ck(n == 1, "expected exactly 1 delivery for " + k + ", got " + n.to_string())
+  }
+  c5_ck(p2b_pending_count(sp2) == 0, "spool drained after 512 replay")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

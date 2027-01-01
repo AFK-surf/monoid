@@ -438,15 +438,41 @@ fn tier_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Js
   Some(InboundRun::{ runtime: p.runtime, profile: p.profile, profiles: cmft_profiles_json(p.profiles), pinned: p.pinned, model: p.model, effort: prop(bind, "effort") })
 }
 
+/// Deferred `ask_new` parameters held for a new session created on a `record_only` inbound message
+/// so tier selection (`bind.auto`) and visibility classification (`defaultVisibility: "auto"`)
+/// make zero model calls until the first message actually approved for delivery wakes the session.
+struct DeferredAskNew {
+  auto : Option[AutoRun]
+  visibility : String
+  ws : Option[String]
+  thread : Int64
+  remote : Bool
+}
+
 /// The sessions held for their tier, each until its monotonic deadline (`TIER_DECISION_MS` from being held), and the
 /// pool it is asked on (the actor's short waits, set as it starts). The actor's wait wakes it by the earliest
 /// (`waiting_delay_ms`), and one past its deadline goes on `medium` (`fire_due_waiting`): nothing polls.
 struct TierWaits {
   held : Map[String, Int64]
+  pending_ask_new : Map[String, DeferredAskNew]
   mut pool : Option[WaitPool]
 }
 
-fn TierWaits::new() -> TierWaits { TierWaits::{ held: Map::new(), pool: None } }
+fn TierWaits::new() -> TierWaits { TierWaits::{ held: Map::new(), pending_ask_new: Map::new(), pool: None } }
+
+fn TierWaits::defer_ask_new(self : TierWaits, key : String, d : DeferredAskNew) -> Unit {
+  self.pending_ask_new.set(key, d)
+}
+
+fn TierWaits::take_deferred_ask_new(self : TierWaits, key : String) -> Option[DeferredAskNew] {
+  match self.pending_ask_new.get(key) {
+    Some(d) => {
+      let _ = self.pending_ask_new.remove(key)
+      Some(d)
+    }
+    None => None
+  }
+}
 
 fn TierWaits::holds(self : TierWaits, key : String) -> Bool { self.held.contains(key) }
 

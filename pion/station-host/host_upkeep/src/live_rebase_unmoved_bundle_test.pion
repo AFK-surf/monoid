@@ -492,10 +492,15 @@ test "T5: non-stale 404 aborts with deps_stale and corrupt pack fails closed eve
     _ => panic("T5a expected AbortToRetry(Retry(true), _, deps_stale)")
   }
 
-  // (b) Corrupt B_mid bytes even with is_stale_snapshot() == true -> fail closed Ok(None) (not Err).
+  // (b) Corrupt B_mid bytes even if snapshot turns stale during open_pack -> fail closed Ok(None) (not Err).
   rig.bucket.objects_in(rig.target.bucket).set(mid_bp, Bytes::new(orig_mid_bytes.length()))
-  let c_b = lrub_open(plain_client, pin_ref, rig.root)
-  let v_b = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_b))
+  let mut stale_during_get = false
+  let client_b = station_replica::S3Client::new(rig.target, fn() { 1700000052000L }, fn(m, u, hs, b) {
+    if m == "GET" && dcu_url_key(rig.target.bucket, u) == mid_bp { stale_during_get = true }
+    base_send(m, u, hs, b)
+  })
+  let c_b = lrub_open(client_b, pin_ref, rig.root)
+  let v_b = live_ok(LiveView::new(client_b, "w1", ORIGIN, c_b))
   let vp_b = LiveVerifiedPacks::new()
   let ent_b : Map[String, Bool] = Map::new()
   ent_b.set("b:s:" + h_mid, true)
@@ -507,9 +512,342 @@ test "T5: non-stale 404 aborts with deps_stale and corrupt pack fails closed eve
     allow_unlocked_bundle_reverify=true,
     verified_packs=Some(vp_b),
     now_mono_ms=fn() { 1000L },
-    is_stale_snapshot=fn() { true },
+    is_stale_snapshot=fn() { stale_during_get },
   )
+  debug_assert(stale_during_get, "T5b GET hook ran")
   debug_assert(match res_b { Ok(None) => true; _ => false }, "T5b corrupt pack must return Ok(None) even if is_stale_snapshot=true")
   debug_assert(!vp_b.packs.contains(mid_loc), "T5b corrupt pack evicted from vp")
+  brd_rm_rf(rig.root)
+}
+
+test "T6: multi-round rebase advances init_pages and hash-level verified_*_pages without re-GETting bucket A or touching p: keys" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lrub-t6")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let c0 = lrub_open(plain_client, pin_ref, rig.root)
+  let (h_a_stay, raw_a_stay, h_a_move, raw_a_move, bucket_a) = lrub_same_bucket_pair(c0, "t6-a")
+  let mut h_a_vs = ""
+  let mut raw_a_vs = "".to_bytes()
+  for i in 0..<4000 {
+    let raw = ("lrub-t6-a-vs-" + i.to_string()).to_bytes()
+    let h = crypto::sha256_hex(raw)
+    if h != h_a_stay && h != h_a_move && c0.bucket("b:s:" + h) == bucket_a {
+      h_a_vs = h
+      raw_a_vs = raw
+      break
+    }
+  }
+  debug_assert(h_a_vs != "", "T6 found third hash in bucket_a")
+  let mut h_b_move = ""
+  let mut raw_b_move = "".to_bytes()
+  let mut bucket_b = ""
+  for i in 0..<4000 {
+    let raw = ("lrub-t6-b-" + i.to_string()).to_bytes()
+    let h = crypto::sha256_hex(raw)
+    let b = c0.bucket("b:s:" + h)
+    if b.starts_with("B") && b != bucket_a {
+      h_b_move = h
+      raw_b_move = raw
+      bucket_b = b
+      break
+    }
+  }
+  debug_assert(h_b_move != "", "T6 found hash in distinct bucket_b")
+
+  let raw_cas = "lrub-t6-cas-payload".to_bytes()
+  let h_cas = crypto::sha256_hex(raw_cas)
+  let c_seed = lrub_open(plain_client, pin_ref, rig.root)
+  let v_seed = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_seed))
+  let st_seed = live_ok(LiveStagedPass::new(v_seed))
+  let cas_path = st_seed.allocate("cas")
+  let cas_proof = live_ok(catalog_s3(plain_client.put_tracked(cas_path, raw_cas)))
+  c_seed.allocated.set(cas_path, true)
+  live_ok(c_seed.uploaded(cas_path, cas_proof))
+  live_ok(c_seed.set("c:" + h_cas, Some(cas_path)))
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h_a_stay, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_a_stay) } },
+  ]))
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h_a_vs, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_a_vs) } },
+  ]))
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h_a_move, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_a_move) } },
+  ]))
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h_b_move, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_b_move) } },
+  ]))
+  live_ok(c_seed.set("c:" + h_a_stay, Some("b:s:" + h_a_stay)))
+  live_ok(c_seed.set("c:" + h_a_vs, Some("b:s:" + h_a_vs)))
+  live_ok(c_seed.set("c:" + h_a_move, Some("b:s:" + h_a_move)))
+  live_ok(c_seed.set("c:" + h_b_move, Some("b:s:" + h_b_move)))
+  let bp_a_stay = live_ok(live_bundle_path(c_seed, live_ok(c_seed.get("b:s:" + h_a_stay)).unwrap_or("")))
+  let loc_a_vs = live_ok(c_seed.get("b:s:" + h_a_vs)).unwrap_or("")
+  let loc_b0 = live_ok(c_seed.get("b:s:" + h_b_move)).unwrap_or("")
+  live_ok(c_seed.commit([], 1700000060000L))
+
+  // Capture init_plan under cold idx-cache (leaf_cache_root = "").
+  let c_init = lrub_open(plain_client, pin_ref, "")
+  let v_init = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_init))
+  let init_pages = c_init.pages.copy()
+  let c_bucket_a = c_init.bucket("c:" + h_a_vs)
+  let c_bucket_cas = c_init.bucket("c:" + h_cas)
+  let mod_0 = catalog_mod_seq(rig.target, "w1", ORIGIN)
+  let files : Map[String, Int64] = Map::new()
+  files.set(h_a_stay, raw_a_stay.length().to_int64())
+  files.set(h_a_vs, raw_a_vs.length().to_int64())
+  files.set(h_a_move, raw_a_move.length().to_int64())
+  files.set(h_b_move, raw_b_move.length().to_int64())
+  files.set(h_cas, raw_cas.length().to_int64())
+  let head = w8b_make_head(2L, files, [S3_BATCH])
+  let meta : Map[String, station_replica::FileMeta] = Map::new()
+  meta.set(h_a_stay, lrub_meta(h_a_stay, raw_a_stay.length()))
+  meta.set(h_a_vs, lrub_meta(h_a_vs, raw_a_vs.length()))
+  meta.set(h_a_move, lrub_meta(h_a_move, raw_a_move.length()))
+  meta.set(h_b_move, lrub_meta(h_b_move, raw_b_move.length()))
+  meta.set(h_cas, lrub_meta(h_cas, raw_cas.length()))
+  let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  inv.present.set(h_a_stay, true)
+  inv.present.set(h_a_vs, true)
+  inv.present.set(h_a_move, true)
+  inv.present.set(h_b_move, true)
+  inv.present.set(h_cas, true)
+  let step_present : Map[String, Bool] = Map::new()
+  step_present.set(h_a_stay, true)
+  step_present.set(h_a_move, true)
+  let verified_small : Map[String, String] = Map::new()
+  verified_small.set(h_a_vs, loc_a_vs)
+  verified_small.set(h_b_move, loc_b0)
+  let verified_cas : Map[String, String] = Map::new()
+  verified_cas.set(h_cas, cas_path)
+  let verified_c_pages : Map[String, String] = Map::new()
+  verified_c_pages.set(h_cas, "stale-c-pid")
+  verified_c_pages.set("p:" + c_bucket_cas, "sentinel-c-cas")
+  verified_c_pages.set("p:" + c_bucket_a, "sentinel-c-a")
+  let verified_b_pages : Map[String, String] = Map::new()
+  verified_b_pages.set(h_a_vs, "stale-b-pid")
+  verified_b_pages.set(h_b_move, live_page_id(c_init, "b:s:" + h_b_move))
+  verified_b_pages.set("p:" + bucket_a, "sentinel-b-a")
+  let init_plan = LivePlan::{
+    ..lpr_r2_plan(
+      c_init, v_init,
+      init_pages=init_pages,
+      mod_seq=mod_0,
+      sweep_seq=catalog_sweep_seq(rig.target, "w1", ORIGIN),
+      sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN),
+    ),
+    heads: live_ok(v_init.all_heads()),
+    inv: inv,
+    meta: meta,
+    step_present: step_present,
+    verified_small: verified_small,
+    verified_cas: verified_cas,
+    verified_c_pages: verified_c_pages,
+    verified_b_pages: verified_b_pages,
+    retire_planned: true,
+  }
+
+  // Rotate bucket_a before Round 1 starts.
+  let c_r1 = lrub_open(plain_client, pin_ref, "")
+  live_ok(c_r1.pack([
+    station_replica::BundleItem::{ hash: h_a_move, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_a_move) } },
+  ]))
+  let loc_a1 = live_ok(c_r1.get("b:s:" + h_a_move)).unwrap_or("")
+  let bp_a1 = live_ok(live_bundle_path(c_r1, loc_a1))
+  live_ok(c_r1.commit([], 1700000061000L))
+  let pid_a1 = c_r1.pages.get(bucket_a).unwrap_or("")
+  debug_assert(pid_a1 != "" && pid_a1 != init_pages.get(bucket_a).unwrap_or(""), "T6 bucket_a rotated for R1")
+
+  let mut in_round_2 = false
+  let mut r1_a_stay_gets = 0
+  let mut r1_a_move_gets = 0
+  let mut r2_a_stay_gets = 0
+  let mut r2_a_move_gets = 0
+  let mut r2_b_move_gets = 0
+  let mut loc_b1 = ""
+  let mut bp_b1 = ""
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if m == "GET" {
+      if key == bp_a_stay {
+        if in_round_2 { r2_a_stay_gets += 1 } else { r1_a_stay_gets += 1 }
+      }
+      if key == bp_a1 {
+        if in_round_2 { r2_a_move_gets += 1 } else { r1_a_move_gets += 1 }
+      }
+      if bp_b1 != "" && key == bp_b1 { r2_b_move_gets += 1 }
+    }
+    if m == "PUT" && !in_round_2 && (key.contains("/idx/") || key.contains("/objects/head/")) {
+      in_round_2 = true
+      let c_r2 = lrub_open(plain_client, pin_ref, "")
+      live_ok(c_r2.pack([
+        station_replica::BundleItem::{ hash: h_b_move, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_b_move) } },
+      ]))
+      loc_b1 = live_ok(c_r2.get("b:s:" + h_b_move)).unwrap_or("")
+      bp_b1 = live_ok(live_bundle_path(c_r2, loc_b1))
+      debug_assert(loc_b1 != "" && loc_b1 != loc_b0, "T6 distinct B_b1")
+      live_ok(c_r2.commit([], 1700000062000L))
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let stager = live_ok(LiveStagedPass::new(v_init))
+  let res = live_ok(live_rebase_prewrite_loop(
+    lvl, head, true, Map::new(), Map::new(), false,
+    fn() { Ok(lrub_open(lvl.client, pin_ref, "")) }, None,
+    init_plan, live_empty_prewrite(), stager, LiveCarry::new(), Map::new(), None, None,
+    now_mono_ms=fn() { 1000L },
+  ))
+  match res {
+    Converged(conv_plan, _, _) => {
+      debug_assert(conv_plan.init_pages.get(bucket_a) == Some(pid_a1), "T6 init_pages advanced bucket_a")
+      debug_assert(conv_plan.verified_small.get(h_b_move) == Some(loc_b1), "T6 verified_small updated h_b_move")
+      debug_assert(conv_plan.verified_b_pages.get(h_a_vs) == Some(pid_a1), "T6 hash-level verified_b_pages advanced h_a_vs")
+      debug_assert(conv_plan.verified_c_pages.get(h_cas) == Some(live_page_id(conv_plan.cat, "c:" + h_cas)), "T6 hash-level verified_c_pages advanced h_cas")
+      debug_assert(conv_plan.verified_b_pages.get("p:" + bucket_a) == Some("sentinel-b-a"), "T6 p:bucket_a untouched")
+      debug_assert(conv_plan.verified_c_pages.get("p:" + c_bucket_a) == Some("sentinel-c-a"), "T6 p:c_bucket_a untouched")
+      debug_assert(conv_plan.verified_c_pages.get("p:" + c_bucket_cas) == Some("sentinel-c-cas"), "T6 p:c_bucket_cas untouched")
+    }
+    AbortToRetry(_, _, reason) => panic("T6 expected Converged, got AbortToRetry reason=" + reason)
+  }
+  debug_assert(in_round_2, "T6 Round 2 triggered")
+  debug_assert(r1_a_stay_gets == 1 && r1_a_move_gets == 1, "T6 Round 1 GETs for bucket_a must be 1/1, got " + r1_a_stay_gets.to_string() + "/" + r1_a_move_gets.to_string())
+  debug_assert(r2_a_stay_gets == 0 && r2_a_move_gets == 0, "T6 Round 2 GETs for bucket_a must be 0/0, got " + r2_a_stay_gets.to_string() + "/" + r2_a_move_gets.to_string())
+  debug_assert(r2_b_move_gets == 1, "T6 Round 2 GET for B_b1 must be 1, got " + r2_b_move_gets.to_string())
+  brd_rm_rf(rig.root)
+}
+
+test "T7: page split falls back to cached ancestor B* leaf so unmoved hash does 0 GETs and moved hash does 1" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lrub-t7")
+  let (
+    pin_ref, bucket,
+    h_stay, raw_stay, _stay_loc, stay_bp,
+    h_move, raw_move, _old_move_loc, _new_move_loc, new_move_bp,
+    old_pid, init_pages,
+  ) = lrub_seed_pair(rig, "t7")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut stay_gets = 0
+  let mut move_gets = 0
+  let metered = station_replica::S3Client::new(rig.target, fn() { 1700000072000L }, fn(m, u, hs, b) {
+    if m == "GET" {
+      let key = dcu_url_key(rig.target.bucket, u)
+      if key == stay_bp { stay_gets += 1 }
+      if key == new_move_bp { move_gets += 1 }
+    }
+    base_send(m, u, hs, b)
+  })
+  let c = lrub_open(metered, pin_ref, rig.root)
+  let v = live_ok(LiveView::new(metered, "w1", ORIGIN, c))
+  let cur_pid = c.pages.get(bucket).unwrap_or("")
+  let child_stay = catalog_route("b:s:" + h_stay).slice(0, bucket.length() + 1)
+  let child_move = catalog_route("b:s:" + h_move).slice(0, bucket.length() + 1)
+  debug_assert(child_stay.starts_with(bucket) && child_move.starts_with(bucket), "T7 child prefixes descend from bucket")
+  // Simulate bucket split B* -> child prefixes while init_pages still holds only ancestor `bucket -> old_pid`.
+  let cur_rows = live_ok(c.load("P1", cur_pid))
+  let stay_rows : Map[String, String] = Map::new()
+  let move_rows : Map[String, String] = Map::new()
+  for k in cur_rows.keys() {
+    if catalog_route(k).starts_with(child_stay) { stay_rows.set(k, cur_rows[k]) }
+    if catalog_route(k).starts_with(child_move) { move_rows.set(k, cur_rows[k]) }
+  }
+  c.remove_page(bucket)
+  let _ = c.loaded.remove(bucket)
+  c.set_page(child_stay, crypto::sha256_hex("t7-child-stay".to_bytes()))
+  c.loaded.set(child_stay, stay_rows)
+  if child_move != child_stay {
+    c.set_page(child_move, crypto::sha256_hex("t7-child-move".to_bytes()))
+    c.loaded.set(child_move, move_rows)
+  }
+  debug_assert(c.bucket("b:s:" + h_stay) == child_stay, "T7 stay routed to child")
+  debug_assert(c.bucket("b:s:" + h_move) == child_move, "T7 move routed to child")
+  debug_assert(init_pages.get(child_stay).is_none() && init_pages.get(bucket) == Some(old_pid), "T7 init_pages holds ancestor only")
+  let (head, heads_map, plan) = lrub_mk_pair_inputs(c, v, h_stay, raw_stay, h_move, raw_move, init_pages)
+  let res = live_ok(live_verify_contended_deps(
+    c, v, heads_map, head, true, Map::new(), Map::new(),
+    plan, Map::new(), Map::new(), Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    now_mono_ms=fn() { 1000L },
+  ))
+  match res {
+    Some((checked_inv, _)) => {
+      debug_assert(checked_inv.present.contains(h_stay), "T7 h_stay present")
+      debug_assert(checked_inv.present.contains(h_move), "T7 h_move present")
+    }
+    None => panic("T7 expected Some")
+  }
+  debug_assert(stay_gets == 0, "T7 unmoved hash under split leaf must do 0 GETs, got " + stay_gets.to_string())
+  debug_assert(move_gets == 1, "T7 moved hash under split leaf must do 1 GET, got " + move_gets.to_string())
+  brd_rm_rf(rig.root)
+}
+
+test "T8: live_reverify_moved_bundles bails out immediately on stale snapshot without GET or evicting second bundle" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lrub-t8")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let raw1 = "lrub-t8-bundle-one".to_bytes()
+  let raw2 = "lrub-t8-bundle-two".to_bytes()
+  let h1 = crypto::sha256_hex(raw1)
+  let h2 = crypto::sha256_hex(raw2)
+  let c_seed = lrub_open(plain_client, pin_ref, rig.root)
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h1, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw1) } },
+  ]))
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h2, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw2) } },
+  ]))
+  let loc1 = live_ok(c_seed.get("b:s:" + h1)).unwrap_or("")
+  let loc2 = live_ok(c_seed.get("b:s:" + h2)).unwrap_or("")
+  let bp1 = live_ok(live_bundle_path(c_seed, loc1))
+  let bp2 = live_ok(live_bundle_path(c_seed, loc2))
+  debug_assert(loc1 != "" && loc2 != "" && bp1 != bp2, "T8 distinct bundles")
+  live_ok(c_seed.commit([], 1700000080000L))
+
+  let mut stale = false
+  let mut gets1 = 0
+  let mut gets2 = 0
+  let metered = station_replica::S3Client::new(rig.target, fn() { 1700000081000L }, fn(m, u, hs, b) {
+    if m == "GET" {
+      let key = dcu_url_key(rig.target.bucket, u)
+      if key == bp1 { gets1 += 1; stale = true }
+      if key == bp2 { gets2 += 1; stale = true }
+    }
+    base_send(m, u, hs, b)
+  })
+  let c = lrub_open(metered, pin_ref, rig.root)
+  let _ = live_ok(c.open_pack(loc1))
+  let _ = live_ok(c.open_pack(loc2))
+  c.opened_replay_slot = loc2
+  stale = false
+  gets1 = 0
+  gets2 = 0
+  let vp = LiveVerifiedPacks::new()
+  let ent1 : Map[String, Bool] = Map::new()
+  ent1.set("b:s:" + h1, true)
+  let ent2 : Map[String, Bool] = Map::new()
+  ent2.set("b:s:" + h2, true)
+  debug_assert(vp.record(loc1, ent1, 1000L, now_wall_ms=1700000081000L), "T8 seed vp loc1")
+  debug_assert(vp.record(loc2, ent2, 1000L, now_wall_ms=1700000081000L), "T8 seed vp loc2")
+  let reverify_by_loc : Map[String, Array[String]] = Map::new()
+  reverify_by_loc.set(loc1, [h1])
+  reverify_by_loc.set(loc2, [h2])
+  let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  let res = live_reverify_moved_bundles(
+    c, reverify_by_loc, Some(vp), fn() { 1000L }, fn() { false }, inv, None,
+    is_stale_snapshot=fn() { stale },
+  )
+  debug_assert(res == Err(s3_error_text(station_replica::S3ErrorKind::NotFound)), "T8 must return NotFound stale error")
+  debug_assert(gets1 + gets2 == 1, "T8 must stop after first GET, got " + gets1.to_string() + "+" + gets2.to_string())
+  let unvisited = if gets1 == 1 { loc2 } else { loc1 }
+  debug_assert(vp.packs.contains(unvisited), "T8 unvisited bundle kept in vp")
+  debug_assert(c.opened.contains(unvisited) && c.opened_used.contains(unvisited), "T8 unvisited bundle kept in cat.opened")
+  if unvisited == loc2 {
+    debug_assert(c.opened_replay_slot == loc2, "T8 unvisited replay slot preserved")
+  }
   brd_rm_rf(rig.root)
 }

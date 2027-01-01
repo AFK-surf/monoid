@@ -1,0 +1,91 @@
+// Zero-sleep deterministic unit tests for `host_main/src/startup_gate.pion`.
+import "host_runtime"
+
+test "startup_gate: should_sync_prewarm_counts skips only handover and fresh_schema" {
+  debug_assert(!should_sync_prewarm_counts(false, true), "handover skips sync prewarm")
+  debug_assert(should_sync_prewarm_counts(false, false), "cold start with existing DB keeps sync prewarm")
+  debug_assert(!should_sync_prewarm_counts(true, false), "fresh schema skips sync prewarm")
+  debug_assert(!should_sync_prewarm_counts(true, true), "fresh handover skips sync prewarm")
+}
+
+test "startup_gate: PresenceReadyGate fans out true to all waiters and wal_ckpt_start" (w : World) {
+  let on_ready : Channel[Bool] = Channel::new(1)
+  let wal_ckpt_start : Channel[Bool] = Channel::new(1)
+  let token = host_runtime::CancelToken::new()
+  let gate = PresenceReadyGate::new()
+  let entered : Channel[Bool] = Channel::new(3)
+  let results : Channel[Bool] = Channel::new(3)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_ready_fanout(on_ready, token, wal_ckpt_start, gate)
+    })
+    for _ in 0..<3 {
+      spawn(s, fn() -> Unit {
+        let _ = entered.send(true)
+        let _ = results.send(gate.wait(token))
+      })
+    }
+    for _ in 0..<3 {
+      debug_assert(match entered.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "waiter entered")
+    }
+    debug_assert(results.try_recv() is Err(_), "waiters blocked before on_ready")
+    debug_assert(wal_ckpt_start.try_recv() is Err(_), "wal_ckpt_start blocked before on_ready")
+
+    debug_assert(on_ready.send(true), "send on_ready=true")
+    debug_assert(match wal_ckpt_start.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "wal_ckpt_start receives true")
+    for _ in 0..<3 {
+      debug_assert(match results.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "waiter released true")
+    }
+    debug_assert(gate.wait(token), "post-settle fast path returns true")
+    on_ready.close()
+  })
+}
+
+test "startup_gate: abort, close, and cancel unblock waiters without starting writers" (w : World) {
+  // Case 1: on_ready receives false.
+  let on_ready_1 : Channel[Bool] = Channel::new(1)
+  let wal_1 : Channel[Bool] = Channel::new(1)
+  let tok_1 = host_runtime::CancelToken::new()
+  let gate_1 = PresenceReadyGate::new()
+  let res_1 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_presence_ready_fanout(on_ready_1, tok_1, wal_1, gate_1) })
+    spawn(s, fn() -> Unit { let _ = res_1.send(gate_1.wait(tok_1)) })
+    debug_assert(on_ready_1.send(false), "send on_ready=false")
+    debug_assert(match wal_1.recv_timeout(5000L) { Ok(None) => true; _ => false }, "wal_1 closed on false")
+    debug_assert(match res_1.recv_timeout(5000L) { Ok(Some(false)) => true; _ => false }, "waiter gets false")
+    on_ready_1.close()
+  })
+
+  // Case 2: on_ready closes without sending.
+  let on_ready_2 : Channel[Bool] = Channel::new(1)
+  let wal_2 : Channel[Bool] = Channel::new(1)
+  let tok_2 = host_runtime::CancelToken::new()
+  let gate_2 = PresenceReadyGate::new()
+  let res_2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_presence_ready_fanout(on_ready_2, tok_2, wal_2, gate_2) })
+    spawn(s, fn() -> Unit { let _ = res_2.send(gate_2.wait(tok_2)) })
+    on_ready_2.close()
+    debug_assert(match wal_2.recv_timeout(5000L) { Ok(None) => true; _ => false }, "wal_2 closed on close")
+    debug_assert(match res_2.recv_timeout(5000L) { Ok(Some(false)) => true; _ => false }, "waiter gets false on close")
+  })
+
+  // Case 3: token cancelled before on_ready sends true.
+  let on_ready_3 : Channel[Bool] = Channel::new(1)
+  let wal_3 : Channel[Bool] = Channel::new(1)
+  let tok_3 = host_runtime::CancelToken::new()
+  let gate_3 = PresenceReadyGate::new()
+  let res_3 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_presence_ready_fanout(on_ready_3, tok_3, wal_3, gate_3) })
+    spawn(s, fn() -> Unit { let _ = res_3.send(gate_3.wait(tok_3)) })
+    host_runtime::cancel(tok_3)
+    debug_assert(match res_3.recv_timeout(5000L) { Ok(Some(false)) => true; _ => false }, "waiter exits false on cancel")
+    debug_assert(on_ready_3.send(true), "late on_ready=true")
+    debug_assert(match wal_3.recv_timeout(5000L) { Ok(None) => true; _ => false }, "wal_3 closed despite late true")
+    debug_assert(!gate_3.wait(host_runtime::CancelToken::new()), "gate settled false after cancel")
+    on_ready_3.close()
+  })
+}

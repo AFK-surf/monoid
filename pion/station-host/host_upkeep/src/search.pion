@@ -146,6 +146,8 @@ fn search_query_with_meta(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_expected_dv~ : Option[Int64] = None,
+  jobs_sidecar_expected_meta_crc~ : String = "",
   history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   expected_main_file_id~ : Option[String] = None,
   world~ : Option[World] = None,
@@ -232,7 +234,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, jobs_sidecar_expected_dv~, jobs_sidecar_expected_meta_crc~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
                   unsafe { upkeep_search_close() }
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -360,7 +362,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, jobs_sidecar_expected_dv~, jobs_sidecar_expected_meta_crc~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
                   unsafe { upkeep_search_close() }
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -401,7 +403,7 @@ fn search_query_with_meta(
     }
     if !ran_files_parallel {
       if (unsafe { upkeep_search_open((data + "/shell").as_cstr()) }) != 1 { return Err("cannot start the installed search shell") }
-      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
+      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, jobs_sidecar_expected_dv~, jobs_sidecar_expected_meta_crc~, history_sidecar_reader~, world~, expected_main_file_id~, wall_override~)
       unsafe { upkeep_search_close() }
       let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
       trunc_threads = t_threads
@@ -527,6 +529,8 @@ fn scan_index_val(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_expected_dv~ : Option[Int64] = None,
+  jobs_sidecar_expected_meta_crc~ : String = "",
   history_sidecar_reader~ : Option[builders_search::HistorySegmentReader] = None,
   world~ : Option[World] = None,
   expected_main_file_id~ : Option[String] = None,
@@ -545,6 +549,8 @@ fn scan_index_val(
     wall_override~,
     sidecar_db~,
     jobs_sidecar_db~,
+    jobs_sidecar_expected_dv~,
+    jobs_sidecar_expected_meta_crc~,
     history_sidecar_reader~,
     world~,
     expected_main_file_id~,

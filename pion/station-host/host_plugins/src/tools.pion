@@ -265,7 +265,7 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
   if n.m.contributes.chat.is_some() {
     return self.bound.call(ws, id, chat, n.tool.name, proto::json_text(a), env)
   }
-  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None, chat, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
+  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, budget_ms: CALL_DEADLINE_MS, signalled: 0, fx: None, chat, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
     Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
     Ran::Answered(r) =>
@@ -397,6 +397,7 @@ struct Run {
   env : CallEnv
   given : Array[String]
   deadline : Int64
+  budget_ms : Int64
   // (the schedule signals this run asked for, every continuation's together)
   mut signalled : Int
   // (a connect's or a speech-to-text session's own effects and sockets: connect_driver.pion, stt_driver.pion; None
@@ -558,7 +559,8 @@ fn Run::over(self : Run) -> Option[Ran] {
   if host_runtime::cancelled(self.env.stop) {
     Some(answered("stopped", "the station is stopping"))
   } else if (self.env.clock)() >= self.deadline {
-    Some(answered("timeout", "the call took longer than " + CALL_DEADLINE_MS.to_string() + " ms"))
+    let ms = if self.budget_ms > 0L { self.budget_ms } else { CALL_DEADLINE_MS }
+    Some(answered("timeout", "the call took longer than " + ms.to_string() + " ms"))
   } else {
     None
   }

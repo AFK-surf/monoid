@@ -148,22 +148,48 @@ fn jobs_sidecar_pin_fresh(tx : sql_db::Db, jsc : JobsSidecarActiveState) -> Resu
 /// since the last turn, every session found before is looked at again (any moved or gone fails the search); in time,
 /// the next page is read. `rev` is kept only once all of that holds, so every session found holds as of it. The next
 /// page's lowest rowid where it was full; none at the end, or out of time.
+fn job_cand_prunable(may_be_titled : Bool, state : Int, max_at : Int64, cutoff : Option[(Bool, Double)]) -> Bool {
+  match cutoff {
+    None => false
+    Some((true, cut_at)) => !may_be_titled || state == 0 || (state == 1 && max_at.to_double() < cut_at)
+    Some((false, cut_at)) => !may_be_titled && (state == 0 || (state == 1 && max_at.to_double() < cut_at))
+  }
+}
+
 fn ReadingStepper::step_bounded_jobs_turn(
   self : ReadingStepper,
   db : sql_db::Db,
+  end : base_codec::Json,
   at : base_codec::Json,
   first : Bool,
   expired : Bool,
 ) -> Result[Option[base_codec::Json], String] {
-  if expired && self.bounded_seen.length() == 0 { return Ok(None) }
-  let rev = (db.data_version(), db.total_changes())
-  let changed = self.bounded_seen.length() > 0 && !same_rev(self.bounded_rev, rev)
-  if expired && !changed { return Ok(None) }
+  if expired && self.bounded_seen.length() == 0 {
+    self.jobs_fallback_rev = None
+    return Ok(None)
+  }
   let seen = self.bounded_seen
   let asker = self.asker
+  let mut snap_rev : Option[(Int64, Int64)] = None
   let page = db.savepoint_swallow_err(
     "search_bounded_jobs",
     fn(tx : sql_db::Db) -> Result[Option[base_codec::Json], String] {
+      // Fix the SQLite read snapshot before reading `data_version()` so `rev` and rows share one snapshot.
+      match tx.each_row("SELECT 1 FROM jobs LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      let dv = match tx.data_version() {
+        Ok(v) => v
+        Err(e) => return Err(e.message)
+      }
+      let tc = tx.total_changes()
+      let rev = (Ok(dv), tc)
+      let changed = seen.length() > 0 && !same_rev(self.bounded_rev, rev)
+      if expired && !changed {
+        self.jobs_fallback_rev = None
+        return Ok(None)
+      }
       if changed {
         let columns = session_columns_present(tx)?
         for one in seen {
@@ -174,22 +200,62 @@ fn ReadingStepper::step_bounded_jobs_turn(
           }
         }
       }
-      if expired { return Ok(None) }
+      if expired {
+        self.jobs_fallback_rev = None
+        return Ok(None)
+      }
+      snap_rev = Some((dv, tc))
       match self.jobs_sidecar_state {
         Some(jsc) => {
           if jobs_sidecar_pin_fresh(tx, jsc)? {
-            return self.bounded_jobs_sidecar_batch(tx, jsc)
+            let next = self.bounded_jobs_sidecar_batch(tx, jsc)?
+            if next.is_none() { self.jobs_fallback_rev = None }
+            return Ok(next)
           }
+          let was_reordered = jsc.reordered
           self.jobs_sidecar_state = None
           self.jobs_idx_status = "fallback:snapshot_changed"
-          self.bounded_jobs_page(tx, at, first)
+          if was_reordered {
+            self.pages.reset_job_bucket()
+            self.bounded_seen.clear()
+            self.bounded_seen_ids.clear()
+            self.jobs_pruned_rows = 0
+            self.jobs_fallback_rev = Some((dv, tc))
+            let next = self.bounded_jobs_page(tx, end, true)?
+            if next.is_none() { self.jobs_fallback_rev = None }
+            Ok(next)
+          } else {
+            let next = self.bounded_jobs_page(tx, at, first)?
+            if next.is_none() { self.jobs_fallback_rev = None }
+            Ok(next)
+          }
         }
-        None => self.bounded_jobs_page(tx, at, first)
+        None => {
+          let drift_again = match self.jobs_fallback_rev {
+            Some((fdv, ftc)) => fdv != dv || ftc != tc
+            None => false
+          }
+          let next = if drift_again {
+            self.pages.reset_job_bucket()
+            self.bounded_seen.clear()
+            self.bounded_seen_ids.clear()
+            self.jobs_fallback_rev = Some((dv, tc))
+            self.bounded_jobs_page(tx, end, true)?
+          } else {
+            self.bounded_jobs_page(tx, at, first)?
+          }
+          if next.is_none() { self.jobs_fallback_rev = None }
+          Ok(next)
+        }
       }
     },
     fn(e : sql_db::SqlError) -> String { e.message },
   )?
-  self.bounded_rev = Some(rev)
+  match snap_rev {
+    Some((dv, tc)) => self.bounded_rev = Some((Ok(dv), tc))
+    None => ()
+  }
+  if page.is_none() { self.jobs_fallback_rev = None }
   Ok(page)
 }
 
@@ -328,8 +394,9 @@ fn ReadingStepper::emit_bounded_job_hits(
 }
 
 /// Fetches the next batch of up to `JOBS_SIDECAR_PAGE_SIZE` (64) jobs sidecar candidate rowids by primary
-/// key lookup inside the caller's pinned snapshot, keeping strict descending order and reusing
-/// `emit_bounded_job_hits` for session visibility, `saw_bounded_session`, and `RankTie::Job`.
+/// key lookup inside the caller's pinned snapshot, reusing `emit_bounded_job_hits` for session visibility,
+/// `saw_bounded_session`, and `RankTie::Job`. When reordered without truncation under a bounded positive
+/// `limit`/`want`, stops early as soon as the next candidate cannot beat `pages.job_prunable_cutoff()`.
 /// When the prefix finishes with `truncated_below = Some(floor)`, returns `floor` so `JobsBoundedWalk`
 /// continues seamlessly via `bounded_jobs_page(tx, floor, first=false)` (`rowid < floor`).
 fn ReadingStepper::bounded_jobs_sidecar_batch(
@@ -344,6 +411,12 @@ fn ReadingStepper::bounded_jobs_sidecar_batch(
       Some(floor) => Ok(Some(sql_db::int64_to_json(floor)))
       None => Ok(None)
     }
+  }
+  let can_prune = self.bounded && self.pages.limit > 0 && self.pages.want > 0 && jsc.reordered && jsc.truncated_below.is_none()
+  if can_prune && job_cand_prunable(jsc.may_be_titled[jsc.idx], jsc.max_at_state[jsc.idx], jsc.max_at[jsc.idx], self.pages.job_prunable_cutoff()) {
+    self.jobs_pruned_rows = self.jobs_pruned_rows + (total - jsc.idx)
+    self.jobs_sidecar_state = None
+    return Ok(None)
   }
   let end_i = if jsc.idx + JOBS_SIDECAR_PAGE_SIZE < total { jsc.idx + JOBS_SIDECAR_PAGE_SIZE } else { total }
   let take = end_i - jsc.idx
@@ -378,6 +451,11 @@ fn ReadingStepper::bounded_jobs_sidecar_batch(
   let last_cand = jsc.rowids[end_i - 1]
   jsc.idx = end_i
   if jsc.idx < total {
+    if can_prune && job_cand_prunable(jsc.may_be_titled[jsc.idx], jsc.max_at_state[jsc.idx], jsc.max_at[jsc.idx], self.pages.job_prunable_cutoff()) {
+      self.jobs_pruned_rows = self.jobs_pruned_rows + (total - jsc.idx)
+      self.jobs_sidecar_state = None
+      return Ok(None)
+    }
     Ok(Some(sql_db::int64_to_json(last_cand)))
   } else {
     self.jobs_sidecar_state = None

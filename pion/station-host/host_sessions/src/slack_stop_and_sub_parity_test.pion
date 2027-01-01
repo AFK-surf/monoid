@@ -72,6 +72,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -83,7 +84,8 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
   // handle_remote_slack_stop_reply enforces local_at_ms on the receiving station!
   let entry = host_connects::LiveConnectConfig::{
     id: "sl", name: "sl", bot_name: "Bot", kind: "slack", workspace: "ws-1", enabled: true,
-    hub_transfer_pending: false, mode: "socket", require_mention: true, bind_json: base_codec::json_obj([]),
+    hub_transfer_pending: false, mode: "socket", require_mention: true,
+    ambient_triage: false, bind_json: base_codec::json_obj([]),
     bind_runtime: "claude", bind_profile: "p1", slack_app_token: "", slack_bot_token: "",
     feishu_app_id: "", feishu_app_secret: "", feishu_domain: "", feishu_threads: false,
     feishu_direct_threads: false, feishu_shared: false, feishu_bot_open_id: "", comma_server: "", comma_token: "",

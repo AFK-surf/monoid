@@ -107,7 +107,8 @@ fn PlaneInbox::take_drop_streams(self : PlaneInbox) -> Array[Int64] {
   tokens
 }
 
-fn Plane::dispatch_drop_streams(self : Plane, inbox : PlaneInbox) -> Unit {
+fn Plane::dispatch_drop_streams(self : Plane, inbox : PlaneInbox, flush_dirty~ : Bool = true) -> Unit {
+  if flush_dirty { self.flush_hub_sync_dirty() }
   if inbox.drop_streams_pending.load() == 0 { return }
   for token in inbox.take_drop_streams() {
     if let Some(st) = self.members.streams.get(token) {

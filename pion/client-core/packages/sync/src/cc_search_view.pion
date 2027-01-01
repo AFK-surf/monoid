@@ -418,6 +418,13 @@ fn ClientCore::merge_search(
   let lang = self.lang
   let clock = self.station_clock()
   let mine_only = self.membership.chats_mine_only(self.search_scope(topic))
+  let tracing = self.search_trace_enabled()
+  let query_key = if tracing { protocol::topic_key(topic) } else { "" }
+  let search_ws = if tracing { self.search_scope(topic) } else { "" }
+  let station_sel = if tracing { topic_text(topic, "station") } else { "" }
+  let query_len = if tracing { views::utf16_len(present::js_trim(topic_text(topic, "query"))) } else { 0 }
+  let word_count = if tracing { words.length() } else { 0 }
+  let split_lanes = kind.is_none() && page.offset == 0
   let mut online = false
   for brief in briefs {
     if !views::station_on(brief) || !self.station_read_open(brief.address) || self.station_transport_of(brief.address).is_none() {
@@ -427,6 +434,29 @@ fn ClientCore::merge_search(
     if filters.query.terms.is_empty() { break }
     let sources = search_station_topics(brief.address, topic)
     let st_gen = self.station_gen(brief.address)
+    let mut trace_meta : Option[SearchTraceMeta] = None
+    let get_trace_meta = fn() -> Option[SearchTraceMeta] {
+      if !tracing || sources.is_empty() {
+        return None
+      }
+      match trace_meta {
+        Some(m) => Some(m)
+        None => {
+          let s0 = sources[0]
+          let req_q = topic_text(s0, "q")
+          let req_limit = s0.param_num("limit").unwrap_or(0.0).to_int()
+          let m = SearchTraceMeta::{
+            remote_key: search_remote_key(search_ws, st_gen, station_sel, req_q, kind, req_limit, page.offset),
+            reader_key: query_key,
+            query_len,
+            word_count,
+            split_lanes,
+          }
+          trace_meta = Some(m)
+          Some(m)
+        }
+      }
+    }
     let source_entries : Array[(protocol::Topic, String)] = []
     let mut needs_hold = false
     for s in sources {
@@ -456,10 +486,24 @@ fn ClientCore::merge_search(
     for entry in source_entries {
       let source = entry.0
       let key = entry.1
+      let source_kind = source.param_str("kind")
       let h = match self.station_searches.held.get(key) {
-        Some(h) if h.gen == st_gen => h
+        Some(h) if h.gen == st_gen => {
+          if h.trace_allowed && h.asking != 0L && h.trace_serial == h.asking {
+            match get_trace_meta() {
+              Some(meta) =>
+              if h.flight.is_none() {
+                search_trace_meta_push(h.trace_metas, meta)
+              } else {
+                self.search_trace_attach_inflight(meta, key, h.asking)
+              }
+              None => ()
+            }
+          }
+          h
+        }
         _ => {
-          self.search_shown(source, false)
+          self.search_shown(source, false, trace_meta=get_trace_meta())
           st_waiting = true
           continue
         }
@@ -500,7 +544,6 @@ fn ClientCore::merge_search(
           continue
         }
       }
-      let source_kind = source.param_str("kind")
       for group in present::cj_arr(answer, "groups") {
         let name = search_text(group, "kind")
         if !search_wants(kind, name) {
@@ -655,6 +698,9 @@ fn ClientCore::merge_search(
     } else if st_refreshing {
       refreshing.push(brief.name)
     }
+  }
+  if tracing && (!online || filters.query.terms.is_empty()) {
+    self.search_trace_prune(except=Some(query_key))
   }
   for group in local.groups.items {
     let rows : Array[core_bus::TypedFoundItem] = []
@@ -1059,6 +1105,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   ) {
     sql::SqlResult::Ok(j) => {
       let out = if words.length() == 0 && !parsed.has_operators {
+        self.search_trace_prune(except=Some(protocol::topic_key(topic)))
         let recent = self.refs_search_history_in(ws)
         core_bus::TypedSearchView::{
           items: j.items,

@@ -257,13 +257,18 @@ pub fn join_cps(cps : Array[String], start : Int, end : Int) -> String {
 /// Splits text for Slack/Feishu/Group message limits (in Unicode code points),
 /// preferring paragraph (`\n\n`), then line (`\n`), then hard boundary.
 /// Matches `station/src/sessions/chat.ts` `splitForSlack`.
-pub fn split_for_slack(text : String, limit : Int) -> Array[String] {
-  let chunks : Array[String] = []
+/// Splits `text` within `limit` Unicode code points, returning `(chunk, start_cp, end_cp)`
+/// ranges into the original `text` so callers can record exact delivered prefixes without
+/// injecting `\n` on hard cuts or collapsing `\n\n` paragraph breaks.
+pub fn split_for_slack_ranges(text : String, limit : Int) -> Array[(String, Int, Int)] {
+  let chunks : Array[(String, Int, Int)] = []
   if limit <= 0 {
-    chunks.push(text)
+    let n = utf8_code_points(text).length()
+    chunks.push((text, 0, n))
     return chunks
   }
   let mut cps = utf8_code_points(text)
+  let mut base_cp = 0
   while cps.length() > limit {
     let win_len = if limit < cps.length() { limit + 1 } else { cps.length() }
     let mut cut = 0
@@ -289,7 +294,7 @@ pub fn split_for_slack(text : String, limit : Int) -> Array[String] {
     if cut < limit / 2 {
       cut = limit
     }
-    chunks.push(join_cps(cps, 0, cut))
+    chunks.push((join_cps(cps, 0, cut), base_cp, base_cp + cut))
     let mut next = cut
     while next < cps.length() && cps[next] == "\n" {
       next = next + 1
@@ -298,12 +303,29 @@ pub fn split_for_slack(text : String, limit : Int) -> Array[String] {
     for k in next..<cps.length() {
       rest.push(cps[k])
     }
+    base_cp = base_cp + next
     cps = rest
   }
   if cps.length() > 0 || chunks.length() == 0 {
-    chunks.push(join_cps(cps, 0, cps.length()))
+    chunks.push((join_cps(cps, 0, cps.length()), base_cp, base_cp + cps.length()))
   }
   chunks
+}
+
+pub fn split_for_slack(text : String, limit : Int) -> Array[String] {
+  let out : Array[String] = []
+  for r in split_for_slack_ranges(text, limit) {
+    out.push(r.0)
+  }
+  out
+}
+
+/// Returns the prefix of `text` up to `end_cp` Unicode code points.
+pub fn utf8_prefix_cps(text : String, end_cp : Int) -> String {
+  if end_cp <= 0 { return "" }
+  let cps = utf8_code_points(text)
+  let cap = if end_cp < cps.length() { end_cp } else { cps.length() }
+  join_cps(cps, 0, cap)
 }
 
 // ---------------------------------------------------------------------------

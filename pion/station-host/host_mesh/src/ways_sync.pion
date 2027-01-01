@@ -181,10 +181,48 @@ fn ways_err_coded_json(msg : String) -> String {
 }
 
 fn Plane::save_ways(self : Plane) -> Result[Unit, String] {
-  (self.client.store.fs.write_private_text)(
-    ways_file_path(self.tools.data_dir),
-    base_codec::json_stringify(self.ways.to_json()),
-  )
+  let path = ways_file_path(self.tools.data_dir)
+  let body = base_codec::json_stringify(self.ways.to_json())
+  let res = (self.client.store.fs.write_private_text)(path, body)
+  if res.is_ok() {
+    match self.disk_writer {
+      Some(dw) => dw.submit_ways(path, body)
+      None => ()
+    }
+  }
+  res
+}
+
+fn Plane::commit_batched_ways(
+  self : Plane,
+  ws : String,
+  prev : Option[station_mesh::WaysRecord],
+  now : Int64,
+  secs : Int64,
+) -> Unit {
+  match self.disk_writer {
+    Some(dw) => {
+      if self.in_burst {
+        self.clear_ways_sync_retries(ws)
+        self.tell_ways_members(ws)
+        self.hub_publish_ways(ws)
+        let h = self.hub
+        if !h.sync_ways_dirty || now > h.sync_ways_dirty_now { h.sync_ways_dirty_now = now }
+        if !h.sync_ways_dirty || secs > h.sync_ways_dirty_secs { h.sync_ways_dirty_secs = secs }
+        h.sync_ways_dirty = true
+      } else {
+        dw.submit_ways(
+          ways_file_path(self.tools.data_dir),
+          base_codec::json_stringify(self.ways.to_json()),
+        )
+        self.ways_changed(ws, now, secs)
+      }
+    }
+    None => match self.save_ways() {
+      Ok(_) => self.ways_changed(ws, now, secs)
+      Err(_) => self.ways.restore_record(ws, prev)
+    }
+  }
 }
 
 fn Plane::sync_ways_cloud_relays(self : Plane, secs : Int64) -> Unit {
@@ -427,6 +465,10 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  match self.disk_writer {
+    Some(dw) => if dw.poll_ways(now) { self.said.push("ways could not be saved") }
+    None => ()
+  }
   if self.ways_sync.relay_retry != 0L && now >= self.ways_sync.relay_retry {
     self.ways_sync.relay_retry = 0L
     self.sync_bound_relays(secs)

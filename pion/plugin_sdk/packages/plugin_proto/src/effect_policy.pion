@@ -137,7 +137,8 @@ fn bounded_utf8(s : String, max : Int, empty_ok : Bool) -> Bool {
 }
 
 /// Checks a request's secret: declared, injected (never raw), bound to the URL's exact host, and matching
-/// its declared `location` (`header` vs `url_path`). Only callers that handle placeholder substitution pass `allow_url_path = true`.
+/// its declared `location` (`header`, `url_path`, or `json_body`). Only callers that handle placeholder substitution
+/// pass `allow_url_path = true`.
 fn secret_plan(m : Manifest, secret_ref : String, u : ParsedUrl, raw_url : String, allow_url_path : Bool) -> Result[Option[InjectPlan], PolicyError] {
   if secret_ref.length() == 0 {
     return Ok(None)
@@ -153,6 +154,16 @@ fn secret_plan(m : Manifest, secret_ref : String, u : ParsedUrl, raw_url : Strin
     if u.query.contains(WS_SECRET_PLACEHOLDER) || count_ws_secret_placeholder(raw_url) != 1 ||
     count_ws_secret_placeholder(u.path) != 1 {
       return Err(policy_err("secret_placeholder", "a `url_path` secret URL must hold `" + WS_SECRET_PLACEHOLDER + "` exactly once in its path"))
+    }
+  } else if plan.location == "json_body" {
+    if u.scheme != "https" {
+      return Err(policy_err("secret_plaintext", "a `json_body` secret goes only over https://"))
+    }
+    if u.ip.is_some() {
+      return Err(policy_err("secret_host", "a `json_body` secret may not be sent to an IP address"))
+    }
+    if raw_url.contains(WS_SECRET_PLACEHOLDER) {
+      return Err(policy_err("secret_placeholder_unexpected", "a `json_body` secret URL may not hold `" + WS_SECRET_PLACEHOLDER + "`"))
     }
   } else if raw_url.contains(WS_SECRET_PLACEHOLDER) {
     return Err(policy_err("secret_placeholder_unexpected", "a `header` secret URL may not hold `" + WS_SECRET_PLACEHOLDER + "`"))
@@ -565,6 +576,17 @@ fn check_http_request(
             return Err(policy_err("secret_header_collision", "the plugin may not set `" + plan.header + "`, which carries its secret"))
           }
         }
+      } else if plan.location == "json_body" {
+        if method != "POST" && method != "PUT" && method != "PATCH" {
+          return Err(policy_err("http_method", "a `json_body` secret requires POST, PUT, or PATCH"))
+        }
+        if enc != BODY_UTF8 {
+          return Err(policy_err("http_body", "a `json_body` secret requires `utf8` bodyEncoding"))
+        }
+        if plan.path.length() == 0 || u.path != plan.path {
+          return Err(policy_err("secret_path", "a `json_body` secret may only be sent to `" + plan.path + "`"))
+        }
+        validate_json_body_secret_shape(body, plan.json_field)?
       }
     }
     None => ()
@@ -707,16 +729,29 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     }
     Effect::EmitConnectEvent(_, ev) => {
       if c != OpClass::Connect || !connect_v2(m) {
-        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` connect plugin"))
+        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` or `v1.0` connect plugin"))
       }
       check_connect_event(m, ev)
     }
     Effect::ConnectHttp(_, req) => {
       if c != OpClass::Connect || !connect_v2(m) {
-        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` connect plugin"))
+        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` or `v1.0` connect plugin"))
       }
       if req.timeout_ms < 0L || req.timeout_ms > MAX_CONNECT_HTTP_TIMEOUT_MS {
         return Err(policy_err("http_timeout", "connect_http timeoutMs must be 0.." + MAX_CONNECT_HTTP_TIMEOUT_MS.to_string()))
+      }
+      match req.body_file {
+        Some(_) if req.secret_ref.length() > 0 =>
+        match check_outbound_with(m, NetKind::Http, req.url, opts) {
+          Ok(u) =>
+          match plan_secret_any(m, req.secret_ref, u) {
+            Ok(p) if p.location == "json_body" =>
+            return Err(policy_err("http_body", "bodyFile and `json_body` secret may not both be set"))
+            _ => ()
+          }
+          Err(_) => ()
+        }
+        _ => ()
       }
       check_http_request(m, c, req.method, req.url, req.headers, req.body, req.secret_ref, req.body_encoding, opts, true)?
       if req.response_mode != "" && req.response_mode != "text" && req.response_mode != "stage_media" {
@@ -1081,6 +1116,90 @@ pub fn apply_ws_send_secret(payload : String, secret_value : String) -> Result[(
     return Err(policy_err("ws_payload", "WebSocket messages are at most " + MAX_WS_PAYLOAD.to_string() + " bytes"))
   }
   Ok((out, escaped))
+}
+
+fn json_contains_placeholder(v : Json) -> Bool {
+  match v {
+    Json::Str(s) => s.contains(WS_SECRET_PLACEHOLDER)
+    Json::Arr(xs) => {
+      for x in xs {
+        if json_contains_placeholder(x) { return true }
+      }
+      false
+    }
+    Json::Obj(fs) => {
+      for f in fs {
+        if f.0.contains(WS_SECRET_PLACEHOLDER) || json_contains_placeholder(f.1) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn parse_json_body_secret_obj(body : String, json_field : String) -> Result[Array[(String, Json)], PolicyError] {
+  if json_field.length() == 0 {
+    return Err(policy_err("secret_field", "a `json_body` secret requires a non-empty `jsonField`"))
+  }
+  if count_ws_secret_placeholder(body) != 1 {
+    return Err(policy_err("secret_placeholder", "a `json_body` secret body must hold `" + WS_SECRET_PLACEHOLDER + "` exactly once"))
+  }
+  let parsed = match parse_json_limited(body, 256) {
+    Ok(v) => v
+    Err(_) => return Err(policy_err("http_body", "a `json_body` secret body must be a valid JSON object"))
+  }
+  match parsed {
+    Json::Obj(fs) => {
+      let mut found = false
+      for f in fs {
+        if f.0 == json_field {
+          if found {
+            return Err(policy_err("secret_field", "duplicate `" + json_field + "` field in `json_body` request"))
+          }
+          match f.1 {
+            Json::Str(v) if v == WS_SECRET_PLACEHOLDER => found = true
+            _ => return Err(policy_err("secret_field", "field `" + json_field + "` must be the exact string `" + WS_SECRET_PLACEHOLDER + "`"))
+          }
+        } else if f.0.contains(WS_SECRET_PLACEHOLDER) || json_contains_placeholder(f.1) {
+          return Err(policy_err("secret_placeholder", "a `json_body` secret body may hold `" + WS_SECRET_PLACEHOLDER + "` only in `" + json_field + "`"))
+        }
+      }
+      if !found {
+        return Err(policy_err("secret_field", "a `json_body` secret body must contain top-level field `" + json_field + "`"))
+      }
+      Ok(fs)
+    }
+    _ => Err(policy_err("http_body", "a `json_body` secret body must be a JSON object"))
+  }
+}
+
+/// Validates that `body` is a JSON object containing `json_field` exactly once whose decoded value is
+/// `WS_SECRET_PLACEHOLDER`, with no placeholder (raw or JSON-unescaped) anywhere else in `body`.
+pub fn validate_json_body_secret_shape(body : String, json_field : String) -> Result[Unit, PolicyError] {
+  let _ = parse_json_body_secret_obj(body, json_field)?
+  Ok(())
+}
+
+/// Validates `secret_value`, parses `body` as a JSON object (verifying `WS_SECRET_PLACEHOLDER` appears only as
+/// the exact top-level `json_field` string value), rebuilds the AST with `secret_value` placed strictly in that
+/// field, and re-serializes to canonical JSON. Fails closed if the resulting UTF-8 byte length exceeds
+/// `MAX_HTTP_BODY`. Returns `(substituted_body, escaped_secret)`.
+pub fn apply_json_body_secret(body : String, secret_value : String, json_field~ : String = "") -> Result[(String, String), PolicyError] {
+  check_secret_value(secret_value)?
+  let fs = parse_json_body_secret_obj(body, json_field)?
+  let out_fs : Array[(String, Json)] = []
+  for f in fs {
+    if f.0 == json_field {
+      out_fs.push((f.0, Json::Str(secret_value)))
+    } else {
+      out_fs.push(f)
+    }
+  }
+  let out = json_text(Json::Obj(out_fs))
+  if out.length() > MAX_HTTP_BODY {
+    return Err(policy_err("http_body", "request bodies are at most " + MAX_HTTP_BODY.to_string() + " bytes"))
+  }
+  Ok((out, escape_json_string_content(secret_value)))
 }
 
 /// Validates `secret_value` and substitutes the single `{{MONOID_SECRET}}` placeholder in an HTTPS URL path.

@@ -519,6 +519,7 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
   phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> Unit {
+  if let Some(me) = member_events { me.overviews.resume_cache.invalidate() }
   if is_rig_station(w, data) { return }
   let began = clock_monotonic_us()
   let publish_overview_once = fn() -> Bool {

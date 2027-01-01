@@ -1,0 +1,756 @@
+// Deterministic adversarial regression tests for `jobs_sidecar` v3 pruning guards:
+// - Mid-reorder snapshot drift resets only the `job` bucket (no skipped promoted #1, no duplicates, accurate `more`).
+// - v3 `schema_version` drift rejects `schema_sig` refresh on both read and write paths.
+// - `subchunk_max_at.row_crc` and `SearchReadConn` `data_version()` catch in-place tampering and deleted `name` postings.
+// - Strict 16-char lowercase hex installation token validation.
+// - Isolated `NoNum`-only subchunk behavior without `REAL` contamination.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+import "station_sys"
+
+fn jpg_open_sc(path : String) -> sql_db::Db {
+  match builders_search::open_jobs_sidecar_reader(path, verify=true) {
+    Ok(d) => d
+    Err(e) => panic("open_jobs_sidecar_reader: " + e)
+  }
+}
+
+fn jpg_open_sc_rw(path : String) -> sql_db::Db {
+  match sql_db::Db::attach_isolated(path, 250) {
+    Ok(d) => d
+    Err(e) => panic("attach_isolated: " + e.message)
+  }
+}
+
+test "jobs_sidecar v3: mid-reorder drift with limit=1 does not skip promoted row and keeps other kinds" (w : World) {
+  station_sys::set_world(w)
+  let pages = builders_search::Pages::new(builders_search::terms("mixtok"), builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }, 5, 0)
+  pages.add(builders_search::Doc::{ kind: "chat", key: "c:1", title: "mixtok chat", body: "mixtok body", at: Some(100.0), ws: Some("mine"), doc_scope: None, refs: [] })
+  pages.add(builders_search::Doc::{ kind: "job", key: "j:1", title: "mixtok job", body: "mixtok body", at: Some(200.0), ws: Some("mine"), doc_scope: None, refs: [] })
+  pages.reset_job_bucket()
+  let after_reset = pages.result_raw().join("|")
+  debug_assert(after_reset.contains("\"kind\":\"chat\"") && !after_reset.contains("\"kind\":\"job\""), "reset_job_bucket preserves chat and clears job: " + after_reset)
+
+  let dir = jse_tmp("v3-drift-lim1")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<81 {
+          let at = if i == 17 { 10 } else { 5000 + i }
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','promotok','run promotok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jp1-" + i.to_string()), base_codec::json_str("tp1-" + i.to_string()), base_codec::json_int(at)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed lim1 drift jobs",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sc_r = jpg_open_sc(sc_path)
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("promotok"), 1, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sc_r), expected_main_file_id=fid,
+  )
+  let mut promoted = false
+  let mut finished = false
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => { finished = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if !promoted && st.jobs_sidecar_telemetry().0 == "hit" && st.result_raw().length() > 0 {
+          promoted = true
+          // jp1-17 was scanned in batch 1 (rowids 80..17) and evicted from heap; promote it to #1.
+          debug_assert(db.run("UPDATE jobs SET started_at = 99999 WHERE id = 'jp1-17'", []).is_ok(), "promote jp1-17")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("lim1 drift failed: " + e)
+    }
+  }
+  debug_assert(promoted && finished, "lim1 drift injected and finished")
+  debug_assert(st.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed", "expected fallback:snapshot_changed, got " + st.jobs_sidecar_telemetry().0)
+  debug_assert(st.jobs_pruned_rows == 0, "fallback resets pruned_rows")
+  let got = st.result_raw().join("|")
+  let (full, full_more, _, _) = jmp_run_with_offset(db, dir, asker, "promotok", 1, 0, false, None, fid)
+  debug_assert(got == full && got.contains("\"key\":\"j:jp1-17\""), "promoted row must be #1: " + got)
+  debug_assert(st.pages.has_more_hits() == full_more && full_more, "more=true preserved")
+  sc_r.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: mid-reorder drift with moved hit rowid has zero duplicates and accurate more" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-drift-move")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<81 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','movetok','run movetok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jpm-" + i.to_string()), base_codec::json_str("tpm-" + i.to_string()), base_codec::json_int(9000 + i)],
+          )?
+        }
+        for i in 400..<440 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','plain','run movetok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jpb-" + i.to_string()), base_codec::json_str("tpb-" + i.to_string()), base_codec::json_int(100 + i)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed move drift jobs",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sc_r = jpg_open_sc(sc_path)
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("movetok"), 160, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sc_r), expected_main_file_id=fid,
+  )
+  let mut moved = false
+  let mut finished = false
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => { finished = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if !moved && st.jobs_sidecar_telemetry().0 == "hit" && st.result_raw().length() > 0 {
+          moved = true
+          // Move an already-emitted hit rowid to a vacant slot <= end (439).
+          debug_assert(db.run("UPDATE jobs SET rowid = 350 WHERE id = 'jpm-80'", []).is_ok(), "move jpm-80")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("move drift failed: " + e)
+    }
+  }
+  debug_assert(moved && finished, "move drift injected and finished")
+  debug_assert(st.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed", "expected fallback:snapshot_changed, got " + st.jobs_sidecar_telemetry().0)
+  let got_raw = st.result_raw().join("|")
+  let ids = jmp_extract_job_ids(got_raw)
+  let seen : Map[String, Bool] = Map::new()
+  for id in ids {
+    debug_assert(!seen.contains(id), "duplicate id after rowid move drift: " + id)
+    seen.set(id, true)
+  }
+  debug_assert(ids.length() == 120, "expected 120 unique jobs, got " + ids.length().to_string())
+  debug_assert(!st.pages.has_more_hits() && got_raw.contains("\"more\":false"), "more must stay false")
+  let (full_raw, full_more, _, _) = jmp_run_with_offset(db, dir, asker, "movetok", 160, 0, false, None, fid)
+  debug_assert(got_raw == full_raw && !full_more, "move drift fallback matches full scan")
+  sc_r.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: schema_version drift without ensure invalidates reader and writer" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-sv-drift")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-sv-low','s1','svtok','run svtok','/w',NULL,'ts-low','exited',10,'')", [])?
+        for k in 0..<84 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','svtok','run svtok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(600 + k * 10), base_codec::json_str("jsv-" + k.to_string()), base_codec::json_str("tsv-" + k.to_string()), base_codec::json_int(200 + k)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed sv drift jobs",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sr = jpg_open_sc(sc_path)
+  let (before_raw, _, b_telem, b_pruned) = jmp_run_with_offset(db, dir, asker, "svtok", 2, 0, true, Some(sr), fid)
+  debug_assert(b_telem.0 == "hit" && b_pruned > 0 && !before_raw.contains("j-sv-low"), "before ddl tamper prunes j-sv-low")
+
+  let tok0 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(v)) => v; _ => panic("tok0") }
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  let sig0 = match builders_search::compute_jobs_main_schema_sig_v3(db) { Ok(v) => v; Err(e) => panic(e) }
+  let sv0 = match db.schema_version_i64() { Ok(v) => v; Err(e) => panic(e.message) }
+  // Drop trigger -> mutate started_at -> restore exact canonical trigger WITHOUT calling ensure.
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER).is_ok(), "drop trig")
+  debug_assert(db.exec("UPDATE jobs SET started_at = 99999 WHERE id = 'j-sv-low'").is_ok(), "raise j-sv-low")
+  debug_assert(db.exec(builders_search::JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL).is_ok(), "restore trig")
+  debug_assert(match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(v)) => v == tok0; _ => false }, "token unchanged")
+  debug_assert(match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v == ep0; _ => false }, "epoch unchanged")
+  debug_assert(match builders_search::compute_jobs_main_schema_sig_v3(db) { Ok(v) => v == sig0; _ => false }, "sig unchanged")
+  debug_assert(match db.schema_version_i64() { Ok(v) => v != sv0; _ => false }, "schema_version bumped")
+
+  let (after_raw, _, a_telem, a_pruned) = jmp_run_with_offset(db, dir, asker, "svtok", 2, 0, true, Some(sr), fid)
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "svtok", 2, 0, false, None, fid)
+  debug_assert(a_telem.0 == "fallback:schema_changed" && a_pruned == 0, "expected fallback:schema_changed, got " + a_telem.0)
+  debug_assert(after_raw == full_raw && jmp_extract_job_ids(after_raw)[0] == "j:j-sv-low", "fallback returns new #1 j-sv-low")
+  sr.close()
+
+  let sw = match builders_search::open_jobs_sidecar_writer(sc_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let wb = builders_search::JobsSidecarIndexBuilder::new()
+  let step_res = wb.step(db, sw, 64, builders_search::read_jobs_sidecar_epoch)
+  sw.close()
+  debug_assert(step_res is builders_search::SidecarStepResult::NeedsRebuild("schema_changed"), "writer must rebuild on v3 schema_version drift")
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: row_crc and data_version defend against in-place tampering and posting deletion" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-tamper")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        // True #1 in subchunk 0 with started_at=50000; 84 lower rows in subchunks 2..5.
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-tp-low','s1','tampertok','run tampertok','/w',NULL,'tt-low','exited',50000,'')", [])?
+        for k in 0..<84 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','tampertok','run tampertok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(600 + k * 10), base_codec::json_str("jtp-" + k.to_string()), base_codec::json_str("ttp-" + k.to_string()), base_codec::json_int(100 + k)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed tamper jobs",
+  )
+  let sc1_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "tampertok", 2, 0, false, None, fid)
+
+  // (a) Already-open reader detects row_crc mismatch immediately.
+  let sr_open = jpg_open_sc(sc1_path)
+  let conn = SearchReadConn::new()
+  let warm1 = match conn.acquire_jobs_sidecar(dir) { Some(d) => d; None => panic("acquire warm1") }
+  let (w1_raw, _, w1_telem, _) = jmp_run_with_offset(db, dir, asker, "tampertok", 2, 0, true, Some(warm1), fid)
+  debug_assert(w1_telem.0 == "hit" && w1_raw == full_raw, "warm1 hit")
+
+  let tw1 = jpg_open_sc_rw(sc1_path)
+  debug_assert(tw1.run("UPDATE subchunk_max_at SET max_at = 1 WHERE subchunk = 0", []).is_ok(), "tamper max_at in place")
+  let _ = tw1.wal_checkpoint_truncate()
+  tw1.close()
+
+  let (cr_raw, _, cr_telem, cr_pruned) = jmp_run_with_offset(db, dir, asker, "tampertok", 2, 0, true, Some(sr_open), fid)
+  debug_assert(cr_telem.0 == "fallback:corrupt_sidecar" && cr_pruned == 0, "expected corrupt_sidecar fallback, got " + cr_telem.0)
+  debug_assert(cr_raw == full_raw && jmp_extract_job_ids(cr_raw)[0] == "j:j-tp-low", "open reader fallback returns j-tp-low")
+  sr_open.close()
+
+  // (b) SearchReadConn detects data_version() change on same tampered file and refuses reuse.
+  debug_assert(conn.acquire_jobs_sidecar(dir).is_none(), "SearchReadConn must reject tampered max_at after data_version change")
+  debug_assert(conn.jobs_sidecar_needs_build(), "tampered sidecar flags rebuild")
+
+  // (c) SearchReadConn detects data_version() change when a bit-24 name posting is deleted.
+  let sc2_path = jse_build_published(db, db_path, 2L)
+  let warm2 = match conn.acquire_jobs_sidecar(dir) { Some(d) => d; None => panic("acquire warm2") }
+  let (w2_raw, _, w2_telem, _) = jmp_run_with_offset(db, dir, asker, "tampertok", 2, 0, true, Some(warm2), fid)
+  debug_assert(w2_telem.0 == "hit" && w2_raw == full_raw, "warm2 hit")
+
+  let tw2 = jpg_open_sc_rw(sc2_path)
+  let deleted = tw2.run_args(
+    "DELETE FROM active_postings WHERE gram >= ?1",
+    [sql_db::SqlArg::I64(builders_search::JOBS_NAME_GRAM_FLAG.to_int64())],
+  )
+  debug_assert(match deleted { Ok(n) => n > 0; Err(_) => false }, "deleted at least one active name posting")
+  let _ = tw2.wal_checkpoint_truncate()
+  tw2.close()
+
+  debug_assert(conn.acquire_jobs_sidecar(dir).is_none(), "SearchReadConn must reject deleted name posting after data_version change")
+  debug_assert(conn.jobs_sidecar_needs_build(), "deleted name posting flags rebuild")
+  conn.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: strict token format and isolated NoNum-only subchunk" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-tok-nonum")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install epoch")
+  let good_tok = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("expected valid 16-hex token") }
+  debug_assert(good_tok.length() == 16, "token length 16")
+  for bad in ["0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg", ""] {
+    debug_assert(db.run_args("UPDATE search_jobs_sidecar_started_at_installed SET token = ?1 WHERE id = 1", [sql_db::SqlArg::Str(bad)]).is_ok(), "set bad token")
+    debug_assert(builders_search::read_jobs_started_at_installed_token(db) is Ok(None), "bad token rejected: " + bad)
+  }
+  debug_assert(db.run("UPDATE search_jobs_sidecar_started_at_installed SET token = NULL WHERE id = 1", []).is_ok() == false, "NOT NULL constraint")
+  debug_assert(db.run_args("UPDATE search_jobs_sidecar_started_at_installed SET token = ?1 WHERE id = 1", [sql_db::SqlArg::Str(good_tok)]).is_ok(), "restore good token")
+  debug_assert(match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(v)) => v == good_tok; _ => false }, "good token accepted")
+
+  // Isolated subchunk 0 with ONLY 3 non-numeric titled hits (TEXT and BLOB) and 64 numeric titled hits (no other candidates).
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1,'j-nn-txt','s1','nonumtok','run','/w',NULL,'tnn-1','exited','abc','')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(2,'j-nn-blob','s1','nonumtok','run','/w',NULL,'tnn-2','exited',X'0102','')", [])?
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(3,'j-nn-tnum','s1','nonumtok','run','/w',NULL,'tnn-3','exited','def','')", [])?
+        for k in 0..<64 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','nonumtok','run','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(600 + k * 10), base_codec::json_str("jni-" + k.to_string()), base_codec::json_str("tni-" + k.to_string()), base_codec::json_int(500 + k)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed nonum jobs",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let sr = jpg_open_sc(sc_path)
+  let mut sc0_state = -1
+  let mut sc0_max = -1L
+  debug_assert(
+    sr.each_row_args("SELECT state, max_at FROM subchunk_max_at WHERE subchunk = 0", [], fn(cur : sql_db::RowCursor) -> Unit {
+      sc0_state = cur.raw_i64(0).to_int()
+      sc0_max = cur.raw_i64(1)
+    }).is_ok(),
+    "read subchunk 0",
+  )
+  debug_assert(sc0_state == builders_search::JOBS_SUBCHUNK_NO_NUM && sc0_max == 0L, "subchunk 0 must be isolated NoNum")
+  let fid = sql_db::file_id_of(db_path)
+  let (full5, more5, _, _) = jmp_run_with_offset(db, dir, asker, "nonumtok", 5, 0, false, None, fid)
+  let (v3_5, v3_more5, telem5, pruned5) = jmp_run_with_offset(db, dir, asker, "nonumtok", 5, 0, true, Some(sr), fid)
+  debug_assert(telem5.0 == "hit" && pruned5 == 3, "expected exactly 3 NoNum rows pruned, got " + pruned5.to_string())
+  debug_assert(v3_5 == full5 && v3_more5 == more5, "NoNum limit=5 parity mismatch")
+  sr.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: second snapshot drift across fallback pages keeps promoted #1 and avoids duplicates" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-drift-2nd")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  // (a) 257 rows, limit=1: row 2 at=150, others at=100; first drift enters fallback reading 257..2, second raises row 2=300, row 1=200.
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<258 {
+          let at = if i == 2 { 150 } else { 100 }
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','d2tok','run d2tok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jd2-" + i.to_string()), base_codec::json_str("td2-" + i.to_string()), base_codec::json_int(at)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed 257 second-drift rows",
+  )
+  let sc1 = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sr1 = jpg_open_sc(sc1)
+  let client = builders_core::ShellClient::new()
+  let st1 = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("d2tok"), 1, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sr1), expected_main_file_id=fid,
+  )
+  let mut stage = 0
+  let mut done1 = false
+  for _ in 0..<2000 {
+    match st1.step(db, client) {
+      builders_search::ReadStepResult::Finished => { done1 = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if stage == 0 && st1.jobs_sidecar_telemetry().0 == "hit" && st1.result_raw().length() > 0 {
+          stage = 1
+          debug_assert(db.run("UPDATE jobs SET started_at = 160 WHERE rowid = 2", []).is_ok(), "drift 1")
+        } else if stage == 1 && st1.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed" {
+          stage = 2
+          debug_assert(db.run("UPDATE jobs SET started_at = 300 WHERE rowid = 2", []).is_ok(), "drift 2a")
+          debug_assert(db.run("UPDATE jobs SET started_at = 200 WHERE rowid = 1", []).is_ok(), "drift 2b")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("second drift lim1 failed: " + e)
+    }
+  }
+  debug_assert(stage == 2 && done1, "both drifts injected and finished: stage=" + stage.to_string())
+  let got1 = st1.result_raw().join("|")
+  let (full1, more1, _, _) = jmp_run_with_offset(db, dir, asker, "d2tok", 1, 0, false, None, fid)
+  debug_assert(got1 == full1 && got1.contains("\"key\":\"j:jd2-2\""), "expected jd2-2 (300) as #1: " + got1)
+  debug_assert(st1.pages.has_more_hits() == more1 && more1, "more=true preserved after second drift")
+  sr1.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+
+  // (b) 80 hits, limit=80: move row 258 to vacant slot 2 mid-fallback -> 0 duplicates, count=80, more=false.
+  let dir2 = jse_tmp("v3-drift-2nd-mv")
+  debug_assert(host_native::acquire_shell(dir2), "acquire_shell2")
+  let db2_path = dir2 + "/stillfail.db"
+  let db2 = match sql_db::Db::create(db2_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db2)
+  jse_add_session(db2, "s1", "mine")
+  debug_assert(
+    db2.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1,'jf-1','s1','plain','plain','/w',NULL,'tf-1','exited',10,'')", [])?
+        for i in 3..<258 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','plain','plain','/w',NULL,?3,'exited',10,'')",
+            [base_codec::json_int(i), base_codec::json_str("jf-" + i.to_string()), base_codec::json_str("tf-" + i.to_string())],
+          )?
+        }
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(258,'jm-258','s1','mv2tok','run mv2tok','/w',NULL,'tm-258','exited',4000,'')", [])?
+        for i in 259..<300 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','plain','plain','/w',NULL,?3,'exited',10,'')",
+            [base_codec::json_int(i), base_codec::json_str("jf-" + i.to_string()), base_codec::json_str("tf-" + i.to_string())],
+          )?
+        }
+        for i in 300..<379 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','mv2tok','run mv2tok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("jm-" + i.to_string()), base_codec::json_str("tm-" + i.to_string()), base_codec::json_int(5000 + i)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed 80-hit move rows",
+  )
+  let sc2 = jse_build_published(db2, db2_path, 1L)
+  let fid2 = sql_db::file_id_of(db2_path)
+  let sr2 = jpg_open_sc(sc2)
+  let st2 = builders_search::ReadingStepper::new(
+    dir2, "/", Some(["job"]), asker, false, builders_search::terms("mv2tok"), 80, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sr2), expected_main_file_id=fid2,
+  )
+  let mut mv_stage = 0
+  let mut done2 = false
+  for _ in 0..<2000 {
+    match st2.step(db2, client) {
+      builders_search::ReadStepResult::Finished => { done2 = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if mv_stage == 0 && st2.jobs_sidecar_telemetry().0 == "hit" && st2.result_raw().length() > 0 {
+          mv_stage = 1
+          debug_assert(db2.run("UPDATE jobs SET started_at = 6000 WHERE rowid = 378", []).is_ok(), "mv drift 1")
+        } else if mv_stage == 1 && st2.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed" {
+          mv_stage = 2
+          debug_assert(db2.run("UPDATE jobs SET rowid = 2 WHERE rowid = 258", []).is_ok(), "mv row 258 -> 2")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("second drift move failed: " + e)
+    }
+  }
+  debug_assert(mv_stage == 2 && done2, "both mv drifts injected and finished: mv_stage=" + mv_stage.to_string())
+  let got2 = st2.result_raw().join("|")
+  let ids2 = jmp_extract_job_ids(got2)
+  let seen2 : Map[String, Bool] = Map::new()
+  for id in ids2 {
+    debug_assert(!seen2.contains(id), "duplicate id after second drift move: " + id)
+    seen2.set(id, true)
+  }
+  debug_assert(ids2.length() == 80 && !st2.pages.has_more_hits() && got2.contains("\"more\":false"), "expected 80 unique more=false, got " + ids2.length().to_string())
+  let (full2, more2, _, _) = jmp_run_with_offset(db2, dir2, asker, "mv2tok", 80, 0, false, None, fid2)
+  debug_assert(got2 == full2 && !more2, "second drift move matches full scan")
+  sr2.close()
+  db2.close()
+  host_native::release_shell()
+  jse_cleanup(dir2)
+}
+
+test "jobs_sidecar v3: new conn, post-acquire tamper, and warm incremental reuse" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-acq-tamper")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'j-ac-low','s1','acqtok','run acqtok','/w',NULL,'ta-low','exited',50000,'')", [])?
+        for k in 0..<84 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','acqtok','run acqtok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(600 + k * 10), base_codec::json_str("jac-" + k.to_string()), base_codec::json_str("tac-" + k.to_string()), base_codec::json_int(100 + k)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed acquire tamper jobs",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "acqtok", 2, 0, false, None, fid)
+
+  // (a) Post-acquire write before candidate snapshot is caught deterministically by expected_sidecar_dv.
+  let c1 = SearchReadConn::new()
+  let h1 = match c1.acquire_jobs_sidecar(dir) { Some(d) => d; None => panic("acquire h1") }
+  let exp_dv = c1.jobs_sidecar_expected_dv()
+  let exp_crc = c1.jobs_sidecar_seal_crc()
+  let tw = jpg_open_sc_rw(sc_path)
+  let del = tw.run_args("DELETE FROM active_postings WHERE gram >= ?1", [sql_db::SqlArg::I64(builders_search::JOBS_NAME_GRAM_FLAG.to_int64())])
+  debug_assert(match del { Ok(n) => n > 0; Err(_) => false }, "deleted active name posting")
+  tw.close()
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("acqtok"), 2, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(h1), jobs_sidecar_expected_dv=exp_dv, jobs_sidecar_expected_meta_crc=exp_crc,
+    expected_main_file_id=fid,
+  )
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("post-acquire failed: " + e)
+    }
+  }
+  let got_pa = st.result_raw().join("|")
+  debug_assert(st.jobs_sidecar_telemetry().0 == "fallback:sidecar_changed" && st.jobs_pruned_rows == 0, "expected sidecar_changed, got " + st.jobs_sidecar_telemetry().0)
+  debug_assert(got_pa == full_raw && jmp_extract_job_ids(got_pa)[0] == "j:j-ac-low", "post-acquire preserves #1 j-ac-low")
+  c1.close()
+
+  // (b) Brand-new SearchReadConn rejects tampered sidecar despite in-process VERIFIED_SIDECARS entry.
+  let c2 = SearchReadConn::new()
+  debug_assert(c2.acquire_jobs_sidecar(dir).is_none() && c2.jobs_sidecar_status() == "not_verified" && c2.jobs_sidecar_needs_build(), "new conn rejects tampered sidecar")
+  c2.close()
+
+  // (c) Normal incremental append updates seal and warm-reuses handle without failing or running verify=true.
+  let sc2_path = jse_build_published(db, db_path, 2L)
+  let c3 = SearchReadConn::new()
+  let w_first = match c3.acquire_jobs_sidecar(dir) { Some(d) => d; None => panic("acquire w_first") }
+  let tok1 = w_first.conn_token()
+  debug_assert(db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(2000,'j-ac-new','s1','acqtok','run acqtok','/w',NULL,'ta-new','exited',60000,'')", []).is_ok(), "append new job")
+  let sw = match builders_search::open_jobs_sidecar_writer(sc2_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let wb = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(wb.step(db, sw, 64, builders_search::read_jobs_sidecar_epoch, expected_main_file_id=fid) is builders_search::SidecarStepResult::Done(1, _), "incremental step 1 row")
+  let (rc_ck, lg_ck, dn_ck) = sw.wal_checkpoint_truncate()
+  debug_assert(rc_ck == 0 && lg_ck == dn_ck, "ckpt incr")
+  let sc2_fid = sw.opened_file_id().unwrap_or("")
+  let sc2_crc = match builders_search::read_jobs_sidecar_meta_snapshot(sw) { Ok(m) => m.meta_crc; Err(e) => panic(e) }
+  sw.close()
+  debug_assert(sql_db::fsync_file(sc2_path) && builders_search::write_sidecar_seal(sc2_path, sc2_fid, sc2_crc).is_ok(), "seal incr")
+  let w_second = match c3.acquire_jobs_sidecar(dir) { Some(d) => d; None => panic("acquire w_second") }
+  debug_assert(w_second.conn_token() == tok1, "warm handle reused across normal incremental append")
+  let (full2, _, _, _) = jmp_run_with_offset(db, dir, asker, "acqtok", 2, 0, false, None, fid)
+  let st_ok = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("acqtok"), 2, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(w_second), jobs_sidecar_expected_dv=c3.jobs_sidecar_expected_dv(), jobs_sidecar_expected_meta_crc=c3.jobs_sidecar_seal_crc(),
+    expected_main_file_id=fid,
+  )
+  for _ in 0..<2000 {
+    match st_ok.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("incr reuse failed: " + e)
+    }
+  }
+  debug_assert(st_ok.jobs_sidecar_telemetry().0 == "hit" && st_ok.result_raw().join("|") == full2, "warm reuse hits v3 with parity")
+  c3.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: writer refuses external subchunk_max_at deletion and rebuilds cleanly" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-writer-ext")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<256 {
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','wextok','run','/w',NULL,?3,'exited',100,'')",
+            [base_codec::json_int(i), base_codec::json_str("jwx-" + i.to_string()), base_codec::json_str("twx-" + i.to_string())],
+          )?
+        }
+        let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(256,'jwx-256','s1','wextok','run','/w',NULL,'twx-256','exited',50000,'')", [])?
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed writer ext jobs",
+  )
+  let sc1_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sw = match builders_search::open_jobs_sidecar_writer(sc1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let wb = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(wb.step(db, sw, 64, builders_search::read_jobs_sidecar_epoch, expected_main_file_id=fid) is builders_search::SidecarStepResult::Done(0, 0), "baseline writer sync")
+  // External connection deletes subchunk 1 while writer stays open; append row 257 (same subchunk 1, at=1).
+  let tw = jpg_open_sc_rw(sc1_path)
+  debug_assert(match tw.run("DELETE FROM subchunk_max_at WHERE subchunk = 1", []) { Ok(n) => n == 1; Err(_) => false }, "delete subchunk 1")
+  tw.close()
+  debug_assert(db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(257,'jwx-257','s1','wextok','run','/w',NULL,'twx-257','exited',1,'')", []).is_ok(), "append row 257")
+  debug_assert(wb.step(db, sw, 64, builders_search::read_jobs_sidecar_epoch, expected_main_file_id=fid) is builders_search::SidecarStepResult::NeedsRebuild("external_write"), "held writer rejects external_write")
+  sw.close()
+  debug_assert(sql_db::file_stat_of(builders_search::sidecar_seal_path_for_db(sc1_path)).is_none(), "tampered gen has no seal")
+
+  // Re-opening fresh writer also rejects missing subchunk 1 via full integrity check (never writes bogus max_at=1).
+  let sw2 = match builders_search::open_jobs_sidecar_writer(sc1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let wb2 = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(wb2.step(db, sw2, 64, builders_search::read_jobs_sidecar_epoch, expected_main_file_id=fid) is builders_search::SidecarStepResult::NeedsRebuild("corrupt_sidecar"), "fresh writer rejects corrupt subchunk")
+  let mut sc1_cnt = 0
+  debug_assert(sw2.each_row_args("SELECT COUNT(*) FROM subchunk_max_at WHERE subchunk = 1", [], fn(c : sql_db::RowCursor) -> Unit { sc1_cnt = c.raw_i64(0).to_int() }).is_ok(), "count sc1")
+  debug_assert(sc1_cnt == 0, "no bogus max_at=1 row written")
+  sw2.close()
+
+  // Fresh rebuild restores max_at=50000 for subchunk 1 and preserves jwx-256 as #1.
+  let sc2_path = jse_build_published(db, db_path, 2L)
+  let sr2 = jpg_open_sc(sc2_path)
+  let mut sc1_max = -1L
+  debug_assert(sr2.each_row_args("SELECT max_at FROM subchunk_max_at WHERE subchunk = 1", [], fn(c : sql_db::RowCursor) -> Unit { sc1_max = c.raw_i64(0) }).is_ok(), "read rebuilt sc1")
+  debug_assert(sc1_max == 50000L, "rebuilt subchunk 1 max_at=50000")
+  let (full_raw, _, _, _) = jmp_run_with_offset(db, dir, asker, "wextok", 2, 0, false, None, fid)
+  let (got_raw, _, telem, _) = jmp_run_with_offset(db, dir, asker, "wextok", 2, 0, true, Some(sr2), fid)
+  debug_assert(telem.0 == "hit" && got_raw == full_raw && jmp_extract_job_ids(got_raw)[0] == "j:jwx-256", "rebuilt v3 returns jwx-256 #1")
+  sr2.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: publish_jobs_sidecar_seal_checked rejects external write before sealing" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-pub-ext")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  debug_assert(
+    db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1,'jp-1','s1','pubtok','run','/w',NULL,'tp-1','exited',500,'')", []).is_ok(),
+    "seed pub job",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let (sw, vdv_opt) = match builders_search::open_jobs_sidecar_writer_verified(sc_path, db_path) { Ok(v) => v; Err(e) => panic(e) }
+  let vdv = match vdv_opt { Some(v) => v; None => panic("expected verified_dv from valid seal") }
+  let crc = match builders_search::read_jobs_sidecar_meta_snapshot(sw) { Ok(m) => m.meta_crc; Err(e) => panic(e) }
+  let tw = jpg_open_sc_rw(sc_path)
+  debug_assert(tw.run("UPDATE subchunk_max_at SET max_at = 1 WHERE subchunk = 0", []).is_ok(), "external tamper before publish")
+  tw.close()
+  debug_assert(builders_search::publish_jobs_sidecar_seal_checked(sw, sc_path, vdv, crc) is Err("external_write"), "publish must refuse external write")
+  debug_assert(sql_db::file_stat_of(builders_search::sidecar_seal_path_for_db(sc_path)).is_none(), "refused publish must not write seal")
+  sw.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar v3: expired fallback turn finishes truncated cleanly without reusing stale rev" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("v3-fb-exp")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in 1..<258 {
+          let at = if i == 2 { 150 } else { 100 }
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','exptok','run exptok','/w',NULL,?3,'exited',?4,'')",
+            [base_codec::json_int(i), base_codec::json_str("je-" + i.to_string()), base_codec::json_str("te-" + i.to_string()), base_codec::json_int(at)],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed expired fallback rows",
+  )
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let fid = sql_db::file_id_of(db_path)
+  let sr = jpg_open_sc(sc_path)
+  let client = builders_core::ShellClient::new()
+  let clock = [1000L]
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("exptok"), 1, 0,
+    prefilter=true, until_ms=Some(2000L), now_ms=fn() -> Int64 { clock[0] },
+    jobs_sidecar_db=Some(sr), expected_main_file_id=fid,
+  )
+  let mut stage = 0
+  let mut finished = false
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => { finished = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if stage == 0 && st.jobs_sidecar_telemetry().0 == "hit" && st.result_raw().length() > 0 {
+          stage = 1
+          debug_assert(db.run("UPDATE jobs SET started_at = 160 WHERE rowid = 2", []).is_ok(), "drift 1")
+        } else if stage == 1 && st.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed" {
+          stage = 2
+          debug_assert(db.run("UPDATE jobs SET started_at = 300 WHERE rowid = 2", []).is_ok(), "drift 2")
+          clock[0] = 3000L
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("expired fallback failed: " + e)
+    }
+  }
+  debug_assert(stage == 2 && finished && st.truncated_jobs, "expired fallback finishes truncated cleanly")
+  sr.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}

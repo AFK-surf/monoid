@@ -359,10 +359,11 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
   let comma = sf::comma_look_now()
   let offered = fn() { viewer() == PluginStanding::Approves || viewer() == PluginStanding::Checking }
   let top_deny = fn() { waits() && manages() && (!comma || !offered()) }
+  let foot = fn() { core is Some(_) && viewer() != PluginStanding::Unknown }
   vault_pass_card_node(v, comma_card=comma, fn(k) {
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
+      what.padding(.By(fn() { ask_head_pad(foot=foot()) }), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
         head.box(fn(title_col) {
@@ -436,7 +437,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
     |> ignore
     match core {
       Some(c) =>
-      k.show(fn() { viewer() != PluginStanding::Unknown }, fn(s) {
+      k.show(foot, fn(s) {
         s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
         answered_in_place_node(s, fn() {
           let a = shown()

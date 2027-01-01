@@ -353,7 +353,7 @@ pub fn slack_channel_info(
 
 /// Parses and validates a Feishu JSON response (`station/src/feishu/web.ts:108-120`):
 /// checks both HTTP status and JSON business `code === 0` (even when HTTP is 200).
-fn feishu_check_json_response(st : Int, resp : String, label : String) -> Result[base_codec::Json, String] {
+pub fn feishu_check_json_response(st : Int, resp : String, label : String) -> Result[base_codec::Json, String] {
   let parsed = if resp.trim() == "" {
     base_codec::json_obj([])
   } else {
@@ -365,6 +365,14 @@ fn feishu_check_json_response(st : Int, resp : String, label : String) -> Result
   let code = match base_codec::json_get(parsed, "code") {
     Some(Num(n, _)) => n.to_int()
     _ => if st >= 200 && st < 300 { 0 } else { st }
+  }
+  // Always preserve HTTP 401 regardless of business code (including code 0 or missing code).
+  if st == 401 {
+    let msg = { let m = j_str(parsed, "msg"); if m != "" { m } else { "HTTP 401" } }
+    if code != 401 {
+      return Err(label + " failed (HTTP 401, code " + code.to_string() + "): " + msg)
+    }
+    return Err(label + " failed (HTTP 401): " + msg)
   }
   if code != 0 {
     let msg = { let m = j_str(parsed, "msg"); if m != "" { m } else { "HTTP " + st.to_string() } }

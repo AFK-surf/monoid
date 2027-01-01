@@ -430,31 +430,6 @@ fn pv_row_parts(read : PluginsRead, e : reg::InstalledPlugin) -> (cb::TypedPlugi
 /// The last page there can be (`LAST_PAGE`: `MAX_PLUGINS` / `PAGE_SIZE`): a page asked past it is said as it.
 pub let PLUGINS_LAST_PAGE : Int = 2
 
-/// The `plugins` topic's value (`pluginsValue`): page `asked` of the station's plugins (`PLUGINS_LAST_PAGE` at most),
-/// by id.
-pub fn plugins_value(station : String, read : PluginsRead, viewer : PluginsViewer, asked : Int64) -> cb::TypedPluginsView {
-  let page = if asked < 0L { 0 } else if asked > PLUGINS_LAST_PAGE.to_int64() { PLUGINS_LAST_PAGE } else { asked.to_int() }
-  let entries = read.registry.entries
-  let rows : Array[cb::TypedPluginRow] = []
-  let from = page * PLUGINS_PAGE_SIZE
-  let end = pv_cap(entries.length(), from + PLUGINS_PAGE_SIZE)
-  for i in from..<end {
-    rows.push(pv_row_parts(read, entries[i]).0)
-  }
-  cb::TypedPluginsView::{
-    station,
-    epoch: read.registry.epoch,
-    locked: viewer.locked,
-    can_write: viewer.can_write,
-    can_sign: viewer.can_sign,
-    head_ok: read.head_ok,
-    total: entries.length().to_int64(),
-    page: page.to_int64(),
-    page_size: PLUGINS_PAGE_SIZE.to_int64(),
-    plugins: cb::Rows::of(rows),
-  }
-}
-
 /// The `plugin` topic's value (`pluginValue`): plugin `id` whole; None where it is not installed on the station.
 pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer, id : String) -> Option[cb::TypedPluginView] {
   let mut found : Option[reg::InstalledPlugin] = None

@@ -789,7 +789,7 @@ fn cloud_notify_station_warning(
   cloud_notify_said_entries(w_opt, db, eff_data, owner, thread_id, [entry], at)
 }
 
-/// Production hook called from `maybe_failover_before_turn_with_config` (`failover.pion`) on billed-per-use fallback.
+/// A chat the station put on an account billed per use by itself, off one that is not (`billed_start.pion`).
 /// Aligns with Node `hub.onBilledFallback` (`station/src/sessions/agents.ts`): enforces the 4h per-(workspace,
 /// runtime) cooldown once, sends the cloud push only on the `stillfail` control plane, and emits the live
 /// `billed-fallback` SSE event to workspace managers on every plane (including Comma).

@@ -508,52 +508,17 @@ fn recheck_rig_tunnels_ws(
 }
 
 fn handle_check_rig_session_access(w : World, cfg : DevicesConfig, store : DevicesStore, rigs : Map[String, RigState], rig_mod : station_rig::Rig, cloud_revokes : RigCloudRevokeState, now_ms : Int64, now_secs : Int64, workspace : String, rig_id : String, station : String, session : String, touch : Bool, peer_rev_seq : Int64, for_running : Bool, reply : Channel[Result[Unit, String]]) -> Unit {
-  let rig = match rigs.get(rig_map_key(workspace, rig_id)) {
-    Some(r) => r
-    None => { let _ = reply.send(Err("rig not active in workspace")); return }
+  let matched = match match_rig_session_grant(rigs, workspace, rig_id, station, session, now_secs) {
+    Err(msg) => { let _ = reply.send(Err(msg)); return }
+    Ok(None) => { let _ = reply.send(Ok(())); return }
+    Ok(Some(t)) => t
   }
-  if rig.held { let _ = reply.send(Err("the rig is starting")); return }
-  if rig.owner_retired { let _ = reply.send(Err("this rig's person's own lock was retired")); return }
-  match rig.mode {
-    rig_proto::StationMode::Tasks => ()
-    rig_proto::StationMode::Full => { let _ = reply.send(Err("station is in full mode")); return }
-  }
-  if rig.open { let _ = reply.send(Ok(())); return }
-  let mut matched : Option[(String, VerifiedRigGrant)] = None
-  for req_id in rig.verified_grants.keys() {
-    match rig.verified_grants.get(req_id) {
-      Some(vg) => {
-        let b = vg.signed.body
-        let until_secs = rig_grant_until_secs(vg)
-        if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && b.device is None && until_secs > now_secs {
-          matched = Some((req_id, vg))
-          break
-        }
-      }
-      None => ()
-    }
-  }
-  let (req_id, vg) = match matched {
-    Some(pair) => pair
-    None => {
-      let _ = reply.send(Err("this chat has no owner-signed grant of this rig: ask for one with station_use"))
-      return
-    }
-  }
+  let (rig, req_id, vg) = matched
   match rig_freshness_check_session(store, rigs, rig, rig_mod, cloud_revokes, station, peer_rev_seq, for_running, now_ms) {
-    Some(msg) => {
-      let _ = reply.send(Err(msg))
-      return
-    }
+    Some(msg) => { let _ = reply.send(Err(msg)); return }
     None => ()
   }
-  if touch && now_secs > vg.last_used_at_secs {
-    vg.last_used_at_secs = now_secs
-    rig.verified_grants.set(req_id, vg)
-    let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
-    persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
-    rig_mod.grants.reload()
-  }
+  if touch { touch_rig_grant(cfg, store, rig_mod, workspace, rig, req_id, vg, now_secs) }
   let _ = reply.send(Ok(()))
 }
 
@@ -639,12 +604,10 @@ pub fn DevicesService::handle_rig_peer_rpc(
   peer : String,
   req_json : String,
   require_person_trust : Bool = false,
+  timeout_ms~ : Int64 = RIG_PEER_RPC_TIMEOUT_MS,
 ) -> Result[String, String] {
-  let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, require_person_trust, reply)) {
-    return Err("devices actor stopped")
-  }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
+  let reply = self.start_rig_peer_rpc(workspace, peer, req_json, require_person_trust=require_person_trust)?
+  recv_rig_reply_bounded(reply, timeout_ms, fn() { false })
 }
 
 pub fn DevicesService::set_rig_host_bridge(
@@ -654,11 +617,12 @@ pub fn DevicesService::set_rig_host_bridge(
   let _ = self.mailbox.send(DeviceCommand::SetRigHostBridge(bridge))
 }
 
+/// Best-effort non-blocking notification that rig state changed for `workspace`.
 pub fn DevicesService::notify_rig_changed(
   self : DevicesService,
   workspace : String,
 ) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::NotifyRigChanged(workspace))
+  let _ = self.mailbox.try_send(DeviceCommand::NotifyRigChanged(workspace))
 }
 
 pub fn DevicesService::ask_station_use_mcp_json(
@@ -741,20 +705,28 @@ pub fn DevicesService::check_rig_session_access(
   touch : Bool,
   peer_rev_seq~ : Int64 = 0L,
   for_running~ : Bool = false,
+  timeout_ms~ : Int64 = RIG_SESSION_ACCESS_TIMEOUT_MS,
 ) -> Result[Unit, String] {
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply)) {
-    return Err("devices actor stopped")
-  }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
+  send_and_recv_rig_reply(self.mailbox, fn(reply) { DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply) }, timeout_ms)
 }
 
+/// Best-effort non-blocking append to the in-memory rig command audit ring.
 pub fn DevicesService::record_rig_command(self : DevicesService, workspace : String, station : String, session : String, key : String, name : String, command : String, secret : Bool = false) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
+  let _ = self.mailbox.try_send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
+}
+
+/// Strictly enqueues `RigHeard` onto the single FIFO actor mailbox; returns `DEVICES_ACTOR_BUSY_ERR`
+/// when full so senders (`RigTell`) retry with backoff without losing `ended` outcomes.
+pub fn DevicesService::on_rig_heard_checked(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Result[Unit, String] {
+  match self.mailbox.try_send_checked(fn() { DeviceCommand::RigHeard(workspace, rig_id, describe_json) }) {
+    host_runtime::MailboxTrySend::Sent => Ok(())
+    host_runtime::MailboxTrySend::Full => Err(DEVICES_ACTOR_BUSY_ERR)
+    host_runtime::MailboxTrySend::Stopped => Err("devices actor stopped")
+  }
 }
 
 pub fn DevicesService::on_rig_heard(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
+  let _ = self.on_rig_heard_checked(workspace, rig_id, describe_json)
 }
 
 pub fn DevicesService::rig_outbox_enqueue_and_flush(

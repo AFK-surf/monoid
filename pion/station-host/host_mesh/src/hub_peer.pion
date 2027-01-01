@@ -395,7 +395,7 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
 }
 
 fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
-  if !self.hub_load_durable_cursor() {
+  if !self.hub_ensure_durable_cursor() {
     // Fail closed: keep inbox halted and do not send ACK or subscribe until recovery succeeds.
     return
   }
@@ -521,14 +521,18 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
       let mut mem_changed = false
       let record_items : Array[base_codec::Json] = []
       let pending_marks : Map[String, base_codec::Json] = Map::new()
+      let mut admitted_peers_opt : Option[Option[Map[String, Bool]]] = None
       match base_codec::json_get(frame, "items") {
         Some(Arr(items)) => {
           if items.length() > 0 && !self.hub_locked(ws, secs) {
-            let admitted_peers = match admitted_full_membership(self.client.store, ws, secs) {
+            let admitted_peers = match admitted_full_membership(self.client.store, ws, secs, lock_checked=true) {
               Some(m) => Some(membership_peer_ids(m))
               None => None
             }
+            admitted_peers_opt = Some(admitted_peers)
             let dir_changed = [false]
+            let ways_changed_flag = [false]
+            let prev_ways = self.ways.record(ws)
             for item in items {
               if self.hub_take_state(
                 ws,
@@ -541,21 +545,33 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
                 admit=HubTakeAdmit::Prechecked(admitted_peers),
                 record_batch=Some(record_items),
                 pending_marks=Some(pending_marks),
+                ways_changed_flag=Some(ways_changed_flag),
               ) { mem_changed = true }
             }
             if dir_changed[0] { self.hub_notify_dir(ws) }
+            if ways_changed_flag[0] { self.commit_batched_ways(ws, prev_ways, now, secs) }
           }
         }
         _ => ()
       }
       self.hub_take_records_batch(ws, record_items, publish=false)
-      let _ = self.hub_commit_marks(pending_marks, ws)
+      let _ = self.hub_commit_marks(pending_marks, ws, admitted_peers=admitted_peers_opt, defer_disk=self.in_burst)
       if hub_reset || seq > prev_head { self.hub.heads.set(ws, seq) }
       // Publish readiness only after the whole snapshot, including an empty one.
       let first = !self.hub.memory_loaded.contains(ws)
       self.hub.memory_loaded.set(ws, true)
-      if self.hub_sync_carried(secs) { self.rosters_changed() }
-      if first || mem_changed { self.hub_notify_memory(ws) }
+      if self.in_burst {
+        if !self.hub.sync_carried_dirty || secs > self.hub.sync_carried_dirty_secs {
+          self.hub.sync_carried_dirty_secs = secs
+        }
+        self.hub.sync_carried_dirty = true
+        if (first || mem_changed) && !self.hub.sync_notify_memory.contains(ws) {
+          self.hub.sync_notify_memory.push(ws)
+        }
+      } else {
+        if self.hub_sync_carried(secs) { self.rosters_changed() }
+        if first || mem_changed { self.hub_notify_memory(ws) }
+      }
       // (what the hub keeps of the records is known now: this station's rows it lacks put to it)
       self.records_publish(ws)
     }
@@ -583,6 +599,7 @@ fn Plane::hub_take_state(
   admit~ : HubTakeAdmit = HubTakeAdmit::Check,
   record_batch~ : Option[Array[base_codec::Json]] = None,
   pending_marks~ : Option[Map[String, base_codec::Json]] = None,
+  ways_changed_flag~ : Option[Array[Bool]] = None,
 ) -> Bool {
   let h = self.hub
   match admit {
@@ -653,7 +670,13 @@ fn Plane::hub_take_state(
   if from == self.client.key.id || deleted { return false }
   if kind == "ways" {
     let req = base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", value)])
-    let _ = self.handle_peer_ways_rpc(ws, req, now, secs)
+    match ways_changed_flag {
+      Some(flag) => match station_mesh::answer_ways(self.ways, req, ws) {
+        Ok(ans) if station_common::json_bool_field(ans, "taken") == Some(true) => flag[0] = true
+        _ => ()
+      }
+      None => { let _ = self.handle_peer_ways_rpc(ws, req, now, secs) }
+    }
   } else if kind == "marks" && key == from {
     match pending_marks {
       Some(pm) => { let _ = hub_stage_mark(h.marks, pm, key, value) }
@@ -720,6 +743,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
 /// Unified fail-closed halt helper: marks `inbox_store` halted, records diagnostic log,
 /// and disconnects an active Hub WebSocket so backoff reconnect recovers automatically.
 fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) -> Unit {
+  self.hub.invalidate_durable_cursor()
   self.hub.inbox_store.halt(why)
   self.said.push(why)
   if self.hub.handle.is_some() {
@@ -731,6 +755,7 @@ fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) 
 /// flushes it into its owning Hub's `hub_inbox_pending` before halt can lift on reconnect.
 fn HubRuntime::push_unpersisted_blocked(self : HubRuntime, ws : String, seq : Int64, msg_id : String) -> Unit {
   if seq <= 0L { return }
+  self.invalidate_durable_cursor()
   let hub_id = self.hub_effective_id()
   for i in 0..<self.unpersisted_blocked.length() {
     let (uhub, uws, useq, _) = self.unpersisted_blocked[i]

@@ -258,7 +258,14 @@ test "connect v2 security: url_path secret checks and apply_url_path_secret" {
           key: "bot_tok",
           label: "Bot Token",
           mode: "inject",
-          inject: Some(InjectSpec::{ hosts: ["8.8.8.8"], header: "", prefix: "", location: "url_path" }),
+          inject: Some(InjectSpec::{
+            hosts: ["8.8.8.8"],
+            header: "",
+            prefix: "",
+            location: "url_path",
+            path: "",
+            json_field: "",
+          }),
           signin: None,
         },
       ],
@@ -464,4 +471,175 @@ test "connect v2 security: EmitConnectEvent validation and MediaStaged secret ec
   ck(filtered[1] is AsyncResult::Failed(2L, "secret_echo_blocked", _), "echoed mediaHandle blocked")
   ck(filtered[2] is AsyncResult::Failed(3L, "secret_echo_blocked", _), "echoed contentType blocked")
   ck(filtered[3] is AsyncResult::Failed(4L, "secret_echo_blocked", _), "echoed header blocked")
+}
+
+test "connect v2 manifest and policy: InjectSpec location json_body validation" {
+  let caps_jb = ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+  "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+  "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth\",\"jsonField\":\"app_secret\"}}]}"
+  let ok_m = cv2_parse(cv2_manifest("v1alpha2", "", caps_jb))
+  match ok_m.capabilities.secrets[0].inject {
+    Some(sp) => ck(sp.location == "json_body" && sp.header == "" && sp.prefix == "" && sp.path == "/auth" && sp.json_field == "app_secret", "json_body keeps path and jsonField with empty header/prefix")
+    None => panic("missing inject")
+  }
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"jsonField\":\"app_secret\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.path#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/*\",\"jsonField\":\"app_secret\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.path#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.jsonField#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth\",\"jsonField\":\"app_secret\",\"header\":\"Authorization\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.header#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth\",\"jsonField\":\"app_secret\",\"prefix\":\"Bearer \"}}]}",
+    ),
+    "capabilities.secrets[0].inject.prefix#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://1.2.3.4/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"1.2.3.4\"],\"location\":\"json_body\",\"path\":\"/auth\",\"jsonField\":\"app_secret\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.hosts[0]#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"acct\",\"label\":\"Account\",\"mode\":\"signin\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth\",\"jsonField\":\"app_secret\"}," +
+      "\"signin\":{\"flow\":\"device\",\"site\":\"example.com\",\"clientId\":\"cid\",\"codeUrl\":\"https://api.example.com/code\",\"tokenUrl\":\"https://api.example.com/token\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.location#invalid",
+  )
+
+  let ok_req = ConnectHttpReq::{
+    method: "POST",
+    url: "https://api.example.com/auth",
+    headers: [Header::{ name: "content-type", value: "application/json" }],
+    body: "{\"app_id\":\"cli_1\",\"app_secret\":\"" + WS_SECRET_PLACEHOLDER + "\"}",
+    secret_ref: "app_secret",
+    body_encoding: BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  ck(check_effect(ok_m, OpClass::Connect, Effect::ConnectHttp(1L, ok_req)).is_ok(), "valid json_body ConnectHttp accepted")
+  // plan_secret (header-only) fails closed
+  let u = match parse_url(ok_req.url) { Ok(u) => u; Err(e) => panic(e) }
+  ck(plan_secret(ok_m, "app_secret", u).is_err(), "plan_secret rejects json_body")
+  ck(plan_secret_any(ok_m, "app_secret", u).is_ok(), "plan_secret_any accepts json_body")
+  // Legacy HttpRequest and WsConnect reject json_body
+  ck(check_effect(ok_m, OpClass::Connect, Effect::HttpRequest(2L, "POST", ok_req.url, [], ok_req.body, "app_secret", BODY_UTF8)).is_err(), "legacy HttpRequest rejects json_body")
+  ck(check_effect(ok_m, OpClass::Connect, Effect::WsConnect(3L, "wss://api.example.com/ws", "app_secret")).is_err(), "WsConnect rejects json_body")
+  // Negative cases: 0/2 placeholders, GET, base64, URL placeholder, bodyFile, wrong path, chat text, wrong field, nested field, non-JSON
+  let no_ph = ConnectHttpReq::{ ..ok_req, body: "{\"app_id\":\"cli_1\"}" }
+  let dup_ph = ConnectHttpReq::{ ..ok_req, body: "{\"app_secret\":\"" + WS_SECRET_PLACEHOLDER + "\",\"b\":\"" + WS_SECRET_PLACEHOLDER + "\"}" }
+  let get_req = ConnectHttpReq::{ ..ok_req, method: "GET" }
+  let b64_req = ConnectHttpReq::{ ..ok_req, body: b64_encode(ok_req.body), body_encoding: BODY_BASE64 }
+  let url_ph = ConnectHttpReq::{ ..ok_req, url: "https://api.example.com/" + WS_SECRET_PLACEHOLDER }
+  let wrong_path = ConnectHttpReq::{ ..ok_req, url: "https://api.example.com/open-apis/im/v1/messages" }
+  let chat_body = ConnectHttpReq::{ ..ok_req, url: "https://api.example.com/open-apis/im/v1/messages", body: "{\"msg_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"" + WS_SECRET_PLACEHOLDER + "\\\"}\"}" }
+  let wrong_field = ConnectHttpReq::{ ..ok_req, body: "{\"content\":\"" + WS_SECRET_PLACEHOLDER + "\"}" }
+  let embed_field = ConnectHttpReq::{ ..ok_req, body: "{\"app_secret\":\"prefix-" + WS_SECRET_PLACEHOLDER + "\"}" }
+  let nested_field = ConnectHttpReq::{ ..ok_req, body: "{\"nested\":{\"app_secret\":\"" + WS_SECRET_PLACEHOLDER + "\"}}" }
+  let non_json = ConnectHttpReq::{ ..ok_req, body: "app_secret=" + WS_SECRET_PLACEHOLDER }
+  let unquoted = ConnectHttpReq::{ ..ok_req, body: "{\"app_secret\":" + WS_SECRET_PLACEHOLDER + "}" }
+  let bf_req = ConnectHttpReq::{
+    ..ok_req,
+    body: "",
+    body_file: Some(HttpBodyFile::{ kind: "file", file_id: "f1", field_name: "", filename: "a.bin", content_type: "application/octet-stream", fields: [] }),
+  }
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(4L, no_ph)) == "secret_placeholder", "0 placeholder refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(5L, dup_ph)) == "secret_placeholder", "2 placeholders refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(6L, get_req)) == "http_method", "GET refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(7L, b64_req)) == "http_body", "base64 refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(8L, url_ph)) == "secret_placeholder_unexpected", "URL placeholder refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(9L, bf_req)) == "http_body", "bodyFile refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(10L, wrong_path)) == "secret_path", "wrong path refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(11L, chat_body)) == "secret_path", "chat message path refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(12L, wrong_field)) == "secret_placeholder", "wrong jsonField refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(13L, embed_field)) == "secret_field", "embedded placeholder in jsonField refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(14L, nested_field)) == "secret_placeholder", "nested jsonField refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(15L, non_json)) == "http_body", "non-JSON body refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(16L, unquoted)) == "http_body", "unquoted JSON placeholder refused")
+  // JSON escaping substitution & echo forms
+  let sneaky = "sec\"ret\\line\nval"
+  match apply_json_body_secret(ok_req.body, "sec\"ret\\val", json_field="app_secret") {
+    Ok((out, esc)) => {
+      ck(esc == "sec\\\"ret\\\\val", "json_body escapes quote and backslash")
+      ck(out == "{\"app_id\":\"cli_1\",\"app_secret\":\"sec\\\"ret\\\\val\"}", "json_body substituted cleanly: " + out)
+      ck(!out.contains(WS_SECRET_PLACEHOLDER), "placeholder removed")
+    }
+    Err(pe) => panic("apply_json_body_secret failed: " + pe.code + ": " + pe.message)
+  }
+  ck(apply_json_body_secret(ok_req.body, sneaky, json_field="app_secret").is_err(), "CR/LF/NUL rejected in json_body secret")
+  ck(apply_json_body_secret(wrong_field.body, "sec1234", json_field="app_secret").is_err(), "wrong field rejected in apply_json_body_secret")
+  ck(apply_json_body_secret(non_json.body, "sec1234", json_field="app_secret").is_err(), "non-JSON rejected in apply_json_body_secret")
+  // Unicode escape smuggling (\u007b) must be rejected in every form (AST parse + rebuild, never raw index_of)
+  let smuggle_into_text = "{\"app_secret\":\"\\u007b\\u007bMONOID_SECRET}}\",\"text\":\"{{MONOID_SECRET}}\"}"
+  let smuggle_in_other = "{\"app_secret\":\"{{MONOID_SECRET}}\",\"other\":\"\\u007b\\u007bMONOID_SECRET}}\"}"
+  let smuggle_key = "{\"app_secret\":\"{{MONOID_SECRET}}\",\"\\u007b\\u007bMONOID_SECRET}}\":\"x\"}"
+  let smuggle_nested = "{\"app_secret\":\"{{MONOID_SECRET}}\",\"nested\":[\"\\u007b\\u007bMONOID_SECRET}}\"]}"
+  let smuggle_esc_only = "{\"app_secret\":\"\\u007b\\u007bMONOID_SECRET}}\"}"
+  ck(validate_json_body_secret_shape(smuggle_into_text, "app_secret").is_err(), "unicode-escaped app_secret + raw text placeholder rejected (validate)")
+  ck(apply_json_body_secret(smuggle_into_text, "sec1234", json_field="app_secret").is_err(), "unicode-escaped app_secret + raw text placeholder rejected (apply)")
+  ck(validate_json_body_secret_shape(smuggle_in_other, "app_secret").is_err(), "unicode-escaped other placeholder rejected (validate)")
+  ck(apply_json_body_secret(smuggle_in_other, "sec1234", json_field="app_secret").is_err(), "unicode-escaped other placeholder rejected (apply)")
+  ck(validate_json_body_secret_shape(smuggle_key, "app_secret").is_err(), "unicode-escaped key placeholder rejected")
+  ck(validate_json_body_secret_shape(smuggle_nested, "app_secret").is_err(), "unicode-escaped nested placeholder rejected")
+  ck(validate_json_body_secret_shape(smuggle_esc_only, "app_secret").is_err(), "unicode-escaped single placeholder rejected")
+  let legit = "{\"app_id\":\"cli_x\",\"app_secret\":\"{{MONOID_SECRET}}\"}"
+  match apply_json_body_secret(legit, "sec-only-here", json_field="app_secret") {
+    Ok((out, _)) => match parse_json_limited(out, 32) {
+      Ok(Json::Obj(fs)) => {
+        ck(fs.length() == 2, "legit body preserves 2 fields")
+        ck(jstr_or(Json::Obj(fs), "app_secret", "") == "sec-only-here", "app_secret holds secret")
+        ck(jstr_or(Json::Obj(fs), "app_id", "") == "cli_x", "app_id untouched")
+      }
+      _ => panic("legit re-serialized body did not parse as object: " + out)
+    }
+    Err(pe) => panic("legit json_body failed: " + pe.code + ": " + pe.message)
+  }
 }

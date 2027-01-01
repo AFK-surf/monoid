@@ -1244,3 +1244,185 @@ test "drag_fx repro: plain Tester after projects-arc cases starts on Home" {
     panic("expected plain Tester after projects-arc tests to start strictly on [Home], got len=\{top_pages.length()}")
   }
 }
+
+///|
+fn dfx_scroll_chat_value(n_msgs : Int) -> codec::Json {
+  let msgs : Array[codec::Json] = []
+  for i in 1..<(n_msgs + 1) {
+    let text = "Message " + i.to_string() + " with enough text to scroll vertically across the phone screen."
+    msgs.push(settings::obj([
+      ("seq", codec::Json::Number(i.to_double(), Option::None)),
+      ("thread", codec::Json::Number(9.0, Option::None)),
+      ("ts", codec::Json::String("1797000000." + i.to_string())),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("Claude")),
+      ("by", settings::obj([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("a1"))])),
+      ("text", codec::Json::String(text)),
+      ("attachments", codec::Json::Array([])),
+      ("quotes", codec::Json::Array([])),
+      ("createdAt", codec::Json::Number((1797000 + i).to_double(), Option::None)),
+      ("mine", codec::Json::False),
+      ("system", codec::Json::False),
+      ("waiting", codec::Json::False),
+    ]))
+  }
+  settings::obj([
+    ("title", codec::Json::String("Scroll Test Chat")),
+    ("me", settings::obj([("email", codec::Json::String("me@example.com"))])),
+    ("thread", settings::obj([("id", codec::Json::Number(9.0, Option::None)), ("surface", codec::Json::String("chat")), ("unread", codec::Json::Number(0.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+    ("more", codec::Json::False),
+    ("outbox", codec::Json::Array([])),
+    ("link", settings::obj([("state", codec::Json::String("live"))])),
+    ("offline", codec::Json::False),
+    ("lastEntry", codec::Json::Number(n_msgs.to_double(), Option::None)),
+  ])
+}
+
+///|
+test "drag_fx repro: Small 351x805 Android Comma Home finger fling tracks real chats_pane_node scroll" {
+  new_run()
+  let p = dfx_make_probe(5, 20)
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=351.0,
+    h=805.0,
+    scale=3.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  if sfbase::any_scroll_gliding() {
+    core::set_scroll_gliding_reader(Option::None)
+    t.dispose()
+    panic("expected Home not gliding at rest")
+  }
+  // Flick upward on Home list (real chats_pane_node registers scroll via sidebar_node.pion).
+  let t0 = t.time()
+  t.touch_raw(0, 1, 175.0, 620.0, t0)
+  t.touch_raw(1, 1, 175.0, 500.0, t0 + 8.0)
+  t.touch_raw(1, 1, 175.0, 340.0, t0 + 16.0)
+  t.touch_raw(2, 1, 175.0, 160.0, t0 + 24.0)
+  t.frame()
+  if !sfbase::any_scroll_gliding() {
+    core::set_scroll_gliding_reader(Option::None)
+    t.dispose()
+    panic("expected real chats_pane_node scroll to report gliding after finger flick")
+  }
+  let mut gliding_frames = 0
+  for _ in 0..<6 {
+    t.frame()
+    if sfbase::any_scroll_gliding() {
+      gliding_frames += 1
+    }
+  }
+  t.run_past_glides()
+  t.run_for(50.0)
+  let after_settle = sfbase::any_scroll_gliding()
+  core::set_scroll_gliding_reader(Option::None)
+  t.dispose()
+  let after_dispose = sfbase::any_scroll_gliding()
+  if gliding_frames < 2 {
+    panic("expected >= 2 gliding frames on Home, got \{gliding_frames}")
+  }
+  if after_settle {
+    panic("expected Home any_scroll_gliding() == false after run_past_glides + 50ms")
+  }
+  if after_dispose {
+    panic("expected Home any_scroll_gliding() == false after dispose")
+  }
+}
+
+///|
+test "drag_fx repro: Small 351x805 Android Comma Chat finger fling tracks real chat_body_node scroll" {
+  new_run()
+  let chat_val = dfx_scroll_chat_value(50)
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let src_fn = fn() -> sfbase::Source {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        (sfbase::made().projects)("projects-arc")
+        let base = (sfbase::made().fixture)("projects-arc")
+        let s = sfbase::Source::{
+          ..base,
+          topic_read: fn(name, params) {
+            if name == "chat" {
+              return sfbase::Topic::{ value: Some(chat_val), error: Option::None, version: 1 }
+            }
+            base.topic(name, params).get().snapshot()
+          },
+        }
+        kept.v = Some(s)
+        open_fixture_over("projects-arc", s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(
+    fn(c) { view(c, src_fn()) },
+    tree=fn(root) { app_tree(src_fn())(root) },
+    w=351.0,
+    h=805.0,
+    scale=3.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Scroll Chat", station_name: "Willow", chat_id: "" }
+  sfbase::open_page(.Chat(r))
+  t.draw()
+  t.run_for(ui::move_most_ms + 100.0)
+  if sfbase::any_scroll_gliding() {
+    core::set_scroll_gliding_reader(Option::None)
+    t.dispose()
+    panic("expected Chat not gliding at rest")
+  }
+  // Flick downward (scroll up into history) on Chat list (real chat_body_node registers scroll).
+  let t0 = t.time()
+  t.touch_raw(0, 1, 175.0, 260.0, t0)
+  t.touch_raw(1, 1, 175.0, 380.0, t0 + 8.0)
+  t.touch_raw(1, 1, 175.0, 520.0, t0 + 16.0)
+  t.touch_raw(2, 1, 175.0, 660.0, t0 + 24.0)
+  t.frame()
+  if !sfbase::any_scroll_gliding() {
+    core::set_scroll_gliding_reader(Option::None)
+    t.dispose()
+    panic("expected real chat_body_node scroll to report gliding after finger flick")
+  }
+  let mut gliding_frames = 0
+  for _ in 0..<6 {
+    t.frame()
+    if sfbase::any_scroll_gliding() {
+      gliding_frames += 1
+    }
+  }
+  t.run_past_glides()
+  t.run_for(50.0)
+  let after_settle = sfbase::any_scroll_gliding()
+  core::set_scroll_gliding_reader(Option::None)
+  t.dispose()
+  let after_dispose = sfbase::any_scroll_gliding()
+  if gliding_frames < 2 {
+    panic("expected >= 2 gliding frames on Chat, got \{gliding_frames}")
+  }
+  if after_settle {
+    panic("expected Chat any_scroll_gliding() == false after run_past_glides + 50ms")
+  }
+  if after_dispose {
+    panic("expected Chat any_scroll_gliding() == false after dispose")
+  }
+}

@@ -28,14 +28,19 @@ fn membership_peer_ids(m : station_cloud::Membership) -> Map[String, Bool] {
   out
 }
 
-fn admitted_full_membership(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Option[station_cloud::Membership] {
+fn admitted_full_membership(store : station_cloud::CloudStore, ws : String, secs : Int64, lock_checked~ : Bool = false) -> Option[station_cloud::Membership] {
   if !store.peers_current || store.removed() { return None }
-  for m in store.full_memberships(secs.to_double()) {
-    if m.workspace != ws { continue }
-    if workspace_admitted(store, m, secs) { return Some(m) }
-    return None
+  match store.full_membership_of(ws, secs.to_double()) {
+    Some(m) => {
+      let ok = if lock_checked {
+        !m.locked || store.chain(ws=Some(m.workspace)).is_some()
+      } else {
+        workspace_admitted(store, m, secs)
+      }
+      if ok { Some(m) } else { None }
+    }
+    None => None
   }
-  None
 }
 
 fn eligible_ok(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {

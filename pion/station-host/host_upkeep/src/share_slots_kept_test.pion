@@ -230,3 +230,107 @@ test "a station whose hub link came back asks each host of its copies what it ha
   debug_assert(view_of("sh-1") == "0:1" && s.slot_freed.load() == 1, "the slot opened while the link was away is taken in: " + view_of("sh-1"))
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
+
+test "load_slots with local-only state skips auth reads for all unshared profiles" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let root = wqu_tmp_dir("slots-kept-local-only")
+  let write_login = fn(id : String, email : String) -> Unit {
+    let dir = root + "/homes/" + id
+    let doc = "{\"oauthAccount\":{\"emailAddress\":\"" + email + "\"}}"
+    debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(dir + "/.claude.json", doc.to_bytes()), "write login " + id)
+  }
+  let profiles : Array[String] = []
+  for i in 0..<50 {
+    let id = "u-" + i.to_string()
+    write_login(id, id + "@example.com")
+    profiles.push("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/" + id + "\"}")
+  }
+  debug_assert(station_sys::mkdir_p(root + "/share"), "share dir")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":[" + profiles.join(",") + "]}").to_bytes()), "config")
+  let kept = "{\"at\":" + t0.to_string() + ",\"slots\":[],\"local\":{\"u-0\":2,\"u-49\":1,\"missing\":3}}\n"
+  debug_assert(station_sys::write_file_atomic(slots_kept_path(root), kept.to_bytes()), "slots.json")
+
+  let (s0, h) = ss_make_sharing()
+  let s = Sharing::{ ..s0, data: root }
+  s.load_slots(t0 + 100L)
+  debug_assert(s.slots.hosted.length() == 0, "no hosted slots")
+  debug_assert(s.local_active.with_lock(fn(m) { m.get("u-0") }) == Some(2), "u-0 local restored")
+  debug_assert(s.local_active.with_lock(fn(m) { m.get("u-49") }) == Some(1), "u-49 local restored")
+  debug_assert(s.local_active.with_lock(fn(m) { m.get("missing") }) == None, "unknown profile ignored")
+  debug_assert(s.slots.email_cache.entries.length() == 0 && s.slots.email_cache.parse_count == 0L, "zero auth disk reads when no hosted slots")
+  debug_assert(s.slots_view.with_lock(fn(v) { v.length() }) == 0, "slots_view untouched when no hosted slots")
+  h.stop()
+  let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "load_slots with hosted slots only reads participating profiles and preserves shared account view" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let root = wqu_tmp_dir("slots-kept-mixed")
+  let write_login = fn(id : String, email : String) -> Unit {
+    let dir = root + "/homes/" + id
+    let doc = "{\"oauthAccount\":{\"emailAddress\":\"" + email + "\"}}"
+    debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(dir + "/.claude.json", doc.to_bytes()), "write login " + id)
+  }
+  let profiles : Array[String] = []
+  // Direct share d-0 and pool-leased l-0 share the same email; l-0 has a tighter lease cap (2 < 3).
+  write_login("d-0", "same@example.com")
+  profiles.push("{\"id\":\"d-0\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":3,\"home\":\"homes/d-0\",\"share\":{\"id\":\"sh-d0\"}}")
+  write_login("l-0", "same@example.com")
+  profiles.push("{\"id\":\"l-0\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":5,\"home\":\"homes/l-0\"}")
+  // Another direct share with no hosted slot.
+  write_login("d-1", "d1@example.com")
+  profiles.push("{\"id\":\"d-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4,\"home\":\"homes/d-1\",\"share\":{\"id\":\"sh-d1\"}}")
+  // 47 unshared profiles whose login files must NOT be read or cached.
+  for i in 0..<47 {
+    let id = "u-" + i.to_string()
+    write_login(id, id + "@example.com")
+    profiles.push("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/" + id + "\"}")
+  }
+  debug_assert(station_sys::mkdir_p(root + "/share"), "share dir")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":[" + profiles.join(",") + "]}").to_bytes()), "config")
+  let until_live = t0 + 60000L
+  let until_expired = t0 - 10L
+  let kept = "{\"at\":" + t0.to_string() + ",\"slots\":[" +
+  "{\"peer\":\"peer-a\",\"session\":\"s1\",\"as\":\"ws-1\",\"share\":\"sh-abc1234567\",\"profile\":\"l-0\",\"expiresAt\":" + until_live.to_string() + "}," +
+  "{\"peer\":\"peer-x\",\"session\":\"sx\",\"as\":\"ws-1\",\"share\":\"sh-ux\",\"profile\":\"u-0\",\"expiresAt\":" + until_expired.to_string() + "}" +
+  "],\"local\":{\"u-5\":1}}\n"
+  debug_assert(station_sys::write_file_atomic(slots_kept_path(root), kept.to_bytes()), "slots.json")
+
+  let pool = sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"l-0\",\"share_id\":\"sh-abc1234567\",\"max_concurrent_sessions\":2,\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]}]}")
+  let (s0, h) = ss_make_sharing()
+  let s = Sharing::{ ..s0, data: root, pool: pool }
+  s.load_slots(t0 + 100L)
+
+  debug_assert(s.slots.hosted.length() == 1 && s.slots.hosted.contains("peer-a\x00s1"), "only live hosted slot restored")
+  debug_assert(s.slots.hosted["peer-a\x00s1"].account_key == "account:same@example.com", "hosted slot account key")
+  debug_assert(s.local_active.with_lock(fn(m) { m.get("u-5") }) == Some(1), "unshared local count still restored")
+  // Only the 3 participating profiles (d-0, l-0, d-1) should have been parsed/cached.
+  debug_assert(s.slots.email_cache.parse_count == 3L && s.slots.email_cache.entries.length() == 3, "only participating profiles parsed: " + s.slots.email_cache.parse_count.to_string())
+  for i in 0..<47 {
+    let p = root + "/homes/u-" + i.to_string() + "/.claude.json"
+    debug_assert(!s.slots.email_cache.entries.contains(p), "unshared profile must not enter email_cache: " + p)
+  }
+  // Both sh-abc1234567 and sh-d0 (same email) must reflect remote=1 and tightened cap=2.
+  let got_l0 = s.slots_view.with_lock(fn(v) { v.get("sh-abc1234567") })
+  let got_d0 = s.slots_view.with_lock(fn(v) { v.get("sh-d0") })
+  let got_d1 = s.slots_view.with_lock(fn(v) { v.get("sh-d1") })
+  debug_assert(got_l0 == Some("1:2") && got_d0 == Some("1:2") && got_d1 == None, "same-account dual-profile view matches cap=2: " + got_l0.unwrap_or("none") + "," + got_d0.unwrap_or("none"))
+
+  // Cross-check against a full uncached build_slot_index().
+  let ref_idx = s.build_slot_index()
+  ref_idx.count_remote(s.slots, t0 + 100L)
+  for account in ref_idx.shares_by_ak.keys() {
+    let n = ref_idx.remote.get(account).unwrap_or(0)
+    if n == 0 { continue }
+    for pair in ref_idx.shares_by_ak[account] {
+      let cap = ref_idx.cap_for(s.slots, pair.1, account)
+      let want = Some(n.to_string() + ":" + cap.unwrap_or(0).to_string())
+      let got = s.slots_view.with_lock(fn(v) { v.get(pair.0) })
+      debug_assert(got == want, "view matches full index for " + pair.0)
+    }
+  }
+  h.stop()
+  let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}

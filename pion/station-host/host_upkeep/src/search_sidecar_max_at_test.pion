@@ -1,0 +1,461 @@
+// v4 max_at tests for search_sidecar v4 `blocks.max_at` and bounded `ReadingStepper` Top-K exact pruning:
+// - v4 schema build, incremental updates, edits, NULL/REAL/TEXT/overflow, sticky NULL, blocks_xor tamper
+// - 100% lossless parity (v4 pruned vs full scan) across ties, count==want, offset, chat+message,
+//   delta, AllBlocks, unindexed, NULL/fractional/out-of-range/TEXT at, and unbounded mode
+// - v3 read-only online compatibility (`max_at = None`, `schema_sv_stale = true`, 0 pruning)
+// - mid-walk `abort_cand_direct_to_full` after reordering (zero duplicates, zero missed hits)
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+fn smat_add_entry_json(
+  db : sql_db::Db,
+  tid : Int64,
+  n : Int64,
+  kind : String,
+  target : Option[Int64],
+  text : String,
+  att : String,
+  at_val : base_codec::Json,
+) -> Unit {
+  let tgt_j = match target { Some(t) => sql_db::int64_to_json(t); None => base_codec::json_null() }
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,at) VALUES(?1,?2,?3,?4,'person','lin@example.com',?5,?6,?7)",
+      [
+        sql_db::int64_to_json(tid),
+        sql_db::int64_to_json(n),
+        base_codec::json_str(kind),
+        tgt_j,
+        base_codec::json_str(text),
+        base_codec::json_str(att),
+        at_val,
+      ],
+    ).is_ok(),
+    "smat insert entry",
+  )
+}
+
+fn smat_run_stepper(
+  db : sql_db::Db,
+  dir : String,
+  kinds : Array[String],
+  query : String,
+  limit : Int,
+  offset : Int,
+  bounded : Bool,
+  sidecar_db : Option[sql_db::Db],
+  expected_fid : Option[String],
+  prefilter : Bool,
+) -> (String, Int, String) {
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let words = builders_search::terms(query)
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(kinds), asker, false, words, limit, offset,
+    prefilter=prefilter,
+    until_ms=if bounded { Some(999999L) } else { None },
+    now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=sidecar_db,
+    expected_main_file_id=expected_fid,
+  )
+  let mut done = false
+  for _ in 0..<4000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => {
+        done = true
+        break
+      }
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+    }
+  }
+  debug_assert(done, "smat_run_stepper must reach Finished within 4000 steps")
+  let raw = "[" + st.result_raw().join(",") + "]"
+  (raw, st.cand_pruned_threads, st.sidecar_telemetry().0)
+}
+
+fn smat_assert_parity(
+  db : sql_db::Db,
+  dir : String,
+  sc_db : sql_db::Db,
+  fid : Option[String],
+  label : String,
+  kinds : Array[String],
+  query : String,
+  limit : Int,
+  offset : Int,
+  bounded : Bool,
+) -> Int {
+  let (got, pruned, status) = smat_run_stepper(db, dir, kinds, query, limit, offset, bounded, Some(sc_db), fid, true)
+  let (want, _, _) = smat_run_stepper(db, dir, kinds, query, limit, offset, bounded, None, fid, false)
+  debug_assert(status == "hit", label + ": expected hit, got " + status)
+  debug_assert(got == want, label + ": parity mismatch\ngot=" + got + "\nwant=" + want)
+  pruned
+}
+
+fn smat_block_max_at(sc_db : sql_db::Db, tid : Int64, blk : Int64) -> Option[Int64] {
+  let mut found = false
+  let mut out : Option[Int64] = None
+  debug_assert(
+    sc_db.each_row_args(
+      "SELECT max_at FROM blocks WHERE thread = ?1 AND block = ?2",
+      [sql_db::SqlArg::I64(tid), sql_db::SqlArg::I64(blk)],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        found = true
+        if !cur.is_null(0) {
+          out = cur.strict_i64(0)
+        }
+      },
+    ).is_ok(),
+    "read blocks.max_at",
+  )
+  debug_assert(found, "block row exists for thread=" + tid.to_string() + " blk=" + blk.to_string())
+  out
+}
+
+fn smat_downgrade_v4_to_v3(sc_path : String, main_path : String) -> Unit {
+  let w = match builders_search::open_sidecar_writer(sc_path, main_path) {
+    Ok(d) => d
+    Err(e) => panic("open v4 writer for v3 downgrade: " + e)
+  }
+  let mut blk_xor = 0L
+  debug_assert(
+    w.each_row_args(
+      "SELECT thread, block, bid, unindexed, gram_count FROM blocks",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        blk_xor = blk_xor ^ sc_pr8b_block_row_hash64(
+          cur.raw_i64(0), cur.raw_i64(1), cur.raw_i64(2), cur.raw_i64(3), cur.raw_i64(4),
+        )
+      },
+    ).is_ok(),
+    "compute v3 blocks_xor",
+  )
+  debug_assert(
+    w.run("UPDATE meta SET value = ?1 WHERE key = 'blocks_xor'", [base_codec::json_str(blk_xor.to_string())]).is_ok(),
+    "update blocks_xor to v3",
+  )
+  let _ = smat_resign_v3_meta_crc(w)
+  let _ = w.wal_checkpoint_truncate()
+  w.close()
+  let _ = sql_db::unlink_file(builders_search::sidecar_seal_path_for_db(sc_path))
+}
+
+fn smat_resign_v3_meta_crc(db : sql_db::Db) -> String {
+  let m : Map[String, String] = Map::new()
+  debug_assert(
+    db.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+      m.set(cur.str(0), cur.str(1))
+    }).is_ok(),
+    "read meta",
+  )
+  m.set("format_version", "3")
+  let pairs : Array[(String, String)] = []
+  for k in [
+    "format_version", "main_file_id", "main_schema_version", "main_schema_sig",
+    "non_append_epoch", "has_last_rowid", "first_rowid", "last_rowid",
+    "last_rowid_thread", "last_rowid_n", "last_rowid_at", "last_att_rev",
+    "ready", "next_bid", "has_non_int_thread", "blocks_count", "blocks_xor",
+    "unidx_threads_count", "unidx_threads_xor", "postings_count", "postings_xor",
+  ] {
+    pairs.push((k, match m.get(k) { Some(v) => v; None => "" }))
+  }
+  let crc = sc_pr8b_compute_meta_crc(pairs).to_string()
+  debug_assert(db.run("UPDATE meta SET value = '3' WHERE key = 'format_version'", []).is_ok(), "set fv=3")
+  debug_assert(db.run("UPDATE meta SET value = ?1 WHERE key = 'meta_crc'", [base_codec::json_str(crc)]).is_ok(), "set crc")
+  crc
+}
+
+fn smat_init_nullable_entries_db(db : sql_db::Db) -> Unit {
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER, PRIMARY KEY (thread, n));" +
+      "CREATE TABLE IF NOT EXISTS attachment_changes (rev INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, letter INTEGER NOT NULL, n INTEGER NOT NULL, UNIQUE(thread, letter, n));",
+    ).is_ok(),
+    "create nullable entries schema",
+  )
+}
+
+fn smat_make_overflow_text() -> String {
+  let chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let sb = StringBuilder::new()
+  sb.write_string("smatparity overflowblk ")
+  for i in 0..<35000 {
+    sb.write_byte(chars[i % 36] as Byte)
+    sb.write_byte(chars[(i / 36) % 36] as Byte)
+    sb.write_byte(chars[(i / 1296) % 36] as Byte)
+    sb.write_byte(32 as Byte)
+  }
+  sb.to_string()
+}
+
+test "search sidecar v4 max_at: v4 max_at semantics, edit isolation, sticky NULL, and blocks_xor" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("smat-max-at")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  smat_init_nullable_entries_db(db)
+
+  // Thread 1: normal integer + NULL (max_at stays 100) + edit with huge at (must NOT raise max_at).
+  smat_add_entry_json(db, 1L, 1L, "message", None, "smattok one", "[]", sql_db::int64_to_json(100L))
+  smat_add_entry_json(db, 1L, 2L, "message", None, "smattok nullat", "[]", base_codec::json_null())
+  smat_add_entry_json(db, 1L, 3L, "edit", Some(1L), "smattok edited", "[]", sql_db::int64_to_json(999999L))
+
+  // Thread 2: fractional positive & negative REAL (ceil conservative upper bound).
+  smat_add_entry_json(db, 2L, 1L, "message", None, "smattok posfrac", "[]", sql_db::double_to_json(10.1))
+  smat_add_entry_json(db, 2L, 2L, "message", None, "smattok negfrac", "[]", sql_db::double_to_json(-3.7))
+
+  // Thread 3: negative fractional only -> ceil(-3.7) == -3.
+  smat_add_entry_json(db, 3L, 1L, "message", None, "smattok negonly", "[]", sql_db::double_to_json(-3.7))
+
+  // Thread 4: ONLY NULL at -> persisted as NULL.
+  smat_add_entry_json(db, 4L, 1L, "message", None, "smattok onlynull", "[]", base_codec::json_null())
+
+  // Thread 5: TEXT at poisons block to NULL (sticky even after later numeric at).
+  smat_add_entry_json(db, 5L, 1L, "message", None, "smattok textat", "[]", base_codec::json_str("bad"))
+  smat_add_entry_json(db, 5L, 2L, "message", None, "smattok afternum", "[]", sql_db::int64_to_json(500L))
+
+  // Thread 6: out-of-range REAL (> 2^53 - 1) poisons block to NULL.
+  smat_add_entry_json(db, 6L, 1L, "message", None, "smattok bigreal", "[]", sql_db::double_to_json(9007199254740992.0))
+
+  // Thread 7: unindexed_threads via edit with NULL target.
+  smat_add_entry_json(db, 7L, 1L, "message", None, "smattok allblk", "[]", sql_db::int64_to_json(50L))
+  smat_add_entry_json(db, 7L, 2L, "edit", None, "smattok badedit", "[]", sql_db::int64_to_json(60L))
+
+  // Thread 8: real unindexed=1 block via >32768 unique 3-grams -> max_at must be NULL.
+  smat_add_entry_json(db, 8L, 1L, "message", None, smat_make_overflow_text(), "[]", sql_db::int64_to_json(42L))
+
+  let sc_path = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(smat_block_max_at(sc_r, 1L, 0L) == Some(100L), "t1 max_at ignores NULL and edit")
+  debug_assert(smat_block_max_at(sc_r, 2L, 0L) == Some(11L), "t2 max_at ceils 10.1 -> 11")
+  debug_assert(smat_block_max_at(sc_r, 3L, 0L) == Some(-3L), "t3 max_at ceils -3.7 -> -3")
+  debug_assert(smat_block_max_at(sc_r, 4L, 0L).is_none(), "t4 only NULL -> None")
+  debug_assert(smat_block_max_at(sc_r, 5L, 0L).is_none(), "t5 TEXT poisons sticky NULL")
+  debug_assert(smat_block_max_at(sc_r, 6L, 0L).is_none(), "t6 out-of-range REAL poisons NULL")
+  debug_assert(smat_block_max_at(sc_r, 8L, 0L).is_none(), "t8 unindexed=1 block forces NULL max_at")
+
+  match builders_search::query_sidecar_candidates(db, sc_r, ["smattok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      debug_assert(c.max_at_of(1L) == Some(100L), "cand t1 max_at")
+      debug_assert(c.max_at_of(2L) == Some(11L), "cand t2 max_at")
+      debug_assert(c.max_at_of(3L) == Some(-3L), "cand t3 max_at")
+      debug_assert(c.max_at_of(4L).is_none(), "cand t4 unbounded")
+      debug_assert(c.max_at_of(5L).is_none(), "cand t5 unbounded")
+      debug_assert(c.max_at_of(6L).is_none(), "cand t6 unbounded")
+      debug_assert(c.max_at_of(7L).is_none(), "cand t7 AllBlocks unbounded")
+    }
+    builders_search::SidecarLookup::Fallback(r) => panic("expected hit, got " + r)
+  }
+  sc_r.close()
+
+  // Incremental update: empty-text message raises t1 max_at, numeric message after NULL on t4 keeps NULL sticky.
+  smat_add_entry_json(db, 1L, 4L, "message", None, "", "[]", sql_db::int64_to_json(777L))
+  smat_add_entry_json(db, 4L, 2L, "message", None, "smattok laternum", "[]", sql_db::int64_to_json(888L))
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  match b.step(db, sc_w, 100, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("incremental update failed")
+  }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "verify after incremental update")
+  debug_assert(smat_block_max_at(sc_w, 1L, 0L) == Some(777L), "empty-text message raised t1 max_at")
+  debug_assert(smat_block_max_at(sc_w, 4L, 0L).is_none(), "t4 NULL stayed sticky after later numeric msg")
+  sc_w.close()
+
+  // Tamper blocks.max_at -> verify_sidecar_integrity catches corruption.
+  let sc_t = match builders_search::open_sidecar_writer(sc_path, path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(sc_t.exec("UPDATE blocks SET max_at = 776 WHERE thread = 1 AND block = 0").is_ok(), "tamper")
+  debug_assert(builders_search::verify_sidecar_integrity(sc_t) is Ok(false), "tampered max_at detected")
+  sc_t.close()
+
+  // Also confirm v4 schema built on fresh DB reports format_version='4'.
+  let sc_r2 = match builders_search::open_sidecar_reader(sc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  match builders_search::read_sidecar_meta_snapshot(sc_r2) {
+    Ok(snap) => debug_assert(snap.ready, "v4 snap ready")
+    Err(e) => panic("v4 meta snap: " + e)
+  }
+  sc_r2.close()
+
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar v4 max_at: lossless parity (ties, count==want, offset, chat+msg, delta, unindexed, unbounded, v3 compat)" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("smat-parity")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+
+  // Low tids hold newest hits; high tids hold old hits so tid DESC != max_at DESC.
+  for t in 1..<5 {
+    sse_add_thread(db, t.to_int64(), "sn" + t.to_string(), "New " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "smatparity newest", "[]", (900 + t * 10).to_int64())
+  }
+  // Exact tie boundary at=500 across threads 10, 11, 12, 13 (different tids & ns).
+  for t in 10..<14 {
+    sse_add_thread(db, t.to_int64(), "st" + t.to_string(), "Tie " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "smatparity tie1", "[]", 500L)
+    sse_add_entry(db, t.to_int64(), 2L, "message", None, "smatparity tie2", "[]", 500L)
+  }
+  // Old tail threads (tid 30..49) strictly below cutoff.
+  for t in 30..<50 {
+    sse_add_thread(db, t.to_int64(), "so" + t.to_string(), "Old " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "smatparity oldtail", "[]", (100 + t).to_int64())
+  }
+  // Edge threads: fractional REAL, negative at, TEXT at, out-of-range REAL, unindexed=1 block, AllBlocks, chat-only title match.
+  sse_add_thread(db, 60L, "s60", "Frac")
+  smat_add_entry_json(db, 60L, 1L, "message", None, "smatparity frac", "[]", sql_db::double_to_json(500.4))
+  sse_add_thread(db, 61L, "s61", "NegAt")
+  smat_add_entry_json(db, 61L, 1L, "message", None, "smatparity negat", "[]", sql_db::int64_to_json(-50L))
+  sse_add_thread(db, 62L, "s62", "TextAt")
+  smat_add_entry_json(db, 62L, 1L, "message", None, "smatparity textat", "[]", base_codec::json_str("notnum"))
+  sse_add_thread(db, 63L, "s63", "smatparity chattitle")
+  sse_add_entry(db, 63L, 1L, "message", None, "unrelated body", "[]", 10L)
+  sse_add_thread(db, 64L, "s64", "BigReal")
+  smat_add_entry_json(db, 64L, 1L, "message", None, "smatparity bigreal", "[]", sql_db::double_to_json(9007199254740992.0))
+  sse_add_thread(db, 65L, "s65", "UnidxBlk")
+  sse_add_entry(db, 65L, 1L, "message", None, smat_make_overflow_text(), "[]", 20L)
+  sse_add_thread(db, 66L, "s66", "AllBlk")
+  sse_add_entry(db, 66L, 1L, "message", None, "smatparity allblk", "[]", 950L)
+  sse_add_entry(db, 66L, 2L, "edit", None, "smatparity badedit", "[]", 951L)
+
+  // Separate query for exact count==want boundary: 2 new hits + 1 very old hit.
+  sse_add_entry(db, 1L, 2L, "message", None, "smatedge hit1", "[]", 900L)
+  sse_add_entry(db, 2L, 2L, "message", None, "smatedge hit2", "[]", 800L)
+  sse_add_entry(db, 49L, 2L, "message", None, "smatedge hit3", "[]", 50L)
+
+  let sc_path = sse_build_sidecar(db, path)
+
+  // Delta-touched thread inserted after build (must never be pruned).
+  sse_add_thread(db, 70L, "s70", "Delta")
+  sse_add_entry(db, 70L, 1L, "message", None, "smatparity delta", "[]", 999L)
+
+  let fid = sql_db::file_id_of(path)
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+
+  let p_msg = smat_assert_parity(db, dir, sc_r, fid, "bounded message limit=6", ["message"], "smatparity", 6, 0, true)
+  debug_assert(p_msg > 0, "expected bounded message pruning > 0, got " + p_msg.to_string())
+
+  let _ = smat_assert_parity(db, dir, sc_r, fid, "bounded message offset=3 limit=5", ["message"], "smatparity", 5, 3, true)
+  let _ = smat_assert_parity(db, dir, sc_r, fid, "bounded tie limit=5", ["message"], "smatparity", 5, 0, true)
+  let _ = smat_assert_parity(db, dir, sc_r, fid, "bounded tie want=9", ["message"], "smatparity", 9, 0, true)
+  let _ = smat_assert_parity(db, dir, sc_r, fid, "bounded count==want edge", ["message"], "smatedge", 2, 0, true)
+  let p_mixed = smat_assert_parity(db, dir, sc_r, fid, "bounded chat+message", ["chat", "message"], "smatparity", 6, 0, true)
+  debug_assert(p_mixed > 0, "expected bounded chat+message pruning > 0")
+
+  let p_unb = smat_assert_parity(db, dir, sc_r, fid, "unbounded message never prunes", ["message"], "smatparity", 6, 0, false)
+  debug_assert(p_unb == 0, "unbounded mode must never prune, got " + p_unb.to_string())
+  sc_r.close()
+
+  // Downgrade same sidecar to v3: verify real cold integrity check, schema_sv_stale=true, 0 pruning, exact parity.
+  smat_downgrade_v4_to_v3(sc_path, path)
+  let sc_v3 = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic("open v3: " + e) }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_v3) is Ok(true), "v3 integrity valid")
+  match builders_search::query_sidecar_candidates(db, sc_v3, ["smatparity"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      debug_assert(c.schema_sv_stale, "v3 sets schema_sv_stale")
+      debug_assert(c.max_at_of(1L).is_none() && c.max_at_of(30L).is_none(), "v3 max_at is None")
+    }
+    builders_search::SidecarLookup::Fallback(r) => panic("v3 fallback: " + r)
+  }
+  let p_v3 = smat_assert_parity(db, dir, sc_v3, fid, "v3 bounded parity no prune", ["message"], "smatparity", 6, 0, true)
+  debug_assert(p_v3 == 0, "v3 must never prune, got " + p_v3.to_string())
+  sc_v3.close()
+
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar v4 max_at: abort_cand_direct_to_full mid-walk after reordering (chat drift and epoch bump)" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("smat-abort")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+
+  for t in 1..<46 {
+    sse_add_thread(db, t.to_int64(), "sa" + t.to_string(), "Thread " + t.to_string())
+    // Invert order vs tid DESC: tid 1 newest (4500), tid 45 oldest (100).
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "smatabort hit " + t.to_string(), "[]", ((46 - t) * 100).to_int64())
+  }
+  // Extra non-matching thread we edit mid-walk to trigger drift without altering hits.
+  sse_add_thread(db, 99L, "s99", "Unrelated")
+  sse_add_entry(db, 99L, 1L, "message", None, "filler body", "[]", 50L)
+  let sc_path = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+
+  // 1) Chat+message walk: wait for sidecar hit + emitted output at P2 (>32 candidates), then edit thread title.
+  let c1 = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st1 = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("smatabort"), 50, 0,
+    until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(sc_r), expected_main_file_id=fid,
+  )
+  let mut drifted = false
+  let mut finished1 = false
+  for _ in 0..<500 {
+    match st1.step(db, c1) {
+      builders_search::ReadStepResult::Finished => {
+        finished1 = true
+        break
+      }
+      builders_search::ReadStepResult::Yielded => {
+        if !drifted && st1.sidecar_telemetry().0 == "hit" && st1.result_raw().length() > 0 {
+          drifted = true
+          debug_assert(db.exec("UPDATE threads SET title = 'Unrelated Edited' WHERE id = 99").is_ok(), "trigger chat drift")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("abort chat step failed: " + e)
+    }
+  }
+  debug_assert(drifted, "expected P2 yield after hit+output to inject chat drift")
+  debug_assert(finished1, "chat drift stepper must reach Finished")
+  let got1 = "[" + st1.result_raw().join(",") + "]"
+  let (want1, _, _) = smat_run_stepper(db, dir, ["chat", "message"], "smatabort", 50, 0, true, None, fid, false)
+  debug_assert(got1 == want1, "chat drift abort parity\ngot=" + got1 + "\nwant=" + want1)
+
+  // 2) Message-only walk: wait for sidecar hit + emitted output at P2 (>32 candidates), then DELETE unrelated row (epoch bump).
+  let c2 = builders_core::ShellClient::new()
+  let st2 = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("smatabort"), 50, 0,
+    until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(sc_r), expected_main_file_id=fid,
+  )
+  let mut deleted = false
+  let mut finished2 = false
+  for _ in 0..<500 {
+    match st2.step(db, c2) {
+      builders_search::ReadStepResult::Finished => {
+        finished2 = true
+        break
+      }
+      builders_search::ReadStepResult::Yielded => {
+        if !deleted && st2.sidecar_telemetry().0 == "hit" && st2.result_raw().length() > 0 {
+          deleted = true
+          debug_assert(db.exec("DELETE FROM entries WHERE thread = 99 AND n = 1").is_ok(), "trigger epoch bump")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("abort epoch step failed: " + e)
+    }
+  }
+  debug_assert(deleted, "expected P2 yield after hit+output to inject epoch bump")
+  debug_assert(finished2, "epoch bump stepper must reach Finished")
+  let got2 = "[" + st2.result_raw().join(",") + "]"
+  let (want2, _, _) = smat_run_stepper(db, dir, ["message"], "smatabort", 50, 0, true, None, fid, false)
+  debug_assert(got2 == want2, "epoch bump abort parity\ngot=" + got2 + "\nwant=" + want2)
+
+  sc_r.close()
+  db.close()
+  sse_cleanup(dir)
+}

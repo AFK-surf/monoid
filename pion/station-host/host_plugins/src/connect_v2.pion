@@ -183,6 +183,7 @@ fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ 
     env: CallEnv::{ ..self.env, secret: self.asking(), now_ms: self.now() },
     given: self.given,
     deadline: self.now() + budget,
+    budget_ms: budget,
     signalled: 0,
     fx: Some(fx),
     chat: seat,
@@ -556,6 +557,9 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
     Err(pe) => return failed(pe.code, pe.message)
   }
   let event_type = proto::jstr_or(ev, "type", "")
+  if event_type == "reaction" {
+    return failed("unsupported_event", "reaction events are not supported by this host")
+  }
   if event_type == "status" {
     let state = proto::jstr_or(ev, "state", "")
     self.last_status = state
@@ -623,7 +627,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
 }
 
 /// Sends a `v1alpha2` outbound message (`OP_CONNECT_POST`) and returns `{ message_id, thread_id }`.
-pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None, resume~ : Option[(Int, Int, String)] = None) -> Result[ConnectPostResult, String] {
+pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None, resume~ : Option[(Int, Int, String)] = None, markdown_filtered~ : Bool = false) -> Result[ConnectPostResult, String] {
   if self.auth_stopped {
     return Err(self.stopped_err())
   }
@@ -640,6 +644,9 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
     return Err("capability_missing: connect does not declare `reply_to`")
   }
   let msg : Array[(String, proto::Json)] = [("thread", proto::js(req.channel)), ("text", proto::js(req.text))]
+  if markdown_filtered {
+    msg.push(("markdownFiltered", proto::Json::Bool(true)))
+  }
   if req.thread_id != "" {
     msg.push(("threadId", proto::js(req.thread_id)))
   }

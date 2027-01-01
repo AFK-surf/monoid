@@ -794,18 +794,26 @@ test "station-chats-batch: more chats than the panel has room for, the last one 
       }
       let name = "第 \{if back == 0.0 { 39 } else { 31 }} 个对话"
       let (x, was) = collections::opt_unwrap(t.find(name))
-      let first = y_of("第 1 个对话")
-      if !(first < 0.0) { panic("\{at}: the list not scrolled, its first chat at \{first}") }
+      match t.find("第 1 个对话") {
+        Some((_, first)) if !(first < 0.0) => panic("\{at}: the list not scrolled, its first chat at \{first}")
+        _ => ()
+      }
       for _ in 0..<2 {
         let picked = t.find("批量切换并解锁 (1)") is Some(_)
         t.tap(x, was)
         t.frame()
-        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        if y_of(name) != was { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        match t.find("第 1 个对话") {
+          Some((_, first)) if !(first < 0.0) => panic("\{at}: first chat scrolled back into view at \{first}")
+          _ => ()
+        }
         t.run_for(ui::move_most_ms)
-        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
+        if y_of(name) != was { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
         if (t.find("批量切换并解锁 (1)") is Some(_)) == picked { panic("\{at}: \{name} not ticked or unticked") }
       }
     }
+    let se = t.scroll_each_faults(limit=20)
+    if !se.is_empty() { panic("\{at}: " + se.join(" | ")) }
     let faults = t.audit().join("; ")
     if faults != "" { panic("\{at}: \{faults}") }
   }

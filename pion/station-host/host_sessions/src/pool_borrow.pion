@@ -173,6 +173,12 @@ fn maybe_return_to_pool(
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.release_slot(key)
           told_session(owner, key)
+          // (of a chat kept to accounts billed per use alone nobody is told: it is on one by its person's word)
+          for id in listed {
+            if !is_profile_paid_in_cfg(w_opt, cfg, owner.data, id, rt) { continue }
+            told_billed_switch(w_opt, db, cfg, owner, key, row, rt, prof_id, now_ms)
+            break
+          }
           Some(back.id)
         }
         _ => None

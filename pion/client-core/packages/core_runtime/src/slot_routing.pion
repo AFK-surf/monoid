@@ -500,7 +500,13 @@ fn dispatch_routed_call(
   }
   deliver_request(s, raw, req, focus_was_shown=focus_was_shown)
   if told_first {
-    shadow_release(dev)
+    if name == "prefs.set" {
+      let sr_from = unsafe { pion_core_mono_us() }
+      shadow_release(dev)
+      dev.telemetry.steps.note_part("prefs", "shadow_release", sr_from, unsafe { pion_core_mono_us() })
+    } else {
+      shadow_release(dev)
+    }
   }
   if is_told_call(name) {
     // (said again to a slot opened after it: `replay_device_calls`)

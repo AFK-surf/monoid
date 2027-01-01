@@ -405,7 +405,6 @@ test "context afresh: deferred borrow/hold commit and rollback, full state resto
       pending: None,
       thread_id: 1L,
       trigger_ts: "1",
-      unsupported_from: None,
       on_start: None,
     })
     Ok(())
@@ -442,7 +441,6 @@ test "context afresh: deferred borrow/hold commit and rollback, full state resto
       pending: None,
       thread_id: 1L,
       trigger_ts: "1",
-      unsupported_from: None,
       on_start: None,
     })
     Ok(())
@@ -595,7 +593,6 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
     pending: None,
     thread_id: 1L,
     trigger_ts: "1",
-    unsupported_from: None,
     on_start: Some(fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
       let prof = text_column(row, "profile")
       fb_tried.push(prof)
@@ -627,7 +624,6 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
     pending: None,
     thread_id: 1L,
     trigger_ts: "1",
-    unsupported_from: None,
     on_start: Some(fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
       Err("provider 503 overloaded")
     }),

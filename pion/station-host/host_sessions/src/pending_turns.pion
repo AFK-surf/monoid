@@ -669,6 +669,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     if pending.deliveries.length() > 0 { Ok(Some(left_to_take(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
+  if remote_runs.length() > 0 { note_left_job_store_changed() }
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), local_runs, turn, at)?
   if read { notices.handed(key,notes,turn,name,at,saved=writes) } else { notices.left_with(key,held) }
   notices.ack(key,pending.notices_upto,after~)
@@ -1621,7 +1622,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       }
       // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
       if thawing.is_none() && count_number(row, "running") == 0.0 {
-        match maybe_clear_cold_context(w, db, owner, row, key, now) {
+        match maybe_clear_cold_context(db, owner, row, key, now) {
           Err(err) => return Err(err.message)
           Ok(false) => ()
           Ok(true) => {

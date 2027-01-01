@@ -40,8 +40,13 @@ test "prefs steps: runtime prefs.set times sync and deferred refresh:prefs and u
   unsafe { pion_rt_test_set_mono_step(0L) }
   unsafe { pion_rt_test_set_mono_us(0L) }
   pst_must(emitted("\"id\":301,") == 1 && emitted("\"id\":301,\"error\":") == 0, "sync prefs.set ok")
+  pst_must(fcst_step_us(steps, "prefs", "db_read") > 0L, "sync path recorded prefs:db_read")
   pst_must(fcst_step_us(steps, "prefs", "patch") > 0L, "sync path recorded prefs:patch")
   pst_must(fcst_step_us(steps, "prefs", "db_put") > 0L, "sync path recorded prefs:db_put")
+  pst_must(fcst_step_us(steps, "prefs", "row_lang") > 0L, "sync path recorded prefs:row_lang")
+  pst_must(fcst_step_us(steps, "prefs", "mesh_lookup") > 0L, "sync path recorded prefs:mesh_lookup")
+  pst_must(fcst_step_us(steps, "prefs", "reconcile_ws") == -1L, "non-workspace prefs.set skips prefs:reconcile_ws")
+  pst_must(fcst_step_us(steps, "prefs", "shadow_release") == -1L, "single-slot prefs.set skips prefs:shadow_release")
   pst_must(fcst_step_us(steps, "refresh", "prefs") > 0L, "sync path recorded refresh:prefs")
   pst_must(fcst_step_us(steps, "prefs", "push_prefs") == -1L, "sync path must not double-count prefs:push_prefs")
 
@@ -139,4 +144,36 @@ test "prefs steps: slow prefs.set core.fg attaches allowlisted prefs_keys and lo
   let fg_lock = hf_span(sess, "core.fg")
   pst_must(fg_lock.length() > 0 && fg_lock.contains("call:lock.dismiss"), "expected window 2 core.fg span for lock.dismiss, got: " + fg_lock)
   pst_must(!fg_lock.contains("prefs_keys"), "lock.dismiss must not carry prefs_keys, got: " + fg_lock)
+}
+
+test "prefs steps: multi-slot workspace prefs.set records shadow_release, reconcile_ws, mesh_lookup, row_lang, and db_read" {
+  let (h, dev, _slot_b) = w186_two_slot_scene()
+  let steps = dev.telemetry.steps
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(200_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, dev, "{\"id\":501,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\",\"language\":\"zh\"}}")
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  pst_must(emitted("\"id\":501,") == 1 && emitted("\"id\":501,\"error\":") == 0, "multi-slot prefs.set ok: " + emitted_text())
+  pst_must(fcst_step_us(steps, "prefs", "other_slots") > 0L, "multi-slot prefs.set recorded prefs:other_slots")
+  pst_must(fcst_step_us(steps, "prefs", "shadow_release") > 0L, "multi-slot prefs.set recorded prefs:shadow_release")
+  pst_must(fcst_step_us(steps, "prefs", "db_read") > 0L, "multi-slot prefs.set recorded prefs:db_read")
+  pst_must(fcst_step_us(steps, "prefs", "row_lang") > 0L, "multi-slot prefs.set recorded prefs:row_lang")
+  pst_must(fcst_step_us(steps, "prefs", "reconcile_ws") > 0L, "multi-slot prefs.set recorded prefs:reconcile_ws")
+  pst_must(fcst_step_us(steps, "prefs", "mesh_lookup") > 0L, "multi-slot prefs.set recorded prefs:mesh_lookup")
+
+  // Non-prefs.set device call (client.focus) must not record any of the new prefs:* breakdown steps.
+  steps.turn_begin()
+  unsafe { pion_rt_test_set_mono_us(300_000L) }
+  unsafe { pion_rt_test_set_mono_step(1_000L) }
+  send(h, dev, "{\"id\":502,\"call\":\"client.focus\",\"params\":{\"shown\":true}}")
+  unsafe { pion_rt_test_set_mono_step(0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  for name in ["shadow_release", "row_lang", "reconcile_ws", "mesh_lookup", "db_read"] {
+    pst_must(fcst_step_us(steps, "prefs", name) == -1L, "client.focus must not record prefs:" + name)
+  }
+  let _ = h.rt.run_ready()
+  set_current_session(None)
 }

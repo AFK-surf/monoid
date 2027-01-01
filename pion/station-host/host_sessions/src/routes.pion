@@ -54,6 +54,7 @@ pub enum Command {
   Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
+  JobActivity(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
@@ -238,6 +239,8 @@ pub enum Request {
   TranscriptLengthRead(String, Int64, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // An ambient group message's triage verdict (ambient_triage.pion): deliver if intervene, else stay record_only.
+  AmbientTriageDecided(AmbientTriageDecided)
   // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
   HeldEnded(String, String, Bool, ImmArray[(String, Bool)])
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
@@ -624,6 +627,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
+  }))
+  routes.add("GET","/jobs/activity",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    let query = req.query
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobActivity(auth,query), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")

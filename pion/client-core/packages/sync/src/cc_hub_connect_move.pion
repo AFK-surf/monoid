@@ -484,11 +484,16 @@ fn hub_move_finish(mv : HubMoveIn) -> Unit {
   })
 }
 
+fn hub_move_not_exportable(row : base_codec::Json) -> Bool {
+  present::cj_bool(row, "canExportToStation") == Some(false) || j_str(row, "transport") == "events_api"
+}
+
 fn hub_move_out(io : HubConnectIo, id : String, revision : Int64, done : (Result[base_codec::Json, HubConnectFault]) -> Unit) -> Unit {
   hub_move_lookup(io, id, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
     match r {
       Err(e) => done(Err(e))
       Ok(row) if j_int64(row, "revision") != revision => done(Err(hub_connect_fault(io.lang, "hub_connector_changed")))
+      Ok(row) if hub_move_not_exportable(row) => done(Err(hub_connect_fault(io.lang, "invalid_params")))
       Ok(row) if hub_move_stopped(row) => hub_move_export(io, id, revision, done)
       Ok(row) if base_codec::json_eq(hub_field(row, "enabled"), base_codec::json_bool(false)) => hub_move_wait_export(io, id, revision, done)
       Ok(_) => hub_move_upsert(io, id, revision, hub_move_enabled(false), fn(stopped : Result[base_codec::Json, HubConnectFault]) -> Unit {

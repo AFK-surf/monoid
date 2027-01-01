@@ -262,6 +262,41 @@ test "enroll_card_node dispatches station.decideEnroll on approve, gates non-man
 }
 
 ///|
+test "in Comma's look the station's name field begins where the card's words do and ends where its buttons do" {
+  sf::presenters_reset()
+  sf::set_words(enroll_ask_test_words)
+  let core = enroll_ask_test_core(signals::signal("owner"), signals::signal(obj([("app", codec::Json::True), ("personal", str("ok"))])), [])
+  let card = EnrollCard::{ request: "en_ui_2", ws: "ws1", name: "mac-mini", mode: "full", reason: "run iOS tests", mine: true, who: Option::None, status: "", by: "", session: "sess-1" }
+  for w in [300.0, 460.0] {
+    let t = ui::Tester::new(fn(_c) { }, w=w, h=460.0, platform=0, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    sf::set_comma_look(true)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) {
+        enroll_card_node(b, Some(core), "ws1/st1", fn() { card })
+      }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    t.draw()
+    let at = " at " + w.to_string()
+    // (the field's frame: the smallest ground under what is typed)
+    let (tx, ty, tw, th) = t.get(.TextField, label=tr("android-settings.station.name")).rect
+    let mut frame = (0.0, 0.0, w, 460.0)
+    for r in t.drawn_rects() {
+      if r.0 <= tx && r.1 <= ty && r.0 + r.2 >= tx + tw && r.1 + r.3 >= ty + th && r.2 * r.3 < frame.2 * frame.3 { frame = (r.0, r.1, r.2, r.3) }
+    }
+    let (fx, _, fw, _) = frame
+    let (rx, _, _, _) = collections::opt_unwrap(t.rect_of("run iOS tests"))
+    let (nx, _, _, _) = collections::opt_unwrap(t.rect_of(tr("android-settings.station.name")))
+    let (bx, _, bw, _) = t.get(.Button, label=tr("web-pages.stations.enrollAsk.allow")).rect
+    if fx != rx || nx != rx { panic("the words begin at " + rx.to_string() + ", the field's name at " + nx.to_string() + ", the field at " + fx.to_string() + at) }
+    if fx + fw != bx + bw { panic("the buttons end at " + (bx + bw).to_string() + ", the field at " + (fx + fw).to_string() + at) }
+    if rx != w - (bx + bw) { panic("in by " + rx.to_string() + " at the start, " + (w - bx - bw).to_string() + " at the end" + at) }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "enroll_card_node renders settled outcome even before workspace topic loads" {
   sf::presenters_reset()
   sf::set_words(enroll_ask_test_words)

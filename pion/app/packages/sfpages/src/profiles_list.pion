@@ -622,29 +622,6 @@ fn profile_pool_label() -> String {
 }
 
 ///|
-/// What an account's row says of its state after its station's name, as a tag in `parent` (their line): `words` in
-/// their tone's ink on their tone's ground (`tone`: 2 red, 1 amber, else neutral), so a state reads apart from the name
-/// before it; cut short where the line has not the room. Nothing where `words` is "". Only after a name: a ground
-/// alone at the line's start lies in the row's corner at its foot, where the corner rule lets no tag stand.
-fn pl_state_tag_node(parent : view::View, words : () -> String, tone : () -> Int) -> Unit {
-  parent.show(at_once=true, fn() { words() != "" }, fn(st) {
-    // (its ground ending as far in from the row's end as the row's corner is round, where it fills the line on the row's
-    // last line (a state and no quota under it): the corner rule has nothing with a corner of its own lie nearer both
-    // edges of the row's corner at its foot; the row's own end room (pl_row_multi's px) is the rest of that; a half point
-    // more, as what is laid out at a larger size of words can sum a hair short of it)
-    st.margin(.Is((0.0, 0.0, sf::corner_clear(sf::look_corner(sf::row_corner), ui::Space::S3.px(), extra=0.5), 0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-    // (the shown node the tag itself, in its tone as the state has it now: its colours set again as that changes)
-    sf::state_tag_node(st, words, fn() {
-      match tone() {
-        2 => .Red
-        1 => .Amber
-        _ => .Neutral
-      }
-    }, loc="src/sfpages/profiles_list.pion@stillfail")
-  }, loc="src/sfpages/profiles_list.pion@stillfail")
-}
-
-///|
 /// Compact account row, the workspace's or (`own`) a station's own, which says a check or a quota read under way too:
 /// - Line 1: 20x20 mark box (18pt provider mark), single-line account name + droppable plan tag,
 ///   and at the right end the sort controls, a doing or failed mark, or a silent compact state dot only when abnormal
@@ -700,6 +677,17 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
       2 => pl_meta_red_cut
       1 => pl_meta_amber_cut
       _ => pl_meta_muted_cut
+    }
+  }
+  let row_status_text = fn() {
+    if state_text() != "" {
+      state_text()
+    } else if usable() && (sfbase::quota_is_limit_hit(quota()) || sfbase::quota_is_scoped_limit_hit(quota())) {
+      sf::t("android-settings.quota.limitHit")
+    } else if usable() && quota_state() == "unavailable" {
+      sf::t("android-settings.quota.unavailable")
+    } else {
+      ""
     }
   }
   let fallback_text = fn() {
@@ -791,7 +779,7 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
         let at_end = fn() -> Array[Int] {
           let shown : Array[Int] = []
           if !sorting_this() {
-            if windows() && sfbase::quota_limit_compact_label(quota()) != "" {
+            if windows() && sfbase::quota_age(quota()) != "" {
               shown.push(pl_end_age)
             }
             if !doing_or_failed() && (state_tone() >= 1 || (!usable() && state_text() == "")) {
@@ -802,7 +790,8 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
         }
         head.each(at_once=true, at_end, fn(k) { k }, fn(b, k) {
           if k.untracked() == pl_end_age {
-            sfbase::quota_age_words_node(b, quota)
+            b.shrink(.Is(0.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+            sf::words_node(b, fn() { sfbase::quota_age(quota()) }, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
           } else {
             sf::state_dot_node(b, fn() {
               if state_tone() == 2 {
@@ -846,28 +835,31 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
       }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: its pool's origin where it is a pool's, and its state: plain words in its tone's colour, a tag only
-    // after the pool's words (as the station's rows and the sidebar have it: no station named).
-    row.show(at_once=true, fn() { pooled || state_text() != "" }, fn(meta) {
+    // Line 2: state in its tone's ink first (identical left-aligned scan across own and pool accounts),
+    // followed by plain muted `Monoid 下发` origin on the same line when pooled (no glowing pill box).
+    row.show(at_once=true, fn() { row_status_text() != "" || pooled }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
       if pooled {
+        meta.show(at_once=true, fn() { row_status_text() != "" }, fn(st) {
+          st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(st, row_status_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/profiles_list.pion@stillfail")
         meta.box(fn(src) {
-          src.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          src.shrink(.Is(0.0), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
           sf::words_node(src, profile_pool_label, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
         |> ignore
-        pl_state_tag_node(meta, state_text, state_tone)
       } else {
         meta.box(fn(st) {
           st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-          sf::words_node(st, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(st, row_status_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
         |> ignore
       }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     // Line 3: quota/detail line (compact quota windows, or credits + detail / non-window explanation)
     let sub_foot_kind = fn() -> Int {
-      if windows() || state_text() != "" {
+      if windows() || row_status_text() != "" {
         0
       } else if usable() && quota_state() == "ok" && quota_credits() != "" {
         1

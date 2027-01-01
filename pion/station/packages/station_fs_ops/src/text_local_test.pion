@@ -267,7 +267,7 @@ test "text_clean_eof_kind rejects truncated invalid-utf8 plain, too_long, and zs
   let r_trunc = Mutex::new(new_reader(move f_trunc, 10L, -1L, false))
   let id_trunc = NEXT_TEXT.fetch_add(1).to_int64()
   TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Unit {
-    m.set(id_trunc, TextSlot::{ io: r_trunc, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0) })
+    m.set(id_trunc, TextSlot::{ io: r_trunc, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0), bytes_read: AtomicInt::new(0) })
   })
   match text_next(w, c, id_trunc) {
     Ok(Some(s)) => check(s.length() == 18, "lossy expanded 6B -> 18B: " + s.length().to_string())
@@ -291,7 +291,7 @@ test "text_clean_eof_kind rejects truncated invalid-utf8 plain, too_long, and zs
   let r_long = Mutex::new(TextReader::{ ..new_reader(move f_long, 24L, -1L, true), most: 16 })
   let id_long = NEXT_TEXT.fetch_add(1).to_int64()
   TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Unit {
-    m.set(id_long, TextSlot::{ io: r_long, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0) })
+    m.set(id_long, TextSlot::{ io: r_long, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0), bytes_read: AtomicInt::new(0) })
   })
   check(text_next(w, c, id_long) is Err(_), "too_long returns Err")
   check(text_clean_eof_kind(id_long).is_none(), "too_long reader must return None")
@@ -314,7 +314,7 @@ test "text_clean_eof_kind rejects truncated invalid-utf8 plain, too_long, and zs
     compress: fake_compress,
     unpack: fake_unpack,
     open: fake_open,
-    push: fn(_id : Int64, input : ImmBytes) -> Result[(ImmBytes, Bool), String] {
+    push: fn(_id : Int64, input : ImmBytes, _max_out : Int64) -> Result[(ImmBytes, Bool), String] {
       push_calls[0] = push_calls[0] + 1
       if push_calls[0] == 1 {
         Ok((input.slice(0, if input.length() < 4 { input.length() } else { 4 }), false))
@@ -450,7 +450,7 @@ test "text_reader zst handles append past initial hint, too_long, raw 512K split
   let r_zbig = Mutex::new(TextReader::{ ..new_reader(move f_zbig, -1L, 1L, false), most: 16, zst_hint: 32L })
   let id_zbig = NEXT_TEXT.fetch_add(1).to_int64()
   TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Unit {
-    m.set(id_zbig, TextSlot::{ io: r_zbig, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0) })
+    m.set(id_zbig, TextSlot::{ io: r_zbig, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0), bytes_read: AtomicInt::new(0) })
   })
   match text_next(w, c, id_zbig) {
     Err(e) => check(contains(e, "a line of more than 16 bytes"), "zst too_long message: " + e)
@@ -475,7 +475,7 @@ test "text_reader zst handles append past initial hint, too_long, raw 512K split
       pos_ref[0] = 0
       Ok(1L)
     },
-    push: fn(_id : Int64, _input : ImmBytes) -> Result[(ImmBytes, Bool), String] {
+    push: fn(_id : Int64, _input : ImmBytes, _max_out : Int64) -> Result[(ImmBytes, Bool), String] {
       let cur = pos_ref[0]
       if cur >= payload_imm.length() {
         return Ok((ImmBytes::new(), false))
@@ -513,7 +513,7 @@ test "text_reader zst handles append past initial hint, too_long, raw 512K split
     compress: fake_compress,
     unpack: fake_unpack,
     open: fake_open,
-    push: fn(_id : Int64, input : ImmBytes) -> Result[(ImmBytes, Bool), String] {
+    push: fn(_id : Int64, input : ImmBytes, _max_out : Int64) -> Result[(ImmBytes, Bool), String] {
       err_calls[0] = err_calls[0] + 1
       if err_calls[0] == 1 {
         Ok((input, false))
@@ -683,6 +683,108 @@ test "lossy_range_checked and text_had_invalid_utf8 distinguish literal U+FFFD f
   check(sticky_parts >= 2, "sticky spans >= 2 parts")
   check(text_had_invalid_utf8(id_sticky) == Some(true), "sticky stays Some(true) after valid tail")
   text_close(w, c, id_sticky)
+
+  let _ = fs::remove_all(w, dir)
+}
+
+test "text_open max_bytes enforces hard byte cap on long lines, no-newline files, zst, and op_text_open" (w : World) {
+  let dir = tmp(w)
+  let c = z()
+
+  // 1) Single line > cap with trailing newline: refuses before reading past cap.
+  let long_line = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+  let p_long = p(dir, "long.jsonl")
+  put_file(w, p_long, long_line.to_bytes())
+  let id_long = match text_open(w, c, p_long, true, max_bytes=40L) { Ok(Some(v)) => v; _ => panic("open long") }
+  check(text_next(w, c, id_long) == Err("reread_budget_exceeded"), "long line exceeds cap")
+  check(text_bytes_read(id_long) == Some(40L), "long line read strictly <= cap")
+  text_close(w, c, id_long)
+
+  // 2) No-newline file > cap stops at cap and reports bytes read.
+  let p_nonl_big = p(dir, "nonl_big.jsonl")
+  put_file(w, p_nonl_big, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_bytes())
+  let id_nb = match text_open(w, c, p_nonl_big, true, max_bytes=25L) { Ok(Some(v)) => v; _ => panic("open nonl big") }
+  check(text_next(w, c, id_nb) == Err("reread_budget_exceeded"), "no-newline > cap fails budget")
+  check(text_bytes_read(id_nb) == Some(25L), "no-newline > cap reports 25 bytes read")
+  text_close(w, c, id_nb)
+
+  // 3) Two no-newline files summing > cap (60 + 60 > 100): file 1 accounts 60B, file 2 gets rem=40B and stops.
+  let sixty = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc".to_bytes()
+  let p_n1 = p(dir, "nonl1.jsonl")
+  let p_n2 = p(dir, "nonl2.jsonl")
+  put_file(w, p_n1, sixty)
+  put_file(w, p_n2, sixty)
+  let id_n1 = match text_open(w, c, p_n1, true, max_bytes=100L) { Ok(Some(v)) => v; _ => panic("open nonl1") }
+  check(text_next(w, c, id_n1) is Ok(None), "nonl1 returns Ok(None)")
+  let used1 = text_bytes_read(id_n1).unwrap_or(-1L)
+  check(used1 == 60L, "nonl1 bytes_read == 60")
+  text_close(w, c, id_n1)
+  let id_n2 = match text_open(w, c, p_n2, true, max_bytes=100L - used1) { Ok(Some(v)) => v; _ => panic("open nonl2") }
+  check(text_next(w, c, id_n2) == Err("reread_budget_exceeded"), "nonl2 hits remaining 40B cap")
+  check(text_bytes_read(id_n2) == Some(40L), "nonl2 bytes_read == 40")
+  text_close(w, c, id_n2)
+
+  // 4) Exact-fit file with newline succeeds cleanly.
+  let fit = "hello world\n".to_bytes()
+  let p_fit = p(dir, "fit.jsonl")
+  put_file(w, p_fit, fit)
+  let id_fit = match text_open(w, c, p_fit, true, max_bytes=fit.length().to_int64()) { Ok(Some(v)) => v; _ => panic("open fit") }
+  check(text_next(w, c, id_fit) is Ok(Some(s)) && s == "hello world\n", "exact fit returns line")
+  check(text_next(w, c, id_fit) is Ok(None), "exact fit eof")
+  check(text_bytes_read(id_fit) == Some(fit.length().to_int64()), "exact fit bytes_read")
+  text_close(w, c, id_fit)
+
+  // 5) op_text_open honors maxBytes JSON arg.
+  let op_id = match op_text_open(w, c, args([("path", jstr(p_long)), ("lines", base_codec::json_bool(true)), ("maxBytes", jint(16L))])) {
+    Ok(v) => match u64_of(v, "id") { Some(i) => i; None => panic("missing id") }
+    Err(e) => panic("op_text_open maxBytes: " + e)
+  }
+  check(text_next(w, c, op_id) == Err("reread_budget_exceeded"), "op_text_open maxBytes enforced")
+  check(text_bytes_read(op_id) == Some(16L), "op_text_open maxBytes read 16")
+  text_close(w, c, op_id)
+
+  // 6) .zst decompression passes remaining max_out to z.push and never overshoots bytes_read.
+  let p_zst_base = p(dir, "comp.jsonl")
+  put_file(w, p_zst_base + ".zst", "compressed-payload".to_bytes())
+  let pushes = [0]
+  let seen_max_out : Array[Int64] = []
+  let z_codec = Codec::{
+    ..z(),
+    open: fn() -> Result[Int64, String] { Ok(7L) },
+    push: fn(_id : Int64, _in : ImmBytes, max_out : Int64) -> Result[(ImmBytes, Bool), String] {
+      pushes[0] = pushes[0] + 1
+      seen_max_out.push(max_out)
+      let out = Bytes::new(80)
+      Ok((out.take_imm(), true))
+    },
+    close: fn(_id : Int64) -> Unit { () },
+  }
+  let id_z = match text_open(w, z_codec, p_zst_base, true, max_bytes=50L) { Ok(Some(v)) => v; _ => panic("open zst") }
+  check(text_next(w, z_codec, id_z) == Err("reread_budget_exceeded"), "zst decompression exceeds cap")
+  check(pushes[0] == 1 && seen_max_out.length() == 1 && seen_max_out[0] == 50L, "z.push must receive max_out=50L and stop immediately")
+  check(text_bytes_read(id_z) == Some(0L), "zst overshoot must not push bytes_read past cap")
+  text_close(w, z_codec, id_z)
+
+  // 7) .zst exact-budget follow-up passes max_out=0L to z.push and stops on overflow error without exceeding cap.
+  let seen_zero : Array[Int64] = []
+  let z_zero_codec = Codec::{
+    ..z(),
+    open: fn() -> Result[Int64, String] { Ok(8L) },
+    push: fn(_id : Int64, _in : ImmBytes, max_out : Int64) -> Result[(ImmBytes, Bool), String] {
+      seen_zero.push(max_out)
+      if seen_zero.length() == 1 {
+        Ok((Bytes::new(50).take_imm(), true))
+      } else {
+        Err("more than 0 bytes unpacked")
+      }
+    },
+    close: fn(_id : Int64) -> Unit { () },
+  }
+  let id_z0 = match text_open(w, z_zero_codec, p_zst_base, true, max_bytes=50L) { Ok(Some(v)) => v; _ => panic("open zst zero") }
+  check(text_next(w, z_zero_codec, id_z0) == Err("reread_budget_exceeded"), "zst zero-rem overflow returns reread_budget_exceeded")
+  check(seen_zero.length() == 2 && seen_zero[0] == 50L && seen_zero[1] == 0L, "z.push must receive max_out=50L then 0L")
+  check(text_bytes_read(id_z0) == Some(50L), "zst zero-rem bytes_read stays == 50L")
+  text_close(w, z_zero_codec, id_z0)
 
   let _ = fs::remove_all(w, dir)
 }

@@ -597,7 +597,9 @@ test("a Codex turn refused with a bare Bad Request is not tried again by itself;
   await idle(st.data, chat.key);
   assert.equal(afresh, "th-3", detail());
   assert.ok(asked(/^thread\/start th-3$/).length === 1, detail());
-  assert.ok((await said(s.door, chat.thread, true)).some((t) => t.includes("Codex still refused the conversation (Bad Request), so the context started afresh")), JSON.stringify(await said(s.door, chat.thread, true)));
+  // (nothing said of it in the chat: the station set it right itself, and its agent alone is told)
+  const told = await said(s.door, chat.thread, true);
+  assert.deepEqual(told.filter((t) => /started afresh/i.test(t)), [], JSON.stringify(told));
   const begun = turnText(8);
   for (const w of ["This is a new conversation", `session_history with chat ${chat.key}`, "再试一次"]) assert.ok(begun.includes(w), `${w}: ${begun}`);
   assert.equal(readDb(st.data, (db) => (db.prepare("SELECT state FROM jobs WHERE id = ?").get(jobId) as { state: string }).state), "running", "its job not stopped");

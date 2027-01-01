@@ -233,3 +233,169 @@ test "entry_media and entry_person short-circuit with zero SQL when already read
   db.close()
   s.dispose()
 }
+
+test "trigger compat whitelist: pre-#19065 media triggers replace in place; unknown media/person trigger drift rebuilds" {
+  let pre_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let pre_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ec_open(s, "ec-trig-compat")
+  // Install exact pre-#19065 (aa0f44eaa9~1) triggers BEFORE writing sample rows so the legacy trigger bodies
+  // actually populate entry_media (proves rows written under old triggers survive in-place replacement).
+  ec_exec(db, "DROP TRIGGER entry_media_put")
+  ec_exec(db, pre_put)
+  ec_exec(db, "DROP TRIGGER entry_media_set")
+  ec_exec(db, pre_set)
+  ec_exec(db, "BEGIN")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 2, '{\"kind\":\"edit\",\"target\":1,\"text\":\"updated\"}')")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 3, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"plain\"}')")
+  ec_exec(db, "COMMIT")
+  ec_must(ec_count(db, "SELECT count(*) FROM entry_media") == 2, "media seeded by pre-#19065 triggers")
+  ec_must(ec_count(db, "SELECT count(*) FROM entry_person_row") == 1, "person seeded")
+  db.close()
+
+  let from = s.ran.length()
+  let again = ec_open(s, "ec-trig-compat")
+  ec_must(!ec_ran_has(s, from, "DROP TABLE IF EXISTS entry_media") && !ec_ran_has(s, from, "DROP TABLE entry_media"), "compat media table never dropped")
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    let is_write = q.contains("INSERT") || q.contains("UPDATE") || q.contains("DELETE") || q.contains("REPLACE")
+    if is_write && q.contains("entry_media_fill") { panic("entry companion: media fill cursor written: " + q) }
+  }
+  ec_must(ec_ran_has(s, from, "DROP TRIGGER entry_media_put"), "compat media_put replaced")
+  ec_must(ec_ran_has(s, from, "DROP TRIGGER entry_media_set"), "compat media_set replaced")
+  ec_must(!ec_ran_has(s, from, "DROP TRIGGER entry_media_drop"), "matching media_drop untouched")
+  ec_must(ec_count(again, "SELECT count(*) FROM entry_media") == 2, "media rows preserved")
+  ec_must(again.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(again), "media remains ready")
+  ec_must(ec_meta(again, store::ENTRY_MEDIA_FILL_KEY) == "", "no media cursor row written")
+
+  // Verify the newly installed triggers actually fire on new inserts.
+  ec_exec(again, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 4, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":20,\"author\":\"sam\",\"fromBot\":0,\"attachments\":[{\"name\":\"b.png\"}]}')")
+  ec_must(ec_count(again, "SELECT count(*) FROM entry_media") == 3, "replaced media trigger live")
+  ec_must(ec_count(again, "SELECT count(*) FROM entry_person_row") == 2, "person trigger live")
+  again.close()
+
+  // Second open does zero trigger DDL.
+  let from2 = s.ran.length()
+  let third = ec_open(s, "ec-trig-compat")
+  ec_must(!ec_ran_has(s, from2, "DROP TRIGGER") && !ec_ran_has(s, from2, "CREATE TRIGGER"), "second open 0 trigger DDL")
+
+  // Unknown trigger drift on BOTH entry_media and entry_person_row MUST rebuild empty, revoke READY, and refill.
+  ec_exec(third, "DROP TRIGGER entry_media_put; CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; END")
+  ec_exec(third, "DROP TRIGGER entry_person_put; CREATE TRIGGER entry_person_put AFTER INSERT ON entry BEGIN DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; END")
+  third.close()
+
+  let from_unk = s.ran.length()
+  let rebuilt = ec_open(s, "ec-trig-compat")
+  ec_must(ec_ran_has(s, from_unk, "DROP TABLE entry_media"), "unknown media trigger dropped table")
+  ec_must(ec_ran_has(s, from_unk, "DROP TABLE entry_person_row"), "unknown person trigger dropped table")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_media") == 0, "unknown media trigger emptied table")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_person_row") == 0, "unknown person trigger emptied table")
+  ec_must(!rebuilt.verified_tables.contains(store::ENTRY_MEDIA_READY) && store::maint_entry_media_pending(rebuilt), "media pending after unknown trigger")
+  ec_must(!rebuilt.verified_tables.contains(store::ENTRY_PERSON_READY) && store::maint_entry_person_pending(rebuilt), "person pending after unknown trigger")
+  ec_must(ec_meta(rebuilt, store::ENTRY_MEDIA_FILL_KEY) == "1", "media cursor reset to 1")
+  ec_must(ec_meta(rebuilt, store::ENTRY_PERSON_FILL_KEY) == "1", "person cursor reset to 1")
+  ec_must(store::maint_entry_media(rebuilt, None, 10) is store::MaintStepped::More(false), "media refill done")
+  ec_must(store::maint_entry_person(rebuilt, None, 10) is store::MaintStepped::More(false), "person refill done")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_media") == 3, "media refill restored 3 rows")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_person_row") == 2, "person refill restored 2 rows")
+  ec_must(rebuilt.verified_tables.contains(store::ENTRY_MEDIA_READY) && rebuilt.verified_tables.contains(store::ENTRY_PERSON_READY), "both ready after refill")
+  rebuilt.close()
+  s.dispose()
+}
+
+test "trigger compat mid-fill preserves valid tuple cursor and finishes backfill; table DDL drift rebuilds empty" {
+  let pre_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ec_open(s, "ec-trig-midfill")
+  ec_exec(db, "BEGIN")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 2, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":11,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"b.png\"}]}')")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 3, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":12,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"c.png\"}]}')")
+  ec_exec(db, "COMMIT")
+  // Simulate a mid-fill state at valid tuple cursor ["s",1,1] with row 1 present and rows 2/3 not yet filled.
+  ec_exec(db, "DELETE FROM entry_media WHERE n >= 2")
+  ec_exec(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('entry_media_fill', '[\"s\",1,1]')")
+  ec_exec(db, "DROP TRIGGER entry_media_put")
+  ec_exec(db, pre_put)
+  db.close()
+
+  let from = s.ran.length()
+  let again = ec_open(s, "ec-trig-midfill")
+  ec_must(!ec_ran_has(s, from, "DROP TABLE entry_media") && !ec_ran_has(s, from, "DROP TABLE IF EXISTS entry_media"), "mid-fill compat trigger did not drop table")
+  ec_must(ec_count(again, "SELECT count(*) FROM entry_media") == 1, "mid-fill row 1 preserved")
+  ec_must(ec_meta(again, store::ENTRY_MEDIA_FILL_KEY) == "[\"s\",1,1]", "mid-fill tuple cursor preserved")
+  ec_must(!again.verified_tables.contains(store::ENTRY_MEDIA_READY) && store::maint_entry_media_pending(again), "mid-fill stays pending")
+  // Finish backfill from the preserved tuple cursor and verify rows 2 and 3 are populated.
+  ec_must(store::maint_entry_media(again, None, 10) is store::MaintStepped::More(false), "mid-fill backfill finished")
+  ec_must(ec_count(again, "SELECT count(*) FROM entry_media") == 3, "mid-fill backfill restored all 3 rows")
+  ec_must(ec_meta(again, store::ENTRY_MEDIA_FILL_KEY) == "", "mid-fill cursor cleared")
+  ec_must(again.verified_tables.contains(store::ENTRY_MEDIA_READY), "mid-fill marked ready")
+  again.close()
+
+  // Now drift the table DDL itself (add an extra column): must rebuild empty and reset cursor to "1".
+  let prep = ec_open(s, "ec-trig-midfill")
+  ec_exec(prep, "DROP TABLE entry_media; CREATE TABLE entry_media (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, media TEXT, extra INTEGER, PRIMARY KEY (station, thread, n)) WITHOUT ROWID")
+  prep.close()
+
+  let from_ddl = s.ran.length()
+  let rebuilt = ec_open(s, "ec-trig-midfill")
+  ec_must(ec_ran_has(s, from_ddl, "DROP TABLE entry_media"), "table DDL drift dropped table")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_media") == 0, "table DDL drift emptied table")
+  ec_must(ec_meta(rebuilt, store::ENTRY_MEDIA_FILL_KEY) == "1", "table DDL drift reset cursor to 1")
+  ec_must(!rebuilt.verified_tables.contains(store::ENTRY_MEDIA_READY) && store::maint_entry_media_pending(rebuilt), "table DDL drift pending")
+  rebuilt.close()
+  s.dispose()
+}
+
+test "trigger compat rejects future .heic trigger drift and resets backfill cursor" {
+  let heic_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|.heic|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0)); END"
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = ec_open(s, "ec-trig-heic")
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  ec_exec(db, "DROP TRIGGER entry_media_put")
+  ec_exec(db, heic_put)
+  db.close()
+
+  let from = s.ran.length()
+  let rebuilt = ec_open(s, "ec-trig-heic")
+  ec_must(ec_ran_has(s, from, "DROP TABLE entry_media"), ".heic drift dropped table")
+  ec_must(ec_count(rebuilt, "SELECT count(*) FROM entry_media") == 0, ".heic drift emptied table")
+  ec_must(ec_meta(rebuilt, store::ENTRY_MEDIA_FILL_KEY) == "1", ".heic drift reset cursor to 1")
+  ec_must(!rebuilt.verified_tables.contains(store::ENTRY_MEDIA_READY) && store::maint_entry_media_pending(rebuilt), ".heic drift pending")
+  rebuilt.close()
+  s.dispose()
+}
+
+test "entry_media_open propagates SQLITE_CORRUPT and rolls back trigger upgrade" {
+  let pre_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "ec-media-corrupt"
+  let db = ec_open(s, name)
+  ec_exec(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0,\"attachments\":[{\"name\":\"a.png\"}]}')")
+  ec_exec(db, "DROP TRIGGER entry_media_set")
+  ec_exec(db, pre_set)
+  db.close()
+
+  let fsh = oru_fault_shell(s, "CREATE TRIGGER entry_media_set", "SQLITE_CORRUPT: database disk image is malformed", false)
+  match store::open_account_db(fsh, name) {
+    sql::SqlResult::Ok(_) => panic("expected SQLITE_CORRUPT from entry_media_open to return Err")
+    sql::SqlResult::Err(e) => {
+      let msg = e.to_string()
+      ec_must(msg.contains("malformed") || msg.contains("CORRUPT") || msg.contains("corrupt"), "expected corrupt err: " + msg)
+    }
+  }
+
+  let raw = match sql::Sql::open(s.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("raw open after rollback: " + e.message)
+  }
+  let trig_rows = match raw.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'entry_media_set'") {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("read trigger sql: " + e.message)
+  }
+  ec_must(trig_rows.length() == 1 && sql::col_text(trig_rows[0], 0) == pre_set, "rollback preserved original entry_media_set trigger")
+  ec_must(ec_count(raw, "SELECT count(*) FROM entry_media") == 1, "rollback preserved entry_media row")
+  raw.close()
+  s.dispose()
+}

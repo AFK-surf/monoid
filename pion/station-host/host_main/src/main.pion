@@ -626,6 +626,49 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let main_spawner = host_runtime::LazySpawner::new(main_spawner_cap)
     start_stuck_part(w, owners, loose)
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token, spawner=Some((main_spawner, main_slot_admin)))
+    // Bind plane helpers that do not depend on `sessions_ready` and start `presence` before the rest
+    // of `setup_ms` so `CloudStore::open`, `ways`, `hub_on_change`, and `hub_load_durable_cursor` overlap
+    // both `setup_ms` and `sessions` startup; `inbox.input` stays unopened until `sessions_ready_gate`.
+    let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
+    let _ = plane.member_duplex(duplex_queue)
+    let duplex_connects = connects.clone()
+    let duplex_devices = devices.clone()
+    let _ = plane.own_ports(own_ports(w,mcp,api,control))
+    spawn(owners, fn() -> Unit { tracker.enter("member_duplex"); run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue, plane); tracker.leave("member_duplex") })
+    let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
+    let power = start_power(w, plane)
+    let sessions_ready_gate : Channel[Option[host_mesh::StartupTimings]] = Channel::new(1)
+    let mut sessions_gate_sent = false
+    let presence_ready : Channel[Bool] = Channel::new(1)
+    let presence_gate = PresenceReadyGate::new()
+    let presence_seed = host_runtime::shared_bytes(key.seed)
+    let presence_id = key.id
+    let plane_sessions = sessions
+    let plane_handover = control.handover
+    let plane_took_over = control.took_over
+    spawn(owners, fn() -> Unit {
+      tracker.enter("presence_ready_gate")
+      run_presence_ready_fanout(presence_ready, token, wal_ckpt_start, presence_gate)
+      tracker.leave("presence_ready_gate")
+    })
+    spawn(owners,fn() -> Unit {
+      tracker.enter("presence")
+      host_mesh::run_presence(
+        w,data,ver,host_native::cloud_files(w),
+        station_cloud::StationKey::{seed:host_runtime::local_bytes(presence_seed),id:presence_id},
+        plane,sleep_host=sleep_host,app=app,
+        on_trace=Some(fn(text : String) -> Bool {
+          if plane_sessions.try_send(host_sessions::Request::TracePayload(text)) { host_sessions::wake(); true } else { false }
+        }),
+        handover=Some(fn(uptime_ms : Int64) -> Bool {
+          plane_handover.load() != 0 || (plane_took_over.load() != 0 && uptime_ms < 60000L)
+        }),
+        async_disk=true,
+        on_ready=Some(presence_ready),
+        sessions_ready_gate=Some(sessions_ready_gate),
+      )
+      tracker.leave("presence")
+    })
     let member_authority = host_mesh::RosterLatch::new()
     if plane.watch_member_authority(member_authority) {
       let browser = connects.browser_vault()
@@ -944,8 +987,17 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     let passwords = host_passwords::PasswordsService::new(data + "/stillfail.db", data, station_id, token)
-    control.attach_passwords(w, passwords)
     let vault_door = host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}
+    // Start TakeIn before attach_passwords/attach_vault so already-buffered `carried` payloads
+    // run on the background thread instead of blocking `setup_ms` on the main thread.
+    let handed = control.take_in
+    handed.begin()
+    spawn(owners, fn() -> Unit {
+      tracker.enter("take_in")
+      handed.run(fn(job : TakeInJob) -> Unit { take_in(w, vault_door, passwords, fn() -> Unit { host_sessions::request_recheck_system_cards() }, job) })
+      tracker.leave("take_in")
+    })
+    control.attach_passwords(w, passwords)
     control.attach_vault(w, vault_door, on_finish=fn() -> Unit {
       host_sessions::request_recheck_system_cards()
     })
@@ -974,72 +1026,34 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       tracker.leave("sessions")
     })
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
+    let exporter_ended : Channel[Result[Unit, String]] = Channel::new(1)
+    let exporter_dl : Array[Int64] = [0L]
+    let exporter_argv_box : Mutex[Array[String]] = Mutex::new([])
+    let exporter_start : Channel[Bool] = Channel::new(1)
+    let exporter_started = AtomicInt::new(0)
     let ready_res = wait_session_ready(w, signals, session_ready, session_ready_tok)
     let t_sessions_ready_ms = clock_monotonic_us() / 1000L
     let sessions_ready_ms = if t_sessions_ready_ms > t_sessions_spawn_ms { t_sessions_ready_ms - t_sessions_spawn_ms } else { 0L }
     if ready_res == Some(true) {
-      let _ = wal_ckpt_start.send(true)
       control.starting(w, "sessions")
       // Open the foreground stores before any background SQLite writers take the writer lock.
-      // Run one bounded non-blocking pre-door step so fresh/small DBs are ready before HTTP doors open
-      // and before background index/backfill workers start; large DBs or write-lock contention hand off
-      // immediately to the background worker. On a freshly created DB, `open_schema_db` already
-      // initialized `session_count_meta` (`complete=1`) and `remote_run_progress` (`done=1`).
+      // Run one bounded non-blocking pre-door step on cold starts with an existing DB so small DBs
+      // are ready before HTTP doors open; hot handovers defer counting until after `presence` is ready.
+      // On a freshly created DB, `open_schema_db` already initialized `session_count_meta` (`complete=1`)
+      // and `remote_run_progress` (`done=1`).
+      let handover = plane_took_over.load() != 0
       let counts_ready = if fresh_schema {
         true
-      } else {
+      } else if should_sync_prewarm_counts(fresh_schema, handover) {
         match host_sessions::prewarm_session_counts(data + "/stillfail.db") {
           Ok(true) => true
           _ => false
         }
+      } else {
+        false
       }
       let t_prewarm_ms = clock_monotonic_us() / 1000L
       let prewarm_ms = if t_prewarm_ms > t_sessions_ready_ms { t_prewarm_ms - t_sessions_ready_ms } else { 0L }
-      spawn(loose, fn() -> Unit {
-        leavable.enter("usage_maintenance")
-        if !counts_ready {
-          host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token)
-        }
-        host_sessions::run_usage_maintenance(w, data + "/stillfail.db", token, fn() -> Unit {
-          if sessions.try_send(host_sessions::Request::Told("usage", "{}", "{}", "")) { host_sessions::wake() }
-          if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
-        }, fresh_schema=fresh_schema)
-        leavable.leave("usage_maintenance")
-      })
-      let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, loose, data + "/stillfail.db", token, false)
-      read_indexes_bg = Some(bg)
-      if !fresh_schema {
-        spawn(loose, fn() -> Unit { leavable.enter("remote_runs_backfill"); host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token); leavable.leave("remote_runs_backfill") })
-      }
-      // The second worker can take a fresh deletion while the first waits for S3.
-      for n in 0..<2 {
-        let name = "cloud_deletes:" + n.to_string()
-        spawn(loose, fn() -> Unit { leavable.enter(name); host_upkeep::run_cloud_deletes(w, data, station_id, token); leavable.leave(name) })
-      }
-      // (a conversation let go to its cloud archive or brought back: its changes told as the store's are, store
-      // `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`: the copies, xshare, the Comma keeper and its devices'
-      // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
-      spawn(loose, fn() -> Unit { leavable.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(leavable), overview_changed=fn() -> Unit { copies.overview_changed() }); leavable.leave("cloud_back") })
-      spawn(loose, fn() -> Unit { leavable.enter("file_sidecar"); host_upkeep::run_file_sidecar_worker(w, data, token); leavable.leave("file_sidecar") })
-      // (the managed MCP servers run once this station took over, and follow config.json from then on)
-      managed_mcp.config_changed()
-      spawn(owners, fn() -> Unit { tracker.enter("backup_config"); watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)); tracker.leave("backup_config") })
-      let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
-      let _ = plane.member_duplex(duplex_queue)
-      let duplex_connects = connects.clone()
-      let duplex_devices = devices.clone()
-      let rig_sync_devices = devices.clone()
-      let _ = plane.own_ports(own_ports(w,mcp,api,control))
-      spawn(owners, fn() -> Unit { tracker.enter("member_duplex"); run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue, plane); tracker.leave("member_duplex") })
-      let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
-      spawn(owners, fn() -> Unit { tracker.enter("rig_cloud_sync"); run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig); tracker.leave("rig_cloud_sync") })
-      let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
-      let power = start_power(w, plane)
-      let presence_seed = host_runtime::shared_bytes(key.seed)
-      let presence_id = key.id
-      let plane_sessions = sessions
-      let plane_handover = control.handover
-      let plane_took_over = control.took_over
       let startup_timings = host_mesh::StartupTimings::{
         start_wall_ms: start_wall_ms,
         start_mono_ms: start_mono_ms,
@@ -1049,27 +1063,70 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         setup_ms: setup_ms,
         sessions_ready_ms: sessions_ready_ms,
         prewarm_ms: prewarm_ms,
-        handover: plane_took_over.load() != 0,
+        handover: handover,
         fresh_schema: fresh_schema,
         counts_ready: counts_ready,
       }
-      spawn(owners,fn() -> Unit {
-        tracker.enter("presence")
-        host_mesh::run_presence(
-          w,data,ver,host_native::cloud_files(w),
-          station_cloud::StationKey::{seed:host_runtime::local_bytes(presence_seed),id:presence_id},
-          plane,sleep_host=sleep_host,app=app,
-          on_trace=Some(fn(text : String) -> Bool {
-            if plane_sessions.try_send(host_sessions::Request::TracePayload(text)) { host_sessions::wake(); true } else { false }
-          }),
-          handover=Some(fn(uptime_ms : Int64) -> Bool {
-            plane_handover.load() != 0 || (plane_took_over.load() != 0 && uptime_ms < 60000L)
-          }),
-          async_disk=true,
-          startup=Some(startup_timings),
-        )
-        tracker.leave("presence")
+      let _ = sessions_ready_gate.send(Some(startup_timings))
+      sessions_gate_sent = true
+      spawn(loose, fn() -> Unit {
+        leavable.enter("usage_maintenance")
+        if presence_gate.wait(token) {
+          if !counts_ready {
+            host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token)
+          }
+          host_sessions::run_usage_maintenance(w, data + "/stillfail.db", token, fn() -> Unit {
+            if sessions.try_send(host_sessions::Request::Told("usage", "{}", "{}", "")) { host_sessions::wake() }
+            if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
+          }, fresh_schema=fresh_schema)
+        }
+        leavable.leave("usage_maintenance")
       })
+      let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, loose, data + "/stillfail.db", token, false, start_ready=Some(presence_gate.pair()))
+      read_indexes_bg = Some(bg)
+      if !fresh_schema {
+        spawn(loose, fn() -> Unit {
+          leavable.enter("remote_runs_backfill")
+          if presence_gate.wait(token) {
+            host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token)
+          }
+          leavable.leave("remote_runs_backfill")
+        })
+      }
+      // The second worker can take a fresh deletion while the first waits for S3.
+      for n in 0..<2 {
+        let name = "cloud_deletes:" + n.to_string()
+        spawn(loose, fn() -> Unit {
+          leavable.enter(name)
+          if presence_gate.wait(token) {
+            host_upkeep::run_cloud_deletes(w, data, station_id, token)
+          }
+          leavable.leave(name)
+        })
+      }
+      // (a conversation let go to its cloud archive or brought back: its changes told as the store's are, store
+      // `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`: the copies, xshare, the Comma keeper and its devices'
+      // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
+      spawn(loose, fn() -> Unit {
+        leavable.enter("cloud_back")
+        if presence_gate.wait(token) {
+          host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(leavable), overview_changed=fn() -> Unit { copies.overview_changed() })
+        }
+        leavable.leave("cloud_back")
+      })
+      spawn(loose, fn() -> Unit {
+        leavable.enter("file_sidecar")
+        if presence_gate.wait(token) {
+          host_upkeep::run_file_sidecar_worker(w, data, token)
+        }
+        leavable.leave("file_sidecar")
+      })
+      // (the managed MCP servers run once this station took over, and follow config.json from then on)
+      managed_mcp.config_changed()
+      spawn(owners, fn() -> Unit { tracker.enter("backup_config"); watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)); tracker.leave("backup_config") })
+      let rig_sync_devices = devices.clone()
+      let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
+      spawn(owners, fn() -> Unit { tracker.enter("rig_cloud_sync"); run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig); tracker.leave("rig_cloud_sync") })
       let _ = host_upkeep::start_monitor(owners, fn(owners, ready) {
         spawn(owners, fn() -> Unit { host_mesh::owner_thread(owners, "forewarn", fn(owners : Scope) -> Unit {
           upkeep.run_forewarn_patrol(w, ready, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
@@ -1093,6 +1150,25 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       upkeep.start_patrol(w, owners, data, patrol, stop=Some(token))
       let health_monitor = HealthMonitor::new()
       spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor)); tracker.leave("memory_governor") })
+      let exp_pid = exporter.pid
+      let exp_stopping = exporter.stopping
+      let exp_close_grace_ms = exporter.close_grace_ms
+      let exp_cmds = exporter.cmds
+      spawn(owners, fn() -> Unit {
+        tracker.enter("exporter")
+        if exporter_start.recv() == Some(true) {
+          let argv = exporter_argv_box.with_lock(fn(xs) {
+            let out : Array[String] = []
+            for a in xs { out.push(a) }
+            xs.clear()
+            out
+          })
+          run_exporter_actor(w, move argv, exp_pid, exp_stopping, exp_close_grace_ms, exp_cmds, exporter_ended)
+        } else {
+          let _ = exporter_ended.send(Ok(()))
+        }
+        tracker.leave("exporter")
+      })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive,
         // bounded by shared absolute monotonic deadlines from `stop_at[0]` within `STOP_MOST_MS` (20 s).
@@ -1203,16 +1279,21 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
             if let Err(e) = write_local_door(dir, shown_port(tcp_local_port(w, api), control.shown_admin), local_token, own_id) { host_upkeep::station_log_warn(w, "station", "the app's local door is not told", [("error", base_codec::json_str(e))]) }
           }
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          let handed = control.take_in
-          handed.begin()
-          spawn(s, fn() -> Unit {
-            tracker.enter("take_in")
-            handed.run(fn(job : TakeInJob) -> Unit { take_in(w, vault_door, passwords, fn() -> Unit { host_sessions::request_recheck_system_cards() }, job) })
-            tracker.leave("take_in")
-          })
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began)) {
+          match exporter_argv(w, data, reader) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
-            Ok(_) => ()
+            Ok(argv) => {
+              exporter_argv_box.with_lock(fn(xs) {
+                xs.clear()
+                for a in argv { xs.push(a) }
+              })
+              exporter.enabled.store(1)
+              exporter_started.store(1)
+              let _ = exporter_start.send(true)
+              match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began),exporter_async_dl=Some(exporter_dl)) {
+                Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
+                Ok(_) => ()
+              }
+            }
           }
           // (each step from the copies' end to the agents' drain said too, so no part of the stop goes unseen)
           let mut step_at = host_upkeep::stop_step(w, "service loop", stop_at[1])
@@ -1257,17 +1338,23 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         host_sessions::stop_usage_maintenance()
       })
       let _ = host_upkeep::stop_step(w, "doors", stop_at[1])
-      // Also closes on startup failure before the supervisor takes the fd.
-      close_power(power)
     } else if ready_res == None {
       stop_at[0] = clock_monotonic_us()
       stop_at[1] = stop_at[0]
       host_runtime::cancel(shutdown_started)
-      host_runtime::cancel(wal_ckpt_stop)
-      wal_ckpt_start.close()
       tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id)
       host_runtime::cancel(token)
-    } else { failed.store(1); host_runtime::cancel(token) }
+    } else {
+      failed.store(1)
+      host_runtime::cancel(token)
+    }
+    if !sessions_gate_sent { let _ = sessions_ready_gate.send(None) }
+    sessions_ready_gate.close()
+    presence_gate.settle(false)
+    host_runtime::cancel(wal_ckpt_stop)
+    wal_ckpt_start.close()
+    close_power(power)
+    duplex_queue.close()
     plane.set_device_admit(None)
     device_admit_ch.close()
     plane.stop(0L)
@@ -1298,10 +1385,36 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     main_spawner.close()
     if let Some(bg) = read_indexes_bg { bg.stop() }
     host_sessions::stop_usage_maintenance()
+    handed.end()
+    exporter_start.close()
+    if exporter_started.load() != 0 {
+      let exp_wait_began = clock_monotonic_us()
+      let exp_dl = if exporter_dl[0] > 0L { exporter_dl[0] } else { signal_exporter_stop(exporter, 200L, exp_wait_began) }
+      let exp_res = finish_exporter_shutdown(
+        exporter_ended,
+        exporter.pid,
+        host_runtime::cancelled(token),
+        exp_dl,
+        exp_wait_began,
+        200L,
+        25,
+        fn(p : Int) -> Unit {
+          let _ = station_sys::proc_kill(p, 9, true)
+          let _ = station_sys::proc_kill(p, 9, false)
+        },
+        fn(msg : String) -> Unit { io_eprintln(w, msg) },
+      )
+      if let Err(e) = exp_res {
+        host_upkeep::station_log_error(w, "station", "replica exporter stop failed", [("error", base_codec::json_str(e))])
+        failed.store(1)
+      }
+      let _ = host_upkeep::stop_step(w, "exporter", exp_wait_began)
+    }
     tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id)
     // (each of those a stop may leave was told above, or by `token`: the second they get begins here, loose.pion)
-    leavable.mark_shutdown(if stop_at[0] > 0L { stop_at[0] } else { clock_monotonic_us() })
-    loose_told.told()
+    let stop_began_us = if stop_at[0] > 0L { stop_at[0] } else { clock_monotonic_us() }
+    leavable.mark_shutdown(stop_began_us)
+    loose_told.told_at_us(stop_at[0])
   })
   // (the sessions actor and every other part stopped and joined; then the whole stop from its beginning)
   host_upkeep::flush_catalog_lock_stats()

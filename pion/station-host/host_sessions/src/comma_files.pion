@@ -91,6 +91,20 @@ fn comma_said_lookup(data : String, eff_ws : String, home_ws : String, key : Str
   }
 }
 
+fn comma_said_remember_on_db(sdb : sql_db::Db, key : String, n : Int64, now_ms : Int64) -> Bool {
+  match sdb.has_schema("table", "said") {
+    Ok(true) => ()
+    Ok(false) => { let _ = sdb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)") }
+    Err(_) => return false
+  }
+  let _ = sdb.run(
+    "INSERT OR IGNORE INTO said(key, n, at) VALUES(?1, ?2, ?3)",
+    [base_codec::json_str(key), sql_db::int64_to_json(n), sql_db::int64_to_json(now_ms)],
+  )
+  let _ = sdb.run("DELETE FROM said WHERE at < ?1", [sql_db::int64_to_json(now_ms - COMMA_SAID_RETENTION_MS)])
+  true
+}
+
 fn comma_said_remember(data : String, eff_ws : String, home_ws : String, key : String, n : Int64, now_ms : Int64) -> Unit {
   if key == "" { return }
   let db_path = comma_said_db_path(data, eff_ws, home_ws)
@@ -105,14 +119,7 @@ fn comma_said_remember(data : String, eff_ws : String, home_ws : String, key : S
     Ok(d) => d
     Err(_) => return
   }
-  if !sdb.has_schema("table", "said").unwrap_or(false) {
-    let _ = sdb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)")
-  }
-  let _ = sdb.run(
-    "INSERT OR IGNORE INTO said(key, n, at) VALUES(?1, ?2, ?3)",
-    [base_codec::json_str(key), sql_db::int64_to_json(n), sql_db::int64_to_json(now_ms)],
-  )
-  let _ = sdb.run("DELETE FROM said WHERE at < ?1", [sql_db::int64_to_json(now_ms - COMMA_SAID_RETENTION_MS)])
+  let _ = comma_said_remember_on_db(sdb, key, n, now_ms)
   sdb.close()
 }
 

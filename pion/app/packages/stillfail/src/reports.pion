@@ -1381,6 +1381,9 @@ fn reports_start() -> Unit {
   // Touch moves can arrive between frames without changing c.pointer(). Track a pressed mouse by window
   // as before. The core counts foreground messages parsed within 100 ms of either move, including the boundary.
   ui::touch_moves_told(Some(core::set_wire_moving))
+  core::set_scroll_gliding_reader(Some(fn() {
+    ui::pointing() is .Finger && sfbase::any_scroll_gliding()
+  }))
   reports_wake_hooks()
   let dragged_at : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
   ui::on_frame_built(fn(c) {

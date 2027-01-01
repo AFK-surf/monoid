@@ -454,7 +454,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
     }
   });
 
-  test("the Pion idle input and job delivery paths clear cold contexts, record one notice, and tell the next driver to read back", { skip, timeout: 120_000 }, async () => {
+  test("the Pion idle input and job delivery paths clear cold contexts, tell the chat nothing, and tell the next driver to read back", { skip, timeout: 120_000 }, async () => {
     const twins = new Twins();
     try {
       await twins.start([]);
@@ -479,7 +479,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       };
       try {
         const runtimeId = (made: Made) => (db.prepare("SELECT runtime_session_id FROM sessions WHERE key=?").get(made.key) as { runtime_session_id: string | null }).runtime_session_id;
-        const notices = (made: Made) => (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND json_extract(notice,'$.key')='station.notice.afreshCold'").get(made.thread) as { n: number }).n;
         const seed = (made: Made, runtime: string, model: string, at: number, context: number) => {
           const old = runtimeId(made);
           assert.ok(old, "the first turn opened a runtime session");
@@ -508,7 +507,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           assert.ok(current && current !== old, "the driver opened a new runtime conversation");
           assert.ok(db.prepare("SELECT 1 FROM runtime_sessions WHERE session_key=? AND id=?").get(made.key, old));
           assert.match(prompt, /This is a new conversation.*read back.*session_history/s);
-          assert.equal(notices(made), 1);
+          assert.equal(db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND json_extract(notice,'$.key') LIKE 'station.notice.afresh%'").get(made.thread)?.n, 0, "its chat is told nothing");
         };
         const agy = await opened(s, "agy", "pa", { model: "gemini-4-neon" });
         const warmed = await s.ask("POST", `/sessions/${agy.key}/warm`);
@@ -527,7 +526,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         const failed = await s.ask("POST", `/threads/${agy.thread}/messages`, { text: "do: cache-input" });
         assert.ok(failed.status >= 200 && failed.status < 300, failed.text);
         await until("fresh driver failed before sending the prompt", () => existsSync(join(s.out, "failed-open")) && lastTurn(s, agy.key).outcome === "failed", s.tail);
-        assert.equal(notices(agy), 1);
         assert.equal(runtimeId(agy), null, "session/new did not publish an ID before the failed model setup");
         await asked(s, agy, "agy", "cache-input");
         assert.equal(lines(s, "agy").filter((line) => line.startsWith("prompt ") && line.endsWith(`pid=${oldAgy.slice(4)}`)).length, 1);
@@ -543,7 +541,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           db.prepare("UPDATE sessions SET afresh=? WHERE key=?").run(afresh, chat.key);
           await asked(s, chat, "agy", name);
           assert.equal(runtimeId(chat), old, name);
-          assert.equal(notices(chat), 0, name);
         }
 
         for (const chosen of [null, 1]) {
@@ -554,7 +551,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           await sendClaude(chat);
           if (chosen === null) {
             assert.equal(runtimeId(chat), old, "cold reread below the station's USD threshold");
-            assert.equal(notices(chat), 0);
           } else {
             const freshPrompt = join(s.out, `${runtimeId(chat)}-1-prompt.json`);
             assertFresh(chat, old, readFileSync(freshPrompt, "utf8"));
@@ -580,7 +576,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         ).get(compact.key, compact.thread), s.tail);
         assert.deepEqual(db.prepare("SELECT id, outcome FROM turns WHERE session_key=? ORDER BY started_at, rowid").all(compact.key), turnsBefore, "no turn kept for the compaction");
         assert.equal(runtimeId(compact), compactId);
-        assert.equal(notices(compact), 0);
 
         const nudge = await opened(s, "claude", "cc", { model: "claude-opus-5-5" });
         const held = join(s.out, "nudge-held");
@@ -597,7 +592,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           "SELECT 1 FROM turns WHERE session_key=? AND kind='nudge' AND declared='all_done' AND ended_at IS NOT NULL",
         ).get(nudge.key), s.tail);
         assert.equal(runtimeId(nudge), nudgedId);
-        assert.equal(notices(nudge), 0);
 
         const busy = await opened(s, "claude", "cc", { model: "claude-opus-5-5" });
         const busyHeld = join(s.out, "busy-held");
@@ -620,7 +614,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
         ).get(busy.key) as { n: number }).n === 2, s.tail);
         assert.equal(lastTurn(s, busy.key).id, busyTurn);
         assert.equal(runtimeId(busy), busyId);
-        assert.equal(notices(busy), 0);
         writeFileSync(busyRelease, "");
         await until("the busy turn settled", () => settled(s, busy.key), s.tail);
 
@@ -639,7 +632,6 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           "SELECT 1 FROM sessions WHERE key=? AND profile='pa-backup' AND runtime_session_id<>?",
         ).get(fallback.key, failedId) && settled(s, fallback.key), s.tail);
         assert.equal(lastTurn(s, fallback.key).id, retriedTurn);
-        assert.equal(notices(fallback), 0);
 
         const mcpUrl = [...s.logs().matchAll(/agents' door open url=(http:[^\s]+)/g)].at(-1)?.[1];
         assert.ok(mcpUrl, s.tail());
@@ -666,7 +658,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           }
           const notify = await fetch(new URL("/jobs/notify", mcpUrl), { method: "POST", headers: { authorization: `Bearer ${job.token}` }, body: "do: cache-job" });
           assert.equal(notify.status, 200, await notify.text());
-          await until(`cold job notice opened another ${runtime} conversation`, () => notices(chat) === 1 && runtimeId(chat) && runtimeId(chat) !== old && settled(s, chat.key), s.tail);
+          await until(`cold job notice opened another ${runtime} conversation`, () => runtimeId(chat) && runtimeId(chat) !== old && settled(s, chat.key), s.tail);
           const prompt = runtime === "agy" ? "agy-cache-job-prompt.txt" : `${runtimeId(chat)}-1-prompt.json`;
           assertFresh(chat, old, readFileSync(join(s.out, prompt), "utf8"));
           await tool("job_stop", { id: job.id });

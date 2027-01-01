@@ -191,6 +191,26 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
   self.vault_read_station_ok_k(address, force, fn(_ok : Bool) -> Unit { done() })
 }
 
+/// Single-flight station vault read bounded by `VAULT_WRITE_TRY_MS`, so a frozen station (or a hung `station_reads`
+/// queue entry ahead of it) never stalls `vault.open` failover. `done` is called once: `true` if the read finished
+/// cleanly (or failed only on local save) within the deadline, `false` on timeout or transport/read failure.
+fn ClientCore::vault_read_station_within_k(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {
+  let over : Array[Bool] = [false]
+  let once = fn(answered : Bool) -> Unit {
+    if !over[0] {
+      over[0] = true
+      done(answered)
+    }
+  }
+  self.vault_read_station_status_k(address, force, fn(ok_this : Bool, save_failed : Bool) -> Unit {
+    once(ok_this || save_failed)
+  })
+  if !over[0] {
+    // timer: a deadline (`WRITE_TRY_MS`): the next station is tried after it if this read hangs
+    self.rt.after_with(VAULT_WRITE_TRY_MS, fn() -> Unit { once(false) }, true, "vault:open-read")
+  }
+}
+
 /// Same single-flight read as `vault_read_station_k`, passing `true` only when `/vault/vaults`, `/vault/items`,
 /// and `/vault/boxes` all succeeded for this turn (never masked by an earlier queued read's success).
 fn ClientCore::vault_read_station_ok_k(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {

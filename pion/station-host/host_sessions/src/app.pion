@@ -33,7 +33,7 @@ struct SessionEngine {
 // run directly on this connection without a busy retry loop; match Node `store.ts` (5000 ms) so
 // brief background SQLite writers (`counter_schema`, `ReadIndexBuilder`, `usage_maintenance`) do
 // not surface as HTTP 500 "database is locked". Non-blocking ticks (`actor_card_tick`) explicitly
-// use `station_store::try_now_db` (`PRAGMA busy_timeout = 0`).
+// use `station_store::try_now_db`, which waits for no one.
 let HOST_DB_BUSY_TIMEOUT_MS : Int = station_store::WRITER_WAIT_MS
 
 // The connection of a short write off the actor (`station_store::attach_writer`), counted in the heartbeat's window.

@@ -49,12 +49,14 @@ struct JobsSidecarWorkerState {
   mut synced_sidecar_fid : String
   mut synced_sidecar_size : Int64
   mut synced_sidecar_mtime_ns : Int64
+  mut synced_sidecar_meta_crc : String
   mut synced_epoch : Int64
   mut synced_has_last_rowid : Bool
   mut synced_first_rowid : Int64
   mut synced_last_rowid : Int64
   mut synced_last_id : String
   mut synced_main_sv : String
+  mut synced_main_token : String
   // Lightweight operation counters for tests and observability.
   mut open_writer_count : Int
   mut ckpt_count : Int
@@ -85,12 +87,14 @@ fn JobsSidecarWorkerState::new() -> JobsSidecarWorkerState {
     synced_sidecar_fid: "",
     synced_sidecar_size: -1L,
     synced_sidecar_mtime_ns: 0L,
+    synced_sidecar_meta_crc: "",
     synced_epoch: 0L,
     synced_has_last_rowid: false,
     synced_first_rowid: 0L,
     synced_last_rowid: 0L,
     synced_last_id: "",
     synced_main_sv: "",
+    synced_main_token: "",
     open_writer_count: 0,
     ckpt_count: 0,
     fsync_count: 0,
@@ -104,12 +108,18 @@ fn JobsSidecarWorkerState::clear_synced(self : JobsSidecarWorkerState) -> Unit {
   self.synced_sidecar_fid = ""
   self.synced_sidecar_size = -1L
   self.synced_sidecar_mtime_ns = 0L
+  self.synced_sidecar_meta_crc = ""
   self.synced_epoch = 0L
   self.synced_has_last_rowid = false
   self.synced_first_rowid = 0L
   self.synced_last_rowid = 0L
   self.synced_last_id = ""
   self.synced_main_sv = ""
+  self.synced_main_token = ""
+}
+
+fn jobs_sig_token(sig : String) -> String {
+  if sig.starts_with("jv3:") && sig.length() > 21 && sig.code_unit_at(20) == 58 { sig.slice(4, 20) } else { "" }
 }
 
 fn JobsSidecarWorkerState::close_db(self : JobsSidecarWorkerState) -> Unit {
@@ -378,13 +388,13 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
     match cur_fid {
       Some(mfid) if mfid != "" && mfid == state.synced_main_fid => {
         let gen_path = builders_search::jobs_sidecar_gen_path(dir, state.synced_gen)
-        let seal_path = builders_search::jobs_sidecar_seal_path(dir, state.synced_gen)
+        let seal_ok = match builders_search::read_jobs_sidecar_seal(gen_path, state.synced_sidecar_fid) {
+          Some((sz, mt, crc)) => sz == state.synced_sidecar_size && mt == state.synced_sidecar_mtime_ns && crc == state.synced_sidecar_meta_crc
+          None => false
+        }
         let sc_ok = read_jobs_sidecar_current_gen(dir) == Some(state.synced_gen) &&
-        sql_db::file_stat_of(gen_path) == Some((state.synced_sidecar_fid, state.synced_sidecar_size, state.synced_sidecar_mtime_ns)) &&
-        sidecar_wal_clean(gen_path) &&
-        !builders_search::is_sidecar_suspect(gen_path, state.synced_sidecar_fid) &&
         builders_search::is_sidecar_verified(gen_path, state.synced_sidecar_fid) &&
-        sql_db::file_stat_of(seal_path).is_some()
+        seal_ok
         if sc_ok {
           let snap_ok = main_db.read_snapshot_err(
             fn(e : sql_db::SqlError) -> String { e.message },
@@ -397,6 +407,11 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
                 Err(_) => false
               }
               if !sv_ok { return Ok(false) }
+              let tok_ok = state.synced_main_token != "" && match builders_search::read_jobs_started_at_installed_token(main_db) {
+                Ok(Some(t)) => t == state.synced_main_token
+                _ => false
+              }
+              if !tok_ok { return Ok(false) }
               let mut saw = false
               let mut is_null = false
               let mut max_rid_opt : Option[Int64] = None
@@ -529,13 +544,37 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
         state.force_new_gen = false
         state.next_gen_hint = 0L
       }
-      // Capture seal presence BEFORE `open_jobs_sidecar_writer` unlinks it (Layer A soundness).
-      state.opened_had_seal = sql_db::file_stat_of(builders_search::sidecar_seal_path_for_db(state.active_gen_path)).is_some()
+      if !state.active_is_new {
+        match builders_search::probe_jobs_sidecar_format_version(state.active_gen_path) {
+          Ok(Some(fv)) if fv != builders_search::JOBS_SIDECAR_FORMAT_VERSION && builders_search::jobs_sidecar_format_readable(fv) => {
+            match builders_search::ensure_jobs_sidecar_seal_readonly(state.active_gen_path) {
+              Err(msg) if is_busy_msg(msg) => return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
+              _ => ()
+            }
+            emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "format_version_changed", state.active_gen, 0, 0, 0L, 0L)
+            return Ok(state.rebuild(dir, now, false))
+          }
+          Err(msg) if is_busy_msg(msg) => return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
+          _ => ()
+        }
+      }
+      // Verify `.seal` BEFORE `open_jobs_sidecar_writer` unlinks it (never skip via process cache).
+      state.opened_had_seal = if state.active_is_new {
+        false
+      } else {
+        let f0 = sql_db::file_id_of(state.active_gen_path).unwrap_or("")
+        match builders_search::try_verify_jobs_sidecar_seal_res(state.active_gen_path, f0) {
+          Ok(true) => true
+          Err(msg) if is_busy_msg(msg) => return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
+          _ => { builders_search::unmark_sidecar_verified(state.active_gen_path); false }
+        }
+      }
       state.open_writer_count = state.open_writer_count + 1
-      match builders_search::open_jobs_sidecar_writer(state.active_gen_path, db_path) {
-        Ok(d) => {
+      match builders_search::open_jobs_sidecar_writer_verified(state.active_gen_path, db_path) {
+        Ok((d, vdv)) => {
           state.db = Some(d)
           state.builder = builders_search::JobsSidecarIndexBuilder::new()
+          state.builder.bind_verified(d, vdv)
           state.build_start_us = read_now_us()
           state.build_verify_ms = 0L
           if state.active_is_new {
@@ -549,9 +588,10 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
           if is_busy_msg(msg) {
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
           }
-          if msg.contains("out of memory") || msg.contains("SQLITE_NOMEM") {
+          if msg.contains("derived_pool_limit") || msg.contains("out of memory") || msg.contains("SQLITE_NOMEM") {
+            let skip_reason = if msg.contains("derived_pool_limit") { "derived_pool_limit" } else { "sqlite_nomem" }
             state.close_db()
-            emit_jobs_sidecar_build_log(w_opt, log_fn, "skipped", "sqlite_nomem", 0L, 0, 0, 0L, 0L)
+            emit_jobs_sidecar_build_log(w_opt, log_fn, "skipped", skip_reason, 0L, 0, 0, 0L, 0L)
             state.backoff_until_ms = now + JOBS_SIDECAR_RETRY_BASE_MS
             state.logged_backoff_until = state.backoff_until_ms
             return Ok(true)
@@ -592,65 +632,69 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       let mut verify_ms = total_verify_ms()
       let pre_fid = sc_db.opened_file_id().unwrap_or("")
       let need_verify = was_new || builders_search::is_sidecar_suspect(path, pre_fid)
+      let mut verified_dv_opt = state.builder.verified_dv()
       if need_verify {
         let vt0 = read_now_us()
         state.builder.verify_count = state.builder.verify_count + 1
         state.build_verify_count = state.builder.verify_count
-        let v_ok = builders_search::verify_jobs_sidecar_integrity(sc_db)
+        let v_res = builders_search::verify_jobs_sidecar_integrity_dv(sc_db)
         let v_dt = (read_now_us() - vt0) / 1000L
         if v_dt > 0L { state.build_verify_ms = state.build_verify_ms + v_dt }
         verify_ms = total_verify_ms()
-        match v_ok {
-          Ok(true) => builders_search::clear_sidecar_suspect(path)
+        match v_res {
+          Ok(Some(vdv)) => {
+            if verified_dv_opt.is_some() && verified_dv_opt != Some(vdv) {
+              emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "external_write", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
+              return Ok(state.rebuild(dir, now, true))
+            }
+            verified_dv_opt = Some(vdv)
+            builders_search::clear_sidecar_suspect_if_fid(path, pre_fid)
+          }
           _ => {
             emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "corrupt_sidecar", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
             return Ok(state.rebuild(dir, now, true))
           }
         }
       }
-      let did_write = was_new || sc_db.total_changes() > 0L
-      let skip_ckpt_fsync = !was_new && !did_write && !need_verify && had_seal && sidecar_wal_clean(path)
-      let meta_snap_opt = match builders_search::read_jobs_sidecar_meta_snapshot(sc_db) {
-        Ok(s) => Some(s)
-        Err(_) => None
-      }
-      let meta_crc_opt = match meta_snap_opt { Some(s) => Some(s.meta_crc); None => None }
-      let ckpt_ok = if skip_ckpt_fsync {
-        true
-      } else {
-        state.ckpt_count = state.ckpt_count + 1
-        let (ckpt_rc, ckpt_log, ckpt_done) = sc_db.wal_checkpoint_truncate()
-        ckpt_rc == 0 && ((ckpt_log >= 0 && ckpt_log == ckpt_done) || (ckpt_log < 0 && ckpt_done < 0))
-      }
-      let fid = sc_db.opened_file_id().unwrap_or("")
-      let mut sync_ok = false
-      if !skip_ckpt_fsync && ckpt_ok && fid != "" && sql_db::file_id_of(path) == Some(fid) && !builders_search::is_sidecar_suspect(path, fid) {
-        state.fsync_count = state.fsync_count + 1
-        sync_ok = sc_db.sync_main()
-      }
-      state.close_db()
-      if fid == "" || sql_db::file_id_of(path) != Some(fid) {
-        return Ok(state.rebuild(dir, now, true))
-      }
-      if was_new && !ckpt_ok {
-        emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "sidecar_error", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
-        return Ok(state.rebuild(dir, now, true))
-      }
-      if builders_search::is_sidecar_suspect(path, fid) {
-        emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "corrupt_sidecar", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
-        return Ok(state.rebuild(dir, now, true))
-      }
-      let mut sealed_ok = false
-      if was_new {
-        if !sync_ok {
-          emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "sidecar_error", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
+      let exp_dv = match verified_dv_opt {
+        Some(v) => v
+        None => {
+          emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "external_write", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
           return Ok(state.rebuild(dir, now, true))
         }
-        match meta_crc_opt {
-          Some(crc) => sealed_ok = builders_search::write_jobs_sidecar_seal(path, fid, crc).is_ok()
-          None => ()
+      }
+      let did_write = was_new || sc_db.total_changes() > 0L
+      let skip_ckpt_fsync = !was_new && !did_write && !need_verify && had_seal && sidecar_wal_clean(path)
+      let snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_db) {
+        Ok(s) => s
+        Err(reason) => {
+          emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", reason, gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
+          return Ok(state.rebuild(dir, now, true))
         }
-        builders_search::mark_sidecar_verified(path, fid)
+      }
+      if !skip_ckpt_fsync {
+        state.ckpt_count = state.ckpt_count + 1
+        state.fsync_count = state.fsync_count + 1
+      }
+      let (st_fid, st_sz, st_mt) = match builders_search::publish_jobs_sidecar_seal_checked(sc_db, path, exp_dv, snap.meta_crc, skip_ckpt_fsync~) {
+        Ok(t) => t
+        Err(reason) => {
+          let is_corrupt = reason == "external_write" || reason == "corrupt_sidecar"
+          let need_rebuild = was_new || is_corrupt || reason == "sidecar_file_drifted"
+          emit_jobs_sidecar_build_log(w_opt, log_fn, if need_rebuild { "rebuild" } else { "incremental" }, reason, gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
+          if need_rebuild {
+            return Ok(state.rebuild(dir, now, is_corrupt))
+          }
+          // Transient checkpoint/WAL contention on an existing generation: leave it intact and unsealed so the next tick heals in place.
+          state.close_db_discard()
+          state.clear_active_gen()
+          builders_search::unmark_sidecar_verified(path)
+          return Ok(true)
+        }
+      }
+      state.close_db()
+      builders_search::mark_sidecar_verified(path, st_fid)
+      if was_new {
         match write_jobs_sidecar_current_atomic(dir, gen) {
           Ok(()) => ()
           Err(msg) => {
@@ -660,40 +704,24 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
             return Err(builders_core::StepError::App(msg))
           }
         }
-      } else if skip_ckpt_fsync {
-        match meta_crc_opt {
-          Some(crc) => sealed_ok = builders_search::write_jobs_sidecar_seal(path, fid, crc).is_ok()
-          None => ()
-        }
-        builders_search::mark_sidecar_verified(path, fid)
-      } else {
-        if ckpt_ok && sync_ok {
-          match meta_crc_opt {
-            Some(crc) => sealed_ok = builders_search::write_jobs_sidecar_seal(path, fid, crc).is_ok()
-            None => ()
-          }
-        }
-        builders_search::mark_sidecar_verified(path, fid)
       }
-      if sealed_ok {
-        match (cur_fid, meta_snap_opt, sql_db::file_stat_of(path)) {
-          (Some(mfid), Some(snap), Some((st_fid, st_sz, st_mt))) if mfid != "" && st_fid == fid && snap.ready && snap.main_epoch >= 1L && snap.main_schema_version != "" => {
-            state.synced_main_fid = mfid
-            state.synced_gen = gen
-            state.synced_sidecar_fid = st_fid
-            state.synced_sidecar_size = st_sz
-            state.synced_sidecar_mtime_ns = st_mt
-            state.synced_epoch = snap.main_epoch
-            state.synced_has_last_rowid = snap.has_last_rowid
-            state.synced_first_rowid = snap.first_rowid
-            state.synced_last_rowid = snap.last_rowid
-            state.synced_last_id = snap.last_id
-            state.synced_main_sv = snap.main_schema_version
-          }
-          _ => state.clear_synced()
+      match cur_fid {
+        Some(mfid) if mfid != "" && snap.ready && snap.main_epoch >= 1L && snap.main_schema_version != "" && jobs_sig_token(snap.main_schema_sig) != "" => {
+          state.synced_main_fid = mfid
+          state.synced_gen = gen
+          state.synced_sidecar_fid = st_fid
+          state.synced_sidecar_size = st_sz
+          state.synced_sidecar_mtime_ns = st_mt
+          state.synced_sidecar_meta_crc = snap.meta_crc
+          state.synced_epoch = snap.main_epoch
+          state.synced_has_last_rowid = snap.has_last_rowid
+          state.synced_first_rowid = snap.first_rowid
+          state.synced_last_rowid = snap.last_rowid
+          state.synced_last_id = snap.last_id
+          state.synced_main_sv = snap.main_schema_version
+          state.synced_main_token = jobs_sig_token(snap.main_schema_sig)
         }
-      } else {
-        state.clear_synced()
+        _ => state.clear_synced()
       }
       emit_jobs_sidecar_build_log(
         w_opt,

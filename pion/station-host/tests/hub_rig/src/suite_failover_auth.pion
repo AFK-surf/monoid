@@ -586,7 +586,7 @@ fn suite_fb68_restricted(w : World) -> Unit {
 // (a) Live actor loop 402 credit grace retry: strike 1 (15s) -> strike 2 (30s) ->
 //     successful turn resets strikes -> strike 1 (15s) -> strike 2 (30s) -> strike 3 fails over to priority 1 (`ant`)
 //     -> 15m cooldown expiry recovers priority 0 (`or`)!
-// (b) Live overage-credits notice ordering (`runAccountChanged` strictly before `overageCredits`), dedup across turns & restart,
+// (b) Live overage-credits notice, the change of account before it said nowhere, dedup across turns & restart,
 //     AND new window reset + mid-turn 98% -> 100% cross re-posting overage notice with updated balance `"59,100.5"` (TS:383-408)!
 fn suite_api_key_priority(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
@@ -723,17 +723,13 @@ fn suite_api_key_priority(w : World) -> Unit {
       Err(_) => ()
     }
     db_ov.close()
-    let mut sw_idx = -1
-    let mut ov_idx = -1
+    let mut sw_cnt = 0
     let mut ov_cnt = 0
     for i in 0..<notice_keys.length() {
-      if notice_keys[i].contains("station.notice.runAccountChanged") && sw_idx < 0 { sw_idx = i }
-      if notice_keys[i].contains("station.notice.overageCredits") {
-        if ov_idx < 0 { ov_idx = i }
-        ov_cnt += 1
-      }
+      if notice_keys[i].contains("station.notice.runAccountChanged") { sw_cnt += 1 }
+      if notice_keys[i].contains("station.notice.overageCredits") { ov_cnt += 1 }
     }
-    rig_assert(sw_idx >= 0 && ov_idx > sw_idx && ov_cnt == 1, "overage notice strictly after switch notice once")
+    rig_assert(sw_cnt == 0 && ov_cnt == 1, "the overage notice once, the change of account not at all")
 
     // Restart station over same DB -> turn 3 on cx-over must NOT duplicate overage notice!
     let ov_dir = rig_ov.data

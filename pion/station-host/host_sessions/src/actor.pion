@@ -39,17 +39,19 @@ fn handle_plugin_card_event(
   // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
     ConnectInboundRoute::Local => {
-      let ok = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
-        Ok(pressed) => {
-          pressed_local = pressed
-          true
+      let reply = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+        Ok(true) => {
+          pressed_local = true
+          host_connects::InboundAck::Taken
         }
+        // Stale, already-closed, unmatched, or duplicate clicks must not report success (✓).
+        Ok(false) => host_connects::InboundAck::Dropped
         Err(e) => {
           io_eprintln(w, "plugin card press error: " + e)
-          false
+          host_connects::InboundAck::Refused
         }
       }
-      match ev.ack { Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(reply) }; None => () }
     }
     ConnectInboundRoute::ForwardFailed => {
       match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
@@ -362,6 +364,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         signal_ready(false)
         host_runtime::cancel(side)
+        host_shim::wake_side()
         dedup.stop()
         watch.stop()
         engine_failed = engine.app.host.flags.failed
@@ -509,6 +512,32 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if view is Ready(_) { remoting.events.overviews.emails = batch.emails.after_view(viewer.is_none()) }
       view
     }
+    let overview_doc_for_resume = fn(viewer : host_mesh::Viewer) -> Option[OverviewDoc] {
+      remoting.events.overviews.resume_cache.get_or_build_doc(
+        db,
+        viewer,
+        owner.mono_ms(),
+        fn() -> Bool { profiles.has_pending_status_writes() },
+        shows_profile_login(Some(profile_logins), Some(viewer)),
+        fn() -> Unit {
+          let _ = profiles.flush_status_writes(db, owner.mono_ms())
+          owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
+        },
+        fn() -> OverviewBatch {
+          let cfg = base_codec::json_obj(read_config_obj(w, data))
+          overview_batch(w, db, data, cfg, machine_logins, remoting.events.overviews.emails)
+        },
+        fn(batch : OverviewBatch, v : host_mesh::Viewer) -> Option[OverviewDoc] {
+          match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=Some(v), elevation=ops.elevation, batch=Some(batch)) {
+            Ready(ov) => {
+              remoting.events.overviews.emails = batch.emails.after_view(false)
+              Some(overview_doc(ov, batch.written))
+            }
+            NotReady | Err(_) => None
+          }
+        },
+      )
+    }
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone(),plugins~,vault~)
     // (what a stall within an overview, the accounts' round or the share actor's words was on: actor_watch.pion)
     let phase = fn(p : Int) -> Unit { watch.at_phase(p) }
@@ -546,7 +575,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let identity_checked_viewers : Map[String, Bool] = Map::new()
     let identity_looks = IdentityLooks::new()
     let account_emails = AccountEmails::new()
-    if !host_runtime::cancelled(stop) { account_emails.take_seen(db, data) }
+    if !host_runtime::cancelled(stop) { account_emails.take_seen(db, data, now=owner.wall_ms(w)) }
     let _ = db.stop_off()
     notices.defer_optional_ddl = false
     if !host_runtime::cancelled(stop) { notices.ensure_meta_index(db, wait_ms=0) }
@@ -637,7 +666,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           _ => ()
         }
-        if let Err(e) = stopped_back_read(db, owner) { not_looked("the turns taken back not read: " + e.message) }
       })
       let turns_open = turns_left(db)
       let org_artifacts_retry = OrgArtifactsRetry::new()
@@ -852,12 +880,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // took over while this one was down is let go before it connects here, never connected twice; connect_claims.pion)
       // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
       // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
+      let plugin_connects_started = plugin_connects_will_start(plane.is_some(), plugins.is_some())
+      // Latch before spawning `plugin_connects` so `serve_plugin_connects` never races startup toggle resolution.
+      let feishu_plugin_on = host_connects::latch_feishu_plugin_startup(w, plugin_connects_started)
       let start_connects = fn(s : Scope) -> Unit {
-        let plugin_kinds_arr : Array[String] = []
-        if host_connects::telegram_plugin_active(w) { plugin_kinds_arr.push("telegram") }
-        if host_connects::weixin_plugin_active_with_log(w) { plugin_kinds_arr.push("weixin") }
-        if host_connects::slack_plugin_active() { plugin_kinds_arr.push("slack") }
-        let plugin_kinds : ImmArray[String] = plugin_kinds_arr.to_imm()
+        let plugin_kinds = if plugin_connects_started {
+          active_plugin_handled_kinds(
+            true,
+            host_connects::telegram_plugin_active(w),
+            host_connects::weixin_plugin_active_with_log(w),
+            host_connects::slack_plugin_active(),
+            feishu_plugin_on,
+          )
+        } else {
+          [].to_imm()
+        }
         match connects {
           Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_kinds)
           None => ()
@@ -996,6 +1033,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
         watch.at_sub(SUB_STORE_DRAIN)
         let counted = store_watch.drain(copies, counter, comma_bridge)
+        if counted.length() > 0 { remoting.events.overviews.resume_cache.invalidate() }
         enforce_hourly_cap_running(w, db, owner, owner.wall_ms(w))
         sync_owner_read_procs(owner)
         engine.tr.drain()
@@ -1258,9 +1296,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         }
         if sched_ms >= 0L && (wait_ms < 0L || sched_ms < wait_ms) { wait_ms = sched_ms }
-        remoting.pump_left_job_notices(checks_now)
-        remoting.pump_remote_wake_done(checks_now)
-        if let Some(lj_at) = left_job_next_due_ms(db) {
+        if let Some(lj_at) = remoting.tick_left_jobs(checks_now, mono) {
           let lj_left = if lj_at > checks_now { lj_at - checks_now } else { 500L }
           if wait_ms < 0L || lj_left < wait_ms { wait_ms = lj_left }
         }
@@ -1486,12 +1522,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             // loan coming never asks it again)
             drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             if drain_borrow_wake(w, s, engine, db, owner, profiles, publish, phase~) {
+              remoting.events.overviews.resume_cache.invalidate()
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               warm_lent(w,s,db,owner)
             }
             if codex_updates_taken(Some(w), Some(s), engine, db, owner, owner.wall_ms(w)) {
+              remoting.events.overviews.resume_cache.invalidate()
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
             watch.at_sub(SUB_MEMBERS_IN)
@@ -1503,11 +1541,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match remoting.members_in.try_take() {
                 Some(Asked(a)) => a
                 Some(AgentPromoted(token)) => {
+                  remoting.events.overviews.resume_cache.invalidate()
                   remoting.events.agent_promoted(token)
                   members.note_housekeeping()
                   continue
                 }
                 Some(Gone(token)) => {
+                  remoting.events.overviews.resume_cache.invalidate()
                   let _ = actor_member_stream_note(
                     host_mesh::MemberNote::Gone(token),
                     remoting.batches,
@@ -1543,12 +1583,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 // (what the plane keeps changed for a workspace's devices: its ways, mesh/ways.ts `tellWays`)
                 Some(Told(name, data, ws, key)) => {
+                  remoting.events.overviews.resume_cache.invalidate()
                   let said = match base_codec::json_parse(data) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                   remoting.events.tell(name, said, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some(key))
                   continue
                 }
                 // (what the plane keeps changed with explicit `to` scope: lock/person events, mesh/lock-events.ts)
                 Some(ToldTo(name, data, to_json, key)) => {
+                  remoting.events.overviews.resume_cache.invalidate()
                   remoting.events.tell_told_to(name, data, to_json, key)
                   continue
                 }
@@ -1575,6 +1617,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               let moved = account_emails.came(db, data, ask.viewer, owner.wall_ms(w), iat=host_mesh::credential_issued(ask.viewer), home=fn() { home_workspace(w, data).unwrap_or("") })
               if moved.length() > 0 {
+                remoting.events.overviews.resume_cache.invalidate()
                 publish()
                 for email in moved { tell_chats_changed(remoting.events, email) }
               }
@@ -1584,6 +1627,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   identity_checked_viewers.set(vk, true)
                   // (one whose platform's email is known and not bound to them yet sees their chats in this very answer)
                   if platform_email_unbound(db, data, ask.viewer.email) {
+                    remoting.events.overviews.resume_cache.invalidate()
                     let _ = backfill_platform_identities(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, filter_ws=Some(ask.viewer.workspace), extra_live_emails=[ask.viewer.email])
                   } else {
                     let v = ask.viewer
@@ -1592,9 +1636,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
-                remoting.open_member_events(ask,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
+                remoting.open_member_events_doc(ask, overview_doc_for_resume)
                 continue
               }
+              remoting.events.overviews.resume_cache.invalidate()
               // (who asks is remembered by name, as admin.ts `handle`: what chats show of people who wrote)
               if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
               // (what this connection runs serving a member's read, told by the meter: member_actor_meter.pion)
@@ -1644,8 +1689,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               unsafe { sth_push_sys(MESH_WAKE, ptr_null(), 0L) }
             }
           }
-          Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
+          Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => remoting.events.overviews.resume_cache.invalidate()
           Some(Sys(id, bytes)) if id != 1L => {
+            remoting.events.overviews.resume_cache.invalidate()
             let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes, db=Some(db), owner=Some(owner))
             if handled {
               if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
@@ -1669,6 +1715,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             take_slack_asks(slack_hooks, waits,plane)
             let due = [false]
             let taken = take_actor_request(owner, box, data, fn() -> Unit { due[0] = true }, replays=Some(replays), mcp_lane=mcp_lane)
+            if !(taken is Some(SharedOfRead(_))) { remoting.events.overviews.resume_cache.invalidate() }
             if due[0] { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             match taken { Some(req) => watch.at_request(request_name(req)); None => () }
             match taken {
@@ -1774,7 +1821,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LocalEventsGone(token)) => {
                 remoting.events.gone_local(token)
               }
-              Some(SharedOfRead(done)) => remoting.shared_events_done(done,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
+              Some(SharedOfRead(done)) => remoting.shared_events_done_doc(done, overview_doc_for_resume)
               Some(SessionsOfRead(done)) => remoting.events.sessions_read_done(done)
               Some(TimelineEnd(key, n, anew)) => {
                 lengths.note(db, key, n, owner.mono_ms(), w=Some(w), anew=anew)
@@ -2276,6 +2323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     if jr.status == 200 { remoting.pump_left_job_notices(clock_now_ms(w)) }
                     jr
                   }
+                  JobActivity(auth,query) => job_activity(db,auth,query)
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => said_refusal(409,err.text()) }
@@ -2508,6 +2556,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              Some(AmbientTriageDecided(d)) => { if ambient_triage_decided(w,db,owner,d) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
               Some(HeldEnded(key,id,over,found)) => {
                 let said : Map[String, Bool] = Map::new()
                 for f in found { said.set(f.0, f.1) }
@@ -2668,13 +2717,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             drain_waiting_login_starts(w, s, owner, settle_ended, db=Some(db))
             drain_link_starts(s)
           }
-          Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
-          Some(ShellDone(d)) if d.id==lengths_shell_id => lengths.reader.complete_shell(d)
-          Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => match take_tar_waiter(owner, d.id) { Some(entry) => (entry.on_shell_done)(Some(s), d, entry.reply); None => () }
-          Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => group_router.complete(d)
-          // (one the side lane did not take: given before it opened, or as it closed)
-          Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => p.complete_shell(d.id, d.error, d.json, match d.bytes { Some(b) => Some(b.to_string()); None => None }); None => () }
-          Some(ShellDone(d)) => engine.tr.on_shell_done(d)
+          Some(ShellDone(d)) => {
+            remoting.events.overviews.resume_cache.invalidate()
+            if d.id==usage_shell_id { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
+            else if d.id==lengths_shell_id { lengths.reader.complete_shell(d) }
+            else if d.id > usage_shell_id && d.id < -9000000000000000000L { match take_tar_waiter(owner, d.id) { Some(entry) => (entry.on_shell_done)(Some(s), d, entry.reply); None => () } }
+            else if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX { group_router.complete(d) }
+            // (one the side lane did not take: given before it opened, or as it closed)
+            else if d.id<0L { match plane { Some(p) => p.complete_shell(d.id, d.error, d.json, match d.bytes { Some(b) => Some(b.to_string()); None => None }); None => () } }
+            else { engine.tr.on_shell_done(d) }
+          }
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
         watch.at(STEP_ROUND)
@@ -2857,10 +2909,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
     host_runtime::cancel(side)
+    host_shim::wake_side()
     dedup.stop()
     watch.stop()
-    // Release the shell before joining outer scope so `run_shell_side` wakes from
-    // `host_shim::wait_side` immediately via `sth_stop` instead of waiting out `SIDE_LOOK_MS`.
+    // Wake `run_shell_side` immediately via `host_shim::wake_side()` (other subsystems may still hold
+    // shell refcounts, so `engine.close()` alone does not guarantee `sth_stop()` fires here).
     engine_failed = engine.app.host.flags.failed
     set_active_read_cancel(None)
     engine.close()

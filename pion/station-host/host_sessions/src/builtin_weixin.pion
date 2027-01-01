@@ -45,14 +45,9 @@
 //   proxy config; `weixin_notify` and `weixin_media` use `http_request_fd` (env proxy).
 // - Typing ticket caching: `connect_weixin` fetches `typing_ticket` via `/ilink/bot/getconfig` on each typing call
 //   instead of sharing native `WEIXIN_TYPINGS`'s 5-minute ticket cache.
-// - Double Markdown filtering: `weixin_plugin_post_outcome` filters and splits, then the plugin's `wx_split_text` filters
-//   again, and the second pass changes text: inside a four-backtick block that holds a three-backtick example, `#####` and
-//   image marks are removed; when a long code block is cut into two messages, the second one's first line loses its indent.
 // - Stop notification timeout: built-in mode sends `notifystop` with `timeout_ms=1000` (vs native 5000ms) so a
 //   slow or unreachable iLink endpoint does not exceed move-pause `STOP_BUDGET_MS` (2000ms).
 // - Start notice: `notifystart` waits 1500ms (native 8000ms) and is not retried.
-// - Typing after a rebind: native checks the thread's binding, the plugin path does not, so an older chat's typing goes
-//   to the new account.
 // - Toggle: only `0`, `false` and `FALSE` turn the plugin off; `off`, `no` and `False` leave it on.
 // - English-only status errors: the failed-to-start and unexpected-disconnect messages (`report_err`).
 
@@ -71,7 +66,7 @@ let BUILTIN_WX_PLUGIN_ID : String = "monoid.connect.weixin"
 let BUILTIN_WX_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.weixin\",\"version\":\"0.1.0\",\"name\":\"Weixin connect\"," +
 "\"summary\":\"Built-in Weixin iLink long-polling bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"apiVersions\":{\"connect\":\"v1.0\"}," +
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_WX_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"weixin\",\"identityMode\":\"claimed\",\"label\":\"Weixin\"," +
 "\"transports\":[\"http_poll\"],\"capabilities\":[\"cards.options\",\"cards.text\",\"attachments_in\",\"attachments_out\",\"typing\"]}}," +
@@ -81,6 +76,9 @@ let BUILTIN_WX_MANIFEST : String =
 "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
 
 let BUILTIN_WX_REGISTRY : BuiltinConnectRegistry = BuiltinConnectRegistry::new("weixin")
+// Active `(run_gen, weixin_bot_id, weixin_binding_id)` per `connect_id` so typing checks
+// match the running driver's account identity during an A -> B rebind window (P2-5).
+let BUILTIN_WX_ACCOUNTS : Mutex[Map[String, (Int64, String, String)]] = Mutex::new(Map::new())
 
 fn weixin_resave_id(call : ConnectsCall) -> String {
   if call.method != "PUT" { return "" }
@@ -191,6 +189,7 @@ pub fn run_builtin_weixin_driver(
   media_dir : String,
   clock~ : Option[() -> Int64] = None,
   async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None,
+  run_gen~ : Int64 = 0L,
 ) -> Unit {
   io_eprintln(w, "weixin: starting connect " + cfg.id + " (mode=builtin_plugin)")
   let report_err = fn(msg : String) -> Unit {
@@ -290,6 +289,7 @@ pub fn run_builtin_weixin_driver(
       files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
@@ -344,10 +344,31 @@ pub fn run_builtin_weixin_driver(
     _ => ()
   }
   let drained : Channel[String] = Channel::new(1)
+  let guard_id = cfg.id
+  let guard_binding_id = cfg.weixin_binding_id
+  let guard_bot_id = cfg.weixin_bot_id
+  let guard_bot_token = cfg.weixin_bot_token
+  BUILTIN_WX_ACCOUNTS.with_lock(fn(m) { m.set(cfg.id, (run_gen, cfg.weixin_bot_id, cfg.weixin_binding_id)) })
   if own_async {
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "weixin_async_http", fn(_s : Scope) -> Unit {
         while let Some(job) = async_ch.recv() {
+          // Guard outbound async sendmessage/sendtyping against in-flight A -> B rebind (P2-2).
+          let mut guard_err = ""
+          for r in job.requests {
+            if let Err(e) = wx_guard_sendmessage_fields(r.url, data, guard_id, guard_binding_id, guard_bot_id, guard_bot_token, Some(stop)) {
+              guard_err = e
+              break
+            }
+          }
+          if guard_err != "" {
+            let fails : Array[proto::AsyncResult] = []
+            for r in job.requests {
+              fails.push(proto::AsyncResult::Failed(r.id, "rebound", guard_err))
+            }
+            host_plugins::finish_async_http_job(job, fails, [].to_imm())
+            continue
+          }
           let rw = match override_origin {
             Some(orig) => builtin_wx_rewrite_async_job(job, orig)
             None => job
@@ -361,6 +382,12 @@ pub fn run_builtin_weixin_driver(
   } else {
     driver.run(inbox, stop, drained)
   }
+  BUILTIN_WX_ACCOUNTS.with_lock(fn(m) {
+    match m.get(cfg.id) {
+      Some((g, _, _)) if g == run_gen => { let _ = m.remove(cfg.id) }
+      _ => ()
+    }
+  })
   match notify_base {
     Ok(u) => host_connects::weixin_notify(cfg, u, false, -1, timeout_ms=1000)
     _ => ()
@@ -387,7 +414,7 @@ fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : Built
             if c.id == cid && c.kind == "weixin" && c.enabled {
               let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
               if !in_scope { return BuiltinDriverExit::Stopped }
-              run_builtin_weixin_driver(w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir)
+              run_builtin_weixin_driver(w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir, run_gen=run.gen)
               return if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || host_runtime::cancelled(run.stop) { BuiltinDriverExit::Stopped } else { BuiltinDriverExit::Retryable }
             }
           }
@@ -448,6 +475,7 @@ pub fn builtin_wx_post(
   data~ : String = "",
   cfg~ : Option[host_connects::LiveConnectConfig] = None,
   thread_ts~ : String = "",
+  markdown_filtered~ : Bool = false,
 ) -> Option[Result[(String, Array[Int64]), String]] {
   let (run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
     Some(pair) => pair
@@ -512,6 +540,7 @@ pub fn builtin_wx_post(
     run.media_dir,
     staged_handles.to_imm(),
     45000L,
+    markdown_filtered~,
     stop=Some(run.stop),
     stopped_msg="Weixin connect stopped",
     timeout_msg="Weixin connect did not answer in time",
@@ -549,10 +578,31 @@ pub fn builtin_wx_download_media(connect_id : String, desc_url : String, max_byt
 }
 
 /// Typing indicator bridge for built-in Weixin (`weixin_shown.pion`).
-pub fn builtin_wx_working(connect_id : String, user : String, status : String) -> Bool {
-  let (_run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
+/// Checks live thread binding before emitting typing (parity with native `weixin_typing_config`)
+/// so an older chat's typing never goes to a rebound account or falls back to native.
+pub fn builtin_wx_working(connect_id : String, user : String, status : String, data~ : String = "", thread_ts~ : String = "") -> Bool {
+  let (run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
     Some(pair) => pair
     None => return false
+  }
+  if data != "" && thread_ts != "" {
+    let active_acct = BUILTIN_WX_ACCOUNTS.with_lock(fn(m) { m.get(connect_id) })
+    let mut binding_ok = false
+    if let Ok(cfgs) = host_connects::read_connects_config_path_strict(data) {
+      for c in cfgs {
+        if c.id == connect_id && c.kind == "weixin" {
+          let acct_ok = match active_acct {
+            Some((g, bid, bind_id)) => g == run.gen && bid == c.weixin_bot_id && bind_id == c.weixin_binding_id
+            None => false
+          }
+          binding_ok = c.enabled && c.weixin_bot_token != "" && acct_ok && host_connects::weixin_assert_thread_binding(c, user, thread_ts) is Ok(_)
+          break
+        }
+      }
+    }
+    if !binding_ok {
+      return true
+    }
   }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   cur_inbox.typing(host_plugins::ConnectTypingReq::{

@@ -1,0 +1,331 @@
+// Adversarial edge tests for search_sidecar v4 `blocks.max_at` and bounded Top-K pruning:
+// - non-tail UPDATE entries.at epoch bump & missing update_at trigger rejection
+// - exact Int64 > 2^53 tie-breaking parity with K=1 and zero pruning
+// - same-step stop_fn cross-connection write caught by sidecar_hold_fresh before early stop
+// - demoted unindexed_threads thread clears persisted blocks.max_at with valid blocks_xor
+// - scope_pending detection on early stop and prune-before-deadline avoiding false more:true
+// - mid-pause result_raw() does not corrupt subsequent cutoff pruning
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+test "search sidecar v4 max_at edge: non-tail UPDATE at, trigger enforcement, and Int64>2^53 tie parity" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("smat-edge-p1a")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+
+  // Non-tail row at tid=1 will have its `at` raised after build.
+  sse_add_thread(db, 1L, "t1", "T1")
+  sse_add_entry(db, 1L, 1L, "message", None, "edgetok raisedlater", "[]", 10L)
+  sse_add_thread(db, 2L, "t2", "T2")
+  sse_add_entry(db, 2L, 1L, "message", None, "edgetok newer", "[]", 150L)
+  sse_add_thread(db, 3L, "t3", "T3")
+  sse_add_entry(db, 3L, 1L, "message", None, "edgetok tail", "[]", 160L)
+
+  // High Int64 > 2^53 tie pair (same double representation 9007199254740992.0).
+  // Give smaller ID hi_l an unrelated at=600 message in the same block so v4 scans hi_l BEFORE hi_h
+  // (reverse of full scan's tid DESC), proving exact Int64 tie-break picks hi_l regardless of scan order.
+  let hi_l = 9007199254740992L
+  let hi_h = 9007199254740993L
+  sse_add_thread(db, hi_l, "thl", "HighL")
+  sse_add_entry(db, hi_l, 1L, "message", None, "tie64tok low", "[]", 500L)
+  sse_add_entry(db, hi_l, 2L, "message", None, "unrelated newer", "[]", 600L)
+  sse_add_thread(db, hi_h, "thh", "HighH")
+  sse_add_entry(db, hi_h, 1L, "message", None, "tie64tok high", "[]", 500L)
+
+  let sc_path = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+
+  // P1-1 canonical DDL check: SQLite sqlite_master.sql matches SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL verbatim.
+  let got_trig_sql = match db.sqlite_master_sql("trigger", builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER) {
+    Ok(v) => v
+    Err(e) => panic("read sqlite_master_sql: " + e.message)
+  }
+  debug_assert(
+    got_trig_sql == Some(builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL),
+    "sqlite_master.sql must match SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL verbatim",
+  )
+
+  // P1-2: K=1, 0 pruning, full scan vs v4 reordered return exact same ordered winner key.
+  let (got_tie, p_tie, _) = smat_run_stepper(db, dir, ["message"], "tie64tok", 1, 0, true, Some(sc_r), fid, true)
+  let (want_tie, _, _) = smat_run_stepper(db, dir, ["message"], "tie64tok", 1, 0, true, None, fid, false)
+  debug_assert(p_tie == 0, "tie K=1 must not prune, got " + p_tie.to_string())
+  debug_assert(got_tie == want_tie, "tie K=1 parity mismatch\ngot=" + got_tie + "\nwant=" + want_tie)
+  debug_assert(got_tie.contains("\"key\":\"m:9007199254740992:1\""), "expected hi_l winner key, got " + got_tie)
+
+  // P1-1a: non-tail UPDATE entries SET at = 200 bumps epoch and invalidates v4 reader.
+  let ep0 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(db.exec("UPDATE entries SET at = 200 WHERE thread = 1 AND n = 1").is_ok(), "non-tail at update")
+  let ep1 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep1 == ep0 + 1L, "non-tail UPDATE entries.at must bump epoch")
+  match builders_search::query_sidecar_candidates(db, sc_r, ["edgetok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Fallback("epoch_changed") => ()
+    builders_search::SidecarLookup::Fallback(r) => panic("expected epoch_changed, got " + r)
+    builders_search::SidecarLookup::Candidates(_) => panic("non-tail at update must not hit stale v4")
+  }
+  let (got_after, _, _) = smat_run_stepper(db, dir, ["message"], "edgetok", 2, 0, true, Some(sc_r), fid, true)
+  let (want_after, _, _) = smat_run_stepper(db, dir, ["message"], "edgetok", 2, 0, true, None, fid, false)
+  debug_assert(got_after == want_after, "non-tail at update parity mismatch")
+  debug_assert(got_after.contains("raisedlater"), "raised at=200 message must appear in top 2")
+
+  // P1-1b: dropping update_at trigger rejects v4 signature, read path, and build path; reinstall bumps epoch.
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER).is_ok(), "drop at trigger")
+  debug_assert(
+    builders_search::compute_sidecar_main_schema_sig_for_format(db, "4") is Err("at_trigger_missing"),
+    "v4 sig requires update_at trigger",
+  )
+  match builders_search::query_sidecar_candidates(db, sc_r, ["edgetok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Fallback("at_trigger_missing") => ()
+    builders_search::SidecarLookup::Fallback(r) => panic("expected at_trigger_missing, got " + r)
+    builders_search::SidecarLookup::Candidates(_) => panic("missing update_at trigger must reject v4 read")
+  }
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  match b.step(db, sc_w, 64, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::NeedsRebuild("at_trigger_missing") => ()
+    _ => panic("missing update_at trigger must require v4 rebuild")
+  }
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "reinstall epoch triggers")
+  let ep2 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(ep2 == ep1 + 1L, "reinstalling missing update_at trigger must bump epoch")
+
+  sc_w.close()
+  sc_r.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar v4 max_at edge: same-step stop_fn refresh and mixed-search zero-output abort" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("smat-edge-p1b")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+
+  // Threads 1..32 tie at at=500 so window 1 finishes without early-stopping and yields P2 at idx 32.
+  for t in 1..<33 {
+    sse_add_thread(db, t.to_int64(), "f" + t.to_string(), "Fresh " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "freshtok hit " + t.to_string(), "[]", 500L)
+  }
+  // Threads 33..40 hold older hits (100..107) strictly below cutoff.
+  for t in 33..<41 {
+    sse_add_thread(db, t.to_int64(), "o" + t.to_string(), "Old " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "freshtok old " + t.to_string(), "[]", (67 + t).to_int64())
+  }
+  // Mixed-search zero-output P1 thread (tid=50): newest blocks hold all 3-grams of "p14tok" ("p14to x14tok")
+  // without containing "p14tok", so sidecar scans them and yields at P1 with emitted_any=false before reaching n=1.
+  sse_add_thread(db, 50L, "p14t", "Initial Title")
+  sse_add_entry(db, 50L, 1L, "message", None, "p14tok base", "[]", 900L)
+  for b_idx in 1..<8 {
+    sse_add_entry(db, 50L, (b_idx * 64).to_int64(), "message", None, "p14to x14tok falsepos", "[]", (900 + b_idx).to_int64())
+  }
+
+  let sc_path = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let db2 = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+
+  // P2-3: result_raw() sorts a copy and preserves the max-heap root for subsequent cutoff checks.
+  let p_nonmut = builders_search::Pages::new(["hit"], asker, 2, 0)
+  for t in [300.0, 100.0, 200.0] {
+    p_nonmut.add(builders_search::Doc::{
+      kind: "message", key: "m" + t.to_string(), title: "", body: "hit",
+      ws: Some("mine"), doc_scope: None, at: Some(t), refs: [],
+    })
+  }
+  debug_assert(p_nonmut.message_prunable_cutoff() == Some(200.0), "cutoff before result_raw is 200")
+  let _ = p_nonmut.result_raw()
+  debug_assert(p_nonmut.message_prunable_cutoff() == Some(200.0), "cutoff after result_raw remains 200")
+
+  // P1-3: inject cross-connection write to thread 6 (at=950) INSIDE the SAME step() right after
+  // threads 1..5 (at=500) establish cutoff=500.0 and BEFORE thread 6 (at=100) triggers early stop,
+  // proving sidecar_hold_fresh does NOT rely on P2 clearing step_dv.
+  let s_dir = sse_tmp("smat-edge-same-step")
+  let s_path = s_dir + "/stillfail.db"
+  let s_db = match sql_db::Db::create(s_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(s_db)
+  for t in 1..<6 {
+    sse_add_thread(s_db, t.to_int64(), "sf" + t.to_string(), "Fresh " + t.to_string())
+    sse_add_entry(s_db, t.to_int64(), 1L, "message", None, "sstepok hit " + t.to_string(), "[]", 500L)
+  }
+  for t in 6..<12 {
+    sse_add_thread(s_db, t.to_int64(), "so" + t.to_string(), "Old " + t.to_string())
+    sse_add_entry(s_db, t.to_int64(), 1L, "message", None, "sstepok old " + t.to_string(), "[]", (94 + t).to_int64())
+  }
+  let s_sc_path = sse_build_sidecar(s_db, s_path)
+  let s_fid = sql_db::file_id_of(s_path)
+  let s_r = match builders_search::open_sidecar_reader(s_sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let s_db2 = match sql_db::Db::attach(s_path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let c3 = builders_core::ShellClient::new()
+  let st3 = builders_search::ReadingStepper::new(
+    s_dir, "/", Some(["message"]), asker, false, builders_search::terms("sstepok"), 4, 0,
+    until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(s_r), expected_main_file_id=s_fid,
+  )
+  // Advance past initial P9 yield first so the entire threads walk runs in a SINGLE step() call.
+  match st3.step(s_db, c3) {
+    builders_search::ReadStepResult::Yielded => ()
+    _ => panic("expected initial P9 yield before same-step threads walk")
+  }
+  let mut injected_p13 = false
+  let stop_same = fn() -> Bool {
+    if injected_p13 {
+      return false
+    }
+    if st3.sidecar_telemetry().0 == "hit" && st3.pages.message_prunable_cutoff() == Some(500.0) {
+      // t1..t5 have all completed and armed cutoff=500.0 inside this step(); inject right before entering t6.
+      injected_p13 = true
+      match s_db2.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(6,2,'message','person','lin@example.com','sstepok crossconn_win','[]',950)",
+        [],
+      ) {
+        Ok(_) => ()
+        Err(e) => panic("cross-conn insert into t6: " + e.message)
+      }
+    }
+    false
+  }
+  match st3.step(s_db, c3, stop_fn=Some(stop_same)) {
+    builders_search::ReadStepResult::Finished => ()
+    builders_search::ReadStepResult::Yielded => panic("same-step test must not yield at P2 before finishing")
+    builders_search::ReadStepResult::Failed(e) => panic("p13 step failed: " + e)
+  }
+  debug_assert(injected_p13, "p13 must inject inside same step() after cutoff formed")
+  let got3 = "[" + st3.result_raw().join(",") + "]"
+  debug_assert(got3.contains("crossconn_win"), "sidecar_hold_fresh must catch same-step cross-conn write to t6\ngot=" + got3)
+  s_db2.close()
+  s_r.close()
+  s_db.close()
+  sse_cleanup(s_dir)
+
+  db2.close()
+  sc_r.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar v4 max_at edge: unindexed demotion clears max_at and scope_pending/deadline" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("smat-edge-p2")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+
+  // P2-1: thread 1 starts indexed with persisted max_at=500, then gets demoted in a later incremental commit.
+  sse_add_thread(db, 1L, "d1", "Demote")
+  sse_add_entry(db, 1L, 1L, "message", None, "demotetok initial", "[]", 500L)
+  // Threads 2..34 newest (400..432), threads 35..44 oldest (100..109) for P2-2 scope_pending + deadline test.
+  for t in 2..<35 {
+    sse_add_thread(db, t.to_int64(), "m" + t.to_string(), "Mid " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "scptok hi " + t.to_string(), "[]", (398 + t).to_int64())
+  }
+  for t in 35..<45 {
+    sse_add_thread(db, t.to_int64(), "l" + t.to_string(), "Low " + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "scptok lo " + t.to_string(), "[]", (65 + t).to_int64())
+  }
+  let sc_path = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(smat_block_max_at(sc_w, 1L, 0L) == Some(500L), "t1 initially has max_at=500")
+  // Single flush updates existing block 0, creates new block 1 (n=64), and hits a bad edit demoting thread 1.
+  sse_add_entry(db, 1L, 2L, "message", None, "demotetok blk0upd", "[]", 505L)
+  sse_add_entry(db, 1L, 64L, "message", None, "demotetok blk1new", "[]", 508L)
+  sse_add_entry(db, 1L, 65L, "edit", None, "demotetok badtarget", "[]", 510L)
+  let b = builders_search::SidecarIndexBuilder::new()
+  match b.step(db, sc_w, 64, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("incremental demotion step failed")
+  }
+  debug_assert(smat_block_max_at(sc_w, 1L, 0L).is_none(), "demoted thread old block 0 must have blocks.max_at IS NULL")
+  debug_assert(smat_block_max_at(sc_w, 1L, 1L).is_none(), "demoted thread new block 1 must have blocks.max_at IS NULL")
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "blocks_xor valid after demotion NULL")
+  sc_w.close()
+
+  // P2-2: seed search_scope_meta ready, then flip dirty + expire deadline at P3 (256 threads) so
+  // ThreadsAfterPage prunes page 2 before threads_expired() AND check_cand_scope_tail catches scope_pending.
+  let p22_dir = sse_tmp("smat-edge-p22")
+  let p22_path = p22_dir + "/stillfail.db"
+  let p22_db = match sql_db::Db::create(p22_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(p22_db)
+  debug_assert(
+    p22_db.exec(
+      "CREATE TABLE search_scope_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, threads_done INTEGER NOT NULL, members_done INTEGER NOT NULL);" +
+      "INSERT INTO search_scope_meta(id, version, threads_done, members_done) VALUES(1, 1, 1, 1);" +
+      "CREATE TABLE search_scope_sessions_dirty (id INTEGER PRIMARY KEY);" +
+      "CREATE TABLE search_scope_members_dirty (id INTEGER PRIMARY KEY);" +
+      "CREATE TABLE search_scope_threads_dirty (id INTEGER PRIMARY KEY);",
+    ).is_ok(),
+    "create ready search_scope_meta",
+  )
+  // Threads 1..256 tie at at=500 so page 1 never prunes (strict `<`); threads 257..260 sit on page 2 (at=100..103 < 500).
+  for t in 1..<257 {
+    sse_add_thread(p22_db, t.to_int64(), "p" + t.to_string(), "P" + t.to_string())
+    sse_add_entry(p22_db, t.to_int64(), 1L, "message", None, "scptok hi " + t.to_string(), "[]", 500L)
+  }
+  for t in 257..<261 {
+    sse_add_thread(p22_db, t.to_int64(), "q" + t.to_string(), "Q" + t.to_string())
+    sse_add_entry(p22_db, t.to_int64(), 1L, "message", None, "scptok lo " + t.to_string(), "[]", (t - 157).to_int64())
+  }
+  let p22_sc_path = sse_build_sidecar(p22_db, p22_path)
+  let p22_fid = sql_db::file_id_of(p22_path)
+  let p22_r = match builders_search::open_sidecar_reader(p22_sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let p22_db2 = match sql_db::Db::attach(p22_path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let now_box : Array[Int64] = [1000L]
+  let st_dl = builders_search::ReadingStepper::new(
+    p22_dir, "/", Some(["message"]), asker, false, builders_search::terms("scptok"), 4, 0,
+    until_ms=Some(2000L), now_ms=fn() -> Int64 { now_box[0] },
+    sidecar_db=Some(p22_r), expected_main_file_id=p22_fid,
+  )
+  let c_dl = builders_core::ShellClient::new()
+  let mut hit_yields = 0
+  let mut expired_set = false
+  let mut finished_dl = false
+  for _ in 0..<200 {
+    match st_dl.step(p22_db, c_dl) {
+      builders_search::ReadStepResult::Finished => {
+        finished_dl = true
+        break
+      }
+      builders_search::ReadStepResult::Yielded => {
+        if st_dl.sidecar_telemetry().0 == "hit" && st_dl.result_raw().length() > 0 {
+          hit_yields = hit_yields + 1
+          if hit_yields == 1 {
+            debug_assert(!st_dl.scope_pending, "scope initially ready before dirtying")
+          }
+          if hit_yields == 8 && !expired_set {
+            // Yield 8 after first output is P3 (end of 256-id page 1 -> ThreadsAfterPage).
+            expired_set = true
+            now_box[0] = 5000L
+            debug_assert(p22_db2.exec("UPDATE search_scope_meta SET threads_done = 0 WHERE id = 1").is_ok(), "dirty scope meta")
+            debug_assert(
+              p22_db2.run(
+                "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(299,1,'message','person','lin@example.com','unrelated new row','[]',50)",
+                [],
+              ).is_ok(),
+              "bump dv across conn",
+            )
+          }
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("deadline test failed: " + e)
+    }
+  }
+  debug_assert(expired_set && finished_dl, "deadline test must inject at P3 and finish")
+  debug_assert(st_dl.cand_pruned_threads == 4, "ThreadsAfterPage must prune 4 tail threads before deadline, got " + st_dl.cand_pruned_threads.to_string())
+  debug_assert(st_dl.scope_pending, "early stop check_cand_scope_tail must catch scope_pending")
+  p22_db2.close()
+  p22_r.close()
+  p22_db.close()
+  sse_cleanup(p22_dir)
+  db.close()
+  sse_cleanup(dir)
+}

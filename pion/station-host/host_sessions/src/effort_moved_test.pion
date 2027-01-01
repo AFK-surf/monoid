@@ -41,7 +41,7 @@ fn ev_ways(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json
     ("a model refused", fn() -> Unit { let _ = switch_unsupported_plan(Some(w), db, owner, "chat", "own", ["own"], MFC_NOW); () }),
     ("tools not reached", fn() -> Unit { let _ = tools_unreachable_switch(Some(w), db, owner, "chat", "own", text_column(row(), "runtime"), MFC_NOW); () }),
     ("its borrowed account full", fn() -> Unit {
-      let launch = PendingFailover::{ row: row(), turn: "t", prompt: "", tried: [], pending: None, thread_id: 0L, trigger_ts: "", unsupported_from: None, on_start: None }
+      let launch = PendingFailover::{ row: row(), turn: "t", prompt: "", tried: [], pending: None, thread_id: 0L, trigger_ts: "", on_start: None }
       let next = borrowed_after_cap(Some(w), db, owner, "chat", launch, MFC_NOW)
       sched_must(text_column(next.row, "profile") == text_column(row(), "profile"), "the turn goes on where the chat is")
     }),

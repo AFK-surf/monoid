@@ -99,7 +99,7 @@ test "R5 P1-01: unified bare instance connect identity, connect_put rejects plug
     local: "bot-1@st_b", kind: "plugin", held: false, channel: "room-1", thread_ts: "",
     thread: "{}", connect: "{\"id\":\"bot-1\",\"origin\":\"st_b\"}", card: "null", text: "hi",
     title: "", edit_ts: "", session: "s1", idempotency_key: "", root_dir: "", files: [], staged: [],
-    asked: AskedPost, before: false, begun: None,
+    asked: AskedPost, before: false, adopt_thread: false, begun: None,
   }
   match rp_base.next(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("messageId", base_codec::json_str("")), ("threadId", base_codec::json_str("srv-t1"))]))]), None))) {
     RemotePosted(Ok(p)) => r5_ck(p.ts == "" && p.thread_id == "srv-t1", "plugin empty messageId accepted with threadId")
@@ -196,7 +196,8 @@ test "R5 P1-06: explicit card_choices prevents bracket sniffing, scopes to card 
     kind: "plugin-card", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "m-txt", author: "plugin:acme.chat:u1", text: "[\"Paris\",\"London\"]",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   let wire_txt = chat_event_of(ev_txt)
@@ -262,7 +263,8 @@ test "R5 P1-08 & P1-09: authorless edit coexisting threads, bidirectional plugin
     kind: "plugin-edit", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room", thread_ts: "room", message_ts: "uniq-m", author: "", text: "updated",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   r5_ck(edit_inbound_in_db(db, now + 1L, edit_ev, "ws_1", "ws_1") == Ok(true), "fallback finds claimed thread 1 even when plain thread 2 exists")
@@ -479,6 +481,8 @@ test "R5 P2-05: end-to-end POST /connects/plugin/verify covers ok:true, ok:false
     ("ok", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"b1\",\"botName\":\"Bot One\",\"team\":\"T1\",\"detail\":\"\"}}", true, "b1"),
     ("bad", "{\"status\":\"done\",\"data\":{\"ok\":false,\"detail\":\"invalid token\"}}", false, ""),
     ("miss", "{\"status\":\"done\",\"data\":{\"botId\":\"b1\"}}", false, ""),
+    ("bad_bot_id", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":42}}", false, ""),
+    ("bad_non_obj", "{\"status\":\"done\",\"data\":\"ok\"}", false, ""),
   ]
   for c in cases {
     let (tag, resp, want_ok, want_bot) = c
@@ -503,6 +507,10 @@ test "R5 P2-05: end-to-end POST /connects/plugin/verify covers ok:true, ok:false
           r5_ck(field(j, "botId") == want_bot, tag + " botId mismatch: " + body_s)
         } else if tag == "miss" {
           r5_ck(field(j, "detail").contains("missing boolean ok"), tag + " expected fail-closed detail: " + body_s)
+        } else if tag == "bad_bot_id" {
+          r5_ck(field(j, "botId") == "" && field(j, "code") == "verify_failed" && field(j, "detail").contains("botId"), tag + " must reject numeric botId: " + body_s)
+        } else if tag == "bad_non_obj" {
+          r5_ck(field(j, "code") == "verify_failed" && field(j, "detail").contains("must be an object"), tag + " must reject non-object verify payload: " + body_s)
         }
       }
       Err(r) => panic(tag + " unexpected refusal: " + r.status.to_string() + " " + r.words)

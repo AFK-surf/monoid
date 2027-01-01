@@ -378,12 +378,11 @@ fn remote_or_local_download_inbound_files(
                     }
                   }
                 } else {
-                  let dl = if surface.starts_with("feishu") {
-                    host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url)
+                  if surface.starts_with("feishu") {
+                    match host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                   } else {
-                    host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url)
+                    match host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                   }
-                  match dl { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                 }
               }
             }

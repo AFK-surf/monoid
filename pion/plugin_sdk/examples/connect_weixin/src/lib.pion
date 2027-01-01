@@ -271,7 +271,15 @@ fn post(ctx : sdk::Ctx, message : proto::Json) -> proto::InvokeResult {
   POST.base_url = base_url
   POST.route_tag = cfg_route_tag(ctx)
   POST.ctx_token = wx_context_of(POLL.state, to_user)
-  POST.chunks = if wx_trim(body_text) != "" || atts.length() == 0 { wx_split_text(body_text) } else { [] }
+  let already_filtered = match proto::jget(message, "markdownFiltered") {
+    Some(proto::Json::Bool(true)) => true
+    _ => false
+  }
+  POST.chunks = if wx_trim(body_text) != "" || atts.length() == 0 {
+    if already_filtered { wx_split_filtered_text(body_text) } else { wx_split_text(body_text) }
+  } else {
+    []
+  }
   POST.chunk_idx = 0
   POST.atts = atts
   POST.att_idx = 0

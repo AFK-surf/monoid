@@ -21,6 +21,12 @@ fn csp_compare(db : sql::Sql, cold : sql::Sql, id : String, n : Int) -> Unit {
   let actual = present::connect_session_page(rows.0, rows.1, rows.2, shown)
   mt_must(rows.2 == n, id + " running " + rows.2.to_string())
   mt_must(expected.own == actual.own && expected.bound == actual.bound && expected.running == actual.running, "connect page matches for " + id)
+  let over = match store::connect_rows_over(db, ["none", "s"], ["nobody", id]) {
+    Some(xs) => xs
+    None => panic("missing rows over the stations")
+  }
+  mt_must(over.length() == rows.0.length(), "the same chats asked of every station for " + id)
+  for i in 0..<over.length() { mt_must(over[i].0 == "s" && base_codec::json_eq(over[i].1, rows.0[i]), "each with its station, in their order") }
 }
 
 let CSP_DROP_ACTIVE : String = "DROP TRIGGER session_connect_active_put; DROP TRIGGER session_connect_active_set; DROP TRIGGER session_connect_active_drop; DROP TABLE session_connect_active_row"
@@ -29,10 +35,21 @@ fn csp_plan(db : sql::Sql) -> Unit {
   if db.verified_tables.contains("session_connect_active_row") {
     let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::CONNECT_LATEST_ROW, [base_codec::json_str("s"), base_codec::json_str("a")])
     mt_must(plan.length() == 2 && sql::col_text(plan[0], 3) == "SEARCH a USING PRIMARY KEY (station=? AND connect_id=?)" && sql::col_text(plan[1], 3).contains("SEARCH s USING INDEX"), "ordered primary key and one session lookup")
+    csp_hosts_plan(db, store::CONNECT_HOSTS_ROW, "PRIMARY KEY (station=? AND connect_id=?)")
     return
   }
   let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::CONNECT_LATEST, [base_codec::json_str("s"), base_codec::json_str("a")])
   mt_must(plan.length() == 1 && sql::col_text(plan[0], 3).contains("SEARCH session USING INDEX session_connect_active"), "one index search without a sort")
+  csp_hosts_plan(db, store::CONNECT_HOSTS, "INDEX session_connect_active (station=? AND <expr>=?)")
+}
+
+/// Which stations run a connect's chats is found by one probe of its order each.
+fn csp_hosts_plan(db : sql::Sql, stmt : String, probe : String) -> Unit {
+  let steps : Array[String] = []
+  for row in mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, [base_codec::json_str("[\"s\"]"), base_codec::json_str("[\"a\"]")]) { steps.push(sql::col_text(row, 3)) }
+  let mut found = false
+  for step in steps { if step.starts_with("SEARCH") && step.ends_with(probe) { found = true } }
+  mt_must(steps.length() == 3 && found, "one probe a station: " + steps.join("; "))
 }
 
 test "connect pages count each running session once and keep the bound session outside the latest dozen" {

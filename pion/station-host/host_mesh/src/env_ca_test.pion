@@ -36,7 +36,11 @@ test "mesh environment CA reaches presence, Hub WebSocket and Hub token fetch" (
     p.hub.cloud_managed = true
     let id = match kind {
       "presence" => { p.tick(1000L, 1700000000L); p.opening }
-      "hub" => { p.hub_tick(1000L, 1700000000L); p.hub.opening }
+      "hub" => {
+        p.hub.token = Some(HubToken::{ token: "cached", expires: 1700001000L, workspaces: ["w1"] })
+        p.hub_tick(1000L, 1700000000L)
+        p.hub.opening
+      }
       _ => { p.hub_challenge("nonce", 1000L, 1700000000L); p.hub.obtaining }
     }
     if ca.is_err() {

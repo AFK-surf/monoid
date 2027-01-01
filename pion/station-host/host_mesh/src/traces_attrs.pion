@@ -231,7 +231,8 @@ fn handover_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)]
         "stillfail.total_ms", "stillfail.wait_owner_ms", "stillfail.schema_ms",
         "stillfail.actors_ms", "stillfail.setup_ms", "stillfail.sessions_ready_ms",
         "stillfail.prewarm_ms", "stillfail.presence_init_ms", "stillfail.cloud_store_ms",
-        "stillfail.hub_init_ms",
+        "stillfail.hub_init_ms", "stillfail.ways_ms", "stillfail.hub_change_ms",
+        "stillfail.inbox_db_ms",
       ].contains(k) => Some(IntAttr(n.to_int64()))
       _ => None
     }

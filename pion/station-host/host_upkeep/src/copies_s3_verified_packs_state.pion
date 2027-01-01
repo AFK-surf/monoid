@@ -391,6 +391,32 @@ fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit
   }
 }
 
+fn LiveVerifiedPacks::remove_many(self : LiveVerifiedPacks, locators : Array[String]) -> Unit {
+  let mut removed = false
+  let mut hit_bound = false
+  for locator in locators {
+    if let Some(vp) = self.packs.get(locator) {
+      let _ = self.packs.remove(locator)
+      removed = true
+      self.total_entries -= vp.entries.length()
+      if vp.expires_at_mono_ms == self.earliest_expires_at_mono_ms ||
+      (vp.expires_at_wall_ms > 0L && vp.expires_at_wall_ms == self.earliest_expires_at_wall_ms) {
+        hit_bound = true
+      }
+    }
+  }
+  if !removed { return }
+  self.disk_dirty = true
+  if self.packs.length() == 0 {
+    self.total_entries = 0
+    self.earliest_expires_at_mono_ms = 0L
+    self.earliest_expires_at_wall_ms = 0L
+    return
+  }
+  if self.total_entries < 0 { self.total_entries = 0 }
+  if hit_bound { self.recompute_bounds() }
+}
+
 fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
   if self.sweep_seq != sweep_seq {
     // Immutable content-addressed pack dirs stay valid across Catalog::sweep; only step cache clears.

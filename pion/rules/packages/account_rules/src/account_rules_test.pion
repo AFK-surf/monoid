@@ -270,6 +270,8 @@ test "fb293_pr3: profile_is_billed_per_use and local_switch_candidates enforce b
   // whole-account unavailable limitHitAt is exhausted; single-group Agy limitScope only exhausts that group.
   let q_hit_all = ar_parse("{\"state\":\"unavailable\",\"limitHitAt\":9500,\"windows\":[]}")
   account_rules_must(quota_exhausted(q_hit_all, "claude-sonnet-4-6", 10000.0), "whole-account limitHitAt+unavailable is exhausted")
+  let q_hit_limited = ar_parse("{\"state\":\"limited\",\"limitHitAt\":9500,\"windows\":[]}")
+  account_rules_must(quota_exhausted(q_hit_limited, "claude-sonnet-4-6", 10000.0), "whole-account limitHitAt+limited is exhausted")
   let q_hit_gemini = ar_parse("{\"state\":\"ok\",\"limitHitAt\":9500,\"limitScope\":\"gemini\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":25,\"resetsAt\":50000}]}")
   account_rules_must(quota_exhausted(q_hit_gemini, "gemini-2.5-pro", 10000.0), "Agy gemini limitScope exhausts gemini model")
   account_rules_must(!quota_exhausted(q_hit_gemini, "claude-sonnet-4-6", 10000.0), "Agy gemini limitScope keeps 3p model available")

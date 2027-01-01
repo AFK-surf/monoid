@@ -365,3 +365,22 @@ test("handoffTarget classifies each app link path and query, falling back to lin
   assert.equal(handoffTarget("/o/ws1"), "link");
   assert.equal(handoffTarget("/o/ws1/st1/%E0%A4%A"), "chat");
 });
+
+test("a workspace's AI colleague's onboarding stays in the browser it is opened in, whatever that browser chose for links", () => {
+  for (const pathname of ["/onboarding", "/w/ws1/onboarding", "/w/ws1/onboarding/"]) {
+    const plan = planLinkHandoff({
+      href: `https://app.monoid.build${pathname}`,
+      hostname: "app.monoid.build",
+      pathname,
+      search: "",
+      hash: "",
+      beta: false,
+      initial: true,
+      webdriver: false,
+      userAgent: DESKTOP_UA,
+      linkOpens: "app",
+    });
+    assert.deepEqual(plan, { appLink: `https://app.monoid.build${pathname}`, replaceUrl: null, saveStay: null, desktopUrl: null, offerUrl: null });
+  }
+  assert.equal(isAppLinkPath("/w/ws1/s/st1/chats/onboarding"), true);
+});

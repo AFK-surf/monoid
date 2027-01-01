@@ -145,7 +145,7 @@ test "plugin hooks: every place this station makes a chat tells chat.created onc
     ("connects_door.pion", "station_store::insert_session_in(", "chat_made(owner,key,now_ms)"),
     ("comma_live.pion", "began = true", "chat_made(owner, key, now)"),
     ("group_live.pion", "handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data)))", "chat_made(owner, k,"),
-    ("remote_connects.pion", "handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local)", "for k in made { chat_made(owner, k, now) }"),
+    ("remote_connects.pion", "handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local, ambient_triage=true, ambient_out=ambient_out, ambient_skip_out=ambient_skip_out, delivered_out=delivered_out)", "for k in made { chat_made(owner, k, now) }"),
     ("connect_peer_forward.pion", "handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data)))", "chat_made(owner, k,"),
     ("cmft_dispatch.pion", "made_tid = Some(cmft_session_made(", "chat_made(owner, key, now)"),
   ] {
@@ -378,4 +378,17 @@ test "status processes: no process-global mid-turn wait or data_slot registry ke
     }
   }
   debug_assert(found.length() == 0, "global or data_slot registry key found: " + found.join(", "))
+}
+
+// Built-in Feishu startup toggle must be latched before spawning `plugin_connects` so
+// `serve_plugin_connects` never races startup toggle resolution or falls back to env re-read.
+test "builtin feishu: startup toggle latched before plugin_connects thread spawns" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let text = match guard_read_text(w, root + "/pion/station-host/host_sessions/src/actor.pion") {
+    Ok(s) => s
+    Err(_) => panic("read actor.pion")
+  }
+  let latch_at = text.index_of("latch_feishu_plugin_startup(")
+  let spawn_at = text.index_of("serve_plugin_connects(")
+  debug_assert(latch_at >= 0 && spawn_at >= 0 && latch_at < spawn_at, "latch_feishu_plugin_startup must precede serve_plugin_connects")
 }

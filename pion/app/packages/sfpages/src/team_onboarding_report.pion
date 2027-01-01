@@ -1,0 +1,386 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Where the AI colleague reports, as its onboarding's second step has it (team_onboarding.pion): a public channel made for
+// it, or a public one there is. The new one's name and who is let into it are filled in as the Hub suggests them
+// (`connect.hubAdmin` `suggestOnboarding`: a name no channel has, and who talks most in the channels picked), each till the
+// person has a hand in it. It is asked for with `joinChannels`; what could not be done of it comes in that call's answer,
+// not as a failure, and is said where it is put right.
+
+/// Someone of the Slack workspace who may be let into the channel made for it.
+#derive(Eq)
+struct TobMember {
+  id : String
+  name : String
+  /// What it is called in Slack by an @, "" where that is its name.
+  handle : String
+}
+
+/// Why nothing was begun in the channel asked for.
+#derive(Eq)
+enum TobFault {
+  Unfaulted
+  /// One of this name is there, and it is none the colleague may write in.
+  Taken(String)
+  /// Slack has no channel of such a name.
+  Unfit
+  /// The Slack workspace lets no app make channels: one there is has to do.
+  Barred
+  /// The one picked is private, or another company is in it too.
+  Closed
+}
+
+struct TobReport {
+  // (one made for it; else one there is, `there` its id, "" none picked)
+  made : signals::Signal[Bool]
+  there : signals::Signal[String]
+  // (the public one its connector reported in before: its id and its name, "" none)
+  had : signals::Signal[(String, String)]
+  // (the new one's name, and whether it is the person's or was asked for: then no suggestion takes its place)
+  name_field : ui::Field
+  named : signals::Ref[Bool]
+  suggested : signals::Signal[String]
+  // (who is let into the new one beside the person, by their ids, and whether the person picked of them)
+  invited : signals::Signal[Array[String]]
+  chosen : signals::Ref[Bool]
+  members : signals::Signal[Array[TobMember]]
+  reading : signals::Signal[Bool]
+  // (how often it was asked what fits: who fits the channels picked before is nobody for those picked now)
+  asked : signals::Ref[Int]
+  // (whether Slack said who the person is; where not, which of the members: none not asked, "" asked)
+  known : signals::Ref[Bool]
+  me : signals::Signal[Option[String]]
+  // (when the work its connector had before was begun, 0 where it had none; none while that is not read)
+  before : signals::Ref[Option[Int64]]
+  fault : signals::Signal[TobFault]
+}
+
+/// What was asked of the Hub and is not answered yet let go of, and what was about to be asked.
+fn TobReport::let_go(self : TobReport) -> Unit {
+  self.asked.v += 1
+  self.reading.set(false)
+}
+
+/// Begun over: nothing suggested, picked or written.
+fn TobReport::renew(self : TobReport) -> Unit {
+  self.named.v = false
+  self.chosen.v = false
+  self.known.v = true
+  self.before.v = Option::None
+  self.made.set(true)
+  self.there.set("")
+  self.had.set(("", ""))
+  self.name_field.set("")
+  self.suggested.set("")
+  self.invited.set([])
+  self.members.set([])
+  self.me.set(Option::None)
+  self.fault.set(TobFault::Unfaulted)
+}
+
+/// The most letters a channel's name has in Slack.
+let tob_channel_most : Int = 80
+
+/// The most the Hub lets in at once.
+let tob_invited_most : Int = 12
+
+/// Whether `c`, no capital letter, has no place in a Slack channel's name: a space or a mark, ASCII's or CJK's own.
+fn tob_is_mark(c : Int) -> Bool {
+  if c < 170 {
+    !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95)
+  } else if c >= 0xff00 && c <= 0xff65 {
+    !((c >= 0xff10 && c <= 0xff19) || (c >= 0xff21 && c <= 0xff3a) || (c >= 0xff41 && c <= 0xff5a))
+  } else {
+    c == 183 || c == 0x30fb || (c >= 0x2000 && c <= 0x206f) || (c >= 0x3000 && c <= 0x303f && !(c >= 0x3005 && c <= 0x3007))
+  }
+}
+
+/// `typed` as Slack has a channel's name: in small letters, a `-` for whatever stands between them that it does not take; ""
+/// where nothing is left of it.
+fn tob_channel_name(typed : String) -> String {
+  let low = utf16::to_lower(typed)
+  let out = StringBuilder()
+  let mut begun = false
+  let mut apart = false
+  let mut at = 0
+  while at < low.length() {
+    let (ch, next) = utf16::cursor_step(low, at)
+    at = next
+    if tob_is_mark(ch.to_int()) {
+      apart = begun
+    } else {
+      if apart { out.write_char('-') }
+      apart = false
+      begun = true
+      out.write_char(ch)
+    }
+  }
+  utf16::trim(utf16::slice(utf16::trim(out.to_string(), chars="-_"), 0, tob_channel_most), chars="-_")
+}
+
+/// The new channel's name: as it is written, else as it was suggested, else the colleague's own.
+fn TobPage::report_name(self : TobPage) -> String {
+  let report = self.st.report
+  for said in [report.name_field.text(), report.suggested.get(), self.name()] {
+    let name = tob_channel_name(said)
+    if name != "" { return name }
+  }
+  "ai-colleague"
+}
+
+/// The public channels there are to report in, by id and name: the one it reported in before, and those read of Slack.
+fn TobPage::report_choices(self : TobPage) -> Array[(String, String)] {
+  let had = self.st.report.had.get()
+  let out : Array[(String, String)] = if had.0 == "" { [] } else { [(had.0, "#" + had.1)] }
+  for ch in self.st.channels.get() {
+    if ch.id != had.0 { out.push((ch.id, "#" + ch.name)) }
+  }
+  out
+}
+
+/// Where it is to report as a card says it, "#name"; "" while no channel is picked.
+fn TobPage::report_channel(self : TobPage) -> String {
+  let report = self.st.report
+  if report.made.get() { return "#" + self.report_name() }
+  let there = report.there.get()
+  for choice in self.report_choices() {
+    if choice.0 == there { return choice.1 }
+  }
+  ""
+}
+
+/// Who is let into the new channel beside the person, as they are named.
+fn TobPage::invitees(self : TobPage) -> Array[TobMember] {
+  let report = self.st.report
+  let members = report.members.get()
+  collections::arr_filter_map(report.invited.get(), fn(id) {
+    for one in members {
+      if one.id == id { return Some(one) }
+    }
+    None
+  })
+}
+
+/// Who may be let into it yet: neither in it nor the person.
+fn TobPage::others(self : TobPage) -> Array[TobMember] {
+  let report = self.st.report
+  let (invited, me) = (report.invited.get(), report.me.get().unwrap_or(""))
+  collections::arr_filter(report.members.get(), fn(one) { one.id != me && !invited.contains(one.id) })
+}
+
+/// Whether who may be let in could not be read (Slack refused, or said to wait).
+fn TobPage::members_unread(self : TobPage) -> Bool {
+  let st = self.st
+  st.channels_connect_id.get() != "" && !st.report.reading.get() && st.report.members.get().length() == 0
+}
+
+/// Whether a channel is made for it (`made`), or it reports in one there is.
+fn TobPage::reports_anew(self : TobPage, made : Bool) -> Unit {
+  let report = self.st.report
+  signals::batch(fn() {
+    report.made.set(made)
+    report.fault.set(TobFault::Unfaulted)
+  })
+}
+
+/// It reports in the channel `id`, which is there.
+fn TobPage::reports_in(self : TobPage, id : String) -> Unit {
+  let report = self.st.report
+  signals::batch(fn() {
+    report.there.set(id)
+    report.fault.set(TobFault::Unfaulted)
+  })
+}
+
+/// The new channel's name written by the person.
+fn TobPage::report_named(self : TobPage) -> Unit {
+  let report = self.st.report
+  report.named.v = true
+  report.fault.set(TobFault::Unfaulted)
+}
+
+/// `id` let into the new channel, or no more where it was.
+fn TobPage::lets_in(self : TobPage, id : String) -> Unit {
+  let report = self.st.report
+  let now = report.invited.untracked()
+  report.chosen.v = true
+  if now.contains(id) {
+    report.invited.set(collections::arr_filter(now, fn(x) { x != id }))
+  } else if now.length() < tob_invited_most {
+    report.invited.set(collections::arr_concat(now, [id]))
+  }
+}
+
+/// The person is the member `id`, as they say it themselves.
+fn TobPage::is_me(self : TobPage, id : String) -> Unit {
+  let (st, report) = (self.st, self.st.report)
+  signals::batch(fn() {
+    report.me.set(Some(id))
+    report.invited.set(collections::arr_filter(report.invited.untracked(), fn(x) { x != id }))
+    st.join_error.set("")
+  })
+}
+
+/// How long the channels picked stay as they are before it is asked who is in them.
+let tob_suggest_ms : Double = 800.0
+
+/// What the second step follows of the channel it reports in, while the page stands in `v`: what its connector had before,
+/// and what the Hub suggests, at once and a moment after the channels picked last changed.
+fn TobPage::follows_report(self : TobPage, v : view::View) -> Unit {
+  let (st, report) = (self.st, self.st.report)
+  // (its connector, once it runs as the colleague does)
+  let settled = fn() -> String { if self.step.get() == 2 { st.channels_connect_id.get() } else { "" } }
+  v.reacts(fn() -> Option[Option[core_bus::TypedConnectOnboarding]] {
+    let id = settled()
+    if id == "" { return None }
+    match sfbase::connect_view_of(settings::connect_read(self.core, self.here(), "hub", id).value) {
+      Some(it) => Some(it.onboarding)
+      None => None
+    }
+  }, fn(read) {
+    guard read is Some(work) && report.before.v is None else { return }
+    report.before.v = Some(match work { Some(o) => o.triggered_at; None => 0L })
+    guard work is Some(o) && o.mode == "public_channel" && o.report_channel_id != "" else { return }
+    // (it has one already: the Hub takes it for anyone's, and would suggest another beside it)
+    signals::batch(fn() {
+      report.had.set((o.report_channel_id, o.report_channel_name))
+      if !report.named.v && report.there.untracked() == "" {
+        report.there.set(o.report_channel_id)
+        report.made.set(false)
+      }
+    })
+  })
+  v.reacts(fn() { let id = settled(); (id, if id == "" { [] } else { st.selected_ids.get() }) }, fn(now) {
+    let (id, picked) = now
+    if id == "" { return }
+    if !report.named.v && signals::untracked(fn() { report.name_field.text() }) == "" {
+      report.name_field.set(tob_channel_name(signals::untracked(fn() { self.name() })))
+    }
+    let read = report.members.untracked().length() > 0
+    if read && report.named.v && report.chosen.v { return }
+    if picked.length() == 0 && !read { return self.suggest(id, picked) }
+    report.asked.v += 1
+    let turn = report.asked.v
+    ui::after(v, tob_suggest_ms, fn() { if report.asked.v == turn { self.suggest(id, picked) } }, later=true) |> ignore
+  })
+}
+
+/// What fits asked of the Hub, for the channels `picked`: nothing it says takes the place of what the person wrote or picked,
+/// and what it could not read leaves what was there.
+fn TobPage::suggest(self : TobPage, connect : String, picked : Array[String]) -> Unit {
+  let (st, report) = (self.st, self.st.report)
+  report.asked.v += 1
+  report.reading.set(true)
+  let (seq, turn) = (st.req_seq.v, report.asked.v)
+  (self.core.call)("connect.hubAdmin", hub_params(self.w.id, connect, [
+    ("kind", settings::str("slack")),
+    ("action", settings::str("suggestOnboarding")),
+    ("params", settings::obj([
+      ("botName", settings::str(signals::untracked(fn() { self.name() }))),
+      ("channelIds", codec::Json::Array(collections::arr_map(picked, fn(x) { settings::str(x) }))),
+    ])),
+  ]), fn(r) {
+    if st.req_seq.v != seq { return }
+    signals::batch(fn() {
+      if report.asked.v == turn { report.reading.set(false) }
+      guard r is Ok(value) else { return }
+      let said = Some(value)
+      let name = settings::text(said, "suggestedChannelName")
+      if name != "" {
+        report.suggested.set(name)
+        if !report.named.v { report.name_field.set(name) }
+      }
+      let members = collections::arr_filter_map(settings::items(said, "members"), fn(row) {
+        let (id, handle) = (settings::text(Some(row), "id"), settings::text(Some(row), "name"))
+        let shown = settings::text(Some(row), "displayName")
+        let name = if shown == "" { handle } else { shown }
+        if id == "" || name == "" { None } else { Some(TobMember::{ id, name, handle: if handle == name { "" } else { handle } }) }
+      })
+      if members.length() == 0 { return }
+      report.members.set(members)
+      report.known.v = settings::text(said, "installerUserId") != ""
+      if report.asked.v == turn && !report.chosen.v {
+        report.invited.set(collections::arr_filter(settings::strings(said, "suggestedInviteUserIds"), fn(id) { collections::arr_any(members, fn(one) { one.id == id }) }))
+      }
+    })
+  })
+}
+
+/// Who may be let in read again, where they could not be before.
+fn TobPage::reads_members(self : TobPage) -> Unit {
+  let st = self.st
+  if !st.report.reading.untracked() { self.suggest(st.channels_connect_id.untracked(), st.selected_ids.untracked()) }
+}
+
+/// It is asked for as it stands: what is suggested from here on would make another channel of it.
+fn TobPage::report_settled(self : TobPage) -> Unit {
+  let report = self.st.report
+  report.named.v = true
+  report.chosen.v = true
+  report.fault.set(TobFault::Unfaulted)
+  if report.made.untracked() { report.name_field.set(signals::untracked(fn() { self.report_name() })) }
+}
+
+/// Where it is to report, as the Hub is told of it (`joinChannels`' `reportChannel`). Who is in one there is, is for its own
+/// people to say.
+fn TobPage::report_asked(self : TobPage) -> codec::Json {
+  let report = self.st.report
+  if report.made.get() {
+    let people = collections::arr_map(self.invitees(), fn(one) { settings::str(one.id) })
+    settings::obj([("mode", settings::str("create")), ("name", settings::str(self.report_name())), ("inviteUserIds", codec::Json::Array(people))])
+  } else {
+    settings::obj([("mode", settings::str("existing")), ("channelId", settings::str(report.there.get())), ("inviteUserIds", codec::Json::Array([]))])
+  }
+}
+
+/// Whether the connector `connect` was put to work and that was delivered before this page was of it, and nothing since.
+fn TobPage::did_before(self : TobPage, connect : String) -> Bool {
+  let said = signals::untracked(fn() { settings::connect_read(self.core, self.here(), "hub", connect).value })
+  guard sfbase::connect_view_of(said) is Some(v) && v.onboarding is Some(work) else { return false }
+  work.status == "delivered" && self.st.report.before.v == Some(work.triggered_at)
+}
+
+/// The new channel's name is to be another (`why`): the keyboard is in it at once, but for one drawn on the screen, which
+/// would cover why.
+fn TobPage::renames(self : TobPage, why : TobFault) -> Unit {
+  let report = self.st.report
+  report.fault.set(why)
+  if sf::touch_input() { return }
+  // (once all of the answer is done: till then the step takes no press, nor its field the keyboard)
+  signals::after_flush(fn() { report.name_field.focus() })
+}
+
+/// The Hub's answer to being set to work that says it was not (`said`): what is to be put right of the channel it reports in,
+/// where that is why.
+fn TobPage::report_refused(self : TobPage, said : Option[codec::Json]) -> Unit {
+  let report = self.st.report
+  match settings::text(said, "reason") {
+    "channel_name_taken" => self.renames(TobFault::Taken(settings::first_text(said, ["channelName"], signals::untracked(fn() { self.report_name() }))))
+    "channel_name_invalid" | "invalid_channel_name" => self.renames(TobFault::Unfit)
+    "channel_create_restricted" => signals::batch(fn() {
+      report.made.set(false)
+      report.fault.set(TobFault::Barred)
+    })
+    "report_channel_not_public" | "channel_not_public" => report.fault.set(TobFault::Closed)
+    _ => self.st.join_error.set(sf::t("web-main.onboarding.stationFailed"))
+  }
+}
+
+/// What a fault says, and what to do next; "" none.
+fn tob_fault_text(fault : TobFault) -> String {
+  match fault {
+    Unfaulted => ""
+    Taken(name) => sf::t("web-main.onboarding.report.taken", args=[("name", "#" + name)])
+    Unfit => sf::t("web-main.onboarding.report.unfit")
+    Barred => sf::t("web-main.onboarding.report.barred")
+    Closed => sf::t("web-main.onboarding.report.closed")
+  }
+}

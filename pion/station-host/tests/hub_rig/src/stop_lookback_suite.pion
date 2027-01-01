@@ -5,8 +5,8 @@ import "station_store"
 import "station_sys"
 
 // A machine that goes down ends the agents and the station in any order (host_sessions stop_lookback.pion): a turn that
-// failed just before the stop goes on in the next process with those under way at it, a few at a time and each said, but
-// none that crashed.
+// failed just before the stop goes on in the next process with those under way at it, a few at a time, each told where it
+// was said to have failed, but none that crashed.
 enum StopLookbackCase {
   Stop
   // After an update nothing is looked back at, and what was under way goes on at once, unsaid.
@@ -159,12 +159,13 @@ fn stop_lookback_case(w : World, s : Scope, case : StopLookbackCase) -> Unit {
   let keys : Array[String] = []
   for t in went { keys.push(t.key) }
   rig_assert(keys.contains(gone.key) == gone_on, "the one the stop ended goes on after a stop alone, where nobody stopped it")
-  let said = want > 0 && !updated
   for l in left {
     rig_assert(keys.contains(l.1.key) == (want > 0), "one under way")
-    rig_assert(notices(l.0, "resumedRestart") == (if said { 1L } else { 0L }), "said after a stop alone")
+    rig_assert(notices(l.0, "resumedRestart") == 0L, "its chat, which heard of no failure, is told nothing")
   }
-  rig_assert(notices(gone_tid, "resumedRestart") == (if gone_on { 1L } else { 0L }), "its chat reads that it goes on")
+  // (an end owed to this process was told in no chat before it goes on)
+  let heard = gone_on && !(case is OwedEnd)
+  rig_assert(notices(gone_tid, "resumedRestart") == (if heard { 1L } else { 0L }), "its chat reads that it goes on where it was told of a failure")
   if !gone_on { rig_assert(notices(gone_tid, "exited") == 1L && entries(gone_tid, "kind='edit'") == 0L, "what it was told of its failure stands") }
   rig_assert(notices(killed_tid, "resumedRestart") == 0L && notices(killed_tid, "exited") == 1L, "the crash is told as one")
   next.close()

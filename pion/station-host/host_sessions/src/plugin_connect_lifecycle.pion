@@ -469,7 +469,9 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
         if !newer_alive {
           cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id)
           if p.remove_spool {
-            plugin_inbound_spool_remove(p.data, p.ws, plugin_connect_id(p.plugin_id, p.instance_id))
+            if let Err(e) = plugin_inbound_spool_remove(p.data, p.ws, plugin_connect_id(p.plugin_id, p.instance_id)) {
+              host_runtime::log_out("plugins: " + e + "\n")
+            }
           } else {
             host_runtime::log_out("plugins: keeping inbound spool for yielded instance " + p.instance_id + "\n")
           }
@@ -584,7 +586,9 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
   if !newer_alive {
     cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id)
     if plan.remove_spool {
-      plugin_inbound_spool_remove(plan.data, plan.ws, plugin_connect_id(plan.plugin_id, plan.instance_id))
+      if let Err(e) = plugin_inbound_spool_remove(plan.data, plan.ws, plugin_connect_id(plan.plugin_id, plan.instance_id)) {
+        io_eprintln(w, "plugins: " + e)
+      }
     } else {
       io_eprintln(w, "plugins: keeping inbound spool for yielded instance " + plan.instance_id)
     }
@@ -743,12 +747,15 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
   }
   let tg_runs = BUILTIN_TG_REGISTRY.collect_all()
   let wx_runs = collect_all_builtin_wx_runs()
+  let fs_runs = collect_all_builtin_fs_runs()
   let left_p = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
   drained_within(w, all, budget_ms=left_p)
   let left_tg = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
   let _ = BUILTIN_TG_REGISTRY.drained_in(tg_runs, left_tg)
   let left_wx = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
   let _ = drained_builtin_wx_in(wx_runs, left_wx)
+  let left_fs = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+  let _ = drained_builtin_fs_in(fs_runs, left_fs)
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }

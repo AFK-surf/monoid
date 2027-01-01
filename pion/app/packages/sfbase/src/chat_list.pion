@@ -342,13 +342,15 @@ pub fn answer_sets_going(a : Agent) -> Bool {
 }
 
 ///|
-/// The agents of `agents` whose card is answered by what is on its way from here before the core has it (`still`): at
-/// work from the frame it is sent, as the core says them once it has it, so the agent's line comes in with the answer,
+/// The agents of `agents` that what is on its way from here sets at work before the core has it (`still`): at work from
+/// the frame it is sent, as the core says them once it has it, so the agent's line comes in with the answer,
 /// the card folding and the answer coming on one way of the list, not a moment after it (the user, 2026-11-09:
 /// 「点选项时「处理中」立刻出来」). Of what the core has it alone says whom it sets at work, its outbox's too.
-/// `asks`: the agent whose latest card the message `ts` is, "" none (one asked again since waits for that one's answer);
-/// `last`: the agent whose card, answered, is the chat's last word, "" none: words sent under it answer it as a pick does.
-pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (String) -> String, last : () -> String) -> Array[Agent] {
+/// `said`: the message `ts`, which a quote answers where it is its agent's newest card (one asked again since waits for
+/// that one's answer); `newest`: newest_said of the chat. Where the newest of all is a card, what is sent once it is
+/// there sets its agent at work whether it answers the card or not (a request is answered on its card alone), as the
+/// core has it; a card come since is the agent's next word.
+pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], said : (String) -> Option[ChatSaid], newest : ((ChatSaid) -> Bool) -> Option[ChatSaid]) -> Array[Agent] {
   let out : Array[Agent] = []
   let take = fn(by : String) {
     if by == "" || collections::arr_iter(out).any(fn(a) { a.key == by }) {
@@ -365,32 +367,49 @@ pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (Stri
     }
     for q in l.row.quotes {
       let ts = q.ts.unwrap_or("")
-      if q.role.unwrap_or("") == "agent" && ts != "" {
-        take(asks(ts))
+      guard q.role.unwrap_or("") == "agent" && ts != "" && said(ts) is Some(m) && m.has_card else { continue }
+      if newest(fn(s) { s.has_card && s.by_agent == m.by_agent }) is Some(s) && s.seq <= m.seq {
+        take(m.by_agent)
       }
     }
-    take(last())
+    if newest(fn(_) { true }) is Some(s) && s.has_card && s.seq <= l.newest {
+      take(s.by_agent)
+    }
   }
   out
 }
 
 ///|
+/// The newest by its number of a chat's `n` messages (`at`: the one shown at a place) that `fits`, system lines aside.
+/// Not always the last shown: a request that waits is shown under the words its agent said after it (the core's
+/// place_approval_cards_after_reply). Only a card is ever shown out of its turn, so it is looked for from the last
+/// shown back to words no newer than it, before which all is older.
+pub fn newest_said(n : Int, at : (Int) -> Option[ChatSaid], fits : (ChatSaid) -> Bool) -> Option[ChatSaid] {
+  let mut newest : Option[ChatSaid] = Option::None
+  let mut i = n - 1
+  while i >= 0 {
+    if at(i) is Some(s) && !s.system {
+      if !(newest is Some(b) && b.seq >= s.seq) && fits(s) {
+        newest = Some(s)
+      }
+      if !s.has_card && newest is Some(b) && b.seq >= s.seq {
+        return newest
+      }
+    }
+    i = i - 1
+  }
+  newest
+}
+
+///|
 /// answered_by of view `v`'s messages.
 pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
-  let card = fn(fits : (Message) -> Bool) -> Option[Message] {
-    collections::arr_rev_iter(v.messages).find_first(fn(m) { m.card is Some(_) && fits(m) })
-  }
   answered_by(v.agents, still, fn(ts) {
-    match card(fn(m) { m.ts == ts }) {
-      Some(m) => if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) { m.by.agent.unwrap_or("") } else { "" }
-      _ => ""
+    match collections::arr_rev_iter(v.messages).find_first(fn(m) { m.ts == ts }) {
+      Some(m) => Some(chat_said_of_message(m))
+      _ => Option::None
     }
-  }, fn() {
-    match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
-      Some(m) => if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false)) { m.by.agent.unwrap_or("") } else { "" }
-      _ => ""
-    }
-  })
+  }, fn(fits) { newest_said(v.messages.length(), fn(i) { Some(chat_said_of_message(v.messages[i])) }, fits) })
 }
 
 ///|
@@ -434,8 +453,8 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   }
   guard at >= 0 else { return (v, list) }
   let m = v.messages[at]
-  // (answered already, or a person's words after it in the chat: the core's word stands)
-  guard m.decision is Some(d) && !d.resolved else { return (v, list) }
+  // (answered already, or by no words, or a person's words after it in the chat: the core's word stands)
+  guard card_takes_words(m) else { return (v, list) }
   // (there as they were sent: a card come since, their agent's answer to them, is not what they answer; the frame the
   // core has them, its view read before their row is taken over, would have said that one answered for a frame)
   guard collections::arr_iter(sending).any(fn(l) { m.seq <= l.newest }) else { return (v, list) }

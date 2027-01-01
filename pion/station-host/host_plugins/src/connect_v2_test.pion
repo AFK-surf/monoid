@@ -561,6 +561,73 @@ test "connect v2 (4): url_path secret substitutes cleanly, forbids redirects, re
   ck(blocked == 1 && filtered[0] is proto::AsyncResult::Failed(5L, "secret_echo_blocked", _), "MediaStaged echo blocked")
 }
 
+// 4b. json_body secret security: JSON-escaped substitution, no empty header, redirect_forbidden, echo blocking (raw + escaped).
+test "connect v2 (4b): json_body secret injects escaped JSON, forbids redirects, blocks raw and escaped echoes" (w : World) {
+  station_sys::set_world(w)
+  let raw_m = "{\"schema\":1,\"id\":\"" + CV2_ID + "\",\"version\":\"0.1.0\",\"name\":\"JB Test\",\"summary\":\"Test\"," +
+  "\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"connect\":{\"kind\":\"feishu\",\"identityMode\":\"claimed\",\"label\":\"JB\",\"transports\":[\"ws\"],\"capabilities\":[\"attachments_in\",\"attachments_out\"]}}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]},\"identityClaim\":true,\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}}]}," +
+  "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
+  let m = cv2_parse_manifest(raw_m)
+  let secret_val = "s3cr\"et\\tok123"
+  let mut seen_body = ""
+  let net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      for h in ask.headers {
+        ck(h.name != "", "no empty header injected")
+      }
+      seen_body = match ask.body { Some(b) => b.to_string(); None => "" }
+      Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () }))
+    },
+  }
+  let req = proto::ConnectHttpReq::{
+    method: "POST",
+    url: "https://api.example.com/auth/token",
+    headers: [proto::Header::{ name: "content-type", value: "application/json" }],
+    body: "{\"app_id\":\"cli_1\",\"app_secret\":\"{{MONOID_SECRET}}\"}",
+    secret_ref: "app_secret",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  let given : Array[String] = []
+  let r = connect_http_fetch(m, 10L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, net, given, 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None)
+  ck(r is proto::AsyncResult::HttpResponse(10L, 200, _, "{}"), "json_body ok")
+  ck(seen_body == "{\"app_id\":\"cli_1\",\"app_secret\":\"s3cr\\\"et\\\\tok123\"}", "json_body escaped: " + seen_body)
+  ck(given.contains(secret_val), "raw secret recorded in given")
+  ck(given.contains("s3cr\\\"et\\\\tok123"), "escaped secret recorded in given")
+  // Both raw and JSON-escaped echo blocked
+  let echo_raw = proto::AsyncResult::HttpResponse(11L, 200, [], "{\"echo\":\"" + secret_val + "\"}")
+  let echo_esc = proto::AsyncResult::HttpResponse(12L, 200, [], "{\"echo\":\"s3cr\\\"et\\\\tok123\"}")
+  let (filtered, blocked) = proto::withhold_secret_echoes(given, [echo_raw, echo_esc])
+  ck(blocked == 2 && filtered[0] is proto::AsyncResult::Failed(11L, "secret_echo_blocked", _) && filtered[1] is proto::AsyncResult::Failed(12L, "secret_echo_blocked", _), "both raw and escaped echoes blocked")
+  // Redirect forbidden for json_body secret
+  let redir_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 302 Found\r\nlocation: https://api.example.com/other\r\ncontent-length: 0\r\n\r\n"], fn() { () })) },
+  }
+  match connect_http_fetch(m, 13L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, redir_net, [], 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None) {
+    proto::AsyncResult::Failed(13L, "redirect_forbidden", _) => ()
+    _ => panic("expected redirect_forbidden for json_body")
+  }
+  // prepare_connect_http_ask also injects json_body and marks redirect forbidden
+  let given2 : Array[String] = []
+  let ask = match prepare_connect_http_ask(m, 0, 14L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, net, given2, 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None) {
+    Ok(a) => a
+    Err(pe) => panic("prepare_connect_http_ask failed: " + pe.code + ": " + pe.message)
+  }
+  ck(ask.is_url_path_secret, "prepare_connect_http_ask forbids redirects for json_body")
+  ck(given2.contains("s3cr\\\"et\\\\tok123"), "prepare_connect_http_ask records escaped form")
+  let ab = match ask.body { Some(b) => b.to_bytes().to_string(); None => "" }
+  ck(ab == "{\"app_id\":\"cli_1\",\"app_secret\":\"s3cr\\\"et\\\\tok123\"}", "prepare_connect_http_ask body escaped")
+}
+
 // 5. Zero-copy media: bodyFile (file & multipart) upload and stage_media streaming download + abort + non-2xx.
 test "connect v2 (5): zero-copy bodyFile upload and stage_media streaming download" (w : World) {
   station_sys::set_world(w)
@@ -774,8 +841,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
 //    single-trap generation bump + restart, and async_transport try_send backpressure.
 test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and async queue cap" (w : World) {
   station_sys::set_world(w)
-  // (a) api_supports_of("connect") advertises both v1alpha1 and v1alpha2.
-  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2", "connect advertises v1alpha1 and v1alpha2")
+  // (a) api_supports_of("connect") advertises v1alpha1, v1alpha2, and v1.0.
+  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2, v1.0", "connect advertises v1alpha1, v1alpha2, and v1.0")
   // (b) Mixed batch: EmitConnectEvent + invalid long-poll (disallowed host) must emit event EXACTLY ONCE.
   let ev_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"once-1\",\"text\":\"hi\"}}"
   let bad_poll = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://evil.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
@@ -1148,7 +1215,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
     if pair.0 == -1 && pair.1 == "{\"bot\":\"B\"}" { saw_init_b = true }
   }
   ck(saw_init_a && saw_init_b, "both instances received their exact config in monoid_plugin_init")
-  let v_run = Run::{ tools: dual_tools, ws: WS, id: CV2_ID, m: dual_m, cls: proto::OpClass::Connect, op: proto::OP_CONNECT_VERIFY, env: cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), given: [], deadline: 99999L, signalled: 0, fx: None, chat: None, config: proto::obj([("k", proto::js("v"))]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
+  let v_run = Run::{ tools: dual_tools, ws: WS, id: CV2_ID, m: dual_m, cls: proto::OpClass::Connect, op: proto::OP_CONNECT_VERIFY, env: cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), given: [], deadline: 99999L, budget_ms: 99999L, signalled: 0, fx: None, chat: None, config: proto::obj([("k", proto::js("v"))]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   ck(v_run.check_effect_allowed(proto::Effect::KvPut(1L, "bad", "x")) is Err(pe) && pe.code == "effect_forbidden", "connect_verify KvPut returns effect_forbidden")
   // (f) Two trailing long-polls recycled through real finish_async_http_job + inbox; closed async_transport does not leak.
   let lp1 = "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/p1\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
@@ -1442,7 +1509,7 @@ test "connect v2: post_v2_owned generic errors, abandon-before-start, and wait-a
   let items = inbox.waiting()
   ck(items.length() == 1, "expected 1 queued item")
   match items[0] {
-    InboxItem::PostV2Owned(_, md, hs, _, slot) => {
+    InboxItem::PostV2Owned(_, md, hs, _, _, slot) => {
       ck(!slot.begin(), "timed-out queued item must be abandoned before start")
       release_staged_media(md, hs)
     }
@@ -1544,4 +1611,71 @@ test "connect v2: PostSlot abandon-before-start and wait-after-begin concurrency
       _ => panic("race slot hung")
     }
   }
+}
+
+test "connect v2: verify/post/media contract validation and reaction unsupported_event" (w : World) {
+  station_sys::set_world(w)
+  set_station_alpha_for_test(Some(true))
+  let c = TestClock::{ now: 1000L }
+  let vnet = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  // 1) connect_verify rejects {"ok":true,"botId":42} and accepts {"ok":true,"botId":"b-42"}.
+  let bad_v_wasm = cv2_wasm([
+    (proto::OP_CONNECT_VERIFY, "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":42}}"),
+  ])
+  let bad_v_sha = crypto::sha256_hex(bad_v_wasm)
+  let bad_v_data = temp_data("cv2-ver-bad")
+  cv2_install_plugin(bad_v_data, cv2_manifest_json(bad_v_sha), bad_v_wasm)
+  match PluginTools::new(bad_v_data, SyncBox::new()).connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) {
+    Err(e) => ck(e.contains("botId") && e.contains("must be a string"), "unexpected verify error: " + e)
+    Ok(j) => panic("expected numeric botId rejection, got: " + proto::json_text(j))
+  }
+  let ok_v_wasm = cv2_wasm([
+    (proto::OP_CONNECT_VERIFY, "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"b-42\",\"botName\":\"Bot\"}}"),
+  ])
+  let ok_v_sha = crypto::sha256_hex(ok_v_wasm)
+  let ok_v_data = temp_data("cv2-ver-ok")
+  cv2_install_plugin(ok_v_data, cv2_manifest_json(ok_v_sha), ok_v_wasm)
+  match PluginTools::new(ok_v_data, SyncBox::new()).connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) {
+    Ok(j) => ck(proto::jstr_or(j, "botId", "") == "b-42", "valid verify accepted")
+    Err(e) => panic("valid verify rejected: " + e)
+  }
+  set_station_alpha_for_test(None)
+
+  // 2) post & media contract checks reject malformed shapes and accept valid shapes.
+  ck(proto::check_connect_post_result(proto::obj([("messageId", proto::js("m-1")), ("threadId", proto::js("t-1"))])) is Ok(("m-1", "t-1")), "valid post ok")
+  ck(proto::check_connect_post_result(proto::obj([("messageId", proto::Json::Int(7L))])) is Err(_), "numeric post messageId rejected")
+  ck(proto::check_connect_media_result(proto::obj([("mediaHandle", proto::js("h-1")), ("size", proto::Json::Int(5L)), ("contentType", proto::js("image/png"))]), 1024L) is Ok(("h-1", 5L, "", "image/png")), "valid media ok")
+  ck(proto::check_connect_media_result(proto::obj([("mediaHandle", proto::js("")), ("size", proto::Json::Int(5L))]), 1024L) is Err(_), "empty mediaHandle rejected")
+  ck(proto::check_connect_media_result(proto::obj([("mediaHandle", proto::js("h-1")), ("size", proto::Json::Int(2048L))]), 1024L) is Err(_), "oversize media rejected")
+
+  // 3) perform_connect_event explicitly rejects `reaction` with `unsupported_event`.
+  let react_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"reaction\",\"channel\":\"room-1\",\"externalUid\":\"u1\",\"messageId\":\"m1\",\"emoji\":\"+1\",\"action\":\"add\"}}"
+  let react_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + react_eff + "],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let react_sha = crypto::sha256_hex(react_wasm)
+  let react_m = cv2_parse_manifest(cv2_manifest_json(react_sha))
+  let mut delivered = 0
+  let dr = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-react"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    react_m,
+    react_sha,
+    react_wasm,
+    FakeWire::new().wire(),
+    cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    on_event=Some(fn(_ev) { delivered = delivered + 1; Ok(()) }),
+  )
+  match dr.perform_connect_event(1L, proto::obj([("type", proto::js("reaction")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u1")), ("messageId", proto::js("m1")), ("emoji", proto::js("+1")), ("action", proto::js("add"))])) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "unsupported_event", "expected unsupported_event, got " + code)
+    _ => panic("reaction must return Failed(unsupported_event)")
+  }
+  ck(delivered == 0, "reaction must never reach on_event")
 }

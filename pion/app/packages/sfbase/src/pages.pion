@@ -1246,6 +1246,11 @@ pub fn page_kind(p : Page) -> String {
 }
 
 ///|
+/// The AI colleague's onboarding of the workspace in view: a page drawn over the whole window, in a shell of its own
+/// (sfapp's ShellIs::TeamOnboarding), never in a pane or on the stack's own.
+pub let onboarding_page : Page = .Place("onboarding")
+
+///|
 /// A place of the bar's by its name, as a literal of the places a bar can hold (bars.mbt's bar_places); any other
 /// `other`: what comes in a string is never said as it came.
 fn place_kind(place : String) -> String {
@@ -1261,6 +1266,7 @@ fn place_kind(place : String) -> String {
     "archive" => "archive"
     "vault" => "vault"
     "monoid-link" => "monoid-link"
+    "onboarding" => "onboarding"
     _ => "other"
   }
 }
@@ -1842,6 +1848,7 @@ pub fn reset() -> Unit {
   workspaces_made.v = Option::None
   app.nav.clear_side_tables()
   app.nav = new_nav()
+  scroll_glides_reset()
   chat_remote_caps_reset()
   chat_move_watch_reset()
   profile_moves_reset()

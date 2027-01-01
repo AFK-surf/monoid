@@ -1,0 +1,276 @@
+// Zero-sleep deterministic tests for PR-16 startup/handover optimizations in `hub_link.pion`:
+// 1. `key_load` skips redundant `write_private_text` when `hub-mldsa87.key` is already canonical.
+// 2. `hub_sign` -> `hub_signed` loads durable cursor once (while direct `hub_signed` still loads it).
+// 3. `hub:send` / outbound `hub:codec` skip mid-burst flush until error, reconfigure, retire, unpack, or burst exit.
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "sql_db"
+import "station_cloud"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn hlsp_make_key_plane(data : String, base_fs : FaultFs, key_writes : AtomicInt) -> Plane {
+  let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  let key_path = data + "/mesh/hub-mldsa87.key"
+  let raw_fs = base_fs.as_fs()
+  let fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
+      if path == key_path { let _ = key_writes.fetch_add(1) }
+      (raw_fs.write_private_text)(path, text)
+    },
+  }
+  let store = station_cloud::CloudStore::open(data, fs)
+  let p = Plane::{
+    hub: HubRuntime::new(data, data + "/config.json", "", fs, 0L, dscp_env=Some("99")),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None,
+    disk_writer: None,
+    in_burst: false,
+    presence_frame_dirty: false,
+    presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, key),
+    version: "0.1.0",
+    serial: -10L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(data),
+    cloud_entry: CloudEntryWatch::new(data + "/config.json"),
+  }
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  p.hub.workspaces.push("w1")
+  p
+}
+
+fn hlsp_assert_same_id(a : HubIdentity, b : HubIdentity, label : String) -> Unit {
+  debug_assert(a.seed == b.seed, label + ": seed mismatch")
+  debug_assert(a.public_key == b.public_key, label + ": public_key mismatch")
+  debug_assert(a.fingerprint == b.fingerprint, label + ": fingerprint mismatch")
+}
+
+test "hub_tick key_load: writes once on miss, 0x on canonical key, rewrites non-canonical key" (w : World) {
+  station_sys::set_world(w)
+  if !host_shim::shell_active() {
+    let _ = host_shim::start(station_sys::tmpdir(), false)
+  }
+  let dir = "/hlsp-key-load"
+  let key_path = dir + "/mesh/hub-mldsa87.key"
+
+  // 1) Missing key file -> generates and writes exactly once.
+  let fs1 = FaultFs::new()
+  let w1 = AtomicInt::new(0)
+  let p1 = hlsp_make_key_plane(dir, fs1, w1)
+  let _ = p1.hub_tick_timed(1000L, 100L, fn() { 1000L })
+  debug_assert(w1.load() == 1, "missing key file must write once, got " + w1.load().to_string())
+  let id1 = match p1.hub.key { Some(k) => k; None => panic("expected key generated") }
+  let canonical = match fs1.files.get(key_path) { Some(t) => t; None => panic("expected canonical key written") }
+  debug_assert(canonical.ends_with("\n"), "canonical key ends with newline")
+
+  // 2) Existing canonical key file -> 0 writes and identical derived identity.
+  let fs2 = FaultFs::new()
+  fs2.files.set(key_path, canonical)
+  let w2 = AtomicInt::new(0)
+  let p2 = hlsp_make_key_plane(dir, fs2, w2)
+  let _ = p2.hub_tick_timed(1000L, 100L, fn() { 1000L })
+  debug_assert(w2.load() == 0, "canonical existing key must write 0 times, got " + w2.load().to_string())
+  let id2 = match p2.hub.key { Some(k) => k; None => panic("expected key loaded") }
+  hlsp_assert_same_id(id1, id2, "canonical reload")
+
+  // 3) Existing non-canonical key file (whitespace + no trailing newline) -> rewrites once canonically.
+  let pkcs8 = match base_codec::hex_decode(HUB_SEED_PREFIX + id1.seed) {
+    Some(b) => base_codec::base64url_encode(b)
+    None => panic("encode pkcs8")
+  }
+  let non_canonical = "{ \"alg\" : \"ml-dsa-87\" , \"pkcs8\" : \"" + pkcs8 + "\" }"
+  debug_assert(non_canonical != canonical, "fixture is non-canonical")
+  let fs3 = FaultFs::new()
+  fs3.files.set(key_path, non_canonical)
+  let w3 = AtomicInt::new(0)
+  let p3 = hlsp_make_key_plane(dir, fs3, w3)
+  let _ = p3.hub_tick_timed(1000L, 100L, fn() { 1000L })
+  debug_assert(w3.load() == 1, "non-canonical key must rewrite once, got " + w3.load().to_string())
+  let id3 = match p3.hub.key { Some(k) => k; None => panic("expected key normalized") }
+  hlsp_assert_same_id(id1, id3, "non-canonical reload")
+  debug_assert(fs3.files.get(key_path) == Some(canonical), "rewritten key matches canonical format")
+}
+
+test "hub_sign loads durable cursor once; direct hub_signed keeps default reload" (w : World) {
+  station_sys::set_world(w)
+  if !host_shim::shell_active() {
+    let _ = host_shim::start(station_sys::tmpdir(), false)
+  }
+  let dir = hid_temp_dir("hub-sign-cursor-once")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HHHHHHHHHHHHHHHHHHHHHHHH"
+  let st = hss_hex_id(48)
+  let hub_url = "ws://hub-sign-once.example/v1/hub/ws"
+  hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 42L, 7L, 1000L).is_ok(), "seed cursor")
+
+  let (p, _q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  let kg = hub_sync_crypto("crypto.mldsa87Keygen", [])
+  hid_must(p.hub_identity(kg), "install identity")
+  p.hub.asked_nonce = "nonce-once"
+  let db = match p.hub.inbox_store.open() {
+    Ok(Some(d)) => d
+    _ => panic("open inbox db")
+  }
+
+  let cursor_reads : Array[Int] = [0]
+  let prune_checks : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("SELECT epoch, last_inbox_seq FROM hub_inbox_cursor") {
+      cursor_reads[0] = cursor_reads[0] + 1
+    }
+    if sql.contains("SELECT 1 FROM hub_inbox_pending WHERE ") {
+      prune_checks[0] = prune_checks[0] + 1
+    }
+  }))
+  p.hub_sign([ws])
+  db.set_query_observer(None)
+  hid_must(cursor_reads[0] == 1, "hub_sign must call hub_inbox_cursor_load once, got " + cursor_reads[0].to_string())
+  hid_must(prune_checks[0] == 1, "hub_sign must run prune precheck once, got " + prune_checks[0].to_string())
+  let out1 = hp_drain_outbox(p)
+  hid_must(out1.length() == 1 && hub_text(out1[0], "type") == "hello", "hub_sign emitted hello")
+  hid_must(hub_number(out1[0], "epoch") == 42L && hub_number(out1[0], "lastInboxSeq") == 7L, "hello carries durable cursor")
+
+  // Direct call to hub_signed(sig) with default cursor_loaded=false still reloads once.
+  let fake_sig = base_codec::json_obj([("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627))))])
+  cursor_reads[0] = 0
+  prune_checks[0] = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("SELECT epoch, last_inbox_seq FROM hub_inbox_cursor") {
+      cursor_reads[0] = cursor_reads[0] + 1
+    }
+    if sql.contains("SELECT 1 FROM hub_inbox_pending WHERE ") {
+      prune_checks[0] = prune_checks[0] + 1
+    }
+  }))
+  hid_must(p.hub_signed(fake_sig), "direct hub_signed succeeds")
+  db.set_query_observer(None)
+  hid_must(cursor_reads[0] == 1, "direct hub_signed must call hub_inbox_cursor_load once, got " + cursor_reads[0].to_string())
+  hid_must(prune_checks[0] == 1, "direct hub_signed must run prune precheck once, got " + prune_checks[0].to_string())
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "hub:send and outbound hub:codec defer dirty flush until error, reconfigure, retire, or unpack" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("hlsp-send-defer")
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (p, _cc, rq, _ml, _, _) = hsbc_make_plane(dir, 1, 1, Some(dw))
+    p.hub.reading = -20L
+    p.in_burst = true
+    let sync0 = hsbc_sync_ws_frame("w0", 2, [
+      hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("M0", 1000)),
+      hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://m0.example")),
+    ])
+    let _ = p.hub_completed_kind(host_shim::ShellDone::{ id: p.hub.reading, error: "", json: hsbc_ws_text_json(sync0), bytes: None }, 1000L, 100L)
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "sync armed dirty flags")
+
+    // Normal hub:send completion does not flush mid-burst.
+    p.hub.sending = -301L
+    let k1 = p.hub_completed_kind(host_shim::ShellDone::{ id: -301L, error: "", json: "{}", bytes: None }, 1001L, 100L)
+    debug_assert(k1 == "hub:send", "normal hub:send kind")
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "normal hub:send keeps dirty")
+    debug_assert(gate.station_marks_writes.load() == 0 && gate.ways_writes.load() == 0, "no disk write on normal hub:send")
+    debug_assert(hsbc_drain_count(rq) == 0, "no rosters_changed on normal hub:send")
+
+    // Outbound encoders_opening and packing completions do not flush mid-burst.
+    p.hub.encoders_opening.set(-302L, 999L)
+    let k2 = p.hub_completed_kind(host_shim::ShellDone::{ id: -302L, error: "skip", json: "{}", bytes: None }, 1002L, 100L)
+    debug_assert(k2 == "hub:codec", "encoders_opening kind")
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "encoders_opening keeps dirty")
+
+    p.hub.packing = -303L
+    p.hub.packed = None
+    let k3 = p.hub_completed_kind(host_shim::ShellDone::{ id: -303L, error: "", json: "{}", bytes: None }, 1003L, 100L)
+    debug_assert(k3 == "hub:codec", "packing kind")
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "packing keeps dirty")
+    debug_assert(gate.station_marks_writes.load() == 0 && hsbc_drain_count(rq) == 0, "no flush on outbound codec")
+
+    // hub:send error flushes immediately (one rosters_changed from flush_hub_sync_dirty, one from hub_disconnect).
+    p.hub.sending = -304L
+    let _ = p.hub_completed_kind(host_shim::ShellDone::{ id: -304L, error: "socket reset", json: "{}", bytes: None }, 1004L, 100L)
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "hub:send error flushes dirty")
+    let err_rqs = hsbc_drain_count(rq)
+    debug_assert(err_rqs == 2, "hub:send error expected 2 rosters_changed (flush + disconnect), got " + err_rqs.to_string())
+
+    // Re-arm dirty; reconfigure_by != 0 on hub:send flushes immediately.
+    p.hub.handle = Some(2)
+    p.hub.sync_marks_dirty = true
+    p.hub.sync_ways_dirty = true
+    p.hub.sync_ways_dirty_now = 1005L
+    p.hub.sync_ways_dirty_secs = 100L
+    p.hub.sync_carried_dirty = true
+    p.hub.sync_carried_dirty_secs = 100L
+    p.hub.reconfigure_by = 1000L
+    p.hub.sending = -305L
+    let _ = p.hub_completed_kind(host_shim::ShellDone::{ id: -305L, error: "", json: "{}", bytes: None }, 1006L, 100L)
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "reconfigure hub:send flushes dirty")
+    let _ = hsbc_drain_count(rq)
+
+    // Re-arm dirty; unpacking completion still flushes immediately.
+    p.hub.handle = Some(2)
+    p.hub.reconfigure_by = 0L
+    p.hub.sync_marks_dirty = true
+    p.hub.sync_ways_dirty = true
+    p.hub.sync_ways_dirty_now = 1007L
+    p.hub.sync_ways_dirty_secs = 100L
+    p.hub.sync_carried_dirty = true
+    p.hub.sync_carried_dirty_secs = 100L
+    p.hub.unpacking.set(-306L, HubUnpack::{ stream: 1L, wire: 0, budget: 0, fin: true, budget_limited: false })
+    let _ = p.hub_completed_kind(host_shim::ShellDone::{ id: -306L, error: "bad", json: "{}", bytes: None }, 1008L, 100L)
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "unpacking flushes dirty")
+    let _ = hsbc_drain_count(rq)
+
+    // Re-arm dirty; presence_retired on hub:send flushes immediately.
+    p.hub.sync_marks_dirty = true
+    p.hub.sync_ways_dirty = true
+    p.hub.sync_ways_dirty_now = 1009L
+    p.hub.sync_ways_dirty_secs = 100L
+    p.hub.sync_carried_dirty = true
+    p.hub.sync_carried_dirty_secs = 100L
+    p.inbox.retire_presence(true)
+    p.hub.sending = -307L
+    let _ = p.hub_completed_kind(host_shim::ShellDone::{ id: -307L, error: "", json: "{}", bytes: None }, 1010L, 100L)
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "retired hub:send flushes dirty")
+
+    p.in_burst = false
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "writer stopped cleanly")
+  })
+  pdw_cleanup(dir)
+}

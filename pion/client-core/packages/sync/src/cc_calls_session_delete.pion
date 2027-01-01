@@ -217,49 +217,6 @@ fn sd_text(params : base_codec::Json, field : String) -> Option[String] {
   }
 }
 
-/// `targetsOf`: each `{station, keys}` of the chat's workspace, keys strings or target objects; `Ok(None)` where absent.
-fn sd_targets_of(lang : String, params : base_codec::Json, ws : String) -> Result[Option[Array[SdGroup]], protocol::CoreError] {
-  let missing = invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "targets")]))
-  let items = match base_codec::json_get(params, "targets") {
-    None | Some(base_codec::Json::Null) => return Ok(None)
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => return Err(missing)
-  }
-  let out : Array[SdGroup] = []
-  for g in items {
-    let station = match base_codec::json_get(g, "station") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => return Err(missing)
-    }
-    let hop : Option[Int] = match base_codec::json_get(g, "hop") {
-      None | Some(base_codec::Json::Null) => None
-      Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= SD_INT_MAX_F && n == n.floor() => Some(n.to_int())
-      _ => return Err(missing)
-    }
-    let keys : Array[base_codec::Json] = []
-    match base_codec::json_get(g, "keys") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for x in xs {
-          match sd_parse_target(x) {
-            Some(t) => keys.push(t)
-            None => return Err(missing)
-          }
-        }
-      }
-      _ => return Err(missing)
-    }
-    match station_addr_error(lang, station) {
-      Some(e) => return Err(e)
-      None => ()
-    }
-    if ca_of_address(station) != ws {
-      return Err(missing)
-    }
-    out.push(SdGroup::{ station, keys, hop })
-  }
-  Ok(Some(out))
-}
-
 /// `session.deletePreview {station, key}` and `session.delete {station, key, cascade: true, targets?, keptByPreview?}`:
 /// answered once the stations asked have answered (`None` now).
 fn ClientCore::call_session_delete(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -281,14 +238,67 @@ fn ClientCore::call_session_delete(self : ClientCore, id : Int64, call_name : St
     self.sd_walk(id, station, key, fn(w : SdWalk) -> Unit {
       self.reply_later(match sd_walk_failed(w) {
         Some(e) => protocol::CoreEvent::Err(id, e)
-        None => protocol::CoreEvent::Ok(id, sd_plan_json(w), None)
+        None => {
+          let groups = sd_plan_groups(w)
+          let mut remote = 0
+          let targets_j : Array[base_codec::Json] = []
+          for g in groups {
+            if g.station != w.station { remote += g.keys.length() }
+            let pairs : Array[(String, base_codec::Json)] = [
+              ("station", base_codec::json_str(g.station)),
+              ("keys", base_codec::json_arr(g.keys)),
+            ]
+            if let Some(h) = g.hop { pairs.push(("hop", base_codec::json_int(h))) }
+            targets_j.push(base_codec::json_obj(pairs))
+          }
+          protocol::CoreEvent::Ok(id, base_codec::json_obj([
+            ("station", base_codec::json_str(w.station)),
+            ("key", base_codec::json_str(w.key)),
+            ("targets", base_codec::json_arr(targets_j)),
+            ("deletableCount", base_codec::json_int(w.nodes)),
+            ("remoteCount", base_codec::json_int(remote)),
+            ("runningCount", base_codec::json_int(w.running)),
+            ("unarchivedCount", base_codec::json_int(w.unarchived)),
+            ("protectedCount", base_codec::json_int(w.protected)),
+            ("independentCount", base_codec::json_int(w.independent)),
+            ("unreachableCount", base_codec::json_int(w.unreachable)),
+            ("outdatedCount", base_codec::json_int(w.outdated)),
+            ("truncatedCount", base_codec::json_int(w.truncated)),
+            ("rootOutdated", base_codec::json_bool(w.root_outdated)),
+          ]), None)
+        }
       })
     })
     return None
   }
-  let targets = match sd_targets_of(lang, params, ws) {
-    Ok(t) => t
-    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  let missing_targets = invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "targets")]))
+  let targets : Option[Array[SdGroup]] = match base_codec::json_get(params, "targets") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(items)) => {
+      let out : Array[SdGroup] = []
+      for g in items {
+        let g_st = match base_codec::json_get(g, "station") { Some(base_codec::Json::Str(s)) => s; _ => return Some(protocol::CoreEvent::Err(id, missing_targets)) }
+        let hop : Option[Int] = match base_codec::json_get(g, "hop") {
+          None | Some(base_codec::Json::Null) => None
+          Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= SD_INT_MAX_F && n == n.floor() => Some(n.to_int())
+          _ => return Some(protocol::CoreEvent::Err(id, missing_targets))
+        }
+        let keys_g : Array[base_codec::Json] = []
+        match base_codec::json_get(g, "keys") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for x in xs {
+              match sd_parse_target(x) { Some(t) => keys_g.push(t); None => return Some(protocol::CoreEvent::Err(id, missing_targets)) }
+            }
+          }
+          _ => return Some(protocol::CoreEvent::Err(id, missing_targets))
+        }
+        if let Some(e) = station_addr_error(lang, g_st) { return Some(protocol::CoreEvent::Err(id, e)) }
+        if ca_of_address(g_st) != ws { return Some(protocol::CoreEvent::Err(id, missing_targets)) }
+        out.push(SdGroup::{ station: g_st, keys: keys_g, hop })
+      }
+      Some(out)
+    }
+    _ => return Some(protocol::CoreEvent::Err(id, missing_targets))
   }
   let kept_by_preview = j_bool(params, "keptByPreview")
   match targets {
@@ -641,40 +651,6 @@ fn sd_plan_groups(w : SdWalk) -> Array[SdGroup] {
   }
   out.push(SdGroup::{ station: w.station, keys: root_keys, hop: Some(0) })
   out
-}
-
-/// What `session.deletePreview` answers (`preview`'s answer).
-fn sd_plan_json(w : SdWalk) -> base_codec::Json {
-  let groups = sd_plan_groups(w)
-  let mut remote = 0
-  let targets : Array[base_codec::Json] = []
-  for g in groups {
-    if g.station != w.station { remote += g.keys.length() }
-    let pairs : Array[(String, base_codec::Json)] = [
-      ("station", base_codec::json_str(g.station)),
-      ("keys", base_codec::json_arr(g.keys)),
-    ]
-    match g.hop {
-      Some(h) => pairs.push(("hop", base_codec::json_int(h)))
-      None => ()
-    }
-    targets.push(base_codec::json_obj(pairs))
-  }
-  base_codec::json_obj([
-    ("station", base_codec::json_str(w.station)),
-    ("key", base_codec::json_str(w.key)),
-    ("targets", base_codec::json_arr(targets)),
-    ("deletableCount", base_codec::json_int(w.nodes)),
-    ("remoteCount", base_codec::json_int(remote)),
-    ("runningCount", base_codec::json_int(w.running)),
-    ("unarchivedCount", base_codec::json_int(w.unarchived)),
-    ("protectedCount", base_codec::json_int(w.protected)),
-    ("independentCount", base_codec::json_int(w.independent)),
-    ("unreachableCount", base_codec::json_int(w.unreachable)),
-    ("outdatedCount", base_codec::json_int(w.outdated)),
-    ("truncatedCount", base_codec::json_int(w.truncated)),
-    ("rootOutdated", base_codec::json_bool(w.root_outdated)),
-  ])
 }
 
 /// Reconcile a `POST /sessions/delete` response against the exact requested targets: unacknowledged keys count as left.

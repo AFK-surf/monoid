@@ -408,6 +408,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.etag_cache.clear()
       self.reconnect_bg_clear()
       self.puts_let_go(self.drop_project_lanes(None))
+      self.cancel_search_traces()
       self.station_searches.clear()
       self.station_searches.workspace_docs.clear()
       self.archive_forget_where(fn(_station : String) -> Bool { true })

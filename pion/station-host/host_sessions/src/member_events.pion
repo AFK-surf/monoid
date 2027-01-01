@@ -201,10 +201,10 @@ fn MemberEvents::agent_promoted(self : MemberEvents, token : Int64) -> Unit {
 
 // A member's stream opened (events.ts `open`): when the shared baseline is not yet ready, defers the open until
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
-fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
+fn MemberEvents::open_doc(self : MemberEvents, ask : host_mesh::MemberAsk, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
   if host_runtime::cancelled(ask.cancel) { return }
   if self.shared.told.is_some() {
-    if self.open_ready(ask, true, overview_of, live_host=live_host) { on_opened(ask.token()) }
+    if self.open_ready_doc(ask, true, overview_doc_of, live_host=live_host) { on_opened(ask.token()) }
     return
   }
   self.shared.pending_opens.push(ask)
@@ -219,7 +219,7 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
   }
 }
 
-fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
+fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
   if host_runtime::cancelled(ask.cancel) { return false }
   let headers_in = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_null() }
   let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))
@@ -230,7 +230,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let profile_patch = query_param(ask.path, "profilePatch") == Some("1")
   let resume_patch = query_param(ask.path, "overviewResumePatch") == Some("1")
   let tag = query_param(ask.path, "overviewTag")
-  let (first, initial_resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
+  let (first, initial_resumes) = self.first_told_ready_doc(ask.viewer,lang,since,had_shared,overview_doc_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
   let mut resumes = initial_resumes
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
@@ -521,7 +521,7 @@ fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_co
 
 // What a member's stream opening is told first, and whether it goes on from where it was. Fails closed (`None`)
 // if the initial shared baseline read fails; otherwise returns the initial SSE block and resumed flag.
-fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
+fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
   let preamble = "retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n"
   let mut resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   let mut replay_text = ""
@@ -547,7 +547,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     if resumes {
       let room = EVENTS_STREAM_FRAME_MAX - bytes
       let ov_overflow : Array[Bool] = []
-      let ov = self.overview_on_resume(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=Some(room), overflow=ov_overflow)
+      let ov = self.overview_on_resume_doc(viewer, lang, since.unwrap_or(""), overview_doc_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=Some(room), overflow=ov_overflow)
       if ov_overflow.length() > 0 {
         resumes = false
         ov_too_large = true
@@ -570,8 +570,8 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     first.write_string("id: " + self.log.at() + "\n\n")
     let key = overview_key(viewer, lang)
     let keep = if !ov_too_large && overview_resume_patch && overview_tag.unwrap_or("") != "" {
-      match overview_of(viewer) {
-        Some(payload) => overview_tag_hit(viewer, headers, payload, overview_tag) && self.seed_overview(key, payload)
+      match overview_doc_of(viewer) {
+        Some(doc) => overview_tag_hit(viewer, headers, doc.text(), overview_tag) && self.seed_overview_doc(key, doc)
         None => false
       }
     } else { false }

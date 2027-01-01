@@ -254,17 +254,35 @@ fn ClientCore::vault_consume_out(self : ClientCore, ws : String, consumed : Arra
   self.vault.out.set(ws, left)
 }
 
-fn ClientCore::vault_open_refresh_station(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String) -> String {
-  let host = self.vault_host_of(ws, vid)
-  if host.length() > 0 && !self.station_down(ws + "/" + host) {
-    return host
+fn ClientCore::vault_open_next_refresh_station(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String, tried : Array[String]) -> String {
+  for s in self.vault_write_hosts(ws, vid) {
+    if !tried.contains(s) && !self.station_down(ws + "/" + s) {
+      return s
+    }
   }
   for o in vj_fields(h.get_in("on", vid)) {
-    if !self.station_down(ws + "/" + o.0) {
+    if !tried.contains(o.0) && !self.station_down(ws + "/" + o.0) {
       return o.0
     }
   }
-  host
+  if tried.length() == 0 {
+    return self.vault_host_of(ws, vid)
+  }
+  ""
+}
+
+fn vault_next_untried_priors_station(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String, tried : Array[String]) -> String {
+  for s in self.vault_write_hosts(ws, vid) {
+    if !tried.contains(s) && !self.station_down(ws + "/" + s) && vault_serves_priors(h, s) {
+      return s
+    }
+  }
+  for o in vj_fields(h.get_in("on", vid)) {
+    if !tried.contains(o.0) && !self.station_down(ws + "/" + o.0) && vault_serves_priors(h, o.0) {
+      return o.0
+    }
+  }
+  ""
 }
 
 fn vault_any_online_serves_priors(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String) -> Bool {

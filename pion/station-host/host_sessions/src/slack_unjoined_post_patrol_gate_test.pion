@@ -1,0 +1,685 @@
+// Tests for Slice 2c:
+// 1. Unjoined Slack thread `chat_post` (local + @hub) with options card, route registration,
+//    thread adoption (`slack:...` surface + original `thread_ts`), and card button settlement.
+// 2. Cross-session Slack write ownership guard and target validation (reject DMs / malformed `to`).
+// 3. `ambient_triage_decided` anti-collision skip when a colleague or bot replies after `d.entry_n`.
+// 4. `GET /jobs/activity?since_ms=...` zero-token patrol gate with constant-time Bearer token auth.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn sup_http_get(w : World, port : Int, path : String, auth : String) -> (Int, String) {
+  let fd = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(fd >= 0, "connect local http")
+  let auth_hdr = if auth != "" { "Authorization: " + auth + "\r\n" } else { "" }
+  let req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\n" + auth_hdr + "Connection: close\r\n\r\n"
+  let _ = tcp_write(w, fd, req)
+  let mut raw = ""
+  while true {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk.length() == 0 { break }
+    raw = raw + chunk.to_string()
+  }
+  tcp_close(w, fd)
+  let first_nl = raw.index_of("\r\n")
+  let status_line = if first_nl > 0 { raw.slice(0, first_nl) } else { raw }
+  let parts = status_line.split(" ")
+  let status = if parts.length() >= 2 { parts[1].to_int().unwrap_or(0) } else { 0 }
+  let sep = raw.index_of("\r\n\r\n")
+  let body = if sep >= 0 { raw.slice(sep + 4, raw.length()) } else { "" }
+  (status, body)
+}
+
+fn sup_slack_serve(w : World, lfd : Int, stop : AtomicInt, seen : Channel[String]) -> Unit {
+  while stop.load() == 0 {
+    let fd = tcp_accept(w, lfd)
+    if fd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, fd); break }
+    let (_, target, body) = fbe_read_req(w, fd)
+    let _ = seen.send(target + "\n" + body)
+    let resp = if target.contains("/auth.test") {
+      "{\"ok\":true,\"team_id\":\"T_TEST01\",\"user_id\":\"U_BOT01\"}"
+    } else if target.contains("/users.info") {
+      "{\"ok\":true,\"user\":{\"profile\":{\"display_name\":\"Lin\"}}}"
+    } else if body.contains("1798700000.000350") {
+      "{\"ok\":true,\"channel\":\"C09TEST03\",\"ts\":\"1798700000.999998\",\"message\":{\"thread_ts\":\"1798700000.000300\"}}"
+    } else if body.contains("1798700000.000999") {
+      "{\"ok\":true,\"channel\":\"C09TEST01\",\"ts\":\"1798700000.999997\",\"message\":{\"thread_ts\":\"1798700000.000100\"}}"
+    } else if body.contains("1798700000.000888") {
+      "{\"ok\":true,\"channel\":\"C09ROUT02\",\"ts\":\"1798700000.999996\",\"message\":{\"thread_ts\":\"1798700000.000800\"}}"
+    } else {
+      "{\"ok\":true,\"channel\":\"C09TEST01\",\"ts\":\"1798700000.999999\"}"
+    }
+    fbe_send_json(w, fd, resp)
+    tcp_close(w, fd)
+  }
+  tcp_close(w, lfd)
+}
+
+fn sup_with_slack(w : World, seen : Channel[String], act : () -> Unit) -> Unit {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen slack stub")
+  let port = tcp_local_port(w, lfd)
+  let stop = AtomicInt::new(0)
+  let before = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1) }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { sup_slack_serve(w, lfd, stop, seen) })
+    act()
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  match before {
+    Some(v) => { let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) } }
+    None => { let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+  }
+}
+
+test "slice2c: unjoined Slack thread chat_post local + @hub adopts thread, registers route, persists and settles card" (w : World) {
+  let f = app_fixture(w, "slack-unjoined-local")
+  let card_args = "{\"to\":\"C09TEST01/1798700000.000100\",\"text\":\"Should we deploy hotfix?\",\"card\":{\"type\":\"options\",\"title\":\"Deploy check\",\"options\":[{\"label\":\"Approve\",\"recommended\":true},{\"label\":\"Hold\"}]}}"
+  let seen : Channel[String] = Channel::new(16)
+  let mut said : Result[String, String] = Err("")
+  sup_with_slack(w, seen, fn() {
+    said = f.platform_post(w, card_args)
+  })
+  match said {
+    Ok(body) => {
+      debug_assert(!body.contains("\"isError\":true"), "local unjoined Slack post failed: " + body)
+      debug_assert(body.contains("C09TEST01/1798700000.000100"), "response mentions adopted thread: " + body)
+    }
+    Err(e) => panic("local unjoined Slack post rejected: " + e)
+  }
+  let calls = app_posted(seen)
+  let mut saw_post_to_thread = false
+  for c in calls {
+    if c.contains("/chat.postMessage") && c.contains("C09TEST01") && c.contains("1798700000.000100") && c.contains("Approve") {
+      saw_post_to_thread = true
+    }
+  }
+  debug_assert(saw_post_to_thread, "Slack chat.postMessage must target C09TEST01 with thread_ts=1798700000.000100 and card options")
+
+  // Verify DB adoption: surface is `slack:...` (never feishu), thread_ts is original `1798700000.000100` (not reply ts `1798700000.999999`).
+  let th = match f.db.first(
+    "SELECT id, surface, channel, thread_ts FROM threads WHERE channel='C09TEST01' AND thread_ts='1798700000.000100' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => r
+    _ => panic("adopted Slack thread row missing in threads table")
+  }
+  let tid = match sql_db::row_val(th, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+  let surf = text_column(th, "surface")
+  debug_assert(surf.starts_with("slack:") && !surf.contains("feishu"), "surface must be slack:..., got: " + surf)
+  debug_assert(
+    match f.db.first("SELECT connect FROM thread_sessions WHERE thread=?1 AND session=?2 AND left_at IS NULL", [sql_db::int64_to_json(tid), base_codec::json_str(f.key)]) {
+      Ok(Some(r)) => text_column(r, "connect") == "sl1"
+      _ => false
+    },
+    "session must be joined to adopted thread on connect sl1",
+  )
+
+  // Verify pending card is open and settles when a user clicks the button in that thread.
+  debug_assert(slack_card_open(f.db, "C09TEST01", "1798700000.000100", "1798700000.999999"), "pending card must be open after unjoined post")
+  let click_ev = at_make_event(
+    "slack",
+    "sl1",
+    surf,
+    "C09TEST01",
+    "1798700000.000100",
+    "1798700001.000001",
+    "U_LIN",
+    "Approve",
+    is_mention=true,
+  )
+  let click_ev = host_connects::ConnectInboundEvent::{ ..click_ev, workspace: "ws1" }
+  debug_assert(
+    handle_connect_inbound_in_db(f.db, f.dir, Some("ws1"), 2000L, click_ev) is Ok(true),
+    "simulated button click must be accepted in adopted thread",
+  )
+  debug_assert(!slack_card_open(f.db, "C09TEST01", "1798700000.000100", "1798700000.999999"), "pending card must settle after button click")
+  // Also verify Slack API returning canonical `message.thread_ts` adopts the parent thread_ts.
+  let seen_canon : Channel[String] = Channel::new(16)
+  let mut canon_said : Result[String, String] = Err("")
+  sup_with_slack(w, seen_canon, fn() {
+    canon_said = f.platform_post(w, "{\"to\":\"C09TEST03/1798700000.000350\",\"text\":\"Reply to sub-reply\"}")
+  })
+  match canon_said {
+    Ok(body) => debug_assert(!body.contains("\"isError\":true"), "canonical thread_ts post failed: " + body)
+    Err(e) => panic("canonical thread_ts post rejected: " + e)
+  }
+  debug_assert(
+    f.db.first("SELECT 1 FROM threads WHERE channel='C09TEST03' AND thread_ts='1798700000.000300' LIMIT 1", []) is Ok(Some(_)),
+    "Slack API message.thread_ts must be used as adopted thread_ts",
+  )
+  f.end()
+
+  // Part B: @hub Slack path -> checks connect.route before posting, posts to threadTs, registers connect.route, adopts with slack:<team>.
+  let fh = app_fixture(w, "slack-unjoined-hub")
+  // Replace local connect with Hub-backed Slack connect
+  let cfg_empty = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Runner\",\"email\":\"runner@example.com\",\"runtime\":\"claude\"}],\"connects\":[]}"
+  debug_assert(station_sys::write_file_atomic(fh.dir + "/config.json", cfg_empty.to_bytes(), 384), "clear local connects")
+  debug_assert(fh.db.run("DELETE FROM thread_sessions WHERE thread=2", []).is_ok(), "drop old thread_sessions")
+  let desc_hub = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-sl-1")),
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("T_HUB01")),
+  ])
+  debug_assert(remote_connect_learn(fh.dir, "sl-hub", station_mesh::HUB_PEER, desc_hub, wire_id="hc-sl-1").is_ok(), "learn hub slack connect")
+
+  let plane = host_mesh::PlaneInbox::new()
+  let pool = WaitPool::new(1, 8, name="hub-slack-adopt")
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let hub_calls : Mutex[Array[(String, String)]] = Mutex::new([])
+  let mut hub_said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_forwards=true)
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st1")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::ConnectorAsk("ws1", kind, raw, reply)) => {
+            hub_calls.with_lock(fn(xs) { xs.push((kind, raw)) })
+            if kind == "connect.call" {
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str("1798700000.888888"))]), None)))
+            } else if kind == "connect.route" {
+              if raw.contains("\"read\":true") {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("found", base_codec::json_bool(false))]), None)))
+              } else {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("rev", base_codec::json_int(1))]), None)))
+              }
+            } else {
+              reply.tell(Err("unexpected hub kind: " + kind))
+            }
+          }
+          _ => break
+        }
+      }
+    })
+    let hub_args = "{\"to\":\"C09HUB001/1798700000.000200\",\"text\":\"Hub patrol reply\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Ack\"}]}}"
+    match try_post_connect_async(w, host_runtime::CancelToken::new(), Some(pool), fh.db, fh.owner.poster(), fh.key, Some("ws1"), base_codec::json_int(1), app_json(hub_args), host_http::Pending::waiting(ch), plane=Some(plane)) {
+      Some(None) => ()
+      Some(Some(res)) => panic("hub unjoined post refused: " + base_codec::json_stringify(res))
+      None => panic("hub unjoined post returned None")
+    }
+    while hub_said == "" {
+      match fh.owner.box.recv_timeout(5000L) {
+        Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, Some((_, rep))))) => { hub_said = rep.body }
+        Ok(Some(Request::PostSaid(p))) => { hub_said = p.text }
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    if hub_said == "" {
+      match ch.try_recv() { Ok(Some(r)) => { hub_said = r.body }; _ => () }
+    }
+    plane.input.close()
+    pool.stop()
+  })
+  debug_assert(hub_said != "" && !hub_said.contains("\"isError\":true"), "hub unjoined Slack post failed: " + hub_said)
+  let mut saw_hub_post = false
+  let mut saw_hub_route = false
+  hub_calls.with_lock(fn(xs) {
+    for item in xs {
+      if item.0 == "connect.call" && item.1.contains("\"method\":\"post\"") && item.1.contains("C09HUB001") && item.1.contains("1798700000.000200") {
+        saw_hub_post = true
+      }
+      if item.0 == "connect.route" && !item.1.contains("\"read\":true") && item.1.contains("C09HUB001") && item.1.contains("1798700000.000200") && item.1.contains("\"station\":\"st1\"") {
+        saw_hub_route = true
+      }
+    }
+  })
+  debug_assert(saw_hub_post, "Hub must receive connect.call post with channel/threadTs")
+  debug_assert(saw_hub_route, "Hub must receive connect.route binding C09HUB001/1798700000.000200 to st1")
+  let hth = match fh.db.first(
+    "SELECT surface, thread_ts FROM threads WHERE channel='C09HUB001' AND thread_ts='1798700000.000200' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => r
+    _ => panic("Hub adopted thread missing in DB")
+  }
+  debug_assert(text_column(hth, "surface") == "slack:T_HUB01", "Hub adopted thread surface must be slack:T_HUB01, got: " + text_column(hth, "surface"))
+  debug_assert(slack_card_open(fh.db, "C09HUB001", "1798700000.000200", "1798700000.888888"), "Hub adopted card must be open")
+
+  // Part C: @hub multi-session refuses BEFORE posting if another station already holds the route;
+  // single-session skips connect.route completely.
+  let plane_ref = host_mesh::PlaneInbox::new()
+  let pool_ref = WaitPool::new(1, 8, name="hub-slack-refuse")
+  let ch_ref : Channel[host_http::Reply] = Channel::new(1)
+  let ref_calls : Mutex[Array[String]] = Mutex::new([])
+  let mut ref_said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    pool_ref.start(w, s, None, with_forwards=true)
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane_ref.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st1")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::ConnectorAsk("ws1", kind, _raw, reply)) => {
+            ref_calls.with_lock(fn(xs) { xs.push(kind) })
+            if kind == "connect.route" {
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("found", base_codec::json_bool(true)), ("station", base_codec::json_str("st-other"))]), None)))
+            } else {
+              reply.tell(Err("must not call connect.call when routed elsewhere"))
+            }
+          }
+          _ => break
+        }
+      }
+    })
+    let args_ref = "{\"to\":\"C09HUB002/1798700000.000201\",\"text\":\"should not post\"}"
+    match try_post_connect_async(w, host_runtime::CancelToken::new(), Some(pool_ref), fh.db, fh.owner.poster(), fh.key, Some("ws1"), base_codec::json_int(1), app_json(args_ref), host_http::Pending::waiting(ch_ref), plane=Some(plane_ref)) {
+      Some(None) => ()
+      _ => panic("expected async dispatch")
+    }
+    match ch_ref.recv() {
+      Some(r) => { ref_said = r.body }
+      None => ()
+    }
+    plane_ref.input.close()
+    pool_ref.stop()
+  })
+  debug_assert(ref_said.contains("routed to another station"), "must refuse when routed to another station: " + ref_said)
+  ref_calls.with_lock(fn(xs) {
+    debug_assert(xs.length() == 1 && xs[0] == "connect.route", "must not send connect.call after route refusal")
+  })
+
+  // single-session Hub connect skips connect.route completely.
+  let desc_single = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-sl-1")),
+    ("kind", base_codec::json_str("slack")),
+    ("mode", base_codec::json_str("single-session")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("team", base_codec::json_str("T_HUB01")),
+  ])
+  debug_assert(remote_connect_learn(fh.dir, "sl-hub", station_mesh::HUB_PEER, desc_single, wire_id="hc-sl-1").is_ok(), "learn single-session hub connect")
+  let plane_ss = host_mesh::PlaneInbox::new()
+  let pool_ss = WaitPool::new(1, 8, name="hub-slack-single")
+  let ch_ss : Channel[host_http::Reply] = Channel::new(1)
+  let ss_calls : Mutex[Array[String]] = Mutex::new([])
+  let mut ss_said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    pool_ss.start(w, s, None, with_forwards=true)
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane_ss.input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st1")), ("home", base_codec::json_str("ws1"))]), None)))
+          }
+          Some(host_mesh::PlaneMessage::ConnectorAsk("ws1", kind, _raw, reply)) => {
+            ss_calls.with_lock(fn(xs) { xs.push(kind) })
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str("1798700000.777777"))]), None)))
+          }
+          _ => break
+        }
+      }
+    })
+    let args_ss = "{\"to\":\"C09HUB003/1798700000.000202\",\"text\":\"single session post\"}"
+    match try_post_connect_async(w, host_runtime::CancelToken::new(), Some(pool_ss), fh.db, fh.owner.poster(), fh.key, Some("ws1"), base_codec::json_int(1), app_json(args_ss), host_http::Pending::waiting(ch_ss), plane=Some(plane_ss)) {
+      Some(None) => ()
+      _ => panic("expected async dispatch for single-session")
+    }
+    while ss_said == "" {
+      match fh.owner.box.recv_timeout(5000L) {
+        Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, Some((_, rep))))) => { ss_said = rep.body }
+        Ok(Some(Request::PostSaid(p))) => { ss_said = p.text }
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    plane_ss.input.close()
+    pool_ss.stop()
+  })
+  debug_assert(ss_said != "" && !ss_said.contains("\"isError\":true"), "single-session hub post failed: " + ss_said)
+  ss_calls.with_lock(fn(xs) {
+    for k in xs { debug_assert(k != "connect.route", "single-session must not call connect.route") }
+  })
+  fh.end()
+}
+
+test "slice2c: unjoined Slack ownership guard rejects hijacking and invalid targets" (w : World) {
+  let f = app_fixture(w, "slack-unjoined-guard")
+  // Seed another active session owning C09TEST01/1798700000.000100 (with a sub-reply entry 1798700000.000150) on sl1.
+  debug_assert(
+    f.db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:other-1','sl1','chat:other-1','claude','cc','" + f.dir + "/ws','tok-o1',1000,1000,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(99,'slack:T_TEST01','C09TEST01','1798700000.000100',1000,'chat:other-1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(99,'chat:other-1','sl1',1000);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(99,1,'message','1798700000.000150','person','U_LIN','sub-reply',1050);",
+    ).is_ok(),
+    "seed competing owner",
+  )
+  match f.platform_post(w, "{\"to\":\"C09TEST01/1798700000.000100\",\"text\":\"hijack attempt\"}") {
+    Err(e) => debug_assert(e.contains("another session's conversation"), "expected ownership refusal, got: " + e)
+    Ok(b) => panic("expected ownership refusal, got Ok: " + b)
+  }
+  // Sub-reply ts inside thread 99 must also resolve to root thread_ts and be refused by check_slack_write_owner.
+  match f.platform_post(w, "{\"to\":\"C09TEST01/1798700000.000150\",\"text\":\"sub-reply hijack\"}") {
+    Err(e) => debug_assert(e.contains("another session's conversation"), "expected sub-reply ownership refusal, got: " + e)
+    Ok(b) => panic("expected sub-reply ownership refusal, got Ok: " + b)
+  }
+  // Ensure competing ownership was not altered
+  let owners = match f.db.first("SELECT COUNT(*) AS n FROM thread_sessions WHERE thread=99 AND left_at IS NULL", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(owners == 1, "thread 99 must still have exactly 1 owner")
+
+  // P1-A regression: unknown sub-reply ts (not in local entries) whose Slack API response returns
+  // canonical root thread_ts owned by another active session ('chat:other-1') must NOT join_thread,
+  // must NOT leave a pending card, and must report a Slack (not Feishu DM) cross-session notice.
+  let seen_p1a : Channel[String] = Channel::new(8)
+  let mut p1a_said : Result[String, String] = Err("")
+  sup_with_slack(w, seen_p1a, fn() {
+    p1a_said = f.platform_post(w, "{\"to\":\"C09TEST01/1798700000.000999\",\"text\":\"reply to unknown sub-reply\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Ok\"}]}}")
+  })
+  match p1a_said {
+    Ok(body) => {
+      debug_assert(body.contains("Slack C09TEST01/1798700000.000100") && !body.contains("Feishu DM"), "P1-A must report Slack cross-session label: " + body)
+      debug_assert(body.contains("not joined"), "P1-A must state not joined: " + body)
+    }
+    Err(e) => panic("P1-A unexpected refusal: " + e)
+  }
+  let owners_after_p1a = match f.db.first("SELECT COUNT(*) AS n FROM thread_sessions WHERE thread=99 AND left_at IS NULL", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(owners_after_p1a == 1, "P1-A: competing session must NOT be joined to thread 99")
+  debug_assert(!slack_card_open(f.db, "C09TEST01", "1798700000.000100", "1798700000.999997"), "P1-A: must NOT leave pending card in another session's thread")
+
+  // P1-B regression 1 (pre-send): connect_threads routes C09ROUT01/1798700000.000700 to st-remote (no local threads row)
+  // -> must refuse BEFORE calling Slack API (0 Slack requests).
+  debug_assert(
+    f.db.exec("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('sl1','C09ROUT01','1798700000.000700','st-remote')").is_ok(),
+    "seed remote connect_threads route 1",
+  )
+  let seen_p1b_pre : Channel[String] = Channel::new(8)
+  let mut p1b_pre_res : Result[String, String] = Ok("")
+  sup_with_slack(w, seen_p1b_pre, fn() {
+    p1b_pre_res = f.platform_post(w, "{\"to\":\"C09ROUT01/1798700000.000700\",\"text\":\"should be blocked pre-send\"}")
+  })
+  match p1b_pre_res {
+    Err(e) => debug_assert(e.contains("routed to another station"), "P1-B pre-send must refuse remote route: " + e)
+    Ok(b) => panic("P1-B pre-send must refuse remote route, got Ok: " + b)
+  }
+  debug_assert(app_posted(seen_p1b_pre).length() == 0, "P1-B pre-send must make 0 Slack API requests")
+
+  // P1-B regression 2 (post-send): unknown sub-reply ts 1798700000.000888 returns canonical parent 1798700000.000800
+  // which is routed to st-remote in connect_threads (no local threads row) -> must NOT join_thread or open pending card.
+  debug_assert(
+    f.db.exec("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('sl1','C09ROUT02','1798700000.000800','st-remote')").is_ok(),
+    "seed remote connect_threads route 2",
+  )
+  let seen_p1b_post : Channel[String] = Channel::new(8)
+  let mut p1b_post_res : Result[String, String] = Err("")
+  sup_with_slack(w, seen_p1b_post, fn() {
+    p1b_post_res = f.platform_post(w, "{\"to\":\"C09ROUT02/1798700000.000888\",\"text\":\"sub-reply to remotely routed thread\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Ok\"}]}}")
+  })
+  match p1b_post_res {
+    Ok(body) => {
+      debug_assert(body.contains("Slack C09ROUT02/1798700000.000800") && body.contains("not joined"), "P1-B post-send must report not joined: " + body)
+    }
+    Err(e) => panic("P1-B post-send unexpected error: " + e)
+  }
+  let joined_p1b = match f.db.first(
+    "SELECT COUNT(*) AS n FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE t.channel='C09ROUT02' AND t.thread_ts='1798700000.000800' AND m.left_at IS NULL",
+    [],
+  ) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(joined_p1b == 0, "P1-B post-send must NOT join_thread for remotely routed thread")
+  debug_assert(!slack_card_open(f.db, "C09ROUT02", "1798700000.000800", "1798700000.999996"), "P1-B post-send must NOT leave pending card")
+
+  // P2-1: all-letter 9-char legacy Slack channel ID is valid.
+  debug_assert(parse_slack_thread_target("CABCDEFGHJ/1798700000.000100") == Some(("CABCDEFGHJ", "1798700000.000100")), "P2-1: 9-char all-letter channel ID must be accepted")
+
+  // P0-1 regression: native CHAT/<ts> and GROUP/<ts> must NEVER be intercepted even with active Slack bot configured,
+  // and DMs / short / invalid-ts targets must also return None.
+  let seen_none : Channel[String] = Channel::new(8)
+  sup_with_slack(w, seen_none, fn() {
+    for bad in [
+      "CHAT/1798514523.819021",
+      "GROUP/1798514523.819021",
+      "EMBER/1798514523.819021",
+      "COMMA/1798514523.819021",
+      "D09DM1234/1798700000.000100",
+      "C1234567/1798700000.000100",
+      "C09TEST01",
+      "C09TEST01/",
+      "C09TEST01/1798700000.000100/extra",
+      "C09TEST01/1798700000.123",
+      "C09TEST01/not-a-ts",
+    ] {
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let res = try_post_connect_async(
+        w, host_runtime::CancelToken::new(), None, f.db, f.owner.poster(), f.key, Some("ws1"),
+        base_codec::json_int(1), app_json("{\"to\":\"" + bad + "\",\"text\":\"nope\"}"), host_http::Pending::waiting(ch),
+      )
+      debug_assert(res.is_none(), "non-Slack/invalid target must return None: " + bad)
+    }
+  })
+  debug_assert(app_posted(seen_none).length() == 0, "0 Slack API requests for native CHAT/GROUP or invalid targets")
+
+  // Reject about / edit / withdraw on unjoined Slack thread
+  match f.platform_post(w, "{\"to\":\"C09TEST02/1798700000.000100\",\"text\":\"hi\",\"kind\":\"all_done\",\"done\":\"ok\",\"about\":\"1798700000.000100\"}") {
+    Err(e) => debug_assert(e.contains("existing conversation"), "expected about refusal, got: " + e)
+    Ok(b) => panic("expected about refusal, got Ok: " + b)
+  }
+  match f.platform_post(w, "{\"to\":\"C09TEST02/1798700000.000100\",\"text\":\"hi\",\"edit\":\"1798700000.000100\"}") {
+    Err(e) => debug_assert(e.contains("unjoined conversation"), "expected edit refusal, got: " + e)
+    Ok(b) => panic("expected edit refusal, got Ok: " + b)
+  }
+  match f.platform_post(w, "{\"to\":\"C09TEST02/1798700000.000100\",\"withdraw\":\"1798700000.000100\"}") {
+    Err(e) => debug_assert(e.contains("cannot withdraw a card in an unjoined conversation"), "expected withdraw refusal, got: " + e)
+    Ok(b) => panic("expected withdraw refusal, got Ok: " + b)
+  }
+
+  // P2-7: Peer adopt path (check_peer_slack_adopt_owner, archived old session does not block route write,
+  // and RemotePost::next honors adopted=true/false).
+  debug_assert(
+    check_peer_slack_adopt_owner(f.dir, "sl1", "C09TEST01", "1798700000.000150", "st-peer") is Err(_),
+    "peer adopt check must refuse active local session (via sub-reply parent lookup)",
+  )
+  // Seed an archived session on C09ARCH01/1798700000.000500: must NOT block record_connect_call_route_checked!
+  debug_assert(
+    f.db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,ws) VALUES('chat:arch-1','sl1','chat:arch-1','claude','cc','" + f.dir + "/ws','tok-a1',1000,1000,1100,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(101,'slack:T_TEST01','C09ARCH01','1798700000.000500',1000,'chat:arch-1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(101,'chat:arch-1','sl1',1000);",
+    ).is_ok(),
+    "seed archived session",
+  )
+  debug_assert(
+    record_connect_call_route_checked(f.dir, "st1", "sl1", "C09ARCH01", "1798700000.000500", "st-peer", true) == Ok(true),
+    "archived session must not block route write for st-peer",
+  )
+  debug_assert(
+    record_connect_call_route_checked(f.dir, "st1", "sl1", "C09ARCH01", "1798700000.000500", "st-other", true) == Ok(false),
+    "route held by st-peer must refuse overwrite by st-other",
+  )
+  let rp_peer = RemotePost::{
+    stop: host_runtime::CancelToken::new(), plane: host_mesh::PlaneInbox::new(), data: f.dir, home_ws: "ws1", ws: "ws1", station: "st-peer",
+    local: "sl1", kind: "slack", held: false, channel: "C09ARCH01", thread_ts: "1798700000.000500",
+    thread: "{}", connect: "{\"id\":\"sl1\",\"origin\":\"st-peer\"}", card: "null", text: "hi",
+    title: "", edit_ts: "", session: f.key, idempotency_key: "", root_dir: "", files: [], staged: [],
+    asked: AskedPost, before: false, adopt_thread: true, begun: None,
+  }
+  match rp_peer.next(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str("1798700000.600000")), ("adopted", base_codec::json_bool(true))]), None))) {
+    RemotePosted(Ok(out)) => debug_assert(match out.begun { Some(b) => b.joined && b.thread_ts == "1798700000.000500"; None => false }, "peer adopted=true sets joined=true")
+    _ => panic("expected RemotePosted(Ok) for adopted=true")
+  }
+  match rp_peer.next(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str("1798700000.600001")), ("adopted", base_codec::json_bool(false))]), None))) {
+    RemotePosted(Ok(out)) => debug_assert(match out.begun { Some(b) => !b.joined; None => false }, "peer adopted=false sets joined=false")
+    _ => panic("expected RemotePosted(Ok) for adopted=false")
+  }
+  f.end()
+}
+
+test "slice2c: ambient_triage_decided skips when colleague or bot replied after entry_n" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = at_scratch("triage-newer")
+  let db = at_open_db(dir)
+  let owner = wt_test_owner(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s_at','sl1','s_at','claude','cc','" + dir + "','tok-at',1000,1000,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(10,'slack:T1','C_ROOM','1700.1',1000,'s_at');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s_at','sl1',1000);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,1,'message','1700.1','person','U_USER','anyone know how to fix this?',1000);",
+    ).is_ok(),
+    "seed ambient triage thread",
+  )
+
+  // Case 1: same author sends a follow-up 2nd message -> must NOT skip (delivers entry 1).
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,2,'message','1700.2','person','U_USER','here is the stack trace too',1050);").is_ok(),
+    "seed same-author follow-up",
+  )
+  let d_same = AmbientTriageDecided::{ session_key: "s_at", thread: 10L, entry_n: 1L, stop_gen: 0L, deadline_ms: owner.mono_ms() + 60000L, intervene: true, model: "jev-latest", why: "" }
+  debug_assert(ambient_triage_decided(w, db, owner, d_same), "same author follow-up must NOT skip")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s_at'", []) == 1L, "delivered despite same-author follow-up")
+
+  // Case 2: own session agent message after entry 2 -> must NOT skip (delivers entry 2).
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,3,'message','1700.3','agent','s_at','checking logs',1080);").is_ok(),
+    "seed own agent message",
+  )
+  let d_agent = AmbientTriageDecided::{ session_key: "s_at", thread: 10L, entry_n: 2L, stop_gen: 0L, deadline_ms: owner.mono_ms() + 60000L, intervene: true, model: "jev-latest", why: "" }
+  debug_assert(ambient_triage_decided(w, db, owner, d_agent), "own agent message must NOT skip")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s_at'", []) == 2L, "delivered despite own agent message")
+
+  // Case 3: another human colleague replies after entry 4 -> must skip silently.
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,4,'message','1700.4','person','U_USER','anyone know how to fix redis?',1100);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,5,'message','1700.5','person','U_PEER','I got it, restart the worker',1150);",
+    ).is_ok(),
+    "seed colleague reply",
+  )
+  let d_peer = AmbientTriageDecided::{ session_key: "s_at", thread: 10L, entry_n: 4L, stop_gen: 0L, deadline_ms: owner.mono_ms() + 60000L, intervene: true, model: "jev-latest", why: "" }
+  debug_assert(!ambient_triage_decided(w, db, owner, d_peer), "must skip when another colleague replied after entry_n")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s_at'", []) == 2L, "must not deliver when colleague replied")
+
+  // Case 4: external bot (`author_kind='person', from_bot=1`) replies after entry 6 -> must skip silently.
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,6,'message','1700.6','person','U_USER','alert firing again',1200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,from_bot) VALUES(10,7,'message','1700.7','person','B_ALERTBOT','auto-remediated',1250,1);",
+    ).is_ok(),
+    "seed external bot reply",
+  )
+  let d_bot = AmbientTriageDecided::{ session_key: "s_at", thread: 10L, entry_n: 6L, stop_gen: 0L, deadline_ms: owner.mono_ms() + 60000L, intervene: true, model: "jev-latest", why: "" }
+  debug_assert(!ambient_triage_decided(w, db, owner, d_bot), "must skip when external bot replied after entry_n")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s_at'", []) == 2L, "must not deliver when external bot replied")
+
+  // Case 5 (P2-8): another agent session (`author_kind='agent', author='s_other'`) replied after entry 8 -> must skip silently.
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,8,'message','1700.8','person','U_USER','who owns deploy?',1300);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,9,'message','1700.9','agent','s_other','I am handling this deploy',1350);",
+    ).is_ok(),
+    "seed another agent reply",
+  )
+  let d_other_agent = AmbientTriageDecided::{ session_key: "s_at", thread: 10L, entry_n: 8L, stop_gen: 0L, deadline_ms: owner.mono_ms() + 60000L, intervene: true, model: "jev-latest", why: "" }
+  debug_assert(!ambient_triage_decided(w, db, owner, d_other_agent), "must skip when another agent session replied after entry_n")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s_at'", []) == 2L, "must not deliver when another agent replied")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "slice2c: GET /jobs/activity authenticates Bearer token and counts non-agent external messages" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = at_scratch("jobs-activity")
+  let db = at_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s_patrol','chat','s_patrol','claude','cc','" + dir + "','tok-s',1000,1000,'ws1');" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,kind,started_at,log) VALUES('j_patrol','s_patrol','patrol','echo ok','" + dir + "','secret-job-tok-1','running','schedule',1000,'" + dir + "/patrol.log');" +
+      // External Slack thread (active)
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(20,'slack:T1','C_OPS','1700.1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(20,'s_patrol','sl1',1000);" +
+      // Internal still.fail chat thread (must NOT be counted)
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(21,'chat','CHAT','1700.2',1000,'s_patrol');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(21,'s_patrol','chat',1000);" +
+      // Entries:
+      // - external person before since_ms (at=1400): excluded when since_ms=1500
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(20,1,'message','1700.1','person','U_LIN','old msg',1400);" +
+      // - external person after since_ms (at=1600): INCLUDED
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(20,2,'message','1700.2','person','U_LIN','new msg 1',1600);" +
+      // - external agent reply (at=1700): excluded (author_kind='agent')
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(20,3,'message','1700.3','agent','s_patrol','bot reply',1700);" +
+      // - external person after since_ms (at=1850): INCLUDED
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(20,4,'message','1700.4','person','U_KAI','new msg 2',1850);" +
+      // - internal chat message (at=1900): excluded (surface='chat')
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(21,1,'message','1700.5','person','lin@example.com','internal chat',1900);",
+    ).is_ok(),
+    "seed patrol activity db",
+  )
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let asked = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+  let told_of : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(1) { Ok(b) => b; Err(e) => panic(e) }
+  let ready : Channel[Bool] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let routes = host_http::Routes::new()
+      register(routes, asked, false)
+      let _ = host_http::serve_routes(w, None, stop, listener, host_http::Door::Agents, told_of, fn() -> String { "" }, ready, routes)
+    })
+    spawn(s, fn() -> Unit {
+      let actor_db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      while !host_runtime::cancelled(stop) {
+        match asked.recv_timeout(100L) {
+          Ok(Some(Request::Http(Command::JobActivity(auth, query), done))) => {
+            let _ = done.send(job_activity(actor_db, auth, query))
+          }
+          Ok(Some(_)) => ()
+          _ => ()
+        }
+      }
+      actor_db.close()
+    })
+    debug_assert(ready.recv() == Some(true), "http door ready")
+
+    // Unauthenticated -> 401
+    let (st_no, _) = sup_http_get(w, port, "/jobs/activity?since_ms=1500", "")
+    debug_assert(st_no == 401, "missing token must return 401, got: " + st_no.to_string())
+
+    // Wrong token -> 401
+    let (st_bad, _) = sup_http_get(w, port, "/jobs/activity?since_ms=1500", "Bearer wrong-token")
+    debug_assert(st_bad == 401, "wrong token must return 401, got: " + st_bad.to_string())
+
+    // Valid token -> 200 with exact counts (2 external non-agent messages, latestMs=1850)
+    let (st_ok, body_ok) = sup_http_get(w, port, "/jobs/activity?since_ms=1500", "Bearer secret-job-tok-1")
+    debug_assert(st_ok == 200, "valid token must return 200, got: " + st_ok.to_string() + " body=" + body_ok)
+    let j = app_json(body_ok)
+    debug_assert(prop(j, "ok") is Bool(true), "ok=true: " + body_ok)
+    debug_assert(match prop(j, "sinceMs") { Num(d, _) => d.to_int64() == 1500L; _ => false }, "sinceMs=1500: " + body_ok)
+    debug_assert(match prop(j, "newMessages") { Num(d, _) => d.to_int64() == 2L; _ => false }, "newMessages=2: " + body_ok)
+    debug_assert(match prop(j, "latestMs") { Num(d, _) => d.to_int64() == 1850L; _ => false }, "latestMs=1850: " + body_ok)
+
+    host_runtime::cancel(stop)
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

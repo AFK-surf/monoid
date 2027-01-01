@@ -461,8 +461,7 @@ fn auth_paid_fallback(
     Some(pair) => pair
     None => return false
   }
-  let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
-  let launch = PendingFailover::{ ..failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+  let launch = failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH)
   if begin_failover(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
     return true
   }

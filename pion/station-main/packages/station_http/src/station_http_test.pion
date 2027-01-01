@@ -157,3 +157,46 @@ test "an unknown WebSocket answer is an error, and a fetch's deadlines are held 
   assert_true(str_contains(mock.last_call().json, "\"timeoutMs\":2147483647"))
   assert_true(str_contains(mock.last_call().json, "\"stallMs\":0"))
 }
+
+test "decode_ws_next_done supports textBytes raw UTF-8 and keeps legacy text" {
+  let complex = "{\"type\":\"state.sync.ok\",\"val\":\"a\\\"b\\\\c\\nd 中文 🚀\"}"
+  match decode_ws_next_done(host_shim::ShellDone::{
+    id: 10L,
+    error: "",
+    json: "{\"textBytes\":true}",
+    bytes: Some(complex.to_bytes()),
+  }) {
+    Ok(WsClientEvent::Text(t)) => assert_eq_str(t, complex)
+    _ => panic("expected textBytes complex text")
+  }
+
+  match decode_ws_next_done(host_shim::ShellDone::{
+    id: 11L,
+    error: "",
+    json: "{\"textBytes\":true}",
+    bytes: Some(Bytes::new(0)),
+  }) {
+    Ok(WsClientEvent::Text(t)) => assert_eq_str(t, "")
+    _ => panic("expected empty text for Some(empty)")
+  }
+
+  match decode_ws_next_done(host_shim::ShellDone::{
+    id: 12L,
+    error: "",
+    json: "{\"textBytes\":true}",
+    bytes: None,
+  }) {
+    Ok(WsClientEvent::Text(t)) => assert_eq_str(t, "")
+    _ => panic("expected empty text for None bytes")
+  }
+
+  match decode_ws_next_done(host_shim::ShellDone::{
+    id: 13L,
+    error: "",
+    json: "{\"text\":\"legacy\\nvalue\"}",
+    bytes: None,
+  }) {
+    Ok(WsClientEvent::Text(t)) => assert_eq_str(t, "legacy\nvalue")
+    _ => panic("expected legacy text")
+  }
+}

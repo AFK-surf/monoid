@@ -160,7 +160,7 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   lta_over(rig, t1)
   rig.advance_ms(1_000L)
   let t2 = lta_anew(rig, key, LTA_GOES_ON)
-  rig_assert(notices("afreshCompactions") == 1L && notices("stopped") == 0L, "its chat told why, and of no stop")
+  rig_assert(notices("afreshCompactions") == 0L && notices("stopped") == 0L, "its chat is told nothing, of no stop either")
   rig_assert(lta_count(rig, "SELECT COUNT(*) AS n FROM jobs WHERE session_key=?1 AND state='running'", [base_codec::json_str(key)]) == 1L, "its job goes on")
 
   // Told or not, a wait goes on where it was said.
@@ -192,7 +192,7 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   lta_over(rig, t5)
   rig_assert(rig.send_message(tid, "a late word").status == 200, "send")
   let t6 = lta_anew(rig, key, "a late word")
-  rig_assert(notices("afreshCompactions") == 3L && notices("stopped") == 0L, "its chat told each time")
+  rig_assert(notices("afreshCompactions") == 0L && notices("stopped") == 0L, "its chat is told nothing, each time")
 
   // One that ends with no state is asked for one in its conversation, in words that name this one too: said then, it counts as well.
   lta_grows(rig, t6, "unsaid-" + runtime)
@@ -379,7 +379,8 @@ fn lta_outside(rig : HubTestRig) -> Unit {
     rig.send_connect_inbound(host_connects::ConnectInboundEvent::{
       kind: "plugin", connect_id: "plugin:acme.echo", workspace: "ws", surface: "plugin:acme.echo", channel: "room-1", thread_ts: "room-1", message_ts: ts,
       author: "plugin:acme.echo:lin@example.com", text, attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude",
-      explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+      explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
       card_choices: [],
     })
     rig.list_barrier()

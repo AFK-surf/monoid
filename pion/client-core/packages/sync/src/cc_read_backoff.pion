@@ -1404,59 +1404,7 @@ pub fn ClientCore::attend_check_due_read_i64(
   if pairs.is_empty() {
     return
   }
-  let rk = rr_thread_key_i64(station, th64)
-  for pair in pairs {
-    let up64 = if th64 >= -2147483648L && th64 <= 2147483647L && pair.0 <= 2147483647L {
-      self.cap_read_before_skipped_hole(station, th64.to_int(), pair.0.to_int()).to_int64()
-    } else {
-      pair.0
-    }
-    if up64 <= 0L { continue }
-    let row_target = match pair.1 {
-      Some(cid) => ReadRowTarget::ExplicitId(cid)
-      None => match sess { Some(s) if s.length() > 0 => ReadRowTarget::UniqueSession(s); _ => ReadRowTarget::ThreadOnly }
-    }
-    // R13 P1-5: focused unread NULL-seq row must still clear locally even when same-position read is already in flight or heal-cached.
-    let maybe_null_focus = fn() -> Bool {
-      if !self.session_is_unread_null_seq(station, th64, sess, row_target=Some(row_target)) { return false }
-      let _ = self.read_thread_reconciled_i64_seq(station, th64, up64, unread_count=0, from_attend=true, defer_marks_push=defer_marks_push, known_thread=None, row_target=row_target)
-      true
-    }
-    match self.read_recovery.in_flight.get(rk) {
-      Some((_, inflight_n)) if inflight_n >= up64 => { let _ = maybe_null_focus(); continue }
-      _ => ()
-    }
-    let backoff_active = self.read_backoff_active(rk, self.rt.now())
-    let parked_retry_ready = self.read_recovery.parked.get(rk).is_some() &&
-    !backoff_active &&
-    self.read_recovery.attend_failed.get(rk).is_none() &&
-    self.station_transport_of(station).is_some() &&
-    !self.read_offline_now() &&
-    !self.station_down(station)
-    match self.read_recovery.queued_target.get(rk) {
-      Some(q) if q >= up64 && !parked_retry_ready => { let _ = maybe_null_focus(); continue }
-      _ => ()
-    }
-    match self.read_recovery.held_reads.get(rk) {
-      Some(h) if h >= up64 => { let _ = maybe_null_focus(); continue }
-      _ => ()
-    }
-    if self.heal_check_current_i64(station, th64, rk, up64) {
-      continue
-    }
-    let mk = rr_mark_key_i64(station, th64)
-    if !parked_retry_ready && self.read_recovery.attend_sent.get(rk).unwrap_or(0L) >= up64 {
-      match self.read_recovery.confirmed_reads.get(mk) {
-        Some(c) if c >= up64 => ()
-        _ => { let _ = maybe_null_focus(); continue }
-      }
-    }
-    match self.read_recovery.attend_failed.get(rk) {
-      Some(failed_n) if up64 <= failed_n => continue
-      _ => ()
-    }
-    let _ = self.read_thread_reconciled_i64_seq(station, th64, up64, unread_count=0, from_attend=true, defer_marks_push=defer_marks_push, known_thread=None, row_target=row_target)
-  }
+  self.attend_check_due_read_cold(station, th64, sess, pairs, defer_marks_push)
 }
 
 fn ClientCore::commit_thread_read(

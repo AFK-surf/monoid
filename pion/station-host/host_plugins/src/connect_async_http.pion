@@ -116,7 +116,7 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
   if Fetch::is_redirect(h.status) {
     (a.close)()
     if ask_in.is_url_path_secret {
-      return proto::AsyncResult::Failed(ask_in.id, "redirect_forbidden", "redirects are forbidden for `url_path` secret requests")
+      return proto::AsyncResult::Failed(ask_in.id, "redirect_forbidden", "redirects are forbidden for non-header secret requests")
     }
     return proto::AsyncResult::Failed(ask_in.id, "redirect_unsupported", "background long-poll does not follow redirects")
   }

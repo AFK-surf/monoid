@@ -25,6 +25,7 @@ pub struct ConnectInboundEvent {
   pub files_json : String
   pub quoted : String
   pub from_bot : Bool
+  pub ext_shared : Bool
   pub open_thread_id : String
   pub message_position : String
   pub card_choices : ImmArray[String]
@@ -551,7 +552,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 pub fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
-  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [] }
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false, ext_shared: false, open_thread_id: "", message_position: "", card_choices: [] }
 }
 
 // The connects the registry lists now, by id.
@@ -655,7 +656,7 @@ fn run_connects(
     // (connects/connects.ts `reconcile`: in line with config.json while in the workspace; out of it, none connected)
     let (in_scope, _) = if cfg.kind == "slack" || cfg.kind == "feishu" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" && in_scope && !plugin_handled_kinds.contains("slack")
-    let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" && in_scope
+    let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" && in_scope && !plugin_handled_kinds.contains("feishu")
     let (wx_in_scope, _) = if cfg.kind == "weixin" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope && !plugin_handled_kinds.contains("weixin")
     let (tg_in_scope, _) = if cfg.kind == "telegram" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }

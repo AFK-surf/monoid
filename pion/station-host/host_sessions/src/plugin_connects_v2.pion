@@ -410,7 +410,8 @@ fn plugin_fallback_msg_ts(pid : String, channel : String, raw_id : String) -> St
 }
 
 /// Converts a `v1alpha2` `host_plugins::ConnectEvent` into a `ConnectInboundEvent` for the sessions actor.
-/// Updates `PLUGIN_CONNECT_STATUS` for `status` events and safely ignores `reaction` events.
+/// Updates `PLUGIN_CONNECT_STATUS` for `status` events; returns `None` for `reaction` here, while
+/// `perform_connect_event` and `plugin_v2_deliver_event` explicitly reject `reaction` with `unsupported_event`.
 pub fn plugin_event_to_inbound(
   ev : host_plugins::ConnectEvent,
   trusted~ : Bool = false,
@@ -493,6 +494,7 @@ pub fn plugin_event_to_inbound(
       files_json,
       quoted,
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
@@ -521,6 +523,7 @@ pub fn plugin_event_to_inbound(
       files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
@@ -568,6 +571,7 @@ pub fn plugin_event_to_inbound(
       files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices,

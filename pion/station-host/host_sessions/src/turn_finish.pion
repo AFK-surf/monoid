@@ -158,10 +158,9 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
         _ => false
       }
       if has_bound {
-        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-          let _ = mark_remote_schedule_runs_ended_in_tx(t, turn, remote_outcome, remote_detail, now_ms)?
-          Ok(())
-        })
+        if db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+          mark_remote_schedule_runs_ended_in_tx(t, turn, remote_outcome, remote_detail, now_ms)
+        }) is Ok(true) { note_left_job_store_changed() }
       }
     }
     None => ()

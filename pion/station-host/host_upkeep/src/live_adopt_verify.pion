@@ -85,8 +85,10 @@ fn live_check_prefix_batch(
 ) -> Result[Map[String, Bool], String] {
   let present : Map[String, Bool] = Map::new()
   if paths.length() == 0 { return Ok(present) }
-  if paths.length() == 1 {
-    if live_exists_sink(sink, paths[0])? { present.set(paths[0], true) }
+  if paths.length() <= 16 {
+    for p in paths {
+      if live_exists_sink(sink, p)? { present.set(p, true) }
+    }
     return Ok(present)
   }
   let wanted : Map[String, Bool] = Map::new()
@@ -98,7 +100,7 @@ fn live_check_prefix_batch(
 }
 
 /// Unlocked batch existence check for staged live objects needing sweep/age/`z:` verification.
-/// Uses one `live_list` per prefix when >1 object needs checking, or one HEAD when exactly 1.
+/// Uses one HEAD per object when <=16 objects need checking under a prefix, or one `live_list` when >16.
 /// Drops missing entries from `carry` and returns `Ok(false)` so `live_publish` retries cleanly.
 fn live_verify_staged_unlocked(
   plan : LivePlan,

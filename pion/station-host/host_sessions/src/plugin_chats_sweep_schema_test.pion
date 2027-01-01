@@ -1,0 +1,28 @@
+// Zero-sleep deterministic test ensuring `plugin_chats_sweep` skips CREATE TABLE DDL
+// when `plugin_chats` already exists, while still loading live bindings and dropping gone ones.
+import "base_codec"
+import "host_plugins"
+
+test "plugin_chats_sweep: skips CREATE TABLE DDL when plugin_chats already exists" (w : World) {
+  let (st, tools) = pc_station(w, "plugin-chats-sweep-schema")
+  let live = st.chat(w)
+  let gone = st.chat(w)
+  st.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('handed-pc','ember','s','codex','p','/w','tok-h',1,1); UPDATE sessions SET ws='handed:x' WHERE key='handed-pc'")
+  let _ = gone
+  st.exec("INSERT INTO plugin_chats(session,plugin,ws,member,lang,at) VALUES('" + live + "','" + PC_PLUGIN + "','w1','u-lin','en',1),('handed-pc','" + PC_PLUGIN + "','w1','u-lin','en',2)")
+
+  let ddl_hits : Array[String] = []
+  st.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("CREATE TABLE") || sql.contains("create table") {
+      ddl_hits.push(sql)
+    }
+  }))
+  plugin_chats_sweep(st.db, Some(tools))
+  st.db.set_query_observer(None)
+
+  dh_check(ddl_hits.length() == 0, "expected 0 CREATE TABLE statements when table exists, got " + ddl_hits.length().to_string())
+  dh_check(tools.bound.is_bound("w1", PC_PLUGIN, live), "live binding loaded")
+  dh_check(!tools.bound.is_bound("w1", PC_PLUGIN, "handed-pc"), "handed binding dropped from memory")
+  dh_check(st.kept_chats() == 1L, "handed binding deleted from plugin_chats")
+  st.over(w)
+}

@@ -620,10 +620,37 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   }
 }
 
-/// Archive a chat created locally before its station has given it a session.
+/// Archive a chat created locally before its station has given it a session, or unhold a local archive before it is
+/// sent to its station (`local_outbox_held.pion`).
 fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
   let key = proto_str(params, "session").unwrap_or("")
-  if !key.starts_with(PENDING_PREFIX) { return None }
+  if !key.starts_with(PENDING_PREFIX) {
+    if !j_bool(params, "archived") {
+      match self.call_station_param(params) {
+        Ok(st) => {
+          let thread = proto_int(params, "thread")
+          let mut hit : Option[ChangingOverlay] = None
+          for ov in self.local_outbox.overlays_at.values(st) {
+            if ov.station != st || !ov.held || !overlay_archives(ov) || self.local_outbox.overlay_in_flight(ov) {
+              continue
+            }
+            let by_thread = match (thread, ov.resolved_thread) { (Some(a), Some(b)) => a == b; _ => false }
+            let by_session = key.length() > 0 && (ov.chat_id == key || ov.resolved_session.unwrap_or("") == key)
+            if by_thread || by_session { hit = Some(ov) }
+          }
+          if let Some(ov) = hit {
+            let _ = self.local_outbox.remove_queued_overlay(ov.station, ov.op_id)
+            let _ = self.local_outbox.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] { w.write(ov.station, ov.op_id, None) })
+            self.local_outbox.tell_change(ov)
+            self.local_outbox.notify_overlay_changed(ov.station, self.local_outbox.verified_overlay_thread(ov))
+            return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)))
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    return None
+  }
   let src_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))

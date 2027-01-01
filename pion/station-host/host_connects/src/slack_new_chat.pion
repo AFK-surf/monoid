@@ -293,17 +293,17 @@ fn slack_ws_ack(writer : SlackWsWriter, eid : String, payload : Option[base_code
   let _ = writer.write(1, raw.to_bytes())
 }
 
-fn slack_handle_slash_command(
+pub fn slack_handle_slash_with_ack(
   w : World,
   stop : host_runtime::CancelToken,
-  writer : SlackWsWriter,
+  ack_ws : (String, Option[base_codec::Json]) -> Unit,
   base : String,
   data : String,
   cfg : LiveConnectConfig,
   msg : base_codec::Json,
 ) -> Unit {
   let eid = j_str(msg, "envelope_id")
-  slack_ws_ack(writer, eid)
+  ack_ws(eid, None)
   let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
   if j_str(payload, "command") != "/sf" { return }
   let trigger = j_str(payload, "trigger_id")
@@ -330,10 +330,22 @@ fn slack_handle_slash_command(
   )
 }
 
-fn slack_handle_view_submission(
+fn slack_handle_slash_command(
   w : World,
   stop : host_runtime::CancelToken,
   writer : SlackWsWriter,
+  base : String,
+  data : String,
+  cfg : LiveConnectConfig,
+  msg : base_codec::Json,
+) -> Unit {
+  slack_handle_slash_with_ack(w, stop, fn(eid, payload) { slack_ws_ack(writer, eid, payload=payload) }, base, data, cfg, msg)
+}
+
+fn slack_handle_view_submission_with_ack(
+  w : World,
+  stop : host_runtime::CancelToken,
+  ack_ws : (String, Option[base_codec::Json]) -> Unit,
   base : String,
   data : String,
   cfg : LiveConnectConfig,
@@ -344,7 +356,7 @@ fn slack_handle_view_submission(
 ) -> Unit {
   let asked = match slack_submitted_chat(payload) {
     Some(a) => a
-    None => { slack_ws_ack(writer, eid); return }
+    None => { ack_ws(eid, None); return }
   }
   let words = host_upkeep::config_lang(w, data)
   let offered = slack_query_models(w, data, cfg.id, "", false)
@@ -363,7 +375,7 @@ fn slack_handle_view_submission(
     Some(m) => m
     None => {
       let msg_err = words.tr("station.slack.newChatNoModel", [])
-      slack_ws_ack(writer, eid, payload=Some(base_codec::json_obj([
+      ack_ws(eid, Some(base_codec::json_obj([
         ("response_action", base_codec::json_str("errors")),
         ("errors", base_codec::json_obj([("model", base_codec::json_str(msg_err))])),
       ])))
@@ -372,7 +384,7 @@ fn slack_handle_view_submission(
   }
   if asked.words == "" {
     let msg_err = words.tr("station.slack.newChatEmpty", [])
-    slack_ws_ack(writer, eid, payload=Some(base_codec::json_obj([
+    ack_ws(eid, Some(base_codec::json_obj([
       ("response_action", base_codec::json_str("errors")),
       ("errors", base_codec::json_obj([("words", base_codec::json_str(msg_err))])),
     ])))
@@ -413,13 +425,13 @@ fn slack_handle_view_submission(
     let not_here = err_why.contains("not_in_channel") || err_why.contains("channel_not_found") || err_why.contains("is_archived")
     let key = if not_here { "station.slack.newChatNotHere" } else { "station.slack.newChatFailed" }
     let words_err = words.tr(key, [("error", err_why)])
-    slack_ws_ack(writer, eid, payload=Some(base_codec::json_obj([
+    ack_ws(eid, Some(base_codec::json_obj([
       ("response_action", base_codec::json_str("errors")),
       ("errors", base_codec::json_obj([("words", base_codec::json_str(words_err))])),
     ])))
     return
   }
-  slack_ws_ack(writer, eid)
+  ack_ws(eid, None)
   if ts == "" { return }
   let ptid = j_str(base_codec::json_get(payload, "team").unwrap_or(base_codec::json_null()), "id")
   let ev_item = ConnectInboundEvent::{
@@ -442,6 +454,7 @@ fn slack_handle_view_submission(
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -449,10 +462,10 @@ fn slack_handle_view_submission(
   let _ = inbound.send(move ev_item)
 }
 
-fn slack_handle_interactive(
+pub fn slack_handle_interactive_with_ack(
   w : World,
   stop : host_runtime::CancelToken,
-  writer : SlackWsWriter,
+  ack_ws : (String, Option[base_codec::Json]) -> Unit,
   base : String,
   data : String,
   cfg : LiveConnectConfig,
@@ -473,14 +486,14 @@ fn slack_handle_interactive(
       slack_query_models(w, data, cfg.id, "", false)
     }
     let opts = slack_model_options(list, typed, words)
-    slack_ws_ack(writer, eid, payload=Some(base_codec::json_obj([("options", base_codec::json_arr(opts))])))
+    ack_ws(eid, Some(base_codec::json_obj([("options", base_codec::json_arr(opts))])))
     return
   }
   if ptype == "view_submission" {
-    slack_handle_view_submission(w, stop, writer, base, data, cfg, team_id, eid, payload, inbound)
+    slack_handle_view_submission_with_ack(w, stop, ack_ws, base, data, cfg, team_id, eid, payload, inbound)
     return
   }
-  slack_ws_ack(writer, eid)
+  ack_ws(eid, None)
   if ptype == "block_actions" {
     let ptid = j_str(base_codec::json_get(payload, "team").unwrap_or(base_codec::json_null()), "id")
     let ev_item = ConnectInboundEvent::{
@@ -503,10 +516,25 @@ fn slack_handle_interactive(
       files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
     }
     let _ = inbound.send(move ev_item)
   }
+}
+
+fn slack_handle_interactive(
+  w : World,
+  stop : host_runtime::CancelToken,
+  writer : SlackWsWriter,
+  base : String,
+  data : String,
+  cfg : LiveConnectConfig,
+  team_id : String,
+  msg : base_codec::Json,
+  inbound : Channel[ConnectInboundEvent],
+) -> Unit {
+  slack_handle_interactive_with_ack(w, stop, fn(eid, payload) { slack_ws_ack(writer, eid, payload=payload) }, base, data, cfg, team_id, msg, inbound)
 }

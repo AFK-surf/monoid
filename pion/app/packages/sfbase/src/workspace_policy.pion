@@ -369,6 +369,8 @@ pub fn route_feature(r : settings::Route) -> String {
 /// The feature page `p` is of (`client_feature_keys`), `""` for one of none an org can hide.
 pub fn page_feature(p : Page) -> String {
   match p {
+    // (the AI colleague's onboarding makes a connect)
+    .Place("onboarding") => "connects"
     .Place(place) => if place.starts_with("plugin:") { "plugins" } else if client_feature_keys.contains(place) { place } else { "" }
     .Screen(_) | .Terminal(_) | .RemoteConnect => "remote"
     .Archived => "archive"

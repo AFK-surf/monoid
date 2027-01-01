@@ -171,6 +171,7 @@ fn ManagedMcp::current_refresh(self : ManagedMcp, job : PeerWork, commit : () ->
 }
 
 fn ManagedMcp::do_peer_work(self : ManagedMcp, w : World, job : PeerWork) -> Unit {
+  self.ensure_catalog_loaded()
   let ws = job.ws
   let peer = job.peer
   let now = clock_now_ms(w)

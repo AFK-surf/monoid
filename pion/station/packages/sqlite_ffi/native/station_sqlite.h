@@ -24,6 +24,7 @@ extern "C" {
 #define STQ_RESERVED_PRIMARY_DBS 64u
 #define STQ_MAX_DERIVED_DBS      64u
 #define STQ_OPEN_DERIVED         0x40000000
+#define STQ_ERR_DERIVED_POOL_LIMIT 1007
 
 int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);

@@ -437,7 +437,7 @@ fn run_handoff_move_post_and_jobs(
     if acked && persisted {
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {
-          let _ = db.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(clock_now_ms(w)), base_codec::json_str(full_id)])
+          match db.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(clock_now_ms(w)), base_codec::json_str(full_id)]) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
           db.close()
         }
         Err(_) => ()

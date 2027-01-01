@@ -153,6 +153,14 @@ test "wx_cdn_compat_filename_and_split_parity" {
 
 test "wx_markdown_card_and_state_roundtrip" {
   ck(wx_filter_markdown("##### Title\n![alt](https://x/a.png)") == "Title\nalt", "markdown filtered")
+  // 4-backtick outer fence keeps inner 3-backtick fence, headings, images, and stars untouched.
+  let nested = "````md\n```py\n##### kept\n![img](https://x/i.png)\n***raw*** *中文*\n```\n````\n***重点*** 和 *中文强调* 和 *ascii*"
+  let got_md = wx_filter_markdown(nested)
+  ck(got_md.contains("##### kept") && got_md.contains("![img](https://x/i.png)") && got_md.contains("***raw*** *中文*"), "4-backtick fence preserved inner content: " + got_md)
+  ck(got_md.contains("重点 和 中文强调 和 *ascii*"), "triple-star and CJK single-star unwrapped outside fence: " + got_md)
+  // wx_split_filtered_text must not re-filter already-filtered text.
+  let raw_filtered = wx_split_filtered_text("##### keep-me\n![keep](https://x/k.png)")
+  ck(raw_filtered.length() == 1 && raw_filtered[0] == "##### keep-me\n![keep](https://x/k.png)", "filtered split skips second markdown pass")
   let card = proto::obj([
     ("type", proto::js("options")),
     ("options", proto::Json::Arr([

@@ -34,6 +34,12 @@ struct TextReader {
   mut more : Bool
   /// A part would have held more than `most` (its buffer let go then).
   mut too_long : Bool
+  /// Per-handle byte limit enforced before reading/allocating (-1L = unlimited).
+  max_bytes : Int64
+  /// Total plain bytes read from disk or decompressed `.zst` bytes emitted by `z.push`.
+  mut bytes_read : Int64
+  /// `bytes_read` exceeded `max_bytes` (or unread tail remains past `max_bytes`).
+  mut budget_hit : Bool
   /// A read, decompression, or premature plain-file truncation failed (`text_next` still ends cleanly with `Ok(None)`).
   mut failed : Bool
   /// Whether any decoded part replaced ill-formed UTF-8 bytes with U+FFFD.
@@ -70,6 +76,7 @@ struct TextSlot {
   mut removed : Bool
   clean_eof_kind : AtomicInt
   had_invalid_utf8 : AtomicInt
+  bytes_read : AtomicInt
 }
 
 let TEXTS : Mutex[Map[Int64, TextSlot]] = Mutex::new(Map::new())
@@ -81,6 +88,14 @@ let NEXT_TEXT : AtomicInt = AtomicInt::new(1)
 
 fn TextReader::held(self : TextReader) -> Int {
   self.end - self.start
+}
+
+fn TextReader::trip_budget(self : TextReader) -> Unit {
+  self.budget_hit = true
+  self.done = true
+  self.buf = Bytes::new(0)
+  self.start = 0
+  self.end = 0
 }
 
 /// Room for `need` more bytes after `end`; false (the reader done, too long) where it would pass `TEXT_MOST`.
@@ -104,7 +119,8 @@ fn TextReader::room(self : TextReader, need : Int) -> Bool {
     while cap64 < (held + need).to_int64() {
       cap64 = cap64 * 2L
     }
-    let cap = if cap64 > self.most.to_int64() { self.most } else { cap64.to_int() }
+    let cap_max = if self.max_bytes >= 0L && self.max_bytes < self.most.to_int64() { self.max_bytes.to_int() } else { self.most }
+    let cap = if cap64 > cap_max.to_int64() { cap_max } else { cap64.to_int() }
     let grown = Bytes::new(cap)
     if held > 0 {
       self.buf.blit_to(grown, self.start, 0, held)
@@ -130,7 +146,17 @@ fn TextReader::fill(self : TextReader, w : World, want : Int) -> Bool {
       self.done = true
       break
     }
-    let n = if self.left < more.to_int64() { self.left.to_int() } else { more }
+    let mut n = if self.left < more.to_int64() { self.left.to_int() } else { more }
+    if self.max_bytes >= 0L {
+      let rem = self.max_bytes - self.bytes_read
+      if rem <= 0L {
+        self.trip_budget()
+        break
+      }
+      if n.to_int64() > rem {
+        n = rem.to_int()
+      }
+    }
     if self.held() == 0 && self.buf.length() == 0 && n > 0 {
       if n.to_int64() > self.most.to_int64() {
         self.too_long = true
@@ -154,6 +180,7 @@ fn TextReader::fill(self : TextReader, w : World, want : Int) -> Bool {
       } else {
         self.end = self.end + got
         self.left = self.left - got.to_int64()
+        self.bytes_read = self.bytes_read + got.to_int64()
       }
       Err(_) => self.fail()
     }
@@ -200,6 +227,12 @@ fn TextReader::read_piece(self : TextReader, w : World) -> ImmBytes {
 fn TextReader::pushed(self : TextReader, out : ImmBytes, more : Bool) -> Unit {
   self.more = more
   if out.length() > 0 {
+    let out_len = out.length().to_int64()
+    if self.max_bytes >= 0L && out_len > self.max_bytes - self.bytes_read {
+      self.trip_budget()
+      return
+    }
+    self.bytes_read = self.bytes_read + out_len
     if self.held() == 0 && out.length() >= self.buf.length() {
       if out.length().to_int64() > self.most.to_int64() {
         self.too_long = true
@@ -326,6 +359,7 @@ fn next_part(
   io : Mutex[TextReader],
   clean_eof_kind : AtomicInt,
   had_invalid_utf8 : AtomicInt,
+  bytes_read_atom : AtomicInt,
 ) -> Result[Option[String], String] {
   io.with_lock(fn(r : TextReader) -> Result[Option[String], String] {
     if r.closed {
@@ -346,19 +380,39 @@ fn next_part(
       if !more && piece.is_empty() {
         continue
       }
-      match (z.push)(r.zid, piece) {
-        Ok((out, more)) => r.pushed(out, more)
-        Err(_) => r.fail()
+      let z_lim = if r.max_bytes >= 0L {
+        let rem = r.max_bytes - r.bytes_read
+        if rem > 0L { rem } else { 0L }
+      } else {
+        -1L
+      }
+      match (z.push)(r.zid, piece, z_lim) {
+        Ok((out, more)) => {
+          r.pushed(out, more)
+          if r.budget_hit {
+            break
+          }
+        }
+        Err(e) => if r.max_bytes >= 0L && (e == "reread_budget_exceeded" || (e.contains("more than ") && e.contains(" bytes unpacked"))) {
+          r.trip_budget()
+          break
+        } else {
+          r.fail()
+        }
       }
     }
-    let kind = if r.done && !r.failed && !r.too_long && !r.closed && r.held() == 0 && (r.zid >= 0L || r.left == 0L) {
+    let kind = if r.done && !r.failed && !r.too_long && !r.budget_hit && !r.closed && r.held() == 0 && (r.zid >= 0L || r.left == 0L) {
       if r.zid >= 0L { 2 } else { 1 }
     } else {
       0
     }
     clean_eof_kind.store(kind)
+    bytes_read_atom.store(if r.bytes_read > 2147483647L { 2147483647 } else { r.bytes_read.to_int() })
     if r.had_invalid_utf8 {
       had_invalid_utf8.store(1)
+    }
+    if r.budget_hit {
+      return Err("reread_budget_exceeded")
     }
     if r.too_long {
       return Err("a line of more than " + r.most.to_string() + " bytes")
@@ -367,7 +421,7 @@ fn next_part(
   })
 }
 
-fn new_reader(move f : fs::File, left : Int64, zid : Int64, lines : Bool) -> TextReader {
+fn new_reader(move f : fs::File, left : Int64, zid : Int64, lines : Bool, max_bytes : Int64 = -1L) -> TextReader {
   TextReader::{
     file: move f,
     left,
@@ -379,6 +433,9 @@ fn new_reader(move f : fs::File, left : Int64, zid : Int64, lines : Bool) -> Tex
     done: false,
     more: false,
     too_long: false,
+    max_bytes,
+    bytes_read: 0L,
+    budget_hit: false,
     failed: false,
     had_invalid_utf8: false,
     most: TEXT_MOST_NOW.load(),
@@ -458,10 +515,10 @@ pub fn text_handle_stamp(w : World, id : Int64) -> Option[TextFileStamp] {
 }
 
 /// Open a reader of `path` (or its `.zst`); `Ok(None)` where neither opens; refused where the shell it would use stopped.
-pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Option[Int64], String] {
+pub fn text_open(w : World, z : Codec, path : String, lines : Bool, max_bytes~ : Int64 = -1L) -> Result[Option[Int64], String] {
   let io = match fs::open_read(w, path) {
     Ok(f) => {
-      let io = Mutex::new(new_reader(move f, 0L, -1L, lines))
+      let io = Mutex::new(new_reader(move f, 0L, -1L, lines, max_bytes))
       io.with_lock(fn(r : TextReader) -> Unit {
         r.left = match fs::file_metadata(w, r.file) {
           Ok(m) => m.size
@@ -475,7 +532,7 @@ pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Op
       Ok(f) =>
       match (z.open)() {
         Ok(zid) => {
-          let io = Mutex::new(new_reader(move f, -1L, zid, lines))
+          let io = Mutex::new(new_reader(move f, -1L, zid, lines, max_bytes))
           io.with_lock(fn(r : TextReader) -> Unit {
             r.zst_hint = match fs::file_metadata(w, r.file) {
               Ok(m) => if m.size > 0L { m.size } else { 0L }
@@ -498,7 +555,7 @@ pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Op
     if !(z.alive)() {
       return false
     }
-    m.set(id, TextSlot::{ io, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0) })
+    m.set(id, TextSlot::{ io, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0), had_invalid_utf8: AtomicInt::new(0), bytes_read: AtomicInt::new(0) })
     true
   })
   if !kept {
@@ -512,7 +569,11 @@ pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Op
 pub fn op_text_open(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
   let path = str_of(a, "path")?
   let lines = bool_or(a, "lines", false)
-  match text_open(w, z, path, lines)? {
+  let max_bytes = match i64_of(a, "maxBytes") {
+    Some(n) if n >= 0L => n
+    _ => -1L
+  }
+  match text_open(w, z, path, lines, max_bytes=max_bytes)? {
     Some(id) => Ok(base_codec::json_obj([("id", jint(id))]))
     None => Ok(base_codec::Json::Null)
   }
@@ -572,24 +633,34 @@ pub fn text_had_invalid_utf8(id : Int64) -> Option[Bool] {
   })
 }
 
+/// Lock-free read of plain bytes read or `.zst` bytes emitted by reader `id` so far (atomic snapshot under `TEXTS`).
+pub fn text_bytes_read(id : Int64) -> Option[Int64] {
+  TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Int64] {
+    match m.get(id) {
+      Some(slot) if !slot.removed => Some(slot.bytes_read.load().to_int64())
+      _ => None
+    }
+  })
+}
+
 /// The next part of reader `id`, `Ok(None)` at the end; refused for a line longer than a reader holds.
 pub fn text_next(w : World, z : Codec, id : Int64) -> Result[Option[String], String] {
-  let slot_opt = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[(Mutex[TextReader], AtomicInt, AtomicInt)] {
+  let slot_opt = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[(Mutex[TextReader], AtomicInt, AtomicInt, AtomicInt)] {
     match m.get(id) {
       Some(slot) => if slot.removed {
         None
       } else {
         slot.users = slot.users + 1
-        Some((slot.io, slot.clean_eof_kind, slot.had_invalid_utf8))
+        Some((slot.io, slot.clean_eof_kind, slot.had_invalid_utf8, slot.bytes_read))
       }
       None => None
     }
   })
-  let (reader, clean_eof_kind, had_invalid_utf8) = match slot_opt {
-    Some(triple) => triple
+  let (reader, clean_eof_kind, had_invalid_utf8, bytes_read_atom) = match slot_opt {
+    Some(q) => q
     None => return Err("no reader " + id.to_string())
   }
-  let part = next_part(w, z, reader, clean_eof_kind, had_invalid_utf8)
+  let part = next_part(w, z, reader, clean_eof_kind, had_invalid_utf8, bytes_read_atom)
   let last = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Bool {
     match m.get(id) {
       Some(slot) => {

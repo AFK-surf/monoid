@@ -81,6 +81,18 @@ fn full_workspaces(w : World, data : String) -> Array[String] {
   out
 }
 
+// Ensures `<data>/mcp-catalog.json` is loaded once before reading, mutating, or persisting snapshots.
+// Lock order: `catalog_load_lock` is always outermost (never acquired inside `persist_lock`, `versions`, `slots`, or snapshot locks).
+fn ManagedMcp::ensure_catalog_loaded(self : ManagedMcp) -> Unit {
+  if self.catalog_loaded.load() != 0 { return }
+  let _ = self.catalog_load_lock.lock()
+  if self.catalog_loaded.load() == 0 {
+    self.load_catalog()
+    self.catalog_loaded.store(1)
+  }
+  self.catalog_load_lock.unlock()
+}
+
 // Loads `<data>/mcp-catalog.json` (shared byte-for-byte v1 schema with Node station).
 fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
   if self.data == "" { return }
@@ -184,6 +196,7 @@ fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
 
 fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
   if self.data == "" { return }
+  self.ensure_catalog_loaded()
   let _ = self.persist_lock.lock()
   let local_fields : Array[(String, base_codec::Json)] = []
   self.local_snapshots.with_lock(fn(snaps) {
@@ -277,6 +290,7 @@ fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
 }
 
 fn ManagedMcp::save_local_snapshot(self : ManagedMcp, name : String, tools_raw : String, tools_truncated : Bool) -> Unit {
+  self.ensure_catalog_loaded()
   self.local_snapshots.with_lock(fn(snaps) {
     snaps.set(name, (tools_raw, tools_truncated))
   })
@@ -287,6 +301,7 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
   match workspace {
     None => self.save_local_snapshot(name, tools_raw, tools_truncated)
     Some(ws) if ws != "" => {
+      self.ensure_catalog_loaded()
       let tools_arr = match base_codec::json_parse(tools_raw) {
         Ok(Arr(xs)) => xs
         _ => []
@@ -322,6 +337,7 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
 }
 
 fn ManagedMcp::get_dynamic_snapshot(self : ManagedMcp, ws : String, name : String) -> (String, Bool) {
+  self.ensure_catalog_loaded()
   self.dynamic_snapshots.with_lock(fn(dsnaps) {
     match dsnaps.get(ws) {
       Some(raw) => match base_codec::json_parse(raw) {
@@ -349,6 +365,7 @@ fn ManagedMcp::get_dynamic_snapshot(self : ManagedMcp, ws : String, name : Strin
 // kept, seeds tools alone: no clear could ever reach it.)
 fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(String, Bool, Array[McpTool], Bool)] {
   if ws == "" { return [] }
+  self.ensure_catalog_loaded()
   let live : Map[String, Bool] = Map::new()
   self.slots.with_lock(fn(held) {
     for n in held.keys() {
@@ -388,6 +405,7 @@ fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(Strin
 // no clear): a snapshot whose `source` is a Comma connect not configured and not registered here (managed-mcp.ts
 // `pruneUnconfiguredSnapshots`). True when one was dropped.
 fn ManagedMcp::prune_unconfigured_snapshots(self : ManagedMcp, raw : base_codec::Json) -> Bool {
+  self.ensure_catalog_loaded()
   let configured : Map[String, Bool] = Map::new()
   match base_codec::json_get(raw, "connects") {
     Some(Arr(cs)) => {
@@ -436,6 +454,7 @@ fn ManagedMcp::prune_unconfigured_snapshots(self : ManagedMcp, raw : base_codec:
 
 // Drops every kept snapshot the connect `source_key` registered; true when one was dropped.
 fn ManagedMcp::prune_snapshots_of(self : ManagedMcp, source_key : String) -> Bool {
+  self.ensure_catalog_loaded()
   let mut changed = false
   self.dynamic_snapshots.with_lock(fn(dsnaps) {
     let wss : Array[String] = []
@@ -465,6 +484,7 @@ fn ManagedMcp::prune_snapshots_of(self : ManagedMcp, source_key : String) -> Boo
 }
 
 fn ManagedMcp::prune_dynamic_snapshot(self : ManagedMcp, ws : String, name : String) -> Unit {
+  self.ensure_catalog_loaded()
   let mut changed = false
   self.dynamic_snapshots.with_lock(fn(dsnaps) {
     match dsnaps.get(ws) {
@@ -502,6 +522,7 @@ fn ManagedMcp::catalog_changed(self : ManagedMcp, edit : Option[CatalogEdit]) ->
 // A peer in no grace is looked up and left: nothing made, nothing written.
 fn ManagedMcp::mark_peer_reachable(self : ManagedMcp, ws : String, peer_id : String, edit : Option[CatalogEdit] = None) -> Unit {
   if ws == "" || peer_id == "" { return }
+  self.ensure_catalog_loaded()
   let mut changed = false
   self.peer_catalog.with_lock(fn(pc) {
     match pc.get(ws) {
@@ -521,6 +542,7 @@ fn ManagedMcp::mark_peer_reachable(self : ManagedMcp, ws : String, peer_id : Str
 
 fn ManagedMcp::mark_peer_unreachable(self : ManagedMcp, ws : String, peer_id : String, now_ms : Int64, edit : Option[CatalogEdit] = None) -> Unit {
   if ws == "" || peer_id == "" || now_ms <= 0L { return }
+  self.ensure_catalog_loaded()
   let mut changed = false
   self.peer_catalog.with_lock(fn(pc) {
     match pc.get(ws) {
@@ -542,6 +564,7 @@ fn ManagedMcp::mark_peer_unreachable(self : ManagedMcp, ws : String, peer_id : S
 // Immediately prunes removed servers and returns `[(srvName, expectedHash)]` to fetch (its caller, answered, has ended
 // the peer's grace: `mark_peer_reachable`). One saying what is kept already changes and writes nothing.
 fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, digest : Map[String, String], edit : Option[CatalogEdit] = None) -> Array[(String, String)] {
+  self.ensure_catalog_loaded()
   let mut changed = false
   let kept_hashes : Map[String, String] = Map::new()
   self.peer_catalog.with_lock(fn(pc) {
@@ -586,6 +609,7 @@ fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : S
 
 // Updates a single peer server entry in `peer_catalog` (or deletes it if `tools` is empty).
 fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, hash : String, tools : Array[McpTool], tools_truncated : Bool = false, edit : Option[CatalogEdit] = None) -> Unit {
+  self.ensure_catalog_loaded()
   let next = if tools.length() > 0 { Some(peer_server_of(srv_name, hash, tools, tools_truncated)) } else { None }
   self.peer_catalog.with_lock(fn(pc) {
     let peers = match pc.get(ws) { Some(m) => m; None => Map::new() }
@@ -612,6 +636,7 @@ fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : Stri
 // Merges a legacy full `mcp.list` response into the cached servers of `(ws, peer_id)`: a legacy peer sends no digest
 // and omits servers not ready, so its list says nothing of removals and never replaces what was known.
 fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, servers : Array[base_codec::Json], edit : Option[CatalogEdit] = None) -> Unit {
+  self.ensure_catalog_loaded()
   let next : Map[String, PeerServer] = Map::new()
   for s in servers {
     let srv_name = station_common::json_str_field(s, "name").unwrap_or("")
@@ -678,6 +703,7 @@ fn ask_peer_bounded(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelTo
 }
 
 fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, job : PeerWork, peer_name : String, targets : ImmArray[(String, String)], now_ms : Int64, edit : CatalogEdit) -> Unit {
+  self.ensure_catalog_loaded()
   let plane = match self.plane { Some(p) => p; None => return }
   let ws = job.ws
   let peer_id = job.peer
@@ -698,6 +724,7 @@ fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, job : PeerWork, peer_name :
 // grace, an empty list too; its tools cached (an empty list never wipes them; removals are `reconcile_peer_digest`'s),
 // or, failed on the transport, the grace clock started like any other first failure. False where nothing was taken.
 fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, expected_hash : String, res : (Result[base_codec::Json, String], Bool), now_ms : Int64, edit : Option[CatalogEdit] = None) -> Bool {
+  self.ensure_catalog_loaded()
   let (ans_res, unreached) = res
   if ans_res is Ok(_) { self.mark_peer_reachable(ws, peer_id, edit=edit) }
   match ans_res {
@@ -743,6 +770,7 @@ fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : Stri
 // Local slot saturation clears the attempt cooldown so the next lookup retries without starting the peer offline grace
 // clock; any other unreached failure starts the grace clock and keeps the cooldown.
 fn ManagedMcp::peer_ask_failed(self : ManagedMcp, ws : String, peer_id : String, err : String, unreached : Bool, now_ms : Int64, edit : Option[CatalogEdit] = None) -> Unit {
+  self.ensure_catalog_loaded()
   if err == host_mesh::PEER_TRANSPORT_BUSY {
     self.peer_last_attempt.with_lock(fn(attempts) { let _ = attempts.remove(peer_sync_key(ws, peer_id)) })
   } else if unreached {
@@ -778,6 +806,7 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, peer_id : String, requ
   }
   let mut peer_name = peer_id
   for p in workspace_peers(w, self.data, ws) { if p.0 == peer_id { peer_name = p.1 } }
+  self.ensure_catalog_loaded()
   let edit = CatalogEdit::{ dirty: false }
   self.versions.with_lock(fn(versions) {
     self.mark_peer_reachable(ws, peer_id, edit=Some(edit))
@@ -799,6 +828,7 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, peer_id : String, requ
 }
 
 fn ManagedMcp::sync_peer(self : ManagedMcp, job : PeerWork, peer_name : String, now_ms : Int64, edit : CatalogEdit) -> Unit {
+  self.ensure_catalog_loaded()
   let plane = match self.plane { Some(p) => p; None => return }
   let ws = job.ws
   let peer_id = job.peer
@@ -847,6 +877,7 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, job : PeerWork, peer_name : String, 
 
 fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
+  self.ensure_catalog_loaded()
   let ws_peers = full_workspace_peers(w, self.data)
   if ws_peers.length() == 0 { return }
   // Prune cached peer catalogs and dynamic snapshots for workspaces this station has left.
@@ -899,6 +930,7 @@ fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
 
 fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, only : Option[Map[String, Bool]] = None, handled : Option[Map[String, Bool]] = None) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
+  self.ensure_catalog_loaded()
   let now = clock_now_ms(w)
   let mut should_wake = false
   for pair in full_workspace_peers(w, self.data) {
@@ -1165,6 +1197,7 @@ fn ManagedMcp::peer_server_for(self : ManagedMcp, ws : String, server : String, 
 
 // The workspace's peers as now kept (entries immutable, read outside the lock).
 fn ManagedMcp::peer_entries(self : ManagedMcp, ws : String) -> Array[PeerEntry] {
+  self.ensure_catalog_loaded()
   let out : Array[PeerEntry] = []
   self.peer_catalog.with_lock(fn(pc) {
     match pc.get(ws) {

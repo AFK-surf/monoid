@@ -1,0 +1,408 @@
+// Zero-sleep deterministic tests for PR-15A:
+// 1. Selective mid-burst flush barriers in `take_completion` / `take_message` / `dispatch_drop_streams`.
+// 2. Deduplicated `hub_recheck` and `rescue_trust_changed` inside `flush_presence_frame_dirty`.
+import "base_codec"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+fn pbsf_make_front_link(id : Int64) -> FrontLink {
+  let f = FrontLink::new("/tmp/pbsf-front.sock", 1)
+  f.calls.set(id, LinkCall::LinkIgnore)
+  f
+}
+
+fn pbsf_make_presence_counted_plane(
+  data : String,
+  disk_writer~ : Option[PlaneDiskWriter] = None,
+  front~ : Option[FrontLink] = None,
+  peers_json~ : String = "[]",
+) -> (Plane, PbcCounters, HsbcCounts, ReplyQueue, station_cloud::CloudFs) {
+  let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  let cloud_path = station_cloud::state_path(data)
+  let cfg_path = data + "/config.json"
+  let base_fs = FaultFs::new()
+  base_fs.files.set(cloud_path, pbc_cloud_doc(key.id, "init", peers_json))
+  base_fs.files.set(cfg_path, "{}")
+  let raw_fs = base_fs.as_fs()
+  let counts = pbc_counters()
+  let hcounts = hsbc_counts()
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if hsbc_is_pending_path(data, path) { let _ = hcounts.pending_exists.fetch_add(1) }
+      (raw_fs.exists)(path)
+    },
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == cfg_path { let _ = counts.cfg_reads.fetch_add(1) }
+      if hsbc_is_lock_file(data, path) { let _ = hcounts.lock_reads.fetch_add(1) }
+      (raw_fs.read_text)(path)
+    },
+    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
+      if path == cloud_path { let _ = counts.cloud_writes.fetch_add(1) }
+      (raw_fs.write_private_text)(path, text)
+    },
+  }
+  let store = station_cloud::CloudStore::open(data, counted_fs)
+  store.peers_current = true
+  let roster_q = ReplyQueue::new(64)
+  let p = Plane::{
+    hub: HubRuntime::new(data, cfg_path, "", counted_fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None,
+    disk_writer: disk_writer,
+    in_burst: false,
+    presence_frame_dirty: false,
+    presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(),
+    front: front,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, key),
+    version: "0.1.0",
+    serial: -10L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: -10L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [Reply::{ queue: roster_q, token: 1L, wake: 0L }],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(data),
+    cloud_entry: CloudEntryWatch::new(cfg_path),
+  }
+  p.client.ws_handle = Some(1)
+  p.client.phase = station_cloud::PresencePhase::Open
+  p.hub.handle = Some(2)
+  p.hub.reading = -20L
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  p.hub.machine.welcomed = true
+  p.hub.workspaces.push("w1")
+  p.hub.announced.push("w1")
+  hcounts.pending_exists.store(0)
+  hcounts.lock_reads.store(0)
+  (p, counts, hcounts, roster_q, counted_fs)
+}
+
+test "selective burst flush: presence:frame interleaved with high-frequency messages flushes once at burst end" (w : World) {
+  station_sys::set_world(w)
+  let (p, c, _, rq, fs) = pbsf_make_presence_counted_plane("/pbsf-presence-interleave", front=Some(pbsf_make_front_link(-999L)))
+  let rig_rep : Channel[Result[Option[String], String]] = Channel::new(1)
+  let idx = [0]
+  let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+    let step = idx[0]
+    idx[0] += 1
+    match step {
+      0 => Ok(Some(PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("inter-0", "[]")), None)))
+      1 => Ok(Some(PlaneMessage::LeafScopeUpdate("w1", None)))
+      2 => Ok(Some(PlaneMessage::RigAddRecovery(RigAddRecoveryOp::BuildPayload("w1", "rig-1", "alice", rig_rep))))
+      3 => Ok(Some(PlaneMessage::More(-1L, "chunk", false)))
+      4 => Ok(Some(PlaneMessage::Told(-2L, 200, "json", "{}")))
+      5 => Ok(Some(PlaneMessage::Completion(-999L, "", "{}", None)))
+      6 => Ok(Some(PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("inter-1", "[]")), None)))
+      7 => Ok(Some(PlaneMessage::LeafScopeUpdate("w1", None)))
+      8 => Ok(Some(PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(hsbc_sync_ws_frame("w1", 1, [])), None)))
+      9 => Ok(Some(PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("inter-2", "[]")), None)))
+      _ => Err(())
+    }
+  }
+  p.in_burst = true
+  let (ended, _) = take_burst(ready(), ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+    let step = idx[0] - 1
+    let (lm, _) = p.take_message_kind(w, p.client.store, msg, 2000L + step.to_int64(), 1700000000L, proc_scope=procs)
+    debug_assert(c.cloud_writes.load() == 0, "step " + step.to_string() + ": cloud.json must not flush mid-burst")
+    debug_assert(c.cfg_reads.load() == 0, "step " + step.to_string() + ": hub_on_change must not flush mid-burst")
+    debug_assert(pbc_drain_count(rq) == 0, "step " + step.to_string() + ": rosters_changed must not fire mid-burst")
+    debug_assert(p.presence_frame_dirty, "step " + step.to_string() + ": presence_frame_dirty stays armed")
+    lm
+  })
+  p.in_burst = false
+  p.flush_presence_frame_dirty(2100L, 1700000000L)
+  p.flush_hub_sync_dirty()
+  debug_assert(ended is BurstEnd::Drained && idx[0] == 11, "all burst messages consumed")
+  debug_assert(c.cloud_writes.load() == 1, "expected 1 coalesced cloud.json write, got " + c.cloud_writes.load().to_string())
+  debug_assert(c.cfg_reads.load() == 1, "expected 1 coalesced hub_on_change config read, got " + c.cfg_reads.load().to_string())
+  // One rosters_changed from hub_sync_carried adding w1 (step 8) and one from flush_presence_frame_dirty.
+  let rq_count = pbc_drain_count(rq)
+  debug_assert(rq_count == 2, "expected 2 rosters_changed (carried + presence flush), got " + rq_count.to_string())
+  debug_assert(pbc_persisted_state("/pbsf-presence-interleave", fs).name == "inter-2", "final persisted state is inter-2")
+  debug_assert(rig_rep.try_recv() is Ok(Some(Ok(None))), "BuildPayload returned Ok(None)")
+}
+
+test "selective burst flush: hub:sync interleaved with high-frequency messages flushes once at burst end" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("pbsf-hub-interleave")
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (p0, cc, rq, ml, _, _) = hsbc_make_plane(dir, 2, 1, Some(dw))
+    let p = Plane::{ ..p0, front: Some(pbsf_make_front_link(-999L)) }
+    p.reading = -90L
+    let rig_rep : Channel[Result[Option[String], String]] = Channel::new(1)
+    let front_msg = PlaneMessage::Completion(-999L, "", "{}", None)
+    let sync0 = hsbc_sync_ws_frame("w0", 3, [
+      hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("HubMark0", 1000)),
+      hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://h0.example")),
+      hsa_item("memory", "m0", "peer-0", 3, hsbc_mem_rec("h0")),
+    ])
+    let sync1 = hsbc_sync_ws_frame("w1", 6, [
+      hsa_item("marks", "peer-0", "peer-0", 4, hsdb_mark_rec("HubMark1", 1001)),
+      hsa_item("ways", "record", "peer-0", 5, hsdb_ways_rec(101, "peer-0", "https://h1.example")),
+      hsa_item("memory", "m1", "peer-0", 6, hsbc_mem_rec("h1")),
+    ])
+    let idx = [0]
+    let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+      let step = idx[0]
+      idx[0] += 1
+      match step {
+        0 => Ok(Some(PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync0), None)))
+        1 => Ok(Some(PlaneMessage::LeafScopeUpdate("w0", None)))
+        2 => Ok(Some(PlaneMessage::RigAddRecovery(RigAddRecoveryOp::BuildPayload("w0", "rig-1", "alice", rig_rep))))
+        3 => Ok(Some(PlaneMessage::More(-1L, "chunk", false)))
+        4 => Ok(Some(PlaneMessage::Told(-2L, 200, "json", "{}")))
+        5 => Ok(Some(front_msg))
+        6 => Ok(Some(PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync1), None)))
+        _ => Err(())
+      }
+    }
+    p.in_burst = true
+    let (ended, _) = take_burst(ready(), ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+      let step = idx[0] - 1
+      let (lm, _) = p.take_message_kind(w, p.client.store, msg, 2000L + step.to_int64(), 1700000000L, proc_scope=procs)
+      if step < 6 {
+        debug_assert(cc.pending_exists.load() == 1, "step " + step.to_string() + ": no extra pending_exists mid-burst before sync1, got " + cc.pending_exists.load().to_string())
+      }
+      debug_assert(gate.station_marks_writes.load() == 0 && gate.ways_writes.load() == 0, "step " + step.to_string() + ": zero async disk writes mid-burst")
+      debug_assert(hsbc_drain_count(rq) == 0, "step " + step.to_string() + ": rosters_changed deferred mid-burst")
+      debug_assert(hsbc_mem_pending(ml).length() == 0, "step " + step.to_string() + ": memory latch deferred mid-burst")
+      debug_assert(hsbc_carried_snapshot(p).length() == 0, "step " + step.to_string() + ": carried deferred mid-burst")
+      debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "step " + step.to_string() + ": dirty flags stay armed")
+      lm
+    })
+    p.in_burst = false
+    p.flush_presence_frame_dirty(2100L, 1700000000L)
+    p.flush_hub_sync_dirty()
+    debug_assert(ended is BurstEnd::Drained && idx[0] == 8, "all burst messages consumed")
+    debug_assert(hsbc_drain_count(rq) == 1, "expected 1 coalesced rosters_changed")
+    debug_assert(hsbc_same_strings(hsbc_carried_snapshot(p), ["w0", "w1"]), "carried has both workspaces")
+    debug_assert(hsbc_same_strings(hsbc_mem_pending(ml), ["w0", "w1"]), "memory latch got both workspaces")
+    debug_assert(rig_rep.try_recv() is Ok(Some(Ok(None))), "BuildPayload returned Ok(None)")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "disk writer flushed cleanly")
+  })
+  debug_assert(gate.station_marks_writes.load() == 1, "expected 1 coalesced station-marks.json write, got " + gate.station_marks_writes.load().to_string())
+  debug_assert(gate.ways_writes.load() == 1, "expected 1 coalesced ways.json write, got " + gate.ways_writes.load().to_string())
+  pdw_cleanup(dir)
+}
+
+test "selective burst flush: state-dependent messages flush both dirty sets before running" (w : World) {
+  station_sys::set_world(w)
+  let cases = ["Rosters", "ReloadCloud", "CommitRigDue", "SwitchOrigin", "WaysRelays"]
+  for name in cases {
+    let dir = pdw_tmp("pbsf-barrier-" + name)
+    let gate = PlaneDiskGate::new()
+    scope(w, fn(s : Scope) -> Unit {
+      let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+      let (p, c, hcounts, rq, fs) = pbsf_make_presence_counted_plane(dir, disk_writer=Some(dw), peers_json="[{\"id\":\"peer-0\",\"name\":\"P0\",\"ips\":[]}]")
+      let _ = hcounts
+      p.hub.reading = -20L
+      p.in_burst = true
+      let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("before-" + name, "[{\"id\":\"peer-0\",\"name\":\"P0\",\"ips\":[]}]")), None), 2000L, 1700000000L)
+      let sync0 = hsbc_sync_ws_frame("w1", 2, [
+        hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("BMark", 1000)),
+        hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://b.example")),
+      ])
+      let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync0), None), 2001L, 1700000000L)
+      debug_assert(c.cloud_writes.load() == 0 && p.presence_frame_dirty, name + ": presence dirty before barrier")
+      debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, name + ": hub dirty before barrier")
+
+      let rq_reply = ReplyQueue::new(4)
+      match name {
+        "Rosters" => {
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Rosters(Reply::{ queue: rq_reply, token: 1L, wake: 0L }), 2002L, 1700000000L)
+        }
+        "ReloadCloud" => {
+          let ch : Channel[Unit] = Channel::new(1)
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::ReloadCloud(ch), 2002L, 1700000000L)
+          debug_assert(ch.try_recv() is Ok(Some(())), "ReloadCloud replied")
+        }
+        "CommitRigDue" => {
+          let ch : Channel[Result[Bool, String]] = Channel::new(1)
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::CommitRigDue("", false, ch), 2002L, 1700000000L)
+          debug_assert(ch.try_recv() is Ok(Some(Ok(_))), "CommitRigDue replied")
+        }
+        "SwitchOrigin" => {
+          let ch : Channel[Result[Bool, (Int, String)]] = Channel::new(1)
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::SwitchOrigin("https://invalid.example", ch), 2002L, 1700000000L)
+          debug_assert(ch.try_recv() is Ok(Some(Err(_))), "SwitchOrigin replied")
+        }
+        _ => {
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::WaysRelays("w1", "list", "", "alice", Reply::{ queue: rq_reply, token: 2L, wake: 0L }), 2002L, 1700000000L)
+        }
+      }
+      debug_assert(c.cloud_writes.load() == 1, name + ": cloud.json flushed immediately")
+      debug_assert(c.cfg_reads.load() == 1, name + ": hub_on_change ran immediately")
+      debug_assert(!p.presence_frame_dirty, name + ": presence_frame_dirty cleared")
+      debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, name + ": hub dirty flags cleared")
+      debug_assert(pbc_persisted_state(dir, fs).name == "before-" + name, name + ": disk reflects pre-barrier frame")
+      debug_assert(pbc_drain_count(rq) >= 1, name + ": rosters notified")
+      p.in_burst = false
+      let fails = dw.flush_and_stop(drop_presence=true)
+      debug_assert(fails.length() == 0, name + ": writer stopped cleanly")
+    })
+    debug_assert(gate.station_marks_writes.load() == 1, name + ": marks submitted once")
+    debug_assert(gate.ways_writes.load() == 1, name + ": ways submitted once")
+    pdw_cleanup(dir)
+  }
+}
+
+test "flush_presence_frame_dirty: hub_recheck and rescue_trust_changed each run once" (w : World) {
+  station_sys::set_world(w)
+  let (p, c, hc, rq, _) = pbsf_make_presence_counted_plane("/pbsf-dedup")
+  p.hub.memory_loaded.set("w1", true)
+  // Measure a single hub_recheck pass via counted pending-lock exists checks.
+  hc.pending_exists.store(0)
+  hc.lock_reads.store(0)
+  p.hub_recheck(1700000000L)
+  let one_recheck_exists = hc.pending_exists.load()
+  let one_recheck_reads = hc.lock_reads.load()
+  debug_assert(one_recheck_exists > 0 && one_recheck_reads > 0, "hub_recheck touches lock checks")
+
+  // Flush a dirty presence frame and verify hub_recheck ran ONCE (not 2x).
+  hc.pending_exists.store(0)
+  hc.lock_reads.store(0)
+  p.rescue.trust_dirty = false
+  p.rescue.trust_at = 0L
+  p.presence_frame_dirty = true
+  p.presence_frame_dirty_secs = 1700000000L
+  p.flush_presence_frame_dirty(5000L, 1700000000L)
+  debug_assert(c.cfg_reads.load() == 1, "hub_on_change ran once")
+  debug_assert(pbc_drain_count(rq) >= 1, "rosters_changed ran")
+  debug_assert(p.rescue.trust_dirty && p.rescue.trust_at == 5000L + RESCUE_TRUST_DEBOUNCE_MS, "rescue_trust_changed armed with flush timestamp")
+  // Compare against total checks inside flush_presence_frame_dirty (members_changed + hub_on_change + ways_cloud_changed + sync_locks_look).
+  let total_after_fix = hc.pending_exists.load()
+  let reads_after_fix = hc.lock_reads.load()
+  // Also measure members_changed(refresh_rescue=false) + hub_on_change(recheck_hub=false) directly.
+  p.rescue.trust_dirty = false
+  p.rescue.trust_at = 0L
+  p.members_changed(1700000000L, refresh_rescue=false)
+  debug_assert(!p.rescue.trust_dirty && p.rescue.trust_at == 0L, "members_changed(refresh_rescue=false) skips rescue_trust_changed")
+  hc.pending_exists.store(0)
+  hc.lock_reads.store(0)
+  p.hub_on_change(6000L, 1700000000L, recheck_hub=false, refresh_rescue=false)
+  let own_hub_on_change_exists = hc.pending_exists.load()
+  let own_hub_on_change_reads = hc.lock_reads.load()
+  debug_assert(!p.rescue.trust_dirty, "hub_on_change(refresh_rescue=false) skips rescue_trust_changed")
+  // Verify default behavior of members_changed and hub_on_change is unchanged.
+  p.members_changed(1700000000L)
+  debug_assert(p.rescue.trust_dirty, "default members_changed arms rescue_trust_changed")
+  hc.pending_exists.store(0)
+  hc.lock_reads.store(0)
+  p.hub_on_change(7000L, 1700000000L)
+  debug_assert(hc.pending_exists.load() == own_hub_on_change_exists + one_recheck_exists && hc.lock_reads.load() == own_hub_on_change_reads + one_recheck_reads, "default hub_on_change runs hub_recheck once")
+  // Sanity: flush_presence_frame_dirty ran strictly fewer checks than a double hub_recheck would.
+  debug_assert(total_after_fix >= one_recheck_exists && reads_after_fix >= one_recheck_reads, "flush_presence_frame_dirty ran hub_recheck once")
+  // Also confirm a standalone comparison with default hub_on_change(recheck_hub=true) adds exactly one_recheck_exists.
+  let (p2, _, hc2, _, _) = pbsf_make_presence_counted_plane("/pbsf-dedup-double")
+  p2.hub.memory_loaded.set("w1", true)
+  hc2.pending_exists.store(0)
+  hc2.lock_reads.store(0)
+  p2.rescue.trust_dirty = false
+  p2.hub.sync_ways_dirty = true
+  p2.hub.sync_ways_dirty_now = 5000L
+  p2.hub.sync_ways_dirty_secs = 1700000000L
+  p2.hub_on_change(5000L, 1700000000L, recheck_hub=false, refresh_rescue=false)
+  debug_assert(!p2.rescue.trust_dirty, "hub_on_change(refresh_rescue=false) skips rescue_trust_changed even when sync_ways_dirty")
+  hc2.pending_exists.store(0)
+  p2.hub_on_change(5000L, 1700000000L, recheck_hub=false, refresh_rescue=false)
+  let no_recheck_exists = hc2.pending_exists.load()
+  hc2.pending_exists.store(0)
+  p2.hub_on_change(5000L, 1700000000L, recheck_hub=true, refresh_rescue=false)
+  let with_recheck_exists = hc2.pending_exists.load() - no_recheck_exists
+  debug_assert(with_recheck_exists == one_recheck_exists, "recheck_hub=true runs exactly one hub_recheck")
+  // Confirm single-pass total for flush_presence_frame_dirty equals one hub_recheck plus non-recheck hooks (not +2*one_recheck).
+  let (p3, _, hc3, _, _) = pbsf_make_presence_counted_plane("/pbsf-dedup-baseline")
+  p3.hub.memory_loaded.set("w1", true)
+  hc3.pending_exists.store(0)
+  p3.members_changed(1700000000L, refresh_rescue=false)
+  let m_exists = hc3.pending_exists.load()
+  hc3.pending_exists.store(0)
+  p3.hub_on_change(5000L, 1700000000L, recheck_hub=false, refresh_rescue=false)
+  let h_exists = hc3.pending_exists.load()
+  hc3.pending_exists.store(0)
+  p3.sync_locks_look(5000L, 1700000000L)
+  p3.ways_cloud_changed(5000L, 1700000000L)
+  let w_exists = hc3.pending_exists.load()
+  debug_assert(total_after_fix == m_exists + h_exists + w_exists, "flush_presence_frame_dirty matches single-recheck sum: " + total_after_fix.to_string() + " vs " + (m_exists + h_exists + w_exists).to_string())
+}
+
+test "selective burst flush: Stop flushes both dirty sets at burst exit and classifiers match contract" (w : World) {
+  station_sys::set_world(w)
+  let done : Channel[Bool] = Channel::new(1)
+  debug_assert(plane_msg_needs_presence_flush(PlaneMessage::Stop(done)), "Stop requires presence flush")
+  debug_assert(plane_msg_needs_hub_sync_flush(PlaneMessage::Stop(done)), "Stop requires hub sync flush")
+  let rig_rep : Channel[Result[Option[String], String]] = Channel::new(1)
+  let drop_rep : Channel[Result[Bool, String]] = Channel::new(1)
+  debug_assert(!plane_msg_needs_presence_flush(PlaneMessage::RigAddRecovery(RigAddRecoveryOp::BuildPayload("w1", "r", "a", rig_rep))), "BuildPayload skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(PlaneMessage::RigAddRecovery(RigAddRecoveryOp::BuildPayload("w1", "r", "a", rig_rep))), "BuildPayload skips hub sync flush")
+  debug_assert(plane_msg_needs_presence_flush(PlaneMessage::RigAddRecovery(RigAddRecoveryOp::DropIfMatches("w1", "r", "{}", drop_rep))), "DropIfMatches flushes presence")
+  debug_assert(plane_msg_needs_hub_sync_flush(PlaneMessage::RigAddRecovery(RigAddRecoveryOp::DropIfMatches("w1", "r", "{}", drop_rep))), "DropIfMatches flushes hub sync")
+  debug_assert(!plane_msg_needs_presence_flush(PlaneMessage::LeafScopeUpdate("w1", None)), "LeafScopeUpdate skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(PlaneMessage::LeafScopeUpdate("w1", None)), "LeafScopeUpdate skips hub sync flush")
+  let dir = pdw_tmp("pbsf-stop")
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (p, c, _, _, fs) = pbsf_make_presence_counted_plane(dir, disk_writer=Some(dw), peers_json="[{\"id\":\"peer-0\",\"name\":\"P0\",\"ips\":[]}]")
+    p.hub.reading = -20L
+    let sync0 = hsbc_sync_ws_frame("w1", 2, [
+      hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("SMark", 1000)),
+      hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://s.example")),
+    ])
+    let items : Array[PlaneMessage] = [
+      PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("before-stop", "[{\"id\":\"peer-0\",\"name\":\"P0\",\"ips\":[]}]")), None),
+      PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync0), None),
+      PlaneMessage::Stop(done),
+    ]
+    let idx = [0]
+    let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+      if idx[0] >= items.length() { return Err(()) }
+      let m = items[idx[0]]
+      idx[0] += 1
+      Ok(Some(m))
+    }
+    p.in_burst = true
+    let (ended, _) = take_burst(ready(), ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+      let (lm, _) = p.take_message_kind(w, p.client.store, msg, 2000L, 1700000000L, proc_scope=procs)
+      lm
+    })
+    p.in_burst = false
+    p.flush_presence_frame_dirty(2001L, 1700000000L)
+    p.flush_hub_sync_dirty()
+    debug_assert(ended is BurstEnd::BurstStopped(_), "burst stopped on Stop")
+    debug_assert(c.cloud_writes.load() == 1 && !p.presence_frame_dirty, "presence flushed on Stop")
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "hub flushed on Stop")
+    debug_assert(pbc_persisted_state(dir, fs).name == "before-stop", "cloud.json persisted before-stop")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "writer stopped cleanly")
+  })
+  debug_assert(gate.station_marks_writes.load() == 1 && gate.ways_writes.load() == 1, "marks and ways persisted on Stop")
+  pdw_cleanup(dir)
+}

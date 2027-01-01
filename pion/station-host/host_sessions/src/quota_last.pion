@@ -27,13 +27,15 @@ fn quota_windows_standing(q : base_codec::Json, key : String, checked_at : Int64
   out
 }
 
-/// `clean`, a reading to keep in the place of `stored`, with what was last read of the allowance where it failed
-/// (`unavailable`, but for a login that is over): `stored`'s own windows, or the `last` it carried on.
+/// `clean`, a reading to keep in the place of `stored`, with what was last read of the allowance where it failed or
+/// hit its limit (`unavailable` or `limited`, but for a login that is over): `stored`'s own windows, or the `last` it
+/// carried on.
 fn with_last_reading(stored : Option[base_codec::Json], clean : base_codec::Json, signed_out : Bool, now : Int64) -> base_codec::Json {
-  if signed_out || field(clean, "state") != "unavailable" { return clean }
+  let clean_state = field(clean, "state")
+  if signed_out || (clean_state != "unavailable" && clean_state != "limited") { return clean }
   let from = match stored {
     Some(q) if field(q, "state") == "ok" => q
-    Some(q) if field(q, "state") == "unavailable" => prop(q, "last")
+    Some(q) if field(q, "state") == "unavailable" || field(q, "state") == "limited" => prop(q, "last")
     _ => return clean
   }
   let checked_at = match quota_num(from, "checkedAt") { Some(at) => at; None => return clean }

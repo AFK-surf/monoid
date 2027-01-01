@@ -7,9 +7,11 @@ import "core_bus"
 import "i18n"
 import "sql"
 
-fn archive_has_opened_sql(col : String) -> String {
-  "(coalesce(json_extract(" + col + ", '$.~opened[0]'), 0) > 0 OR json_type(" + col + ", '$.opened[0]') IS NOT NULL)"
-}
+let ARCHIVE_LAST_SQL : String = "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END"
+let ARCHIVE_ROW_SQL : String = "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " + ARCHIVE_LAST_SQL + ", CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, json_type(c.json, '$.archived.alone') IS 'true', c.ord, (coalesce(json_extract(c.json, '$.~opened[0]'), 0) > 0 OR json_type(c.json, '$.opened[0]') IS NOT NULL) "
+let ARCHIVE_ROW_TOP : String = ARCHIVE_ROW_SQL.replace("c.", "")
+// 3-word NUL-safe filter folding U+0130 `İ` -> `i` and U+212A `K` -> `k` (?3..?5 project; search shifts -1, tag +2).
+let ARCHIVE_WORDS_SQL : String = "AND ((?3 = '' AND ?4 = '' AND ?5 = '') OR EXISTS (SELECT 1 FROM (SELECT lower(replace(replace(coalesce(" + ARCHIVE_LAST_SQL + ", ''), char(304), 'i'), char(8490), 'k')) AS l LIMIT 1) WHERE (?3 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?3) > 0 OR instr(l, ?3) > 0) AND (?4 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?4) > 0 OR instr(l, ?4) > 0) AND (?5 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?5) > 0 OR instr(l, ?5) > 0))) "
 
 /// `db/chat-reads.ts` `archived`: one station's archived chats, newest first by when each was archived, then by their
 /// place and id (the `limit` newest alone, `-1` all), walked down its own index (`chat_station_archive`); the stations'
@@ -18,10 +20,7 @@ fn archive_has_opened_sql(col : String) -> String {
 fn sql_archived_ssv(include_subchats : Bool, mine : Bool = false) -> String {
   let from_clause = if include_subchats { "FROM chat" } else { "FROM chat INDEXED BY chat_station_archive_top" }
   let led = (if include_subchats { "" } else { " AND coalesce(led, 0) = 0" }) + archive_mine_sql(mine, "")
-  "SELECT id, thread, archived_at, session, title, " +
-  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
-  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
-  "json_type(json, '$.archived.alone') IS 'true', ord, " + archive_has_opened_sql("json") + " " +
+  ARCHIVE_ROW_TOP +
   from_clause + " WHERE station = ? AND archived = 1 AND archived_mark = 1" + led + " ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
 }
 
@@ -66,14 +65,9 @@ fn archive_count(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) ->
 fn sql_archived_search_ssv(include_subchats : Bool, mine : Bool = false) -> String {
   let from_clause = if include_subchats { "FROM chat" } else { "FROM chat INDEXED BY chat_station_archive_top" }
   let led = (if include_subchats { "" } else { " AND coalesce(led, 0) = 0" }) + archive_mine_sql(mine, "")
-  "SELECT id, thread, archived_at, session, title, " +
-  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
-  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
-  "json_type(json, '$.archived.alone') IS 'true', ord, " + archive_has_opened_sql("json") + " " +
+  ARCHIVE_ROW_TOP +
   from_clause + " WHERE station = ?1 AND archived = 1 AND archived_mark = 1" + led + " " +
-  "AND (?2 = '' OR instr(lower(replace(replace(coalesce(title, ''), char(304), 'i'), char(8490), 'k')), ?2) > 0 OR instr(lower(replace(replace(CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?2) > 0) " +
-  "AND (?3 = '' OR instr(lower(replace(replace(coalesce(title, ''), char(304), 'i'), char(8490), 'k')), ?3) > 0 OR instr(lower(replace(replace(CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?3) > 0) " +
-  "AND (?4 = '' OR instr(lower(replace(replace(coalesce(title, ''), char(304), 'i'), char(8490), 'k')), ?4) > 0 OR instr(lower(replace(replace(CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?4) > 0) " +
+  ARCHIVE_WORDS_SQL.replace("c.", "").replace("?3", "?2").replace("?4", "?3").replace("?5", "?4") +
   "ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?5"
 }
 
@@ -94,15 +88,10 @@ fn use_top_index(db : sql::Sql, name : String) -> Bool {
 fn sql_archived_project_ssv(include_subchats : Bool, use_top_idx : Bool, mine : Bool = false) -> String {
   let idx = if include_subchats || !use_top_idx { "chat_station_archive_project" } else { "chat_station_archive_project_top" }
   let led = (if include_subchats { "" } else { " AND coalesce(c.led, 0) = 0" }) + archive_mine_sql(mine, "c.")
-  "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
-  "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
-  "CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, " +
-  "json_type(c.json, '$.archived.alone') IS 'true', c.ord, " + archive_has_opened_sql("c.json") + " " +
+  ARCHIVE_ROW_SQL +
   "FROM chat AS c INDEXED BY " + idx + " " +
   "WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1" + led + " AND coalesce(c.project, '') = ?2 " +
-  "AND (?3 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?3) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?3) > 0) " +
-  "AND (?4 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?4) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?4) > 0) " +
-  "AND (?5 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?5) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?5) > 0) " +
+  ARCHIVE_WORDS_SQL +
   "ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?6"
 }
 
@@ -112,17 +101,12 @@ fn sql_archived_project_ssv(include_subchats : Bool, use_top_idx : Bool, mine : 
 fn sql_archived_tag_ssv(include_subchats : Bool, use_top_idx : Bool, many : Bool = false, mine : Bool = false) -> String {
   let idx = if include_subchats || !use_top_idx { "chat_tag_archive" } else { "chat_tag_archive_top" }
   let led = (if include_subchats { "" } else { " AND g.led = 0" }) + archive_mine_sql(mine, "g.")
-  "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
-  "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
-  "CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, " +
-  "json_type(c.json, '$.archived.alone') IS 'true', c.ord, " + archive_has_opened_sql("c.json") + " " +
+  ARCHIVE_ROW_SQL +
   "FROM chat_tag AS g INDEXED BY " + idx + " " +
   "CROSS JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id " +
   "WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1" + led + " AND " + archive_tag_match(many, "?2") + " " +
   "AND (?3 = 0 OR coalesce(g.project, '') = ?4) " +
-  "AND (?5 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?5) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?5) > 0) " +
-  "AND (?6 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?6) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?6) > 0) " +
-  "AND (?7 = '' OR instr(lower(replace(replace(coalesce(c.title, ''), char(304), 'i'), char(8490), 'k')), ?7) > 0 OR instr(lower(replace(replace(CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') ELSE '' END, char(304), 'i'), char(8490), 'k')), ?7) > 0) " +
+  ARCHIVE_WORDS_SQL.replace("?5", "?7").replace("?4", "?6").replace("?3", "?5") +
   (if many { "GROUP BY g.id " } else { "" }) +
   "ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?8"
 }
@@ -1262,16 +1246,13 @@ fn archive_found_rows(
     }
   }
   let out = window.copy()
-  let cols = "SELECT c.id, c.thread, c.archived_at, c.session, c.title, " +
-  "CASE json_type(c.json, '$.last.text') WHEN 'text' THEN json_extract(c.json, '$.last.text') END, " +
-  "CASE json_type(c.json, '$.archived.by') WHEN 'text' THEN json_extract(c.json, '$.archived.by') END, " +
-  "json_type(c.json, '$.archived.alone') IS 'true', c.ord, " + archive_has_opened_sql("c.json") + " FROM json_each(?2) AS k CROSS JOIN chat AS c "
+  let from_keys = "FROM json_each(?2) AS k CROSS JOIN chat AS c "
   let filter_clause = (if include_subchats { "" } else { " AND coalesce(c.led, 0) = 0" }) + archive_mine_sql(mine, "c.") +
   " AND (?3 = 0 OR coalesce(c.project, '') = ?4)" +
   " AND (?5 = '' OR EXISTS (SELECT 1 FROM chat_tag AS g WHERE " + archive_tag_match(tag_changes.length() > 0, "?5") + " AND g.archived = 1 AND g.station = c.station AND g.id = c.id))"
   let reads : Array[(String, Array[base_codec::Json])] = [
-    (cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1" + filter_clause, miss_ids),
-    (cols + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1" + filter_clause, miss_threads),
+    (from_keys + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value AND c.archived_mark = 1" + filter_clause, miss_ids),
+    (from_keys + "INDEXED BY chat_thread WHERE c.station = ?1 AND c.thread = k.value AND c.archived = 1 AND c.archived_mark = 1" + filter_clause, miss_threads),
   ]
   for read in reads {
     if read.1.length() == 0 {
@@ -1279,7 +1260,7 @@ fn archive_found_rows(
     }
     match archived_rows(
       db,
-      read.0,
+      ARCHIVE_ROW_SQL + read.0,
       [
         sql::SqlParam::Text(station),
         sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(read.1))),

@@ -2192,6 +2192,7 @@ impl Inner {
             // `entry`), so nothing resolves the name again in between.
             "dns.resolve" => Ok(Answer::json(json!({ "addrs": resolve_addrs(a).await? }))),
             "ws.next" => {
+                let text_bytes = a.get("textBytes").and_then(Value::as_bool) == Some(true);
                 let Handle::Ws { incoming, incoming_bytes, incoming_space, close, .. } = self.handle(id_of(a)?)? else { return Err("not a socket".into()) };
                 if close.is_closed() {
                     return Ok(Answer::json(json!({ "end": true })));
@@ -2216,7 +2217,13 @@ impl Inner {
                     incoming_space.notify_one();
                 }
                 match frame {
-                    Some(Ok(WsFrame::Text(text))) => Ok(Answer::json(json!({ "text": text }))),
+                    Some(Ok(WsFrame::Text(text))) => {
+                        if text_bytes {
+                            Ok(Answer::bytes(json!({ "textBytes": true }), text.into_bytes()))
+                        } else {
+                            Ok(Answer::json(json!({ "text": text })))
+                        }
+                    }
                     // A binary frame (Feishu's long connection speaks protobuf): its bytes, said `binary`.
                     Some(Ok(WsFrame::Binary(b))) => Ok(Answer::bytes(json!({ "binary": true }), b)),
                     Some(Ok(WsFrame::Ping)) => Ok(Answer::json(json!({ "ping": true }))),

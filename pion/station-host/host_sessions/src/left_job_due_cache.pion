@@ -1,0 +1,348 @@
+// Cached deadline snapshot for `left_job_notices` and `remote_schedule_runs` (mirrors
+// `ScheduleDueCache` in `job_schedules.pion`) so idle `host_sessions` event-loop ticks avoid
+// repeated `PRAGMA schema_version` and `SELECT` queries.
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+
+let LEFT_JOB_DUE_RECHECK_MS : Int64 = 15000L
+
+// Process-wide write generation bumped after every mutation of `left_job_notices` or
+// `remote_schedule_runs` (and DDL creation in `ensure_left_job_tables`).
+let LEFT_JOB_WRITE_GEN : AtomicInt = AtomicInt::new(1)
+
+fn left_job_write_gen() -> Int { LEFT_JOB_WRITE_GEN.load() }
+
+fn note_left_job_store_changed() -> Unit {
+  let _ = LEFT_JOB_WRITE_GEN.fetch_add(1)
+}
+
+struct LeftJobDueSnapshot {
+  has_notices_table : Bool
+  has_remote_runs_table : Bool
+  notices_next_due : Option[Int64]
+  remote_wake_next_due : Option[Int64]
+  has_unended_remote_runs : Bool
+}
+
+fn LeftJobDueSnapshot::empty() -> LeftJobDueSnapshot {
+  LeftJobDueSnapshot::{
+    has_notices_table: false,
+    has_remote_runs_table: false,
+    notices_next_due: None,
+    remote_wake_next_due: None,
+    has_unended_remote_runs: false,
+  }
+}
+
+struct LeftJobDueCache {
+  mut valid : Bool
+  mut conn : Int64
+  mut shared_gen : Int
+  mut dv : Int64
+  mut dv_checked_mono : Int64
+  mut snap : LeftJobDueSnapshot
+  mut notices_inflight_gen : Int
+  mut notices_inflight_until : Int64
+  mut wake_inflight_gen : Int
+  mut wake_inflight_until : Int64
+}
+
+fn LeftJobDueCache::new() -> LeftJobDueCache {
+  LeftJobDueCache::{
+    valid: false,
+    conn: 0L,
+    shared_gen: 0,
+    dv: 0L,
+    dv_checked_mono: 0L,
+    snap: LeftJobDueSnapshot::empty(),
+    notices_inflight_gen: 0,
+    notices_inflight_until: 0L,
+    wake_inflight_gen: 0,
+    wake_inflight_until: 0L,
+  }
+}
+
+fn left_job_read_due_row(db : sql_db::Db, sql : String) -> Result[Option[Int64], sql_db::SqlError] {
+  match db.first(sql, [])? {
+    Some(r) => match sql_db::row_val(r, "next_at") {
+      Num(n, _) => Ok(Some(n.to_int64()))
+      _ => Ok(None)
+    }
+    None => Ok(None)
+  }
+}
+
+fn read_left_job_due_snapshot(db : sql_db::Db) -> Result[LeftJobDueSnapshot, sql_db::SqlError] {
+  let tables = db.has_schemas([("table", "left_job_notices"), ("table", "remote_schedule_runs")])?
+  let has_notices = tables[0]
+  let has_remote = tables[1]
+  let notices_due = if has_notices {
+    left_job_read_due_row(db, "SELECT MIN(next_at) AS next_at FROM left_job_notices WHERE acked_at IS NULL")?
+  } else {
+    None
+  }
+  let remote_due = if has_remote {
+    left_job_read_due_row(db, "SELECT MIN(next_at) AS next_at FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NOT NULL")?
+  } else {
+    None
+  }
+  let has_unended = if has_remote {
+    db.first("SELECT 1 FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NULL LIMIT 1", [])?.is_some()
+  } else {
+    false
+  }
+  Ok(LeftJobDueSnapshot::{
+    has_notices_table: has_notices,
+    has_remote_runs_table: has_remote,
+    notices_next_due: notices_due,
+    remote_wake_next_due: remote_due,
+    has_unended_remote_runs: has_unended,
+  })
+}
+
+fn left_job_due_snapshot_cached(
+  db : sql_db::Db,
+  cache : LeftJobDueCache,
+  mono_ms : Int64,
+) -> Result[LeftJobDueSnapshot, sql_db::SqlError] {
+  if db.is_closed() || !db.autocommit() { return read_left_job_due_snapshot(db) }
+  let conn = db.conn_token()
+  let gen = left_job_write_gen()
+  let hit = cache.valid && cache.conn == conn && cache.shared_gen == gen
+  if hit && mono_ms >= cache.dv_checked_mono && mono_ms - cache.dv_checked_mono < LEFT_JOB_DUE_RECHECK_MS {
+    return Ok(cache.snap)
+  }
+  // Read data_version before querying so a concurrent commit cannot pair an old snapshot with a new version.
+  let before = db.data_version()
+  match before {
+    Ok(v) if hit && v == cache.dv && left_job_write_gen() == gen => {
+      cache.dv_checked_mono = mono_ms
+      return Ok(cache.snap)
+    }
+    _ => ()
+  }
+  cache.valid = false
+  let snap = read_left_job_due_snapshot(db)?
+  match before {
+    Ok(v) if !db.is_closed() && db.autocommit() && left_job_write_gen() == gen => {
+      cache.conn = conn
+      cache.shared_gen = gen
+      cache.dv = v
+      cache.dv_checked_mono = mono_ms
+      cache.snap = snap
+      cache.valid = true
+    }
+    _ => ()
+  }
+  Ok(snap)
+}
+
+fn left_job_next_due_ms_from_snapshot(snap : LeftJobDueSnapshot) -> Option[Int64] {
+  match (snap.notices_next_due, snap.remote_wake_next_due) {
+    (Some(a), Some(b)) => Some(if a <= b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+}
+
+fn left_job_next_due_ms(db : sql_db::Db) -> Option[Int64] {
+  match read_left_job_due_snapshot(db) {
+    Ok(snap) => left_job_next_due_ms_from_snapshot(snap)
+    Err(_) => None
+  }
+}
+
+/// Main-loop tick: refreshes the cached snapshot, pumps due left-job notices and remote wakeDone
+/// completions, re-syncs the snapshot only if a pump mutated the tables, and returns the next due ms.
+fn Remoting::tick_left_jobs(self : Remoting, checks_now : Int64, mono_ms : Int64) -> Option[Int64] {
+  let mut snap = match left_job_due_snapshot_cached(self.db, self.left_job_due_cache, mono_ms) {
+    Ok(s) => s
+    Err(_) => return None
+  }
+  let gen_before = left_job_write_gen()
+  self.pump_left_job_notices_with_snap(checks_now, snap, mono_ms)
+  if left_job_write_gen() != gen_before {
+    if let Ok(s) = left_job_due_snapshot_cached(self.db, self.left_job_due_cache, mono_ms) { snap = s }
+  }
+  let gen_mid = left_job_write_gen()
+  self.pump_remote_wake_done_with_snap(checks_now, snap, mono_ms)
+  if left_job_write_gen() != gen_mid {
+    if let Ok(s) = left_job_due_snapshot_cached(self.db, self.left_job_due_cache, mono_ms) { snap = s }
+  }
+  left_job_next_due_ms_from_snapshot(snap)
+}
+
+/// Origin-side async pump: forwards due `left_job_notices` over peer RPC `session.job.notice`
+/// with multi-hop `movedTo` following and exponential backoff until `{ ok: true }` ACK.
+fn Remoting::pump_left_job_notices(self : Remoting, now : Int64) -> Unit {
+  if self.plane.is_none() { return }
+  let mono = clock_monotonic_us() / 1000L
+  match left_job_due_snapshot_cached(self.db, self.left_job_due_cache, mono) {
+    Ok(snap) => self.pump_left_job_notices_with_snap(now, snap, mono)
+    Err(_) => ()
+  }
+}
+
+fn Remoting::pump_left_job_notices_with_snap(self : Remoting, now : Int64, snap : LeftJobDueSnapshot, mono_ms : Int64) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  if !snap.has_notices_table { return }
+  match snap.notices_next_due {
+    Some(due) if due <= now => ()
+    _ => return
+  }
+  let gen = left_job_write_gen()
+  if self.left_job_due_cache.notices_inflight_gen == gen && mono_ms >= 0L && mono_ms < self.left_job_due_cache.notices_inflight_until {
+    return
+  }
+  let rows = match self.db.all(
+    "SELECT id, session, ws, job_id, run_id, kind, text, at, tries FROM left_job_notices WHERE acked_at IS NULL AND next_at <= ?1 ORDER BY next_at ASC, at ASC LIMIT ?2",
+    [sql_db::int64_to_json(now), base_codec::json_int(LEFT_JOB_NOTICE_BATCH)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return
+  }
+  if rows.length() == 0 { return }
+  let cloud = self.cloud_state()
+  let here = field(cloud, "station")
+  let here_name = { let n = field(cloud, "name"); if n != "" { n } else { here } }
+  let home_ws = field(cloud, "workspace")
+  let mut skipped_inflight = 0
+  let mut dispatched = 0
+  for r in rows {
+    let id = text_column(r, "id")
+    if id == "" { continue }
+    if self.left_job_in_flight.contains(id) { skipped_inflight = skipped_inflight + 1; continue }
+    let session = text_column(r, "session")
+    let row_ws = text_column(r, "ws")
+    let hrow = match self.db.first(
+      "SELECT h.station, COALESCE(NULLIF(h.ws,''), ?2) AS ws, s.archived_at FROM handed_over h JOIN sessions s ON s.key = h.session WHERE h.session = ?1 LIMIT 1",
+      [base_codec::json_str(session), base_codec::json_str(home_ws)],
+    ) {
+      Ok(Some(hr)) => hr
+      Ok(None) => {
+        // Session returned locally or no longer handed over: deliver durably locally before ACKing.
+        self.deliver_returned_left_job_notice(id, session, text_column(r, "text"), text_column(r, "run_id"), int_column(r, "tries").to_int(), now)
+        continue
+      }
+      Err(_) => continue
+    }
+    if !(sql_db::row_val(hrow, "archived_at") is Null) {
+      if self.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        settle_archived_left_job_run_in_tx(t, session, text_column(r, "run_id"), now)?
+        let _ = t.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(now), base_codec::json_str(id)])?
+        Ok(())
+      }) is Ok(()) { note_left_job_store_changed() }
+      continue
+    }
+    let target = text_column(hrow, "station")
+    let ws = { let w = text_column(hrow, "ws"); if w != "" { w } else { row_ws } }
+    if target == "" || ws == "" { continue }
+    let tries = int_column(r, "tries").to_int()
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str(LEFT_JOB_NOTICE_METHOD)),
+      ("workspace", base_codec::json_str(ws)),
+      ("noticeId", base_codec::json_str(id)),
+      ("session", base_codec::json_str(session)),
+      ("sourceStation", base_codec::json_str(here)),
+      ("sourceStationName", base_codec::json_str(here_name)),
+      ("jobId", base_codec::json_str(text_column(r, "job_id"))),
+      ("runId", base_codec::json_str(text_column(r, "run_id"))),
+      ("kind", base_codec::json_str(text_column(r, "kind"))),
+      ("text", base_codec::json_str(text_column(r, "text"))),
+      ("at", sql_db::int64_to_json(int_column(r, "at"))),
+    ])
+    self.left_job_in_flight.set(id, true)
+    dispatched = dispatched + 1
+    self.send_left_job_notice(plane, id, ws, target, req, tries, 0)
+  }
+  if rows.length() < LEFT_JOB_NOTICE_BATCH && dispatched + skipped_inflight == rows.length() {
+    self.left_job_due_cache.notices_inflight_gen = gen
+    self.left_job_due_cache.notices_inflight_until = mono_ms + 500L
+  }
+}
+
+/// Target-side async pump: sends `session.job.wakeDone` for ended `remote_schedule_runs` until acked.
+fn Remoting::pump_remote_wake_done(self : Remoting, now : Int64) -> Unit {
+  if self.plane.is_none() { return }
+  let mono = clock_monotonic_us() / 1000L
+  match left_job_due_snapshot_cached(self.db, self.left_job_due_cache, mono) {
+    Ok(snap) => self.pump_remote_wake_done_with_snap(now, snap, mono)
+    Err(_) => ()
+  }
+}
+
+fn Remoting::pump_remote_wake_done_with_snap(self : Remoting, now : Int64, snap : LeftJobDueSnapshot, mono_ms : Int64) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  if !snap.has_remote_runs_table { return }
+  let mut cur = snap
+  if cur.has_unended_remote_runs && reconcile_remote_schedule_runs(self.db, now) > 0 {
+    if let Ok(next_snap) = left_job_due_snapshot_cached(self.db, self.left_job_due_cache, mono_ms) { cur = next_snap }
+  }
+  match cur.remote_wake_next_due {
+    Some(due) if due <= now => ()
+    _ => return
+  }
+  let gen = left_job_write_gen()
+  if self.left_job_due_cache.wake_inflight_gen == gen && mono_ms >= 0L && mono_ms < self.left_job_due_cache.wake_inflight_until {
+    return
+  }
+  let rows = match self.db.all(
+    "SELECT turn_id, session, source_station, ws, run_id, ended_at, COALESCE(outcome, 'ok') AS outcome, COALESCE(detail, '') AS detail FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NOT NULL AND next_at <= ?1 ORDER BY next_at ASC LIMIT ?2",
+    [sql_db::int64_to_json(now), base_codec::json_int(LEFT_JOB_NOTICE_BATCH)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return
+  }
+  let mut skipped_inflight = 0
+  let mut dispatched = 0
+  for r in rows {
+    let turn_id = text_column(r, "turn_id")
+    let source = text_column(r, "source_station")
+    let run_id = text_column(r, "run_id")
+    let inflight_key = turn_id + ":" + source + ":" + run_id
+    if self.remote_wake_in_flight.contains(inflight_key) { skipped_inflight = skipped_inflight + 1; continue }
+    let ws = text_column(r, "ws")
+    let session = text_column(r, "session")
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str(LEFT_JOB_WAKE_DONE_METHOD)),
+      ("workspace", base_codec::json_str(ws)),
+      ("session", base_codec::json_str(session)),
+      ("runId", base_codec::json_str(run_id)),
+      ("turnId", base_codec::json_str(turn_id)),
+      ("outcome", base_codec::json_str(text_column(r, "outcome"))),
+      ("detail", base_codec::json_str(text_column(r, "detail"))),
+      ("endedAt", sql_db::int64_to_json(int_column(r, "ended_at"))),
+    ])
+    self.remote_wake_in_flight.set(inflight_key, true)
+    dispatched = dispatched + 1
+    let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+      let _ = self.remote_wake_in_flight.remove(inflight_key)
+      self.left_job_due_cache.wake_inflight_until = 0L
+      let t_now = (self.now_fn)()
+      let acked = match result {
+        Ok(got) => prop(got.json(), "ok") is Bool(true)
+        Err(_) => false
+      }
+      if acked {
+        match self.db.run(
+          "UPDATE remote_schedule_runs SET settled = 1 WHERE turn_id = ?1 AND source_station = ?2 AND run_id = ?3",
+          [base_codec::json_str(turn_id), base_codec::json_str(source), base_codec::json_str(run_id)],
+        ) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
+      } else {
+        match self.db.run(
+          "UPDATE remote_schedule_runs SET next_at = ?1 WHERE turn_id = ?2 AND source_station = ?3 AND run_id = ?4 AND settled = 0",
+          [sql_db::int64_to_json(t_now + 15000L), base_codec::json_str(turn_id), base_codec::json_str(source), base_codec::json_str(run_id)],
+        ) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
+      }
+    })
+    if !plane.try_enqueue_ask_to(Some(ws), source, req, None, reply) {
+      let _ = self.remote_wake_in_flight.remove(inflight_key)
+    }
+  }
+  if rows.length() > 0 && rows.length() < LEFT_JOB_NOTICE_BATCH && dispatched + skipped_inflight == rows.length() {
+    self.left_job_due_cache.wake_inflight_gen = gen
+    self.left_job_due_cache.wake_inflight_until = mono_ms + 500L
+  }
+}

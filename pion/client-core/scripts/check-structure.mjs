@@ -225,6 +225,12 @@
 //    ...)` / `FROM l CROSS JOIN json_each(l.v)`) and `WHERE`/`ON` `IN (SELECT ... FROM json_each(...))` are allowed.
 //    Held to `R29_JSON_EACH_JOIN_MOST` exactly (empty on `main`).
 //
+// 30. No production source under `packages/` (`*_test.pion`, `*wbtest.pion`, `*fixture*.pion`, and `packages/core_gate/`
+//    aside) adds SQLite `json_extract(` or `json_type(` calls past the per-file and total drop-only ratchets
+//    (`R30_JSON_EXTRACT_MOST`/`R30_JSON_EXTRACT_TOTAL`, `R30_JSON_TYPE_MOST`/`R30_JSON_TYPE_TOTAL`). Each is read of
+//    `sqlChains` / `sqlSkipIdent` (case-insensitive bare, quoted, bracketed, or backticked identifier followed by `(`; SQL
+//    comments and single-quoted literals excluded). More fails; fewer fails until the entry and total cap are lowered.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -462,6 +468,122 @@ const R24_UNGUARDED_UPSERT_MOST = {
 const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
+// Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
+const R30_JSON_EXTRACT_TOTAL = 431;
+const R30_JSON_EXTRACT_MOST = {
+  "packages/store/src/cache_usage.pion": 1,
+  "packages/store/src/chat_apart_filter.pion": 3,
+  "packages/store/src/chat_filter.pion": 8,
+  "packages/store/src/chat_filter_arc.pion": 2,
+  "packages/store/src/chat_held.pion": 23,
+  "packages/store/src/chat_linked_meta.pion": 5,
+  "packages/store/src/chat_list.pion": 15,
+  "packages/store/src/chat_named.pion": 38,
+  "packages/store/src/chat_opened_delta.pion": 2,
+  "packages/store/src/chat_opened_layout.pion": 3,
+  "packages/store/src/chat_opened_pack.pion": 8,
+  "packages/store/src/chat_reads_many.pion": 7,
+  "packages/store/src/chat_summary_plain.pion": 1,
+  "packages/store/src/chat_tag.pion": 18,
+  "packages/store/src/chat_tag_backfill.pion": 3,
+  "packages/store/src/chat_unread_null.pion": 7,
+  "packages/store/src/chat_visible_merge.pion": 7,
+  "packages/store/src/chat_visible_prefix.pion": 4,
+  "packages/store/src/connect_active.pion": 2,
+  "packages/store/src/connect_sessions.pion": 6,
+  "packages/store/src/detail_jobs.pion": 1,
+  "packages/store/src/elsewhere_reads.pion": 5,
+  "packages/store/src/entry_media.pion": 3,
+  "packages/store/src/entry_person.pion": 15,
+  "packages/store/src/history_reads.pion": 1,
+  "packages/store/src/inbox_items.pion": 3,
+  "packages/store/src/job_open_text.pion": 2,
+  "packages/store/src/kept_rows.pion": 3,
+  "packages/store/src/letter_layout.pion": 3,
+  "packages/store/src/maint_gen.pion": 11,
+  "packages/store/src/open.pion": 4,
+  "packages/store/src/open_reads.pion": 3,
+  "packages/store/src/ops.pion": 18,
+  "packages/store/src/overview_fields.pion": 1,
+  "packages/store/src/overview_profiles.pion": 10,
+  "packages/store/src/own_said.pion": 5,
+  "packages/store/src/pc_accounts.pion": 4,
+  "packages/store/src/person_answered.pion": 6,
+  "packages/store/src/said_walk.pion": 5,
+  "packages/store/src/schema.pion": 25,
+  "packages/store/src/search_listed.pion": 17,
+  "packages/store/src/session_agent_reads.pion": 3,
+  "packages/store/src/session_detail_meta.pion": 5,
+  "packages/store/src/session_job.pion": 4,
+  "packages/store/src/slack_said.pion": 3,
+  "packages/store/src/station_page_docs.pion": 2,
+  "packages/store/src/station_parts.pion": 1,
+  "packages/store/src/station_parts_slim.pion": 13,
+  "packages/store/src/station_usage_store.pion": 2,
+  "packages/store/src/thread_writes.pion": 3,
+  "packages/store/src/ws_records.pion": 17,
+  "packages/sync/src/archived_page.pion": 2,
+  "packages/sync/src/cc_chat_attend.pion": 2,
+  "packages/sync/src/cc_chat_shown.pion": 3,
+  "packages/sync/src/cc_chat_things.pion": 6,
+  "packages/sync/src/cc_maint_opened.pion": 3,
+  "packages/sync/src/cc_pc_allow.pion": 2,
+  "packages/sync/src/cc_read_coverage.pion": 4,
+  "packages/sync/src/cc_read_moved.pion": 9,
+  "packages/sync/src/cc_read_pending.pion": 5,
+  "packages/sync/src/cc_topics_chat_list_plugin.pion": 2,
+  "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 3,
+  "packages/sync/src/cc_topics_folders.pion": 1,
+  "packages/sync/src/membership_drop.pion": 4,
+  "packages/sync/src/overview_fit_backfill.pion": 3,
+  "packages/sync/src/station_marks_whole.pion": 3,
+  "packages/sync/src/station_shared_row.pion": 2,
+  "packages/views/src/archive_view.pion": 3,
+  "packages/views/src/chat_view_params.pion": 2,
+  "packages/views/src/kept_chat_rows.pion": 3,
+  "packages/views/src/kept_profiles_items.pion": 2,
+  "packages/views/src/marks_cold.pion": 2,
+  "packages/views/src/marks_kept.pion": 4,
+};
+const R30_JSON_TYPE_TOTAL = 257;
+const R30_JSON_TYPE_MOST = {
+  "packages/core_runtime/src/former_records.pion": 1,
+  "packages/store/src/cache_usage.pion": 1,
+  "packages/store/src/chat_list.pion": 21,
+  "packages/store/src/chat_organize.pion": 2,
+  "packages/store/src/chat_tag.pion": 36,
+  "packages/store/src/chat_unread_null.pion": 2,
+  "packages/store/src/connect_active.pion": 2,
+  "packages/store/src/connect_sessions.pion": 3,
+  "packages/store/src/detail_jobs.pion": 2,
+  "packages/store/src/elsewhere_reads.pion": 5,
+  "packages/store/src/entry_media.pion": 18,
+  "packages/store/src/history_reads.pion": 1,
+  "packages/store/src/kept_rows.pion": 3,
+  "packages/store/src/maint_gen.pion": 9,
+  "packages/store/src/ops.pion": 7,
+  "packages/store/src/overview_fields.pion": 2,
+  "packages/store/src/overview_profiles.pion": 3,
+  "packages/store/src/own_said.pion": 1,
+  "packages/store/src/pc_accounts.pion": 7,
+  "packages/store/src/schema.pion": 4,
+  "packages/store/src/search_listed.pion": 4,
+  "packages/store/src/session_agent_reads.pion": 9,
+  "packages/store/src/session_detail_meta.pion": 8,
+  "packages/store/src/slack_said.pion": 2,
+  "packages/store/src/station_model_row.pion": 6,
+  "packages/store/src/station_page_docs.pion": 13,
+  "packages/store/src/station_parts.pion": 59,
+  "packages/store/src/station_parts_slim.pion": 5,
+  "packages/sync/src/borrow_preload.pion": 1,
+  "packages/sync/src/cc_read_coverage.pion": 4,
+  "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 2,
+  "packages/sync/src/cc_vault_lock.pion": 1,
+  "packages/sync/src/station_marks_whole.pion": 6,
+  "packages/views/src/archive_view.pion": 4,
+  "packages/views/src/filed_rows.pion": 1,
+  "packages/views/src/kept_profiles_items.pion": 2,
+};
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
 const R18_CONTROLS = [
@@ -2660,7 +2782,7 @@ function sqlChains(text) {
       return lo + 1;
     };
   })();
-  const SQL_SKIP_GUARD = /\b(?:INSERT|REPLACE|CREATE\s+TABLE|ON\s+CONFLICT)\b/i;
+  const SQL_SKIP_GUARD = /\b(?:INSERT|REPLACE|CREATE\s+TABLE|ON\s+CONFLICT|json_type|json_extract)\b/i;
   const chains = [];
   let cur = null;
   for (let k = 0; k < lits.length; k++) {
@@ -3148,6 +3270,122 @@ function jsonRoundtripLines(text) {
     if (R28_PARSE.test(next)) hits.push(i + 1);
   }
   return hits;
+}
+
+/// Rule 30: count case-insensitive SQLite function calls to `fnName` inside `sql` by walking SQL lexemes directly
+/// (reusing `sqlSkipIdent`), so quoted identifiers containing `--` do not swallow later calls, quoted aliases like
+/// `"json_type(x)"` never match, `AND"json_type"(` / `AND[json_extract](` match even without spaces, and SQL comments
+/// or single-quoted literals are skipped verbatim.
+function countSqliteJsonCalls(sql, fnName) {
+  const target = fnName.toLowerCase();
+  const n = sql.length;
+  let count = 0;
+  let i = 0;
+  const skipWsAndComments = (k) => {
+    while (k < n) {
+      const c = sql[k];
+      if (/\s/.test(c)) { k++; continue; }
+      if (c === "-" && sql[k + 1] === "-") {
+        const nl = sql.indexOf("\n", k + 2);
+        k = nl < 0 ? n : nl + 1;
+        continue;
+      }
+      if (c === "/" && sql[k + 1] === "*") {
+        const end = sql.indexOf("*/", k + 2);
+        k = end < 0 ? n : end + 2;
+        continue;
+      }
+      break;
+    }
+    return k;
+  };
+  while (i < n) {
+    const ch = sql[i];
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < n && !(sql[j] === "'" && sql[j + 1] !== "'")) j += sql[j] === "'" ? 2 : 1;
+      i = j + 1;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      const nl = sql.indexOf("\n", i + 2);
+      i = nl < 0 ? n : nl + 1;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      i = end < 0 ? n : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "`" || ch === "[") {
+      const end = sqlSkipIdent(sql, i);
+      const close = ch === "[" ? "]" : ch;
+      if (end > i + 1 && sql[end - 1] === close) {
+        const rawName = sql.slice(i + 1, end - 1).replaceAll(close + close, close);
+        if (rawName.toLowerCase() === target && sql[skipWsAndComments(end)] === "(") count++;
+      }
+      i = end;
+      continue;
+    }
+    if (/[A-Za-z0-9_]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(sql[j])) j++;
+      if (sql.slice(i, j).toLowerCase() === target && sql[skipWsAndComments(j)] === "(") count++;
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return count;
+}
+
+function isR30Excluded(rel) {
+  if (!rel.endsWith(".pion")) return true;
+  if (rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion")) return true;
+  if (path.basename(rel).includes("fixture")) return true;
+  return rel.startsWith("packages/core_gate/");
+}
+
+function checkSqliteJsonRatchet(
+  files,
+  read,
+  fnName,
+  label,
+  most,
+  totalCap,
+) {
+  const found = new Map();
+  let total = 0;
+  for (const rel of files) {
+    if (isR30Excluded(rel)) continue;
+    let count = 0;
+    for (const c of sqlChains(read(rel))) {
+      count += countSqliteJsonCalls(c.sql, fnName);
+    }
+    if (count > 0) {
+      found.set(rel, count);
+      total += count;
+    }
+  }
+  const errors = [];
+  for (const [rel, got] of found) {
+    const cap = Object.hasOwn(most, rel) ? most[rel] : 0;
+    if (got > cap) errors.push(`rule 30: ${rel} has ${got} ${fnName}( call(s), at most ${cap} allowed (${label}_MOST, which only falls)`);
+  }
+  for (const [rel, cap] of Object.entries(most)) {
+    if (!Number.isInteger(cap) || cap <= 0) {
+      errors.push(`rule 30: ${label}_MOST has ${rel}: ${cap}, not a count above 0`);
+      continue;
+    }
+    const got = found.get(rel) ?? 0;
+    if (got < cap) {
+      const action = got === 0 ? "delete its entry" : `lower it to ${got}`;
+      errors.push(`rule 30: ${rel} has ${got} ${fnName}( call(s), fewer than ${cap} in ${label}_MOST: ${action}`);
+    }
+  }
+  if (total > totalCap) errors.push(`rule 30: total ${fnName}( count is ${total}, more than ${totalCap} (${label}_TOTAL, which only falls)`);
+  else if (total < totalCap) errors.push(`rule 30: total ${fnName}( count is ${total}, fewer than ${totalCap} in ${label}_TOTAL: lower it to ${total}`);
+  return errors;
 }
 
 /// Rule 28: enforce drop-only cross-line stringify->parse ratchet across `client-core` and `app`.
@@ -5882,8 +6120,56 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const r3Once = (t, a, b) => { assert(t.split(a).length === 2, "rule 29 r3 probe target missing: " + a); return t.replace(a, b); };
     const formerSplit = r3Once(formerBack, ", owned AS (SELECT value AS ws FROM json_each(?1))", '," +\n  " owned AS (SELECT value AS ws FROM json_each(?1))');
     assert(jsonEachBareJoinsOf(formerSplit).map((h) => h.line).join(",") === "97,97", "rule 29 r3: former_records split head must still report 97,97");
-    const archiveBad = r3Once(read("packages/views/src/archive_view.pion"), '(cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value', '(cols + "JOIN thread AS t ON t.station = c.station AND t.id = c.thread WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value');
-    assert(jsonEachBareJoinsOf(archiveBad).map((h) => h.line).join(",") === "1273", "rule 29 r3: archive_view:1273 bare JOIN after cols must report 1273");
+    const archiveBad = r3Once(read("packages/views/src/archive_view.pion"), '(from_keys + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value', '(from_keys + "JOIN thread AS t ON t.station = c.station AND t.id = c.thread WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value');
+    assert(jsonEachBareJoinsOf(archiveBad).map((h) => h.line).join(",") === "1254", "rule 29 r3: archive_view:1254 bare JOIN after from_keys must report 1254");
+  }
+  // Rule 30: drop-only SQLite `json_extract(` and `json_type(` per-file and total ratchets via `sqlChains`/`sqlSkipIdent`.
+  {
+    const countIn = (src, fn) => {
+      let n = 0;
+      for (const c of sqlChains(src)) n += countSqliteJsonCalls(c.sql, fn);
+      return n;
+    };
+    const sampleUrl = 'let q = "SELECT \'https://example.com\', json_extract(j, \'$.a\') FROM t" // json_extract(ignored, \'$.b\')\n';
+    assert(countIn(sampleUrl, "json_extract") === 1, "rule 30: preserves URL :// string and ignores trailing // comment");
+    assert(countIn('let q = "SELECT JSON_EXTRACT(j, \'$.a\'), \\"json_extract\\"(j, \'$.b\'), [json_extract](j, \'$.c\'), `json_extract`(j, \'$.d\')"', "json_extract") === 4, "rule 30: catches case-insensitive, quoted, bracketed, and backticked json_extract(");
+    assert(countIn('let q = "SELECT JSON_TYPE(j), json_type/*x*/(j), \\"JSON_TYPE\\"(j), [json_type]/*y*/(j), `json_type`(j)"', "json_type") === 5, "rule 30: catches case-insensitive, comment-spaced, quoted, bracketed, and backticked json_type(");
+    assert(countIn('let q = "SELECT " +\n  "json_" + "extract" +\n  "/*c*/(j, \'$.a\')"', "json_extract") === 1, "rule 30: catches + concatenated json_extract across lines");
+    assert(countIn('#|SELECT json_type\n#| /*x*/ (j)\n#|FROM t\n', "json_type") === 1, "rule 30: catches raw #| multiline json_type/*x*/(");
+    assert(countIn('let q = "SELECT /* json_type(1) */ -- json_extract(2)\\n \'json_extract(3) json_type(4)\', my_json_extract(5), 1json_extract(6), \\"json_extract\\" FROM t"', "json_extract") === 0, "rule 30: zero false positives on SQL comments, strings, prefixes, and non-call identifiers for json_extract");
+    assert(countIn('let q = "SELECT /* json_type(1) */ -- json_type(2)\\n \'json_type(3)\', my_json_type(4), 1json_type(5), \\"json_type\\" FROM t"', "json_type") === 0, "rule 30: zero false positives on SQL comments, strings, prefixes, and non-call identifiers for json_type");
+    // R3 P1: parenthesized constant SQL fragments with json_type or json_extract alone must not be collapsed into SQL_VALUE.
+    const parenTySrc = 'let q = "SELECT 1" + " AND " + ("json_type(\'[]\') = \'array\' AND " + "1 = 1") + " AND 1=1"';
+    const parenExSrc = 'let q = "SELECT 1" + " AND " + ("1 = 1 AND " + "json_extract(\'[0]\', \'$[0]\') = 0") + " AND 1=1"';
+    const parenTy = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => parenTySrc, "json_type", "R30_JSON_TYPE", {}, 0);
+    const parenEx = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => parenExSrc, "json_extract", "R30_JSON_EXTRACT", {}, 0);
+    assert(parenTy.length === 2 && parenTy.some((e) => e.includes("at most 0")) && parenTy.some((e) => e.includes("total json_type( count is 1")), "rule 30: parenthesized json_type fragment triggers both caps");
+    assert(parenEx.length === 2 && parenEx.some((e) => e.includes("at most 0")) && parenEx.some((e) => e.includes("total json_extract( count is 1")), "rule 30: parenthesized json_extract fragment triggers both caps");
+    // R3 P2: quoted/bracketed identifiers directly after keywords, `--` inside quoted identifiers, and call-like aliases.
+    const tightQuoted = 'let q = "SELECT 1 WHERE 1=1 AND\\"json_type\\"(\'[]\')=\'array\' AND[json_extract](\'[0]\',\'$[0]\')=0"';
+    assert(countIn(tightQuoted, "json_type") === 1, "rule 30: catches AND\"json_type\"( without intervening space");
+    assert(countIn(tightQuoted, "json_extract") === 1, "rule 30: catches AND[json_extract]( without intervening space");
+    const dashIdent = 'let q = "SELECT 1 AS \\"a--b\\", json_type(1), json_extract(2)"';
+    assert(countIn(dashIdent, "json_type") === 1 && countIn(dashIdent, "json_extract") === 1, "rule 30: -- inside quoted identifier does not swallow trailing calls");
+    const aliasCall = 'let q = "SELECT 1 AS \\"json_type(x)\\""';
+    assert(countIn(aliasCall, "json_type") === 0, "rule 30: call-like quoted alias counts 0");
+    assert(isR30Excluded("packages/store/src/foo_test.pion"), "rule 30: excludes *_test.pion");
+    assert(isR30Excluded("packages/store/src/foo_wbtest.pion"), "rule 30: excludes *wbtest.pion");
+    assert(isR30Excluded("packages/sqlite_shell/src/account_fixture.pion"), "rule 30: excludes *fixture*.pion");
+    assert(isR30Excluded("packages/core_gate/src/budgets_chat.pion"), "rule 30: excludes core_gate");
+    assert(!isR30Excluded("packages/store/src/schema.pion"), "rule 30: includes production file");
+    const read = cachedReader(root);
+    const files = productionSources();
+    assert(checkSqliteJsonRatchet(files, read, "json_extract", "R30_JSON_EXTRACT", R30_JSON_EXTRACT_MOST, R30_JSON_EXTRACT_TOTAL).length === 0, "rule 30: repo json_extract matches baseline");
+    assert(checkSqliteJsonRatchet(files, read, "json_type", "R30_JSON_TYPE", R30_JSON_TYPE_MOST, R30_JSON_TYPE_TOTAL).length === 0, "rule 30: repo json_type matches baseline");
+    const exPlus1 = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => 'let q = "SELECT JSON_EXTRACT(j, \'$.x\')"', "json_extract", "R30_JSON_EXTRACT", {}, 0);
+    assert(exPlus1.length === 2 && exPlus1.some((e) => e.includes("at most 0")) && exPlus1.some((e) => e.includes("total json_extract( count is 1")), "rule 30: +1 JSON_EXTRACT fails both per-file and total caps");
+    const tyLower = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => "", "json_type", "R30_JSON_TYPE", { "packages/store/src/a.pion": 1 }, 1);
+    assert(tyLower.length === 2 && tyLower.some((e) => e.includes("delete its entry")) && tyLower.some((e) => e.includes("lower it to 0")), "rule 30: reduced json_type asks to lower per-file and total caps");
+    const sumEx = Object.values(R30_JSON_EXTRACT_MOST).reduce((a, b) => a + b, 0);
+    const sumTy = Object.values(R30_JSON_TYPE_MOST).reduce((a, b) => a + b, 0);
+    assert(sumEx === R30_JSON_EXTRACT_TOTAL, `rule 30: R30_JSON_EXTRACT_MOST sum ${sumEx} != total ${R30_JSON_EXTRACT_TOTAL}`);
+    assert(sumTy === R30_JSON_TYPE_TOTAL, `rule 30: R30_JSON_TYPE_MOST sum ${sumTy} != total ${R30_JSON_TYPE_TOTAL}`);
   }
   console.log("check-structure self-test: ok");
 }
@@ -5956,6 +6242,8 @@ if (process.argv.includes("--self-test")) {
     ...checkJsonStringifyEq(files, read),
     ...checkJsonRoundtrips(files, read, shipped.map((f) => `packages/${f}`), appProdRead),
     ...checkJsonEachJoins(files, read),
+    ...checkSqliteJsonRatchet(files, read, "json_extract", "R30_JSON_EXTRACT", R30_JSON_EXTRACT_MOST, R30_JSON_EXTRACT_TOTAL),
+    ...checkSqliteJsonRatchet(files, read, "json_type", "R30_JSON_TYPE", R30_JSON_TYPE_MOST, R30_JSON_TYPE_TOTAL),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -5965,5 +6253,5 @@ if (process.argv.includes("--self-test")) {
   const bus = busTopicCounts(read(PROTOCOL_SRC));
   const honest = honestCoreCounts(files, read);
   const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls), no stringify->parse roundtrip past R28_JSON_ROUNDTRIP_MOST (${Object.keys(R28_JSON_ROUNDTRIP_MOST).length} files, ${Object.values(R28_JSON_ROUNDTRIP_MOST).reduce((a, b) => a + b, 0)} calls), no bare json_each JOIN past R29_JSON_EACH_JOIN_MOST (${Object.keys(R29_JSON_EACH_JOIN_MOST).length} files, ${Object.values(R29_JSON_EACH_JOIN_MOST).reduce((a, b) => a + b, 0)} hits)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls), no stringify->parse roundtrip past R28_JSON_ROUNDTRIP_MOST (${Object.keys(R28_JSON_ROUNDTRIP_MOST).length} files, ${Object.values(R28_JSON_ROUNDTRIP_MOST).reduce((a, b) => a + b, 0)} calls), no bare json_each JOIN past R29_JSON_EACH_JOIN_MOST (${Object.keys(R29_JSON_EACH_JOIN_MOST).length} files, ${Object.values(R29_JSON_EACH_JOIN_MOST).reduce((a, b) => a + b, 0)} hits), no SQLite json_extract/json_type past R30 (${Object.keys(R30_JSON_EXTRACT_MOST).length} files/${R30_JSON_EXTRACT_TOTAL} json_extract, ${Object.keys(R30_JSON_TYPE_MOST).length} files/${R30_JSON_TYPE_TOTAL} json_type)`);
 }

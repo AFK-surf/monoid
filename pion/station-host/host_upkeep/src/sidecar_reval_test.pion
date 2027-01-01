@@ -99,7 +99,7 @@ fn srt_build_jobs_sc(main_db : sql_db::Db, db_path : String) -> String {
   let meta_crc = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m.meta_crc; Err(e) => panic(e) }
   sc_w.close()
   srt_must(sql_db::fsync_file(sc_path), "fsync")
-  srt_must(builders_search::write_jobs_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "seal")
+  srt_must(builders_search::write_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "seal")
   builders_search::mark_sidecar_verified(sc_path, sc_fid)
   let ptr_name = builders_search::jobs_sidecar_gen_filename(1L)
   srt_must(station_sys::write_file_atomic(builders_search::jobs_sidecar_current_path(sc_dir), ptr_name.to_bytes(), mode=420, sync=true), "write jobs-current")

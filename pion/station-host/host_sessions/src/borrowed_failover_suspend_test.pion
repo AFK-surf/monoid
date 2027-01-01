@@ -30,7 +30,7 @@ fn borrowed_health(db : sql_db::Db, id : String, ok : Bool) -> Unit {
   fo_set_status(db, id, if ok { "{\"state\":\"ok\",\"models\":[\"gpt-6.2-astra\"]}" } else { "{\"state\":\"login\"}" }, "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}")
 }
 
-test "borrowed_failover_suspend: rate limit keeps the turn open after the switch notice" (w : World) {
+test "borrowed_failover_suspend: rate limit keeps the turn open as its account changes" (w : World) {
   station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("borrowed-limit")
   let db = st.db
@@ -44,8 +44,7 @@ test "borrowed_failover_suspend: rate limit keeps the turn open after the switch
   debug_assert(fo_session_profile(db, "s") == "copy", "committed borrowed profile")
   debug_assert(handled, "switch to a borrowed profile suspended the original turn")
   debug_assert(owner.failover.in_flight_claims.contains("s") && collect_active_profile_counts(owner).get("copy") == Some(1), "new profile reserved once during slot wait")
-  let notices = fo_notices(db, "s")
-  debug_assert(notices.length() == 1 && notices[0].1.contains("runAccountChanged"), "only switch notice, no stale rate limit")
+  debug_assert(fo_notices(db, "s").length() == 0, "its chat is told nothing, no stale rate limit either")
   debug_assert(started.length() == 0 && !owner.borrow.slot_held.contains("s"), "old slot released, no premature launch")
   debug_assert(db.first("SELECT 1 FROM turns JOIN sessions ON key=session_key WHERE turns.id='t' AND ended_at IS NULL AND running=1", []) is Ok(Some(_)), "still running")
   let jobs = waiting_jobs(owner.data)
@@ -118,7 +117,6 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
       engine.tr.drain()
       debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s\"}]"], "one complete session change from the store")
     }
-    if reason == "model_unsupported" { debug_assert(fo_notices(db, "s").length() == 0, "no notice before ready") }
     owner.borrow.lent.set(lend_key("copy", "ws1"), Ok(""))
     settle_borrowed_failover_waiters(None, None, engine, db, owner, 200L)
     debug_assert(starts.length() == 0, "login alone is not a slot")
@@ -126,7 +124,7 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
     debug_assert(starts == ["copy"] && !has_suspended_turn(owner, "s"), "started " + reason)
     let active = owner.active["s"]
     debug_assert(active.pending.is_some() && active.thread_id == 42L && active.trigger_ts == "2.3", "pending and thread restored")
-    if reason == "model_unsupported" { debug_assert(fo_notices(db, "s").length() == 1, "one retry notice") }
+    if reason == "model_unsupported" { debug_assert(fo_notices(db, "s").length() == 0, "its chat is told nothing") }
     engine.close()
     st.close()
     jno_rm_dir(owner.data)

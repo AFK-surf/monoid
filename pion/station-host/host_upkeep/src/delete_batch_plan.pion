@@ -49,6 +49,8 @@ struct PreparedCompact {
   sweep_flag : Bool
   sweep_start_after : String
   sweep_effect : Int
+  sweep_retired_objects : Array[String]
+  sweep_retired_wildcard : Bool
   sweep_complete : Bool
   sweep_next_cursor : String
   dirty_edits : Map[String, Map[String, Option[String]]]
@@ -70,6 +72,8 @@ struct PreparedSweep {
   sweep_retired : Map[String, Bool]
   sweep_archive_mutated : Bool
   sweep_effect : Int
+  sweep_retired_objects : Array[String]
+  sweep_retired_wildcard : Bool
   sweep_complete : Bool
   sweep_next_cursor : String
 }
@@ -283,6 +287,8 @@ fn dcu_capture_prepared_sweep(
     sweep_retired: snap.retired.copy(),
     sweep_archive_mutated: snap.archive_mutated,
     sweep_effect: snap.sweep_effect,
+    sweep_retired_objects: snap.sweep_retired_objects.copy(),
+    sweep_retired_wildcard: snap.sweep_retired_wildcard,
     sweep_complete: sweep_complete,
     sweep_next_cursor: sweep_next_cursor,
   })
@@ -329,6 +335,8 @@ fn dcu_capture_prepared_compact(
     sweep_flag: sweep_flag,
     sweep_start_after: sweep_start_after,
     sweep_effect: snap.sweep_effect,
+    sweep_retired_objects: snap.sweep_retired_objects.copy(),
+    sweep_retired_wildcard: snap.sweep_retired_wildcard,
     sweep_complete: sweep_complete,
     sweep_next_cursor: sweep_next_cursor,
     dirty_edits: dirty_state.dirty_edits,
@@ -475,6 +483,15 @@ fn dcu_select_prepared_sweep(
   Ok(Some(plan))
 }
 
+fn dcu_merge_sweep_retired(cat : Catalog, wildcard : Bool, objs : Array[String]) -> Unit {
+  if wildcard { cat.sweep_retired_wildcard = true; cat.sweep_retired_objects.clear(); return }
+  if cat.sweep_retired_wildcard { return }
+  if cat.sweep_retired_objects.length() + objs.length() > CATALOG_SWEEP_RETIRE_LOG_MAX_PATHS {
+    cat.sweep_retired_wildcard = true; cat.sweep_retired_objects.clear(); return
+  }
+  for p in objs { cat.sweep_retired_objects.push(p) }
+}
+
 fn dcu_apply_prepared_sweep(
   cat : Catalog,
   plan : PreparedSweep,
@@ -485,6 +502,7 @@ fn dcu_apply_prepared_sweep(
   for k in plan.sweep_retired.keys() { cat.retired.set(k, true) }
   cat.archive_mutated = cat.archive_mutated || plan.sweep_archive_mutated
   if plan.sweep_effect > cat.sweep_effect { cat.sweep_effect = plan.sweep_effect }
+  dcu_merge_sweep_retired(cat, plan.sweep_retired_wildcard, plan.sweep_retired_objects)
   sweep_complete_out[0] = plan.sweep_complete
   sweep_next_cursor_out[0] = plan.sweep_next_cursor
 }
@@ -557,6 +575,7 @@ fn dcu_apply_prepared_compact(
   for r in pc.retired { cat.retired.set(r, true) }
   cat.archive_mutated = cat.archive_mutated || pc.archive_mutated
   if pc.sweep_effect > cat.sweep_effect { cat.sweep_effect = pc.sweep_effect }
+  dcu_merge_sweep_retired(cat, pc.sweep_retired_wildcard, pc.sweep_retired_objects)
   for p in pc.adopted_uploads { adopted_uploads.push(p) }
   sweep_complete_out[0] = pc.sweep_complete
   sweep_next_cursor_out[0] = pc.sweep_next_cursor

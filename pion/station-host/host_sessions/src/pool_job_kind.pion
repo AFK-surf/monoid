@@ -36,6 +36,7 @@ fn job_kind(job : Job) -> String {
     RigDelegate(_) => "RigDelegate"
     RigAdd(_) => "RigAdd"
     RigRevokeCarry(_) => "RigRevokeCarry"
+    RigPeerRpc(_) => "RigPeerRpc"
     RemoteMetaLookup(_) => "RemoteMetaLookup"
     Tool(call) => "Tool:" + (if TOOL_KINDS.contains(call.name) { call.name } else { "other" })
     StationVersion(_) => "StationVersion"
@@ -118,6 +119,7 @@ fn job_kind(job : Job) -> String {
     PeerOutflowRead(_) => "PeerOutflowRead"
     CommaRouterTitle(_) => "CommaRouterTitle"
     CommaCapabilities(_) => "CommaCapabilities"
+    AmbientTriage(_) => "AmbientTriage"
     MemberPace(_) => "MemberPace"
     MemberHost(_) => "MemberHost"
     ProfileCreate(_) => "ProfileCreate"

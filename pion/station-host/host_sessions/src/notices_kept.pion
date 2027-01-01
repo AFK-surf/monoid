@@ -105,7 +105,7 @@ fn InboxNotice::said(self : InboxNotice) -> String {
 
 fn InboxNotices::ensure_meta_index(self : InboxNotices, db : sql_db::Db, wait_ms~ : Int = 0) -> Unit {
   if self.store.is_none() || self.meta_index_ready { return }
-  // Check schema cache before `try_now_db` so warm startups never touch `PRAGMA busy_timeout` or a `stop_on` handler.
+  // (looked for first: where it is there already, nothing is asked of a writer)
   match db.has_schema("index", STATION_NOTICES_META_INDEX) {
     Ok(true) => { self.meta_index_ready = true; return }
     Ok(false) => ()
@@ -233,9 +233,8 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   self.store = Some(db)
   self.taken_up = self.serial
   // (the words of those that a turn was written say whether its chat lets go of them, `unread_here`: not read now, they are then)
-  let _ = self.load_kept_texts(db, unread, now=false)
-  // Read-only schema check: never call `try_now_db` / `PRAGMA busy_timeout` inside `keep_in`,
-  // because startup still holds `db.stop_on(...)` until `actor.pion` calls `db.stop_off()`.
+  let _ = self.load_kept_texts(db, unread)
+  // (looked for alone: a start makes no index, the first save after it does)
   self.meta_index_ready = db.has_schema("index", STATION_NOTICES_META_INDEX) is Ok(true)
   for row in gone { self.dropped.push(row) }
   for c in cut { self.owe_save(c.0, c.1) }
@@ -341,18 +340,20 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
   }
   if self.owes_store() {
     let rows : Array[Int64] = []
+    let mut bound_remote = false
     if !taken(fn() -> Result[Unit, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
         // (a turn that went with its chat has none)
-        for b in self.unbound { if t.first("SELECT 1 FROM turns WHERE id=?1", [base_codec::json_str(b.2)])?.is_some() { runs_bound_in_tx(t, b.0, [b.1], b.2, b.3)? } }
+        for b in self.unbound { if t.first("SELECT 1 FROM turns WHERE id=?1", [base_codec::json_str(b.2)])?.is_some() { if b.1.starts_with(REMOTE_RUN_PREFIX) { bound_remote = true }; runs_bound_in_tx(t, b.0, [b.1], b.2, b.3)? } }
         for u in self.unsaved { if u.1.kept is Some(k) {
           rows.push(kept_put(t, u.0, u.1, k)?)
-          if k.has_run(u.1) { runs_bound_in_tx(t, u.0, [u.1.run], k.turn, k.given_at)? }
+          if k.has_run(u.1) { if u.1.run.starts_with(REMOTE_RUN_PREFIX) { bound_remote = true }; runs_bound_in_tx(t, u.0, [u.1.run], k.turn, k.given_at)? }
         } }
         Ok(())
       })
     }) { return }
+    if bound_remote { note_left_job_store_changed() }
     for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
     self.unsaved = []
     self.dropped = []
@@ -495,8 +496,7 @@ fn InboxNotices::kept_read_named(self : InboxNotices, key : String, turn : Strin
 
 // Lazily loads `text` from `station_notices` in batched `IN (...)` queries for notices with `text_loaded == false`.
 // Returns `(ready, missing, had_err)`: unloaded rows whose DB query failed remain unloaded and are omitted from both lists.
-// `now` false: as `keep_in` reads, which holds the station's stop on `db` (no `PRAGMA busy_timeout`).
-fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : Array[InboxNotice], now~ : Bool = true) -> (Array[InboxNotice], Array[InboxNotice], Bool) {
+fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : Array[InboxNotice]) -> (Array[InboxNotice], Array[InboxNotice], Bool) {
   let _ = self
   let ready : Array[InboxNotice] = []
   let missing : Array[InboxNotice] = []
@@ -528,8 +528,7 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : A
       })?
       Ok(found)
     }
-    let loaded = if now { station_store::try_now_db(db, read, wait_ms=0) } else { read() }
-    match loaded {
+    match station_store::try_now_db(db, read) {
       Ok(found) => {
         for i in offset..<end {
           let (n, k) = need[i]

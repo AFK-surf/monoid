@@ -274,7 +274,7 @@ void hu_memory_unwatch(int fd) { (void)fd; }
 #endif
 
 // Single-fd multi-wd Linux inotify instance dedicated to the file search sidecar worker.
-// Multiplexes up to min(8192, max_user_watches / 4) directories on one fd.
+// Multiplexes up to min(45056, max_user_watches / 4) directories on one fd.
 #if defined(__linux__)
 #include <dirent.h>
 #include <errno.h>
@@ -294,14 +294,17 @@ int hu_file_watch_max_watches(void) {
   int limit = 8192;
   FILE *fp = fopen("/proc/sys/fs/inotify/max_user_watches", "r");
   if (fp) {
-    long v = 0;
-    if (fscanf(fp, "%ld", &v) == 1 && v > 0) {
+    long v = -1;
+    if (fscanf(fp, "%ld", &v) == 1 && v >= 0) {
       limit = v > 10000000L ? 10000000 : (int)v;
     }
     fclose(fp);
   }
+  if (limit == 0) return 0;
   int budget = limit / 4;
-  if (budget > 8192) budget = 8192;
+  // Cap below the 64k->128k Map resize boundary (45,875) to stay within +8 MiB steady-state RSS vs 8,192
+  // (measured with single-path watches without multi-alias shared wds).
+  if (budget > 45056) budget = 45056;
   if (budget < 1) budget = 1;
   return budget;
 }

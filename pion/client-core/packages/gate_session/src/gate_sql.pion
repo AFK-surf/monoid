@@ -12,6 +12,8 @@ import "effect"
 import "shell"
 import "sqlite_ffi"
 
+pub fn gate_sql_set_world(_world : World) -> Unit {}
+
 let GS_RANKED_SEARCH_MARKER : String = "SELECT station, archived, id, thread, last_active, json FROM chat"
 let GS_CHAT_JSON_MARKER : String = "FROM chat"
 

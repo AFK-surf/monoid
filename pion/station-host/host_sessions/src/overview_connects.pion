@@ -46,11 +46,24 @@ fn admin_put_connect(
     }
     (is_g, en, s)
   }
+  let err_status : Array[Int] = []
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     match telegram_edit_refused(fields, connect_id, patch) { Some(why) => return Err(why); None => () }
+    let cfg_home = field(base_codec::json_obj(fields), "workspace")
+    let home = if cfg_home != "" { cfg_home } else { home_workspace(w, data).unwrap_or("") }
+    match check_plugin_edit_duplicate(fields, home, connect_id, patch) {
+      Err(r) => {
+        err_status.push(r.status)
+        return Err(r.words)
+      }
+      Ok(_) => ()
+    }
     host_connects::apply_connect_config_patch(fields, connect_id, patch)
   }) {
-    Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => {
+      let st = if err_status.length() > 0 { err_status[0] } else if e.starts_with("unknown") { 404 } else { 400 }
+      return reply(st, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    }
     Ok(_) => ()
   }
   // (a Telegram connect turned off ends its run now, not once the reload is taken)

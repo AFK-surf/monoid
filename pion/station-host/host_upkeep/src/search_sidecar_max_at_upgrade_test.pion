@@ -1,0 +1,502 @@
+// Upgrade, tamper-resistance, and single-visit fallback tests for search_sidecar v4:
+// - real posting-backed 5-col legacy v3 (sealed & unsealed) stays `hit` via SearchReadConn + `current`
+//   across ensure_sidecar_epoch_installed, mid-v4 Progress, and final v4 switch
+// - spoofed same-name trigger, deleted marker row, and dropped marker table + trigger all rotate the
+//   64-bit random token and invalidate stale v4 sidecars so non-tail UPDATE entries.at cannot be missed
+// - mixed-search P1 abort keeps single-visit semantics (current thread never crosses st.end or dupes,
+//   while unvisited lower-max_at thread picks up concurrent title edit via full-scan fallback)
+// - non-numeric `n='abc'` vs `n=1` total-order parity when v4 scans reversed order
+// - same-connection UPDATE on search_scope_meta triggers `scope_pending` on early stop
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn smat_upg_build_real_v3_from_v4(v4_path : String, v3_path : String, main_db : sql_db::Db, main_path : String) -> String {
+  let src = match sql_db::Db::attach(v4_path, wait_ms=250) { Ok(d) => d; Err(e) => panic("attach v4 src: " + e.message) }
+  let dst = match sql_db::Db::create(v3_path, 250) { Ok(d) => d; Err(e) => panic("create v3 dst: " + e.message) }
+  debug_assert(dst.set_journal_wal().is_ok(), "v3 wal")
+  debug_assert(
+    dst.exec(
+      "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE blocks (thread INTEGER NOT NULL, block INTEGER NOT NULL, bid INTEGER NOT NULL UNIQUE, unindexed INTEGER NOT NULL, gram_count INTEGER NOT NULL, PRIMARY KEY (thread, block)) WITHOUT ROWID;" +
+      "CREATE TABLE unindexed_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID;" +
+      "CREATE TABLE postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;",
+    ).is_ok(),
+    "create 5-col v3 schema",
+  )
+  let mut blk_xor = 0L
+  debug_assert(
+    src.each_row_args("SELECT thread, block, bid, unindexed, gram_count FROM blocks", [], fn(cur : sql_db::RowCursor) -> Unit {
+      let t = cur.raw_i64(0)
+      let b = cur.raw_i64(1)
+      let bid = cur.raw_i64(2)
+      let u = cur.raw_i64(3)
+      let gc = cur.raw_i64(4)
+      blk_xor = blk_xor ^ sc_pr8b_block_row_hash64(t, b, bid, u, gc)
+      debug_assert(
+        dst.run(
+          "INSERT INTO blocks(thread,block,bid,unindexed,gram_count) VALUES(?1,?2,?3,?4,?5)",
+          [sql_db::int64_to_json(t), sql_db::int64_to_json(b), sql_db::int64_to_json(bid), sql_db::int64_to_json(u), sql_db::int64_to_json(gc)],
+        ).is_ok(),
+        "copy v3 block",
+      )
+    }).is_ok(),
+    "copy blocks",
+  )
+  debug_assert(
+    src.each_row_args("SELECT thread FROM unindexed_threads", [], fn(cur : sql_db::RowCursor) -> Unit {
+      debug_assert(dst.run("INSERT INTO unindexed_threads(thread) VALUES(?1)", [sql_db::int64_to_json(cur.raw_i64(0))]).is_ok(), "copy unidx")
+    }).is_ok(),
+    "copy unindexed_threads",
+  )
+  debug_assert(
+    src.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+      debug_assert(
+        dst.run_args(
+          "INSERT INTO postings(gram,chunk,data) VALUES(?1,?2,?3)",
+          [sql_db::SqlArg::I64(cur.raw_i64(0)), sql_db::SqlArg::I64(cur.raw_i64(1)), sql_db::SqlArg::Blob(cur.blob(2))],
+        ).is_ok(),
+        "copy posting",
+      )
+    }).is_ok(),
+    "copy postings",
+  )
+  let m : Map[String, String] = Map::new()
+  debug_assert(
+    src.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+      m.set(cur.str(0), cur.str(1))
+    }).is_ok(),
+    "read v4 meta",
+  )
+  src.close()
+
+  let v1_sig = match builders_search::compute_sidecar_main_schema_sig(main_db) { Ok(s) => s; Err(e) => panic(e) }
+  let ep = match builders_search::read_sidecar_epoch(main_db) { Ok(v) => v.to_string(); Err(e) => panic(e) }
+  let fid = sql_db::file_id_of(main_path).unwrap_or("")
+  m.set("format_version", "3")
+  m.set("main_file_id", fid)
+  m.set("main_schema_sig", v1_sig)
+  m.set("non_append_epoch", ep)
+  m.set("blocks_xor", blk_xor.to_string())
+  let pairs : Array[(String, String)] = []
+  for k in [
+    "format_version", "main_file_id", "main_schema_version", "main_schema_sig",
+    "non_append_epoch", "has_last_rowid", "first_rowid", "last_rowid",
+    "last_rowid_thread", "last_rowid_n", "last_rowid_at", "last_att_rev",
+    "ready", "next_bid", "has_non_int_thread", "blocks_count", "blocks_xor",
+    "unidx_threads_count", "unidx_threads_xor", "postings_count", "postings_xor",
+  ] {
+    let v = match m.get(k) { Some(x) => x; None => "" }
+    pairs.push((k, v))
+    debug_assert(dst.run("INSERT INTO meta(key,value) VALUES(?1,?2)", [base_codec::json_str(k), base_codec::json_str(v)]).is_ok(), "meta " + k)
+  }
+  let crc = sc_pr8b_compute_meta_crc(pairs).to_string()
+  debug_assert(dst.run("INSERT INTO meta(key,value) VALUES('meta_crc',?1)", [base_codec::json_str(crc)]).is_ok(), "insert crc")
+  let _ = dst.wal_checkpoint_truncate()
+  dst.close()
+  crc
+}
+
+fn smat_upg_legacy_v3_case(label : String, with_seal : Bool) -> Unit {
+  let dir = sse_tmp("smat-upg-v3-" + label)
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  for t in 1..<15 {
+    sse_add_thread(db, t.to_int64(), "vt" + t.to_string(), "VT" + t.to_string())
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, "v3zdtok item " + t.to_string(), "[]", (t * 10).to_int64())
+  }
+  // Build a real posting-backed index first, then convert it to a genuine 5-col v3 DB (unindexed=0 blocks).
+  let sc_dir = builders_search::sidecar_dir_for_db(path)
+  let tmp_v4 = sc_dir + "/tmp-seed.db"
+  let _ = sse_build_sidecar(db, path)
+  let built_v4 = sc_dir + "/v1-1.db"
+  debug_assert(station_sys::rename(built_v4, tmp_v4), label + ": move seed v4")
+  let _ = station_sys::unlink(builders_search::sidecar_seal_path_for_db(built_v4))
+
+  // Replace epoch schema with legacy 2-trigger epoch (no update_at trigger, no marker table).
+  debug_assert(
+    db.exec(
+      "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_update_at;" +
+      "DROP TABLE IF EXISTS search_sidecar_at_installed;" +
+      "UPDATE search_sidecar_epoch SET epoch = 5 WHERE id = 1;",
+    ).is_ok(),
+    label + ": restore legacy 2-trigger epoch",
+  )
+  let v3_path = sc_dir + "/v1-1.db"
+  let v3_crc = smat_upg_build_real_v3_from_v4(tmp_v4, v3_path, db, path)
+  let _ = station_sys::unlink(tmp_v4)
+  let _ = station_sys::unlink(tmp_v4 + "-wal")
+  let _ = station_sys::unlink(tmp_v4 + "-shm")
+  debug_assert(station_sys::write_file_atomic(builders_search::sidecar_current_path(sc_dir), "v1-1.db".to_bytes(), mode=420, sync=true), label + ": write current v1-1.db")
+  if with_seal {
+    let sc_fid = match sql_db::file_id_of(v3_path) { Some(s) => s; None => panic(label + ": missing v3 fid") }
+    debug_assert(builders_search::write_sidecar_seal(v3_path, sc_fid, v3_crc).is_ok(), label + ": write v3 seal")
+  }
+  let fid = sql_db::file_id_of(path)
+
+  // Stage A: after ensure_sidecar_epoch_installed, epoch stays 5 and cold open hits posting-backed v3 via `current`.
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), label + ": ensure epoch")
+  debug_assert(builders_search::read_sidecar_epoch(db) is Ok(5L), label + ": first-time update_at install must preserve epoch=5")
+  builders_search::clear_verified_sidecars_for_test()
+  let rc_a = SearchReadConn::new()
+  let v3_a = if with_seal {
+    match rc_a.acquire_sidecar(dir) { Some(d) => d; None => panic(label + ": stage A SearchReadConn failed: " + rc_a.sidecar_status) }
+  } else {
+    debug_assert(rc_a.acquire_sidecar(dir).is_none() && rc_a.sidecar_status == "not_verified", label + ": unsealed cold SearchReadConn must refuse")
+    match builders_search::open_sidecar_reader(v3_path, verify=true) { Ok(d) => d; Err(e) => panic(label + ": stage A open_sidecar_reader failed: " + e) }
+  }
+  match builders_search::query_sidecar_candidates(db, v3_a, ["v3zdtok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      debug_assert(c.schema_sv_stale, label + ": stage A marks schema_sv_stale")
+      debug_assert(c.cand_blocks >= 14, label + ": stage A must hit real posting blocks, got " + c.cand_blocks.to_string())
+    }
+    builders_search::SidecarLookup::Fallback(r) => panic(label + ": stage A fallback " + r)
+  }
+  let p_stage_a = smat_assert_parity(db, dir, v3_a, fid, label + " stage A", ["message"], "v3zdtok", 2, 0, true)
+  debug_assert(p_stage_a == 0, label + ": v3 stage A must not prune")
+
+  // Stage B: start building v4 into v1-2.db with small batch (Progress); fresh cold open still hits v1-1.db.
+  let v4_path = sc_dir + "/v1-2.db"
+  let v4_w = match builders_search::open_sidecar_writer(v4_path, path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  match b.step(db, v4_w, 2, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic(label + ": expected Progress mid-build")
+  }
+  builders_search::clear_verified_sidecars_for_test()
+  let rc_b = SearchReadConn::new()
+  let v3_b = if with_seal {
+    match rc_b.acquire_sidecar(dir) { Some(d) => d; None => panic(label + ": stage B SearchReadConn failed: " + rc_b.sidecar_status) }
+  } else {
+    match builders_search::open_sidecar_reader(v3_path, verify=true) { Ok(d) => d; Err(e) => panic(label + ": stage B open_sidecar_reader failed: " + e) }
+  }
+  let p_stage_b = smat_assert_parity(db, dir, v3_b, fid, label + " stage B mid-progress", ["message"], "v3zdtok", 2, 0, true)
+  debug_assert(p_stage_b == 0, label + ": v3 stage B must not prune")
+  if !with_seal {
+    v3_a.close()
+    v3_b.close()
+  }
+  rc_a.close()
+  rc_b.close()
+
+  // Stage C: finish v4 build, seal if needed, flip `current` to v1-2.db, verify cold open hits v4 and prunes losslessly.
+  let mut done = false
+  for _ in 0..<32 {
+    match b.step(db, v4_w, 4, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Done(_, _) => {
+        done = true
+        break
+      }
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic(label + ": unexpected rebuild " + r)
+      builders_search::SidecarStepResult::Error(e) => panic(label + ": build error " + e)
+      _ => panic(label + ": unexpected step result")
+    }
+  }
+  debug_assert(done, label + ": v4 build must finish")
+  debug_assert(builders_search::verify_sidecar_integrity(v4_w) is Ok(true), label + ": v4 integrity")
+  let v4_crc = match builders_search::read_sidecar_meta_crc(v4_w) { Ok(c) => c; Err(e) => panic(label + ": v4 meta crc: " + e) }
+  let _ = v4_w.wal_checkpoint_truncate()
+  v4_w.close()
+  if with_seal {
+    let v4_fid = match sql_db::file_id_of(v4_path) { Some(s) => s; None => panic(label + ": missing v4 fid") }
+    debug_assert(builders_search::write_sidecar_seal(v4_path, v4_fid, v4_crc).is_ok(), label + ": write v4 seal")
+  }
+  debug_assert(station_sys::write_file_atomic(builders_search::sidecar_current_path(sc_dir), "v1-2.db".to_bytes(), mode=420, sync=true), label + ": switch current v1-2.db")
+  builders_search::clear_verified_sidecars_for_test()
+  let rc_c = SearchReadConn::new()
+  let v4_r = if with_seal {
+    match rc_c.acquire_sidecar(dir) { Some(d) => d; None => panic(label + ": stage C SearchReadConn failed: " + rc_c.sidecar_status) }
+  } else {
+    match builders_search::open_sidecar_reader(v4_path, verify=true) { Ok(d) => d; Err(e) => panic(label + ": stage C open_sidecar_reader failed: " + e) }
+  }
+  let p_stage_c = smat_assert_parity(db, dir, v4_r, fid, label + " stage C v4 active", ["message"], "v3zdtok", 2, 0, true)
+  debug_assert(p_stage_c > 0, label + ": switched v4 must prune")
+  if !with_seal {
+    v4_r.close()
+  }
+  rc_c.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar v4 max_at upgrade: zero-downtime 5-col v3 postings via SearchReadConn and token tamper defense" (w : World) {
+  station_sys::set_world(w)
+  smat_upg_legacy_v3_case("unsealed", false)
+  smat_upg_legacy_v3_case("sealed", true)
+
+  // Spoofed same-name trigger (`BEGIN SELECT 1; END`) is rejected, repaired, bumps epoch, and rotates token.
+  let dir = sse_tmp("smat-upg-spoof")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "sp1", "SP1")
+  sse_add_entry(db, 1L, 1L, "message", None, "spooftok raised", "[]", 10L)
+  sse_add_thread(db, 2L, "sp2", "SP2")
+  sse_add_entry(db, 2L, 1L, "message", None, "spooftok baseline", "[]", 150L)
+  let sc_path = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let tok0 = match builders_search::read_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("expected initial token") }
+  let ep0 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER).is_ok(), "drop real trigger")
+  debug_assert(
+    db.exec("CREATE TRIGGER " + builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER + " AFTER UPDATE OF at ON entries BEGIN SELECT 1; END").is_ok(),
+    "install spoofed trigger",
+  )
+  debug_assert(builders_search::has_sidecar_at_update_trigger(db) is Ok(false), "spoofed trigger rejected")
+  debug_assert(builders_search::compute_sidecar_main_schema_sig_for_format(db, "4") is Err("at_trigger_missing"), "v4 sig rejects spoofed trigger")
+  match builders_search::query_sidecar_candidates(db, sc_r, ["spooftok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Fallback("at_trigger_missing") => ()
+    builders_search::SidecarLookup::Fallback(r) => panic("expected at_trigger_missing, got " + r)
+    builders_search::SidecarLookup::Candidates(_) => panic("spoofed trigger must reject v4 read")
+  }
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "repair spoofed trigger")
+  let tok1 = match builders_search::read_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("expected rotated token 1") }
+  let ep1 = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(tok1 != tok0 && ep1 == ep0 + 1L, "repairing spoofed trigger bumps epoch and rotates token")
+
+  // Rebuild v4 into a fresh generation after spoof repair, then test deleting marker row + trigger + raising non-tail `at` to 200.
+  let sc_path1 = builders_search::sidecar_dir_for_db(path) + "/v1-2.db"
+  let sc_w1 = match builders_search::open_sidecar_writer(sc_path1, path) { Ok(d) => d; Err(e) => panic(e) }
+  let b1 = builders_search::SidecarIndexBuilder::new()
+  debug_assert(b1.step(db, sc_w1, 64, builders_search::read_sidecar_epoch, expected_main_file_id=fid) is builders_search::SidecarStepResult::Done(_, _), "rebuild v4 after spoof")
+  sc_w1.close()
+  let sc_r1 = match builders_search::open_sidecar_reader(sc_path1, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(db.exec("DELETE FROM search_sidecar_at_installed WHERE id = 1").is_ok(), "delete marker row")
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER).is_ok(), "drop trigger with deleted row")
+  debug_assert(db.exec("UPDATE entries SET at = 200 WHERE thread = 1 AND n = 1").is_ok(), "raise non-tail at=200")
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "reinstall after row+trigger drop")
+  let tok2 = match builders_search::read_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("expected rotated token 2") }
+  debug_assert(tok2 != tok1, "deleted row + trigger drop must rotate token")
+  match builders_search::query_sidecar_candidates(db, sc_r1, ["spooftok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Fallback(_) => ()
+    builders_search::SidecarLookup::Candidates(_) => panic("old v4 must fail after marker row + trigger drop")
+  }
+  let (got_row, _, _) = smat_run_stepper(db, dir, ["message"], "spooftok", 1, 0, true, Some(sc_r1), fid, true)
+  debug_assert(got_row.contains("\"key\":\"m:1:1\""), "row+trigger drop K=1 must return real at=200 winner\ngot=" + got_row)
+  sc_r1.close()
+
+  // Test dropping the ENTIRE marker table + trigger + raising non-tail `at` to 300 -> new random token invalidates old v4.
+  debug_assert(db.exec("UPDATE entries SET at = 10 WHERE thread = 1 AND n = 1").is_ok(), "reset t1 at=10")
+  let sc_path2 = builders_search::sidecar_dir_for_db(path) + "/v1-3.db"
+  let sc_w2 = match builders_search::open_sidecar_writer(sc_path2, path) { Ok(d) => d; Err(e) => panic(e) }
+  let b2 = builders_search::SidecarIndexBuilder::new()
+  debug_assert(b2.step(db, sc_w2, 64, builders_search::read_sidecar_epoch, expected_main_file_id=fid) is builders_search::SidecarStepResult::Done(_, _), "rebuild v4 before table drop")
+  sc_w2.close()
+  let sc_r2 = match builders_search::open_sidecar_reader(sc_path2, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(db.exec("DROP TABLE search_sidecar_at_installed").is_ok(), "drop marker table")
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::SIDECAR_EPOCH_AT_UPDATE_TRIGGER).is_ok(), "drop trigger with dropped table")
+  debug_assert(db.exec("UPDATE entries SET at = 300 WHERE thread = 1 AND n = 1").is_ok(), "raise non-tail at=300")
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "reinstall after full table+trigger drop")
+  let tok3 = match builders_search::read_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("expected fresh token 3") }
+  debug_assert(tok3 != tok2, "full table+trigger drop must generate new random token")
+  match builders_search::query_sidecar_candidates(db, sc_r2, ["spooftok"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Fallback("schema_changed") => ()
+    builders_search::SidecarLookup::Fallback(r) => panic("expected schema_changed after token rotation, got " + r)
+    builders_search::SidecarLookup::Candidates(_) => panic("old v4 must fail after full table+trigger drop")
+  }
+  let (got_tbl, _, _) = smat_run_stepper(db, dir, ["message"], "spooftok", 1, 0, true, Some(sc_r2), fid, true)
+  debug_assert(got_tbl.contains("\"key\":\"m:1:1\""), "table+trigger drop K=1 must return real at=300 winner\ngot=" + got_tbl)
+  sc_r2.close()
+  sc_r.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar v4 max_at upgrade: single-visit mixed abort, non-numeric n tie, and same-conn scope" (w : World) {
+  station_sys::set_world(w)
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+
+  // Mixed-search single-visit abort (zero-output P1 on T50, unvisited T49 below cutoff):
+  // T50 stays linearized at its read_thread_window snapshot (no n=449, no edit at=9000, no duplicate),
+  // while unvisited T49 picks up its concurrent title rename via fallback full scan.
+  let d1 = sse_tmp("smat-upg-abort-zero")
+  let p1 = d1 + "/stillfail.db"
+  let db1 = match sql_db::Db::create(p1) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db1)
+  sse_add_thread(db1, 49L, "t49z", "Initial T49")
+  sse_add_entry(db1, 49L, 1L, "message", None, "svztok old_t49", "[]", 50L)
+  sse_add_thread(db1, 50L, "t50z", "Initial T50")
+  sse_add_entry(db1, 50L, 1L, "message", None, "svztok base", "[]", 900L)
+  for b_idx in 1..<8 {
+    sse_add_entry(db1, 50L, (b_idx * 64).to_int64(), "message", None, "svzt xztok fp", "[]", (900 + b_idx).to_int64())
+  }
+  let sc1_path = sse_build_sidecar(db1, p1)
+  let fid1 = sql_db::file_id_of(p1)
+  let r1 = match builders_search::open_sidecar_reader(sc1_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let c1 = builders_core::ShellClient::new()
+  let st1 = builders_search::ReadingStepper::new(
+    d1, "/", Some(["chat", "message"]), asker, false, builders_search::terms("svztok"), 10, 0,
+    until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(r1), expected_main_file_id=fid1,
+  )
+  let mut inj1 = false
+  let mut fin1 = false
+  for _ in 0..<200 {
+    match st1.step(db1, c1) {
+      builders_search::ReadStepResult::Finished => { fin1 = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if !inj1 && st1.sidecar_telemetry().0 == "hit" && st1.result_raw().length() == 0 {
+          inj1 = true
+          debug_assert(db1.exec("UPDATE threads SET title = 'svztok RenamedT50' WHERE id = 50").is_ok(), "rename t50")
+          debug_assert(db1.exec("UPDATE threads SET title = 'svztok RenamedT49' WHERE id = 49").is_ok(), "rename t49")
+          sse_add_entry(db1, 50L, 449L, "message", None, "svztok past_end", "[]", 999L)
+          sse_add_entry(db1, 50L, 450L, "edit", Some(1L), "svztok edit_high_at", "[]", 9000L)
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("svz failed: " + e)
+    }
+  }
+  debug_assert(inj1 && fin1, "svz must inject on zero-output P1 and finish")
+  let got1 = "[" + st1.result_raw().join(",") + "]"
+  debug_assert(got1.contains("RenamedT49"), "unvisited T49 concurrent title edit must be hit on fallback\ngot=" + got1)
+  debug_assert(!got1.contains("RenamedT50"), "already-visited T50 must keep its window snapshot\ngot=" + got1)
+  debug_assert(!got1.contains("\"key\":\"m:50:449\""), "T50 must not cross st.end=448\ngot=" + got1)
+  debug_assert(!got1.contains("9000"), "T50 edit at=9000 must not leak into chat hit\ngot=" + got1)
+  r1.close()
+  db1.close()
+  sse_cleanup(d1)
+
+  // Already-emitted P1 on T50 (unindexed batch walk) + concurrent title rename on T50 & unvisited T49:
+  // zero duplicate messages on T50 (`has_more_hits() == false`), T49 new title hit via fallback.
+  let d2 = sse_tmp("smat-upg-abort-emit")
+  let p2 = d2 + "/stillfail.db"
+  let db2 = match sql_db::Db::create(p2) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db2)
+  sse_add_thread(db2, 49L, "t49e", "Initial T49")
+  sse_add_entry(db2, 49L, 1L, "message", None, "svetok old_t49", "[]", 50L)
+  sse_add_thread(db2, 50L, "t50e", "Old Title")
+  sse_add_entry(db2, 50L, 1L, "message", None, "svetok kept_first", "[]", 900L)
+  sse_add_entry(db2, 50L, 2L, "edit", None, "demote to full batch", "[]", 901L)
+  for i in 3..<258 {
+    sse_add_entry(db2, 50L, i.to_int64(), "message", None, "filler row " + i.to_string(), "[]", (900 + i).to_int64())
+  }
+  sse_add_entry(db2, 50L, 258L, "message", None, "svetok newest_emitted", "[]", 1200L)
+  let sc2_path = sse_build_sidecar(db2, p2)
+  let fid2 = sql_db::file_id_of(p2)
+  let r2 = match builders_search::open_sidecar_reader(sc2_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let c2 = builders_core::ShellClient::new()
+  let st2 = builders_search::ReadingStepper::new(
+    d2, "/", Some(["chat", "message"]), asker, false, builders_search::terms("svetok"), 3, 0,
+    until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(r2), expected_main_file_id=fid2,
+  )
+  let mut inj2 = false
+  let mut fin2 = false
+  for _ in 0..<200 {
+    match st2.step(db2, c2) {
+      builders_search::ReadStepResult::Finished => { fin2 = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if !inj2 && st2.sidecar_telemetry().0 == "hit" && st2.result_raw().length() > 0 {
+          inj2 = true
+          debug_assert(db2.exec("UPDATE threads SET title = 'svetok RenamedT50' WHERE id = 50").is_ok(), "rename t50 after emit")
+          debug_assert(db2.exec("UPDATE threads SET title = 'svetok RenamedT49' WHERE id = 49").is_ok(), "rename t49 after emit")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("sve failed: " + e)
+    }
+  }
+  debug_assert(inj2 && fin2, "sve must inject after emit and finish")
+  let got2 = "[" + st2.result_raw().join(",") + "]"
+  debug_assert(got2.contains("RenamedT49"), "unvisited T49 concurrent title edit must be hit on fallback\ngot=" + got2)
+  debug_assert(!got2.contains("RenamedT50"), "already-visited T50 must keep its window snapshot\ngot=" + got2)
+  debug_assert(got2.contains("newest_emitted") && got2.contains("kept_first") && got2.contains("old_t49"), "all 3 messages present once\ngot=" + got2)
+  debug_assert(!st2.pages.has_more_hits(), "limit=3 with 3 messages must have more=false (zero duplicates)")
+  r2.close()
+  db2.close()
+  sse_cleanup(d2)
+
+  // Non-numeric n='abc' vs n=1 (K=1, 0 pruning) with v4 reversed scan order matches full scan.
+  let d3 = sse_tmp("smat-upg-nonnum")
+  let p3 = d3 + "/stillfail.db"
+  let db3 = match sql_db::Db::create(p3) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db3)
+  let orig_entries_sql = match db3.sqlite_master_sql("table", "entries") { Ok(Some(s)) => s; _ => panic("missing entries DDL") }
+  let orig_said_sql = match db3.sqlite_master_sql("index", "entries_said") { Ok(Some(s)) => s; _ => panic("missing entries_said DDL") }
+  let orig_edits_sql = match db3.sqlite_master_sql("index", "entries_edits") { Ok(Some(s)) => s; _ => panic("missing entries_edits DDL") }
+  let orig_letters_sql = match db3.sqlite_master_sql("index", "entries_letters") { Ok(Some(s)) => s; _ => panic("missing entries_letters DDL") }
+  let dyn_entries_sql = orig_entries_sql.replace("n INTEGER NOT NULL", "n")
+  debug_assert(dyn_entries_sql != orig_entries_sql, "replaced n INTEGER NOT NULL with untyped n")
+  debug_assert(
+    db3.exec(
+      "DROP INDEX IF EXISTS entries_said; DROP INDEX IF EXISTS entries_letters; DROP INDEX IF EXISTS entries_edits; DROP TABLE entries;" +
+      dyn_entries_sql + ";" + orig_said_sql + ";" + orig_edits_sql + ";" + orig_letters_sql + ";",
+    ).is_ok(),
+    "recreate dynamic-n entries schema",
+  )
+  debug_assert(station_store::install_attachment_changes(db3).is_ok(), "reinstall attachment_changes")
+  sse_add_thread(db3, 1L, "n1", "N1")
+  sse_add_thread(db3, 2L, "n2", "N2")
+  debug_assert(db3.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,'abc','message','person','lin@example.com','nonnumtok str_n','[]',500)").is_ok(), "insert str n")
+  debug_assert(db3.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,1,'message','person','lin@example.com','nonnumtok int_n','[]',500)").is_ok(), "insert int n")
+  debug_assert(db3.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,2,'message','person','lin@example.com','unrelated hi','[]',600)").is_ok(), "insert newer unrelated on t1")
+  debug_assert(db3.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(2,1,'message','person','lin@example.com','nonnumtok t2_n1','[]',500)").is_ok(), "insert t2 int n")
+  let sc3_path = sse_build_sidecar(db3, p3)
+  let fid3 = sql_db::file_id_of(p3)
+  let reader3 = match builders_search::open_sidecar_reader(sc3_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let p_nn = smat_assert_parity(db3, d3, reader3, fid3, "non-numeric n='abc' K=1", ["message"], "nonnumtok", 1, 0, true)
+  debug_assert(p_nn == 0, "non-numeric n K=1 must not prune")
+  reader3.close()
+  db3.close()
+  sse_cleanup(d3)
+
+  // Same-connection UPDATE on search_scope_meta triggers `scope_pending` on early stop.
+  let d4 = sse_tmp("smat-upg-scope")
+  let p4 = d4 + "/stillfail.db"
+  let db4 = match sql_db::Db::create(p4) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db4)
+  debug_assert(
+    db4.exec(
+      "CREATE TABLE search_scope_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, threads_done INTEGER NOT NULL, members_done INTEGER NOT NULL);" +
+      "INSERT INTO search_scope_meta(id, version, threads_done, members_done) VALUES(1, 1, 1, 1);" +
+      "CREATE TABLE search_scope_sessions_dirty (id INTEGER PRIMARY KEY);" +
+      "CREATE TABLE search_scope_members_dirty (id INTEGER PRIMARY KEY);" +
+      "CREATE TABLE search_scope_threads_dirty (id INTEGER PRIMARY KEY);",
+    ).is_ok(),
+    "create ready scope meta",
+  )
+  for t in 1..<36 {
+    sse_add_thread(db4, t.to_int64(), "sc" + t.to_string(), "SC" + t.to_string())
+    sse_add_entry(db4, t.to_int64(), 1L, "message", None, "sameconntok hi " + t.to_string(), "[]", 500L)
+  }
+  for t in 36..<40 {
+    sse_add_thread(db4, t.to_int64(), "sl" + t.to_string(), "SL" + t.to_string())
+    sse_add_entry(db4, t.to_int64(), 1L, "message", None, "sameconntok lo " + t.to_string(), "[]", (t + 64).to_int64())
+  }
+  let sc4_path = sse_build_sidecar(db4, p4)
+  let fid4 = sql_db::file_id_of(p4)
+  let r4 = match builders_search::open_sidecar_reader(sc4_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let c4 = builders_core::ShellClient::new()
+  let st4 = builders_search::ReadingStepper::new(
+    d4, "/", Some(["message"]), asker, false, builders_search::terms("sameconntok"), 4, 0,
+    until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+    sidecar_db=Some(r4), expected_main_file_id=fid4,
+  )
+  let mut dirtied4 = false
+  let mut fin4 = false
+  for _ in 0..<200 {
+    match st4.step(db4, c4) {
+      builders_search::ReadStepResult::Finished => { fin4 = true; break }
+      builders_search::ReadStepResult::Yielded => {
+        if !dirtied4 && st4.sidecar_telemetry().0 == "hit" && st4.result_raw().length() > 0 {
+          dirtied4 = true
+          debug_assert(db4.exec("UPDATE search_scope_meta SET threads_done = 0 WHERE id = 1").is_ok(), "same-conn dirty scope")
+        }
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("same-conn scope failed: " + e)
+    }
+  }
+  debug_assert(dirtied4 && fin4, "same-conn scope test must dirty and finish")
+  debug_assert(st4.cand_pruned_threads == 4, "same-conn scope must early stop 4 low threads, got " + st4.cand_pruned_threads.to_string())
+  debug_assert(st4.scope_pending, "same-conn UPDATE search_scope_meta must trigger scope_pending")
+  r4.close()
+  db4.close()
+  sse_cleanup(d4)
+}

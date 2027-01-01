@@ -2,6 +2,8 @@
 // overflow chain is far past the cold read ceilings the hot reads keep to, and a wide row written whole again is far
 // past the pages a thread's marks may dirty.
 
+import "gate_session"
+
 extern "C" fn phys_test_getenv(name : Ptr) -> Ptr = "getenv"
 extern "C" fn phys_test_strlen(text : Ptr) -> Int64 = "strlen"
 
@@ -10,7 +12,7 @@ fn phys_test_dir() -> String {
   let key = "TMPDIR"
   let p = unsafe { phys_test_getenv(key.as_cstr()) }
   let _ = key.length()
-  let mut base = if ptr_is_null(p) || (unsafe { phys_test_strlen(p) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(p, phys_test_strlen(p).to_int()) }.to_string() }
+  let mut base = if ptr_is_null(p) || (unsafe { phys_test_strlen(p) }) == 0L { "/tmp" } else { (unsafe { bytes_from_ptr(p, phys_test_strlen(p).to_int()) }).to_string() }
   while base.ends_with("/") {
     base = base.slice(0, base.length() - 1)
   }
@@ -19,12 +21,12 @@ fn phys_test_dir() -> String {
   unsafe { ptr_write_i64(len_buf, 0L, 0L) }
   let made = unsafe { gate_mkdtemp(prefix.as_cstr(), len_buf) }
   let _ = prefix.length()
-  let n = unsafe { ptr_read_i64(len_buf, 0L) }.to_int()
+  let n = (unsafe { ptr_read_i64(len_buf, 0L) }).to_int()
   unsafe { gate_free(len_buf) }
   if ptr_is_null(made) {
     panic("no temporary directory under " + base)
   }
-  let dir = unsafe { bytes_from_ptr(made, n) }.to_string()
+  let dir = (unsafe { bytes_from_ptr(made, n) }).to_string()
   unsafe { gate_free(made) }
   dir
 }
@@ -49,7 +51,8 @@ fn phys_test_num(j : base_codec::Json, path : Array[String]) -> Int64 {
   }
 }
 
-test "a cold read of every overflow chain is far past the ceilings the hot reads keep to" {
+test "a cold read of every overflow chain is far past the ceilings the hot reads keep to" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let r = perf_cold_read_gate(dir + "/cold.db", "ws-phys-test", "ws-phys-test/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])
   phys_test_gone(dir)
@@ -105,7 +108,8 @@ test "a cold read of every overflow chain is far past the ceilings the hot reads
   }
 }
 
-test "a wide row written whole again dirties far more pages than a thread's marks beside one" {
+test "a wide row written whole again dirties far more pages than a thread's marks beside one" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/write.db"
   let ps = match PhysSql::open(path) {

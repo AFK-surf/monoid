@@ -291,6 +291,7 @@ fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : Strin
     let tg_gone = BUILTIN_TG_REGISTRY.collect_for_move_pause(ids, tok, op_gen)
     let wx_gone = collect_builtin_wx_runs_for_move_pause(ids, tok, op_gen)
     let sl_gone = collect_builtin_slack_runs_for_move_pause(ids, tok, op_gen)
+    let fs_gone = collect_builtin_fs_runs_for_move_pause(ids, tok, op_gen)
     let until = clock_monotonic_us() / 1000L + host_plugins::STOP_BUDGET_MS
     let left_p = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
     let ok_p = if gone.length() == 0 { true } else { drained_in(gone, left_p) }
@@ -300,13 +301,16 @@ fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : Strin
     let ok_wx = if wx_gone.length() == 0 { true } else { drained_builtin_wx_in(wx_gone, left_wx) }
     let left_sl = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
     let ok_sl = if sl_gone.length() == 0 { true } else { drained_builtin_slack_in(sl_gone, left_sl) }
-    let ok = ok_p && ok_tg && ok_wx && ok_sl && plugin_move_pause_spools_clear(w, data, home, ids)
+    let left_fs = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+    let ok_fs = if fs_gone.length() == 0 { true } else { drained_builtin_fs_in(fs_gone, left_fs) }
+    let ok = ok_p && ok_tg && ok_wx && ok_sl && ok_fs && plugin_move_pause_spools_clear(w, data, home, ids)
     let _ = inbound.send(host_connects::ConnectInboundEvent::{
       kind: if ok { "drained" } else { "undrained" },
       connect_id: tok, workspace: "", surface: "", channel: "", thread_ts: "", message_ts: "",
       author: "", text: "", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
       explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-      from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "", card_choices: [],
     })
   }) })
   let joined = ids.to_array().join("\n")

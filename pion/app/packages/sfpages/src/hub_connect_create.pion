@@ -36,7 +36,8 @@ fn hub_kind_name(kind : String) -> String {
 
 fn hub_make_credentials(kind : String, app : String, secret : String) -> codec::Json {
   if kind == "slack" {
-    let fields = [("appToken", settings::str(app))]
+    let fields : Array[(String, codec::Json)] = []
+    if app != "" { fields.push(("appToken", settings::str(app))) }
     if secret != "" { fields.push(("botToken", settings::str(secret))) }
     settings::obj(fields)
   } else {
@@ -55,6 +56,11 @@ struct HubDraft {
   core : settings::Core
   here : settings::Here
   platform : String
+  // whether it is the AI colleague's its onboarding begins: never on Claude, and beside an @ only what no one took is
+  // answered (`ambientTriage`)
+  colleague : Bool
+  // what is done once it is added, given its id; none: its page is opened
+  on_added : Option[(String) -> Unit]
   // its own model control's draft (`connect-new:<route>#<draft_id>`): two wizards of one route never share one
   draft_id : String
   // where its new conversations start: the workspace's allowlist, or these stations (bare ids)
@@ -78,6 +84,8 @@ struct HubDraft {
   adding : signals::Signal[Bool]
   config_token : ui::Field
   app : signals::Signal[String]
+  // (appId, transport) returned by `createApp` so Step 4 knows `"events_api"` before `overview` refreshes
+  app_transport : signals::Signal[(String, String)]
   app_token : ui::Field
   // (the app `app_token` was typed for: another app's step never takes it; an app made by hand has its own)
   token_app : signals::Ref[String]
@@ -104,15 +112,16 @@ struct HubDraft {
 // monoid-process-global: a counter alone, each wizard's draft id unique across windows
 let hub_draft_seq : signals::Ref[Int] = signals::ref_new(0)
 
-fn hub_draft_new(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String) -> HubDraft {
+fn hub_draft_new(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String, colleague : Bool = false, on_added? : (String) -> Unit) -> HubDraft {
   hub_draft_seq.v = hub_draft_seq.v + 1
   HubDraft::{
-    src, core, here, platform: if platform == "feishu" { "feishu" } else { "slack" }, draft_id: "h" + hub_draft_seq.v.to_string(),
+    src: if colleague { hub_source_but_claude(src) } else { src }, core, here, platform: if platform == "feishu" { "feishu" } else { "slack" },
+    colleague, on_added, draft_id: "h" + hub_draft_seq.v.to_string(),
     auto: signals::signal(true), route: signals::signal([]), runtime: signals::signal(""), picked_bind: signals::signal(None),
     asked_route: signals::ref_new(None),
     mode: signals::signal(("multi-session", true, false)), busy: signals::signal(false),
     error: signals::signal(""), name: ui::Field::new(), slack: signals::signal(None), team: signals::signal(""),
-    adding: signals::signal(false), config_token: ui::Field::new(), app: signals::signal(""), app_token: ui::Field::new(),
+    adding: signals::signal(false), config_token: ui::Field::new(), app: signals::signal(""), app_transport: signals::signal(("", "")), app_token: ui::Field::new(),
     token_app: signals::ref_new(""), manual_app_token: ui::Field::new(), bot_token: ui::Field::new(), checked: signals::signal(None), way: signals::signal("scan"),
     registration: signals::signal(None), poll_gen: signals::signal(0), polling: signals::signal(false),
     app_id: ui::Field::new(), app_secret: ui::Field::new(), lark: signals::signal(false), alive: signals::signal(true), step_gen: signals::signal(0), scan_gen: signals::signal(0),
@@ -151,15 +160,157 @@ fn hub_draft_forget(d : HubDraft) -> Unit {
   ]), fn(_) { })
 }
 
+/// Whether it is Claude or DeepSeek that answers: by Claude's own runtime, or by a model of either maker's on another
+/// (`agy`, `dsh`, `pi`, `mar`, `vibe` run some too). `maker`: the maker's id as a model control says it, "" where none is
+/// said.
+fn hub_runs_claude(runtime : String, model : String, maker : String) -> Bool {
+  let low = utf16::to_lower(model)
+  runtime == "claude" || maker == "anthropic" || maker == "deepseek" || low.contains("claude") || low.contains("deepseek")
+}
+
+/// The maker's id of `option`, a model as a model control (`pick`) lists it; "" where it says none.
+fn hub_option_maker(option : Option[codec::Json]) -> String {
+  settings::text(settings::field(option, "maker"), "id")
+}
+
+/// The maker's id of `model`, of those a model control says (`pick`) or the one it stands on; "" where it says none.
+fn hub_maker_of(pick : Option[codec::Json], model : String) -> String {
+  for row in settings::items(pick, "options") {
+    let option = Some(row)
+    if settings::text(option, "model") == model || settings::strings(option, "ids").contains(model) { return hub_option_maker(option) }
+  }
+  if settings::text(settings::field(pick, "value"), "model") == model { hub_option_maker(settings::field(pick, "valueOption")) } else { "" }
+}
+
+/// What a model control says (`pick`) with nothing of Claude's to choose (hub_runs_claude): its models, whatever runs them,
+/// the way its runtime runs the others, what was started or starred of either. What is picked stays as it is said.
+fn hub_pick_but_claude(v : codec::Json) -> codec::Json {
+  guard v is codec::Json::Object(o) else { return v }
+  let out = o.copy()
+  let others = fn(row : Option[codec::Json]) -> Array[codec::Json] {
+    collections::arr_filter_map(settings::strings(row, "runtimes"), fn(r) { if r == "claude" { None } else { Some(settings::str(r)) } })
+  }
+  let options : Array[codec::Json] = []
+  for row in settings::items(Some(v), "options") {
+    if hub_runs_claude("", settings::text(Some(row), "model"), hub_option_maker(Some(row))) { continue }
+    let left = others(Some(row))
+    match row {
+      codec::Json::Object(fields) if left.length() > 0 => {
+        let kept = fields.copy()
+        kept.set("runtimes", codec::Json::Array(left))
+        options.push(codec::Json::Object(kept))
+      }
+      _ => ()
+    }
+  }
+  out.set("options", codec::Json::Array(options))
+  if settings::has(Some(v), "runtimes") { out.set("runtimes", codec::Json::Array(others(Some(v)))) }
+  for key in ["combos", "pins"] {
+    if settings::has(Some(v), key) {
+      out.set(key, codec::Json::Array(collections::arr_filter(settings::items(Some(v), key), fn(row) {
+        let model = settings::text(Some(row), "model")
+        !hub_runs_claude(settings::text(Some(row), "runtime"), model, hub_maker_of(Some(v), model))
+      })))
+    }
+  }
+  if settings::has(Some(v), "makers") {
+    out.set("makers", codec::Json::Array(collections::arr_filter_map(settings::items(Some(v), "makers"), fn(row) {
+      let id = settings::text(Some(row), "id")
+      let n = collections::arr_filter(options, fn(option) { hub_option_maker(Some(option)) == id }).length()
+      match row {
+        codec::Json::Object(fields) if n > 0 => {
+          let kept = fields.copy()
+          kept.set("count", codec::Json::Number(n.to_double(), Option::None))
+          Some(codec::Json::Object(kept))
+        }
+        _ => None
+      }
+    })))
+  }
+  codec::Json::Object(out)
+}
+
+/// `src`, its model controls with nothing of Claude's to choose (hub_pick_but_claude).
+fn hub_source_but_claude(src : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..src, topic_read: fn(name, params) {
+    let got = (src.topic_read)(name, params)
+    match got.value {
+      Some(v) if name == "pick" => sfbase::Topic::{ ..got, value: Some(hub_pick_but_claude(v)) }
+      _ => got
+    }
+  } }
+}
+
+/// The model the AI colleague runs on where Gemini's own runtime has it: a light one of Gemini's, whichever is listed first.
+let hub_colleague_model : String = "gemini-helium"
+
+/// What of a model control's says can run it is put on that is not Claude's (hub_runs_claude; nor an ACP one, which is one
+/// account's own): hub_colleague_model on Gemini's own runtime, else another of Gemini's there, else the first there is; one
+/// not used up before any that is. Its runtime and its model.
+fn hub_first_but_claude(pick : Option[codec::Json]) -> Option[(String, String)] {
+  let mut first : Option[(String, String)] = None
+  let mut rank = 6
+  for row in settings::items(pick, "options") {
+    let option = Some(row)
+    if settings::flag(option, "unrunnable") || settings::text(option, "availability") == "borrowable" { continue }
+    let (model, maker) = (settings::text(option, "model"), hub_option_maker(option))
+    let gemini = maker == "gemini" || utf16::to_lower(model).contains("gemini")
+    let used_up = if settings::field(option, "spent") is Some(codec::Json::Object(_)) { 3 } else { 0 }
+    for runtime in settings::strings(option, "runtimes") {
+      if runtime == "" || runtime == "acp" || hub_runs_claude(runtime, model, maker) { continue }
+      let at = used_up + (if runtime == "agy" && utf16::to_lower(model) == hub_colleague_model { 0 } else if runtime == "agy" && gemini { 1 } else { 2 })
+      if at < rank {
+        rank = at
+        first = Some((runtime, model))
+      }
+    }
+  }
+  first
+}
+
+/// What the AI colleague runs on (`runs`: runtime, model, effort) as the Hub is told of it (a connector's `bind`): that one
+/// run for every task, what it leaves open cleared. The Hub lays a bind over what the connector had before: a field that is
+/// not said stays as it was, and so do the runs picked by how heavy a task is (`auto`), Claude's among them.
+fn hub_colleague_bind(runs : (String, String, String)) -> codec::Json {
+  let (runtime, model, effort) = runs
+  let or_none = fn(s : String) -> codec::Json { if s == "" { codec::Json::Null } else { settings::str(s) } }
+  settings::obj([("runtime", settings::str(runtime)), ("model", or_none(model)), ("effort", or_none(effort)), ("auto", codec::Json::Null)])
+}
+
+/// Whether it may run on `runtime`, with `model` where one is said (its maker's id `maker`): the AI colleague never as
+/// Claude or DeepSeek (nor bare `dsh` with no model said, which defaults to DeepSeek).
+fn hub_draft_takes(d : HubDraft, runtime : String, model : String = "", maker : String = "") -> Bool {
+  runtime != "" && !(d.colleague && (hub_runs_claude(runtime, model, maker) || (runtime == "dsh" && model == "")))
+}
+
+/// The runtimes it may run on, where none of its route is online to say.
+fn hub_draft_kinds(d : HubDraft) -> Array[String] {
+  collections::arr_filter(settings::runtime_kinds(), fn(r) { hub_draft_takes(d, r) })
+}
+
 /// What its model control says for its route now (`pick` of `connect-new:<route>`): Ok its view, Err why it could not,
 /// none while not said.
 fn hub_draft_said(d : HubDraft) -> Option[Result[codec::Json, String]] {
   let read = (d.core.topic)("pick", pick_params(hub_pick_station(d.here), hub_draft_of(d, hub_draft_route(d)))).get()
   match (read.error, read.value) {
     (Some(e), _) => Some(Err(settings::error_text(e)))
-    (_, Some(codec::Json::Object(o))) => Some(Ok(codec::Json::Object(o)))
+    (_, Some(codec::Json::Object(o))) => Some(Ok(if d.colleague { hub_pick_but_claude(codec::Json::Object(o)) } else { codec::Json::Object(o) }))
     _ => None
   }
+}
+
+/// What its model control stands on (runtime, model, effort); none where that is nothing it may run.
+fn hub_draft_stands(d : HubDraft) -> Option[(String, String, String)] {
+  let said = hub_draft_candidates(d)
+  let on = settings::field(said, "value")
+  let (runtime, model) = (settings::text(on, "runtime"), settings::text(on, "model"))
+  if hub_draft_takes(d, runtime, model=model, maker=hub_maker_of(said, model)) { Some((runtime, model, settings::text(on, "effort"))) } else { None }
+}
+
+/// What it is put on where its model control stands on one it may not run (Claude's, the first of a route's as it is
+/// said): the first it may; none where it stands on one it may, or there is none.
+fn hub_draft_moves_to(d : HubDraft) -> Option[(String, String)] {
+  if d.colleague && hub_draft_stands(d) is None { hub_first_but_claude(hub_draft_candidates(d)) } else { None }
 }
 
 /// What its route runs, once its model control said it without fault.
@@ -184,13 +335,11 @@ fn hub_draft_runs(d : HubDraft) -> Bool {
 }
 
 /// What it runs as its first step's 下一步 takes it: its model control's pick where its route runs any, else the runtime
-/// chosen alone; none where neither says a runtime.
+/// chosen alone; none where neither says one it may run.
 fn hub_draft_pick_now(d : HubDraft) -> Option[(String, String, String)] {
   if hub_draft_runs(d) {
-    let picked = settings::field(hub_draft_candidates(d), "value")
-    let runtime = settings::text(picked, "runtime")
-    if runtime == "" { None } else { Some((runtime, settings::text(picked, "model"), settings::text(picked, "effort"))) }
-  } else if hub_draft_candidates(d).is_some() && d.runtime.get() != "" {
+    hub_draft_stands(d)
+  } else if hub_draft_candidates(d).is_some() && hub_draft_takes(d, d.runtime.get()) {
     Some((d.runtime.get(), "", ""))
   } else {
     None
@@ -201,16 +350,17 @@ fn hub_draft_pick_now(d : HubDraft) -> Option[(String, String, String)] {
 /// alone (`picked_bind`), never what its route runs as it is added; none where it took none.
 fn hub_draft_config(d : HubDraft) -> Option[Array[(String, codec::Json)]] {
   guard d.picked_bind.untracked() is Some((runtime, model, effort)) else { return None }
-  if runtime == "" { return None }
+  if !hub_draft_takes(d, runtime, model=model) { return None }
   let fields = hub_routing_fields(d.auto.untracked(), d.route.untracked())
   let bind = [("runtime", settings::str(runtime))]
   if model != "" { bind.push(("model", settings::str(model))) }
   if effort != "" { bind.push(("effort", settings::str(effort))) }
   let (mode, mention, threads) = d.mode.untracked()
-  fields.push(("bind", settings::obj(bind)))
+  fields.push(("bind", if d.colleague { hub_colleague_bind((runtime, model, effort)) } else { settings::obj(bind) }))
   fields.push(("kind", settings::str(hub_draft_kind(d))))
   fields.push(("mode", settings::str(mode)))
   fields.push(("requireMention", hub_bool(mode == "multi-session" || mention)))
+  if d.colleague && !mention { fields.push(("ambientTriage", hub_bool(true))) }
   fields.push(("enabled", hub_bool(true)))
   ignore(threads)
   Some(fields)
@@ -277,7 +427,8 @@ fn hub_draft_close(d : HubDraft) -> Unit {
   d.step_gen.set(d.step_gen.untracked() + 1)
 }
 
-/// Added: said, the dialog closed onto its page (not where it closed meanwhile: another may stand now).
+/// Added: said, the dialog closed onto its page, or on to what `on_added` does (not where it closed meanwhile: another
+/// may stand now).
 fn hub_draft_added(d : HubDraft, id : String) -> Unit {
   if !d.alive.untracked() { return }
   // (its model control's draft let go of: added, none of it is picked again)
@@ -285,7 +436,10 @@ fn hub_draft_added(d : HubDraft, id : String) -> Unit {
   d.alive.set(false)
   (d.core.say)(sf::t(if d.platform == "slack" { "web-pages.connect.added" } else { "web-pages.connect.feishu.added" }))
   sf::close_presented()
-  if id != "" { (d.core.push)(.Connect("hub", id)) }
+  match d.on_added {
+    Some(then) => then(id)
+    None => if id != "" { (d.core.push)(.Connect("hub", id)) }
+  }
 }
 
 /// Added with its credentials (`connect.hubUpsert`).
@@ -352,8 +506,10 @@ fn hub_check_says() -> Array[String] {
 }
 
 /// A new connect the Hub runs, in a dialog of its own, on `platform` (`slack` or `feishu`), opened at its first step.
-fn hub_new_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String) -> HubDraft {
-  let d = hub_draft_new(src, core, here, platform)
+/// `colleague`: it is the AI colleague's, never put on Claude nor offering it. `on_added`: done with its id once it is
+/// added, its page not opened.
+fn hub_new_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String, colleague : Bool = false, on_added? : (String) -> Unit) -> HubDraft {
+  let d = hub_draft_new(src, core, here, platform, colleague=colleague, on_added?=on_added)
   let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.run"), 1, sf::t("web-pages.connect.hub.runLead"))
   open_dialog_nodes(title, wide=true, steps=true, live=fn() { (title, count, lead) }, hub_run_body(d), hub_run_foot(d), on_gone=fn() { hub_draft_close(d) })
   d
@@ -452,6 +608,18 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
       hub_draft_forget(d)
       d.asked_route.v = Some(route)
     }
+    p.reacts(fn() { hub_draft_moves_to(d) }, fn(to) {
+      guard to is Some((runtime, model)) else { return }
+      (d.core.call)("pick.save", settings::obj([
+        ("station", settings::str(hub_pick_station(d.here))), ("of", settings::str(hub_draft_of(d, route))),
+        ("model", settings::str(model)), ("runtime", settings::str(runtime)),
+      ]), fn(r) {
+        match r {
+          Err(e) if d.alive.untracked() => d.error.set(settings::error_text(e))
+          _ => ()
+        }
+      })
+    })
     sf::field_node(p, fn() { sf::t("web-pages.profiles.models") }, hint=fn() {
       match hub_draft_said(d) {
         Some(Err(e)) => e
@@ -484,9 +652,9 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
           }
           2 => {
             // (none of its route online: the runtime alone, its model the station's own as it comes)
-            if d.runtime.untracked() == "" { d.runtime.set(settings::runtime_kinds()[0]) }
+            if !hub_draft_takes(d, d.runtime.untracked()) { d.runtime.set(hub_draft_kinds(d)[0]) }
             sf::select_node(q, fn() { d.runtime.get() }, fn() {
-              collections::arr_map(settings::runtime_kinds(), fn(r) { (r, settings::runtime_label(r)) })
+              collections::arr_map(hub_draft_kinds(d), fn(r) { (r, settings::runtime_label(r)) })
             }, fn(r) { d.runtime.set(r) }, label=fn() { sf::t("web-pages.connect.hub.runtime") }, loc="src/sfpages/hub_connect_create.pion@stillfail")
           }
           _ => ()
@@ -573,6 +741,14 @@ fn hub_slack_app(d : HubDraft) -> Option[codec::Json] {
     if settings::text(Some(a), "appId") == d.app.get() { return Some(a) }
   }
   None
+}
+
+/// The transport Monoid Hub chose for the selected Slack app (`"events_api"`, `"socket"`, or `""` on older Hubs).
+fn hub_slack_transport(d : HubDraft) -> String {
+  let from_overview = settings::text(hub_slack_app(d), "transport")
+  if from_overview != "" { return from_overview }
+  let (app_id, transport) = d.app_transport.get()
+  if app_id != "" && app_id == d.app.get() { transport } else { "" }
 }
 
 /// Step 2: the Slack workspace its app is made in, read of the Hub as it opens: a configuration token added where
@@ -668,6 +844,7 @@ fn hub_slack_token_node(p : view::View, d : HubDraft) -> Unit {
 fn hub_go_app(d : HubDraft) -> Unit {
   hub_step_moved(d)
   d.app.set("")
+  d.app_transport.set(("", ""))
   let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.createSlack"), 3, sf::t("web-pages.connect.hub.createLead"))
   sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
     b.show(fn() { hub_slack_apps(d).length() > 0 }, fn(c) {
@@ -682,6 +859,7 @@ fn hub_go_app(d : HubDraft) -> Unit {
         // (another app: the token typed for the one before not carried over)
         if id != d.app.untracked() {
           d.app.set(id)
+          d.app_transport.set(("", ""))
           d.app_token.set("")
           d.error.set("")
         }
@@ -699,66 +877,86 @@ fn hub_go_app(d : HubDraft) -> Unit {
     }
     let typed = utf16::trim(d.name.text(), chars=" \t\n")
     hub_draft_admin(d, "createApp", settings::obj([
-      ("teamId", settings::str(d.team.untracked())), ("name", settings::str(if typed == "" { sf::product() } else { typed })), ("socketMode", hub_bool(true)),
+      ("teamId", settings::str(d.team.untracked())), ("name", settings::str(if typed == "" { sf::product() } else { typed })),
+      ("socketMode", hub_bool(true)), ("preferEventsApi", hub_bool(true)),
       ("redirectUri", settings::str(sfbase::cloud_origin() + "/slack/installed")),
     ]), fn(result) {
-      let nested = settings::text(settings::field(Some(result), "app"), "appId")
-      d.app.set(if nested != "" { nested } else { settings::text(Some(result), "appId") })
+      let app_obj = settings::field(Some(result), "app")
+      let nested = settings::text(app_obj, "appId")
+      let id = if nested != "" { nested } else { settings::text(Some(result), "appId") }
+      let nested_transport = settings::text(app_obj, "transport")
+      let transport = if nested_transport != "" { nested_transport } else { settings::text(Some(result), "transport") }
+      d.app.set(id)
+      d.app_transport.set((id, transport))
       hub_go_install(d)
       hub_slack_refresh(d)
     })
   }, in_turn=fn() { [sf::t("web-pages.connect.createApp"), sf::t("web-pages.connect.next")] }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
 }
 
-/// Step 4: its app installed (through Slack's OAuth, which hands the Hub its bot token), Socket Mode's App-Level Token
-/// made, filled in; added.
+/// Step 4: its app installed (through Slack's OAuth, which hands the Hub its bot token); for `events_api` apps no
+/// App-Level Token is needed, while Socket Mode apps ask for the `xapp-` token before adding.
 fn hub_go_install(d : HubDraft) -> Unit {
   hub_step_moved(d)
   if d.app.untracked() != d.token_app.v {
     d.app_token.set("")
     d.token_app.v = d.app.untracked()
   }
-  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.installTitle"), 4, sf::t("web-pages.connect.hub.installLead"))
+  let events_api = fn() { hub_slack_transport(d) == "events_api" }
+  let (title, count, _) = hub_step_words(d, sf::t("web-pages.connect.hub.installTitle"), 4, "")
+  let lead = fn() {
+    sf::t(if events_api() { "web-pages.connect.hub.installLeadEventsApi" } else { "web-pages.connect.hub.installLead" })
+  }
   let installed = fn() { settings::flag(hub_slack_app(d), "installed") }
   let links = fn() { settings::field(hub_slack_app(d), "links") }
   let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore }
-  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
-    sf::steps_node(b, [fn(s) {
-      s.pick(installed, fn(p, done) {
-        if done {
-          sf::verify_ok_node(p, fn() { hub_slack_installed(hub_slack_app(d)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-        } else {
-          hub_step_part(p, fn(p) {
-            words(p, fn() { sf::t("web-pages.connect.hub.madeOauth") })
-            p.box(fn(r) {
-              sf::style_node(r, fn() { nc_foot_row().then(ui::style(justify=.JStart)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-              r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-              sf::button_node(r, fn() { sf::t("web-pages.connect.made.install") }, fn() {
-                (d.core.open_link)(settings::text(hub_slack_app(d), "install"))
-              }, tone=.Primary, icon="external", disabled=fn() { settings::text(hub_slack_app(d), "install") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-              sf::button_node(r, fn() { sf::t("web-pages.connect.hub.checkInstall") }, fn() { hub_slack_refresh(d) }, tone=.Ghost, icon="refresh", busy=fn() { d.busy.get() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-            }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-            |> ignore
-          })
-        }
-      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-    }, fn(s) {
-      hub_step_part(s, fn(s) {
-        words(s, fn() { sf::t("web-pages.connect.made.appToken") })
-        sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (d.core.open_link)(settings::text(links(), "appToken")) }, icon="external", disabled=fn() { settings::text(links(), "appToken") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-      })
-    }, fn(s) { words(s, fn() { sf::t("web-pages.connect.made.fillOne") }) }], loc="src/sfpages/hub_connect_create.pion@stillfail")
-    sf::field_node(b, fn() { "App-Level Token" }, fn(f) {
-      sf::input_node(f, d.app_token, placeholder="xapp-…", secret=true, label="App-Level Token") |> ignore
+  let install_step = fn(s : view::View) {
+    s.pick(installed, fn(p, done) {
+      if done {
+        sf::verify_ok_node(p, fn() { hub_slack_installed(hub_slack_app(d)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      } else {
+        hub_step_part(p, fn(p) {
+          words(p, fn() { sf::t("web-pages.connect.hub.madeOauth") })
+          p.box(fn(r) {
+            sf::style_node(r, fn() { nc_foot_row().then(ui::style(justify=.JStart)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            sf::button_node(r, fn() { sf::t("web-pages.connect.made.install") }, fn() {
+              (d.core.open_link)(settings::text(hub_slack_app(d), "install"))
+            }, tone=.Primary, icon="external", disabled=fn() { settings::text(hub_slack_app(d), "install") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            sf::button_node(r, fn() { sf::t("web-pages.connect.hub.checkInstall") }, fn() { hub_slack_refresh(d) }, tone=.Ghost, icon="refresh", busy=fn() { d.busy.get() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+          }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          |> ignore
+        })
+      }
     }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.addConnect") }, fn() { installed() && utf16::trim(d.app_token.text(), chars=" \t\n") != "" }, fn() {
+  }
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    b.pick(events_api, fn(p, zero_xapp) {
+      if zero_xapp {
+        install_step(p)
+      } else {
+        sf::steps_node(p, [install_step, fn(s) {
+          hub_step_part(s, fn(s) {
+            words(s, fn() { sf::t("web-pages.connect.made.appToken") })
+            sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (d.core.open_link)(settings::text(links(), "appToken")) }, icon="external", disabled=fn() { settings::text(links(), "appToken") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+          })
+        }, fn(s) { words(s, fn() { sf::t("web-pages.connect.made.fillOne") }) }], loc="src/sfpages/hub_connect_create.pion@stillfail")
+        sf::field_node(p, fn() { "App-Level Token" }, fn(f) {
+          sf::input_node(f, d.app_token, placeholder="xapp-…", secret=true, label="App-Level Token") |> ignore
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      }
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.addConnect") }, fn() {
+    installed() && (events_api() || utf16::trim(d.app_token.text(), chars=" \t\n") != "")
+  }, fn() {
+    let app_token = if signals::untracked(events_api) { "" } else { utf16::trim(d.app_token.text(), chars=" \t\n") }
     let more = [
       ("installedAppId", settings::str(d.app.untracked())),
-      ("credentials", hub_make_credentials("slack", utf16::trim(d.app_token.text(), chars=" \t\n"), "")),
+      ("credentials", hub_make_credentials("slack", app_token, "")),
       ("settings", hub_draft_settings(d, settings::text(hub_slack_app(d), "name"))),
     ]
     hub_draft_upsert(d, more)
-  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead()) })
 }
 
 /// What checking a Slack app's two tokens found (`verifySlackTokens`): who its bot is, or what is wrong.

@@ -412,7 +412,7 @@ test "stop window: what waits for a login, a loan or a check of its account is t
   let on_start = Some(fn(_row : Map[String, base_codec::Json], turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] { started.push(turn); Ok(()) })
   owner.active_drop("loan")
   owner.active_drop("check")
-  owner.failover.pending_borrowed_failover.set("loan", PendingFailover::{ row, turn: "t-loan", prompt: "go on", tried: [], pending: None, thread_id: 2L, trigger_ts: "", unsupported_from: None, on_start })
+  owner.failover.pending_borrowed_failover.set("loan", PendingFailover::{ row, turn: "t-loan", prompt: "go on", tried: [], pending: None, thread_id: 2L, trigger_ts: "", on_start })
   owner.borrow.slot_capped.set("loan", SlotDenial::{ profile: "cc", at: 100L, answer: base_codec::json_null() })
   owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "check", run: hr_mk_running("t-check", 3L, None, opening=false), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 1L }])
   owner.active["login"].opening = true

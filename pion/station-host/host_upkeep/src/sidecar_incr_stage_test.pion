@@ -618,7 +618,9 @@ test "p4v: jobs_sidecar ready==true multi-batch staging, flush_staged, Conflict,
   debug_assert(!b.has_staged(), "stage cleared on conflict")
   debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "after conflict integrity")
 
-  // 5. 0-row tail step accompanied by unrelated DDL refreshes main_schema_version.
+  // 5. 0-row tail step accompanied by schema_version change strictly invalidates v3 (never refreshes main_schema_version onto old bounds).
+  // Use a fresh builder after section 4's simulated external writer mutated `sc_path`.
+  let b_sv = builders_search::JobsSidecarIndexBuilder::new()
   debug_assert(
     main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for i in 148..<164 {
@@ -628,19 +630,20 @@ test "p4v: jobs_sidecar ready==true multi-batch staging, flush_staged, Conflict,
     }).is_ok(),
     "append exact 16 jobs",
   )
-  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+  let pre_sv_snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  match b_sv.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
     builders_search::SidecarStepResult::Progress(16, _) => ()
     _ => panic("expected Progress(16) for exact batch")
   }
-  debug_assert(b.has_staged(), "staged waiting for 0-row tail")
+  debug_assert(b_sv.has_staged(), "staged waiting for 0-row tail")
   debug_assert(main_db.exec("CREATE TABLE p4v_unrelated_ddl (x INTEGER)").is_ok(), "unrelated DDL")
-  let new_sv = match main_db.schema_version_i64() { Ok(v) => v.to_string(); Err(e) => panic(e.message) }
-  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
-    builders_search::SidecarStepResult::Done(0, 0) => ()
-    _ => panic("expected Done(0, 0) on 0-row tail")
+  match b_sv.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::NeedsRebuild("schema_changed") => ()
+    _ => panic("expected NeedsRebuild(schema_changed) on v3 0-row tail")
   }
+  debug_assert(!b_sv.has_staged(), "stage cleared on v3 schema_changed")
   let sv_snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
-  debug_assert(sv_snap.ready && sv_snap.last_rowid == 163L && sv_snap.main_schema_version == new_sv, "0-row tail persisted sv_to_refresh")
+  debug_assert(sv_snap.ready && sv_snap.last_rowid == pre_sv_snap.last_rowid && sv_snap.main_schema_version == pre_sv_snap.main_schema_version, "v3 0-row tail must not overwrite main_schema_version")
   debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "sv tail integrity")
 
   sc_w.close()

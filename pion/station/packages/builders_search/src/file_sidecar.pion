@@ -16,7 +16,7 @@ import "fs"
 import "host_shim"
 import "sql_db"
 
-pub let FILE_SIDECAR_FORMAT_VERSION : String = "2"
+pub let FILE_SIDECAR_FORMAT_VERSION : String = "3"
 pub let FILE_SIDECAR_POINTER_NAME : String = "files-current"
 pub let FILE_SIDECAR_GEN_PREFIX : String = "files-v1-"
 pub let FILE_SIDECAR_KIND_NAME : Int = 0
@@ -41,7 +41,7 @@ let FILE_SIDECAR_MIN_WORD_BYTES : Int = 3
 let FILE_SIDECAR_SQL_IN_BATCH : Int = 128
 
 pub enum FileSidecarLookup {
-  Hits(Array[String], Bool, Bool)
+  Hits(Array[String], Bool, Bool, Bool)
   Fallback(String)
 }
 
@@ -340,7 +340,8 @@ pub fn ensure_file_sidecar_schema(db : sql_db::Db) -> Result[Unit, String] {
   }
   db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
     let existing = meta_get_all(tx)?
-    if existing.get("format_version") != Some(FILE_SIDECAR_FORMAT_VERSION) {
+    let fv = existing.get("format_version")
+    if fv != Some("2") && fv != Some(FILE_SIDECAR_FORMAT_VERSION) {
       meta_put(tx, "format_version", FILE_SIDECAR_FORMAT_VERSION)?
       meta_put(tx, "ready", "0")?
       meta_put(tx, "roots", "")?
@@ -398,7 +399,7 @@ pub fn open_file_sidecar_reader(
   }
   let db = match res {
     Ok(d) => d
-    Err(e) => return Err(if file_sidecar_is_nomem(e.message) { "sqlite_nomem" } else { "open_error" })
+    Err(e) => return Err(if e.message.contains("derived_pool_limit") { "derived_pool_limit" } else if file_sidecar_is_nomem(e.message) { "sqlite_nomem" } else { "open_error" })
   }
   match apply_file_sidecar_pragmas(db, false, busy_ms=wait_ms) {
     Ok(_) => Ok(db)
@@ -464,19 +465,26 @@ pub fn file_sidecar_upsert_dir(db : sql_db::Db, path : String, mtime_ns : Int64,
   }, fs_sql_msg)
 }
 
-pub fn file_sidecar_load_dirs(db : sql_db::Db) -> Result[Array[FileSidecarDirRow], String] {
+fn fs_read_dir_rows(db : sql_db::Db, sql : String, args : Array[sql_db::SqlArg]) -> Result[Array[FileSidecarDirRow], String] {
   let out : Array[FileSidecarDirRow] = []
-  match db.each_row_args("SELECT dir_id, path, mtime_ns, depth FROM dirs ORDER BY dir_id", [], fn(cur : sql_db::RowCursor) -> Unit {
-    out.push(FileSidecarDirRow::{
-      dir_id: cur.raw_i64(0),
-      path: cur.raw_str(1),
-      mtime_ns: cur.raw_i64(2),
-      depth: cur.raw_i64(3).to_int(),
-    })
+  match db.each_row_args(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
+    out.push(FileSidecarDirRow::{ dir_id: cur.raw_i64(0), path: cur.raw_str(1), mtime_ns: cur.raw_i64(2), depth: cur.raw_i64(3).to_int() })
   }) {
     Ok(_) => Ok(out)
     Err(e) => Err(e.message)
   }
+}
+
+pub fn file_sidecar_load_dirs_page(
+  db : sql_db::Db,
+  limit : Int,
+  after_dir_id~ : Int64 = 0L,
+) -> Result[Array[FileSidecarDirRow], String] {
+  fs_read_dir_rows(
+    db,
+    "SELECT dir_id, path, mtime_ns, depth FROM dirs WHERE dir_id > ?1 ORDER BY dir_id LIMIT ?2",
+    [fs_i64(after_dir_id), fs_i64(limit.to_int64())],
+  )
 }
 
 pub fn file_sidecar_load_pending_dirs(
@@ -484,22 +492,11 @@ pub fn file_sidecar_load_pending_dirs(
   limit : Int,
   after_dir_id~ : Int64 = 0L,
 ) -> Result[Array[FileSidecarDirRow], String] {
-  let out : Array[FileSidecarDirRow] = []
-  match db.each_row_args(
+  fs_read_dir_rows(
+    db,
     "SELECT dir_id, path, mtime_ns, depth FROM dirs WHERE mtime_ns = 0 AND dir_id > ?1 ORDER BY dir_id LIMIT ?2",
     [fs_i64(after_dir_id), fs_i64(limit.to_int64())],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      out.push(FileSidecarDirRow::{
-        dir_id: cur.raw_i64(0),
-        path: cur.raw_str(1),
-        mtime_ns: cur.raw_i64(2),
-        depth: cur.raw_i64(3).to_int(),
-      })
-    },
-  ) {
-    Ok(_) => Ok(out)
-    Err(e) => Err(e.message)
-  }
+  )
 }
 
 pub fn file_sidecar_load_dir_files(db : sql_db::Db, dir_id : Int64) -> Result[Array[FileSidecarFileMeta], String] {

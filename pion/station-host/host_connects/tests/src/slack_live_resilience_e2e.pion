@@ -532,8 +532,8 @@ fn test_slack_long_card_button_click_e2e(w : World, base : String) -> Result[Uni
         let last_blocks = if n_posts > 0 { st.post_blocks[n_posts - 1] } else { "" }
         (n_posts, card_ts, last_blocks)
       })
-      if n_posts < 3 || !last_blocks.contains("\"sf_answer\"") {
-        fail_lc("expected >=3 posts with sf_answer on last chunk, got n=" + n_posts.to_string())
+      if n_posts < 3 || !last_blocks.contains("\"sf_pick_0\"") {
+        fail_lc("expected >=3 posts with sf_pick_0 on last chunk, got n=" + n_posts.to_string())
         return
       }
 
@@ -551,21 +551,12 @@ fn test_slack_long_card_button_click_e2e(w : World, base : String) -> Result[Uni
           ])),
           ("actions", base_codec::json_arr([
             base_codec::json_obj([
-              ("action_id", base_codec::json_str("sf_answer")),
-              ("value", base_codec::json_str("{\"l\":[\"Ship it\",\"Wait\"]}")),
+              ("action_id", base_codec::json_str("sf_pick_0")),
+              ("value", base_codec::json_str("{\"v\":\"Ship it\"}")),
             ]),
           ])),
           ("state", base_codec::json_obj([
-            ("values", base_codec::json_obj([
-              ("blk1", base_codec::json_obj([
-                ("sf_pick", base_codec::json_obj([
-                  ("selected_option", base_codec::json_obj([
-                    ("value", base_codec::json_str("0")),
-                    ("text", base_codec::json_obj([("text", base_codec::json_str("Ship it"))])),
-                  ])),
-                ])),
-              ])),
-            ])),
+            ("values", base_codec::json_obj([])),
           ])),
         ])),
       ]))

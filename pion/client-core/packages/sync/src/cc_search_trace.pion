@@ -1,0 +1,372 @@
+// Client-side `search.query` OTLP spans and revocable W3C `traceparent` injection for `/search` requests.
+// Root spans open only when `search_ask` is about to send (never during debounce) and stay live only while
+// `pending_count > 0`. Records low-cardinality metadata and timings; never raw query text.
+import "base_codec"
+import "present"
+
+struct SearchTraceMeta {
+  remote_key : String
+  reader_key : String
+  query_len : Int
+  word_count : Int
+  split_lanes : Bool
+}
+
+struct SearchTraceTarget {
+  station : String
+  source_kind : Option[String]
+  is_file_lane : Bool
+  serial : Int64
+  mut state : Int // 0 = pending, 1 = ok, 2 = err
+  mut reply_hits : Int
+  mut done_ms : Option[Int64]
+}
+
+struct SearchQueryTrace {
+  remote_key : String
+  epoch : Int64
+  span : ClientSpan
+  query_len : Int
+  word_count : Int
+  split_lanes : Bool
+  readers : Map[String, Bool]
+  stations : Map[String, Bool]
+  targets : Map[String, SearchTraceTarget]
+  mut pending_count : Int
+  cancelled_keys : Map[String, Bool]
+  mut first_reply_ms : Option[Int64]
+  mut first_hit_ms : Option[Int64]
+}
+
+fn search_enc(s : String) -> String { s.length().to_string() + ":" + s }
+
+fn search_target_key(key : String, serial : Int64) -> String { key + "\u{1}" + serial.to_string() }
+
+fn search_remote_key(ws : String, st_gen : Int, station_sel : String, q : String, kind : Option[String], limit : Int, offset : Int) -> String {
+  let k_enc = match kind { Some(k) => "S:" + search_enc(k); None => "N" }
+  search_enc(ws) + "|" + st_gen.to_string() + "|" + search_enc(station_sel) + "|" + search_enc(q) + "|" + k_enc + "|" + limit.to_string() + "|" + offset.to_string()
+}
+
+fn search_trace_meta_push(list : Array[SearchTraceMeta], meta : SearchTraceMeta) -> Unit {
+  for existing in list {
+    if existing.remote_key == meta.remote_key && existing.reader_key == meta.reader_key { return }
+  }
+  list.push(meta)
+}
+
+fn search_kind_matches(group_kind : String, source_kind : Option[String]) -> Bool {
+  if group_kind.length() == 0 { return false }
+  match source_kind {
+    Some(k) if k == SEARCH_FAST_KINDS => group_kind == "chat" || group_kind == "message" || group_kind == "job"
+    Some(k) => group_kind == k
+    None => group_kind == "chat" || group_kind == "message" || group_kind == "job" || group_kind == SEARCH_FILE_KIND
+  }
+}
+
+fn search_reply_hit_count(said : base_codec::Json, source_kind : Option[String]) -> Int {
+  let mut count = 0
+  for group in present::cj_arr(said, "groups") {
+    if search_kind_matches(search_text(group, "kind"), source_kind) {
+      count += present::cj_arr(group, "hits").length()
+    }
+  }
+  count
+}
+
+fn search_max_opt(prev : Option[Int64], ms : Int64) -> Option[Int64] {
+  match prev { Some(p) if p >= ms => Some(p); _ => Some(ms) }
+}
+
+fn search_natural_outcome(ok : Int, err : Int, cancelled : Int) -> String {
+  if ok > 0 && err == 0 && cancelled == 0 { "ok" } else if ok > 0 { "partial" } else if err > 0 { "error" } else { "cancelled" }
+}
+
+fn ClientReports::search_trace_bind(r : ClientReports, key : String, serial : Int64, remote_key : String) -> Unit {
+  let tk = search_target_key(key, serial)
+  match r.search_target_traces.get(tk) {
+    Some(list) => {
+      for existing in list { if existing == remote_key { return } }
+      list.push(remote_key)
+    }
+    None => r.search_target_traces.set(tk, [remote_key])
+  }
+}
+
+fn ClientReports::search_trace_unbind(r : ClientReports, key : String, serial : Int64, remote_key : String) -> Unit {
+  let tk = search_target_key(key, serial)
+  match r.search_target_traces.get(tk) {
+    Some(list) => {
+      let next : Array[String] = []
+      for existing in list { if existing != remote_key { next.push(existing) } }
+      if next.is_empty() { r.search_target_traces.remove(tk) } else { r.search_target_traces.set(tk, next) }
+    }
+    None => ()
+  }
+}
+
+fn ClientReports::search_trace_detach_all(r : ClientReports, trace : SearchQueryTrace) -> Unit {
+  for key in trace.targets.keys() {
+    if trace.targets.get(key) is Some(t) { r.search_trace_unbind(key, t.serial, trace.remote_key) }
+  }
+}
+
+fn ClientReports::search_trace_discard(r : ClientReports, rk : String, trace : SearchQueryTrace) -> Unit {
+  trace.span.ended = true
+  r.search_trace_detach_all(trace)
+  r.search_traces.remove(rk)
+}
+
+fn ClientReports::drop_search_traces(r : ClientReports) -> Unit {
+  for rk in r.search_traces.keys() {
+    if r.search_traces.get(rk) is Some(trace) { trace.span.ended = true }
+  }
+  r.search_traces.clear()
+  r.search_target_traces.clear()
+}
+
+fn ClientReports::finish_search_trace(r : ClientReports, remote_key : String, epoch : Int64, cancelled : Bool = false) -> Unit {
+  let trace = match r.search_traces.get(remote_key) { Some(t) => t; None => return }
+  r.search_traces.remove(remote_key)
+  r.search_trace_detach_all(trace)
+  if trace.span.ended { return }
+  if trace.epoch != epoch || trace.span.generation != r.generation { trace.span.ended = true; return }
+  let mut has_fast = false
+  let mut has_file = false
+  let mut fast_ok = 0
+  let mut fast_err = 0
+  let mut file_ok = 0
+  let mut file_err = 0
+  let mut fast_done : Option[Int64] = None
+  let mut file_done : Option[Int64] = None
+  let mut reply_hits = 0
+  for key in trace.targets.keys() {
+    if trace.targets.get(key) is Some(t) {
+      if t.is_file_lane {
+        has_file = true
+        if t.state == 1 { file_ok += 1; reply_hits += t.reply_hits } else if t.state == 2 { file_err += 1 }
+        if t.done_ms is Some(ms) { file_done = search_max_opt(file_done, ms) }
+      } else {
+        has_fast = true
+        if t.state == 1 { fast_ok += 1; reply_hits += t.reply_hits } else if t.state == 2 { fast_err += 1 }
+        if t.done_ms is Some(ms) { fast_done = search_max_opt(fast_done, ms) }
+      }
+    }
+  }
+  let outcome = if cancelled { "cancelled" } else { search_natural_outcome(fast_ok + file_ok, fast_err + file_err, trace.cancelled_keys.length()) }
+  let span = trace.span
+  span.put("search.query_len", base_codec::json_int(trace.query_len))
+  span.put("search.word_count", base_codec::json_int(trace.word_count))
+  span.put("search.station_count", base_codec::json_int(trace.stations.length()))
+  span.put("search.split_lanes", base_codec::json_bool(trace.split_lanes))
+  if has_fast {
+    span.put("search.fast_stations_ok", base_codec::json_int(fast_ok))
+    span.put("search.fast_stations_err", base_codec::json_int(fast_err))
+    if fast_done is Some(ms) { span.put("search.fast_done_ms", base_codec::json_int64(ms)) }
+  }
+  if has_file {
+    span.put("search.file_stations_ok", base_codec::json_int(file_ok))
+    span.put("search.file_stations_err", base_codec::json_int(file_err))
+    if file_done is Some(ms) { span.put("search.file_done_ms", base_codec::json_int64(ms)) }
+  }
+  if trace.first_reply_ms is Some(ms) { span.put("search.first_reply_ms", base_codec::json_int64(ms)) }
+  if trace.first_hit_ms is Some(ms) { span.put("search.first_hit_ms", base_codec::json_int64(ms)) }
+  span.put("search.hit_count", base_codec::json_int(reply_hits))
+  span.put("search.outcome", base_codec::json_str(outcome))
+  if outcome == "error" { span.failed = true }
+  r.end_span(span)
+}
+
+fn ClientCore::search_trace_enabled(self : ClientCore) -> Bool {
+  self.client_reports.enabled && self.client_reports.consent() != Some(false)
+}
+
+/// Resolve the mounted transport once; fall back to the bare station name only when canonical is unmounted.
+fn ClientCore::search_station_traced(self : ClientCore, st : String) -> Bool {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let mounted = match self.local_outbox.transport_entry(canon) {
+    Some(entry) => Some(entry)
+    None => self.local_outbox.transport_entry(st)
+  }
+  match mounted { Some((_, true)) => true; _ => false }
+}
+
+fn ClientCore::search_trace_live(self : ClientCore, rk : String) -> Option[SearchQueryTrace] {
+  let r = self.client_reports
+  match r.search_traces.get(rk) {
+    Some(t) if !t.span.ended && t.epoch == self.account_epoch && t.span.generation == r.generation => Some(t)
+    Some(stale) => { r.search_trace_discard(rk, stale); None }
+    None => None
+  }
+}
+
+fn ClientCore::search_trace_register(self : ClientCore, meta : SearchTraceMeta, key : String, serial : Int64, station : String, source_kind : Option[String]) -> Bool {
+  let r = self.client_reports
+  if !r.enabled || r.consent() == Some(false) { return false }
+  let trace = match self.search_trace_live(meta.remote_key) {
+    Some(cur) => { cur.readers.set(meta.reader_key, true); cur }
+    None => {
+      let span = r.start_span("search.query", 1)
+      let readers : Map[String, Bool] = Map::new()
+      readers.set(meta.reader_key, true)
+      let t = SearchQueryTrace::{
+        remote_key: meta.remote_key, epoch: self.account_epoch, span,
+        query_len: meta.query_len, word_count: meta.word_count, split_lanes: meta.split_lanes,
+        readers, stations: Map::new(), targets: Map::new(),
+        pending_count: 0, cancelled_keys: Map::new(),
+        first_reply_ms: None, first_hit_ms: None,
+      }
+      r.search_traces.set(meta.remote_key, t)
+      t
+    }
+  }
+  match trace.targets.get(key) {
+    Some(old) if old.state == 1 || old.state == 2 => return false
+    Some(old) if old.serial == serial => return true
+    Some(old) => {
+      r.search_trace_unbind(key, old.serial, trace.remote_key)
+      if old.state == 0 { trace.pending_count -= 1 }
+    }
+    None => ()
+  }
+  trace.cancelled_keys.remove(key)
+  trace.stations.set(station, true)
+  trace.targets.set(key, SearchTraceTarget::{
+    station, source_kind, is_file_lane: source_kind == Some(SEARCH_FILE_KIND),
+    serial, state: 0, reply_hits: 0, done_ms: None,
+  })
+  trace.pending_count += 1
+  r.search_trace_bind(key, serial, trace.remote_key)
+  true
+}
+
+/// Open/bind traces only right before `search_ask` issues the HTTP request, keeping only active readers.
+fn ClientCore::search_trace_begin_ask(self : ClientCore, metas : Array[SearchTraceMeta], key : String, serial : Int64, station : String, source_kind : Option[String]) -> Bool {
+  if !self.search_trace_enabled() || metas.is_empty() { return false }
+  let mut bound = false
+  for meta in metas {
+    if self.router.has_active_key(meta.reader_key) && self.search_trace_register(meta, key, serial, station, source_kind) {
+      bound = true
+    }
+  }
+  bound
+}
+
+/// Attach a later reader only to an already-live trace owning this in-flight initial (`!again`) request.
+fn ClientCore::search_trace_attach_inflight(self : ClientCore, meta : SearchTraceMeta, key : String, serial : Int64) -> Unit {
+  if !self.search_trace_enabled() || serial == 0L { return }
+  let owners = match self.client_reports.search_target_traces.get(search_target_key(key, serial)) {
+    Some(list) => list
+    None => return
+  }
+  if !owners.contains(meta.remote_key) { return }
+  if self.search_trace_live(meta.remote_key) is Some(cur) {
+    cur.readers.set(meta.reader_key, true)
+  }
+}
+
+/// Cycle-free header resolver checked right before `request_k` runs; looks up `search_target_traces[(key, serial)]`.
+fn ClientCore::search_trace_headers_at_send(self : ClientCore, key : String, serial : Int64, st : String, again : Bool, base_headers : Array[(String, String)], active : Array[Bool]) -> Option[() -> Array[(String, String)]] {
+  let r = self.client_reports
+  if again || serial == 0L || !r.enabled || r.consent() == Some(false) || header_said(base_headers, "traceparent").is_some() || !self.search_station_traced(st) {
+    return None
+  }
+  let tk = search_target_key(key, serial)
+  if r.search_target_traces.get(tk).is_none() { return None }
+  let epoch = self.account_epoch
+  let generation = r.generation
+  Some(fn() -> Array[(String, String)] {
+    if !active[0] || !r.enabled || r.consent() == Some(false) || r.generation != generation { return base_headers }
+    match r.search_target_traces.get(tk) {
+      Some(owners) => {
+        for rk in owners {
+          match r.search_traces.get(rk) {
+            Some(cur) if !cur.span.ended && cur.epoch == epoch && cur.span.generation == generation =>
+            if cur.targets.get(key) is Some(t) && t.serial == serial && t.state == 0 {
+              return station_trace_headers(base_headers, cur.span, live=r.may_send_sampled(generation))
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    base_headers
+  })
+}
+
+fn ClientCore::search_trace_reply(self : ClientCore, key : String, serial : Int64, is_http : Bool, ok : Bool, said : Option[base_codec::Json], arrived_ms : Int64) -> Unit {
+  let r = self.client_reports
+  let tk = search_target_key(key, serial)
+  let owners = match r.search_target_traces.get(tk) { Some(list) => list; None => return }
+  r.search_target_traces.remove(tk)
+  for rk in owners {
+    let trace = match self.search_trace_live(rk) { Some(t) => t; None => continue }
+    let target = match trace.targets.get(key) { Some(t) if t.state == 0 && t.serial == serial => t; _ => continue }
+    let elapsed = if arrived_ms < trace.span.start_ms { 0L } else { arrived_ms - trace.span.start_ms }
+    if is_http && trace.first_reply_ms.is_none() { trace.first_reply_ms = Some(elapsed) }
+    target.done_ms = Some(elapsed)
+    if ok {
+      let hits = match said { Some(j) => search_reply_hit_count(j, target.source_kind); None => 0 }
+      target.state = 1
+      target.reply_hits = hits
+      if hits > 0 && trace.first_hit_ms.is_none() { trace.first_hit_ms = Some(elapsed) }
+    } else {
+      target.state = 2
+      target.reply_hits = 0
+    }
+    trace.pending_count -= 1
+    if trace.pending_count <= 0 { r.finish_search_trace(rk, self.account_epoch) }
+  }
+}
+
+fn ClientCore::search_trace_drop_target(self : ClientCore, key : String, serial : Int64) -> Unit {
+  let r = self.client_reports
+  let tk = search_target_key(key, serial)
+  let owners = match r.search_target_traces.get(tk) { Some(list) => list; None => return }
+  r.search_target_traces.remove(tk)
+  for rk in owners {
+    let trace = match self.search_trace_live(rk) { Some(t) => t; None => continue }
+    if trace.targets.get(key) is Some(t) && t.state == 0 && (serial == 0L || t.serial == serial) {
+      trace.targets.remove(key)
+      trace.pending_count -= 1
+      trace.cancelled_keys.set(key, true)
+      if trace.pending_count <= 0 { r.finish_search_trace(rk, self.account_epoch) }
+    }
+  }
+}
+
+fn ClientCore::search_trace_drop_stations(self : ClientCore, owns : (String) -> Bool) -> Unit {
+  let r = self.client_reports
+  for rk in r.search_traces.keys() {
+    let trace = match self.search_trace_live(rk) { Some(t) => t; None => continue }
+    let mut touched = false
+    for key in trace.targets.keys() {
+      if trace.targets.get(key) is Some(t) && t.state == 0 && owns(t.station) {
+        touched = true
+        r.search_trace_unbind(key, t.serial, rk)
+        trace.targets.remove(key)
+        trace.pending_count -= 1
+        trace.cancelled_keys.set(key, true)
+      }
+    }
+    if touched && trace.pending_count <= 0 { r.finish_search_trace(rk, self.account_epoch) }
+  }
+}
+
+fn ClientCore::cancel_search_traces(self : ClientCore) -> Unit {
+  let r = self.client_reports
+  for rk in r.search_traces.keys() { r.finish_search_trace(rk, self.account_epoch, cancelled=true) }
+  r.search_target_traces.clear()
+}
+
+fn ClientCore::search_trace_prune(self : ClientCore, except : Option[String] = None) -> Unit {
+  let r = self.client_reports
+  for rk in r.search_traces.keys() {
+    let trace = match self.search_trace_live(rk) { Some(t) => t; None => continue }
+    for reader in trace.readers.keys() {
+      if except == Some(reader) { continue }
+      if !self.router.has_active_key(reader) { trace.readers.remove(reader) }
+    }
+    if trace.readers.is_empty() { r.finish_search_trace(rk, self.account_epoch, cancelled=true) }
+  }
+}

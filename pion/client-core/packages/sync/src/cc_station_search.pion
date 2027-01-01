@@ -35,6 +35,9 @@ struct SearchHeld {
   mut refresh_after : Bool
   mut pending_while_hidden : Bool
   mut flight : Option[(Array[Bool], RequestHandle)]
+  trace_metas : Array[SearchTraceMeta]
+  mut trace_serial : Int64
+  mut trace_allowed : Bool
 }
 
 /// Acyclic monotonic counter incremented whenever a SQL write may have touched `chat`.
@@ -119,6 +122,7 @@ struct SearchReply {
   serial : Int64
   epoch : Int64
   answer : effect::Exit[HttpReply]
+  arrived_ms : Int64
 }
 
 fn StationSearches::new(wake : () -> Unit) -> StationSearches {
@@ -236,8 +240,26 @@ fn ClientCore::search_station_attached(self : ClientCore, station : String) -> U
   })
 }
 
+fn ClientCore::drop_search_held(self : ClientCore, key : String) -> Unit {
+  match self.station_searches.held.get(key) {
+    Some(h) => {
+      let ser = h.trace_serial
+      let traced = h.trace_allowed
+      h.trace_metas.clear()
+      h.trace_serial = 0L
+      h.trace_allowed = false
+      self.station_searches.drop(key)
+      if traced {
+        self.search_trace_drop_target(key, ser)
+      }
+    }
+    None => ()
+  }
+}
+
 /// Forget the result and its dependent readers before any late station reply can be taken.
 fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool) -> Array[String] {
+  self.search_trace_drop_stations(owns)
   let affected : Array[String] = []
   for parent in self.station_searches.subchats.keys() {
     let old = self.station_searches.subchats.get(parent).unwrap_or([])
@@ -252,7 +274,7 @@ fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool)
   }
   for key in self.station_searches.held.keys() {
     match self.station_searches.held.get(key) {
-      Some(held) if owns(held.station) => self.station_searches.drop(key)
+      Some(held) if owns(held.station) => self.drop_search_held(key)
       _ => ()
     }
   }
@@ -290,18 +312,18 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
 
 /// A search shown (subscribed to, `searchShown`): those of its station no longer shown let go, its ask begun again
 /// after SEARCH_SETTLE_MS (what was found before shown meanwhile); a station that refused it is not asked again.
-fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : Bool) -> Unit {
+fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : Bool, trace_meta : Option[SearchTraceMeta] = None) -> Unit {
   let st = topic_text(topic, "station")
   let key = protocol::topic_key(topic)
   if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
     return
   }
   let keys = self.station_searches.held.keys()
   for i in 0..<keys.length() {
     match self.station_searches.held.get(keys[i]) {
       Some(h) => if h.station == st && keys[i] != key && !self.topic_held_now(keys[i]) {
-        self.station_searches.drop(keys[i])
+        self.drop_search_held(keys[i])
       }
       None => ()
     }
@@ -309,7 +331,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), asked_change_seq: 0L, found_change_seq: 0L, stale: false, refresh_after: false, pending_while_hidden: false, flight: None }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), asked_change_seq: 0L, found_change_seq: 0L, stale: false, refresh_after: false, pending_while_hidden: false, flight: None, trace_metas: [], trace_serial: 0L, trace_allowed: false }
       self.station_searches.held.set(key, h)
       h
     }
@@ -321,6 +343,12 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
     h.refused = None
     h.asked_change_seq = 0L
     h.found_change_seq = 0L
+    if h.trace_allowed && h.asking != 0L && h.flight.is_some() {
+      self.search_trace_drop_target(key, h.trace_serial)
+    }
+    h.trace_metas.clear()
+    h.trace_serial = 0L
+    h.trace_allowed = false
     h.cancel()
     h.gen = gen
   }
@@ -350,6 +378,23 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let n = self.station_searches.next
   h.asking = n
   h.asked_change_seq = self.station_searches.station_change_seq.get(st).unwrap_or(0L)
+  h.trace_metas.clear()
+  if again {
+    h.trace_serial = 0L
+    h.trace_allowed = false
+  } else {
+    match trace_meta {
+      Some(meta) => {
+        h.trace_metas.push(meta)
+        h.trace_serial = n
+        h.trace_allowed = true
+      }
+      None => {
+        h.trace_serial = 0L
+        h.trace_allowed = false
+      }
+    }
+  }
   let _ = self.rt.fork_quiet_named("search-settle:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: debounce search typing (`SEARCH_SETTLE_MS`)
     effect::sleep_k(SEARCH_SETTLE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
@@ -366,11 +411,11 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
     Some(h) => h
     None => return
   }
-  if h.asking != n {
+  if h.asking != n || h.flight.is_some() {
     return
   }
   if !self.topic_held_now(key) {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
     return
   }
   if again && !self.station_searches.in_view {
@@ -381,29 +426,47 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
   }
   let st = h.station
   if h.gen != self.station_gen(st) || !self.station_read_open(st) {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
     return
   }
   let transport = match self.station_transport_of(st) {
     Some(t) => t
     None => {
-      self.station_searches.drop(key)
+      self.drop_search_held(key)
       return
     }
   }
   let active = [true]
   let replies = self.station_searches.ready
   let epoch = self.account_epoch
-  // The request owns only its cancellation flag and the reply queue. It does not hold the core or its search entry.
+  let reports = self.client_reports
+  let base_headers = [("accept", "application/json")]
+  let traced_for_time = if !again && h.trace_allowed && h.trace_serial == n {
+    self.search_trace_begin_ask(h.trace_metas, key, n, st, h.topic.param_str("kind"))
+  } else {
+    false
+  }
+  h.trace_metas.clear()
+  if !again && h.trace_serial == n {
+    h.trace_allowed = traced_for_time
+    if !traced_for_time { h.trace_serial = 0L }
+  }
+  let headers_at_send = if traced_for_time {
+    self.search_trace_headers_at_send(key, n, st, again, base_headers, active)
+  } else {
+    None
+  }
+  // The request owns only its cancellation flag, reporting state, and reply queue. It does not hold the core or its search entry.
   let handle = transport.request_cancelable_k(
     self.rt, "search:" + st, "GET", station_search_path(h.topic, again),
-    [("accept", "application/json")], Bytes::new(0),
+    base_headers, Bytes::new(0),
     fn(ex : effect::Exit[HttpReply]) {
       if active[0] {
-        replies.tell(SearchReply::{ key, serial: n, epoch, answer: ex })
+        replies.tell(SearchReply::{ key, serial: n, epoch, answer: ex, arrived_ms: if traced_for_time { reports.trace_now() } else { 0L } })
       }
     },
     before=fn() -> Bool { active[0] },
+    headers_at_send=headers_at_send,
   )
   h.flight = Some((active, handle))
 }
@@ -419,9 +482,16 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     h.flight = None
     h.asking = 0L
     if h.gen != self.station_gen(h.station) || !self.station_read_open(h.station) || !self.topic_held_now(key) {
-      self.station_searches.drop(key)
+      self.drop_search_held(key)
       continue
     }
+    let trace_allowed = h.trace_allowed && h.trace_serial == reply.serial
+    h.trace_metas.clear()
+    h.trace_serial = 0L
+    h.trace_allowed = false
+    let reply_is_http = reply.answer is effect::Exit::Succeeded(_)
+    let mut reply_ok = false
+    let mut reply_said : Option[base_codec::Json] = None
     match reply.answer {
       effect::Exit::Succeeded(r) => {
         let text = bytes_to_str(r.body)
@@ -431,6 +501,8 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
               h.found = Some(said)
               h.found_change_seq = h.asked_change_seq
               h.refused = None
+              reply_ok = true
+              reply_said = Some(said)
             }
             _ => h.refused = Some((0, host_failure(self.lang, "bad_response")))
           }
@@ -440,6 +512,9 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
       }
       effect::Exit::Failed(e) => h.refused = Some((0, station_transport_failure(e, self.lang, self.cloud_origin)))
       effect::Exit::Interrupted => h.refused = Some((0, host_failure(self.lang, "interrupted")))
+    }
+    if trace_allowed {
+      self.search_trace_reply(key, reply.serial, reply_is_http, reply_ok, reply_said, reply.arrived_ms)
     }
     let station = h.station
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -465,7 +540,7 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
 fn ClientCore::search_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   if !self.topic_held_now(key) {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
   }
 }
 
@@ -497,6 +572,7 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
 
 /// Drop dependency results once the last parent view is gone.
 fn ClientCore::search_prune(self : ClientCore) -> Unit {
+  self.search_trace_prune()
   for key in self.station_searches.local.keys() {
     if !self.topic_held_now(key) {
       self.station_searches.local.remove(key)
@@ -504,7 +580,7 @@ fn ClientCore::search_prune(self : ClientCore) -> Unit {
   }
   for key in self.station_searches.held.keys() {
     if !self.topic_held_now(key) {
-      self.station_searches.drop(key)
+      self.drop_search_held(key)
     }
   }
 }

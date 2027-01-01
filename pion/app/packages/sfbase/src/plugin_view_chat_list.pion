@@ -59,6 +59,22 @@ fn pv_json_eq(a : proto::Json, b : proto::Json) -> Bool {
 }
 
 ///|
+/// Whether a `proto::Json` object carries a top-level `"cursor"` key.
+fn pv_has_cursor(j : proto::Json) -> Bool {
+  match j {
+    proto::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "cursor" {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
 /// Remove top-level `"cursor"` from a `proto::Json` object.
 fn pv_strip_cursor(j : proto::Json) -> proto::Json {
   match j {
@@ -1070,6 +1086,24 @@ fn pv_fit_ui_data(
   Ok(out)
 }
 
+fn pv_fields_page_is_reset(fields : Array[(String, proto::Json)]) -> Bool {
+  for f in fields {
+    if f.0 == "page" {
+      match f.1 {
+        proto::Json::Obj(pfs) => {
+          for pf in pfs {
+            if pf.0 == "reset" {
+              return pf.1 is proto::Json::Bool(true)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
 ///|
 /// Push a dictionary-normalized `chatListPluginData` window to a live `chat_list` plugin view via `OP_UI_DATA` (`0x0204`).
 /// Syncs host-only `hostRows` into `v.authorized_chats` (never serialized to Wasm), deduplicates unchanged snapshots
@@ -1126,9 +1160,16 @@ pub fn plugin_view_push_data(
   fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
   let bounded = pv_fit_ui_data(fields, row_cursors=decoded.row_cursors, qfp=decoded.qfp, host_rows=decoded.host_rows, require_host_rows=true)?
   v.data_rev = next_rev
+  let prev_query_ver = v.data_query_ver.untracked()
   let res = pv_run(v, proto::OP_UI_DATA, bounded, 0)
   if res is Ok(_) {
     v.last_data_sig = dedup_sig
+    if pv_fields_page_is_reset(decoded.fields) &&
+    v.data_query_ver.untracked() == prev_query_ver &&
+    pv_has_cursor(v.data_query) {
+      v.data_query = pv_strip_cursor(v.data_query)
+      v.data_query_ver.set(prev_query_ver + 1)
+    }
   }
   res
 }
