@@ -97,6 +97,8 @@ struct StreamHandoff {
   mut tried_epoch : Int64
   // invoked when the same live stream recovers from `Reconnecting` back to `Connected`
   mut on_link_recovered : () -> Unit
+  // invoked when the logical live stream ends (`end_live_stream`), not on brief `Reconnecting` blips
+  mut on_stream_ended : () -> Unit
 }
 
 fn StreamHandoff::new() -> StreamHandoff {
@@ -140,6 +142,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     opened_epoch: -1L,
     tried_epoch: -1L,
     on_link_recovered: fn() -> Unit {},
+    on_stream_ended: fn() -> Unit {},
   }
 }
 
@@ -159,6 +162,8 @@ fn StationEvents::end_live_stream(self : StationEvents) -> Unit {
   self.handoff.last_open_cause = ""
   self.handoff.confirm_refresh_rerun = None
   self.handoff.sessions_active = None
+  let cb = self.handoff.on_stream_ended
+  cb()
 }
 
 /// Cause recorded for the latest stream open on this station.
