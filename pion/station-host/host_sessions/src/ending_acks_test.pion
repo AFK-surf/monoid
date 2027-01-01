@@ -221,8 +221,8 @@ test "ending acks: the leader of a chat whose turn was over before the stop is t
         debug_assert(a.owner.failover.turn_ends.stop_kept.contains("c"), what + ": kept")
         if through { stop() }
       })
-      if (match a.owner.active.get("c") { Some(cur) => cur.turn != "t1"; None => true }) { run.input.release(w) }
       if !through { stop() }
+      if (match a.owner.active.get("c") { Some(cur) => cur.turn != "t1"; None => true }) { run.input.release(w) }
       let handed = a.engine.owed.hand_on()
       debug_assert(handed.length() == (if through { 1 } else { 0 }) && a.heard("p").length() == 0, what + ": handed on")
       if asks {

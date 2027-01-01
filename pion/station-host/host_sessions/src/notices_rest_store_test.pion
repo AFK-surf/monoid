@@ -207,7 +207,8 @@ test "notices rest: a stop of a turn held as another station is asked for an acc
       let (db, owner) = (chat.db, chat.owner)
       r2_seed_turn(db, "chat", "t1", "p1", "message", chat.clock.now_wall() - 1000L)
       owner.failover.handoff_in_flight.set("chat", 1L)
-      owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
+      let parked = r2_make_run("p1", "t1", ["p1"])
+      owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: parked, leaving_id: "", tried: [], on_start: None })
       chat.told("the build", "")
       jno_must_run(db, NOTICES_REST_DDL, [])
       jno_must_run(db, "CREATE TEMP TABLE stopped(at INTEGER)", [])
@@ -215,6 +216,7 @@ test "notices rest: a stop of a turn held as another station is asked for an acc
       chat.stops(s, how)
       let n = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM stopped"), "n")
       sched_must(n == 1L && !owner.notices.rouses("chat"), how + ": " + n.to_string())
+      parked.input.release(w)
     })
   }
 }

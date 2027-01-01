@@ -134,13 +134,19 @@ fn nr_run(w : World, name : String, f : (Scope, NrChat) -> Unit, hourly~ : Bool 
   engine.close()
 }
 
-fn NrChat::goes_by(self : NrChat, owner : TurnOwner) -> Unit {
-  release_test_owner(self.w, self.owner)
+fn NrChat::bind_owner(self : NrChat) -> Unit {
+  let owner = self.owner
   let remote = rk_remote(self.w, self.engine, self.db, owner)
-  self.owner = owner
   self.engine.owed.notices = Some(owner.notices)
   self.remote = remote
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
+  sched_must(host_runtime::keep_from_children(owner.box.fd) && host_runtime::keep_from_children(owner.events.fd), "owner wake handles stay open on bind")
+}
+
+fn NrChat::goes_by(self : NrChat, owner : TurnOwner) -> Unit {
+  release_test_owner(self.w, self.owner)
+  self.owner = owner
+  self.bind_owner()
 }
 
 // The station's next process: killed, or (`handed`) with what the one before handed over.
@@ -413,6 +419,7 @@ test "notices rest: one stopped with no turn to end rests from then on, once: wh
     let at = has + ", " + ends + ", " + stop
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let (engine, db, owner) = (chat.engine, chat.db, chat.owner)
+      let mut parked_input : Option[host_runtime::Mailbox[String]] = None
       if has == "compacted" {
         chat.was_over()
         sched_must(db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok(), "its context")
@@ -422,7 +429,9 @@ test "notices rest: one stopped with no turn to end rests from then on, once: wh
         owner.failover.owed = engine.owed
         owner.failover.handoff_in_flight.set("chat", 1L)
         owner.failover.handoff_cancels.set("chat", (1L, host_runtime::CancelToken::new()))
-        owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
+        let parked = r2_make_run("p1", "t1", ["p1"])
+        parked_input = Some(parked.input)
+        owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: parked, leaving_id: "", tried: [], on_start: None })
       }
       chat.told("the build", "c1")
       if stop == "refused" {
@@ -441,6 +450,7 @@ test "notices rest: one stopped with no turn to end rests from then on, once: wh
         _ => if has == "compacted" { chat.turn_over(s, "stopped") } else { chat.stays(s, has, "t1") }
       }
       chat.begins(s, if stop == "refused" { "" } else { "1: the build, words of c1, the tests, words of c2" }, at)
+      if parked_input is Some(mb) { mb.release(w) }
     })
   } }
   nr_pool_close(pool)
