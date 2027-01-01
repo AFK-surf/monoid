@@ -386,6 +386,92 @@ fn live_sync(
   result
 }
 
+// Pure-local upgrade of an unlocked read-only `Catalog` into a writable one while holding
+// the catalog write lock. Returns `Ok(None)` (fail-closed) whenever any precondition fails.
+fn catalog_try_upgrade_ro_locked(
+  ro_cat : Catalog,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  owner : String,
+  formerly : Array[String],
+  backup : () -> station_replica::NormalizedBackupConfig,
+  mod_seq0 : Int,
+  sweep_seq0 : Int,
+  after_open_locked : (Catalog, CatalogAccess) -> Result[CatalogAccess, String] = fn(_cat, acc) { Ok(acc) },
+  loaded_limit : Int = LIVE_INVENTORY_LOADED_LIMIT,
+  opened_limit : Int = 0,
+) -> Result[Option[Catalog], String] {
+  if catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 {
+    return Ok(None)
+  }
+  let s = match ro_cat.state { Some(v) => v; None => return Ok(None) }
+  if ro_cat.replayed || ro_cat.owner != owner || ro_cat.closed || ro_cat.snapshot {
+    return Ok(None)
+  }
+  if ro_cat.dirty.length() != 0 || ro_cat.root_dirty || ro_cat.retired.length() != 0 ||
+  ro_cat.released.length() != 0 || ro_cat.in_place_dirty.length() != 0 {
+    return Ok(None)
+  }
+  let access = catalog_access(db, t, ws, origin, owner, formerly, backup)?
+  if !same_catalog_pin(access.pin, Some(s.pin)) { return Ok(None) }
+  let guarded = after_open_locked(ro_cat, access)?
+  (guarded.check)()?
+  let batch = (guarded.replay)(t, ws, origin)
+  (batch.sync)(s.pin, ro_cat.pending_work(), false)?
+  if catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 {
+    return Ok(None)
+  }
+  let cat = Catalog::{
+    ..ro_cat,
+    access: Some(guarded),
+    read: None,
+    sync_pending: batch.sync,
+    stage_pending: batch.stage,
+    clear_deferred: batch.clear_deferred,
+    allocated: Map::new(),
+    unpublished: None,
+    forbid_remote_leaf_reads: false,
+    last_stats: CatalogCommitStats::new(),
+  }
+  cat.loaded_limit = loaded_limit
+  if loaded_limit > LIVE_INVENTORY_LOADED_LIMIT { cat.ensure_warm_loaded_capacity() }
+  if opened_limit > 0 { cat.opened_limit = opened_limit }
+  Ok(Some(cat))
+}
+
+fn CloudArchive::open_or_upgrade_catalog(
+  self : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  warm_cat : Option[Catalog],
+  mod_seq0 : Int,
+  sweep_seq0 : Int,
+) -> Result[(Catalog, Bool), String] {
+  if let Some(wc) = warm_cat {
+    if let Some(cat) = catalog_try_upgrade_ro_locked(
+      wc, db, t, ws, origin, self.cfg.origin, (self.cfg.formerly)(), self.cfg.backup,
+      mod_seq0, sweep_seq0,
+      loaded_limit=LIVE_INVENTORY_LOADED_LIMIT,
+      opened_limit=CATALOG_WARM_OPENED_LIMIT,
+    )? {
+      return Ok((cat, true))
+    }
+  }
+  Ok((self.catalog(db, t, ws, origin)?, false))
+}
+
+// Seeds warmed leaves/packs into `cat` without clearing shared maps when `cat` upgraded `warm_cat`.
+fn dcu_seed_warm(cat : Catalog, warm_cat : Option[Catalog], warm_snap : Option[Catalog], upgraded_warm : Bool) -> Unit {
+  cat.loaded_limit = DCU_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
+  if !upgraded_warm { if let Some(wc) = warm_cat { cat.seed_unchanged_leaves(wc); cat.seed_packs(wc); wc.release_caches() } }
+  if let Some(sp) = warm_snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true); sp.release_caches() }
+}
+
 fn catalog_open_plan_unlocked(
   client : station_replica::S3Client,
   sink : Option[station_replica::ReplicaSink],
@@ -440,28 +526,19 @@ fn catalog_open_plan_unlocked(
     if can_upgrade {
       let locked = step_fence(fn() {
         with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[Option[(Catalog, Int, Int, Int)], String] {
-          if catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0 || catalog_sweep_retire_seq(t, ws, origin) != retire_seq0 {
+          if catalog_sweep_retire_seq(t, ws, origin) != retire_seq0 {
             return Ok(None)
           }
-          let s = match ro_cat.state { Some(v) => v; None => return Ok(None) }
-          let access = catalog_access(db, t, ws, origin, owner, formerly, backup)?
-          if !same_catalog_pin(access.pin, Some(s.pin)) { return Ok(None) }
-          let guarded = after_open_locked(ro_cat, access)?
-          (guarded.check)()?
-          let batch = (guarded.replay)(t, ws, origin)
-          (batch.sync)(s.pin, ro_cat.pending_work(), false)?
-          let cat = Catalog::{
-            ..ro_cat,
-            access: Some(guarded),
-            read: None,
-            sync_pending: batch.sync,
-            stage_pending: batch.stage,
-            clear_deferred: batch.clear_deferred,
+          match catalog_try_upgrade_ro_locked(
+            ro_cat, db, t, ws, origin, owner, formerly, backup,
+            mod_seq0, sweep_seq0,
+            after_open_locked=after_open_locked,
+            loaded_limit=loaded_limit,
+            opened_limit=opened_limit,
+          )? {
+            Some(cat) => Ok(Some((cat, mod_seq0, sweep_seq0, retire_seq0)))
+            None => Ok(None)
           }
-          cat.loaded_limit = loaded_limit
-          if loaded_limit > LIVE_INVENTORY_LOADED_LIMIT { cat.ensure_warm_loaded_capacity() }
-          if opened_limit > 0 { cat.opened_limit = opened_limit }
-          Ok(Some((cat, mod_seq0, sweep_seq0, retire_seq0)))
         }, try_only=try_only, on_wait=on_wait, op=op)
       })
       match locked {

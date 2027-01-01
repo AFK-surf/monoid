@@ -560,7 +560,7 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   let mut c_markers : Array[(String, String)] = []
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !c_side && c_r1_lock && !c_r2 && catalog_write_locks_held() == 0 { c_r2 = true }
+    if !c_side && c_inj && !c_r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { c_r2 = true }
     if !c_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if !c_r2 && key.contains("/objects/bundle/") { c_r1_bundles.push(key) }
       if w8b_is_idx_enc(key) {
@@ -664,23 +664,12 @@ test "hotfix4: pre-prewrite warm failure retries unlocked when contended and val
   let mut r1_bundle_io = 0
   let mut r2_idx_puts = 0
   let mut markers : Array[(String, String)] = []
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !side && mutated && !r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { r2 = true }
     if !side && !inj && catalog_write_locks_held() == 0 && url.contains("list-type=2") && url.contains("idx") {
       inj = true
       return hf4_not_found()
-    }
-    if !side && inj && !mutated && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      // Simulate a remote writer mutating B0 right as Round 1 opens the catalog so prelist_aborted is the sole abort signal.
-      mutated = true
-      side = true
-      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      markers = w8d_mutate_buckets(sc, ["B0"], "hf4-prelist-race", rig.now_ref[0])
-      let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
-      side = false
     }
     if !side && inj && catalog_write_locks_held() > 0 {
       if !r2 {
@@ -694,6 +683,22 @@ test "hotfix4: pre-prewrite warm failure retries unlocked when contended and val
     }
     base(method, url, h, body)
   }, fn() {})
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !side && inj && !mutated && catalog_write_locks_held() > 0 {
+        mutated = true
+        side = true
+        let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+        let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        markers = w8d_mutate_buckets(sc, ["B0"], "hf4-prelist-race", rig.now_ref[0])
+        let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
+        side = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
   debug_assert(inj && mutated && r2 && r1_lists == 0 && r1_leaf_gets == 0 && r1_bundle_io == 0 && r2_idx_puts == 0,
     "prelist r1 lists=" + r1_lists.to_string() + " leaf=" + r1_leaf_gets.to_string() +

@@ -170,7 +170,7 @@ test "p0-3: compact mod_changed sets prewrite_aborted and yields with 0 locked L
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if !c_in_side && locked && !c_was_locked { c_lock_entries += 1 }
+    if !c_in_side && !locked && method == "GET" && key.ends_with("/fence.enc") { c_lock_entries += 1 }
     if !c_in_side { c_was_locked = locked }
     if !c_in_side && locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
@@ -239,24 +239,18 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
   let a_r1_pw_puts : Array[String] = []
   let a_all_pw_puts : Array[String] = []
   let mut a_markers : Array[(String, String)] = []
-  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
+  let cloud_a_base = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if !a_in_side && locked && !a_was_locked { a_lock_entries += 1 }
+    if !a_in_side && !locked && method == "GET" && key.ends_with("/fence.enc") { a_lock_entries += 1 }
     if !a_in_side { a_was_locked = locked }
     if !a_in_side && !locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
       if li || lo { a_unlocked_lists += 1 }
       if method == "PUT" && w8b_is_idx_enc(key) {
-        if a_lock_entries == 0 { a_r1_pw_puts.push(key) }
+        if a_lock_entries <= 1 { a_r1_pw_puts.push(key) }
         a_all_pw_puts.push(key)
       }
-    }
-    if !a_in_side && !a_injected && locked && method == "GET" && key.ends_with("/fence.enc") {
-      a_injected = true
-      a_in_side = true
-      a_markers = cmcp_side_mutate_b0(rig_a, t_a, "cmcp-pl-r0")
-      a_in_side = false
     }
     if !a_in_side && locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
@@ -267,6 +261,18 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
     }
     base_a(method, url, h, body)
   }, fn() {})
+  let cloud_a = ca_archive(CloudArchiveConfig::{
+    ..cloud_a_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !a_in_side && !a_injected && catalog_write_locks_held() > 0 {
+        a_injected = true
+        a_in_side = true
+        a_markers = cmcp_side_mutate_b0(rig_a, t_a, "cmcp-pl-r0")
+        a_in_side = false
+      }
+      (cloud_a_base.cfg.backup)()
+    },
+  })
   live_ok(cloud_a.compact(rig_a.db, rig_a.now_ref[0], false, workspace="ws"))
   debug_assert(a_unlocked_lists >= 4 && a_injected && a_lock_entries == 2,
     "part A: prelisted retry expected entries=2 u_lists=" + a_unlocked_lists.to_string() +
@@ -305,20 +311,13 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
   let b_all_pw_puts : Array[String] = []
   let b_pw_bundles : Array[String] = []
   let b_markers : Array[(String, String)] = []
-  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
+  let cloud_b_base = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if !b_in_side && locked && !b_was_locked { b_lock_entries += 1 }
+    if !b_in_side && !locked && method == "GET" && key.ends_with("/fence.enc") { b_lock_entries += 1 }
     if !b_in_side { b_was_locked = locked }
     if !b_in_side && !locked && method == "PUT" && w8b_is_idx_enc(key) { b_all_pw_puts.push(key) }
     if !b_in_side && !locked && method == "PUT" && key.contains("/objects/bundle/") { b_pw_bundles.push(key) }
-    if !b_in_side && locked && method == "GET" && key.ends_with("/fence.enc") && b_inj_attempt != b_lock_entries {
-      b_inj_attempt = b_lock_entries
-      b_inj_count += 1
-      b_in_side = true
-      cmcp_append_markers(b_markers, cmcp_side_mutate_b0(rig_b, t_b, "cmcp-pl-e-" + b_inj_count.to_string()))
-      b_in_side = false
-    }
     if !b_in_side && locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
       if li { b_locked_list_idx += 1 }
@@ -328,6 +327,19 @@ test "p0-3: contended compact with stale non-None prelisted retries and yields w
     }
     base_b(method, url, h, body)
   }, fn() {})
+  let cloud_b = ca_archive(CloudArchiveConfig::{
+    ..cloud_b_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !b_in_side && catalog_write_locks_held() > 0 && b_inj_attempt != b_lock_entries {
+        b_inj_attempt = b_lock_entries
+        b_inj_count += 1
+        b_in_side = true
+        cmcp_append_markers(b_markers, cmcp_side_mutate_b0(rig_b, t_b, "cmcp-pl-e-" + b_inj_count.to_string()))
+        b_in_side = false
+      }
+      (cloud_b_base.cfg.backup)()
+    },
+  })
   live_ok(cloud_b.compact(rig_b.db, rig_b.now_ref[0], false, workspace="ws"))
   debug_assert(b_inj_count == 4 && b_lock_entries == 4,
     "part B: expected 4 contended attempts, inj=" + b_inj_count.to_string() + " entries=" + b_lock_entries.to_string())
@@ -410,7 +422,7 @@ test "p0-3: delete_batch mod_changed sets prewrite_aborted and retries or return
   let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if !b_in_side && locked && !b_was_locked { b_lock_entries += 1 }
+    if !b_in_side && !locked && method == "GET" && key.ends_with("/fence.enc") { b_lock_entries += 1 }
     if !b_in_side { b_was_locked = locked }
     if !b_in_side && locked && !url.contains("list-type=2") {
       if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != b_inj_root { b_locked_leaf_gets += 1 }
@@ -418,7 +430,7 @@ test "p0-3: delete_batch mod_changed sets prewrite_aborted and retries or return
     }
     let resp = base_b(method, url, h, body)
     if !b_in_side && !locked && method == "PUT" && w8b_is_idx_enc(key) {
-      if b_lock_entries == 0 { b_r1_pw_puts.push(key) }
+      if b_lock_entries <= 1 { b_r1_pw_puts.push(key) }
       b_all_pw_puts.push(key)
       if !b_injected {
         b_injected = true
@@ -460,7 +472,7 @@ test "p0-3: delete_batch mod_changed sets prewrite_aborted and retries or return
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if !c_in_side && locked && !c_was_locked { c_lock_entries += 1 }
+    if !c_in_side && !locked && method == "GET" && key.ends_with("/fence.enc") { c_lock_entries += 1 }
     if !c_in_side { c_was_locked = locked }
     if !c_in_side && locked && method == "PUT" && w8b_is_idx_enc(key) { c_locked_idx_puts += 1 }
     let resp = base_c(method, url, h, body)
@@ -537,20 +549,14 @@ test "p0-3: regression keeps non-contended prelist=hit and guards contended v:pe
   let mut b_locked_list_idx = 0
   let mut b_locked_list_obj = 0
   let mut b_markers : Array[(String, String)] = []
-  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
-    let key = dcu_url_key("kept", url)
+  let cloud_b_base = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
     let locked = catalog_write_locks_held() > 0
-    if !b_in_side && locked && !b_was_locked { b_lock_entries += 1 }
+    let key = dcu_url_key("kept", url)
+    if !b_in_side && !locked && method == "GET" && key.ends_with("/fence.enc") { b_lock_entries += 1 }
     if !b_in_side { b_was_locked = locked }
     if !b_in_side && !locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
       if li || lo { b_unlocked_lists += 1 }
-    }
-    if !b_in_side && !b_injected && locked && method == "GET" && key.ends_with("/fence.enc") {
-      b_injected = true
-      b_in_side = true
-      b_markers = cmcp_side_mutate_b0(rig_b, t_b, "cmcp-vp-r0")
-      b_in_side = false
     }
     if !b_in_side && locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
@@ -559,6 +565,18 @@ test "p0-3: regression keeps non-contended prelist=hit and guards contended v:pe
     }
     base_b(method, url, h, body)
   }, fn() {})
+  let cloud_b = ca_archive(CloudArchiveConfig::{
+    ..cloud_b_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !b_in_side && !b_injected && catalog_write_locks_held() > 0 {
+        b_injected = true
+        b_in_side = true
+        b_markers = cmcp_side_mutate_b0(rig_b, t_b, "cmcp-vp-r0")
+        b_in_side = false
+      }
+      (cloud_b_base.cfg.backup)()
+    },
+  })
   live_ok(cloud_b.compact(rig_b.db, rig_b.now_ref[0], false, workspace="ws"))
   debug_assert(b_unlocked_lists >= 2 && b_injected && b_lock_entries == 2,
     "part B: contended v:pending sweep must retry unlocked, u_lists=" + b_unlocked_lists.to_string() +
@@ -623,15 +641,11 @@ test "p0-3: legacy v1 head with sweep=true and concurrent mod_seq yields with 0 
   let mut a_lock_entries = 0
   let mut a_r0_list_idx = 0
   let mut a_r0_list_obj = 0
-  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
+  let cloud_a_base = esu_cloud_with_hooks(rig_a, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if locked && !a_was_locked { a_lock_entries += 1 }
+    if !locked && method == "GET" && key.ends_with("/fence.enc") { a_lock_entries += 1 }
     a_was_locked = locked
-    if !a_injected && locked && method == "GET" && key.ends_with("/fence.enc") {
-      a_injected = true
-      catalog_note_mod(t_a, "ws", CA_ORIGIN)
-    }
     if locked && a_lock_entries == 1 {
       let (li, lo) = cmcp_is_counted_list(method, url)
       if li { a_r0_list_idx += 1 }
@@ -639,6 +653,16 @@ test "p0-3: legacy v1 head with sweep=true and concurrent mod_seq yields with 0 
     }
     base_a(method, url, h, body)
   }, fn() {})
+  let cloud_a = ca_archive(CloudArchiveConfig::{
+    ..cloud_a_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !a_injected && catalog_write_locks_held() > 0 {
+        a_injected = true
+        catalog_note_mod(t_a, "ws", CA_ORIGIN)
+      }
+      (cloud_a_base.cfg.backup)()
+    },
+  })
   live_ok(cloud_a.compact(rig_a.db, rig_a.now_ref[0], false, workspace="ws"))
   debug_assert(a_injected && a_lock_entries == 2,
     "legacy part A: expected retry once, entries=" + a_lock_entries.to_string())
@@ -663,16 +687,11 @@ test "p0-3: legacy v1 head with sweep=true and concurrent mod_seq yields with 0 
   let mut b_inj_count = 0
   let mut b_locked_list_idx = 0
   let mut b_locked_list_obj = 0
-  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
+  let cloud_b_base = esu_cloud_with_hooks(rig_b, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
-    if locked && !b_was_locked { b_lock_entries += 1 }
+    if !locked && method == "GET" && key.ends_with("/fence.enc") { b_lock_entries += 1 }
     b_was_locked = locked
-    if locked && method == "GET" && key.ends_with("/fence.enc") && b_inj_attempt != b_lock_entries {
-      b_inj_attempt = b_lock_entries
-      b_inj_count += 1
-      catalog_note_mod(t_b, "ws", CA_ORIGIN)
-    }
     if locked {
       let (li, lo) = cmcp_is_counted_list(method, url)
       if li { b_locked_list_idx += 1 }
@@ -680,6 +699,17 @@ test "p0-3: legacy v1 head with sweep=true and concurrent mod_seq yields with 0 
     }
     base_b(method, url, h, body)
   }, fn() {})
+  let cloud_b = ca_archive(CloudArchiveConfig::{
+    ..cloud_b_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if catalog_write_locks_held() > 0 && b_inj_attempt != b_lock_entries {
+        b_inj_attempt = b_lock_entries
+        b_inj_count += 1
+        catalog_note_mod(t_b, "ws", CA_ORIGIN)
+      }
+      (cloud_b_base.cfg.backup)()
+    },
+  })
   live_ok(cloud_b.compact(rig_b.db, rig_b.now_ref[0], false, workspace="ws"))
   debug_assert(b_inj_count == 4 && b_lock_entries == 4,
     "legacy part B: expected 4 contended attempts, inj=" + b_inj_count.to_string() +

@@ -1,0 +1,416 @@
+// Zero-sleep regression tests for pure-local read-only -> writable catalog upgrade
+// and contended fast-exit paths in `CloudArchive::compact` and `CloudArchive::delete_batch`.
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn cdu_is_list(method : String, url : String) -> Bool {
+  method == "GET" && url.contains("list-type=2")
+}
+
+fn cdu_seed_delete_fixture(rig : CaRig, tag : String) -> (station_replica::NormalizedS3Target, station_store::CloudReceipt, station_store::CloudReceipt, String, String, Array[station_store::CloudDeleteItem]) {
+  let db = rig.db
+  let (tr1, p1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let (tr2, p2, _) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let shared = (tag + "-shared-bytes").to_bytes()
+  let only_s1 = (tag + "-s1-only-bytes").to_bytes()
+  let shared_sha = crypto::sha256_hex(shared)
+  let only_s1_sha = crypto::sha256_hex(only_s1)
+  debug_assert(station_sys::write_file_mode(tr1, "{\"type\":\"user\",\"text\":\"s1\"}\n".to_bytes()), "tr1")
+  debug_assert(station_sys::write_file_mode(tr2, "{\"type\":\"user\",\"text\":\"s2\"}\n".to_bytes()), "tr2")
+  debug_assert(station_sys::write_file_mode(p1, shared), "s1 shared")
+  debug_assert(station_sys::write_file_mode(p2, shared), "s2 shared")
+  let ws_s1 = rig.root + "/ws-s1"
+  debug_assert(station_sys::mkdir_p(ws_s1), "mkdir ws-s1")
+  let only_path = ws_s1 + "/only.bin"
+  debug_assert(station_sys::write_file_mode(only_path, only_s1), "s1 only")
+  cb_run(db, "UPDATE entries SET attachments='[{\"path\":\"" + p1 + "\",\"name\":\"shared.bin\"},{\"path\":\"" + only_path + "\",\"name\":\"only.bin\"}]' WHERE thread=1 AND n=2")
+  let now = 1000L + 2L * CLOUD_DAY_MS
+  rig.now_ref[0] = now
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  debug_assert(live_ok(cloud.upkeep(db, now)).sealed == 2, "seal s1 and s2")
+  let r1 = ca_receipt(rig, "s1")
+  let r2 = ca_receipt(rig, "s2")
+  cb_run(db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    db, t.id, "ws", CA_ORIGIN, "s1", r1.archive_id, r1.manifest_key,
+    r1.manifest_sha256, "", "[]", now, target_scope=delete_target_scope(t),
+  )))
+  (t, r1, r2, shared_sha, only_s1_sha, cs_queue(rig))
+}
+
+fn cdu_side_commit_with_pin(rig : CaRig, t : station_replica::NormalizedS3Target, key_tag : String) -> Unit {
+  let sc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let k = "x:" + crypto::sha256_hex(key_tag.to_bytes()).slice(0, 32)
+  let v = crypto::sha256_hex((key_tag + "-val").to_bytes())
+  live_ok(sc.set(k, Some(v)))
+  live_ok(sc.commit([], rig.now_ref[0]))
+}
+
+fn cdu_side_commit_remote_only(rig : CaRig, t : station_replica::NormalizedS3Target, key_tag : String) -> (String, String) {
+  let acc = CatalogAccess::{
+    owner: CA_ORIGIN, formerly: false, pin: None,
+    check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay,
+  }
+  let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+  let k = "x:" + crypto::sha256_hex(key_tag.to_bytes()).slice(0, 32)
+  let v = crypto::sha256_hex((key_tag + "-val").to_bytes())
+  live_ok(sc.set(k, Some(v)))
+  live_ok(sc.commit([], rig.now_ref[0]))
+  (k, v)
+}
+
+fn cdu_assert_upgrade_none(
+  ro : Catalog,
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  mod_seq0 : Int,
+  sweep_seq0 : Int,
+  label : String,
+  owner : String = CA_ORIGIN,
+) -> Unit {
+  let got = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    catalog_try_upgrade_ro_locked(
+      ro, rig.db, t, "ws", CA_ORIGIN, owner, [], rig.cloud().cfg.backup, mod_seq0, sweep_seq0,
+    )
+  }, op="cdu_guard")
+  match got {
+    Ok(None) => ()
+    Ok(Some(_)) => panic("expected Ok(None) for guard: " + label)
+    Err(e) => panic("expected Ok(None) for guard " + label + ", got Err: " + e)
+  }
+}
+
+test "compact_delete_upgrade T1: compact uncontended upgrades warm.cat with 0 locked S3 GETs and conditional PUT fence only" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let base_send = rig.bucket.send("kept")
+  let locked_gets = AtomicInt::new(0)
+  let locked_fence_puts = AtomicInt::new(0)
+  let locked_other = AtomicInt::new(0)
+  let locked_detail : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 {
+      let key = dcu_url_key("kept", url)
+      if method == "GET" {
+        let _ = locked_gets.fetch_add(1)
+        locked_detail.push("GET " + key + (if cdu_is_list(method, url) { " [list]" } else { "" }))
+      } else if method == "PUT" && key.ends_with("/fence.enc") {
+        let _ = locked_fence_puts.fetch_add(1)
+        debug_assert(headers.contains("If-Match") || headers.contains("if-match"), "fence PUT must be conditional If-Match")
+      } else {
+        let _ = locked_other.fetch_add(1)
+        locked_detail.push(method + " " + key)
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(locked_gets.load() == 0,
+    "T1 compact uncontended must issue 0 locked S3 GETs (incl fence.enc & C1), got " +
+    locked_gets.load().to_string() + ": " + locked_detail.join(", "))
+  debug_assert(locked_fence_puts.load() == 1 && locked_other.load() == 0,
+    "T1 compact uncontended must only conditional-PUT fence.enc, got fence_puts=" +
+    locked_fence_puts.load().to_string() + " other=" + locked_other.load().to_string() + ": " + locked_detail.join(", "))
+  let after = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after.due_dirty_keys(rig.now_ref[0], false)).length() == 0, "T1 dirty bundle compacted")
+  debug_assert(catalog_write_locks_held() == 0, "T1 no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_delete_upgrade T2: compact contended + prewrite_aborted fast-exits with 0 locked S3 GETs and retries to success" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let base_send = rig.bucket.send("kept")
+  let locked_gets = AtomicInt::new(0)
+  let locked_detail : Array[String] = []
+  let mut injected = false
+  let mut in_side = false
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && method == "GET" {
+      let _ = locked_gets.fetch_add(1)
+      locked_detail.push(method + " " + key)
+    }
+    let resp = base_send(method, url, headers, body)
+    if !in_side && !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      injected = true
+      in_side = true
+      cdu_side_commit_with_pin(rig, t, "cdu-t2-side")
+      in_side = false
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected, "T2 side commit injected during unlocked prewrite PUT")
+  debug_assert(locked_gets.load() == 0,
+    "T2 compact contended prewrite_aborted must issue 0 locked S3 GETs across abort+retry, got " +
+    locked_gets.load().to_string() + ": " + locked_detail.join(", "))
+  let after = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after.due_dirty_keys(rig.now_ref[0], false)).length() == 0, "T2 compact succeeded after retry")
+  debug_assert(catalog_write_locks_held() == 0, "T2 no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_delete_upgrade T3: compact contended + bounded_leaves fast-exits with 0 locked S3 GETs" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  // Measure how many unlocked PUT /idx/*.enc calls occur in one clean warm-up so we can
+  // bump mod_seq immediately after the final prewritten C1 root PUT (leaving prewrite_aborted=false).
+  let base_send = rig.bucket.send("kept")
+  let probe_puts = AtomicInt::new(0)
+  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      let _ = probe_puts.fetch_add(1)
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  debug_assert(probe_warm.bounded_leaves && !probe_warm.prewrite_aborted,
+    "T3 fixture must yield bounded_leaves=true && !prewrite_aborted, got bounded=" +
+    probe_warm.bounded_leaves.to_string() + " aborted=" + probe_warm.prewrite_aborted.to_string())
+  let target_put = probe_puts.load()
+  debug_assert(target_put >= 1, "T3 expected >=1 unlocked PUT /idx/*.enc in warm compact")
+  if let Some(wc) = probe_warm.cat { wc.release_caches() }
+  if let Some(sp) = probe_warm.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
+  cdr_clear_confirmed_cache()
+
+  let seen_puts = AtomicInt::new(0)
+  let locked_gets = AtomicInt::new(0)
+  let locked_detail : Array[String] = []
+  let mut injected = false
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && method == "GET" {
+      let _ = locked_gets.fetch_add(1)
+      locked_detail.push(method + " " + key)
+    }
+    let resp = base_send(method, url, headers, body)
+    if !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      let n = seen_puts.fetch_add(1) + 1
+      if n == target_put {
+        injected = true
+        // Bump mod_seq after prewrite_root returned (so warm.prewrite_aborted stays false and warm.bounded_leaves stays true).
+        catalog_note_mod(t, "ws", CA_ORIGIN)
+      }
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected, "T3 mod_seq bumped after final prewritten C1 root PUT")
+  debug_assert(locked_gets.load() == 0,
+    "T3 compact contended_bounded must issue 0 locked S3 GETs across fast-exit+retry, got " +
+    locked_gets.load().to_string() + ": " + locked_detail.join(", "))
+  let after = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after.due_dirty_keys(rig.now_ref[0], false)).length() == 0, "T3 compact succeeded after retry")
+  debug_assert(catalog_write_locks_held() == 0, "T3 no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_delete_upgrade T4: delete_batch uncontended upgrades warm.cat with 0 locked object S3 GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, r1, r2, shared_sha, only_s1_sha, jobs) = cdu_seed_delete_fixture(rig, "cdu-t4")
+  let base_send = rig.bucket.send("kept")
+  let locked_obj_gets = AtomicInt::new(0)
+  let locked_fence_puts = AtomicInt::new(0)
+  let locked_other_puts = AtomicInt::new(0)
+  let locked_detail : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 {
+      let key = dcu_url_key("kept", url)
+      if method == "GET" && !cdu_is_list(method, url) {
+        let _ = locked_obj_gets.fetch_add(1)
+        locked_detail.push("GET " + key)
+      } else if method == "PUT" && key.ends_with("/fence.enc") {
+        let _ = locked_fence_puts.fetch_add(1)
+      } else if method == "PUT" {
+        let _ = locked_other_puts.fetch_add(1)
+        locked_detail.push("PUT " + key)
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let failed : Map[Int64, String] = Map::new()
+  live_ok(cloud.delete_batch(rig.db, jobs, failed))
+  debug_assert(failed.length() == 0, "T4 no per-item failure")
+  debug_assert(locked_obj_gets.load() == 0,
+    "T4 delete_batch uncontended must issue 0 locked object S3 GETs (incl fence.enc & C1), got " +
+    locked_obj_gets.load().to_string() + ": " + locked_detail.join(", "))
+  debug_assert(locked_fence_puts.load() == 1 && locked_other_puts.load() == 0,
+    "T4 delete_batch uncontended must only PUT fence.enc, got fence_puts=" +
+    locked_fence_puts.load().to_string() + " other_puts=" + locked_other_puts.load().to_string())
+  let after = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after.get("a:" + r1.archive_id)).is_none(), "T4 s1 removed")
+  debug_assert(live_ok(after.get("a:" + r2.archive_id)).is_some(), "T4 s2 kept")
+  debug_assert(live_ok(after.get("c:" + shared_sha)).is_some(), "T4 shared ref kept")
+  debug_assert(live_ok(after.get("c:" + only_s1_sha)).is_none(), "T4 s1-only ref released")
+  debug_assert(catalog_write_locks_held() == 0, "T4 no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_delete_upgrade T5: delete_batch contended + prewrite_aborted fast-exits with 0 locked S3 GETs and retries" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, r1, r2, shared_sha, _, jobs) = cdu_seed_delete_fixture(rig, "cdu-t5")
+  let base_send = rig.bucket.send("kept")
+  let locked_obj_gets = AtomicInt::new(0)
+  let locked_detail : Array[String] = []
+  let mut injected = false
+  let mut in_side = false
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && method == "GET" && !cdu_is_list(method, url) {
+      let _ = locked_obj_gets.fetch_add(1)
+      locked_detail.push("GET " + key)
+    }
+    let resp = base_send(method, url, headers, body)
+    if !in_side && !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      injected = true
+      in_side = true
+      cdu_side_commit_with_pin(rig, t, "cdu-t5-side")
+      in_side = false
+    }
+    resp
+  }, fn() {})
+  let failed : Map[Int64, String] = Map::new()
+  live_ok(cloud.delete_batch(rig.db, jobs, failed))
+  debug_assert(injected, "T5 side commit injected during unlocked prewrite PUT")
+  debug_assert(locked_obj_gets.load() == 0,
+    "T5 delete_batch contended prewrite_aborted must issue 0 locked object S3 GETs, got " +
+    locked_obj_gets.load().to_string() + ": " + locked_detail.join(", "))
+  let after = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after.get("a:" + r1.archive_id)).is_none(), "T5 s1 removed after retry")
+  debug_assert(live_ok(after.get("a:" + r2.archive_id)).is_some(), "T5 s2 kept")
+  debug_assert(live_ok(after.get("c:" + shared_sha)).is_some(), "T5 shared ref kept")
+  debug_assert(catalog_write_locks_held() == 0, "T5 no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_delete_upgrade T6: fail-closed guards, remote 412 fence conflict, pre-alloc reset, and dcu_seed_warm preservation" (w : World) {
+  station_sys::set_world(w)
+  // T6(a): fail-closed guard matrix on catalog_try_upgrade_ro_locked.
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let sweep0 = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+  let cloud = rig.cloud()
+  let ro = match live_ok(dcu_open_warm_cat(cloud, rig.db, t, "ws", CA_ORIGIN, bound_loaded=true)).0 {
+    Some(c) => c
+    None => panic("T6 expected warm cat")
+  }
+  cdu_assert_upgrade_none(ro, rig, t, mod0 + 1, sweep0, "mod_seq changed")
+  cdu_assert_upgrade_none(ro, rig, t, mod0, sweep0 + 1, "sweep_seq changed")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, replayed: true }, rig, t, mod0, sweep0, "replayed")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, closed: true }, rig, t, mod0, sweep0, "closed")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, snapshot: true }, rig, t, mod0, sweep0, "snapshot")
+  cdu_assert_upgrade_none(ro, rig, t, mod0, sweep0, "owner mismatch", owner="other-origin")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, root_dirty: true }, rig, t, mod0, sweep0, "root_dirty")
+  let m_dirty : Map[String, Bool] = Map::new(); m_dirty.set("B0", true)
+  cdu_assert_upgrade_none(Catalog::{ ..ro, dirty: m_dirty }, rig, t, mod0, sweep0, "dirty non-empty")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, retired: m_dirty }, rig, t, mod0, sweep0, "retired non-empty")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, released: m_dirty }, rig, t, mod0, sweep0, "released non-empty")
+  cdu_assert_upgrade_none(Catalog::{ ..ro, in_place_dirty: m_dirty }, rig, t, mod0, sweep0, "in_place_dirty non-empty")
+
+  // Local pin change between unlocked open and locked upgrade -> Ok(None) and safe fallback.
+  let ro_stale_pin = match live_ok(dcu_open_warm_cat(cloud, rig.db, t, "ws", CA_ORIGIN, bound_loaded=true)).0 {
+    Some(c) => c
+    None => panic("T6 expected warm cat for stale pin")
+  }
+  let mod_before_pin = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let sweep_before_pin = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+  cdu_side_commit_with_pin(rig, t, "cdu-t6-local-pin-advance")
+  let mod_after_pin = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let sweep_after_pin = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+  // Pass pre-bump mod_seq to test mod_seq guard, and post-bump mod_seq to test same_catalog_pin guard directly.
+  cdu_assert_upgrade_none(ro_stale_pin, rig, t, mod_before_pin, sweep_before_pin, "local pin moved (mod_seq)")
+  cdu_assert_upgrade_none(ro_stale_pin, rig, t, mod_after_pin, sweep_after_pin, "local pin mismatch (same_catalog_pin)")
+  let (fb_cat, fb_upgraded) = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    cloud.open_or_upgrade_catalog(rig.db, t, "ws", CA_ORIGIN, Some(ro_stale_pin), mod_after_pin, sweep_after_pin)
+  }, op="cdu_fb"))
+  debug_assert(!fb_upgraded, "T6 stale pin must fall back to self.catalog()")
+  fb_cat.release_caches()
+  ro_stale_pin.release_caches()
+  ro.release_caches()
+
+  // Remote fence.enc advance with no local mod_seq bump -> upgrade succeeds with stale etag,
+  // commit fails closed (412 conflict) and preserves the remote write.
+  let ro_remote = match live_ok(dcu_open_warm_cat(cloud, rig.db, t, "ws", CA_ORIGIN, bound_loaded=true)).0 {
+    Some(c) => c
+    None => panic("T6 expected warm cat for remote conflict")
+  }
+  let sweep_r = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+  let (remote_k, remote_v) = cdu_side_commit_remote_only(rig, t, "cdu-t6-remote-writer")
+  // Re-read mod_seq because the in-process side helper calls catalog_note_mod; a real remote station would not.
+  let mod_r_unchanged = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let conflict_res = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let (uc, did_up) = cloud.open_or_upgrade_catalog(rig.db, t, "ws", CA_ORIGIN, Some(ro_remote), mod_r_unchanged, sweep_r)?
+    debug_assert(did_up, "T6 remote-only advance without local mod_seq still upgrades locally")
+    let local_k = "x:" + crypto::sha256_hex("cdu-t6-local-loses".to_bytes()).slice(0, 32)
+    uc.set(local_k, Some(crypto::sha256_hex("lose".to_bytes())))?
+    uc.commit([], rig.now_ref[0] + 1L)
+  }, op="cdu_412")
+  debug_assert(conflict_res.is_err(), "T6 stale etag commit must fail closed with conflict")
+  let verify_remote = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(verify_remote.get(remote_k)) == Some(remote_v), "T6 remote commit preserved")
+  let lost_k = "x:" + crypto::sha256_hex("cdu-t6-local-loses".to_bytes()).slice(0, 32)
+  debug_assert(live_ok(verify_remote.get(lost_k)).is_none(), "T6 conflicting local write rejected")
+
+  // T6(b): dcu_pre_compact_one pre-alloc reset, monotonic seq, stats reset, and dcu_seed_warm cache safety.
+  let mod_b = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let sweep_b = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+  let warm_b = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod_b))
+  let wc = match warm_b.cat { Some(c) => c; None => panic("T6(b) missing warm.cat") }
+  debug_assert(wc.seq > 0 && wc.allocated.length() > 0,
+    "T6(b) dcu_pre_compact_one should pre-allocate on warm.cat, got seq=" + wc.seq.to_string() +
+    " alloc=" + wc.allocated.length().to_string())
+  let wc_seq = wc.seq
+  let wc_seed = wc.seed
+  let pre_alloc = wc.allocated.copy()
+  let wc_loaded_before = wc.loaded.length()
+  let wc_opened_before = wc.opened.length()
+  debug_assert(wc_loaded_before > 0, "T6(b) warm.cat must hold loaded leaves before upgrade")
+  wc.last_stats.leaf_gets = 7
+  wc.last_stats.write_puts = 3
+  wc.last_stats.commit_ms = 99L
+  wc.unpublished = Some(["stale-path"])
+  wc.forbid_remote_leaf_reads = true
+  let upgraded = match live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    catalog_try_upgrade_ro_locked(
+      wc, rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], cloud.cfg.backup, mod_b, sweep_b,
+      loaded_limit=LIVE_INVENTORY_LOADED_LIMIT, opened_limit=CATALOG_WARM_OPENED_LIMIT,
+    )
+  }, op="cdu_t6b")) {
+    Some(c) => c
+    None => panic("T6(b) expected pure-local upgrade to succeed")
+  }
+  debug_assert(upgraded.allocated.length() == 0, "T6(b) upgraded cat.allocated must be empty")
+  debug_assert(upgraded.seq == wc_seq && upgraded.seed == wc_seed, "T6(b) seq and seed preserved")
+  let next_alloc = upgraded.allocate("bundle")
+  debug_assert(!pre_alloc.contains(next_alloc), "T6(b) next allocate path must not collide with pre-allocated paths")
+  debug_assert(upgraded.last_stats.leaf_gets == 0 && upgraded.last_stats.write_puts == 0 && upgraded.last_stats.commit_ms == 0L,
+    "T6(b) last_stats reset on upgrade")
+  debug_assert(upgraded.unpublished.is_none() && !upgraded.forbid_remote_leaf_reads,
+    "T6(b) unpublished and forbid_remote_leaf_reads reset")
+  dcu_seed_warm(upgraded, Some(wc), None, true)
+  debug_assert(upgraded.loaded.length() == wc_loaded_before && upgraded.opened.length() == wc_opened_before,
+    "T6(b) dcu_seed_warm(upgraded_warm=true) must not clear shared loaded/opened caches")
+  upgraded.release_caches()
+  if let Some(sp) = warm_b.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(cloud, rig.db, t, "ws", CA_ORIGIN, Some(upgraded), warm_b.all_uploaded)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

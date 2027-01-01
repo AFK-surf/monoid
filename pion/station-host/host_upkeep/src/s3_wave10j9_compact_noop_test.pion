@@ -161,23 +161,28 @@ test "s3_wave10j9: previous-only pending_compaction=1 enters lock once and clear
 
   let mut lock_entries = 0
   let mut locked_s3 = 0
-  let mut was_locked = false
+  let mut saw_lock_backup = false
   let base_send = rig.bucket.send("kept")
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
-    let locked = catalog_write_locks_held() > 0
-    if locked {
-      locked_s3 += 1
-      if !was_locked { lock_entries += 1 }
-    }
-    was_locked = locked
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { locked_s3 += 1 }
     base_send(method, url, headers, body)
   }, fn() {})
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if catalog_write_locks_held() > 0 && !saw_lock_backup {
+        saw_lock_backup = true
+        lock_entries += 1
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
   // Assert BEFORE any reopen so compact itself must have cleared pending_compaction to 0.
   let (pl1, pc1, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
-  debug_assert(lock_entries == 1 && locked_s3 >= 1,
-    "previous-only pending_compaction must enter lock once: entries=" + lock_entries.to_string() +
+  debug_assert(lock_entries == 1 && locked_s3 == 0,
+    "previous-only pending_compaction must enter lock once with 0 locked S3 calls: entries=" + lock_entries.to_string() +
     " locked_s3=" + locked_s3.to_string())
   debug_assert(pl1 == 0L && pc1 == 0L,
     "previous-only pending_compaction must clear to 0: pl=" + pl1.to_string() + " pc=" + pc1.to_string())

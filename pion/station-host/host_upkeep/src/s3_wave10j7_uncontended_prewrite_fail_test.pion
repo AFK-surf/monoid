@@ -745,7 +745,7 @@ test "wave10j7: contended prewrite PUT 500 still retries unlocked across seal, d
   let mut c_markers : Array[(String, String)] = []
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !c_side && c_r1_lock && !c_r2 && catalog_write_locks_held() == 0 { c_r2 = true }
+    if !c_side && c_inj && !c_r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { c_r2 = true }
     if !c_side && c_inj && !c_r2 && catalog_write_locks_held() == 0 && method == "PUT" && key == c_fail_key {
       return w10j7_http_500()
     }

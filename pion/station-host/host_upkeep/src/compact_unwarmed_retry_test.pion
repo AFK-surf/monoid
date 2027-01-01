@@ -144,28 +144,15 @@ test "hotfix5: compact retries unlocked when concurrent write flips sweep withou
   let all_pw_puts : Array[String] = []
   let mut markers : Array[(String, String)] = []
   let base_send = rig.bucket.send("kept")
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && injected && !r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { r2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if !r2 && key.contains("/objects/bundle/") { r1_bundles.push(key) }
       if w8b_is_idx_enc(key) {
         if !r2 { r1_pw_puts.push(key) }
         all_pw_puts.push(key)
       }
-    }
-    // Right as Round 1 acquires the lock (after clean unlocked pre-compact with prelisted=None),
-    // mutate one bucket (stale <= 1 < 3) and clear swept_at so sweep flips false -> true.
-    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      injected = true
-      in_side = true
-      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      markers = w8d_mutate_buckets(sc, ["B0"], "hf5-sweep-race", rig.now_ref[0])
-      let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
-      cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
-      in_side = false
     }
     if !in_side && injected && catalog_write_locks_held() > 0 {
       let is_list = method == "GET" && url.contains("list-type=2")
@@ -186,6 +173,23 @@ test "hotfix5: compact retries unlocked when concurrent write flips sweep withou
     }
     base_send(method, url, headers, body)
   }, fn() {})
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side && !injected && catalog_write_locks_held() > 0 {
+        injected = true
+        in_side = true
+        let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+        let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        markers = w8d_mutate_buckets(sc, ["B0"], "hf5-sweep-race", rig.now_ref[0])
+        let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
+        cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+        in_side = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
   debug_assert(injected && r2 && r1_bundles.length() >= 1, "expected sweep flip retry after pre-upload")
@@ -225,17 +229,22 @@ test "hotfix5: compact does not retry when non-contended or when v:pending is se
   let mut nc_was_locked = false
   let mut nc_entries = 0
   let base_nc = rig_nc.bucket.send("kept")
-  let cloud_nc = esu_cloud_with_hooks(rig_nc, fn(method, url, headers, body) {
+  let cloud_nc_base = esu_cloud_with_hooks(rig_nc, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    let locked = catalog_write_locks_held() > 0
-    if !nc_inj && locked && method == "GET" && key.ends_with("/fence.enc") {
-      nc_inj = true
-      cb_run(rig_nc.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
-    }
-    if nc_inj && locked && !nc_was_locked { nc_entries += 1 }
-    if nc_inj { nc_was_locked = locked }
+    if nc_inj && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { nc_entries += 1 }
     base_nc(method, url, headers, body)
   }, fn() {})
+  let cloud_nc = ca_archive(CloudArchiveConfig::{
+    ..cloud_nc_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !nc_inj && catalog_write_locks_held() > 0 {
+        nc_inj = true
+        nc_entries = 1
+        cb_run(rig_nc.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+      }
+      (cloud_nc_base.cfg.backup)()
+    },
+  })
   live_ok(cloud_nc.compact(rig_nc.db, rig_nc.now_ref[0], false, workspace="ws"))
   debug_assert(nc_inj && nc_entries == 1 && !rig_nc.bucket.objects.contains(orphan_nc),
     "non-contended unwarmed sweep must not retry: entries=" + nc_entries.to_string())
@@ -362,24 +371,41 @@ test "hotfix5: compact retries when a second dirty bundle flips due while bundle
   let r1_pw_puts : Array[String] = []
   let all_pw_puts : Array[String] = []
   let base_send = rig.bucket.send("kept")
+  let probe_puts = AtomicInt::new(0)
+  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { let _ = probe_puts.fetch_add(1) }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  let target_put = probe_puts.load()
+  if let Some(wc) = probe_warm.cat { wc.release_caches() }
+  if let Some(sp) = probe_warm.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
+  let mut r1_idx_seen = 0
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && injected && !r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { r2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if !r2 && key.contains("/objects/bundle/") { r1_bundles.push(key) }
       if w8b_is_idx_enc(key) {
         if !r2 { r1_pw_puts.push(key) }
         all_pw_puts.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          r1_idx_seen += 1
+          if r1_idx_seen == target_put {
+            injected = true
+            in_side = true
+            let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+            let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+            live_ok(sc.set(d_key_b, Some(due_val_b)))
+            live_ok(sc.commit([], rig.now_ref[0]))
+            in_side = false
+          }
+        }
+        return resp
       }
-    }
-    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      injected = true
-      in_side = true
-      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      live_ok(sc.set(d_key_b, Some(due_val_b)))
-      live_ok(sc.commit([], rig.now_ref[0]))
-      in_side = false
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !r2 {
@@ -443,26 +469,43 @@ test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist
   let r1_pw_puts : Array[String] = []
   let all_pw_puts : Array[String] = []
   let base_send = rig.bucket.send("kept")
+  let probe_puts = AtomicInt::new(0)
+  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { let _ = probe_puts.fetch_add(1) }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  let target_put = probe_puts.load()
+  if let Some(wc) = probe_warm.cat { wc.release_caches() }
+  if let Some(sp) = probe_warm.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
+  let mut r1_idx_seen = 0
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && injected && !r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { r2 = true }
     if !in_side && catalog_write_locks_held() == 0 {
       if method == "GET" && url.contains("list-type=2") { saw_prelist = true }
       if method == "PUT" && w8b_is_idx_enc(key) {
         if !r2 { r1_pw_puts.push(key) }
         all_pw_puts.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          r1_idx_seen += 1
+          if r1_idx_seen == target_put {
+            // Flip `d:` from 0 -> 1 and set `swept_at=now` right after warm-up so locked `sweep=false` isolates `has_unwarmed_dirty`.
+            injected = true
+            in_side = true
+            let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+            let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+            live_ok(sc.set(d_key, Some(due_val)))
+            live_ok(sc.commit([], rig.now_ref[0]))
+            cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+            in_side = false
+          }
+        }
+        return resp
       }
-    }
-    // Flip `d:` from 0 -> 1 and set `swept_at=now` so locked `sweep=false` isolates `has_unwarmed_dirty`.
-    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      injected = true
-      in_side = true
-      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      live_ok(sc.set(d_key, Some(due_val)))
-      live_ok(sc.commit([], rig.now_ref[0]))
-      cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
-      in_side = false
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !r2 {
