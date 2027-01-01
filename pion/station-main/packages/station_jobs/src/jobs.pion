@@ -1629,6 +1629,12 @@ pub fn JobManager::stop(
   }
   match self.followed_jobs.get(id) {
     Some(pgid) => {
+      if pgid > 0 {
+        let probe_rc = (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true)
+        if probe_rc != 0 && !station_sys::proc_kill_is_esrch(probe_rc) {
+          return Err("failed to probe followed job process group " + pgid.to_string())
+        }
+      }
       if self.still_ours(job, pgid) {
         self.set_state(job, JobState::Stopping)
         let sig = if force_kill { station_sys::SIG_KILL } else { station_sys::SIG_TERM }

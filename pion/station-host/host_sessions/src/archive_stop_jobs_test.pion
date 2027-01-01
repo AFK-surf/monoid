@@ -698,3 +698,69 @@ test "R4: ensure_db_job_group_gone enforces ESRCH/EPERM/reuse/stale-cache guards
   asj_clear_job_hooks(jobs)
   db.close()
 }
+
+test "R5: stop_archived_session_jobs preserves followed job, DB row, processes row, and emits zero SSE on EPERM probe" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("asj-r5-followed-eperm")
+  let _ = station_sys::mkdir_p(d + "/jobs/state")
+  let db = wt_setup_db(d)
+  abp_seed_session(db, "chat:r5-fp")
+  let schedule = JobSchedule::new()
+  let probe_rc = [0]
+  let sigs : Array[(Int, Int)] = []
+  let real_b = station_jobs::real_proc_backend()
+  let fake_backend = station_jobs::ProcBackend::{
+    ..real_b,
+    kill_pid: fn(pgid : Int, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_PROBE {
+        probe_rc[0]
+      } else {
+        sigs.push((pgid, sig))
+        0
+      }
+    },
+    proc_start_time_ms: fn(_pgid : Int) -> Option[Int64] { Some(1000L) },
+  }
+  let jobs = station_jobs::JobManager::new(
+    d,
+    station_jobs::sys_fs(),
+    fake_backend,
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(db, schedule, j, jobs=Some(jobs))
+  }
+  let sse_ids : Array[String] = []
+  jobs.on_job_sse = fn(id : String, _prev : Option[Bool]) -> Unit { sse_ids.push(id) }
+
+  let rec = station_jobs::JobRecord::{
+    ..asj_make_record(d, "j-r5-fp", "chat:r5-fp", "tok-r5-fp", station_jobs::JobState::Running, Some(1000L)),
+    pgid: Some(7400),
+    started_at: 1000L,
+    start_time_ms: Some(1000L),
+  }
+  asj_must(station_store::insert_job(db, saved_job(rec)).is_ok(), "insert j-r5-fp")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(7400, 1000, 'job', 'job: r5-fp')", []).is_ok(), "insert j-r5-fp process")
+  asj_must(jobs.adopt_from_store(rec, 1000L), "adopt j-r5-fp")
+  asj_must(jobs.owns_local_job("j-r5-fp"), "j-r5-fp must be tracked in followed_jobs")
+
+  // Switch SIG_PROBE to EPERM (-1, not ESRCH) and invoke archive stop path.
+  asj_must(!station_sys::proc_kill_is_esrch(-1), "-1 is not ESRCH")
+  probe_rc[0] = -1
+  let sse_before = sse_ids.length()
+  let res = stop_archived_session_jobs(db, jobs, "chat:r5-fp", 5000L)
+  asj_must(res.is_err(), "EPERM probe on followed job must return Err")
+  asj_must(sigs.length() == 0, "EPERM probe must send 0 stop signals")
+  asj_must(jobs.owns_local_job("j-r5-fp"), "followed_jobs entry must stay intact")
+  asj_must(sse_ids.length() == sse_before, "EPERM probe must emit zero terminal SSE events")
+  asj_must(db.first("SELECT pgid FROM processes WHERE pgid = 7400 AND started_at = 1000", []) is Ok(Some(_)), "processes row must stay intact")
+  match db.first("SELECT state, pgid FROM jobs WHERE id = 'j-r5-fp'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "pgid") == 7400L, "DB row must stay running with pgid=7400")
+    _ => panic("missing j-r5-fp")
+  }
+
+  asj_clear_job_hooks(jobs)
+  db.close()
+}
