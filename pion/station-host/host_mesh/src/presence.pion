@@ -841,9 +841,10 @@ fn Plane::send_next(self : Plane,id : Int) -> Unit {
   self.sending=self.call("ws.send",args)
 }
 
-fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
+fn Plane::tick(self : Plane,now : Int64,secs : Int64,proc_scope~ : Option[Scope] = None) -> Unit {
   self.poll_cloud_state_writer(now)
   if self.retire_tick(now,secs) || self.dark_wake_tick(now,secs) { return }
+  self.desk_alert_tick(now, secs, proc_scope)
   if now<self.next || self.opening!=0L { return }
   match self.client.ws_handle {
     None => {
@@ -1060,6 +1061,10 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
               }
             }
           }
+          _ => ()
+        }
+        match (w, applied.desk_alert) {
+          (Some(world), Some(alert_j)) => self.handle_desk_alert_frame(world, alert_j, secs)
           _ => ()
         }
         match applied.org_rpc_call {
@@ -1379,7 +1384,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
     p.rtt_tick(now)
-    p.tick(now,secs)
+    p.tick(now,secs,proc_scope=Some(proc_scope))
     if let Some(id) = p.client.ws_handle { p.tell_schedule_due(id) }
     let tick_t1=clock_ms()
     let front_stat = p.front_drain_timed(w, clock_ms)

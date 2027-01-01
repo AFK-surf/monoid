@@ -1,0 +1,138 @@
+import "base_codec"
+import "host_shim"
+import "station_common"
+
+test "desk_alert detector: transitions, escalation count/wait, error deltas, cooldown dedup, and backoff" {
+  let d = DeskAlertDetector::new()
+
+  // 1. Healthy baseline sample emits no spurious error spikes.
+  let e0 = d.evaluate(DeskAlertSample::{
+    healthy: true,
+    health_reason: "",
+    escalation_count: 0,
+    oldest_escalation_wait_ms: 0L,
+    turn_errors: 10L,
+    webhook_failures: 5L,
+  }, 1000L)
+  debug_assert(e0.length() == 0, "baseline emits no alerts")
+
+  // 2. Unhealthy transition emits health_down immediately.
+  let e1 = d.evaluate(DeskAlertSample::{
+    healthy: false,
+    health_reason: "http_503",
+    escalation_count: 0,
+    oldest_escalation_wait_ms: 0L,
+    turn_errors: 10L,
+    webhook_failures: 5L,
+  }, 31000L)
+  debug_assert(e1.length() == 1 && e1[0].kind == "health_down" && e1[0].severity == "critical", "health_down emitted")
+
+  // 3. Repeated identical unhealthy within cooldown is deduplicated.
+  let e2 = d.evaluate(DeskAlertSample::{
+    healthy: false,
+    health_reason: "http_503",
+    escalation_count: 0,
+    oldest_escalation_wait_ms: 0L,
+    turn_errors: 10L,
+    webhook_failures: 5L,
+  }, 61000L)
+  debug_assert(e2.length() == 0, "duplicate health_down suppressed within cooldown")
+
+  // 4. Recovery resets cooldown and emits health_recovered.
+  let e3 = d.evaluate(DeskAlertSample::{
+    healthy: true,
+    health_reason: "",
+    escalation_count: 0,
+    oldest_escalation_wait_ms: 0L,
+    turn_errors: 10L,
+    webhook_failures: 5L,
+  }, 91000L)
+  debug_assert(e3.length() == 1 && e3[0].kind == "health_recovered", "health_recovered emitted")
+
+  // 5. Escalation increase + stale wait + turn error spike + webhook failure spike all fire.
+  let e4 = d.evaluate(DeskAlertSample::{
+    healthy: true,
+    health_reason: "",
+    escalation_count: 2,
+    oldest_escalation_wait_ms: DESK_ALERT_ESCALATION_WAIT_MS + 1000L,
+    turn_errors: 13L,
+    webhook_failures: 6L,
+  }, 121000L)
+  debug_assert(e4.length() == 4, "expected 4 alerts, got " + e4.length().to_string())
+  let kinds : Array[String] = []
+  for ev in e4 { kinds.push(ev.kind) }
+  debug_assert(kinds.contains("escalation_new"), "escalation_new present")
+  debug_assert(kinds.contains("escalation_stale"), "escalation_stale present")
+  debug_assert(kinds.contains("turn_errors_spike"), "turn_errors_spike present")
+  debug_assert(kinds.contains("webhook_failures_spike"), "webhook_failures_spike present")
+
+  // 6. Same stale escalation suppressed within cooldown, no new errors.
+  let e5 = d.evaluate(DeskAlertSample::{
+    healthy: true,
+    health_reason: "",
+    escalation_count: 2,
+    oldest_escalation_wait_ms: DESK_ALERT_ESCALATION_WAIT_MS + 31000L,
+    turn_errors: 13L,
+    webhook_failures: 6L,
+  }, 151000L)
+  debug_assert(e5.length() == 0, "stale escalation deduplicated within cooldown")
+
+  // 7. After cooldown passes, persistent stale escalation re-emits.
+  let e6 = d.evaluate(DeskAlertSample::{
+    healthy: true,
+    health_reason: "",
+    escalation_count: 2,
+    oldest_escalation_wait_ms: DESK_ALERT_ESCALATION_WAIT_MS + 301000L,
+    turn_errors: 13L,
+    webhook_failures: 6L,
+  }, 121000L + DESK_ALERT_COOLDOWN_MS)
+  debug_assert(e6.length() == 1 && e6[0].kind == "escalation_stale", "stale escalation re-emits after cooldown")
+
+  // 8. Backoff doubles and caps at DESK_ALERT_RETRY_MAX_MS, resets on success.
+  debug_assert(d.note_post_err() == 30000L, "backoff 1")
+  debug_assert(d.note_post_err() == 60000L, "backoff 2")
+  debug_assert(d.note_post_err() == 120000L, "backoff 3")
+  debug_assert(d.note_post_err() == 240000L, "backoff 4")
+  debug_assert(d.note_post_err() == 300000L, "backoff capped")
+  d.note_post_ok()
+  debug_assert(d.note_post_err() == 30000L, "backoff reset after ok")
+}
+
+test "desk_alert inbox: records, filters by workspace, returns newest first, caps at 100" {
+  let dir = "/test/desk-alert-inbox-" + host_shim::wall_ms().to_string()
+  for i in 0..<105 {
+    let ws = if i % 2 == 0 { "ws_d1" } else { "ws_d2" }
+    let f = base_codec::json_obj([
+      ("type", base_codec::json_str("desk_alert")),
+      ("desk_workspace", base_codec::json_str(ws)),
+      ("desk_workspace_name", base_codec::json_str(if ws == "ws_d1" { "Support" } else { "VIP" })),
+      ("station", base_codec::json_str("st_1")),
+      ("kind", base_codec::json_str("turn_errors_spike")),
+      ("severity", base_codec::json_str("warning")),
+      ("seq", base_codec::json_int(i)),
+    ])
+    let _ = record_desk_alert(dir, f, 1000L + i.to_int64())
+  }
+  let all = desk_alerts_list(dir, limit=100)
+  debug_assert(all.length() == 100, "inbox capped at 100")
+  debug_assert(all[0].received_ms == 1104L, "newest alert returned first")
+  let only_d1 = desk_alerts_list(dir, ws_filter="Support", limit=10)
+  debug_assert(only_d1.length() == 10, "filtered limit applied")
+  for rec in only_d1 {
+    debug_assert(rec.desk_workspace == "ws_d1", "filtered by workspace_name")
+  }
+}
+
+test "desk_alert parsing helpers sum matching error counters and compute oldest escalation wait" {
+  let counters = base_codec::json_obj([
+    ("desk_turn_errors_total", base_codec::json_int(2)),
+    ("app_turn_error_count{kind=\"timeout\"}", base_codec::json_int(3)),
+    ("desk_webhook_failures_total", base_codec::json_int(4)),
+    ("desk_requests_total", base_codec::json_int(99)),
+  ])
+  debug_assert(desk_sum_counters_matching(counters, "turn_error") == 5L, "turn_error summed")
+  debug_assert(desk_sum_counters_matching(counters, "webhook_fail") == 4L, "webhook_fail summed")
+  let esc_body = "{\"escalations\":[{\"id\":\"e1\",\"created_at_ms\":100000},{\"id\":\"e2\",\"created_at_ms\":250000}]}"
+  let (cnt, wait) = desk_parse_escalations_sample(esc_body, 500000L)
+  debug_assert(cnt == 2 && wait == 400000L, "escalation count and oldest wait")
+}

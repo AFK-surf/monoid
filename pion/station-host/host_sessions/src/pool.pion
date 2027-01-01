@@ -1125,6 +1125,7 @@ fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop
   if self.name == "relays" { return Ok(ToolSaid(relays_tool(w,self,home,params))) }
   if self.name == "station_rescue" { return Ok(ToolSaid(rescue_tool(w,self,home,params))) }
   if self.name == "org_control" { return Ok(ToolSaid(org_control_tool(w,self,home,params))) }
+  if self.name == "org_desk" { return Ok(ToolSaid(org_desk_tool(w,self,home,params))) }
   if self.name == "skill_read" {
     let external = match stopped_store_open(self.data,250,reads) {
       Ok(db) => { let x = is_external_plugin_session(db, self.session); db.close(); x }

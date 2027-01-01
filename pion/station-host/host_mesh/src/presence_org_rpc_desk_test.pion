@@ -75,7 +75,7 @@ test "desk_parse_loopback_url and desk_config_from_values enforce strict loopbac
   }
 }
 
-test "desk_rpc_plan maps all 21 methods, encodes queries, rejects bad ids and non-rebind events" {
+test "desk_rpc_plan maps all 23 methods, encodes queries, rejects bad ids and non-rebind events" {
   // 1. desk.status
   match desk_rpc_plan("desk.status", None) {
     Call(m, p, b) => debug_assert(m == "GET" && p == "/v1/console/me" && b is base_codec::Json::Null, "desk.status")
@@ -85,6 +85,20 @@ test "desk_rpc_plan maps all 21 methods, encodes queries, rejects bad ids and no
   match desk_rpc_plan("desk.health", None) {
     Call(m, p, _) => debug_assert(m == "GET" && p == "/healthz", "desk.health")
     _ => debug_assert(false, "desk.health")
+  }
+  // 2b. desk.metrics
+  match desk_rpc_plan("desk.metrics", None) {
+    Call(m, p, b) => debug_assert(m == "GET" && p == "/metrics" && b is base_codec::Json::Null, "desk.metrics")
+    _ => debug_assert(false, "desk.metrics")
+  }
+  // 2c. desk.audit
+  match desk_rpc_plan("desk.audit", Some(base_codec::json_obj([("session_id", base_codec::json_str("s_audit-1")), ("limit", base_codec::json_int(20)), ("after_seq", base_codec::json_int(5))]))) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions/s_audit-1/audit?limit=20&after_seq=5", "desk.audit: " + p)
+    _ => debug_assert(false, "desk.audit")
+  }
+  match desk_rpc_plan("desk.audit", Some(base_codec::json_obj([("session_id", base_codec::json_str("../bad"))]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "invalid_session_id", "desk.audit rejects bad session_id")
+    _ => debug_assert(false, "desk.audit rejects bad session_id")
   }
   // 3. desk.sessions.list with encoded query params
   let list_p = base_codec::json_obj([
@@ -238,11 +252,13 @@ test "desk_rpc_plan maps all 21 methods, encodes queries, rejects bad ids and no
   }
 }
 
-test "org_rpc_is_read_only_method allows all 11 read-only desk methods and rejects all 10 write methods" {
+test "org_rpc_is_read_only_method allows all 13 read-only desk methods and rejects all 10 write methods" {
   let ro_methods : ImmArray[String] = [
     "accounts.list",
     "desk.status",
     "desk.health",
+    "desk.metrics",
+    "desk.audit",
     "desk.sessions.list",
     "desk.sessions.get",
     "desk.sessions.history",
@@ -340,7 +356,7 @@ test "desk_forward_http end-to-end over real loopback server: auth, status, chun
   let captured : Channel[String] = Channel::new(4)
   scope(w, fn(sc : Scope) -> Unit {
     spawn(sc, fn() -> Unit {
-      for _ in 0..<12 {
+      for _ in 0..<14 {
         let conn = match host_native::sock_accept(listener, -1, 5000) {
           Ok(c) => c
           Err(_) => break
@@ -391,6 +407,14 @@ test "desk_forward_http end-to-end over real loopback server: auth, status, chun
           let pad : Array[String] = []
           for _ in 0..<70000 { pad.push("h") }
           let resp = "HTTP/1.1 200 OK\r\nX-Big: " + pad.join("") + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /metrics ") {
+          let body = "# HELP desk_turn_errors_total Total turn errors\n# TYPE desk_turn_errors_total counter\ndesk_turn_errors_total 3\ndesk_requests_total{status=\"200\",path=\"/v1/sessions\"} 42 1700000000000\ndesk_bad_nan NaN\ndesk_bad_inf +Inf\ndesk_ratio 0.75\n"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/sessions/s1/audit ") {
+          let body = "{\"events\":[{\"seq\":1}]}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
           let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
         } else if req_raw.starts_with("GET /v1/bad-json ") {
           let body = "<html>not json</html>"
@@ -485,6 +509,26 @@ test "desk_forward_http end-to-end over real loopback server: auth, status, chun
     let _ = release_cancel.send(true)
     debug_assert(st_c == 503 && body_c == "{\"error\":\"station_stopping\"}", "cancel -> 503 station_stopping, got: " + st_c.to_string() + " " + body_c)
     debug_assert(cancel_elapsed < 2000L, "cancel woke promptly, elapsed=" + cancel_elapsed.to_string())
+    // 11b) Prometheus /metrics wrapped as valid JSON with raw text + parsed counters
+    let (st_m, body_m) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/metrics", "", prometheus_metrics=true)
+    debug_assert(st_m == 200, "metrics -> 200, got: " + st_m.to_string() + " " + body_m)
+    match base_codec::json_parse(body_m) {
+      Ok(j) => {
+        let raw_m = station_common::json_str_field(j, "metrics").unwrap_or("")
+        debug_assert(raw_m.contains("desk_turn_errors_total 3"), "raw metrics preserved")
+        let counters = match base_codec::json_get(j, "counters") { Some(c) => c; None => base_codec::json_null() }
+        debug_assert(station_common::json_int_field(counters, "desk_turn_errors_total") == Some(3), "counter int parsed")
+        debug_assert(station_common::json_int_field(counters, "desk_requests_total{status=\"200\",path=\"/v1/sessions\"}") == Some(42), "labeled counter parsed")
+        debug_assert(base_codec::json_get(counters, "desk_bad_nan").is_none(), "NaN skipped")
+        debug_assert(base_codec::json_get(counters, "desk_bad_inf").is_none(), "+Inf skipped")
+        debug_assert(base_codec::json_get(counters, "desk_ratio").is_some(), "float counter parsed")
+      }
+      Err(e) => debug_assert(false, "metrics JSON invalid: " + e)
+    }
+
+    // 11c) /v1/sessions/s1/audit JSON passthrough
+    let (st_aud, body_aud) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/sessions/s1/audit", "")
+    debug_assert(st_aud == 200 && body_aud.contains("\"events\""), "audit -> 200")
   })
   host_native::sock_listen_close(listener)
 
