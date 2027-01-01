@@ -273,21 +273,27 @@ test "wave10j12: contended catalog advancement after root prewrite retries prewr
   let mut in_side = false
   let mut injected = false
   let mut markers : Array[(String, String)] = []
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       pw_n += 1
       if !injected { pw_root = key }
       return base_send(method, url, headers, body)
     }
-    if !in_side && !injected && pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      injected = true
-      in_side = true
-      markers = cmcp_side_mutate_b0(rig, t, "dbpr-contend-side")
-      in_side = false
-    }
     base_send(method, url, headers, body)
   }, fn() {})
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side && !injected && pw_n >= 2 && catalog_write_locks_held() > 0 {
+        injected = true
+        in_side = true
+        markers = cmcp_side_mutate_b0(rig, t, "dbpr-contend-side")
+        in_side = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
   let failed : Map[Int64, String] = Map::new()
   let stats = dbpr_new_stats()
   live_ok(cloud.delete_batch(rig.db, jobs, failed, stats_out=Some(stats)))
@@ -315,23 +321,32 @@ test "wave10j12: persistent contention on all 3 attempts falls back in-lock on a
   let base_send = rig.bucket.send("kept")
   let mut in_side = false
   let mut inj_n = 0
+  let mut inj_armed = true
   let mut pw_roots : Array[String] = []
   let all_markers : Array[(String, String)] = []
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
+    if !in_side && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { inj_armed = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       pw_roots.push(key)
       return base_send(method, url, headers, body)
     }
-    if !in_side && inj_n < 3 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      inj_n += 1
-      in_side = true
-      let ms = cmcp_side_mutate_b0(rig, t, "dbpr-persist-side-" + inj_n.to_string())
-      for m in ms { all_markers.push(m) }
-      in_side = false
-    }
     base_send(method, url, headers, body)
   }, fn() {})
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side && inj_armed && inj_n < 3 && catalog_write_locks_held() > 0 {
+        inj_armed = false
+        inj_n += 1
+        in_side = true
+        let ms = cmcp_side_mutate_b0(rig, t, "dbpr-persist-side-" + inj_n.to_string())
+        for m in ms { all_markers.push(m) }
+        in_side = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
   let failed : Map[Int64, String] = Map::new()
   let stats = dbpr_new_stats()
   live_ok(cloud.delete_batch(rig.db, jobs, failed, stats_out=Some(stats)))
