@@ -16,7 +16,7 @@ import "station_tools"
 // A turn for a warm process: its input, and the prompt written to it ("" for one under way on it already, followed).
 struct WarmTurn {
   // What is set in its process first. In-memory only: MAR's binding, rebuilt on each admitted turn, including a retune;
-  // the model a Claude Code process goes on with (background_work.pion `claude_retuned`).
+  // the Fast setting for Grok Build, or the model a Claude Code process goes on with (background_work.pion `claude_retuned`).
   mar : Option[String]
   input : RunnerInput
   prompt : String
@@ -1062,7 +1062,13 @@ let CLAUDE_SIGNED_TUNED : ImmArray[Int] = [2, 5]
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
 fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = [], mcp_mounts~ : Array[String] = [], agy_cap~ : Option[String] = None) -> String {
   let fields : Array[base_codec::Json] = []
-  let own = if kind is Mar { ["profile","runtime","cwd"] } else if kind is Agy || kind is Devin || kind is Grok || kind is Vibe { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
+  let own = match kind {
+    Mar => ["profile","runtime","cwd"]
+    // Grok negotiates model, reasoning and Fast in the running session.
+    Grok => ["profile","runtime","cwd","token"]
+    Agy | Devin | Vibe => ["profile","runtime","speed","fast","cwd","token"]
+    _ => ["profile","runtime","model","effort","speed","fast","cwd","token"]
+  }
   for k in own { fields.push(sql_db::row_val(row,k)) }
   // (in a terminal or not: what is written to it differs, claude_tui_mode.pion)
   if kind is Claude && claude_tui_row(row) { fields.push(base_codec::json_str("tui")) }

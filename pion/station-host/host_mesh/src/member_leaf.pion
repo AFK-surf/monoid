@@ -49,6 +49,7 @@ struct LeafLease {
 struct MemberLeaves {
   mut available : Bool
   scopes : Map[String, LeafScopeSnapshot]
+  pending_updates : Map[String, Option[String]]
   members : Map[Int64, LeafMember]
   streams : Map[Int64, LeafStream]
   attaching : Map[Int64, PendingLeafAttach]
@@ -59,6 +60,7 @@ fn MemberLeaves::new() -> MemberLeaves {
   MemberLeaves::{
     available: false,
     scopes: Map::new(),
+    pending_updates: Map::new(),
     members: Map::new(),
     streams: Map::new(),
     attaching: Map::new(),
@@ -72,13 +74,15 @@ fn Plane::leaf_available(self : Plane) -> Bool {
   self.members.leaves.available && self.net.endpoint >= 0L
 }
 
-fn Plane::leaf_set_available(self : Plane, available : Bool) -> Unit {
+fn Plane::leaf_set_available(self : Plane, available : Bool, secs~ : Int64 = -1L) -> Unit {
+  if secs >= 0L { self.flush_leaf_scope_dirty(secs) }
   self.members.leaves.available = available
 }
 
 // Marks cached scopes unready and drops old leases when an endpoint detaches or rebinds so outbound
 // dials never pass an unconfigured `mesh_scope` to a restarted front before `MeshDir` reconfigures it.
-fn Plane::leaf_reset_endpoint(self : Plane) -> Unit {
+fn Plane::leaf_reset_endpoint(self : Plane, secs~ : Int64 = -1L) -> Unit {
+  if secs >= 0L { self.flush_leaf_scope_dirty(secs) }
   for ws in self.members.leaves.scopes.keys() {
     let snap = self.members.leaves.scopes[ws]
     if snap.ready {
@@ -178,6 +182,7 @@ fn leaf_parse_snapshot(raw : String) -> Option[LeafScopeSnapshot] {
 }
 
 fn Plane::leaf_view(self : Plane, workspace : String, secs : Int64) -> Result[LeafScopeSnapshot, String] {
+  self.flush_leaf_scope_dirty(secs)
   let store = self.client.store
   let st = match store.state { Some(s) => s; None => return Err("leaf workspace removed") }
   let membership = match store.membership(workspace, secs.to_double()) { Some(m) => m; None => return Err("leaf workspace removed") }
@@ -218,6 +223,7 @@ fn Plane::leaf_event_line(self : Plane, conn : Int64, workspace : String, secs :
 // The device's control stream sends its credential again on every ping (5 s): the same one changes nothing,
 // so its view is not written again; a renewal or another workspace is (leaf.ts `authenticated`).
 fn Plane::leaf_authenticated(self : Plane, conn : Int64, workspace : String, expires : Int64, secs : Int64) -> Unit {
+  self.flush_leaf_scope_dirty(secs)
   match self.members.leaves.members.get(conn) {
     Some(cur) if cur.workspace == workspace && cur.expires == expires => return
     _ => ()
@@ -234,6 +240,26 @@ fn Plane::leaf_authenticated(self : Plane, conn : Int64, workspace : String, exp
 }
 
 fn Plane::leaf_scope_update(self : Plane, workspace : String, raw : Option[String], secs : Int64) -> Unit {
+  if self.in_burst {
+    self.members.leaves.pending_updates.set(workspace, raw)
+    return
+  }
+  self.apply_leaf_scope_update(workspace, raw, secs)
+}
+
+fn Plane::flush_leaf_scope_dirty(self : Plane, secs : Int64) -> Unit {
+  if self.members.leaves.pending_updates.is_empty() { return }
+  let batch : Array[(String, Option[String])] = []
+  for ws in self.members.leaves.pending_updates.keys() {
+    batch.push((ws, self.members.leaves.pending_updates[ws]))
+  }
+  self.members.leaves.pending_updates.clear()
+  for entry in batch {
+    self.apply_leaf_scope_update(entry.0, entry.1, secs)
+  }
+}
+
+fn Plane::apply_leaf_scope_update(self : Plane, workspace : String, raw : Option[String], secs : Int64) -> Unit {
   match raw {
     Some(text) => match leaf_parse_snapshot(text) {
       Some(snap) => {
@@ -244,12 +270,36 @@ fn Plane::leaf_scope_update(self : Plane, workspace : String, raw : Option[Strin
     }
     None => { let _ = self.members.leaves.scopes.remove(workspace) }
   }
+  let targets : Array[(Int64, Int64)] = []
   for token in self.members.leaves.streams.keys() {
     let ls = match self.members.leaves.streams.get(token) { Some(v) => v; None => continue }
-    if ls.workspace != workspace { continue }
-    match self.leaf_event_line(ls.conn, ls.workspace, secs) {
-      Ok(line) => self.stream_more(token, line, false)
-      Err(_) => self.stream_more(token, "", true)
+    if ls.workspace == workspace { targets.push((token, ls.conn)) }
+  }
+  if targets.length() == 0 { return }
+  match self.leaf_view(workspace, secs) {
+    Err(_) => {
+      for target in targets { self.stream_more(target.0, "", true) }
+    }
+    Ok(snap) => {
+      let base = base_codec::json_stringify(leaf_scope_json(snap))
+      let prefix = if base.ends_with("}") {
+        Some(base.slice(0, base.length() - 1))
+      } else {
+        None
+      }
+      for target in targets {
+        let (token, conn) = target
+        let exp_ms = match self.members.leaves.members.get(conn) { Some(m) => m.expires * 1000L; None => 0L }
+        let line = match prefix {
+          Some(p) => p + ",\"credentialExpiresUnixMs\":" + exp_ms.to_string() + "}\n"
+          None => {
+            let fields = match leaf_scope_json(snap) { Obj(fs) => fs; _ => [] }
+            fields.push(("credentialExpiresUnixMs", base_codec::json_int64(exp_ms)))
+            base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
+          }
+        }
+        self.stream_more(token, line, false)
+      }
     }
   }
 }
@@ -286,6 +336,7 @@ fn Plane::leaf_conn_closed(self : Plane, conn : Int64) -> Unit {
 }
 
 fn Plane::leaf_events_open(self : Plane, door : Door, sid : Int64, viewer : Viewer, secs : Int64) -> Unit {
+  self.flush_leaf_scope_dirty(secs)
   if !self.leaf_available() {
     self.member_reply(door, sid, 404, "application/json", "{\"error\":\"no leaf transport\"}")
     return
@@ -314,6 +365,7 @@ fn Plane::leaf_events_open(self : Plane, door : Door, sid : Int64, viewer : View
 }
 
 fn Plane::leaf_route(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, body : Bytes, secs : Int64) -> Unit {
+  self.flush_leaf_scope_dirty(secs)
   if !self.leaf_available() {
     self.member_reply(door, sid, 404, "application/json", "{\"error\":\"no leaf transport\"}")
     return
@@ -414,6 +466,7 @@ fn leaf_target_in_membership(self_id : String, membership : station_cloud::Membe
 }
 
 fn Plane::leaf_attach_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -> Bool {
+  self.flush_leaf_scope_dirty(secs)
   let pending = match self.members.leaves.attaching.get(d.id) { Some(p) => p; None => return false }
   let _ = self.members.leaves.attaching.remove(d.id)
   if d.error != "" {

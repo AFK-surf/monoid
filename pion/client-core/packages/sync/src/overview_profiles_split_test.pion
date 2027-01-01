@@ -93,7 +93,10 @@ test "real SQLite: split overview preserves field order, reads, patches and gene
     _ => panic("batch failed")
   }
   match (model, store::get_station_model_overview(cold.db, OR_ST)) {
-    (sql::SqlResult::Ok(Some(x)), sql::SqlResult::Ok(Some(y))) => ch_must(x == y && x.contains("p-4"), "model")
+    (sql::SqlResult::Ok(mx), sql::SqlResult::Ok(my)) => match (smh_sem(mx), smh_sem(my)) {
+      (Some(x), Some(y)) => ch_must(present::cj_eq(pc_parse(x), pc_parse(y)) && x.contains("p-4"), "model")
+      _ => panic("missing model")
+    }
     _ => panic("missing model")
   }
   sab_parts_text_same(cold.db, "backfilled")
@@ -221,7 +224,7 @@ test "real SQLite: split overview leaves unknown schemas inline and ignores stal
   mt_run(c.db, "DROP TRIGGER station_upd_overview_profiles")
   mt_run(c.db, "UPDATE station SET made=1,json=? WHERE address='ws/a'", params=[base_codec::json_str(raw)])
   ch_must(split_rows(c) == 1 && owf_kept_text(c) == raw, "stale companion ignored")
-  ch_must(pcb_ok(store::get_station_model_overview(c.db, OR_ST)) == Some(raw), "model ignores stale row")
+  ch_must(pcb_ok(store::get_station_model_overview(c.db, OR_ST)) == Some((raw, -2, None)), "model ignores stale row")
   ch_must(pcb_ok(store::list_stations(c.db))[0].json == raw, "list ignores stale row")
   ch_must(store::merge_overview_profiles_json(raw, Some("[8]")) == raw, "no duplicate profiles")
   mt_run(c.db, "PRAGMA user_version = 2")

@@ -396,9 +396,9 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     ConnectorStream(ws,id,request,body,stop,reply) => p.hub_connector_open(ws,id,decoded(request),body,stop,reply,now,secs)
     MeshRosters(reply) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))
     MeshOp(op,args,reply) => p.mesh_op(op,decoded(args),reply)
-    MeshWatch(reply) => { p.mesh_watch = Some(reply); p.leaf_set_available(true) }
+    MeshWatch(reply) => { p.mesh_watch = Some(reply); p.leaf_set_available(true, secs=secs) }
     LeafScopeUpdate(ws,raw) => p.leaf_scope_update(ws,raw,secs)
-    LeafAvailable(avail) => p.leaf_set_available(avail)
+    LeafAvailable(avail) => p.leaf_set_available(avail, secs=secs)
     RescueTarget(ws,station,reply) => reply.tell(match p.rescue_target(ws,station,secs) { Ok(v) => Ok(PeerAnswer::of(v,None)); Err(e) => Err(e) })
     RescueDial(addr,frame,ms,reply) => {
       if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }

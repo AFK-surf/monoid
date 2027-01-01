@@ -98,20 +98,25 @@ fn tags_of(row : String) -> String {
   "json_each(CASE json_type(" + row + ".json, '$.tags') WHEN 'array' THEN " + row + ".json ELSE '{\"tags\":[]}' END, '$.tags') AS t"
 }
 
+let AGENT_KEY : String = "json_extract(a.value, '$.key')"
+
+fn agent_key_rows(row : String) -> String {
+  "json_each(CASE json_type(" + row + ".json, '$.agents') WHEN 'array' THEN " + row + ".json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+  "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'"
+}
+
 // schema.ts `chatAgentKeysOf`: the sessions among a record's agents.
 fn chat_agent_keys_of(row : String) -> String {
-  "SELECT json_extract(a.value, '$.key')\n" +
-  "        FROM json_each(CASE json_type(" + row + ".json, '$.agents') WHEN 'array' THEN " + row + ".json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
-  "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'"
+  "SELECT " + AGENT_KEY + "\n" +
+  "        FROM " + agent_key_rows(row)
 }
 
 // schema.ts `chatAgentsOf`.
 fn chat_agents_of(row : String) -> String {
   "INSERT INTO chat_agent (station, session, archived, id)\n" +
-  "        SELECT DISTINCT " + row + ".station, json_extract(a.value, '$.key'), " + row + ".archived, " + row + ".id\n" +
-  "        FROM json_each(CASE json_type(" + row + ".json, '$.agents') WHEN 'array' THEN " + row + ".json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
-  "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'\n" +
-  "          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = " + row + ".station AND session = json_extract(a.value, '$.key') AND archived = " + row + ".archived AND id = " + row + ".id);"
+  "        SELECT DISTINCT " + row + ".station, " + AGENT_KEY + ", " + row + ".archived, " + row + ".id\n" +
+  "        FROM " + agent_key_rows(row) + "\n" +
+  "          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = " + row + ".station AND session = " + AGENT_KEY + " AND archived = " + row + ".archived AND id = " + row + ".id);"
 }
 
 // schema.ts `chatTagsOf`.
@@ -138,21 +143,18 @@ fn chat_tags_put_from(row : String, from_ : String) -> String {
 // schema.ts `chatTagsDerived`.
 fn chat_tags_derived(row : String) -> String {
   let j = row + ".json"
-  let archived_at_expr = "(CASE WHEN json_type(" + j + ", '$.archived') IS NOT 'object' THEN NULL\n" +
-  "    WHEN coalesce(json_type(" + j + ", '$.archived.at'), 'null') = 'null' THEN (CASE WHEN json_type(" + j + ", '$.lastActiveAt') IN ('integer', 'real') THEN json_extract(" + j + ", '$.lastActiveAt') END)\n" +
-  "    WHEN json_type(" + j + ", '$.archived.at') IN ('integer', 'real') THEN json_extract(" + j + ", '$.archived.at') END)"
   "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, " + row + ".pinned_at, " + row + ".last_active, " + row + ".station, " + row + ".ord, " + row + ".id, " + row + ".archived, " + row + ".mine,\n" +
-  "          (json_type(" + j + ", '$.hidden') IS 'true'), (json_type(" + j + ", '$.opener.led') IS 'true'), coalesce(" + row + ".watched, 0),\n" +
-  "          " + row + ".thread, " + row + ".session, (CASE json_type(" + j + ", '$.project') WHEN 'text' THEN json_extract(" + j + ", '$.project') END), " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
-  "          " + archived_at_expr + ", (json_type(" + j + ", '$.archived') IS 'object')\n" +
+  "          " + chat_column_of("hidden", j) + ", " + chat_column_of("led", j) + ", coalesce(" + row + ".watched, 0),\n" +
+  "          " + row + ".thread, " + row + ".session, " + chat_column_of("project", j) + ", " + row + ".state, " + row + ".tone, coalesce(" + row + ".asks, 0), " + row + ".unread,\n" +
+  "          " + chat_column_of("archived_at", j) + ", " + chat_column_of("archived_mark", j) + "\n" +
   "        FROM " + tags_of(row) + "\n" +
   "        WHERE t.type = 'text' AND t.value <> '';"
 }
 
 // schema.ts `chatTagNames`: the tags a record names, each once.
 fn chat_tag_names(row : String) -> String {
-  "SELECT t.value FROM json_each(CASE json_type(" + row + ".json, '$.tags') WHEN 'array' THEN " + row + ".json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n" +
+  "SELECT t.value FROM " + tags_of(row) + "\n" +
   "          WHERE t.type = 'text' AND t.value <> ''"
 }
 

@@ -8,7 +8,7 @@ import "station_drivers"
 import "station_ops"
 
 // The runtimes a chat can be set to Fast on, MAR on some accounts alone (`account_runs_fast`).
-let FAST_RUNTIMES : ImmArray[String] = ["claude", "codex", "mar"]
+let FAST_RUNTIMES : ImmArray[String] = ["claude", "codex", "mar", "grok"]
 
 /// Whether a chat of `runtime` can be set to Fast on account `prof` (read for that runtime). MAR runs it only where it
 /// speaks to a Codex subscription (mar_setup.pion `mar_provider`): no other provider of its takes a service tier.

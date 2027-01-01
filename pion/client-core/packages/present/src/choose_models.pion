@@ -379,9 +379,9 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
 pub fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> Array[String] {
   let lists : Array[Array[String]] = []
   for i in 0..<accounts.length() {
-    let xs = ch_strings(cj_arr(accounts[i], "efforts"))
-    if xs.length() > 0 || ((runtime == "mar" || runtime == "pi") && cj_at(accounts[i], "efforts") is Arr(_)) {
-      lists.push(xs)
+    match cj_get(accounts[i], "efforts") {
+      Some(Arr(arr)) => lists.push(ch_strings(arr))
+      _ => ()
     }
   }
   reasoning_common(lists, runtime)

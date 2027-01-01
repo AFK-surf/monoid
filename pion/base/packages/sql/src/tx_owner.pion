@@ -219,10 +219,27 @@ fn sql_scan_stmt_at(sql : String, pos : Int, n : Int) -> (Int, Int, Int) {
   if trig == 3 { (-2, 0, n) } else { (start, stmt_end, i) }
 }
 
+/// Return the single valid non-empty statement span `(start, end)`, `(-1, -1)` if empty, or `(-2, -1)` on lexical error/multi-statement.
+fn sql_only_stmt_raw(sql : String) -> (Int, Int) {
+  let n = sql.length()
+  let mut pos = 0
+  let mut found = (-1, -1)
+  while pos < n {
+    let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+    if s == -2 { return (-2, -1) }
+    if s == -1 { break }
+    if e > s {
+      if found.0 >= 0 { return (-2, -1) }
+      found = (s, e)
+    }
+    pos = next
+  }
+  found
+}
 /// Return the single valid statement span `(start, end)`, or `(-1, -1)` on empty/error/multi-statement SQL.
 fn sql_only_stmt(sql : String) -> (Int, Int) {
-  let n = sql.length(); let (s, e, next) = sql_scan_stmt_at(sql, 0, n)
-  if s < 0 || (next < n && sql_scan_stmt_at(sql, next, n).0 != -1) { (-1, -1) } else { (s, e) }
+  let (s, e) = sql_only_stmt_raw(sql)
+  if s >= 0 { (s, e) } else { (-1, -1) }
 }
 /// Bitmask over valid statements: 1=first Begin/Savepoint, 2=any tx control, 4=any Commit/Release, 8=any owner change; -1=error, 0=empty.
 fn sql_multi_flags(sql : String) -> Int {
@@ -312,14 +329,44 @@ fn classify_stmt(sql : String) -> StmtKind {
   !sql.contains("'") && !sql.contains("\"") && !sql.contains("`") && !sql.contains("[") {
     return StmtKind::ReadOnly
   }
-  let (st0, en0, next0) = sql_scan_stmt_at(sql, 0, n)
-  if st0 == -2 { return StmtKind::MultiStmt }; if st0 == -1 { return StmtKind::ReadOnly }
-  if next0 < n && sql_scan_stmt_at(sql, next0, n).0 != -1 { return StmtKind::MultiStmt }
+  let (st0, en0) = sql_only_stmt_raw(sql)
+  if st0 == -2 { return StmtKind::MultiStmt }
+  if st0 == -1 { return StmtKind::ReadOnly }
   classify_span(sql, st0, en0)
+}
+
+fn classify_first_stmt(sql : String) -> (StmtKind, String) {
+  let n = sql.length()
+  let mut pos = 0
+  while pos < n {
+    let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+    if s == -2 { return (StmtKind::MultiStmt, sql) }
+    if s == -1 { return (StmtKind::ReadOnly, "") }
+    if e > s { return (classify_span(sql, s, e), sql.slice(s, e)) }
+    pos = next
+  }
+  (StmtKind::ReadOnly, "")
 }
 
 fn is_tx_control_kind(k : StmtKind) -> Bool {
   k is StmtKind::TxBegin || k is StmtKind::TxCommit || k is StmtKind::TxRollback || k is StmtKind::Savepoint || k is StmtKind::Release || k is StmtKind::RollbackTo
+}
+
+fn is_rollback_kind(k : StmtKind) -> Bool {
+  k is StmtKind::TxRollback || k is StmtKind::RollbackTo
+}
+
+fn rollback_did_not_run(msg : String) -> Bool {
+  msg.starts_with(shell::ASK_REFUSED) ||
+  msg.starts_with(shell::ASK_PREEMPTED) ||
+  msg.contains("no such savepoint") ||
+  msg.contains("cannot rollback - no transaction is active")
+}
+
+fn Sql::note_rollback(self : Sql) -> Unit {
+  self.generation += 1L
+  self.any_table_gen += 1L
+  self.occupied = None
 }
 
 fn multi_stmt_has_kind(sql : String, only_commit : Bool) -> Bool {
@@ -407,27 +454,45 @@ fn sql_is_plain_tx_end(sql : String) -> Bool {
   let tr = sql_match_kw(sql, tail, end, "transaction"); tr >= 0 && sql_skip_trivia(sql, tr, end) >= end
 }
 
+fn Sql::reconcile_bare_tx(self : Sql, ro_before : Int64) -> Unit {
+  if self.sp_depth() != 0 || self.closed { return }
+  match self.probe_tx_open() {
+    SqlResult::Ok(Some(false)) => { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle }
+    SqlResult::Ok(Some(true)) => ()
+    _ => {
+      let keep_taint = self.is_tx_tainted()
+      let keep_fatal = self.tx_fatal_gen == owner_gen(self.tx_owner)
+      self.enter_bare_tx(ro_before)
+      if keep_taint { self.taint_current_tx() }
+      if keep_fatal { self.tx_fatal_gen = owner_gen(self.tx_owner) }
+    }
+  }
+}
+
 /// Apply transaction ownership transition after a statement returned `Ok` from the driver.
-fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true) -> Unit {
-  if owner_is_managed(self.tx_owner) { return }
-  match classify_stmt(sql) {
+/// Pass `known_kind` when the caller has already classified `sql` to skip rescanning.
+fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, known_kind : Option[StmtKind] = None) -> Unit {
+  let managed = owner_is_managed(self.tx_owner)
+  let kind = match known_kind { Some(k) => k; None => classify_stmt(sql) }
+  if is_rollback_kind(kind) { self.note_rollback() }
+  if managed { return }
+  match kind {
     StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::RollbackTo | StmtKind::Write => ()
     StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
-    StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
-    StmtKind::Release =>
-    if (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed {
-      match self.probe_tx_open() {
-        SqlResult::Ok(Some(false)) => { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle }
-        SqlResult::Ok(Some(true)) => ()
-        _ => {
-          let keep_taint = self.is_tx_tainted()
-          self.enter_bare_tx(ro_before)
-          if keep_taint { self.taint_current_tx() }
-        }
+    StmtKind::TxCommit | StmtKind::TxRollback =>
+    if self.tx_owner is TxOwner::Bare(_) {
+      if sql_is_plain_tx_end(sql) {
+        self.tx_owner = TxOwner::Idle
+      } else {
+        self.reconcile_bare_tx(ro_before)
       }
     }
+    StmtKind::Release =>
+    if self.tx_owner is TxOwner::Bare(_) {
+      self.reconcile_bare_tx(ro_before)
+    }
     StmtKind::MultiStmt => {
-      let f = if allow_multi { sql_multi_flags(sql) } else { 0 }
+      let f = sql_multi_flags(sql)
       if f < 0 || (f & (if self.tx_owner is TxOwner::Idle { 2 } else { 8 })) != 0 {
         if !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
           let _ = self.next_tx_gen()

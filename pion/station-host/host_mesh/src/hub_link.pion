@@ -147,6 +147,11 @@ struct HubRuntime {
   mut sync_ways_dirty_now : Int64
   mut sync_ways_dirty_secs : Int64
   mut sync_marks_dirty : Bool
+  handover_sync_defer_ms : Int64
+  mut sync_defer_used : Bool
+  sync_queue : Array[String]
+  mut sync_inflight : Option[(String, String, Int64)]
+  mut sync_due_at : Int64
 }
 
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
@@ -154,6 +159,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
   sbx_workspace : String = "", sbx_sandbox : String = "", on_sleep : Option[() -> Bool] = None,
   clock_ms : Option[() -> Int64] = None, inbox_required : Bool = false,
   env_sleep_mode : String = "", env_cloud_station : Bool = false,
+  handover_sync_defer_ms : Int64 = 0L,
 ) -> HubRuntime {
   let cursor = station_mesh::HubCursor::empty()
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
@@ -170,6 +176,11 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     sync_carried_dirty: false, sync_carried_dirty_secs: 0L, sync_notify_memory: [],
     sync_ways_dirty: false, sync_ways_dirty_now: 0L, sync_ways_dirty_secs: 0L,
     sync_marks_dirty: false,
+    handover_sync_defer_ms,
+    sync_defer_used: false,
+    sync_queue: [],
+    sync_inflight: None,
+    sync_due_at: 0L,
   }
 }
 
@@ -547,6 +558,9 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : 
         h.records.put_retry.clear()
         h.memory_loaded.clear()
         h.memory_sync.clear()
+        h.sync_queue.clear()
+        h.sync_inflight = None
+        h.sync_due_at = 0L
         h.state.clear()
         h.dir_state.clear()
         h.memory_state.clear()
@@ -606,6 +620,9 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.announced = []
   h.memory_loaded.clear()
   h.memory_sync.clear()
+  h.sync_queue.clear()
+  h.sync_inflight = None
+  h.sync_due_at = 0L
   h.outbox = []
   h.out_at = 0
   h.out_bytes = 0
@@ -676,6 +693,9 @@ fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () 
     if h.reconfigure_by != 0L { return stat }
     self.hub_input(h.machine.tick(now), now, secs)
     t1 = clock_ms(); stat.record("machine_tick", t1 - t0); t0 = t1
+    if h.handle.is_some() && h.reconfigure_by == 0L {
+      self.hub_sync_pump(now)
+    }
     let generation = self.inbox.description_generation.load()
     if h.machine.welcomed && generation != h.description_generation {
       h.description_generation = generation
@@ -1067,7 +1087,7 @@ fn hub_refusal_words(error : String, token : String) -> String {
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.inbox.set_hub_connectors(self.hub.machine.connectors); self.inbox.hub_welcomed(); self.hub.welcomed_at = now; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
+    Welcome => { self.inbox.set_hub_connectors(self.hub.machine.connectors); self.inbox.hub_welcomed(); self.hub.welcomed_at = now; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs, now=now) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_frame(frame, now, secs)

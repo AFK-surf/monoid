@@ -286,7 +286,7 @@ fn cfg_allowed_efforts(rt : String) -> Array[String] {
   match rt {
     "claude" | "devin" | "pi" | "copilot" | "mar" => ["low", "medium", "high", "xhigh", "max"]
     "dsh" => ["low", "medium", "high", "max"]
-    "grok" => ["low", "medium", "high", "xhigh"]
+    "grok" => grok_levels()
     "agy" => ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     _ => []
   }

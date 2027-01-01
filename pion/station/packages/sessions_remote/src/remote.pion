@@ -75,6 +75,7 @@ pub struct RemoteTimerEntry {
 pub enum AgainKind {
   PushOut(String)
   CheckTask(String)
+  StopTask(String)
 }
 
 /// Pure-value bounded waiter waker stored in `RemoteState::bounded_wakers`
@@ -102,6 +103,9 @@ pub struct RemoteState {
   pub writes : Map[String, Int]
   pub used : Map[String, base_codec::Json]
   pub lanes : Map[String, LaneLock]
+  pub following : Map[String, String]
+  pub stopping : Map[String, Bool]
+  pub task_stops : Map[String, Int64]
   pub checking : Map[String, Bool]
   pub pushing : Map[String, Bool]
   pub syncs : Map[String, SyncRun]
@@ -155,6 +159,9 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
     writes: Map::new(),
     used: Map::new(),
     lanes: Map::new(),
+    following: Map::new(),
+    stopping: Map::new(),
+    task_stops: Map::new(),
     checking: Map::new(),
     pushing: Map::new(),
     syncs: Map::new(),
@@ -206,6 +213,9 @@ pub fn RemoteState::retire(self : RemoteState) -> Unit {
   self.writes.clear()
   self.used.clear()
   self.lanes.clear()
+  self.following.clear()
+  self.stopping.clear()
+  self.task_stops.clear()
   self.checking.clear()
   self.pushing.clear()
   self.syncs.clear()
@@ -1204,6 +1214,7 @@ fn RemoteCtx::run_again_step(self : RemoteCtx, token : Int64, tries : Int) -> Un
     match kind {
       AgainKind::PushOut(id) => self.push_out_once_k(id, on_result)
       AgainKind::CheckTask(path) => self.check_once_k(path, on_result)
+      AgainKind::StopTask(path) => self.stop_task_once_k(path, on_result)
     }
   })
 }
@@ -1212,6 +1223,7 @@ fn RemoteCtx::finish_again_kind(self : RemoteCtx, kind : AgainKind) -> Unit {
   match kind {
     AgainKind::PushOut(id) => self.push_out_ended(id)
     AgainKind::CheckTask(path) => self.check_ended(path)
+    AgainKind::StopTask(path) => { let _ = self.state.stopping.remove(path) }
   }
 }
 

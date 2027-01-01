@@ -1972,7 +1972,7 @@ async function releaseThroughApiOnce(name: string): Promise<{ bytes: Buffer; url
   }
 }
 
-async function download(part: string, target: Target, k: string): Promise<string | null> {
+async function download(part: string, target: Target, k: string, options?: { fallbackApiOnNotFound?: boolean }): Promise<string | null> {
   const name = asset(part, target, k);
   const inbox = process.env.STILLFAIL_NATIVE_INBOX;
   if (inbox && existsSync(join(inbox, name))) {
@@ -2039,10 +2039,13 @@ async function download(part: string, target: Target, k: string): Promise<string
       await pause(RETRY_MS * n);
     }
   }
-  // A 404 there is asked of the API too in CI's consumer jobs (STILLFAIL_NATIVE_INBOX, set by .github/actions/natives):
-  // the download endpoint's edge kept answering 404 for a part 47 s after the natives job had published it, while the
-  // API had it (check-station 44892476775); elsewhere a 404 spends no API request.
-  if (!bytes && (release.failed || (release.notFound && Boolean(process.env.STILLFAIL_NATIVE_INBOX)))) {
+  // A 404 from the download endpoint also falls back to the release API in CI consumer jobs (either when
+  // STILLFAIL_NATIVE_INBOX is set by .github/actions/natives, or when mode === "fetch" runs under CI, including
+  // cross-repo fetch-many callers without STILLFAIL_NATIVE_INBOX). Returning null is fatal in mode === "fetch" and
+  // never falls back to a local build, so asking the API bypasses GitHub's download-edge 404 negative cache
+  // (check-station 44892476775, monoid-enterprise e2e-side 53106448945). Local runs and any/prebuild probes without
+  // STILLFAIL_NATIVE_INBOX still spend no API request on a 404.
+  if (!bytes && (release.failed || (release.notFound && (Boolean(process.env.STILLFAIL_NATIVE_INBOX) || Boolean(options?.fallbackApiOnNotFound))))) {
     const fromApi = await releaseThroughApi(name);
     if (fromApi !== null) { bytes = fromApi.bytes; url = fromApi.url; }
   }
@@ -2107,7 +2110,7 @@ async function getKey(part: string, target: Target, k: string, mode: "any" | "fe
     // trim after it was reached (44253499545, 2026-11-18).
     if (budget) try { trimCache(budget); } catch (e) { log(`could not trim the cache: ${(e as Error).message}`); }
     if (mode !== "build" && policy !== "build" && policy !== "offline") {
-      const got = await download(part, target, k);
+      const got = await download(part, target, k, { fallbackApiOnNotFound: mode === "fetch" && Boolean(process.env.CI) });
       if (got) { noteUse(got); return got; }
     }
     // What is prebuilt (`msvc`, `apart`) CI builds only in the prebuild workflow, run by hand: anywhere else said, with how.

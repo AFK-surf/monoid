@@ -277,6 +277,9 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
   let unsent = fn() -> Unit { answer(rid,Ok(base_codec::json_stringify(station_restarts("station_task",args,false))),done) }
   if self.peer_calls.closing { unsent(); return }
   let call = self.peer_calls.begin(unsent)
+  if !explain && field(args,"action").trim() == "run" {
+    self.peer_calls.starting.set(call, (session, fn() { answer(rid,Err("Chat stopped before the task started."),done) }))
+  }
   let refused = fn(why : String) -> Unit { if self.peer_calls.end(call) { answer(rid,Err(why),done) } }
   self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
     match rows {

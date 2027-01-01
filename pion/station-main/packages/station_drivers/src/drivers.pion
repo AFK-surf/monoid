@@ -2015,9 +2015,13 @@ pub fn grok_machine_auth(get : (String) -> Option[String], home_dir : String, se
   nodepath::join(sep, [dir, "auth.json"])
 }
 
+pub fn grok_levels() -> Array[String] {
+  ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+}
+
 pub fn grok_effort(effort : Option[String]) -> Option[String] {
   match effort {
-    Some(e) => if station_common::str_array_contains(["low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
+    Some(e) => if grok_levels().contains(e) { Some(e) } else { None }
     None => None
   }
 }
@@ -2035,8 +2039,11 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("grok: mcp_url must be a local loopback address")
   }
-  let args : Array[String] = ["agent", "--always-approve", "--no-leader"]
+  let args : Array[String] = ["agent"]
+  if !opts.probe { args.push("--always-approve") }
+  args.push("--no-leader")
   let model = match opts.model {
+    _ if opts.probe => None
     Some(m) => Some(m)
     None => opts.profile.model
   }
@@ -2047,7 +2054,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     }
     None => ()
   }
-  match grok_effort(opts.effort) {
+  match grok_effort(if opts.probe { None } else { opts.effort }) {
     Some(e) => {
       args.push("--reasoning-effort")
       args.push(e)
@@ -2089,7 +2096,13 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
-    setup_json: None,
+    setup_json: if takes_fast(opts.profile) {
+      Some(match opts.speed {
+        Some("standard") => "false"
+        Some("fast") => "true"
+        _ => if opts.fast.unwrap_or(opts.profile.fast) { "true" } else { "false" }
+      })
+    } else { None },
     patch_yaml: None,
     opening_meta_json: Some(meta),
     rules_dir: None,

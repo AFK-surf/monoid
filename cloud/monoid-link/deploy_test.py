@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import stat
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -447,22 +448,166 @@ new_sqlite_classes = ["UserDO"]
     def test_dry_run_strips_cloudflare_token_from_wrangler_env(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            fake_wrangler = Path(tmp) / "fake-wrangler"
+            fake_wrangler.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_wrangler.chmod(0o755)
             seen_envs = []
+            seen_cmds = []
 
             def fake_run(cmd, cwd, env, text, capture_output):
+                seen_cmds.append(list(cmd))
                 seen_envs.append(dict(env))
                 return mock.Mock(returncode=0, stdout="--dry-run: exiting now.\n", stderr="")
 
             with mock.patch.dict(
                 os.environ,
-                {"CLOUDFLARE_API_TOKEN": "should-not-leak", "CLOUDFLARE_ACCOUNT_ID": "0" * 32},
+                {
+                    "CLOUDFLARE_API_TOKEN": "should-not-leak",
+                    "CLOUDFLARE_ACCOUNT_ID": "0" * 32,
+                    "STREAM_API_TOKEN": "should-not-leak-stream",
+                },
                 clear=False,
-            ), mock.patch.object(deploy.subprocess, "run", side_effect=fake_run):
+            ), mock.patch.object(deploy, "WRANGLER_BIN", fake_wrangler), \
+                    mock.patch.object(deploy.subprocess, "run", side_effect=fake_run):
                 deploy.main(["--bundle-dir", str(bundle), "--dry-run"])
 
             self.assertEqual(len(seen_envs), 1)
+            self.assertEqual(seen_cmds[0][1:2], ["deploy"])
             self.assertNotIn("CLOUDFLARE_API_TOKEN", seen_envs[0])
             self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", seen_envs[0])
+            self.assertNotIn("STREAM_API_TOKEN", seen_envs[0])
+
+    def test_stream_vars_allowlist_and_secret_rejection(self):
+        template = deploy.parse_jsonc_strict(deploy.DEFAULT_TEMPLATE)
+        deploy.assert_exact_template_config(template)
+        deploy.assert_no_collision_with_monoid_cloud(template, deploy.CLOUD_DIR)
+        self.assertEqual(template["vars"]["STREAM_ORIGIN"], "https://monoid.stream")
+        self.assertEqual(template["vars"]["STREAM_TENANT_ID"], "0e90b93b-2cdf-4685-a758-8ef8abdd5fff")
+        self.assertEqual(deploy.EXPECTED_VARS["STREAM_ORIGIN"], "https://monoid.stream")
+        self.assertEqual(deploy.EXPECTED_VARS["STREAM_TENANT_ID"], "0e90b93b-2cdf-4685-a758-8ef8abdd5fff")
+        self.assertNotIn("STREAM_API_TOKEN", template["vars"])
+        self.assertNotIn("STREAM_API_TOKEN", deploy.EXPECTED_VARS)
+
+        with_secret_var = copy.deepcopy(template)
+        with_secret_var["vars"]["STREAM_API_TOKEN"] = "nope"
+        with self.assertRaises(SystemExit):
+            deploy.assert_exact_template_config(with_secret_var)
+
+        missing_stream_origin = copy.deepcopy(template)
+        del missing_stream_origin["vars"]["STREAM_ORIGIN"]
+        with self.assertRaises(SystemExit):
+            deploy.assert_exact_template_config(missing_stream_origin)
+
+        wrong_tenant = copy.deepcopy(template)
+        wrong_tenant["vars"]["STREAM_TENANT_ID"] = "00000000-0000-0000-0000-000000000000"
+        with self.assertRaises(SystemExit):
+            deploy.assert_exact_template_config(wrong_tenant)
+
+    def test_deploy_requires_stream_api_token_when_stream_origin_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            for bad_token in ("", "   "):
+                stderr = io.StringIO()
+                with self.subTest(bad_token=bad_token), \
+                        mock.patch.dict(
+                            os.environ,
+                            {"CLOUDFLARE_API_TOKEN": "cf-test-token", "STREAM_API_TOKEN": bad_token},
+                            clear=False,
+                        ), \
+                        mock.patch.object(deploy, "check_app_monoid_build") as check_app, \
+                        mock.patch.object(deploy, "run_wrangler") as run_wrangler, \
+                        mock.patch("sys.stderr", stderr):
+                    with self.assertRaises(SystemExit):
+                        deploy.main(["--bundle-dir", str(bundle)])
+                self.assertIn("STREAM_API_TOKEN is required when STREAM_ORIGIN is configured", stderr.getvalue())
+                check_app.assert_not_called()
+                run_wrangler.assert_not_called()
+
+    def test_deploy_syncs_stream_secret_bulk_before_deploy_with_0600_cleanup(self):
+        secret_value = "stream-super-secret-value-12345"
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = make_bundle(Path(tmp), with_cli_asset=False)
+            calls = []
+            observed = {}
+
+            def fake_run(cmd, cwd, env, text, capture_output):
+                args = cmd[1:]
+                calls.append(args)
+                self.assertNotIn("STREAM_API_TOKEN", env)
+                self.assertEqual(env["CLOUDFLARE_API_TOKEN"], "cf-test-token")
+                self.assertEqual(env["CLOUDFLARE_ACCOUNT_ID"], "a" * 32)
+                if args[:2] == ["secret", "bulk"]:
+                    sec_path = Path(args[2])
+                    observed["secrets_path"] = sec_path
+                    observed["cwd"] = Path(cwd)
+                    observed["mode"] = stat.S_IMODE(os.stat(sec_path).st_mode)
+                    observed["payload"] = json.loads(sec_path.read_text(encoding="utf-8"))
+                    return mock.Mock(returncode=0, stdout=f"uploaded {secret_value}\n", stderr="")
+                if args[:1] == ["deploy"]:
+                    observed["exists_during_deploy"] = observed["secrets_path"].exists()
+                    return mock.Mock(returncode=0, stdout="Deployed monoid-link-server\n", stderr="")
+                raise AssertionError(f"unexpected wrangler call: {args}")
+
+            fake_wrangler = Path(tmp) / "fake-wrangler"
+            fake_wrangler.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_wrangler.chmod(0o755)
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with mock.patch.dict(
+                os.environ,
+                {"CLOUDFLARE_API_TOKEN": "cf-test-token", "STREAM_API_TOKEN": secret_value},
+                clear=False,
+            ), \
+                    mock.patch.object(deploy, "WRANGLER_BIN", fake_wrangler), \
+                    mock.patch.object(deploy, "check_app_monoid_build", return_value="0" * 64), \
+                    mock.patch.object(deploy, "cf_account_id", return_value="a" * 32), \
+                    mock.patch.object(deploy, "check_link_monoid_build"), \
+                    mock.patch.object(deploy.subprocess, "run", side_effect=fake_run), \
+                    redirect_stdout(stdout), \
+                    mock.patch("sys.stderr", stderr):
+                rc = deploy.main(["--bundle-dir", str(bundle)])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][:2], ["secret", "bulk"])
+            self.assertEqual(calls[0][3], "--config")
+            self.assertEqual(calls[1][:2], ["deploy", "--config"])
+            self.assertEqual(observed["secrets_path"].parent, observed["cwd"])
+            self.assertEqual(observed["mode"], 0o600)
+            self.assertEqual(observed["payload"], {"STREAM_API_TOKEN": secret_value})
+            self.assertFalse(observed["exists_during_deploy"])
+            self.assertFalse(observed["secrets_path"].exists())
+            self.assertNotIn(secret_value, stdout.getvalue())
+            self.assertNotIn(secret_value, stderr.getvalue())
+
+            # Failure during `secret bulk` also unlinks the file and redacts token echoes.
+            failed_observed = {}
+
+            def fake_run_fail(cmd, cwd, env, text, capture_output):
+                sec_path = Path(cmd[3])
+                failed_observed["secrets_path"] = sec_path
+                return mock.Mock(returncode=1, stdout="", stderr=f"bad secret {secret_value}\n")
+
+            stdout_fail = io.StringIO()
+            stderr_fail = io.StringIO()
+            with mock.patch.dict(
+                os.environ,
+                {"CLOUDFLARE_API_TOKEN": "cf-test-token", "STREAM_API_TOKEN": secret_value},
+                clear=False,
+            ), \
+                    mock.patch.object(deploy, "WRANGLER_BIN", fake_wrangler), \
+                    mock.patch.object(deploy, "check_app_monoid_build", return_value="0" * 64), \
+                    mock.patch.object(deploy, "cf_account_id", return_value="a" * 32), \
+                    mock.patch.object(deploy.subprocess, "run", side_effect=fake_run_fail), \
+                    redirect_stdout(stdout_fail), \
+                    mock.patch("sys.stderr", stderr_fail):
+                with self.assertRaises(SystemExit):
+                    deploy.main(["--bundle-dir", str(bundle)])
+
+            self.assertFalse(failed_observed["secrets_path"].exists())
+            self.assertNotIn(secret_value, stdout_fail.getvalue())
+            self.assertNotIn(secret_value, stderr_fail.getvalue())
+            self.assertIn("[REDACTED]", stderr_fail.getvalue())
 
     def test_propagation_retry_window_and_already_deployed_message(self):
         self.assertEqual(deploy.PROPAGATION_MAX_ATTEMPTS, 30)

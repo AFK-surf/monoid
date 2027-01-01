@@ -270,6 +270,7 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.told = None
   self.chat_made = None
   self.link.start = None
+  self.failover.turn_ends.stop_tasks = fn(_key) { () }
 }
 
 // Makes the write `name` (turn_store.pion) at the engine's clock and tells what it changed. `written`: what follows it
@@ -423,7 +424,7 @@ fn finish_runner_launch(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner
       Some(bin) if bin != "" => {
         let turn_cancel = turn_cancels(dl.spec.runtime)
         let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
-        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar || dl.spec.runtime is Grok { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)

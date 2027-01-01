@@ -65,6 +65,7 @@ struct AcpRun {
   // The chat's model and thinking level ("": the runtime's own), the station's instructions.
   asked : String
   effort : String
+  fast : String
   mut instructions : String
   // The `_meta` of initialize, session/new and session/load (Grok Build's rules, Antigravity CLI's systemPrompt), and what the opening carries besides
   // (Devin's folder of the station's rules).
@@ -115,7 +116,7 @@ struct AcpRun {
   data : String
 }
 
-fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> AcpRun {
+fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput, grok_fast~ : Option[String] = None) -> AcpRun {
   let runtime = station_drivers::runtime_kind_to_str(spec.runtime)
   let caps = station_drivers::driver_capabilities(spec.runtime)
   let meta = if caps.opening_meta && (spec.runtime is Grok || spec.runtime is Agy) {
@@ -167,7 +168,7 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
   let init_model = if spec.runtime is Devin && input.model != "" { station_sessions::devin_fusion_base(input.model) } else { input.model }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_auth:agy_auth,agy_retry_experiments:false,agy_version:"",agy_lazy_mcp:false,agy_fold_tools:true,agy_force_fold:false,agy_eager_fallback:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,fast:if spec.runtime is Grok { grok_fast.unwrap_or(spec.setup_json.unwrap_or("")) } else { "" },instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_auth:agy_auth,agy_retry_experiments:false,agy_version:"",agy_lazy_mcp:false,agy_fold_tools:true,agy_force_fold:false,agy_eager_fallback:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -397,12 +398,10 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json, caps : ba
     }
     "grok" => {
       let models = prop(res,"models")
-      if field(models,"currentModelId") != "" { self.model = field(models,"currentModelId") }
-      match prop(models,"availableModels") {
-        Arr(xs) => { for m in xs { match prop(prop(m,"_meta"),"totalContextTokens") { Num(n,_) if field(m,"modelId") != "" => self.windows.set(field(m,"modelId"),n.to_int()); _ => () } } }
-        _ => ()
-      }
-      Ok([])
+      if field(models,"currentModelId") != "" { self.model = grok_base_model(field(models,"currentModelId")) }
+      grok_windows_of(models, self.windows)
+      self.absorb(prop(res, "configOptions"))
+      grok_tune(self, sid)
     }
     _ => Ok([])
   }
@@ -599,6 +598,9 @@ fn AcpRun::absorb(self : AcpRun, options : base_codec::Json) -> Unit {
   match options {
     Arr(_) => {
       self.options = options
+      if self.runtime == "grok" {
+        match grok_option(options, "model") { Some(o) => self.model = grok_base_model(field(o, "currentValue")); None => () }
+      }
       if self.runtime == "acp" {
         let current = match station_drivers::kiro_option(options,"model") { Some(opt) => field(opt,"currentValue"); None => "" }
         if current != "" { self.model = current }
@@ -611,6 +613,11 @@ fn AcpRun::absorb(self : AcpRun, options : base_codec::Json) -> Unit {
 // What an answered ask leads to (kiro.ts `set`): Kiro's options its answer says taken; its model set, the effort the
 // model now offers; its effort levels said, the effort set where the model has it and it is not in use.
 fn AcpRun::followed(self : AcpRun, ask : AcpAsk, res : base_codec::Json, sid : String) -> Array[AcpAsk] {
+  if self.runtime == "grok" {
+    self.absorb(prop(res, "configOptions"))
+    if ask.optional || field(ask.params, "configId") == "fast" { return [] }
+    return grok_next_option(self, sid, ask.sets_model)
+  }
   if self.runtime == "acp" {
     if ask.method == "session/set_model" { self.model = field(ask.params,"modelId") }
     self.absorb(prop(res,"configOptions"))
@@ -665,7 +672,7 @@ fn AcpRun::prompt_text(self : AcpRun, text : String) -> String {
 // turn's spend survives a crash.
 fn AcpRun::updated(self : AcpRun, kept : KeptTranscript, params : base_codec::Json, sid : String, prompt : String) -> Unit {
   let update = prop(params,"update")
-  if field(update,"sessionUpdate") == "config_option_update" && (self.runtime == "kiro" || self.runtime == "fx" || self.runtime == "vibe" || self.runtime == "acp") {
+  if field(update,"sessionUpdate") == "config_option_update" && (self.runtime == "grok" || self.runtime == "kiro" || self.runtime == "fx" || self.runtime == "vibe" || self.runtime == "acp") {
     match prop(params,"sessionId") { Str(from) if sid != "" && from != sid => (); _ => self.absorb(prop(update,"configOptions")) }
     return
   }
@@ -699,7 +706,7 @@ fn AcpRun::answered(self : AcpRun, kept : KeptTranscript, prompt : String, answe
     "vibe" => match station_drivers::vibe_turn_usage(answer) { Some(u) => kept.usage_of(prompt,u,self.model,self.context[0],self.context[1]); None => () }
     "grok" => {
       let model = match prop(prop(prop(answer,"result"),"_meta"),"modelId") { Str(m) => m; _ => self.model }
-      let line = match grok_usage_line(answer,host_shim::wall_ms(),self.windows.get(model)) { Some(l) => l; None => return }
+      let line = match grok_usage_line(answer,host_shim::wall_ms(),self.windows.get(grok_base_model(model))) { Some(l) => l; None => return }
       match grok_session_dir(self.home,sid) {
         Some(at) => {
           let dir = station_sys::realpath(at).unwrap_or(at)

@@ -14,12 +14,14 @@ struct PeerToolCalls {
   mut closing : Bool
   // Each call's answer for a stop, by its number.
   open : Map[Int64, () -> Unit]
+  // Runs that still wait for placement or preparation. They have no outgoing task record yet.
+  starting : Map[Int64, (String, () -> Unit)]
   // Cancelled as the doors close, for a pool's job such a call goes on in (station_list's task-only stations): this
   // map is the actor's alone.
   cut : host_runtime::CancelToken
 }
 
-fn PeerToolCalls::new() -> PeerToolCalls { PeerToolCalls::{ next: 0L, closing: false, open: Map::new(), cut: host_runtime::CancelToken::new() } }
+fn PeerToolCalls::new() -> PeerToolCalls { PeerToolCalls::{ next: 0L, closing: false, open: Map::new(), starting: Map::new(), cut: host_runtime::CancelToken::new() } }
 
 // A call begun, answered by `stopped` where a stop comes first.
 fn PeerToolCalls::begin(self : PeerToolCalls, stopped : () -> Unit) -> Int64 {
@@ -34,11 +36,23 @@ fn PeerToolCalls::waits(self : PeerToolCalls, n : Int64) -> Bool { self.open.con
 fn PeerToolCalls::end(self : PeerToolCalls, n : Int64) -> Bool {
   if !self.open.contains(n) { return false }
   let _ = self.open.remove(n)
+  let _ = self.starting.remove(n)
   true
+}
+
+fn Remoting::stop_chat_tasks(self : Remoting, engine : SessionEngine, session : String) -> Unit {
+  let calls = self.peer_calls
+  for n in calls.starting.keys() {
+    if let Some((key, cancel)) = calls.starting.get(n) {
+      if key == session && calls.end(n) { cancel() }
+    }
+  }
+  engine.app.remote_ctx().stop_tasks(session)
 }
 
 fn PeerToolCalls::close(self : PeerToolCalls) -> Unit {
   self.closing = true
+  self.starting.clear()
   host_runtime::cancel(self.cut)
   for n in self.open.keys() {
     let stopped = self.open.get(n)
@@ -169,12 +183,16 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
   let calls = self.peer_calls
   let other = asks_other_station(args, field(self.cloud_state(), "station"))
   if other && calls.closing { done(Ok(station_restarts(name, args, false))); return }
-  let n = if other { calls.begin(fn() -> Unit { done(Ok(station_restarts(name, args, true))) }) } else { 0L }
-  let end = fn(r : Result[base_codec::Json,String]) -> Unit { if !other || calls.end(n) { done(r) } }
+  // A local run can also wait for prepare. Stop must prevent its second step.
   let run = name == "station_task" && field(args, "action").trim() == "run"
+  let tracked = other || run
+  let n = if tracked { calls.begin(fn() -> Unit { done(Ok(station_restarts(name, args, true))) }) } else { 0L }
+  let end = fn(r : Result[base_codec::Json,String]) -> Unit { if !tracked || calls.end(n) { done(r) } }
   if !run { let _ = h.remote.tool(name, session, args, end); return }
+  calls.starting.set(n, (session, fn() { done(Err("Chat stopped before the task started.")) }))
   station_tools::run_station_task(args, fn(step : base_codec::Json, next : (Result[base_codec::Json,String]) -> Unit) -> Unit {
-    if other && !calls.waits(n) { return }
+    if !calls.waits(n) { return }
+    if field(step, "action") == "start" { let _ = calls.starting.remove(n) }
     match stepped { Some(told) => told(field(step, "action")); None => () }
     match self.hosts { Some(now) => { let _ = now.remote.tool(name, session, step, next) }; None => next(Err("station stopping")) }
   }, end)

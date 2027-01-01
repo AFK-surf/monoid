@@ -659,7 +659,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
   let crows = match store::list_all_changing(self.db) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) =>
-    match store::list_changing_for_station(self.db, self.station) {
+    match store::changing_for_chat_row(self.db, self.station) {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(_) => []
     }

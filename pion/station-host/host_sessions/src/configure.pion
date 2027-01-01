@@ -138,7 +138,7 @@ fn profile_runtime_fits_speed(raw_p : base_codec::Json, runtime : String, speed 
 }
 
 // Preferred non-ACP runtime for `model` when `runtime` was omitted:
-// - Filters candidate runtimes by per-profile `speed` compatibility (`ultrafast` -> `codex`, `standard` -> `claude`/`codex`/`mar`, `fast` -> `claude`/`codex` plus MAR on Codex subscriptions).
+// - Filters candidate runtimes by per-profile speed compatibility, including Codex-only Ultrafast.
 // - Honors a matching profile's explicit `runtimeOrder`.
 // - If no matching profile has explicit `runtimeOrder`, preserves `fallback_rt` whenever it can serve `(model, speed)`.
 // - Otherwise picks the sole matching profile's first compatible runtime instead of reporting ambiguity.
@@ -425,7 +425,7 @@ fn drop_model_ultrafast(change : base_codec::Json, moved : Bool, old_model : Str
 fn validate_runtime_speed(runtime : String, speed : String) -> Result[Unit,sql_db::SqlError] {
   let sp = speed.trim()
   if sp == "ultrafast" && runtime != "codex" { return Err(reject("ultrafast speed is only supported on codex")) }
-  if sp != "" && !base_codec::string_in(FAST_RUNTIMES,runtime) { return Err(reject("speed is only supported on claude, codex and mar")) }
+  if sp != "" && !base_codec::string_in(FAST_RUNTIMES,runtime) { return Err(reject("speed is only supported on claude, codex, mar and grok")) }
   Ok(())
 }
 

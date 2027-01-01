@@ -70,3 +70,9 @@ test "until every runtime was read once, only the logins found are said: none is
   read("grok", false, true)
   mr_expect(said() == "claude,codex,grok,cursor", "not all said once read: " + said())
 }
+
+test "grok machine login prefers the Build session email and falls back to legacy entries" {
+  let prefix = "{\"legacy\":{\"email\":\"old@example.com\"},\"cursor::session\":{\"email\":\""
+  mr_expect(grok_login_in(prefix + " lin@example.com \"}}") == (true, Some("lin@example.com")), "Build login")
+  mr_expect(grok_login_in(prefix + " \"}}") == (true, Some("old@example.com")), "legacy login")
+}

@@ -470,3 +470,20 @@ test "present reflects Kiro poolExpiries, stepped credits, kept rows, and suppre
   let kw_trial = kept_window_at(row_trial, cj_arr(row_trial, "windows")[0], PresentClock::{ now: 1900L, offset_min: 0, lang: "en", origin: "" })
   cpt_must(cj_string(kw_trial, "refills") is None && cj_string(kw_trial, "refillShort") is None, "kept_window_refills omits refills/refillShort on one-shot trial")
 }
+
+test "Grok choices retain Fast and explicit Standard separately" {
+  let fast = cpj("{\"runtime\":\"grok\",\"model\":\"g5\",\"speed\":\"fast\"}")
+  let standard = cpj("{\"runtime\":\"grok\",\"model\":\"g5\",\"speed\":\"standard\"}")
+  cpt_must(combo_fast(fast) == Some(true) && combo_fast(standard) == Some(false), "Grok speeds")
+  cpt_must(cj_arr_of(record_combo([fast], standard, 2L)).length() == 2, "separate choices")
+}
+
+test "Grok account subsets keep explicit empty effort lists and ignore missing lists" {
+  let plain = cpj("{\"efforts\":[]}")
+  let limited = cpj("{\"efforts\":[\"minimal\",\"high\"]}")
+  let unknown = cpj("{}")
+  cpt_must(subset_efforts([plain, plain], "grok").length() == 0, "no reasoning on either account")
+  cpt_must(subset_efforts([limited, plain], "grok").length() == 0, "no common level")
+  cpt_must(subset_efforts([unknown, limited], "grok") == ["minimal", "high"], "missing list does not restrict")
+  cpt_must(subset_efforts([unknown, unknown], "grok") == reasoning_fallback("grok"), "legacy fallback")
+}

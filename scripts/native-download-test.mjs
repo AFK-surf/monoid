@@ -35,7 +35,11 @@ const digest = `sha256:${createHash("sha256").update(tgz).digest("hex")}`;
 //   paged: the download always 504; /releases/tags/paged truncates assets[] (omitting NAME), while /releases/42/assets paginates 2 pages
 //   prune: /releases/tags/prune returns id=99 with empty assets[]; /releases/99/assets paginates 2 pages and prune deletes older assets
 //   absent: the download 404
-const CASES = { flaky: 1, api: 2, absent: 3, paged: 4, apitimeout: 5 };
+//   cinotfound: the download 404, CI=true without STILLFAIL_NATIVE_INBOX, falls back to the release API with token
+//   cinotfoundnoauth: same as cinotfound without GH_TOKEN/GITHUB_TOKEN
+//   cibadtoken: same as cinotfound, API rejects token with 401/403 and succeeds on unauthenticated retry
+const CASES = { flaky: 1, api: 2, absent: 3, paged: 4, apitimeout: 5, cinotfound: 6, cinotfoundnoauth: 7, cibadtoken: 8 };
+const CASE_NAMES = new Map(Object.entries(CASES).map(([k, v]) => [v, k]));
 const served = []; // [case, what, n, extra]
 const deletedIds = [];
 const counts = new Map();
@@ -60,7 +64,8 @@ const server = http.createServer((req, res) => {
     const c = m[1], n = count(`${c} download`);
     served.push([c, "download", n]);
     if (c === "flaky" && n >= 3) { res.writeHead(200, { "content-type": "application/gzip" }).end(tgz); return; }
-    res.writeHead(c === "absent" ? 404 : 504).end("gateway");
+    const notFound = c === "absent" || c === "cinotfound" || c === "cinotfoundnoauth" || c === "cibadtoken";
+    res.writeHead(notFound ? 404 : 504).end(notFound ? "not found" : "gateway");
     return;
   }
   if ((m = u.pathname.match(/^\/api\/repos\/o\/r\/releases\/tags\/([a-z]+)$/))) {
@@ -77,6 +82,15 @@ const server = http.createServer((req, res) => {
     if (c === "apitimeout") {
       res.writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ assets: [{ name: NAME, id: CASES.apitimeout, digest }] }));
+      return;
+    }
+    if (c === "cibadtoken" && auth) {
+      res.writeHead(401).end("unauthorized");
+      return;
+    }
+    if (c === "cinotfound" || c === "cinotfoundnoauth" || c === "cibadtoken") {
+      res.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ assets: [{ name: NAME, id: CASES[c], digest }] }));
       return;
     }
     if (c !== "api") { res.writeHead(404).end(); return; }
@@ -123,9 +137,13 @@ const server = http.createServer((req, res) => {
       return;
     }
     const id = Number(m[1]);
-    const label = id === CASES.paged ? "paged" : id === CASES.apitimeout ? "apitimeout" : "api";
+    const label = CASE_NAMES.get(id) ?? "api";
     const attempt = count(`${label} asset`);
     served.push([label, "asset", attempt, auth]);
+    if (id === CASES.cibadtoken && auth) {
+      res.writeHead(403).end("forbidden");
+      return;
+    }
     if (id === CASES.apitimeout && attempt === 1) {
       // Hold open past STILLFAIL_NATIVE_STALLED_MS so releaseThroughApiOnce hits TimeoutError and must retry.
       setTimeout(() => { if (!res.writableEnded) res.destroy(); }, 250).unref();
@@ -136,7 +154,7 @@ const server = http.createServer((req, res) => {
   }
   if ((m = u.pathname.match(/^\/signed\/(\d+)$/))) {
     const id = Number(m[1]);
-    const label = id === CASES.paged ? "paged" : id === CASES.apitimeout ? "apitimeout" : "api";
+    const label = CASE_NAMES.get(id) ?? "api";
     served.push([label, "signed", count("signed"), auth]);
     res.writeHead(200, { "content-type": "application/octet-stream" }).end(tgz);
     return;
@@ -164,7 +182,7 @@ const runNative = (release, args, extraEnv = {}) => new Promise((done) => {
   child.stderr.on("data", (b) => { err += b; });
   child.on("close", (status) => done({ status, out: out.trim(), err, cache }));
 });
-const fetchKey = (release) => runNative(release, ["file-key", PART, TARGET, KEY]);
+const fetchKey = (release, extraEnv = {}) => runNative(release, ["file-key", PART, TARGET, KEY], extraEnv);
 
 let fails = 0;
 const check = (c, ok, what, got) => {
@@ -199,6 +217,30 @@ const started = Date.now();
   check("absent", got.status !== 0 && /is not prebuilt/.test(got.err), `ended ${got.status}, not saying it is not prebuilt`, got);
   check("absent", of("absent", "download").length === 1, `the 404 asked ${of("absent", "download").length} times, not once`, got);
   check("absent", of("absent", "release").length === 0, "the API asked after a 404", got);
+}
+{
+  const got = await fetchKey("cinotfound", { CI: "true" });
+  check("cinotfound", unpacked(got), "not taken whole from the API after download 404 in CI fetch mode", got);
+  check("cinotfound", of("cinotfound", "download").length === 1, `the 404 asked ${of("cinotfound", "download").length} times, not once`, got);
+  check("cinotfound", of("cinotfound", "release").length === 1, `the API release asked ${of("cinotfound", "release").length} times, not 1`, got);
+  check("cinotfound", of("cinotfound", "asset").every((s) => s[3] === "Bearer t0ken"), "the API asked without the token", got);
+  check("cinotfound", of("cinotfound", "signed").length === 1 && of("cinotfound", "signed").every((s) => s[3] === ""), "the token sent on to the signed URL", got);
+}
+{
+  const got = await fetchKey("cinotfoundnoauth", { CI: "true", GH_TOKEN: undefined, GITHUB_TOKEN: undefined });
+  check("cinotfoundnoauth", unpacked(got), "not taken whole from the API without a token after download 404 in CI fetch mode", got);
+  check("cinotfoundnoauth", of("cinotfoundnoauth", "download").length === 1, `the 404 asked ${of("cinotfoundnoauth", "download").length} times, not once`, got);
+  check("cinotfoundnoauth", of("cinotfoundnoauth", "release").length === 1 && of("cinotfoundnoauth", "release")[0][3] === "", "unexpected release auth without token", got);
+  check("cinotfoundnoauth", of("cinotfoundnoauth", "asset").length === 1 && of("cinotfoundnoauth", "asset")[0][3] === "", "unexpected asset auth without token", got);
+  check("cinotfoundnoauth", of("cinotfoundnoauth", "signed").length === 1 && of("cinotfoundnoauth", "signed")[0][3] === "", "unexpected signed auth without token", got);
+}
+{
+  const got = await fetchKey("cibadtoken", { CI: "true" });
+  check("cibadtoken", unpacked(got), "not taken whole from the API after 401/403 retry in CI fetch mode", got);
+  check("cibadtoken", of("cibadtoken", "download").length === 1, `the 404 asked ${of("cibadtoken", "download").length} times, not once`, got);
+  check("cibadtoken", of("cibadtoken", "release").map((s) => s[3]).join(",") === "Bearer t0ken,", `unexpected release auth sequence: ${JSON.stringify(of("cibadtoken", "release"))}`, got);
+  check("cibadtoken", of("cibadtoken", "asset").map((s) => s[3]).join(",") === "Bearer t0ken,", `unexpected asset auth sequence: ${JSON.stringify(of("cibadtoken", "asset"))}`, got);
+  check("cibadtoken", of("cibadtoken", "signed").length === 1 && of("cibadtoken", "signed").every((s) => s[3] === ""), "the token sent on to the signed URL", got);
 }
 {
   const got = await fetchKey("paged");
@@ -289,4 +331,4 @@ process.exit(1);
 server.close();
 rmSync(t, { recursive: true, force: true });
 if (fails) process.exit(1);
-console.log(`native-download-test: 9 cases (${Date.now() - started} ms)`);
+console.log(`native-download-test: 12 cases (${Date.now() - started} ms)`);
