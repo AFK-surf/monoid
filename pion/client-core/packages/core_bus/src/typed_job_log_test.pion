@@ -46,7 +46,7 @@ test "jobLog view_text and view_read roundtrip, accept omitted defaults, and rou
   }
   // Native bus roundtrip preserves physical identity and releases cleanly.
   let gen = enable(typed=true)
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::JobLog(v)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::JobLog(v)), conn: Some(1L), auth_gen: None, vault_gen: None, page_seq: 0L })
   let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
   match take(gen, seq) {
     Some(f) => match f.kind {

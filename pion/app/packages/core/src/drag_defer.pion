@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "signals"
@@ -153,13 +154,21 @@ enum DragLater {
   Dropped
   // not one that may wait: taken as it comes
   Fallback
+  // core-stamped pagination/retry frame: bypass deferral while dragging/gliding
+  Bypass(core_bus::CoreBusFrame)
+}
+
+enum DragDeferOutcome {
+  Deferred
+  Proceed
+  Bypass(core_bus::CoreBusFrame)
 }
 
 ///|
 /// Message `text` for subscription `id` (`whole`: a whole value, else what changed) kept to be taken as the drag
 /// stops, where it may wait: the subscription voidable, on a connection whose handshake is done, the message fresh for
 /// it by its tail (Client::text_wire_check; one stale let be, one that does not read taken as it comes).
-fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -> DragLater {
+fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String, allow_bypass : Bool = false) -> DragLater {
   guard self.conn_id > 0L && !self.awaiting_auth_sync && self.voidable(id) else { return .Fallback }
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) else { return .Fallback }
   // (a frame of the core's bus taken off it now and kept itself: its marker is read once; one gone is nothing)
@@ -175,6 +184,10 @@ fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -
     }
     .Corrupt => return .Fallback
     .Fresh => ()
+  }
+  if allow_bypass && frame is Some(f) && f.page_seq > s.page_seq {
+    if whole { self.discard_drag_later(s) }
+    return .Bypass(f)
   }
   let l = match s.drag_later {
     Some(l) => l
@@ -450,51 +463,56 @@ fn drag_foreground() -> Bool {
 ///|
 /// Whether message `text` (`bytes` beside it) waits for the drag to stop (taken, as far as its caller goes); else it
 /// is taken as it comes, after what waits that it must come after.
-fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
+fn drag_defer_try(text : String, bytes : Option[Bytes]) -> DragDeferOutcome {
   if drag_flushing.v {
-    return false
+    return .Proceed
   }
   let disabled = drag_flush_scheduler.v is Option::None || tracer.v is Some(_) || receive_hook.v is Some(_)
   if disabled || !drag_foreground() {
     wire_defer_until.v = -1.0
     flush_drag_deferred_as(if disabled { DragFlushKind::NoSched } else { DragFlushKind::Bg })
-    return false
+    return .Proceed
   }
   client.reset_drag_age_if_empty()
   let now = decode_now_ms()
   if drag_cap_hit(now) {
     flush_drag_deferred_as(.Cap)
-    return false
+    return .Proceed
   }
+  let allow_bypass = drag_moving(now) || drag_gliding()
   // A new message between slices must not drain unrelated subscriptions.
-  if !(drag_moving(now) || drag_quiet(now) || drag_gliding()) {
+  if !(allow_bypass || drag_quiet(now)) {
     if client.has_drag_deferred() {
       drag_barrier(text)
       if client.has_drag_deferred() && !drag_flush_scheduled.v {
         schedule_drag_flush_in(0)
       }
     }
-    return false
+    return .Proceed
   }
   if bytes is Option::None {
     match head_of(text) {
       Some((id, whole)) =>
-      match client.drag_later_at(id, whole, text) {
+      match client.drag_later_at(id, whole, text, allow_bypass) {
         .Deferred => {
           if drag_defer_since.v < 0.0 {
             drag_defer_since.v = now
           }
           schedule_drag_flush(now)
-          return true
+          return .Deferred
         }
-        .Dropped => return true
+        .Dropped => return .Deferred
+        .Bypass(f) => {
+          if !whole { flush_sub_drag_deferred_as(id, .BarrierSub) }
+          return .Bypass(f)
+        }
         .Fallback => ()
       }
       Option::None => ()
     }
   }
   drag_barrier(text)
-  false
+  .Proceed
 }
 
 ///|

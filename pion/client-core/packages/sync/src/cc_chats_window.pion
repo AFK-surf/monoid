@@ -69,6 +69,9 @@ struct ChatsWindows {
   mut focus_open_seq : Int64
   /// Workspaces whose winning window open choice currently differs from `prefs.openChat`.
   window_open_shown : Map[String, Option[(String, String)]]
+  page_seq : Map[String, Int64]
+  mut page_seq_next : Int64
+  mut emitting_page_seq : Int64
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
@@ -80,6 +83,9 @@ fn ChatsWindows::new() -> ChatsWindows {
     folder_docs: Map::new(), folder_docs_now: store::DbKeyedCache::new(["moved"], max_entries=FOLDER_DOCS_KEPT), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], filed_whole: false, top_named: None,
     focus_open_seq: 0L,
     window_open_shown: Map::new(),
+    page_seq: Map::new(),
+    page_seq_next: 0L,
+    emitting_page_seq: 0L,
   }
 }
 
@@ -93,6 +99,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.turns.clear()
   self.focus_open_seq = 0L
   self.window_open_shown.clear()
+  self.page_seq.clear()
   self.filed_whole = false
   self.forget_made()
 }
@@ -119,6 +126,7 @@ fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
   self.bases.remove(key)
   self.made.remove(key)
   self.turns.remove(key)
+  self.page_seq.remove(key)
 }
 
 fn cw_true(t : protocol::Topic, k : String) -> Bool {
@@ -152,6 +160,11 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
   ]))
 }
 
+pub fn ClientCore::topic_page_seq(self : ClientCore, topic : protocol::Topic) -> Int64 {
+  if topic.name == "chats" { self.chats_windows.page_seq.get(chats_window_key(topic)).unwrap_or(0L) } else { 0L }
+}
+pub fn ClientCore::emitting_page_seq(self : ClientCore) -> Int64 { self.chats_windows.emitting_page_seq }
+
 /// How many of chat list `list`'s rows go out (`chatsWindow`): as it was told, `WINDOW_UNTOLD` where it was not.
 pub fn ClientCore::chats_window_for(self : ClientCore, list : protocol::Topic) -> Int {
   match self.chats_windows.rows.get(chats_window_key(list)) {
@@ -181,6 +194,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
     None => rows
   }
   let mut grew = was != Some(now)
+  let mut group_grew = false
   match group {
     Some((g, n)) => {
       let limits = match self.chats_windows.groups.get(key) {
@@ -194,7 +208,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
         for k in limits.keys() { next.set(k, limits.get(k).unwrap_or(0)) }
         next.set(g, n)
         self.chats_windows.groups.set(key, next)
-        grew = true
+        grew = true; group_grew = true
       }
     }
     None => ()
@@ -204,6 +218,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   }
   self.chats_windows.last_group = None
   self.chats_windows.rows.set(key, now)
+  if was.is_some() || (self.chats_window_held(key) && (now > WINDOW_UNTOLD || group_grew)) { self.chats_windows.page_seq_next += 1L; self.chats_windows.page_seq.set(key, self.chats_windows.page_seq_next) }
   match was {
     None => {
       self.chats_windows.bases.remove(key)

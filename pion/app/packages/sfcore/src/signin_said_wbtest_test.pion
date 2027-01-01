@@ -292,6 +292,7 @@ test "native bus TypedView::Accounts drives frame, take_account, web_sign_in_nee
       conn: Some(1L),
       auth_gen: Some(1),
       vault_gen: None,
+      page_seq: 0L,
     })
     if !core::receive_said(mark, Option::None) { panic("typed accounts mark not accepted") }
     frame(accounts)
