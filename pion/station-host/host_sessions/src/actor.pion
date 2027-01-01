@@ -1270,9 +1270,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         }
         if sched_ms >= 0L && (wait_ms < 0L || sched_ms < wait_ms) { wait_ms = sched_ms }
-        remoting.pump_left_job_notices(checks_now)
-        remoting.pump_remote_wake_done(checks_now)
-        if let Some(lj_at) = left_job_next_due_ms(db) {
+        if let Some(lj_at) = remoting.tick_left_jobs(checks_now, mono) {
           let lj_left = if lj_at > checks_now { lj_at - checks_now } else { 500L }
           if wait_ms < 0L || lj_left < wait_ms { wait_ms = lj_left }
         }
