@@ -18,78 +18,67 @@ fn w36c_say(line : String) -> Unit {
   let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
 }
 
-fn w36c_field_sig(obj : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(obj, key) {
-    None => "M"
-    Some(base_codec::Json::Null) => "N"
-    Some(base_codec::Json::Bool(b)) => if b { "B:1" } else { "B:0" }
-    Some(base_codec::Json::Num(n, raw)) => "D:" + base_codec::json_num_repr(n, raw)
-    Some(base_codec::Json::Str(s)) => "S:" + s.length().to_string() + ":" + s
-    Some(other) => "J:" + base_codec::json_stringify(other)
+fn w36c_canon_json(j : base_codec::Json, skip_top_syncing : Bool, is_root : Bool) -> String {
+  match j {
+    base_codec::Json::Null => "N"
+    base_codec::Json::Bool(b) => if b { "B:1" } else { "B:0" }
+    base_codec::Json::Num(n, raw) => "D:" + base_codec::json_num_repr(n, raw)
+    base_codec::Json::Str(s) => "S:" + s.length().to_string() + ":" + s
+    base_codec::Json::Arr(xs) => {
+      let parts : Array[String] = []
+      for x in xs {
+        parts.push(w36c_canon_json(x, false, false))
+      }
+      "A:[" + parts.join(",") + "]"
+    }
+    base_codec::Json::Obj(fs) => {
+      let parts : Array[String] = []
+      for pair in fs {
+        if skip_top_syncing && is_root && pair.0 == "syncing" { continue }
+        parts.push("K:" + pair.0.length().to_string() + ":" + pair.0 + "=" + w36c_canon_json(pair.1, false, false))
+      }
+      parts.sort()
+      "O:{" + parts.join(",") + "}"
+    }
   }
-}
-
-fn w36c_item_line(prefix : String, item : base_codec::Json) -> String {
-  let fields = ["station", "id", "session", "thread", "pinned", "title", "unread", "archived", "hidden", "pinFolder", "project"]
-  let parts : Array[String] = []
-  for f in fields {
-    parts.push(f + "=" + w36c_field_sig(item, f))
-  }
-  prefix + ":" + parts.join("|")
-}
-
-fn w36c_group_sig(g : base_codec::Json) -> String {
-  let gfields = ["key", "kind", "title", "label", "count", "chatCount", "unreadCount", "alertCount", "askingCount", "runningCount", "collapsed", "empty", "more"]
-  let parts : Array[String] = []
-  for f in gfields {
-    parts.push(f + "=" + w36c_field_sig(g, f))
-  }
-  parts.join("|")
 }
 
 fn w36c_list_digest(v : base_codec::Json) -> String {
-  let out : Array[String] = []
-  let top_fields = ["more", "trouble", "members", "leading", "syncing", "interrupted"]
-  let top_parts : Array[String] = []
-  for f in top_fields {
-    top_parts.push(f + "=" + w36c_field_sig(v, f))
-  }
-  out.push("TOP:" + top_parts.join("|"))
-  for day in get_arr(v, "days") {
-    let dsig = "d:" + w36c_field_sig(day, "daysAgo") + "/" + w36c_field_sig(day, "label")
-    out.push(dsig)
-    for item in get_arr(day, "items") {
-      out.push(w36c_item_line(dsig, item))
-    }
-  }
-  for g in get_arr(v, "groups") {
-    let gsig = "g:" + w36c_group_sig(g)
-    out.push(gsig)
-    for item in get_arr(g, "items") {
-      out.push(w36c_item_line(gsig, item))
-    }
-  }
-  out.join("\n")
+  w36c_canon_json(v, false, true)
 }
 
 fn w36c_focus_digest(v : base_codec::Json) -> String {
-  // Compare full digest including `more`, `groups`, counts, collapsed, empty, and all item fields;
-  // omit transient `syncing` status because the fresh cold core is not `start()`ed.
-  let lines = w36c_list_digest(v).split("\n")
-  let out : Array[String] = []
-  for l in lines {
-    if l.starts_with("TOP:") {
-      let parts = l.split("|")
-      let kept : Array[String] = []
-      for p in parts {
-        if !p.starts_with("syncing=") { kept.push(p) }
+  // Recursively compare the full JSON tree; omit only top-level transient `syncing` status
+  // because fresh cold comparison cores are not `start()`ed.
+  w36c_canon_json(v, true, true)
+}
+
+fn w36c_find_group(v : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  for g in get_arr(v, "groups") {
+    if opt_str(g, "key") == key { return Some(g) }
+  }
+  None
+}
+
+fn w36c_group_has_id(g : base_codec::Json, id : String) -> Bool {
+  for item in get_arr(g, "items") {
+    if opt_str(item, "id") == id { return true }
+  }
+  false
+}
+
+fn w36c_any_item_title(v : base_codec::Json, id : String) -> Option[String] {
+  match opt_chat_item(v, id) {
+    Some(item) => Some(opt_str(item, "title"))
+    None => {
+      for g in get_arr(v, "groups") {
+        for item in get_arr(g, "items") {
+          if opt_str(item, "id") == id { return Some(opt_str(item, "title")) }
+        }
       }
-      out.push(kept.join("|"))
-    } else {
-      out.push(l)
+      None
     }
   }
-  out.join("\n")
 }
 
 fn w36c_cold_with(core : sync::ClientCore, cold : sync::ClientCore, sub_json : String) -> base_codec::Json {
@@ -228,7 +217,10 @@ fn w36c_focus_call(
   let _ = core.db.with_read_trace(fn(_ : String) -> Unit { sql_n[0] += 1 }, fn() -> Unit {
     // Mutate real focus place FIRST (just as `core_runtime` and `w2_153_focus_group_test.pion:189` do),
     // then bind & resolve target thread(s) and evaluate `keep_focus_group` (`take_visible`).
-    let _ = wire.call(core, call_id, "client.focus", params)
+    match wire.call(core, call_id, "client.focus", params) {
+      Some(frame) => opt_must(base_codec::json_get(frame, "error").is_none(), label + " client.focus returned error: " + base_codec::json_stringify(frame))
+      None => panic(label + " client.focus returned None")
+    }
     let source = match arc_src[0] {
       Some(v) => { has_src[0] = true; Some(v) }
       None => None
@@ -240,7 +232,11 @@ fn w36c_focus_call(
     }
     core.begin_focus_bindings(targets)
     for t in targets {
-      let _ = core.focus_target_thread(t)
+      let got_th = core.focus_target_thread(t)
+      match t.1 {
+        Some(want_th) => opt_must(got_th == Some(want_th), label + " focus_target_thread mismatch for " + t.0 + "/" + t.2.unwrap_or(""))
+        None => opt_must(got_th.is_some(), label + " focus_target_thread returned None for " + t.0 + "/" + t.2.unwrap_or(""))
+      }
     }
     let can_keep = match source {
       Some(v) => core.keep_focus_group(topic, v, core.own_topic_host())
@@ -251,7 +247,8 @@ fn w36c_focus_call(
     if !can_keep {
       match core.answer_chats_topic(sub_id.to_int64(), topic, core.own_topic_host(), for_sub=true) {
         Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => arc_src[0] = Some(v)
-        _ => ()
+        Some(_) => panic(label + " fallback answer_chats_topic returned non-View event")
+        None => panic(label + " fallback answer_chats_topic returned None")
       }
     }
   })
@@ -395,18 +392,25 @@ fn w36c_run_scale(path : String, st_ids : Array[String], tag : String) -> (Int, 
   }
   // Detach router sub 2 so `handle_wire("client.focus")` does not synchronously push & replace
   // `last_group` before `keep_focus_group` runs (matching `core_runtime`'s deferred drain order).
-  // Initialize the cold comparison core BEFORE `arc_src` so `set_viewer(..., sub="u-lin")` does not
-  // bump `account_doc` between consecutive focus switches.
+  // Initialize 3 independent cold comparison cores BEFORE `arc_src` so `set_viewer(..., sub="u-lin")`
+  // does not bump `account_doc` between consecutive focus switches, and each focus call compares
+  // against a fresh un-warmed `rows_memo`.
   let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
-  let cold_cmp = sync::ClientCore::new("ws", "ws/s0", core.rt, core.db, noop_transport(), fn() -> Unit {})
-  cold_cmp.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let mk_cold = fn() -> sync::ClientCore {
+    let c = sync::ClientCore::new("ws", "ws/s0", core.rt, core.db, noop_transport(), fn() -> Unit {})
+    c.set_viewer("lin@example.com", sub="u-lin", role="owner")
+    c
+  }
+  let cold1 = mk_cold()
+  let cold2 = mk_cold()
+  let cold3 = mk_cold()
   let arc_src : Array[Option[core_bus::TypedChatsView]] = [match core.answer_chats_topic(2L, arc_topic, core.own_topic_host(), for_sub=true) {
     Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => Some(v)
     _ => None
   }]
-  let (kp1_sql, kp1_st, _, _, _, kp1_kept) = w36c_focus_call(ps, core, cold_cmp, wire, 2, arc_topic, arc_sub, 100, st_a[0], plain_a[0], Some(th_a[0]), None, arc_src, "focus_keep_plain1_" + tag)
-  let (kp2_sql, kp2_st, _, _, _, kp2_kept) = w36c_focus_call(ps, core, cold_cmp, wire, 2, arc_topic, arc_sub, 101, st_b[0], plain_b[0], Some(th_b[0]), if kp1_kept { Some((st_a[0], plain_a[0], Some(th_a[0]))) } else { None }, arc_src, "focus_keep_plain2_" + tag)
-  let (kov_sql, kov_st, _, _, _, kov_kept) = w36c_focus_call(ps, core, cold_cmp, wire, 2, arc_topic, arc_sub, 102, "ws/s0", "c-0-2", Some(1002), if kp2_kept { Some((st_b[0], plain_b[0], Some(th_b[0]))) } else { None }, arc_src, "focus_keep_overlaid_" + tag)
+  let (kp1_sql, kp1_st, _, _, _, kp1_kept) = w36c_focus_call(ps, core, cold1, wire, 2, arc_topic, arc_sub, 100, st_a[0], plain_a[0], Some(th_a[0]), None, arc_src, "focus_keep_plain1_" + tag)
+  let (kp2_sql, kp2_st, _, _, _, kp2_kept) = w36c_focus_call(ps, core, cold2, wire, 2, arc_topic, arc_sub, 101, st_b[0], plain_b[0], Some(th_b[0]), if kp1_kept { Some((st_a[0], plain_a[0], Some(th_a[0]))) } else { None }, arc_src, "focus_keep_plain2_" + tag)
+  let (kov_sql, kov_st, _, _, _, kov_kept) = w36c_focus_call(ps, core, cold3, wire, 2, arc_topic, arc_sub, 102, "ws/s0", "c-0-2", Some(1002), if kp2_kept { Some((st_b[0], plain_b[0], Some(th_b[0]))) } else { None }, arc_src, "focus_keep_overlaid_" + tag)
   opt_must(kp1_kept && kp2_kept, tag + " focus_keep_plain1/plain2 must hit keep_focus_group (take_visible), got " + kp1_kept.to_string() + "/" + kp2_kept.to_string())
   opt_must(!kov_kept, tag + " focus_keep_overlaid must reject overlaid target c-0-2")
   opt_must(kp1_sql <= 8 && kp2_sql <= 4 && kov_sql <= 12, tag + " focus_keep deterministic sql budget exceeded: " + kp1_sql.to_string() + "/" + kp2_sql.to_string() + "/" + kov_sql.to_string())
@@ -428,27 +432,41 @@ fn w36c_run_scale(path : String, st_ids : Array[String], tag : String) -> (Int, 
   opt_must(fdc1_ops == 0L && fdc2_ops == 0L && fdct_ops == 0L, tag + " focus_ref_dormant_chg must perform 0 read ops")
   opt_must(fdc1_st <= 100L && fdc2_st <= 115L && fdct_st <= 100L, tag + " focus_ref_dormant_chg steps ratchet")
 
-  cold_cmp.stop()
+  cold1.stop()
+  cold2.stop()
+  cold3.stop()
   core.stop()
   ps.close()
   (fps_sql, fps_st, fpo_sql, fpo_st, fov_sql, fov_st, fdc1_sql, fdc1_st, fdc2_sql, fdc2_st, kp1_sql, kp1_st, kp2_sql, kp2_st, kov_sql, kov_st)
 }
 
 test "w36c_digest_negative_controls" {
-  let base = opt_parse("{\"more\":5,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"title\":\"T\"}]}]}", "base")
+  let base = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "base")
   let base_d = w36c_list_digest(base)
-  let diff_thread = opt_parse("{\"more\":5,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1003,\"title\":\"T\"}]}]}", "diff_thread")
-  let miss_thread = opt_parse("{\"more\":5,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"title\":\"T\"}]}]}", "miss_thread")
-  let diff_count = opt_parse("{\"more\":5,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":3,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"title\":\"T\"}]}]}", "diff_count")
-  let diff_collapsed = opt_parse("{\"more\":5,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"collapsed\":true,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"title\":\"T\"}]}]}", "diff_collapsed")
-  let diff_empty = opt_parse("{\"more\":5,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"title\":\"T\"}]},{\"key\":\"beta\",\"kind\":\"folder\",\"chatCount\":0,\"collapsed\":false,\"empty\":true,\"items\":[]}]}", "diff_empty")
-  let diff_more = opt_parse("{\"more\":6,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"title\":\"T\"}]}]}", "diff_more")
+  let diff_thread = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1003,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_thread")
+  let miss_thread = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"originThread\":7777,\"title\":\"T\"}]}]}", "miss_thread")
+  let diff_count = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":3,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_count")
+  let diff_collapsed = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":true,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_collapsed")
+  let diff_empty = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]},{\"key\":\"beta\",\"kind\":\"folder\",\"chatCount\":0,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":true,\"items\":[]}]}", "diff_empty")
+  let diff_more = opt_parse("{\"more\":6,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_more")
+  let diff_origin_th = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7778,\"title\":\"T\"}]}]}", "diff_origin_th")
+  let diff_latest = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":2,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_latest")
+  let diff_folders = opt_parse("{\"more\":5,\"folders\":false,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_folders")
+  let grp_missing = opt_parse("{\"more\":5,\"folders\":true,\"days\":[]}", "grp_missing")
+  let grp_null = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":null}", "grp_null")
+  let grp_empty = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[]}", "grp_empty")
   opt_must(w36c_list_digest(diff_thread) != base_d, "digest must distinguish thread 1002 vs 1003")
   opt_must(w36c_list_digest(miss_thread) != base_d, "digest must distinguish thread 1002 vs missing")
   opt_must(w36c_list_digest(diff_count) != base_d, "digest must distinguish group chatCount")
   opt_must(w36c_list_digest(diff_collapsed) != base_d, "digest must distinguish group collapsed")
   opt_must(w36c_list_digest(diff_empty) != base_d, "digest must distinguish empty group")
   opt_must(w36c_list_digest(diff_more) != base_d, "digest must distinguish top-level more")
+  opt_must(w36c_list_digest(diff_origin_th) != base_d, "digest must distinguish originThread 7777 vs 7778")
+  opt_must(w36c_list_digest(diff_latest) != base_d, "digest must distinguish group latestActiveAt 1 vs 2")
+  opt_must(w36c_list_digest(diff_folders) != base_d, "digest must distinguish top-level folders true vs false")
+  opt_must(w36c_list_digest(grp_missing) != w36c_list_digest(grp_empty), "digest must distinguish groups missing vs []")
+  opt_must(w36c_list_digest(grp_missing) != w36c_list_digest(grp_null), "digest must distinguish groups missing vs null")
+  opt_must(w36c_list_digest(grp_null) != w36c_list_digest(grp_empty), "digest must distinguish groups null vs []")
 }
 
 test "w36c_changing_reuse_real_wal_300_and_900" {
@@ -474,7 +492,7 @@ test "w36c_focus_changing_guards_and_take_visible" {
   core.attach_station_transport("ws/s0", noop_transport(), workspace="ws")
   core.attach_station_transport("ws/s1", noop_transport(), workspace="ws")
   let now = 1_790_000_000_000L
-  let mk_chat = fn(id : String, sess : String, th : Option[Int], folder : String, at : Int64, origin_th : Option[Int], running : Bool) -> base_codec::Json {
+  let mk_chat = fn(id : String, sess : String, th : Option[Int], folder : String, project : Option[String], at : Int64, origin_th : Option[Int], running : Bool) -> base_codec::Json {
     let fs : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
       ("session", base_codec::json_str(sess)),
@@ -485,6 +503,7 @@ test "w36c_focus_changing_guards_and_take_visible" {
       ("unread", base_codec::json_bool(false)),
       ("lastActiveAt", base_codec::json_int64(at)),
     ]
+    match project { Some(pr) => fs.push(("project", base_codec::json_str(pr))); None => () }
     if running {
       fs.push(("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-" + id)), ("process", base_codec::json_str("running"))])])))
     }
@@ -494,17 +513,17 @@ test "w36c_focus_changing_guards_and_take_visible" {
   }
   if let Some(ev) = core.station_events("ws/s0") {
     let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([
-      mk_chat("a0", "a0", Some(10), "alpha", now - 1000L, None, true),
-      mk_chat("a1", "a1", Some(11), "alpha", now - 2000L, None, true),
-      mk_chat("real-alias", "sess-alias", Some(12), "alpha", now - 3000L, None, true),
-      mk_chat("orig-chat", "orig-chat", None, "alpha", now - 4000L, Some(7777), true),
-      mk_chat("hide-chat", "hide-chat", Some(13), "alpha", now - 5000L, None, true),
-      mk_chat("c-stopped", "c-stopped", Some(14), "gamma", now - 6000L, None, false),
+      mk_chat("a0", "a0", Some(10), "alpha", None, now - 1000L, None, true),
+      mk_chat("a1", "a1", Some(11), "alpha", None, now - 2000L, None, true),
+      mk_chat("real-alias", "sess-alias", Some(12), "alpha", None, now - 3000L, None, true),
+      mk_chat("orig-chat", "orig-chat", None, "alpha", None, now - 4000L, Some(7777), true),
+      mk_chat("hide-chat", "hide-chat", Some(13), "alpha", None, now - 5000L, None, true),
+      mk_chat("c-stopped", "c-stopped", Some(14), "gamma", Some("gamma"), now - 6000L, None, false),
     ]))]))
   }
   if let Some(ev) = core.station_events("ws/s1") {
     let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([
-      mk_chat("b0", "b0", Some(20), "beta", now - 1500L, None, true),
+      mk_chat("b0", "b0", Some(20), "beta", None, now - 1500L, None, true),
     ]))]))
   }
   let _ = store::ensure_chat_indexes_later(core.db, fn(_ : String) -> Bool { true })
@@ -555,8 +574,8 @@ test "w36c_focus_changing_guards_and_take_visible" {
   opt_must(!focus_keep(v3, "ws/s0", "a0", Some(10), 13), "take_visible must fail closed when restore row exists")
   let _ = core.db.run("DELETE FROM changing")
 
-  // 4) Direct `open_holds` checks via `views::project_chats` on grouped list with COLLAPSED folder `gamma`,
-  //    comparing every returned view strictly against a cold projection at the exact same focus!
+  // 4) Direct `open_holds` checks via `views::project_chats` on grouped list with COLLAPSED `project:gamma`,
+  //    comparing every returned view with `core_bus::typed_chats_same` against a cold projection!
   let marks = views::ViewerMarks::new("lin@example.com")
   let memo = views::RowsMemo::new()
   let briefs = [
@@ -564,8 +583,8 @@ test "w36c_focus_changing_guards_and_take_visible" {
     views::StationBrief::{ address: "ws/s1", id: "s1", name: "S1", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
   let gf = views::ChatFilter::{ unread: false, project: None, unclassified: false, tag: None, group_by_project: true }
-  let collapsed_gamma = "{\"d\":false,\"x\":[\"folder:gamma\"]}"
-  let proj_open = fn(open_st : String, open_key : String) -> (Int, Bool, Int) {
+  let collapsed_gamma = "{\"d\":false,\"x\":[\"project:gamma\"]}"
+  let proj_open = fn(open_st : String, open_key : String) -> (Int, Bool, Int, core_bus::TypedChatsView) {
     let pg = views::group_paging_of(collapsed_gamma, Some((open_st, open_key)), Map::new())
     let cold_pg = views::group_paging_of(collapsed_gamma, Some((open_st, open_key)), Map::new())
     let sql_n = [0]
@@ -589,9 +608,9 @@ test "w36c_focus_changing_guards_and_take_visible" {
       sql::SqlResult::Err(e) => panic(e.to_string())
     }
     let got_v = got_opt.unwrap_or(cold_v)
-    opt_must(w36c_list_digest(w36c_view_to_json(got_v)) == w36c_list_digest(w36c_view_to_json(cold_v)), "proj_open digest mismatch vs cold at " + open_st + "/" + open_key)
+    opt_must(core_bus::typed_chats_same(got_v, cold_v), "proj_open typed_chats_same mismatch vs cold at " + open_st + "/" + open_key)
     let rebuilt = (memo.rows_reused - reused_before) > 0 || (memo.rows_made - made_before) > 0
-    (sql_n[0], rebuilt, open_row_n[0])
+    (sql_n[0], rebuilt, open_row_n[0], got_v)
   }
 
   // 4a) `id != session` alias: changing targets `id = real-alias`, focus passes `session = sess-alias` -> MUST rebuild
@@ -601,64 +620,82 @@ test "w36c_focus_changing_guards_and_take_visible" {
     ("title", base_codec::json_str("Alias Renamed")),
   ])))
   let _ = proj_open("ws/s0", "a0")
-  let (alias_sql, alias_reb, _) = proj_open("ws/s0", "sess-alias")
+  let (alias_sql, alias_reb, _, _) = proj_open("ws/s0", "sess-alias")
   opt_must(alias_reb && alias_sql >= 1, "open_holds must reject id!=session alias hit in changing")
   let _ = core.db.run("DELETE FROM changing")
 
-  // 4b) `origin.thread` match with `raw.thread == None` and focus `open_thread == None` -> MUST rebuild
+  // 4b) `origin.thread` match with `raw.thread == None` and focus `open_thread == None` -> MUST rebuild and show "Origin Renamed"
   w36c_insert_changing(core.db, "ws/s0", 21, base_codec::json_stringify(base_codec::json_obj([
     ("kind", base_codec::json_str("rename")),
     ("thread", base_codec::json_int(7777)),
     ("title", base_codec::json_str("Origin Renamed")),
   ])))
   let _ = proj_open("ws/s0", "a0")
-  let (orig_sql, orig_reb, _) = proj_open("ws/s0", "orig-chat")
+  let (orig_sql, orig_reb, _, orig_v) = proj_open("ws/s0", "orig-chat")
   opt_must(orig_reb && orig_sql >= 1, "open_holds must reject origin.thread hit when open_thread is None")
+  opt_must(w36c_any_item_title(w36c_view_to_json(orig_v), "orig-chat") == Some("Origin Renamed"), "4b origin.thread view must contain title 'Origin Renamed'")
   let _ = core.db.run("DELETE FROM changing")
 
   // 4c) `chat.hide` overlay on focus target -> MUST rebuild
   w36c_insert_changing(core.db, "ws/s0", 22, w36c_build_hide_json("hide-chat", "hide-chat", 13, true))
   let _ = proj_open("ws/s0", "a0")
-  let (hide_sql, hide_reb, _) = proj_open("ws/s0", "hide-chat")
+  let (hide_sql, hide_reb, _, _) = proj_open("ws/s0", "hide-chat")
   opt_must(hide_reb && hide_sql >= 1, "open_holds must reject chat.hide overlaid target")
   let _ = core.db.run("DELETE FROM changing")
 
-  // 4d) Old injected row in collapsed folder `gamma` exiting when switching focus to plain row `a0` -> MUST rebuild
+  // 4d) Old injected row in collapsed `project:gamma` exiting when switching focus to plain row `a0` -> MUST rebuild
   w36c_insert_changing(core.db, "ws/s1", 23, w36c_build_rename_json("b0", "b0", 20, "B0 Dormant"))
-  let _ = proj_open("ws/s0", "c-stopped")
-  let (exit_sql, exit_reb, _) = proj_open("ws/s0", "a0")
-  opt_must(exit_reb && exit_sql >= 1, "open_holds must rebuild when old injected row exits collapsed folder")
+  let (_, _, _, in_v) = proj_open("ws/s0", "c-stopped")
+  let in_j = w36c_view_to_json(in_v)
+  let gamma_in = match w36c_find_group(in_j, "project:gamma") {
+    Some(g) => g
+    None => panic("4d expected collapsed project:gamma group when focusing c-stopped")
+  }
+  opt_must(opt_bool(gamma_in, "collapsed") is Some(true), "4d project:gamma must be collapsed when focusing c-stopped")
+  opt_must(w36c_group_has_id(gamma_in, "c-stopped"), "4d collapsed project:gamma must include c-stopped while focused")
+  let (exit_sql, exit_reb, _, out_v) = proj_open("ws/s0", "a0")
+  opt_must(exit_reb && exit_sql >= 1, "open_holds must rebuild when old injected row exits collapsed project:gamma")
+  let out_j = w36c_view_to_json(out_v)
+  let gamma_out = match w36c_find_group(out_j, "project:gamma") {
+    Some(g) => g
+    None => panic("4d expected collapsed project:gamma group after switching focus to a0")
+  }
+  opt_must(opt_bool(gamma_out, "collapsed") is Some(true), "4d project:gamma must stay collapsed after switching focus to a0")
+  opt_must(!w36c_group_has_id(gamma_out, "c-stopped"), "4d collapsed project:gamma must drop c-stopped after switching focus to a0")
 
   // 4e) `restore` row on dormant station -> MUST rebuild
   w36c_insert_changing(core.db, "ws/s1", 24, w36c_build_restore_json("b-rest", "b-rest", 99, "Restored"))
   let _ = proj_open("ws/s0", "a0")
-  let (rest_sql, rest_reb, _) = proj_open("ws/s0", "a1")
+  let (rest_sql, rest_reb, _, _) = proj_open("ws/s0", "a1")
   opt_must(rest_reb && rest_sql >= 1, "open_holds must reject when restore row exists")
   let _ = core.db.run("DELETE FROM changing")
 
   // 4f) Non-restore `changing` row on dormant station -> `open_holds` + `body_again` MUST reuse (0 rebuild SQL, <=1 indexed open_row lookup)
   w36c_insert_changing(core.db, "ws/s1", 25, w36c_build_rename_json("b0", "b0", 20, "B0 Dormant"))
   let _ = proj_open("ws/s0", "a0")
-  let (ok_sql, ok_reb, ok_open_n) = proj_open("ws/s0", "a1")
+  let (ok_sql, ok_reb, ok_open_n, _) = proj_open("ws/s0", "a1")
   opt_must(!ok_reb && ok_sql <= 1 && ok_open_n == ok_sql, "open_holds must reuse plain switch with dormant-station non-restore changing (sql=" + ok_sql.to_string() + ", rebuilt=" + ok_reb.to_string() + ", open_row=" + ok_open_n.to_string() + ")")
 
-  // 4g) Same-station unrelated rename + cross-station focus switch `a1` -> `b0` (not overlaid) -> WAIT: b0 IS overlaid so MUST rebuild; `a1` -> `a0` (plain) MUST reuse!
-  let (cross_ov_sql, cross_ov_reb, _) = proj_open("ws/s1", "b0")
+  // 4g) Cross-station overlaid target `b0` MUST rebuild; same-station `ws/s0` unrelated rename + plain switch MUST reuse
+  let (cross_ov_sql, cross_ov_reb, _, _) = proj_open("ws/s1", "b0")
   opt_must(cross_ov_reb && cross_ov_sql >= 1, "open_holds must reject cross-station overlaid target b0")
+  w36c_insert_changing(core.db, "ws/s0", 27, w36c_build_rename_json("hide-chat", "hide-chat", 13, "Hide Renamed"))
   let _ = proj_open("ws/s0", "a0")
-  let (same_plain_sql, same_plain_reb, same_plain_open_n) = proj_open("ws/s0", "a1")
-  opt_must(!same_plain_reb && same_plain_sql <= 1 && same_plain_open_n == same_plain_sql, "open_holds must reuse same-station plain switch")
+  let (same_plain_sql, same_plain_reb, same_plain_open_n, same_plain_v) = proj_open("ws/s0", "a1")
+  opt_must(!same_plain_reb && same_plain_sql <= 1 && same_plain_open_n == same_plain_sql, "open_holds must reuse same-station plain switch alongside unrelated ws/s0 rename")
+  opt_must(w36c_any_item_title(w36c_view_to_json(same_plain_v), "hide-chat") == Some("Hide Renamed"), "4g same-station plain switch must preserve unrelated rename overlay")
+  let _ = core.db.run("DELETE FROM changing WHERE station = 'ws/s0' AND id = 27")
 
   // 4h) Target archive / unarchive enter & exit on `a1` -> MUST rebuild and reflect exact cold parity
   w36c_insert_changing(core.db, "ws/s0", 26, w36c_build_archive_json("a1", "a1", 11, true))
-  let (arch_sql, arch_reb, _) = proj_open("ws/s0", "a1")
+  let (arch_sql, arch_reb, _, _) = proj_open("ws/s0", "a1")
   opt_must(arch_reb && arch_sql >= 1, "open_holds must rebuild when target enters archive overlay")
   let _ = core.db.run("DELETE FROM changing WHERE station = 'ws/s0' AND id = 26")
-  let (unarch_sql, unarch_reb, _) = proj_open("ws/s0", "a1")
+  let (unarch_sql, unarch_reb, _, _) = proj_open("ws/s0", "a1")
   opt_must(unarch_reb && unarch_sql >= 1, "open_holds must rebuild when target exits archive overlay")
 
   // 4i) Repeated same-target read with dormant-station non-restore changing -> 0 SQL
-  let (rep_sql, rep_reb, _) = proj_open("ws/s0", "a1")
+  let (rep_sql, rep_reb, _, _) = proj_open("ws/s0", "a1")
   opt_must(!rep_reb && rep_sql == 0, "repeated read with dormant-station non-restore changing must issue 0 SQL")
 
   core.stop()
