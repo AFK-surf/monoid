@@ -95,6 +95,7 @@ test "cross_station_handoff_connect_history: (r27-p0-1) meta-only identity befor
         author: "lin@example.com", text: "Y", attachments: None, is_mention: false,
         bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "",
         ack: None, files_json: "", quoted: "", from_bot: false,
+        ext_shared: false,
         open_thread_id: "", message_position: "", card_choices: [],
       }
       chh_must(edit_inbound_in_db(db, 4100L, ev, "ws-1", "ws-1", event_at=2200L).is_ok(), "direct edit")

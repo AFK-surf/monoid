@@ -13,6 +13,7 @@ fn test_weixin_cfg(id : String, user_id : String, binding_id : String) -> LiveCo
     hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: false,
+    ambient_triage: false,
     bind_runtime: "claude",
     bind_profile: "",
     bind_json: base_codec::json_obj([]),

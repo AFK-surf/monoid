@@ -212,6 +212,7 @@ fn decode_spool_event(line : String) -> Option[host_connects::ConnectInboundEven
     files_json: spool_jstr(j, "files_json"),
     quoted: spool_jstr(j, "quoted"),
     from_bot: spool_jbool(j, "from_bot"),
+    ext_shared: false,
     open_thread_id: spool_jstr(j, "open_thread_id"),
     message_position: spool_jstr(j, "message_position"),
     card_choices: choices.to_imm(),

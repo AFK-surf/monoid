@@ -170,6 +170,7 @@ fn feishu_build_inbound_event(
     files_json: feishu_files_json(parsed),
     quoted: parsed.parent_id.unwrap_or(""),
     from_bot: parsed.from_bot,
+    ext_shared: false,
     open_thread_id: if is_topic_session { parsed.topic.unwrap_or("") } else { "" },
     message_position: if is_topic_session { parsed.message_position.unwrap_or("") } else { "" },
     card_choices: [],

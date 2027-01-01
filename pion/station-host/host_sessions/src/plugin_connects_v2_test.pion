@@ -394,7 +394,8 @@ test "connect v2: cross-station plugin_remote_event and chat_event_inbound prese
     kind: "plugin-edit", connect_id: "plugin:acme.echo", workspace: "ws_a", surface: "plugin:acme.echo",
     channel: "room-1", thread_ts: "th-1", message_ts: "p-10", author: "", text: "updated",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   })
   pcv2_ck(field(ce_edit, "type") == "changed", "plugin-edit serializes as changed")
@@ -477,7 +478,8 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
     kind: "plugin-card", connect_id: "inst-a", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "c-1", author: "plugin:acme.chat:u-1", text: "Approve",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, connect_id: "inst-b", card_choices: [] }, home_ws="ws_1"), "other instance cannot close card")

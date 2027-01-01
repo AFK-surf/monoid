@@ -228,7 +228,8 @@ test "R3 P1-06: ordinary options, text, multi-select card answers, dedup, multip
     kind: "plugin-card", connect_id: "i1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "c-ord", author: "plugin:acme.chat:u1", text: "Continue",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   r3_ck(plugin_card_pressed(db, now + 1L, ev_ord, home_ws="ws_1"), "ordinary option wakes session")

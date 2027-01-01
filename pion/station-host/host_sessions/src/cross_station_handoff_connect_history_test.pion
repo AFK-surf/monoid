@@ -427,6 +427,7 @@ test "cross_station_handoff_connect_history: (e) conv heir keeps NULL thread, (f
     channel: "oc_1", thread_ts: "om_narrow", message_ts: "m-narrow-2", author: "lin@example.com", text: "during window",
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false,
     open_thread_id: "", message_position: "", card_choices: [],
   }
   chh_must(handle_connect_inbound(None, db, owner, narrow_ev), "inbound during coming window")

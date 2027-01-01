@@ -152,7 +152,8 @@ test "R4 P1-06: prefix-sharing cards do not collide and comma-containing multi-s
     kind: "plugin-card", connect_id: "i1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "m1-old", author: "plugin:acme.chat:u1", text: "A1",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   r4_ck(plugin_card_pressed(db, now + 1L, ev1, home_ws="ws_1"), "first card answered")
@@ -230,7 +231,8 @@ test "R4 P1-08, P1-09 & P1-10: authorless edit finds thread, pluginThreadId roun
     kind: "plugin-edit", connect_id: "plugin:acme.chat", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "room-1", message_ts: "ext-m1", author: "", text: "edited via ts",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   r4_ck(edit_inbound_in_db(db, now + 10L, edit_ev, "ws_1", "ws_1") == Ok(true), "authorless edit locates claimed thread by entries.ts")

@@ -2,7 +2,97 @@ import "base_codec"
 import "http"
 
 // Slack Socket Mode message & notice event classification (`station/src/slack/surface.ts:211-226`),
-// shared strict own-bot/own-app matchers, and core Slack/Feishu `findNoticeInHistory` scanners.
+// shared strict own-bot/own-app matchers, external-shared channel/member tracking, and core
+// Slack/Feishu `findNoticeInHistory` scanners.
+
+let SLACK_EXT_SHARED_MAX : Int = 2048
+
+struct SlackExtSharedCache {
+  entries : Map[String, Bool]
+  order : Array[String]
+  mut head : Int
+}
+
+fn SlackExtSharedCache::new() -> SlackExtSharedCache {
+  SlackExtSharedCache::{ entries: Map::new(), order: [], head: 0 }
+}
+
+fn SlackExtSharedCache::get(self : SlackExtSharedCache, key : String) -> Option[Bool] {
+  self.entries.get(key)
+}
+
+fn SlackExtSharedCache::put(self : SlackExtSharedCache, key : String, v : Bool, limit : Int) -> Unit {
+  if limit <= 0 { return }
+  if self.entries.contains(key) {
+    self.entries.set(key, v)
+    return
+  }
+  if self.order.length() < limit {
+    self.order.push(key)
+  } else {
+    let oldest = self.order[self.head]
+    let _ = self.entries.remove(oldest)
+    self.order[self.head] = key
+    self.head = (self.head + 1) % limit
+  }
+  self.entries.set(key, v)
+}
+
+/// Three-state classifier for a Slack `conversations.info` `channel` object:
+/// - `Some(true)`: explicitly external/shared (`is_ext_shared`, `is_shared`, `is_org_shared`, or `is_pending_ext_shared`).
+/// - `Some(false)`: explicitly confirmed internal (`is_ext_shared == false && is_shared == false`).
+/// - `None`: unknown / empty / incomplete channel object (never cached as `Some(false)`).
+fn slack_channel_obj_ext_shared(ch : base_codec::Json) -> Option[Bool] {
+  if !(ch is Obj(_)) { return None }
+  if j_bool(ch, "is_ext_shared", false) ||
+  j_bool(ch, "is_shared", false) ||
+  j_bool(ch, "is_org_shared", false) ||
+  j_bool(ch, "is_pending_ext_shared", false) {
+    return Some(true)
+  }
+  let has_ext_false = base_codec::json_get(ch, "is_ext_shared") is Some(Bool(false))
+  let has_shared_false = base_codec::json_get(ch, "is_shared") is Some(Bool(false))
+  if has_ext_false && has_shared_false {
+    Some(false)
+  } else {
+    None
+  }
+}
+
+let SLACK_EXT_SHARED_CHANNELS : Mutex[SlackExtSharedCache] = Mutex::new(SlackExtSharedCache::new())
+let SLACK_EXT_SHARED_MESSAGES : Mutex[SlackExtSharedCache] = Mutex::new(SlackExtSharedCache::new())
+
+pub fn slack_note_ext_shared_channel(connect_id : String, channel : String, shared~ : Bool = true) -> Unit {
+  if connect_id == "" || channel == "" { return }
+  let key = connect_id + "\n" + channel
+  SLACK_EXT_SHARED_CHANNELS.with_lock(fn(c) {
+    c.put(key, shared, SLACK_EXT_SHARED_MAX)
+  })
+}
+
+pub fn slack_channel_ext_shared_state(connect_id : String, channel : String) -> Option[Bool] {
+  if connect_id == "" || channel == "" { return None }
+  let key = connect_id + "\n" + channel
+  SLACK_EXT_SHARED_CHANNELS.with_lock(fn(c) { c.get(key) })
+}
+
+pub fn slack_note_ext_shared_message(connect_id : String, channel : String, message_ts : String) -> Unit {
+  if connect_id == "" || channel == "" || message_ts == "" { return }
+  let key = connect_id + "\n" + channel + "\n" + message_ts
+  SLACK_EXT_SHARED_MESSAGES.with_lock(fn(c) {
+    c.put(key, true, SLACK_EXT_SHARED_MAX)
+  })
+}
+
+pub fn slack_is_ext_shared(connect_id : String, channel : String, message_ts~ : String = "") -> Bool {
+  if connect_id == "" || channel == "" { return false }
+  let ch_key = connect_id + "\n" + channel
+  let ch_hit = SLACK_EXT_SHARED_CHANNELS.with_lock(fn(c) { c.get(ch_key) == Some(true) })
+  if ch_hit { return true }
+  if message_ts == "" { return false }
+  let msg_key = connect_id + "\n" + channel + "\n" + message_ts
+  SLACK_EXT_SHARED_MESSAGES.with_lock(fn(c) { c.get(msg_key) == Some(true) })
+}
 
 fn slack_msg_is_own_bot(m : base_codec::Json, own_bot_id : String, own_user_id : String) -> Bool {
   (own_bot_id != "" && j_str(m, "bot_id") == own_bot_id) || (own_user_id != "" && j_str(m, "user") == own_user_id)
@@ -70,6 +160,7 @@ fn classify_slack_talk_event(
       files_json: "",
       quoted: "",
       from_bot: true,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
@@ -99,6 +190,7 @@ fn classify_slack_talk_event(
       files_json: "",
       quoted: "",
       from_bot: true,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
@@ -108,12 +200,36 @@ fn classify_slack_talk_event(
   // 3. Normal person or other app's non-notice bot talk message (including DM `channel_type == "im"`).
   let author = if ev_user != "" { ev_user } else { ev_bot }
   if author == "" { return None }
+  let ch_ext_shared =
+  j_bool(payload, "is_ext_shared_channel", false) ||
+  j_bool(ev, "is_ext_shared_channel", false) ||
+  j_bool(ev, "is_ext_shared", false) ||
+  j_bool(ev, "is_shared", false) ||
+  j_bool(ev, "is_org_shared", false) ||
+  j_bool(ev, "is_pending_ext_shared", false) ||
+  j_bool(ev, "ext_shared", false) ||
+  j_bool(ev, "extShared", false)
+  if ch_ext_shared {
+    slack_note_ext_shared_channel(cfg.id, ch)
+  }
+  let ev_user_team = j_str(ev, "user_team")
+  let ev_source_team = j_str(ev, "source_team")
+  let ev_msg_team = j_str(ev, "team")
+  let cross_team = tid != "" && (
+    (ev_user_team != "" && ev_user_team != tid) ||
+    (ev_source_team != "" && ev_source_team != tid) ||
+    (ev_msg_team != "" && ev_msg_team != tid)
+  )
+  if cross_team {
+    slack_note_ext_shared_message(cfg.id, ch, ts)
+  }
   let ev_files = slack_message_files(ev)
   let files_json = if ev_files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(ev_files)) } else { "" }
   let is_dm = j_str(ev, "channel_type") == "im"
   let is_at = etype == "app_mention" || is_dm || (bot_uid != "" && ev_text.contains("<@" + bot_uid + ">"))
   let ev_model = base_codec::json_get(ev, "model").unwrap_or(base_codec::json_null())
   let from_bot = subtype == "bot_message" || ev_bot != "" || ev_user == "USLACKBOT" || (match base_codec::json_get(ev, "bot_profile") { Some(base_codec::Json::Obj(_)) => true; _ => false })
+  let ext_shared = ch_ext_shared || cross_team || slack_is_ext_shared(cfg.id, ch, message_ts=ts)
   Some(ConnectInboundEvent::{
     kind: "slack",
     connect_id: cfg.id,
@@ -134,6 +250,7 @@ fn classify_slack_talk_event(
     files_json: files_json,
     quoted: "",
     from_bot,
+    ext_shared,
     open_thread_id: "",
     message_position: "",
     card_choices: [],

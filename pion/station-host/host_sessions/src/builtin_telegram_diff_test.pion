@@ -309,7 +309,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     channel: ev_plg[0].3, thread_ts: ev_plg[0].4, message_ts: "10", author: ev_plg[0].5,
     text: ev_plg[0].7, attachments: None, is_mention: ev_plg[0].6, bind_runtime: "", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
-    open_thread_id: "", message_position: "", card_choices: [],
+    ext_shared: false, open_thread_id: "", message_position: "", card_choices: [],
   }
   let (route_pool, route_waits) = (WaitPool::new(1, 4), WaitPool::new(1, 4))
   let routed = maybe_forward_connect_inbound(w, route_db, d_plg, route_rem, None, None, route_pool, route_waits, host_runtime::CancelToken::new(), dummy_ev)

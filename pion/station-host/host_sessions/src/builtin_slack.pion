@@ -199,6 +199,10 @@ pub fn builtin_slack_map_event(
     files_json,
     quoted: "",
     from_bot,
+    ext_shared: proto::jbool(ev.payload, "extShared").unwrap_or(false) || {
+      let ut = proto::jstr_or(ev.payload, "userTeam", "").trim()
+      ut != "" && tid != "" && ut != tid
+    },
     open_thread_id: "",
     message_position: "",
     card_choices: choices_arr.to_imm(),

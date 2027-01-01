@@ -412,6 +412,11 @@ fn handle_connect_inbound_in_db(
   event_at~ : Int64 = 0L,
   hub_relay_stream~ : String = "",
   hub_relay_seq~ : Int64 = 0L,
+  ambient_triage~ : Bool = false,
+  ambient_ext_shared~ : Bool = false,
+  ambient_out~ : Array[AmbientTriageCandidate] = [],
+  delivered_out~ : Array[String] = [],
+  mark_ext_entry~ : Bool = false,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -479,6 +484,13 @@ fn handle_connect_inbound_in_db(
       Err(e) => return Err(e.message)
     }
   }
+  let need_ext_mark = mark_ext_entry || ev.ext_shared || ambient_ext_shared
+  if need_ext_mark {
+    match ensure_ambient_triage_blocked_table(db) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
   let console_only = match console_only { Some(v) => v; None => workspace_pool_console_only(data) }
   let mut moved_thread = 0L
   let fresh : Array[Int64] = []
@@ -487,6 +499,7 @@ fn handle_connect_inbound_in_db(
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     delivered.clear()
     hub_dup.clear()
+    ambient_out.clear()
     if hub_inbox_check_dup_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)? {
       hub_dup.push(true)
       return Ok(false)
@@ -804,6 +817,15 @@ fn handle_connect_inbound_in_db(
           }
         }
       }
+      let mut triaged_here = false
+      let ext_shared_blocked = ambient_triage && (ambient_ext_shared || ambient_triage_block_external_shared(ev, hub_description, card_message_id))
+      if !record_only && !use_origin && ext_shared_blocked {
+        record_only = true
+        triaged_here = true
+      } else if !record_only && !use_origin && ambient_triage && ambient_triage_eligible(ev, hub_description, card_message_id) {
+        record_only = true
+        triaged_here = true
+      }
       let links_patch = station_store::thread_links_patch_json(ev.open_thread_id, ev.message_position)
       if links_patch != "" {
         let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)?
@@ -874,6 +896,14 @@ fn handle_connect_inbound_in_db(
           if !record_only {
             let _ = station_store::deliver_in_tx(t, tid, existing_n, target_key, now)?
             extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
+          } else if triaged_here && !ambient_triage_seen_has(data, target_key, ev.connect_id, ev.channel, ev.message_ts) {
+            let already_deliv = t.first(
+              "SELECT 1 FROM deliveries WHERE thread=?1 AND n=?2 AND session=?3 LIMIT 1",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(existing_n), base_codec::json_str(target_key)],
+            )?.is_some()
+            if !already_deliv {
+              ambient_out.push(AmbientTriageCandidate::{ thread: tid, entry_n: existing_n, session_key: target_key, author: ev.author, text: final_text })
+            }
           }
           handoff_connect_fill_missing_attachments_in_tx(t, tid, existing_n, final_attachments, now)?
           (existing_n, extra_files, ev.files_json)
@@ -888,8 +918,15 @@ fn handle_connect_inbound_in_db(
             let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now, data~)?
           }
           said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now)))
+          if triaged_here {
+            ambient_out.push(AmbientTriageCandidate::{ thread: tid, entry_n: n, session_key: target_key, author: ev.author, text: final_text })
+          }
           (n, "", final_files_json)
         }
+      }
+      if need_ext_mark || ext_shared_blocked {
+        if !need_ext_mark { ensure_ambient_triage_blocked_table(t)? }
+        mark_ambient_triage_blocked_in_tx(t, tid, entry_n)?
       }
       if deferred_items.length() > 0 {
         let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
@@ -921,7 +958,15 @@ fn handle_connect_inbound_in_db(
       if !is_dup {
         let sessions : Array[String] = []
         for k in made { if !sessions.contains(k) { sessions.push(k) } }
-        for k in delivered { if !sessions.contains(k) { sessions.push(k) } }
+        for k in delivered {
+          if !sessions.contains(k) { sessions.push(k) }
+          if !delivered_out.contains(k) { delivered_out.push(k) }
+        }
+        if ev.message_ts != "" {
+          for cand in ambient_out {
+            ambient_triage_seen_mark(data, cand.session_key, ev.connect_id, ev.channel, ev.message_ts)
+          }
+        }
         comma_inbound_rows(on_rows, moved_thread, sessions)
         if ev.kind == "plugin" && fresh.length() > 0 { plugin_card_replied(db, home_ws_str, fresh[0]) }
       }
@@ -1026,8 +1071,19 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []
+  let ambient_out : Array[AmbientTriageCandidate] = []
+  let delivered_out : Array[String] = []
+  let triage_ext_shared = ambient_triage_block_external_shared(ev, local_desc, "", require_confirmed_internal=true)
+  let mark_ext = triage_ext_shared || ambient_triage_is_external_shared(ev, local_desc, require_confirmed_internal=false)
+  let triage_eligible = !triage_ext_shared && ambient_triage_eligible(ev, local_desc, "")
+  let triage_gate = triage_ext_shared || triage_eligible
+  let triage_picked = if triage_eligible && owner.tiers.pool.is_some() {
+    ambient_triage_pick_model(db, data, cfg, ws, home, local_desc, auto, fn() -> Int64 { now })
+  } else {
+    None
+  }
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only), went=if refusal.is_none() && (is_routed_station_connect_kind(ev.kind, field(local_desc, "mode")) || (ev.kind == "slack-edit" && field(local_desc, "mode") != "single-session")) { THREAD_WENT } else { "" }) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only), went=if refusal.is_none() && (is_routed_station_connect_kind(ev.kind, field(local_desc, "mode")) || (ev.kind == "slack-edit" && field(local_desc, "mode") != "single-session")) { THREAD_WENT } else { "" }, ambient_triage=triage_gate, ambient_ext_shared=triage_ext_shared, ambient_out=ambient_out, delivered_out=delivered_out, mark_ext_entry=mark_ext) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
       // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
@@ -1097,13 +1153,64 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
           }
         }
       }
-      // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
+      // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`;
+      // defer on `record_only` so blocked/skipped messages never invoke tier or visibility models: P1-3)
       let visibility = if ev.kind == "slack-edit" || ev.kind == "plugin-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
       let thread = if begun.length() > 0 { begun[0] } else { 0L }
       match w {
-        Some(world) => { for key in made { ask_new(world, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws, thread) } }
+        Some(world) => {
+          if v {
+            for key in made {
+              ask_new(world, db, owner, "connect", key, ev.text, auto, visibility, Map::new(), ws, thread)
+            }
+            for key in delivered_out {
+              if !made.contains(key) {
+                match owner.tiers.take_deferred_ask_new(key) {
+                  Some(def) => {
+                    let eff_thread = if thread != 0L { thread } else { def.thread }
+                    ask_new(world, db, owner, "connect", key, ev.text, def.auto, def.visibility, Map::new(), def.ws, eff_thread, remote=def.remote)
+                  }
+                  None => ()
+                }
+              }
+            }
+          } else {
+            for key in made {
+              if visibility == "hide" && thread != 0L { hide_new(db, owner, thread) }
+              if auto.is_some() || (visibility == "auto" && thread != 0L) {
+                owner.tiers.defer_ask_new(key, DeferredAskNew::{ auto, visibility, ws, thread, remote: false })
+              }
+            }
+          }
+        }
         None => ()
+      }
+      if ambient_out.length() > 0 {
+        match w {
+          Some(world) => {
+            if triage_ext_shared {
+              for cand in ambient_out {
+                log_ambient_triage_fail_safe(world, "external shared channel/member", cand)
+              }
+            } else {
+              match triage_picked {
+                Some(picked_dec) => {
+                  for cand in ambient_out {
+                    let _ = submit_ambient_triage(world, db, owner, picked_dec, cand)
+                  }
+                }
+                None => {
+                  let why = if owner.tiers.pool.is_none() { "wait pool unavailable" } else { "no ready decision model" }
+                  for cand in ambient_out {
+                    log_ambient_triage_fail_safe(world, why, cand)
+                  }
+                }
+              }
+            }
+          }
+          None => ()
+        }
       }
       v
     }

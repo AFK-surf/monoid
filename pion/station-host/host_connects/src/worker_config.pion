@@ -12,6 +12,7 @@ struct WorkerConfig {
   hub_transfer_pending : Bool
   mode : String
   require_mention : Bool
+  ambient_triage : Bool
   bind_json : String
   bind_runtime : String
   bind_profile : String
@@ -75,6 +76,7 @@ pub fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
     hub_transfer_pending: self.hub_transfer_pending,
     mode: self.mode,
     require_mention: self.require_mention,
+    ambient_triage: self.ambient_triage,
     bind_json: base_codec::json_stringify(self.bind_json),
     bind_runtime: self.bind_runtime,
     bind_profile: self.bind_profile,
@@ -144,6 +146,7 @@ pub fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
     hub_transfer_pending: self.hub_transfer_pending,
     mode: self.mode,
     require_mention: self.require_mention,
+    ambient_triage: self.ambient_triage,
     bind_json: match base_codec::json_parse(self.bind_json) { Ok(j) => j; Err(_) => panic("invalid bind snapshot") },
     bind_runtime: self.bind_runtime,
     bind_profile: self.bind_profile,

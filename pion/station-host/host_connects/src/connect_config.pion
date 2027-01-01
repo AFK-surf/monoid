@@ -17,6 +17,7 @@ pub struct LiveConnectConfig {
   pub hub_transfer_pending : Bool
   pub mode : String
   pub require_mention : Bool
+  pub ambient_triage : Bool
   pub bind_json : base_codec::Json
   pub bind_runtime : String
   pub bind_profile : String
@@ -285,6 +286,7 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
     let enabled = j_bool(item, "enabled", true)
     let mode = j_str(item, "mode").trim()
     let require_mention = j_bool(item, "requireMention", true)
+    let ambient_triage = mode == "single-session" && j_bool(item, "ambientTriage", false)
     let bind = match base_codec::json_get(item, "bind") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let bind_rt = j_str(bind, "runtime").trim()
     let bind_prof = j_str(bind, "profile").trim()
@@ -348,6 +350,7 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
       hub_transfer_pending: base_codec::json_get(item, "hubTransfer") is Some(Obj(_)),
       mode: if mode != "" { mode } else { "socket" },
       require_mention: require_mention,
+      ambient_triage: ambient_triage,
       bind_json: bind,
       bind_runtime: if bind_rt != "" { bind_rt } else { "claude" },
       bind_profile: bind_prof,
@@ -497,6 +500,26 @@ pub fn apply_connect_config_patch(
     match base_codec::json_get(patch, "requireMention") {
       Some(Bool(b)) => base_codec::json_obj_set(fs, "requireMention", base_codec::json_bool(b))
       _ => ()
+    }
+    match base_codec::json_get(patch, "ambientTriage") {
+      Some(Bool(true)) => {
+        if j_str(base_codec::json_obj(fs), "mode") == "single-session" {
+          base_codec::json_obj_set(fs, "ambientTriage", base_codec::json_bool(true))
+        } else {
+          let kept_a : Array[(String, base_codec::Json)] = []
+          for pair in fs { if pair.0 != "ambientTriage" { kept_a.push(pair) } }
+          fs.clear()
+          for pair in kept_a { fs.push(pair) }
+        }
+      }
+      Some(Bool(false)) | Some(Null) => {
+        let kept_a : Array[(String, base_codec::Json)] = []
+        for pair in fs { if pair.0 != "ambientTriage" { kept_a.push(pair) } }
+        fs.clear()
+        for pair in kept_a { fs.push(pair) }
+      }
+      Some(_) => return Err("ambientTriage must be a boolean or null")
+      None => ()
     }
     match base_codec::json_get(patch, "bind") {
       Some(Obj(bfs)) => base_codec::json_obj_set(fs, "bind", base_codec::json_obj(bfs))
@@ -1048,6 +1071,9 @@ pub fn build_connects_overview(
         None => base_codec::json_null()
       }),
     ]
+    if shown_mode == "single-session" && cfg.ambient_triage {
+      fields.push(("ambientTriage", base_codec::json_bool(true)))
+    }
     if cfg.hub_transfer_pending {
       fields.push(("hubTransferPending", base_codec::json_bool(true)))
     }
