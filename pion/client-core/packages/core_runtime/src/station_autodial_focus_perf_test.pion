@@ -870,3 +870,139 @@ test "client.focus observes prefs rolled back to off by failing draft.put write"
   safp_must(linked(s2, IT_WS2, st2), "case B connected B synchronously on top-level station focus")
   safp_close(f2)
 }
+
+test "station_autodial_focus_perf: cloud-refresh-ws steady multi-workspace prunes unchanged preload" {
+  let ws3 = safp_ulid(3)
+  let ws1_ids : Array[String] = []
+  let ws2_ids : Array[String] = []
+  for i in 0..<5 {
+    ws1_ids.push(fdl_station("a", i))
+    ws2_ids.push(fdl_station("b", i))
+  }
+  // Pass `base.sh` directly to `sess` and `CloudSync` (so `/v1/events` WebSocket and `fetch` run natively)
+  // while wrapping only `db`'s `sql.*` shell to record every `sql.all` statement and bound param.
+  let base = Harness::new()
+  let s = sqlite_shell::SqliteShell::new(base.rt)
+  let log = SafpSqlLog::new()
+  let ref_sh : Array[shell::Shell] = []
+  let sql_sh = shell::Shell::stood_in(base.rt, fn(id, op, a, b) {
+    s.sh.call_k(op, a, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(ans) => ref_sh[0].answer(id, ans.json, bytes=ans.bytes)
+        _ => ()
+      }
+    }, bytes=b)
+  }, fn(op, a) {
+    if op == "sql.all" {
+      let sql_text = opt_str_param(a, "sql").unwrap_or("")
+      let ps = match base_codec::json_get(a, "params") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      log.stmts.push(sql_text)
+      log.params.push(ps)
+    }
+    s.sh.ask(op, a)
+  }, fn(n) { s.sh.random(n) })
+  ref_sh.push(sql_sh)
+  s.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(sql_sh, "account-u-a") {
+    sql::SqlResult::Ok(d) => d.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(base, db, false)
+  set_current_session(Some(sess))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  sess.live_sync_enabled = true
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let me = match sync::parse_cloud_me_strict(rh_json(safp_me_json([(IT_WS1, ws1_ids.length(), 0, Some(1L)), (IT_WS2, ws2_ids.length(), 0, Some(1L)), (ws3, 0, 0, Some(1L))]))) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  safp_must(sess.core.commit_cloud_me(me, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit me")
+  for entry in [(IT_WS1, ws1_ids), (IT_WS2, ws2_ids), (ws3, [])] {
+    let view = match sync::parse_cloud_workspace_strict(rh_json(safp_ws_json(entry.0, entry.1, rev=1L, relays=["https://r1.example"])), entry.0) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    safp_must(sess.core.commit_cloud_workspace(view, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit ws " + entry.0)
+    sess.core.membership.set_role(entry.0, "owner")
+    sess.ws_detail_fetched.set(sess.session_gen.to_string() + "|" + entry.0, true)
+  }
+  let cs = sync::CloudSync::new(base.sh, sess.db, IT_ORIGIN, token="tok", bound_sub="u-a", bound_session="s-a")
+  wire_live_cloud_sync(sess, cs, "u-a", "s-a")
+  sess.cloud = Some(cs)
+  fdl_send("{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":null}}")
+  fdl_focus(3, IT_WS1)
+  let _ = reconcile_station_autodial(sess)
+  fdl_focus(10, IT_WS2)
+  safp_must(sess.mesh_transports.length() == 10, "all 10 stations connected")
+  let _ = store::put_workspace_pref(sess.db, IT_WS1, "ways", "{\"relays\":[],\"off\":[],\"at\":100,\"station\":\"" + ws1_ids[0] + "\"}")
+  // Connect the real `/v1/events` WebSocket and deliver an unversioned workspace event so `cloud_wiring.pion:242-253` executes.
+  b6c2e_events_connect(base, sess)
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  safp_must(base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1).is_none(), "no stale workspace fetch queued before cloud event")
+  // Simulate cold/invalidated workspace_pref cache (e.g. after pref table gen bump).
+  sess.db.invalidate_caches()
+  log.clear()
+  let r0 = s.ran.length()
+  b6c2e_cloud_event(base, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => base.reply(c, 200, safp_ws_json(IT_WS1, ws1_ids, rev=2L, relays=["https://r1.example"]))
+    None => panic("missing workspace fetch after cloud event")
+  }
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  let mut steps = 0L
+  for i in r0..<s.ran_steps.length() { steps += s.ran_steps[i] }
+  let keys = safp_pref_keys(log)
+  safp_must(sess.ws_detail_fetched.contains(sess.session_gen.to_string() + "|" + IT_WS1), "cloud_wiring committed rev=2 workspace")
+  safp_must(s.ran.length() - r0 <= 24, "steady cloud-refresh-ws sql <= 24, got " + (s.ran.length() - r0).to_string())
+  safp_must(steps <= 900L, "steady cloud-refresh-ws steps <= 900, got " + steps.to_string())
+  safp_must(sess.mesh_transports.length() == 10, "all 10 stations stay connected")
+  safp_must(safp_total_pref_keys(keys) == 2, "steady cloud-refresh-ws preloads only ways (2 keys), got " + safp_total_pref_keys(keys).to_string())
+  safp_must(!keys.contains(ws3), "steady cloud-refresh-ws skips unrelated stationless ws3")
+  safp_must(keys.get(IT_WS1) == Some(["ways"]), "ws1 preloads only ways")
+  safp_must(keys.get(IT_WS2) == Some(["ways"]), "ws2 preloads only ways")
+  safp_must(safp_count_eq(log, store::INBOX_ITEMS_OF_WORKSPACES) == 0, "no inbox preload")
+  safp_must(safp_count_eq(log, store::STATION_HEARD_OF_WORKSPACES) == 0, "no heard preload")
+
+  // Mixed coexistence via real cloud event: focus ws1 so new station dials synchronously; ws2 stays ways-only.
+  fdl_focus(11, IT_WS1)
+  let ws1_plus : Array[String] = []
+  for id in ws1_ids { ws1_plus.push(id) }
+  let added = fdl_station("a", 9)
+  ws1_plus.push(added)
+  safp_must(base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1).is_none(), "no stale workspace fetch queued before added-station cloud event")
+  sess.db.invalidate_caches()
+  log.clear()
+  b6c2e_cloud_event(base, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  match base.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) => base.reply(c, 200, safp_ws_json(IT_WS1, ws1_plus, rev=3L, relays=["https://r1.example"]))
+    None => panic("missing workspace fetch for added station")
+  }
+  for _ in 0..<4 { let _ = base.rt.run_ready() }
+  safp_must(sess.mesh_transports.length() == 11, "10 unchanged + 1 added connected")
+  let keys_add = safp_pref_keys(log)
+  safp_must(keys_add.get(IT_WS1).unwrap_or([]).contains("memberships:" + IT_WS1 + "/" + added), "added station gets full preload")
+  safp_must(keys_add.get(IT_WS2) == Some(["ways"]), "unchanged ws2 still preloads only ways")
+  safp_must(!keys_add.contains(ws3), "ws3 still skipped")
+
+  // Relay change on /v1/me: prune_connected=true still detects relay change and preloads/retunes affected stations.
+  let me_r2 = match sync::parse_cloud_me_strict(rh_json(safp_me_json([(IT_WS1, ws1_plus.length(), 0, Some(3L)), (IT_WS2, ws2_ids.length(), 0, Some(1L)), (ws3, 0, 0, Some(1L))], relays=["https://r2.example"]))) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  safp_must(sess.core.commit_cloud_me(me_r2, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit relay change")
+  sess.db.invalidate_caches()
+  log.clear()
+  let _ = reconcile_station_autodial(sess, prune_connected=true)
+  let keys_r2 = safp_pref_keys(log)
+  safp_must(keys_r2.get(IT_WS1).unwrap_or([]).contains("memberships:" + IT_WS1 + "/" + ws1_ids[0]), "relay change triggers full preload on ws1")
+  safp_must(keys_r2.get(IT_WS2).unwrap_or([]).contains("memberships:" + IT_WS2 + "/" + ws2_ids[0]), "relay change triggers full preload on ws2")
+  safp_must(!keys_r2.contains(ws3), "relay change still skips stationless ws3")
+  cs.stop_events_ws()
+  s.dispose()
+  set_current_session(None)
+}
