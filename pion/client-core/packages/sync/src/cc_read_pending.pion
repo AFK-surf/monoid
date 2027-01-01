@@ -1176,10 +1176,17 @@ fn record_heal_null_seq_in_burst(
 }
 
 let RESOLVE_CHAT_ID_EXACT_SQL : String = "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND id = ?3 LIMIT 1"
-let RESOLVE_CHAT_ID_MERGED_SQL : String = "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3) OR ((session IS NULL OR session = '') AND (NOT json_valid(json) OR json_extract(json, '$.session') IS NULL OR json_extract(json, '$.session') = '') AND id = ?3)) LIMIT 2"
+let RESOLVE_CHAT_ID_MERGED_PRED : String = "AND (session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3) OR ((session IS NULL OR session = '') AND (NOT json_valid(json) OR json_extract(json, '$.session') IS NULL OR json_extract(json, '$.session') = '') AND id = ?3)) LIMIT 2"
+let RESOLVE_CHAT_ID_MERGED_SQL : String = "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 " + RESOLVE_CHAT_ID_MERGED_PRED
+let RESOLVE_CHAT_ID_MERGED_INDEXED_SQL : String = "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ?1 AND thread = ?2 AND archived = 0 AND thread IS NOT NULL " + RESOLVE_CHAT_ID_MERGED_PRED
+
+fn is_chat_thread_index_err(msg : String) -> Bool {
+  msg.contains("no such index") || msg.contains("cannot use index") || msg.contains("no query solution")
+}
 
 /// R16 P1-2 / R20 P1-1 / R21 P1-2: resolve a `ReadRowTarget` strictly (`ExplicitId` matches `chat.id` only;
-/// `UniqueSession` runs a single `LIMIT 2` query matching `session`, `json.session`, or unsessioned `id`, returning `None` on ambiguity).
+/// `UniqueSession` runs the complete merged `LIMIT 2` query pinned to `chat_thread`, falling back to the
+/// unpinned SQL if `chat_thread` is absent so `session != json.session` rows and ambiguity stay exact).
 fn resolve_target_chat_row_id_db(db : sql::Sql, st : String, thread : Int64, target : ReadRowTarget) -> sql::SqlResult[Option[String]] {
   if db.is_closed() { return sql::SqlResult::Ok(None) }
   match target {
@@ -1190,7 +1197,12 @@ fn resolve_target_chat_row_id_db(db : sql::Sql, st : String, thread : Int64, tar
     }
     ReadRowTarget::UniqueSession(sess) => {
       if sess.length() == 0 { return sql::SqlResult::Ok(None) }
-      match store::rows_typed(db, RESOLVE_CHAT_ID_MERGED_SQL, [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(sess)]
+      let res = match store::rows_typed(db, RESOLVE_CHAT_ID_MERGED_INDEXED_SQL, params, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+        sql::SqlResult::Err(e) if is_chat_thread_index_err(e.to_string()) => store::rows_typed(db, RESOLVE_CHAT_ID_MERGED_SQL, params, fn(r : sql::SqlRow) -> String { r.col_text(0) })
+        other => other
+      }
+      match res {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(xs) if xs.length() == 1 => sql::SqlResult::Ok(Some(xs[0]))
         sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)

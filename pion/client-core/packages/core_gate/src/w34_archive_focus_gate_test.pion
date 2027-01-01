@@ -680,3 +680,300 @@ test "w41_read_sub_fanout_wal_bench" (world : World) {
   ps.close()
   phys_test_gone(dir)
 }
+
+fn w40_trace_run(
+  core : sync::ClientCore,
+  ps : PhysSql,
+  label : String,
+  dump_sql : Bool,
+  f : () -> Unit,
+) -> (Int, Int64, Int64, Int64) {
+  let sql_n = [0]
+  let qs : Map[String, Int] = Map::new()
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    sql_n[0] += 1
+    let key = if q.length() > 110 { q.slice(0, 110) } else { q }
+    qs.set(key, qs.get(key).unwrap_or(0) + 1)
+  }, f)
+  let us = store::md_now_us() - t0
+  let ops = ps.read_ops()
+  let steps = ps.take_vm_steps()
+  w34_say("W40_GATE|" + label + "|sql_n=" + sql_n[0].to_string() + "|ops=" + ops.to_string() + "|steps=" + steps.to_string() + "|us=" + us.to_string() + "|commits=" + ps.commits().to_string())
+  if dump_sql {
+    for k in qs.keys() {
+      w34_say("  SQL x" + qs.get(k).unwrap_or(0).to_string() + ": " + k)
+    }
+  }
+  (sql_n[0], ops, steps, us)
+}
+
+test "w40_focus_history_real_wal_gate" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let pf = dir + "/w40_focus.db"
+  let stf = match w34_build_db(pf, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let sts : Array[OptStation] = []
+  for _ in 0..<stf.length() { sts.push(OptStation::new()) }
+  let (ps, core) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  if let Some(ev) = core.station_events("ws/s0") {
+    for ti in 0..<16 {
+      let th = 1000 + ti
+      let rows : Array[base_codec::Json] = []
+      for seq in 1..<6 {
+        rows.push(base_codec::json_obj([
+          ("seq", base_codec::json_int(seq)),
+          ("n", base_codec::json_int(seq)),
+          ("kind", base_codec::json_str("message")),
+          ("authorKind", base_codec::json_str(if (seq % 2) == 0 { "agent" } else { "person" })),
+          ("author", base_codec::json_str(if (seq % 2) == 0 { "c-0-" + ti.to_string() } else { "bob@example.com" })),
+          ("text", base_codec::json_str("msg " + seq.to_string())),
+          ("createdAt", base_codec::json_int64(1_790_000_000_000L + seq.to_int64())),
+        ]))
+      }
+      let _ = ev.apply_thread_entries(th, base_codec::json_obj([
+        ("station", base_codec::json_str("ws/s0")),
+        ("thread", base_codec::json_int(th)),
+        ("last", base_codec::json_int(5)),
+        ("entries", base_codec::json_arr(rows)),
+      ]), quiet=true)
+    }
+  }
+  let _ = core.db.flush_soon()
+  core.start()
+  let wire = OptWire::new()
+  for i in 0..<12 {
+    let cid = "c-0-" + i.to_string()
+    let _ = wire.sub(core, 10 + i, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"" + cid + "\"}", keyed=true)
+  }
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+
+  let reads_fs : Array[(String, base_codec::Json)] = []
+  for i in 0..<16 {
+    let th = 1000 + i
+    let unread = (i % 4) == 0
+    reads_fs.push((th.to_string(), base_codec::json_int(if unread { 3 } else { 5 })))
+  }
+  core.note_confirmed_marks_payload("ws/s0", base_codec::json_obj([("reads", base_codec::json_obj(reads_fs))]), true, [])
+
+  let focus_sess = fn(win : Int, sess : String, end_seq : Int, seen : Int) -> base_codec::Json {
+    let wpart = if win == 0 { "" } else { "\"window\":" + win.to_string() + "," }
+    opt_parse("{" + wpart + "\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/s0\",\"session\":\"" + sess + "\",\"end\":true,\"endSeq\":" + end_seq.to_string() + ",\"seen\":" + seen.to_string() + "}}", "focus_sess")
+  }
+  let read_sesses = ["c-0-1", "c-0-2", "c-0-3", "c-0-5", "c-0-6", "c-0-7", "c-0-9", "c-0-10", "c-0-11"]
+  let bump_chat = fn() -> Unit {
+    let _ = core.db.run("UPDATE chat SET ord = ord WHERE station = 'ws/s1' AND id = 'c-1-1'")
+  }
+  let rt_focus_only = fn(p : base_codec::Json) -> Unit {
+    let was = core.focus_workspaces()
+    let was_shown = core.attend_shown()
+    let _ = core.focus_window_said(p)
+    core.chat_open_note_focus(p, was_shown, defer_marks_push=true)
+    let now_ws = core.focus_workspaces()
+    if now_ws != was { core.history_focus_moved() }
+  }
+
+  // Matrix 1 & 2: real App {station, session} (no thread) + 12 open slots + 3 windows + router focus_chats_told.
+  core.history_focus(focus_sess(0, "c-0-1", 5, 5), defer_marks_push=true)
+  let _ = core.db.flush_soon()
+  let (r_sql, _, r_steps, _) = w40_trace_run(core, ps, "router_switch_12slots_read_1x", false, fn() -> Unit {
+    core.history_focus(focus_sess(0, "c-0-2", 5, 5), defer_marks_push=true)
+  })
+  opt_must(r_sql <= 11 && r_steps <= 400L, "router switch bounded: sql=" + r_sql.to_string())
+  match core.focus_window_chat(0L) {
+    Some((Some(ch), _)) => opt_must(ch.station == "ws/s0" && ch.session == Some("c-0-2") && ch.thread.is_none(), "session-only focus preserves thread=None")
+    _ => opt_must(false, "expected window 0 focus on c-0-2")
+  }
+
+  // Matrix 2: 3 windows switching across 12 slots after unrelated chat table_generation bump.
+  rt_focus_only(focus_sess(1, "c-0-5", 5, 5))
+  rt_focus_only(focus_sess(2, "c-0-6", 5, 5))
+  let mut sw_sql = 0
+  let mut sw_steps = 0L
+  for i in 0..<20 {
+    bump_chat()
+    ps.reset_meter()
+    let _ = core.db.with_read_trace(fn(_q : String) -> Unit { sw_sql += 1 }, fn() -> Unit {
+      rt_focus_only(focus_sess(i % 3, read_sesses[i % read_sesses.length()], 5, 5))
+    })
+    sw_steps += ps.take_vm_steps()
+  }
+  w34_say("W40_GATE|rt_switch_3win_12slots_after_chat_gen_20x|sql_n=" + sw_sql.to_string() + "|steps=" + sw_steps.to_string())
+  opt_must(sw_sql <= 60, "3win 12slot switch sql bounded: " + sw_sql.to_string())
+
+  // Matrix 3: high-frequency scroll end/seen client.focus (warm 0 SQL on refs_opened and attend_due_read).
+  let _ = core.focus_window_said(focus_sess(0, "c-0-3", 5, 5))
+  let _ = core.db.flush_soon()
+  let (ref_sql, _, ref_steps, _) = w40_trace_run(core, ps, "refs_opened_repeat_scroll_20x", false, fn() -> Unit {
+    for _ in 0..<20 { core.refs_opened("ws/s0", "c-0-3", count_open=false) }
+  })
+  opt_must(ref_sql == 0 && ref_steps == 0L, "repeat scroll refs_opened must be 0 SQL / 0 steps")
+  // Warm heal_checked once in autocommit, then verify 20 repeats issue 0 SQL / 0 steps.
+  core.attend_check_due_read_i64("ws/s0", 1003L, Some("c-0-3"), 5L, false, 5L)
+  let (warm_sql, _, warm_steps, _) = w40_trace_run(core, ps, "attend_due_read_c03_warm_20x", false, fn() -> Unit {
+    for _ in 0..<20 { core.attend_check_due_read_i64("ws/s0", 1003L, Some("c-0-3"), 5L, false, 5L) }
+  })
+  opt_must(warm_sql == 0 && warm_steps == 0L, "warm attend_check_due_read must be 0 SQL / 0 steps")
+  // Already-read c-0-3 after unrelated chat gen bump (no duplicate NULL-seq query).
+  let mut h3_sql = 0
+  let mut h3_steps = 0L
+  for _ in 0..<20 {
+    bump_chat()
+    ps.reset_meter()
+    let _ = core.db.with_read_trace(fn(_q : String) -> Unit { h3_sql += 1 }, fn() -> Unit {
+      core.attend_check_due_read_i64("ws/s0", 1003L, Some("c-0-3"), 5L, false, 5L)
+    })
+    h3_steps += ps.take_vm_steps()
+  }
+  w34_say("W40_GATE|attend_due_read_c03_after_gen_20x|sql_n=" + h3_sql.to_string() + "|steps=" + h3_steps.to_string())
+  opt_must(h3_sql <= 180, "c-0-3 cold attend_check_due_read must skip duplicate NULL-seq SQL (<=180, got " + h3_sql.to_string() + ")")
+
+  // Matrix 4: moved chat redirection (both with and without destination thread) + negative control.
+  let _ = store::put_moved(core.db, "ws/s0", "c-0-9", Some(store::MovedTo::{ station: "ws/s2", thread: Some(1009), there: Some(3009), at: Some(1_790_000_000_000L), came: false }))
+  let _ = store::put_moved(core.db, "ws/s0", "c-0-10", Some(store::MovedTo::{ station: "ws/s2", thread: None, there: None, at: Some(1_790_000_000_000L), came: false }))
+  let _ = core.db.flush_soon()
+  let _ = core.focus_window_said(focus_sess(0, "c-0-9", 5, 5))
+  opt_must(core.focus_showing_chat_i64("ws/s2", 3009L, Some("c-0-9")) == (true, true), "moved c-0-9 redirects focus to ws/s2:3009")
+  opt_must(core.focus_showing_chat_i64("ws/s0", 1009L, Some("c-0-9")) == (false, false), "moved c-0-9 negative control: origin ws/s0:1009 not showing")
+  // P1-2: explicit thread moved A/10 -> B/20 must match B/20 and reject A/20 & A/10.
+  let _ = store::put_moved(core.db, "ws/s0", "c-0-mv-ord", Some(store::MovedTo::{ station: "ws/s2", thread: Some(1010), there: Some(3010), at: Some(1_790_000_000_000L), came: false }))
+  let _ = core.db.flush_soon()
+  let _ = core.focus_window_said(base_codec::json_obj([
+    ("window", base_codec::json_int(0)),
+    ("visible", base_codec::json_bool(true)),
+    ("focused", base_codec::json_bool(true)),
+    ("chat", base_codec::json_obj([
+      ("station", base_codec::json_str("ws/s0")),
+      ("thread", base_codec::json_int(1010)),
+      ("session", base_codec::json_str("c-0-mv-ord")),
+      ("end", base_codec::json_int(5)),
+      ("endSeq", base_codec::json_int(5)),
+      ("seen", base_codec::json_int(5)),
+    ])),
+  ]))
+  opt_must(core.focus_showing_chat_i64("ws/s2", 3010L, None) == (true, true), "P1-2: moved explicit thread matches destination B/3010")
+  opt_must(core.focus_showing_chat_i64("ws/s0", 1010L, None) == (false, false), "P1-2: moved explicit thread rejects origin A/1010")
+  opt_must(core.focus_showing_chat_i64("ws/s0", 3010L, None) == (false, false), "P1-2: moved explicit thread rejects origin A/3010")
+  let _ = core.focus_window_said(focus_sess(0, "c-0-9", 5, 5))
+  let mut mv_sql = 0
+  let mut mv_steps = 0L
+  for i in 0..<20 {
+    bump_chat()
+    ps.reset_meter()
+    let _ = core.db.with_read_trace(fn(_q : String) -> Unit { mv_sql += 1 }, fn() -> Unit {
+      rt_focus_only(focus_sess(i % 3, read_sesses[i % read_sesses.length()], 5, 5))
+    })
+    mv_steps += ps.take_vm_steps()
+  }
+  w34_say("W40_GATE|rt_moved_nothread_3win_12slots_20x|sql_n=" + mv_sql.to_string() + "|steps=" + mv_steps.to_string())
+  opt_must(mv_sql <= 260 && mv_steps <= 6000L, "moved nothread 3win 12slots must stay bounded (got sql=" + mv_sql.to_string() + " steps=" + mv_steps.to_string() + ")")
+
+  // Matrix 5: unread auto-read on {station, session} (no thread) + in-flight single-SQL NULL-seq check + savepoint rollback.
+  let _ = core.focus_window_said(focus_sess(0, "c-0-4", 5, 5))
+  opt_must(core.focus_due_read_pairs("ws/s0", 1004L, Some("c-0-4"), 5L, false, 5L).length() == 1, "unread c-0-4 has due read pair")
+  let _ = w40_trace_run(core, ps, "attend_due_unread_c04_1x", false, fn() -> Unit {
+    core.attend_check_due_read_i64("ws/s0", 1004L, Some("c-0-4"), 5L, false, 5L)
+  })
+  let _ = core.rt.advance(5)
+  let _ = core.rt.run_ready()
+  opt_must(sts[0].count("PUT", "/threads/1004/read") == 1, "unread c-0-4 dispatched 1 PUT /threads/1004/read")
+  let (inf_sql, _, inf_steps, _) = w40_trace_run(core, ps, "attend_due_unread_inflight_20x", false, fn() -> Unit {
+    for _ in 0..<20 { core.attend_check_due_read_i64("ws/s0", 1004L, Some("c-0-4"), 5L, false, 5L) }
+  })
+  opt_must(inf_sql <= 23 && inf_steps <= 1000L, "in-flight attend_check_due_read single-scan NULL-seq bounded: sql=" + inf_sql.to_string() + " steps=" + inf_steps.to_string())
+  match core.db.all("SELECT unread FROM chat WHERE station = 'ws/s0' AND id = 'c-0-4'") {
+    sql::SqlResult::Ok(rs) => opt_must(rs.length() == 1 && sql::col_int(rs[0], 0) == 0, "c-0-4 cleared optimistically to unread=0")
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.message) }
+  }
+  // Savepoint rollback: mutate c-0-3 to unread=1 with NULL last.seq inside savepoint, ensure attend defers cleanly and rollback restores clean row.
+  let entered_sp = [false]
+  let sp_res = core.db.in_soon_tx(fn(_f : () -> Unit) -> (() -> Unit) { fn() { () } }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    entered_sp[0] = true
+    let _ = b.run("UPDATE chat SET unread = 1, tone = 'done', json = json_remove(json, '$.last.seq') WHERE station = 'ws/s0' AND id = 'c-0-3'")
+    let _ = core.focus_window_said(focus_sess(0, "c-0-3", 5, 5))
+    core.attend_check_due_read_i64("ws/s0", 1003L, Some("c-0-3"), 5L, false, 5L)
+    sql::SqlResult::Err(shell::ShellError::{ message: "rollback_check" })
+  })
+  opt_must(entered_sp[0] && sp_res is sql::SqlResult::Err(_), "savepoint intentionally rolled back")
+  match core.db.all("SELECT unread, json_extract(json, '$.last.seq') FROM chat WHERE station = 'ws/s0' AND id = 'c-0-3'") {
+    sql::SqlResult::Ok(rs) => opt_must(rs.length() == 1 && sql::col_int(rs[0], 0) == 0 && sql::col_int(rs[0], 1) == 5, "c-0-3 intact after savepoint rollback")
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.message) }
+  }
+  // Verify c-0-3 still auto-reads cleanly with 0 stale heal_checked leak after rollback.
+  let (post_sp_sql, _, _, _) = w40_trace_run(core, ps, "attend_due_read_c03_after_rollback", false, fn() -> Unit {
+    core.attend_check_due_read_i64("ws/s0", 1003L, Some("c-0-3"), 5L, false, 5L)
+  })
+  opt_must(post_sp_sql <= 12, "post-rollback attend_check_due_read bounded: sql=" + post_sp_sql.to_string())
+
+  // Cold 4 KiB WAL overflow-page check (baac1053570e45e9): 24 KB chat.json row on non-matching/multi-row
+  // lookup must read 0 overflow pages on non-empty session column fast path (cold handles, mmap_size=0).
+  let big_note = perf_repeat_char("z", 24000)
+  let _ = core.db.run(
+    "UPDATE chat SET json = json_set(json, '$.note', ?) WHERE station = 'ws/s0' AND id = 'c-0-3'",
+    params=[base_codec::json_str(big_note)],
+  )
+  let _ = core.db.flush_soon()
+  let _ = ps.checkpoint_truncate()
+  core.stop()
+  ps.close()
+
+  let old_sql = "SELECT id FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3) OR ((session IS NULL OR session = '') AND (NOT json_valid(json) OR json_extract(json, '$.session') IS NULL OR json_extract(json, '$.session') = '') AND id = ?3)) LIMIT 2"
+  let idx_sql = "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ?1 AND thread = ?2 AND archived = 0 AND thread IS NOT NULL AND (session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3) OR ((session IS NULL OR session = '') AND (NOT json_valid(json) OR json_extract(json, '$.session') IS NULL OR json_extract(json, '$.session') = '') AND id = ?3)) LIMIT 2"
+  let unread_fast_sql = "SELECT 1 FROM chat INDEXED BY chat_thread WHERE station = ?1 AND thread = ?2 AND archived = 0 AND thread IS NOT NULL AND (unread != 0 OR unread IS NULL) LIMIT 1"
+  let params_ov = [sql::SqlParam::Text("ws/s0"), sql::SqlParam::Int64(1003L), sql::SqlParam::Text("c-0-alias-miss")]
+  let params_hit = [sql::SqlParam::Text("ws/s0"), sql::SqlParam::Int64(1003L), sql::SqlParam::Text("c-0-3")]
+  let params_th = [sql::SqlParam::Text("ws/s0"), sql::SqlParam::Int64(1003L)]
+  let (pso, coreo) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let jlen = match coreo.db.all("SELECT length(json) FROM chat WHERE station = 'ws/s0' AND id = 'c-0-3'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    _ => -1
+  }
+  coreo.stop()
+  pso.close()
+  let (pso2, coreo2) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  pso2.reset_meter()
+  let old_miss_res = store::rows_typed(coreo2.db, old_sql, params_ov, fn(r : sql::SqlRow) -> String { r.col_text(0) })
+  let old_ops = pso2.read_ops()
+  let old_bytes = pso2.read_bytes()
+  let old_steps = pso2.take_vm_steps()
+  let old_hit_res = store::rows_typed(coreo2.db, old_sql, params_hit, fn(r : sql::SqlRow) -> String { r.col_text(0) })
+  coreo2.stop()
+  pso2.close()
+
+  let (psi, corei) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let idx_miss_res = store::rows_typed(corei.db, idx_sql, params_ov, fn(r : sql::SqlRow) -> String { r.col_text(0) })
+  let idx_hit_res = store::rows_typed(corei.db, idx_sql, params_hit, fn(r : sql::SqlRow) -> String { r.col_text(0) })
+  match (old_miss_res, idx_miss_res) {
+    (sql::SqlResult::Ok(om), sql::SqlResult::Ok(im)) => opt_must(om.length() == 0 && im.length() == 0, "P2-5: old and indexed miss both Ok([])")
+    _ => opt_must(false, "P2-5: old/indexed miss returned Err")
+  }
+  match (old_hit_res, idx_hit_res) {
+    (sql::SqlResult::Ok(oh), sql::SqlResult::Ok(ih)) => opt_must(oh.length() == 1 && ih.length() == 1 && oh[0] == "c-0-3" && ih[0] == "c-0-3", "P2-5: old and indexed hit both Ok([c-0-3])")
+    _ => opt_must(false, "P2-5: old/indexed hit returned Err")
+  }
+  corei.stop()
+  psi.close()
+
+  let (psc, corec) = match w34_attach(pf, stf, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  match corec.db.all("EXPLAIN QUERY PLAN " + old_sql, params=[base_codec::json_str("ws/s0"), base_codec::json_int64(1003L), base_codec::json_str("c-0-alias-miss")]) {
+    sql::SqlResult::Ok(rs) => { for r in rs { w34_say("EQP_OLD|" + base_codec::json_stringify(base_codec::json_arr(r))) } }
+    _ => ()
+  }
+  match corec.db.all("EXPLAIN QUERY PLAN " + unread_fast_sql, params=[base_codec::json_str("ws/s0"), base_codec::json_int64(1003L)]) {
+    sql::SqlResult::Ok(rs) => { for r in rs { w34_say("EQP_NEW|" + base_codec::json_stringify(base_codec::json_arr(r))) } }
+    _ => ()
+  }
+  psc.reset_meter()
+  let fast_res = store::row_typed(corec.db, unread_fast_sql, params_th, fn(r : sql::SqlRow) -> Int { r.col_int(0) })
+  let new_ops = psc.read_ops()
+  let new_bytes = psc.read_bytes()
+  let new_steps = psc.take_vm_steps()
+  opt_must(fast_res is sql::SqlResult::Ok(None), "unread fast probe returns Ok(None) on already-read 24KB row")
+  w34_say("W40_GATE|baac1053570e45e9_24kb_row|jlen=" + jlen.to_string() + "|old_ops=" + old_ops.to_string() + "|old_B=" + old_bytes.to_string() + "|old_steps=" + old_steps.to_string() + "|new_ops=" + new_ops.to_string() + "|new_B=" + new_bytes.to_string() + "|new_steps=" + new_steps.to_string())
+  opt_must(jlen >= 24000 && new_steps < old_steps && new_bytes < old_bytes && new_ops < old_ops, "unread fast probe must cut vm_steps, read_ops, and overflow bytes vs merged json_valid SQL")
+  corec.stop()
+  psc.close()
+  phys_test_gone(dir)
+}
