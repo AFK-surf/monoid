@@ -94,11 +94,18 @@ fn cage_http_parse_resp(raw : String, want_head~ : Bool = false) -> Result[(Int,
         Some(Str(s)) => s
         _ => return Err("cage HTTP helper response missing body")
       }
-      let meta_key = if want_head { "head" } else { "etag" }
-      let meta = match base_codec::json_get(doc, meta_key) {
-        Some(Str(s)) => s
-        None | Some(Null) => ""
-        _ => return Err("cage HTTP helper response has invalid " + meta_key)
+      let meta = if want_head {
+        match base_codec::json_get(doc, "head") {
+          Some(Str(s)) => s
+          None | Some(Null) => return Err("cage HTTP helper response missing head")
+          _ => return Err("cage HTTP helper response has invalid head")
+        }
+      } else {
+        match base_codec::json_get(doc, "etag") {
+          Some(Str(s)) => s
+          None | Some(Null) => ""
+          _ => return Err("cage HTTP helper response has invalid etag")
+        }
       }
       Ok((status, body, meta))
     }

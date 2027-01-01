@@ -35,12 +35,13 @@ test "fireworks_api_base, URL encoding, and user name validation" {
   )
   fw_eq(fireworks_account_id_of("accounts/example-account"), "example-account", "strip accounts prefix")
   fw_eq(fireworks_account_id_of("example-account"), "example-account", "raw account id")
-  fw_ok(fireworks_valid_user_name("accounts/example-account/users/example-user"), "valid user name")
-  fw_ok(!fireworks_valid_user_name("accounts/example-account/users/example-user/extra"), "reject extra segment")
-  fw_ok(!fireworks_valid_user_name("accounts//users/example-user"), "reject empty account")
-  fw_ok(!fireworks_valid_user_name("accounts/example-account/users/bad user"), "reject whitespace")
-  fw_ok(!fireworks_valid_user_name("/accounts/example-account/users/example-user"), "reject leading slash")
-  fw_ok(!fireworks_valid_user_name("accounts/../users/example-user"), "reject dotdot")
+  fw_ok(fireworks_parse_user_name("accounts/example-account/users/example-user", "example-account") == Some(("example-account", "example-user")), "valid user name")
+  fw_ok(fireworks_parse_user_name("accounts/other-account/users/example-user", "example-account").is_none(), "reject mismatched account")
+  fw_ok(fireworks_parse_user_name("accounts/example-account/users/example-user/extra", "example-account").is_none(), "reject extra segment")
+  fw_ok(fireworks_parse_user_name("accounts//users/example-user", "").is_none(), "reject empty account")
+  fw_ok(fireworks_parse_user_name("accounts/example-account/users/bad user", "example-account").is_none(), "reject whitespace")
+  fw_ok(fireworks_parse_user_name("/accounts/example-account/users/example-user", "example-account").is_none(), "reject leading slash")
+  fw_ok(fireworks_parse_user_name("accounts/../users/example-user", "..").is_none(), "reject dotdot")
   fw_ok(api_provider_has_quota("fireworks"), "fireworks registered in api_provider_has_quota")
   fw_ok(api_provider_has_quota("openrouter") && api_provider_has_quota("featherless"), "existing quota providers preserved")
   fw_ok(!api_provider_has_quota("unknown-provider"), "unknown provider excluded")
@@ -176,6 +177,18 @@ test "fireworks: unsupported fallbacks for PAYG, service account, and multi-user
   })
   fw_eq(field(q_sa, "state"), "unsupported", "service account -> unsupported")
 
+  // Mismatched account segment in users[].name -> ignored -> unsupported
+  let q_mismatch = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") {
+      Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n"))
+    } else if u.contains("/users?") {
+      Ok((200, "{\"users\":[{\"name\":\"accounts/other-account/users/example-user\"}]}", ""))
+    } else {
+      panic("must stop on mismatched account segment")
+    }
+  })
+  fw_eq(field(q_mismatch, "state"), "unsupported", "mismatched account -> unsupported")
+
   // Multiple matching users -> unsupported
   let q_multi = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
     if u.ends_with("/verifyApiKey") {
@@ -189,14 +202,101 @@ test "fireworks: unsupported fallbacks for PAYG, service account, and multi-user
   fw_eq(field(q_multi, "state"), "unsupported", "multi-user -> unsupported")
 }
 
-test "fireworks: error mapping for 401, 403, 429, 503, network Err, and invalid JSON" {
+test "fireworks: percent rounding prevents premature 100% and rejects +Inf" {
+  let words = fw_words()
+  let now = 1800000000000L
+
+  let near_full = match base_codec::json_parse("{\"rollingWindow\":{\"usedPercent\":99.6},\"monthly\":{\"usedPercent\":\"99.99\"}}") { Ok(j) => j; Err(_) => panic("parse near_full") }
+  let q_near = fireworks_nexus_quota_of(near_full, base_codec::json_null(), words, now)
+  fw_eq(field(q_near, "state"), "ok", "near_full ok")
+  match prop(q_near, "windows") {
+    Arr(ws) => {
+      fw_num_eq(prop(ws[0], "usedPercent"), 99.0, "99.6 caps at 99")
+      fw_num_eq(prop(ws[1], "usedPercent"), 99.0, "string 99.99 caps at 99")
+    }
+    _ => panic("expected windows")
+  }
+
+  let full_exact = match base_codec::json_parse("{\"rollingWindow\":{\"usedPercent\":100.0},\"monthly\":{\"usedPercent\":\"100\"}}") { Ok(j) => j; Err(_) => panic("parse full_exact") }
+  let q_full = fireworks_nexus_quota_of(full_exact, base_codec::json_null(), words, now)
+  match prop(q_full, "windows") {
+    Arr(ws) => {
+      fw_num_eq(prop(ws[0], "usedPercent"), 100.0, "100.0 stays 100")
+      fw_num_eq(prop(ws[1], "usedPercent"), 100.0, "string 100 stays 100")
+    }
+    _ => panic("expected windows")
+  }
+
+  let over = match base_codec::json_parse("{\"rollingWindow\":{\"usedPercent\":104.2},\"monthly\":{\"usedPercent\":\"-3.5\"}}") { Ok(j) => j; Err(_) => panic("parse over") }
+  let q_over = fireworks_nexus_quota_of(over, base_codec::json_null(), words, now)
+  match prop(q_over, "windows") {
+    Arr(ws) => {
+      fw_num_eq(prop(ws[0], "usedPercent"), 100.0, "104.2 clamps to 100")
+      fw_num_eq(prop(ws[1], "usedPercent"), 0.0, "-3.5 clamps to 0")
+    }
+    _ => panic("expected windows")
+  }
+
+  match base_codec::json_parse("{\"rollingWindow\":{\"usedPercent\":1e309},\"monthly\":{\"usedPercent\":\"1e309\"}}") {
+    Ok(inf_usage) => {
+      let q_inf = fireworks_nexus_quota_of(inf_usage, base_codec::json_null(), words, now)
+      fw_eq(field(q_inf, "state"), "unsupported", "+Inf rejected as unsupported")
+    }
+    Err(_) => ()
+  }
+  fw_ok(!fireworks_is_finite(1.0 / 0.0), "1.0/0.0 is not finite")
+  fw_ok(fireworks_duration_minutes(base_codec::json_str("1e309s")).is_none(), "+Inf duration rejected")
+}
+
+test "fireworks: error mapping for 401, 403, 408, 429, 503, network Err, and invalid JSON" {
   let words = fw_words()
   let now = 1800000000000L
 
   let r401 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((401, "{\"error\":\"unauthorized\"}", "")) })
   fw_eq(field(r401, "state"), "unavailable", "401 -> unavailable")
-  let r403 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((403, "{\"error\":\"forbidden\"}", "")) })
-  fw_eq(field(r403, "state"), "blocked", "403 -> blocked")
+  // Step 1 403 -> blocked
+  let r403_s1 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((403, "{\"error\":\"forbidden\"}", "")) })
+  fw_eq(field(r403_s1, "state"), "blocked", "step 1 403 -> blocked")
+  // Step 2 plain 403 -> unsupported, explicit block words -> blocked
+  let r403_s2 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") { Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n")) }
+    else { Ok((403, "{\"error\":\"permission denied\"}", "")) }
+  })
+  fw_eq(field(r403_s2, "state"), "unsupported", "step 2 plain 403 -> unsupported")
+  let r403_s2_blk = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") { Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n")) }
+    else { Ok((403, "{\"error\":\"account suspended\"}", "")) }
+  })
+  fw_eq(field(r403_s2_blk, "state"), "blocked", "step 2 blocked 403 -> blocked")
+  // Step 3 plain 403 -> unsupported, explicit block words -> blocked
+  let r403_s3 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") { Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n")) }
+    else if u.contains("/users?") { Ok((200, "{\"users\":[{\"name\":\"accounts/example-account/users/example-user\"}]}", "")) }
+    else { Ok((403, "{\"error\":\"forbidden\"}", "")) }
+  })
+  fw_eq(field(r403_s3, "state"), "unsupported", "step 3 plain 403 -> unsupported")
+  let r403_s3_blk = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") { Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n")) }
+    else if u.contains("/users?") { Ok((200, "{\"users\":[{\"name\":\"accounts/example-account/users/example-user\"}]}", "")) }
+    else { Ok((403, "{\"error\":\"account suspended\"}", "")) }
+  })
+  fw_eq(field(r403_s3_blk, "state"), "blocked", "step 3 blocked 403 -> blocked")
+
+  // 408 across Steps 1, 2, 3 -> unavailable + unanswered: true
+  let r408_s1 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((408, "timeout", "")) })
+  fw_ok(field(r408_s1, "state") == "unavailable" && (prop(r408_s1, "unanswered") is Bool(true)), "step 1 408 -> unanswered")
+  let r408_s2 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") { Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n")) }
+    else { Ok((408, "timeout", "")) }
+  })
+  fw_ok(field(r408_s2, "state") == "unavailable" && (prop(r408_s2, "unanswered") is Bool(true)), "step 2 408 -> unanswered")
+  let r408_s3 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, u, _h, _b, _t) {
+    if u.ends_with("/verifyApiKey") { Ok((200, "", "x-fireworks-account-id: example-account\nx-fireworks-developer-email: dev@example.com\n")) }
+    else if u.contains("/users?") { Ok((200, "{\"users\":[{\"name\":\"accounts/example-account/users/example-user\"}]}", "")) }
+    else { Ok((408, "timeout", "")) }
+  })
+  fw_ok(field(r408_s3, "state") == "unavailable" && (prop(r408_s3, "unanswered") is Bool(true)), "step 3 408 -> unanswered")
+
   let r429 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((429, "{\"error\":\"rate limited\"}", "")) })
   fw_ok(field(r429, "state") == "unavailable" && (prop(r429, "unanswered") is Bool(true)), "429 -> unanswered")
   let r503 = check_fireworks_quota_core(now, "k", "http://127.0.0.1:9999", words, fn(_m, _u, _h, _b, _t) { Ok((503, "down", "")) })
@@ -231,6 +331,21 @@ test "cage_http: wantHead request encoding and response parsing" {
     Ok((st, body, head)) => fw_ok(st == 200 && body == "ok" && head.contains("example-account"), "want_head parse returns head")
     Err(e) => panic("want_head parse failed: " + e)
   }
+  fw_ok(cage_http_parse_resp("{\"ok\":true,\"status\":200,\"body\":\"ok\",\"etag\":\"\"}", want_head=true).is_err(), "want_head rejects missing head")
+  fw_ok(cage_http_parse_resp("{\"ok\":true,\"status\":200,\"body\":\"ok\",\"head\":null}", want_head=true).is_err(), "want_head rejects null head")
+}
+
+fn fw_read_http_head(w : World, cfd : Int) -> String {
+  let sb = StringBuilder()
+  let mut total = 0
+  while total < 16384 {
+    let chunk = tcp_read(w, cfd, 4096)
+    if chunk == "" { break }
+    sb.write_string(chunk)
+    total += chunk.length()
+    if sb.to_string().contains("\r\n\r\n") { break }
+  }
+  sb.to_string()
 }
 
 test "fireworks: loopback TCP end-to-end through check_quota_full and profile_http_request_head" (w : World) {
@@ -240,6 +355,13 @@ test "fireworks: loopback TCP end-to-end through check_quota_full and profile_ht
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"profiles\":[],\"language\":\"en\"}\n".to_bytes(), 384), "write config.json")
 
+  let proxy_keys = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+  let saved_proxies : Array[(String, Option[String])] = []
+  for k in proxy_keys {
+    saved_proxies.push((k, station_sys::env_get(k)))
+    let _ = unsafe { unsetenv(k.as_cstr()) }
+  }
+
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   debug_assert(lfd >= 0, "tcp_listen")
   let port = tcp_local_port(w, lfd)
@@ -247,14 +369,20 @@ test "fireworks: loopback TCP end-to-end through check_quota_full and profile_ht
   let base_url = "http://127.0.0.1:" + port.to_string()
   let _ = unsafe { setenv("STILLFAIL_FIREWORKS_API".as_cstr(), base_url.as_cstr(), 1) }
 
+  let stop_server = Mutex::new(false)
   let seen_paths : Channel[String] = Channel::new(8)
   let mut result = base_codec::json_null()
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       for _ in 0..<4 {
+        if stop_server.with_lock(fn(v) { v }) { break }
         let cfd = tcp_accept(w, lfd)
         if cfd < 0 { break }
-        let req = tcp_read(w, cfd, 8192)
+        if stop_server.with_lock(fn(v) { v }) {
+          let _ = tcp_close(w, cfd)
+          break
+        }
+        let req = fw_read_http_head(w, cfd)
         let lines = req.split("\r\n")
         let first_line = if lines.length() > 0 { lines[0] } else { "" }
         let _ = seen_paths.send(first_line)
@@ -285,16 +413,25 @@ test "fireworks: loopback TCP end-to-end through check_quota_full and profile_ht
       ])),
     ])
     result = check_quota_full(w, host_runtime::CancelToken::new(), dir, profile)
+    let _ = stop_server.lock(); stop_server.set(true); stop_server.unlock()
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { let _ = tcp_close(w, wake) }
+    let _ = tcp_close(w, lfd)
   })
   seen_paths.close()
   let mut served = 0
   while let Some(_) = seen_paths.recv() {
     served += 1
   }
-  let _ = tcp_close(w, lfd)
   match prev {
     Some(v) => { let _ = unsafe { setenv("STILLFAIL_FIREWORKS_API".as_cstr(), v.as_cstr(), 1) } }
     None => { let _ = unsafe { unsetenv("STILLFAIL_FIREWORKS_API".as_cstr()) } }
+  }
+  for kv in saved_proxies {
+    match kv.1 {
+      Some(v) => { let _ = unsafe { setenv(kv.0.as_cstr(), v.as_cstr(), 1) } }
+      None => { let _ = unsafe { unsetenv(kv.0.as_cstr()) } }
+    }
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 

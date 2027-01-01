@@ -1002,7 +1002,22 @@ fn plan_name(plan : String, runtime : Option[String]) -> String {
 
 /// `present.ts` `profilePlanText`: the subscription tier as the account named it most recently.
 pub fn profile_plan_text(p : base_codec::Json, lang : String) -> String {
-  if cj_text(cj_at(p, "access"), "kind") != Some("subscription") {
+  let access = cj_at(p, "access")
+  let kind = cj_text(access, "kind")
+  if kind == Some("api-provider") && cj_text(access, "provider") == Some("fireworks") {
+    let quota = legacy_codex_quota(p, lang)
+    let check = cj_at(p, "check")
+    let state = cj_string(check, "state")
+    let can_show_quota_plan = !cj_is_obj(check) || state == Some("ok") || state == Some("unknown")
+    if !can_show_quota_plan || cj_string(quota, "state") != Some("ok") {
+      return ""
+    }
+    return match known_plan(cj_get(quota, "plan")) {
+      Some(x) => plan_name(x, None)
+      None => ""
+    }
+  }
+  if kind != Some("subscription") {
     return ""
   }
   let quota = legacy_codex_quota(p, lang)

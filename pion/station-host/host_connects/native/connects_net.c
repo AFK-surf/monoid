@@ -135,20 +135,26 @@ char *hc_http_request(const char *method, const char *url, const char *headers_n
                               out_status, out_len, out_etag, out_etag_cap);
 }
 
-static void copy_head(const hn_response *rs, int ok, char *out_head, int32_t out_head_cap) {
-  if (ok && out_head && out_head_cap > 1 && rs->head) {
-    size_t n = rs->head_len < (size_t)out_head_cap - 1 ? rs->head_len : (size_t)out_head_cap - 1;
-    memcpy(out_head, rs->head, n);
-    out_head[n] = '\0';
+static int copy_head_checked(const hn_response *rs, int ok, char *out_head, int32_t out_head_cap, int allow_trunc) {
+  if (ok && out_head && out_head_cap > 0 && rs->head) {
+    if (!allow_trunc && rs->head_len >= (size_t)out_head_cap) {
+      out_head[0] = '\0';
+      return 0;
+    }
+    if (out_head_cap > 1) {
+      size_t n = rs->head_len < (size_t)out_head_cap - 1 ? rs->head_len : (size_t)out_head_cap - 1;
+      memcpy(out_head, rs->head, n);
+      out_head[n] = '\0';
+    }
   }
+  return 1;
 }
 
-// A request with an explicit proxy mode (0: process env default, 1: explicit proxy URL, 2: explicit direct bypass),
-// its response's header lines ("name: value\n") kept in `out_head` (cut at `out_head_cap`).
-char *hc_http_request_head_proxy(const char *method, const char *url, const char *headers_nl, const char *body,
-                                 int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
-                                 int32_t proxy_mode, const char *proxy, int32_t *out_status, int32_t *out_len,
-                                 char *out_head, int32_t out_head_cap) {
+static char *hc_http_request_head_proxy_impl(const char *method, const char *url, const char *headers_nl,
+                                             const char *body, int32_t body_len, int32_t timeout_ms,
+                                             int32_t cancel_fd, int32_t max_bytes, int32_t proxy_mode,
+                                             const char *proxy, int32_t *out_status, int32_t *out_len,
+                                             char *out_head, int32_t out_head_cap, int allow_trunc) {
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
   if (out_head && out_head_cap > 0) out_head[0] = '\0';
@@ -162,12 +168,25 @@ char *hc_http_request_head_proxy(const char *method, const char *url, const char
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
-  copy_head(&rs, ok, out_head, out_head_cap);
+  if (!copy_head_checked(&rs, ok, out_head, out_head_cap, allow_trunc)) {
+    hn_response_free(&rs);
+    return NULL;
+  }
   return answer(&rs, ok, out_status, out_len);
 }
 
+// A request with an explicit proxy mode (0: process env default, 1: explicit proxy URL, 2: explicit direct bypass),
+// its response's header lines ("name: value\n") kept in `out_head`. Fails closed (returns NULL) on header truncation.
+char *hc_http_request_head_proxy(const char *method, const char *url, const char *headers_nl, const char *body,
+                                 int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                 int32_t proxy_mode, const char *proxy, int32_t *out_status, int32_t *out_len,
+                                 char *out_head, int32_t out_head_cap) {
+  return hc_http_request_head_proxy_impl(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd, max_bytes,
+                                         proxy_mode, proxy, out_status, out_len, out_head, out_head_cap, 0);
+}
+
 // A request with an explicit local source IP bind (and optional DNS server), returning response header lines in
-// `out_head` (cut at `out_head_cap`); never falls back to proxy or default NIC.
+// `out_head`. Fails closed (returns NULL) on header truncation; never falls back to proxy or default NIC.
 char *hc_http_request_head_bound(const char *method, const char *url, const char *headers_nl, const char *body,
                                  int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
                                  const char *local_addr, const char *dns_server, int32_t *out_status,
@@ -186,7 +205,10 @@ char *hc_http_request_head_bound(const char *method, const char *url, const char
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
-  copy_head(&rs, ok, out_head, out_head_cap);
+  if (!copy_head_checked(&rs, ok, out_head, out_head_cap, 0)) {
+    hn_response_free(&rs);
+    return NULL;
+  }
   return answer(&rs, ok, out_status, out_len);
 }
 
@@ -195,8 +217,8 @@ char *hc_http_request_head_bound(const char *method, const char *url, const char
 char *hc_http_request_head(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
                            int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_head,
                            int32_t out_head_cap) {
-  return hc_http_request_head_proxy(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd, 16 * 1024 * 1024,
-                                    0, NULL, out_status, out_len, out_head, out_head_cap);
+  return hc_http_request_head_proxy_impl(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd,
+                                         16 * 1024 * 1024, 0, NULL, out_status, out_len, out_head, out_head_cap, 1);
 }
 
 // A request with configurable size limit, optional response headers (`out_head`) and transport error detail (`out_err`).

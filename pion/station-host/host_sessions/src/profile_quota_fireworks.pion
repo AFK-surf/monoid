@@ -74,32 +74,57 @@ fn fireworks_is_safe_segment(seg : String) -> Bool {
   true
 }
 
-fn fireworks_valid_user_name(name : String) -> Bool {
+fn fireworks_parse_user_name(name : String, expected_account : String) -> Option[(String, String)] {
   let parts : Array[String] = []
   for p in name.split("/") { parts.push(p) }
-  parts.length() == 4 &&
+  if parts.length() == 4 &&
   parts[0] == "accounts" &&
   parts[2] == "users" &&
+  parts[1] == expected_account &&
   fireworks_is_safe_segment(parts[1]) &&
-  fireworks_is_safe_segment(parts[3])
+  fireworks_is_safe_segment(parts[3]) {
+    Some((parts[1], parts[3]))
+  } else {
+    None
+  }
+}
+
+fn fireworks_is_finite(n : Double) -> Bool {
+  n == n && (n - n) == 0.0
 }
 
 fn fireworks_has_percent(v : base_codec::Json) -> Bool {
   match v {
-    Num(n, _) => n == n
+    Num(n, _) => fireworks_is_finite(n)
     Str(s) => match parse_double_str(s) {
-      Some(n) => n == n
+      Some(n) => fireworks_is_finite(n)
       None => false
     }
     _ => false
   }
 }
 
+// Rounds Fireworks Nexus usage percent without prematurely marking < 100% (for example 99.6%) as exhausted (100%).
+fn fireworks_quota_percent(v : base_codec::Json) -> Int {
+  let n = match v {
+    Num(x, _) => x
+    Str(s) => match parse_double_str(s) {
+      Some(x) => x
+      None => return 0
+    }
+    _ => return 0
+  }
+  if !fireworks_is_finite(n) || n <= 0.0 { return 0 }
+  if n >= 100.0 { return 100 }
+  let r = quota_round_half_away(n)
+  if r >= 100 { 99 } else if r < 0 { 0 } else { r }
+}
+
 fn fireworks_positive_minutes(v : base_codec::Json) -> Option[Int] {
   let raw = match v {
-    Num(n, _) if n == n && n > 0.0 => Some(n)
+    Num(n, _) if fireworks_is_finite(n) && n > 0.0 => Some(n)
     Str(s) => match parse_double_str(s) {
-      Some(n) if n == n && n > 0.0 => Some(n)
+      Some(n) if fireworks_is_finite(n) && n > 0.0 => Some(n)
       _ => None
     }
     _ => None
@@ -121,7 +146,7 @@ fn fireworks_duration_minutes(v : base_codec::Json) -> Option[Int] {
       let suffix = s.slice(s.length() - 1, s.length())
       let num_part = s.slice(0, s.length() - 1).trim()
       let n = match parse_double_str(num_part) {
-        Some(x) if x == x && x > 0.0 => x
+        Some(x) if fireworks_is_finite(x) && x > 0.0 => x
         _ => return None
       }
       let mins_f = match suffix {
@@ -226,18 +251,18 @@ pub fn fireworks_nexus_quota_of(
   match rolling {
     Obj(_) if fireworks_has_percent(prop(rolling, "usedPercent")) => {
       let mins = fireworks_window_minutes(rolling, 300)
-      let used = quota_percent(prop(rolling, "usedPercent"))
+      let used = fireworks_quota_percent(prop(rolling, "usedPercent"))
       let resets_at = fireworks_reset_of(rolling, ["resetTime", "resetsAt", "resetAt", "windowEnd", "endTime", "nextResetTime"])
-      windows.push(make_window(quota_window_label(mins, "5 小时"), "rolling", "", used, resets_at, mins, "")) // non-ui: wire quota window label
+      windows.push(make_window(quota_window_label(mins, "5h"), "rolling", "", used, resets_at, mins, ""))
     }
     _ => ()
   }
   let monthly = prop(usage_body, "monthly")
   match monthly {
     Obj(_) if fireworks_has_percent(prop(monthly, "usedPercent")) => {
-      let used = quota_percent(prop(monthly, "usedPercent"))
+      let used = fireworks_quota_percent(prop(monthly, "usedPercent"))
       let resets_at = fireworks_reset_of(monthly, ["resetTime", "resetsAt", "resetAt", "periodEnd", "endTime", "nextResetTime"])
-      windows.push(make_window(quota_window_label(Some(MONTH_MINUTES), "每月"), "monthly", "", used, resets_at, Some(MONTH_MINUTES), "")) // non-ui: wire quota window label
+      windows.push(make_window(quota_window_label(Some(MONTH_MINUTES), "monthly"), "monthly", "", used, resets_at, Some(MONTH_MINUTES), ""))
     }
     _ => ()
   }
@@ -252,14 +277,29 @@ pub fn fireworks_nexus_quota_of(
   base_codec::json_obj(fs)
 }
 
+fn fireworks_refused_quota(st : Int, body : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let q = quota_refused_saying("Fireworks ", st, body, words, now)
+  if st == 408 {
+    with_key(q, "unanswered", base_codec::json_bool(true))
+  } else {
+    q
+  }
+}
+
 fn fireworks_non_ok_quota(st : Int, body : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
-  if st == 401 || st == 403 || st == 408 || st == 429 || st >= 500 {
-    return quota_refused_saying("Fireworks ", st, body, words, now)
+  if st == 403 {
+    if quota_blocked(body) {
+      return fireworks_refused_quota(st, body, words, now)
+    }
+    return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+  }
+  if st == 401 || st == 408 || st == 429 || st >= 500 {
+    return fireworks_refused_quota(st, body, words, now)
   }
   if st >= 400 && st < 500 {
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
-  quota_refused_saying("Fireworks ", st, body, words, now)
+  fireworks_refused_quota(st, body, words, now)
 }
 
 pub fn check_fireworks_quota_core(
@@ -280,27 +320,27 @@ pub fn check_fireworks_quota_core(
       }
       (acct, dev_email)
     }
-    Ok((st, body, _)) => return quota_refused_saying("Fireworks ", st, body, words, now)
+    Ok((st, body, _)) => return fireworks_refused_quota(st, body, words, now)
     Err(_) => return quota_unreachable(words, now)
   }
 
-  // Step 2: Resolve the single matching user resource name under the account.
+  // Step 2: Resolve the single matching user resource name under the verified account.
   let enc_account = fireworks_url_encode(account_id)
   let filter = "email=\"" + fireworks_escape_filter_value(email) + "\""
   let users_url = base + "/v1/accounts/" + enc_account + "/users?filter=" + fireworks_url_encode(filter) + "&pageSize=2"
-  let user_name = match http_head_fn("GET", users_url, hdrs, "", 15000) {
+  let (user_account, user_id) = match http_head_fn("GET", users_url, hdrs, "", 15000) {
     Ok((st, body, _)) if st >= 200 && st < 300 => {
       let parsed = match base_codec::json_parse(body) {
         Ok(j) => j
         Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
       }
-      let matched : Array[String] = []
+      let matched : Array[(String, String)] = []
       match prop(parsed, "users") {
         Arr(users) => {
           for u in users {
-            let nm = field(u, "name")
-            if fireworks_valid_user_name(nm) {
-              matched.push(nm)
+            match fireworks_parse_user_name(field(u, "name"), account_id) {
+              Some(pair) => matched.push(pair)
+              None => ()
             }
           }
         }
@@ -315,8 +355,9 @@ pub fn check_fireworks_quota_core(
     Err(_) => return quota_unreachable(words, now)
   }
 
-  // Step 3: Read Nexus rolling and monthly usage windows.
-  let usage_body = match http_head_fn("GET", base + "/v1/" + user_name + "/nexusPlanUsage", hdrs, "", 15000) {
+  // Step 3: Read Nexus rolling and monthly usage windows (encode each segment independently).
+  let usage_url = base + "/v1/accounts/" + fireworks_url_encode(user_account) + "/users/" + fireworks_url_encode(user_id) + "/nexusPlanUsage"
+  let usage_body = match http_head_fn("GET", usage_url, hdrs, "", 15000) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => j
       Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
