@@ -177,19 +177,9 @@ fn ClientCore::ensure_jobs_fetched_for_surface(self : ClientCore, st : String) -
     Some(seen) => seen.state == "online"
     None => self.station_transport_of(st).is_some()
   }
-  if !online_now || !self.station_read_open(st) || !self.can_read_station_key(st, "jobs:" + st) {
-    return
-  }
-  if self.jobs_kept.resumed_jobs_read.get(st) == Some(true) {
-    return
-  }
-  let need_fetch = match self.station_events(st) {
-    Some(ev) => !ev.has_authoritative_jobs()
-    None => false
-  }
-  if !need_fetch {
-    return
-  }
+  if !online_now || !self.station_read_open(st) || !self.can_read_station_key(st, "jobs:" + st) { return }
+  if self.finish_resumed_jobs_hydrate(st, push=false) { return }
+  if !(self.station_events(st) is Some(ev) && !ev.has_authoritative_jobs()) { return }
   match self.station_sync(st) {
     Some(sy) => {
       let _ = self.rt.fork_quiet_named("jobs-list:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -227,17 +217,52 @@ fn ClientCore::jobs_surface_topic_shown(self : ClientCore, topic : protocol::Top
   }
 }
 
+fn ClientCore::defer_jobs_step(self : ClientCore, name : String, f : () -> Unit) -> Unit {
+  let _ = self.rt.fork_quiet_named(name, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) { f() }
+      done(ex)
+    })
+  })
+}
+
+fn ClientCore::finish_resumed_jobs_hydrate(self : ClientCore, st : String, push~ : Bool = true, flush~ : Bool = true) -> Bool {
+  if self.jobs_kept.resumed_jobs_read.get(st) != Some(false) { return self.jobs_kept.resumed_jobs_read.get(st) == Some(true) }
+  let ev = match self.station_events(st) { Some(e) => e, None => return false }
+  let mut hydrated : Option[Bool] = None
+  if !ev.authoritative_jobs_loaded {
+    if ev.stopped || ev.jobs_snapshot_inflight > 0 { return false }
+    if flush { ev.heard_sync_soon_losses() }
+    if flush && (ev.handle_deferred_commit_loss_if_any() || !(self.db.flush_soon() is sql::SqlResult::Ok(_)) || !self.jobs_listed_in_db(st)) { return false }
+    let restored = ev.hydrate_authoritative_jobs_from_db() > 0
+    if !ev.has_authoritative_jobs() { return false }
+    hydrated = Some(restored)
+  }
+  self.jobs_kept.resumed_jobs_read.set(st, true)
+  if push || hydrated.is_some() {
+    let (acct, restored) = (self.account_epoch, hydrated.unwrap_or(false))
+    let emit = fn() -> Unit {
+      if self.account_epoch == acct && self.station_events(st) is Some(e) && !e.stopped {
+        self.job_unheld(st, None)
+        self.jobs_link_moved(st, restored=restored)
+      }
+    }
+    if push { emit() } else { self.defer_jobs_step("jobs-hydrate-push", emit) }
+  }
+  true
+}
+
 pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
   if resumed && self.jobs_listed_in_db(st) {
-    self.jobs_kept.resumed_jobs_read.set(st, true)
-    // Restoring the list is synchronous. A synthetic JobChanged would refresh
-    // the same subscriptions again when the frame drains.
-    let restored = match self.station_events(st) {
-      Some(ev) => ev.hydrate_authoritative_jobs_from_db() > 0
-      None => false
+    self.jobs_kept.resumed_jobs_read.set(st, false)
+    if self.station_events(st) is Some(ev) && !ev.authoritative_jobs_loaded {
+      if ev.jobs_snapshot_inflight > 0 { return }
+      if self.live && self.is_frame_driven() {
+        let (acct, jgen) = (self.account_epoch, ev.jobs_reset_gen)
+        return self.defer_jobs_step("jobs-hydrate", fn() -> Unit { if self.live && self.account_epoch == acct && !ev.stopped && ev.jobs_reset_gen == jgen && self.station_events(st) is Some(cur) && !cur.stopped { let _ = self.finish_resumed_jobs_hydrate(st) } })
+      }
     }
-    self.job_unheld(st, None)
-    self.jobs_link_moved(st, restored=restored)
+    let _ = self.finish_resumed_jobs_hydrate(st, flush=false)
   } else {
     self.jobs_kept.resumed_jobs_read.remove(st)
     if !resumed {
@@ -447,8 +472,10 @@ pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String, restored~ : B
     for job in ev.open_jobs() { if job.session is Some(key) { owners.add(canon, key, remote_only=!restored) } }
   }
   let changed = self.chat_jobs_changed(owners)
+  let defer_fleet = restored && self.is_frame_driven()
+  if defer_fleet { self.refresh_topic_out("fleet") }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if restored && (t.name == "longJobs" || t.name == "fleet") { return true }
+    if restored && (t.name == "longJobs" || (!defer_fleet && t.name == "fleet")) { return true }
     if t.name == "chatJobs" { return !owners.keys.is_empty() && changed(t) }
     t.name == "job" && self.job_station_is(topic_text(t, "station"), canon) && (restored || store::job_held(self.db, canon, topic_text(t, "id")).is_none())
   })
@@ -543,9 +570,8 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
     Some(seen) => seen.state == "online"
     None => self.station_transport_of(st).is_some()
   }
-  if ev.has_authoritative_jobs() || self.jobs_kept.resumed_jobs_read.get(st) == Some(true) || (!online_now && self.jobs_listed_in_db(st)) {
-    return Some(protocol::CoreEvent::Err(id, gone))
-  }
+  let _ = self.finish_resumed_jobs_hydrate(st, push=false)
+  if ev.has_authoritative_jobs() || self.jobs_kept.resumed_jobs_read.get(st) == Some(true) || (!online_now && self.jobs_listed_in_db(st)) { return Some(protocol::CoreEvent::Err(id, gone)) }
   Some(protocol::CoreEvent::Waiting(id))
 }
 
@@ -557,9 +583,8 @@ fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Un
   if st.length() == 0 || jid.length() == 0 || local_port_of(jid).is_some() {
     return
   }
-  if !self.station_read_open(st) || store::job_held(self.db, st, jid).is_some() {
-    return
-  }
+  if !self.station_read_open(st) || store::job_held(self.db, st, jid).is_some() { return }
+  let _ = self.finish_resumed_jobs_hydrate(st, push=false)
   match self.station_events(st) {
     Some(ev) if ev.has_authoritative_jobs() => self.job_unheld(st, Some(jid))
     Some(_) => match self.station_sync(st) {
