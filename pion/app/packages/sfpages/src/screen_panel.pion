@@ -667,7 +667,7 @@ fn switch_screen_to(s : ScreenSess, u : ScreenUi, next : String, title : String,
   if next == "" || next == s.screen {
     return
   }
-  let next_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: s.station, screen: next, title: title, until_gone: until_gone }
+  let next_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: s.station, screen: next, title: sfbase::screen_explicit_title(next, title), until_gone: until_gone }
   match sfbase::lone_page.v {
     Some(sfbase::Page::Screen(prev)) => {
       // (the window shows the next first, so the screen it leaves is no window's when it is let go of)

@@ -1897,7 +1897,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
       let icon = if here { "check" } else if settings::text(Some(sc), "kind") == "simulator" { "phone" } else { "monitor" }
       menu_items.push(Some(sf::menu_item_of(title, icon=icon, fn() {
         release_once()
-        if !here { go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: sid, title: title, until_gone: false })) }
+        if !here { go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: sid, title: sfbase::screen_explicit_title(sid, title), until_gone: false })) }
       })))
     }
     if !user_ids.is_empty() || can_browse {

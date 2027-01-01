@@ -3,6 +3,7 @@ import "collections"
 import "core_bus"
 import "sf"
 import "sfbase"
+import "ui"
 
 // Remote sidebar rows (remote_node.pion remote_station_rows): stations report Android devices and iOS Simulators both
 // with kind "simulator", distinguished by the `android:` id prefix. Android rows use `core-views.screen.kind.android`
@@ -172,4 +173,388 @@ test "reopened raw-ID bookmark lets live_title win over fallback" {
   if fallback != sf::t("core-views.screen.kind.android") {
     panic("expected android fallback, got \{fallback}")
   }
+}
+
+///|
+test "remote_row_open strips synthesized screens titles so bookmarks localize and live_title wins" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let item = fn(sc : String, title : String) -> core_bus::TypedRemoteItem {
+    core_bus::TypedRemoteItem::{
+      realm: "team",
+      id: "i",
+      rank: "a",
+      folder: "f",
+      title: title,
+      station_name: "Willow",
+      kind: "screen",
+      station: "st1",
+      screen: sc,
+      cwd: "",
+    }
+  }
+  let opened : signals::Ref[Option[sfbase::Page]] = signals::ref_new(Option::None)
+  let prev_shell = sfbase::shell.v
+  sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { opened.v = Some(p) } }
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let other_lang = if lang == "zh" { "en" } else { "zh" }
+    let browser_word = sf::t("core-views.screen.kind.browser")
+    let android_word = sf::t("core-views.screen.kind.android")
+    let sim_word = sf::t("core-views.screen.kind.simulator")
+    let screen_json = fn(id : String, kind : String, title : String) -> codec::Json {
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String(id)),
+        ("kind", codec::Json::String(kind)),
+        ("title", codec::Json::String(title)),
+      ]))
+    }
+    let live_override : signals::Ref[Map[String, String]] = signals::ref_new(Map::new())
+    let src = sfbase::made_source(topic=fn(name, _) {
+      if name == "screens" {
+        let pick = fn(id : String, fallback : String) -> String {
+          match live_override.v.get(id) {
+            Some(v) => v
+            Option::None => fallback
+          }
+        }
+        Some(codec::Json::Object(collections::ordered_map_from_array([
+          ("screens", codec::Json::Array([
+            screen_json("browser:BC1", "browser", pick("browser:BC1", browser_word)),
+            screen_json("android:emulator-5554", "simulator", pick("android:emulator-5554", android_word)),
+            screen_json("simulator:UDID-1", "simulator", pick("simulator:UDID-1", sim_word)),
+            screen_json("browser:docs", "browser", "Docs"),
+            screen_json("android:pixel8", "simulator", "Pixel 8"),
+          ])),
+        ])))
+      } else {
+        Option::None
+      }
+    })
+    let rows = remote_station_rows(src, "ws1/st1", false)
+    if rows.length() != 5 {
+      sfbase::shell.v = prev_shell
+      sf::set_language(Option::None)
+      panic("[\{lang}] expected 5 rows, got \{rows.length()}")
+    }
+    let find_row = fn(id : String) -> RemoteRow {
+      for r in rows {
+        if r.id == id {
+          return r
+        }
+      }
+      sfbase::shell.v = prev_shell
+      sf::set_language(Option::None)
+      panic("[\{lang}] missing row \{id}")
+    }
+    let fallback_cases : Array[(String, String, String)] = [
+      ("browser:BC1", browser_word, "GitHub"),
+      ("android:emulator-5554", android_word, "Pixel 9"),
+      ("simulator:UDID-1", sim_word, "iPhone 17"),
+    ]
+    for fc in fallback_cases {
+      let id = fc.0
+      let synth = fc.1
+      let live_now = fc.2
+      opened.v = Option::None
+      live_override.v = Map::new()
+      remote_row_open(src, find_row(id))
+      let page = match opened.v {
+        Some(p) => p
+        Option::None => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_row_open(\{id}) did not open a page")
+        }
+      }
+      match page {
+        sfbase::Page::Screen(at) if at.title == "" => ()
+        sfbase::Page::Screen(at) => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_row_open(\{id}) kept synthesized title: \{at.title}")
+        }
+        _ => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_row_open(\{id}) opened non-screen page")
+        }
+      }
+      let kept = sfbase::remote_kept_title(page)
+      if kept != id {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] remote_kept_title(\{id}): got \{kept}, want \{id}")
+      }
+      sf::set_language(Some(other_lang))
+      let want_other = sfbase::screen_id_fallback_title(id).unwrap_or("")
+      let got_other = sfbase::remote_item_title(item(id, kept))
+      let got_screen_other = remote_screen_title(page, "")
+      let got_window_other = sfbase::window_title(page)
+      let got_live_other = remote_screen_title(page, live_now)
+      sf::set_language(Some(lang))
+      if got_other != want_other {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}->{other_lang}] remote_item_title(\{id}): got \{got_other}, want \{want_other}")
+      }
+      if got_screen_other != want_other || got_window_other != want_other || got_live_other != live_now {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}->{other_lang}] opened \{id} switch language: screen=\{got_screen_other}, window=\{got_window_other}, live=\{got_live_other}, want=\{want_other}/\{live_now}")
+      }
+      // Once live title arrives, both opened page and direct fallback-carrying ScreenAt show it.
+      let m : Map[String, String] = Map::new()
+      m.set(id, live_now)
+      live_override.v = m
+      if remote_screen_title(page, live_now) != live_now || remote_tab_title(src, page) != live_now {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] opened \{id} did not let live_title \{live_now} win")
+      }
+      let direct = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: id, title: synth, until_gone: false })
+      if remote_screen_title(direct, live_now) != live_now || remote_tab_title(src, direct) != live_now {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] direct ScreenAt(\{id}, \{synth}) did not let live_title \{live_now} win")
+      }
+    }
+    // Explicit titles stay verbatim on open and bookmark save.
+    for ec in [("browser:docs", "Docs"), ("android:pixel8", "Pixel 8")] {
+      opened.v = Option::None
+      live_override.v = Map::new()
+      remote_row_open(src, find_row(ec.0))
+      let page = match opened.v {
+        Some(p) => p
+        Option::None => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_row_open(\{ec.0}) did not open a page")
+        }
+      }
+      match page {
+        sfbase::Page::Screen(at) if at.title == ec.1 => ()
+        _ => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_row_open(\{ec.0}) did not preserve explicit title \{ec.1}")
+        }
+      }
+      if sfbase::remote_kept_title(page) != ec.1 {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] remote_kept_title(\{ec.0}) did not preserve explicit title \{ec.1}")
+      }
+    }
+  }
+  sfbase::shell.v = prev_shell
+  sf::set_language(Option::None)
+}
+
+///|
+test "ScreenPage::said_title and screen_blocked_node use screen kind fallback instead of generic screen word" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let src = sfbase::made_source()
+  let make_page = fn(id : String, title : String, state_title : String) -> ScreenPage {
+    let s = screen_sess(src, "ws1/st1", id)
+    s.state = if state_title != "" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(state_title))])))
+    } else {
+      Option::None
+    }
+    ScreenPage::{
+      s,
+      u: screen_ui(screen_key("ws1/st1", id)),
+      title,
+      close: fn() { },
+      leave: fn() { },
+      tips: sf::TipLayer::new(fn() { Option::None }),
+      in_tab: false,
+      own_bar: Option::None,
+      lone: false,
+      tab_pads: Option::None,
+      pane_width: Option::None,
+      on_window: Option::None,
+      beside: signals::signal(false),
+      by_device: signals::signal(false),
+    }
+  }
+  let opened : signals::Ref[Option[sfbase::Page]] = signals::ref_new(Option::None)
+  let prev_shell = sfbase::shell.v
+  sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { opened.v = Some(p) } }
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let generic_word = sf::t("android-misc.screen.title")
+    let browser_word = sf::t("core-views.screen.kind.browser")
+    let android_word = sf::t("core-views.screen.kind.android")
+    let sim_word = sf::t("core-views.screen.kind.simulator")
+    let cases : Array[(String, String, String)] = [
+      ("browser:BC1", browser_word, "GitHub"),
+      ("android:emulator-5554", android_word, "Pixel 9"),
+      ("simulator:UDID-1", sim_word, "iPhone 17"),
+    ]
+    for c in cases {
+      let id = c.0
+      let want_kind = c.1
+      let live_title = c.2
+      opened.v = Option::None
+      sfbase::open_screen("ws1/st1", id, Some(want_kind))
+      let at = match opened.v {
+        Some(sfbase::Page::Screen(a)) => a
+        _ => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] open_screen(\{id}) did not produce Page::Screen")
+        }
+      }
+      let pg_empty = make_page(id, at.title, "")
+      let got_said = pg_empty.said_title()
+      if got_said != want_kind || got_said == generic_word {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] said_title(\{id}) with empty state: got \{got_said}, want \{want_kind}")
+      }
+      let pg_live = make_page(id, at.title, live_title)
+      if pg_live.said_title() != live_title {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] said_title(\{id}) with live state: got \{pg_live.said_title()}, want \{live_title}")
+      }
+      let pg_explicit = make_page(id, live_title, "")
+      if pg_explicit.said_title() != live_title {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] said_title(\{id}) with explicit title: got \{pg_explicit.said_title()}, want \{live_title}")
+      }
+      // Verify screen_blocked_node renders the localized kind name, not generic "屏幕".
+      let t = ui::Tester::tree(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        sf::set_language(Some(lang))
+        screen_blocked_node(root, at, fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, Option::None, false, true)
+      }, w=800.0, h=600.0, platform=2, loc="src/sfpages/remote_android_kind_wbtest_test.pion:400:1-405:1@stillfail")
+      sf::set_language(Some(lang))
+      t.draw()
+      if t.shown_of(want_kind) is Option::None {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] screen_blocked_node(\{id}) did not render \{want_kind}")
+      }
+    }
+    // desktop keeps its explicit "desktop" title.
+    let desk_pg = make_page("desktop", "desktop", "")
+    if desk_pg.said_title() != "desktop" {
+      sfbase::shell.v = prev_shell
+      sf::set_language(Option::None)
+      panic("[\{lang}] said_title(desktop) got \{desk_pg.said_title()}, want desktop")
+    }
+    let desk_empty = make_page("desktop", "", "")
+    if desk_empty.said_title() != generic_word {
+      sfbase::shell.v = prev_shell
+      sf::set_language(Option::None)
+      panic("[\{lang}] said_title(desktop, empty) got \{desk_empty.said_title()}, want \{generic_word}")
+    }
+  }
+  sfbase::shell.v = prev_shell
+  sf::set_language(Option::None)
+}
+
+///|
+test "remote_row_tab and switch_screen_to strip synthesized fallback titles" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let opened : signals::Ref[Option[sfbase::Page]] = signals::ref_new(Option::None)
+  let prev_shell = sfbase::shell.v
+  sfbase::shell.v = sfbase::Shell::{ ..prev_shell, open: fn(p) { opened.v = Some(p) } }
+  let src = sfbase::made_source()
+  let s = screen_sess(src, "ws1/st1", "browser:prev")
+  let u = screen_ui(screen_key("ws1/st1", "browser:prev"))
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let cases : Array[(String, String)] = [
+      ("browser:BC1", sf::t("core-views.screen.kind.browser")),
+      ("android:emulator-5554", sf::t("core-views.screen.kind.android")),
+      ("simulator:UDID-1", sf::t("core-views.screen.kind.simulator")),
+    ]
+    for c in cases {
+      let row = RemoteRow::{
+        key: "s/ws1/st1/" + c.0,
+        station: "ws1/st1",
+        kind: if c.0.starts_with("browser:") { "browser" } else { "simulator" },
+        id: c.0,
+        icon: if c.0.starts_with("browser:") { "web" } else { "phone" },
+        title: c.1,
+        under: "",
+        machine: "",
+        status: "",
+        agent: false,
+        lit: false,
+        mine: false,
+        closable: false,
+        cwd: "",
+        watch: false,
+        last: false,
+      }
+      match remote_row_tab(row) {
+        sfbase::RemoteTab::Screen(at) if at.screen == c.0 && at.title == "" => ()
+        _ => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_row_tab(\{c.0}, \{c.1}) kept synthesized title")
+        }
+      }
+      opened.v = Option::None
+      switch_screen_to(s, u, c.0, c.1, false)
+      match opened.v {
+        Some(sfbase::Page::Screen(at)) if at.screen == c.0 && at.title == "" => ()
+        _ => {
+          sfbase::shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] switch_screen_to(\{c.0}, \{c.1}) kept synthesized title")
+        }
+      }
+    }
+    // Explicit title stays intact on both paths.
+    let explicit_row = RemoteRow::{
+      key: "s/ws1/st1/android:pixel8",
+      station: "ws1/st1",
+      kind: "simulator",
+      id: "android:pixel8",
+      icon: "phone",
+      title: "Pixel 8",
+      under: "",
+      machine: "",
+      status: "",
+      agent: false,
+      lit: false,
+      mine: false,
+      closable: false,
+      cwd: "",
+      watch: false,
+      last: false,
+    }
+    match remote_row_tab(explicit_row) {
+      sfbase::RemoteTab::Screen(at) if at.title == "Pixel 8" => ()
+      _ => {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] remote_row_tab lost explicit title")
+      }
+    }
+    opened.v = Option::None
+    switch_screen_to(s, u, "android:pixel8", "Pixel 8", false)
+    match opened.v {
+      Some(sfbase::Page::Screen(at)) if at.title == "Pixel 8" => ()
+      _ => {
+        sfbase::shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] switch_screen_to lost explicit title")
+      }
+    }
+  }
+  sfbase::shell.v = prev_shell
+  sf::set_language(Option::None)
 }

@@ -975,7 +975,7 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
 /// One of a station's screens in the viewer (AppState.openScreen): `title`, the row's,
 /// until the core says one (screen_view.mbt).
 pub fn open_screen(station : String, screen : String, title : Option[String]) -> Unit {
-  open_page(Page::Screen(ScreenAt::{ station: station, screen: screen, title: title.unwrap_or(""), until_gone: false }))
+  open_page(Page::Screen(ScreenAt::{ station: station, screen: screen, title: screen_explicit_title(screen, title.unwrap_or("")), until_gone: false }))
 }
 
 ///|

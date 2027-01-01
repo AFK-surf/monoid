@@ -81,7 +81,7 @@ fn remote_row_tab(r : RemoteRow) -> sfbase::RemoteTab {
   if r.kind == "terminal" {
     .Terminal(sfbase::TerminalAt::{ station: r.station, terminal: r.id, watch: r.watch, cwd: r.cwd })
   } else {
-    .Screen(sfbase::ScreenAt::{ station: r.station, screen: r.id, title: r.title, until_gone: false })
+    .Screen(sfbase::ScreenAt::{ station: r.station, screen: r.id, title: sfbase::screen_explicit_title(r.id, r.title), until_gone: false })
   }
 }
 
