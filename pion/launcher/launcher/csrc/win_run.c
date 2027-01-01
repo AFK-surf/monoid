@@ -270,6 +270,85 @@ const char *sf_image(const char *name) {
     snprintf(hex, sizeof hex, "%016llx", hash);
     return hex;
 }
+// Read a file with FILE_SHARE_DELETE so concurrent atomic replacements (e.g. health.json)
+// are not blocked by Pion runtime's _wopen-based fs_read on Windows.
+char *sf_read_file(const char *name, int *out_len) {
+    if (out_len)
+        *out_len = 0;
+    if (!name)
+        return NULL;
+    wchar_t *path = wide(name);
+    if (!path)
+        return NULL;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    free(path);
+    if (h == INVALID_HANDLE_VALUE)
+        return NULL;
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        CloseHandle(h);
+        return NULL;
+    }
+    LARGE_INTEGER sz;
+    const size_t max_bytes = 64u * 1024u * 1024u;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || (uint64_t)sz.QuadPart > max_bytes) {
+        CloseHandle(h);
+        return NULL;
+    }
+    size_t cap = sz.QuadPart > 0 ? (size_t)sz.QuadPart : 256u;
+    char *buf = malloc(cap + 1u);
+    if (!buf) {
+        CloseHandle(h);
+        return NULL;
+    }
+    size_t total = 0;
+    for (;;) {
+        if (total == cap) {
+            char probe = 0;
+            DWORD pgot = 0;
+            if (!ReadFile(h, &probe, 1u, &pgot, NULL)) {
+                free(buf);
+                CloseHandle(h);
+                return NULL;
+            }
+            if (pgot == 0)
+                break;
+            if (cap >= max_bytes) {
+                free(buf);
+                CloseHandle(h);
+                return NULL;
+            }
+            size_t next = cap <= max_bytes / 2u ? cap * 2u : max_bytes;
+            char *grown = realloc(buf, next + 1u);
+            if (!grown) {
+                free(buf);
+                CloseHandle(h);
+                return NULL;
+            }
+            buf = grown;
+            cap = next;
+            buf[total++] = probe;
+            continue;
+        }
+        size_t rem = cap - total;
+        DWORD want = rem > 0x1000000u ? 0x1000000u : (DWORD)rem;
+        DWORD got = 0;
+        if (!ReadFile(h, buf + total, want, &got, NULL)) {
+            free(buf);
+            CloseHandle(h);
+            return NULL;
+        }
+        if (got == 0)
+            break;
+        total += (size_t)got;
+    }
+    CloseHandle(h);
+    buf[total] = '\0';
+    if (out_len)
+        *out_len = (int)total;
+    return buf;
+}
+void sf_free_buf(char *p) { free(p); }
 
 SOCKET listeners[2] = {INVALID_SOCKET, INVALID_SOCKET};
 int sf_init(void) {

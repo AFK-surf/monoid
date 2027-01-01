@@ -86,6 +86,60 @@ test "health writes: a slow disk keeps the latest body alone, never a queue" {
   debug_assert(seqs.length() == 2 && seqs[1] == 5, "the newest after a failure")
 }
 
+test "health writes: repeated identical errors are throttled and state changes log immediately" {
+  let writes = HealthWrites::new()
+  let err_log = HealthErrLog::new()
+  let mut clock_ms = 1000L
+  let now_ms = fn() -> Int64 { clock_ms }
+  let errors : Array[String] = []
+  let on_err = fn(e : String) -> Unit { errors.push(e) }
+  let fail_with = fn(msg : String) -> (String, Int) -> Result[Unit, String] {
+    fn(_b : String, _s : Int) -> Result[Unit, String] { Err(msg) }
+  }
+  let ok_write = fn(_b : String, _s : Int) -> Result[Unit, String] { Ok(()) }
+
+  // First error logs immediately.
+  debug_assert(writes.offer("{\"updatedAt\":1}", 1), "offer 1")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(32)"), on_err, err_log, now_ms), "step 1")
+  debug_assert(errors.length() == 1 && errors[0] == "health write failed: EPERM(32)", "first error logged")
+
+  // Identical errors within 60s are suppressed.
+  clock_ms = 2000L
+  debug_assert(writes.offer("{\"updatedAt\":2}", 2), "offer 2")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(32)"), on_err, err_log, now_ms), "step 2")
+  clock_ms = 60999L
+  debug_assert(writes.offer("{\"updatedAt\":3}", 3), "offer 3")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(32)"), on_err, err_log, now_ms), "step 3")
+  debug_assert(errors.length() == 1, "identical errors suppressed before 60s")
+
+  // At 60s elapsed, logs again with repeat count.
+  clock_ms = 61000L
+  debug_assert(writes.offer("{\"updatedAt\":4}", 4), "offer 4")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(32)"), on_err, err_log, now_ms), "step 4")
+  debug_assert(errors.length() == 2 && errors[1] == "health write failed: EPERM(32) (repeated 2x)", "relogged with count: " + errors[1])
+
+  // Different error code logs immediately.
+  clock_ms = 62000L
+  debug_assert(writes.offer("{\"updatedAt\":5}", 5), "offer 5")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(5)"), on_err, err_log, now_ms), "step 5")
+  debug_assert(errors.length() == 3 && errors[2] == "health write failed: EPERM(5)", "state change logs immediately")
+
+  // Backwards clock logs immediately instead of suppressing forever.
+  clock_ms = 1000L
+  debug_assert(writes.offer("{\"updatedAt\":6}", 6), "offer 6")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(5)"), on_err, err_log, now_ms), "step 6")
+  debug_assert(errors.length() == 4 && errors[3] == "health write failed: EPERM(5)", "backwards clock logs immediately")
+
+  // A success resets suppression so the next identical error logs immediately.
+  clock_ms = 1500L
+  debug_assert(writes.offer("{\"updatedAt\":7}", 7), "offer 7")
+  debug_assert(writes.write_next_with_log(ok_write, on_err, err_log, now_ms), "step 7")
+  clock_ms = 2000L
+  debug_assert(writes.offer("{\"updatedAt\":8}", 8), "offer 8")
+  debug_assert(writes.write_next_with_log(fail_with("EPERM(5)"), on_err, err_log, now_ms), "step 8")
+  debug_assert(errors.length() == 5 && errors[4] == "health write failed: EPERM(5)", "error after ok logs immediately")
+}
+
 test "health writes: stopped, nothing more is written and the writer ends" {
   let writes = HealthWrites::new()
   let mut calls = 0
