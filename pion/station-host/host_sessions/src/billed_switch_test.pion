@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_runtime"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
@@ -135,6 +136,13 @@ test "billed switch: a chat or a bot's new chat that goes on with a key of its o
   }
   store.close()
   jno_rm_dir(dir)
+}
+
+test "billed switch: the only account of a station whose config.json names none is billed per use, as it runs" {
+  let none = base_codec::json_obj([("connects", base_codec::json_arr([]))])
+  let runs = match parse_profile_config(none, "/d", "default", "claude") { Ok(p) => station_drivers::billed_per_use(p); Err(e) => panic(e) }
+  debug_assert(runs && is_billed(none, "default"), "the one there is")
+  debug_assert(!is_billed(none, "gone") && !is_billed(bsw_config([]), "default"), "one that is not there")
 }
 
 /// Station st2, which chats of st1 come to, and what its workspace's managers heard of.

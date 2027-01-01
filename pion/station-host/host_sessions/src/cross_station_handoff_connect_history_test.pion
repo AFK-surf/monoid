@@ -583,3 +583,32 @@ test "cross_station_handoff_connect_history: (p1) oversized deltas do not deadlo
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }
+
+test "cross_station_handoff_connect_history: at a station that no chat was handed to before, a card that stands there waits until its chat is there again, as at any other" (w : World) {
+  station_sys::set_world(w)
+  let (from, store) = bsw_station("first-from", ["a"])
+  let (dir, st2) = bsw_station("first-to", ["b"])
+  let db = st2.db
+  // The bot's chat ran there once and asked something, and went on to st1.
+  hs_seed_connect(db, "back", "b", "back")
+  let tid = chh_int(db, "SELECT id AS c FROM threads WHERE thread_ts='back'", [])
+  let of = [sql_db::int64_to_json(tid)]
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(?1,2,'message','c-1','agent','back','Which?','{\"type\":\"options\",\"options\":[{\"label\":\"red\",\"action\":\"close\"}]}',3)", of)
+  jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,at) VALUES('back','st1','ws1',?1,4)", of)
+  jno_must_run(db, "UPDATE sessions SET ws='handed:ws1' WHERE key='back'", [])
+  chh_must(db.has_schema("table", "handed_in") is Ok(false), "a chat was handed to it")
+  let there = bsw_there(dir, db)
+  let (_, begins) = bsw_goes(w, from, store.db, there, "history", "back", "a", "auth")
+  let red = fn(now : Int64) -> String {
+    match close_card_in_tx_db_matched(db, tid, 2L, "red", "lin@example.com", now, None) { Ok(_) => "closed"; Err(e) => e.message }
+  }
+  let coming = red(350L)
+  chh_must(coming == "the card is still syncing from its previous station", "while it comes: " + coming)
+  chh_must(there.asked(begins, 400L) is Ok(_), "it begins")
+  let began = red(450L)
+  chh_must(began == "closed", "once it is there: " + began)
+  st2.close()
+  store.close()
+  jno_rm_dir(dir)
+  jno_rm_dir(from)
+}

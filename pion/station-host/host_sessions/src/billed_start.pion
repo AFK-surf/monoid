@@ -5,9 +5,12 @@ import "station_drivers"
 // Chats that the station puts on an account billed per use by itself, as its workspace's managers are told of it.
 
 // Whether account `id` is billed by what it uses, as config.json `cfg` says it: one that was turned off since, or that runs
-// less than it did, still is. Of one that is gone from there it is not known.
+// less than it did, still is, and the only one of a `cfg` that names none. Of one that is gone from there it is not known.
 fn is_billed(cfg : base_codec::Json, id : String) -> Bool {
-  match profile_entry_of(cfg, id) { Some(p) => entry_metered(p); None => false }
+  match profile_entry_of(cfg, id) {
+    Some(p) => entry_metered(p)
+    None => parse_profile_config(cfg, "", id, "") is Ok(p) && station_drivers::billed_per_use(p)
+  }
 }
 
 // A chat taken from account `left` ("": one of another station, no such account) to the one its `row` has now (accounts.ts
