@@ -648,7 +648,7 @@ test "wrap_win_job_log_spawn_options routes Windows job logs through stillfail-r
   }
   match wrap_win_job_log_spawn_options(base_opts, true, log_path, resolve, fn() { Some(fake_runner) }) {
     Ok(o) => debug_assert(
-      o.program == fake_runner && o.args == ["--job-log", log_path, "--", fake_sh, "-c", "echo hi"],
+      o.program == fake_runner && o.args == ["--job-log", "--", fake_sh, "-c", "echo hi"],
       "windows wraps resolved Git Bash with --job-log relay, got " + o.program,
     )
     Err(e) => panic("windows wrap failed: " + e)

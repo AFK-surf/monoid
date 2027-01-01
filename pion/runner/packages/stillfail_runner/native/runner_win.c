@@ -614,53 +614,19 @@ static void finish(void) {
   }
 }
 
-static void write_log_all(HANDLE log_h, const uint8_t *buf, DWORD n, bool *write_failed) {
-  if (*write_failed)
-    return;
+static void write_log_all(HANDLE log_h, const uint8_t *buf, DWORD n) {
   DWORD off = 0;
   while (off < n) {
     DWORD wrote = 0;
-    if (!WriteFile(log_h, buf + off, n - off, &wrote, NULL) || wrote == 0) {
-      *write_failed = true;
+    if (!WriteFile(log_h, buf + off, n - off, &wrote, NULL) || wrote == 0)
       return;
-    }
     off += wrote;
   }
 }
 
-static int open_job_log_append(const char *log_path, HANDLE *out_h) {
-  *out_h = INVALID_HANDLE_VALUE;
-  wchar_t *wlog = wide(log_path);
-  if (!wlog)
-    return -1;
-  // Pure FILE_APPEND_DATA (no FILE_WRITE_DATA) so in-place truncation never leaves NUL holes.
-  // Kept non-inheritable: only this relay holds the log handle; children write through a pipe
-  // with GENERIC_WRITE so MSYS2/Git Bash stdout and stderr keep working.
-  SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, FALSE};
-  HANDLE h = CreateFileW(wlog, FILE_APPEND_DATA | SYNCHRONIZE,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-  free(wlog);
-  if (h == INVALID_HANDLE_VALUE)
-    return -1;
-  bool safe = (GetFileType(h) == FILE_TYPE_DISK);
-  if (safe) {
-    FILE_ATTRIBUTE_TAG_INFO tag = {0};
-    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag))) {
-      safe = false;
-    } else if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (tag.ReparseTag & 0x20000000u) != 0) {
-      safe = false;
-    }
-  }
-  if (!safe) {
-    CloseHandle(h);
-    return -1;
-  }
-  *out_h = h;
-  return 0;
-}
-
 static int create_job_log_pipe(HANDLE *out_rd, HANDLE *out_wr) {
+  if (!owner.lpSecurityDescriptor && protect() != 0)
+    return -1;
   static volatile LONG seq = 0;
   LONG id = InterlockedIncrement(&seq);
   LARGE_INTEGER qpc = {0};
@@ -674,7 +640,8 @@ static int create_job_log_pipe(HANDLE *out_rd, HANDLE *out_wr) {
   if (rd == INVALID_HANDLE_VALUE)
     return -1;
   SECURITY_ATTRIBUTES sa_inherit = {sizeof(sa_inherit), NULL, TRUE};
-  HANDLE wr = CreateFileW(name, GENERIC_WRITE, 0, &sa_inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  HANDLE wr = CreateFileW(name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &sa_inherit, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_NORMAL, NULL);
   if (wr == INVALID_HANDLE_VALUE) {
     CloseHandle(rd);
     return -1;
@@ -684,20 +651,19 @@ static int create_job_log_pipe(HANDLE *out_rd, HANDLE *out_wr) {
   return 0;
 }
 
-// Relay child stdout/stderr over an overlapped pipe into a parent-only pure FILE_APPEND_DATA log handle.
+// Relay child stdout/stderr over an overlapped pipe into our caller-opened pure FILE_APPEND_DATA stdout handle.
 // Runs inside the caller's Job Object (no breakaway or nested job) so TerminateJobObject stops the whole tree
 // and station handover leaves the relay and child alive.
-int win_job_log(const char *line, const char *log_path) {
-  if (!line || !line[0] || !log_path || !log_path[0])
+int win_job_log(const char *line) {
+  if (!line || !line[0])
     return 127;
-  HANDLE log_h = INVALID_HANDLE_VALUE;
-  if (open_job_log_append(log_path, &log_h) != 0) {
-    fprintf(stderr, "stillfail-runner: cannot open job log\n");
+  HANDLE log_h = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (!log_h || log_h == INVALID_HANDLE_VALUE) {
+    fprintf(stderr, "stillfail-runner: invalid job log handle\n");
     return 127;
   }
   HANDLE rd = INVALID_HANDLE_VALUE, wr = INVALID_HANDLE_VALUE;
   if (create_job_log_pipe(&rd, &wr) != 0) {
-    drop(&log_h);
     fprintf(stderr, "stillfail-runner: cannot create job log pipe\n");
     return 127;
   }
@@ -719,7 +685,6 @@ int win_job_log(const char *line, const char *log_path) {
   if (child_in == INVALID_HANDLE_VALUE) {
     drop(&rd);
     drop(&wr);
-    drop(&log_h);
     fprintf(stderr, "stillfail-runner: cannot prepare stdin\n");
     return 127;
   }
@@ -747,7 +712,6 @@ int win_job_log(const char *line, const char *log_path) {
     drop(&opened_nul);
     drop(&rd);
     drop(&wr);
-    drop(&log_h);
     fprintf(stderr, "stillfail-runner: cannot prepare child attributes\n");
     return 127;
   }
@@ -772,7 +736,6 @@ int win_job_log(const char *line, const char *log_path) {
   drop(&wr);
   if (!ok) {
     drop(&rd);
-    drop(&log_h);
     fprintf(stderr, "stillfail-runner: cannot start command\n");
     return 127;
   }
@@ -785,7 +748,6 @@ int win_job_log(const char *line, const char *log_path) {
     WaitForSingleObject(pi.hProcess, INFINITE);
     drop(&pi.hProcess);
     drop(&rd);
-    drop(&log_h);
     drop(&ev);
     free(buf);
     return 127;
@@ -795,27 +757,32 @@ int win_job_log(const char *line, const char *log_path) {
   memset(&ov, 0, sizeof(ov));
   bool read_pending = false;
   bool pipe_closed = false;
+  bool read_failed = false;
   bool child_done = false;
-  bool write_failed = false;
 
-  while (!child_done && !pipe_closed) {
+  while (!child_done && !pipe_closed && !read_failed) {
     if (!read_pending) {
       memset(&ov, 0, sizeof(ov));
       ov.hEvent = ev;
       ResetEvent(ev);
       DWORD n = 0;
       if (ReadFile(rd, buf, CHUNK, &n, &ov)) {
-        if (n == 0)
-          pipe_closed = true;
-        else
-          write_log_all(log_h, buf, n, &write_failed);
+        // On a Windows pipe, TRUE with n == 0 means the writer called WriteFile(..., 0), not EOF.
+        if (n > 0)
+          write_log_all(log_h, buf, n);
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0)
+          child_done = true;
         continue;
       }
-      if (GetLastError() == ERROR_IO_PENDING) {
+      DWORD err = GetLastError();
+      if (err == ERROR_IO_PENDING) {
         read_pending = true;
-      } else {
+      } else if (err == ERROR_BROKEN_PIPE) {
         pipe_closed = true;
         continue;
+      } else {
+        read_failed = true;
+        break;
       }
     }
     HANDLE wait_h[2] = {pi.hProcess, ev};
@@ -825,11 +792,16 @@ int win_job_log(const char *line, const char *log_path) {
     } else if (wait_r == WAIT_OBJECT_0 + 1) {
       read_pending = false;
       DWORD n = 0;
-      if (!GetOverlappedResult(rd, &ov, &n, FALSE) || n == 0)
-        pipe_closed = true;
-      else
-        write_log_all(log_h, buf, n, &write_failed);
+      if (!GetOverlappedResult(rd, &ov, &n, FALSE)) {
+        if (GetLastError() == ERROR_BROKEN_PIPE)
+          pipe_closed = true;
+        else
+          read_failed = true;
+      } else if (n > 0) {
+        write_log_all(log_h, buf, n);
+      }
     } else {
+      read_failed = true;
       break;
     }
   }
@@ -838,16 +810,20 @@ int win_job_log(const char *line, const char *log_path) {
     CancelIoEx(rd, &ov);
     DWORD n = 0;
     if (GetOverlappedResult(rd, &ov, &n, TRUE) && n > 0)
-      write_log_all(log_h, buf, n, &write_failed);
+      write_log_all(log_h, buf, n);
     read_pending = false;
   }
 
   if (!child_done) {
+    // Close the read end first so a non-EOF read error cannot leave the child blocked on a full pipe.
+    if (read_failed)
+      drop(&rd);
     WaitForSingleObject(pi.hProcess, INFINITE);
-  } else if (!pipe_closed) {
+  } else if (!pipe_closed && !read_failed) {
     // Drain bytes already buffered after the leader exits without blocking indefinitely
     // on a detached grandchild that still holds the pipe write end.
     DWORD drained = 0;
+    int zero_reads = 0;
     const DWORD MAX_POST_EXIT_DRAIN = 16u * 1024u * 1024u;
     while (drained < MAX_POST_EXIT_DRAIN) {
       DWORD avail = 0;
@@ -864,9 +840,13 @@ int win_job_log(const char *line, const char *log_path) {
         if (!GetOverlappedResult(rd, &ov, &n, TRUE))
           break;
       }
-      if (n == 0)
-        break;
-      write_log_all(log_h, buf, n, &write_failed);
+      if (n == 0) {
+        if (++zero_reads >= 8)
+          break;
+        continue;
+      }
+      zero_reads = 0;
+      write_log_all(log_h, buf, n);
       drained += n;
     }
   }
@@ -876,7 +856,6 @@ int win_job_log(const char *line, const char *log_path) {
     exit_code = 1;
   drop(&pi.hProcess);
   drop(&rd);
-  drop(&log_h);
   drop(&ev);
   free(buf);
   return (int)exit_code;

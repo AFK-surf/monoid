@@ -439,12 +439,12 @@ fn wrap_win_job_log_spawn_options(
   if !windows || log_path == "" { return Ok(resolved) }
   // MSYS2/Git Bash requires FILE_WRITE_DATA on inherited stdout/stderr, which creates NUL holes after
   // in-place log truncation; relay through `stillfail-runner --job-log` so only the relay holds the
-  // pure FILE_APPEND_DATA handle while the child writes to a normal pipe.
+  // pure FILE_APPEND_DATA stdout/stderr handle opened by station_sys while the child writes to a pipe.
   let runner = match resolve_runner() {
     Some(r) => r
     None => return Err("stillfail-runner.exe not found for Windows job log relay")
   }
-  let args : Array[String] = ["--job-log", log_path, "--", resolved.program]
+  let args : Array[String] = ["--job-log", "--", resolved.program]
   for arg in resolved.args { args.push(arg) }
   Ok(station_sys::SpawnOptions::{ ..resolved, program: runner, args: args })
 }
@@ -474,11 +474,7 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
         })
       }
       match wrap_win_job_log_spawn_options(opts, windows, log_path, resolve_shell, fn() { host_upkeep::win_runner(w) }) {
-        Ok(wrapped) => if windows {
-          (real.spawn_proc)(event_id, wrapped)
-        } else {
-          real.spawn_to_log(event_id, wrapped, Some(log_path))
-        }
+        Ok(wrapped) => real.spawn_to_log(event_id, wrapped, Some(log_path))
         Err(msg) => Err(msg)
       }
     }),

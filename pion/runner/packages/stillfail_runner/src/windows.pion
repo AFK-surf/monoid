@@ -1,5 +1,5 @@
 extern "C" fn win_launch(line : Ptr, cwd : Ptr, c : Int, r : Int, kind : Int, limit : Ptr) -> Int = "win_launch"
-extern "C" fn win_job_log(line : Ptr, log_path : Ptr) -> Int = "win_job_log"
+extern "C" fn win_job_log(line : Ptr) -> Int = "win_job_log"
 extern "C" fn win_ps() -> Int = "win_ps"
 extern "C" fn win_apart() -> Int = "win_apart"
 extern "C" fn win_pause(pid : Int, pause : Int) -> Int = "win_pause"
@@ -56,7 +56,7 @@ fn special(w : World, a : Args) -> Int {
       Some(l) => l
       None => return 127
     }
-    return unsafe { win_job_log(line.as_cstr(), a.log.as_cstr()) }
+    return unsafe { win_job_log(line.as_cstr()) }
   }
   if a.mode == "--job" {
     if (unsafe { rr_session() }) != 0 { return 127 }

@@ -22,7 +22,7 @@ fn runner_count(row : base_codec::Json, key : String) -> Option[Int64] {
 }
 
 /// `stillfail-runner --ps`'s table (`[{"pid","ppid","bytes","command"}]`, windows.ts `runnerProcessTable`): each
-/// process its own group (a job's group is its `stillfail-runner --job`, whose pid the job keeps as its pgid, and what
+/// process its own group (a job's group is its `stillfail-runner --job-log` or `--job`, whose pid the job keeps as its pgid, and what
 /// that one started under it); entries without a pid, a parent or bytes passed over; None for what is not such an array.
 pub fn parse_runner_ps(text : String) -> Option[Array[WatchedProc]] {
   let rows = match base_codec::json_parse(text) {
