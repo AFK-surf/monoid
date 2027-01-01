@@ -210,7 +210,7 @@ fn update_and_close_rig_card_host(
   let mut queued = false
   let saved = store.with_immediate_tx(fn() -> Result[Unit, String] {
     persist_rig_req_host_sql(store, r, card_opt)?
-    if !table_exists_in_tx(store.db, "entries") { return Ok(()) }
+    if !table_exists_in_tx(store.db, "entries")? { return Ok(()) }
     // A child can post in its parent's chat. Restate must match the actual post author.
     let mut author = ""
     if let Err(e) = store.db.each_row_while(
