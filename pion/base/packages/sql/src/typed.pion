@@ -303,7 +303,7 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
       }
       GateAction::Proceed(k) => k
     }
-    if !is_tx_control_kind(exec_kind) {
+    if !is_tx_control_kind(exec_kind) && !self.within_step_preempted {
       self.generation += 1L
       self.note_write(exec_sql, false)
       self.occupied = None

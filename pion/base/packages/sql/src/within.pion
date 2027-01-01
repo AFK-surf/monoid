@@ -123,7 +123,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       }
       GateAction::Proceed(k) => k
     }
-    if !is_tx_control_kind(exec_kind) {
+    if !is_tx_control_kind(exec_kind) && !self.within_step_preempted {
       self.generation += 1L
       self.note_write(exec_sql, false)
       self.occupied = None
@@ -268,7 +268,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   let is_ckpt = exec_kind is StmtKind::WalCheckpoint
   let is_rb_kind = is_rollback_kind(exec_kind)
   let pre_any = self.any_table_gen
-  if !is_ckpt && !is_rb_kind {
+  if !is_ckpt && !is_rb_kind && !self.within_step_preempted {
     self.generation += 1L
     self.note_write(exec_sql, false)
     self.occupied = None

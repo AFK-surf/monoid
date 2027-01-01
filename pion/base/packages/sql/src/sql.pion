@@ -682,36 +682,34 @@ fn Sql::exec_now(
   let is_tx_ctrl = is_tx_control_kind(kind2)
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
   let is_rb_kind = is_rollback_kind(kind2)
-  let first_is_tx_rb = (kind2 is StmtKind::MultiStmt) && (classify_first_stmt(sql).0 is StmtKind::TxRollback)
   let trimming = sql_incremental_vacuum(sql)
-  if !is_ckpt && !is_rb_kind && !first_is_tx_rb {
+  if !is_ckpt && !is_rb_kind && !self.within_step_preempted {
     if seen { self.generation += 1L }
     if !trimming { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
     self.occupied = None
     if self.page_bytes > 0L && !sql_tx_control(sql) { self.page_bytes = 0L }
   }
-  if !is_tx_ctrl && !is_ckpt && !(kind2 is StmtKind::ReadOnly) && (self.tx_owner is TxOwner::Soon(_, _)) {
+  if !is_tx_ctrl && !is_ckpt && !(kind2 is StmtKind::ReadOnly) && !self.within_step_preempted && (self.tx_owner is TxOwner::Soon(_, _)) {
     self.soon_write_count += 1L
   }
   let asked = self.driver_exec(sql)
   match asked {
     shell::AskResult::Err(e) => {
-      if trimming { self.any_table_gen += 1L }
+      if trimming && !self.within_step_preempted { self.any_table_gen += 1L }
       let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, ro_before, e.message)
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
       let res : SqlResult[Unit] = self.failed(
         e,
         check_tx=!settle_bare || (kind2 is StmtKind::Release) || (kind2 is StmtKind::TxRollback) || multi_ctrl,
-        rollback_fallback=(is_rb_kind || first_is_tx_rb) && !rollback_did_not_run(e.message),
+        rollback_fallback=is_rb_kind && !rollback_did_not_run(e.message),
       )
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     shell::AskResult::Ok(_) => {
       if !allow_settle && !internal_sp {
-        if first_is_tx_rb { self.note_rollback() }
         self.note_tx_sql(sql, ro_before=ro_before, known_kind=Some(kind2))
-      } else if is_rb_kind || first_is_tx_rb {
+      } else if is_rb_kind {
         self.note_rollback()
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -803,7 +801,7 @@ fn Sql::run_ask(
   let is_tx_ctrl = is_tx_control_kind(exec_kind)
   let is_ckpt = exec_kind is StmtKind::WalCheckpoint
   let is_rb_kind = is_rollback_kind(exec_kind)
-  if !is_ckpt && !is_rb_kind {
+  if !is_ckpt && !is_rb_kind && !self.within_step_preempted {
     self.generation += 1L
     self.note_write(exec_sql, false)
     self.occupied = None
@@ -924,7 +922,7 @@ fn Sql::all_checked(
       }
       GateAction::Proceed(k) => k
     }
-    if !is_tx_control_kind(exec_kind) {
+    if !is_tx_control_kind(exec_kind) && !self.within_step_preempted {
       self.generation += 1L
       self.note_write(exec_sql, false)
       self.occupied = None

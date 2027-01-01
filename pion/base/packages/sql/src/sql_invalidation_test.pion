@@ -673,12 +673,16 @@ test "all rollback and savepoint rollback entry points bump any_table_gen and ge
   }, false)
   if owner_is_active(db.tx_owner) { panic("auto-rolling-back run ROLLBACK TO failure must clear tx_owner to Idle") }
   fail_sp_auto_rb[0] = false
-  // Failed multi-statement exec that executed ROLLBACK before failing: exact +1, clears tx_owner/occupied, invalidates watches.
+  // Failed multi-statement exec keeps conservative pre-write + rollback invalidation (>= 1), clears tx_owner/occupied, invalidates watches.
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
-  expect_rb_bump("failed bare db.exec ROLLBACK; SELECT * FROM missing", fn() -> Unit {
-    match db.exec("ROLLBACK; SELECT * FROM missing") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
-  }, false)
-  if owner_is_active(db.tx_owner) { panic("failed exec(ROLLBACK; SELECT * FROM missing) must clear tx_owner to Idle") }
+  let ma0 = db.table_generation("alpha")
+  let mw0 = db.write_generation()
+  let _ = db.watch_table("alpha", "multi_rb", false)
+  db.occupied = Some(1024L)
+  match db.exec("ROLLBACK; SELECT * FROM missing") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  if owner_is_active(db.tx_owner) || db.table_generation("alpha") < ma0 + 1L || db.write_generation() < mw0 + 1L || db.occupied.is_some() || db.watched_since("alpha", "multi_rb", ma0).is_some() {
+    panic("failed exec(ROLLBACK; SELECT * FROM missing) must invalidate >= 1, clear occupied/watch, and reset tx_owner to Idle")
+  }
 
   // Direct note_tx_sql calls also invalidate on ROLLBACK / ROLLBACK TO (both Bare and Managed).
   db.tx_owner = TxOwner::Bare(42L)
@@ -1031,11 +1035,12 @@ test "R5 regressions: within_step single preempt bump before on_failure, leading
         }
         return shell::AskResult::Ok(base_codec::json_obj([]))
       }
-      if mode[0] == "preempt_same" && sql.contains("ROLLBACK TO sp") {
+      if mode[0] == "preempt_same" && (sql.contains("ROLLBACK TO sp") || sql.contains("v='v2'")) {
         step_preempted[0] = true
         return shell::AskResult::Err(shell::ShellError::{ message: preempt_msg })
       }
-      if mode[0] == "missing_sp" {
+      if mode[0] == "missing_sp" || (op == "sql.exec" && sql.contains("ROLLBACK TO missing_sp")) {
+        if op == "sql.exec" && sql.contains("BEGIN;") { in_tx[0] = true }
         return shell::AskResult::Err(shell::ShellError::{ message: "no such savepoint: missing_sp" })
       }
       if op == "sql.exec" && (sql.contains("SELECT * FROM missing") || sql.contains("SELECT 'oops")) {
@@ -1094,16 +1099,19 @@ test "R5 regressions: within_step single preempt bump before on_failure, leading
     let _ = wdb.run("ROLLBACK TO sp")
     let after1_a = wdb.table_generation("alpha")
     let after1_w = wdb.write_generation()
+    wdb.occupied = Some(1536L)
     let _ = wdb.run("ROLLBACK TO sp")
-    if wdb.table_generation("alpha") != after1_a || wdb.write_generation() != after1_w {
-      panic("P0: replayed identical ASK_PREEMPTED must bump +0")
+    let _ = wdb.exec("UPDATE t SET v='v2'")
+    let _ = wdb.run("UPDATE t SET v='v2'")
+    if wdb.table_generation("alpha") != after1_a || wdb.write_generation() != after1_w || wdb.occupied != Some(1536L) {
+      panic("P0/P1 #1: replayed ASK_PREEMPTED (rollback or write) must bump +0 and keep occupied")
     }
     mode[0] = ""
     SqlResult::Ok(())
   })
   db.observe_errors(fn(_msg : String) -> Unit {})
   match res { Within::Out(_) => (); _ => panic("P0: expected Within::Out") }
-  if seen_on_fail[0] != 2 || !fail_ok[0] || db.table_generation("alpha") != ga_step[0] + 1L || db.write_generation() != gw_step[0] + 1L || owner_is_active(db.tx_owner) || db.within_step_preempted {
+  if seen_on_fail[0] != 4 || !fail_ok[0] || db.table_generation("alpha") != ga_step[0] + 1L || db.write_generation() != gw_step[0] + 1L || owner_is_active(db.tx_owner) || db.within_step_preempted {
     panic("P0: within_step must bump exactly +1 on first ASK_PREEMPTED before on_failure and reset flag on exit")
   }
 
@@ -1121,17 +1129,40 @@ test "R5 regressions: within_step single preempt bump before on_failure, leading
   }
   let _ = unwrap_sql(db.exec("ROLLBACK"))
 
-  // P1 #2: exec("ROLLBACK; SELECT * FROM missing") and exec("ROLLBACK; SELECT 'oops") bump exact +1; quoted INSERT OR ROLLBACK keeps +2.
+  // R5 subtraction: MultiStmt exec keeps conservative pre-write (single-stmt rollback stays exact +1/+0).
   for bad_rb in ["ROLLBACK; SELECT * FROM missing", "ROLLBACK; SELECT 'oops"] {
     let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
     let ra = db.table_generation("alpha")
     let rw = db.write_generation()
+    let _ = db.watch_table("alpha", "bad_rb", false)
     db.occupied = Some(2048L)
-    match db.exec(bad_rb) { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("P1 #2: expected err for " + bad_rb) }
-    if owner_is_active(db.tx_owner) || db.table_generation("alpha") != ra + 1L || db.write_generation() != rw + 1L || db.occupied.is_some() {
-      panic("P1 #2: " + bad_rb + " must bump exact +1, clear occupied, and reset tx_owner")
+    match db.exec(bad_rb) { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err for " + bad_rb) }
+    if owner_is_active(db.tx_owner) || db.table_generation("alpha") < ra + 1L || db.write_generation() < rw + 1L || db.occupied.is_some() || db.watched_since("alpha", "bad_rb", ra).is_some() {
+      panic("multi-stmt " + bad_rb + " must invalidate >= 1, clear occupied/watch, and reset tx_owner")
     }
   }
+  // P0: exec("ROLLBACK; BEGIN; ROLLBACK TO missing_sp") invalidates and clears occupied/watch before on_failure.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let _ = unwrap_sql(db.run("UPDATE alpha SET x = 1"))
+  let ma = db.table_generation("alpha")
+  let mw = db.write_generation()
+  let _ = db.watch_table("alpha", "rb_beg_miss", false)
+  db.occupied = Some(3072L)
+  let saw_rb_beg = [false]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    saw_rb_beg[0] = db.table_generation("alpha") > ma && db.write_generation() > mw && db.occupied.is_none() && db.watched_since("alpha", "rb_beg_miss", ma).is_none()
+  })
+  match db.exec("ROLLBACK; BEGIN; ROLLBACK TO missing_sp") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  db.observe_errors(fn(_msg : String) -> Unit {})
+  if !saw_rb_beg[0] || !(db.tx_owner is TxOwner::Bare(_)) {
+    panic("P0: exec('ROLLBACK; BEGIN; ROLLBACK TO missing_sp') must invalidate before on_failure and keep new Bare")
+  }
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  // P1 #2: exec("ROLLBACK; PRAGMA page_size=8192; VACUUM") clears page_bytes.
+  db.page_bytes = 4096L
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let _ = unwrap_sql(db.exec("ROLLBACK; PRAGMA page_size=8192; VACUUM"))
+  if db.page_bytes != 0L { panic("P1 #2: exec('ROLLBACK; PRAGMA page_size=8192; VACUUM') must clear page_bytes") }
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
   let qa = db.table_generation("alpha")
   let qw = db.write_generation()
