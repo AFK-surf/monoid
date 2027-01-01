@@ -1,4 +1,5 @@
 // Deterministic SQLITE_BUSY regression tests for `has_schemas` fail-closed guards in `host_sessions`.
+import "base_codec"
 import "sql_db"
 import "sqlite_ffi"
 import "station_sys"
@@ -80,29 +81,20 @@ test "host_sessions: has_schemas helpers fail closed under SQLITE_BUSY with zero
   let m1 = db.meter_mark()
   let r_idx = RevIndex::open(db, "task_index")
   let (p1, w1) = db.ran_since(m1)
-  debug_assert(w1, "RevIndex::open meter complete")
   let c1 = hs_hsb_count_creates(p1)
-  debug_assert(r_idx.is_err(), "RevIndex::open must return Err under SQLITE_BUSY")
-  debug_assert(c1 == 0, "RevIndex::open ran CREATE=" + c1.to_string() + " under busy lock: " + hs_hsb_print_summary(p1))
 
   // 2. RevIndex::guard_prunes
   let raw_idx = RevIndex::{ db: db, name: "task_index", held: Map::new(), next_token: 1L, guarded: false }
   let m2 = db.meter_mark()
   let guarded = raw_idx.guard_prunes()
   let (p2, w2) = db.ran_since(m2)
-  debug_assert(w2, "guard_prunes meter complete")
   let c2 = hs_hsb_count_creates(p2)
-  debug_assert(!guarded, "guard_prunes must return false under SQLITE_BUSY")
-  debug_assert(c2 == 0, "guard_prunes ran CREATE=" + c2.to_string() + " under busy lock: " + hs_hsb_print_summary(p2))
 
   // 3. ensure_label_share_schema
   let m3 = db.meter_mark()
   let r_label = ensure_label_share_schema(db)
   let (p3, w3) = db.ran_since(m3)
-  debug_assert(w3, "ensure_label_share_schema meter complete")
   let c3 = hs_hsb_count_creates(p3)
-  debug_assert(r_label.is_err(), "ensure_label_share_schema must return Err under SQLITE_BUSY")
-  debug_assert(c3 == 0, "ensure_label_share_schema ran CREATE=" + c3.to_string() + " under busy lock: " + hs_hsb_print_summary(p3))
 
   // 4. FailoverState::on_spent_table
   let fs = FailoverState::new()
@@ -113,41 +105,52 @@ test "host_sessions: has_schemas helpers fail closed under SQLITE_BUSY with zero
     false
   })
   let (p4, w4) = db.ran_since(m4)
-  debug_assert(w4, "on_spent_table meter complete")
   let c4 = hs_hsb_count_creates(p4)
-  debug_assert(!op_called, "on_spent_table must not invoke op when has_schemas fails")
-  debug_assert(!fs.spent_table_ready, "on_spent_table must keep spent_table_ready false on Err")
-  debug_assert(c4 == 0, "on_spent_table ran CREATE=" + c4.to_string() + " under busy lock: " + hs_hsb_print_summary(p4))
 
   // 5. cmft_ensure_tables
   let m5 = db.meter_mark()
   let r_cmft = cmft_ensure_tables(db)
   let (p5, w5) = db.ran_since(m5)
-  debug_assert(w5, "cmft_ensure_tables meter complete")
   let c5 = hs_hsb_count_creates(p5)
-  debug_assert(r_cmft.is_err(), "cmft_ensure_tables must return Err under SQLITE_BUSY")
-  debug_assert(c5 == 0, "cmft_ensure_tables ran CREATE=" + c5.to_string() + " under busy lock: " + hs_hsb_print_summary(p5))
 
   // 6. comma_said_remember_on_db (singular has_schema)
   let m6 = db.meter_mark()
   let ok_said = comma_said_remember_on_db(db, "k1", 1L, 1000L)
   let (p6, w6) = db.ran_since(m6)
-  debug_assert(w6, "comma_said_remember_on_db meter complete")
   let c6 = hs_hsb_count_creates(p6)
-  debug_assert(!ok_said, "comma_said_remember_on_db must return false under SQLITE_BUSY")
-  debug_assert(c6 == 0, "comma_said_remember_on_db ran CREATE=" + c6.to_string() + " under busy lock: " + hs_hsb_print_summary(p6))
 
   // 7. route_intents_ensure (singular has_schema)
   let m7 = db.meter_mark()
   let r_intents = route_intents_ensure(db)
   let (p7, w7) = db.ran_since(m7)
-  debug_assert(w7, "route_intents_ensure meter complete")
   let c7 = hs_hsb_count_creates(p7)
-  debug_assert(r_intents.is_err(), "route_intents_ensure must return Err under SQLITE_BUSY")
-  debug_assert(c7 == 0, "route_intents_ensure ran CREATE=" + c7.to_string() + " under busy lock: " + hs_hsb_print_summary(p7))
 
+  // Release exclusive lock before asserting so a panic never leaves the file locked.
   let _ = locker.exec("COMMIT;")
   locker.close()
+
+  debug_assert(w1, "RevIndex::open meter complete")
+  debug_assert(r_idx.is_err(), "RevIndex::open must return Err under SQLITE_BUSY")
+  debug_assert(c1 == 0, "RevIndex::open ran CREATE=" + c1.to_string() + " under busy lock: " + hs_hsb_print_summary(p1))
+  debug_assert(w2, "guard_prunes meter complete")
+  debug_assert(!guarded, "guard_prunes must return false under SQLITE_BUSY")
+  debug_assert(c2 == 0, "guard_prunes ran CREATE=" + c2.to_string() + " under busy lock: " + hs_hsb_print_summary(p2))
+  debug_assert(w3, "ensure_label_share_schema meter complete")
+  debug_assert(r_label.is_err(), "ensure_label_share_schema must return Err under SQLITE_BUSY")
+  debug_assert(c3 == 0, "ensure_label_share_schema ran CREATE=" + c3.to_string() + " under busy lock: " + hs_hsb_print_summary(p3))
+  debug_assert(w4, "on_spent_table meter complete")
+  debug_assert(!op_called, "on_spent_table must not invoke op when has_schemas fails")
+  debug_assert(!fs.spent_table_ready, "on_spent_table must keep spent_table_ready false on Err")
+  debug_assert(c4 == 0, "on_spent_table ran CREATE=" + c4.to_string() + " under busy lock: " + hs_hsb_print_summary(p4))
+  debug_assert(w5, "cmft_ensure_tables meter complete")
+  debug_assert(r_cmft.is_err(), "cmft_ensure_tables must return Err under SQLITE_BUSY")
+  debug_assert(c5 == 0, "cmft_ensure_tables ran CREATE=" + c5.to_string() + " under busy lock: " + hs_hsb_print_summary(p5))
+  debug_assert(w6, "comma_said_remember_on_db meter complete")
+  debug_assert(!ok_said, "comma_said_remember_on_db must return false under SQLITE_BUSY")
+  debug_assert(c6 == 0, "comma_said_remember_on_db ran CREATE=" + c6.to_string() + " under busy lock: " + hs_hsb_print_summary(p6))
+  debug_assert(w7, "route_intents_ensure meter complete")
+  debug_assert(r_intents.is_err(), "route_intents_ensure must return Err under SQLITE_BUSY")
+  debug_assert(c7 == 0, "route_intents_ensure ran CREATE=" + c7.to_string() + " under busy lock: " + hs_hsb_print_summary(p7))
 
   // Unlocked: genuinely missing tables must still be created cleanly.
   let idx_ok = RevIndex::open(db, "task_index")
@@ -163,6 +166,11 @@ test "host_sessions: has_schemas helpers fail closed under SQLITE_BUSY with zero
   debug_assert(db.has_schema("table", "cloud_channel_sessions").unwrap_or(false), "cloud_channel_sessions created")
   debug_assert(comma_said_remember_on_db(db, "k1", 1L, 1000L), "unlocked comma_said_remember_on_db creates schema")
   debug_assert(db.has_schema("table", "said").unwrap_or(false), "said created")
+  let said_row = db.first("SELECT n FROM said WHERE key = ?1", [base_codec::json_str("k1")])
+  match said_row {
+    Ok(Some(r)) => debug_assert(match r.get("n") { Some(Num(v, _)) => v.to_int64() == 1L; _ => false }, "said row k1 has n=1")
+    _ => panic("unlocked comma_said_remember_on_db must insert key k1 into said")
+  }
   debug_assert(route_intents_ensure(db).is_ok(), "unlocked route_intents_ensure creates schema")
   debug_assert(db.has_schema("table", "connect_route_intents").unwrap_or(false), "connect_route_intents created")
 

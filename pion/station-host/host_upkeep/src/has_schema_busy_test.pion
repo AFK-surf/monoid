@@ -70,13 +70,14 @@ test "host_upkeep: open_handed fails closed under SQLITE_BUSY with zero CREATE D
   let m = db.meter_mark()
   let r = open_handed(db)
   let (prints, whole) = db.ran_since(m)
-  debug_assert(whole, "open_handed meter complete")
   let creates = hu_hsb_count_creates(prints)
-  debug_assert(r.is_err(), "open_handed must return Err under SQLITE_BUSY")
-  debug_assert(creates == 0, "open_handed ran CREATE=" + creates.to_string() + " under busy lock: " + hu_hsb_print_summary(prints))
 
   let _ = locker.exec("COMMIT;")
   locker.close()
+
+  debug_assert(whole, "open_handed meter complete")
+  debug_assert(r.is_err(), "open_handed must return Err under SQLITE_BUSY")
+  debug_assert(creates == 0, "open_handed ran CREATE=" + creates.to_string() + " under busy lock: " + hu_hsb_print_summary(prints))
 
   // Unlocked: genuinely missing table is created cleanly.
   debug_assert(open_handed(db).is_ok(), "unlocked open_handed creates pending_handed")
