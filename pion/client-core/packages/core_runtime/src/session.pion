@@ -174,6 +174,8 @@ struct RuntimeSession {
   login_sessions : Map[String, LoginSessionsRead]
   // `(sub + ":" + ws_id)` whose disk `cred:<ws>` deletion/overwrite failed; survives `account.switch` A -> B -> A.
   cred_disk_delete_failed : Map[String, Bool]
+  /// Last effective workspace/otherWorkspaces state reconciled by `reconcile_workspace_prefs_change`.
+  mut last_reconciled_prefs_ws : Option[PrefsWsSnapshot]
   /// The hidden app's checkpoint of the account's log waiting (wal_checkpoint.pion), told apart by its generation.
   mut wal_ckpt_gen : Int
   mut wal_ckpt_fiber : Option[effect::Fiber[Unit]]
@@ -739,6 +741,7 @@ fn new_runtime_session(
     cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
     wal_ckpt_gen: 0,
     wal_ckpt_fiber: None,
+    last_reconciled_prefs_ws: None,
   }
   sess.slots.primary = Some(sess)
   wire_workspaces_merge(sess)

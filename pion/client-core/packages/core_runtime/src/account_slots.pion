@@ -355,6 +355,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     refreshes: FrameRefreshes::new(),
     wal_ckpt_gen: 0,
     wal_ckpt_fiber: None,
+    last_reconciled_prefs_ws: None,
   }
 }
 
