@@ -1198,8 +1198,11 @@ fn job_log_relays_output_across_truncation_and_git_bash() {
             break;
         }
         unsafe {
-            WaitForSingleObject(watch, INFINITE);
-            windows_sys::Win32::Storage::FileSystem::FindNextChangeNotification(watch);
+            // NTFS updates directory metadata lazily for writes to an open handle until close or flush,
+            // so wake immediately on create/flush via the notification handle with a bounded wait.
+            if WaitForSingleObject(watch, 25) == windows_sys::Win32::Foundation::WAIT_OBJECT_0 {
+                windows_sys::Win32::Storage::FileSystem::FindNextChangeNotification(watch);
+            }
         }
     }
     unsafe { windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification(watch) };
@@ -1225,7 +1228,9 @@ fn job_log_relays_output_across_truncation_and_git_bash() {
             "cmd",
             "/d",
             "/c",
-            "echo leader-done & start \"\" /b ping -n 10 127.0.0.1 & exit /b 3",
+            // Avoid inner "" because build_win_cmdline escapes quotes as \" (MSVCRT style),
+            // which cmd.exe does not strip; matches a_job_ends_once_what_its_command_left_behind_has_ended_too.
+            "echo leader-done & start /b ping -n 10 127.0.0.1 >nul & exit /b 3",
         ])
         .status()
         .unwrap();
