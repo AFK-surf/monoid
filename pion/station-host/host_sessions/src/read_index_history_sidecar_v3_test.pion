@@ -523,6 +523,58 @@ test "read_index_history_sidecar_v3: >4MiB append/tamper/cancel, build_start_us 
     }
     builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback head: " + e)
   }
+  // Single-file fb returning reread_budget_exceeded skips only that file (tail + non-tail) and reports reason/size.
+  builders_search::clear_history_sidecar_urgent_queue()
+  let fb_budget = fn(_p : String, _rt : String, _b : Int, _w : Int, _l : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Err("reread_budget_exceeded")
+  }
+  let fsz = match fs::stat(w, fpath) { Ok(m) => m.size; Err(_) => panic("stat fpath") }
+  match r1.collect_session_with_fallback(w, [(fpath, "claude")], ["big_head_gamma_01"], 10, fb_budget, trust_append_only=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 0 && st.files_fallback == 1 && st.reread_skipped == 1, "tail budget skip returns Collected")
+      debug_assert(st.reread_reason == "file_stale" && st.reread_max_bytes == fsz, "tail budget skip reports file_stale + size")
+      debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "tail budget skip enqueues urgent")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("tail budget skip must not return Fallback: " + e)
+  }
+  let miss_path = d1 + "/missing_unindexed.jsonl"
+  rhs_write(miss_path, rhsext_asst("never_indexed", 1))
+  let msz = match fs::stat(w, miss_path) { Ok(m) => m.size; Err(_) => panic("stat miss_path") }
+  // Non-tail skip stops before collecting subsequent files (prevents drifted entry_idx/key).
+  match r1.collect_session_with_fallback(w, [(miss_path, "claude"), (fpath, "claude")], ["big_head_gamma_01"], 10, fb_budget, trust_append_only=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 0 && st.files_fallback == 1 && st.reread_skipped == 1, "non-tail budget skip stops before fpath")
+      debug_assert(st.reread_reason == "file_not_indexed" && st.reread_max_bytes == msz, "non-tail reports file_not_indexed + msz")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("non-tail budget skip must not return Fallback: " + e)
+  }
+  // Tail skip preserves preceding indexed file's exact hit and index.
+  let idx_path = d1 + "/prof/projects/-w-s/idx_ok.jsonl"
+  rhs_write(idx_path, rhs_make_line("2026-10-18T08:00:00Z", "alpha_before_skip") + rhs_make_line("2026-10-18T08:00:01Z", "tail_skip_keep_idx"))
+  let idx_wall = rhs_stable_wall(w, [idx_path], prior=wall)
+  debug_assert(db1.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s2','ember','t','claude','cc','/w/s','tok2',1,11,'idx_ok','W');").is_ok(), "seed s2")
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::enqueue_history_sidecar_path(idx_path, runtime="claude")
+  rhs_run_builder_to_idle(b1, db1, HistorySidecarWorkerState::new(), w, idx_wall, logs1)
+  let r_ok = match builders_search::HistorySegmentReader::open_fast(d1, wall_ms=idx_wall) {
+    Ok(x) => x
+    Err(e) => panic("reopen r_ok: " + e)
+  }
+  match r_ok.collect_session_with_fallback(w, [(idx_path, "claude"), (miss_path, "claude")], ["tail_skip_keep_idx"], 10, fb_budget, trust_append_only=false, wall_ms=idx_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      let got_idx = if hs.length() > 0 { hs[0].index } else { -1 }
+      debug_assert(hs.length() == 1 && got_idx == 1 && st.reread_skipped == 1, "tail skip preserves preceding indexed hit index=1, len=" + hs.length().to_string() + " idx=" + got_idx.to_string() + " sk=" + st.reread_skipped.to_string() + " fb=" + st.files_fallback.to_string())
+      debug_assert(st.reread_reason == "file_not_indexed" && st.reread_max_bytes == msz, "tail skip reports file_not_indexed + msz")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("tail skip after indexed must not return Fallback: " + e)
+  }
+  match r_ok.collect_session_with_fallback(w, [(miss_path, "claude"), (idx_path, "claude")], ["tail_skip_keep_idx"], 10, fb_budget, trust_append_only=false, wall_ms=idx_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 0 && st.reread_skipped == 1, "non-tail skip drops later indexed file to avoid index drift")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("non-tail skip before indexed must not return Fallback: " + e)
+  }
+  r_ok.close()
   r1.close(); db1.close(); host_native::release_shell(); rhs_cleanup(d1)
 
   // 2. build_start_us reset: after UpToDate close + 20-minute monotonic jump, urgent log reports ms < 60000.
