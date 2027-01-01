@@ -197,8 +197,29 @@ pub fn fix_browse_step(f : Option[Fixture], mode : String, op : codec::Json) -> 
 }
 
 ///|
+/// How the folder `path` of the one the agent of the chat shown works in (fix_work) is browsed, which the real core was
+/// not asked: its entries as they are made up, nothing chosen in it.
+fn fix_browse_work(path : String) -> codec::Json {
+  let entries = fix_folder(fix_work, path)
+  let dirs = collections::arr_filter(entries, fn(e) { e.dir }).length()
+  settings::obj([
+    ("arrangement", settings::obj([("by", settings::str("name")), ("down", codec::Json::False), ("hidden", codec::Json::False)])),
+    ("folders", settings::obj([("", codec::Json::Array(collections::arr_map(entries, fn(e) { settings::str(e.name) })))])),
+    ("countText", settings::str("\{dirs} 个文件夹 · \{entries.length() - dirs} 个文件")),
+    ("chosen", settings::obj([("folder", settings::str("")), ("names", codec::Json::Array([]))])),
+    ("open", codec::Json::Array([])),
+    ("widths", settings::obj([])),
+    ("keys", codec::Json::Array(collections::arr_map(["ArrowDown", "ArrowUp", "mod+ArrowUp", "Home", "mod+Home", "End", "mod+End", "mod+a", "mod+shift+Period"], settings::str))),
+  ])
+}
+
+///|
 /// The `driveBrowse` or `filesTabs` topic's value, as the core gives it now.
 pub fn fix_browse_topic(f : Fixture, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  let asked = Some(codec::Json::Object(params))
+  if name == "driveBrowse" && settings::text(asked, "root") == fix_work {
+    return Some(fix_browse_work(settings::text(asked, "path")))
+  }
   if fix_browse.version != f.changes() {
     fix_browse.shown.clear()
     fix_browse.version = f.changes()

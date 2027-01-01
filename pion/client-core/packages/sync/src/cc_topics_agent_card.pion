@@ -98,8 +98,9 @@ fn ClientCore::agent_without_detail(self : ClientCore, st : String, key : String
 /// The `agentCard` topic (`views.ts` `agentCard` over `agent()`): the agent by its session's detail where held (its
 /// turns and jobs, its summary as its list has it), else by its station's listed summary once its sessions were
 /// listed, else as its chat's row lists it (`#rowAgent`); its live transcript (`live`) for what it does now, its tasks
-/// and plan. `Waiting` while its station's chats are confirmed again, while its detail was refused, or while none
-/// knows the agent.
+/// and plan. What it does now is the `live` topic's word (`step_now`), said here with its place among its latest lines: a
+/// page that put the two topics together would take one of a moment before the other's. `Waiting` while its station's
+/// chats are confirmed again, while its detail was refused, or while none knows the agent.
 fn ClientCore::evaluate_agent_card_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
   let key = topic_text(topic, "key")
@@ -118,6 +119,11 @@ fn ClientCore::evaluate_agent_card_topic(self : ClientCore, id : Int64, topic : 
   self.overview_cache.agent_card_runs += 1
   let agent = present::card_agent(self.choose_agent_overview_or_null(st), session_state::raw_session(self.apply_volatile_usage(st, key, raw)), c, turns=turns, jobs=jobs)
   let cached = self.live_timeline_of(st, key)
-  let card = cached.log.card(agent, self.live_fields(st, key, cached), self.station_names(ws), self.lang, now=c.now.to_double())
+  let stations = self.station_names(ws)
+  let step = match self.transcript_view(st, key) {
+    Some(view) => Some(self.step_now(cached, view, stations))
+    None => None
+  }
+  let card = cached.log.card(agent, self.live_fields(st, key, cached, include_activity=false), stations, self.lang, now=c.now.to_double(), step~)
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::AgentCard(card)))
 }

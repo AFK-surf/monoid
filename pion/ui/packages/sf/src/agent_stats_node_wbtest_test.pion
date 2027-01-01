@@ -189,6 +189,56 @@ test "a quiet card: each label (Meta) on the baseline of its value's first line 
 }
 
 ///|
+test "a quiet row whose parts stand on its first line: of one line, that line on its middle; of more, the first of them as far from its top as in a row of one, its chevron on it" {
+  for platform in [0, 2] {
+    for scale in [1.0, 1.3, 2.0] {
+      let at = "platform \{platform}, words at \{scale}"
+      presenters_reset()
+      let t = ui::Tester::new(fn(_c) { }, w=390.0, h=600.0, platform=platform, loc="src/controls/agent_stats_node_wbtest.pion:160@ui")
+      t.check_looks(false)
+      t.set_font_scale(scale)
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(ui_theme_now)
+        quiet_card_node(root, fn(k) {
+          for said in [("甲", ""), ("乙", "它下面的一行")] {
+            let (words, under) = said
+            quiet_row_node(k, fn() { words }, on_first=true, press=fn() { }, fn(row) {
+              row.box(fn(w) {
+                w.grow(.Is(1.0), loc="src/controls/agent_stats_node_wbtest.pion@ui").shrink(.Is(1.0), loc="src/controls/agent_stats_node_wbtest.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/agent_stats_node_wbtest.pion@ui") |> ignore
+                words_node(w, fn() { words }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest.pion@ui") |> ignore
+                if under != "" { words_node(w, fn() { under }, fn() { u13_under }, loc="src/controls/agent_stats_node_wbtest.pion@ui") |> ignore }
+              }, loc="src/controls/agent_stats_node_wbtest.pion@ui")
+              |> ignore
+              row.box(fn(c) {
+                quiet_first_line(c)
+                row_chevron_node(c, loc="src/controls/agent_stats_node_wbtest.pion@ui")
+              }, loc="src/controls/agent_stats_node_wbtest.pion@ui")
+              |> ignore
+            }, loc="src/controls/agent_stats_node_wbtest.pion@ui")
+            |> ignore
+          }
+        }, loc="src/controls/agent_stats_node_wbtest.pion@ui")
+      })
+      t.draw()
+      let over : Array[Double] = []
+      for words in ["甲", "乙"] {
+        let (_, ry, _, rh) = t.get(.Button, label=words).rect
+        let (_, wy, _, wh) = collections::opt_unwrap(t.rect_of(words))
+        let mid = wy + wh / 2.0
+        over.push(mid - ry)
+        if words == "甲" && (ry + rh / 2.0 - mid).abs() > 0.6 { panic("\{at}: one line at \{mid} in a row at \{ry}+\{rh}") }
+        let chevrons = collections::arr_filter(t.shape_boxes(), fn(b) { b.2 + b.4 > ry && b.2 < ry + rh })
+        if chevrons.length() != 1 { panic("\{at}: \{chevrons.length()} chevrons in a row") }
+        let on = chevrons[0].2 + chevrons[0].4 / 2.0
+        if (on - mid).abs() > 1.0 { panic("\{at}: the chevron of \{words} at \{on}, its first line at \{mid}") }
+      }
+      if (over[0] - over[1]).abs() > 0.6 { panic("\{at}: the first line \{over[0]} under the top of a row of one, \{over[1]} of a row of two") }
+      if t.audit() != [] { panic("\{at}: \{t.audit().join("; ")}") }
+    }
+  }
+}
+
+///|
 test "quiet_card_node: flat with no card fill inside small floating panel, card fill and card_corner kept in bottom sheet" {
   // 1. Inside an anchored small floating panel (`small=true`): no card fill box, row radius matches `small_panel_inner(r_menu)`
   let t_small = u13_case(fn(root) {

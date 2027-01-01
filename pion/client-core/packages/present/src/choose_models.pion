@@ -687,85 +687,56 @@ fn spent_view(until : Double, now : Int64, lang : String) -> base_codec::Json {
   ])
 }
 
-/// `modelWords`: the words of a model's key.
-fn model_words(s : String) -> Array[String] {
-  let low = mn_lower(s)
-  let out : Array[String] = []
-  let mut start = 0
-  for i in 0..<(low.length() + 1) {
-    let alnum = i < low.length() && ((low.code_unit_at(i) >= 48 && low.code_unit_at(i) <= 57) || (low.code_unit_at(i) >= 97 && low.code_unit_at(i) <= 122))
-    if !alnum {
-      if i > start {
-        out.push(low.slice(start, i))
-      }
-      start = i + 1
-    }
-  }
-  out
+/// `reading` (an allowance as it is now, or as it was last read) with only the windows model `m` spends from: the
+/// account's own, its group's and those of its name. With no model named, the account's `windows` as they are.
+fn quota_reading_for(reading : base_codec::Json, m : Option[String]) -> base_codec::Json {
+  let had = cj_arr(reading, "windows")
+  let own = match m { Some(x) => account_rules::quota_windows_for_model(reading, x); None => had }
+  if own.length() == had.length() && cj_get(reading, "scoped").is_none() { return reading }
+  cj_with(cj_without(reading, "scoped"), "windows", base_codec::json_arr(own))
 }
 
-/// `quotaFor`: an allowance as it holds for model `m`: the windows it has to itself with the account's, the other
-/// models' left out.
+/// `quotaFor`: an allowance as it holds for model `m`: what is left now and what was last read (`last`), each with only
+/// the windows the model spends from, and a limit that was hit only where it stops the model (`limitScope`).
 pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Json {
   if !cj_is_obj(quota) {
     return quota
   }
-  let base_wins = cj_arr(quota, "windows")
-  let mut has_group_scope = false
-  if m.is_some() {
-    for i in 0..<base_wins.length() {
-      let s = cj_string(base_wins[i], "scope")
-      if s == Some("gemini") || s == Some("3p") {
-        has_group_scope = true
+  let m = match m { Some(x) if x.trim() != "" => m; _ => None }
+  let now = quota_reading_for(quota, m)
+  let out = match m {
+    Some(x) if !account_rules::window_applies_to_model(cj_string(quota, "limitScope"), x, true) => cj_without(cj_without(cj_without(now, "limitHitAt"), "limitRefreshState"), "limitScope")
+    _ => now
+  }
+  match cj_get(quota, "last") {
+    Some(last) if cj_is_obj(last) => {
+      let own = quota_reading_for(last, m)
+      if cj_arr(own, "windows").length() == 0 {
+        cj_without(out, "last")
+      } else if physical_equal(own, last) {
+        out
+      } else {
+        cj_with(out, "last", own)
       }
     }
+    _ => out
   }
-  let group_key = match m {
-    Some(x) => model_key(x)
-    None => ""
+}
+
+/// Every scope an allowance names, each once: of its windows now and as last read, and of the limit it hit. What
+/// `quota_for` says to a model hangs on which of these are for it, and on nothing else of the model.
+fn quota_scopes(quota : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(named : Option[String]) -> Unit {
+    match named { Some(s) if s.trim() != "" && !ch_has(out, s) => out.push(s); _ => () }
   }
-  let group_want = if group_key.starts_with("gemini") || group_key.starts_with("gemma") { "gemini" } else { "3p" }
-  let group_filtered : Array[base_codec::Json] = []
-  for i in 0..<base_wins.length() {
-    if !has_group_scope {
-      group_filtered.push(base_wins[i])
-      continue
-    }
-    match cj_get(base_wins[i], "scope") {
-      None | Some(base_codec::Json::Null) => group_filtered.push(base_wins[i])
-      Some(base_codec::Json::Str(s)) => if s == group_want { group_filtered.push(base_wins[i]) }
-      _ => ()
+  for reading in [quota, cj_at(quota, "last")] {
+    for key in ["windows", "scoped"] {
+      for w in cj_arr(reading, key) { add(cj_string(w, "scope")) }
     }
   }
-  let scoped = match cj_get(quota, "scoped") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => {
-      return if group_filtered.length() != base_wins.length() { cj_with(quota, "windows", base_codec::json_arr(group_filtered)) } else { quota }
-    }
-  }
-  let words = match m {
-    Some(x) => model_words(model_key(x))
-    None => []
-  }
-  let wins : Array[base_codec::Json] = []
-  for i in 0..<group_filtered.length() {
-    wins.push(group_filtered[i])
-  }
-  if words.length() > 0 {
-    for i in 0..<scoped.length() {
-      let sw = model_words(match cj_string(scoped[i], "scope") { Some(s) => s; None => "" })
-      let mut all = sw.length() > 0
-      for j in 0..<sw.length() {
-        if !ch_has(words, sw[j]) {
-          all = false
-        }
-      }
-      if all {
-        wins.push(scoped[i])
-      }
-    }
-  }
-  cj_with(cj_without(quota, "scoped"), "windows", base_codec::json_arr(wins))
+  add(cj_string(quota, "limitScope"))
+  out
 }
 
 /// `overageCredits`: whether a subscription's allowance reports usable credits past its windows.
@@ -806,6 +777,19 @@ fn spent_until(quota : base_codec::Json, now : Int64) -> Option[Double] {
   } else {
     None
   }
+}
+
+/// Whether `spent_until` can find `quota` used up for any model: a window of it is now, or its pool's parts expire, which
+/// uses up its windows. What `quota_for` leaves out only makes that less.
+fn quota_may_be_spent(quota : base_codec::Json) -> Bool {
+  if cj_string(quota, "state") != Some("ok") || overage_credits(quota) { return false }
+  if cj_get(quota, "poolExpiries").is_some() { return true }
+  for key in ["windows", "scoped"] {
+    for w in cj_arr(quota, key) {
+      match cj_num(w, "usedPercent") { Some(u) if u >= 100.0 => return true; _ => () }
+    }
+  }
+  false
 }
 
 /// `quotaLine`: what is left of an account's allowance, in a few words (`QuotaLine`); none where none.

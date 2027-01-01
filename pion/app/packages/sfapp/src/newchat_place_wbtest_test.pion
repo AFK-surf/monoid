@@ -1354,38 +1354,28 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
   if !collections::arr_iter(m_calls).any(fn(x) { x.0 == "job.stop" && x.1 == "ws1/st2" }) {
     panic("phone job.stop must target ws1/st2")
   }
-  // Phone info sheet + files row click must push Drive(ws1/st2).
+  // Phone info sheet + 工作目录 row click must push Drive(ws1/st2, /work).
+  let folder_said = sfbase::tr("web-main.skillMenu.source.session")
   open_info(m_src, r)
   tm.run_for(ui::move_most_ms)
-  match tm.try_click(.Button, label=sfbase::tr("web-pages.chat.files")) {
+  match tm.try_click(.Button, label=folder_said) {
     Ok(_) => {
       tm.run_for(ui::move_most_ms)
       match sfbase::app.nav.top() {
-        sfbase::Page::Drive(d) => if d.station != "ws1/st2" { panic("info files must open Drive on ws1/st2, got " + d.station) }
-        _ => panic("info files must push Page::Drive")
+        sfbase::Page::Drive(d) => if d.station != "ws1/st2" || d.root != Some("/work") || d.path != "" { panic("info's folder must open Drive on ws1/st2 /work, got " + d.station) }
+        _ => panic("info's folder must push Page::Drive")
       }
       sfbase::app.nav.pop()
       tm.run_for(ui::move_most_ms)
     }
-    Err(e) => panic("open_info files row not found/clickable: " + e)
+    Err(e) => panic("open_info folder row not found/clickable: " + e)
   }
   tm.key(ui::key_escape)
   tm.run_for(ui::move_most_ms)
-  // Phone agent sheet + workspace dir row click must push Drive(ws1/st2, /work).
+  // The agent's sheet names no folder.
   open_agent(m_src, r, "chat-b-21")
   tm.run_for(ui::move_most_ms)
-  match tm.try_click(.Button, label=sfbase::tr("web-main.skillMenu.source.session") + " /work") {
-    Ok(_) => {
-      tm.run_for(ui::move_most_ms)
-      match sfbase::app.nav.top() {
-        sfbase::Page::Drive(d) => if d.station != "ws1/st2" || d.root != Some("/work") { panic("agent workspace must open Drive on ws1/st2 /work, got " + d.station) }
-        _ => panic("agent workspace must push Page::Drive")
-      }
-      sfbase::app.nav.pop()
-      tm.run_for(ui::move_most_ms)
-    }
-    Err(e) => panic("open_agent workspace row not found/clickable: " + e)
-  }
+  if tm.find(folder_said) is Some(_) { panic("the agent's sheet names the folder it works in") }
   tm.key(ui::key_escape)
   tm.run_for(ui::move_most_ms)
   // Clean leave.

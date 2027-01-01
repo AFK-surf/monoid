@@ -141,7 +141,7 @@ test "a chat's files tab does not preview an unpicked namesake on another drive 
   let other = disk + "/" + name
   sffixture::fix_folder(disk, "").push(sffixture::fix_entry(name, false, 120, "09:30"))
   let visit = fn(root : String) {
-    sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(root), path: "" }))
+    sfdesk::tab_place_set("ws1/st1:s-c1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(root), path: "" }))
     t.run_for(ui::move_most_ms)
   }
   let pick = fn() {

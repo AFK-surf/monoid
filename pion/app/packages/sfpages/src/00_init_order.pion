@@ -316,11 +316,6 @@ fn agent_card_head_round() -> ui::Style {
   style_kept("agent_card_head_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
-// origin: agent_card_node.mbt:339:1:41:41
-fn agent_card_words_room() -> ui::Style {
-  css_kept("w=Full")
-}
-
 // origin: agent_mark.mbt:7:1:30:30
 let agent_logo_of : Double = 0.62
 
@@ -390,7 +385,7 @@ fn work_plan() -> ui::Style {
 
 // origin: agent_work.mbt:187:1:35:35
 fn work_line_inset() -> ui::Style {
-  css_kept("row w=Full pl=S3_5 gap=S1 align=ACenter")
+  style_kept("work_line_inset", fn() { ui::css("row w=Full gap=S1 align=ACenter").then(ui::style(pl=sf::room_of(agent_card_words_in))) })
 }
 
 // origin: agent_work.mbt:191:1:39:39
@@ -4381,36 +4376,13 @@ let agent_card_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, c
 // origin: hover.mbt:154:1:40:40
 let agent_card_label : ui::TextStyle = agent_card_name.then(ui::text_style(leading=.L7))
 
-// origin: hover.mbt:169:1:37:37
-fn agent_card_stands() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=AStart")
-}
+// What it does, on the lines of its head: its dots under the middle of its mark, its words and its work's line where its
+// name starts; the first line's middle the stop's.
+let agent_card_dots : Double = agent_card_mark + 2.0 * (agent_card_head_pad - agent_card_head_out)
 
-// origin: hover.mbt:175:1:37:37
-fn agent_card_status() -> ui::Style {
-  style_kept("agent_card_status", fn() { ui::style(row=true, w=sf::grow, gap=.S1_5, align=.AStart, pl=.S0_5, pt=.S0_5) })
-}
+let agent_card_words_in : Double = agent_card_head_pad - agent_card_head_out + agent_card_mark + ui::Space::S2_5.px()
 
-// origin: hover.mbt:179:1:39:39
-fn agent_card_dot_room() -> ui::Style {
-  css_kept("pt=S1_5")
-}
-
-// origin: hover.mbt:183:1:34:34
-fn agent_card_dot() -> ui::Style {
-  css_kept("w=S1_5 h=S1_5 radius=Full")
-}
-
-// origin: hover.mbt:187:1:40:40
-let agent_card_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=ui::Len::Full, max_lines=3)
-
-// origin: hover.mbt:196:1:40:40
-let agent_card_lines_gap : ui::Space = .S0_5
-
-// origin: hover.mbt:192:1:36:36
-fn agent_card_lines() -> ui::Style {
-  style_kept("agent_card_lines", fn() { ui::style(w=ui::Len::Full, pl=.S3_5, gap=agent_card_lines_gap, clip=true) })
-}
+let agent_card_stop_over : Double = 2.0
 
 // origin: hover.mbt:201:1:39:39
 fn agent_card_line_box() -> ui::Style {
@@ -4419,9 +4391,6 @@ fn agent_card_line_box() -> ui::Style {
 
 // origin: hover.mbt:205:1:39:39
 let agent_card_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
-
-// origin: hover.mbt:209:1:38:38
-let agent_card_now : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
 // origin: hover.mbt:227:1:40:40
 fn agent_card_tiles_row() -> ui::Style {
@@ -5376,6 +5345,16 @@ let standing_title_was : ui::TextStyle = standing_title.then(ui::text_style(colo
 
 /// How large a row's icon is in its ring, where it wears no agent's picture.
 let standing_mark : Double = 14.0
+
+/// What a chat needs of the viewer, in its card (need_said_card_node): a step heavier, on its own lines, as far apart as a
+/// message's.
+let need_said_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=true)
+
+/// How far under what it needs 忽略 stands, on a line of its own.
+let need_said_under : Double = 8.0
+
+/// How far a `·` between two parts of a model's name stands from the one before it.
+let model_dot_gap : Double = 4.0
 
 let standing_after : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5)
 

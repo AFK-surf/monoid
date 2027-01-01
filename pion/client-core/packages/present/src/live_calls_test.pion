@@ -65,10 +65,29 @@ fn lc_bash(command : String) -> String { "{\"command\":\"" + command + "\"}" }
 
 fn LcTurn::wrote(self : LcTurn, entry : base_codec::Json) -> Unit { let _ = self.log.put(self.log.entry_count(), entry) }
 
+/// What it does now and its entry, of the log that grew. The entry must be that of the whole read at once, and is the
+/// call's that it says.
+fn LcTurn::does(self : LcTurn) -> StepNow {
+  let end = self.end()
+  let calls = self.view.calls_shown(end)
+  let step = live_step_now(end, self.view, self.log.activity([], "en", calls~).0, "en")
+  let whole = history_activity_timeline(self.log.snapshot(), [], "en", from=self.log.segment.from, calls~)
+  if step.entry != whole.entry { panic(step.now.key + " at another entry of the whole") }
+  match step.entry {
+    Some(n) => {
+      let e = self.log.entry_at(n - self.log.segment.from)
+      if hw_s(e, "kind") != "tool_call" || hw_s(e, "callId") != step.now.key { panic(step.now.key + " is not entry " + n.to_string()) }
+    }
+    None => ()
+  }
+  step
+}
+
 /// The line of the log that grew, which must be that of the whole read at once.
 fn LcTurn::line(self : LcTurn) -> base_codec::Json {
   let end = self.end()
   let base = self.log.activity([], "en", calls=self.view.calls_shown(end)).0
+  let _ = self.does()
   let grown = live_activity_value(end, self.view, base, "en")
   let whole = hw_at(live_topic_value(self.log.segment.from, self.log.snapshot(), end, Some(self.view), None, true, [], "en"), "activity")
   if !base_codec::json_eq(grown, whole) { panic("grown " + base_codec::json_stringify(grown) + ", whole " + base_codec::json_stringify(whole)) }

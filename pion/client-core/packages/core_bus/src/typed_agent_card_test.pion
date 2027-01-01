@@ -1,6 +1,6 @@
 test "agentCard round-trips empty and full shapes, applies partial defaults, strips nulls, and is non-sensitive" {
   let empty = TypedAgentCardView::{
-    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None,
+    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None, now: None,
     latest: Rows::of([]), attention: Rows::of([]), tasks: Rows::of([]), plan: Rows::of([]),
     plan_text: None, work_line: None, work_mark: None, work_mark_short: None, work_mark_count: None,
   }
@@ -26,6 +26,10 @@ test "agentCard round-trips empty and full shapes, applies partial defaults, str
       compaction_level: Some("amber"), compaction_text: Some("3x"), compaction_tip: Some("tip"),
     }),
     jobs: Some("web"),
+    now: Some(TypedActivityNow::{
+      key: "c1", text: "Running", mono: Some(true), important: None,
+      since: Some(1750000000000L), last_progress_at: Some(1750000040000L), last_progress_clock: Some("15:07"),
+    }),
     latest: Rows::of([
       TypedCardLine::{ key: "1", text: "Read", now: None },
       TypedCardLine::{ key: "now", text: "Running", now: Some(true) },

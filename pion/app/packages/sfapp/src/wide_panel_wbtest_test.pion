@@ -178,7 +178,7 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
   // its tab, and the station's home in it at the pane's right
   if !(t.find("主目录") is Some(_)) { panic("assertion failed at wide_panel_wbtest.mbt:177: expected true") }
   // a file's menu: 添加到消息, into the chat's draft, named by its path
-  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::tab_place_set(sfdesk::tabs_key(r), Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   t.frame()
   let (x, y) = match t.find("发布清单.md") {
     Some(at) => at
@@ -205,6 +205,68 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
   let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
   if !(refs.length() == 2) { panic("assert_eq failed at wide_panel_wbtest.mbt:204") }
   if !((match collections::arr_get(refs, 1) { Some(f) => (match f.file_ref { Some(r) => r.path; Option::None => "" }); Option::None => "" }) == (sffixture::fix_docs + "/长篇小说.txt")) { panic("assert_eq failed at wide_panel_wbtest.mbt:205") }
+}
+
+///|
+test "wide: 工作目录 from the chat's info: the folder its agent works in beside the chat; gone from it, the tab is Station 文件, and 工作目录 from there (the panel's +, the info) brings it back; asked for in it, it closes; of two agents, whose is chosen first" {
+  sf::set_words(sfbase::fill)
+  let (work, files) = (sf::t("web-main.skillMenu.source.session"), sf::t("web-pages.chat.files"))
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  let calls : Array[Made] = []
+  let opened = fn(over : (String, sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
+    new_run()
+    let base = sffixture::fixture("chat-agent-first")
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }, call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      (base.call)(name, params, done)
+    } }
+    sfbase::open_chat(r)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:210:11-210:101@stillfail")
+    t.run_for(ui::move_most_ms)
+    t
+  }
+  let from_info = fn(t : ui::Tester) {
+    t.click(.Button, label="对话信息")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=work)
+    t.run_for(sf::dmax(motion::presence_out_ms, ui::move_most_ms))
+  }
+  // (its one tab's name; whether words are in the panel, and pressed there)
+  let tab = fn(t : ui::Tester) { collections::arr_map(wide_tabs_said(t), fn(s) { s.0 }).join("|") }
+  let there = fn(t : ui::Tester, said : String) { collections::arr_filter(t.words(), fn(w) { w.0 == said && w.1 > 800.0 }) }
+  let has = fn(t : ui::Tester, said : String) { there(t, said).length() > 0 }
+  let press = fn(t : ui::Tester, said : String) {
+    guard collections::arr_get(there(t, said), 0) is Some(w) else { panic("no \{said} in the panel") }
+    t.tap(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let gone = fn(t : ui::Tester) {
+    // (the trail's first step: the places)
+    press(t, "Willow")
+    if tab(t) != files || !has(t, "主目录") || has(t, "output.txt") { panic("gone from the folder: \{tab(t)}") }
+  }
+  let t = opened(fn(_, tp) { tp })
+  from_info(t)
+  if tab(t) != work || !has(t, "output.txt") { panic("the folder is not beside the chat: \{tab(t)}") }
+  gone(t)
+  t.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItem, label=work)
+  t.run_for(ui::move_most_ms)
+  if tab(t) != work || !has(t, "output.txt") { panic("the panel's + does not bring it back: \{tab(t)}") }
+  gone(t)
+  from_info(t)
+  if tab(t) != work || !has(t, "output.txt") { panic("the info does not bring it back: \{tab(t)}") }
+  let closed = fn() { collections::arr_map(named(calls, "chat.tabs.close"), fn(m) { settings::text(Some(m.params), "tab") }) }
+  if closed() != [] { panic("brought back to the folder, the tab is closed") }
+  from_info(t)
+  if closed() != ["files"] { panic("asked for in it, it stays") }
+  // two agents: each one's folder by its name, over the station's places
+  let t = opened(works_in_two)
+  from_info(t)
+  if tab(t) != work || !has(t, work) || !has(t, "主目录") || has(t, "output.txt") { panic("two agents: whose folder is not asked: \{tab(t)}") }
+  press(t, "GPT-6.3 Astra · " + sfpages::effort_text("xhigh"))
+  if tab(t) != work || sfdesk::tab_place(sfdesk::tabs_key(r)) != Some(Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some("/work/review"), path: "" })) { panic("two agents: the one chosen is not open") }
 }
 
 ///|
@@ -567,7 +629,7 @@ test "wide: inactive tab × is unmounted until hover when wide, stays unmounted 
   let (_, _, a) = narrow_tabs[2]; let (fx, fy, fw, fh) = a
   t.move_to(fx + fw / 2.0, fy + fh / 2.0)
   t.draw()
-  if !(t.query(.Button, label=sf::t("web-pages.chat.closeFiles")) is Option::None) { panic("assertion failed at wide_panel_wbtest.mbt:529: narrow inactive tab has no × on hover") }
+  if !(t.query(.Button, label=sf::t("web-pages.chat.close", args=[("name", sf::t("web-pages.chat.files"))])) is Option::None) { panic("assertion failed at wide_panel_wbtest.mbt:529: narrow inactive tab has no × on hover") }
   // Clicking narrow inactive tab switches to it without closing
   t.tap(fx + fw / 2.0, fy + fh / 2.0)
   t.run_for(ui::move_most_ms)

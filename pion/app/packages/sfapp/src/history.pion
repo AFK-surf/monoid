@@ -318,7 +318,7 @@ fn run_row_node(v : view::View, a : () -> Option[core_bus::TypedChatAgent], pres
           }, loc="src/sfapp/history.pion@stillfail")
         }, loc="src/sfapp/history.pion@stillfail")
         |> ignore
-        w.show(at_once=true, fn() { sfbase::has_quota(quota()) }, fn(q) {
+        w.show(at_once=true, fn() { sfbase::quota_says(quota()) }, fn(q) {
           q.row(.Is(true), loc="src/sfapp/history.pion@stillfail").padding(.Is((0.0, 4.0, 0.0, 0.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
           sfbase::quota_chips_node(q, quota)
         }, loc="src/sfapp/history.pion@stillfail")

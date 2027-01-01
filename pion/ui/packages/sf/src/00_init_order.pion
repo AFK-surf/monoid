@@ -877,7 +877,7 @@ fn fact_row() -> ui::Style {
 }
 
 fn fact_small_row() -> ui::Style {
-  css_kept(447, "row w=Full gap=S3 align=AStart")
+  css_kept(446, "row w=Full gap=S3 align=AStart")
 }
 
 // origin: facts_list_node.mbt:104:1:29:29
@@ -2163,6 +2163,7 @@ let menu_none : MenuItem = MenuItem::{
   heading: false,
   further: false,
   quick: false,
+  keeps_end: false,
   select: fn() { },
   submenu: Option::None,
   submenu_panel: Option::None,
@@ -8675,11 +8676,6 @@ fn sheet_lead_at() -> ui::Style {
 // origin: sheet_shows_node.mbt:432:1:37:37
 fn sheet_rule_across() -> ui::Style {
   style_kept(445, fn() { sheet_rule().then(ui::style(mx=room(sheet_panel_sides()))) })
-}
-
-// origin: sheet_shows_node.mbt:437:1:40:40
-fn sheet_heading_across() -> ui::Style {
-  style_kept(446, fn() { sheet_title_row().then(ui::style(px=room(sheet_row_sides + sheet_panel_sides()))) })
 }
 
 // origin: tool_node.mbt:20:5:30:30

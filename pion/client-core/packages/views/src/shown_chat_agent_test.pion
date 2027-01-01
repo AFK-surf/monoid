@@ -34,6 +34,14 @@ test "a shown agent at work as its session whole said, its turn cut to a summary
   sca_must(!sca_shown("{\"key\":\"f\",\"lastTurn\":{\"id\":\"t\",\"kind\":\"input\",\"outcome\":\"completed\",\"ending\":\"final\",\"endedAt\":2}}").at_work(), "final: not at work")
 }
 
+test "a shown agent says the folder it runs in where its station names one, beside its own workspace" {
+  for c in [(",\"cwd\":\"/work/demo\"", Some("/work/demo")), ("", None), (",\"cwd\":\"\"", None)] {
+    let (named, wanted) = c
+    let s = sca_shown("{\"key\":\"w\",\"workspace\":\"/data/chat/w/workspace\"" + named + "}").typed.session
+    sca_must(s.cwd == wanted && s.workspace == Some("/data/chat/w/workspace"), "named " + named + ": " + s.cwd.unwrap_or("none"))
+  }
+}
+
 test "a page's agents read of its view and given back as they came" {
   let a = sca_shown("{\"key\":\"a\",\"process\":\"running\"}")
   let b = sca_shown("{\"key\":\"b\",\"pending\":1}")

@@ -1017,12 +1017,16 @@ fn info_title_words() -> ui::Style {
 
 // origin: sheets.mbt:52:1:36:36
 fn agent_title_head() -> ui::Style {
-  style_kept("agent_title_head", fn() { ui::css("w=Full pt=S1").then(ui::style(pb=sf::room_of(sf::panel_card_in))) })
+  css_kept("w=Full pt=S1 pb=S1_5")
 }
 
-// origin: sheets.mbt:101:1:40:40
-fn agent_row_body_style() -> ui::Style {
-  css_kept("w=Full")
+/// What it does, under its name.
+fn agent_title_trail() -> ui::Style {
+  css_kept("w=Full pb=S3")
+}
+
+fn agent_row_line() -> ui::Style {
+  css_kept("row w=Full gap=S3")
 }
 
 // origin: sheets.mbt:105:1:33:33
@@ -1031,7 +1035,11 @@ fn allowance_box() -> ui::Style {
 }
 
 // origin: sheets.mbt:110:1:39:39
-let agent_row_value : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
+let agent_row_value : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
+
+let agent_row_value_least : Double = 64.0
+
+let name_start_least : Int = 4
 
 // origin: sheets.mbt:116:1:39:39
 // (whole, on as many lines as it takes: its end, all that may tell it from another, never cut off nor alone on the last)
@@ -1099,44 +1107,35 @@ let info_opener_icon : Double = 16.0
 // origin: sheets.mbt:863:1:35:35
 let info_opener_corner : Double = 8.0
 
-// origin: sheets.mbt:1187:1:38:38
-fn agent_station_line() -> ui::Style {
-  css_kept("row w=Full gap=S1_5 align=ACenter")
-}
-
 // origin: sheets.mbt:1191:1:34:34
 let agent_notes_under : Double = 12.0
 
-// origin: sheets.mbt:1196:1:31:31
-// (none in Comma's look: on the line of the panel's words, its figures' blocks out to the same)
-fn agent_words_in() -> Double {
-  if sf::comma_look_now() { 0.0 } else { 8.0 }
-}
-
-// origin: sheets.mbt:67:1:40:40
-fn agent_title_name_box() -> ui::Style {
-  style_kept("agent_title_name_box", fn() { ui::css("w=Full pt=S2").then(ui::style(px=sf::room_of(agent_words_in()))) })
-}
-
-// origin: sheets.mbt:74:1:42:42
-fn agent_title_status_box() -> ui::Style {
-  style_kept("agent_title_status_box", fn() { ui::css("w=Full pt=S1_5").then(ui::style(px=sf::room_of(agent_words_in()))) })
-}
-
 // origin: sheets.mbt:1304:1:33:33
-let agent_title_mark : Double = 46.0
+let agent_title_mark : Double = 20.0
+
+let agent_title_mark_gap : Double = 8.0
 
 // origin: sheets.mbt:1309:1:40:40
 // (whole: info_agent_name)
-let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color=.Fg, wrap=true, balance=true, w=.Full)
+let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color=.Fg, wrap=true, balance=true)
+
+/// The least a name is given beside its stop: about a long word of one.
+let agent_title_name_least : Double = 96.0
+
+fn agent_title_who() -> ui::Style {
+  style_kept("agent_title_who", fn() { ui::css("row w=Full align=AStart").then(ui::style(gap=sf::room_of(agent_title_mark_gap))) })
+}
 
 // origin: sheets.mbt:1350:1:30:30
 fn agent_stop() -> ui::Style {
-  style_kept("agent_stop", fn() { ui::css("row min_h=S8 px=S3_5 py=S1 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
+  style_kept("agent_stop", fn() { ui::css("row px=S3_5 py=S1 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:1353:1:29:29
 let agent_stop_h : Double = 32.0
+
+// (on a line of its own, under its agent's name)
+let agent_stop_under : Double = 8.0
 
 // origin: sheets.mbt:1357:1:37:37
 // (none in Comma's look: its end on the line of the panel's words)
@@ -1145,29 +1144,18 @@ fn agent_stop_corner_in() -> Double {
 }
 
 // origin: sheets.mbt:60:1:36:36
-fn agent_title_row1() -> ui::Style {
-  style_kept("agent_title_row1", fn() { ui::css("row w=Full align=ACenter").then(ui::style(min_h=.Fixed(agent_stop_h), pl=sf::room_of(agent_words_in()), mr=sf::room_of(agent_stop_corner_in()))) })
+fn agent_title_line() -> ui::Style {
+  style_kept("agent_title_line", fn() { ui::css("row w=Full gap=S3 align=AStart").then(ui::style(mr=sf::room_of(agent_stop_corner_in()))) })
 }
 
 // origin: sheets.mbt:1360:1:31:31
-let agent_stop_ink : Double = 0.14
+let agent_stop_ink : Double = 0.1
 
 // origin: sheets.mbt:1366:1:32:32
 let agent_stop_icon : Double = 11.0
 
 // origin: sheets.mbt:1370:1:40:40
 let agent_stop_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=false)
-
-// origin: sheets.mbt:1404:1:31:31
-fn agent_lines() -> ui::Style {
-  style_kept("agent_lines", fn() { ui::css("w=Full pt=S0 pb=S3_5").then(ui::style(px=sf::room_of(agent_words_in()))) })
-}
-
-// origin: sheets.mbt:1407:1:32:32
-let agent_lines_gap : Double = 4.0
-
-// origin: sheets.mbt:1410:1:29:29
-let agent_line_h : Double = 18.0
 
 // origin: sheets.mbt:1542:1:29:29
 fn info_fill() -> ui::Style {

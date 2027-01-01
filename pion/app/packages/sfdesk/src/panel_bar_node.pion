@@ -5,6 +5,7 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -567,6 +568,8 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
     let add_tab = fn(label : String, icon : String, tab : String) {
       let is_open = open_tabs.contains(tab)
       out.push((Some(sf::menu_item_of(label, icon=icon, fn() {
+        // (the files' left in another folder: back in what the chat's agents work in)
+        if tab == "files" { files_to_work(src, r) |> ignore }
         if is_open {
           side_front_pressed(src, r, tab)
         } else {
@@ -578,7 +581,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
     out.push((Some(sf::menu_item_of(sf::t("web-main.switcher.group.chat"), heading=true, fn() { })), ""))
     // (none where this device only reads the workspace: sfbase's workspace_view_only)
     if !signals::untracked(fn() { sfbase::view_only_at(r.station) }) {
-      add_tab(sf::t("web-pages.chat.files"), "folder", "files")
+      add_tab(signals::untracked(fn() { sfpages::chat_files_said(src, r) }), "folder", "files")
     }
     if sfbase::jobs_allowed_at(r.station) {
       add_tab(sf::t("web-pages.chat.jobs"), "boxes", "jobs")

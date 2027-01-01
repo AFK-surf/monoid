@@ -207,13 +207,15 @@ struct ChosenCall {
   tool : String
   text : String
   since : Option[Double]
+  // Its item's place in what is held of the transcript. None: its steps told of it, the transcript does not yet.
+  at : Option[Int]
 }
 
 /// A call as the transcript says it, `at` its place in what is held.
 fn recorded_call(entry : base_codec::Json, at : Int) -> ChosenCall {
   let id = hw_s(entry, "callId")
   let key = if id.length() > 0 { id } else { "call:" + at.to_string() }
-  ChosenCall::{ key, tool: hw_s(entry, "tool"), text: hw_s(entry, "text"), since: hw_epoch(entry) }
+  ChosenCall::{ key, tool: hw_s(entry, "tool"), text: hw_s(entry, "text"), since: hw_epoch(entry), at: Some(at) }
 }
 
 enum CallClass {
@@ -258,10 +260,11 @@ fn CallsGoing::put(self : CallsGoing, class : CallClass, call : ChosenCall) -> U
   }
 }
 
-/// A call its steps tell, `entry` its item in the transcript once that is read: what kind of call it is is read of that,
-/// which has its arguments where a step says only what the model calls it for (mar). Its words stay the step's.
-fn CallsGoing::put_live(self : CallsGoing, call : LiveCall, entry : Option[base_codec::Json]) -> Unit {
+/// A call its steps tell, `entries[at]` its item in the transcript once that is read: what kind of call it is is read of
+/// that, which has its arguments where a step says only what the model calls it for (mar). Its words stay the step's.
+fn CallsGoing::put_live(self : CallsGoing, call : LiveCall, entries : Array[base_codec::Json], at : Option[Int]) -> Unit {
   if !call.said { return }
+  let entry = match at { Some(i) => Some(entries[i]); None => None }
   let class = match entry {
     Some(e) => call_class(hw_s(e, "tool"), hw_s(e, "text"))
     None => call_class(call.tool, call.input)
@@ -274,7 +277,7 @@ fn CallsGoing::put_live(self : CallsGoing, call : LiveCall, entry : Option[base_
     Some(e) if call.input.length() == 0 => (hw_s(e, "tool"), hw_s(e, "text"))
     _ => (call.tool, call.input)
   }
-  self.put(class, ChosenCall::{ key: call.id, tool, text, since: call.since })
+  self.put(class, ChosenCall::{ key: call.id, tool, text, since: call.since, at })
 }
 
 struct ActivitySelection {
@@ -296,6 +299,14 @@ fn CallsGoing::selection(self : CallsGoing) -> ActivitySelection {
     self.load
   }
   ActivitySelection::{ chosen, important: self.important.is_some(), replying: self.posting, reply_since: self.post_since }
+}
+
+/// The entry of the call the line names, what is held of the transcript beginning at `from`.
+fn ActivitySelection::entry(self : ActivitySelection, from : Int) -> Option[Int] {
+  match self.chosen {
+    Some(call) => match call.at { Some(at) => Some(from + at); None => None }
+    None => None
+  }
 }
 
 fn ActivitySelection::describe(self : ActivitySelection, known : ActKnown, lang : String) -> Option[(String, String, Bool, Option[Double])] {

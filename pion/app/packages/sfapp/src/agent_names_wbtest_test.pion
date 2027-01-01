@@ -5,13 +5,14 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "ui"
+import "view"
 
 // Two agents of a chat that run one model, whose names part at their ends alone (`… #1`, `… #2`): wherever the chat
 // lists them or heads something with one, that end is seen, however little the room.
 
 ///|
 fn alike_names() -> Array[String] {
-  let alike = alike_model + " · 超高"
+  let alike = alike_model + " · Extra high"
   [alike + " #1", alike + " #2"]
 }
 
@@ -20,8 +21,8 @@ let alike_model : String = "Antigravity CLI · Gemini 4 Hydrogen Preview"
 
 ///|
 /// The fixture's chat with those two in it, the tabs `tabs` open beside it, the last in front; `parts`: their names
-/// said in their parts too (a model the core knows).
-fn alike_source(tabs~ : Array[String] = [], parts~ : Bool = true) -> sfbase::Source {
+/// said in their parts too (a model the core knows); `folders`: each at work in a folder of its own.
+fn alike_source(tabs~ : Array[String] = [], parts~ : Bool = true, folders~ : Bool = false) -> sfbase::Source {
   let base = sffixture::fixture("chat")
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
@@ -47,6 +48,7 @@ fn alike_source(tabs~ : Array[String] = [], parts~ : Bool = true) -> sfbase::Sou
         named.push(("modelShort", codec::Json::String("Gemini 4 Hydrogen")))
         named.push(("effort", codec::Json::String("xhigh")))
       }
+      if folders { named.push(("workspace", codec::Json::String("/work/" + n))) }
       let session = with(settings::field(Some(first), "session").unwrap_or(codec::Json::Null), named)
       agents.push(with(first, [("session", session), ("nth", codec::Json::Number((i + 1).to_double(), Option::None))]))
     }
@@ -93,7 +95,8 @@ test "小屏: a chat's agents of one model are listed by their whole names, and 
     sheet_rested(t, "sf-present")
     for name in names { whole(name) }
     t.click(.Button, label=names[1])
-    sheet_rested(t, "sf-present")
+    // (the press waits for what the card says it did, never answered here: as long as it may)
+    t.run_for(sf::open_hold_ms + ui::move_most_ms)
     whole(names[1])
     if !t.lines_of(names[0]).is_empty() { panic(at + "the card of " + names[1] + " says " + names[0]) }
     t.dispose()
@@ -142,6 +145,59 @@ test "大屏: an agent's tab beside the chat, its row in the chat's info and its
       if !(lines.length() == 1 && lines[0] == name) { panic(at + "the panel's menu: " + name + " is shown as " + lines.join(" | ")) }
     }
     t4.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// The lines the one row of `role` called `name` draws, top to bottom, from its name on (what it stands over is drawn
+/// before it).
+fn row_lines(t : ui::Tester, role : view::Role, name : String) -> Array[String] {
+  let (x, y, w, h) = t.get(role, has=name).rect
+  let out : Array[String] = []
+  for r in t.text_runs() {
+    guard r.x0 >= x && r.x0 < x + w && r.base > y && r.base < y + h else { continue }
+    if r.text.starts_with("Antigravity") { out.clear() }
+    out.push(r.text)
+  }
+  out
+}
+
+///|
+test "the folders a chat's two agents of one model work in, by whose they are: the choice in the chat's info on 小屏, the places beside the chat on 大屏, over each its path, keep the end of each name, however little the room" {
+  for room in [(390.0, 1.0), (320.0, 1.0), (320.0, 1.3), (1280.0, 1.0)] {
+    for comma in [true, false] {
+      let (w, scale) = room
+      new_run()
+      let t = alike_app(alike_source(folders=true), w, comma, scale=scale)
+      t.click(.Button, label=sfbase::tr("android-chat.info.title"))
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label=sf::t("web-main.skillMenu.source.session"))
+      t.run_for(ui::move_most_ms)
+      for i, name in alike_names() {
+        let (role, under) : (view::Role, Array[String]) = if w < 700.0 { (view::Role::Button, []) } else { (view::Role::Link, ["/work/\{i + 1}"]) }
+        let lines = row_lines(t, role, name)
+        let said = collections::arr_get(lines, 0).unwrap_or("")
+        if !(said.starts_with("Antigravity") && said.contains("…") && said.ends_with("#\{i + 1}") && collections::arr_drop(lines, 1) == under) {
+          panic("\{w}, \{scale}, comma \{comma}: \{name} is shown as " + lines.join(" | "))
+        }
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "大屏: 文件 left open beside a chat before the app was, its two agents each at work in a folder of its own: whose is chosen there, never the first one's shown by itself" {
+  for comma in [true, false] {
+    new_run()
+    let t = alike_app(alike_source(tabs=["files"], folders=true), 1280.0, comma)
+    for i, name in alike_names() {
+      let lines = row_lines(t, .Link, name)
+      if collections::arr_drop(lines, 1) != ["/work/\{i + 1}"] { panic("comma \{comma}: \{name} is not offered: " + lines.join(" | ")) }
+    }
+    t.dispose()
   }
   sf::set_comma_look(false)
 }

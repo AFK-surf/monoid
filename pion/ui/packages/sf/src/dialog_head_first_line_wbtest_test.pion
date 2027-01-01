@@ -78,6 +78,46 @@ test "a dialog's close button stands on its title's first line, the title of one
 }
 
 ///|
+test "a dialog with no title, its body's own first line (untitled_line_node): level with its close button, as tall, and clear of it, in both looks; on a sheet and under a title there is none to stand on" {
+  let loc = "src/controls/dialog_head_first_line_wbtest.pion@ui"
+  for comma in [false, true] {
+    for of in [("", 1200.0), ("", 390.0), ("标题", 1200.0)] {
+      let (title, w) = of
+      let at = "\{if comma { "Comma's look" } else { "the other" }}, \{w} wide, titled \{utf16::debug_quote(title)}"
+      let had = signals::ref_new(Option::None)
+      let t = presenting_tester((0, w, 800.0), comma=comma, fn(_) {
+        panel_nodes(title, fn(v, _) {
+          v.box(fn(line) {
+            style_node(line, fn() {
+              had.v = untitled_line_node(line)
+              let (over, tall) = had.v.unwrap_or((0.0, 24.0))
+              untitled_clear_node(line).then(ui::style(w=.Full, mt=room(over), h=.Fixed(tall)))
+            }, loc=loc)
+            line.box(fn(own) { own.grow(.Is(1.0), loc=loc).says(.Is(Some(view::said(view::Role::Text, label="自己的第一行"))), loc=loc) |> ignore }, loc=loc) |> ignore
+          }, loc=loc)
+          |> ignore
+          v.box(fn(b) { words_node(b, fn() { "内容" }, fn() { dialog_lead }, loc=loc) |> ignore }, loc=loc) |> ignore
+        }, from=.Unanchored, heads_itself=title == "")
+      })
+      t.tap_text("打开")
+      t.run_for(ui::move_most_ms)
+      t.leave()
+      t.draw()
+      let untitled = title == "" && w > 900.0
+      if had.v.is_some() != untitled { panic("\{at}: a line to stand on: \{had.v.is_some()}") }
+      if untitled {
+        let (lx, ly, lw, lh) = t.get(.Text, label="自己的第一行").rect
+        let (x, y, _, h) = t.get(.Button, label="common.close").rect
+        if (ly - y).abs() > 0.5 || (lh - h).abs() > 0.5 { panic("\{at}: its line at \{ly}+\{lh}, its close button at \{y}+\{h}") }
+        if lx + lw > x { panic("\{at}: its line to \{lx + lw}, its close button from \{x}") }
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
 test "a step's back key in a dialog and on a sheet stands on its title's first line, the title of one line or of two" {
   let back = default_words("common.back", [])
   let stepped = fn(title : String) {

@@ -3,19 +3,32 @@ import "core_bus"
 import "i18n"
 import "session_state"
 
+/// What an agent does now: `text`, at `entry` of its transcript where that says it.
+fn tl_step(text : String, entry : Option[Int] = None) -> StepNow {
+  let now = core_bus::TypedActivityNow::{ key: "k", text, mono: None, important: None, since: None, last_progress_at: None, last_progress_clock: None }
+  StepNow::{ now, entry }
+}
+
+/// The card of an agent at `status` and `step`, of the log that grew, which must be that of the whole read at once. Its
+/// step is its last line, known by its entry, and none before it is that entry.
 fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : String,
-  status : String, now : String) -> core_bus::TypedAgentCardView {
+  status : String, step : StepNow) -> core_bus::TypedAgentCardView {
   let agent = CardAgent::{ status, session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
-  let current = base_codec::json_obj([("text", base_codec::json_str(now))])
-  let fields = base_codec::json_obj([
-    ("first", base_codec::json_int(log.segment.from)),
-    ("activity", base_codec::json_obj([("now", current)])),
-  ])
-  let cached = log.card(agent, fields, stations, lang)
+  let fields = base_codec::json_obj([("first", base_codec::json_int(log.segment.from))])
+  let cached = log.card(agent, fields, stations, lang, step=Some(step))
   let live = cj_with(fields, "timeline", base_codec::json_arr(log.snapshot()))
-  let fresh = agent_card(agent, live, stations, lang, 0.0)
+  let fresh = agent_card(agent, live, stations, lang, 0.0, step=Some(step))
   if cached != fresh { panic("different card at " + log.entries.length().to_string()) }
-  if cached.latest.length() > 3 { panic("too many lines") }
+  let lines = cached.latest.items.to_array()
+  if lines.length() > 3 { panic("too many lines") }
+  let at_work = status == "running" && step.now.text.length() > 0
+  if cached.now != (if at_work { Some(step.now) } else { None }) { panic("another step") }
+  let key = match step.entry { Some(n) => n.to_string(); None => "now" }
+  for i in 0..<lines.length() {
+    let own = at_work && i == lines.length() - 1
+    if (lines[i].now == Some(true)) != own || (at_work && (lines[i].key == key) != own) { panic("the step is not its last line alone") }
+  }
+  if at_work && lines.length() == 0 { panic("the step has no line") }
   cached
 }
 
@@ -33,7 +46,7 @@ test "transcript agent card indexes visible positions only on demand and rewords
   add(tl_prepared("Build"))
   let _ = tl_test_activity(log, stations, "en")
   if log.recent.is_some() { panic("activity built a card") }
-  let first = tl_card_check(log, stations, "en", "running", "")
+  let first = tl_card_check(log, stations, "en", "running", tl_step(""))
   let old = core_bus::view_text(core_bus::TypedView::AgentCard(first)).1
   if !old.contains("Build") || first.latest.items[1].key != "24" { panic("task name or absolute key") }
   for i in 0..<40 {
@@ -42,19 +55,19 @@ test "transcript agent card indexes visible positions only on demand and rewords
   }
   add(tl_prepared("Publish"))
   stations[0] = ("s", "Birch")
-  let next = tl_card_check(log, stations, "en", "running", "")
+  let next = tl_card_check(log, stations, "en", "running", tl_step(""))
   let bytes = core_bus::view_text(core_bus::TypedView::AgentCard(next)).1
   if !bytes.contains("Publish") || !bytes.contains("Birch") || core_bus::view_text(core_bus::TypedView::AgentCard(first)).1 != old { panic("stale card or changed snapshot") }
-  let _ = tl_card_check(log, stations, "zh", "running", "")
+  let _ = tl_card_check(log, stations, "zh", "running", tl_step(""))
   let _ = tl_test_activity(log, stations, "zh")
   let _ = log.put(1, hi_index_entry("thinking", "", "", "replacement"))
   if log.recent.is_some() || log.task_end != 0 { panic("stale positions") }
-  let _ = tl_card_check(log, stations, "en", "running", "")
+  let _ = tl_card_check(log, stations, "en", "running", tl_step(""))
 }
 
 test "transcript agent card skips empty lines, chat state and subagents, keeps brief names and appends now once" {
   let log = TimelineLog::new(0)
-  let _ = tl_card_check(log, [], "en", "running", "now")
+  let _ = tl_card_check(log, [], "en", "running", tl_step("now"))
   for e in [
     hi_index_entry("thinking", "", "", "first\nsecond"), hi_index_entry("assistant", "", "", "   "),
     hi_index_entry("tool_call", "b", "chat_post", "{\"text\":\"  \"}"), tl_call("state", "mcp__stillfail__chat_state"),
@@ -64,14 +77,96 @@ test "transcript agent card skips empty lines, chat state and subagents, keeps b
     hi_index_entry("tool_call", "post", "chat_post", "{\"text\":\"posted\"}"),
   ] {
     let _ = log.put(log.entries.length(), e)
-    let _ = tl_card_check(log, [], "en", "running", "progress")
+    let _ = tl_card_check(log, [], "en", "running", tl_step("progress"))
     let _ = tl_test_activity(log, [], "en")
-    let _ = tl_card_check(log, [], "zh", "idle", "progress")
+    let _ = tl_card_check(log, [], "zh", "idle", tl_step("progress"))
   }
-  let same = tl_card_check(log, [], "en", "running", "posted").latest.items
+  let same = tl_card_check(log, [], "en", "running", tl_step("posted", entry=Some(7))).latest.items
   if same.length() != 3 || same[2].key != "7" { panic("duplicate now") }
-  let now = tl_card_check(log, [], "en", "running", "new").latest.items
+  let now = tl_card_check(log, [], "en", "running", tl_step("new")).latest.items
   if now.length() != 3 || now[2].key != "now" || now[2].now != Some(true) { panic("missing now") }
+}
+
+// ── the step it is at, among its latest lines ──
+
+/// Its card in a line: its step's key (`-`: none), then its latest lines, the oldest first, the step's own in brackets.
+fn LcTurn::card(self : LcTurn, status : String = "running") -> String {
+  let card = tl_card_check(self.log, [], "en", status, self.does())
+  let out = [match card.now { Some(n) => n.key; None => "-" }]
+  for l in card.latest.items {
+    let line = l.key + " " + l.text
+    out.push(if l.now == Some(true) { "[" + line + "]" } else { line })
+  }
+  out.join(" | ")
+}
+
+fn LcTurn::card_says(self : LcTurn, want : String, why : String) -> Unit {
+  let got = self.card()
+  if got != want { panic(why + ": " + got + ", not " + want) }
+}
+
+fn lc_file(path : String) -> String { "{\"file_path\":\"" + path + "\"}" }
+
+test "transcript agent card: of calls that read the same the one at work is its step, at its own entry" {
+  for first in ["a", "b"] {
+    let t = lc_turn()
+    t.wrote(tl_user())
+    t.wrote(hi_index_entry("thinking", "", "", "Compare the two"))
+    t.phase("working")
+    t.call("a", "Read", lc_file("/work/server/README.md"))
+    t.call("b", "Read", lc_file("/work/client/README.md"))
+    t.wrote(hi_index_entry("tool_call", "a", "Read", lc_file("/work/server/README.md")))
+    t.wrote(hi_index_entry("assistant", "", "", "Both at once"))
+    t.wrote(hi_index_entry("tool_call", "b", "Read", lc_file("/work/client/README.md")))
+    t.card_says("b | 2 Reading README.md | 3 Both at once | [4 Reading README.md]", "the last begun")
+    t.ended(first)
+    t.wrote(tl_answer(first))
+    if first == "b" {
+      t.card_says("a | 3 Both at once | 4 Reading README.md | [2 Reading README.md]", "the last is over, the first at work")
+    } else {
+      t.card_says("b | 2 Reading README.md | 3 Both at once | [4 Reading README.md]", "the first is over, the last at work")
+    }
+  }
+}
+
+test "transcript agent card: a call still at work is its step however many made with it are over since" {
+  let t = lc_turn(from=17)
+  t.wrote(tl_user())
+  t.phase("working")
+  t.call("slow", "Bash", lc_bash("make"))
+  t.card_says("slow | [now Running make]", "its steps told it, its transcript does not yet")
+  t.wrote(hi_index_entry("tool_call", "slow", "Bash", lc_bash("make")))
+  t.card_says("slow | [18 Running make]", "the same step, its entry known")
+  for id in ["b", "c", "d"] {
+    t.call(id, "Read", lc_file("/work/" + id + ".md"))
+    t.wrote(hi_index_entry("tool_call", id, "Read", lc_file("/work/" + id + ".md")))
+    t.ended(id)
+    t.wrote(tl_answer(id))
+  }
+  t.card_says("slow | 21 Reading c.md | 23 Reading d.md | [18 Running make]", "three made with it are over")
+  t.ended("slow")
+  t.wrote(tl_answer("slow"))
+  t.card_says("busy | 21 Reading c.md | 23 Reading d.md | [now Working]", "over, and it is at no call")
+  t.phase("responding")
+  t.model("thinking")
+  t.card_says("think | 21 Reading c.md | 23 Reading d.md | [now Thinking]", "it thinks")
+  let rest = t.card(status="idle")
+  if rest != "- | 19 Reading b.md | 21 Reading c.md | 23 Reading d.md" { panic("at rest: " + rest) }
+}
+
+test "transcript agent card: the same command run again is another step, and what it does again is said again" {
+  let t = lc_turn()
+  t.wrote(tl_user())
+  t.phase("working")
+  for id in ["a", "b"] {
+    t.call(id, "Bash", lc_bash("make"))
+    t.wrote(hi_index_entry("tool_call", id, "Bash", lc_bash("make")))
+    if id == "a" {
+      t.ended(id)
+      t.wrote(tl_answer(id))
+    }
+  }
+  t.card_says("b | 1 Running make | [3 Running make]", "run twice")
 }
 
 test "agent_card keeps work fields by array length when going.tasks or going.plan resolves to empty i18n" {

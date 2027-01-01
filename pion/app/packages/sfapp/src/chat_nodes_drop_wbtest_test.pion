@@ -15,7 +15,7 @@ import "ui"
 fn drop_nodes_open(calls : Array[(String, codec::Json)]) -> ui::Tester {
   let (t, src) = chat_nodes_calling(1280.0, 800.0, 0, calls)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
-  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::tab_place_set(sfdesk::tabs_key(r), Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   sfdesk::side_change(src, r, "open", Some("files"))
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
