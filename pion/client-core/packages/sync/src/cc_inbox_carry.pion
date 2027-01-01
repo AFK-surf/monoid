@@ -20,6 +20,8 @@ import "present"
 /// The bytes of whole inbox states out at once across stations, and the most stations at once.
 let INBOX_CARRY_BUDGET : Int = 96 * 1024
 let INBOX_CARRY_MOST : Int = 12
+/// The most delta `PUT /inbox-state` patches out at once across stations.
+let INBOX_PATCH_MOST : Int = 6
 /// A change said over a state its station no longer holds is made again this many times, then the state sent whole.
 let INBOX_PATCH_TRIES : Int = 3
 /// How long a state sent or read whole gives way to what the person asked: one asked that takes long holds none back past it.
@@ -52,6 +54,8 @@ struct InboxRun {
   mut whole : Bool
   /// Whether it gave way as long as it may: it gives way no more.
   mut yielded : Bool
+  /// Queued patch slot key while waiting for `patch_slots` (none once dispatched or dropped).
+  mut patch_waiting : Option[String]
 }
 
 struct InboxPeer {
@@ -81,6 +85,7 @@ struct InboxBrought {
 struct InboxCarries {
   peers : Map[String, InboxPeer]
   slots : ReadSlots
+  patch_slots : ReadSlots
   /// What is held here as it was said last, and the last change made of two states: every station is sent the same.
   mut own : Option[InboxSaid]
   mut moved : Option[(String, String, base_codec::Json)]
@@ -95,12 +100,13 @@ struct InboxCarries {
 }
 
 fn InboxCarries::new() -> InboxCarries {
-  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), own: None, moved: None, brought_of: None, brought: Map::new(), brought_made: 0, yielding: [] }
+  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), patch_slots: ReadSlots::new(INBOX_PATCH_MOST * READ_MIN_WEIGHT, most=INBOX_PATCH_MOST, cold=READ_MIN_WEIGHT), own: None, moved: None, brought_of: None, brought: Map::new(), brought_made: 0, yielding: [] }
 }
 
 fn InboxCarries::clear(self : InboxCarries) -> Unit {
   self.peers.clear()
   self.slots.clear()
+  self.patch_slots.clear()
   self.own = None
   self.moved = None
   self.brought_of = None
@@ -112,10 +118,21 @@ fn inbox_station_key(st : String) -> String {
   choose_scope_of(st) + "/" + present::choose_station_id(st)
 }
 
+fn inbox_patch_station_key(sk : String) -> String {
+  let at = sk.index_of("#")
+  if at >= 0 { sk.slice(at + 1, sk.length()) } else { sk }
+}
+
 /// Remove carry state and read slots for matching station keys; returns whether other stations still wait for slots.
 fn ClientCore::inbox_drop_carry_keys(self : ClientCore, matches : (String) -> Bool) -> Bool {
   for k in self.inbox_carries.peers.keys() {
-    if matches(k) { self.inbox_carries.peers.remove(k) }
+    if matches(k) {
+      if self.inbox_carries.peers.get(k) is Some(p) && p.run is Some(run) && run.patch_waiting is Some(wk) {
+        run.patch_waiting = None
+        self.inbox_carries.patch_slots.forget(wk)
+      }
+      self.inbox_carries.peers.remove(k)
+    }
   }
   for k in self.inbox_carry_wanted.keys() {
     if matches(k) { self.inbox_carry_wanted.remove(k) }
@@ -124,7 +141,7 @@ fn ClientCore::inbox_drop_carry_keys(self : ClientCore, matches : (String) -> Bo
     if matches(k) { self.inbox_carry_settled.remove(k) }
   }
   self.inbox_carries.slots.forget_where(matches)
-  self.inbox_carries.slots.waiting.length() > 0
+  self.inbox_carries.slots.waiting.length() > 0 || self.inbox_carries.patch_slots.waiting.length() > 0
 }
 
 /// Pure in-memory purge of a dropped workspace's inbox carry, memo, and snooze-wake state (`purge_workspace_memory`).
@@ -288,14 +305,24 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String, unread : Bool = 
   let peer = self.inbox_carries.peer(key, sub)
   if unread { peer.unread = true }
   if over { peer.tried = 0 }
-  if peer.run is Some(_) && !over {
-    peer.again = true
-    return
+  let mut need_pump = false
+  match peer.run {
+    Some(_) if !over => {
+      peer.again = true
+      return
+    }
+    Some(prev) => if prev.patch_waiting is Some(wk) {
+      prev.patch_waiting = None
+      self.inbox_carries.patch_slots.forget(wk)
+      need_pump = true
+    }
+    None => ()
   }
   peer.again = false
-  let run = InboxRun::{ address, ws, sub, id, key, gen, epoch: self.account_epoch, patches: 0, whole: false, yielded: false }
+  let run = InboxRun::{ address, ws, sub, id, key, gen, epoch: self.account_epoch, patches: 0, whole: false, yielded: false, patch_waiting: None }
   peer.run = Some(run)
   self.inbox_carry_step(run)
+  if need_pump { self.inbox_carry_pump() }
 }
 
 /// Station `address` told its inbox moved there (`inboxState`): what it says it holds taken as told where it can be.
@@ -367,6 +394,10 @@ fn ClientCore::inbox_run_end(self : ClientCore, run : InboxRun, settled : Bool, 
   }
   peer.run = None
   self.inbox_carries.slots.forget(run.key)
+  if run.patch_waiting is Some(wk) {
+    run.patch_waiting = None
+    self.inbox_carries.patch_slots.forget(wk)
+  }
   if settled {
     peer.tried = 0
     self.inbox_carry_settle(run.ws, run.sub, run.id, run.key, run.gen, met?=met)
@@ -404,13 +435,29 @@ fn ClientCore::inbox_run_unknown(self : ClientCore, run : InboxRun, passing : Bo
 
 /// The stations whose turn came go on, in the order they asked.
 fn ClientCore::inbox_carry_pump(self : ClientCore) -> Unit {
-  let mut turn = self.inbox_carries.slots.turns()
-  while turn.length() > 0 {
-    for key in turn {
-      if self.inbox_carries.peers.get(key) is Some(p) && p.run is Some(run) { self.inbox_carry_step(run) }
-      self.inbox_carries.slots.settle(key)
+  let mut moved = true
+  while moved {
+    moved = false
+    let turn = self.inbox_carries.slots.turns()
+    if turn.length() > 0 {
+      moved = true
+      for key in turn {
+        if self.inbox_carries.peers.get(key) is Some(p) && p.run is Some(run) { self.inbox_carry_step(run) }
+        self.inbox_carries.slots.settle(key)
+      }
     }
-    turn = self.inbox_carries.slots.turns()
+    let patch_turn = self.inbox_carries.patch_slots.turns()
+    if patch_turn.length() > 0 {
+      moved = true
+      for sk in patch_turn {
+        let key = inbox_patch_station_key(sk)
+        if self.inbox_carries.peers.get(key) is Some(p) && p.run is Some(run) && run.patch_waiting == Some(sk) {
+          run.patch_waiting = None
+          self.inbox_carry_step(run)
+        }
+        self.inbox_carries.patch_slots.settle(sk)
+      }
+    }
   }
 }
 
@@ -597,19 +644,42 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
   }
   let want = if as_held { self.inbox_carries.own_said(now) } else { inbox_said_of(put, inbox_state_json(put)) }
   let heard = peer.heard
-  // (a few bytes: no place held for it)
+  // (a few bytes: no whole-state place held for it, capped by INBOX_PATCH_MOST)
   self.inbox_carries.slots.forget(run.key)
+  let slot_key = run.gen.to_string() + ":" + run.patches.to_string() + "#" + run.key
+  if !self.inbox_carries.patch_slots.take(slot_key) {
+    run.patch_waiting = Some(slot_key)
+    self.inbox_carry_pump()
+    return
+  }
+  run.patch_waiting = None
+  let released = [false]
+  let release_patch = fn() -> Unit {
+    if !released[0] {
+      released[0] = true
+      self.inbox_carries.patch_slots.forget(slot_key)
+    }
+  }
   run.patches += 1
   let body = base_codec::json_obj([
     ("base", base_codec::json_str(base.digest)),
     ("patch", self.inbox_carries.patch_of(base, want)),
     ("want", base_codec::json_str(want.digest)),
   ])
-  let fail = fn() -> Unit { self.inbox_run_unknown(run) }
+  let fail = fn() -> Unit {
+    release_patch()
+    let stale = self.inbox_run_peer(run).is_none()
+    self.inbox_run_unknown(run)
+    if stale { self.inbox_carry_pump() }
+  }
   let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", body, "inboxState-put", on_drop=fail, within=true, passive=true, fn(got : StationReply) -> Unit {
+    release_patch()
     let peer = match self.inbox_run_peer(run) {
       Some(p) => p
-      None => return
+      None => {
+        self.inbox_carry_pump()
+        return
+      }
     }
     match got {
       StationReply::Refused(_) => fail()
@@ -632,6 +702,7 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
           peer.known = if status == 409 { inbox_said_there(said, digest) } else { None }
           run.whole = run.patches >= INBOX_PATCH_TRIES
           self.inbox_carry_step(run)
+          self.inbox_carry_pump()
         } else if status == 403 || stars_from_before(status, said) {
           peer.known = None
           self.inbox_run_end(run, true)

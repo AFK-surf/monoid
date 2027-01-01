@@ -889,7 +889,7 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   self.sidebar_opened(st, resumed && !restored)
-  if self.folder_scopes.contains(choose_scope_of(st)) { self.folders_opened(st) }
+  if self.folder_scopes.contains(choose_scope_of(st)) { self.folders_opened(st, resumed=resumed && !restored) }
   // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
   // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
   if !resumed || self.progress_owed_to(st) {
@@ -1001,6 +1001,7 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
 /// person's inbox (`inboxState`), whose event it may have missed too.
 fn ClientCore::station_stream_missed(self : ClientCore, station : String) -> Unit {
   self.sidebar_carry(station)
+  self.folders_carry(station)
   self.history_stream_opened(station, cause="event_missed")
   self.inbox_carry(station, unread=true, over=true)
 }

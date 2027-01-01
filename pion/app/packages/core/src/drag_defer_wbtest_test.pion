@@ -1494,3 +1494,180 @@ test "drag defer page_seq: delta bypass flushes prior backlog in order, Same adv
   if s4.page_seq != 3L || dd_ps_title(s4) != "p3" { panic("receive from parsed_left must apply page_seq=3") }
   dd_ps_teardown()
 }
+
+///|
+test "drag defer: slice gap whole for deferred sub replaces in place without double flush" {
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  let hits = signals::ref_new(0)
+  let seen = signals::ref_new("")
+  let wa = signals::watch(fn() {
+    hits.v = hits.v + 1
+    seen.v = dd_value(a)
+  })
+  wa.read(fn() { a.changes.get() }) |> ignore
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1351.0
+  // Simulate a slice gap where a newer whole value for deferred `a` arrives before the next slice runs.
+  let fresh = "{\"id\":\{a.id},\"value\":{\"n\":42,\"items\":[{\"k\":9,\"t\":\"new\"}]}" + dd_tail
+  if !dd_deliver(fresh) { panic("gap whole for deferred sub must fold into existing queue") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 { panic("gap whole must not synchronously flush") }
+  if drag_defer_since.v != 1000.0 { panic("gap whole must not reset drag_defer_since deadline") }
+  if !client.drag_deferred_of(a.id) || !client.drag_deferred_of(b.id) { panic("both subs must stay queued") }
+  if take_drag_fx_worst() is Some(_) { panic("gap whole must not trigger BarrierSub") }
+  // Stale message in the gap must drop without flushing.
+  let stale = "{\"id\":\{a.id},\"value\":{\"n\":99,\"items\":[]},\"conn\":6,\"authGen\":2}"
+  if !dd_deliver(stale) { panic("gap stale message must drop without barrier") }
+  if hits.v != 0 || a.version != 1 || !client.drag_deferred_of(a.id) { panic("stale message flushed queue") }
+  // Clearing the scheduled flag and delivering another whole must reschedule immediately at 0ms.
+  timers.clear()
+  drag_flush_scheduled.v = false
+  let fresher = "{\"id\":\{a.id},\"value\":{\"n\":77,\"items\":[{\"k\":10,\"t\":\"last\"}]}" + dd_tail
+  if !dd_deliver(fresher) { panic("gap whole without timer must defer") }
+  if timers.length() != 1 || timers[0].0 != 0 { panic("gap whole must schedule 0ms slice flush") }
+  dd_run(timers)
+  if hits.v != 1 || a.version != 2 || !seen.v.contains("\"n\":77") || seen.v.contains("\"n\":9") || seen.v.contains("\"n\":42") {
+    panic("expected single slice delivery of latest value, hits=\{hits.v} v=\{a.version} seen=\{seen.v}")
+  }
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("backlog did not drain cleanly") }
+  wa.stop()
+  dd_teardown()
+}
+
+///|
+test "drag defer: slice gap delta for deferred sub appends in order and commits in one slice batch" {
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  let hits = signals::ref_new(0)
+  let seen = signals::ref_new("")
+  let wa = signals::watch(fn() {
+    hits.v = hits.v + 1
+    seen.v = dd_value(a)
+  })
+  wa.read(fn() { a.changes.get() }) |> ignore
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1351.0
+  // Charge 5ms when `a` updates so the slice stops right after `a` and leaves `b` for the next slice.
+  let cost_w = signals::watch(fn() { now.v = now.v + 5.0 })
+  cost_w.read(fn() { a.changes.get() }) |> ignore
+  if !dd_deliver(dd_delta(a.id, 11)) { panic("gap delta 1 must defer") }
+  let delta_k2 = "{\"id\":\{a.id},\"delta\":[{\"path\":[\"items\"],\"key\":[\"k\"],\"patch\":2,\"ops\":[{\"path\":[\"t\"],\"set\":\"z\"}]}]" + dd_tail
+  if !dd_deliver(delta_k2) { panic("gap delta 2 must defer") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 || drag_defer_since.v != 1000.0 {
+    panic("gap deltas must not flush or extend cap")
+  }
+  dd_run(timers)
+  if hits.v != 1 || !seen.v.contains("\"n\":11") || !seen.v.contains("\"t\":\"z\"") || !seen.v.contains("\"k\":3") {
+    panic("expected one ordered batch for a, hits=\{hits.v} seen=\{seen.v}")
+  }
+  if b.version != 1 || !client.drag_deferred_of(b.id) || timers.length() != 1 || timers[0].0 != 8 {
+    panic("expected slice budget pause before b")
+  }
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("tail did not drain") }
+  cost_w.stop()
+  wa.stop()
+  dd_teardown()
+}
+
+///|
+test "drag defer: slice gap bytes, fallback, and cap preserve order and fail-open drain" {
+  // 1) Non-empty bytes beside a message for a deferred sub falls back to BarrierSub and applies synchronously.
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1351.0
+  let with_bytes = "{\"id\":\{a.id},\"value\":{\"n\":55,\"items\":[]}" + dd_tail
+  let side = "ab".to_bytes()
+  if !receive_said(with_bytes, Some(side)) { panic("bytes message should be applied immediately") }
+  if a.version != 3 || !dd_value(a).contains("\"n\":55") || client.drag_deferred_of(a.id) || b.version != 1 || !client.drag_deferred_of(b.id) {
+    panic("bytes message must flush only a before applying n=55 and leave b queued, v=\{a.version} val=\{dd_value(a)}")
+  }
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() { panic("b did not drain") }
+  dd_teardown()
+
+  // 2) drag_later_at returning .Fallback (non-voidable sub) falls back to drag_barrier and leaves unrelated b queued.
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  client.sub_set_value(a, Option::None)
+  now.v = 1351.0
+  let fb = "{\"id\":\{a.id},\"value\":{\"n\":66,\"items\":[]}" + dd_tail
+  if !dd_deliver(fb) { panic("fallback must proceed through barrier and apply") }
+  if a.version != 3 || !dd_value(a).contains("\"n\":66") || client.drag_deferred_of(a.id) || b.version != 1 || !client.drag_deferred_of(b.id) {
+    panic("fallback must drain a before new value and keep b queued, v=\{a.version} val=\{dd_value(a)}")
+  }
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() { panic("b did not drain after fallback") }
+  dd_teardown()
+
+  // 3) Cap hit drains everything before proceeding even when arrivals continue in the gap.
+  let (now, _timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1000.0 + drag_defer_cap_ms
+  let cap_msg = "{\"id\":\{a.id},\"value\":{\"n\":88,\"items\":[]}" + dd_tail
+  if !dd_deliver(cap_msg) { panic("cap hit must drain and apply") }
+  if a.version != 3 || !dd_value(a).contains("\"n\":88") || b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 {
+    panic("cap hit must drain both a and b synchronously before applying new value")
+  }
+  dd_teardown()
+}
+
+///|
+test "drag defer: slice gap handles real core_bus whole replacement and delta queueing without dropping frames" {
+  let (now, timers) = dd_ps_setup()
+  let bus_val = fn(id : Int, n : Int, page_seq : Int64, keep : String) -> String {
+    guard base_codec::json_parse("{\"n\":\{n},\"keep\":\"\{keep}\",\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}") is base_codec::JsonParseResult::Ok(j) else { panic("bad value") }
+    core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(id.to_int64(), core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq })
+  }
+  let a = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let b = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws2"))]))
+  dd_deliver(bus_val(a.id, 0, 0L, "v0")) |> ignore
+  dd_deliver(dd_ps_chats(b.id, "b0", 0L)) |> ignore
+  let hits = signals::ref_new(0)
+  let seen = signals::ref_new("")
+  let wa = signals::watch(fn() {
+    hits.v = hits.v + 1
+    seen.v = dd_value(a)
+  })
+  wa.read(fn() { a.changes.get() }) |> ignore
+  defer_wire_for(350.0)
+  // Queue initial whole frames for both subs while quiet.
+  dd_deliver(bus_val(a.id, 9, 0L, "v9")) |> ignore
+  dd_deliver(dd_ps_chats(b.id, "b1", 0L)) |> ignore
+  now.v = 1351.0
+  // Slice gap: real core_bus whole frame replaces n=9 with n=42 (keep=v42) without double flush or taking frame twice.
+  if !dd_deliver(bus_val(a.id, 42, 1L, "v42")) { panic("bus whole in gap must defer") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 || drag_defer_since.v != 1000.0 {
+    panic("bus whole in gap must not flush synchronously or reset deadline")
+  }
+  // Slice gap: real core_bus delta frame queues after n=42 in order.
+  guard base_codec::json_parse("[{\"path\":[\"n\"],\"set\":99}]") is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ops_arr)) else { panic("bad ops") }
+  let delta_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Delta(a.id.to_int64(), core_bus::from_base_all(ops_arr), Option::None, false), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 2L })
+  if !dd_deliver(delta_mark) { panic("bus delta in gap must defer") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 { panic("bus delta in gap must not flush synchronously") }
+  dd_run(timers)
+  if hits.v != 1 || !seen.v.contains("\"n\":99") || !seen.v.contains("\"keep\":\"v42\"") || seen.v.contains("\"keep\":\"v9\"") || !seen.v.contains("\"k\":3") || a.page_seq != 2L {
+    panic("expected single bus slice batch with n=99, keep=v42, and page_seq=2, hits=\{hits.v} seen=\{seen.v} seq=\{a.page_seq}")
+  }
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("bus backlog did not drain cleanly") }
+  wa.stop()
+  dd_ps_teardown()
+}

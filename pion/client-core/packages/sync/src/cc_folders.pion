@@ -38,7 +38,15 @@ pub fn ClientCore::folders_sync_soon_losses(self : ClientCore) -> Unit {
       lost.push(ws)
     } else if commits != mark.1 { pending.remove(ws) }
   }
-  for ws in lost { self.folders_changed(ws) }
+  for ws in lost {
+    for st in self.folder_lanes.keys() {
+      if choose_scope_of(st) == ws && self.folder_lanes.get(st) is Some(lane) {
+        lane.settled = false
+        if lane.busy { lane.again = true }
+      }
+    }
+    self.folders_changed(ws)
+  }
 }
 
 /// Workspace `ws`'s folders' record (`choose_record`'s), parsed only as its kept text moves: the very value parsed of
@@ -183,9 +191,16 @@ fn ClientCore::activate_folders(self : ClientCore,ws : String) -> Unit {
   }
 }
 
-fn ClientCore::folders_opened(self : ClientCore,st : String) -> Unit {
-  if !self.folder_scopes.contains(choose_scope_of(st)) || !self.folders_enabled(st) { return }
-  self.folder_lanes.set(st,SidebarLane::{busy:false,again:false,settled:false,auth:self.station_gen(st),sub:self.membership.effective_sub()})
+fn ClientCore::folders_opened(self : ClientCore,st : String,resumed : Bool = false) -> Unit {
+  if !self.folder_scopes.contains(choose_scope_of(st)) { return }
+  if !self.folders_enabled(st) {
+    self.folder_lanes.remove(st)
+    return
+  }
+  let sub = self.membership.effective_sub()
+  let auth = self.station_gen(st)
+  if resumed && self.folder_lanes.get(st) is Some(old) && old.settled && !old.busy && old.auth == auth && old.sub == sub { return }
+  self.folder_lanes.set(st,SidebarLane::{busy:false,again:false,settled:false,auth,sub})
   self.folders_carry(st)
 }
 
@@ -195,9 +210,19 @@ fn ClientCore::folders_carry_all(self : ClientCore,ws : String,besides : Option[
   }
 }
 
+fn ClientCore::folders_carry_unsettled(self : ClientCore,ws : String) -> Unit {
+  for st in self.folder_lanes.keys() {
+    if choose_scope_of(st) == ws && self.folder_lanes.get(st) is Some(lane) && !lane.settled {
+      self.folders_carry(st)
+    }
+  }
+}
+
 fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
   let ws = choose_scope_of(st)
-  guard self.folder_lanes.get(st) is Some(lane) && self.folders_enabled(st) && self.choose_workspace(ws).is_some() else { return }
+  guard self.folder_lanes.get(st) is Some(lane) else { return }
+  lane.settled = false
+  guard self.folders_enabled(st) && self.choose_workspace(ws).is_some() else { return }
   guard self.progress_who(ws) is Some(sub) && self.db_account_sub == Some(sub) && self.stars_reached(st) else { return }
   if lane.busy { lane.again = true; return }
   lane.busy = true
@@ -226,8 +251,17 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
     let mut local = merged
     if !j_has(merged,"migratedFromProjects") || !j_has(shared_field(merged,"migratedStations"),st.slice(ws.length()+1,st.length())) {
       let info = self.projects_info_of(ws)
-      if !info.loaded.contains(st) { self.projects_info_station_back(st); finish(); return }
-      guard self.folder_upgrade(ws,merged) is Some(upgraded) else { finish(); return }
+      if !info.loaded.contains(st) {
+        if !present::cj_eq(old,merged) { self.folders_carry_all(ws,Some(st)) }
+        self.projects_info_station_back(st)
+        finish()
+        return
+      }
+      guard self.folder_upgrade(ws,merged) is Some(upgraded) else {
+        if !present::cj_eq(old,merged) { self.folders_carry_all(ws,Some(st)) }
+        finish()
+        return
+      }
       local = upgraded
     }
     self.migrate_presets(ws,shared_field(local,"folders"))
