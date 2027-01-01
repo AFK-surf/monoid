@@ -116,3 +116,61 @@ test "browse_key and browse_typed keep returning show for keyboard navigation" {
     None => panic("columns mod+o returned None")
   }
 }
+
+test "drive: after removing one of two files, Enter renames the selected file" {
+  let p = dbp_place("list", "")
+  let both = browse_press(p, db_only("", "a.txt"), "", "b.txt", true, false).chosen.unwrap_or(db_none(""))
+  dbp_must(both.names == ["a.txt", "b.txt"], "expected two files")
+  dbp_must(browse_key(p, both, browse_rows(p, both), "Enter", false, false).is_none(), "no batch rename")
+  let one = browse_press(p, both, "", "a.txt", true, false).chosen.unwrap_or(db_none(""))
+  dbp_must(one.names == ["b.txt"], "expected only b.txt")
+  // Shift and the arrows still extend from the last click.
+  match browse_key(p, one, browse_rows(p, one), "ArrowDown", true, false) {
+    Some(d) => dbp_must(dbp_chosen_is(d, "", ["a.txt", "b.txt"], "b.txt"), "lost the range anchor")
+    None => panic("no range selection")
+  }
+  match browse_key(p, one, browse_rows(p, one), "Enter", false, false) {
+    Some(d) => match d.rename {
+      Some(s) => dbp_must(s.folder == "" && s.name == "b.txt", "expected b.txt, got " + s.name)
+      None => panic("no rename")
+    }
+    None => panic("no key action")
+  }
+}
+
+test "drive: after removing one of two files, Enter opens the selection in a read-only folder" {
+  let p = Place::{ ..dbp_place("list", ""), write: false }
+  let both = browse_press(p, db_only("", "a.txt"), "", "b.txt", true, false).chosen.unwrap_or(db_none(""))
+  let one = browse_press(p, both, "", "a.txt", true, false).chosen.unwrap_or(db_none(""))
+  dbp_must(one.names == ["b.txt"], "expected only b.txt")
+  match browse_key(p, one, browse_rows(p, one), "Enter", false, false) {
+    Some(d) => match d.open {
+      Some(s) => dbp_must(s.name == "b.txt", "expected open b.txt, got " + s.name)
+      None => panic("no open")
+    }
+    None => panic("no key action")
+  }
+}
+
+test "drive: Enter reveals the rename field in columns without moving the keyboard lead" {
+  let p = dbp_place("columns", "")
+  let both = browse_press(p, db_only("", "a.txt"), "", "b.txt", true, false).chosen.unwrap_or(db_none(""))
+  let one = browse_press(p, both, "", "b.txt", true, false).chosen.unwrap_or(db_none(""))
+  dbp_must(one.names == ["a.txt"] && one.lead == Some("b.txt"), "expected a.txt with lead on b.txt")
+  let rows = browse_rows(p, one)
+  match browse_key(p, one, rows, "Enter", false, false) {
+    Some(d) => match d.rename {
+      Some(s) => {
+        dbp_must(s.name == "a.txt" && d.chosen.is_none(), "rename must keep the selection")
+        dbp_must(d.show == Some((s.folder, s.name)), "reveal the selected row for rename")
+      }
+      None => panic("no rename")
+    }
+    None => panic("no key action")
+  }
+  // Escape dismisses the field locally. The next arrow still starts at the last click.
+  match browse_key(p, one, rows, "ArrowDown", false, false) {
+    Some(d) => dbp_must(dbp_chosen_is(d, "", ["c.txt"], "c.txt"), "lost keyboard lead")
+    None => panic("no arrow action")
+  }
+}

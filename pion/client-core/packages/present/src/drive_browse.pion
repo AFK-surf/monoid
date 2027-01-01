@@ -715,8 +715,10 @@ pub fn browse_keys() -> Array[String] {
 pub fn browse_key(p : Place, c : Chosen, rows : Array[Spot], name : String, shift : Bool, hidden : Bool) -> Option[Done] {
   let mod_ = name.starts_with("mod+")
   let k = if mod_ { name.slice(4, name.length()) } else { name }
+  // A modifier click can leave the keyboard lead on a row just deselected. Enter acts on the sole selection.
+  let target = if k == "Enter" && c.names.length() == 1 { Some(c.names[0]) } else { c.lead }
   let mut lead = -1
-  match c.lead {
+  match target {
     Some(l) => {
       for i in 0..<rows.length() {
         if rows[i].folder == c.folder && rows[i].name == l {
@@ -821,6 +823,7 @@ pub fn browse_key(p : Place, c : Chosen, rows : Array[Spot], name : String, shif
       } else if p.write {
         let d = db_done()
         d.rename = Some(s)
+        d.show = Some((s.folder, s.name))
         Some(d)
       } else {
         Some(db_open_spot(p, s))
