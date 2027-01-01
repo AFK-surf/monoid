@@ -1132,6 +1132,7 @@ fn Harness::perform_connect_http(self : Harness, id : Int64, req : proto::Connec
       hs.push(h)
     }
     let mut wire_url = proto::url_text(u)
+    let mut wire_body = body
     if req.secret_ref.length() > 0 {
       let plan = match proto::plan_secret_any(self.manifest, req.secret_ref, u) {
         Ok(p) => p
@@ -1165,6 +1166,20 @@ fn Harness::perform_connect_http(self : Harness, id : Int64, req : proto::Connec
             return self.fail_redacted(id, pe)
           }
         }
+      } else if plan.location == "json_body" {
+        if req.body_file.is_some() {
+          let pe = proto::policy_err("http_body", "bodyFile and `json_body` secret may not both be set")
+          self.violate(pe.code, pe.message)
+          return self.fail_redacted(id, pe)
+        }
+        is_url_path_secret = true
+        match proto::apply_json_body_secret(body, sv, json_field=plan.json_field) {
+          Ok((sub, _)) => wire_body = sub
+          Err(pe) => {
+            self.violate(pe.code, pe.message)
+            return self.fail_redacted(id, pe)
+          }
+        }
       } else {
         match proto::check_secret_value(sv) {
           Ok(_) => hs.push(proto::Header::{ name: plan.header, value: plan.prefix + sv })
@@ -1182,7 +1197,7 @@ fn Harness::perform_connect_http(self : Harness, id : Int64, req : proto::Connec
       }
       None => ()
     }
-    self.sent.push(SentRequest::{ method, url: wire_url, headers: hs, body })
+    self.sent.push(SentRequest::{ method, url: wire_url, headers: hs, body: wire_body })
     let mut found : Option[HttpRoute] = None
     for i, r in self.routes {
       let mut asked = true
@@ -1200,7 +1215,7 @@ fn Harness::perform_connect_http(self : Harness, id : Int64, req : proto::Connec
     let st = route.status
     if st == 301 || st == 302 || st == 303 || st == 307 || st == 308 {
       if is_url_path_secret {
-        let pe = proto::policy_err("redirect_forbidden", "redirects are forbidden for requests carrying a `url_path` secret")
+        let pe = proto::policy_err("redirect_forbidden", "redirects are forbidden for requests carrying a non-header secret")
         self.violate(pe.code, pe.message)
         return self.fail_redacted(id, pe)
       }

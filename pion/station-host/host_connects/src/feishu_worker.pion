@@ -217,23 +217,10 @@ fn feishu_heard(
   let hold = link.seen.taking(parsed.chat_id, parsed.message_id, parsed.create_time_ms)
   let msg_thread_id = parsed.topic.unwrap_or("")
   let root_id = parsed.root_id.unwrap_or("")
-  let mut learned_chat_name : Option[Option[String]] = if parsed.p2p { Some(None) } else { None }
-  let is_topic_group = if msg_thread_id != "" && !parsed.p2p {
-    let fallback = !cfg.feishu_threads && feishu_threads_topic_root(link.data_dir, cfg.id, root_id).is_none()
-    feishu_chat_topic_cached(chat_topics, parsed.chat_id, fn() -> Option[base_codec::Json] {
-      match http_request_cancel(w, stop, "GET", link.base + "/open-apis/im/v1/chats/" + url_encode_form_part(parsed.chat_id), [("Authorization", "Bearer " + link.tenant_token)], "", 10000) {
-        Ok((st, body, _)) if st >= 200 && st < 300 => match feishu_parse_chat_info_ok(body) {
-          Some(info) => {
-            let nm = j_str(info, "name").trim()
-            if nm != "" { learned_chat_name = Some(Some(nm)) }
-            Some(info)
-          }
-          None => None
-        }
-        _ => None
-      }
-    }, fallback)
-  } else { false }
+  let (is_topic_group, learned_chat_name) = feishu_is_topic_group_cached(
+    w, stop, chat_topics, link.data_dir, link.base, link.tenant_token,
+    cfg.id, parsed.chat_id, msg_thread_id, root_id, parsed.p2p, cfg.feishu_threads,
+  )
   let thread_ts = feishu_inbound_thread_ts(link.data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh, require_mention=cfg.require_mention || parsed.from_bot)
   let is_topic_session = is_topic_group || (if parsed.p2p { cfg.feishu_direct_threads } else { cfg.feishu_threads })
   let ev_item = feishu_build_inbound_event(cfg, tenant, parsed, thread_ts, is_topic_session=is_topic_session, text=feishu_said(w, link.data_dir, parsed))
@@ -302,17 +289,85 @@ fn feishu_list_messages(w : World, link : FeishuLink, chat : String, since_ms : 
 
 // Where a chat's catch-up left off reading (`surface.ts` `catchUps`): from `since`, kept through `through`, the page
 // token to go on from. Kept for the worker's life, so a run cut at its pages goes on from there the next time.
-struct FeishuCatchUpAt {
+pub struct FeishuCatchUpAt {
   since : Int64
   through : Int64
   token : String
+}
+
+/// Resolves whether `chat_id` is a Feishu topic group using `feishu_chat_topic_cached` and
+/// returns `(is_topic_group, learned_chat_name)`.
+pub fn feishu_is_topic_group_cached(
+  w : World,
+  stop : host_runtime::CancelToken,
+  cache : Map[String, Bool],
+  data_dir : String,
+  base : String,
+  tenant_token : String,
+  connect_id : String,
+  chat_id : String,
+  msg_thread_id : String,
+  root_id : String,
+  p2p : Bool,
+  feishu_threads : Bool,
+) -> (Bool, Option[Option[String]]) {
+  let mut learned_chat_name : Option[Option[String]] = if p2p { Some(None) } else { None }
+  let is_topic = if msg_thread_id != "" && !p2p {
+    let fallback = !feishu_threads && feishu_threads_topic_root(data_dir, connect_id, root_id).is_none()
+    feishu_chat_topic_cached(cache, chat_id, fn() -> Option[base_codec::Json] {
+      if tenant_token == "" { return None }
+      match http_request_cancel(w, stop, "GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(chat_id), [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+        Ok((st, body, _)) if st >= 200 && st < 300 => match feishu_parse_chat_info_ok(body) {
+          Some(info) => {
+            let nm = j_str(info, "name").trim()
+            if nm != "" { learned_chat_name = Some(Some(nm)) }
+            Some(info)
+          }
+          None => None
+        }
+        _ => None
+      }
+    }, fallback)
+  } else {
+    false
+  }
+  (is_topic, learned_chat_name)
+}
+
+/// Runs one native `feishu_catch_up` pass for the built-in Feishu plugin bridge, reusing
+/// `FeishuSeenTracker`, `feishu_heard`, `feishu_chat_topic_cached`, and `feishu_learn_person/channel`.
+pub fn feishu_catch_up_once(
+  w : World,
+  data_dir : String,
+  base : String,
+  tenant_token : String,
+  cfg : LiveConnectConfig,
+  bot_open_id : String,
+  people : PeopleNames,
+  inbound : Channel[ConnectInboundEvent],
+  seen : FeishuSeenTracker,
+  reads : Mutex[Map[String, FeishuCatchUpAt]],
+  stop : host_runtime::CancelToken,
+  pre_holds~ : Array[station_connects::FeishuCatchUpToken] = [],
+) -> Unit {
+  if tenant_token == "" || host_runtime::cancelled(stop) {
+    for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
+    return
+  }
+  let oid = if bot_open_id != "" { bot_open_id } else { feishu_fetch_bot_open_id(w, stop, base, tenant_token) }
+  if host_runtime::cancelled(stop) {
+    for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
+    return
+  }
+  let link = FeishuLink::{ data_dir, base, tenant_token, people, inbound, seen, stop }
+  feishu_catch_up(w, link, cfg, oid, reads, pre_holds=pre_holds)
 }
 
 // What was said in the chats with a conversation while the station was not connected (`surface.ts` `catchingUp`),
 // heard as if it had come: every chat held before the first request, at most `FEISHU_CATCH_UP_PAGES` pages each,
 // a page's token taken only once all of its messages were kept; one failed or not kept stops the run, which leaves
 // each chat's position where it was safely kept. Ends as `link.stop` does (the connection's), its holds let go.
-fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_open_id : String, reads : Mutex[Map[String, FeishuCatchUpAt]]) -> Unit {
+fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_open_id : String, reads : Mutex[Map[String, FeishuCatchUpAt]], pre_holds~ : Array[station_connects::FeishuCatchUpToken] = []) -> Unit {
   let runs : Array[(String, FeishuCatchUpAt, station_connects::FeishuCatchUpToken)] = []
   let positions = link.seen.conversations()
   reads.with_lock(fn(g) {
@@ -324,6 +379,8 @@ fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_op
       runs.push((chat, at, link.seen.catching_up(chat, since)))
     }
   })
+  // Release any caller pre-holds only after this run owns its own holds (zero window).
+  for ph in pre_holds { link.seen.caught_up(ph, ph.since_ms, true) }
   let chat_topics : Map[String, Bool] = Map::new()
   let tenant = feishu_tenant_of(cfg.id)
   let throughs : Array[Int64] = []

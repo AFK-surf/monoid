@@ -561,6 +561,73 @@ test "connect v2 (4): url_path secret substitutes cleanly, forbids redirects, re
   ck(blocked == 1 && filtered[0] is proto::AsyncResult::Failed(5L, "secret_echo_blocked", _), "MediaStaged echo blocked")
 }
 
+// 4b. json_body secret security: JSON-escaped substitution, no empty header, redirect_forbidden, echo blocking (raw + escaped).
+test "connect v2 (4b): json_body secret injects escaped JSON, forbids redirects, blocks raw and escaped echoes" (w : World) {
+  station_sys::set_world(w)
+  let raw_m = "{\"schema\":1,\"id\":\"" + CV2_ID + "\",\"version\":\"0.1.0\",\"name\":\"JB Test\",\"summary\":\"Test\"," +
+  "\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"connect\":{\"kind\":\"feishu\",\"identityMode\":\"claimed\",\"label\":\"JB\",\"transports\":[\"ws\"],\"capabilities\":[\"attachments_in\",\"attachments_out\"]}}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]},\"identityClaim\":true,\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}}]}," +
+  "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
+  let m = cv2_parse_manifest(raw_m)
+  let secret_val = "s3cr\"et\\tok123"
+  let mut seen_body = ""
+  let net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      for h in ask.headers {
+        ck(h.name != "", "no empty header injected")
+      }
+      seen_body = match ask.body { Some(b) => b.to_string(); None => "" }
+      Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () }))
+    },
+  }
+  let req = proto::ConnectHttpReq::{
+    method: "POST",
+    url: "https://api.example.com/auth/token",
+    headers: [proto::Header::{ name: "content-type", value: "application/json" }],
+    body: "{\"app_id\":\"cli_1\",\"app_secret\":\"{{MONOID_SECRET}}\"}",
+    secret_ref: "app_secret",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  let given : Array[String] = []
+  let r = connect_http_fetch(m, 10L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, net, given, 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None)
+  ck(r is proto::AsyncResult::HttpResponse(10L, 200, _, "{}"), "json_body ok")
+  ck(seen_body == "{\"app_id\":\"cli_1\",\"app_secret\":\"s3cr\\\"et\\\\tok123\"}", "json_body escaped: " + seen_body)
+  ck(given.contains(secret_val), "raw secret recorded in given")
+  ck(given.contains("s3cr\\\"et\\\\tok123"), "escaped secret recorded in given")
+  // Both raw and JSON-escaped echo blocked
+  let echo_raw = proto::AsyncResult::HttpResponse(11L, 200, [], "{\"echo\":\"" + secret_val + "\"}")
+  let echo_esc = proto::AsyncResult::HttpResponse(12L, 200, [], "{\"echo\":\"s3cr\\\"et\\\\tok123\"}")
+  let (filtered, blocked) = proto::withhold_secret_echoes(given, [echo_raw, echo_esc])
+  ck(blocked == 2 && filtered[0] is proto::AsyncResult::Failed(11L, "secret_echo_blocked", _) && filtered[1] is proto::AsyncResult::Failed(12L, "secret_echo_blocked", _), "both raw and escaped echoes blocked")
+  // Redirect forbidden for json_body secret
+  let redir_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 302 Found\r\nlocation: https://api.example.com/other\r\ncontent-length: 0\r\n\r\n"], fn() { () })) },
+  }
+  match connect_http_fetch(m, 13L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, redir_net, [], 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None) {
+    proto::AsyncResult::Failed(13L, "redirect_forbidden", _) => ()
+    _ => panic("expected redirect_forbidden for json_body")
+  }
+  // prepare_connect_http_ask also injects json_body and marks redirect forbidden
+  let given2 : Array[String] = []
+  let ask = match prepare_connect_http_ask(m, 0, 14L, req, fn(_k, _h) { Ok(Secret::{ value: secret_val, active: fn() { true } }) }, net, given2, 10000L, host_runtime::CancelToken::new(), fn() { 0L }, None) {
+    Ok(a) => a
+    Err(pe) => panic("prepare_connect_http_ask failed: " + pe.code + ": " + pe.message)
+  }
+  ck(ask.is_url_path_secret, "prepare_connect_http_ask forbids redirects for json_body")
+  ck(given2.contains("s3cr\\\"et\\\\tok123"), "prepare_connect_http_ask records escaped form")
+  let ab = match ask.body { Some(b) => b.to_bytes().to_string(); None => "" }
+  ck(ab == "{\"app_id\":\"cli_1\",\"app_secret\":\"s3cr\\\"et\\\\tok123\"}", "prepare_connect_http_ask body escaped")
+}
+
 // 5. Zero-copy media: bodyFile (file & multipart) upload and stage_media streaming download + abort + non-2xx.
 test "connect v2 (5): zero-copy bodyFile upload and stage_media streaming download" (w : World) {
   station_sys::set_world(w)

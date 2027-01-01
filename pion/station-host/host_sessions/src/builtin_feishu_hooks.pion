@@ -1,0 +1,266 @@
+// Host hooks for built-in Feishu connect plugin (`builtin_feishu.pion`).
+// Split from `builtin_feishu.pion` to keep both files concise and under 800 lines.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+let BUILTIN_FS_CARD_ACKS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let BUILTIN_FS_CARD_ACKS_MAX : Int = 256
+
+pub fn builtin_fs_put_card_ack(event_id : String, answer_json : String) -> Unit {
+  if event_id == "" || answer_json == "" { return }
+  BUILTIN_FS_CARD_ACKS.with_lock(fn(m) {
+    if m.length() >= BUILTIN_FS_CARD_ACKS_MAX {
+      let ks = m.keys()
+      if ks.length() > 0 { let _ = m.remove(ks[0]) }
+    }
+    m.set(event_id, answer_json)
+  })
+}
+
+pub fn builtin_fs_take_card_ack(event_id : String) -> Option[String] {
+  if event_id == "" { return None }
+  BUILTIN_FS_CARD_ACKS.with_lock(fn(m) {
+    let v = m.get(event_id)
+    if v.is_some() { let _ = m.remove(event_id) }
+    v
+  })
+}
+
+/// Ephemeral KV hook for built-in Feishu: serves `fs:cack:<eventId>` strictly from in-memory
+/// card callback answers (zero disk, zero Cloud DB). All other keys return `None`.
+pub fn builtin_fs_kv_hook() -> (proto::Effect) -> proto::AsyncResult {
+  fn(e : proto::Effect) -> proto::AsyncResult {
+    match e {
+      proto::Effect::KvGet(id, key) => {
+        if key.starts_with("fs:cack:") {
+          let eid = key.slice(8, key.length())
+          return proto::AsyncResult::KvValue(id, builtin_fs_take_card_ack(eid))
+        }
+        proto::AsyncResult::KvValue(id, None)
+      }
+      proto::Effect::KvPut(id, _k, _v) => proto::AsyncResult::Failed(id, "kv_readonly", "builtin feishu kv is ephemeral read-only")
+      proto::Effect::KvDel(id, _k) => proto::AsyncResult::KvValue(id, None)
+      _ => proto::AsyncResult::Failed(proto::effect_id(e), "kv_unsupported", "unsupported kv op")
+    }
+  }
+}
+
+pub fn builtin_fs_is_trusted_host(host : String) -> Bool {
+  let h = proto::ascii_lower(host)
+  h == "open.feishu.cn" || h == "open.larksuite.com" || h.ends_with(".feishu.cn") || h.ends_with(".larksuite.com")
+}
+
+pub fn builtin_fs_api_override() -> Option[String] {
+  match station_sys::env_get("STILLFAIL_FEISHU_API") {
+    Some(v) if v.trim() != "" => {
+      let mut s = v.trim()
+      while s.ends_with("/") { s = s.slice(0, s.length() - 1) }
+      match proto::parse_url(s) {
+        Ok(u) if u.host == "127.0.0.1" || u.host == "::1" || u.host == "localhost" => Some(s)
+        _ => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn builtin_fs_rewrite_url(url : String, target_origin : String) -> String {
+  match proto::parse_url(url) {
+    Ok(u) => {
+      let q = if u.query != "" { "?" + u.query } else { "" }
+      target_origin + u.path + q
+    }
+    Err(_) => url
+  }
+}
+
+/// Net adapter for built-in Feishu: standard `system_net` in production, or rewrites
+/// trusted Feishu/Lark requests to validated loopback `STILLFAIL_FEISHU_API` in tests.
+pub fn builtin_fs_net(wake : Int, via : (String) -> String) -> Result[host_plugins::Net, String] {
+  let base_origin = match builtin_fs_api_override() {
+    Some(u) => u
+    None => return host_plugins::system_net(wake, via)
+  }
+  if wake < 0 { return Err("the station cannot end this call's requests as it stops") }
+  Ok(host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(host, _ms) {
+      if builtin_fs_is_trusted_host(host) {
+        Ok(["101.226.134.1"])
+      } else {
+        Err("builtin feishu only connects to trusted Feishu/Lark hosts")
+      }
+    },
+    send: fn(ask, _ms) {
+      match proto::parse_url(ask.url) {
+        Ok(u) if builtin_fs_is_trusted_host(u.host) => {
+          let rewritten = builtin_fs_rewrite_url(ask.url, base_origin)
+          host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: rewritten, ips: ["127.0.0.1"], proxy: "" }, "", wake)
+        }
+        _ => Err("builtin feishu refused untrusted url")
+      }
+    },
+  })
+}
+
+pub fn builtin_fs_rewrite_async_job(job : host_plugins::AsyncHttpJob, base_origin : String) -> host_plugins::AsyncHttpJob {
+  let reqs : Array[host_plugins::AsyncHttpAsk] = []
+  for r in job.requests {
+    let url = builtin_fs_rewrite_url(r.url, base_origin)
+    reqs.push(host_plugins::AsyncHttpAsk::{ ..r, url, ips: ["127.0.0.1"].to_imm(), proxy: "" })
+  }
+  host_plugins::AsyncHttpJob::{ ..job, requests: reqs.to_imm() }
+}
+
+/// WebSocket wire adapter for built-in Feishu: `station_wire` in production (TLS + `env_ca()`),
+/// or plain TCP loopback dial when `STILLFAIL_FEISHU_API` points to a local mock server in tests.
+pub fn builtin_fs_wire(
+  wake : Int,
+  via : (String) -> String,
+  secret : (String, String) -> Result[host_plugins::Secret, proto::PolicyError],
+  clock : () -> Int64,
+  reader : (Int64, Int64, String) -> Unit,
+) -> host_plugins::Wire {
+  let base_origin = match builtin_fs_api_override() {
+    Some(u) => u
+    None => return host_plugins::station_wire(wake, via, secret, clock, reader)
+  }
+  let target = match proto::parse_url(base_origin) {
+    Ok(u) => u
+    Err(_) => return host_plugins::station_wire(wake, via, secret, clock, reader)
+  }
+  host_plugins::system_wire(
+    wake,
+    fn(_u) { "" },
+    fn(host, _ms) {
+      if builtin_fs_is_trusted_host(host) { Ok(["101.226.134.1"]) } else { Err("untrusted feishu ws host") }
+    },
+    fn(_ip, _port, _sni, _proxy, ms) {
+      host_native::sock_dial(target.host, target.port, wake, ms)
+    },
+    secret,
+    clock,
+    reader,
+  )
+}
+
+pub fn fs_content_type_for_name(name : String) -> String {
+  let l = proto::ascii_lower(name)
+  if l.ends_with(".png") { "image/png" }
+  else if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" }
+  else if l.ends_with(".gif") { "image/gif" }
+  else if l.ends_with(".webp") { "image/webp" }
+  else if l.ends_with(".pdf") { "application/pdf" }
+  else if l.ends_with(".mp4") { "video/mp4" }
+  else if l.ends_with(".opus") { "audio/opus" }
+  else { "application/octet-stream" }
+}
+
+/// Stages outbound Feishu files into `media_dir` for zero-copy `bodyFile` multipart upload.
+pub fn builtin_fs_stage_files(media_dir : String, paths : Array[String]) -> Result[(Array[String], Array[String]), String] {
+  let atts : Array[String] = []
+  let handles : Array[String] = []
+  let max_bytes : Int64 = 30L * 1024L * 1024L
+  for p in paths {
+    let name = host_connects::file_basename(p)
+    match station_sys::read_file_strict_capped(p, max_bytes) {
+      Ok(bytes) => {
+        let fid = "fs-" + crypto::sha256_hex((p + "\n" + clock_monotonic_us().to_string()).to_bytes()).slice(0, 24)
+        let _ = station_sys::mkdir_p(media_dir)
+        let dst = media_dir + "/" + fid
+        if !station_sys::write_file_atomic(dst, bytes, mode=384) {
+          host_plugins::release_staged_media(media_dir, handles.to_imm())
+          return Err("cannot stage outbound feishu file")
+        }
+        handles.push(fid)
+        atts.push(base_codec::json_stringify(base_codec::json_obj([
+          ("fileId", base_codec::json_str(fid)),
+          ("name", base_codec::json_str(name)),
+          ("contentType", base_codec::json_str(fs_content_type_for_name(name))),
+          ("size", base_codec::json_num(bytes.length().to_double())),
+        ])))
+      }
+      Err(station_sys::StrictReadErr::TooLarge) => {
+        host_plugins::release_staged_media(media_dir, handles.to_imm())
+        return Err("feishu outbound file exceeds 30 MiB limit: " + name)
+      }
+      Err(_) => {
+        host_plugins::release_staged_media(media_dir, handles.to_imm())
+        return Err("feishu outbound file unreadable: " + name)
+      }
+    }
+  }
+  Ok((atts, handles))
+}
+
+/// Reconstructs native `files_json` from `v1alpha2` `message` event `attachments`.
+pub fn builtin_fs_files_json_from_event(payload : proto::Json) -> String {
+  let arr : Array[base_codec::Json] = []
+  for a in proto::jarr(payload, "attachments") {
+    let rref = proto::jstr_or(a, "ref", "")
+    let fid = proto::jstr_or(a, "id", "")
+    let name = proto::jstr_or(a, "name", "")
+    if rref == "" || fid == "" { continue }
+    arr.push(base_codec::json_obj([
+      ("id", base_codec::json_str(fid)),
+      ("name", base_codec::json_str(name)),
+      ("size", base_codec::json_int(proto::jint_or(a, "size", 0L).to_int())),
+      ("url", base_codec::json_str(rref)),
+    ]))
+  }
+  if arr.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(arr)) }
+}
+
+pub fn builtin_fs_parse_i64(s : String) -> Int64 {
+  let t = s.trim()
+  if t == "" { return 0L }
+  let mut out = 0L
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i) & 0xFF
+    if c >= 48 && c <= 57 { out = out * 10L + (c - 48).to_int64() } else { return 0L }
+  }
+  out
+}
+
+pub fn builtin_fs_eff_base(w : World, domain : String) -> String {
+  match builtin_fs_api_override() {
+    Some(o) => o
+    None => host_connects::feishu_base_url(w, domain)
+  }
+}
+
+pub fn builtin_fs_cached_host_token(
+  w : World,
+  stop : host_runtime::CancelToken,
+  cache : Mutex[(String, Int64)],
+  base : String,
+  app_id : String,
+  app_secret : String,
+) -> String {
+  if app_id == "" || app_secret == "" { return "" }
+  let now = clock_monotonic_us() / 1000L
+  let cur = cache.with_lock(fn(p) { p })
+  if cur.0 != "" && now < cur.1 { return cur.0 }
+  match host_connects::feishu_tenant_token_cancel(w, stop, base, app_id, app_secret) {
+    Ok(tok) => {
+      cache.with_lock(fn(_) { cache.set((tok, now + 3000000L)) })
+      tok
+    }
+    Err(_) => ""
+  }
+}
+
+/// Converts a `plugin_proto::Json` value to `base_codec::Json` (used for card callback bridge).
+pub fn proto_to_base_json(j : proto::Json) -> base_codec::Json {
+  match base_codec::json_parse(proto::json_text(j)) {
+    Ok(v) => v
+    Err(_) => base_codec::json_null()
+  }
+}

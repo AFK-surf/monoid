@@ -64,7 +64,7 @@ struct WorkerConfig {
   starts_on_auto : Bool
 }
 
-fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
+pub fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
   WorkerConfig::{
     id: self.id,
     name: self.name,
@@ -133,7 +133,7 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
   }
 }
 
-fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
+pub fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
   LiveConnectConfig::{
     id: self.id,
     name: self.name,

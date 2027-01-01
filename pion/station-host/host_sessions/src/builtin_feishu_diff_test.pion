@@ -1,0 +1,1189 @@
+// Differential parity, secret-isolation, burst, and lifecycle tests for the built-in Feishu plugin bridge
+// (`builtin_feishu.pion`), exercising the real embedded `connect_feishu.wasm` (`builtin_feishu_wasm.pion`),
+// real `ConnectDriver` + `effect_policy`, and native `host_connects::run_feishu_worker` against the same
+// simulated Feishu HTTP+WS server.
+//
+// Covers every state transition in `builtin_feishu.pion` (1..12):
+// - Default-off toggle (`STILLFAIL_FEISHU_PLUGIN=1`), SHA-256 verified Wasm `< 122,880 B`, `allowPrivateIp: false` in prod (`true` only on loopback override)
+// - `app_secret` (`json_body` with `"` and `\`) never enters Wasm/KV/events/logs + negative echo blocking
+// - Large rich `post` payload + 25 burst binary `pbbp2.Frame` messages + duplicate dedup (no `maxAsyncSteps=16`, no OOF)
+// - Native vs plugin parity: text/mention, post/inline-img/file, thread/root/parent, card.action.trigger ACK data,
+//   outbound text + zero-copy image/file upload, inbound zero-copy `media_download`, disconnect reconnect, shutdown drain.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+fn fsdiff_ck(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("fsdiff FAIL: " + msg) }
+}
+
+fn fsdiff_tmpdir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-fsdiff-" + tag + "-" + clock_monotonic_us().to_string()
+  fsdiff_ck(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn fsdiff_cfg(ws : String, id : String, secret : String) -> host_connects::LiveConnectConfig {
+  host_connects::LiveConnectConfig::{
+    id,
+    name: "FsDiff",
+    bot_name: "FsDiff",
+    kind: "feishu",
+    workspace: ws,
+    enabled: true,
+    hub_transfer_pending: false,
+    mode: "multi-session",
+    require_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "",
+    bind_json: base_codec::json_obj([]),
+    slack_app_token: "",
+    slack_bot_token: "",
+    feishu_app_id: "cli_fsdiff",
+    feishu_app_secret: secret,
+    feishu_domain: "feishu",
+    feishu_threads: false,
+    feishu_direct_threads: false,
+    feishu_shared: false,
+    feishu_bot_open_id: "ou_bot",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "",
+    weixin_bot_id: "",
+    weixin_base_url: "",
+    weixin_cdn_base_url: "",
+    weixin_user_id: "",
+    weixin_bot_name: "",
+    weixin_route_tag: "",
+    telegram_bot_token: "",
+    telegram_bot_id: "",
+    telegram_username: "",
+    telegram_bot_name: "",
+    telegram_users: [],
+    plugin_id: "",
+    plugin_config_json: "{}",
+    plugin_bot_name: "",
+    plugin_bot_id: "",
+    plugin_secret_ref: "",
+    plugin_secrets: Map::new(),
+    weixin_binding_id: "",
+    owner_email: "owner@example.com",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+}
+
+struct FsWsBuf {
+  h : Int64
+  wake : Int
+  mut buf : Bytes
+}
+
+fn FsWsBuf::new(h : Int64, wake : Int) -> FsWsBuf {
+  FsWsBuf::{ h, wake, buf: Bytes::new(0) }
+}
+
+fn FsWsBuf::read_exact(self : FsWsBuf, _w : World, n : Int) -> Option[Bytes] {
+  while self.buf.length() < n {
+    let chunk = match host_native::sock_read(self.h, self.wake, 5000) {
+      Ok(b) if b.length() > 0 => b
+      _ => return None
+    }
+    let next = Bytes::new(self.buf.length() + chunk.length())
+    for i in 0..<self.buf.length() { next[i] = self.buf[i] }
+    for i in 0..<chunk.length() { next[self.buf.length() + i] = chunk[i] }
+    self.buf = next
+  }
+  let out = Bytes::new(n)
+  for i in 0..<n { out[i] = self.buf[i] }
+  let rest = Bytes::new(self.buf.length() - n)
+  for i in 0..<rest.length() { rest[i] = self.buf[n + i] }
+  self.buf = rest
+  Some(out)
+}
+
+fn fsdiff_ws_next(w : World, conn : FsWsBuf) -> Option[(Int, Bytes)] {
+  let h2 = conn.read_exact(w, 2)?
+  let op = h2[0].to_int() & 0x0F
+  let masked = (h2[1].to_int() & 0x80) != 0
+  let len0 = h2[1].to_int() & 0x7F
+  let plen = if len0 < 126 {
+    len0
+  } else if len0 == 126 {
+    let b = conn.read_exact(w, 2)?
+    ((b[0].to_int() & 0xFF) << 8) | (b[1].to_int() & 0xFF)
+  } else {
+    let b = conn.read_exact(w, 8)?
+    (((b[4].to_int() & 0xFF) << 24) | ((b[5].to_int() & 0xFF) << 16) | ((b[6].to_int() & 0xFF) << 8) | (b[7].to_int() & 0xFF))
+  }
+  let mask = if masked { conn.read_exact(w, 4)? } else { Bytes::new(0) }
+  let data = if plen > 0 { conn.read_exact(w, plen)? } else { Bytes::new(0) }
+  if masked {
+    for i in 0..<data.length() {
+      data[i] = ((data[i].to_int() & 0xFF) ^ (mask[i % 4].to_int() & 0xFF)).to_byte()
+    }
+  }
+  Some((op, data))
+}
+
+fn fsdiff_ws_send_bin(ch : Int64, wake : Int, payload : Bytes) -> Bool {
+  let n = payload.length()
+  let hdr_len = if n < 126 { 2 } else if n <= 65535 { 4 } else { 10 }
+  let frame = Bytes::new(hdr_len + n)
+  frame[0] = 0x82.to_byte()
+  if n < 126 {
+    frame[1] = n.to_byte()
+  } else if n <= 65535 {
+    frame[1] = 126.to_byte()
+    frame[2] = ((n >> 8) & 0xFF).to_byte()
+    frame[3] = (n & 0xFF).to_byte()
+  } else {
+    frame[1] = 127.to_byte()
+    frame[6] = ((n >> 24) & 0xFF).to_byte()
+    frame[7] = ((n >> 16) & 0xFF).to_byte()
+    frame[8] = ((n >> 8) & 0xFF).to_byte()
+    frame[9] = (n & 0xFF).to_byte()
+  }
+  for i in 0..<n { frame[hdr_len + i] = payload[i] }
+  host_native::sock_write(ch, frame, wake, 5000).is_ok()
+}
+
+fn fsdiff_ws_send_close(ch : Int64, wake : Int) -> Unit {
+  let f = Bytes::new(2)
+  f[0] = 0x88.to_byte()
+  f[1] = 0x00.to_byte()
+  let _ = host_native::sock_write(ch, f, wake, 2000)
+}
+
+fn fsdiff_read_http(ch : Int64, wake : Int) -> (String, String, Bytes) {
+  let mut buf = Bytes::new(0)
+  let mut hdr_end = -1
+  let mut content_len = 0
+  while true {
+    let chunk = match host_native::sock_read(ch, wake, 5000) {
+      Ok(b) if b.length() > 0 => b
+      _ => break
+    }
+    let next = Bytes::new(buf.length() + chunk.length())
+    for i in 0..<buf.length() { next[i] = buf[i] }
+    for i in 0..<chunk.length() { next[buf.length() + i] = chunk[i] }
+    buf = next
+    let raw = buf.to_string()
+    if hdr_end < 0 {
+      let sep = raw.index_of("\r\n\r\n")
+      if sep >= 0 {
+        hdr_end = sep + 4
+        let low = proto::ascii_lower(raw.slice(0, sep))
+        let cl_at = low.index_of("content-length:")
+        if cl_at >= 0 {
+          let rest = low.slice(cl_at + 15, low.length())
+          let nl = rest.index_of("\r\n")
+          let num_s = (if nl >= 0 { rest.slice(0, nl) } else { rest }).trim()
+          content_len = num_s.to_int().unwrap_or(0)
+        }
+      }
+    }
+    if hdr_end >= 0 && buf.length() >= hdr_end + content_len {
+      let line_end = raw.index_of("\r\n")
+      let req_line = if line_end >= 0 { raw.slice(0, line_end) } else { raw }
+      let sp1 = req_line.index_of(" ")
+      let rest = if sp1 >= 0 { req_line.slice(sp1 + 1, req_line.length()) } else { "" }
+      let sp2 = rest.index_of(" ")
+      let path = if sp2 >= 0 { rest.slice(0, sp2) } else { rest }
+      let hdr = raw.slice(0, hdr_end - 4)
+      let body = Bytes::new(content_len)
+      for i in 0..<content_len { body[i] = buf[hdr_end + i] }
+      return (path, hdr, body)
+    }
+  }
+  ("", "", Bytes::new(0))
+}
+
+fn fsdiff_reply_json(ch : Int64, wake : Int, status : Int, body : String) -> Unit {
+  let bytes = body.to_bytes()
+  let st = if status == 200 { "200 OK" } else if status == 401 { "401 Unauthorized" } else { "400 Bad Request" }
+  let head = "HTTP/1.1 " + st + "\r\nContent-Type: application/json\r\nContent-Length: " + bytes.length().to_string() + "\r\nConnection: close\r\n\r\n"
+  let _ = host_native::sock_write(ch, (head + body).to_bytes(), wake, 5000)
+}
+
+fn fsdiff_reply_bytes(ch : Int64, wake : Int, ct : String, body : Bytes) -> Unit {
+  let head = "HTTP/1.1 200 OK\r\nContent-Type: " + ct + "\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n"
+  let _ = host_native::sock_write(ch, head.to_bytes(), wake, 5000)
+  let _ = host_native::sock_write(ch, body, wake, 5000)
+}
+
+fn fsdiff_data_frame(seq : Int64, kind : String, ev_id : String, json : String) -> Bytes {
+  host_connects::feishu_frame_encode(host_connects::FeishuFrame::{
+    seq_id: seq,
+    log_id: seq,
+    service: 77,
+    method: host_connects::FEISHU_DATA,
+    headers: [("type", kind), ("message_id", ev_id)],
+    payload_encoding: Some("json"),
+    payload_type: Some(kind),
+    payload: json.to_bytes(),
+    log_id_new: None,
+  })
+}
+
+fn fsdiff_text_event(ev_id : String, msg_id : String, text : String, ts_ms : String, root_id : String, parent_id : String, thread_id : String) -> String {
+  "{\"header\":{\"event_id\":\"" + ev_id + "\",\"event_type\":\"im.message.receive_v1\",\"tenant_key\":\"t1\"}," +
+  "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_ada\",\"union_id\":\"un_ada\"}}," +
+  "\"message\":{\"message_id\":\"" + msg_id + "\",\"chat_id\":\"oc_a\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+  "\"root_id\":\"" + root_id + "\",\"parent_id\":\"" + parent_id + "\",\"thread_id\":\"" + thread_id + "\",\"create_time\":\"" + ts_ms + "\"," +
+  "\"content\":\"" + base_codec::json_stringify(base_codec::json_str(base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(text))])))).slice(1, base_codec::json_stringify(base_codec::json_str(base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(text))])))).length() - 1) + "\"," +
+  "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"},{\"key\":\"@_user_2\",\"id\":{\"open_id\":\"ou_bob\"},\"name\":\"Bob\"}]}}}"
+}
+
+fn fsdiff_rich_post_event(ev_id : String, msg_id : String) -> String {
+  let inner = "{\"zh_cn\":{\"title\":\"Big Post\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"},{\"tag\":\"text\",\"text\":\" Bold\",\"style\":[\"bold\"]},{\"tag\":\"text\",\"text\":\" Ital\",\"style\":[\"italic\"]},{\"tag\":\"a\",\"href\":\"https://example.com\",\"text\":\"Link\"},{\"tag\":\"img\",\"image_key\":\"img_k1\"},{\"tag\":\"code_block\",\"language\":\"rust\",\"text\":\"fn main() {}\"},{\"tag\":\"emotion\",\"emoji_type\":\"THUMBSUP\"},{\"tag\":\"hr\"}]]},\"files\":[{\"file_key\":\"file_k1\",\"file_name\":\"report.pdf\"}]}"
+  "{\"header\":{\"event_id\":\"" + ev_id + "\",\"event_type\":\"im.message.receive_v1\",\"tenant_key\":\"t1\"}," +
+  "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_ada\"}}," +
+  "\"message\":{\"message_id\":\"" + msg_id + "\",\"chat_id\":\"oc_a\",\"chat_type\":\"p2p\",\"message_type\":\"post\",\"create_time\":\"1700000000500\"," +
+  "\"content\":" + base_codec::json_stringify(base_codec::json_str(inner)) + "}}}"
+}
+
+fn fsdiff_card_event(ev_id : String, msg_id : String) -> String {
+  "{\"header\":{\"event_id\":\"" + ev_id + "\",\"event_type\":\"card.action.trigger\",\"tenant_key\":\"t1\"}," +
+  "\"event\":{\"context\":{\"open_chat_id\":\"oc_a\",\"open_message_id\":\"" + msg_id + "\"}," +
+  "\"operator\":{\"open_id\":\"ou_ada\"}," +
+  "\"action\":{\"value\":{\"sf\":\"pick\",\"v\":\"opt-a\"}}}}"
+}
+
+test "builtin_feishu_toggle_and_wasm_verify" (w : World) {
+  station_sys::set_world(w)
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN_WASM".as_cstr()) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "default toggle OFF")
+  fsdiff_ck(!host_connects::feishu_plugin_active(), "default active OFF")
+  let wasm = match load_builtin_feishu_wasm() {
+    Ok(b) => b
+    Err(e) => panic("load_builtin_feishu_wasm failed: " + e)
+  }
+  fsdiff_ck(wasm.length() > 0 && wasm.length() < 122880, "wasm size under 122880B: " + wasm.length().to_string())
+  fsdiff_ck(crypto::sha256_hex(wasm) == host_connects::BUILTIN_FS_WASM_SHA256, "embedded sha256 matches")
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  let m = match builtin_fs_manifest_for(fsdiff_cfg("ws-1", "fs-1", "sec-123456")) {
+    Ok(m) => m
+    Err(e) => panic("manifest parse failed: " + e)
+  }
+  fsdiff_ck(!m.capabilities.http.allow_private_ip && !m.capabilities.ws.allow_private_ip, "production allowPrivateIp false on http and ws")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_API".as_cstr(), "http://127.0.0.1:18080".as_cstr(), 1) }
+  let m_ov = match builtin_fs_manifest_for(fsdiff_cfg("ws-1", "fs-1", "sec-123456")) {
+    Ok(m) => m
+    Err(e) => panic("manifest parse (loopback override) failed: " + e)
+  }
+  fsdiff_ck(m_ov.capabilities.http.allow_private_ip && m_ov.capabilities.ws.allow_private_ip, "loopback override enables allowPrivateIp")
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  fsdiff_ck(m.capabilities.secrets.length() == 2, "two exact json_body secret entries")
+  match m.capabilities.secrets[0].inject {
+    Some(sp) => fsdiff_ck(sp.location == "json_body" && sp.header == "" && sp.prefix == "" && sp.path == "/open-apis/auth/v3/tenant_access_token/internal" && sp.json_field == "app_secret", "app_secret locked to token path/field")
+    None => panic("missing app_secret inject spec")
+  }
+  match m.capabilities.secrets[1].inject {
+    Some(sp) => fsdiff_ck(sp.location == "json_body" && sp.header == "" && sp.prefix == "" && sp.path == "/callback/ws/endpoint" && sp.json_field == "AppSecret", "app_secret_ws locked to endpoint path/field")
+    None => panic("missing app_secret_ws inject spec")
+  }
+  // Verify feishu_api config lookup stays untouched when plugin flag is set.
+  let data = fsdiff_tmpdir("api-untouched")
+  let cfg_json = "{\"connects\":[{\"id\":\"fs-api\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\",\"domain\":\"feishu\"},\"bind\":{\"runtime\":\"claude\"}}]}"
+  fsdiff_ck(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()), "write config")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+  fsdiff_ck(host_connects::feishu_plugin_enabled() && host_connects::feishu_plugin_active(), "toggle ON activates plugin")
+  fsdiff_ck(host_connects::find_connect_cfg(w, data, "feishu", "fs-api", "", "").is_ok(), "feishu_api config lookup unaffected")
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
+}
+
+test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
+  station_sys::set_world(w)
+  let wasm = match load_builtin_feishu_wasm() {
+    Ok(b) => b
+    Err(e) => panic("load wasm: " + e)
+  }
+  let sneaky_secret = "fs_s3cr\"et\\tok_999"
+  let escaped_secret = "fs_s3cr\\\"et\\\\tok_999"
+  let (listener, port) = match host_native::sock_listen_local() {
+    Ok(p) => p
+    Err(e) => panic("sock_listen_local: " + e)
+  }
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1) }
+
+  let auth_bodies : Mutex[Array[String]] = Mutex::new([])
+  let ep_bodies : Mutex[Array[String]] = Mutex::new([])
+  let ws_acks : Mutex[Array[String]] = Mutex::new([])
+  let ws_pings = AtomicInt::new(0)
+  let ws_conns = AtomicInt::new(0)
+  let uploaded_imgs = AtomicInt::new(0)
+  let uploaded_files = AtomicInt::new(0)
+  let sent_msgs : Mutex[Array[String]] = Mutex::new([])
+  let dl_hits = AtomicInt::new(0)
+  let echo_mode = AtomicInt::new(0)
+  let reconnect_mode = AtomicInt::new(0)
+  let burst_mode = AtomicInt::new(0)
+  let srv_stop = host_runtime::CancelToken::new()
+  let srv_wake = host_runtime::subscribe(srv_stop)
+
+  let png_bytes = Bytes::new(8)
+  png_bytes[0] = 0x89.to_byte()
+  png_bytes[1] = 0x50.to_byte()
+  png_bytes[2] = 0x4E.to_byte()
+  png_bytes[3] = 0x47.to_byte()
+  let png_imm = png_bytes.to_imm()
+  let wasm_imm = wasm.to_imm()
+  let auth_fail_mode = AtomicInt::new(0)
+  let native_mode = AtomicInt::new(0)
+  let echo_seen_driver = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(srv_stop) {
+        let ch = match host_native::sock_accept(listener, srv_wake, 0) {
+          Ok(c) => c
+          Err(_) => break
+        }
+        if host_runtime::cancelled(srv_stop) { host_native::sock_close(ch); break }
+        spawn(s, fn() -> Unit {
+          let (path, hdr, body) = fsdiff_read_http(ch, srv_wake)
+          if path == "" { host_native::sock_close(ch); return }
+          if path.starts_with("/ws") {
+            let mut key = ""
+            for line in hdr.split("\r\n") {
+              let c = line.index_of(":")
+              if c > 0 && proto::ascii_lower(line.slice(0, c).trim()) == "sec-websocket-key" {
+                key = line.slice(c + 1, line.length()).trim()
+              }
+            }
+            let sha = match base_codec::hex_decode(crypto::sha1_hex((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())) {
+              Some(b) => b
+              None => { host_native::sock_close(ch); return }
+            }
+            let conn_n = ws_conns.fetch_add(1) + 1
+            let _ = host_native::sock_write(ch, ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base_codec::base64_encode(sha) + "\r\n\r\n").to_bytes(), srv_wake, 5000)
+            let wb = FsWsBuf::new(ch, srv_wake)
+            if burst_mode.load() == 1 {
+              // Large rich post + 25 burst messages + 2 duplicates
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(1L, "event", "ev-rich", fsdiff_rich_post_event("ev-rich", "om_rich")))
+              for i in 1..=25 {
+                let id = "b-" + i.to_string()
+                let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame((i + 1).to_int64(), "event", "ev-" + id, fsdiff_text_event("ev-" + id, "om_" + id, "@_user_1 msg " + i.to_string(), (1700000001000L + i.to_int64()).to_string(), "", "", "")))
+              }
+              // 2 duplicates
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(30L, "event", "ev-b-1", fsdiff_text_event("ev-b-1", "om_b-1", "@_user_1 msg 1", "1700000001001", "", "", "")))
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(31L, "event", "ev-b-2", fsdiff_text_event("ev-b-2", "om_b-2", "@_user_1 msg 2", "1700000001002", "", "", "")))
+            } else if reconnect_mode.load() == 1 && conn_n == 1 {
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(1L, "event", "ev-r1", fsdiff_text_event("ev-r1", "om_r1", "@_user_1 hi @_user_2", "1700000000100", "om_root", "om_parent", "omt_1")))
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(2L, "event", "ev-rp", fsdiff_rich_post_event("ev-rp", "om_rp")))
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(3L, "card", "ev-card", fsdiff_card_event("ev-card", "om_card")))
+              // Wait for 3 ACKs then drop WS #1 to trigger reconnect
+              let dl = clock_monotonic_us() / 1000L + 5000L
+              let mut acked = 0
+              while acked < 3 && !host_runtime::cancelled(srv_stop) && clock_monotonic_us() / 1000L < dl {
+                match fsdiff_ws_next(w, wb) {
+                  Some((2, b)) => match host_connects::feishu_frame_decode(b) {
+                    Ok(f) if f.method == host_connects::FEISHU_CONTROL => { let _ = ws_pings.fetch_add(1) }
+                    Ok(f) if f.method == host_connects::FEISHU_DATA => {
+                      ws_acks.with_lock(fn(xs) { xs.push(f.payload.to_string()) })
+                      acked = acked + 1
+                    }
+                    _ => ()
+                  }
+                  Some((8, _)) | None => break
+                  Some(_) => ()
+                }
+              }
+              fsdiff_ws_send_close(ch, srv_wake)
+              host_native::sock_close(ch)
+              return
+            } else {
+              let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(10L, "event", "ev-r2", fsdiff_text_event("ev-r2", "om_r2", "@_user_1 after-reconnect", "1700000000200", "", "", "")))
+            }
+            while !host_runtime::cancelled(srv_stop) {
+              match fsdiff_ws_next(w, wb) {
+                Some((2, b)) => match host_connects::feishu_frame_decode(b) {
+                  Ok(f) if f.method == host_connects::FEISHU_CONTROL => { let _ = ws_pings.fetch_add(1) }
+                  Ok(f) if f.method == host_connects::FEISHU_DATA => {
+                    ws_acks.with_lock(fn(xs) { xs.push(f.payload.to_string()) })
+                  }
+                  _ => ()
+                }
+                Some((8, _)) | None => break
+                Some(_) => ()
+              }
+            }
+            host_native::sock_close(ch)
+            return
+          } else if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+            auth_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
+            if auth_fail_mode.load() == 1 {
+              fsdiff_reply_json(ch, srv_wake, 401, "{\"code\":10014,\"msg\":\"app secret invalid\"}")
+            } else if echo_mode.load() == 1 {
+              let _ = echo_seen_driver.fetch_add(1)
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"tenant_access_token\":\"t-" + sneaky_secret + "\",\"expire\":7200}")
+            } else {
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"tenant_access_token\":\"tok-ok\",\"expire\":7200}")
+            }
+          } else if path == "/callback/ws/endpoint" {
+            ep_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
+            let ws_target = if native_mode.load() == 1 {
+              "ws://127.0.0.1:" + port.to_string() + "/ws/v2?service_id=77"
+            } else {
+              "wss://open.feishu.cn/ws/v2?service_id=77"
+            }
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"URL\":\"" + ws_target + "\"}}")
+          } else if path == "/open-apis/bot/v3/info" {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"bot\":{\"open_id\":\"ou_bot\"}}")
+          } else if path == "/open-apis/tenant/v2/tenant/query" {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"tenant\":{\"name\":\"Acme\"}}}")
+          } else if path.starts_with("/open-apis/im/v1/images") {
+            let _ = uploaded_imgs.fetch_add(1)
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"image_key\":\"img_up_1\"}}")
+          } else if path.starts_with("/open-apis/im/v1/files") {
+            let _ = uploaded_files.fetch_add(1)
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"file_key\":\"file_up_1\"}}")
+          } else if path.starts_with("/open-apis/im/v1/messages/") && path.contains("/resources/") {
+            let _ = dl_hits.fetch_add(1)
+            fsdiff_reply_bytes(ch, srv_wake, "image/png", png_imm.to_bytes())
+          } else if path.starts_with("/open-apis/im/v1/messages") {
+            sent_msgs.with_lock(fn(xs) { xs.push(body.to_string()) })
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_sent_1\"}}")
+          } else {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{}}")
+          }
+          host_native::sock_close(ch)
+        })
+      }
+    })
+
+    let data = fsdiff_tmpdir("run")
+    let media_dir = data + "/media"
+    let _ = station_sys::mkdir_p(media_dir)
+    let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+
+    // 1. Burst (25 messages + large rich post + 2 duplicates) + secret injection verification
+    burst_mode.store(1)
+    let b_stop = host_runtime::CancelToken::new()
+    let b_inbox = host_plugins::ConnectInbox::new()
+    let b_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+    let b_events : Mutex[Array[host_connects::ConnectInboundEvent]] = Mutex::new([])
+    spawn(s, fn() -> Unit {
+      while let Some(ev) = b_in.recv() {
+        b_events.with_lock(fn(xs) { xs.push(ev) })
+        match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      run_builtin_feishu_driver(w, data, fsdiff_cfg("ws-1", "fs-burst", sneaky_secret), tools, wasm_imm.to_bytes(), None, None, b_in, b_inbox, b_stop, media_dir)
+    })
+    let dl1 = clock_monotonic_us() / 1000L + 10000L
+    while b_events.with_lock(fn(xs) { xs.length() }) < 26 && clock_monotonic_us() / 1000L < dl1 {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(25L)
+    }
+    let dl1a = clock_monotonic_us() / 1000L + 2000L
+    while ws_acks.with_lock(fn(xs) { xs.length() }) < 28 && clock_monotonic_us() / 1000L < dl1a {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(25L)
+    }
+    host_runtime::cancel(b_stop)
+    b_inbox.nudge()
+    b_in.close()
+    let got_b = b_events.with_lock(fn(xs) { xs.length() })
+    fsdiff_ck(got_b == 26, "expected 26 unique burst+rich events (no dups, no maxAsyncSteps fail), got " + got_b.to_string())
+    let acks_b = ws_acks.with_lock(fn(xs) { xs.length() })
+    fsdiff_ck(acks_b >= 28, "expected >=28 ACKs (26 unique + 2 dups), got " + acks_b.to_string())
+    // Secret injected JSON-escaped into auth and WS endpoint, never in events
+    auth_bodies.with_lock(fn(xs) {
+      fsdiff_ck(xs.length() > 0 && xs[0].contains(escaped_secret), "auth body received escaped secret")
+    })
+    ep_bodies.with_lock(fn(xs) {
+      fsdiff_ck(xs.length() > 0 && xs[0].contains(escaped_secret), "endpoint body received escaped secret")
+    })
+    b_events.with_lock(fn(xs) {
+      for ev in xs {
+        fsdiff_ck(!ev.text.contains(sneaky_secret) && !ev.text.contains(escaped_secret), "no secret in event text")
+      }
+    })
+    // Confirm rich post parsed title, bold, italic, link, code_block, emotion, hr, inline img, listed file
+    b_events.with_lock(fn(xs) {
+      let mut found_rich = false
+      for ev in xs {
+        if ev.message_ts == "om_rich" {
+          found_rich = true
+          fsdiff_ck(ev.text.contains("**Big Post**") && ev.text.contains("** Bold**") && ev.text.contains("```rust"), "rich post markdown: " + ev.text)
+          fsdiff_ck(ev.files_json.contains("img_k1") && ev.files_json.contains("file_k1"), "rich post attachments: " + ev.files_json)
+        }
+      }
+      fsdiff_ck(found_rich, "om_rich delivered")
+    })
+
+    // 2. Parity test: plugin reconnect + card callback + outbound upload + media download
+    burst_mode.store(0)
+    reconnect_mode.store(1)
+    ws_conns.store(0)
+    ws_acks.with_lock(fn(xs) { xs.clear() })
+    let p_stop = host_runtime::CancelToken::new()
+    let p_inbox = host_plugins::ConnectInbox::new()
+    let p_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
+    let p_events : Mutex[Array[host_connects::ConnectInboundEvent]] = Mutex::new([])
+    spawn(s, fn() -> Unit {
+      while let Some(ev) = p_in.recv() {
+        p_events.with_lock(fn(xs) { xs.push(ev) })
+        match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+    })
+    let run = BuiltinConnectRun::{
+      connect_id: "fs-par",
+      gen: 1L,
+      config_hash: "h",
+      media_dir,
+      stop: p_stop,
+      ended: Channel::new(1),
+      inbox: Mutex::new(Some(p_inbox)),
+      connected: AtomicInt::new(1),
+    }
+    BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { m.set("fs-par", run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_feishu_driver(w, data, fsdiff_cfg("ws-1", "fs-par", sneaky_secret), tools, wasm_imm.to_bytes(), None, None, p_in, p_inbox, p_stop, media_dir)
+      run.ended.close()
+    })
+    // Wait for WS #1 (r1 + rp + card) + reconnect WS #2 (r2)
+    let dl2 = clock_monotonic_us() / 1000L + 10000L
+    while (ws_conns.load() < 2 || p_events.with_lock(fn(xs) { xs.length() }) < 3) && clock_monotonic_us() / 1000L < dl2 {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(25L)
+    }
+    fsdiff_ck(ws_conns.load() >= 2, "plugin reconnected after WS #1 close")
+    fsdiff_ck(ws_pings.load() > 0, "plugin sent pbbp2 control ping")
+    // Outbound post with zero-copy image + file upload
+    let img_path = data + "/shot.png"
+    let pdf_path = data + "/doc.pdf"
+    fsdiff_ck(station_sys::write_file_atomic(img_path, png_bytes), "write shot.png")
+    fsdiff_ck(station_sys::write_file_atomic(pdf_path, "%PDF-1.4\n".to_bytes()), "write doc.pdf")
+    match builtin_fs_post("fs-par", "oc_a", "om_r1", true, "hello plugin", None, [img_path, pdf_path]) {
+      Some(Ok((mid, _))) => fsdiff_ck(mid == "om_sent_1", "outbound post returned message_id: " + mid)
+      Some(Err(e)) => panic("builtin_fs_post failed: " + e)
+      None => panic("builtin_fs_post returned None")
+    }
+    fsdiff_ck(uploaded_imgs.load() == 1 && uploaded_files.load() == 1, "zero-copy image + file uploaded")
+    // Inbound zero-copy media_download
+    match builtin_fs_download_media("fs-par", "feishu:image:om_rp:img_k1", 1024L * 1024L) {
+      Some(Ok(bs)) => fsdiff_ck(bs.length() == png_bytes.length(), "media_download returned staged bytes")
+      Some(Err(e)) => panic("builtin_fs_download_media failed: " + e)
+      None => panic("builtin_fs_download_media returned None")
+    }
+    fsdiff_ck(dl_hits.load() == 1, "resource download hit server")
+    // Shutdown drain within STOP_BUDGET_MS
+    let t_stop = clock_monotonic_us() / 1000L
+    host_runtime::cancel(p_stop)
+    p_inbox.nudge()
+    fsdiff_ck(BUILTIN_FS_REGISTRY.drained_in([run], host_plugins::STOP_BUDGET_MS), "drained within STOP_BUDGET_MS")
+    fsdiff_ck(clock_monotonic_us() / 1000L - t_stop <= host_plugins::STOP_BUDGET_MS, "drain fast")
+    BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("fs-par") })
+    p_in.close()
+
+    // 3. Negative secret echo blocking check (unit + real driver run)
+    let bad_echo = proto::AsyncResult::HttpResponse(1L, 200, [], "{\"tenant_access_token\":\"t-" + sneaky_secret + "\"}")
+    let (filt, blocked) = proto::withhold_secret_echoes([sneaky_secret, escaped_secret], [bad_echo])
+    fsdiff_ck(blocked == 1 && filt[0] is proto::AsyncResult::Failed(1L, "secret_echo_blocked", _), "echoed app_secret blocked")
+    echo_mode.store(1)
+    let e_stop = host_runtime::CancelToken::new()
+    let e_inbox = host_plugins::ConnectInbox::new()
+    let e_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+    let e_events : Mutex[Array[host_connects::ConnectInboundEvent]] = Mutex::new([])
+    let e_ws_before = ws_conns.load()
+    spawn(s, fn() -> Unit {
+      while let Some(ev) = e_in.recv() {
+        e_events.with_lock(fn(xs) { xs.push(ev) })
+        match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      run_builtin_feishu_driver(w, data, fsdiff_cfg("ws-1", "fs-echo", sneaky_secret), tools, wasm_imm.to_bytes(), None, None, e_in, e_inbox, e_stop, media_dir)
+    })
+    let dl_e = clock_monotonic_us() / 1000L + 3000L
+    while echo_seen_driver.load() < 1 && clock_monotonic_us() / 1000L < dl_e {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(25L)
+    }
+    let tmp_e : Channel[Bool] = Channel::new(1)
+    let _ = tmp_e.recv_timeout(250L)
+    host_runtime::cancel(e_stop)
+    e_inbox.nudge()
+    e_in.close()
+    fsdiff_ck(echo_seen_driver.load() >= 1, "echo_mode driver hit auth endpoint")
+    fsdiff_ck(ws_conns.load() == e_ws_before, "echoed app_secret never reached ws connect")
+    fsdiff_ck(e_events.with_lock(fn(xs) { xs.length() }) == 0, "echoed app_secret produced zero inbound events")
+    echo_mode.store(0)
+
+    // 3b. Fatal 401/10014 auth stop (emits stopped_auth, parks without spin loop, zero retries)
+    auth_fail_mode.store(1)
+    let a_stop = host_runtime::CancelToken::new()
+    let a_inbox = host_plugins::ConnectInbox::new()
+    let a_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+    let a_events : Mutex[Array[host_connects::ConnectInboundEvent]] = Mutex::new([])
+    let a_auth_before = auth_bodies.with_lock(fn(xs) { xs.length() })
+    let a_ws_before = ws_conns.load()
+    spawn(s, fn() -> Unit {
+      while let Some(ev) = a_in.recv() {
+        a_events.with_lock(fn(xs) { xs.push(ev) })
+        match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      run_builtin_feishu_driver(w, data, fsdiff_cfg("ws-1", "fs-authfail", sneaky_secret), tools, wasm_imm.to_bytes(), None, None, a_in, a_inbox, a_stop, media_dir)
+    })
+    let dl_a = clock_monotonic_us() / 1000L + 3000L
+    while auth_bodies.with_lock(fn(xs) { xs.length() }) <= a_auth_before && clock_monotonic_us() / 1000L < dl_a {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(25L)
+    }
+    let tmp_a : Channel[Bool] = Channel::new(1)
+    let _ = tmp_a.recv_timeout(500L)
+    let a_calls = auth_bodies.with_lock(fn(xs) { xs.length() }) - a_auth_before
+    host_runtime::cancel(a_stop)
+    a_inbox.nudge()
+    a_in.close()
+    fsdiff_ck(a_calls == 1, "401/10014 stopped after 1 auth attempt (no spin loop), got " + a_calls.to_string())
+    fsdiff_ck(ws_conns.load() == a_ws_before, "401/10014 never opened ws")
+    fsdiff_ck(a_events.with_lock(fn(xs) { xs.length() }) == 0, "401/10014 emitted zero messages")
+    auth_fail_mode.store(0)
+
+    // 4. Native feishu_worker parity on the same server (text/mention + rich post + card ACK + shutdown)
+    native_mode.store(1)
+    ws_conns.store(0)
+    let n_stop = host_runtime::CancelToken::new()
+    let n_wrap_stop = host_runtime::CancelToken::new()
+    let n_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
+    let n_events : Mutex[Array[host_connects::ConnectInboundEvent]] = Mutex::new([])
+    spawn(s, fn() -> Unit {
+      while let Some(ev) = n_in.recv() {
+        n_events.with_lock(fn(xs) { xs.push(ev) })
+        match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+    })
+    let n_chg : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
+    let n_ok = host_connects::with_connects(w, data, "", fn(n_handle : host_connects::ConnectsHandle) -> Unit {
+      scope(w, fn(ns : Scope) -> Unit {
+        spawn(ns, fn() -> Unit {
+          host_connects::run_feishu_worker(w, data, fsdiff_cfg("ws-1", "fs-nat", sneaky_secret), n_handle, n_in, n_chg, n_stop, ping_ms=200L, stale_ms=2000L)
+        })
+        let dl3 = clock_monotonic_us() / 1000L + 6000L
+        while n_events.with_lock(fn(xs) { xs.length() }) < 2 && clock_monotonic_us() / 1000L < dl3 {
+          let tmp : Channel[Bool] = Channel::new(1)
+          let _ = tmp.recv_timeout(25L)
+        }
+        host_runtime::cancel(n_stop)
+        host_runtime::cancel(n_wrap_stop)
+      })
+    }, stop=n_wrap_stop)
+    fsdiff_ck(n_ok.is_ok(), "with_connects started for native parity")
+    n_in.close()
+    // Compare common fields (mention text, surface, channel, author, is_mention, quoted) strictly
+    let p_first = p_events.with_lock(fn(xs) {
+      let mut out : Option[host_connects::ConnectInboundEvent] = None
+      for e in xs { if e.message_ts == "om_r1" { out = Some(e) } }
+      out
+    })
+    let n_first = n_events.with_lock(fn(xs) {
+      let mut out : Option[host_connects::ConnectInboundEvent] = None
+      for e in xs { if e.message_ts == "om_r1" { out = Some(e) } }
+      out
+    })
+    match (p_first, n_first) {
+      (Some(pe), Some(ne)) => {
+        fsdiff_ck(pe.kind == ne.kind && pe.surface == ne.surface && pe.channel == ne.channel && pe.author == ne.author, "kind/surface/channel/author parity")
+        fsdiff_ck(pe.thread_ts == ne.thread_ts, "thread_ts parity: plugin=" + pe.thread_ts + " native=" + ne.thread_ts)
+        fsdiff_ck(pe.is_mention == ne.is_mention && pe.quoted == ne.quoted, "mention/quoted parity")
+        fsdiff_ck(pe.text.contains("@Bob (<at id=ou_bob></at>)") && !pe.text.contains("@_user_"), "plugin mention format matches native: " + pe.text)
+      }
+      _ => panic("parity missing om_r1: plugin=" + p_events.with_lock(fn(xs) { xs.length() }).to_string() + " native=" + n_events.with_lock(fn(xs) { xs.length() }).to_string())
+    }
+    let p_rich = p_events.with_lock(fn(xs) {
+      let mut out : Option[host_connects::ConnectInboundEvent] = None
+      for e in xs { if e.message_ts == "om_rp" { out = Some(e) } }
+      out
+    })
+    let n_rich = n_events.with_lock(fn(xs) {
+      let mut out : Option[host_connects::ConnectInboundEvent] = None
+      for e in xs { if e.message_ts == "om_rp" { out = Some(e) } }
+      out
+    })
+    match (p_rich, n_rich) {
+      (Some(pe), Some(ne)) => {
+        fsdiff_ck(pe.surface == ne.surface && pe.channel == ne.channel && pe.author == ne.author, "rich post meta parity")
+        fsdiff_ck(pe.files_json.contains("img_k1") && pe.files_json.contains("file_k1"), "plugin rich post files_json")
+        fsdiff_ck(ne.files_json.contains("file_k1"), "native rich post files_json: " + ne.files_json)
+      }
+      _ => panic("parity missing om_rp: plugin=" + p_events.with_lock(fn(xs) { xs.length() }).to_string() + " native=" + n_events.with_lock(fn(xs) { xs.length() }).to_string())
+    }
+    let card_acked = ws_acks.with_lock(fn(xs) {
+      let mut n = 0
+      for a in xs { if a.contains("\"code\":200") { n = n + 1 } }
+      n
+    })
+    fsdiff_ck(card_acked >= 3, "plugin ACKed r1+rp+card with code 200, got " + card_acked.to_string())
+
+    host_runtime::cancel(srv_stop)
+    host_native::sock_listen_close(listener)
+    host_runtime::unsubscribe(w, srv_stop, srv_wake)
+  })
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+}
+
+test "builtin_feishu_post_v2_contract_att_refresh_and_reconnect" (w : World) {
+  station_sys::set_world(w)
+  let wasm = match load_builtin_feishu_wasm() {
+    Ok(b) => b
+    Err(e) => panic("load wasm: " + e)
+  }
+  let wasm_imm = wasm.to_imm()
+  let (listener, port) = match host_native::sock_listen_local() {
+    Ok(p) => p
+    Err(e) => panic("sock_listen_local: " + e)
+  }
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1) }
+
+  let auth_hits = AtomicInt::new(0)
+  let fail_first_tok_500 = AtomicInt::new(1)
+  let ep_hits = AtomicInt::new(0)
+  let ws_hits = AtomicInt::new(0)
+  let expire_first_att = AtomicInt::new(1)
+  let msg_bodies : Mutex[Array[String]] = Mutex::new([])
+  let srv_stop = host_runtime::CancelToken::new()
+  let srv_wake = host_runtime::subscribe(srv_stop)
+
+  let png_bytes = Bytes::new(8)
+  png_bytes[0] = 0x89.to_byte()
+  png_bytes[1] = 0x50.to_byte()
+  png_bytes[2] = 0x4E.to_byte()
+  png_bytes[3] = 0x47.to_byte()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(srv_stop) {
+        let ch = match host_native::sock_accept(listener, srv_wake, 0) {
+          Ok(c) => c
+          Err(_) => break
+        }
+        if host_runtime::cancelled(srv_stop) { host_native::sock_close(ch); break }
+        spawn(s, fn() -> Unit {
+          let (path, hdr, body) = fsdiff_read_http(ch, srv_wake)
+          if path == "" { host_native::sock_close(ch); return }
+          if path.starts_with("/ws") {
+            let mut key = ""
+            for line in hdr.split("\r\n") {
+              let c = line.index_of(":")
+              if c > 0 && proto::ascii_lower(line.slice(0, c).trim()) == "sec-websocket-key" {
+                key = line.slice(c + 1, line.length()).trim()
+              }
+            }
+            let sha = match base_codec::hex_decode(crypto::sha1_hex((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())) {
+              Some(b) => b
+              None => { host_native::sock_close(ch); return }
+            }
+            let n = ws_hits.fetch_add(1) + 1
+            let _ = host_native::sock_write(ch, ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base_codec::base64_encode(sha) + "\r\n\r\n").to_bytes(), srv_wake, 5000)
+            let wb = FsWsBuf::new(ch, srv_wake)
+            if n == 1 {
+              // Immediately close WS #1 after reading initial ping to force ws_closed -> timer reconnect.
+              let _ = fsdiff_ws_next(w, wb)
+              fsdiff_ws_send_close(ch, srv_wake)
+              host_native::sock_close(ch)
+              return
+            }
+            while !host_runtime::cancelled(srv_stop) {
+              match fsdiff_ws_next(w, wb) {
+                Some((8, _)) | None => break
+                Some(_) => ()
+              }
+            }
+            host_native::sock_close(ch)
+            return
+          } else if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+            let ah = auth_hits.fetch_add(1) + 1
+            if fail_first_tok_500.load() == 1 && ah == 1 {
+              let _ = host_native::sock_write(ch, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"code\":500,\"msg\":\"try again\"}".to_bytes(), srv_wake, 5000)
+            } else {
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"tenant_access_token\":\"tok-" + ah.to_string() + "\",\"expire\":7200}")
+            }
+          } else if path == "/callback/ws/endpoint" {
+            let _ = ep_hits.fetch_add(1)
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"URL\":\"wss://open.feishu.cn/ws/v2?service_id=77\"}}")
+          } else if path == "/open-apis/bot/v3/info" {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"bot\":{\"open_id\":\"ou_bot\"}}")
+          } else if path.starts_with("/open-apis/im/v1/images") {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"image_key\":\"img_k_keep\"}}")
+          } else if path.starts_with("/open-apis/im/v1/files") {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"file_key\":\"file_k_keep\"}}")
+          } else if path.starts_with("/open-apis/im/v1/messages") {
+            let bstr = body.to_string()
+            if expire_first_att.load() == 1 && bstr.contains("img_k_keep") {
+              expire_first_att.store(0)
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":99991663,\"msg\":\"token expired\"}")
+            } else {
+              msg_bodies.with_lock(fn(xs) { xs.push(bstr) })
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_ok\"}}")
+            }
+          } else {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{}}")
+          }
+          host_native::sock_close(ch)
+        })
+      }
+    })
+
+    let data = fsdiff_tmpdir("contract")
+    let media_dir = data + "/media"
+    let _ = station_sys::mkdir_p(media_dir)
+    let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+    let p_stop = host_runtime::CancelToken::new()
+    let p_inbox = host_plugins::ConnectInbox::new()
+    let p_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+    let run = BuiltinConnectRun::{
+      connect_id: "fs-contract",
+      gen: 1L,
+      config_hash: "hc",
+      media_dir,
+      stop: p_stop,
+      ended: Channel::new(1),
+      inbox: Mutex::new(Some(p_inbox)),
+      connected: AtomicInt::new(1),
+    }
+    BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { m.set("fs-contract", run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_feishu_driver(w, data, fsdiff_cfg("ws-1", "fs-contract", "sec-contract"), tools, wasm_imm.to_bytes(), None, None, p_in, p_inbox, p_stop, media_dir)
+      run.ended.close()
+    })
+
+    // A+B: Wait for startup tok HTTP 500 -> timer retry -> WS #1 open -> ws_closed -> timer reconnect -> WS #2 open!
+    let dl = clock_monotonic_us() / 1000L + 10000L
+    while ws_hits.load() < 2 && clock_monotonic_us() / 1000L < dl {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(50L)
+    }
+    fsdiff_ck(auth_hits.load() >= 2, "startup HTTP 500 retried via timer, auth_hits=" + auth_hits.load().to_string())
+    fsdiff_ck(ep_hits.load() >= 2, "ws_closed re-fetched ws endpoint via timer, ep_hits=" + ep_hits.load().to_string())
+    fsdiff_ck(ws_hits.load() >= 2, "ws_closed reconnected WS #2 via timer, ws_hits=" + ws_hits.load().to_string())
+
+    // C: Non-reply post_v2 must send receive_id == "oc_live" as Feishu `post` rich text (not raw Markdown text)
+    match builtin_fs_post("fs-contract", "oc_live", "", false, "**hello** non-reply", None, [], data=data, w=Some(w)) {
+      Some(Ok((mid, _))) => fsdiff_ck(mid == "om_ok", "non-reply post ok")
+      Some(Err(e)) => panic("non-reply post failed: " + e)
+      None => panic("non-reply post None")
+    }
+    // D: Options card with internal `assignee` must be converted via build_feishu_card_json (no `assignee` sent!)
+    let card_json = "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"By day\"},{\"label\":\"By week\"}]}"
+    match builtin_fs_post("fs-contract", "oc_live", "", false, "Pick grouping", Some(card_json), [], data=data, card_thread_ts="om_root", w=Some(w)) {
+      Some(Ok((mid, _))) => fsdiff_ck(mid == "om_ok", "card post ok")
+      Some(Err(e)) => panic("card post failed: " + e)
+      None => panic("card post None")
+    }
+    // E: Multi-attachment send where first attachment hits 99991663 token expired -> zero attachments lost!
+    let img_path = data + "/keep.png"
+    let pdf_path = data + "/keep.pdf"
+    fsdiff_ck(station_sys::write_file_atomic(img_path, png_bytes), "write keep.png")
+    fsdiff_ck(station_sys::write_file_atomic(pdf_path, "%PDF-1.4\n".to_bytes()), "write keep.pdf")
+    match builtin_fs_post("fs-contract", "oc_live", "", false, "", None, [img_path, pdf_path], data=data, w=Some(w)) {
+      Some(Ok((mid, _))) => fsdiff_ck(mid == "om_ok", "att refresh post ok")
+      Some(Err(e)) => panic("att refresh post failed: " + e)
+      None => panic("att refresh post None")
+    }
+    // F: 10 attachments in one post_v2 call -> all 10 delivered in safe batches (<= 4 per Wasm invoke)
+    let ten_files : Array[String] = []
+    for i in 0..<10 {
+      let fp = data + "/note-" + (i + 1).to_string() + ".txt"
+      fsdiff_ck(station_sys::write_file_atomic(fp, ("note " + i.to_string()).to_bytes()), "write " + fp)
+      ten_files.push(fp)
+    }
+    let before_ten = msg_bodies.with_lock(fn(xs) { xs.length() })
+    match builtin_fs_post("fs-contract", "oc_live", "", false, "ten files", None, ten_files, data=data, w=Some(w)) {
+      Some(Ok((mid, _))) => fsdiff_ck(mid == "om_ok", "10-file post ok")
+      Some(Err(e)) => panic("10-file post failed: " + e)
+      None => panic("10-file post None")
+    }
+    let after_ten = msg_bodies.with_lock(fn(xs) { xs.length() })
+    fsdiff_ck(after_ten - before_ten == 11, "10 files + 1 post delivered all 11 messages: got " + (after_ten - before_ten).to_string())
+    // G: Detached conversation must be refused by feishu_check_binding before sending
+    let _ = host_connects::feishu_threads_begin(data, "fs-contract", "oc_live", "om_new_conv")
+    match builtin_fs_post("fs-contract", "oc_live", "om_old", false, "stale", None, [], data=data, card_thread_ts="om_old", w=Some(w)) {
+      Some(Err(e)) => fsdiff_ck(e == "Feishu chat is no longer bound to this conversation", "detached refusal: " + e)
+      other => panic("expected detached binding refusal, got: " + (match other { Some(Ok(_)) => "ok"; Some(Err(e)) => e; None => "none" }))
+    }
+
+    host_runtime::cancel(p_stop)
+    p_inbox.nudge()
+    fsdiff_ck(BUILTIN_FS_REGISTRY.drained_in([run], host_plugins::STOP_BUDGET_MS), "contract driver drained")
+    BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("fs-contract") })
+    p_in.close()
+
+    msg_bodies.with_lock(fn(xs) {
+      let mut saw_non_reply = false
+      let mut saw_card = false
+      let mut saw_assignee = false
+      let mut saw_img = false
+      let mut saw_pdf = false
+      for b in xs {
+        if b.contains("\"receive_id\":\"oc_live\"") && b.contains("\"msg_type\":\"post\"") && b.contains("zh_cn") && b.contains("**hello**") { saw_non_reply = true }
+        if b.contains("\"receive_id\":\"oc_live\"") && b.contains("\"msg_type\":\"interactive\"") && b.contains("By day") && b.contains("2.0") { saw_card = true }
+        if b.contains("lin@example.com") || b.contains("assignee") { saw_assignee = true }
+        if b.contains("img_k_keep") { saw_img = true }
+        if b.contains("file_k_keep") { saw_pdf = true }
+      }
+      fsdiff_ck(saw_non_reply, "non-reply sent receive_id=oc_live as msg_type=post")
+      fsdiff_ck(saw_card, "options card converted to Feishu 2.0 interactive card")
+      fsdiff_ck(!saw_assignee, "internal assignee email must never reach Feishu")
+      fsdiff_ck(saw_img && saw_pdf, "both attachments delivered after 99991663 token refresh (img=" + saw_img.to_string() + " pdf=" + saw_pdf.to_string() + ")")
+    })
+
+    host_runtime::cancel(srv_stop)
+    host_native::sock_listen_close(listener)
+    host_runtime::unsubscribe(w, srv_stop, srv_wake)
+  })
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+}
+
+test "builtin_feishu_r3_secret_path_and_redelivery" (w : World) {
+  station_sys::set_world(w)
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  let m = match builtin_fs_manifest_for(fsdiff_cfg("ws-1", "fs-r3", "sec-r3-999999")) {
+    Ok(m) => m
+    Err(e) => panic("manifest: " + e)
+  }
+  let ph = proto::WS_SECRET_PLACEHOLDER
+  let try_http = fn(method : String, url : String, body : String, sref : String) -> Bool {
+    let e = proto::Effect::ConnectHttp(1L, proto::ConnectHttpReq::{
+      method, url,
+      headers: [proto::Header::{ name: "content-type", value: "application/json" }],
+      body, secret_ref: sref, body_encoding: proto::BODY_UTF8,
+      timeout_ms: 15000L, body_file: None, response_mode: "text",
+    })
+    match proto::check_effect(m, proto::OpClass::Connect, e) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  }
+  fsdiff_ck(try_http("POST", "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", "{\"app_id\":\"cli\",\"app_secret\":\"" + ph + "\"}", "app_secret"), "allow token endpoint app_secret")
+  fsdiff_ck(try_http("POST", "https://open.feishu.cn/callback/ws/endpoint", "{\"AppID\":\"cli\",\"AppSecret\":\"" + ph + "\"}", "app_secret_ws"), "allow ws endpoint AppSecret")
+  fsdiff_ck(!try_http("POST", "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id", "{\"receive_id\":\"oc_any\",\"msg_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"" + ph + "\\\"}\"}", "app_secret"), "refuse secret in chat message")
+  fsdiff_ck(!try_http("PUT", "https://open.feishu.cn/open-apis/im/v1/messages/om_1", "{\"msg_type\":\"text\",\"content\":\"{\\\"text\\\":\\\"" + ph + "\\\"}\"}", "app_secret"), "refuse secret in edited message")
+  fsdiff_ck(!try_http("POST", "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", "{\"app_id\":\"" + ph + "\",\"app_secret\":\"x\"}", "app_secret"), "refuse secret in wrong json field")
+  fsdiff_ck(!try_http("POST", "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", "app_secret=" + ph, "app_secret"), "refuse secret in non-json body")
+  fsdiff_ck(!try_http("POST", "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", "{\"app_secret\":\"" + ph + "\",\"other\":\"" + ph + "\"}", "app_secret"), "refuse duplicate placeholder")
+  fsdiff_ck(!try_http("POST", "https://open.feishu.cn/callback/ws/endpoint", "{\"AppSecret\":\"" + ph + "\"}", "app_secret"), "refuse app_secret on ws endpoint path")
+
+  // Live P1-1: first delivery refused -> no 200 ACK, not deduped -> second push of same event_id succeeds!
+  let wasm = match load_builtin_feishu_wasm() { Ok(b) => b; Err(e) => panic("load wasm: " + e) }
+  let wasm_imm = wasm.to_imm()
+  let (listener, port) = match host_native::sock_listen_local() { Ok(p) => p; Err(e) => panic("listen: " + e) }
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1) }
+  let srv_stop = host_runtime::CancelToken::new()
+  let srv_wake = host_runtime::subscribe(srv_stop)
+  let ws_acks : Mutex[Array[String]] = Mutex::new([])
+  let delivered_count = AtomicInt::new(0)
+  let push_second = AtomicInt::new(0)
+  let put_edits : Mutex[Array[String]] = Mutex::new([])
+  let msg_bodies : Mutex[Array[String]] = Mutex::new([])
+  let img_hits = AtomicInt::new(0)
+  let file_hits = AtomicInt::new(0)
+  let fail_img_upload = AtomicInt::new(0)
+  let png_bytes = base_codec::hex_decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082").unwrap_or(Bytes::new(0))
+  let png_imm = png_bytes.to_imm()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(srv_stop) {
+        let ch = match host_native::sock_accept(listener, srv_wake, 0) { Ok(c) => c; Err(_) => break }
+        if host_runtime::cancelled(srv_stop) { host_native::sock_close(ch); break }
+        spawn(s, fn() -> Unit {
+          let (path, hdr, body) = fsdiff_read_http(ch, srv_wake)
+          if path == "" { host_native::sock_close(ch); return }
+          if path.starts_with("/ws") {
+            let mut key = ""
+            for line in hdr.split("\r\n") {
+              let c = line.index_of(":")
+              if c > 0 && proto::ascii_lower(line.slice(0, c).trim()) == "sec-websocket-key" { key = line.slice(c + 1, line.length()).trim() }
+            }
+            let sha = match base_codec::hex_decode(crypto::sha1_hex((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())) { Some(b) => b; None => { host_native::sock_close(ch); return } }
+            let _ = host_native::sock_write(ch, ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base_codec::base64_encode(sha) + "\r\n\r\n").to_bytes(), srv_wake, 5000)
+            let wb = FsWsBuf::new(ch, srv_wake)
+            let ev_json = fsdiff_text_event("ev-keep", "om_keep", "@_user_1 retry me", "1700000100000", "", "", "")
+            let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(1L, "event", "ev-keep", ev_json))
+            spawn(s, fn() -> Unit {
+              let dl2 = clock_monotonic_us() / 1000L + 5000L
+              while push_second.load() == 0 && !host_runtime::cancelled(srv_stop) && clock_monotonic_us() / 1000L < dl2 {
+                let tmp : Channel[Bool] = Channel::new(1)
+                let _ = tmp.recv_timeout(20L)
+              }
+              if push_second.load() == 1 {
+                let _ = fsdiff_ws_send_bin(ch, srv_wake, fsdiff_data_frame(2L, "event", "ev-keep", ev_json))
+              }
+            })
+            while !host_runtime::cancelled(srv_stop) {
+              match fsdiff_ws_next(w, wb) {
+                Some((2, b)) => match host_connects::feishu_frame_decode(b) {
+                  Ok(f) if f.method == host_connects::FEISHU_DATA => ws_acks.with_lock(fn(xs) { xs.push(f.payload.to_string()) })
+                  _ => ()
+                }
+                Some((8, _)) | None => break
+                Some(_) => ()
+              }
+            }
+            host_native::sock_close(ch)
+            return
+          }
+          if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"tenant_access_token\":\"tok-r3\",\"expire\":7200}")
+          } else if path == "/callback/ws/endpoint" {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"URL\":\"wss://open.feishu.cn/ws/v2?service_id=99\"}}")
+          } else if path.starts_with("/open-apis/im/v1/images") {
+            let _ = img_hits.fetch_add(1)
+            if fail_img_upload.load() == 1 {
+              fsdiff_reply_json(ch, srv_wake, 500, "{\"code\":500,\"msg\":\"image server boom\"}")
+            } else {
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"image_key\":\"img_inline_sp\"}}")
+            }
+          } else if path.starts_with("/open-apis/im/v1/files") {
+            let _ = file_hits.fetch_add(1)
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"file_key\":\"file_pre_r4\"}}")
+          } else if path.starts_with("/open-apis/im/v1/messages") && hdr.starts_with("PUT ") {
+            put_edits.with_lock(fn(xs) { xs.push(body.to_string()) })
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_ed\"}}")
+          } else if path.starts_with("/open-apis/im/v1/messages") {
+            msg_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_ed\"}}")
+          } else {
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{}}")
+          }
+          host_native::sock_close(ch)
+        })
+      }
+    })
+    let data = fsdiff_tmpdir("r3")
+    let media_dir = data + "/media"
+    let _ = station_sys::mkdir_p(media_dir)
+    let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+    let p_stop = host_runtime::CancelToken::new()
+    let p_inbox = host_plugins::ConnectInbox::new()
+    let p_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+    spawn(s, fn() -> Unit {
+      while let Some(ev) = p_in.recv() {
+        let n = delivered_count.fetch_add(1) + 1
+        let ans = if n == 1 { host_connects::InboundAck::Refused } else { host_connects::InboundAck::Taken }
+        match ev.ack { Some(a) => { let _ = a.send(ans) }; None => () }
+        if n == 1 { push_second.store(1) }
+      }
+    })
+    let run = BuiltinConnectRun::{ connect_id: "fs-r3", gen: 1L, config_hash: "h", media_dir, stop: p_stop, ended: Channel::new(1), inbox: Mutex::new(Some(p_inbox)), connected: AtomicInt::new(1) }
+    BUILTIN_FS_REGISTRY.runs.with_lock(fn(mp) { mp.set("fs-r3", run) })
+    spawn(s, fn() -> Unit {
+      run_builtin_feishu_driver(w, data, fsdiff_cfg("ws-1", "fs-r3", "sec-r3-999999"), tools, wasm_imm.to_bytes(), None, None, p_in, p_inbox, p_stop, media_dir)
+      run.ended.close()
+    })
+    let dl = clock_monotonic_us() / 1000L + 10000L
+    while (delivered_count.load() < 2 || ws_acks.with_lock(fn(xs) { xs.length() }) < 1) && clock_monotonic_us() / 1000L < dl {
+      let tmp : Channel[Bool] = Channel::new(1)
+      let _ = tmp.recv_timeout(25L)
+    }
+    fsdiff_ck(delivered_count.load() == 2, "P1-1 refused event must be re-delivered on retry, got " + delivered_count.load().to_string())
+    fsdiff_ck(ws_acks.with_lock(fn(xs) { xs.length() == 1 && xs[0].contains("\"code\":200") }), "P1-1 exactly one 200 ACK after accepted retry")
+
+    // P1-5 edit uses msg_type=post & inline %20 image resolved!
+    let cfg_json = "{\"connects\":[{\"id\":\"fs-r3\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_test\",\"appSecret\":\"sec-r3-999999\",\"domain\":\"feishu\",\"botOpenId\":\"ou_bot\"}}]}"
+    let _ = station_sys::mkdir_p(data + "/config")
+    fsdiff_ck(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()), "write config.json")
+    let sp_img = data + "/my shot.png"
+    fsdiff_ck(station_sys::write_file_atomic(sp_img, png_imm.to_bytes()), "write my shot.png")
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "see ![shot](my%20shot.png)", None, [sp_img], data=data, w=Some(w)) {
+      Some(Ok(_)) => ()
+      other => panic("inline %20 image post failed: " + (match other { Some(Err(e)) => e; _ => "none" }))
+    }
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) {
+      let mut ok = false
+      for b in xs { if b.contains("\"msg_type\":\"post\"") && b.contains("img_inline_sp") { ok = true } }
+      ok
+    }), "P1-5 inline %20 image resolved into post body")
+    match builtin_fs_edit("fs-r3", "oc_live", "om_ed", "**updated** text") {
+      Some(Ok(true)) => ()
+      other => panic("short edit expected Ok(true), got: " + (match other { Some(Ok(false)) => "Ok(false)"; Some(Ok(true)) => "Ok(true)"; Some(Err(e)) => e; None => "none" }))
+    }
+    fsdiff_ck(put_edits.with_lock(fn(xs) { xs.length() == 1 && xs[0].contains("\"msg_type\":\"post\"") && xs[0].contains("**updated**") }), "P1-5 edit sends msg_type=post")
+
+    // R4 P1-1: >6,000-char edit returns Ok(false) with 0 PUTs sent (so caller falls back to reply)
+    let long_sb = StringBuilder::new()
+    for _ in 0..<700 { long_sb.write_string("0123456789") }
+    match builtin_fs_edit("fs-r3", "oc_live", "om_ed", long_sb.to_string()) {
+      Some(Ok(false)) => ()
+      other => panic("long edit expected Ok(false), got: " + (match other { Some(Ok(true)) => "Ok(true)"; Some(Ok(false)) => "Ok(false)"; Some(Err(e)) => e; None => "none" }))
+    }
+    fsdiff_ck(put_edits.with_lock(fn(xs) { xs.length() == 1 }), "R4 P1-1 long edit issued 0 extra PUTs")
+
+    // R4 P1-2 + P2-9 (a): >30 MiB attachment sends 0 text messages and reports exact 30 MiB limit
+    let huge_path = data + "/huge.bin"
+    fsdiff_ck(station_sys::write_file_atomic(huge_path, Bytes::new(31 * 1024 * 1024)), "write 31 MiB huge.bin")
+    let before_huge = msg_bodies.with_lock(fn(xs) { xs.length() })
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "should not send", None, [huge_path], data=data, w=Some(w)) {
+      Some(Err(e)) => fsdiff_ck(e.contains("30 MiB") && e.contains("huge.bin"), "R4 P2-9 oversize error: " + e)
+      other => panic("expected oversize Err, got: " + (match other { Some(Ok(_)) => "ok"; _ => "none" }))
+    }
+    let _ = station_sys::unlink(huge_path)
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) { xs.length() }) == before_huge, "R4 P1-2 oversize file sent 0 text messages")
+
+    // R4 P1-2 (b): inline image upload failure sends 0 text messages and returns real error
+    fail_img_upload.store(1)
+    let before_fail = msg_bodies.with_lock(fn(xs) { xs.length() })
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "see ![shot](my%20shot.png)", None, [sp_img], data=data, w=Some(w)) {
+      Some(Err(e)) => fsdiff_ck(e.contains("upload failed") && e.contains("my shot.png"), "R4 P1-2 inline image fail error: " + e)
+      other => panic("expected inline image upload Err, got: " + (match other { Some(Ok(_)) => "ok"; _ => "none" }))
+    }
+    fail_img_upload.store(0)
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) { xs.length() }) == before_fail, "R4 P1-2 failed inline image sent 0 text messages")
+
+    // R4 P1-2 (c): multi-attachment uses pre-uploaded keys (uploaded once each, never double-uploaded)
+    let r4_pdf = data + "/r4.pdf"
+    fsdiff_ck(station_sys::write_file_atomic(r4_pdf, "%PDF-1.4\n".to_bytes()), "write r4.pdf")
+    let ih0 = img_hits.load()
+    let fh0 = file_hits.load()
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "with files", None, [sp_img, r4_pdf], data=data, w=Some(w)) {
+      Some(Ok(_)) => ()
+      other => panic("R4 multi-attachment post failed: " + (match other { Some(Err(e)) => e; _ => "none" }))
+    }
+    fsdiff_ck(img_hits.load() - ih0 == 1 && file_hits.load() - fh0 == 1, "R4 P1-2 each attachment uploaded exactly once")
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) {
+      let mut saw_fi = false
+      let mut saw_fp = false
+      for b in xs {
+        if b.contains("file_pre_r4") { saw_fp = true }
+        if b.contains("img_inline_sp") { saw_fi = true }
+      }
+      saw_fi && saw_fp
+    }), "R4 P1-2 pre-uploaded image_key and file_key sent")
+
+    host_runtime::cancel(p_stop)
+    p_inbox.nudge()
+    fsdiff_ck(BUILTIN_FS_REGISTRY.drained_in([run], host_plugins::STOP_BUDGET_MS), "r3 driver drained")
+    BUILTIN_FS_REGISTRY.runs.with_lock(fn(mp) { let _ = mp.remove("fs-r3") })
+    p_in.close()
+    host_runtime::cancel(srv_stop)
+    host_native::sock_listen_close(listener)
+    host_runtime::unsubscribe(w, srv_stop, srv_wake)
+  })
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+}

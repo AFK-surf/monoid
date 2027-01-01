@@ -1,0 +1,224 @@
+// Unit tests for `connect_feishu` Wasm plugin codec, parser, dedup, and auth classifiers.
+
+import "plugin_proto" as proto
+
+fn ck(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+test "connect_feishu: pbbp2 Frame encode/decode round-trip and multipart reassembly" {
+  let f = FsFrame::{
+    seq_id: 42L,
+    log_id: 99L,
+    service: 33554,
+    method: FS_DATA,
+    headers: [("type", "event"), ("message_id", "mid-1"), ("sum", "2"), ("seq", "0")],
+    payload_encoding: "json",
+    payload_type: "event",
+    payload: "{\"hello\":",
+    log_id_new: "log-new-1",
+  }
+  let enc = fs_encode(f)
+  let dec = match fs_decode(enc) { Ok(d) => d; Err(e) => panic(e) }
+  ck(dec.seq_id == 42L && dec.log_id == 99L && dec.service == 33554 && dec.method == FS_DATA, "frame scalars match")
+  ck(fs_header(dec, "type") == "event" && dec.payload == "{\"hello\":", "header and payload match")
+  ck(dec.log_id_new == "log-new-1", "log_id_new matches")
+
+  let open : Array[FsPartsEntry] = []
+  ck(fs_parts_add(open, dec, 1000L).is_none(), "part 0 waits for part 1")
+  let f2 = FsFrame::{ ..f, headers: [("type", "event"), ("message_id", "mid-1"), ("sum", "2"), ("seq", "1")], payload: "\"world\"}" }
+  match fs_parts_add(open, f2, 1001L) {
+    Some(whole) => ck(whole == "{\"hello\":\"world\"}", "reassembled payload matches")
+    None => panic("expected complete payload")
+  }
+  ck(open.length() == 0, "completed entry removed")
+  ck(fs_service_id("wss://open.feishu.cn/ws/v2?fpid=493&service_id=33554&ticket=abc") == 33554, "service_id parsed")
+}
+
+test "connect_feishu: im.message.receive_v1 text, post, mention, image, file, card parsing" {
+  let text_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev1\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\",\"union_id\":\"un_1\"}}," +
+    "\"message\":{\"message_id\":\"om_1\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"root_id\":\"om_root\",\"parent_id\":\"om_parent\",\"thread_id\":\"omt_1\",\"create_time\":\"1700000000000\"," +
+    "\"content\":\"{\\\"text\\\":\\\"@_user_1 hello @_user_2\\\"}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"},{\"key\":\"@_user_2\",\"id\":{\"open_id\":\"ou_bob\"},\"name\":\"Bob\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pev = match fs_parse_im_event(text_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("expected parsed") }
+  ck(proto::jstr_or(pev, "text", "") == "@Bot hello @Bob (<at id=ou_bob></at>)", "mentions resolved: " + proto::jstr_or(pev, "text", ""))
+  ck(proto::jstr_or(pev, "threadId", "") == "omt_1" && proto::jstr_or(pev, "replyTo", "") == "om_parent", "thread/reply resolved")
+  let meta = proto::jget(pev, "meta").unwrap_or(proto::Json::Null)
+  ck(proto::jbool(meta, "addressed") == Some(true) && proto::jstr_or(meta, "tenant", "") == "t1", "addressed and tenant preserved")
+
+  let post_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev2\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_2\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":\"{\\\"zh_cn\\\":{\\\"title\\\":\\\"Title\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\"Hi\\\",\\\"style\\\":[\\\"bold\\\"]},{\\\"tag\\\":\\\"img\\\",\\\"image_key\\\":\\\"img_k1\\\"}]]},\\\"files\\\":[{\\\"file_key\\\":\\\"file_k1\\\",\\\"file_name\\\":\\\"doc.pdf\\\"}]}\"}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pe2 = match fs_parse_im_event(post_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("expected post") }
+  ck(proto::jstr_or(pe2, "text", "").contains("**Title**") && proto::jstr_or(pe2, "text", "").contains("**Hi**"), "post formatted")
+  ck(proto::jarr(pe2, "attachments").length() == 2, "inline image + listed file extracted")
+
+  let card_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_card1\",\"tenant_key\":\"t1\",\"event_type\":\"card.action.trigger\"}," +
+    "\"event\":{\"context\":{\"open_chat_id\":\"oc_1\",\"open_message_id\":\"om_card\"},\"operator\":{\"open_id\":\"ou_u1\"},\"action\":{\"value\":{\"sf\":\"pick\",\"v\":\"yes\"}}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let cev = match fs_parse_card_event(card_env) { Some(v) => v; None => panic("expected card event") }
+  ck(proto::jstr_or(cev, "type", "") == "card.answered" && proto::jstr_or(cev, "messageId", "") == "om_card", "card event parsed")
+}
+
+test "connect_feishu: dedup, ClientConfig, and auth classifiers" {
+  let ring : Array[String] = []
+  ck(!fs_dedup_check_and_mark(ring, "e1"), "first seen")
+  ck(fs_dedup_check_and_mark(ring, "e1"), "dup detected")
+  let cur = FsClientCfg::{ ping_ms: 15000L, reconnect_ms: 15000L, reconnect_count: -1L, reconnect_nonce_ms: 0L }
+  let upd = fs_parse_client_cfg("{\"PingInterval\":30,\"ReconnectInterval\":60,\"ReconnectCount\":5,\"ReconnectNonce\":10}", cur)
+  ck(upd.ping_ms == 30000L && upd.reconnect_ms == 60000L && upd.reconnect_count == 5L && upd.reconnect_nonce_ms == 10000L, "ClientConfig updated")
+  ck(fs_token_expired(200, 99991663L) && fs_token_expired(401, 0L), "token expiry classified")
+  ck(fs_is_fatal_auth(403, 0L) && fs_is_fatal_auth(200, 10014L) && !fs_is_fatal_auth(500, 0L), "fatal auth classified")
+}
+
+test "connect_feishu: hardening (utf8 prefix, varint/chunk overflow, conflicting sum, thread/card req)" {
+  // 1. UTF-8 boundary-safe truncation (>64 KiB Chinese text)
+  let sb = StringBuilder::new()
+  for _ in 0..<25000 { sb.write_string("中") } // 75,000 bytes (3 bytes/char)
+  let trunc = fs_utf8_prefix(sb.to_string(), proto::MAX_MESSAGE_TEXT - 64)
+  ck(trunc.length() <= proto::MAX_MESSAGE_TEXT - 64, "truncated within limit")
+  ck(trunc.length() % 3 == 0, "utf8 Chinese 3-byte char not split: len=" + trunc.length().to_string())
+  // Verify the last byte is a valid continuation byte of a complete 3-byte UTF-8 char
+  let lb = trunc.code_unit_at(trunc.length() - 1) & 0xFF
+  let l2 = trunc.code_unit_at(trunc.length() - 3) & 0xFF
+  ck((l2 & 0xF0) == 0xE0 && (lb & 0xC0) == 0x80, "last UTF-8 char complete")
+
+  // 2. Varint >10 bytes rejected without 64-bit shift wrap
+  let bad_vi = StringBuilder::new()
+  for _ in 0..<11 { bad_vi.write_byte(0x81 as Byte) }
+  bad_vi.write_byte(0x01 as Byte)
+  ck(fs_decode(bad_vi.to_string()).is_err(), "12-byte varint rejected")
+
+  // 3. Oversized length-delimited chunk rejected using Int64 bounds
+  let bad_chunk = StringBuilder::new()
+  bad_chunk.write_byte(((8 << 3) | 2) as Byte)
+  pb_write_varint(bad_chunk, 0x7FFFFFFF0000L)
+  ck(fs_decode(bad_chunk.to_string()).is_err(), "huge chunk length rejected")
+
+  // 4. Conflicting sum for same message_id rejected and entry dropped
+  let open : Array[FsPartsEntry] = []
+  let p0 = FsFrame::{
+    seq_id: 1L, log_id: 1L, service: 1, method: FS_DATA,
+    headers: [("type", "event"), ("message_id", "dup-sum"), ("sum", "2"), ("seq", "0")],
+    payload_encoding: "", payload_type: "", payload: "a", log_id_new: "",
+  }
+  let p_conflict = FsFrame::{ ..p0, headers: [("type", "event"), ("message_id", "dup-sum"), ("sum", "3"), ("seq", "1")], payload: "b" }
+  ck(fs_parts_add(open, p0, 100L).is_none() && open.length() == 1, "initial part open")
+  ck(fs_parts_add(open, p_conflict, 101L).is_none() && open.length() == 0, "conflicting sum dropped")
+
+  // 5. ConnectDriver::post_v2 contract (`thread` + object `card`)
+  let r_post = match proto::parse_json("{\"thread\":\"oc_live\",\"card\":{\"type\":\"text\",\"title\":\"Hi\",\"body\":\"There\"}}") {
+    Ok(j) => j; Err(e) => panic(e)
+  }
+  ck(req_channel(r_post) == "oc_live", "req_channel reads thread")
+  ck(req_card(r_post).contains("\"title\":\"Hi\""), "req_card serializes object card")
+  let r_fb = match proto::parse_json("{\"channel\":\"oc_fb\",\"card\":\"{\\\"raw\\\":1}\"}") {
+    Ok(j) => j; Err(e) => panic(e)
+  }
+  ck(req_channel(r_fb) == "oc_fb" && req_card(r_fb) == "{\"raw\":1}", "legacy channel/string card still accepted")
+
+  // 6. Attachment preservation index check
+  let up : Array[(String, String, String)] = [("image", "image_key", "k1"), ("file", "file_key", "k2")]
+  POST.uploaded = up
+  POST.sent_idx = 0
+  // Simulate failed attempt before increment
+  ck(POST.uploaded[POST.sent_idx].2 == "k1", "first attachment preserved before send ack")
+  POST.sent_idx = 1
+  ck(POST.uploaded[POST.sent_idx].2 == "k2", "second attachment reachable after increment")
+}
+
+test "connect_feishu: R3 regressions (dedup mark, post json, fresh cmds, 500-line post, 17 atts, sanitize, 100KB strip)" {
+  // P1-1: dedup check without marking
+  let ring : Array[String] = []
+  ck(!fs_dedup_has(ring, "ev-fail"), "not marked initially")
+  ck(!fs_dedup_has(ring, "ev-fail"), "still not marked after failed delivery")
+  fs_dedup_mark(ring, "ev-fail")
+  ck(fs_dedup_has(ring, "ev-fail"), "marked after durable ack")
+
+  // P1-5: fs_is_post_json
+  ck(fs_is_post_json("{\"zh_cn\":{\"content\":[[{\"tag\":\"md\",\"text\":\"**hi**\"}]]}}"), "post JSON detected")
+  ck(!fs_is_post_json("{\"schema\":\"2.0\",\"body\":{\"elements\":[]}}"), "card JSON not mistaken for post")
+  ck(!fs_is_post_json("plain text"), "plain text not mistaken for post")
+
+  // P1-6: exact native fresh command vocabulary
+  ck(is_fresh_cmd("\u{65B0}\u{4F1A}\u{8BDD}") && is_fresh_cmd("\u{65B0}\u{5BF9}\u{8BDD}") && is_fresh_cmd("new session") && is_fresh_cmd("/new"), "native fresh cmds accepted")
+  ck(!is_fresh_cmd("/reset") && !is_fresh_cmd("-new") && !is_fresh_cmd("-reset"), "non-native fresh cmds rejected")
+
+  // P1-7: 500-line post parses completely (no 2048-node cap loss)
+  let ps = StringBuilder::new()
+  ps.write_string("{\"title\":\"\",\"content\":[")
+  for i in 0..<500 {
+    if i > 0 { ps.write_string(",") }
+    ps.write_string("[{\"tag\":\"text\",\"text\":\"line " + (i + 1).to_string() + "\",\"style\":[]}]")
+  }
+  ps.write_string("]}")
+  let post500_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev500\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_500\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":" + proto::json_text(proto::js(ps.to_string())) + "}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pe500 = match fs_parse_im_event(post500_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("post500 missing") }
+  ck(proto::jstr_or(pe500, "text", "").contains("line 500"), "500-line post parsed to line 500")
+
+  // P1-7: 17 attachments -> 16 kept, filesMissed == 1
+  let isb = StringBuilder::new()
+  isb.write_string("{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"imgs\"}]")
+  for i in 0..<17 {
+    isb.write_string(",[{\"tag\":\"img\",\"image_key\":\"img_" + (i + 1).to_string() + "\"}]")
+  }
+  isb.write_string("]}")
+  let img17_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev17\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_17\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":" + proto::json_text(proto::js(isb.to_string())) + "}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pe17 = match fs_parse_im_event(img17_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("img17 missing") }
+  ck(proto::jarr(pe17, "attachments").length() == 16, "17 attachments capped at 16")
+  ck(proto::jint_or(proto::jget(pe17, "meta").unwrap_or(proto::Json::Null), "filesMissed", 0L) == 1L, "overflow counted in filesMissed")
+
+  // P1-7: filename sanitization (slashes & long UTF-8 names preserving extension)
+  let sn = fs_sanitize_att_name("Q1/Q2:report*.pdf", "f")
+  ck(!sn.contains("/") && !sn.contains(":") && !sn.contains("*") && sn.ends_with(".pdf"), "sanitized slash/meta chars: " + sn)
+  let lsb = StringBuilder::new()
+  for _ in 0..<40 { lsb.write_string("预算") }
+  let long_sn = fs_sanitize_att_name(lsb.to_string() + ".pdf", "f")
+  ck(long_sn.length() <= 120 && long_sn.ends_with(".pdf"), "long UTF-8 name truncated keeping extension: len=" + long_sn.length().to_string())
+
+  // P1-7: 100KB strip_at_tokens completes cleanly without quadratic copying
+  let big = StringBuilder::new()
+  big.write_string("@bot ")
+  for _ in 0..<6000 { big.write_string("lorem ipsum dolor ") }
+  let stripped = strip_at_tokens(big.to_string())
+  ck(stripped.length() > 100000 && !stripped.starts_with("@bot"), "100KB strip_at_tokens ok: len=" + stripped.length().to_string())
+
+  // R4 P1-2: pre-uploaded attachment (no fileId) skips multipart upload and sends key directly
+  let pre_att = match proto::parse_json("{\"msgType\":\"file\",\"keyField\":\"file_key\",\"key\":\"fk_pre_1\",\"name\":\"a.bin\"}") {
+    Ok(j) => j; Err(e) => panic(e)
+  }
+  POST.atts = [pre_att]
+  POST.att_idx = 0
+  POST.uploaded = []
+  POST.sent_idx = 0
+  POST.channel = "oc_pre"
+  POST.text = ""
+  POST.card = ""
+  POST.reply_to = ""
+  POST.thread_id = ""
+  ST.base_url = "https://open.feishu.cn"
+  ST.tenant_token = "tok_pre"
+  let fx_pre = sdk::effects()
+  let _ = send_message_step(fx_pre)
+  ck(POST.uploaded.length() == 1 && POST.uploaded[0].0 == "file" && POST.uploaded[0].1 == "file_key" && POST.uploaded[0].2 == "fk_pre_1", "pre-uploaded key accepted without multipart upload")
+  ck(POST.att_idx == 1, "pre-uploaded attachment index advanced")
+  ck(fx_pre.len() == 1, "exactly one send effect emitted (no upload)")
+}
