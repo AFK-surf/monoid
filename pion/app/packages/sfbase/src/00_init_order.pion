@@ -6009,6 +6009,12 @@ let folder_sort_gen : signals::Ref[Int] = signals::ref_new(0)
 // monoid-process-global: the generations of list_compact_said
 let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
 
+// monoid-process-global: active chat/chats scroll containers tracked for touch fling deferral across windows
+let tracked_scroll_glides : collections::OrderedMap[Int, view::Scroll] = collections::ordered_map_new()
+
+// monoid-process-global: monotonic token counter for tracked_scroll_glides
+let tracked_scroll_glide_next : signals::Ref[Int] = signals::ref_new(0)
+
 // (settings' own readers of a station and its sign-ins)
 let init_station_reads : Unit = {
   settings::station_view_read.v = station_view_of

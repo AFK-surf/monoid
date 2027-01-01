@@ -369,12 +369,31 @@ pub fn has_drag_deferred() -> Bool {
 }
 
 ///|
-/// The drag stopped where the host can tell (a pressed mouse let go): what waits is taken in the next turn, never in
-/// the frame that said so.
+/// Sets the reader returning whether a touch-driven scroll container is gliding (fling coasting).
+pub fn set_scroll_gliding_reader(f : Option[() -> Bool]) -> Unit {
+  scroll_gliding_reader.v = f
+}
+
+///|
+/// Whether a touch-driven scroll container is currently gliding (fling coasting).
+fn drag_gliding() -> Bool {
+  match scroll_gliding_reader.v {
+    Some(f) => signals::untracked(f)
+    Option::None => false
+  }
+}
+
+///|
+/// The drag stopped where the host can tell (a pressed mouse let go, or a finger lifted): what waits is taken in the
+/// next turn unless a touch-driven fling is still coasting (bounded by `drag_defer_cap_ms`).
 pub fn clear_wire_moving() -> Unit {
   wire_moving_at.v = -1.0
   if client.has_drag_deferred() {
-    schedule_drag_flush_in(0)
+    if drag_gliding() {
+      schedule_drag_flush(decode_now_ms())
+    } else {
+      schedule_drag_flush_in(0)
+    }
   }
 }
 
@@ -448,7 +467,7 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
     return false
   }
   // A new message between slices must not drain unrelated subscriptions.
-  if !(drag_moving(now) || drag_quiet(now)) {
+  if !(drag_moving(now) || drag_quiet(now) || drag_gliding()) {
     if client.has_drag_deferred() {
       drag_barrier(text)
       if client.has_drag_deferred() && !drag_flush_scheduled.v {
@@ -651,7 +670,13 @@ fn schedule_drag_flush(now : Double) -> Unit {
   if drag_flush_scheduled.v {
     return
   }
-  let rem_move = if drag_moving(now) { (wire_moving_ms - (now - wire_moving_at.v)).to_int() + 5 } else { 0 }
+  let rem_move = if drag_moving(now) {
+    (wire_moving_ms - (now - wire_moving_at.v)).to_int() + 5
+  } else if drag_gliding() {
+    drag_glide_poll_ms
+  } else {
+    0
+  }
   // (a quiet window ends later than the drag's: waited out too)
   let rem_quiet = if wire_defer_until.v >= 0.0 { (wire_defer_until.v - now).to_int() + 5 } else { rem_move }
   let rem_wait = if rem_quiet > rem_move { rem_quiet } else { rem_move }
@@ -690,12 +715,15 @@ pub fn drag_flush_tick() -> Unit {
     flush_drag_deferred_as(.Cap)
   } else if drag_flush_scheduler.v is Option::None {
     flush_drag_deferred_as(.NoSched)
-  } else if drag_moving(now) || drag_quiet(now) {
+  } else if drag_moving(now) || drag_quiet(now) || drag_gliding() {
     schedule_drag_flush(now)
   } else {
     flush_drag_deferred_slice()
   }
 }
+
+///|
+let drag_glide_poll_ms : Int = 32
 
 ///|
 let drag_flush_slice_budget_ms : Double = 4.0
@@ -711,7 +739,7 @@ fn flush_drag_deferred_slice() -> Unit {
     drag_take_as([entry], .Slice)
     if !client.has_drag_deferred() { break }
     let now = decode_now_ms()
-    if drag_moving(now) || drag_quiet(now) {
+    if !drag_cap_hit(now) && (drag_moving(now) || drag_quiet(now) || drag_gliding()) {
       schedule_drag_flush(now)
       return
     }
