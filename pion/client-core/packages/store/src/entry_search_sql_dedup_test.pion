@@ -1,0 +1,115 @@
+// Byte-identity regression tests for deduplicated SQL builders in `entry_media`, `entry_person`, and `search_listed`.
+
+fn essd_eq(label : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("entry_search_sql_dedup_test: " + label + " mismatch:\n  got:  " + got + "\n  want: " + want)
+  }
+}
+
+fn essd_defs_find(defs : Array[(String, String)], name : String) -> String {
+  for pair in defs {
+    if pair.0 == name {
+      return pair.1
+    }
+  }
+  panic("entry_search_sql_dedup_test: missing def " + name)
+}
+
+test "entry_media defs stay byte-identical and preserve frozen #19065 trigger signatures" {
+  let defs = entry_media_defs()
+  if defs.length() != 4 {
+    panic("entry_search_sql_dedup_test: entry_media_defs len mismatch: " + defs.length().to_string())
+  }
+  let want_table = "CREATE TABLE IF NOT EXISTS entry_media (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, media TEXT, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+  let want_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n, media) SELECT new.station, new.thread, new.n, CASE WHEN new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.card') IS NOT 'object' AND coalesce(json_array_length(new.json, '$.attachments'), 0) = 0 AND json_type(new.json, '$.target') IN ('integer', 'real') THEN json_object('v', 2, 'kind', 'edit', 'target', json_extract(new.json, '$.target'), 'text', '') ELSE NULL END WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text' AND json_type(new.json, '$.target') IN ('integer', 'real')); END"
+  let want_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n, media) SELECT new.station, new.thread, new.n, CASE WHEN new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.card') IS NOT 'object' AND coalesce(json_array_length(new.json, '$.attachments'), 0) = 0 AND json_type(new.json, '$.target') IN ('integer', 'real') THEN json_object('v', 2, 'kind', 'edit', 'target', json_extract(new.json, '$.target'), 'text', '') ELSE NULL END WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text' AND json_type(new.json, '$.target') IN ('integer', 'real')); END"
+  let want_drop = "CREATE TRIGGER entry_media_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; END"
+  essd_eq("entry_media table", essd_defs_find(defs, "entry_media"), want_table)
+  essd_eq("entry_media put", essd_defs_find(defs, "entry_media_put"), want_put)
+  essd_eq("entry_media set", essd_defs_find(defs, "entry_media_set"), want_set)
+  essd_eq("entry_media drop", essd_defs_find(defs, "entry_media_drop"), want_drop)
+  essd_eq("entry_media put sig", entry_companion_trigger_sig(ENTRY_MEDIA_PUT), ENTRY_MEDIA_PUT_19065_SIG)
+  essd_eq("entry_media set sig", entry_companion_trigger_sig(ENTRY_MEDIA_SET), ENTRY_MEDIA_SET_19065_SIG)
+}
+
+test "entry_person defs and spec stay byte-identical" {
+  let defs = entry_person_defs()
+  if defs.length() != 4 {
+    panic("entry_search_sql_dedup_test: entry_person_defs len mismatch: " + defs.length().to_string())
+  }
+  let want_table = "CREATE TABLE IF NOT EXISTS entry_person_row (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at, author, from_bot, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+  let want_put = "CREATE TRIGGER entry_person_put AFTER INSERT ON entry BEGIN DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_person_row (station, thread, n, at, author, from_bot) SELECT new.station, new.thread, new.n, json_extract(new.json, '$.at'), json_extract(new.json, '$.author'), json_extract(new.json, '$.fromBot') WHERE json_extract(new.json, '$.kind') = 'message' AND json_extract(new.json, '$.authorKind') = 'person'; END"
+  let want_set = "CREATE TRIGGER entry_person_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_person_row (station, thread, n, at, author, from_bot) SELECT new.station, new.thread, new.n, json_extract(new.json, '$.at'), json_extract(new.json, '$.author'), json_extract(new.json, '$.fromBot') WHERE json_extract(new.json, '$.kind') = 'message' AND json_extract(new.json, '$.authorKind') = 'person'; END"
+  let want_drop = "CREATE TRIGGER entry_person_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; END"
+  essd_eq("entry_person table", essd_defs_find(defs, "entry_person_row"), want_table)
+  essd_eq("entry_person put", essd_defs_find(defs, "entry_person_put"), want_put)
+  essd_eq("entry_person set", essd_defs_find(defs, "entry_person_set"), want_set)
+  essd_eq("entry_person drop", essd_defs_find(defs, "entry_person_drop"), want_drop)
+  let spec = entry_person_spec()
+  essd_eq("entry_person pred", spec.pred, "json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'")
+  essd_eq("entry_person select_cols", spec.select_cols, "station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot')")
+}
+
+test "search_listed SQL builders stay byte-identical" {
+  let not_pending = "coalesce(json_extract(c.json, '$.pending'), 0) <> 1"
+  essd_eq("SEARCH_CHAT_NOT_PENDING", SEARCH_CHAT_NOT_PENDING, not_pending + " AND ")
+  let excl2 = "(?2 = '' OR (c.id <> ?2 AND coalesce(json_extract(c.json, '$.session'), '') <> ?2 AND NOT EXISTS (SELECT 1 FROM json_each(c.json, '$.agents') AS a WHERE a.type = 'object' AND json_extract(a.value, '$.key') = ?2)))"
+  let excl3 = "(?3 = '' OR (c.id <> ?3 AND coalesce(json_extract(c.json, '$.session'), '') <> ?3 AND NOT EXISTS (SELECT 1 FROM json_each(c.json, '$.agents') AS a WHERE a.type = 'object' AND json_extract(a.value, '$.key') = ?3)))"
+  let recent = fn(w : String) -> String {
+    let part = fn(pinned : String) -> String {
+      "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM chat AS c WHERE c.archived = 0 AND c.pinned_at " + pinned + " AND c.station IN (SELECT value FROM json_each(?1)) AND " + w + " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
+    }
+    "WITH unpinned AS (" + part("IS NULL") + "), pinned AS (" + part("IS NOT NULL") + ") SELECT station, archived, id, thread, last_active, json FROM (SELECT * FROM unpinned UNION ALL SELECT * FROM pinned) ORDER BY last_active DESC, station, id LIMIT ?3"
+  }
+  essd_eq(
+    "sql_search_listed_chats",
+    sql_search_listed_chats(),
+    "SELECT station, archived, id, thread, last_active, json FROM chat AS c WHERE c.station = ?1 AND c.archived = 0 AND c.id > ?2 AND " + not_pending + " AND " + excl3 + " ORDER BY c.id LIMIT ?4",
+  )
+  essd_eq("sql_search_listed_recent", sql_search_listed_recent(), recent(not_pending + " AND " + excl2))
+  essd_eq(
+    "sql_search_picker_recent",
+    sql_search_picker_recent(),
+    recent(not_pending + " AND " + excl2 + " AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0"),
+  )
+  essd_eq(
+    "sql_search_share_recent",
+    sql_search_share_recent(),
+    recent(
+      not_pending + " AND " + excl2 +
+      " AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0" +
+      " AND (json_type(c.json, '$.origin') IS NULL OR json_type(c.json, '$.origin') = 'null')" +
+      " AND (json_type(c.json, '$.outside') IS NOT 'text' OR json_extract(c.json, '$.outside') = '')",
+    ),
+  )
+  essd_eq(
+    "sql_search_listed_messages",
+    sql_search_listed_messages(),
+    "WITH words AS (SELECT value AS word FROM json_each(?2)), matches AS (SELECT s.station, s.thread, s.seq, s.at, s.text, c.id, c.last_active, c.json, c.pinned_at, c.unread, s.id AS said_id FROM json_each(?1) AS scope CROSS JOIN said AS s ON s.station = scope.value CROSS JOIN chat AS c ON c.station = s.station AND c.thread = s.thread AND c.archived = 0 WHERE s.thread > 0 AND " + not_pending + " AND " + excl3 + " AND NOT EXISTS (SELECT 1 FROM words WHERE instr(lower(s.text), word) = 0) ORDER BY s.at IS NULL, s.at DESC, s.seq DESC, s.station ASC, s.id ASC LIMIT ?4) SELECT m.station, m.thread, m.seq, m.at, m.text, m.id, m.last_active, m.json, e.json, m.pinned_at, m.unread FROM matches AS m LEFT JOIN entry AS e ON e.station = m.station AND e.thread = m.thread AND e.n = m.seq ORDER BY m.at IS NULL, m.at DESC, m.seq DESC, m.station ASC, m.said_id ASC",
+  )
+  essd_eq(
+    "sql_search_picker_messages",
+    sql_search_picker_messages(),
+    "WITH words AS (SELECT value AS word FROM json_each(?2)), matches AS (SELECT s.station, s.thread, s.seq, s.at, s.text, c.id, c.last_active, c.json, c.pinned_at, c.unread, s.id AS said_id FROM json_each(?1) AS scope CROSS JOIN said AS s ON s.station = scope.value CROSS JOIN chat AS c ON c.station = s.station AND c.thread = s.thread AND c.archived = 0 WHERE s.thread > 0 AND " + not_pending + " AND " + excl3 + " AND coalesce(c.led, 0) = 0 AND NOT EXISTS (SELECT 1 FROM words WHERE instr(lower(s.text), word) = 0) ORDER BY s.at IS NULL, s.at DESC, s.seq DESC, s.station ASC, s.id ASC LIMIT ?4) SELECT m.station, m.thread, m.seq, m.at, m.text, m.id, m.last_active, m.json, e.json, m.pinned_at, m.unread FROM matches AS m LEFT JOIN entry AS e ON e.station = m.station AND e.thread = m.thread AND e.n = m.seq ORDER BY m.at IS NULL, m.at DESC, m.seq DESC, m.station ASC, m.said_id ASC",
+  )
+  essd_eq(
+    "sql_search_candidates_with",
+    sql_search_candidates_with(" AND coalesce(c.led, 0) = 0", false, false, " AND s.at IS NOT NULL", "s.at DESC, s.seq DESC, s.id ASC"),
+    "SELECT s.station, s.thread, s.seq, s.at, s.text, s.id FROM said AS s WHERE s.station = ?1 AND +s.thread > 0 AND s.at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE instr(lower(s.text), value) = 0) AND NOT EXISTS (SELECT 1 FROM json_each(?4) WHERE instr(lower(s.text), value) = 0 AND (instr(value, 'k') = 0 OR instr(s.text, char(8490)) = 0) AND (instr(value, 'i') = 0 OR instr(s.text, char(304)) = 0)) AND EXISTS (SELECT 1 FROM chat AS c INDEXED BY chat_thread WHERE c.station = s.station AND c.archived = 0 AND c.thread = s.thread AND " + not_pending + " AND " + excl3 + " AND coalesce(c.led, 0) = 0) ORDER BY s.at DESC, s.seq DESC, s.id ASC LIMIT ?6",
+  )
+  essd_eq(
+    "sql_hydrate_listed_messages",
+    sql_hydrate_listed_messages(),
+    "SELECT CAST(j.key AS INTEGER), c.id, c.last_active, c.json, e.json, c.pinned_at, c.unread FROM json_each(?1) AS j CROSS JOIN chat AS c INDEXED BY chat_thread ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.thread = json_extract(j.value, '$[1]') LEFT JOIN entry AS e ON e.station = c.station AND e.thread = c.thread AND e.n = json_extract(j.value, '$[2]') WHERE " + not_pending + " AND " + excl2 + " ORDER BY CAST(j.key AS INTEGER), c.ord, c.id",
+  )
+  essd_eq(
+    "sql_hydrate_search_messages",
+    sql_hydrate_search_messages(),
+    "SELECT CAST(j.key AS INTEGER), c.id, c.last_active, c.json, e.json, c.pinned_at, c.unread, c.archived FROM json_each(?1) AS j CROSS JOIN chat AS c INDEXED BY chat_thread ON c.station = json_extract(j.value, '$[0]') AND c.thread = json_extract(j.value, '$[1]') LEFT JOIN entry AS e ON e.station = c.station AND e.thread = c.thread AND e.n = json_extract(j.value, '$[2]') WHERE " + not_pending + " AND " + excl2 + " ORDER BY CAST(j.key AS INTEGER), c.archived, c.ord, c.id",
+  )
+  essd_eq(
+    "sql_hydrate_picker_messages",
+    sql_hydrate_picker_messages(),
+    "SELECT CAST(j.key AS INTEGER), c.id, c.last_active, c.json, e.json, c.pinned_at, c.unread FROM json_each(?1) AS j CROSS JOIN chat AS c INDEXED BY chat_thread ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.thread = json_extract(j.value, '$[1]') LEFT JOIN entry AS e ON e.station = c.station AND e.thread = c.thread AND e.n = json_extract(j.value, '$[2]') WHERE " + not_pending + " AND " + excl2 + " AND coalesce(c.led, 0) = 0 ORDER BY CAST(j.key AS INTEGER), c.ord, c.id",
+  )
+}
