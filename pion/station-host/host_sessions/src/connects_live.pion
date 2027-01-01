@@ -1532,7 +1532,7 @@ fn weixin_post_job_message(
       specs.push(host_connects::WeixinSendFileSpec::{ name: orig_name, path: copy_path })
     }
   }
-  if host_connects::weixin_plugin_enabled() && builtin_wx_run(connect_id).is_some() {
+  if builtin_wx_run(connect_id).is_some() {
     let outcome = weixin_plugin_post_outcome(connect_id, to_user_id, body, specs, copied_paths, data=data, cfg=Some(cfg), thread_ts=thread_ts)
     for p in copied_paths {
       if !wx_path_in(p, outcome.delivered_paths) {

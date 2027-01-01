@@ -4,9 +4,9 @@ import "host_upkeep"
 import "station_sys"
 
 // What the agents say outward in a Telegram connect's chats, and the files its people sent (`station/src/telegram/
-// surface.ts` `post`, `download`): routes through the built-in `connect_telegram.wasm` driver whenever active,
-// falling back to native `host_connects` only after a 409 conflict stops inbound polling or when re-entrant during
-// inbound ack wait (or when `STILLFAIL_TELEGRAM_PLUGIN=0`). Runs on `connect_pool`, never the sessions actor.
+// surface.ts` `post`, `download`): routes through the built-in `connect_telegram.wasm` driver whenever running,
+// falling back to shared `host_connects` outbound helpers when no driver is running, after a 409 conflict stops
+// inbound polling, or when re-entrant during inbound ack wait. Runs on `connect_pool`, never the sessions actor.
 
 fn telegram_config_of(data : String, connect_id : String) -> Option[host_connects::LiveConnectConfig] {
   for c in host_connects::read_connects_config_path(data) {
@@ -23,11 +23,9 @@ fn telegram_call_stop(data : String, connect_id : String, stop : host_runtime::C
 fn telegram_download_file(w : World, data : String, connect_id : String, name : String, url : String, stop0 : host_runtime::CancelToken) -> Result[Bytes, String] {
   let stop = telegram_call_stop(data, connect_id, stop0)
   let words = host_upkeep::config_lang(w, data)
-  if host_connects::telegram_plugin_enabled() {
-    if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      let tok = match telegram_config_of(data, connect_id) { Some(c) => c.telegram_bot_token; None => "" }
-      return builtin_tg_download(run, inbox, name, url, stop, words, token=tok)
-    }
+  if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
+    let tok = match telegram_config_of(data, connect_id) { Some(c) => c.telegram_bot_token; None => "" }
+    return builtin_tg_download(run, inbox, name, url, stop, words, token=tok)
   }
   match telegram_config_of(data, connect_id) {
     Some(c) => host_connects::telegram_download(w, words, c.telegram_bot_token, name, url, stop)
@@ -51,12 +49,10 @@ fn telegram_post_job_message(w : World, job : ConnectPostJob, staged_files : Arr
     Some(c) => c
     None => return Err("unknown telegram connect " + job.connect_id)
   }
-  if host_connects::telegram_plugin_enabled() {
-    if let Some((run, inbox)) = builtin_tg_run_for_outbound(job.connect_id) {
-      match builtin_tg_post(run, inbox, stop, job.channel, job.reply_ts_opt.unwrap_or(""), job.explicit_reply_to.unwrap_or(""), job.text, card, staged_files, token=cfg.telegram_bot_token, words=Some(words)) {
-        Ok(id) => return Ok(id)
-        Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e.text) }
-      }
+  if let Some((run, inbox)) = builtin_tg_run_for_outbound(job.connect_id) {
+    match builtin_tg_post(run, inbox, stop, job.channel, job.reply_ts_opt.unwrap_or(""), job.explicit_reply_to.unwrap_or(""), job.text, card, staged_files, token=cfg.telegram_bot_token, words=Some(words)) {
+      Ok(id) => return Ok(id)
+      Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e.text) }
     }
   }
   let files : Array[host_connects::TgOutFile] = []
@@ -83,14 +79,12 @@ fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0
     Some(c) => c
     None => return Err(host_connects::TgPostError::{ text: "unknown telegram connect " + connect_id, never: false })
   }
-  if host_connects::telegram_plugin_enabled() {
-    if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      // Avoid re-entrant deadlock when the driver thread is waiting on inbound ack (e.g. refusal notice).
-      if !builtin_tg_in_inbound_wait(run.connect_id, run.gen) {
-        match builtin_tg_post(run, inbox, stop, channel, thread_ts, reply_to, text, card, files, token=cfg.telegram_bot_token, words=Some(words)) {
-          Ok(id) => return Ok(id)
-          Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e) }
-        }
+  if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
+    // Avoid re-entrant deadlock when the driver thread is waiting on inbound ack (e.g. refusal notice).
+    if !builtin_tg_in_inbound_wait(run.connect_id, run.gen) {
+      match builtin_tg_post(run, inbox, stop, channel, thread_ts, reply_to, text, card, files, token=cfg.telegram_bot_token, words=Some(words)) {
+        Ok(id) => return Ok(id)
+        Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e) }
       }
     }
   }
@@ -104,12 +98,10 @@ fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0
 fn telegram_peer_working(w : World, stop0 : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, mts : Option[String], status : String) -> Unit {
   let stop = telegram_call_stop(data, connect_id, stop0)
   let react = host_connects::telegram_react_want(connect_id, channel, thread_ts, mts.unwrap_or(""), status)
-  if host_connects::telegram_plugin_enabled() {
-    if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      builtin_tg_working(run, inbox, stop, channel, thread_ts, status, message_id=mts.unwrap_or(""))
-      if react { host_connects::telegram_react_release(connect_id, channel, thread_ts) }
-      return
-    }
+  if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
+    builtin_tg_working(run, inbox, stop, channel, thread_ts, status, message_id=mts.unwrap_or(""))
+    if react { host_connects::telegram_react_release(connect_id, channel, thread_ts) }
+    return
   }
   match telegram_config_of(data, connect_id) {
     Some(cfg) => {
@@ -127,10 +119,8 @@ fn telegram_peer_card_ended(w : World, stop0 : host_runtime::CancelToken, data :
   if why == "message" && by_ts.starts_with("cb-") { return Ok(()) }
   let words = host_upkeep::config_lang(w, data)
   let name = if why == "message" && by != "" { host_connects::telegram_known_person(data, connect_id, by).unwrap_or("") } else { "" }
-  if host_connects::telegram_plugin_enabled() {
-    if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      return builtin_tg_card_ended(run, inbox, stop, channel, thread_ts, ts, card, slack_ended_words(sfield(card, "type"), why, name, words), name, orig_text=text, data=data, words=Some(words))
-    }
+  if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
+    return builtin_tg_card_ended(run, inbox, stop, channel, thread_ts, ts, card, slack_ended_words(sfield(card, "type"), why, name, words), name, orig_text=text, data=data, words=Some(words))
   }
   let cfg = match telegram_config_of(data, connect_id) {
     Some(c) => c

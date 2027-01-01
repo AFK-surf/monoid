@@ -514,7 +514,7 @@ test "B3 review P1-1, P1-2, P2-9: NameBook cold-start offline hit, all platforms
   group_learn_channel(data, "gp1", "sp1", "Beta", now + 10L)
   debug_assert(namebook_known_channel(data, "group", "gp1", "sp1") == Some(Some("Beta")), "P1-2: group space rename updated")
 
-  weixin_learn_person(data, "wx1", "wx_u1", now)
+  namebook_note_person(data, "weixin", "wx1", "wx_u1", "wx_u1", "", "", now)
   debug_assert(namebook_known_person(data, "weixin", "wx1", "wx_u1") == Some("wx_u1"), "P1-2: weixin-names.json written")
 
   feishu_learn_channel(w, stop, fresh_people, base, "", "fs_cold", "oc_grp", data=data, known_name=Some(Some("Dev Group")))

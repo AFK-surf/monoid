@@ -127,7 +127,7 @@ try {
     id: "wx-interop",
     kind: "weixin",
     workspace: "ws-interop",
-    weixin: { token: "tok", botId: "bot@im.bot", userId: "owner@im.wechat", registration: "reg-1" },
+    weixin: { token: "tok-interop", botId: "bot@im.bot", userId: "owner@im.wechat", registration: "reg-1" },
   };
   // The binding's key and the file as the Node station wrote them.
   const wxFile = join(wxData, "weixin-state.json");

@@ -12,18 +12,6 @@ fn tg_test_read(data : String) -> String {
   }
 }
 
-fn tg_test_updates(text : String) -> Array[base_codec::Json] {
-  match base_codec::json_parse(text) {
-    Ok(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
-}
-
-// A batch with no album in it: no update is of one, so the album closures are never asked.
-fn tg_test_process(data : String, key : String, updates : Array[base_codec::Json], mem : TgOffsetMem, handle : (base_codec::Json) -> Result[Unit, String]) -> Result[Int, String] {
-  telegram_process_updates(data, key, updates, mem, handle, fn(_u : base_codec::Json) -> Option[String] { None }, fn(_us : Array[base_codec::Json]) -> Result[Unit, String] { Err("no album") }, fn(_o : station_connects::TgAlbumOpen) -> Bool { false })
-}
-
 test "telegram state file is Node's bytes: compact, ordered, no newline" (w : World) {
   station_sys::set_world(w)
   let data = make_temp_dir("tg_state")
@@ -103,44 +91,6 @@ test "telegram state: a file that is there but cannot be read is never written o
   let none = make_temp_dir("tg_state_none")
   debug_assert(telegram_add_pairing(none, p, 1L), "no file: a pairing makes it")
   debug_assert(telegram_pairings(none, 1L).length() == 1, "and it is read back")
-}
-
-test "telegram updates: an offset is kept only after delivery, and a failed update comes again" (w : World) {
-  station_sys::set_world(w)
-  let data = make_temp_dir("tg_updates")
-  let key = "ws|1|bot"
-  let updates = tg_test_updates("[{\"update_id\":100},{\"update_id\":101},{\"update_id\":102}]")
-  let seen : Array[Int] = []
-  // the second update is not durably taken: the first is kept, the rest wait
-  let first = tg_test_process(data, key, updates, TgOffsetMem::new(), fn(u : base_codec::Json) -> Result[Unit, String] {
-    seen.push(seen.length())
-    if seen.length() == 2 { Err("not durably accepted") } else { Ok(()) }
-  })
-  debug_assert(first is Err(_), "a failed update stops the batch")
-  debug_assert(telegram_state_offset(data, key) == Some(101L), "only the delivered one is kept")
-  // replay (as after a restart): the same batch from the kept offset is delivered, the kept one is not given again
-  let again = tg_test_process(data, key, tg_test_updates("[{\"update_id\":101},{\"update_id\":102}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
-  debug_assert(again is Ok(2), "the rest is delivered")
-  debug_assert(telegram_state_offset(data, key) == Some(103L), "offset past the last")
-  let none = tg_test_process(data, key, [], TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] { Err("never") })
-  debug_assert(none is Ok(0), "an empty batch is nothing")
-}
-
-test "telegram poll steps: halt, wait as asked, back off quietly then say so" {
-  let mk = fn(status : Int, desc : String, retry : Option[Int64]) -> TgApiError {
-    TgApiError::{ method: "getUpdates", status: status, description: desc, retry_after: retry, migrate_to: None }
-  }
-  debug_assert(telegram_poll_step(mk(401, "Unauthorized", None), 1) is StepHalt(_), "401 halts")
-  debug_assert(telegram_poll_step(mk(409, "Conflict: terminated by other getUpdates request", None), 1) is StepHalt(_), "409 halts")
-  debug_assert(telegram_poll_step(mk(409, "Conflict: can't use getUpdates method while webhook is active", None), 1) is StepHalt(_), "409 with a webhook halts")
-  debug_assert(telegram_poll_step(mk(429, "Too Many Requests", Some(31L)), 1) is StepWait(_), "429 waits")
-  debug_assert(telegram_poll_step(mk(0, "network error", None), 2) is StepBackoff(false), "the first failures are quiet")
-  debug_assert(telegram_poll_step(mk(502, "Bad Gateway", None), 3) is StepBackoff(true), "the third says so")
-  match telegram_poll_step(mk(429, "Too Many Requests", Some(400L)), 1) {
-    StepWait(ms) => debug_assert(ms == 300000L, "a wait is capped at five minutes")
-    _ => debug_assert(false, "429 must wait")
-  }
-  debug_assert(telegram_next_wait(1000L) == 2000L && telegram_next_wait(40000L) == 60000L && telegram_next_wait(60000L) == 60000L, "backoff 1s to 60s")
 }
 
 test "telegram errors never carry the token" {
@@ -246,28 +196,6 @@ test "telegram send: a keyboard Telegram refuses gives the numbered words, as ma
   debug_assert(same == "Pick" && kept.v2 == "Pick", "no numbered words: the text as it is")
 }
 
-test "telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable" (w : World) {
-  station_sys::set_world(w)
-  let data = make_temp_dir("tg_unreadable")
-  let key = "ws|1|bot"
-  debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "not json".to_bytes(), mode=384), "an unreadable state file")
-  let mem = TgOffsetMem::new()
-  let got = tg_test_process(data, key, tg_test_updates("[{\"update_id\":100},{\"update_id\":101}]"), mem, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
-  debug_assert(got is Ok(2), "both were handled")
-  debug_assert(telegram_state_offset(data, key).is_none(), "the file says none")
-  debug_assert(mem.unwritten, "the failed write is told")
-  debug_assert(telegram_ask_offset(data, key, mem) == Some(102L), "the next ask is past the handled ones, never the same again")
-  debug_assert(tg_test_read(data) == "not json", "the file was never written over")
-  // a file that works again: the larger of the two is asked, and a kept write clears the word
-  let fresh = make_temp_dir("tg_readable")
-  let mem2 = TgOffsetMem::new()
-  mem2.at = Some(50L)
-  debug_assert(telegram_state_set_offset(fresh, key, 70L), "kept")
-  debug_assert(telegram_ask_offset(fresh, key, mem2) == Some(70L), "the file's offset is larger")
-  let _ = tg_test_process(fresh, key, tg_test_updates("[{\"update_id\":60}]"), mem2, fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) })
-  debug_assert(!mem2.unwritten, "a kept write is no word")
-}
-
 test "telegram send: a reply goes under a numeric message only, a button's cb- answer plainly in the thread" {
   let chunk = station_connects::TgChunk::{ md: "Thanks", v2: "Thanks" }
   let has_reply = fn(r : Option[String]) -> Bool {
@@ -356,93 +284,6 @@ test "telegram send: a stop given asks Telegram nothing and is said as stopped, 
   }
 }
 
-test "telegram status comes back to open once the state file can be written again" (w : World) {
-  station_sys::set_world(w)
-  let data = make_temp_dir("tg_status")
-  let key = "ws|1|bot"
-  let path = telegram_state_path(data)
-  debug_assert(station_sys::write_file_atomic(path, "not json".to_bytes(), mode=384), "an unreadable state file")
-  let mem = TgOffsetMem::new()
-  let ok = fn(_u : base_codec::Json) -> Result[Unit, String] { Ok(()) }
-  let first_was = mem.unwritten
-  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":100}]"), mem, ok)
-  debug_assert(telegram_batch_status(first_was, mem.unwritten) is Unwritable, "the first batch says the file cannot be kept")
-  let again_was = mem.unwritten
-  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":101}]"), mem, ok)
-  debug_assert(telegram_batch_status(again_was, mem.unwritten) is Same, "a batch as unwritable as the one before says nothing more")
-  // the file is mended: the next batch keeps its offset, and the connect is open again
-  debug_assert(station_sys::unlink(path), "the bad file removed")
-  let mended_was = mem.unwritten
-  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":102}]"), mem, ok)
-  debug_assert(telegram_batch_status(mended_was, mem.unwritten) is Writable, "the offset is kept again: open")
-  debug_assert(telegram_state_offset(data, key) == Some(103L), "the file has the offset")
-  let steady_was = mem.unwritten
-  let _ = tg_test_process(data, key, tg_test_updates("[{\"update_id\":103}]"), mem, ok)
-  debug_assert(telegram_batch_status(steady_was, mem.unwritten) is Same, "a batch kept as the one before says nothing more")
-}
-
-test "telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said" {
-  debug_assert(!telegram_not_kept(1, false) && !telegram_not_kept(2, false), "the first failures are what a busy station does")
-  debug_assert(telegram_not_kept(3, false), "the third is said")
-  debug_assert(telegram_not_kept(4, false) && telegram_not_kept(9, false), "a later one is said too, where the status no longer says it (a getUpdates failure put its words in its place)")
-  debug_assert(!telegram_not_kept(4, true), "but not again while it stands")
-  debug_assert(!telegram_not_kept(0, false), "and not before any failed")
-}
-
-test "telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept" (w : World) {
-  station_sys::set_world(w)
-  let data = make_temp_dir("tg_refused")
-  let key = "ws|1|bot"
-  let mem = TgOffsetMem::new()
-  let seen : Array[Int64] = []
-  // (which answers are Ok is the sessions actor's: a delivered or a refused-for-good chat acks, a transient refusal does not,
-  // telegram_inbound_test.pion in host_sessions; this holds what the offset does with each)
-  let take = fn(u : base_codec::Json) -> Result[Unit, String] {
-    seen.push(tg_update_id(u).unwrap_or(0L))
-    Ok(())
-  }
-  let got = tg_test_process(data, key, tg_test_updates("[{\"update_id\":10},{\"update_id\":11}]"), mem, take)
-  debug_assert(got is Ok(2) && seen == [10L, 11L], "both were taken")
-  debug_assert(telegram_state_offset(data, key) == Some(12L), "the offset is past the second")
-  let restarted = TgOffsetMem::new()
-  debug_assert(telegram_ask_offset(data, key, restarted) == Some(12L), "a restart asks after both")
-  // a transient failure keeps its offset and stops the batch: the next update is not taken
-  let data2 = make_temp_dir("tg_transient")
-  let mem2 = TgOffsetMem::new()
-  let seen2 : Array[Int64] = []
-  let flaky = fn(u : base_codec::Json) -> Result[Unit, String] {
-    seen2.push(tg_update_id(u).unwrap_or(0L))
-    Err("telegram inbound delivery not durably accepted")
-  }
-  let failed = tg_test_process(data2, key, tg_test_updates("[{\"update_id\":20},{\"update_id\":21}]"), mem2, flaky)
-  debug_assert(failed is Err(_) && seen2 == [20L], "the second is not taken")
-  debug_assert(telegram_state_offset(data2, key).is_none() && telegram_ask_offset(data2, key, mem2).is_none(), "its offset is kept: it comes again")
-}
-
-test "a refusal whose notice fails stops the batch at it; the next chat's update in the same batch waits and is taken after it" (w : World) {
-  station_sys::set_world(w)
-  let data = make_temp_dir("tg_notice_fails")
-  let key = "ws|1|bot"
-  let mem = TgOffsetMem::new()
-  let seen : Array[Int64] = []
-  // (update 31 is a refused chat's message whose notice could not be sent for now: its ack is false)
-  let failing = fn(u : base_codec::Json) -> Result[Unit, String] {
-    let id = tg_update_id(u).unwrap_or(0L)
-    seen.push(id)
-    if id == 31L { Err("telegram inbound delivery not durably accepted") } else { Ok(()) }
-  }
-  let batch = tg_test_updates("[{\"update_id\":30},{\"update_id\":31},{\"update_id\":32}]")
-  let first = tg_test_process(data, key, batch, mem, failing)
-  debug_assert(first is Err(_) && seen == [30L, 31L], "stopped at the refusal: the next chat's update is not handled")
-  debug_assert(telegram_state_offset(data, key) == Some(31L) && telegram_ask_offset(data, key, mem) == Some(31L), "the offset stays at the refusal's update")
-  // the notice goes this time (or can never go): the refusal is acked and the next chat's update follows in the same batch
-  let seen2 : Array[Int64] = []
-  let taking = fn(u : base_codec::Json) -> Result[Unit, String] { seen2.push(tg_update_id(u).unwrap_or(0L)); Ok(()) }
-  let again = tg_test_process(data, key, tg_test_updates("[{\"update_id\":31},{\"update_id\":32}]"), mem, taking)
-  debug_assert(again is Ok(2) && seen2 == [31L, 32L], "both are taken")
-  debug_assert(telegram_state_offset(data, key) == Some(33L), "the offset is past the next chat's update")
-}
-
 test "telegram send: a text card's last message is the one it is ended on, as a question's with its keyboard is" {
   debug_assert(tg_card_is_asked(true, "options"), "a question with its keyboard")
   debug_assert(tg_card_is_asked(false, "options"), "its buttons refused: its last numbered message")
@@ -501,18 +342,6 @@ test "telegram card end: a multi-select card ends as it was sent: its keyboard t
   debug_assert(!plain.body.contains("Pick several") && plain.body.contains("2. B — why\n\nNo longer waiting"), "a single-select card says no multi hint: " + plain.body)
 }
 
-test "after a rate limit, a batch that still fails says the station cannot keep messages again" {
-  // (three batches failed and it was said; then Telegram rate limited the poll, and its words took the status's place)
-  let said = TgTold::{ unwritable: false, not_kept: true }
-  let after = telegram_told_after_error(said, true)
-  debug_assert(!after.not_kept, "the words are no longer in the status")
-  debug_assert(telegram_not_kept(3, after.not_kept), "the next batch that fails says it again")
-  // a failure whose words are not said (a quiet backoff) leaves what stands, and what the state file said goes either way
-  let quiet = telegram_told_after_error(TgTold::{ unwritable: true, not_kept: true }, false)
-  debug_assert(quiet.not_kept && !quiet.unwritable, "a quiet failure changes nothing of what a batch said, the state file's words go")
-  debug_assert(!telegram_not_kept(3, quiet.not_kept), "and it is not said twice")
-}
-
 test "telegram deliver: only the actor's own false is a refusal: a stop, a closed queue or channel decide nothing" (w : World) {
   station_sys::set_world(w)
   let ev = ConnectInboundEvent::{
@@ -540,103 +369,6 @@ test "telegram deliver: only the actor's own false is a refusal: a stop, a close
   debug_assert(inbound_wait(inbound, ev, stop, wait_ms=TG_TAKEN_MS) is Unsettled, "stopped before any word: unsettled, at once")
   inbound.close()
   debug_assert(inbound_wait(inbound, ev, host_runtime::CancelToken::new(), wait_ms=TG_TAKEN_MS) is Unsettled, "queue closed: unsettled")
-  // an unsettled or refused update is an Err for its batch: the offset stays
-  let inbound2 : Channel[ConnectInboundEvent] = Channel::new(8)
-  let data = make_temp_dir("tg_not_taken")
-  let key = "ws|1|bot"
-  let stop2 = host_runtime::CancelToken::new()
-  host_runtime::cancel(stop2)
-  let got = tg_test_process(data, key, tg_test_updates("[{\"update_id\":5}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] {
-    if inbound_taken(inbound2, ev, stop2, wait_ms=TG_TAKEN_MS) { Ok(()) } else { Err("telegram inbound delivery not durably accepted") }
-  })
-  debug_assert(got is Err(_) && telegram_state_offset(data, key).is_none(), "not taken: the offset is not moved")
-}
-
-fn tgp_event() -> ConnectInboundEvent {
-  ConnectInboundEvent::{
-    kind: "telegram-pair", connect_id: "c1", workspace: "w1", surface: "telegram:1", channel: "1", thread_ts: "1", message_ts: "pair:7",
-    author: "7", text: "code", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
-    ext_shared: false,
-    open_thread_id: "",
-    message_position: "",
-    card_choices: [],
-  }
-}
-
-// What the first read of a pairing update leaves behind when the actor's word is late: the event sent once, its `ack`
-// kept under the update.
-fn tgp_first_unsettled(run : TgRun, inbound : Channel[ConnectInboundEvent]) -> Channel[InboundAck] {
-  let got = tg_pair_begin(run, inbound, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 150L)
-  debug_assert(got is Unsettled, "no word in time: unsettled")
-  match run.pending {
-    Some(p) => {
-      debug_assert(p.update_id == 42L && p.user == "7", "the pairing is kept under its update")
-      p.ack
-    }
-    None => {
-      debug_assert(false, "an unsettled pairing is kept")
-      Channel::new(INBOUND_ACK_ROOM)
-    }
-  }
-}
-
-test "telegram pairing late word, read again after the user is bound: the first ack decides, nothing is sent again" {
-  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
-  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
-  let ack = tgp_first_unsettled(run, inbound)
-  debug_assert(inbound.recv_timeout(1L) is Ok(Some(_)), "the first read sent the event once")
-  // the actor took it after the wait gave up
-  let _ = ack.send(InboundAck::Taken)
-  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
-    Some((p, got)) => debug_assert(got is Taken && p.user == "7", "the late true settles it as taken")
-    None => debug_assert(false, "the same update is answered from the kept ack")
-  }
-  debug_assert(run.pending.is_none(), "settled: no longer pending")
-  debug_assert(!(inbound.recv_timeout(1L) is Ok(Some(_))), "the read again sent nothing")
-  debug_assert(run.misses.length() == 0, "no miss")
-}
-
-test "telegram pairing read again before the actor answered: reused ack, the code is not sent twice, no wrong-code miss" {
-  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
-  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
-  let ack = tgp_first_unsettled(run, inbound)
-  let _ = inbound.recv_timeout(1L)
-  // read again while the actor still has not answered
-  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 150L) {
-    Some((_, got)) => debug_assert(got is Unsettled, "still no word")
-    None => debug_assert(false, "answered from the kept ack")
-  }
-  debug_assert(run.pending.is_some(), "unsettled: kept for the next read")
-  debug_assert(!(inbound.recv_timeout(1L) is Ok(Some(_))), "no second telegram-pair was queued")
-  // the actor spends the code for the first send
-  let _ = ack.send(InboundAck::Taken)
-  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
-    Some((_, got)) => debug_assert(got is Taken, "the first word decides: taken, never refused")
-    None => debug_assert(false, "answered from the kept ack")
-  }
-  debug_assert(run.pending.is_none() && run.misses.length() == 0, "cleared, no miss")
-}
-
-test "telegram pairing: the actor's false on the kept ack is a refusal, another update drops the pending one" {
-  let run = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
-  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
-  let ack = tgp_first_unsettled(run, inbound)
-  let _ = ack.send(InboundAck::Refused)
-  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
-    Some((p, got)) => {
-      debug_assert(got is Refused, "false: refused")
-      run.misses.push(p.user)
-    }
-    None => debug_assert(false, "answered from the kept ack")
-  }
-  debug_assert(run.pending.is_none() && run.miss_count("7") == 1, "cleared, one miss counted")
-  let _ = tgp_first_unsettled(run, inbound)
-  debug_assert(run.settle_pending(Some(43L), host_runtime::CancelToken::new(), 10L) is None && run.pending.is_none(), "an update that is not the pending one leaves it behind")
-  let closed : Channel[ConnectInboundEvent] = Channel::new(8)
-  closed.close()
-  let run2 = TgRun::{ misses: [], pending: None, album: None, hold_ms: 0L }
-  debug_assert(tg_pair_begin(run2, closed, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 100L) is Unsettled && run2.pending.is_none(), "a closed queue keeps nothing: the next read sends it")
 }
 
 test "telegram: a button press passed is taken once by its reader, and the marks are bounded" {
@@ -649,12 +381,6 @@ test "telegram: a button press passed is taken once by its reader, and the marks
   for i in 0..<TG_PASSED_PRESSES_MOST + 20 { telegram_mark_passed("many", "cb-" + i.to_string()) }
   debug_assert(!telegram_take_passed("many", "cb-0"), "the oldest let go")
   debug_assert(telegram_take_passed("many", "cb-" + (TG_PASSED_PRESSES_MOST + 19).to_string()), "the newest kept")
-}
-
-test "telegram: a press refused at delivery drops a mark a late actor wrote, so its replay is not skipped" {
-  telegram_mark_passed("late", "cb-7")
-  debug_assert(tg_callback_refused("late", "cb-7") == "telegram inbound delivery not durably accepted", "the same refusal")
-  debug_assert(!telegram_take_passed("late", "cb-7"), "the stale mark is gone")
 }
 
 test "telegram send: a supergroup to go to is a whole number, anything else is none" {
@@ -706,22 +432,6 @@ test "telegram replied: a full table lets go of the oldest alone, and a key writ
     None => panic("kept")
   }
   debug_assert(telegram_take_replied("full", "tg_1", "2") is Some(_) && telegram_take_replied("full", "tg_1", "new") is Some(_), "the rest kept")
-}
-
-test "telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words" {
-  let ents = [base_codec::json_obj([("type", base_codec::json_str("bold")), ("offset", base_codec::json_int64(5L)), ("length", base_codec::json_int64(4L))])]
-  let edit = station_connects::tg_answered_edit("Pick bold one", ents, "Alice answered: Yes")
-  let params = tg_edit_entities_params("-100", "30", edit.text, edit.entities)
-  debug_assert(
-    base_codec::json_stringify(params) == "{\"chat_id\":-100,\"message_id\":30,\"text\":\"Pick bold one\\n\\nAlice answered: Yes\",\"entities\":[{\"type\":\"bold\",\"offset\":5,\"length\":4},{\"type\":\"italic\",\"offset\":15,\"length\":19}]}",
-    "no parse_mode, the words' entities and the answer's italics: " + base_codec::json_stringify(params),
-  )
-  debug_assert(station_connects::tg_answered_retry(400, "Bad Request: can't parse entities"), "a refusal is tried as plain words")
-  debug_assert(!station_connects::tg_answered_retry(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"), "not modified: nothing to try")
-  debug_assert(station_connects::tg_not_modified(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"), "a toggle Telegram says changed nothing counts as made")
-  debug_assert(!station_connects::tg_not_modified(400, "Bad Request: chat not found") && !station_connects::tg_not_modified(429, "message is not modified"), "any other refusal does not")
-  debug_assert(!station_connects::tg_answered_retry(0, "stopped"), "a stop or the network: not tried again")
-  debug_assert(!station_connects::tg_answered_retry(500, "Internal Server Error"), "only a refusal is")
 }
 
 test "telegram: a 429's wait is its JSON's retry_after, else its Retry-After header's seconds (a 429 only)" {

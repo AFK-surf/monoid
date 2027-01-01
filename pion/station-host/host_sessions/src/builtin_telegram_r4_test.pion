@@ -67,7 +67,7 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
   let err_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
   let err_stop = host_runtime::CancelToken::new()
   let err_cfg = tgdiff_load_cfg(d_ws, cid="tg-ws")
-  run_builtin_telegram_driver(
+  let _ = run_builtin_telegram_driver_once(
     w,
     d_ws,
     err_cfg,
@@ -176,7 +176,6 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
     telegram_run_ended_by(mk_call("PUT", "/connects/tg-tok", "{\"enabled\":false}")) == ("tg-tok", false),
     "PUT disable flags is_token=false",
   )
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let d_tk = tgdiff_mkdata("tok-rc", ["9001"], cid="tg-tok-rc")
   r4_tg_ck(station_sys::mkdir_p(d_tk + "/mesh"), "mkdir tok-rc mesh")
   r4_tg_ck(
@@ -242,7 +241,6 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
   })
   tcp_close(w, tk_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 // P2-12: verify a 10-item 42.5KB batch (10 x max 4096-byte Telegram text) completes cleanly inside 100M fuel,

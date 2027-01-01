@@ -602,7 +602,3 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
 test("WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)", { skip, timeout: 90_000 }, async () => {
   await runWeixinWorkerE2E({}, "builtin_plugin");
 });
-
-test("WeChat live worker E2E on compiled Pion host_main (native rollback STILLFAIL_WEIXIN_PLUGIN=0)", { skip, timeout: 90_000 }, async () => {
-  await runWeixinWorkerE2E({ STILLFAIL_WEIXIN_PLUGIN: "0" }, "native");
-});

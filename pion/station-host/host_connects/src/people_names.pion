@@ -475,10 +475,6 @@ pub fn group_learn_channel(data : String, connect : String, space_id : String, n
   namebook_note_channel(data, "group", connect, space_id, Some(name), now, overwrite=true)
 }
 
-pub fn weixin_learn_person(data : String, connect : String, user : String, now : Int64) -> Unit {
-  namebook_note_person(data, "weixin", connect, user, user, "", "", now)
-}
-
 pub struct PeopleNames {
   names : Mutex[Map[String, Map[String, String]]]
   channels : Mutex[Map[String, Map[String, Option[String]]]]

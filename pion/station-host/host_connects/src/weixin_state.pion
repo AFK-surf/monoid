@@ -16,7 +16,6 @@ import "base_codec"
 import "station_sys"
 
 let WEIXIN_MAX_SEEN_IDS : Int = 1000
-let WEIXIN_MAX_CONTEXT_TOKENS : Int = 500
 let WX_STATE_LOCK : Mutex[Int] = Mutex::new(0)
 
 pub struct WeixinBindingState {
@@ -236,46 +235,12 @@ fn wx_cleanup_locked(data : String, cfg : LiveConnectConfig) -> Bool {
   wx_kept_write(data, next)
 }
 
-pub fn weixin_state_has_seen(st : WeixinBindingState, msg_id : String) -> Bool {
-  st.seen_ids.contains(msg_id)
-}
-
 /// The thread a message from `user_id` goes to: the one kept for it, else `fallback` (Node's `threadOf`).
 pub fn weixin_state_thread_of(st : WeixinBindingState, user_id : String, fallback : String) -> String {
   for pair in st.threads {
     if pair.0 == user_id { return pair.1 }
   }
   fallback
-}
-
-fn weixin_state_with_seen(st : WeixinBindingState, msg_id : String) -> WeixinBindingState {
-  if msg_id == "" || weixin_state_has_seen(st, msg_id) { return st }
-  let next_seen : Array[String] = []
-  let start = if st.seen_ids.length() >= WEIXIN_MAX_SEEN_IDS { st.seen_ids.length() - WEIXIN_MAX_SEEN_IDS + 1 } else { 0 }
-  let mut i = start
-  while i < st.seen_ids.length() {
-    next_seen.push(st.seen_ids[i])
-    i = i + 1
-  }
-  next_seen.push(msg_id)
-  WeixinBindingState::{ ..st, seen_ids: next_seen }
-}
-
-fn weixin_state_with_context(st : WeixinBindingState, user_id : String, token : String) -> WeixinBindingState {
-  if user_id == "" || token == "" { return st }
-  let next_ctx : Array[(String, String)] = []
-  for pair in st.context_tokens {
-    if pair.0 != user_id { next_ctx.push(pair) }
-  }
-  next_ctx.push((user_id, token))
-  let trimmed : Array[(String, String)] = []
-  let start = if next_ctx.length() > WEIXIN_MAX_CONTEXT_TOKENS { next_ctx.length() - WEIXIN_MAX_CONTEXT_TOKENS } else { 0 }
-  let mut i = start
-  while i < next_ctx.length() {
-    trimmed.push(next_ctx[i])
-    i = i + 1
-  }
-  WeixinBindingState::{ ..st, context_tokens: trimmed }
 }
 
 pub fn weixin_context_token_for(data : String, cfg : LiveConnectConfig, user_id : String) -> String {

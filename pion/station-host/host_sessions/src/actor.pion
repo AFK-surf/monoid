@@ -861,8 +861,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let plugin_kinds = if plugin_connects_started {
           active_plugin_handled_kinds(
             true,
-            host_connects::telegram_plugin_active(w),
-            host_connects::weixin_plugin_active_with_log(w),
+            true,
+            true,
             host_connects::slack_plugin_active(),
             feishu_plugin_on,
           )

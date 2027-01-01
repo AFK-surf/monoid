@@ -61,15 +61,15 @@ pub fn tg_api_override(v : String) -> Option[String] {
   Some(s.slice(0, end))
 }
 
+// How long a worker waits for the sessions actor's word that an update was kept: longer than a chat platform's socket
+// allows (Slack's 3 s), since an update not taken holds the offset and is read again, and a slow write or a hand-over to
+// another station must not read as refused. A stop is heard within 100 ms all the same (`inbound_taken`).
+pub let TG_TAKEN_MS : Int64 = 30000L
+
 let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
 // Process-wide latch keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path (`""` for embedded)
-// so `live_connects` and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
+// so `builtin_telegram` always shares one verified Wasm byte snapshot.
 let BUILTIN_TG_WASM_CACHE : Mutex[Map[String, Result[ImmBytes, String]]] = Mutex::new(Map::new())
-
-/// Whether built-in Telegram plugin mode is requested (default on; set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back to native).
-pub fn telegram_plugin_enabled() -> Bool {
-  station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") != Some("0")
-}
 
 /// Loads the built-in `connect_telegram.wasm` bytes and verifies non-empty content and exact SHA-256 match.
 /// Uses the embedded `builtin_telegram_wasm.pion` bytes by default; `STILLFAIL_TELEGRAM_PLUGIN_WASM` overrides
@@ -119,19 +119,6 @@ pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
   match res {
     Ok(ib) => Ok(ib.to_bytes())
     Err(e) => Err(e)
-  }
-}
-
-/// Whether built-in Telegram plugin mode is active: enabled unless `STILLFAIL_TELEGRAM_PLUGIN=0`, AND verified Wasm.
-/// Falls back to the native worker with a clear log if the module fails SHA-256 verification or an override path is invalid.
-pub fn telegram_plugin_active(w : World) -> Bool {
-  if !telegram_plugin_enabled() { return false }
-  match load_builtin_telegram_wasm() {
-    Ok(_) => true
-    Err(why) => {
-      io_eprintln(w, "telegram: built-in plugin mode disabled (" + why + "); falling back to native worker")
-      false
-    }
   }
 }
 
@@ -275,31 +262,6 @@ pub fn tg_call(
 /// `tg_call` at the API deadline. `cancel_fd`: a stop's (`host_runtime::subscribe`), -1 for none.
 pub fn tg_api(token : String, method : String, params : base_codec::Json, cancel_fd~ : Int = -1, report~ : Bool = true, stop~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json, TgApiError] {
   tg_call(token, method, params, station_connects::TG_API_DEADLINE_MS, cancel_fd, report=report, stop=stop)
-}
-
-/// `getUpdates` from `offset` on (all pending when none): at most 100, waiting up to TG_POLL_SECONDS for one.
-pub fn tg_get_updates(token : String, offset : Option[Int64], cancel_fd : Int) -> Result[Array[base_codec::Json], TgApiError] {
-  let url = station_connects::tg_method_url(telegram_api_base(), token, "getUpdates")
-  let resp = http_request_bytes_hdr(
-    "POST",
-    url,
-    [("Content-Type", "application/json")],
-    station_connects::tg_get_updates_body(offset).to_bytes(),
-    station_connects::TG_POLL_DEADLINE_MS,
-    16 * 1024 * 1024,
-    "retry-after",
-    cancel_fd=cancel_fd,
-  )
-  match resp {
-    Ok((status, bytes, wait)) => {
-      match tg_answer("getUpdates", token, status, bytes.to_string(), retry_after_header=wait) {
-        Ok(base_codec::Json::Arr(xs)) => Ok(xs)
-        Ok(_) => Ok([])
-        Err(e) => Err(e)
-      }
-    }
-    Err(e) => Err(tg_transport_error("getUpdates", token, e))
-  }
 }
 
 fn tg_hex(n : Int64) -> String {

@@ -8674,8 +8674,9 @@
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: markdown vectors",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: chunk vectors",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: card vectors",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram vectors: parse (all 81 cases)",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram vectors: pollActions, tokenRefusals, retryAfterHeaders",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: the send matrix",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: thread addresses",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: post plan and album media vectors"
@@ -8731,19 +8732,9 @@
             "groups, merges and waits for album items as the vectors say (shared with the Pion station)"
           ],
           "pion_refs": [
-            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: the limits",
-            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: which updates are of an album, and their key",
-            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: a batch cut into runs",
-            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: items merged into one message",
-            "pion/station-main/packages/station_connects/src/telegram_album_test.pion::telegram album parity: how long an album at the end of a batch is waited for",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a last album that is not full is held, handed over nothing, and no offset is kept past its first item",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album another update follows is taken whole and in order, then that update",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: the offset of an album is its last item's, kept once, and a taken album's neighbours keep theirs",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album of ten is taken at once and an eleventh item begins another, which is asked of hold",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: a failed taking stops the batch with the offset kept before the album",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an album not held is taken at once, to its last item",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: with a state file that cannot be written a held album does not move the offset in memory either",
-            "pion/station-host/host_connects/src/telegram_batch_test.pion::telegram batch: an update's album is read as the batch reaches it, after what came before it was handled"
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram: album hold-offset merges 3 photos and advances offset only after settle and ack",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram R2: limit fallback, pair stops batch, album fwd dedup & quote, integer chat_id, reaction, old-markup multi",
+            "pion/station-host/host_connects/tests/src/telegram_album_e2e.pion::test_telegram_album_e2e"
           ]
         },
         {
@@ -8758,9 +8749,9 @@
             "takes a stranger's message for nothing: no event, no answer, and its offset kept all the same"
           ],
           "pion_refs": [
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: an offset is kept only after delivery, and a failed update comes again",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram poll steps: halt, wait as asked, back off quietly then say so",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state keeps what it does not own and prunes what left"
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and structured events",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram: poll 409 halts with stopped_conflict, 429 waits retry_after",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state keeps what it does not own and forgets a connect that left"
           ]
         },
         {
@@ -8798,8 +8789,8 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram errors never carry the token",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a keyboard Telegram refuses gives the numbered words, as markup or as plain words by what stands",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: requests carry no more than the API asks, and a file path is safe",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: a file path is safe",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: the send matrix",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: only a caption answers under the post's message, in an album's fields or a photo's",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a caption's refusals are read as a text's, the plain retry once, the supergroup once",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: the first message of an album or a photo is the id a post gives",
@@ -8843,7 +8834,7 @@
         },
         {
           "assertion": "the connect's status as the station keeps its place in the bot's updates: a state file it cannot read is never written over and says so while offsets are held in memory, a write that fails is said until one is kept, and three failed batches in a row say the station cannot take the messages until one is taken",
-          "why": "Node's in-process surface and state file against a fake Bot API; the Pion worker decides the same by `telegram_batch_status` and `telegram_not_kept`",
+          "why": "Node's in-process surface and state file against a fake Bot API; the built-in Telegram plugin handles poll errors, rate limits, and unwritable state files",
           "node_tests": [
             "never writes over a state file it cannot read, keeps offsets in memory, refuses codes, and says so",
             "says the station cannot keep messages after three failed batches, and clears it once one is taken",
@@ -8857,11 +8848,10 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that could not be read is written again once it is mended",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a write leaves no code past its time in the file",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram updates: with a state file that cannot be read the offset is held in memory, asked for, and said as unwritable",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status comes back to open once the state file can be written again",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram status says the station cannot keep messages from the third failed batch in a row, on each until it is said",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and structured events",
+            "pion/station-host/host_sessions/src/builtin_telegram_parity_test.pion::builtin telegram parity: 429 retry loop continues on progress, enforces caps, and wakes on cancel",
             "pion/station-host/host_sessions/src/telegram_routes_test.pion::a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::after a rate limit, a batch that still fails says the station cannot keep messages again"
+            "pion/station-host/host_sessions/src/builtin_telegram_parity_test.pion::builtin telegram parity: restart backoff ladder, connected reset, fatal exit, cancel wake"
           ]
         },
         {
@@ -8877,7 +8867,7 @@
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::inbound_refused_for_good: what only this chat's account can put right, and not a store's error",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a deferred file that cannot be kept rolls its message back, so the update comes again and its file with it",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram: an update the handler answers Ok to moves the offset on past it, a failed one keeps it and stops the batch, and a restart asks after what was kept",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram: album hold-offset merges 3 photos and advances offset only after settle and ack",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice the pool cannot take is not acked and its thread's mark is undone, so the next delivery tells it",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice Telegram refuses for now is not acked and its mark is undone; sent on the next delivery, it is acked",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a refusal's notice Telegram can never take (403, a chat or topic gone) is acked, so a dead chat holds no other back",
@@ -8993,7 +8983,7 @@
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: a login card says what the station attached, in the words it is given (zh)",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram replied: what a reply quotes is kept once, by connect, channel and reply, and bounded",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram replied: a full table lets go of the oldest alone, and a key written again lets go of none",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer",
             "pion/station-host/host_sessions/src/telegram_inbound_test.pion::a Telegram reply brings the message it quotes: once, when the conversation has not got it, and the side table is taken once"
           ]
         },
@@ -9048,13 +9038,13 @@
             "sends a multi-select card whose keyboard is refused as numbered words with the multi hint, and ends it so"
           ],
           "pion_refs": [
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: multi-select keyboard and press vectors",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: multi-select keyboard vectors",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram vectors: parse (all 81 cases)",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: card vectors",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: keyboard fallback vectors",
-            "pion/station-host/host_connects/src/telegram_picks_test.pion::telegram picks: the state a press last set is kept by connect and card, dropped once the card is claimed, and bounded",
+            "pion/plugin_sdk/examples/connect_telegram/src/lib_test.pion::connect_telegram: host pairing mode, strict empty allowlist, multi-select toggle+submit, first-start bad update",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram card end: a multi-select card ends as it was sent: its keyboard taken off, or numbered words with the multi hint",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram answered card: the edit keeps the entities and sets no parse mode, a refusal but 'not modified' is tried once as plain words"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state: a file that is there but cannot be read is never written over, by any writer"
           ]
         }
       ]
@@ -9114,11 +9104,11 @@
             "detects -14 session expiration from getupdates"
           ],
           "pion_refs": [
-            "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId",
-            "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_process_poll_batch defers media descriptors without blocking text or cursor",
+            "pion/station-host/host_sessions/src/builtin_weixin_diff_test.pion::builtin_weixin_bound_user_admission_and_empty_user_fail_closed",
+            "pion/station-host/host_sessions/src/builtin_weixin_diff_test.pion::builtin_weixin_defers_media_descriptors_without_blocking_text_or_cursor",
             "pion/station-host/host_connects/src/weixin_state_test.pion::weixin state reads Node's file and writes one scope back, keeping the rest as it came",
-            "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_process_poll_batch fault injection: failed delivery does not advance cursor, retry delivers once, replay dedupes",
-            "pion/station-host/host_connects/src/weixin_live_test.pion::parity(weixin): errcode=-14 session-expired pause, rebind stop, persistence error, and transient 5xx/timeout backoff matrix",
+            "pion/station-host/host_sessions/src/builtin_weixin_diff_test.pion::builtin_weixin_failed_delivery_holds_cursor_retry_once_and_replay_dedupes",
+            "pion/station-host/host_sessions/src/builtin_weixin_diff_test.pion::builtin_weixin_transient_poll_quiet_until_3rd_and_fatal_immediate",
             "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)"
           ]
         },
@@ -9148,7 +9138,7 @@
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/weixin_routes_test.pion::weixin_entry via kind_entry persists initial bind, pins origins, and protects identity fields on edit",
-            "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_process_poll_batch_checked aborts in-flight delivery when binding replaced",
+            "pion/station-host/host_sessions/src/builtin_weixin_diff_test.pion::builtin_weixin_in_flight_delivery_aborts_when_binding_replaced",
             "pion/station-host/host_connects/src/weixin_live_test.pion::weixin_recheck_live_binding detects config.json rebind or removal mid-flight",
             "pion/station-host/tests/e2e/weixin-worker.test.ts::WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)"
           ]

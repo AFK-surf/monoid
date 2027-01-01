@@ -3,9 +3,9 @@ import "host_connects"
 import "host_runtime"
 import "station_sys"
 
-// A Telegram album is one message, and no offset is kept past it until it is: the real Telegram worker (`run_telegram_worker`) runs over a loopback
-// stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`) that, like Telegram, keeps every update from the offset asked for
-// on (nothing is forgotten until an offset passes it). A batch of a message and a 3-item album: the message is taken, the
+// A Telegram album is one message, and no offset is kept past it until it is: the real built-in Telegram plugin
+// (`run_builtin_telegram_with_defaults`) runs over a loopback stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`)
+// that, like Telegram, keeps every update from the offset asked for on (nothing is forgotten until an offset passes it). A batch of a message and a 3-item album: the message is taken, the
 // album held, and the next `getUpdates` asks for the album's first item with the state file's offset the same; the album comes
 // again whole and is taken as one message of 3 files, and the offset goes past its last item. A second batch ends in an album
 // again, and a stop while it is held ends the worker at once with nothing of the album taken and no offset past its first item.
@@ -58,6 +58,11 @@ fn tgal_offset(body : Bytes) -> Int64 {
 // (until the connect stops); any other method is answered as done.
 fn tgal_serve(w : World, fd : Int, ctx : TgAlbumCtx) -> Unit {
   let (path, _, body) = slack_e2e_read_http_req(w, fd)
+  if path.contains("/getMe") {
+    tgal_reply(w, fd, "{\"ok\":true,\"result\":{\"id\":1,\"is_bot\":true,\"username\":\"b1_bot\",\"first_name\":\"B1\"}}")
+    tcp_close(w, fd)
+    return
+  }
   if !path.contains("/getUpdates") {
     tgal_reply(w, fd, "{\"ok\":true,\"result\":true}")
     tcp_close(w, fd)
@@ -188,7 +193,7 @@ fn test_telegram_album_e2e(w : World, base : String) -> Result[Unit, String] {
       let inbound = taken_by_actor(s, ctx.out, stop)
       spawn(s, fn() -> Unit {
         let cfgs = host_connects::read_connects_config(w, dir)
-        host_connects::run_telegram_worker(w, dir, cfgs[0], move wh, inbound, on_change, stop)
+        let _ = run_builtin_telegram_with_defaults(w, dir, cfgs[0], Some(move wh), Some(on_change), inbound, stop)
         let _ = ended.send(true)
       })
       result = tgal_cases(ctx, ended)

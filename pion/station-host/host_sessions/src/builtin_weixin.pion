@@ -1,16 +1,14 @@
-// Built-in Weixin (iLink) connect bridge (default on; `STILLFAIL_WEIXIN_PLUGIN=0` rolls back to native):
+// Built-in Weixin (iLink) connect bridge:
 // runs the embedded `connect_weixin.wasm` module (`builtin_weixin_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` while keeping native routing keys (`kind: "weixin"`, `connect_id: cfg.id`,
 // `surface: "weixin:" + cfg.id`, `thread_ts: <user>.<bindingId>`), sharing `<data>/weixin-state.json`
-// directly via `kv_hook` for zero-drop/zero-dup 0 <-> 1 hot switching, and keeping encrypted CDN media
+// directly via `kv_hook` for lossless state compatibility, and keeping encrypted CDN media
 // 100% outside Wasm linear memory via `media_hook`.
 //
 // State transition table (built-in Weixin plugin mode):
-// 1. Stopped -> Starting: default on (unless `STILLFAIL_WEIXIN_PLUGIN=0`/`false`) + verified embedded Wasm
-//    skips `run_weixin_worker` in `live_connects.pion`. Driver starts with `enforce_emit_rate_limit: false`,
+// 1. Stopped -> Starting: embedded verified Wasm runs under `ConnectDriver v2` with `enforce_emit_rate_limit: false`,
 //    `kv_hook` bound to `weixin_state.pion`, `media_hook` bound to `weixin_media.pion` / `station_connects::weixin_crypto`,
 //    and `secret` injecting `cfg.weixin_bot_token` as `Authorization: Bearer <token>`.
-//    Missing/mismatched Wasm falls back to the native worker.
 // 2. Normal text recv/send: bound user message -> `ConnectInboundEvent{kind:"weixin", is_mention:true}`;
 //    outbound `sendmessage` echoes `context_token` from KV, filters Markdown, splits at 3800 chars,
 //    validates HTTP 200 JSON object + `ret`/`errcode`.
@@ -30,7 +28,7 @@
 //    advancing cursor or confirming outbound delivery.
 // 10. Card formatting: `options` / `text` / `login` cards rendered as plain text matching `format_weixin_card`.
 // 11. Typing: `OP_CONNECT_TYPING` calls `/ilink/bot/getconfig` (`typing_ticket`) -> `/ilink/bot/sendtyping`.
-// 12. Native <-> plugin hot toggle (0 <-> 1): shares `<data>/weixin-state.json` (0600 compact JSON,
+// 12. Persistent state compatibility: shares `<data>/weixin-state.json` (0600 compact JSON,
 //     fail-closed on corrupt file), preserving `cursor`, `seenIds`, `contextTokens`, and `threads`.
 // 13. Same-token / config re-save reconnect: `request_builtin_weixin_reconnect(id)` forces stop+restart
 //     even when the config fingerprint is unchanged.
@@ -48,7 +46,6 @@
 // - Stop notification timeout: built-in mode sends `notifystop` with `timeout_ms=1000` (vs native 5000ms) so a
 //   slow or unreachable iLink endpoint does not exceed move-pause `STOP_BUDGET_MS` (2000ms).
 // - Start notice: `notifystart` waits 1500ms (native 8000ms) and is not retried.
-// - Toggle: only `0`, `false` and `FALSE` turn the plugin off; `off`, `no` and `False` leave it on.
 // - English-only status errors: the failed-to-start and unexpected-disconnect messages (`report_err`).
 
 import "base_codec"
@@ -99,7 +96,6 @@ pub fn builtin_wx_run(connect_id : String) -> Option[BuiltinConnectRun] {
 
 /// Queues a forced stop+start for built-in Weixin `connect_id` even if its config fingerprint is unchanged.
 pub fn request_builtin_weixin_reconnect(connect_id : String) -> Unit {
-  if !host_connects::weixin_plugin_enabled() { return }
   BUILTIN_WX_REGISTRY.request_reconnect(connect_id, host_plugins::connects_changed)
 }
 
@@ -430,7 +426,6 @@ fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : Built
 }
 
 fn settle_builtin_weixin_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
-  if !host_connects::weixin_plugin_active() { let _ = drain_builtin_weixin_connects(); return }
   let wasm_imm = match load_builtin_weixin_wasm() { Ok(b) => b.to_imm(); Err(e) => { io_eprintln(w, "builtin weixin: " + e); return } }
   let to_spawn = BUILTIN_WX_REGISTRY.settle(
     PLUGIN_CONNECTS_STOP,

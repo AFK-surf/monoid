@@ -1,8 +1,7 @@
 // P2-3a-3 parity & state-transition verification tests for the embedded built-in Telegram bridge.
-// Plugin mode is default-on (`!= Some("0")`); `STILLFAIL_TELEGRAM_PLUGIN=0` rolls back to native.
 // Covers every row of the state transition table in `builtin_telegram.pion` using virtual clocks
 // and deterministic mock channels (zero long sleeps):
-// 1. Default-on (unset or `=1`) + embedded Wasm SHA-256 verification + `STILLFAIL_TELEGRAM_PLUGIN=0` rollback
+// 1. Embedded Wasm SHA-256 verification
 // 2. Startup failure stepped backoff recovery (`2s -> 5s -> 15s -> 30s -> 60s`) + immediate stop wake
 // 3. Real `run_builtin_telegram_driver_once` restart after uncancelled exit allocates fresh `ConnectInbox`
 //    (attempt 2 connects, receives inbound message, and outbound `builtin_tg_post` succeeds on new inbox)
@@ -25,15 +24,9 @@ fn tgp_ck(cond : Bool, msg : String) -> Unit {
   if !cond { panic("tg-parity: " + msg) }
 }
 
-test "builtin telegram parity: default on, embedded wasm, off only when 0" (w : World) {
+test "builtin telegram parity: embedded wasm sha256 verification" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
-  tgp_ck(host_connects::telegram_plugin_enabled(), "enabled by default when env unset")
-  tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm active by default when env unset")
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  tgp_ck(host_connects::telegram_plugin_enabled(), "enabled when STILLFAIL_TELEGRAM_PLUGIN=1")
-  tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm activates plugin mode without external file")
   match load_builtin_telegram_wasm() {
     Ok(b) => tgp_ck(
       b.length() > 8 && crypto::sha256_hex(b) == host_connects::BUILTIN_TG_WASM_SHA256,
@@ -41,10 +34,6 @@ test "builtin telegram parity: default on, embedded wasm, off only when 0" (w : 
     )
     Err(e) => panic("embedded wasm load failed: " + e)
   }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
-  tgp_ck(!host_connects::telegram_plugin_enabled(), "STILLFAIL_TELEGRAM_PLUGIN=0 disables plugin mode")
-  tgp_ck(!host_connects::telegram_plugin_active(w), "STILLFAIL_TELEGRAM_PLUGIN=0 deactivates plugin mode")
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: restart backoff ladder, connected reset, fatal exit, cancel wake" {
@@ -123,7 +112,6 @@ test "builtin telegram parity: restart backoff ladder, connected reset, fatal ex
 
 test "builtin telegram parity: real driver restart allocates fresh inbox for inbound and outbound" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let d = tgdiff_mkdata("real-restart", ["9001"], cid="tg-rst")
   let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
   let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
@@ -244,12 +232,10 @@ test "builtin telegram parity: real driver restart allocates fresh inbox for inb
   tgp_ck(attempt.load() == 2 && waits == [1000L], "real driver retried once with 1s backoff after uncancelled exit")
   tcp_close(w, lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: 409 conflict stops inbound while outbound sendMessage stays live" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let d = tgdiff_mkdata("conflict-409", ["9001"], cid="tg-409")
   let cfg = tgdiff_load_cfg(d, cid="tg-409")
   let lfd = tcp_listen(w, "127.0.0.1", 0)
@@ -338,7 +324,6 @@ test "builtin telegram parity: 409 conflict stops inbound while outbound sendMes
   })
   tcp_close(w, lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: reply quote, names/titles, handle clear, and passed callback" (w : World) {
@@ -434,7 +419,6 @@ test "builtin telegram parity: reply quote, names/titles, handle clear, and pass
 
 test "builtin telegram parity: ConnectsDoor::done queues reconnect on token PUT only" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let d = tgdiff_mkdata("door-rc", ["9001"], cid="tg-door")
   let db = match sql_db::Db::create(d + "/stillfail.db") { Ok(v) => v; Err(e) => panic("open db: " + e.message) }
   let owner = wt_test_owner(d)
@@ -486,7 +470,6 @@ test "builtin telegram parity: ConnectsDoor::done queues reconnect on token PUT 
     eng.close()
   })
   db.close()
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: delete drains driver before media delete; move-pause and spool preserve media" (w : World) {
@@ -535,7 +518,6 @@ test "builtin telegram parity: delete drains driver before media delete; move-pa
 
 test "builtin telegram parity: oversized file (>20MB) passes effect_policy with url=null and holds offset until ack" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let d = tgdiff_mkdata("oversize-file", ["9001"], cid="tg-big")
   let bot_key = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, "tg-big")
   let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
@@ -608,7 +590,6 @@ test "builtin telegram parity: oversized file (>20MB) passes effect_policy with 
   })
   tcp_close(w, lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: 429 retry loop continues on progress, enforces caps, and wakes on cancel" (w : World) {
@@ -725,7 +706,6 @@ test "builtin telegram parity: 429 retry loop continues on progress, enforces ca
 
 test "builtin telegram parity: queued reconnect clears halted mark set after request" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let d = tgdiff_mkdata("reconn-halt-race", ["9001"], cid="tg-hrace")
   tgp_ck(station_sys::mkdir_p(d + "/mesh"), "mkdir hrace mesh")
   tgp_ck(station_sys::write_file_atomic(d + "/mesh/cloud.json", ("{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"" + TGDIFF_WS + "\",\"workspace_name\":\"Team\",\"name\":\"s0\"}").to_bytes(), mode=384), "write hrace cloud.json")
@@ -774,5 +754,4 @@ test "builtin telegram parity: queued reconnect clears halted mark set after req
   })
   tcp_close(w, lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }

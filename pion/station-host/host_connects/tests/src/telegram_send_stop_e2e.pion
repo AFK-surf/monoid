@@ -255,7 +255,10 @@ fn test_telegram_send_stop_e2e(w : World) -> Result[Unit, String] {
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1) }
   let started = clock_monotonic_us()
   let posted = host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "tg_5", "tg_5", None, "hi", None, [])
-  let said = host_connects::telegram_say(w, stop, "1:x", "5", "hi")
+  let said = match host_connects::tg_api_stop(w, stop, "1:x", "sendMessage", base_codec::json_obj([("chat_id", base_codec::json_int64(5L)), ("text", base_codec::json_str("hi"))])) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.text())
+  }
   let took = (clock_monotonic_us() - started) / 1000L
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
   tcp_close(w, listener)

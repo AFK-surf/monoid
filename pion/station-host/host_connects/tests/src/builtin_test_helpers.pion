@@ -1,0 +1,63 @@
+// Test-only runners for the built-in Telegram and Weixin plugin drivers with default tools, inbox, and embedded Wasm.
+
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_sessions"
+import "host_upkeep"
+
+fn run_builtin_telegram_with_defaults(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  handle : Option[host_connects::ConnectsHandle],
+  on_change : Option[host_runtime::BoundedChan[Bool]],
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  let wasm = host_sessions::load_builtin_telegram_wasm()?
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let inbox = host_plugins::ConnectInbox::new()
+  let media_dir = host_sessions::plugin_media_dir_for(data, cfg.workspace, "monoid.connect.telegram", cfg.id)
+  let done_stop = host_runtime::CancelToken::new()
+  let watch = host_runtime::CancelToken::any(stop, done_stop)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:telegram-stop-watch", fn(_s : Scope) -> Unit {
+      let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+      while !host_runtime::cancelled(watch) {
+        let _ = never.recv_until(watch, 60_000L)
+      }
+      if host_runtime::cancelled(stop) { inbox.close() }
+    }) })
+    let _ = host_sessions::run_builtin_telegram_driver_once(w, data, cfg, tools, wasm, handle, on_change, inbound, inbox, stop, media_dir)
+    host_runtime::cancel(done_stop)
+  })
+  Ok(())
+}
+
+fn run_builtin_weixin_with_defaults(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, String] {
+  let wasm = host_sessions::load_builtin_weixin_wasm()?
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let inbox = host_plugins::ConnectInbox::new()
+  let media_dir = host_sessions::plugin_media_dir_for(data, cfg.workspace, "monoid.connect.weixin", cfg.id)
+  let done_stop = host_runtime::CancelToken::new()
+  let watch = host_runtime::CancelToken::any(stop, done_stop)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:weixin-stop-watch", fn(_s : Scope) -> Unit {
+      let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+      while !host_runtime::cancelled(watch) {
+        let _ = never.recv_until(watch, 60_000L)
+      }
+      if host_runtime::cancelled(stop) { inbox.close() }
+    }) })
+    host_sessions::run_builtin_weixin_driver(w, data, cfg, tools, wasm, None, None, inbound, inbox, stop, media_dir)
+    host_runtime::cancel(done_stop)
+  })
+  Ok(())
+}

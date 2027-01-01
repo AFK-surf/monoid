@@ -1,15 +1,13 @@
-// Differential & parity tests comparing native Telegram (`run_telegram_worker` + `connects_telegram_out`)
-// against the switchable built-in plugin mode (`STILLFAIL_TELEGRAM_PLUGIN=1`, running the real compiled
-// `connect_telegram.wasm` via `ConnectDriver v2`).
+// Parity tests for the built-in Telegram plugin bridge (`connect_telegram.wasm` via `ConnectDriver v2`).
 //
-// Covers all 7 required scenarios against the same mock Telegram Bot API:
+// Covers the core scenarios against a loopback mock Telegram Bot API:
 // 1. Private DM text, group @mention, non-mention ignored (`is_mention: false`), reply quote, inbound media download
 // 2. Inbound edit (`telegram-edit`), outbound MarkdownV2/plain fallback/chunking/upload, typing (`sendChatAction`)
 // 3. Single-select & multi-select button cards, button click callback (`cb-...`), card ended clearing keyboard
 // 4. Pairing code flow (`/start <CODE>`, bare `<CODE>`, 5-miss limit, post-pairing immediate allowlist refresh)
 // 5. 30 single-user burst (30/30) + 150 multi-user burst (150/150) zero drop (while 3rd-party keeps 20/120 cap)
 // 6. Local routing equivalence (`maybe_forward_connect_inbound` routes `Local`, never cross-station forwarded)
-// 7. Native -> Plugin -> Native round-trip switch reusing `config.json` + `telegram-state.json` (0 loss, 0 duplicate)
+// 7. State offset resume across driver restarts reusing `config.json` + `telegram-state.json` (0 loss, 0 duplicate)
 
 import "base_codec"
 import "crypto"
@@ -43,10 +41,6 @@ fn mk_test_tg_run(gen : Int64, connect_id : String, media_dir : String, inbox~ :
     inbox: Mutex::new(inbox),
     connected: AtomicInt::new(0),
   }
-}
-
-fn run_builtin_telegram_driver(w : World, data : String, cfg : host_connects::LiveConnectConfig, tools : host_plugins::PluginTools, wasm : Bytes, handle : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, media_dir : String, clock~ : Option[() -> Int64] = None, async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None, in_inbound_wait~ : Option[AtomicInt] = None) -> Unit {
-  let _ = run_builtin_telegram_driver_once(w, data, cfg, tools, wasm, handle, on_change, inbound, inbox, stop, media_dir, clock~, async_transport~, in_inbound_wait~)
 }
 
 fn tgdiff_read_http(w : World, fd : Int) -> (String, String, String) {
@@ -145,10 +139,10 @@ fn tgdiff_msg_update(uid : Int64, mid : Int64, chat_id : Int64, chat_type : Stri
   "{\"update_id\":" + uid.to_string() + ",\"message\":{\"message_id\":" + mid.to_string() + ",\"date\":1,\"from\":{\"id\":" + user_id.to_string() + ",\"is_bot\":false,\"first_name\":\"U" + user_id.to_string() + "\"},\"chat\":{\"id\":" + chat_id.to_string() + ",\"type\":\"" + chat_type + "\"},\"text\":" + proto::json_quote(text) + extra + "}}"
 }
 
-// Drives a single mode (plugin=false -> native, plugin=true -> STILLFAIL_TELEGRAM_PLUGIN=1) against `updates`
-// on a fresh loopback Bot API server, returning captured normalized inbound events and outbound calls.
+// Drives the built-in Telegram plugin against `updates` on a fresh loopback Bot API server,
+// returning captured normalized inbound events and outbound calls.
 fn tgdiff_run_inbound(
-  w : World, data : String, updates : Array[String], use_plugin : Bool, want_events : Int,
+  w : World, data : String, updates : Array[String], want_events : Int,
   cid~ : String = TGDIFF_CID, want_offset~ : Int64 = 0L, wait_kb_clear~ : Bool = false,
 ) -> (Array[(String, String, String, String, String, String, Bool, String, String)], Array[(String, String)]) {
   let lfd = tcp_listen(w, "127.0.0.1", 0)
@@ -156,7 +150,6 @@ fn tgdiff_run_inbound(
   let port = tcp_local_port(w, lfd)
   let url = "http://127.0.0.1:" + port.to_string()
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), url.as_cstr(), 1) }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), (if use_plugin { "1" } else { "0" }).as_cstr(), 1) }
 
   let stop = host_runtime::CancelToken::new()
   let api_calls : Mutex[Array[(String, String)]] = Mutex::new([])
@@ -204,35 +197,15 @@ fn tgdiff_run_inbound(
       }
     })
 
-    let connect_over : Channel[Bool] = Channel::new(1)
-    if use_plugin {
-      let wasm_imm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
-      let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
-      let inbox = host_plugins::ConnectInbox::new()
-      let media_dir = data + "/telegram-media/" + cid
-      spawn(s, fn() -> Unit {
-        let c = tgdiff_load_cfg(data, cid=cid)
-        run_builtin_telegram_driver(w, data, c, tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
-        let _ = done_worker.send(true)
-      })
-    } else {
-      let opened : Channel[host_connects::ConnectsHandle] = Channel::new(1)
-      spawn(s, fn() -> Unit {
-        let _ = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
-          let _ = opened.send(move h)
-          let _ = connect_over.recv()
-        })
-        opened.close()
-      })
-      if let Some(h) = opened.recv() {
-        let on_change = host_runtime::BoundedChan::new(8)
-        spawn(s, fn() -> Unit {
-          let c = tgdiff_load_cfg(data, cid=cid)
-          host_connects::run_telegram_worker(w, data, c, move h, inbound, on_change, stop)
-          let _ = done_worker.send(true)
-        })
-      }
-    }
+    let wasm_imm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+    let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+    let inbox = host_plugins::ConnectInbox::new()
+    let media_dir = data + "/telegram-media/" + cid
+    spawn(s, fn() -> Unit {
+      let c = tgdiff_load_cfg(data, cid=cid)
+      let _ = run_builtin_telegram_driver_once(w, data, c, tools, wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+      let _ = done_worker.send(true)
+    })
 
     let deadline = clock_monotonic_us() / 1000L + 15000L
     while got.length() < want_events && clock_monotonic_us() / 1000L < deadline {
@@ -260,21 +233,19 @@ fn tgdiff_run_inbound(
     }
     host_runtime::cancel(stop)
     let _ = done_worker.recv_timeout(3000L)
-    connect_over.close()
     // Wake blocking tcp_accept on loopback listener.
     let wfd = tcp_connect(w, "127.0.0.1", port)
     if wfd >= 0 { tcp_close(w, wfd) }
   })
   tcp_close(w, lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   (got, api_calls.with_lock(fn(xs) { xs.to_imm().to_array() }))
 }
 
-test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World) {
+test "builtin telegram parity: 7 scenarios" (w : World) {
   station_sys::set_world(w)
 
-  // Scenarios 1, 2 (inbound edit), 3 (callbacks), and 6 (Local routing): same updates -> identical normalized events.
+  // Scenarios 1, 2 (inbound edit), 3 (callbacks), and 6 (Local routing): normalized inbound events + keyboard clear.
   let core_updates = [
     tgdiff_msg_update(101L, 10L, 9001L, "private", 9001L, "hello dm"),
     tgdiff_msg_update(102L, 11L, -1001L, "supergroup", 9001L, "@diff_test_bot hi group", extra=",\"entities\":[{\"type\":\"mention\",\"offset\":0,\"length\":14}]"),
@@ -283,18 +254,19 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     "{\"update_id\":105,\"edited_message\":{\"message_id\":10,\"date\":1,\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"U9001\"},\"chat\":{\"id\":9001,\"type\":\"private\"},\"text\":\"edited dm\"}}",
     "{\"update_id\":106,\"callback_query\":{\"id\":\"c1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"U9001\"},\"data\":\"sf:0\",\"message\":{\"message_id\":55,\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}],[{\"text\":\"No\",\"callback_data\":\"sf:1\"}]]}}}}",
   ]
-  let d_nat = tgdiff_mkdata("core-nat", ["9001"], cid="tg-diff-nat")
   let d_plg = tgdiff_mkdata("core-plg", ["9001"], cid="tg-diff-plg")
-  let (ev_nat, _) = tgdiff_run_inbound(w, d_nat, core_updates, false, core_updates.length(), cid="tg-diff-nat", want_offset=107L)
-  let (ev_plg, calls_plg) = tgdiff_run_inbound(w, d_plg, core_updates, true, core_updates.length(), cid="tg-diff-plg", want_offset=107L, wait_kb_clear=true)
-  tgdiff_ck(ev_nat.length() == core_updates.length(), "native core count: " + ev_nat.length().to_string())
+  let (ev_plg, calls_plg) = tgdiff_run_inbound(w, d_plg, core_updates, core_updates.length(), cid="tg-diff-plg", want_offset=107L, wait_kb_clear=true)
   tgdiff_ck(ev_plg.length() == core_updates.length(), "plugin core count: " + ev_plg.length().to_string())
   for i in 0..<core_updates.length() {
-    let n = ev_nat[i]
     let p = ev_plg[i]
-    tgdiff_ck(n.1 == "tg-diff-nat" && n.2 == "telegram:tg-diff-nat" && p.1 == "tg-diff-plg" && p.2 == "telegram:tg-diff-plg", "core connect_id/surface[" + i.to_string() + "]")
-    tgdiff_ck(n.0 == p.0 && n.3 == p.3 && n.4 == p.4 && n.5 == p.5 && n.6 == p.6 && n.7 == p.7 && n.8 == p.8, "core event[" + i.to_string() + "] mismatch")
+    tgdiff_ck(p.1 == "tg-diff-plg" && p.2 == "telegram:tg-diff-plg", "core connect_id/surface[" + i.to_string() + "]")
   }
+  tgdiff_ck(ev_plg[0].0 == "telegram" && ev_plg[0].3 == "tg_9001" && ev_plg[0].6 && ev_plg[0].7 == "hello dm", "private DM normalized")
+  tgdiff_ck(ev_plg[1].0 == "telegram" && ev_plg[1].3 == "tg_-1001" && ev_plg[1].6 && ev_plg[1].7 == "hi group", "group @mention normalized")
+  tgdiff_ck(ev_plg[2].0 == "telegram" && ev_plg[2].3 == "tg_-1001" && !ev_plg[2].6 && ev_plg[2].7 == "chatter ignored", "non-mention is_mention=false")
+  tgdiff_ck(ev_plg[3].0 == "telegram" && ev_plg[3].8 == "10", "reply_to_message quoted id")
+  tgdiff_ck(ev_plg[4].0 == "telegram-edit" && ev_plg[4].7 == "edited dm", "edited_message normalized")
+  tgdiff_ck(ev_plg[5].0 == "telegram" && ev_plg[5].7 == "Yes", "callback_query normalized")
   let mut saw_kb_clear = false
   for c in calls_plg {
     if c.0.ends_with("/editMessageReplyMarkup") && c.1.contains("\"inline_keyboard\":[]") { saw_kb_clear = true }
@@ -320,7 +292,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let burst30 : Array[String] = []
   for i in 0..<30 { burst30.push(tgdiff_msg_update(1000L + i.to_int64(), 100L + i.to_int64(), 9001L, "private", 9001L, "b30-" + i.to_string())) }
   let d_b30 = tgdiff_mkdata("burst30", ["9001"])
-  let (ev_b30, _) = tgdiff_run_inbound(w, d_b30, burst30, true, 30)
+  let (ev_b30, _) = tgdiff_run_inbound(w, d_b30, burst30, 30)
   tgdiff_ck(ev_b30.length() == 30, "30 single-user burst got " + ev_b30.length().to_string())
   tgdiff_ck(ev_b30[0].7 == "b30-0" && ev_b30[15].7 == "b30-15" && ev_b30[29].7 == "b30-29", "burst30 content spot-check")
 
@@ -332,29 +304,23 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     burst150.push(tgdiff_msg_update(2000L + i.to_int64(), 500L + i.to_int64(), uid, "private", uid, "b150-" + i.to_string()))
   }
   let d_b150 = tgdiff_mkdata("burst150", burst_users)
-  let (ev_b150, _) = tgdiff_run_inbound(w, d_b150, burst150, true, 150)
+  let (ev_b150, _) = tgdiff_run_inbound(w, d_b150, burst150, 150)
   tgdiff_ck(ev_b150.length() == 150, "150 multi-user burst got " + ev_b150.length().to_string())
   let seen_u150 : Map[String, Bool] = Map::new()
   for ev in ev_b150 { seen_u150.set(ev.5, true) }
   tgdiff_ck(ev_b150[0].7 == "b150-0" && ev_b150[75].7 == "b150-75" && ev_b150[149].7 == "b150-149" && seen_u150.keys().length() == 15, "burst150 content + 15-user spot-check")
 
-  // Scenario 7: Native -> Plugin -> Native round-trip switch reusing same config.json & telegram-state.json!
+  // Scenario 7: Plugin restart resumes cleanly from `telegram-state.json` (0 loss, 0 duplicate)!
   let d_sw = tgdiff_mkdata("switch", ["9001"])
   let key_sw = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, TGDIFF_CID)
-  let (sw1, _) = tgdiff_run_inbound(w, d_sw, [tgdiff_msg_update(501L, 51L, 9001L, "private", 9001L, "step1-native")], false, 1, want_offset=502L)
-  tgdiff_ck(sw1.length() == 1 && host_connects::telegram_state_offset(d_sw, key_sw) == Some(502L), "switch step1 native offset=502")
+  let (sw1, _) = tgdiff_run_inbound(w, d_sw, [tgdiff_msg_update(501L, 51L, 9001L, "private", 9001L, "step1-plugin")], 1, want_offset=502L)
+  tgdiff_ck(sw1.length() == 1 && host_connects::telegram_state_offset(d_sw, key_sw) == Some(502L), "restart step1 offset=502")
   let (sw2, _) = tgdiff_run_inbound(w, d_sw, [
-    tgdiff_msg_update(501L, 51L, 9001L, "private", 9001L, "step1-native"),
+    tgdiff_msg_update(501L, 51L, 9001L, "private", 9001L, "step1-plugin"),
     tgdiff_msg_update(502L, 52L, 9001L, "private", 9001L, "step2-plugin"),
-  ], true, 1, want_offset=503L)
-  tgdiff_ck(sw2.length() == 1 && sw2[0].7 == "step2-plugin" && host_connects::telegram_state_offset(d_sw, key_sw) == Some(503L), "switch step2 plugin resumed at 502 -> 503")
-  let (sw3, _) = tgdiff_run_inbound(w, d_sw, [
-    tgdiff_msg_update(501L, 51L, 9001L, "private", 9001L, "step1-native"),
-    tgdiff_msg_update(502L, 52L, 9001L, "private", 9001L, "step2-plugin"),
-    tgdiff_msg_update(503L, 53L, 9001L, "private", 9001L, "step3-native"),
-  ], false, 1, want_offset=504L)
-  tgdiff_ck(sw3.length() == 1 && sw3[0].7 == "step3-native" && host_connects::telegram_state_offset(d_sw, key_sw) == Some(504L), "switch step3 native resumed at 503 -> 504")
-  tgdiff_ck(sw1[0].2 == sw2[0].2 && sw2[0].2 == sw3[0].2 && sw1[0].3 == sw2[0].3 && sw2[0].3 == sw3[0].3 && sw1[0].4 == sw2[0].4 && sw2[0].4 == sw3[0].4, "switch preserved (surface, channel, thread_ts)")
+  ], 1, want_offset=503L)
+  tgdiff_ck(sw2.length() == 1 && sw2[0].7 == "step2-plugin" && host_connects::telegram_state_offset(d_sw, key_sw) == Some(503L), "restart step2 resumed at 502 -> 503")
+  tgdiff_ck(sw1[0].2 == sw2[0].2 && sw1[0].3 == sw2[0].3 && sw1[0].4 == sw2[0].4, "restart preserved (surface, channel, thread_ts)")
 
   // Scenarios 1 (media download), 2 (outbound MarkdownV2/plain fallback/chunk/upload/typing), 3 (card_ended), 4 (pairing 5-miss limit + live refresh).
   let d_out = tgdiff_mkdata("outbound", [])
@@ -362,7 +328,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   tgdiff_ck(out_lfd >= 0, "out listen")
   let out_port = tcp_local_port(w, out_lfd)
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + out_port.to_string()).as_cstr(), 1) }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let out_stop = host_runtime::CancelToken::new()
   let out_calls : Mutex[Array[(String, String)]] = Mutex::new([])
   let out_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
@@ -431,7 +396,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     })
     spawn(s, fn() -> Unit {
       let c = tgdiff_load_cfg(d_out)
-      run_builtin_telegram_driver(w, d_out, c, out_tools, out_wasm.to_bytes(), None, None, out_inbound, out_inbox, out_stop, out_media_dir)
+      let _ = run_builtin_telegram_driver_once(w, d_out, c, out_tools, out_wasm.to_bytes(), None, None, out_inbound, out_inbox, out_stop, out_media_dir)
       let _ = out_done.send(true)
     })
     // Wait for 5 refused pair attempts (7777; 6th attempt silently ignored!), 1 valid pair (8888), and immediate post-pairing message (8888)!
@@ -478,7 +443,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   })
   tcp_close(w, out_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   let mut saw_typing = false
   let mut saw_photo = false
   let mut saw_end_kb = false
@@ -496,16 +460,15 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   tgdiff_ck(saw_typing && saw_photo && saw_end_kb, "outbound verified sendChatAction + sendPhoto + card_ended clear keyboard")
   tgdiff_ck(saw_fb_md && saw_fb_plain, "outbound verified MarkdownV2 400 -> plain sendMessage retry (no parse_mode)")
 
-  // P1-5: missing/mismatched Wasm must NOT activate plugin mode (keeps native fallback).
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+  // P1-5: missing/mismatched Wasm override fails closed (load returns Err).
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr(), (d_out + "/missing.wasm").as_cstr(), 1) }
-  tgdiff_ck(!host_connects::telegram_plugin_active(w), "missing wasm falls back to native")
+  tgdiff_ck(host_connects::load_builtin_telegram_wasm().is_err(), "missing wasm fails closed")
   let bad_wasm_p = d_out + "/bad.wasm"
   tgdiff_ck(station_sys::write_file_atomic(bad_wasm_p, "NOT-VALID-WASM-BYTES".to_bytes(), mode=384), "write bad wasm")
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr(), bad_wasm_p.as_cstr(), 1) }
-  tgdiff_ck(!host_connects::telegram_plugin_active(w), "sha256-mismatched wasm falls back to native")
+  tgdiff_ck(host_connects::load_builtin_telegram_wasm().is_err(), "sha256-mismatched wasm fails closed")
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
-  tgdiff_ck(host_connects::telegram_plugin_active(w), "pinned wasm activates plugin mode")
+  tgdiff_ck(host_connects::load_builtin_telegram_wasm().is_ok(), "pinned embedded wasm loads")
 
   // P1-4: corrupt config.json or disabled connect fails closed without forwarding or moving offset.
   let d_bad = tgdiff_mkdata("badcfg", ["9001"], cid="tg-bad")
@@ -613,7 +576,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   tgdiff_ck(re_lfd >= 0, "reent listen")
   let re_port = tcp_local_port(w, re_lfd)
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + re_port.to_string()).as_cstr(), 1) }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let re_stop = host_runtime::CancelToken::new()
   let re_flags = BuiltinTgFlags::new(99L)
   let re_wait = re_flags.in_inbound_wait
@@ -673,7 +635,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("tg-reent") })
   tcp_close(w, re_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   tgdiff_ck(re_calls.load() == 1, "re-entrant refusal hit native fallback sendMessage")
 
   // R3 P1-2: re-save same token (connect_run_cancel + ReloadSync) rebuilds placeholder CancelToken so outbound works.
@@ -684,7 +645,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   tgdiff_ck(rs_lfd >= 0, "resave listen")
   let rs_port = tcp_local_port(w, rs_lfd)
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + rs_port.to_string()).as_cstr(), 1) }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let rs_stop = host_runtime::CancelToken::new()
   let rs_ctl = host_connects::ConnectsCtlQueue::new()
   let rs_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
@@ -729,14 +689,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   })
   tcp_close(w, rs_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
-
-  // R3 P2-1: request_builtin_telegram_reconnect ignores requests when STILLFAIL_TELEGRAM_PLUGIN is disabled.
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
-  BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.clear() })
-  request_builtin_telegram_reconnect("tg-off")
-  tgdiff_ck(BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.length() }) == 0, "reconnect ignored when plugin flag off")
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 
   // P1-2 & P1-3: settle_builtin_telegram_connects lifecycle (start, forced Reconnect, pause, move, disable->re-enable, drain).
   let d_lc = tgdiff_mkdata("lifecycle", ["9001"], cid="tg-lc")
@@ -747,7 +699,6 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let lc_port = tcp_local_port(w, lc_lfd)
   let lc_stop = host_runtime::CancelToken::new()
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + lc_port.to_string()).as_cstr(), 1) }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let lc_tools = host_plugins::PluginTools::new(d_lc, host_plugins::SyncBox::new())
   let lc_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
   scope(w, fn(s : Scope) -> Unit {
@@ -806,5 +757,4 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   })
   tcp_close(w, lc_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }

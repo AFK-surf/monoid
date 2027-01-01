@@ -149,46 +149,6 @@ pub fn json_str_or(j : base_codec::Json, key : String) -> String {
   station_common::json_str_field(j, key).unwrap_or("")
 }
 
-/// Strictly parses a non-negative JS safe integer (`0 <= n <= 2^53 - 1`),
-/// rejecting floats, negatives, NaN, and non-numbers.
-pub fn json_safe_count(j : base_codec::Json) -> Option[Int64] {
-  match j {
-    base_codec::Json::Num(n, repr) => {
-      if n != n {
-        return None
-      }
-      if n < 0.0 || n > 9007199254740991.0 {
-        return None
-      }
-      let i = n.to_int64()
-      if i.to_double() != n {
-        return None
-      }
-      let max_safe : Int64 = (1.to_int64() << 53.to_int64()) - 1.to_int64()
-      if repr != "" && !station_common::str_contains(repr, ".") && !station_common::str_contains(repr, "e") && !station_common::str_contains(repr, "E") {
-        match base_codec::parse_int64_str(repr) {
-          Some(v) => {
-            if v >= 0.to_int64() && v <= max_safe {
-              return Some(v)
-            }
-            return None
-          }
-          None => {}
-        }
-      }
-      Some(i)
-    }
-    _ => None
-  }
-}
-
-pub fn json_safe_count_field(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(v) => json_safe_count(v)
-    None => None
-  }
-}
-
 pub fn json_bool_or(j : base_codec::Json, key : String) -> Bool {
   station_common::json_bool_field(j, key).unwrap_or(false)
 }

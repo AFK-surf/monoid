@@ -497,14 +497,6 @@ pub fn tg_api_stop(w : World, stop : host_runtime::CancelToken, token : String, 
   res
 }
 
-/// A plain text to a chat (a pairing's answer): no markup, no keyboard. A stop ends it.
-pub fn telegram_say(w : World, stop : host_runtime::CancelToken, token : String, chat : String, text : String) -> Result[Unit, String] {
-  match tg_api_stop(w, stop, token, "sendMessage", base_codec::json_obj([("chat_id", tg_chat_json(chat)), ("text", base_codec::json_str(text))])) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e.text())
-  }
-}
-
 /// "typing" once, as the agent starts working; nothing more (best effort). A stop ends it.
 pub fn telegram_working(w : World, stop : host_runtime::CancelToken, token : String, channel : String, thread_ts : String, status : String) -> Unit {
   if status.trim() == "" { return }
@@ -519,13 +511,6 @@ pub fn telegram_working(w : World, stop : host_runtime::CancelToken, token : Str
     }
     None => ()
   }
-}
-
-/// A button pressed: told to Telegram (best effort), with `text` shown to the person when given. A stop ends it.
-pub fn telegram_answer_callback(w : World, stop : host_runtime::CancelToken, token : String, id : String, text : String) -> Unit {
-  let fields : Array[(String, base_codec::Json)] = [("callback_query_id", base_codec::json_str(id))]
-  if text != "" { fields.push(("text", base_codec::json_str(text))) }
-  let _ = tg_api_stop(w, stop, token, "answerCallbackQuery", base_codec::json_obj(fields))
 }
 
 /// A card's keyboard changed to `markup` (`{"inline_keyboard": rows}`). A stop ends it.
@@ -555,27 +540,6 @@ fn tg_edit_params(chat : String, message : String, text : String, v2 : Bool) -> 
   ]
   if v2 { fields.push(("parse_mode", base_codec::json_str("MarkdownV2"))) }
   base_codec::json_obj(fields)
-}
-
-/// The parameters of a card's edit that keeps its formatting as `entities`: never a parse mode, so nothing in the words is read as markup.
-pub fn tg_edit_entities_params(chat : String, message : String, text : String, entities : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_obj([
-    ("chat_id", tg_chat_json(chat)),
-    ("message_id", tg_id_json(message)),
-    ("text", base_codec::json_str(text)),
-    ("entities", base_codec::json_arr(entities)),
-  ])
-}
-
-/// A card's message once a button answered it (best effort): its words as they were, `entities` their formatting, and
-/// `line` the answer under them in italics. Telegram's refusal (a 400 but "not modified") is tried once more as plain words,
-/// as before the formatting was kept. A stop ends it.
-pub fn telegram_edit_answered(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String, text : String, entities : Array[base_codec::Json], line : String) -> Unit {
-  let edit = station_connects::tg_answered_edit(text, entities, line)
-  match tg_api_stop(w, stop, token, "editMessageText", tg_edit_entities_params(chat, message, edit.text, edit.entities)) {
-    Ok(_) => ()
-    Err(e) => if station_connects::tg_answered_retry(e.status, e.description) { telegram_edit_text_stop(w, stop, token, chat, message, text + "\n\n" + line, false) }
-  }
 }
 
 /// A card's words changed (best effort); `v2`: `text` is MarkdownV2. A stop ends it.

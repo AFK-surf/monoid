@@ -1,6 +1,42 @@
 import "base_codec"
 import "station_sys"
 
+let WEIXIN_MAX_CONTEXT_TOKENS : Int = 500
+
+fn weixin_state_has_seen(st : WeixinBindingState, msg_id : String) -> Bool {
+  st.seen_ids.contains(msg_id)
+}
+
+fn weixin_state_with_seen(st : WeixinBindingState, msg_id : String) -> WeixinBindingState {
+  if msg_id == "" || weixin_state_has_seen(st, msg_id) { return st }
+  let next_seen : Array[String] = []
+  let start = if st.seen_ids.length() >= WEIXIN_MAX_SEEN_IDS { st.seen_ids.length() - WEIXIN_MAX_SEEN_IDS + 1 } else { 0 }
+  let mut i = start
+  while i < st.seen_ids.length() {
+    next_seen.push(st.seen_ids[i])
+    i = i + 1
+  }
+  next_seen.push(msg_id)
+  WeixinBindingState::{ ..st, seen_ids: next_seen }
+}
+
+fn weixin_state_with_context(st : WeixinBindingState, user_id : String, token : String) -> WeixinBindingState {
+  if user_id == "" || token == "" { return st }
+  let next_ctx : Array[(String, String)] = []
+  for pair in st.context_tokens {
+    if pair.0 != user_id { next_ctx.push(pair) }
+  }
+  next_ctx.push((user_id, token))
+  let trimmed : Array[(String, String)] = []
+  let start = if next_ctx.length() > WEIXIN_MAX_CONTEXT_TOKENS { next_ctx.length() - WEIXIN_MAX_CONTEXT_TOKENS } else { 0 }
+  let mut i = start
+  while i < next_ctx.length() {
+    trimmed.push(next_ctx[i])
+    i = i + 1
+  }
+  WeixinBindingState::{ ..st, context_tokens: trimmed }
+}
+
 fn wx_state_raw(data : String) -> String {
   match station_sys::read_file_strict(weixin_state_path(data)) {
     Ok(b) => b.to_string()
@@ -49,16 +85,10 @@ test "weixin state reads Node's file and writes one scope back, keeping the rest
   debug_assert(weixin_state_thread_of(st, "owner@im.wechat", "fallback") == "thr-1", "threads read")
   debug_assert(weixin_state_thread_of(st, "nobody@im.wechat", "fallback") == "fallback", "no thread falls back")
 
-  let body = "{\"ret\":0,\"get_updates_buf\":\"cur-2\",\"msgs\":[{\"message_id\":301,\"from_user_id\":\"owner@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-new\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hi\"}}]}]}"
-  let threads : Array[String] = []
-  match weixin_process_poll_batch(data, cfg, st, body, fn(ev : ConnectInboundEvent) -> Bool {
-    threads.push(ev.thread_ts)
-    true
-  }) {
-    Ok((_, n, _)) => debug_assert(n == 1, "delivered")
-    Err(e) => debug_assert(false, e)
-  }
-  debug_assert(threads.length() == 1 && threads[0] == "thr-1", "kept thread taken over the default: " + threads.join(","))
+  let mut next = weixin_state_with_seen(st, "301")
+  next = weixin_state_with_context(next, "owner@im.wechat", "ctx-new")
+  next = WeixinBindingState::{ ..next, cursor: "cur-2" }
+  debug_assert(save_weixin_state(data, cfg, next), "save updated scope")
   let want = "{" + other + ",\"ws-1|bot@im.bot|bind-1\":{\"cursor\":\"cur-2\",\"note\":\"keep\",\"contextTokens\":{\"owner@im.wechat\":\"ctx-new\"},\"threads\":{\"owner@im.wechat\":\"thr-1\"},\"seenIds\":[\"a\",\"b\",\"301\"]}," + big + "}"
   debug_assert(wx_state_raw(data) == want, "written: " + wx_state_raw(data))
 }
@@ -102,9 +132,6 @@ test "weixin state never writes over a file it cannot read" (w : World) {
     debug_assert(!save_weixin_state(data, cfg, st), "save refused: " + bad)
     cleanup_weixin_state(data, cfg)
     debug_assert(wx_state_raw(data) == bad, "left as it was: " + bad)
-    let body = "{\"ret\":0,\"get_updates_buf\":\"cur-x\",\"msgs\":[]}"
-    debug_assert(weixin_process_poll_batch(data, cfg, st, body, fn(_ev : ConnectInboundEvent) -> Bool { true }) is Err(_), "cursor not kept: " + bad)
-    debug_assert(wx_state_raw(data) == bad, "poll left it: " + bad)
   }
   let none = make_temp_dir("wx_state_none")
   debug_assert(read_weixin_state(none, cfg) is Some(_), "no file is empty, not unreadable")

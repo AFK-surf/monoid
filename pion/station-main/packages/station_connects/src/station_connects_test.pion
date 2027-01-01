@@ -346,51 +346,6 @@ test "weixin: thread binding, origin pinning, markdown/card/cdn parity and bound
     "Sign in required\n\nSign in: https://example.com/auth\nCode: ABCD-1234",
     "login card formatted",
   )
-
-  // Bound-user admission + unified weixin-cdn:// base64url JSON format (Blocking #2 + Should-fix #5)
-  let inbound_json = match base_codec::json_parse(
-    "{\"message_id\":101,\"from_user_id\":\"u1@im.wechat\",\"message_type\":1,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hello\"},\"ref_msg\":{\"title\":\"prev\"}},{\"type\":2,\"image_item\":{\"aeskey\":\"00112233445566778899aabbccddeeff\",\"mid_size\":128,\"media\":{\"encrypt_query_param\":\"enc1\"}}}]}",
-  ) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-  }
-  debug_assert(parse_weixin_inbound(inbound_json, "bot@im.bot", "") is None, "empty bound user fails closed")
-  debug_assert(parse_weixin_inbound(inbound_json, "bot@im.bot", "other@im.wechat") is None, "non-bound sender rejected")
-  match parse_weixin_inbound(inbound_json, "bot@im.bot", "u1@im.wechat") {
-    Some(msg) => {
-      assert_eq_str(msg.channel, "u1@im.wechat", "channel")
-      assert_eq_str(msg.thread_ts, "u1@im.wechat", "thread_ts")
-      assert_eq_str(msg.text, "[Quote: prev]\nhello", "what it quotes stands before its words")
-      assert_eq_str(msg.quoted.unwrap_or(""), "prev", "quoted")
-      assert_eq_str(msg.files.length().to_string(), "1", "image attachment parsed")
-      let cdn_url = msg.files[0].url.unwrap_or("")
-      match decode_weixin_cdn_descriptor(cdn_url) {
-        Some(desc) => {
-          assert_eq_str(desc.encrypt_query_param, "enc1", "cdn descriptor eqp")
-          assert_eq_str(desc.aes_key_hex, "00112233445566778899aabbccddeeff", "cdn descriptor aesKeyHex")
-        }
-        None => panic("expected base64url json weixin-cdn:// descriptor: " + cdn_url)
-      }
-    }
-    None => panic("expected parsed weixin inbound message")
-  }
-  let bot_json = match base_codec::json_parse("{\"message_id\":102,\"from_user_id\":\"bot@im.bot\",\"message_type\":2,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"echo\"}}]}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-  }
-  debug_assert(parse_weixin_inbound(bot_json, "bot@im.bot", "u1@im.wechat") is None, "bot messages ignored")
-
-  // Recipient bot check & non-user message_type rejection
-  let wrong_bot_json = match base_codec::json_parse("{\"message_id\":103,\"from_user_id\":\"u1@im.wechat\",\"to_user_id\":\"other-bot@im.bot\",\"message_type\":1,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"wrong bot\"}}]}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-  }
-  debug_assert(parse_weixin_inbound(wrong_bot_json, "bot@im.bot", "u1@im.wechat") is None, "message addressed to another bot rejected")
-  let odd_type_json = match base_codec::json_parse("{\"message_id\":104,\"from_user_id\":\"u1@im.wechat\",\"to_user_id\":\"bot@im.bot\",\"message_type\":9,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"sys\"}}]}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-  }
-  debug_assert(parse_weixin_inbound(odd_type_json, "bot@im.bot", "u1@im.wechat") is None, "non-user message_type rejected")
 }
 
 test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {

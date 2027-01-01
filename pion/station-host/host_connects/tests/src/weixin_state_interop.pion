@@ -1,11 +1,21 @@
 // `--weixin-state <data> <connect json> <getupdates body>`, for node_interop.mjs: reads the binding's state from
-// <data>/weixin-state.json as the worker does, says it, takes the body in as one poll, and says the thread it went to.
+// <data>/weixin-state.json as the built-in Weixin plugin does, says it, drives the real built-in Weixin plugin
+// against a loopback stand-in returning `body`, and says the thread it delivered to.
 
 import "base_codec"
 import "host_connects"
+import "host_runtime"
+import "host_sessions"
+import "station_sys"
+
+fn wx_interop_reply(w : World, fd : Int, body : String) -> Unit {
+  let _ = tcp_write(w, fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+}
 
 fn run_weixin_state_interop(w : World, data : String, connect : String, body : String) -> Int {
-  let cfg = match base_codec::json_parse("{\"connects\":[" + connect + "]}") {
+  station_sys::set_world(w)
+  let cfg_json = "{\"connects\":[" + connect + "]}"
+  let cfg = match base_codec::json_parse(cfg_json) {
     Ok(j) => {
       let all = host_connects::connects_of_config(j)
       if all.length() != 1 { return fail(w, "weixin connect not read") }
@@ -13,6 +23,7 @@ fn run_weixin_state_interop(w : World, data : String, connect : String, body : S
     }
     Err(_) => return fail(w, "weixin connect not json")
   }
+  let _ = station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes(), mode=384)
   let st = match host_connects::read_weixin_state(data, cfg) {
     Some(s) => s
     None => return fail(w, "weixin-state.json unreadable")
@@ -22,14 +33,70 @@ fn run_weixin_state_interop(w : World, data : String, connect : String, body : S
   io_println(w, "CONTEXT=" + host_connects::weixin_context_token_for(data, cfg, cfg.weixin_user_id))
   io_println(w, "THREAD=" + host_connects::weixin_state_thread_of(st, cfg.weixin_user_id, ""))
   io_println(w, "SEEN=" + st.seen_ids.join(","))
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  if lfd < 0 { return fail(w, "tcp_listen failed") }
+  let port = tcp_local_port(w, lfd)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let _ = unsafe { setenv("STILLFAIL_WEIXIN_BASE_URL".as_cstr(), base.as_cstr(), 1) }
+
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+  let polls = AtomicInt::new(0)
+  let second_poll : Channel[Bool] = Channel::new(1)
+  let driver_done : Channel[Bool] = Channel::new(1)
+  let driver_err : Mutex[Array[String]] = Mutex::new([])
   let threads : Array[String] = []
-  match host_connects::weixin_process_poll_batch(data, cfg, st, body, fn(ev : host_connects::ConnectInboundEvent) -> Bool {
-    threads.push(ev.thread_ts)
-    true
-  }) {
-    Ok(_) => ()
-    Err(e) => return fail(w, e)
-  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let fd = tcp_accept(w, lfd)
+        if fd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, fd); break }
+        let (path, _, _) = slack_e2e_read_http_req(w, fd)
+        if path.contains("/ilink/bot/getupdates") {
+          let n = polls.fetch_add(1)
+          if n == 0 {
+            wx_interop_reply(w, fd, body)
+          } else {
+            let _ = second_poll.send(true)
+            wx_interop_reply(w, fd, "{\"ret\":0,\"get_updates_buf\":\"\",\"msgs\":[]}")
+          }
+        } else {
+          wx_interop_reply(w, fd, "{\"ret\":0}")
+        }
+        tcp_close(w, fd)
+      }
+    })
+    let cfg_snap = cfg.snapshot()
+    spawn(s, fn() -> Unit {
+      if let Err(e) = run_builtin_weixin_with_defaults(w, data, cfg_snap.local(), inbound, stop) {
+        driver_err.with_lock(fn(xs) { xs.push(e) })
+      }
+      let _ = driver_done.send(true)
+    })
+    let dl = clock_monotonic_us() / 1000L + 10000L
+    while clock_monotonic_us() / 1000L < dl {
+      match inbound.recv_timeout(50L) {
+        Ok(Some(ev)) => {
+          threads.push(ev.thread_ts)
+          match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+        }
+        _ => ()
+      }
+      if second_poll.recv_timeout(0L) is Ok(Some(true)) { break }
+      if driver_done.recv_timeout(0L) is Ok(Some(true)) { break }
+    }
+    host_runtime::cancel(stop)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+    let _ = driver_done.recv_timeout(3000L)
+  })
+  tcp_close(w, lfd)
+  let _ = unsafe { unsetenv("STILLFAIL_WEIXIN_BASE_URL".as_cstr()) }
+  let errs = driver_err.with_lock(fn(xs) { xs.copy() })
+  if errs.length() > 0 { return fail(w, errs[0]) }
+  if polls.load() < 2 { return fail(w, "builtin weixin plugin did not complete poll cycle") }
   io_println(w, "DELIVERED=" + threads.join(","))
   0
 }

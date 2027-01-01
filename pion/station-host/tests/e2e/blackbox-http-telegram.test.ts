@@ -184,7 +184,7 @@ const turnsOver = (data: string, n: number) =>
 
 const said = (c: Call) => String(c.json?.text ?? "").replaceAll("\\", "");
 
-async function runTelegramBlackbox(mode: "plugin-default" | "native-rollback"): Promise<void> {
+async function runTelegramBlackbox(): Promise<void> {
   const bot = new FakeBot();
   await bot.start();
   const a = stationDir({
@@ -193,12 +193,9 @@ async function runTelegramBlackbox(mode: "plugin-default" | "native-rollback"): 
   });
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "ws_home", workspace_name: "Home", station: a.id, name: "box-tg", joined: [], peers: [], removed_at: null, rig: null }));
-  const out = join(a.data, "..", `tg-out-${mode}`);
+  const out = join(a.data, "..", "tg-out");
   mkdirSync(out, { recursive: true });
   const env: Record<string, string> = { PATH: binOf("tgreply"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_TELEGRAM_API_URL: bot.origin };
-  if (mode === "native-rollback") {
-    env.STILLFAIL_TELEGRAM_PLUGIN = "0";
-  }
 
   let station = await launch(a.data, a.app, env);
   try {
@@ -414,9 +411,5 @@ async function runTelegramBlackbox(mode: "plugin-default" | "native-rollback"): 
 }
 
 test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
-  await runTelegramBlackbox("plugin-default");
-});
-
-test("blackbox HTTP: /telegram (STILLFAIL_TELEGRAM_PLUGIN=0 native rollback) verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
-  await runTelegramBlackbox("native-rollback");
+  await runTelegramBlackbox();
 });

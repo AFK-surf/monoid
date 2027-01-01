@@ -9,7 +9,7 @@ fn wmb_download(w : World, answer : String, most : Int64) -> Result[Bytes, Strin
   debug_assert(listener >= 0, "tcp_listen")
   let cdn = "http://127.0.0.1:" + tcp_local_port(w, listener).to_string()
   let _ = unsafe { setenv("STILLFAIL_WEIXIN_CDN_BASE_URL".as_cstr(), cdn.as_cstr(), 1) }
-  let url = station_connects::encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
+  let url = test_encode_weixin_cdn_descriptor(station_connects::WeixinCdnDescriptor::{
     full_url: cdn + "/c2c/file",
     encrypt_query_param: "",
     aes_key_base64: "",

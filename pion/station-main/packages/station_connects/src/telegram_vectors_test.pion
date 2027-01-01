@@ -220,21 +220,6 @@ test "telegram parity: post plan and album media vectors" {
   }
 }
 
-test "telegram parity: update parsing vectors" {
-  let p = tgv_get(tg_vectors_parse(), "bot")
-  let users : Array[String] = []
-  for u in tgv_arr(tgv_get(tg_vectors_parse(), "users")) {
-    match u {
-      base_codec::Json::Str(s) => users.push(s)
-      _ => ()
-    }
-  }
-  for c in tgv_arr(tgv_get(tg_vectors_parse(), "cases")) {
-    let got = tg_parsed_json(tg_parse_update(tgv_get(c, "update"), tgv_s(p, "id"), tgv_s(p, "username"), users))
-    assert_eq_str(base_codec::json_stringify(got), base_codec::json_stringify(tgv_get(c, "parsed")), "parse " + tgv_s(c, "name"))
-  }
-}
-
 test "telegram parity: card vectors" {
   for v in tgv_arr(tg_vectors_cards()) {
     let card = match tgv_get(v, "card") {
@@ -266,51 +251,11 @@ fn tgv_picks(j : base_codec::Json) -> TgPicks {
   TgPicks::{ toggle: toggle, mask: station_common::json_int_field(j, "mask").unwrap_or(0), options: options }
 }
 
-test "telegram parity: multi-select keyboard and press vectors" {
+test "telegram parity: multi-select keyboard vectors" {
   for v in tgv_arr(tgv_get(tg_vectors_picks(), "keyboards")) {
     let options = tgv_picks(v).options
     let got = tg_pick_keyboard(options, station_common::json_int_field(v, "mask").unwrap_or(0), tgv_s(v, "confirm"))
     assert_eq_str(base_codec::json_stringify(got), base_codec::json_stringify(tgv_get(v, "out")), "pick keyboard " + tgv_s(v, "name"))
-  }
-  for v in tgv_arr(tgv_get(tg_vectors_picks(), "steps")) {
-    let latest = station_common::json_int_field(v, "latest")
-    let want = tgv_get(v, "out")
-    let got = match tg_pick_step(tgv_picks(tgv_get(v, "picks")), latest) {
-      Keyboard(mask) => "keyboard " + mask.to_string()
-      Empty => "empty"
-      Answer(mask, text) => "answer " + mask.to_string() + " " + text
-    }
-    let expected = match tgv_s(want, "kind") {
-      "keyboard" => "keyboard " + station_common::json_int_field(want, "mask").unwrap_or(-1).to_string()
-      "empty" => "empty"
-      _ => "answer " + station_common::json_int_field(want, "mask").unwrap_or(-1).to_string() + " " + tgv_s(want, "text")
-    }
-    assert_eq_str(got, expected, "pick step " + tgv_s(v, "name"))
-  }
-}
-
-test "telegram parity: replied vectors (the message a reply quotes)" {
-  for v in tgv_arr(tg_vectors_replied()) {
-    let got = tg_replied_json(tg_replied_of(tgv_get(v, "message"), tgv_s(tgv_get(v, "bot"), "id")))
-    assert_eq_str(base_codec::json_stringify(got), base_codec::json_stringify(tgv_get(v, "out")), "replied " + tgv_s(v, "name"))
-  }
-}
-
-test "telegram parity: answered card edit vectors (UTF-16 offsets, the answer in italics)" {
-  for v in tgv_arr(tg_vectors_answerededits()) {
-    let got = tg_answered_edit_json(tg_answered_edit(tgv_s(v, "text"), tgv_arr(tgv_get(v, "entities")), tgv_s(v, "line")))
-    assert_eq_str(base_codec::json_stringify(got), base_codec::json_stringify(tgv_get(v, "out")), "answered edit " + tgv_s(v, "name"))
-  }
-}
-
-test "telegram: the forward's words are cut where {name} first is, whatever the name says" {
-  assert_eq_str(tg_forward_prefix("转发自 {name}", "{name} {name}"), "转发自 {name} {name}", "name kept as it is")
-  assert_eq_str(tg_forward_prefix("{name} says", "Bob"), "Bob says", "name first")
-  assert_eq_str(tg_forward_prefix("no place", "Bob"), "no place", "no place for the name")
-  let hidden = base_codec::json_parse("{\"type\":\"hidden_user\",\"sender_user_name\":\" Zed \"}")
-  match hidden {
-    base_codec::JsonParseResult::Ok(j) => assert_eq_str(tg_forward_name(j), "Zed", "hidden user trimmed")
-    base_codec::JsonParseResult::Err(e) => panic(e)
   }
 }
 
@@ -330,24 +275,7 @@ test "telegram: a login card says what the station attached, in the words it is 
   assert_eq_str(words(login("{\"type\":\"login\",\"page\":{\"url\":\"https://a/{code}\",\"code\":\"{url}\"}}")), "x\n\n登录：https://a/{code}\n代码：{url}", "a value is never filled again")
 }
 
-test "telegram parity: poll failure vectors and the send matrix" {
-  for v in tgv_arr(tg_vectors_pollactions()) {
-    let ra = station_common::json_int64_field(v, "retryAfter")
-    let status = station_common::json_int_field(v, "status").unwrap_or(0)
-    let action = tgv_get(v, "action")
-    match tg_poll_action(status, tgv_s(v, "description"), ra) {
-      Halt(why) => {
-        assert_eq_str(tgv_s(action, "kind"), "halt", "halt kind " + status.to_string())
-        let w = match why { BadToken => "badToken"; Conflict => "conflict"; Webhook => "webhook" }
-        assert_eq_str(tgv_s(action, "why"), w, "halt why " + tgv_s(v, "description"))
-      }
-      Wait(ms) => {
-        assert_eq_str(tgv_s(action, "kind"), "wait", "wait kind")
-        assert_eq_str(station_common::json_int64_field(action, "ms").unwrap_or(0L).to_string(), ms.to_string(), "wait ms")
-      }
-      Backoff => assert_eq_str(tgv_s(action, "kind"), "backoff", "backoff kind " + status.to_string())
-    }
-  }
+test "telegram parity: the send matrix" {
   debug_assert(tg_send_action(400, "Bad Request: can't parse entities: x", None, None, false, true, false, false, "1") is PlainRetry, "parse error retries plain")
   debug_assert(tg_send_action(400, "Bad Request: can't parse entities", None, None, false, false, false, false, "1") is Fail, "plain text is not retried")
   debug_assert(tg_send_action(400, "BUTTON_DATA_INVALID", None, None, false, true, true, true, "1") is KeyboardRefused, "keyboard refusal")
@@ -382,9 +310,7 @@ test "telegram parity: update failure vectors (transient errors, when a failing 
   assert_eq_str(TG_PASS_PER_HOUR.to_string(), "5", "passes an hour")
 }
 
-test "telegram: requests carry no more than the API asks, and a file path is safe" {
-  assert_eq_str(tg_get_updates_body(None), "{\"limit\":100,\"timeout\":50,\"allowed_updates\":[\"message\",\"edited_message\",\"callback_query\"]}", "getUpdates without offset")
-  assert_eq_str(tg_get_updates_body(Some(731000042L)), "{\"offset\":731000042,\"limit\":100,\"timeout\":50,\"allowed_updates\":[\"message\",\"edited_message\",\"callback_query\"]}", "getUpdates with offset")
+test "telegram: a file path is safe" {
   debug_assert(tg_safe_file_path("photos/file_1.jpg"), "plain path")
   debug_assert(!tg_safe_file_path("../x"), "climbing path refused")
   debug_assert(!tg_safe_file_path("a b"), "space refused")
