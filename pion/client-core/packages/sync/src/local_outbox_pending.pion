@@ -34,8 +34,8 @@ fn parse_chat_session_thread(fallback_id : String, raw_json : String) -> (String
         eff_sess = s_f
       }
       match j_opt_int64(j, "thread") {
-        Some(v) => th = v.to_int()
-        None => ()
+        Some(v) if v >= 1L && v <= 2147483647L => th = v.to_int()
+        _ => ()
       }
     }
     base_codec::JsonParseResult::Err(_) => ()
