@@ -55,22 +55,27 @@ fn cage_http_encode_req(
   body : String,
   timeout_ms : Int,
   most : Int,
+  want_head~ : Bool = false,
 ) -> String {
   let hdr_arr : Array[base_codec::Json] = []
   for kv in headers {
     hdr_arr.push(base_codec::json_arr([base_codec::json_str(kv.0), base_codec::json_str(kv.1)]))
   }
-  base_codec::json_stringify(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str(method)),
     ("url", base_codec::json_str(url)),
     ("headers", base_codec::json_arr(hdr_arr)),
     ("body", base_codec::json_str(body)),
     ("timeout_ms", base_codec::json_int(timeout_ms)),
     ("most", base_codec::json_int(most)),
-  ]))
+  ]
+  if want_head {
+    fields.push(("wantHead", base_codec::json_bool(true)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-fn cage_http_parse_resp(raw : String) -> Result[(Int, String, String), String] {
+fn cage_http_parse_resp(raw : String, want_head~ : Bool = false) -> Result[(Int, String, String), String] {
   let trimmed = raw.trim()
   if trimmed == "" {
     return Err("cage HTTP helper returned empty response")
@@ -89,12 +94,13 @@ fn cage_http_parse_resp(raw : String) -> Result[(Int, String, String), String] {
         Some(Str(s)) => s
         _ => return Err("cage HTTP helper response missing body")
       }
-      let etag = match base_codec::json_get(doc, "etag") {
+      let meta_key = if want_head { "head" } else { "etag" }
+      let meta = match base_codec::json_get(doc, meta_key) {
         Some(Str(s)) => s
         None | Some(Null) => ""
-        _ => return Err("cage HTTP helper response has invalid etag")
+        _ => return Err("cage HTTP helper response has invalid " + meta_key)
       }
-      Ok((status, body, etag))
+      Ok((status, body, meta))
     }
     Some(Bool(false)) => {
       let msg = match base_codec::json_get(doc, "error") {
@@ -166,6 +172,7 @@ fn cage_http_run_spawn(
   timeout_ms : Int,
   most : Int,
   grace_ms~ : Int = 5000,
+  want_head~ : Bool = false,
 ) -> Result[(Int, String, String), String] {
   if host_runtime::cancelled(stop) {
     return Err("HTTP request cancelled")
@@ -316,7 +323,7 @@ fn cage_http_run_spawn(
     Ok(Exited(0)) => {
       match write_res {
         Err(e) => return Err(e)
-        Ok(_) => cage_http_parse_resp(cage_http_bytes_to_string(stdout_buf))
+        Ok(_) => cage_http_parse_resp(cage_http_bytes_to_string(stdout_buf), want_head=want_head)
       }
     }
     Ok(Exited(code)) => {
@@ -345,6 +352,7 @@ fn cage_http_request(
   most : Int,
   check_socket~ : Option[(String) -> Result[Unit, String]] = None,
   self_exe~ : Option[String] = None,
+  want_head~ : Bool = false,
 ) -> Result[(Int, String, String), String] {
   if host_runtime::cancelled(stop) {
     return Err("HTTP request cancelled")
@@ -365,11 +373,11 @@ fn cage_http_request(
   }
   let eff_timeout = cage_http_clamp_timeout(timeout_ms)
   let eff_most = cage_http_clamp_most(most)
-  let req_json = cage_http_encode_req(method, url, headers, body, eff_timeout, eff_most)
+  let req_json = cage_http_encode_req(method, url, headers, body, eff_timeout, eff_most, want_head=want_head)
   let argv : Array[String] = [exe, "launch-socket", sock, launch_key, exe, "--internal-http"]
   let cwd = cage_http_pick_cwd(data)
   let env_set = cage_http_clean_env()
-  cage_http_run_spawn(w, stop, argv, cwd, env_set, req_json, eff_timeout, eff_most)
+  cage_http_run_spawn(w, stop, argv, cwd, env_set, req_json, eff_timeout, eff_most, want_head=want_head)
 }
 
 fn profile_http_request_with(
@@ -389,22 +397,20 @@ fn profile_http_request_with(
   check_socket~ : Option[(String) -> Result[Unit, String]] = None,
   self_exe~ : Option[String] = None,
   cage_runner~ : Option[(World, host_runtime::CancelToken, String, String, String, String, String, Array[(String, String)], String, Int, Int) -> Result[(Int, String, String), String]] = None,
+  want_head~ : Bool = false,
 ) -> Result[(Int, String, String), String] {
+  let send_proxy = fn(mode : host_connects::HttpProxyMode) -> Result[(Int, String, String), String] {
+    if want_head {
+      host_connects::http_request_head_cancel_proxy(w, stop, method, url, headers, body, timeout_ms, mode, most~)
+    } else {
+      host_connects::http_request_cancel_proxy(w, stop, method, url, headers, body, timeout_ms, mode, most~)
+    }
+  }
   if let Some(u) = proxy_url {
     if !host_upkeep::pool_is_proxy_url(u) {
       return Err("invalid egress proxy URL: " + host_upkeep::pool_redact_proxy_url(u))
     }
-    return host_connects::http_request_cancel_proxy(
-      w,
-      stop,
-      method,
-      url,
-      headers,
-      body,
-      timeout_ms,
-      host_connects::HttpProxyMode::Proxy(u),
-      most~,
-    )
+    return send_proxy(host_connects::HttpProxyMode::Proxy(u))
   }
   let raw_profile = if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
   if data != "" && profile_id != "" {
@@ -431,7 +437,7 @@ fn profile_http_request_with(
         }
         return match cage_runner {
           Some(run) => run(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most)
-          None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe)
+          None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe, want_head=want_head)
         }
       }
       _ => ()
@@ -446,7 +452,7 @@ fn profile_http_request_with(
         Some((launch_key, sock)) => {
           return match cage_runner {
             Some(run) => run(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most)
-            None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe)
+            None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe, want_head=want_head)
           }
         }
         None => ()
@@ -455,33 +461,38 @@ fn profile_http_request_with(
     match route {
       host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
         if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
-          return host_connects::http_request_cancel_proxy(
-            w,
-            stop,
-            method,
-            url,
-            headers,
-            body,
-            timeout_ms,
-            host_connects::HttpProxyMode::Proxy(upstream_url),
-            most~,
-          )
+          return send_proxy(host_connects::HttpProxyMode::Proxy(upstream_url))
         }
       }
       host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
         if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
-          return host_connects::http_request_cancel_bound(
-            w,
-            stop,
-            method,
-            url,
-            headers,
-            body,
-            timeout_ms,
-            source_ip,
-            dns_opt.unwrap_or(""),
-            most~,
-          )
+          return if want_head {
+            host_connects::http_request_head_cancel_bound(
+              w,
+              stop,
+              method,
+              url,
+              headers,
+              body,
+              timeout_ms,
+              source_ip,
+              dns_opt.unwrap_or(""),
+              most~,
+            )
+          } else {
+            host_connects::http_request_cancel_bound(
+              w,
+              stop,
+              method,
+              url,
+              headers,
+              body,
+              timeout_ms,
+              source_ip,
+              dns_opt.unwrap_or(""),
+              most~,
+            )
+          }
         }
       }
       host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
@@ -490,15 +501,5 @@ fn profile_http_request_with(
       host_upkeep::PoolEgressRoute::EgressDefault => ()
     }
   }
-  host_connects::http_request_cancel_proxy(
-    w,
-    stop,
-    method,
-    url,
-    headers,
-    body,
-    timeout_ms,
-    profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?,
-    most~,
-  )
+  send_proxy(profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?)
 }

@@ -1,0 +1,338 @@
+import "base_codec"
+import "host_upkeep"
+import "station_common"
+
+// Fireworks Nexus subscription quota probe and parser (5-hour rolling window, monthly window, and active plan tier).
+
+pub fn fireworks_api_base(override : Option[String]) -> String {
+  let mut raw = override.unwrap_or("https://api.fireworks.ai").trim()
+  if raw == "" { raw = "https://api.fireworks.ai" }
+  while raw.ends_with("/") { raw = raw.slice(0, raw.length() - 1) } // cap: trim trailing slashes
+  raw
+}
+
+fn fireworks_header_value(resp_headers : String, name : String) -> String {
+  let want = station_common::ascii_lower(name)
+  for line in resp_headers.split("\n") {
+    let trimmed = line.trim()
+    let mut colon = -1
+    for i in 0..<trimmed.length() {
+      if trimmed.code_unit_at(i).to_int() == 58 { colon = i; break }
+    }
+    if colon > 0 && station_common::ascii_lower(trimmed.slice(0, colon).trim()) == want {
+      return trimmed.slice(colon + 1, trimmed.length()).trim()
+    }
+  }
+  ""
+}
+
+fn fireworks_account_id_of(raw : String) -> String {
+  let trimmed = raw.trim()
+  if trimmed.starts_with("accounts/") { trimmed.slice(9, trimmed.length()).trim() } else { trimmed }
+}
+
+// Strict RFC 3986 percent-encoding (unreserved: A-Z a-z 0-9 - _ . ~).
+fn fireworks_url_encode(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let bs = s.to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 255
+    let unreserved = (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte(hex.code_unit_at((b >> 4) & 15) as Byte)
+      sb.write_byte(hex.code_unit_at(b & 15) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+fn fireworks_escape_filter_value(s : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i).to_int()
+    if c == 92 || c == 34 { sb.write_byte(92 as Byte) }
+    sb.write_string(s.slice(i, i + 1))
+  }
+  sb.to_string()
+}
+
+fn fireworks_is_safe_segment(seg : String) -> Bool {
+  if seg == "" || seg == "." || seg == ".." { return false }
+  for i in 0..<seg.length() {
+    let c = seg.code_unit_at(i).to_int()
+    if c <= 32 || c == 127 || c == 47 || c == 92 || c == 63 || c == 35 || c == 37 {
+      return false
+    }
+  }
+  true
+}
+
+fn fireworks_valid_user_name(name : String) -> Bool {
+  let parts : Array[String] = []
+  for p in name.split("/") { parts.push(p) }
+  parts.length() == 4 &&
+  parts[0] == "accounts" &&
+  parts[2] == "users" &&
+  fireworks_is_safe_segment(parts[1]) &&
+  fireworks_is_safe_segment(parts[3])
+}
+
+fn fireworks_has_percent(v : base_codec::Json) -> Bool {
+  match v {
+    Num(n, _) => n == n
+    Str(s) => match parse_double_str(s) {
+      Some(n) => n == n
+      None => false
+    }
+    _ => false
+  }
+}
+
+fn fireworks_positive_minutes(v : base_codec::Json) -> Option[Int] {
+  let raw = match v {
+    Num(n, _) if n == n && n > 0.0 => Some(n)
+    Str(s) => match parse_double_str(s) {
+      Some(n) if n == n && n > 0.0 => Some(n)
+      _ => None
+    }
+    _ => None
+  }
+  match raw {
+    Some(n) => {
+      let mins = quota_round_half_away(n)
+      if mins > 0 { Some(mins) } else { None }
+    }
+    None => None
+  }
+}
+
+fn fireworks_duration_minutes(v : base_codec::Json) -> Option[Int] {
+  match v {
+    Str(raw) => {
+      let s = station_common::ascii_lower(raw.trim())
+      if s.length() < 2 { return None }
+      let suffix = s.slice(s.length() - 1, s.length())
+      let num_part = s.slice(0, s.length() - 1).trim()
+      let n = match parse_double_str(num_part) {
+        Some(x) if x == x && x > 0.0 => x
+        _ => return None
+      }
+      let mins_f = match suffix {
+        "s" => n / 60.0
+        "m" => n
+        "h" => n * 60.0
+        "d" => n * 1440.0
+        _ => return None
+      }
+      let mins = quota_round_half_away(mins_f)
+      if mins > 0 { Some(mins) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn fireworks_window_minutes(sec : base_codec::Json, default_mins : Int) -> Option[Int] {
+  match fireworks_positive_minutes(prop(sec, "durationMinutes")) {
+    Some(m) => return Some(m)
+    None => ()
+  }
+  match fireworks_positive_minutes(prop(sec, "windowMinutes")) {
+    Some(m) => return Some(m)
+    None => ()
+  }
+  match fireworks_duration_minutes(prop(sec, "windowDuration")) {
+    Some(m) => return Some(m)
+    None => ()
+  }
+  Some(default_mins)
+}
+
+fn fireworks_reset_of(sec : base_codec::Json, keys : Array[String]) -> Option[Int64] {
+  for k in keys {
+    match quota_at(prop(sec, k)) {
+      Some(t) => return Some(t)
+      None => ()
+    }
+  }
+  None
+}
+
+fn fireworks_format_tier(raw : String) -> String {
+  let trimmed = raw.trim()
+  match station_common::ascii_lower(trimmed) {
+    "" => ""
+    "pro" => "Pro"
+    "max" => "Max"
+    "ultra" => "Ultra"
+    "teams" | "team" => "Team"
+    "enterprise" => "Enterprise"
+    _ => trimmed
+  }
+}
+
+fn fireworks_plan_state(item : base_codec::Json) -> String {
+  let st = field(item, "state").trim()
+  let raw = if st != "" { st } else { field(item, "status").trim() }
+  station_common::ascii_lower(raw)
+}
+
+// Mirrors `nexus-cli/account-plan.mjs` `planInForce`: prefer ACTIVE/CANCELING, else first non-ENDED, else first item.
+fn fireworks_plan_of(plans_body : base_codec::Json) -> String {
+  let items = match prop(plans_body, "nexusPlans") {
+    Arr(xs) if xs.length() > 0 => xs
+    _ => return ""
+  }
+  let mut chosen = items[0]
+  let mut found_active = false
+  for item in items {
+    let st = fireworks_plan_state(item)
+    if st == "active" || st == "canceling" {
+      chosen = item
+      found_active = true
+      break
+    }
+  }
+  if !found_active {
+    for item in items {
+      if fireworks_plan_state(item) != "ended" {
+        chosen = item
+        break
+      }
+    }
+  }
+  fireworks_format_tier(field(chosen, "tier"))
+}
+
+/// Parses Fireworks `/v1/{userName}/nexusPlanUsage` (and optional `/v1/accounts/{accountId}/nexusPlans`) JSON.
+pub fn fireworks_nexus_quota_of(
+  usage_body : base_codec::Json,
+  plans_body : base_codec::Json,
+  words : host_upkeep::Words,
+  now : Int64,
+) -> base_codec::Json {
+  match usage_body {
+    Obj(_) => ()
+    _ => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+  }
+  let windows : Array[base_codec::Json] = []
+  let rolling = prop(usage_body, "rollingWindow")
+  match rolling {
+    Obj(_) if fireworks_has_percent(prop(rolling, "usedPercent")) => {
+      let mins = fireworks_window_minutes(rolling, 300)
+      let used = quota_percent(prop(rolling, "usedPercent"))
+      let resets_at = fireworks_reset_of(rolling, ["resetTime", "resetsAt", "resetAt", "windowEnd", "endTime", "nextResetTime"])
+      windows.push(make_window(quota_window_label(mins, "5 小时"), "rolling", "", used, resets_at, mins, "")) // non-ui: wire quota window label
+    }
+    _ => ()
+  }
+  let monthly = prop(usage_body, "monthly")
+  match monthly {
+    Obj(_) if fireworks_has_percent(prop(monthly, "usedPercent")) => {
+      let used = quota_percent(prop(monthly, "usedPercent"))
+      let resets_at = fireworks_reset_of(monthly, ["resetTime", "resetsAt", "resetAt", "periodEnd", "endTime", "nextResetTime"])
+      windows.push(make_window(quota_window_label(Some(MONTH_MINUTES), "每月"), "monthly", "", used, resets_at, Some(MONTH_MINUTES), "")) // non-ui: wire quota window label
+    }
+    _ => ()
+  }
+  if windows.length() == 0 {
+    return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+  }
+  let fs = make_quota("ok", windows, None, now)
+  let plan = fireworks_plan_of(plans_body)
+  if plan != "" {
+    fs.push(("plan", base_codec::json_str(plan)))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn fireworks_non_ok_quota(st : Int, body : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  if st == 401 || st == 403 || st == 408 || st == 429 || st >= 500 {
+    return quota_refused_saying("Fireworks ", st, body, words, now)
+  }
+  if st >= 400 && st < 500 {
+    return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+  }
+  quota_refused_saying("Fireworks ", st, body, words, now)
+}
+
+pub fn check_fireworks_quota_core(
+  now : Int64,
+  key : String,
+  base : String,
+  words : host_upkeep::Words,
+  http_head_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String, String), String],
+) -> base_codec::Json {
+  let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
+  // Step 1: /verifyApiKey returns account ID and developer email in HTTP response headers only.
+  let (account_id, email) = match http_head_fn("GET", base + "/verifyApiKey", hdrs, "", 15000) {
+    Ok((st, _, resp_headers)) if st >= 200 && st < 300 => {
+      let acct = fireworks_account_id_of(fireworks_header_value(resp_headers, "x-fireworks-account-id"))
+      let dev_email = fireworks_header_value(resp_headers, "x-fireworks-developer-email")
+      if acct == "" || dev_email == "" {
+        return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+      }
+      (acct, dev_email)
+    }
+    Ok((st, body, _)) => return quota_refused_saying("Fireworks ", st, body, words, now)
+    Err(_) => return quota_unreachable(words, now)
+  }
+
+  // Step 2: Resolve the single matching user resource name under the account.
+  let enc_account = fireworks_url_encode(account_id)
+  let filter = "email=\"" + fireworks_escape_filter_value(email) + "\""
+  let users_url = base + "/v1/accounts/" + enc_account + "/users?filter=" + fireworks_url_encode(filter) + "&pageSize=2"
+  let user_name = match http_head_fn("GET", users_url, hdrs, "", 15000) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => {
+      let parsed = match base_codec::json_parse(body) {
+        Ok(j) => j
+        Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+      }
+      let matched : Array[String] = []
+      match prop(parsed, "users") {
+        Arr(users) => {
+          for u in users {
+            let nm = field(u, "name")
+            if fireworks_valid_user_name(nm) {
+              matched.push(nm)
+            }
+          }
+        }
+        _ => ()
+      }
+      if matched.length() != 1 {
+        return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+      }
+      matched[0]
+    }
+    Ok((st, body, _)) => return fireworks_non_ok_quota(st, body, words, now)
+    Err(_) => return quota_unreachable(words, now)
+  }
+
+  // Step 3: Read Nexus rolling and monthly usage windows.
+  let usage_body = match http_head_fn("GET", base + "/v1/" + user_name + "/nexusPlanUsage", hdrs, "", 15000) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => j
+      Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+    }
+    Ok((st, body, _)) => return fireworks_non_ok_quota(st, body, words, now)
+    Err(_) => return quota_unreachable(words, now)
+  }
+
+  // Step 4 (best-effort): Read active Nexus plan tier; ignore any failure.
+  let plans_body = match http_head_fn("GET", base + "/v1/accounts/" + enc_account + "/nexusPlans", hdrs, "", 15000) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => j
+      Err(_) => base_codec::json_null()
+    }
+    _ => base_codec::json_null()
+  }
+
+  fireworks_nexus_quota_of(usage_body, plans_body, words, now)
+}
