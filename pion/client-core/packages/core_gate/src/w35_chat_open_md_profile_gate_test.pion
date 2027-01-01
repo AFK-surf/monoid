@@ -275,7 +275,8 @@ fn w35_collect(label : String, tp : TracePhys, wall_us : Int64) -> W35Stats {
   W35Stats::{ sql_n: tp.logs.length(), md_many, md_steps, md_ops, md_kb, slim_n, slim_steps, slim_ops, slim_kb }
 }
 
-test "w35_chat_open_md_and_slim_profile_gate_4k_wal" {
+test "w35_chat_open_md_and_slim_profile_gate_4k_wal" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   for case in [("steady", [], 1, 1), ("old1", [16], 2, 1), ("old4", [16, 15, 14, 13], 2, 1)] {
     let label = case.0
@@ -472,7 +473,8 @@ test "w35_chat_open_md_and_slim_profile_gate_4k_wal" {
   phys_test_gone(dir)
 }
 
-test "w35_slim_profile_raw_parity_edge_cases_4k_wal" {
+test "w35_slim_profile_raw_parity_edge_cases_4k_wal" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w35_edges.db"
   let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
@@ -558,7 +560,8 @@ test "w35_slim_profile_raw_parity_edge_cases_4k_wal" {
   phys_test_gone(dir)
 }
 
-test "w35_slim_profile_fallback_err_not_cached_4k_wal" {
+test "w35_slim_profile_fallback_err_not_cached_4k_wal" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w35_fb_err.db"
   let ps = match PhysSql::open(p) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
@@ -621,7 +624,8 @@ test "w35_slim_profile_fallback_err_not_cached_4k_wal" {
   phys_test_gone(dir)
 }
 
-test "w35_card_context_edit_delete_trim_invalid_and_questions_preload_4k_wal" {
+test "w35_card_context_edit_delete_trim_invalid_and_questions_preload_4k_wal" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w35_cards.db"
   let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
@@ -806,7 +810,8 @@ test "w35_card_context_edit_delete_trim_invalid_and_questions_preload_4k_wal" {
   phys_test_gone(dir)
 }
 
-test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" {
+test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w35_md_guard.db"
   let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {

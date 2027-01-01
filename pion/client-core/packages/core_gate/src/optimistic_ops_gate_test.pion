@@ -1014,7 +1014,8 @@ fn opt_run_chat_read_403_rollback(path : String, label : String) -> Result[Unit,
   Ok(())
 }
 
-test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.read on 4 KiB WAL 1x/3x" {
+test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.read on 4 KiB WAL 1x/3x" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let st_ids = ["s0", "s1"]
   let errs : Array[String] = []
