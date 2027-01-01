@@ -499,7 +499,8 @@ test "an agent chosen in its chat's sheet: its own sheet comes with what it did 
 ///|
 /// A list of a chat's two agents open on a phone in Comma's look or still.fail's, at rest: in the chat's sheet, or from
 /// the agents' key over its message field (`by_key`). Both have run, Opus 5.5 · High and Sonnet 5.5 · High; what each did
-/// is told once `told` says so (1 the first's, 2 the second's, 3 both), its card without it before.
+/// is told once `told` says so (1 the first's, 2 the second's, 3 both), its card without it before; with 4 in it, the
+/// chat has another one in the first's place.
 fn ast_listed(by_key : Bool, comma : Bool, told : signals::Signal[Int]) -> ui::Tester {
   let named = fn(agent : codec::Json, key : String, id : String, name : String) {
     guard agent is codec::Json::Object(m) else { return agent }
@@ -511,9 +512,11 @@ fn ast_listed(by_key : Bool, comma : Bool, told : signals::Signal[Int]) -> ui::T
   let t = ast_sheet(if by_key { "chat" } else { "chat-info" }, (390.0, 844.0, 2), comma=comma, moves=true, over=fn(name, got) {
     guard name == "chat" && got.value is Some(codec::Json::Object(m)) else { return got }
     let first = settings::items(got.value, "agents")[0]
+    let other = (told.get() & 4) / 4
+    let one = if other == 0 { named(first, "s-c1", "claude-opus-5-5", "Opus 5.5") } else { named(first, "s-c3", "claude-haiku-5-5", "Haiku 5.5") }
     let chat = m.copy()
-    chat.set("agents", codec::Json::Array([named(first, "s-c1", "claude-opus-5-5", "Opus 5.5"), named(first, "s-c2", "claude-sonnet-5-5", "Sonnet 5.5")]))
-    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(chat)) }
+    chat.set("agents", codec::Json::Array([one, named(first, "s-c2", "claude-sonnet-5-5", "Sonnet 5.5")]))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(chat)), version: got.version + other }
   }, card=fn(key) {
     let n = told.get()
     let did = if (n & (if key == "s-c2" { 2 } else { 1 })) != 0 { [ast_line("10", "编辑 src/ui/list.mbt")] } else { [] }
@@ -575,6 +578,37 @@ test "an agent pressed in a list of its chat's, what it did told a moment after:
         if first != seen || open.length() != (if whose < 0 { 0 } else { 1 }) || comes != (if whose < 0 { [] } else { [whose] }) {
           faults.push("\{what}: a sheet drawn first in frame \{first}, not \{seen}; \{open.length()} open in the end: \{words.join(" | ")}")
         }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() { panic("\{faults.length()} of them:\n" + faults.join("\n")) }
+}
+
+///|
+test "an agent pressed in a list of its chat's, another one in its place there as its sheet would come: none comes, what it did told or not, and the list stays" {
+  let (names, account) = (["Opus 5.5 · High", "Sonnet 5.5 · High"], sfbase::tr("android-chat.agent.account"))
+  let faults : Array[String] = []
+  for by_key in [false, true] {
+    for comma in [true, false] {
+      for did in [1, 0] {
+        let what = "\{if by_key { "from the agents' key" } else { "in the chat's sheet" }}, \{if comma { "Comma's look" } else { "still.fail's" }}, \{if did == 1 { "told" } else { "not told" }}"
+        let told = signals::signal(0)
+        let t = ast_listed(by_key, comma, told)
+        let (x, y, w, h) = t.get(view::Role::Button, label=names[0]).rect
+        t.tap(x + w / 2.0, y + h / 2.0)
+        for i in 0..<84 {
+          if i == 5 { told.set(4 | did) }
+          t.run_for(1000.0 / 60.0)
+          if collections::arr_any(t.words_said(), fn(w) { w.0 == account }) {
+            faults.push("\{what}: a sheet of it drawn in frame \{i}")
+            break
+          }
+        }
+        let open = t.all(view::Role::Dialog)
+        let listed = collections::arr_filter(names, fn(name) { t.query(view::Role::Button, label=name) is Some(_) })
+        if open.length() != 1 || listed != [names[1]] { faults.push("\{what}: \{open.length()} open in the end, listing \{listed.join(", ")}") }
         t.dispose()
       }
     }
