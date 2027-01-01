@@ -284,10 +284,12 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.pool_accept_stream(q, handle, now, secs)
     return true
   }
-  if q.stage is Open && d.error != "" && self.take_handoff_error(d.id) {
+  let handoff_err = q.stage is Open && d.error != "" && self.take_handoff_error(d.id)
+  if handoff_err && !is_closed_open_error(d.error) && d.error != "stream reset" {
     self.end_unreached(q, "local stream handoff: " + d.error, now, stopped=false)
     return true
   }
+  let handoff_reset = handoff_err && d.error == "stream reset"
   // (the path of the connection of a request that goes only on the local network, said: on it, the head is written;
   // else asked again till LAN_WAIT_MS on (a new connection's turns direct a moment after its handshake), then nothing
   // goes and its connection stays as it is; with no path chosen by then (a connection gone or dead: the shell says a
@@ -319,9 +321,10 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   // (an answer whose end went out late went out all the same)
   if q.connection<0L || d.error!="" || (q.deadline<=now && !(q.stage is End)) {
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
+    let open_closed = q.stage is Open && q.connection >= 0L && (is_closed_open_error(d.error) || handoff_reset)
     if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
       let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
-      self.pool_handle_stream_error(q, why, now, pre_write, secs=secs)
+      self.pool_handle_stream_error(q, why, now, pre_write, secs=secs, handoff_reset=handoff_reset)
       return true
     }
     if q.pooled && q.stage is Open && q.connection >= 0L {
@@ -331,7 +334,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     let was_connected = !pre_write && q.connection >= 0L
     let why = match q.stage {
       Connect => NOT_REACHED_ERR + (if d.error!="" { d.error } else { "connect failed" })
-      Open => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
+      Open => if open_closed { PEER_GONE_ERR } else { "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" }) }
       Path => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => if q.deadline <= now && d.error == "" { peer_late_words(q.method) } else { "the other station's connection was gone: the request got no answer from it" }
     }

@@ -533,6 +533,7 @@ fn Plane::pool_on_conn_closed(self : Plane, pc : PooledConn, stopping : Bool, no
   pc.waiting_close.clear()
   for w in waiting {
     w.exchange.connection = -1L
+    if self.pool_redial_closed(w.exchange, pc.stopping, now, secs) { continue }
     self.end_unreached(w.exchange, why, now, stopped=(pc.stopping || !w.pre_write), stopping=pc.stopping)
   }
   let pending = pc.pending_probe.to_imm()
@@ -732,7 +733,15 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
       pc.waiting_close.clear()
       for w in waiting {
         w.exchange.connection = -1L
-        self.end_unreached(w.exchange, w.err, now, stopped=!w.pre_write)
+        if hard_fail {
+          self.end_exchange(w.exchange, Err(reason), now)
+        } else if recoverable {
+          if reason == POOL_CLOSED_REASON && self.pool_redial_closed(w.exchange, false, now, secs) { continue }
+          let why = if reason == "its relay turned off" { "relay disabled" } else { PEER_GONE_ERR }
+          self.end_unreached(w.exchange, why, now, stopped=!w.pre_write)
+        } else {
+          self.end_unreached(w.exchange, w.err, now, stopped=!w.pre_write)
+        }
       }
       let pending = pc.pending_probe.to_imm()
       pc.pending_probe.clear()
@@ -758,20 +767,21 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
   }
 }
 
-fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now : Int64, pre_write : Bool, secs : Int64 = 0L) -> Unit {
+fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now : Int64, pre_write : Bool, secs : Int64 = 0L, handoff_reset : Bool = false) -> Unit {
   let conn = q.connection
   self.exchange_drop_stream(q)
   if q.close_ask() {
     self.end_unreached(q, err, now, stopped=!pre_write)
     return
   }
+  let closed_err = is_closed_open_error(err) || handoff_reset
   let pc = match self.pool_find_conn(conn) {
     Some(v) => v
     None => {
       q.connection = -1L
       // (let go already, `conn.closed` heard before the stream's refusal came)
-      if is_closed_open_error(err) && self.pool_redial_closed(q, false, now, secs) { return }
-      self.end_unreached(q, err, now, stopped=!pre_write)
+      if closed_err && self.pool_redial_closed(q, false, now, secs) { return }
+      self.end_unreached(q, if closed_err { PEER_GONE_ERR } else { err }, now, stopped=!pre_write)
       return
     }
   }
@@ -785,7 +795,7 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
     if host_runtime::cancelled(q.cancel) {
       self.end_exchange(q, Err(if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }), now)
     } else {
-      self.end_unreached(q, if pc.closed_heard { PEER_GONE_ERR } else { err }, now, stopped=false)
+      self.end_unreached(q, if pc.closed_heard || (is_closed_open_error(err) && q.deadline > now) { PEER_GONE_ERR } else { err }, now, stopped=false)
     }
     return
   }
@@ -797,7 +807,7 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
     self.end_unreached(q, PEER_GONE_ERR, now, stopped=!pre_write)
     return
   }
-  if err.contains("stream reset") {
+  if err.contains("stream reset") && !handoff_reset {
     self.end_unreached(q, err, now, stopped=!pre_write)
     return
   }
