@@ -658,6 +658,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
     }
     // (pool.ts `pickProfile`: refused where no account it may run on serves its model)
     match single_serves(db,data,cfg,run.runtime,bind,run.model) { Some(e) => return Err(e); None => () }
+    let run = run_at_effort(db,cfg,run)
     let wd = data + "/sessions/" + sanitize_path_segment(id) + "/" + sanitize_path_segment(key) + "/workspace"
     if !station_sys::mkdir_p(wd) { return Err("could not create the session's workspace") }
     let token = match station_sys::random_hex(32) { Ok(t) => t; Err(e) => return Err(e) }

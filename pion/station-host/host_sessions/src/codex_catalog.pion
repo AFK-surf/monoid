@@ -298,13 +298,21 @@ fn codex_catalog(w : World, stop : host_runtime::CancelToken, data : String, pro
   }
 }
 
+// An API account can also report MAR and Pi levels. Only Codex owns this part of the check.
+fn set_codex_efforts(fs : Array[(String, base_codec::Json)], levels : base_codec::Json) -> Unit {
+  let current = base_codec::json_obj_get(fs, "modelEfforts").unwrap_or(base_codec::json_null())
+  if base_codec::json_get(levels, "codex") is Some(codex) {
+    base_codec::json_obj_set(fs, "modelEfforts", with_key(current, "codex", codex))
+  }
+}
+
 /// Applies a freshly read `CodexCatalog` to `check` (`station/src/accounts/index.ts:2622-2625`).
 fn apply_codex_catalog(check : base_codec::Json, catalog : CodexCatalog, codex_subscription : Bool) -> base_codec::Json {
   let fs = match check { Obj(xs) => xs.copy(); _ => return check }
   if codex_subscription && prop(check, "models") is Null {
     base_codec::json_obj_set(fs, "models", catalog.models_json())
   }
-  base_codec::json_obj_set(fs, "modelEfforts", catalog.efforts_json())
+  set_codex_efforts(fs, catalog.efforts_json())
   base_codec::json_obj_set(fs, "modelEffortDefaults", catalog.defaults_json())
   match catalog.ultrafast_json() {
     Some(uf) => base_codec::json_obj_set(fs, "codexUltrafastModels", uf)
@@ -325,7 +333,7 @@ fn preserve_codex_capabilities(
   match prev_check {
     Some(Obj(prev_fs)) => {
       match base_codec::json_obj_get(prev_fs, "modelEfforts") {
-        Some(v) if !(v is Null) => base_codec::json_obj_set(fs, "modelEfforts", v)
+        Some(v) if !(v is Null) => set_codex_efforts(fs, v)
         _ => ()
       }
       match base_codec::json_obj_get(prev_fs, "modelEffortDefaults") {

@@ -55,6 +55,27 @@ fn wcc_kept(w : World, was : station_drivers::DriverLaunchSpec, now : station_dr
   said[0]
 }
 
+test "provider efforts: Pi starts a new process when a check changes the model's extended levels" (w : World) {
+  let p = station_drivers::Profile::{ ..station_drivers::Profile::default("one", None, "/example"),
+    access_kind: station_drivers::AccessKind::ApiProvider, access_provider: Some("openai"), model: Some("a") }
+  let base = station_drivers::OpenOptions::new("session-a", p, "/example", "", "", "/example",
+    fn(_ : String) -> Bool { true }, fn() -> String { "11111111-2222-4333-8444-555555555555" })
+  let spec = fn(report : String) -> station_drivers::DriverLaunchSpec {
+    let check = cc_json("{\"modelEfforts\":{\"pi\":" + report + "}}")
+    let levels = match launch_efforts("pi", None, p, check, "max", ac_en()) { Ok(xs) => xs; Err(e) => panic(e) }
+    match station_drivers::build_pi_launch(station_drivers::OpenOptions::{ ..base, effort: Some("max"), model_efforts: levels }) {
+      Ok(s) => s
+      Err(e) => panic(e)
+    }
+  }
+  let before = spec("{}")
+  let after = spec("{\"a\":[\"high\",\"xhigh\",\"max\"]}")
+  debug_assert(!wcc_kept(w, before, after), "Pi reads the new map only on startup")
+  debug_assert(wcc_kept(w, after, spec("{\"a\":[\"xhigh\",\"max\"],\"b\":[]}")), "the same effective map keeps the process")
+  debug_assert(!wcc_kept(w, after, spec("{\"a\":[\"max\"]}")), "the map lost xhigh")
+  debug_assert(!wcc_kept(w, after, before), "the provider no longer lists the levels")
+}
+
 test "the turn after a context cap or the TUI setting changed runs in a process started with it" (w : World) {
   let claude = station_drivers::RuntimeKind::Claude
   let agy = station_drivers::RuntimeKind::Agy

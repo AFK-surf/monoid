@@ -666,6 +666,15 @@ pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check :
           }
         }
       }
+      // Codex reads its own catalog and can answer while the provider's list fails. Keep each runtime's last levels.
+      match (prop(prev, "modelEfforts"), prop(next_check, "modelEfforts")) {
+        (Obj(before), Obj(fresh)) => {
+          let levels = before.copy()
+          for kv in fresh { base_codec::json_obj_set(levels, kv.0, kv.1) }
+          base_codec::json_obj_set(out, "modelEfforts", base_codec::json_obj(levels))
+        }
+        _ => ()
+      }
       base_codec::json_obj(out)
     }
     _ => next_check

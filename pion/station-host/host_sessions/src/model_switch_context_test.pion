@@ -99,7 +99,7 @@ test "cmft_set_runtime and cmft_converge_with clear context on runtime/model swi
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   msc_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
   let accounts = cmft_accounts(w, data, cfg, None, None)
-  let choose = fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] }
+  let choose = fn(_rt : String, _m : Option[String], listed : Array[String], _level : String) -> String { listed[0] }
   let key = "channel:c:comma-1:cmft:router:p1"
   msc_check(
     db.run(

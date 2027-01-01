@@ -890,49 +890,26 @@ fn ClientCore::choose_pick_summary(self : ClientCore, station : String, of_name 
     }
   }
   let on_name = on.unwrap_or("")
-  let mut efforts : Array[String] = match option {
-    Some(x) => present::ch_strings(present::cj_arr(present::cj_at(x, "efforts"), on_name))
-    None => if fixed || is_session { present::reasoning_fallback(on_name) } else { [] }
-  }
-  if efforts.length() == 0 && (fixed || keep_disabled_session_rt) { efforts = present::reasoning_fallback(on_name) }
   let (asked, multi) = present::choice_accounts(value)
   let goes = option is Some(x) && present::elsewhere_route(x) != ""
   let mut profile : Option[String] = None
+  let mut profiles : Option[Array[String]] = None
+  let accounts : Array[base_codec::Json] = []
   if option is Some(opt) && (on == Some("acp") || asked.length() > 0) {
-    let raw_accounts = present::cj_arr(present::cj_at(opt, "accounts"), on_name)
-    let accounts : Array[base_codec::Json] = []
-    let by_id : Map[String, base_codec::Json] = Map::new()
-    for a in raw_accounts {
+    for a in present::cj_arr(present::cj_at(opt, "accounts"), on_name) {
       let is_current = !present::cj_none(current) && on == value_rt && present::cj_eq(present::cj_at(a, "id"), present::cj_at(current, "id")) && present::cj_get(a, "id").is_some()
       let row = if is_current {
         if present::cj_true(a, "current") { a } else { present::cj_with(a, "current", base_codec::json_bool(true)) }
       } else if present::cj_in(a, "current") { present::cj_without(a, "current") } else { a }
       accounts.push(row)
-      match cj_string(row, "id") { Some(id) if !by_id.contains(id) => by_id.set(id, row); _ => () }
     }
     let (p0, ps0, _) = present::resolve_accounts(accounts, if goes { [] } else { asked }, multi)
     let (pf, pfs) = present::lock_acp_account(on, option, accounts, p0, ps0)
     profile = pf
-    match profile {
-      Some(pid) => match by_id.get(pid) {
-        Some(a) => match present::cj_get(a, "efforts") { Some(base_codec::Json::Arr(levels)) => efforts = present::ch_strings(levels); _ => () }
-        None => ()
-      }
-      None => match pfs {
-        Some(ps) if on_name.length() > 0 => {
-          let subset : Array[base_codec::Json] = []
-          for a in accounts {
-            match cj_string(a, "id") { Some(id) if present::ch_has(ps, id) => subset.push(a); _ => () }
-          }
-          if subset.length() > 0 { efforts = present::subset_efforts(subset, on_name) }
-        }
-        _ => ()
-      }
-    }
+    profiles = pfs
   }
-  if is_session && value_rt == Some("mar") && on == value_rt {
-    match present::cj_text(value, "effort") { Some(ve) if !present::ch_has(efforts, ve) => efforts.push(ve); _ => () }
-  }
+  let defaults = if is_session && m.is_none() { present::default_model_accounts(overview, scope_ws, choose_station_is_joined(all_stations, station), on_name, asked) } else { [] }
+  let efforts = present::pick_efforts(option, on_name, accounts, profile, profiles, defaults, fixed || is_session)
   let mut has_local_offer = false
   if options.length() > 0 {
     let show_unrunnable = self.choose.show_unrunnable.get(key).is_some()

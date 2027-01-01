@@ -1,0 +1,286 @@
+// The level a chat keeps as it goes to another account: judged by that account before anything is written, as the launch
+// judges it (provider_efforts.pion), whether it is picked again here (configure.pion) or handed to another station.
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+let EM_MODEL : String = "a"
+let EM_LOW : String = "[\"low\",\"high\"]"
+let EM_MAX : String = "[\"low\",\"high\",\"max\"]"
+
+fn em_config(ids : Array[String]) -> base_codec::Json {
+  let all : Array[String] = []
+  for id in ids {
+    all.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\",\"endpoint\":\"http://mock/v1\",\"protocol\":\"chat_completions\",\"key\":\"sk-made-up\"},\"runtimes\":[\"mar\",\"pi\"],\"models\":[\"" + EM_MODEL + "\"]}")
+  }
+  sched_j("{\"profiles\":[" + all.join(",") + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+}
+
+// What the last check of account `id` said it takes, on MAR and Pi alike ("": nothing).
+fn em_takes(db : sql_db::Db, id : String, levels : String) -> Unit {
+  let said = if levels == "" { "" } else { ",\"modelEfforts\":{\"mar\":{\"" + EM_MODEL + "\":" + levels + "},\"pi\":{\"" + EM_MODEL + "\":" + levels + "}}" }
+  fo_set_status(db, id, "{\"state\":\"ok\",\"account\":\"" + id + "\",\"models\":[\"" + EM_MODEL + "\"]" + said + ",\"checkedAt\":" + MFC_NOW.to_string() + "}", ccpp_quota_ok(MFC_NOW, 0, 0))
+}
+
+// A station with the accounts `of`, in the order the pick takes them, and what each takes.
+fn em_station(tag : String, of : Array[(String, String)]) -> (sql_db::Db, TurnOwner) {
+  let ids : Array[String] = []
+  for a in of { ids.push(a.0) }
+  let (db, owner) = summary_station("effort-" + tag, em_config(ids))
+  for a in of { em_takes(db, a.0, a.1) }
+  (db, owner)
+}
+
+fn em_chat(db : sql_db::Db, runtime : String, profile : String, pinned : Bool, effort : String, pool~ : String = "") -> Unit {
+  mfc_chat(db, runtime, profile, pinned, "", "NULL")
+  jno_must_run(db, "UPDATE sessions SET model=?1,effort=?2,profiles=COALESCE(?3,profiles) WHERE key='chat'", [base_codec::json_str(EM_MODEL), nullable_text(effort), nullable_text(pool)])
+}
+
+fn em_said(row : Map[String, base_codec::Json]) -> String {
+  text_column(row, "runtime") + " " + text_column(row, "profile") + " " + text_column(row, "effort")
+}
+
+test "a kept level: a chat picked again goes to an account that takes it, from the app, by an agent here and by one elsewhere" (w : World) {
+  station_sys::set_world(w)
+  for runtime in ["mar", "pi"] {
+    let (db, owner) = em_station("repick-" + runtime, [("low", EM_LOW), ("max", EM_MAX), ("gone", EM_MAX)])
+    let ways = mfc_ways(w, db, owner)
+    let peer = fn() -> Result[Unit, String] { (ways.peer)(sched_j("{\"repick\":true}")) }
+    for way in [("app", fn() -> Result[Unit, String] { (ways.settings)("{\"repick\":true}") }), ("agent", fn() -> Result[Unit, String] { (ways.here)("{\"repick\":true}", []) }), ("peer", peer)] {
+      let what = runtime + " " + way.0
+      for of in [
+        // (the first of them is the pick's, and takes less)
+        ("max", false, "max", "", "max"), ("gone", false, "max", "[\"low\",\"gone\"]", "gone"),
+        // (let go of its pin, it is any account's again)
+        ("max", true, "max", "", "max"),
+        // (a level every account takes, or none, moves it as ever)
+        ("max", false, "high", "", "low"), ("max", false, "", "", "low"),
+      ] {
+        em_chat(db, runtime, of.0, of.1, of.2, pool=of.3)
+        match (way.1)() { Ok(_) => (); Err(e) => panic(what + ": " + e) }
+        let now = em_said(cap_row(db))
+        sched_must(now == runtime + " " + of.4 + " " + of.2, what + " from " + of.0 + " at \"" + of.2 + "\": " + now)
+      }
+    }
+    // (asked with the level: what its pinned account takes is no word for the one it goes to)
+    em_chat(db, runtime, "max", true, "max")
+    match (ways.settings)("{\"repick\":true,\"effort\":\"max\"}") { Ok(_) => (); Err(e) => panic(e) }
+    sched_must(em_said(cap_row(db)) == runtime + " max max", "asked with its level: " + em_said(cap_row(db)))
+    db.close()
+  }
+}
+
+// Two accounts of `takes` and a chat whose level neither has: the change is refused, told in English and to a person in
+// Chinese what may be chosen, and the chat stays as it was.
+fn em_refused(w : World, takes : String, told : String, shown_as : String) -> Unit {
+  let (db, owner) = em_station("none", [("one", takes), ("two", takes)])
+  let ask = fn(change : String) -> (String, String) {
+    let refusals : Array[OpenLocalErr] = []
+    match configure_settings_db(Some(w), db, owner, "chat", sched_j(change), MFC_NOW, refusals~) {
+      Ok(_) => ("", "")
+      Err(e) => (e.message, if refusals.length() > 0 { open_err_reply(parity_words().in_lang("zh"), refusals[0]).body } else { "" })
+    }
+  }
+  for of in [("{\"repick\":true}", false, "max"), ("{\"repick\":true}", true, "max"), ("{\"effort\":\"max\"}", false, "")] {
+    em_chat(db, "mar", "two", of.1, of.2)
+    let before = mfc_row(db)
+    let (said, shown) = ask(of.0)
+    sched_must(said.ends_with(" effort levels: " + told), takes + " " + of.0 + ": an agent is told: " + said)
+    sched_must(shown.contains("的思考深度只有 " + shown_as), takes + " " + of.0 + ": a person is told in their language: " + shown)
+    sched_must(mfc_row(db) == before, takes + " " + of.0 + ": nothing of it is kept: " + mfc_row(db))
+  }
+  db.close()
+}
+
+test "a kept level: where no account takes it the chat stays as it was, told those they take" (w : World) {
+  station_sys::set_world(w)
+  em_refused(w, EM_LOW, "low, high", "low、high")
+  // (what no check said is MAR's usual levels)
+  em_refused(w, "", "low, medium, high", "low、medium、high")
+}
+
+test "a kept level: where the accounts take none, the default is what is left to choose" (w : World) {
+  station_sys::set_world(w)
+  em_refused(w, "[]", "default effort", "默认深度")
+}
+
+test "a kept level: a Fast the chat was set to before keeps it from no account that takes its level" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner) = mfc_station("effort")
+  for of in [("c1", EM_LOW), ("c2", EM_LOW), ("api", EM_MAX)] {
+    fo_set_status(db, of.0, "{\"state\":\"ok\",\"account\":\"" + of.0 + "\",\"models\":[\"" + MFC_MODEL + "\"],\"modelEfforts\":{\"mar\":{\"" + MFC_MODEL + "\":" + of.1 + "}},\"checkedAt\":" + MFC_NOW.to_string() + "}", ccpp_quota_ok(MFC_NOW, 0, 0))
+  }
+  mfc_versions(owner.data, MAR_FAST, MAR_FAST, fn() -> Unit {
+    let ways = mfc_ways(w, db, owner)
+    mfc_chat(db, "mar", "c2", false, "fast", "1")
+    jno_must_run(db, "UPDATE sessions SET effort='max' WHERE key='chat'", [])
+    match (ways.settings)("{\"repick\":true}") { Ok(_) => (); Err(e) => panic(e) }
+    sched_must(mfc_said(db) == "mar api pinned 0 speed null fast null" && text_column(cap_row(db), "effort") == "max", "its Fast is let go of: " + mfc_said(db))
+    // (asked for now, it is a need as the level is)
+    mfc_chat(db, "mar", "api", false, "", "NULL")
+    jno_must_run(db, "UPDATE sessions SET effort='max' WHERE key='chat'", [])
+    let before = mfc_row(db)
+    match (ways.settings)("{\"speed\":\"fast\"}") {
+      Ok(_) => panic("took Fast where its level is not: " + mfc_said(db))
+      Err(e) => sched_must(e.ends_with(" effort levels: low, high") && mfc_row(db) == before, e)
+    }
+  })
+  db.close()
+}
+
+test "a kept level: what does not move the chat leaves it alone, and what moves it on the way keeps to it" (w : World) {
+  station_sys::set_world(w)
+  let same = "{\"model\":\"" + EM_MODEL + "\"}"
+  // (its account takes less since its last check: only a turn, or another account, is a reason to say so)
+  let (db, owner) = em_station("still", [("low", EM_LOW), ("max", EM_MAX)])
+  let ways = mfc_ways(w, db, owner)
+  for change in [same, "{\"context\":200000}"] {
+    em_chat(db, "mar", "low", false, "max")
+    match (ways.settings)(change) { Ok(_) => (); Err(e) => panic(change + ": " + e) }
+    sched_must(em_said(cap_row(db)) == "mar low max", change + ": " + em_said(cap_row(db)))
+  }
+  // (its account is gone: the same model said again takes another, one that takes the level)
+  em_chat(db, "mar", "gone", false, "max")
+  match (ways.settings)(same) { Ok(_) => (); Err(e) => panic(e) }
+  sched_must(em_said(cap_row(db)) == "mar max max", "its account gone: " + em_said(cap_row(db)))
+  db.close()
+  // (and none does: said by its next turn, never by what asked for no other account)
+  let (db, owner) = em_station("still-none", [("low", EM_LOW)])
+  em_chat(db, "mar", "gone", false, "max")
+  match (mfc_ways(w, db, owner).settings)(same) { Ok(_) => (); Err(e) => panic(e) }
+  sched_must(em_said(cap_row(db)) == "mar gone max", "none takes it: " + em_said(cap_row(db)))
+  db.close()
+}
+
+// A chat on `runtime` (`native`: a still.fail one, else a Connect one) handed to a station of `of` for `reason`: what is
+// kept of it there, or why it was refused. `back`: SQL that makes its row there as it once left.
+fn em_hand(tag : String, of : Array[(String, String)], native : Bool, reason : String, runtime : String, effort : String, back~ : String = "") -> Result[String, String] {
+  let dir = csh_test_dir("effort-" + tag)
+  let ids : Array[String] = []
+  for a in of { ids.push(a.0) }
+  ds_write(dir + "/config.json", base_codec::json_stringify(em_config(ids)))
+  let db = csh_chat_db(dir)
+  for a in of { em_takes(db, a.0, a.1) }
+  let owner = wt_test_owner(dir)
+  if back != "" { jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,model,workspace,token,created_at,last_active_at,ws,profile,profile_pinned,profiles) VALUES('chat:c-em','chat','thread','" + runtime + "','" + EM_MODEL + "','/w','tok',1,1,'handed:ws-1'," + back + ")", []) }
+  let req = if native { cso_prep("chat:c-em", "h-em", Some(true)) } else { chr_prepare_req("h-em", "om_em", "Title", "") }
+  let mut sess = prop(req, "session")
+  for kv in [("runtime", runtime), ("model", EM_MODEL), ("effort", effort)] { sess = with_key(sess, kv.0, nullable_text(kv.1)) }
+  let ask = with_key(with_key(req, "session", sess), "reason", base_codec::json_str(reason))
+  let before = cso_count(db, "SELECT COUNT(*) AS c FROM sessions")
+  let done = if native {
+    handoff_handle_chat_prepare(None, db, owner, dir, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", ask, MFC_NOW)
+  } else {
+    handoff_handle_prepare(None, db, owner, dir, parity_cloud("ws-1", "station-b"), "station-b", "B", "station-a", "ws-1", ask, MFC_NOW)
+  }
+  let out = match done {
+    Ok(v) => Ok(em_said(hs_row(db, field(v, "session"))))
+    Err(e) => {
+      sched_must(cso_count(db, "SELECT COUNT(*) AS c FROM sessions") == before && cso_count(db, "SELECT COUNT(*) AS c FROM sessions WHERE ws LIKE 'coming:%'") == 0L, tag + ": nothing is staged of a chat refused")
+      Err(e)
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  out
+}
+
+test "a kept level: a station handed a chat gives it an account that takes it, or refuses it before anything is staged" (w : World) {
+  station_sys::set_world(w)
+  for native in [true, false] {
+    for reason in ["rate_limit", "manual", "model_change"] {
+      for runtime in ["mar", "pi"] {
+        let what = (if native { "chat " } else { "connect " }) + reason + " " + runtime
+        let hand = fn(of : Array[(String, String)], effort : String) -> Result[String, String] { em_hand("to", of, native, reason, runtime, effort) }
+        for of in [([("low", EM_LOW), ("max", EM_MAX)], "max", "max"), ([("low", EM_LOW), ("max", EM_MAX)], "high", "low"), ([("low", "[]")], "", "low")] {
+          match hand(of.0, of.1) {
+            Ok(got) => sched_must(got == runtime + " " + of.2 + " " + of.1, what + " at \"" + of.1 + "\": " + got)
+            Err(e) => panic(what + " at \"" + of.1 + "\": " + e)
+          }
+        }
+        for of in [(EM_LOW, "low, high"), ("[]", "default effort")] {
+          match hand([("low", of.0)], "max") {
+            Ok(got) => panic(what + ": taken by an account of " + of.0 + ": " + got)
+            Err(e) => {
+              sched_must(e.starts_with(NO_ACCOUNT_THERE + ": ") && e.ends_with(" effort levels: " + of.1), what + ": told what it takes: " + e)
+              // (it is sure to have stayed, so the next station is asked)
+              sched_must(!may_have_run_handoff_error(e) && !is_handoff_transport_unreachable(e), what + ": " + e)
+            }
+          }
+        }
+      }
+      // (what no check said is MAR's usual levels, and any for Pi: as the launch has it)
+      sched_must(em_hand("unsaid", [("one", "")], native, reason, "mar", "max") is Err(_), reason + ": MAR, unsaid")
+      sched_must(em_hand("unsaid", [("one", "")], native, reason, "pi", "max") == Ok("pi one max"), reason + ": Pi, unsaid")
+    }
+  }
+}
+
+test "a kept level: a chat brought back keeps to the accounts chosen for it, of those the one that takes its level" (w : World) {
+  station_sys::set_world(w)
+  let both = [("low", EM_LOW), ("max", EM_MAX)]
+  sched_must(em_hand("back", both, true, "manual", "mar", "max", back="'low',0,'[\"low\",\"max\"]'") == Ok("mar max max"), "of its list, the one that takes it")
+  for back in ["'low',1,'[\"low\"]'", "'low',0,'[\"low\"]'"] {
+    match em_hand("back-one", both, true, "manual", "mar", "max", back~) {
+      Ok(got) => panic("never another account's: " + got)
+      Err(e) => sched_must(unmoved_code(e) == Some("station.refused.chat.keptAccountsThere") && e.contains("effort levels: low, high"), e)
+    }
+  }
+}
+
+test "a kept level: a chat that lands on another runtime keeps it only where that account takes it" (w : World) {
+  station_sys::set_world(w)
+  for native in [true, false] {
+    for of in [(EM_LOW, ""), ("[\"low\",\"high\",\"xhigh\"]", "xhigh"), ("", "")] {
+      let got = em_hand("across", [("one", of.0)], native, "rate_limit", "grok", "xhigh")
+      sched_must(got == Ok("mar one " + of.1) || got == Ok("pi one " + of.1), of.0 + ": " + (match got { Ok(s) => s; Err(e) => e }))
+    }
+  }
+}
+
+test "a kept level: a change of model or runtime leaves it behind on its way to another station, as it does here" (w : World) {
+  station_sys::set_world(w)
+  let on = sched_j("{\"runtime\":\"mar\",\"model\":\"" + EM_MODEL + "\",\"effort\":\"max\",\"speed\":null,\"fast\":null,\"context\":null,\"tui\":null}")
+  for of in [
+    ("{\"model\":\"b\"}", "null"), ("{\"runtime\":\"pi\"}", "null"), ("{\"runtime\":\"pi\",\"model\":\"b\"}", "null"), ("{\"model\":null}", "null"),
+    ("{\"model\":\"b\",\"effort\":\"high\"}", "\"high\""), ("{\"runtime\":\"pi\",\"effort\":\"high\"}", "\"high\""), ("{\"model\":\"b\",\"effort\":null}", "null"),
+    // (what is no change of its model is none of its level)
+    ("{\"model\":\"A\"}", "\"max\""), ("{\"speed\":\"standard\"}", "\"max\""), ("{\"effort\":\"low\"}", "\"low\""),
+  ] {
+    let to = apply_handoff_target(on, Some(sched_j(of.0)))
+    sched_must(base_codec::json_stringify(prop(to, "effort")) == of.1, of.0 + ": " + base_codec::json_stringify(prop(to, "effort")))
+  }
+  sched_must(field(apply_handoff_target(on, None), "effort") == "max", "a move alone keeps it")
+  // (the runtime found on the way, by what the others say they run)
+  let from = csh_test_dir("effort-found")
+  let db = csh_chat_db(from)
+  for native in [true, false] {
+    for of in [("codex", "{\"model\":\"a\"}", "null"), ("codex", "{\"model\":\"a\",\"effort\":\"high\"}", "\"high\""), ("mar", "{\"model\":\"a\"}", "\"max\"")] {
+      let (runtime, change, kept) = of
+      let sent : Array[String] = []
+      let ask = fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        if prop(req, "session") is Null { return Ok(sched_j(base_codec::json_stringify(mfh_describes(0, false)).replace("\"" + MFC_MODEL + "\"", "\"" + EM_MODEL + "\""))) }
+        sent.push(base_codec::json_stringify(prop(prop(req, "session"), "effort")))
+        Err(NO_ACCOUNT_THERE)
+      }
+      let to = [("station-b", "Station B")]
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let pending_reply = Some(HandoffReply::ModelChange(LocalSettings(host_http::Pending::waiting(ch)), change, "lin@example.com"))
+      let effort = if kept == "\"high\"" { "high" } else { "max" }
+      if native {
+        let key = "chat:c-found-" + runtime + "-" + effort
+        let tid = csh_chat_seed_native(db, from, key, "ws-1", 1)
+        let session_json = "{\"key\":\"" + key + "\",\"runtime\":\"" + runtime + "\",\"model\":\"a\",\"effort\":\"" + effort + "\"}"
+        let _ = execute_native_chat_handoff_with(NativeChatHandoffJob::{ ..csh_chat_make_job(from, db, key, tid, to, MFC_NOW), reason: "model_change", runtime, model: "a", session_json, infer_runtime: true, pending_reply }, ask)
+      } else {
+        let _ = execute_cross_station_handoff_with(CrossStationHandoffJob::{ ..csh_make_job(from, "found-" + runtime + "-" + effort, "model_change", to, MFC_NOW), runtime, model: "a", effort, infer_runtime: true, pending_reply }, ask, fn(_, _, _, _, _) { Ok(()) })
+      }
+      sched_must(sent == [kept], (if native { "chat " } else { "connect " }) + runtime + " " + change + ": " + sent.join(","))
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(from)
+}

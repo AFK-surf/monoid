@@ -786,7 +786,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   // (MAR's Fast with no account that runs it: the one asked for now is refused saying so; one it was set to before never
   // keeps it from the account, and is let go of there)
-  let choose = fn(keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  let choose_fast = fn(keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
     let why = match choose_at(keep,eff_speed) { Ok(p) => return Ok(p); Err(e) => e }
     if runtime != "mar" || eff_speed != "fast" { return Err(why) }
     match choose_at(keep,"") {
@@ -794,6 +794,29 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
       Ok(_) => Err(refuse_change(refusals,open_err_coded("station.speed.fast_unavailable")))
       Err(_) => Err(why)
     }
+  }
+  let ws_here = fn() -> Result[(String,String),sql_db::SqlError] {
+    let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[k])? { Some(r) => text_column(r,"ws"); None => "" }
+    Ok((ws,failover_home_ws(None,data).unwrap_or("")))
+  }
+  let refuse_effort = fn(allowed : Array[String]) -> sql_db::SqlError {
+    refuse_change(refusals,open_err_coded("station.profile.efforts",args=[("runtime",runtime_title_of(runtime))],lists=[("efforts",allowed)]))
+  }
+  // (a level the account chosen would refuse as its turn starts, the chat's own or one asked for: another that takes it,
+  // of those it may run on, else the change is refused. A chat that stays on its account stays as it was)
+  let choose = fn(keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
+    let found = choose_fast(keep)?
+    let level = match effort { Str(e) => e; _ => "" }
+    if level == "" || (keep && found.id == current) { return Ok(found) }
+    if kept_effort_refusal(t,cfg,runtime,found.id,model_text,level).is_none() { return Ok(found) }
+    let (ws,home) = ws_here()?
+    let takes = if named != "" || keep_pinned_on_move { [] } else { accounts_taking_effort(t,cfg,runtime,model_text,level,pool,ws,home) }
+    if takes.length() > 0 {
+      for speed in if kept_fast { [eff_speed,""] } else { [eff_speed] } {
+        match (pick.repick_in)(runtime,model_text,takes,speed) { Ok(p) => return Ok(p); Err(_) => () }
+      }
+    }
+    Err(refuse_effort(efforts_here(cfg,check_of(t,found.id),runtime,model_text,[found.id],ws,home)))
   }
   let pinned = runtime == "acp" || single_asked != "" || keep_pinned_on_move
   let profiles_json = match profiles {
@@ -821,10 +844,9 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     if !unchanged_saved_effort {
       let among = if named != "" { [named] } else if profiles.is_some() || pool.length() > 0 { pool } else if pinned_now && !moved { [current] } else { [] }
       let checks = profile_checks_from_db(t)
-      let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[k])? { Some(r) => text_column(r,"ws"); None => "" }
-      let home = failover_home_ws(None,data).unwrap_or("")
+      let (ws,home) = ws_here()?
       let allowed = efforts_here(cfg,checks,runtime,model_text,accounts_asked(cfg,checks,runtime,model_text,among,ws,home),ws,home)
-      if !allowed.contains(e) { return Err(refuse_change(refusals,open_err_coded("station.profile.efforts",args=[("runtime",runtime_title_of(runtime))],lists=[("efforts",allowed)]))) }
+      if !allowed.contains(e) { return Err(refuse_effort(allowed)) }
     }
   }
   if moved || acp_switch {
@@ -839,6 +861,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     let context = match base_codec::json_get(change,"context") { Some(v) => v; None => base_codec::json_null() }
     let chosen_profiles = if runtime == "acp" { Some([profile.id]) } else { json_profiles(profiles_json) }
     let _ = station_store::set_session_runtime(t,key,runtime,profile.id,pinned,json_opt_text(model),json_opt_text(effort),json_flag(settings_flag(prop(change,"fast"))),json_whole(context),profiles=Some(chosen_profiles))?
+    let _ = t.run("UPDATE cloud_channel_sessions SET meta_json=json_set(meta_json,'$._kept_runtime',json_object('runtime',?1,'by','person')) WHERE chat_key=?2 AND json_valid(meta_json)",[base_codec::json_str(runtime),k])
     if acp_switch {
       let _ = t.run("UPDATE sessions SET runtime_session_id=NULL,compactions=NULL,context_before=NULL WHERE key=?1",[k])?
       let _ = t.run("DELETE FROM session_compactions WHERE session=?1",[k])?
@@ -905,7 +928,11 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
         }
         next_warning
       }
-      Err(e) => if must_choose { return Err(e) } else { check_cap(current,None)? }
+      Err(e) => {
+        if must_choose { return Err(e) }
+        refusals.clear()
+        check_cap(current,None)?
+      }
     }
   } else { check_cap(current,None)? }
   if base_codec::json_get(change,"model").is_some() || base_codec::json_get(change,"effort").is_some() {

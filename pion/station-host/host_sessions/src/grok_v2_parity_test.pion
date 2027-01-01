@@ -271,7 +271,7 @@ test "grok_v2 effort_allowed validates the stored model subset on new chats and 
     for model in ["g5", "m", "plain"] {
       let allowed = model == "g5" || (model == "m" && (level == "minimal" || level == "max"))
       debug_assert(new_effort_refusal(db, cfg, "grok", Some(model), level, ["g"], "ws1", dir).is_none() == allowed, model + "/" + level)
-      debug_assert(cmft_allowed_effort(db, "grok", Some(model), level, "g").is_some() == allowed, "worker " + model + "/" + level)
+      debug_assert(cmft_allowed_effort(db, cfg, "grok", Some(model), level, "g").is_some() == allowed, "worker " + model + "/" + level)
     }
   }
   debug_assert(validate_runtime_speed("grok", "fast").is_ok() && validate_runtime_speed("grok", "ultrafast").is_err(), "speed settings")

@@ -1046,12 +1046,14 @@ fn reassign_select_explicit_profile(
   only_paid : Bool,
   exclude_key : String,
   speed : String,
+  effort : String,
 ) -> Result[(String, station_drivers::Profile), String] {
-  match select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, [target_id], [cur_profile], true, only_paid=only_paid, exclude_key=exclude_key, speed=speed) {
+  let held : Array[String] = []
+  match select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, [target_id], [cur_profile], true, only_paid=only_paid, exclude_key=exclude_key, speed=speed, effort~, held~) {
     Ok(p) if p.id == target_id => return Ok((old_rt, p))
     Ok(_) => return Err("selected profile did not match requested target")
     Err(same_err) => {
-      if old_rt == "acp" || model_opt.is_none() { return Err(same_err) }
+      if held.length() > 0 || old_rt == "acp" || model_opt.is_none() { return Err(same_err) }
       let entry = match profile_entry_of(cfg, target_id) {
         Some(e) => e
         None => return Err(same_err)
@@ -1359,12 +1361,12 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         if target_id == cur_profile {
           return Err((409, "selected account is not available"))
         }
-        match reassign_select_explicit_profile(w, db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, cur_profile, target_id, only_paid, key, speed) {
+        match reassign_select_explicit_profile(w, db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, cur_profile, target_id, only_paid, key, speed, text_column(srow, "effort")) {
           Ok((rt, p)) => Some((rt, p.id))
           Err(why) => return Err((409, why))
         }
       }
-      None => match select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, eff_listed, [cur_profile], true, only_paid=only_paid, exclude_key=key, speed=speed) {
+      None => match select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, old_rt, model_opt, ws_opt, eff_listed, [cur_profile], true, only_paid=only_paid, exclude_key=key, speed=speed, effort=text_column(srow, "effort")) {
         Ok((rt, p)) => Some((rt, p.id))
         Err(why) => if is_explicit { return Err((409, why)) } else { None }
       }

@@ -281,13 +281,12 @@ fn cfg_needs_key(kind : String, provider : Option[String]) -> Bool {
   }
 }
 
-// 1:1 with `station/src/sessions/pool.ts:299` (`fallbackEfforts`) + `station/src/agents/agy.ts` (`AGY_LEVELS`).
+// Level names a saved bind can use. The station checks the account and model when it makes the bind.
 fn cfg_allowed_efforts(rt : String) -> Array[String] {
   match rt {
-    "claude" | "devin" | "pi" | "copilot" => ["low", "medium", "high", "xhigh", "max"]
+    "claude" | "devin" | "pi" | "copilot" | "mar" => ["low", "medium", "high", "xhigh", "max"]
     "dsh" => ["low", "medium", "high", "max"]
     "grok" => grok_levels()
-    "mar" => ["low", "medium", "high"]
     "agy" => ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     _ => []
   }

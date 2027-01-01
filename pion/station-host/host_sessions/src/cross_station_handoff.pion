@@ -549,7 +549,7 @@ fn handoff_is_locally_exhausted(
   if on_own && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return false
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms), chat=key) {
     Ok(_) => false
     Err(_) => true
   }

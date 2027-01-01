@@ -1,0 +1,155 @@
+// The level a chat keeps as it goes to another account, picked again here (configure.pion) or handed to another station
+// (cross_station_handoff_target.pion, cross_station_handoff_chat_target.pion): judged before the pick is written, by the
+// launch's own word for that account alone (`launch_efforts`), so none is kept that its next turn would be refused for.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+
+// Account `id`'s last check alone, as what judges by the checks reads them.
+fn check_of(db : sql_db::Db, id : String) -> Map[String, base_codec::Json] {
+  let checks : Map[String, base_codec::Json] = Map::new()
+  checks.set(id, stored_check_json(db, id))
+  checks
+}
+
+/// Why the launch would refuse `effort` for `model` on `prof` by its last `check`, if it would (`launch_efforts`).
+fn level_refusal(runtime : String, model : Option[String], prof : station_drivers::Profile, check : base_codec::Json, effort : String, words : host_upkeep::Words) -> Option[String] {
+  match launch_efforts(runtime, model, prof, check, effort, words) { Ok(_) => None; Err(why) => Some(why) }
+}
+
+fn takes_level(runtime : String, model : Option[String], prof : station_drivers::Profile, check : base_codec::Json, effort : String) -> Bool {
+  level_refusal(runtime, model, prof, check, effort, plain_words()).is_none()
+}
+
+fn plain_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
+
+fn account_keeps_level(db : sql_db::Db, cfg : base_codec::Json, runtime : String, id : String, model : Option[String], effort : String) -> Bool {
+  kept_effort_refusal(db, cfg, runtime, id, model, effort).is_none()
+}
+
+/// Whether a chat of `runtime` is held to `effort` at its launch: MAR's and Pi's alone are.
+fn holds_level(runtime : String, effort : String) -> Bool { effort != "" && (runtime == "mar" || runtime == "pi") }
+
+/// What of other runtimes a chat that keeps a level may be taken to by itself, once its own runtime's pick gave no
+/// account: Some(whether subscriptions alone), None for nothing. `held`: that pick's word that the level alone is why.
+/// Another runtime may drop the level, so the chat then waits here rather than go to a key billed per use; and rather
+/// than to a subscription only where one of its own runtime is so out (`paid`, the same pick among them): a key that
+/// does not take the level is no reason to leave a subscription elsewhere alone. The one rule for each way off an
+/// account and for when a chat at its limit can go on (`level_lets_go`), so none says it can where none takes it.
+/// `asked`: whether the chat's runtime was asked for by name (`asks_runtime`): it then waits for the level there.
+fn level_crossing(held : Array[String], only_paid : Bool, asked : () -> Bool, paid : (Array[String]) -> Result[station_drivers::Profile, String]) -> Option[Bool] {
+  if held.length() == 0 { return Some(only_paid) }
+  if only_paid || asked() || held_at(paid) { None } else { Some(true) }
+}
+
+/// Whether chat `key` is a CMFT one that is to stay on `runtime` (`cmft_kept_runtime`): nothing takes it to another one
+/// only to pay less there, or for its level.
+fn asks_runtime(db : sql_db::Db, key : String, runtime : String) -> Bool {
+  match cmft_session_row(db, key) { Some(row) => runtime != "" && cmft_kept_runtime(text_column(row, "meta_json")) == runtime; None => false }
+}
+
+/// Whether a chat of `runtime` that leaves `left` leaves a key billed per use. It goes back to no subscription with little
+/// left (`returning`), so there such a one holds it from none elsewhere, whichever way it leaves.
+fn leaves_key(w_opt : Option[World], cfg : base_codec::Json, data : String, runtime : String, left : Array[String]) -> Bool {
+  for id in left { match failover_profile_config(w_opt, cfg, data, id, runtime) { Ok(p) if station_drivers::billed_per_use(p) => return true; _ => () } }
+  false
+}
+
+/// Whether the level alone is why `pick`, given where to say so, gives no account.
+fn held_at(pick : (Array[String]) -> Result[station_drivers::Profile, String]) -> Bool {
+  let held : Array[String] = []
+  pick(held).is_err() && held.length() > 0
+}
+
+/// Which accounts of other runtimes chat `chat` at level `effort` that is to leave account `own` can go to now, by
+/// `level_crossing` (whether one has room is not judged here). Asked for subscriptions first or not, it ends on the same
+/// ones: a key is then the last resort (`rate_limit_paid_fallback`), by the same rule.
+fn level_lets_go(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], effort : String, snap : ProfileStatusSnapshot, chat~ : String, speed~ : String = "", any_room~ : Bool = false) -> (station_drivers::Profile) -> Bool {
+  if !holds_level(runtime, effort) { return fn(_ : station_drivers::Profile) -> Bool { true } }
+  let (_, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, [], ws, home, snap=Some(snap), console_only=is_console_only_mode(owner.borrow.share))
+  let pick = fn(only_paid : Bool, held : Array[String]) -> Result[station_drivers::Profile, String] {
+    select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [own], strict, only_paid~, returning=only_paid && leaves_key(w_opt, cfg, owner.data, runtime, [own]), moving=!any_room, snap=Some(snap), speed~, effort~, held~)
+  }
+  let held : Array[String] = []
+  let _ = pick(false, held)
+  match level_crossing(held, false, fn() -> Bool { asks_runtime(db, chat, runtime) }, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick(true, held) }) {
+    Some(only_paid) => fn(p : station_drivers::Profile) -> Bool { !only_paid || !station_drivers::billed_per_use(p) }
+    None => fn(_ : station_drivers::Profile) -> Bool { false }
+  }
+}
+
+/// Where chat `chat` at level `effort` that is to leave account `own` goes now, by the pick that moves it as its turn begins
+/// (`maybe_failover_before_turn_with_config`). `uncapped`: were there a place on every account.
+fn level_moves(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], listed : Array[String], effort : String, snap : ProfileStatusSnapshot, chat~ : String, speed~ : String = "", any_room~ : Bool = false, uncapped~ : Bool = false) -> Result[(String, station_drivers::Profile), String] {
+  let (listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home, snap=Some(snap), console_only=is_console_only_mode(owner.borrow.share))
+  select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, [own], strict, uncapped~, exclude_key=chat, moving=!any_room, snap=Some(snap), speed~, effort~)
+}
+
+/// Why the launch would refuse `effort` on account `id` of `cfg`, if it would. MAR and Pi alone are held to a level there:
+/// nothing is read for another runtime.
+fn kept_effort_refusal(db : sql_db::Db, cfg : base_codec::Json, runtime : String, id : String, model : Option[String], effort : String) -> Option[String] {
+  if !holds_level(runtime, effort) { return None }
+  let p = match profile_entry_of(cfg, id) { Some(p) => p; None => return None }
+  let checks = check_of(db, id)
+  level_refusal(runtime, model, connect_profile(p, runtime, checks), checks[id], effort, plain_words())
+}
+
+/// A connect's new chat on the account `pick` gives for a level: of those that take the one its connect binds where one
+/// can run it now, else any, the level then let go of (`run_at_effort`).
+fn pick_at_effort(runtime : String, effort : String, pick : (String) -> Result[station_drivers::Profile, String]) -> Result[station_drivers::Profile, String] {
+  if holds_level(runtime, effort) { match pick(effort) { Ok(p) => return Ok(p); Err(_) => () } }
+  pick("")
+}
+
+/// `run` as its account takes it: the level its connect binds may be older than what the account's last check offers for
+/// the model (its own default where none is bound), and the first turn would be refused for it.
+fn run_at_effort(db : sql_db::Db, cfg : base_codec::Json, run : InboundRun) -> InboundRun {
+  if account_keeps_level(db, cfg, run.runtime, run.profile, run.model, row_text(run.effort).unwrap_or("")) { run } else { InboundRun::{ ..run, effort: base_codec::json_null() } }
+}
+
+/// Of `ids`, the first account that takes the level `run` binds, else the first ("" for none): where no pick chooses.
+fn first_at_effort(db : sql_db::Db, cfg : base_codec::Json, run : InboundRun, ids : Array[String]) -> String {
+  let effort = row_text(run.effort).unwrap_or("")
+  for id in ids { if account_keeps_level(db, cfg, run.runtime, id, run.model, effort) { return id } }
+  if ids.length() > 0 { ids[0] } else { "" }
+}
+
+/// The accounts that run `model` for workspace `ws` here and take `effort`, of `asked` alone where it names any: read only
+/// once the pick's own does not (`kept_effort_refusal`).
+fn accounts_taking_effort(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], effort : String, asked : Array[String], ws : String, home : String) -> Array[String] {
+  let checks = profile_checks_from_db(db)
+  let out : Array[String] = []
+  let ids = accounts_asked(cfg, checks, runtime, model, asked, ws, home)
+  if asked.length() > 0 && ids.length() == 0 { return out }
+  for p in connect_serving_profiles(cfg, checks, runtime, model, Some(ids)) {
+    let id = field(p, "id")
+    if !profile_serves_ws(p, optional(ws), optional(home)) { continue }
+    match account_efforts(p, checks, runtime, model) {
+      Some(levels) => if levels.contains(effort) { out.push(id) }
+      None => if runtime != "mar" || cmft_fallback_efforts(runtime).contains(effort) { out.push(id) }
+    }
+  }
+  out
+}
+
+/// The account `admit` gives a chat handed here that keeps level `effort`, of `listed` alone where it names any: one that
+/// takes it, whichever the pick takes first. Where none does the chat is refused as for no account, told what the first
+/// takes: nothing was made here, so whoever asked may ask elsewhere (`may_have_run_handoff_error`). One given on another
+/// runtime is taken as it is (`handoff_effort_on`).
+fn handoff_at_effort(db : sql_db::Db, cfg : base_codec::Json, home : Option[String], ws : String, runtime : String, model : Option[String], effort : String, listed : Array[String], admit : (Array[String]) -> Result[(String, station_drivers::Profile), String]) -> Result[(String, station_drivers::Profile), String] {
+  let (to, prof) = admit(listed)?
+  if to != runtime { return Ok((to, prof)) }
+  let why = match kept_effort_refusal(db, cfg, to, prof.id, model, effort) { Some(e) => e; None => return Ok((to, prof)) }
+  let takes = accounts_taking_effort(db, cfg, to, model, effort, listed, ws, home.unwrap_or(""))
+  if takes.length() > 0 { match admit(takes) { Ok(v) => return Ok(v); Err(_) => () } }
+  Err(handoff_account_refusal(NO_ACCOUNT_THERE, runtime, model, "", [why], []))
+}
+
+/// The level a chat of `runtime` handed here runs at on account `id` of `to`: its own, on another runtime only where that
+/// account offers it for the model, as a chat that changes runtime here by itself keeps it (`switch_session_runtime`).
+fn handoff_effort_on(db : sql_db::Db, cfg : base_codec::Json, runtime : String, to : String, id : String, model : Option[String], effort : String) -> String {
+  if effort == "" || to == runtime || model_efforts_for_connect(cfg, check_of(db, id), to, model, Some([id])).contains(effort) { effort } else { "" }
+}

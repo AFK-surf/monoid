@@ -142,6 +142,7 @@ test "tier_decided: unserved cross-runtime low tier falls back to medium and rec
   ctf_check(cmft_read_auto_tier(meta) == Some("low"), "unserved low preserves requested _auto_tier=low for future recovery: " + meta)
   let expected_fb_sig = cmft_auto_fallback_signature(cmft_auto_signature(targets), med_t)
   ctf_check(cmft_read_target_sig(meta) == Some(expected_fb_sig), "unserved low writes auto_fb(medium) sig: " + meta)
+  ctf_check(asks_runtime(db, key, "claude") && !asks_runtime(db, key, "agy"), "kept to the runtime of the tier it runs on: " + meta)
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
@@ -211,6 +212,7 @@ test "cmft_target_served respects bound profiles and existing Worker with unchan
     ctf_check(text_column(row3, "model") == "gemini-3.8-flash", "self-healed back to requested low when served again")
     let cc3 = match cmft_session_row(db, wkey) { Some(r) => r; None => panic("cc3") }
     ctf_check(cmft_read_target_sig(text_column(cc3, "meta_json")) == Some(same_sig), "sig flipped back to plain auto")
+    ctf_check(asks_runtime(db, wkey, "agy"), "a tier's runtime is one asked for")
   })
   engine.close()
   admin.stop()

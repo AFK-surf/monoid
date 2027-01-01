@@ -506,10 +506,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let raw_profile = profile_config(w,data,profile_id,runtime)?
-  let check = candidate_health(db, profile_id).check
+  let status = ProfileStatusSnapshot::load_one(db, profile_id).status(profile_id)
   let row_pinned = match sql_db::row_val(row, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-  let live_profile = live_catalog(db, raw_profile)
-  match agy_live_catalog_launch_refusal(live_profile, runtime, check, optional(text_column(row, "model")), row_pinned) {
+  let live_profile = live_catalog_of(raw_profile, status.json)
+  match agy_live_catalog_launch_refusal(live_profile, runtime, status.check, optional(text_column(row, "model")), row_pinned) {
     Some(why) => return Err(why)
     None => ()
   }
@@ -568,6 +568,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if runtime == "acp" && no_local { return Err(host_upkeep::config_lang(w,data).tr("station.profile.acpRestrictedRefused",[])) }
   // (actor.ts `openOptions`: launch_open.pion)
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), data~, sep=path_sep(station_sys::os_name()))
+  let levels = launch_efforts(runtime, open.model, profile, status.json, text_column(row, "effort"), words)?
   match open.tmp_dir { Some(dir) => { let _ = station_sys::mkdir_p(dir) }; None => () }
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
   let host_home = {
@@ -643,6 +644,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     station_drivers::OpenOptions::{
       ..opts,
       runner_bin: runner_bin_opt.unwrap_or(opts.runner_bin),
+      model_efforts: levels,
     },
     data,
     profile,

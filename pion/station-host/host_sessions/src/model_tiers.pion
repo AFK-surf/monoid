@@ -332,8 +332,10 @@ fn local_bind_pick(
     bound_fits[0]
   } else {
     match w {
-      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false, new_chat=true) { Ok(p) => p.id; Err(_) => return None }
-      None => pool[0]
+      Some(world) => match pick_at_effort(runtime, field(bind, "effort"), fn(effort : String) -> Result[station_drivers::Profile, String] {
+        select_profile(world, db, owner, runtime, model, ws, pool, [], false, new_chat=true, effort~)
+      }) { Ok(p) => p.id; Err(_) => return None }
+      None => first_at_effort(db, cfg, InboundRun::{ runtime, profile: "", profiles: base_codec::json_null(), pinned: false, model, effort: prop(bind, "effort") }, pool)
     }
   }
   let bound_kept = if bound_fits.length() > 0 {
@@ -432,7 +434,7 @@ fn tier_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Js
     if allowed { accounts.push(a) }
   }
   let model = optional(field(bind, "model"))
-  let p = match cmft_pick(w, db, owner, cfg, ws, accounts, field(bind, "runtime"), model, if kept.length() > 0 { Some(kept) } else { None }, new_chat~) { Ok(p) => p; Err(_) => return None }
+  let p = match cmft_pick(w, db, owner, cfg, ws, accounts, field(bind, "runtime"), model, if kept.length() > 0 { Some(kept) } else { None }, new_chat~, effort=field(bind, "effort")) { Ok(p) => p; Err(_) => return None }
   Some(InboundRun::{ runtime: p.runtime, profile: p.profile, profiles: cmft_profiles_json(p.profiles), pinned: p.pinned, model: p.model, effort: prop(bind, "effort") })
 }
 
@@ -727,6 +729,7 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
 /// A platform thread's session put on its tier's run (hub.ts `createSession`).
 fn tier_apply_connect(db : sql_db::Db, row : Map[String, base_codec::Json], run : InboundRun, cfg~ : base_codec::Json = base_codec::json_null()) -> Bool {
   let key = text_column(row, "key")
+  let run = run_at_effort(db, cfg, run)
   let keep_ctx = run.runtime == text_column(row, "runtime") && run.model == optional(text_column(row, "model"))
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = station_store::set_session_runtime(t, key, run.runtime, run.profile, run.pinned, run.model, json_opt_text(run.effort), kept_row_fast_on(cfg, run.runtime, run.profile, row), if keep_ctx { row_whole(row, "context") } else { None }, profiles=Some(json_profiles(run.profiles)))?

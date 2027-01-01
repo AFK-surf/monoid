@@ -573,6 +573,21 @@ fn handle_connect_inbound_in_db(
             let is_login_expired = fn(pid : String) -> Bool {
               match snap_in.status(pid).check { Some(c) => c.state == "login"; None => false }
             }
+            let run_cfg = if cfg_json is Null { config_json_from_snapshot(data) } else { cfg_json }
+            let bound_level = row_text(run.effort).unwrap_or("")
+            // (the first account of its runtime it may begin on instead that takes the level its connect binds)
+            let at_level = fn() -> Option[String] {
+              if run.pinned || !holds_level(run.runtime, bound_level) { return None }
+              for id in accounts_taking_effort(t, run_cfg, run.runtime, run.model, bound_level, listed_of(run.profiles), target_ws_str, home_ws_str) {
+                let p = match profile_entry_of(run_cfg, id) { Some(p) => p; None => continue }
+                if id != run.profile && !is_login_expired(id) && copy_serves(p, target_ws_opt, home_ws_opt) && (!console_only || is_pool_borrowed_profile(p)) { return Some(id) }
+              }
+              None
+            }
+            // (no pick chose its account: one that takes that level goes before the first of them)
+            let run = if picked.is_none() && !is_login_expired(run.profile) && !account_keeps_level(t, run_cfg, run.runtime, run.profile, run.model, bound_level) {
+              match at_level() { Some(id) => InboundRun::{ ..run, profile: id }; None => run }
+            } else { run }
             let run = if is_login_expired(run.profile) {
               // If the connect explicitly pinned this expired profile, refuse locally rather than silently
               // substituting another account; otherwise try another non-expired enabled profile of the same
@@ -587,9 +602,9 @@ fn handle_connect_inbound_in_db(
                 effective_profile_runtimes(p).contains(run.runtime)
               }
               let all_profs = values(prop(cfg_json, "profiles"))
-              let mut replacement = ""
-              let mut from_listed = false
-              if listed.length() > 0 {
+              let mut replacement = at_level().unwrap_or("")
+              let mut from_listed = replacement != "" && listed.contains(replacement)
+              if replacement == "" && listed.length() > 0 {
                 for id in listed {
                   if id == run.profile { continue }
                   for p in all_profs {
@@ -623,7 +638,7 @@ fn handle_connect_inbound_in_db(
             let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
             if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
             let created_by = person_of_inbound(ev)
-            inbound_session_made(t, key, ev.connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json)?
+            inbound_session_made(t, key, ev.connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json, cfg=run_cfg)?
             if single { let _ = t.run("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",[base_codec::json_str(ev.connect_id),base_codec::json_str(key)])? }
             made.push(key)
             Ok(true)

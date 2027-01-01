@@ -115,7 +115,7 @@ fn cmft_set_runtime(db : sql_db::Db, key : String, row : Map[String, base_codec:
 
 /// Converge an existing CMFT session onto `t`, failing closed with `Err` when an explicit runtime or bound
 /// profile pool cannot be satisfied by any enabled account in `accounts`.
-fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::Json, accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64, choose : (String, Option[String], Array[String]) -> String) -> Result[(Bool, Bool), String] {
+fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::Json, accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64, choose : (String, Option[String], Array[String], String) -> String) -> Result[(Bool, Bool), String] {
   let cur_rt = text_column(row, "runtime")
   let cur_model = optional(text_column(row, "model"))
   let cur_effort = optional(text_column(row, "effort"))
@@ -123,14 +123,19 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   if t.runtime != "" && !station_drivers_known(t.runtime) {
     return Err("unknown runtime '" + t.runtime + "' for cmft.dispatch")
   }
+  let pick = fn(rt : String, model : Option[String], level : String) -> Result[CmftPick, String] {
+    cmft_pick_with(db, cfg, data, accounts, rt, model, t.profiles, fn(rt : String, m : Option[String], listed : Array[String]) -> String { choose(rt, m, listed, level) })
+  }
   if t.runtime != "" && t.runtime != cur_rt {
-    let p = cmft_pick_with(db, cfg, data, accounts, t.runtime, t.model, t.profiles, choose)?
-    let effort = cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile)
+    let p = pick(t.runtime, t.model, t.effort)?
+    let effort = cmft_allowed_effort(db, cfg, p.runtime, p.model, t.effort, p.profile)
     match cmft_set_runtime(db, key, row, p, effort, now, cfg~) {
       Ok(_) => return Ok((true, true))
       Err(e) => return Err(e)
     }
   }
+  // (chosen by the level asked, else, where the chat keeps its own, by that)
+  let level = if t.effort != "" || t.from_bind { t.effort } else { cur_effort.unwrap_or("") }
   let rt = if t.runtime != "" { t.runtime } else { cur_rt }
   if !station_drivers_known(rt) { return Ok((false, true)) }
   let snap = ProfileStatusSnapshot::load(db)
@@ -145,9 +150,16 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
     }
     None => if t.from_bind { next_model = None }
   }
-  let mut next_effort = cur_effort
+  // (the level the chat had goes on with it only where the account takes it for the model, by its last check)
+  let kept_effort = fn(model : Option[String], profile : String) -> Option[String] {
+    match cur_effort {
+      Some(e) if account_takes_effort(db, cfg, rt, model, e, profile) => Some(e)
+      _ => None
+    }
+  }
+  let mut next_effort = kept_effort(next_model, cur_profile)
   if t.effort != "" {
-    next_effort = match cmft_allowed_effort(db, rt, next_model, t.effort, cur_profile) { Some(e) => Some(e); None => if t.from_bind { None } else { cur_effort } }
+    next_effort = match cmft_allowed_effort(db, cfg, rt, next_model, t.effort, cur_profile) { Some(e) => Some(e); None => if t.from_bind { None } else { next_effort } }
   } else if t.from_bind {
     next_effort = None
   }
@@ -156,9 +168,15 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   let current = match base_codec::json_parse(text_column(row, "profiles")) { Ok(Arr(xs)) if xs.length() > 0 => Some(string_items(base_codec::json_arr(xs))); _ => None }
   let profiles_changed = t.from_bind && (match (expected, current) { (None, None) => false; (Some(a), Some(b)) => a != b; _ => true })
   let bound_mismatch = match expected { Some(ps) => !ps.contains(cur_profile); None => false }
-  if !fits || bound_mismatch || profiles_changed {
-    let p = cmft_pick_with(db, cfg, data, accounts, rt, next_model, t.profiles, choose)?
-    let effort = if t.effort != "" { cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { cur_effort }
+  // (its account runs it but not at the level asked, and another does: worth leaving it for, as a new chat goes there)
+  let asked = cmft_normalize_effort(t.effort).unwrap_or("")
+  let to_level = fits && holds_level(rt, asked) && !account_takes_effort(db, cfg, rt, next_model, asked, cur_profile) && (match pick(rt, next_model, level) {
+    Ok(p) => p.model == next_model && account_takes_effort(db, cfg, rt, p.model, asked, p.profile)
+    Err(_) => false
+  })
+  if !fits || bound_mismatch || profiles_changed || to_level {
+    let p = pick(rt, next_model, level)?
+    let effort = if t.effort != "" { cmft_allowed_effort(db, cfg, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { kept_effort(p.model, p.profile) }
     match cmft_set_runtime(db, key, row, p, effort, now, cfg~) {
       Ok(_) => ()
       Err(e) => return Err(e)
@@ -176,7 +194,7 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   }
 }
 
-fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64, choose : (String, Option[String], Array[String]) -> String) -> (Bool, Bool) {
+fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64, choose : (String, Option[String], Array[String], String) -> String) -> (Bool, Bool) {
   match cmft_converge_checked_with(db, data, cfg, accounts, key, row, t, now, choose) {
     Ok(res) => res
     Err(_) => (false, false)
@@ -185,17 +203,13 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
 
 /// Fail-closed convergence for synchronous `cmft_dispatch`: propagates target-unsatisfiable errors before inbound/delivery.
 fn cmft_converge_checked(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64) -> Result[(Bool, Bool), String] {
-  cmft_converge_checked_with(db, owner.data, cfg, accounts, key, row, t, now, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
-    match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
-  })
+  cmft_converge_checked_with(db, owner.data, cfg, accounts, key, row, t, now, cmft_choose(w, db, owner, ws))
 }
 
 /// The existing session converged on a target that changed (cmft.ts's existing-session branch): whether its runs
 /// changed, and whether it landed where the target says (else tried again on the next dispatch).
 fn cmft_converge(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], key : String, row : Map[String, base_codec::Json], t : CmftTarget, now : Int64) -> (Bool, Bool) {
-  cmft_converge_with(db, owner.data, cfg, accounts, key, row, t, now, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
-    match select_profile(w, db, owner, rt, m, ws, listed, [], false) { Ok(p) => p.id; Err(_) => listed[0] }
-  })
+  cmft_converge_with(db, owner.data, cfg, accounts, key, row, t, now, cmft_choose(w, db, owner, ws))
 }
 
 /// Whether an existing CMFT session row still satisfies an explicit runtime or bound profile constraint against
@@ -395,12 +409,22 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let unarchived_parents : Array[String] = []
   match srow {
     Some(row) => {
-      let needs_converge = !manual_override && (sig_changed || tier_upgraded || !cmft_row_matches_explicit_accounts(accounts, row, target))
+      let level = text_column(row, "effort")
+      let refused = kept_effort_refusal(db, cfg, text_column(row, "runtime"), text_column(row, "profile"), optional(text_column(row, "model")), level).is_some()
+      // (its account stopped taking the level the target still asks: another may)
+      let needs_converge = !manual_override && (sig_changed || tier_upgraded || !cmft_row_matches_explicit_accounts(accounts, row, target) || (refused && cmft_normalize_effort(target.effort) == Some(level)))
       if needs_converge {
         let (changed, landed) = cmft_converge_checked(w, db, owner, cfg, ws_opt, accounts, key, row, target, now)?
         cfg_changed = changed
         applied = landed
         did_converge = true
+      } else if refused {
+        // Its account stopped taking a level the target does not ask. As on a new dispatch, let it go
+        // rather than have every turn refused at launch. Cue cannot pick another level here.
+        match db.run_opened_view_session("UPDATE sessions SET effort=NULL WHERE key=?1", [k], key, false) {
+          Ok(_) => cfg_changed = true
+          Err(e) => return Err(e.message)
+        }
       }
       if sql_db::row_val(row, "archived_at") is Num(_, _) {
         match station_store::unarchive_session(db, key) {
@@ -414,8 +438,8 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       }
     }
     None => {
-      let p = cmft_pick(w, db, owner, cfg, ws_opt, accounts, target.runtime, target.model, target.profiles)?
-      let effort = cmft_allowed_effort(db, p.runtime, p.model, target.effort, p.profile)
+      let p = cmft_pick(w, db, owner, cfg, ws_opt, accounts, target.runtime, target.model, target.profiles, effort=target.effort)?
+      let effort = cmft_allowed_effort(db, cfg, p.runtime, p.model, target.effort, p.profile)
       let room = cmft_room(owner.data, key)
       if !station_sys::mkdir_p(room) || !station_sys::mkdir_p(owner.data + "/repos") { return Err("could not create the session's workspace") }
       let token = station_sys::random_hex(32)?
@@ -441,7 +465,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   if converged {
     match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) => {
-        let landed = cmft_row_landed(db, r, target)
+        let landed = cmft_row_landed(db, cfg, r, target)
         if !landed { applied = false }
         if is_auto_session && (landed || cfg_changed || !existed) {
           auto_landed = Some((text_column(r, "runtime"), text_column(r, "model")))
@@ -463,6 +487,13 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       None => ()
     }
   }
+  // (one a person chose stays theirs until a new target lands: one that names none lets go only of what a target asked for)
+  let theirs = cmft_kept_by_person(prev_meta)
+  let kept_runtime = if manual_override || (theirs && cmft_kept_runtime(prev_meta) == target.runtime && !(sig_changed && applied)) { None } else if target.runtime == "" {
+    if applied && !theirs { Some("") } else { None }
+  } else {
+    match db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2", [k, base_codec::json_str(target.runtime)]) { Ok(Some(_)) => Some(target.runtime); _ => None }
+  }
   let applied_sig = if manual_override { prev_sig } else if applied { Some(next_sig) } else if converged { Some("") } else { prev_sig }
   let meta_json = base_codec::json_stringify(msg.metadata)
   let mut instr_changed = false
@@ -479,7 +510,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     let mcp_json = match msg.session_mcp { Some(smcp) => base_codec::json_stringify(smcp); None => match prev { Some(r) => text_column(r, "session_mcp_json"); None => "{}" } }
     let mcp_frame_id : Option[String] = match msg.session_mcp { Some(_) => Some(msg.id); None => None }
     let mcp_sha256 : Option[String] = match msg.session_mcp { Some(_) => Some(cmft_session_mcp_sha256(mcp_json)); None => None }
-    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=if manual_override { None } else { auto_tier }, auto_min_tier=if worker && !explicit_frame { stored_min_tier } else { None }, auto_landed=auto_landed, clear_auto_tier=!worker, mcp_frame_id=mcp_frame_id, mcp_sha256=mcp_sha256)
+    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=if manual_override { None } else { auto_tier }, auto_min_tier=if worker && !explicit_frame { stored_min_tier } else { None }, auto_landed=auto_landed, clear_auto_tier=!worker, mcp_frame_id=mcp_frame_id, mcp_sha256=mcp_sha256, kept_runtime=kept_runtime)
     let _ = t.run("INSERT INTO cloud_channel_sessions (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'connect', ?8, ?9) ON CONFLICT(chat_key) DO UPDATE SET thread_key = excluded.thread_key, outbound_mode = excluded.outbound_mode, context_rev = excluded.context_rev, system_instructions = excluded.system_instructions, session_mcp_json = excluded.session_mcp_json, meta_json = excluded.meta_json, transport = excluded.transport, connect_id = excluded.connect_id, updated_at = excluded.updated_at", [
       k, base_codec::json_str(msg.thread_key), base_codec::json_str(msg.outbound_mode), sql_db::int64_to_json(rev), base_codec::json_str(instr),
       base_codec::json_str(mcp_json), base_codec::json_str(next_meta), base_codec::json_str(cid), sql_db::int64_to_json(now),

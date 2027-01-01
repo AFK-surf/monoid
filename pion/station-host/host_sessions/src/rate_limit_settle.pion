@@ -355,7 +355,7 @@ fn plan_rate_limit_wait(
   let refill_at = session_refills_at_with_config(
     db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
     now_ms, since_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
-    owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=kept_speed(srow),
+    owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=kept_speed(srow), effort=text_column(srow, "effort"), chat=key,
   )
   let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
   let min_at = now_ms + refill_failure_backoff_ms(prev_failures)
