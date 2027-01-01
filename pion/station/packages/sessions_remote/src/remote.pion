@@ -1037,7 +1037,7 @@ pub fn RemoteCtx::job_of_task(self : RemoteCtx, dir : String) -> String {
 
 /// Whether a job state returned by `store.getJob` represents an active (non-terminal) job.
 pub fn task_state_is_active(state : String) -> Bool {
-  state != "" && state != "stopped" && state != "exited" && state != "failed"
+  state == "running" || state == "queued" || state == "starting" || state == "restarting" || state == "stopping"
 }
 
 pub fn RemoteCtx::task_running_k(

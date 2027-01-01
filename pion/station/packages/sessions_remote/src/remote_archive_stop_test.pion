@@ -20,6 +20,8 @@ test "close_here_k stops queued and non-terminal remote tasks before removeTask 
     ("stopped", false),
     ("exited", false),
     ("failed", false),
+    ("unknown", false),
+    ("garbage", false),
     ("", false),
   ]
   for entry in states {
@@ -159,5 +161,84 @@ test "close_here_k idle eviction treats queued and non-terminal remote tasks as 
     ras_must(!evicted[0], "idle close_here_k must NOT evict room with state=" + job_state)
     ras_must(!mutated[0], "idle close_here_k must NOT stop or remove room with state=" + job_state)
     ras_must(fs.files.contains(room_dir + "/session.json"), "session.json kept for state=" + job_state)
+  }
+}
+
+test "close_here_k treats store shape state=running with queued=true as active" {
+  for is_idle in [false, true] {
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let state = RemoteState::new_with_fmt(test_fmt_num)
+    state.root = "/data/remote"
+    let fs = MemFs::new("/")
+    let cur = PumpCursor::new()
+    let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+    let events : Array[String] = []
+    let base_dispatch = sessions_core::SessionDispatch::stub()
+    let dispatch = sessions_core::SessionDispatch::{
+      ..base_dispatch,
+      jobs_called_k: fn(method : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+        if method == "stop" {
+          events.push("stop:" + sessions_core::str_of(Some(args[0])).unwrap_or(""))
+          k(effect::Exit::Succeeded(base_codec::json_obj([("state", sessions_core::jstr("stopped"))])))
+        } else {
+          k(effect::Exit::Succeeded(base_codec::json_null()))
+        }
+      },
+    }
+    let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)
+    let now = 1_800_000_000_000.0
+    let old_seen = now - IDLE_MS - 60_000.0
+    let h = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s-rq")]))
+    let room_dir = "/data/remote/sessions/" + h
+    let task_id = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s-rq"), sessions_core::jstr("k1")]))
+    let task_dir = "/data/remote/incoming/" + task_id
+    fs.add_file(room_dir + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s-rq\",\"seen\":" + old_seen.to_int64().to_string() + "}")
+    fs.add_file(task_dir + "/task.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s-rq\",\"key\":\"k1\",\"layout\":\"session\"}")
+    let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+      if f == "store.getJob" {
+        Ok(base_codec::json_obj([
+          ("id", sessions_core::jstr("remote_" + task_id)),
+          ("state", sessions_core::jstr("running")),
+          ("queued", sessions_core::jbool(true)),
+        ]))
+      } else if f == "node.seenAt" {
+        Ok(sessions_core::jnum(old_seen))
+      } else if f == "node.removeTask" {
+        let p = sessions_core::str_of(Some(args[0])).unwrap_or("")
+        events.push("remove:" + p)
+        fs.remove_path(p, true)
+        Ok(base_codec::json_null())
+      } else if f == "node.closeRoom" {
+        let rdir = sessions_core::str_of(Some(args[0])).unwrap_or("")
+        fs.remove_path(rdir, true)
+        Ok(base_codec::json_obj([("room", sessions_core::jstr(rdir))]))
+      } else {
+        Ok(base_codec::json_null())
+      }
+    }
+    let result = [false]
+    let idle_arg = if is_idle { Some(now) } else { None }
+    fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.close_here_k("ws", "peer-a", "s-rq", idle_arg, fn(ex : effect::Exit[Bool]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(v) => result[0] = v
+          effect::Exit::Failed(e) => panic("close_here_k failed: " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("close_here_k interrupted")
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    rgs_pump_all(host, gen, mem, fs, cur, rpc)
+    if is_idle {
+      ras_must(!result[0], "idle close must NOT evict running+queued task")
+      ras_must(events.length() == 0, "idle close must NOT stop or remove running+queued task")
+    } else {
+      ras_must(result[0], "archive close succeeds for running+queued task")
+      let stop_idx = events.index_of("stop:remote_" + task_id).unwrap_or(-1)
+      let rm_idx = events.index_of("remove:" + task_dir).unwrap_or(-1)
+      ras_must(stop_idx >= 0 && rm_idx > stop_idx, "stop must precede removeTask for running+queued task, got " + events.join(","))
+    }
   }
 }

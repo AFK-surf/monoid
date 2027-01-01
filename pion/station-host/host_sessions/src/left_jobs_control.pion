@@ -7,6 +7,10 @@ import "host_runtime"
 import "sql_db"
 import "station_jobs"
 
+fn left_job_is_active_state(st : String) -> Bool {
+  st == "running" || st == "queued" || st == "stopping" || st == "starting" || st == "restarting" || st == "paused"
+}
+
 /// Origin-side handler for `session.leftJobs.list`: workspace-isolated listing of active & recent jobs
 /// for a `handed_over` session.
 fn peer_left_jobs_list_at(
@@ -28,15 +32,18 @@ fn peer_left_jobs_list_at(
   }
   let items : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
-  // Read live in-memory jobs first so transient states (e.g. `stopping`) are never overwritten by stale DB rows.
+  let mem_terminal : Map[String, base_codec::Json] = Map::new()
+  let mem_terminal_ids : Array[String] = []
+  // Active in-memory jobs take priority (so transient states like `stopping` never get overwritten by DB),
+  // while terminal in-memory records are deferred so they never shadow an active DB row.
   for j in jobs.list(Some(session)) {
-    if j.id == "" || seen.contains(j.id) { continue }
-    seen.set(j.id, true)
-    items.push(base_codec::json_obj([
+    if j.id == "" || seen.contains(j.id) || mem_terminal.contains(j.id) { continue }
+    let st = station_jobs::job_state_to_str(j.state)
+    let item = base_codec::json_obj([
       ("id", base_codec::json_str(j.id)),
       ("name", base_codec::json_str(j.name)),
       ("kind", base_codec::json_str(if j.port.is_some() { "service" } else { "job" })),
-      ("state", base_codec::json_str(station_jobs::job_state_to_str(j.state))),
+      ("state", base_codec::json_str(st)),
       ("command", base_codec::json_str(j.command)),
       ("cwd", base_codec::json_str(j.cwd)),
       ("port", match j.port { Some(p) => base_codec::json_int(p); None => base_codec::json_null() }),
@@ -45,7 +52,14 @@ fn peer_left_jobs_list_at(
       ("station", base_codec::json_str(here)),
       ("stationName", base_codec::json_str(if here_name != "" { here_name } else { here })),
       ("remote", base_codec::json_bool(true)),
-    ]))
+    ])
+    if left_job_is_active_state(st) {
+      seen.set(j.id, true)
+      items.push(item)
+    } else {
+      mem_terminal.set(j.id, item)
+      mem_terminal_ids.push(j.id)
+    }
   }
   let rows = db.all(
     "SELECT id, name, COALESCE(kind, '') AS kind, state, paused, command, cwd, port, watch, COALESCE(schedule_json, '') AS schedule_json, started_at, ended_at, exit_code FROM jobs WHERE session_key = ?1 ORDER BY (state = 'running' OR (kind = 'schedule' AND (state = 'paused' OR paused <> 0))) DESC, started_at DESC LIMIT 200",
@@ -69,6 +83,12 @@ fn peer_left_jobs_list_at(
     } else {
       raw_state
     }
+    if !left_job_is_active_state(eff_state) {
+      if let Some(mem_item) = mem_terminal.get(id) {
+        items.push(mem_item)
+        continue
+      }
+    }
     items.push(base_codec::json_obj([
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(text_column(r, "name"))),
@@ -83,6 +103,11 @@ fn peer_left_jobs_list_at(
       ("stationName", base_codec::json_str(if here_name != "" { here_name } else { here })),
       ("remote", base_codec::json_bool(true)),
     ]))
+  }
+  for id in mem_terminal_ids {
+    if seen.contains(id) { continue }
+    seen.set(id, true)
+    if let Some(mem_item) = mem_terminal.get(id) { items.push(mem_item) }
   }
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
@@ -125,6 +150,14 @@ fn peer_left_jobs_control_at(
   }
   if action == "stop" {
     if is_sched {
+      if field(ask, "expectedState").trim() == "paused" {
+        match db.first("SELECT state, paused FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(job_id)])? {
+          Some(r) if text_column(r, "state") == "running" && int_column(r, "paused") == 0L => {
+            return Err(reject("schedule " + job_id + " is no longer paused"))
+          }
+          _ => ()
+        }
+      }
       match schedule_stop(db, jobs, job_id, now) {
         Ok(true) => {
           if jobs.once_group_kill_failed(job_id) {
@@ -155,28 +188,21 @@ fn peer_left_jobs_control_at(
     }
     match jobs.stop(job_id, now, true) {
       Ok(j) => {
-        if j.state is station_jobs::JobState::Stopping {
-          let _ = db.run(
-            "UPDATE jobs SET watch = 0 WHERE id = ?1",
-            [base_codec::json_str(job_id)],
-          )
-          return Ok(base_codec::json_obj([
-            ("ok", base_codec::json_bool(true)),
-            ("id", base_codec::json_str(job_id)),
-            ("action", base_codec::json_str("stop")),
-            ("state", base_codec::json_str("stopping")),
-          ]))
-        }
-        let _ = db.run(
-          "UPDATE jobs SET state = 'stopped', ended_at = COALESCE(ended_at, ?1), watch = 0 WHERE id = ?2",
-          [sql_db::int64_to_json(now), base_codec::json_str(job_id)],
-        )
-        note_job_committed(jobs, job_id, prev_running=Some(true))
+        let (st, _) = settle_stopped_local_job(db, jobs, j, session, now, clear_watch=true)?
         return Ok(base_codec::json_obj([
           ("ok", base_codec::json_bool(true)),
           ("id", base_codec::json_str(job_id)),
           ("action", base_codec::json_str("stop")),
-          ("state", base_codec::json_str(station_jobs::job_state_to_str(j.state))),
+          ("state", base_codec::json_str(st)),
+        ]))
+      }
+      Err(e) if e.starts_with("unknown job:") => {
+        let (st, _) = settle_db_only_job_stop(db, jobs, job_id, session, now, clear_watch=true, allow_retry=true)?
+        return Ok(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("id", base_codec::json_str(job_id)),
+          ("action", base_codec::json_str("stop")),
+          ("state", base_codec::json_str(st)),
         ]))
       }
       Err(e) => return Err(reject(e))
@@ -417,9 +443,54 @@ fn left_job_should_stop_on_archive(item : base_codec::Json) -> Bool {
   true
 }
 
-/// Asynchronously lists and stops active left jobs on every origin station recorded for an archived session.
-/// Errors (offline or refused origin stations) are logged and never block or fail archiving.
-fn stop_archived_left_jobs(remoting : Remoting, db : sql_db::Db, session : String, ws : String) -> Unit {
+fn left_jobs_archive_still_valid(
+  db : sql_db::Db,
+  home_ws : String,
+  session : String,
+  expected_ws : String,
+  expected_archived_at : Int64,
+  station : String,
+) -> Bool {
+  let row = match db.first(
+    "SELECT ws, archived_by, archived_at FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  if text_column(row, "archived_by") != "manual" { return false }
+  let at_ok = match sql_db::row_val(row, "archived_at") {
+    Num(v, _) => v.to_int64() == expected_archived_at
+    _ => false
+  }
+  if !at_ok { return false }
+  let row_ws = text_column(row, "ws")
+  let eff_ws = if row_ws != "" { row_ws } else { home_ws }
+  if eff_ws != expected_ws { return false }
+  if !db.has_schema("table", "session_left_jobs_sources").unwrap_or(false) { return false }
+  match db.first(
+    "SELECT 1 FROM session_left_jobs_sources WHERE session = ?1 AND station = ?2 LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(station)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+/// Asynchronously lists and stops active left jobs on every origin station recorded for a
+/// manually archived session. Re-verifies archive state, workspace, and source membership
+/// before sending any stop request. Errors (offline or refused origin stations) are logged
+/// and never block or fail archiving.
+fn stop_archived_left_jobs(
+  remoting : Remoting,
+  db : sql_db::Db,
+  session : String,
+  row_ws : String,
+  expected_archived_at : Int64,
+) -> Unit {
+  let cloud = remoting.cloud_state()
+  let eff_ws = if row_ws != "" { row_ws } else { field(cloud, "workspace") }
+  if eff_ws == "" { return }
   let sources = match list_left_jobs_sources(db, session) {
     Ok(xs) => xs
     Err(e) => {
@@ -428,20 +499,18 @@ fn stop_archived_left_jobs(remoting : Remoting, db : sql_db::Db, session : Strin
     }
   }
   if sources.length() == 0 { return }
-  let cloud = remoting.cloud_state()
-  let effective_ws = if ws != "" { ws } else { field(cloud, "workspace") }
-  let ws_opt = if effective_ws != "" { Some(effective_ws) } else { None }
+  let ws_opt = Some(eff_ws)
   let own = field(cloud, "station")
   let rem_w = remoting.w
   for src in sources {
     let station = src.0
     if station == "" || (own != "" && station == own) { continue }
-    let list_fields : Array[(String, base_codec::Json)] = [
+    let list_req = base_codec::json_obj([
       ("method", base_codec::json_str(LEFT_JOBS_LIST_METHOD)),
+      ("workspace", base_codec::json_str(eff_ws)),
       ("session", base_codec::json_str(session)),
-    ]
-    if effective_ws != "" { list_fields.push(("workspace", base_codec::json_str(effective_ws))) }
-    remoting.ask(ws_opt, station, base_codec::json_obj(list_fields), None, fn(res : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    ])
+    remoting.ask(ws_opt, station, list_req, None, fn(res : Result[host_mesh::PeerAnswer, String]) -> Unit {
       let ans = match res {
         Ok(a) => a
         Err(e) => {
@@ -449,16 +518,22 @@ fn stop_archived_left_jobs(remoting : Remoting, db : sql_db::Db, session : Strin
           return
         }
       }
+      let cur_home = field(remoting.cloud_state(), "workspace")
+      if !left_jobs_archive_still_valid(remoting.db, cur_home, session, eff_ws, expected_archived_at, station) {
+        return
+      }
       for item in values(prop(ans.json(), "jobs")) {
         let job_id = field(item, "id").trim()
         if job_id == "" || !left_job_should_stop_on_archive(item) { continue }
         let stop_fields : Array[(String, base_codec::Json)] = [
           ("method", base_codec::json_str(LEFT_JOBS_CONTROL_METHOD)),
+          ("workspace", base_codec::json_str(eff_ws)),
           ("session", base_codec::json_str(session)),
           ("jobId", base_codec::json_str(job_id)),
           ("action", base_codec::json_str("stop")),
         ]
-        if effective_ws != "" { stop_fields.push(("workspace", base_codec::json_str(effective_ws))) }
+        let st = field(item, "state").trim()
+        if st != "" { stop_fields.push(("expectedState", base_codec::json_str(st))) }
         remoting.ask(ws_opt, station, base_codec::json_obj(stop_fields), None, fn(stop_res : Result[host_mesh::PeerAnswer, String]) -> Unit {
           match stop_res {
             Ok(_) => ()

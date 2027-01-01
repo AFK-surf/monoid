@@ -665,45 +665,6 @@ fn default_prepare_session_up_jobs(key : String) -> Result[Unit, String] {
   }
 }
 
-fn stop_one_archived_job_fallback(
-  db : sql_db::Db,
-  jobs : station_jobs::JobManager,
-  id : String,
-  now : Int64,
-  stopped_ids : Map[String, Bool],
-) -> Result[Unit, sql_db::SqlError] {
-  let was_running = job_store_state(db, id) == "running"
-  let n = db.run(
-    "UPDATE jobs SET state = 'stopped', ended_at = COALESCE(ended_at, ?1) WHERE id = ?2 AND state <> 'stopped'",
-    [sql_db::int64_to_json(now), base_codec::json_str(id)],
-  )?
-  if n > 0 {
-    note_job_committed(jobs, id, prev_running=Some(was_running))
-    stopped_ids.set(id, true)
-  }
-  Ok(())
-}
-
-fn settle_stopped_archived_job(
-  db : sql_db::Db,
-  jobs : station_jobs::JobManager,
-  stopped_j : station_jobs::JobRecord,
-  now : Int64,
-  stopped_ids : Map[String, Bool],
-) -> Result[Unit, sql_db::SqlError] {
-  if stopped_j.state is station_jobs::JobState::Stopping {
-    stopped_ids.set(stopped_j.id, true)
-    return Ok(())
-  }
-  match persist_local_immediate_stop(db, jobs, stopped_j, now) {
-    Ok(_) => {
-      stopped_ids.set(stopped_j.id, true)
-      Ok(())
-    }
-    Err(_) => stop_one_archived_job_fallback(db, jobs, stopped_j.id, now, stopped_ids)
-  }
-}
-
 fn stop_archived_session_db_jobs(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -742,8 +703,11 @@ fn stop_archived_session_db_jobs(
       }
       None => {
         match jobs.stop(id, now, true) {
-          Ok(stopped_j) => settle_stopped_archived_job(db, jobs, stopped_j, now, stopped_ids)?
-          Err(_) => stop_one_archived_job_fallback(db, jobs, id, now, stopped_ids)?
+          Ok(stopped_j) => settle_stopped_archived_job(db, jobs, stopped_j, archived, now, stopped_ids)?
+          Err(_) => {
+            let _ = settle_db_only_job_stop(db, jobs, id, archived, now, clear_watch=false, allow_retry=false)?
+            stopped_ids.set(id, true)
+          }
         }
       }
     }
@@ -816,7 +780,7 @@ fn stop_archived_session_jobs(
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
       match jobs.stop(j.id, now, true) {
         Ok(stopped_j) => {
-          settle_stopped_archived_job(db, jobs, stopped_j, now, stopped_ids)?
+          settle_stopped_archived_job(db, jobs, stopped_j, archived, now, stopped_ids)?
           let _ = station_sys::write_file_mode(j.log_path, ("\n"+jobs.note("stopped: its chat ended\n")).to_bytes(), 384, true)
         }
         Err(e) => return Err(reject(e))

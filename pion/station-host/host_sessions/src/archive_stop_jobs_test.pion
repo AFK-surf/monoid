@@ -1,5 +1,7 @@
-/// Deterministic tests for archive job-stop persistence, left-job cleanup on origin stations,
-/// and single `closeSession` dispatch in `Remoting::archived`.
+/// Deterministic tests for archive job-stop persistence, conflict refusal, left-job cleanup
+/// (manual-only, unarchive-race guard, expectedState guard), autoarchive protection, and
+/// origin-side left-job list/control handlers. (`Remoting::archived` single `session.close`
+/// dispatch is verified in `dirsync_remote_parity_test.pion`.)
 
 import "base_codec"
 import "sql_db"
@@ -41,7 +43,12 @@ fn asj_make_record(dir : String, id : String, session : String, token : String, 
   }
 }
 
-test "stop_archived_session_jobs persists Queued, dead-handle, and DB-stale jobs as stopped with ended_at" (w : World) {
+fn asj_clear_job_hooks(jobs : station_jobs::JobManager) -> Unit {
+  jobs.on_job_changed = fn(_ : station_jobs::JobRecord) -> Unit {}
+  jobs.on_job_sse = fn(_ : String, _ : Option[Bool]) -> Unit {}
+}
+
+test "stop_archived_session_jobs persists Queued, dead-handle, DB-stale, and DB-only zombie jobs as stopped with ended_at and refuses active token conflicts" (w : World) {
   station_sys::set_world(w)
   let d = scratch("asj-persist")
   let _ = station_sys::mkdir_p(d + "/jobs/state")
@@ -74,15 +81,13 @@ test "stop_archived_session_jobs persists Queued, dead-handle, and DB-stale jobs
   asj_must(station_store::insert_job(db, saved_job(s_db)).is_ok(), "insert db-stale job")
   asj_must(jobs.load_from_store(s_mem), "load already-stopped job")
 
-  // 4) Already-Stopped in memory, DB says 'running' with DIFFERENT token (hits fallback UPDATE).
-  let tok_mem = asj_make_record(d, "j-asj-tok-drift", "chat:asj", "tok-mem", station_jobs::JobState::Stopped, Some(1000L))
-  let tok_db = station_jobs::JobRecord::{ ..tok_mem, token: "tok-db", state: station_jobs::JobState::Running }
-  asj_must(station_store::insert_job(db, saved_job(tok_db)).is_ok(), "insert token-drift job")
-  asj_must(jobs.load_from_store(tok_mem), "load token-drift job")
+  // 4) Pure DB-only zombie row (absent from JobManager memory).
+  let z_db = asj_make_record(d, "j-asj-db-zombie", "chat:asj", "tok-z", station_jobs::JobState::Running, Some(1000L))
+  asj_must(station_store::insert_job(db, saved_job(z_db)).is_ok(), "insert db-zombie job")
 
   asj_must(stop_archived_session_jobs(db, jobs, "chat:asj", 5000L).is_ok(), "stop_archived_session_jobs ok")
 
-  for id in ["j-asj-q", "j-asj-stale-pgid", "j-asj-db-stale", "j-asj-tok-drift"] {
+  for id in ["j-asj-q", "j-asj-stale-pgid", "j-asj-db-stale", "j-asj-db-zombie"] {
     match db.first("SELECT state, ended_at FROM jobs WHERE id = ?1", [base_codec::json_str(id)]) {
       Ok(Some(row)) => {
         asj_must(text_column(row, "state") == "stopped", id + " must be stopped in DB, got " + text_column(row, "state"))
@@ -90,10 +95,28 @@ test "stop_archived_session_jobs persists Queued, dead-handle, and DB-stale jobs
       }
       _ => panic("missing row for " + id)
     }
-    asj_must(sse_ids.contains(id), id + " must emit SSE notification")
+    let mut hits = 0
+    for sid in sse_ids { if sid == id { hits += 1 } }
+    asj_must(hits == 1, id + " must emit exactly 1 SSE notification, got " + hits.to_string())
   }
   let remaining = station_store::up_job_ids(db, "chat:asj").unwrap_or(["err"])
   asj_must(remaining.length() == 0, "up_job_ids must be empty after archive stop, got " + remaining.join(","))
+
+  // 5) P1-3: Different-token active in-memory instance must NOT be blindly overwritten to 'stopped'.
+  let c_mem = asj_make_record(d, "j-asj-tok-conflict", "chat:asj", "tok-new", station_jobs::JobState::Running, Some(2000L))
+  let c_db = asj_make_record(d, "j-asj-tok-conflict", "chat:asj", "tok-old", station_jobs::JobState::Running, Some(1000L))
+  let c_stale = station_jobs::JobRecord::{ ..c_db, state: station_jobs::JobState::Stopped }
+  asj_must(station_store::insert_job(db, saved_job(c_db)).is_ok(), "insert conflict db row")
+  asj_must(jobs.load_from_store(c_mem), "load active conflicting memory record")
+  let stopped_ids : Map[String, Bool] = Map::new()
+  let res = settle_stopped_archived_job(db, jobs, c_stale, "chat:asj", 6000L, stopped_ids)
+  asj_must(res.is_err(), "conflicting active instance must return Err, not fake stopped")
+  match db.first("SELECT state, token FROM jobs WHERE id = 'j-asj-tok-conflict'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && text_column(row, "token") == "tok-old", "conflict row must stay running with tok-old")
+    _ => panic("missing conflict row")
+  }
+
+  asj_clear_job_hooks(jobs)
   db.close()
 }
 
@@ -120,7 +143,7 @@ test "stop_archived_session_jobs emits no duplicate SSE when on_job_changed alre
 
   let q = asj_make_record(d, "j-asj-wired-q", "chat:asj-dup", "tok-wq", station_jobs::JobState::Queued, Some(1000L), queued=true)
   asj_must(station_store::insert_job(db, saved_job(q)).is_ok(), "insert wired queued job")
-  asj_must(jobs.adopt_from_store(q, 1000L), "adopt wired queued job")
+  asj_must(jobs.load_from_store(q), "load wired queued job")
 
   asj_must(stop_archived_session_jobs(db, jobs, "chat:asj-dup", 5000L).is_ok(), "stop wired ok")
   let mut count = 0
@@ -130,6 +153,7 @@ test "stop_archived_session_jobs emits no duplicate SSE when on_job_changed alre
     Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped" && !(sql_db::row_val(row, "ended_at") is Null), "wired queued job persisted stopped")
     _ => panic("missing wired queued job row")
   }
+  asj_clear_job_hooks(jobs)
   db.close()
 }
 
@@ -139,7 +163,7 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
   let cfg = sched_j("{\"profiles\":[]}")
   let (remoting, owner, plane, _engine) = ask_remoting(w, dir, db, cfg)
   asj_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:moved','w1','ember','chat:moved','claude','cc','/w','tok-m',0,1000,1000)", [])?
+    let _ = t.run("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,archived_by,archived_at) VALUES('chat:moved','w1','ember','chat:moved','claude','cc','/w','tok-m',0,1000,1000,'manual',2000)", [])?
     record_left_jobs_source_in_tx(t, "chat:moved", "st-origin", "Maple", 1000L)?;
     record_left_jobs_source_in_tx(t, "chat:moved", "st-offline", "Cedar", 1100L)
   }).is_ok(), "seed moved session and left job sources")
@@ -147,9 +171,8 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
   owner.archived.push("chat:moved")
   drain_archived(w, db, owner, remoting, None, None)
 
-  // Answer list asks synchronously via the mocked plane queue.
   let list_peers : Array[String] = []
-  let stop_calls : Array[(String, String)] = []
+  let stop_calls : Array[(String, String, String)] = []
   let pump_asks = fn() -> Unit {
     while true {
       match plane.input.try_recv() {
@@ -179,7 +202,7 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
             }
           } else if method == LEFT_JOBS_CONTROL_METHOD {
             asj_must(field(req, "action") == "stop", "control action must be stop")
-            stop_calls.push((peer, field(req, "jobId")))
+            stop_calls.push((peer, field(req, "jobId"), field(req, "expectedState")))
             rep.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
           } else {
             panic("unexpected peer method: " + method)
@@ -190,7 +213,6 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
       }
     }
   }
-
   let drain_answers = fn() -> Unit {
     while true {
       match remoting.peer_out.try_recv() {
@@ -202,23 +224,204 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
       }
     }
   }
-  // First pump answers LEFT_JOBS_LIST_METHOD; drain runs callbacks which enqueue LEFT_JOBS_CONTROL_METHOD.
   pump_asks()
   drain_answers()
-  // Second pump captures LEFT_JOBS_CONTROL_METHOD.
   pump_asks()
   drain_answers()
 
   asj_must(list_peers.contains("st-origin") && list_peers.contains("st-offline"), "queried both origin and offline stations")
   let stopped_ids : Array[String] = []
-  for pair in stop_calls {
-    asj_must(pair.0 == "st-origin", "stop only sent to st-origin, got " + pair.0)
-    stopped_ids.push(pair.1)
+  for triple in stop_calls {
+    asj_must(triple.0 == "st-origin", "stop only sent to st-origin, got " + triple.0)
+    stopped_ids.push(triple.1)
+    if triple.1 == "j-sched" {
+      asj_must(triple.2 == "paused", "schedule stop must carry expectedState=paused, got " + triple.2)
+    }
   }
   asj_must(stopped_ids.length() == 4, "expected 4 stop calls, got " + stopped_ids.join(","))
   for expected in ["j-run", "j-q", "j-sched", "j-svc"] {
     asj_must(stopped_ids.contains(expected), "expected stop for " + expected + ", got " + stopped_ids.join(","))
   }
   remoting.close()
+  db.close()
+}
+
+test "drain_archived skips stop on unarchived session race and autoarchive ignores sessions with left_jobs_sources" (w : World) {
+  station_sys::set_world(w)
+  let (db, dir, _file) = ask_file_store("asj-race-auto")
+  let cfg = sched_j("{\"profiles\":[]}")
+  let (remoting, owner, plane, _engine) = ask_remoting(w, dir, db, cfg)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  asj_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,archived_by,archived_at) VALUES('chat:race','w1','ember','chat:race','claude','cc','/w','tok-r',0,1000,1000,'manual',2000)", [])?
+    let _ = t.run("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,archived_by,archived_at) VALUES('chat:auto','w1','ember','chat:auto','claude','cc','/w','tok-a',0,1000,1000,'auto',2000)", [])?
+    let _ = t.run("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:live-left','w1','ember','chat:live-left','claude','cc','/w','tok-l',0,1000,1000)", [])?
+    record_left_jobs_source_in_tx(t, "chat:race", "st-origin", "Maple", 1000L)?;
+    record_left_jobs_source_in_tx(t, "chat:auto", "st-origin", "Maple", 1000L)?;
+    record_left_jobs_source_in_tx(t, "chat:live-left", "st-origin", "Maple", 1000L)
+  }).is_ok(), "seed sessions and left job sources")
+
+  // P1-2: autoarchive must skip sessions with left_jobs_sources and drain_archived must skip archived_by='auto'.
+  asj_must(session_has_up_job_for_archive(db, jobs, "chat:live-left"), "session_has_up_job_for_archive must block session with left_jobs_sources")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
+    autoarchive_commit_tx(t, "chat:live-left", ["chat:live-left"], 5000L, 6000L)
+  })
+  asj_must(tx_res is Ok(None), "autoarchive_commit_tx must skip session with left_jobs_sources")
+
+  owner.archived.push("chat:auto")
+  owner.archived.push("chat:race")
+  drain_archived(w, db, owner, remoting, None, None)
+
+  // Hold list reply for chat:race, verify chat:auto sent 0 asks.
+  let held_replies : Array[host_mesh::Reply] = []
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Ask(_ws, _peer, body, _, _, rep))) => {
+        let req = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
+        asj_must(field(req, "session") == "chat:race", "archived_by=auto must send 0 left-jobs asks, got " + field(req, "session"))
+        asj_must(field(req, "method") == LEFT_JOBS_LIST_METHOD, "expected list ask first")
+        held_replies.push(rep)
+      }
+      Ok(Some(_)) => continue
+      Ok(None) | Err(_) => break
+    }
+  }
+  asj_must(held_replies.length() == 1, "expected 1 held list ask for chat:race")
+
+  // Unarchive chat:race before releasing list reply -> callback must drop it and send 0 stop asks.
+  asj_must(db.run("UPDATE sessions SET archived_by = NULL, archived_at = NULL WHERE key = 'chat:race'", []).is_ok(), "unarchive chat:race")
+  let list_ans = base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("j-sched")), ("kind", base_codec::json_str("schedule")), ("state", base_codec::json_str("paused"))]),
+    ])),
+  ])
+  held_replies[0].tell(Ok(host_mesh::PeerAnswer::of(list_ans, None)))
+  while true {
+    match remoting.peer_out.try_recv() {
+      Ok(Some(r)) => match remoting.asks.get(r.token) {
+        Some(done) => { let _ = remoting.asks.remove(r.token); done(r) }
+        None => ()
+      }
+      _ => break
+    }
+  }
+  let mut stop_sent = 0
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Ask(_, _, body, _, _, _))) => {
+        if body.contains(LEFT_JOBS_CONTROL_METHOD) { stop_sent += 1 }
+      }
+      Ok(Some(_)) => continue
+      Ok(None) | Err(_) => break
+    }
+  }
+  asj_must(stop_sent == 0, "unarchived session must receive 0 stop asks on late list reply, got " + stop_sent.to_string())
+
+  remoting.close()
+  db.close()
+}
+
+test "origin left-jobs handlers prevent terminal shadowing, settle DB-only rows with watch=0, avoid double SSE, and guard expectedState=paused" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("asj-origin-left")
+  let _ = station_sys::mkdir_p(d + "/jobs/state")
+  let db = wt_setup_db(d)
+  abp_seed_session(db, "chat:orig")
+  let schedule = JobSchedule::new()
+  let jobs = station_jobs::JobManager::new(
+    d,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(db, schedule, j, jobs=Some(jobs))
+  }
+  let sse_ids : Array[String] = []
+  jobs.on_job_sse = fn(id : String, _prev : Option[Bool]) -> Unit { sse_ids.push(id) }
+  // Seed schedule before handing over the session (production order).
+  let spec = match job_runs::parse_schedule(w, "every 1m", "UTC", "wake", 1000L) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_json = job_runs::schedule_json(spec)
+  let sid = match schedule_insert(db, jobs, "sched-race-1", "chat:orig", "resumed-sched", "", d, spec_json, "ping", Some(60000L), 1000L) {
+    Ok(Some(id)) => id
+    Ok(None) => panic("schedule_insert returned None")
+    Err(e) => panic("schedule_insert failed: " + e)
+  }
+  asj_must(db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES('chat:orig', 'st-new', 'w1', 1000)", []).is_ok(), "seed handed_over")
+
+  // (a) Terminal in-memory record must NOT shadow active DB row.
+  let sh_db = asj_make_record(d, "j-shadow", "chat:orig", "tok-sh", station_jobs::JobState::Running, Some(1000L))
+  let sh_mem = station_jobs::JobRecord::{ ..sh_db, state: station_jobs::JobState::Stopped }
+  asj_must(station_store::insert_job(db, saved_job(sh_db)).is_ok(), "insert j-shadow db running")
+  asj_must(jobs.load_from_store(sh_mem), "load j-shadow mem stopped")
+  let listed = match peer_left_jobs_list_at(db, jobs, "st-a", "Maple", "w1", "w1", base_codec::json_obj([("session", base_codec::json_str("chat:orig"))])) {
+    Ok(v) => v
+    Err(e) => panic("peer_left_jobs_list_at failed: " + e.message)
+  }
+  let mut shadow_state = ""
+  for item in values(prop(listed, "jobs")) {
+    if field(item, "id") == "j-shadow" { shadow_state = field(item, "state") }
+  }
+  asj_must(shadow_state == "running", "terminal in-memory job must not shadow DB running row, got " + shadow_state)
+
+  // (b) Pure DB-only running row with watch=1 -> peer_left_jobs_control_at stops it, sets watch=0, emits 1 SSE.
+  let db_only = station_jobs::JobRecord::{ ..asj_make_record(d, "j-db-only", "chat:orig", "tok-do", station_jobs::JobState::Running, Some(1000L)), watch: true }
+  asj_must(station_store::insert_job(db, saved_job(db_only)).is_ok(), "insert j-db-only")
+  let stop_db_res = peer_left_jobs_control_at(db, jobs, "w1", "w1", base_codec::json_obj([
+    ("session", base_codec::json_str("chat:orig")),
+    ("jobId", base_codec::json_str("j-db-only")),
+    ("action", base_codec::json_str("stop")),
+  ]), 5000L)
+  asj_must(stop_db_res.is_ok(), "peer_left_jobs_control_at db-only stop ok")
+  match db.first("SELECT state, ended_at, watch FROM jobs WHERE id = 'j-db-only'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped" && !(sql_db::row_val(row, "ended_at") is Null) && int_column(row, "watch") == 0L, "j-db-only must be stopped with ended_at and watch=0")
+    _ => panic("missing j-db-only")
+  }
+  let mut do_sse = 0
+  for sid in sse_ids { if sid == "j-db-only" { do_sse += 1 } }
+  asj_must(do_sse == 1, "db-only stop must emit exactly 1 SSE, got " + do_sse.to_string())
+
+  // (c) Immediate stop of queued in-memory job with on_job_changed wired emits EXACTLY 1 SSE (no double emit).
+  let q_orig = station_jobs::JobRecord::{ ..asj_make_record(d, "j-orig-q", "chat:orig", "tok-oq", station_jobs::JobState::Queued, Some(1000L), queued=true), watch: true }
+  asj_must(station_store::insert_job(db, saved_job(q_orig)).is_ok(), "insert j-orig-q")
+  asj_must(jobs.load_from_store(q_orig), "load j-orig-q")
+  let stop_q_res = peer_left_jobs_control_at(db, jobs, "w1", "w1", base_codec::json_obj([
+    ("session", base_codec::json_str("chat:orig")),
+    ("jobId", base_codec::json_str("j-orig-q")),
+    ("action", base_codec::json_str("stop")),
+  ]), 5100L)
+  asj_must(stop_q_res.is_ok(), "peer_left_jobs_control_at queued stop ok")
+  let mut oq_sse = 0
+  for sid in sse_ids { if sid == "j-orig-q" { oq_sse += 1 } }
+  asj_must(oq_sse == 1, "immediate stop must emit exactly 1 SSE, got " + oq_sse.to_string())
+  match db.first("SELECT state, watch FROM jobs WHERE id = 'j-orig-q'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped" && int_column(row, "watch") == 0L, "j-orig-q must be stopped with watch=0")
+    _ => panic("missing j-orig-q")
+  }
+
+  // (d) In-flight stop with expectedState="paused" refuses to stop a resumed schedule (state='running', paused=0).
+  let stale_stop = peer_left_jobs_control_at(db, jobs, "w1", "w1", base_codec::json_obj([
+    ("session", base_codec::json_str("chat:orig")),
+    ("jobId", base_codec::json_str(sid)),
+    ("action", base_codec::json_str("stop")),
+    ("expectedState", base_codec::json_str("paused")),
+  ]), 5200L)
+  asj_must(stale_stop.is_err(), "expectedState=paused stop must refuse running unpaused schedule")
+  match db.first("SELECT state, paused FROM jobs WHERE id = ?1", [base_codec::json_str(sid)]) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "paused") == 0L, "resumed schedule must remain running")
+    _ => panic("missing schedule row")
+  }
+
+  asj_clear_job_hooks(jobs)
   db.close()
 }

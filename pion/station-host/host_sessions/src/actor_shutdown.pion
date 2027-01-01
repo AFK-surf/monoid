@@ -29,11 +29,24 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     if let Some(browser) = connects { browser.archive_browser(key) }
     let _ = owner.device_tunnels.close(key, None)
     remoting.archived(key,db=Some(db))
-    let ws = match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
-      Ok(Some(row)) => text_column(row, "ws")
-      _ => ""
+    let (ws, archived_by, archived_at) = match db.first(
+      "SELECT ws, archived_by, archived_at FROM sessions WHERE key = ?1 LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(Some(row)) => {
+        let at_opt : Option[Int64] = match sql_db::row_val(row, "archived_at") {
+          Num(v, _) => Some(v.to_int64())
+          _ => None
+        }
+        (text_column(row, "ws"), text_column(row, "archived_by"), at_opt)
+      }
+      _ => ("", "", None)
     }
-    stop_archived_left_jobs(remoting, db, key, ws)
+    if archived_by == "manual" {
+      if let Some(at_ms) = archived_at {
+        stop_archived_left_jobs(remoting, db, key, ws, at_ms)
+      }
+    }
     release_archived_passwords(passwords,key,clock_now_ms(w),db=Some(db))
     // (its plugin asks withdrawn with their cards: host_plugins asks.pion)
     match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(settled) => plugin_asks_settled(remoting.box,settled); Err(e) => io_eprintln(w,"plugins: " + e) }
