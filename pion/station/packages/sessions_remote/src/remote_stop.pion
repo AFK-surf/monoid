@@ -1,0 +1,87 @@
+// A chat can stop while we wait for a task's state or files. Drop the old result even if a new turn has begun.
+// The session generation also covers old tasks that the startup scan has yet to find.
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn RemoteCtx::task_generation(self : RemoteCtx, session : String) -> Int64 {
+  self.state.task_stops.get(session).unwrap_or(0L)
+}
+
+pub fn RemoteCtx::stop_tasks(self : RemoteCtx, session : String) -> Unit {
+  if self.state.stopped || session == "" { return }
+  self.state.task_stops.set(session, self.task_generation(session) + 1L)
+  let paths : Array[String] = []
+  for path in self.state.following.keys() {
+    if self.state.following.get(path) == Some(session) { paths.push(path) }
+  }
+  for path in paths { self.request_stop(path) }
+}
+
+fn RemoteCtx::request_stop(self : RemoteCtx, path : String) -> Unit {
+  let _ = self.state.following.remove(path)
+  if self.state.stopping.contains(path) { return }
+  self.state.stopping.set(path, true)
+  self.start_again(AgainKind::StopTask(path))
+}
+
+// Only a new start can add a task after a stop. An older start keeps its own key across retries.
+fn RemoteCtx::before_stop(self : RemoteCtx, path : String, entry : base_codec::Json) -> Bool {
+  let session = sessions_core::text_of(entry, "session")
+  self.state.task_stops.contains(session) && !self.state.following.contains(path) &&
+  sessions_core::text_of(entry, "stop") == ""
+}
+
+fn RemoteCtx::follow_task(self : RemoteCtx, path : String, entry : base_codec::Json) -> Bool {
+  if is_delivered(entry) { return false }
+  match sessions_core::text_of(entry, "stop") {
+    "sent" => return true
+    "pending" => { self.request_stop(path); return false }
+    _ => ()
+  }
+  if self.before_stop(path, entry) { self.request_stop(path); return false }
+  self.state.following.set(path, sessions_core::text_of(entry, "session"))
+  true
+}
+
+// Record the stop before the network call. The next station process retries it on resume.
+// A mirror can still need its results and a task.collected reply after the job stops.
+async fn RemoteCtx::stop_task_once_k(self : RemoteCtx, path : String) -> effect::Exit[Bool] {
+  let mut pending = base_codec::json_null()
+  let mark = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
+    if is_delivered(entry) || sessions_core::text_of(entry, "stop") == "sent" { return None }
+    pending = entry
+    if sessions_core::text_of(entry, "stop") == "pending" { return None }
+    Some(with_field(entry, "stop", sessions_core::jstr("pending")))
+  }
+  let _ = self.update_json_k(path, mark, None).await?
+  if pending is Null { return effect::Exit::Succeeded(true) }
+  let request = with_field(with_field(task_ref_json(pending), "method", sessions_core::jstr("task.stop")),
+    "workspace", sessions_core::field_of(pending, "workspace"))
+  let sent = match self.work_k(sessions_core::text_of(pending, "station"), request).await {
+    effect::Exit::Succeeded(_) => true
+    effect::Exit::Failed(e) if refused(e) => {
+      // A stop can reach the target before the start.
+      let why = sessions_core::error_message(e)
+      if why.contains("unknown task") || why.contains("has not started") {
+        let now = self.remote_now_k().await?
+        if now - as_i64(sessions_core::field_of(pending, "since")).unwrap_or(0.0) < GIVE_UP_MS {
+          return effect::Exit::Succeeded(false)
+        }
+      }
+      self.rlog("warn", "remote task stop refused", [("error", sessions_core::jstr(why))])
+      false
+    }
+    effect::Exit::Failed(_) => return effect::Exit::Succeeded(false)
+    effect::Exit::Interrupted => return effect::Exit::Interrupted
+  }
+  let collect = sent && (sessions_core::field_of(pending, "dir") is Str(_) || sessions_core::field_of(pending, "back") is Arr(_))
+  let finish = fn(entry : base_codec::Json) -> Option[base_codec::Json] {
+    if sessions_core::text_of(entry, "stop") != "pending" { return None }
+    let done = with_field(entry, "stop", sessions_core::jstr(if sent { "sent" } else { "refused" }))
+    Some(if collect { done } else { delivered(done) })
+  }
+  let _ = self.update_json_k(path, finish, None).await?
+  if collect { self.check(path) }
+  effect::Exit::Succeeded(true)
+}
