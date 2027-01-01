@@ -64,12 +64,24 @@ pub fn agy_token_ready(text : String) -> Bool {
   true
 }
 
+/// The active Grok Build account takes precedence over older sign-in methods.
+pub fn grok_auth_email(doc : base_codec::Json) -> String {
+  let current = jstr(jget(doc, "cursor::session"), "email").trim()
+  if current != "" { return current }
+  let entries = match doc { Obj(fs) => fs; _ => return "" }
+  for kv in entries {
+    let email = jstr(kv.1, "email").trim()
+    if email != "" { return email }
+  }
+  ""
+}
+
 // Who `~/.grok/auth.json` is signed in as: an entry for each way of signing in, none signed out.
 fn grok_login_in(text : String) -> (Bool, Option[String]) {
   match base_codec::json_parse(text) {
     Ok(Obj(fs)) => {
-      for kv in fs { let e = jstr(kv.1,"email"); if e != "" { return (true,Some(e)) } }
-      (fs.length() > 0,None)
+      let email = grok_auth_email(base_codec::json_obj(fs))
+      (fs.length() > 0, if email != "" { Some(email) } else { None })
     }
     _ => (false,None)
   }

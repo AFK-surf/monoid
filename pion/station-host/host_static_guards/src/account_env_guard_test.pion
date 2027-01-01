@@ -41,7 +41,7 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_sessions/profile_check.pion", "check_profile_checked", "run_status_cmd", 6, "check_profile_checked", "the checks"),
   ("host_sessions/profile_check.pion", "fx_env_check", "run_status_cmd", 1, "fx_env_check", "a check"),
   ("host_sessions/profile_logins.pion", "ProfileLogins::launch_login", "proc_spawn", 1, "ProfileLogins::launch_login", "an account signed in"),
-  ("host_sessions/profile_quota.pion", "grok_quota_probe", "run_status_cmd", 1, "grok_quota_probe", "an allowance"),
+  ("host_sessions/profile_quota.pion", "grok_quota_probe", "run_status_cmd", 2, "grok_quota_probe", "an allowance"),
   ("host_sessions/profile_quota_agy_kiro.pion", "agy_usage_run", "run_status_cmd", 1, "agy_usage_run", "an allowance"),
   ("host_sessions/profile_quota_kiro.pion", "refresh_via_kiro_cli", "run_status_cmd", 1, "refresh_via_kiro_cli", "a renewal"),
   ("host_sessions/profile_reset.pion", "run_quota_reset", "run_status_cmd", 1, "", "`claude --version` asks nobody"),

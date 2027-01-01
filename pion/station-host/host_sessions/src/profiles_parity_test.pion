@@ -79,7 +79,7 @@ test "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex" {
   debug_assert(prop(prop(cp, "credits"), "overage") is Bool(true), "copilot overage")
 
   let gk = grok_quota_of(pjson("{\"subscription_tier\":\"SuperGrok\",\"config\":{\"currentPeriod\":{\"type\":\"MONTHLY\",\"start\":1700000000,\"end\":1702592000}}}"), words, 1000L)
-  debug_assert(field(gk, "state") == "ok" && field(gk, "plan") == "SuperGrok", "grok zero omitted -> ok")
+  debug_assert(field(gk, "state") == "unavailable" && field(gk, "plan") == "SuperGrok", "grok missing usage is unknown")
 
   let cx = codex_usage_of(pjson("{\"plan_type\":\"plus\",\"rate_limit\":{\"primary_window\":{\"used_percent\":40,\"limit_window_seconds\":18000}},\"credits\":{\"has_credits\":true,\"overage_limit_reached\":true,\"balance\":\"10\"},\"rate_limit_reset_credits\":{\"available_count\":2}}"), words, 1000L)
   debug_assert(field(cx, "state") == "ok" && field(cx, "plan") == "plus", "codex usage ok")

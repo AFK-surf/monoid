@@ -448,6 +448,27 @@ fn env_set_kv_default(env : Array[String], key : String, v : String) -> Unit {
   env.push(prefix + v)
 }
 
+fn command_on_env_path(prog : String, env : Array[String], os_name : String) -> Bool {
+  let win = os_name == "win32"
+  let mut path = station_sys::env_get("PATH").unwrap_or("")
+  for entry in env {
+    if entry.starts_with("PATH=") || (win && entry.index_of("=") == 4 && station_common::ascii_lower(entry.slice(0, 4)) == "path") {
+      path = entry.slice(5, entry.length())
+      break
+    }
+  }
+  if host_upkeep::program_on_path_for_os(path, prog, os_name) { return true }
+  // The Windows resolver checks executable extensions only. Also accept a bare file.
+  if win {
+    for part in path.split(";") {
+      let mut dir = part.trim()
+      if dir.length() >= 2 && dir.starts_with("\"") && dir.ends_with("\"") { dir = dir.slice(1, dir.length() - 1) }
+      if dir != "" && station_sys::stat_raw(dir + "/" + prog).unwrap_or("").starts_with("file|") { return true }
+    }
+  }
+  false
+}
+
 fn prepare_cli_login_spec(
   data : String,
   id : String,
@@ -467,7 +488,11 @@ fn prepare_cli_login_spec(
   if runtime == "grok" {
     let ghome = home + "/grok"; let _ = station_sys::mkdir_p(ghome)
     env.push("GROK_HOME=" + ghome); env.push("GROK_DISABLE_AUTOUPDATER=1")
-    return Ok(("grok", ["login", "--device-auth"], home, None, None))
+    let args = ["login", "--device-auth"]
+    // Spawn a missing CLI directly so the login reports ENOENT instead of a shell error.
+    if !command_on_env_path("grok", env, os_name) { return Ok(("grok", args, home, None, None)) }
+    let (prog, argv) = pty_wrap_command("grok", args, PTY_LOGIN_COLS, PTY_LOGIN_ROWS, os_name=os_name, runner_bin=runner_bin).unwrap_or(("grok", args))
+    return Ok((prog, argv, home, None, None))
   }
   if runtime == "claude" {
     env.push("CLAUDE_CONFIG_DIR=" + home)
@@ -721,6 +746,12 @@ fn profile_login_exit_said(p : ProfileLogin) -> String {
 
 fn profile_login_parse_output(p : ProfileLogin, raw_chunk : String) -> (Bool, Option[String]) {
   let clean = strip_ansi_full(p.raw_output)
+  if p.runtime == "grok" && p.state == "starting" {
+    let changed = grok_login_output(p, clean, fn(line : String) -> Unit {
+      match p.child { Some(ch) => { let _ = ch.write_stdin(line.to_bytes()) }; None => () }
+    })
+    if changed { p.output = clean; return (true, None) }
+  }
   p.output = clean
   match kiro_handle_output(p, clean, p.words) { Some(err) => return (true, Some(err)); None => () }
   let (agy_changed, agy_err) = agy_handle_output(p, raw_chunk, clean, p.words)

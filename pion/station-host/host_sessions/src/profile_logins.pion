@@ -549,7 +549,11 @@ fn find_device_url(output : String, site : String) -> Option[String] {
       end += 1
     }
     let u = output.slice(start, end)
-    if u.contains("device") { return Some(u) }
+    if site == GROK_BUILD_LOGIN {
+      // The redirect parameter can arrive before the rest of the query in a separate PTY read.
+      if end == output.length() { return None }
+      if u.contains("loginDeepControl") || u.contains("surface=grok-build") || u.contains("redirect_uri=") { return Some(u) }
+    } else if u.contains("device") { return Some(u) }
     i = end + 1
   }
   None

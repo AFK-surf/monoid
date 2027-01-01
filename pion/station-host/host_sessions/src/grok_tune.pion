@@ -1,0 +1,70 @@
+import "base_codec"
+
+// A model may include the selected options, for example g5[fast=true].
+fn grok_base_model(id : String) -> String {
+  let at = id.index_of("[")
+  if at < 0 { id } else { id.slice(0, at) }
+}
+
+fn grok_model_matches(current : String, asked : String) -> Bool {
+  current == asked || grok_base_model(current) == asked
+}
+
+// A model change replaces the other pickers. Send one request at a time and read the next picker from its reply.
+fn grok_tune(run : AcpRun, sid : String) -> Result[Array[AcpAsk], String] {
+  let picker = match grok_option(run.options, "model") { Some(o) => o; None => return Ok([]) }
+  if run.asked != "" && !grok_model_matches(field(picker, "currentValue"), run.asked) {
+    if !grok_choices(picker).contains(run.asked) { return Err("model_unsupported") }
+    return Ok([acp_set_option(sid, field(picker, "id"), run.asked, sets_model=true)])
+  }
+  Ok(grok_next_option(run, sid, true))
+}
+
+fn grok_next_option(run : AcpRun, sid : String, set_effort : Bool) -> Array[AcpAsk] {
+  if set_effort && run.effort != "" {
+    match grok_option(run.options, "thought_level") {
+      Some(o) if field(o, "currentValue") != run.effort && grok_choices(o).contains(run.effort) =>
+      return [acp_set_option(sid, field(o, "id"), run.effort)]
+      _ => ()
+    }
+  }
+  match grok_option(run.options, "fast") {
+    Some(o) if run.fast != "" && field(o, "currentValue") != run.fast && grok_choices(o).contains(run.fast) => [acp_set_option(sid, field(o, "id"), run.fast)]
+    _ => []
+  }
+}
+
+// Never send a prompt on the strength of a request alone. A refusal can also be a successful reply with stale options.
+fn grok_confirmed(ask : AcpAsk, options : base_codec::Json, asked : String) -> Bool {
+  let picker = match grok_option(options, "model") { Some(o) => o; None => return false }
+  let current = field(picker, "currentValue")
+  if asked != "" && !grok_model_matches(current, asked) { return false }
+  if ask.sets_model { return grok_model_matches(current, field(ask.params, "value")) }
+  let id = field(ask.params, "configId")
+  match options {
+    Arr(xs) => { for o in xs { if field(o, "id") == id { return field(o, "currentValue") == field(ask.params, "value") } } }
+    _ => ()
+  }
+  false
+}
+
+fn AcpWarmMeta::grok_options(self : AcpWarmMeta, options : base_codec::Json) -> Unit {
+  let picker = match grok_option(options, "model") { Some(o) => o; None => return }
+  self.config_options = options
+  self.current_model = grok_base_model(field(picker, "currentValue"))
+  self.current_effort = match grok_option(options, "thought_level") { Some(o) => field(o, "currentValue"); None => "" }
+}
+
+fn grok_windows_of(models : base_codec::Json, windows : Map[String, Int]) -> Unit {
+  match prop(models, "availableModels") {
+    Arr(xs) => {
+      for m in xs {
+        match prop(prop(m, "_meta"), "totalContextTokens") {
+          Num(n, _) if field(m, "modelId") != "" => windows.set(grok_base_model(field(m, "modelId")), n.to_int())
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}

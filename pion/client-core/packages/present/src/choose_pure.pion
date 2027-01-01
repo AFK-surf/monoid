@@ -671,7 +671,7 @@ pub fn normalize_tiered_value(options : Array[base_codec::Json], value : base_co
 
 /// `fastRuntime`: the runtimes a chat can be set to Fast on (on MAR, only where an account takes it: `option_mar_fast`).
 pub fn fast_runtime(runtime : Option[String]) -> Bool {
-  runtime == Some("codex") || runtime == Some("claude") || runtime == Some("mar")
+  runtime == Some("codex") || runtime == Some("claude") || runtime == Some("mar") || runtime == Some("grok")
 }
 
 /// `choiceAccounts`: the accounts a choice asks for, and whether as several.
