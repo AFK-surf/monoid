@@ -599,6 +599,10 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
     if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
       self.maint_add_trim(store::ROOM_BACK_PAGES.to_int64())
     }
+  } else if t.job is MaintJob::OpenedLayout && !self.maint_has("room.trim") {
+    if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() && store::room_rewritten(self.db) {
+      self.maint_add_trim(store::ROOM_BACK_PAGES.to_int64())
+    }
   }
 }
 
