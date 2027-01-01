@@ -62,15 +62,11 @@ jobs:
           git push --force-with-lease origin "$branch"
           existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$existing" ]; then
+            body="$(printf 'Automated bump of bundled `mar` (`AFK-surf/agent-runtime`) from `v%s` to `v%s`.\n\nRelease: https://github.com/AFK-surf/agent-runtime/releases/tag/v%s\n\nChangelog: 改进：内置 Monoid Agent Runtime（MAR）升至 v%s\nChangelog-parts: station\n' "$OLD_VER" "$NEW_VER" "$NEW_VER" "$NEW_VER")"
             pr_url="$(gh pr create \
               --base main \
               --head "$branch" \
               --title "chore(station): bump bundled mar to v${NEW_VER}" \
-              --body "Automated bump of bundled \`mar\` (\`AFK-surf/agent-runtime\`) from \`v${OLD_VER}\` to \`v${NEW_VER}\`.
-
-Release: https://github.com/AFK-surf/agent-runtime/releases/tag/v${NEW_VER}
-
-Changelog: 改进：内置 Monoid Agent Runtime（MAR）升至 v${NEW_VER}
-Changelog-parts: station")"
+              --body "$body")"
             gh pr merge "$pr_url" --auto --squash || true
           fi
