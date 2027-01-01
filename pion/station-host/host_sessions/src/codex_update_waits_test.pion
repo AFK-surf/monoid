@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
+import "sql_db"
 import "station_sys"
 
 // How the turn ended: `|` alone is one under way still.
@@ -21,16 +22,6 @@ fn cuw_moving(rig : CxuRig) -> Channel[Bool] {
   let ch : Channel[HoldOutcome] = Channel::new(1)
   handle_hold_all_or_wait(rig.st.db, waiting_jobs(rig.owner.data), rig.owner, ["s"], ch)
   match ch.try_recv() { Ok(Some(WaitTurn("s", _, told))) => told; _ => panic("the move waits for the turn") }
-}
-
-// Another chat leads this one: what it is told of it is kept till it reads it.
-fn cuw_led(rig : CxuRig) -> Unit {
-  jno_must_run(rig.st.db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('','s','','leader','s','Led chat','',5,1)", [])
-  rig.owner.opener = Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () })
-}
-
-fn cuw_leader_owed(rig : CxuRig) -> String {
-  ot_said(rig.st.db, "SELECT id||'|'||words AS said FROM opener_owed WHERE parent='leader' AND child='s' AND stage='owed' ORDER BY at,rowid")
 }
 
 // A second chat, at work on the same account: its turn is "t2".
@@ -69,7 +60,6 @@ test "codex too old: a move waiting for the chat goes on at once when nothing be
   rig.answer(ask, "{}", 200L)
   debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), "nothing begun")
   debug_assert(told.try_recv() is Ok(Some(true)) && !cuw_running(rig), "told at once, and not running")
-  settle_owed_ends(None, rig.engine, rig.st.db, rig.owner, 300L)
   debug_assert(cuw_outcome(rig).starts_with("failed|") && rig.engine.owed.by.length() == 0, "over: " + cuw_outcome(rig))
   debug_assert(fo_notices(rig.st.db, "s").length() == 0, "an archived chat is told nothing: " + rig.codes().join(","))
   rig.close()
@@ -89,31 +79,27 @@ test "codex too old: a move waiting for the chat goes on at once when the turn a
   rig.close()
 }
 
-// The update is done and the store takes no new turn. It may refuse more, or not be read: nobody waits for that, and the
-// turn before is over, its chat and its leader told why once, as soon as the store lets it.
-test "codex too old: a store that takes no new turn after the update ends the turn, its chat and its leader told why" (w : World) {
+// The update is done and the store takes no new turn: the one before ends alone, at once, or as soon as the store takes that.
+test "codex too old: a store that takes no new turn after the update ends the one before alone" (w : World) {
   station_sys::set_world(w)
-  let no_word = "CREATE TRIGGER no_word BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'full'); END"
-  for more in [("nothing", "", ""), ("entries", no_word, "DROP TRIGGER no_word"), ("need", "ALTER TABLE turns RENAME COLUMN need TO away", "ALTER TABLE turns RENAME COLUMN away TO need")] {
-    let rig = cxu_rig("codex-update-no-turn-" + more.0)
+  let refuse = fn(db : sql_db::Db, name : String, what : String) -> Unit {
+    jno_must_run(db, "CREATE TRIGGER " + name + " BEFORE " + what + " BEGIN SELECT RAISE(ABORT,'no room for it'); END", [])
+  }
+  for more in ["", "INSERT ON entries", "UPDATE ON turns"] {
+    let rig = cxu_rig("codex-update-no-turn")
     let db = rig.st.db
-    cuw_led(rig)
     rig.end("t", 100L)
     let told = cuw_moving(rig)
     let ask = rig.asked()
-    jno_must_run(db, "CREATE TRIGGER no_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'no room for it'); END", [])
-    if more.1 != "" { jno_must_run(db, more.1, []) }
+    refuse(db, "no_turn", "INSERT ON turns")
+    if more != "" { refuse(db, "no_more", more) }
     rig.answer(ask, "{}", 200L)
-    debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), more.0 + ": nothing begun, nothing waits")
-    debug_assert(!cuw_running(rig) && told.try_recv() is Ok(Some(true)), more.0 + ": not running, the move told at once")
+    debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), more + ": nothing begun, nothing waits")
+    debug_assert(!cuw_running(rig) && told.try_recv() is Ok(Some(true)), more + ": not running, the move told at once")
+    debug_assert((cuw_outcome(rig) == "|") == (more == "UPDATE ON turns"), more + ": over by then: " + cuw_outcome(rig))
+    if more != "" { jno_must_run(db, "DROP TRIGGER no_more", []) }
     settle_owed_ends(None, rig.engine, db, rig.owner, 300L)
-    debug_assert(cuw_outcome(rig).starts_with("failed|") == (more.0 != "entries"), more.0 + ": over once its chat is told: " + cuw_outcome(rig))
-    if more.2 != "" { jno_must_run(db, more.2, []) }
-    settle_owed_ends(None, rig.engine, db, rig.owner, 5_000L)
-    let rows = fo_notices(db, "s")
-    debug_assert(rows.length() == 1 && rows[0].0.contains("no room for it"), more.0 + ": its chat told once, why: " + rig.codes().join(","))
-    debug_assert(cuw_outcome(rig) == "failed|other: no room for it" && rig.engine.owed.by.length() == 0, more.0 + ": over: " + cuw_outcome(rig))
-    debug_assert(cuw_leader_owed(rig) == "t:failed|no room for it", more.0 + ": its leader told once: " + cuw_leader_owed(rig))
+    debug_assert(cuw_outcome(rig).contains("requires a newer version of Codex") && rig.engine.owed.by.length() == 0, more + ": over, as it had failed: " + cuw_outcome(rig))
     rig.close()
   }
 }
@@ -175,30 +161,25 @@ test "codex too old: the station stopping ends the turn itself, never waiting fo
   rig.close()
 }
 
-test "codex too old: a message given to the turn and not read is held when the update failed or no turn began after it" (w : World) {
+test "codex too old: a message given to the turn and not read is held when the update failed, never given to the old Codex at once" (w : World) {
   station_sys::set_world(w)
-  for answer in [("{\"why\":\"npm ERR! ENOSPC\"}", "codexUpdateFailed"), ("{}", "failedWhy")] {
-    let rig = cxu_rig("codex-update-unread-" + answer.1)
-    let db = rig.st.db
-    jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(900,'chat','CHAT','900',1)", [])
-    jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(900,'s','chat',1)", [])
-    jno_must_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(900,1,'900.1','message','person','lin@example.com','and now?',90)", [])
-    jno_must_run(db, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(900,1,'s',NULL)", [])
-    let run = rig.owner.active["s"]
-    let noop = fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}
-    rig.owner.active_drop("s")
-    let batches = match deliver_pending_prepare(db, rig.owner, noop) { Ok(bs) => bs; Err(e) => panic(e) }
-    debug_assert(batches.length() == 1, "one message waits")
-    let b = batches[0]
-    run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest(), deferred_marks: [] }, text: "", id: "" })
-    rig.owner.active.set("s", run)
-    rig.end("t", 100L)
-    let ask = rig.asked()
-    jno_must_run(db, "CREATE TRIGGER no_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'no room for it'); END", [])
-    rig.answer(ask, answer.0, 200L)
-    settle_owed_ends(None, rig.engine, db, rig.owner, 300L)
-    debug_assert(rig.codes() == [answer.1], rig.codes().join(","))
-    debug_assert(rig.owner.failed_input.get("s") == Some(b.newest()), answer.1 + ": held until a person says more")
-    rig.close()
-  }
+  let rig = cxu_rig("codex-update-unread")
+  let db = rig.st.db
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(900,'chat','CHAT','900',1)", [])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(900,'s','chat',1)", [])
+  jno_must_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(900,1,'900.1','message','person','lin@example.com','and now?',90)", [])
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(900,1,'s',NULL)", [])
+  let run = rig.owner.active["s"]
+  let noop = fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}
+  rig.owner.active_drop("s")
+  let batches = match deliver_pending_prepare(db, rig.owner, noop) { Ok(bs) => bs; Err(e) => panic(e) }
+  debug_assert(batches.length() == 1, "one message waits")
+  let b = batches[0]
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest(), deferred_marks: [] }, text: "", id: "" })
+  rig.owner.active.set("s", run)
+  rig.end("t", 100L)
+  rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)
+  debug_assert(rig.codes() == ["codexUpdateFailed"], rig.codes().join(","))
+  debug_assert(rig.owner.failed_input.get("s") == Some(b.newest()), "held until a person says more")
+  rig.close()
 }

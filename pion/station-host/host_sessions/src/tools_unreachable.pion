@@ -315,7 +315,7 @@ fn start_tools_resume_turn(
   let k = base_codec::json_str(key)
   let srow = match resumable_session(db, key) {
     Ok(Some(r)) => r
-    Ok(None) => return Err(SESSION_NOT_HERE)
+    Ok(None) => return Err("not here any more")
     Err(err) => return Err(err.message)
   }
   let turn = match w_opt { Some(w) => new_id(w); None => "tools-retry-" + now_ms.to_string() + "-" + owner.failover.tools.restarts.get(key).unwrap_or(0).to_string() }

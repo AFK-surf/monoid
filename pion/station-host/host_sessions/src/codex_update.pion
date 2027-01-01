@@ -116,7 +116,7 @@ fn codex_update_failed(w_opt : Option[World], s_opt : Option[Scope], engine : Se
 
 // The app-server it ran on (`slot`: the turns assigned to it since forgot this one) is replaced first, so the turn begins
 // on the new one, its conversation resumed. The turn before is owed its end, which is written with the new one's beginning
-// (`start_turn_for`): a station gone before that left it under way, as the next one finds it.
+// (`start_turn_for`): a station gone before that left it under way, as the next one finds it. Where none begins it ends alone.
 // One whose words were never given (still opening) is given them again; else it is told to go on.
 fn codex_updated(
   w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, token : Int64, wt : SuspendedAuthTurn, slot : Int, now_ms : Int64,
@@ -126,7 +126,8 @@ fn codex_updated(
     Some(a) if a.slot == slot => owner.drain_codex(wt.run.profile, a)
     _ => ()
   }
-  engine.owed.owe_quiet(wt.key, wt.run.turn, "failed", base_codec::json_str(failure_detail(wt.fail_kind, wt.error_msg, ran=true)), now_ms)
+  let detail = base_codec::json_str(failure_detail(wt.fail_kind, wt.error_msg, ran=true))
+  engine.owed.owe_quiet(wt.key, wt.run.turn, "failed", detail, now_ms)
   let resend = wt.run.opening && wt.run.prompt != ""
   let thread = if wt.run.thread_id > 0L { sql_db::int64_to_json(wt.run.thread_id) } else { base_codec::json_null() }
   match start_tools_resume_turn(
@@ -137,24 +138,14 @@ fn codex_updated(
     Ok(true) => return
     // (it began and failed, as its chat is told)
     Ok(false) => ()
-    // (the station began to stop just now: the settling's, as those whose answer was not looked at)
-    Err(why) if why == STATION_STOPPING => {
-      let _ = engine.owed.by.remove(wt.key)
-      owner.failover.codex_updates.waiting.set(wt.key, (token, wt, slot))
-      return
-    }
-    // (archived or gone to another station meanwhile: nobody is told)
-    Err(why) if why == SESSION_NOT_HERE => ()
-    // (the store takes no new turn: the end it is owed tells its chat and its leader why)
     Err(why) => {
-      fail_unread(w_opt, db, owner, wt.key, wt.run)
-      let (text, code) = failed_turn_notice_payload(why, words=Some(failover_words(w_opt, owner.data)))
-      if owner.opener.is_some() { engine.owed.tells(wt.key, wt.run.turn, "failed", why, now_ms) }
-      engine.owed.owe(OwedEnd::{
-        key: wt.key, turn: wt.run.turn, status: "failed", detail: base_codec::json_str(failure_detail(TurnFailKind::Other, why, ran=false)),
-        declared: base_codec::json_null(), wait_seconds: base_codec::json_null(), at: now_ms, error: Some(why),
-        notice: Some(OwedNotice::Failed(text, code)), quiet: false, opener: None, due_mono_ms: 0L, tries: 0,
-      })
+      let _ = engine.owed.by.remove(wt.key)
+      // (the station began to stop just now: the settling's, as those whose answer was not looked at)
+      if why == STATION_STOPPING {
+        owner.failover.codex_updates.waiting.set(wt.key, (token, wt, slot))
+        return
+      }
+      engine.end_or_owe(wt.key, wt.run.turn, "failed", detail, now_ms)
     }
   }
   // (nothing begun: whoever waits for the chat's turn to end, a move, waits no more)
