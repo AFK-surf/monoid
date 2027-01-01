@@ -505,6 +505,7 @@ fn handoff_handle_chat_prepare(
     ("createdAt", sql_db::int64_to_json(now_ms)),
   ]))?
   refused_keep(owner, session_key, refused, now_ms)
+  told_billed_handoff(w_opt, cfg, owner, request, ws, admit_rt, admit_prof, now_ms)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),

@@ -1034,7 +1034,8 @@ fn spend_profile_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
 let ACCOUNT_SWITCH_NOT_ELIGIBLE : Int = -7002
 
 enum AccountSwitchCommit {
-  SwitchCommitted(Map[String, base_codec::Json], Option[String])
+  // The session's row now, and the runtime that it left.
+  SwitchCommitted(Map[String, base_codec::Json], String)
   NotEligible
   SwitchDbErr(String)
 }
@@ -1049,7 +1050,7 @@ fn commit_account_switch_tx_checked(
   next_runtime~ : Option[String] = None,
 ) -> AccountSwitchCommit {
   let target = base_codec::json_str(key)
-  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[(Map[String, base_codec::Json], Option[String]), sql_db::SqlError] {
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[(Map[String, base_codec::Json], String), sql_db::SqlError] {
     let row = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0", [target])? {
       Some(r) => r
       None => return Err(sql_db::SqlError::{ code: ACCOUNT_SWITCH_NOT_ELIGIBLE, message: "not_eligible" })
@@ -1070,9 +1071,9 @@ fn commit_account_switch_tx_checked(
       return Err(sql_db::SqlError::{ code: ACCOUNT_SWITCH_NOT_ELIGIBLE, message: "not_changed" })
     }
     row_switched(t, key, row, match next_runtime { Some(rt) if rt != "" => rt; _ => row_runtime }, next)
-    Ok((row, None))
+    Ok((row, row_runtime))
   })
-  let (row, afresh_note) = match tx_res {
+  let (row, left_runtime) = match tx_res {
     Ok(v) => v
     Err(e) if e.code == ACCOUNT_SWITCH_NOT_ELIGIBLE => return AccountSwitchCommit::NotEligible
     Err(e) => return AccountSwitchCommit::SwitchDbErr(e.message)
@@ -1080,7 +1081,7 @@ fn commit_account_switch_tx_checked(
   told_session(owner, key)
   owner.read_back.set(key, true)
   owner.claim_profile(key, next)
-  AccountSwitchCommit::SwitchCommitted(row, afresh_note)
+  AccountSwitchCommit::SwitchCommitted(row, left_runtime)
 }
 
 // A switch the station makes by itself: the workspace's managers are told of one to an account billed per use
@@ -1094,14 +1095,13 @@ fn commit_account_switch_tx(
   now_ms : Int64,
   next_runtime~ : Option[String] = None,
 ) -> Option[(Map[String, base_codec::Json], Option[String])] {
-  let left_runtime = session_runtime_of(db, key)
   match commit_account_switch_tx_checked(db, owner, key, from_profile, next, now_ms, next_runtime=next_runtime) {
-    AccountSwitchCommit::SwitchCommitted(row, afresh_note) => {
+    AccountSwitchCommit::SwitchCommitted(row, left_runtime) => {
       match failover_disk_json(None, owner.data + "/config.json") {
         Ok(cfg) => told_billed_switch(None, db, cfg, owner, key, row, left_runtime, from_profile, now_ms)
         Err(_) => ()
       }
-      Some((row, afresh_note))
+      Some((row, None))
     }
     _ => None
   }

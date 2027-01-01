@@ -614,6 +614,7 @@ fn handoff_handle_prepare(
   // Fence 4: keep S_B strictly frozen in `prepared` until `activate` or verified route truth!
   handoff_lease(owner, session_key)
   refused_keep(owner, session_key, refused, now_ms)
+  told_billed_handoff(w_opt, cfg, owner, request, ws, admit_rt, admit_prof, now_ms)
   let ans_fields : Array[(String, base_codec::Json)] = [
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),

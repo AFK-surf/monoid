@@ -1114,7 +1114,7 @@ fn execute_native_chat_handoff_with(
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
       ("stationScope", session_stations_wire(kept_to)),
     ])
-    let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
+    let prep_req = handoff_billing_said(prep_req, job.data, job.reason, job.subscription_only, job.runtime, job.local.account)
     let prep_req = refused_said(prep_req, job.refused)
     let prep_req = if job.resume_unanswered { with_key(prep_req, "resumeUnanswered", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = if job.left_jobs_json != "" {

@@ -806,15 +806,16 @@ fn cloud_notify_billed_fallback_for(
   next_prof : station_drivers::Profile,
   now_ms : Int64,
 ) -> Unit {
-  if owner.data == "" { return }
-  match parse_profile_config(cfg, owner.data, prev_prof_id, prev_rt) {
-    Ok(prev_p) if station_drivers::billed_per_use(prev_p) => return
-    _ => ()
-  }
+  if owner.data == "" || billed_account(cfg, owner.data, prev_prof_id, prev_rt) is Some(_) { return }
   match db.first("SELECT 1 AS x FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => return
     _ => ()
   }
+  cloud_notify_billed(w_opt, cfg, owner, ws, next_rt, next_prof, now_ms)
+}
+
+/// The same of a chat of workspace `ws` that is known to come off one that is not.
+fn cloud_notify_billed(w_opt : Option[World], cfg : base_codec::Json, owner : TurnOwner, ws : Option[String], next_rt : String, next_prof : station_drivers::Profile, now_ms : Int64) -> Unit {
   let cloud = match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") { Ok(j) => j; Err(_) => return }
   let eff_ws = match ws {
     Some(w) if w != "" => w

@@ -721,7 +721,7 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
       return
     }
   }
-  let _ = tier_apply_connect(db, row, run, cfg~)
+  if tier_apply_connect(db, row, run, cfg~) { told_billed_start(w, db, owner, d.key, now_ms) }
 }
 
 /// A platform thread's session put on its tier's run (hub.ts `createSession`).
