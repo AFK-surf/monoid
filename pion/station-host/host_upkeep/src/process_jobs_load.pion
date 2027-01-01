@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_jobs"
 
 // Loads running jobs with pgids and their formatted labels (`jobs/memory.ts` `watchedJobs` +
 // `ProcessJobsBuilder::consider`), in a single SQLite read snapshot:
@@ -11,18 +12,32 @@ import "sql_db"
 
 let PROCESS_JOBS_SCHEMA_VERSION : Int = 1
 
-let PROCESS_JOBS_INDEXED_SQL : String =
-"SELECT j.id, j.session_key, j.name, j.port, j.pgid FROM process_job_rows p " +
-"CROSS JOIN jobs j ON j.id = p.job WHERE j.state = 'running' AND j.pgid IS NOT NULL " +
+// A restarted service keeps its original started_at. ran_at identifies this run. Older
+// jobs may have no process row, and a Unix group can outlive its leader.
+let PROCESS_JOBS_RAN : String = "COALESCE(j.ran_at, j.started_at)"
+
+let PROCESS_JOBS_SELECT : String =
+"SELECT j.id, j.session_key, j.name, j.port, j.pgid, " + PROCESS_JOBS_RAN + " AS ran, " +
+"pr.started_at AS spawned, pr.runtime FROM "
+
+let PROCESS_JOBS_WHERE : String =
+" LEFT JOIN processes pr ON pr.pgid = j.pgid WHERE j.state = 'running' AND j.pgid IS NOT NULL " +
 "ORDER BY j.started_at DESC, j.port, j.rowid"
 
+let PROCESS_JOBS_INDEXED_SQL : String =
+PROCESS_JOBS_SELECT + "process_job_rows p CROSS JOIN jobs j ON j.id = p.job" + PROCESS_JOBS_WHERE
+
 let PROCESS_JOBS_FALLBACK_SQL : String =
-"SELECT id, session_key, name, port, pgid FROM jobs INDEXED BY jobs_state " +
-"WHERE state = 'running' AND pgid IS NOT NULL ORDER BY started_at DESC, port, rowid"
+PROCESS_JOBS_SELECT + "jobs j INDEXED BY jobs_state" + PROCESS_JOBS_WHERE
+
+fn job_time_changed(a : Int64, b : Int64) -> Bool {
+  a > 0L && b > 0L && (if a > b { a - b } else { b - a }) >= station_jobs::STILL_OURS_TOLERANCE_MS
+}
 
 fn load_running_jobs_with(
   db : sql_db::Db,
   on_need_process_jobs : () -> Unit,
+  start_ms : (Int) -> Option[Int64],
 ) -> Result[(Array[(String, Int)], Map[Int, (String, String)]), sql_db::SqlError] {
   let (rows, need_backfill) = db.deferred_tx_err(
     fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
@@ -56,7 +71,12 @@ fn load_running_jobs_with(
         }
         want_backfill = over32
       }
-      let rs = db.all(if use_index { PROCESS_JOBS_INDEXED_SQL } else { PROCESS_JOBS_FALLBACK_SQL }, [])?
+      let sql = if use_index { PROCESS_JOBS_INDEXED_SQL } else { PROCESS_JOBS_FALLBACK_SQL }
+      // A v13 store can lack ran_at until the first write. Keep this snapshot read-only.
+      let rs = match db.all(sql, []) {
+        Err(e) if e.message.contains("ran_at") => db.all(sql.replace(PROCESS_JOBS_RAN, "j.started_at"), [])?
+        result => result?
+      }
       Ok((rs, want_backfill))
     },
   )?
@@ -66,7 +86,17 @@ fn load_running_jobs_with(
   for r in rows {
     match sql_db::row_val(r, "session_key") {
       Str(s) => {
-        let pgid = sql_db::row_int(r, "pgid")
+        let pgid = match sql_db::row_val(r, "pgid") {
+          Num(n, _) if n > 1.0 && n.to_int().to_double() == n => n.to_int()
+          _ => continue
+        }
+        // Check once, outside the read transaction, before either the process list or
+        // the memory watch can claim the group and its descendants.
+        if let Str(runtime) = sql_db::row_val(r, "runtime") { if runtime != "job" { continue } }
+        let ran = match sql_db::row_val(r, "ran") { Num(v, _) => v.to_int64(); _ => 0L }
+        let spawned = match sql_db::row_val(r, "spawned") { Num(v, _) if v > 0.0 => v.to_int64(); _ => ran }
+        if job_time_changed(ran, spawned) { continue }
+        if let Some(at) = start_ms(pgid) { if job_time_changed(at, spawned) { continue } }
         let jid = match sql_db::row_val(r, "id") { Str(v) => v; _ => "" }
         let jname = match sql_db::row_val(r, "name") { Str(v) => v; _ => "" }
         let port : Option[Int] = match sql_db::row_val(r, "port") {
@@ -81,8 +111,4 @@ fn load_running_jobs_with(
     }
   }
   Ok((jobs, jobs_info))
-}
-
-fn load_running_jobs(db : sql_db::Db) -> Result[(Array[(String, Int)], Map[Int, (String, String)]), sql_db::SqlError] {
-  load_running_jobs_with(db, fn() -> Unit { () })
 }

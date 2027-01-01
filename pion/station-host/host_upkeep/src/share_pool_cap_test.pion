@@ -114,3 +114,84 @@ test "pool claims and slot pushes use the lease limit until the console clears i
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+fn sp_dis_lease(dis : String) -> String {
+  let field = if dis == "" { "" } else { ",\"disable_subagents\":" + dis }
+  "{\"profile_id\":\"p\",\"share_id\":\"sh-abc1234567\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]" + field + "}"
+}
+
+test "pool lease disable_subagents validates, merges conservatively, and flows through share.get to consumer copies" (w : World) {
+  station_sys::set_world(w)
+  let cfg = fn(dis : String) -> base_codec::Json { sp_config(sp_cap_body(sp_dis_lease(dis))) }
+  let flag = fn(v : base_codec::Json) -> Option[Bool] { lease_disable_subagents(pool_array(v, "leases")[0]) }
+  debug_assert(flag(cfg("true")) == Some(true) && flag(cfg("false")) == Some(false), "bool values")
+  for empty in ["", "null"] {
+    debug_assert(flag(cfg(empty)) is None, "omitted or null")
+  }
+  for bad in ["\"true\"", "1", "0", "[]", "{}"] {
+    debug_assert(parse_pool_config(sp_cap_body(sp_dis_lease(bad))).is_err(), "reject " + bad)
+  }
+  let pair = fn(a : String, b : String) -> String { sp_cap_body(sp_dis_lease(a) + "," + sp_dis_lease(b)) }
+  debug_assert(parse_pool_config(pair("true", "false")).is_err(), "conflicting disable_subagents")
+  debug_assert(flag(sp_config(pair("true", "null"))) == Some(true), "merge true + null")
+  debug_assert(flag(sp_config(pair("true", ""))) == Some(true), "merge true + omitted")
+  debug_assert(flag(pool_meet(cfg(""), cfg("true"))) == Some(true), "meet takes true on new")
+  debug_assert(flag(pool_meet(cfg("true"), cfg(""))) == Some(true), "meet keeps true on old")
+  debug_assert(flag(pool_meet(cfg("true"), cfg("false"))) == Some(true), "meet refuses relaxing true")
+  let local_dis = [share_json("{\"id\":\"p\",\"claudeDisableSubagents\":true}")]
+  debug_assert(flag(pool_meet(cfg(""), cfg("false"), profiles=local_dis)) == Some(true), "meet respects local disable on failed write")
+  debug_assert(flag(pool_meet(cfg("false"), cfg("false"))) == Some(false), "both false stays false")
+
+  let root = wqu_tmp_dir("pool-dis-sub")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "share dir")
+  let profile = "{\"id\":\"p\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":[" + profile + "]}").to_bytes()), "config")
+  let s = sp_sharing(root)
+  let id = "sh-abc1234567"
+  let mut rev = 0
+  let put = fn(dis : String) -> Unit {
+    rev += 1
+    let body = "{\"revision\":" + rev.to_string() + ",\"role\":\"pool\",\"leases\":[" + sp_dis_lease(dis) + "]}"
+    match s.put_pool_config(None, sp_config(body)) { Ok(_) => (); Err(e) => panic(e) }
+  }
+  let mut prev_ver = 0.0
+  let fetch_and_copy = fn(expect_disabled : Bool) -> Unit {
+    let body = "{\"method\":\"share.get\",\"as\":\"cust-ws\",\"id\":\"" + id + "\"}"
+    let (req, inbox) = spc_peer_req(SP_C, "pool-ws", body)
+    debug_assert(s.serve_pool(None, req, "share.get", id, share_json(body)), "served")
+    let got = match spc_take_ans(inbox) { Some(Ok(a)) => a.json(); _ => panic("missing share.get answer") }
+    let p = jget(got, "profile")
+    let ver = match jget(got, "version") { Num(n, _) => n; _ => panic("missing version") }
+    debug_assert(ver > prev_ver, "version bumped on change")
+    prev_ver = ver
+    let pool_had = Some(share_json("{\"pool\":true,\"host\":\"host-1\",\"hostWorkspace\":\"pool-ws\",\"ases\":[\"cust-ws\"]}"))
+    let (copied, _) = match copy_into([], id, "host-1", p, got, ["cust-ws"], pool_had=pool_had) {
+      Ok(r) => r
+      Err(e) => panic(e)
+    }
+    debug_assert(copied.length() == 1, "placed borrowed copy")
+    if expect_disabled {
+      debug_assert(jget(p, "claudeDisableSubagents") is Bool(true), "share.get profile has claudeDisableSubagents:true")
+      debug_assert(jget(copied[0], "claudeDisableSubagents") is Bool(true), "consumer copy persists claudeDisableSubagents:true")
+    } else {
+      debug_assert(base_codec::json_get(p, "claudeDisableSubagents").is_none(), "share.get profile omits claudeDisableSubagents")
+      debug_assert(base_codec::json_get(copied[0], "claudeDisableSubagents").is_none(), "consumer copy omits claudeDisableSubagents")
+    }
+  }
+  put("true")
+  debug_assert(jtrue(s.pool_state(None), "claude_disable_subagents_supported"), "state advertises claude_disable_subagents_supported")
+  debug_assert(lease_disable_subagents(pool_array(load_pool(None, root), "leases")[0]) == Some(true), "persisted disable_subagents")
+  fetch_and_copy(true)
+
+  put("false")
+  fetch_and_copy(false)
+
+  // Local profile claudeDisableSubagents:true is inherited when lease omits disable_subagents, and overridden by false.
+  let local_on = "{\"id\":\"p\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"claudeDisableSubagents\":true}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":[" + local_on + "]}").to_bytes()), "local on")
+  put("")
+  fetch_and_copy(true)
+  put("false")
+  fetch_and_copy(false)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

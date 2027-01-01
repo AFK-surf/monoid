@@ -45,6 +45,57 @@ pub fn parse_runner_ps(text : String) -> Option[Array[WatchedProc]] {
   Some(out)
 }
 
+// Windows retains the creator PID after the creator exits. If the current parent
+// started later, detach the old tree before the process list, runtime wrappers and
+// memory watch follow it. Allow the same clock slack as for the recorded child.
+fn check_windows_parents(
+  table : Array[WatchedProc],
+  live : Array[LiveRunner],
+  jobs : Array[(String, Int)],
+  start_ms : (Int) -> Option[Int64],
+) -> Unit {
+  if live.length() == 0 && jobs.length() == 0 { return }
+  let children : Map[Int, Array[Int]] = Map::new()
+  for i in 0..<table.length() {
+    let parent = table[i].ppid
+    match children.get(parent) { Some(cs) => cs.push(i); None => children.set(parent, [i]) }
+  }
+  // Both consumers rebuild the tree. Keep an unreadable node as a leaf
+  // and cut the links below it so neither can follow its creator PID.
+  let cut_below = fn(pid : Int) -> Unit {
+    if let Some(kids) = children.get(pid) {
+      for i in kids { table[i] = WatchedProc::{ ..table[i], ppid: 0 } }
+    }
+  }
+  let stack : Array[Int] = []
+  for lr in live {
+    // The agent is a separate ownership root even when the runner time is missing.
+    if start_ms(lr.runner).is_none() { cut_below(lr.pid) }
+    stack.push(lr.runner)
+  }
+  for j in jobs { stack.push(j.1) }
+  let seen : Map[Int, Bool] = Map::new()
+  while stack.length() > 0 {
+    let pid = match stack.pop() { Some(p) => p; None => break }
+    if pid <= 1 || seen.contains(pid) { continue }
+    seen.set(pid, true)
+    let kids = match children.get(pid) { Some(cs) => cs; None => continue }
+    let parent = start_ms(pid)
+    if parent.is_none() { cut_below(pid); continue }
+    for i in kids {
+      let child = table[i]
+      let at = start_ms(child.pid)
+      if at.is_none() {
+        cut_below(child.pid)
+      } else if child_predates_parent(parent, at) {
+        table[i] = WatchedProc::{ ..child, ppid: 0 }
+      } else {
+        stack.push(child.pid)
+      }
+    }
+  }
+}
+
 /// Where the runner may be, in order: `STILLFAIL_RUNNER`, then beside this executable (a release's `station/`), then
 /// the release's `station/` beside the directory it is in (host_connects `find_term_runner_binary`).
 pub fn win_runner_candidates(env : Option[String], exe_dir : Option[String]) -> Array[String] {

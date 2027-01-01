@@ -25,6 +25,7 @@ pub struct Sub {
   mut value : Option[codec::Json]
   mut error : Option[codec::Json]
   mut version : Int
+  mut page_seq : Int64
   mut waiting : Bool
   priv key : String
   priv look : String
@@ -1017,6 +1018,7 @@ pub struct Client {
   priv mut epoch : Int
   priv retire_due : Array[(Int, Int)]
   priv mut generation : Int
+  priv mut incoming_page_seq : Int64
   priv mut asking_ahead : Bool
   priv mut beside : Option[Bytes]
   mut version : Int
@@ -1114,6 +1116,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     epoch: 0,
     retire_due: [],
     generation: 0,
+    incoming_page_seq: 0L,
     asking_ahead: false,
     beside: Option::None,
     version: 0,
@@ -1730,6 +1733,7 @@ fn Client::invalidate_scope_of(self : Client, scope_ : AuthScope, mask : Bool) -
       self.sub_set_from(s, Option::None)
       s.waiting = false
       s.version = 0
+      s.page_seq = 0L
       s.sub_conn = self.conn_id
       s.sub_auth_gen = self.current_auth_gen(s.topic)
       s.sub_vault_gen = self.current_vault_gen(s.topic)
@@ -2327,6 +2331,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         value: Option::None,
         error: Option::None,
         version: 0,
+        page_seq: 0L,
         waiting: false,
         key: key,
         look: look,
@@ -4071,6 +4076,7 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
         self.sub_set_later(s, Option::None)
         self.discard_drag_later(s)
         s.version = 0
+        s.page_seq = 0L
         s.changed()
         self.ask(s)
       }
@@ -4317,6 +4323,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           self.discard_drag_later(s)
           self.sub_set_from(s, Option::None)
           s.version = 0
+          s.page_seq = 0L
           s.value_generation = self.generation
           s.changed()
         }
@@ -4432,6 +4439,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         }
       }
       self.came_from(s)
+      if self.incoming_page_seq > s.page_seq && s.error is Option::None { s.page_seq = self.incoming_page_seq }
       s.waiting = false
       s.value_generation = self.generation
       match self.timing {
@@ -4785,6 +4793,7 @@ pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
     self.sub_set_later(s, Option::None)
     s.told = Option::None
     s.waiting = false
+    s.page_seq = 0L
     if (self.awaiting_auth_sync && !self.restart_retained && !(self.device_global_policy)(name)) ||
     (self.sensitive_policy)(name, s.topic) ||
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {

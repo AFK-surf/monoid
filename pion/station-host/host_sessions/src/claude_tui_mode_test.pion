@@ -138,7 +138,7 @@ test "claude tui: started again before its token runs out, and not started on on
   debug_assert(lease.is_some(), "it is known when its token runs out")
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
-  let warm = WarmRunner::{ id: "claude-x", stamp: "t", signature: "s", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease, claude_artifacts: true, recycle_on_end: false, is_takeover: false }
+  let warm = WarmRunner::{ id: "claude-x", stamp: "t", signature: "s", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease, claude_artifacts: true, claude_disable_subagents: false,recycle_on_end: false, is_takeover: false }
   debug_assert(!warm_runner_outlived(warm, now - 360000L), "kept with ten minutes left")
   debug_assert(warm_runner_outlived(warm, now), "started again with four")
   debug_assert(claude_tui_lease(w, owner, station_drivers::DriverLaunchSpec::{ ..spec, pty_mode: false }, "cc", "W1").is_none(), "print mode renews as it runs")

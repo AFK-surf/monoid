@@ -263,3 +263,92 @@ test "handover_trace: build_handover_availability_payload records actor_serving_
   debug_assert(ht_attr_int(span, "stillfail.actor_serving_ms") is Some(1250L), "actor_serving_ms kept")
   tr.close()
 }
+
+test "handover_trace: start_*_ms fields pass allowlist and omit negative entries" (w : World) {
+  station_sys::set_world(w)
+  let steps = HandoverStartSteps::{
+    start_pre_ms: 12L,
+    start_open_ms: 34L,
+    start_recover_ms: 56L,
+    start_runners_ms: -1L,
+    start_transcripts_ms: 78L,
+    start_accounts_ms: 90L,
+    start_turns_ms: 123L,
+    start_waits_ms: 45L,
+    start_workers_ms: 67L,
+  }
+  let raw = build_handover_availability_payload(1000L, true, false, true, "actor_serving", 1500L, actor_serving_ms=1500L, start_steps=Some(steps))
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic("valid json") }
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  record_trace_payload(Some(tr), j)
+  debug_assert(tr.spans.length() == 1, "recorded span")
+  let span = tr.spans[0]
+  debug_assert(ht_attr_int(span, "stillfail.start_pre_ms") is Some(12L), "start_pre_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_open_ms") is Some(34L), "start_open_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_recover_ms") is Some(56L), "start_recover_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_runners_ms") is None, "negative start_runners_ms omitted")
+  debug_assert(ht_attr_int(span, "stillfail.start_transcripts_ms") is Some(78L), "start_transcripts_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_accounts_ms") is Some(90L), "start_accounts_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_turns_ms") is Some(123L), "start_turns_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_waits_ms") is Some(45L), "start_waits_ms")
+  debug_assert(ht_attr_int(span, "stillfail.start_workers_ms") is Some(67L), "start_workers_ms")
+  tr.close()
+
+  let bad = base_codec::json_obj([
+    ("stillfail.start_pre_ms", base_codec::json_num(-5.0)),
+    ("stillfail.start_open_ms", base_codec::json_num(1.5)),
+    ("stillfail.start_turns_ms", base_codec::json_str("100")),
+  ])
+  debug_assert(handover_trace_attrs(bad).length() == 0, "invalid start_*_ms dropped")
+}
+
+test "actor_slow_round: allowlist rejects unknown keys, PII, and <1000ms spans" (w : World) {
+  station_sys::set_world(w)
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000)
+  let short_payload = base_codec::json_obj([
+    ("name", base_codec::json_str("station.actor.slow_round")),
+    ("startMs", base_codec::json_int64(1000L)),
+    ("endMs", base_codec::json_int64(1999L)),
+    ("alwaysKeep", base_codec::json_bool(true)),
+    ("attributes", base_codec::json_obj([("stillfail.total_ms", base_codec::json_int64(999L))])),
+  ])
+  record_trace_payload(Some(tr), short_payload)
+  debug_assert(tr.spans.length() == 0, "999ms actor.slow_round rejected")
+
+  let valid_payload = base_codec::json_obj([
+    ("name", base_codec::json_str("station.actor.slow_round")),
+    ("startMs", base_codec::json_int64(1000L)),
+    ("endMs", base_codec::json_int64(2200L)),
+    ("slowMs", base_codec::json_int64(1000L)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.total_ms", base_codec::json_int64(1200L)),
+      ("stillfail.handover", base_codec::json_bool(true)),
+      ("stillfail.uptime_ms", base_codec::json_int64(8000L)),
+      ("stillfail.suppressed", base_codec::json_int(2)),
+      ("stillfail.serving", base_codec::json_bool(true)),
+      ("stillfail.bg_ready", base_codec::json_bool(false)),
+      ("stillfail.step", base_codec::json_str("mesh")),
+      ("stillfail.top_sub", base_codec::json_str("members_in")),
+      ("stillfail.top_sub_ms", base_codec::json_int64(1100L)),
+      ("stillfail.members_taken", base_codec::json_int(5)),
+      ("stillfail.members_rem", base_codec::json_int(3)),
+      ("stillfail.email", base_codec::json_str("lin@example.com")),
+      ("stillfail.chat_key", base_codec::json_str("chat:secret")),
+    ])),
+  ])
+  record_trace_payload(Some(tr), valid_payload)
+  debug_assert(tr.spans.length() == 1, "1200ms actor.slow_round accepted")
+  let raw = base_codec::json_stringify(tr.spans[0])
+  debug_assert(!raw.contains("lin@example.com") && !raw.contains("chat:secret"), "PII stripped from actor.slow_round")
+  let attrs = match base_codec::json_get(tr.spans[0], "attributes") { Some(Arr(xs)) => xs; _ => panic("attrs array") }
+  debug_assert(attrs.length() == 11, "only 11 allowlisted attrs kept, got " + attrs.length().to_string())
+
+  let bad = actor_slow_round_attrs(base_codec::json_obj([
+    ("stillfail.step", base_codec::json_str("lin@example.com")),
+    ("stillfail.top_sub", base_codec::json_str("chat:private")),
+    ("stillfail.total_ms", base_codec::json_num(-1.0)),
+    ("stillfail.unknown", base_codec::json_int(1)),
+  ]))
+  debug_assert(bad.length() == 0, "invalid enum/PII/unknown fields dropped")
+  tr.close()
+}

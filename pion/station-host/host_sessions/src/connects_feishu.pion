@@ -229,11 +229,11 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
   let moved = host_upkeep::connect_move_paused(
     w,data,here,home,id,to,there,
     fn() -> Result[Unit,String] {
-      let paused : Channel[Bool] = Channel::new(1)
+      let paused : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
       if !job.box.send(Request::ConnectsPause(pause_op,[id].to_imm(),paused)) { return Err("the station is stopping") }
       wake()
-      match paused.recv_timeout(30000L) {
-        Ok(Some(true)) => Ok(())
+      match paused.recv_until(host_runtime::CancelToken::new(),30000L) {
+        Got(true) => Ok(())
         _ => Err("the connect did not stop taking messages in time: nothing moved, try again")
       }
     },

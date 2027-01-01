@@ -524,10 +524,7 @@ fn try_switch_missing_profile_locally(
           _ => None
         }
       } else {
-        match commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms) {
-          Some((updated, _)) => Some(updated)
-          None => None
-        }
+        commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms)
       }
     }
     _ => None
@@ -727,9 +724,5 @@ fn switch_unlent_profile(
     Ok(p) => p
     Err(_) => return None
   }
-  let (updated, _) = match commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms) {
-    Some(pair) => pair
-    None => return None
-  }
-  Some(updated)
+  commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms)
 }

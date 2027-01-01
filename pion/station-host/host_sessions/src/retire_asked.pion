@@ -53,9 +53,14 @@ pub fn retire_room_here(w : World, data : String) -> base_codec::Json {
 }
 
 // How station `to` stands for taking this one's chats, as its `retire.room` says (retire.ts `#readiness`).
-fn readiness(w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, here : String, to : String) -> base_codec::Json {
+fn readiness(w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, here : String, to : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> base_codec::Json {
   let name = named_in(w, data, ws, to)
   let base : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(to)), ("name", base_codec::json_str(name))]
+  if host_runtime::cancelled(stop) {
+    base.push(("reached", base_codec::json_bool(false)))
+    base.push(("error", base_codec::json_str("station is stopping")))
+    return base_codec::json_obj(base)
+  }
   if here == "" || to == here {
     base.push(("reached", base_codec::json_bool(false)))
     base.push(("error", base_codec::json_str("that is this station")))
@@ -63,8 +68,8 @@ fn readiness(w : World, data : String, plane : host_mesh::PlaneInbox, ws : Strin
   }
   let queue = host_mesh::ReplyQueue::new(1)
   let _ = plane.ask_to(Some(ws), to, base_codec::json_obj([("method", base_codec::json_str("retire.room")), ("workspace", base_codec::json_str(ws)), ("origin", base_codec::json_str(here))]), None, host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-  match queue.recv_timeout(75000L) {
-    Ok(Some(r)) => match r.result {
+  match queue.recv_until(stop, 75000L) {
+    Got(r) => match r.result {
       Ok(a) => {
         let room = a.json()
         base.push(("reached", base_codec::json_bool(true)))
@@ -79,7 +84,8 @@ fn readiness(w : World, data : String, plane : host_mesh::PlaneInbox, ws : Strin
       }
       Err(e) => { base.push(("reached", base_codec::json_bool(false))); base.push(("error", base_codec::json_str(e))) }
     }
-    _ => { base.push(("reached", base_codec::json_bool(false))); base.push(("error", base_codec::json_str("no answer"))) }
+    Closed | Stopped => { base.push(("reached", base_codec::json_bool(false))); base.push(("error", base_codec::json_str("station is stopping"))) }
+    Late => { base.push(("reached", base_codec::json_bool(false))); base.push(("error", base_codec::json_str("no answer"))) }
   }
   base_codec::json_obj(base)
 }
@@ -88,15 +94,18 @@ fn readiness(w : World, data : String, plane : host_mesh::PlaneInbox, ws : Strin
 // `retire.ask`: `preview` (and, with `to`, how that station stands for it), `status`, `again`, `cancel`; `start` and
 // `hand_over` refused while retiring is switched off. Nothing is retiring here: `again` has nothing to try again and
 // `cancel` nothing to call off.
-fn retire_ask_here(w : World, data : String, plane : host_mesh::PlaneInbox, lang : host_upkeep::Words, ws : String, op : String, to : String) -> Result[base_codec::Json, String] {
-  let (here, _) = here_of(plane)
+fn retire_ask_here(w : World, data : String, plane : host_mesh::PlaneInbox, lang : host_upkeep::Words, ws : String, op : String, to : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, String] {
+  if host_runtime::cancelled(stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
+  let (here, _) = here_of(plane, stop=stop)
+  if host_runtime::cancelled(stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
   let station = base_codec::json_obj([("id", base_codec::json_str(here)), ("name", base_codec::json_str(named_in(w, data, ws, here)))])
   match op {
     "preview" => {
-      let reply = retire_answer(w, lang, data, plane, ws, false)
+      let reply = retire_answer(w, lang, data, plane, ws, false, stop=stop)
       if reply.status != 200 { return Err(match base_codec::json_parse(reply.body) { Ok(j) if field(j, "error") != "" => field(j, "error"); _ => reply.body }) }
       let preview = match base_codec::json_parse(reply.body) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      let ready = if station_replica::is_station(to) { readiness(w, data, plane, ws, here, to) } else { base_codec::json_null() }
+      let ready = if station_replica::is_station(to) { readiness(w, data, plane, ws, here, to, stop=stop) } else { base_codec::json_null() }
+      if host_runtime::cancelled(stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
       Ok(base_codec::json_obj([("station", station), ("preview", preview), ("status", retire_status()), ("to", ready)]))
     }
     "status" => Ok(base_codec::json_obj([("station", station), ("status", retire_status())]))

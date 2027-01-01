@@ -30,7 +30,7 @@ fn prb_make_warm() -> (WarmRunner, host_runtime::CancelToken) {
   let stop = host_runtime::CancelToken::new()
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let wbox = match wbox_r { Ok(b) => b; Err(e) => panic(e) }
-  (WarmRunner::{ id: "claude-warm", stamp: "st", signature: "sig", box: wbox, stop: stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false }, stop)
+  (WarmRunner::{ id: "claude-warm", stamp: "st", signature: "sig", box: wbox, stop: stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 100L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, claude_disable_subagents: false,recycle_on_end: false, is_takeover: false }, stop)
 }
 
 test "profile_retire batch: EXPLAIN QUERY PLAN uses primary key index without SCAN sessions or TEMP B-TREE" (w : World) {

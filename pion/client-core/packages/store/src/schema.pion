@@ -378,7 +378,7 @@ fn sql_ensure_chat_opened_named_with(clear_existing : Bool, index_suffix : Strin
   sql_ensure_chat_opened_named_idx(clear_existing, "chat_opened_named_id" + index_suffix)
 }
 
-fn sql_ensure_chat_opened_named_idx(clear_existing : Bool, idx_name : String) -> String {
+fn sql_ensure_chat_opened_named_idx(clear_existing : Bool, idx_name : String, drop_legacy_upd~ : Bool = true) -> String {
   let mut s = sql_create_chat_opened_named() + "\n"
   if clear_existing {
     s = s + "DELETE FROM chat_opened_named;\n"
@@ -391,7 +391,7 @@ fn sql_ensure_chat_opened_named_idx(clear_existing : Bool, idx_name : String) ->
   "  DELETE FROM chat_opened_named WHERE NEW.session IS NOT NULL AND station = NEW.station AND req_id = NEW.session;\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND id = NEW.id;\n" +
   "END;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\n" +
+  (if drop_legacy_upd { "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\n" } else { "" }) +
   sql_chat_opened_named_drop_upd() + "\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_key AFTER UPDATE OF station, archived, id, session ON chat\n" +
   "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id OR NEW.session IS NOT OLD.session\n" +

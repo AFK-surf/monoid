@@ -37,17 +37,24 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
 /// The marks are in memory alone, none of a station not heard in this run. So a pin that the record's own column says
 /// too is not in the key: with it, each start would make every pinned row again.
 fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int], session : String = "", thread_i64 : Option[Int64] = None) -> String {
-  let mark = if marks.pins.length() > 0 { viewer_pin_of(marks, wr.station, wr.id, session) } else { None }
-  let pin = if mark == wr.pinned_at { None } else { mark }
+  let pin_st = if marks.pins.length() > 0 || marks.pending_pins.length() > 0 {
+    marks.pin_state(wr.station, wr.id, session)
+  } else { None }
+  let pin_override : Option[Option[Int64]] = match pin_st {
+    Some(Some(p)) if Some(p) != wr.pinned_at => Some(Some(p))
+    Some(None) if wr.pinned_at.is_some() => Some(None)
+    _ => None
+  }
   let eff_th : Option[Int64] = match thread_i64 { Some(t) => Some(t); None => match thread { Some(t) => Some(t.to_int64()); None => None } }
-  if pin.is_none() && eff_th.is_none() { return prefix + "}" }
+  if pin_override.is_none() && eff_th.is_none() { return prefix + "}" }
   let sb = StringBuilder::new()
   sb.write_string(prefix)
-  match pin {
-    Some(p) => {
+  match pin_override {
+    Some(Some(p)) => {
       sb.write_string(",\"pin\":")
       sb.write_string(p.to_string())
     }
+    Some(None) => sb.write_string(",\"pin\":null")
     None => ()
   }
   match eff_th {
@@ -647,7 +654,14 @@ pub fn rewrite_kept_chat_checked(db : sql::Sql, station : String, id : String, k
   for who in j_arr(ctx,"selves") {
     match who { base_codec::Json::Str(s) => marks.selves.push(s); _ => () }
   }
-  marks.set_pin(station,id,j_opt_int64(ctx,"pin"))
+  match base_codec::json_get(ctx, "pin") {
+    Some(base_codec::Json::Null) => marks.set_pin(station, id, None)
+    Some(_) => match j_opt_int64(ctx, "pin") {
+      Some(p) => marks.set_pin(station, id, Some(p), from_db=true)
+      None => ()
+    }
+    None => ()
+  }
   match j_opt_int64(ctx,"thread") {
     Some(th) => {
       let tk = station + ":" + th.to_string()

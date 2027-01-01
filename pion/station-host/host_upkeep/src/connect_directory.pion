@@ -542,14 +542,18 @@ pub fn plugin_connects_held(w : World, data : String, here : String, ws : String
 
 /// Plugin `id`'s connect of `ws` given to station `to` in a new term: from `from` alone, as the directory says now (a claim
 /// changed meanwhile is left as it is). Kept here before anyone is told, so no two stations ever hold it.
-pub fn plugin_connect_give(data : String, ws : String, id : String, from : String, to : String) -> Result[base_codec::Json,String] {
+pub fn plugin_connect_give(data : String, ws : String, id : String, from : String, to : String, stop~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
   unsafe { upkeep_config_lock() }
-  let r = match claim_at(data,ws,id,"plugin") {
-    Some(c) if jstr(c,"holder") == from && !jtrue(c,"removed") => {
-      let next = with_holder(c,to,epoch_of(c,"epoch") + 1L,false)
-      match directory_merge_now(data,[next]) { Ok(_) => Ok(next); Err(e) => Err(e) }
+  let r = if match stop { Some(t) => host_runtime::cancelled(t); None => false } {
+    Err("station is stopping")
+  } else {
+    match claim_at(data,ws,id,"plugin") {
+      Some(c) if jstr(c,"holder") == from && !jtrue(c,"removed") => {
+        let next = with_holder(c,to,epoch_of(c,"epoch") + 1L,false)
+        match directory_merge_now(data,[next]) { Ok(_) => Ok(next); Err(e) => Err(e) }
+      }
+      _ => Err("that connect changed meanwhile: look again")
     }
-    _ => Err("that connect changed meanwhile: look again")
   }
   unsafe { upkeep_config_unlock() }
   r
@@ -557,14 +561,17 @@ pub fn plugin_connect_give(data : String, ws : String, id : String, from : Strin
 
 /// An owner's or admin's takeover of plugin `id`'s connect of `ws`, here: refused for one the directory lacks (404), one
 /// held here, that this station cannot run (`runs`), or whose holder says it holds it (409: `holds` asks it, bounded).
-pub fn plugin_connect_takeover(data : String, here : String, ws : String, id : String, runs : () -> Bool, holds : (String,base_codec::Json) -> Bool) -> Result[base_codec::Json,(Int,String)] {
+pub fn plugin_connect_takeover(data : String, here : String, ws : String, id : String, runs : () -> Bool, holds : (String,base_codec::Json) -> Bool, stop~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,(Int,String)] {
   let holder = plugin_connect_holder(data,ws,id)
   if holder == "" { return Err((404,"unknown connect " + id + "@plugin")) }
   if holder == here { return Err((409,"that connect runs on this station already")) }
   if !runs() { return Err((409,"the plugin " + id + " cannot run on this station: install or approve it here first")) }
   let asked = base_codec::json_obj([("method",base_codec::json_str("connect.holds")),("workspace",base_codec::json_str(ws)),("connect",base_codec::json_obj([("id",base_codec::json_str(id)),("origin",base_codec::json_str("plugin"))]))])
   if holds(holder,asked) { return Err((409,short_id(holder) + " still holds that connect: drain it from there instead")) }
-  match plugin_connect_give(data,ws,id,holder,here) { Ok(c) => Ok(c); Err(e) => Err((409,e)) }
+  match plugin_connect_give(data,ws,id,holder,here,stop=stop) {
+    Ok(c) => Ok(c)
+    Err(e) => Err((if match stop { Some(t) => host_runtime::cancelled(t); None => false } { 503 } else { 409 }, e))
+  }
 }
 
 /// What a plugin's connect is known by in `connect_threads`: a plugin of one id in two workspaces is two connects.
@@ -903,7 +910,7 @@ fn takeover_credentials(kind : String, c : base_codec::Json) -> Option[base_code
 // for one the directory lacks (404), one held here or whose holder says it holds it (409: `holds` asks it over the mesh,
 // bounded), another bot's credentials unless `confirmRotate` (400); else its entry written here under its id here
 // (`<id>@<origin>`) one term on, claimed first. Its claim (to be told) and its id here.
-pub fn connect_takeover(w : World, data : String, here : String, home : String, ws : String, input : base_codec::Json, by : base_codec::Json, holds : (String,base_codec::Json) -> Bool) -> Result[(base_codec::Json,String),(Int,String)] {
+pub fn connect_takeover(w : World, data : String, here : String, home : String, ws : String, input : base_codec::Json, by : base_codec::Json, holds : (String,base_codec::Json) -> Bool, stop~ : Option[host_runtime::CancelToken] = None) -> Result[(base_codec::Json,String),(Int,String)] {
   let (id,origin) = (jstr(input,"id"),jstr(input,"origin"))
   if ws == "" || here == "" || id == "" || origin == "" { return Err((400,"origin and id are required")) }
   let had = match directory_get(w,data,ws,id,origin) { Some(c) if !jtrue(c,"removed") => c; _ => return Err((404,"unknown connect " + id + "@" + origin)) }
@@ -944,6 +951,7 @@ pub fn connect_takeover(w : World, data : String, here : String, home : String, 
   // (its entry first, in its term: one that is not written leaves the directory as it was, to be asked again; one
   // written and then cut short is claimed again from it as the station starts)
   match update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    if match stop { Some(t) => host_runtime::cancelled(t); None => false } { return Err("station is stopping") }
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
     for c in list { if jstr(c,"id") == local { return Err("that connect runs on this station already") } }
     list.push(entry)

@@ -616,3 +616,195 @@ test "read-only open handles legacy 3-col and canonical 12-col chat_recent, and 
     clb_rm_wal(dir, path)
   }
 }
+
+let RDI_LEGACY_ARCHIVED_AT : String = "CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1"
+let RDI_LEGACY_ARCHIVE_TOP : String = "CREATE INDEX chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"
+let RDI_ARCH_RANGE_SQL : String = "SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1 AND archived_at > ? AND archived_at <= ?"
+let RDI_ARCH_PLUGIN_SQL : String = "SELECT id FROM chat INDEXED BY chat_archive_top WHERE archived = 1 AND archived_mark = 1 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0 AND coalesce(led, 0) = 0 ORDER BY coalesce(archived_at, 0) DESC, station ASC, ord ASC, id ASC LIMIT 50"
+let RDI_ARCH_PLUGIN_FALLBACK_SQL : String = "SELECT id FROM chat WHERE archived = 1 AND archived_mark = 1 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0 AND coalesce(led, 0) = 0 ORDER BY coalesce(archived_at, 0) DESC, station ASC, ord ASC, id ASC LIMIT 50"
+let RDI_ARCH_WIN_SQL : String = "SELECT station, id, archived_at, ord FROM chat INDEXED BY chat_archive_top WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0 ORDER BY coalesce(archived_at, 0) DESC, station, ord, id LIMIT 50"
+
+fn rdi_seed_archived_rows(db : sql::Sql, n : Int) -> Unit {
+  rdi_ok(db.exec("BEGIN IMMEDIATE"), "begin seed archived")
+  let q =
+  "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + n.to_string() + ") " +
+  "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, hidden, led, archived_at, archived_mark, made, json) " +
+  "SELECT CASE WHEN i % 2 = 0 THEN 'ws/a' ELSE 'ws/b' END, 'ar-'||i, 1, CAST(i AS REAL), 20000+i, 'sar-'||i, 1000+i, 0, CASE WHEN i % 10 = 0 THEN 0 ELSE 1 END, 0, 5000+i, 1, 8, " +
+  "json_object('id','ar-'||i,'hidden',CASE WHEN i % 10 = 0 THEN json('false') ELSE json('true') END,'archived',json_object('at',5000+i),'pad',hex(zeroblob(512))) FROM r"
+  rdi_ok(db.exec(q), "seed archived rows")
+  rdi_ok(db.exec("COMMIT"), "commit seed archived")
+}
+
+fn rdi_explain_hidden_before_instr(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Bool {
+  let rp_rows = rdi_ok(db.all("SELECT rootpage FROM main.sqlite_master WHERE type = 'index' AND name = 'chat_archive_top'"), "chat_archive_top rootpage")
+  rdi_must(rp_rows.length() == 1, "chat_archive_top rootpage missing")
+  let idx_root = sql::col_int(rp_rows[0], 0)
+  let rows = rdi_ok(db.all("EXPLAIN " + q, params~), "explain hidden order")
+  let idx_cursors : Map[Int, Bool] = Map::new()
+  let mut hidden_pc = -1
+  let mut instr_pc = -1
+  for r in rows {
+    let pc = sql::col_int(r, 0)
+    let op = sql::col_text(r, 1)
+    let p1 = sql::col_int(r, 2)
+    let p2 = sql::col_int(r, 3)
+    let p4 = sql::col_text(r, 5)
+    if op == "OpenRead" && p2 == idx_root { idx_cursors.set(p1, true) }
+    if hidden_pc < 0 && op == "Column" && idx_cursors.contains(p1) && p2 == 8 { hidden_pc = pc }
+    if instr_pc < 0 && op == "Function" && p4.starts_with("instr(") { instr_pc = pc }
+  }
+  hidden_pc >= 0 && instr_pc >= 0 && hidden_pc < instr_pc
+}
+
+fn rdi_id_sig(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for r in rdi_ok(db.all(q, params~), "sig query") { out.push(sql::col_text(r, 0)) }
+  out.join(",")
+}
+
+test "fresh open_account_db builds 7-col chat_archived_at and 9-col chat_archive_top with covering plan and raw hidden order" {
+  let dir = clb_mk_wal_dir("rdi-fresh-arch")
+  let path = dir + "/account.db"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.keep_wal_file("fresh-arch", path)
+  let db = rdi_ok(store::open_account_db(sh.sh, "fresh-arch"), "fresh open").db
+  rdi_check_wal_4k(db, "fresh arch")
+
+  let (at_owner, at_ddl, at_rp) = rdi_index_meta(db, "chat_archived_at")
+  rdi_must(at_owner == "chat" && at_rp > 0 && store::ro_index_ddl_compatible("chat_archived_at", at_ddl), "canonical 7-col chat_archived_at: " + at_ddl)
+  let (top_owner, top_ddl, top_rp) = rdi_index_meta(db, "chat_archive_top")
+  rdi_must(top_owner == "chat" && top_rp > 0 && store::ro_index_ddl_compatible("chat_archive_top", top_ddl), "canonical 9-col chat_archive_top: " + top_ddl)
+  rdi_must(!db.indexes_later.contains("chat_archived_at") && !db.indexes_later.contains("chat_archive_top"), "fresh archive indexes active")
+
+  rdi_seed_archived_rows(db, 400)
+  let range_p = [base_codec::json_str("ws/a"), base_codec::json_int(5000), base_codec::json_int(6000)]
+  let range_plan = rdi_plan_of(db, RDI_ARCH_RANGE_SQL, range_p)
+  rdi_must(range_plan.contains("USING COVERING INDEX chat_archived_at"), "range query must use COVERING INDEX chat_archived_at: " + range_plan)
+  rdi_must(!rdi_explain_has_table_col(db, RDI_ARCH_RANGE_SQL, range_p), "range query performs 0 chat table lookups")
+  rdi_must(rdi_ok(db.all(RDI_ARCH_RANGE_SQL, params=range_p), "range rows").length() == 200, "range returns 200 ws/a rows")
+
+  let in_st = [base_codec::json_str("\u{1}ws/a\u{1}ws/b\u{1}")]
+  let plug_plan = rdi_plan_of(db, RDI_ARCH_PLUGIN_SQL, in_st)
+  rdi_must(plug_plan.contains("chat_archive_top") && !plug_plan.contains("TEMP B-TREE"), "plugin plan uses chat_archive_top without sort: " + plug_plan)
+  rdi_must(rdi_explain_hidden_before_instr(db, RDI_ARCH_PLUGIN_SQL, in_st), "plugin plan evaluates raw hidden before instr")
+  let win_plan = rdi_plan_of(db, RDI_ARCH_WIN_SQL, in_st)
+  rdi_must(win_plan.contains("chat_archive_top") && !win_plan.contains("TEMP B-TREE"), "archive_window plan uses chat_archive_top without sort: " + win_plan)
+  rdi_must(rdi_ok(db.all(RDI_ARCH_PLUGIN_SQL, params=in_st), "plugin rows").length() == 40, "plugin returns 40 visible archived rows")
+  rdi_must(rdi_ok(db.all(RDI_ARCH_WIN_SQL, params=in_st), "win rows").length() == 50, "archive_window returns top 50 including hidden")
+  db.close()
+  sh.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "populated legacy 6-col chat_archived_at and 8-col chat_archive_top upgrade non-blockingly via maint_chat_index" {
+  let dir = clb_mk_wal_dir("rdi-legacy-arch")
+  let path = dir + "/account.db"
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.keep_wal_file("legacy-arch", path)
+  let db0 = rdi_ok(store::open_account_db(sh.sh, "legacy-arch"), "init legacy arch").db
+  rdi_check_wal_4k(db0, "legacy arch init")
+  rdi_seed_archived_rows(db0, 600)
+  rdi_ok(db0.exec("DROP INDEX chat_archived_at; " + RDI_LEGACY_ARCHIVED_AT + "; DROP INDEX chat_archive_top; " + RDI_LEGACY_ARCHIVE_TOP + ";"), "plant legacy archive indexes")
+  db0.close()
+
+  let at_open = sh.ran.length()
+  let db = rdi_ok(store::open_account_db(sh.sh, "legacy-arch"), "reopen legacy arch").db
+  rdi_check_wal_4k(db, "legacy arch reopen")
+  rdi_must(rdi_count_batch_prefix(sh, at_open, ["drop index", "create index"]) == 0, "cold open must emit 0 index DDL")
+  rdi_must(rdi_count_batch_prefix(sh, at_open, ["begin", "insert", "update", "delete", "alter table", "create table", "drop table"]) == 0, "cold open must emit 0 writes or BEGIN")
+  rdi_must(db.indexes_later.contains("chat_archived_at") && db.indexes_later.contains("chat_archive_top"), "both legacy archive indexes queued in indexes_later")
+  let (_, old_at_ddl, _) = rdi_index_meta(db, "chat_archived_at")
+  let (_, old_top_ddl, _) = rdi_index_meta(db, "chat_archive_top")
+  rdi_must(!store::ro_index_ddl_compatible("chat_archived_at", old_at_ddl) && !store::ro_index_ddl_compatible("chat_archive_top", old_top_ddl), "old indexes stay on disk before maint")
+
+  let range_p = [base_codec::json_str("ws/a"), base_codec::json_int(5000), base_codec::json_int(6000)]
+  let in_st = [base_codec::json_str("\u{1}ws/a\u{1}ws/b\u{1}")]
+  let range_sig0 = rdi_id_sig(db, RDI_ARCH_RANGE_SQL, range_p)
+  let plug_sig0 = rdi_id_sig(db, RDI_ARCH_PLUGIN_FALLBACK_SQL, in_st)
+  let win_sig0 = rdi_id_sig(db, RDI_ARCH_WIN_SQL, in_st)
+  rdi_must(!rdi_plan_of(db, RDI_ARCH_RANGE_SQL, range_p).contains("USING COVERING INDEX chat_archived_at"), "legacy range plan is not covering")
+  let s_before = sh.ran_steps.length()
+  let _ = rdi_ok(db.all(RDI_ARCH_PLUGIN_FALLBACK_SQL, params=in_st), "cold open plugin fallback ok")
+  let mut steps_before = 0L
+  for i in s_before..<sh.ran_steps.length() { steps_before += sh.ran_steps[i] }
+
+  rdi_must(store::maint_chat_index(db, None, "chat_archived_at") is store::MaintStepped::More(false), "maint chat_archived_at completes")
+  rdi_must(store::maint_chat_index(db, None, "chat_archive_top") is store::MaintStepped::More(false), "maint chat_archive_top completes")
+  rdi_must(!db.indexes_later.contains("chat_archived_at") && !db.indexes_later.contains("chat_archive_top"), "both archive indexes cleared after maint")
+  let (_, new_at_ddl, _) = rdi_index_meta(db, "chat_archived_at")
+  let (_, new_top_ddl, _) = rdi_index_meta(db, "chat_archive_top")
+  rdi_must(store::ro_index_ddl_compatible("chat_archived_at", new_at_ddl) && store::ro_index_ddl_compatible("chat_archive_top", new_top_ddl), "upgraded archive indexes canonical")
+  rdi_must(rdi_plan_of(db, RDI_ARCH_RANGE_SQL, range_p).contains("USING COVERING INDEX chat_archived_at"), "upgraded range uses COVERING INDEX")
+  rdi_must(!rdi_explain_has_table_col(db, RDI_ARCH_RANGE_SQL, range_p), "upgraded range performs 0 chat table lookups")
+  rdi_must(rdi_id_sig(db, RDI_ARCH_RANGE_SQL, range_p) == range_sig0, "range rows identical")
+  rdi_must(rdi_id_sig(db, RDI_ARCH_PLUGIN_SQL, in_st) == plug_sig0, "plugin rows identical")
+  rdi_must(rdi_id_sig(db, RDI_ARCH_WIN_SQL, in_st) == win_sig0, "archive_window rows identical")
+  let s_after = sh.ran_steps.length()
+  let _ = rdi_ok(db.all(RDI_ARCH_PLUGIN_SQL, params=in_st), "post-maint plugin ok")
+  let mut steps_after = 0L
+  for i in s_after..<sh.ran_steps.length() { steps_after += sh.ran_steps[i] }
+  rdi_must(steps_after < steps_before, "plugin steps dropped after upgrade: " + steps_before.to_string() + " -> " + steps_after.to_string())
+  db.close()
+
+  let at_reopen = sh.ran.length()
+  let db2 = rdi_ok(store::open_account_db(sh.sh, "legacy-arch"), "reopen after maint").db
+  rdi_must(!db2.indexes_later.contains("chat_archived_at") && !db2.indexes_later.contains("chat_archive_top"), "reopen does not re-queue")
+  rdi_must(rdi_count_batch_prefix(sh, at_reopen, ["drop index", "create index", "begin", "insert", "update", "delete"]) == 0, "reopen emits 0 DDL/writes")
+  db2.close()
+  sh.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "read-only legacy archive indexes degrade cleanly and foreign-table names are preserved" {
+  let range_p = [base_codec::json_str("ws/a"), base_codec::json_int(5000), base_codec::json_int(6000)]
+  let in_st = [base_codec::json_str("\u{1}ws/a\u{1}ws/b\u{1}")]
+  for mode in ["query_only", "future_ver"] {
+    for is_legacy in [true, false] {
+      let tag = mode + (if is_legacy { "-arch-old" } else { "-arch-new" })
+      let dir = clb_mk_wal_dir("rdi-ro-" + tag)
+      let path = dir + "/account.db"
+      let sh = SqliteShell::new(effect::Runtime::new())
+      sh.keep_wal_file(tag, path)
+      let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
+      rdi_check_wal_4k(db0, tag + " init")
+      rdi_seed_archived_rows(db0, 120)
+      if is_legacy {
+        rdi_ok(db0.exec("DROP INDEX chat_archived_at; " + RDI_LEGACY_ARCHIVED_AT + "; DROP INDEX chat_archive_top; " + RDI_LEGACY_ARCHIVE_TOP + ";"), "plant legacy " + tag)
+      }
+      if mode == "future_ver" { rdi_ok(db0.exec("PRAGMA user_version = 9999"), "bump ver " + tag) }
+      db0.close()
+      let ro_sh = if mode == "query_only" { rdi_query_only_shell(sh) } else { sh.sh }
+      let ro = rdi_ok(store::open_account_db(ro_sh, tag), "open ro " + tag).db
+      rdi_must(ro.is_read_only(), tag + ": read-only")
+      rdi_must(ro.indexes_later.contains("chat_archived_at") == is_legacy, tag + ": chat_archived_at state")
+      rdi_must(ro.indexes_later.contains("chat_archive_top") == is_legacy, tag + ": chat_archive_top state")
+      rdi_must(rdi_ok(ro.all(RDI_ARCH_RANGE_SQL, params=range_p), tag + " range").length() == 60, tag + ": range ok")
+      let pq = if is_legacy { RDI_ARCH_PLUGIN_FALLBACK_SQL } else { RDI_ARCH_PLUGIN_SQL }
+      rdi_must(rdi_ok(ro.all(pq, params=in_st), tag + " plugin").length() == 12, tag + ": plugin ok")
+      ro.close()
+      sh.dispose()
+      clb_rm_wal(dir, path)
+    }
+  }
+
+  for populated in [false, true] {
+    let tag = if populated { "arch-foreign-pop" } else { "arch-foreign-empty" }
+    let dir = clb_mk_wal_dir("rdi-" + tag)
+    let path = dir + "/account.db"
+    let sh = SqliteShell::new(effect::Runtime::new())
+    sh.keep_wal_file(tag, path)
+    let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
+    if populated { rdi_seed_archived_rows(db0, 20) }
+    rdi_ok(db0.exec("CREATE TABLE other_arch (x TEXT); DROP INDEX chat_archived_at; CREATE INDEX chat_archived_at ON other_arch (x); DROP INDEX chat_archive_top; CREATE INDEX chat_archive_top ON other_arch (x);"), "plant foreign " + tag)
+    db0.close()
+    let db = rdi_ok(store::open_account_db(sh.sh, tag), "reopen " + tag).db
+    rdi_must(rdi_index_owner(db, "chat_archived_at") == "other_arch" && rdi_index_owner(db, "chat_archive_top") == "other_arch", tag + ": foreign owners preserved")
+    rdi_must(db.indexes_later.contains("chat_archived_at") && db.indexes_later.contains("chat_archive_top"), tag + ": foreign indexes deferred")
+    rdi_must(store::maint_chat_index(db, None, "chat_archived_at") is store::MaintStepped::Failed("other"), tag + ": maint refuses foreign chat_archived_at")
+    rdi_must(store::maint_chat_index(db, None, "chat_archive_top") is store::MaintStepped::Failed("other"), tag + ": maint refuses foreign chat_archive_top")
+    rdi_must(rdi_index_owner(db, "chat_archived_at") == "other_arch" && rdi_index_owner(db, "chat_archive_top") == "other_arch", tag + ": foreign owners still preserved")
+    db.close()
+    sh.dispose()
+    clb_rm_wal(dir, path)
+  }
+}

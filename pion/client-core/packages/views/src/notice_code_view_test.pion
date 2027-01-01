@@ -274,11 +274,10 @@ test "a failure's notice: what happened, why beside it, what failed said under i
   }
 }
 
-test "what happened to an agent's context, its account or its Codex says no more than that: nothing of what comes next" {
+test "what happened to an agent's context or its account says no more than that: nothing of what comes next" {
   for c in [
     ("station.notice.afresh", "", "已换新上下文"), ("station.notice.afreshContinuing", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
     ("station.notice.afreshWaiting", "", "已换新上下文"), ("station.notice.cleared", "", "已清空上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
     // (an account by its whole name: another may be the same before its @)
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team@example.com 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"Work @ home\"}", "Work @ home 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
@@ -429,17 +428,40 @@ test "a notice about a job's check is not in the chat, which is read to its end 
   ncc_must(j_opt_int(view, "lastEntry") == Some(6), "its end is the last of them")
 }
 
-test "what came right by itself is not in the chat: a restart gone through, a context or an account changed for the agent" {
+test "what came right by itself is not in the chat: a restart gone through, a context or an account changed for the agent, its Codex updated" {
   let agent = fn(n : Int) -> (Int, String) { (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"done\",\"at\":" + n.to_string() + "}") }
   let rows = [agent(1)]
-  for key in ["resumedRestart", "runAccountChanged", "afreshCompactions", "afreshCold", "afreshRefused"] {
+  for key in ["resumedRestart", "runAccountChanged", "afreshCompactions", "afreshCold", "afreshRefused", "codexUpdating"] {
     rows.push(ncc_msg(rows.length() + 1, "went on by itself", code="{\"key\":\"station.notice." + key + "\"}"))
   }
-  rows.push(ncc_msg(7, "stopped", code="{\"key\":\"station.notice.stopped\"}"))
-  rows.push(agent(8))
+  rows.push(ncc_msg(8, "stopped", code="{\"key\":\"station.notice.stopped\"}"))
+  rows.push(agent(9))
   let shown : Array[String] = []
   for m in ncc_chat(rows, "zh") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
-  ncc_same(shown.join(","), "1,7,8", "what is shown")
+  ncc_same(shown.join(","), "1,8,9", "what is shown")
+}
+
+test "what came right by itself, as a station from before codes said it, is known by its words: still.fail's alone" {
+  let said = fn(n : Int, kind : String, text : String) -> (Int, String) {
+    (n, "{\"kind\":\"message\",\"authorKind\":\"" + kind + "\",\"author\":\"k\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + ",\"at\":" + n.to_string() + "}")
+  }
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for key in ["station.notice.codexUpdating", "station.notice.afreshCold", "station.notice.afreshRefused"] {
+      let words = i18n::tr(lang, key)
+      let rows = [
+        said(1, "ember", words), said(2, "station", words), said(3, "system", words), said(4, "stillfail", words),
+        // (the same words of a person and an agent, and more words than those)
+        said(5, "person", words), said(6, "agent", words), said(7, "station", words + "\n\n> " + words),
+      ]
+      let shown : Array[String] = []
+      for m in ncc_chat(rows, "zh") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+      ncc_same(shown.join(","), "5,6,7", key + " in " + lang)
+    }
+  }
+  // (the others from before codes are shown, and one of an account changed, whoever did it)
+  for text in ["Context cleared; the next message starts a new conversation", "Context started afresh; the next message reads back what it needs first", "Switched account: Work → Home"] {
+    ncc_must(ncc_chat([ncc_msg(1, text)], "en").length() == 1, "gone: " + text)
+  }
 }
 
 test "an account that somebody chose is said, by the one it is on now" {

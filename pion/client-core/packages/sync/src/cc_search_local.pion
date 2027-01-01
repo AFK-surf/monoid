@@ -313,12 +313,18 @@ fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
   }
 }
 
+/// Whether an entry may be still.fail's own (`views`' `is_system_author`), told without its JSON being read.
+fn search_maybe_own(entry_json : String) -> Bool {
+  for kind in ["\"ember\"", "\"station\"", "\"system\"", "\"stillfail\""] { if entry_json.contains(kind) { return true } }
+  false
+}
+
 /// `rows` without the notices no chat shows (`views::notice_hidden`), by what each says now: its page has no row of
 /// theirs to go to.
 fn search_said_shown(db : sql::Sql, rows : Array[store::ListedMessage]) -> Array[store::ListedMessage] {
   let shown : Array[store::ListedMessage] = []
   for m in rows {
-    if m.entry_json.contains("\"noticeCode\"") {
+    if search_maybe_own(m.entry_json) {
       let now = match store::own_edit_said(db, m.station, m.thread, m.seq) { sql::SqlResult::Ok(Some(edit)) => edit; _ => m.entry_json }
       if views::notice_hidden(search_decode(now)) { continue }
     }

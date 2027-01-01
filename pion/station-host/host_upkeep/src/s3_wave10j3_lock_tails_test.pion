@@ -222,15 +222,20 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   let (root_a0, fence_a0) = dbpr_root_and_fence(rig_a, t_a)
   let base_a = rig_a.bucket.send("kept")
   let mut inj_a = false
-  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, headers, body) {
-    let key = dcu_url_key("kept", url)
-    if !inj_a && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      inj_a = true
-      let bad_sha = crypto::sha256_hex("tampered-0dirty-receipt".to_bytes())
-      cb_run(rig_a.db, "UPDATE cloud_archives SET manifest_sha256='" + bad_sha + "' WHERE archive_id='" + aids_a[0] + "'")
-    }
+  let cloud_a_base = esu_cloud_with_hooks(rig_a, fn(method, url, headers, body) {
     base_a(method, url, headers, body)
   }, fn() {})
+  let cloud_a = ca_archive(CloudArchiveConfig::{
+    ..cloud_a_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !inj_a && catalog_write_locks_held() > 0 {
+        inj_a = true
+        let bad_sha = crypto::sha256_hex("tampered-0dirty-receipt".to_bytes())
+        cb_run(rig_a.db, "UPDATE cloud_archives SET manifest_sha256='" + bad_sha + "' WHERE archive_id='" + aids_a[0] + "'")
+      }
+      (cloud_a_base.cfg.backup)()
+    },
+  })
   let stats_a = dbpr_new_stats()
   let res_a = cloud_a.delete_batch(rig_a.db, jobs_a, Map::new(), stats_out=Some(stats_a))
   debug_assert(inj_a && res_a == Err(catalog_bad), "guard A: must fail closed with catalog_bad")
@@ -249,16 +254,21 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   let mut in_side_b = false
   let mut inj_b = false
   let mut v1_file_b = ""
-  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, headers, body) {
-    let key = dcu_url_key("kept", url)
-    if !in_side_b && !inj_b && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      inj_b = true
-      in_side_b = true
-      v1_file_b = dcu_put_legacy_head(side_b, "lgy-00001031", Some("v1-0dirty-keep".to_bytes()))
-      in_side_b = false
-    }
+  let cloud_b_base = esu_cloud_with_hooks(rig_b, fn(method, url, headers, body) {
     base_b(method, url, headers, body)
   }, fn() {})
+  let cloud_b = ca_archive(CloudArchiveConfig::{
+    ..cloud_b_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side_b && !inj_b && catalog_write_locks_held() > 0 {
+        inj_b = true
+        in_side_b = true
+        v1_file_b = dcu_put_legacy_head(side_b, "lgy-00001031", Some("v1-0dirty-keep".to_bytes()))
+        in_side_b = false
+      }
+      (cloud_b_base.cfg.backup)()
+    },
+  })
   let stats_b = dbpr_new_stats()
   live_ok(cloud_b.delete_batch(rig_b.db, jobs_b, Map::new(), stats_out=Some(stats_b)))
   debug_assert(inj_b && !stats_b.reuse_pw && stats_b.mark_detail.contains("reuse_pw=0"),
@@ -276,16 +286,21 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   let mut in_side_c = false
   let mut inj_c = false
   let mut markers_c : Array[(String, String)] = []
-  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
-    let key = dcu_url_key("kept", url)
-    if !in_side_c && !inj_c && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      inj_c = true
-      in_side_c = true
-      markers_c = cmcp_side_mutate_b0(rig_c, t_c, "w10j3-0dirty-pin")
-      in_side_c = false
-    }
+  let cloud_c_base = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
     base_c(method, url, headers, body)
   }, fn() {})
+  let cloud_c = ca_archive(CloudArchiveConfig::{
+    ..cloud_c_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side_c && !inj_c && catalog_write_locks_held() > 0 {
+        inj_c = true
+        in_side_c = true
+        markers_c = cmcp_side_mutate_b0(rig_c, t_c, "w10j3-0dirty-pin")
+        in_side_c = false
+      }
+      (cloud_c_base.cfg.backup)()
+    },
+  })
   let stats_c = dbpr_new_stats()
   live_ok(cloud_c.delete_batch(rig_c.db, jobs_c, Map::new(), stats_out=Some(stats_c)))
   debug_assert(inj_c && stats_c.attempts == 2 && stats_c.reuse_pw && stats_c.mark_detail.contains("reuse_pw=1"),

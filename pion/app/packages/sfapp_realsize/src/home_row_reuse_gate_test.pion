@@ -1,0 +1,367 @@
+import "collections"
+import "sf"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "sfrealsize"
+import "signals"
+import "ui"
+
+// Regression gate for Home 351x805@120Hz (Comma look, scale=3.0) 60-frame scroll row reuse:
+// - Verifies unified second-line + single-node marks + 2-pool Comma `home_row_shape` keep 60f `made` and `cold_live`
+//   well below the pre-fix 12-pool baseline (`mixed100`: made 711->294, cold_live 721->674; `sd`: made 642->323,
+//   cold_live 795->718), with explicit Comma look, frame progression, and visible-chat-set-change assertions.
+// - Verifies a recycled Comma `chat_row_node` transitions across distinct chat keys, tones, second-line kinds, and
+//   multi-mark combinations (`window`/`station`/`offline`/`muted`/`opener`) with exact mark order, icon names, tooltips,
+//   and accessibility labels, plus exact per-slot node deltas (0 churn on surviving category slots).
+
+///|
+fn hrr_visible_titles(t : ui::Tester) -> Array[String] {
+  let out : Array[String] = []
+  for node in t.all(.Link) {
+    if node.label != "" {
+      out.push(node.label)
+    }
+  }
+  out
+}
+
+///|
+fn hrr_measure_mixed100() -> (Int, Int, Int) {
+  sfbase::reset()
+  sfapp::new_run()
+  let kept : Array[sfbase::Source] = []
+  let made_src = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      let data = mixed_data(100)
+      let changing = sfrealsize::RealSizeChanging::new()
+      let base = mixed_source(changing.source(sffixture::fixture("home")), data)
+      kept.push(sfbase::Source::{ ..sffixture::round_trip_again(base, 20.0), reads_ahead: fn() { true } })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made_src()) }, tree=fn(root) { sfapp::app_tree(made_src())(root) }, w=351.0, h=805.0, platform=2, scale=3.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp_realsize/home_row_reuse_gate_test.pion:44:11-44:211@stillfail")
+  t.frames_unjudged(true)
+  ui::set_glass_edge_blurs(true)
+  t.draw()
+  t.run_for(1000.0)
+  if !sf::comma_look_now() {
+    panic("mixed100 gate did not activate Comma look")
+  }
+  let before_titles = hrr_visible_titles(t)
+  if before_titles.is_empty() {
+    panic("mixed100 gate has no visible chat rows before scroll")
+  }
+  let cold_live = match ui::view_tree() {
+    Some(tr) => tr.work().made - tr.work().let_go
+    Option::None => -1
+  }
+  t.tree_frames_from_now()
+  let period = 1000.0 / 120.0
+  let mut at = t.time()
+  for _ in 0..<2 {
+    let mut y = 620.0
+    t.touch_at(0, 175.0, y, at)
+    for s in 0..<30 {
+      at = at + period
+      if s < 18 {
+        y = y - 16.0
+        t.touch_at(1, 175.0, y, at)
+      } else if s == 18 {
+        t.touch_at(2, 175.0, y, at)
+      }
+      t.frame_at(at)
+    }
+  }
+  let frames = t.tree_frames()
+  if frames.length() != 60 {
+    sf::set_comma_look(false)
+    panic("mixed100 gate expected 60 frames, got \{frames.length()}")
+  }
+  let after_titles = hrr_visible_titles(t)
+  if after_titles.is_empty() || after_titles == before_titles {
+    sf::set_comma_look(false)
+    panic("mixed100 scroll did not change visible chat set")
+  }
+  let mut made = 0
+  let mut let_go = 0
+  for f in frames {
+    made += f.made
+    let_go += f.let_go
+  }
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_edge_blurs(false)
+  (cold_live, made, let_go)
+}
+
+///|
+fn hrr_measure_sd() -> (Int, Int, Int) {
+  sfbase::reset()
+  sfapp::new_run()
+  let kept : Array[sfbase::Source] = []
+  let made_src = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(sd_source(25.0))
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made_src()) }, tree=fn(root) { sfapp::app_tree(made_src())(root) }, w=351.0, h=805.0, platform=2, scale=3.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp_realsize/home_row_reuse_gate_test.pion:110:11-110:211@stillfail")
+  t.frames_unjudged(true)
+  ui::set_glass_edge_blurs(true)
+  t.draw()
+  t.run_for(sd_opening_ms)
+  if !sf::comma_look_now() {
+    panic("sd gate did not activate Comma look")
+  }
+  let before_titles = hrr_visible_titles(t)
+  if before_titles.is_empty() {
+    panic("sd gate has no visible chat rows before scroll")
+  }
+  let cold_live = match ui::view_tree() {
+    Some(tr) => tr.work().made - tr.work().let_go
+    Option::None => -1
+  }
+  t.tree_frames_from_now()
+  let period = 1000.0 / 120.0
+  let mut at = t.time()
+  for _ in 0..<2 {
+    let mut y = 620.0
+    t.touch_at(0, 175.0, y, at)
+    for s in 0..<30 {
+      at = at + period
+      if s < 18 {
+        y = y - 16.0
+        t.touch_at(1, 175.0, y, at)
+      } else if s == 18 {
+        t.touch_at(2, 175.0, y, at)
+      }
+      t.frame_at(at)
+    }
+  }
+  let frames = t.tree_frames()
+  if frames.length() != 60 {
+    sf::set_comma_look(false)
+    panic("sd gate expected 60 frames, got \{frames.length()}")
+  }
+  let after_titles = hrr_visible_titles(t)
+  if after_titles.is_empty() || after_titles == before_titles {
+    sf::set_comma_look(false)
+    panic("sd scroll did not change visible chat set")
+  }
+  let mut made = 0
+  let mut let_go = 0
+  for f in frames {
+    made += f.made
+    let_go += f.let_go
+  }
+  sf::set_comma_look(false)
+  ui::set_glass_material(.Liquid)
+  ui::set_glass_edge_blurs(false)
+  (cold_live, made, let_go)
+}
+
+///|
+test "home 351x805 Comma 60f scroll keeps mixed100 and sd row creation under bar with lower cold-start nodes" {
+  let (m_cold, m_made, m_gone) = hrr_measure_mixed100()
+  let (s_cold, s_made, s_gone) = hrr_measure_sd()
+  if !(m_cold >= 100 && m_cold <= 700 && m_made <= 350) {
+    panic("mixed100 Comma 60f exceeded bar: cold_live=\{m_cold} made=\{m_made} let_go=\{m_gone}")
+  }
+  if !(s_cold >= 100 && s_cold <= 750 && s_made <= 380) {
+    panic("sd Comma 60f exceeded bar: cold_live=\{s_cold} made=\{s_made} let_go=\{s_gone}")
+  }
+}
+
+///|
+fn hrr_check_marks(t : ui::Tester, step : String, expected : Array[(String, String)], exp_tone_icon : String, exp_line_text : String, exp_line_icon : String, exp_station_emoji : String) -> Unit {
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let drawn = tr.drawn()
+  let icons : Array[(Double, String)] = []
+  let mut tone_hits = 0
+  let mut line_icon_hits = 0
+  for d in drawn {
+    let nm = tr.drawn_name(d.id)
+    if nm == "/icon/state-offline/" || nm == "/icon/bell-off/" || nm == "/icon/spawned/" || nm == "/icon/external/" || nm == "sf/pic/glyph/laptop" {
+      icons.push((d.x, nm))
+    }
+    if exp_tone_icon != "" && nm == exp_tone_icon && d.w > 0.0 && d.h > 0.0 {
+      tone_hits = tone_hits + 1
+    }
+    if exp_line_icon != "" && nm == exp_line_icon && d.w > 0.0 && d.h > 0.0 {
+      line_icon_hits = line_icon_hits + 1
+    }
+  }
+  if exp_tone_icon != "" && tone_hits == 0 {
+    sf::set_comma_look(false)
+    sfbase::reset()
+    panic("\{step}: missing title tone icon '\{exp_tone_icon}'")
+  }
+  if exp_line_icon != "" && line_icon_hits == 0 {
+    sf::set_comma_look(false)
+    sfbase::reset()
+    panic("\{step}: missing second-line icon '\{exp_line_icon}'")
+  }
+  if exp_line_text != "" && collections::arr_iter(t.words()).find_first(fn(w) { w.0.contains(exp_line_text) && w.5 > 0.5 }) is Option::None {
+    sf::set_comma_look(false)
+    sfbase::reset()
+    panic("\{step}: missing second-line text containing '\{exp_line_text}'")
+  }
+  if exp_station_emoji != "" && collections::arr_iter(t.words()).find_first(fn(w) { w.0 == exp_station_emoji && w.5 > 0.5 }) is Option::None {
+    sf::set_comma_look(false)
+    sfbase::reset()
+    panic("\{step}: missing station emoji '\{exp_station_emoji}'")
+  }
+  collections::arr_sort_by(icons, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })
+  let mut prev_x = -1.0
+  let got_names : Array[String] = []
+  for p in icons {
+    got_names.push(p.1)
+  }
+  let exp_names : Array[String] = []
+  for e in expected {
+    if e.1 != "" {
+      exp_names.push(e.1)
+    }
+  }
+  if got_names != exp_names {
+    sf::set_comma_look(false)
+    sfbase::reset()
+    panic("\{step}: icon names mismatch: got \{repr_array(got_names)}, expected \{repr_array(exp_names)}")
+  }
+  for e in expected {
+    let (label, _) = e
+    let hit = t.query(.Image, label=label)
+    if hit is Option::None {
+      sf::set_comma_look(false)
+      sfbase::reset()
+      panic("\{step}: missing a11y mark label '\{label}'")
+    }
+    let (mx, _, _, _) = collections::opt_unwrap(hit).rect
+    if mx <= prev_x {
+      sf::set_comma_look(false)
+      sfbase::reset()
+      panic("\{step}: mark '\{label}' out of order at x=\{mx} after \{prev_x}")
+    }
+    prev_x = mx
+  }
+  if expected.length() > 0 {
+    // Hover the row once so the trailing archive button settles the marks' x positions before targeting each mark tip.
+    let first_r = collections::opt_unwrap(t.query(.Image, label=expected[0].0)).rect
+    t.move_to(first_r.0 + first_r.2 / 2.0, first_r.1 + first_r.3 / 2.0)
+    t.run_for(sf::dur_ms)
+    for e in expected {
+      let label = e.0
+      let settled = collections::opt_unwrap(t.query(.Image, label=label)).rect
+      let (hx, hy) = (settled.0 + settled.2 / 2.0, settled.1 + settled.3 / 2.0)
+      t.move_to(hx, hy)
+      t.run_for(sf::tip_delay_ms + 250.0)
+      let tip_hit = collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == .Tooltip && !s.hidden && s.label == label })
+      if tip_hit is Option::None && t.find(label) is Option::None {
+        sf::set_comma_look(false)
+        sfbase::reset()
+        let tips_seen = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }), fn(s) { s.label })
+        panic("\{step}: tooltip '\{label}' did not appear on hover at (\{hx}, \{hy}); tooltips=\{repr_array(tips_seen)}")
+      }
+    }
+    t.move_to(1.0, 110.0)
+    t.run_for(600.0)
+  }
+}
+
+///|
+test "recycled Comma chat_row_node switches distinct keys, multi-marks, icon names, tooltips, and second-line kinds with zero node churn" {
+  sfbase::reset()
+  sfpages::reset()
+  sf::set_words(sfbase::fill)
+  let src = sfrealsize::RealSizeChanging::new().source(sffixture::fixture("home"))
+  let seed = match signals::untracked(fn() { sfbase::chats_of(src, "ws1", "all").0 }) {
+    Some(v) if v.days.length() > 0 && v.days[0].items.length() > 0 => v.days[0].items[0]
+    _ => panic("no seed chat item")
+  }
+  let base = sfbase::ChatItem::{
+    ..seed,
+    station: "st1",
+    station_name: "Maple",
+    title: "Recycle target",
+    tone: "",
+    state_text: Option::None,
+    decision_text: Option::None,
+    state_lead: "",
+    state_lead_text: "",
+    state_rest: "",
+    last: Some("Latest preview line"),
+    offline: Option::None,
+    reconnecting: Option::None,
+    muted: Some(false),
+    opener: Option::None,
+    station_icon: "",
+    station_emoji: "",
+    connect: false,
+    people: [],
+    agents: [],
+  }
+  let mk = fn(sid : String, title : String) {
+    sfbase::ChatItem::{ ..base, id: sid, session: sid, title: title }
+  }
+  let opener_info = sfbase::Opener::{ chat: sfbase::ChatRef::{ station: "st1", session: "p1", title: "Parent", station_name: "Maple", chat_id: "" }, text: "Parent", archived: false, note: "", led: false }
+  let win_chat = sfbase::ChatRef::{ station: "st1", session: "c-win", title: "Win chat", station_name: "Maple", chat_id: "" }
+  let offline_lbl = "离线"
+  let muted_lbl = sf::t("web-main.chat.mutedMark")
+  let win_lbl = sf::t("web-pages.chatWindow.inWindow")
+  let warm = sfbase::ChatItem::{ ..mk("c-win", "Warm"), offline: Some(offline_lbl), opener: Some(opener_info), station_icon: "glyph:laptop" }
+  // Expected (made, let_go) accounts for each removed mark's 2 base nodes plus 2 tooltip nodes armed by hovering it.
+  let states : Array[(String, sfbase::ChatItem, Array[(String, String)], Int, Int, String, String, String, String)] = [
+    ("busy+muted+opener+glyph", sfbase::ChatItem::{ ..mk("c-1", "One"), tone: "busy", state_text: Some("正在运行"), state_lead: "", state_rest: "", muted: Some(true), opener: Some(opener_info), station_icon: "glyph:laptop" }, [(muted_lbl, "/icon/bell-off/"), ("Parent", "/icon/spawned/"), ("Maple", "sf/pic/glyph/laptop")], 0, 4, "/icon/state-busy/", "正在运行", "", ""),
+    ("decision+win+opener+glyph", sfbase::ChatItem::{ ..mk("c-win", "Two"), tone: "wait", state_text: Some("待处理 · 请批准"), state_lead: "decision", state_lead_text: "待处理", state_rest: " · 请批准", opener: Some(opener_info), station_icon: "glyph:laptop" }, [("Parent", "/icon/spawned/"), (win_lbl, "/icon/external/"), ("Maple", "sf/pic/glyph/laptop")], 0, 0, "/icon/state-wait/", "请批准", "", ""),
+    ("need+offline+win+opener+glyph", sfbase::ChatItem::{ ..mk("c-win", "Three"), tone: "alert", state_text: Some("需要确认"), state_lead: "need", state_rest: "需要确认", offline: Some(offline_lbl), opener: Some(opener_info), station_icon: "glyph:laptop" }, [(offline_lbl, "/icon/state-offline/"), ("Parent", "/icon/spawned/"), (win_lbl, "/icon/external/"), ("Maple", "sf/pic/glyph/laptop")], 2, 0, "/icon/state-alert/", "需要确认", "/icon/state-need/", ""),
+    ("wait+muted+opener+glyph", sfbase::ChatItem::{ ..mk("c-4", "Four"), tone: "busy", state_text: Some("等待后台任务"), state_lead: "wait", state_rest: "后台任务", muted: Some(true), opener: Some(opener_info), station_icon: "glyph:laptop" }, [(muted_lbl, "/icon/bell-off/"), ("Parent", "/icon/spawned/"), ("Maple", "sf/pic/glyph/laptop")], 0, 4, "/icon/state-waiting/", "后台任务", "/icon/state-waiting/", ""),
+    ("watch+win+opener+glyph", sfbase::ChatItem::{ ..mk("c-win", "Five"), tone: "busy", state_text: Some("盯着 CI"), state_lead: "watch", state_rest: "CI", opener: Some(opener_info), station_icon: "glyph:laptop" }, [("Parent", "/icon/spawned/"), (win_lbl, "/icon/external/"), ("Maple", "sf/pic/glyph/laptop")], 0, 0, "/icon/state-busy/", "CI", "/icon/state-watch/", ""),
+    ("done+offline+opener+emoji", sfbase::ChatItem::{ ..mk("c-6", "Six"), tone: "", state_text: Some("已完成"), state_lead: "done", state_rest: "已完成", offline: Some(offline_lbl), opener: Some(opener_info), station_emoji: "🚀" }, [(offline_lbl, "/icon/state-offline/"), ("Parent", "/icon/spawned/"), ("Maple", "")], 2, 4, "", "已完成", "/icon/state-check/", "🚀"),
+    ("archive+muted+glyph", sfbase::ChatItem::{ ..mk("c-7", "Seven"), tone: "", state_text: Some("已归档"), state_lead: "archive", state_rest: "已归档", muted: Some(true), station_icon: "glyph:laptop" }, [(muted_lbl, "/icon/bell-off/"), ("Maple", "sf/pic/glyph/laptop")], 2, 8, "", "已归档", "/icon/state-archive/", ""),
+    ("last+offline+opener+glyph", sfbase::ChatItem::{ ..mk("c-8", "Eight"), offline: Some(offline_lbl), opener: Some(opener_info), station_icon: "glyph:laptop" }, [(offline_lbl, "/icon/state-offline/"), ("Parent", "/icon/spawned/"), ("Maple", "sf/pic/glyph/laptop")], 2, 0, "", "Latest preview line", "", ""),
+  ]
+  let cur = signals::signal(warm)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=351.0, h=120.0, platform=0, pointing=.Mouse, scale=3.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp_realsize/home_row_reuse_gate_test.pion:326:11-326:160@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  if !sfbase::open_window(.Chat(win_chat)) || !sfbase::window_has_chat("st1", "c-win") {
+    sf::set_comma_look(false)
+    panic("failed to register independent chat window for c-win")
+  }
+  sf::set_comma_look(true)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tips = sf::TipLayer::new(fn() { popup_ref.v })
+    sfpages::chat_row_node(root, sfbase::sample_source, tips, fn() { cur.get() }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfapp_realsize/home_row_reuse_gate_test.pion:340:34-340:50@stillfail") |> ignore }, loc="src/sfapp_realsize/home_row_reuse_gate_test.pion:340:17-340:63@stillfail")
+    popup_ref.v = Some(popup)
+  })
+  t.draw()
+  // Warm up with offline + opener + window + glyph (icon0..2 + glyph slots) so subsequent transitions reuse in place.
+  hrr_check_marks(t, "warm", [(offline_lbl, "/icon/state-offline/"), ("Parent", "/icon/spawned/"), (win_lbl, "/icon/external/"), ("Maple", "sf/pic/glyph/laptop")], "", "Latest preview line", "", "")
+  for entry in states {
+    let (step_name, next, expected, exp_made, exp_gone, exp_tone_icon, exp_line_text, exp_line_icon, exp_station_emoji) = entry
+    t.tree_frames_from_now()
+    cur.set(next)
+    t.frame()
+    let frames = t.tree_frames()
+    if frames.length() != 1 {
+      sf::set_comma_look(false)
+      sfbase::reset()
+      panic("step \{step_name} expected 1 frame, got \{frames.length()}")
+    }
+    let tf = frames[0]
+    if tf.made != exp_made || tf.let_go != exp_gone {
+      sf::set_comma_look(false)
+      sfbase::reset()
+      panic("step \{step_name} unexpected node churn: made=\{tf.made} (exp \{exp_made}) let_go=\{tf.let_go} (exp \{exp_gone})")
+    }
+    hrr_check_marks(t, step_name, expected, exp_tone_icon, exp_line_text, exp_line_icon, exp_station_emoji)
+  }
+  sf::set_comma_look(false)
+  sfbase::reset()
+}

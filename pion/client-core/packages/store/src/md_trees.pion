@@ -277,16 +277,6 @@ pub fn MdTrees::clear(self : MdTrees) -> Unit {
 // `base_codec::JSON_PARSE_MAX_DEPTH`) and refusing what it may refuse (any number with an exponent or of over 300 digits, never written in a
 // Markdown tree's JSON), so all it takes `json_parse` reads alike.
 
-struct JsonCheck {
-  s : String
-  n : Int
-  mut pos : Int
-  mut depth : Int
-  mut cont : Int
-  mut lead4 : Int
-  mut exact_utf8 : Bool
-}
-
 /// Whether `s` is one JSON array alone (white space around it), as `base_codec::json_parse` would read it.
 pub fn json_array_valid(s : String) -> Bool {
   json_array_valid_utf16_len(s) >= 0
@@ -294,193 +284,167 @@ pub fn json_array_valid(s : String) -> Bool {
 
 /// Single-pass `json_array_valid(s)` + `utf16_len(s)`: returns `-1` when `s` is not a valid JSON array,
 /// otherwise the exact UTF-16 code unit count (falling back to `utf16_len_from` only on malformed UTF-8).
+/// Flat iterative scanner keeping hot state in locals (zero struct/recursion; `Int64` bitmask up to depth 63).
 pub fn json_array_valid_utf16_len(s : String) -> Int {
   let n = s.length()
-  let c = JsonCheck::{ s, n, pos: 0, depth: 0, cont: 0, lead4: 0, exact_utf8: true }
-  c.ws()
-  if c.at() != 91 || !c.value() { return -1 }
-  c.ws()
-  if c.pos != n { return -1 }
-  if c.exact_utf8 { n - c.cont + c.lead4 } else { utf16_len_from(s, 0, n) }
-}
-
-fn JsonCheck::at(self : JsonCheck) -> Int {
-  if self.pos < self.n { self.s.code_unit_at(self.pos) } else { -1 }
-}
-
-fn JsonCheck::ws(self : JsonCheck) -> Unit {
-  let s = self.s
-  let n = self.n
-  let mut p = self.pos
-  while p < n {
-    let c = s.code_unit_at(p)
-    if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { break }
-  }
-  self.pos = p
-}
-
-fn JsonCheck::word(self : JsonCheck, w : String) -> Bool {
-  let s = self.s
-  let p = self.pos
-  let k = w.length()
-  if p + k > self.n { return false }
-  for i in 0..<k {
-    if s.code_unit_at(p + i) != w.code_unit_at(i) { return false }
-  }
-  self.pos = p + k
-  true
-}
-
-fn JsonCheck::string(self : JsonCheck) -> Bool {
-  let s = self.s
-  let n = self.n
-  let mut p = self.pos + 1
-  let mut cont = self.cont
-  let mut lead4 = self.lead4
-  let mut exact = self.exact_utf8
-  let mut cont_left = 0
-  while p < n {
-    let c = s.code_unit_at(p)
-    p += 1
-    if cont_left == 0 && c >= 35 && c < 128 && c != 92 {
-      while p < n {
-        let ch = s.code_unit_at(p)
-        if ch >= 35 && ch < 128 && ch != 92 { p += 1 } else { break }
-      }
-      continue
+  let mut p = 0
+  if p < n && s.code_unit_at(p) <= 32 {
+    while p < n {
+      let c = s.code_unit_at(p)
+      if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { break }
     }
-    if c < 0x80 {
-      if cont_left != 0 { exact = false; cont_left = 0 }
-      if c == 34 {
-        self.pos = p
-        self.cont = cont
-        self.lead4 = lead4
-        self.exact_utf8 = exact
-        return true
+  }
+  if p >= n || s.code_unit_at(p) != 91 { return -1 }
+  p += 1
+  if p < n && s.code_unit_at(p) <= 32 {
+    while p < n {
+      let c = s.code_unit_at(p)
+      if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { break }
+    }
+  }
+  if p < n && s.code_unit_at(p) == 93 {
+    p += 1
+    if p < n && s.code_unit_at(p) <= 32 {
+      while p < n {
+        let c = s.code_unit_at(p)
+        if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { return -1 }
       }
-      if c < 32 { return false }
-      if c == 92 {
-        if p >= n { return false }
-        let e = s.code_unit_at(p)
+    }
+    return if p == n { n } else { -1 }
+  }
+  let mut depth = 1
+  let mut mask = 0L
+  let extra : Array[Bool] = []
+  let mut cont = 0
+  let mut lead4 = 0
+  let mut exact = true
+  // 0 = value, 1 = after value (',' or closer), 2 = object key
+  let mut state = 0
+  while depth > 0 {
+    if p < n && s.code_unit_at(p) <= 32 {
+      while p < n {
+        let c = s.code_unit_at(p)
+        if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { break }
+      }
+    }
+    if p >= n { return -1 }
+    let c = s.code_unit_at(p)
+    if state == 1 {
+      p += 1
+      let is_obj = if depth <= 63 { ((mask >> (depth - 1)) & 1L) != 0L } else { extra[depth - 64] }
+      if c == 44 { state = if is_obj { 2 } else { 0 }; continue }
+      if c == (if is_obj { 125 } else { 93 }) { depth -= 1; continue }
+      return -1
+    }
+    if c == 34 {
+      p += 1
+      while true {
+        while p < n {
+          let ch = s.code_unit_at(p)
+          if ch >= 32 && ch < 128 && ch != 34 && ch != 92 { p += 1 } else { break }
+        }
+        if p >= n { return -1 }
+        let b = s.code_unit_at(p)
         p += 1
-        if e == 117 {
-          if p + 4 > n { return false }
-          for i in 0..<4 {
-            let h = s.code_unit_at(p + i)
-            if !((h >= 48 && h <= 57) || (h >= 65 && h <= 70) || (h >= 97 && h <= 102)) { return false }
+        if b == 34 { break }
+        if b < 0x80 {
+          if b != 92 || p >= n { return -1 }
+          let e = s.code_unit_at(p)
+          p += 1
+          if e == 117 {
+            if p + 4 > n { return -1 }
+            for i in 0..<4 {
+              let h = s.code_unit_at(p + i)
+              if !((h >= 48 && h <= 57) || (h >= 65 && h <= 70) || (h >= 97 && h <= 102)) { return -1 }
+            }
+            p += 4
+          } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
+            return -1
           }
-          p += 4
-        } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
-          return false
+        } else if (b & 0xE0) == 0xC0 && p < n && (s.code_unit_at(p) & 0xC0) == 0x80 {
+          p += 1; cont += 1
+        } else if (b & 0xF0) == 0xE0 && p + 1 < n && (s.code_unit_at(p) & 0xC0) == 0x80 && (s.code_unit_at(p + 1) & 0xC0) == 0x80 {
+          p += 2; cont += 2
+        } else if (b & 0xF8) == 0xF0 && p + 2 < n && (s.code_unit_at(p) & 0xC0) == 0x80 && (s.code_unit_at(p + 1) & 0xC0) == 0x80 && (s.code_unit_at(p + 2) & 0xC0) == 0x80 {
+          p += 3; cont += 3; lead4 += 1
+        } else {
+          exact = false
         }
       }
-    } else if (c & 0xC0) == 0x80 {
-      if cont_left > 0 { cont_left -= 1; cont += 1 } else { exact = false }
-    } else {
-      if cont_left != 0 { exact = false }
-      if (c & 0xE0) == 0xC0 {
-        cont_left = 1
-      } else if (c & 0xF0) == 0xE0 {
-        cont_left = 2
-      } else if (c & 0xF8) == 0xF0 {
-        cont_left = 3
-        lead4 += 1
+      if state == 2 {
+        if p < n && s.code_unit_at(p) <= 32 {
+          while p < n {
+            let ws = s.code_unit_at(p)
+            if ws == 32 || ws == 9 || ws == 10 || ws == 13 { p += 1 } else { break }
+          }
+        }
+        if p >= n || s.code_unit_at(p) != 58 { return -1 }
+        p += 1
+        state = 0
       } else {
-        exact = false
-        cont_left = 0
+        state = 1
       }
+    } else if state == 2 {
+      return -1
+    } else if c == 91 || c == 123 {
+      if depth >= base_codec::JSON_PARSE_MAX_DEPTH { return -1 }
+      p += 1
+      let is_obj = c == 123
+      if p < n && s.code_unit_at(p) <= 32 {
+        while p < n {
+          let ws = s.code_unit_at(p)
+          if ws == 32 || ws == 9 || ws == 10 || ws == 13 { p += 1 } else { break }
+        }
+      }
+      if p < n && s.code_unit_at(p) == (if is_obj { 125 } else { 93 }) {
+        p += 1; state = 1
+      } else {
+        depth += 1
+        if depth <= 63 {
+          let bit = 1L << (depth - 1)
+          mask = if is_obj { mask | bit } else { mask & (-1L - bit) }
+        } else {
+          let idx = depth - 64
+          if idx < extra.length() { extra[idx] = is_obj } else { extra.push(is_obj) }
+        }
+        state = if is_obj { 2 } else { 0 }
+      }
+    } else if c == 110 {
+      if p + 4 > n || s.code_unit_at(p + 1) != 117 || s.code_unit_at(p + 2) != 108 || s.code_unit_at(p + 3) != 108 { return -1 }
+      p += 4; state = 1
+    } else if c == 116 {
+      if p + 4 > n || s.code_unit_at(p + 1) != 114 || s.code_unit_at(p + 2) != 117 || s.code_unit_at(p + 3) != 101 { return -1 }
+      p += 4; state = 1
+    } else if c == 102 {
+      if p + 5 > n || s.code_unit_at(p + 1) != 97 || s.code_unit_at(p + 2) != 108 || s.code_unit_at(p + 3) != 115 || s.code_unit_at(p + 4) != 101 { return -1 }
+      p += 5; state = 1
+    } else {
+      if c == 45 { p += 1 }
+      if p >= n { return -1 }
+      let d0 = s.code_unit_at(p)
+      if d0 == 48 {
+        p += 1
+      } else if d0 >= 49 && d0 <= 57 {
+        let from = p
+        while p < n { let d = s.code_unit_at(p); if d < 48 || d > 57 { break }; p += 1 }
+        if p - from > 300 { return -1 }
+      } else { return -1 }
+      if p < n && s.code_unit_at(p) == 46 {
+        p += 1
+        let from = p
+        while p < n { let d = s.code_unit_at(p); if d < 48 || d > 57 { break }; p += 1 }
+        if p == from { return -1 }
+      }
+      if p < n { let e = s.code_unit_at(p); if e == 101 || e == 69 { return -1 } }
+      state = 1
     }
   }
-  false
-}
-
-fn JsonCheck::digits(self : JsonCheck) -> Int {
-  let s = self.s
-  let n = self.n
-  let from = self.pos
-  let mut p = from
-  while p < n {
-    let c = s.code_unit_at(p)
-    if c < 48 || c > 57 { break }
-    p += 1
+  if p < n && s.code_unit_at(p) <= 32 {
+    while p < n {
+      let c = s.code_unit_at(p)
+      if c == 32 || c == 9 || c == 10 || c == 13 { p += 1 } else { return -1 }
+    }
   }
-  self.pos = p
-  p - from
-}
-
-fn JsonCheck::number(self : JsonCheck) -> Bool {
-  if self.at() == 45 { self.pos += 1 }
-  let c0 = self.at()
-  if c0 == 48 {
-    self.pos += 1
-  } else if c0 >= 49 && c0 <= 57 {
-    // (one too long for a double refused, as `json_parse` may refuse it)
-    if self.digits() > 300 { return false }
-  } else {
-    return false
-  }
-  if self.at() == 46 {
-    self.pos += 1
-    if self.digits() == 0 { return false }
-  }
-  let e = self.at()
-  e != 101 && e != 69
-}
-
-fn JsonCheck::value(self : JsonCheck) -> Bool {
-  self.ws()
-  let c = self.at()
-  if c == 34 { return self.string() }
-  if c == 110 { return self.word("null") }
-  if c == 116 { return self.word("true") }
-  if c == 102 { return self.word("false") }
-  if c == 91 || c == 123 {
-    if self.depth >= base_codec::JSON_PARSE_MAX_DEPTH { return false }
-    self.depth += 1
-    let ok = if c == 91 { self.array() } else { self.object() }
-    self.depth -= 1
-    return ok
-  }
-  self.number()
-}
-
-fn JsonCheck::array(self : JsonCheck) -> Bool {
-  self.pos += 1
-  self.ws()
-  if self.at() == 93 {
-    self.pos += 1
-    return true
-  }
-  while true {
-    if !self.value() { return false }
-    self.ws()
-    let sep = self.at()
-    self.pos += 1
-    if sep == 93 { return true }
-    if sep != 44 { return false }
-  }
-  false
-}
-
-fn JsonCheck::object(self : JsonCheck) -> Bool {
-  self.pos += 1
-  self.ws()
-  if self.at() == 125 {
-    self.pos += 1
-    return true
-  }
-  while true {
-    self.ws()
-    if self.at() != 34 || !self.string() { return false }
-    self.ws()
-    if self.at() != 58 { return false }
-    self.pos += 1
-    if !self.value() { return false }
-    self.ws()
-    let sep = self.at()
-    self.pos += 1
-    if sep == 125 { return true }
-    if sep != 44 { return false }
-  }
-  false
+  if p != n { return -1 }
+  if exact { n - cont + lead4 } else { utf16_len_from(s, 0, n) }
 }

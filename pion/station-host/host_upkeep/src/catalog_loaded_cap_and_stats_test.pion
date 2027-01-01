@@ -623,14 +623,16 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   let mut dm_noted = false
   let mut dm_was_locked = false
   let mut dm_lock_entries = 0
+  let mut dm_unlocked_fence_gets = 0
   let c_dm = esu_cloud_with_hooks(rig_dm, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
     if locked && !dm_was_locked { dm_lock_entries += 1 }
     dm_was_locked = locked
+    if !locked && method == "GET" && key.ends_with("/fence.enc") { dm_unlocked_fence_gets += 1 }
     if !locked && method == "PUT" && w8b_is_idx_enc(key) {
       dm_unlocked_idx += 1
-      if dm_lock_entries == 0 { dm_r1_pw_puts.push(key) }
+      if dm_unlocked_fence_gets <= 1 { dm_r1_pw_puts.push(key) }
       dm_all_pw_puts.push(key)
       let resp = base_dm(method, url, h, body)
       if !dm_noted && dm_unlocked_idx == 1 {
@@ -669,8 +671,8 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
       debug_assert(!rig_dm.bucket.objects.contains(p), "del mod_seq skip: unadopted page leaked: " + p)
     }
   }
-  debug_assert(dm_noted && dm_lock_entries == 2 && dm_unlocked_idx >= 2 && dm_locked_idx == 0 && dm_r1_discarded >= 1,
-    "del mod_seq skip: entries=" + dm_lock_entries.to_string() + " unlocked=" + dm_unlocked_idx.to_string() +
+  debug_assert(dm_noted && dm_unlocked_fence_gets == 2 && dm_lock_entries == 1 && dm_unlocked_idx >= 2 && dm_locked_idx == 0 && dm_r1_discarded >= 1,
+    "del mod_seq skip: fence=" + dm_unlocked_fence_gets.to_string() + " entries=" + dm_lock_entries.to_string() + " unlocked=" + dm_unlocked_idx.to_string() +
     " locked=" + dm_locked_idx.to_string() + " r1_discarded=" + dm_r1_discarded.to_string())
   rig_dm.db.close()
   ca_cleanup(rig_dm.root)

@@ -33,7 +33,11 @@ fn MoveHandle::peer_back(self : MoveHandle, data : String, plane : host_mesh::Pl
     if field(step,"error") != "" { req.answer(Err(field(step,"error"))) } else { req.answer(Ok(host_mesh::PeerAnswer::of(back_answer(field(step,"note"),resumed=strs_of(prop(step,"resumed"))),None))) }
     return
   }
-  if !self.take(req.workspace) { req.answer(Err(move_words(lang,"station.move.why.anotherRunning",[]))); return }
+  match self.take_turn(req.workspace) {
+    Taken => ()
+    Busy => { req.answer(Err(move_words(lang,"station.move.why.anotherRunning",[]))); return }
+    Stopping => { req.answer(Err(move_words(lang,"station.move.why.stopping",[]))); return }
+  }
   if told != "" { self.set(step_at(req.peer,told),base_codec::json_obj([("state",base_codec::json_str("running"))])) }
   if field(request,"module") == "chats" && field(request,"to") == req.peer {
     let (_,home) = here_of(plane)

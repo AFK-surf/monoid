@@ -357,30 +357,33 @@ fn align_left_only_claude_artifacts(
   )
 }
 
-// Tracks per-workspace `agent_limits.no_claude_artifacts` flips across `cloud.json` updates so
-// connected clients refresh overview immediately and warm/leftover non-takeover Claude processes are recycled.
+// Tracks per-workspace `agent_limits` Claude flags (`no_claude_artifacts`, `no_claude_subagents`) flips across
+// `cloud.json` updates so connected clients refresh overview immediately and warm/leftover Claude processes are recycled.
 struct OrgArtifactsTell {
-  mut marks : Map[String, Bool]
+  mut marks : Map[String, Int]
   mut pending : Array[String]
 }
 
-fn org_artifacts_marks(state : Option[station_cloud::CloudState]) -> Map[String, Bool] {
-  let out : Map[String, Bool] = Map::new()
+fn org_claude_limits_mask(limits : Option[station_cloud::AgentLimits]) -> Int {
+  match limits {
+    Some(l) => (if l.no_claude_artifacts { 1 } else { 0 }) | (if l.no_claude_subagents { 2 } else { 0 })
+    None => 0
+  }
+}
+
+fn org_artifacts_marks(state : Option[station_cloud::CloudState]) -> Map[String, Int] {
+  let out : Map[String, Int] = Map::new()
   match state {
     None => out
     Some(st) => {
       if st.workspace != "" {
-        match st.agent_limits {
-          Some(l) if l.no_claude_artifacts => out.set(st.workspace, true)
-          _ => ()
-        }
+        let mask = org_claude_limits_mask(st.agent_limits)
+        if mask != 0 { out.set(st.workspace, mask) }
       }
       for j in st.joined {
         if j.workspace != "" {
-          match j.agent_limits {
-            Some(l) if l.no_claude_artifacts => out.set(j.workspace, true)
-            _ => ()
-          }
+          let mask = org_claude_limits_mask(j.agent_limits)
+          if mask != 0 { out.set(j.workspace, mask) }
         }
       }
       out
@@ -395,12 +398,12 @@ fn OrgArtifactsTell::new(state : Option[station_cloud::CloudState]) -> OrgArtifa
 fn OrgArtifactsTell::moved(self : OrgArtifactsTell, state : Option[station_cloud::CloudState]) -> Unit {
   let now = org_artifacts_marks(state)
   for ws in now.keys() {
-    if self.marks.get(ws).unwrap_or(false) != now.get(ws).unwrap_or(false) && !self.pending.contains(ws) {
+    if self.marks.get(ws).unwrap_or(0) != now.get(ws).unwrap_or(0) && !self.pending.contains(ws) {
       self.pending.push(ws)
     }
   }
   for ws in self.marks.keys() {
-    if self.marks.get(ws).unwrap_or(false) != now.get(ws).unwrap_or(false) && !self.pending.contains(ws) {
+    if self.marks.get(ws).unwrap_or(0) != now.get(ws).unwrap_or(0) && !self.pending.contains(ws) {
       self.pending.push(ws)
     }
   }
@@ -517,7 +520,8 @@ fn terminal_context_cleared_checked(db : sql_db::Db, row : Map[String, base_code
 }
 
 /// Recycle or mark stale Claude processes (including terminal takeover runners) belonging to workspaces whose
-/// `agent_limits.no_claude_artifacts` flag flipped (or on startup reconciliation after home ws reconcile).
+/// `agent_limits.no_claude_artifacts` or `agent_limits.no_claude_subagents` flag flipped (or on startup
+/// reconciliation after home ws reconcile).
 fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines : String) -> Result[Int, String] {
   let flipped : Map[String, Bool] = Map::new()
   for raw in ws_lines.split("\n") {
@@ -576,28 +580,32 @@ fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines
     let eff_ws = if row_ws != "" { row_ws } else { home_ws }
     if !flipped.contains(eff_ws) { continue }
     let ws_disabled = ws_no_claude_artifacts(cloud, eff_ws)
+    let ws_sub_disabled = ws_no_claude_subagents(cloud, eff_ws)
     let profile_id = text_column(row, "profile")
     let env_disables = effective_claude_disable_artifact_env(station_env, agent_env, profile_env_of(cfg, profile_id)) == Some("1")
+    let prof_disables_sub = profile_disables_claude_subagents_in(cfg, profile_id)
     match owner.warm.get(key) {
       Some(r) if !host_runtime::cancelled(r.stop) => {
-        if ws_disabled {
-          if r.claude_artifacts {
-            r.signature = ""
-            if r.id != "" { mark_who_stale(runners, r.id) }
-            if owner.active.contains(key) || has_suspended_turn(owner, key) {
-              r.recycle_on_end = true
-            } else {
-              host_runtime::cancel(r.stop)
-            }
-            recycled = recycled + 1
+        let enforce_art = ws_disabled && r.claude_artifacts
+        let enforce_sub = ws_sub_disabled && !r.no_local_tools && !r.claude_disable_subagents
+        if enforce_art || enforce_sub {
+          r.signature = ""
+          if r.id != "" { mark_who_stale(runners, r.id) }
+          if owner.active.contains(key) || has_suspended_turn(owner, key) {
+            r.recycle_on_end = true
+          } else {
+            host_runtime::cancel(r.stop)
           }
-        } else {
+          recycled = recycled + 1
+        } else if !owner.active.contains(key) && !has_suspended_turn(owner, key) && !r.holding_background && !owner.failover.going_tasks.contains(key) {
           let allow_on_lift = if r.is_takeover {
             !env_disables
           } else {
             profile_allows_claude_artifacts_in(cfg, profile_id) && !env_disables
           }
-          if !r.claude_artifacts && !owner.active.contains(key) && !has_suspended_turn(owner, key) && !r.holding_background && !owner.failover.going_tasks.contains(key) && allow_on_lift {
+          let lift_art = !ws_disabled && !r.claude_artifacts && allow_on_lift
+          let lift_sub = !ws_sub_disabled && !r.no_local_tools && r.claude_disable_subagents && !prof_disables_sub
+          if lift_art || lift_sub {
             r.signature = ""
             if r.id != "" { mark_who_stale(runners, r.id) }
             host_runtime::cancel(r.stop)
@@ -611,27 +619,37 @@ fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines
       Some(left_ids) => {
         for id in left_ids {
           let left_enabled = left_claude_artifacts_enabled(runners, id)
-          let should_end = if ws_disabled {
-            left_enabled
-          } else if !left_enabled && !owner.failover.going_tasks.contains(key) {
-            let is_takeover = match who_bool(runners, id, "takeover") {
-              Some(b) => Ok(b)
-              None => if text_column(row, "cwd") == "" {
-                Ok(false)
-              } else {
-                match terminal_context_cleared_checked(db, row) {
-                  Ok(cleared) => Ok(!cleared)
-                  Err(e) => Err(e)
+          let left_sub_disabled = left_claude_disables_subagents(runners, id)
+          let left_bare = left_claude_is_bare(runners, id)
+          let enforce_left = (ws_disabled && left_enabled) || (ws_sub_disabled && !left_bare && !left_sub_disabled)
+          let should_end = if enforce_left {
+            true
+          } else if !owner.failover.going_tasks.contains(key) {
+            let lift_sub = !ws_sub_disabled && !left_bare && left_sub_disabled && !prof_disables_sub
+            if lift_sub {
+              true
+            } else if !ws_disabled && !left_enabled {
+              let is_takeover = match who_bool(runners, id, "takeover") {
+                Some(b) => Ok(b)
+                None => if text_column(row, "cwd") == "" {
+                  Ok(false)
+                } else {
+                  match terminal_context_cleared_checked(db, row) {
+                    Ok(cleared) => Ok(!cleared)
+                    Err(e) => Err(e)
+                  }
                 }
               }
-            }
-            match is_takeover {
-              Err(e) => {
-                if first_err is None { first_err = Some(e) }
-                false
+              match is_takeover {
+                Err(e) => {
+                  if first_err is None { first_err = Some(e) }
+                  false
+                }
+                Ok(true) => !env_disables
+                Ok(false) => profile_allows_claude_artifacts_in(cfg, profile_id) && !env_disables
               }
-              Ok(true) => !env_disables
-              Ok(false) => profile_allows_claude_artifacts_in(cfg, profile_id) && !env_disables
+            } else {
+              false
             }
           } else {
             false

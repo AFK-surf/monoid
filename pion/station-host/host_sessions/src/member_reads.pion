@@ -859,7 +859,32 @@ pub fn CacheWake::tell(self : CacheWake) -> Unit {
 /// `fillUsageCache`): as the station starts until done; then as the usage counter counts calls (`wake`, a burst let
 /// settle), and at the latest each hour, to let go of what grew past 9 days (usage-cache.ts `CACHE_PRUNE_EVERY_MS`).
 /// Nothing is looked at while nothing is written: a read makes the sessions still noted itself. Ends as `wake` closes.
-pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::CancelToken, wake : CacheWake) -> Unit {
+fn wait_usage_cache_start_ready(
+  stop : host_runtime::CancelToken,
+  start_ready : Option[(AtomicInt, host_runtime::CancelToken)],
+) -> Bool {
+  match start_ready {
+    None => true
+    Some((ready, done)) => {
+      if ready.load() == 1 { return !host_runtime::cancelled(stop) }
+      if host_runtime::cancelled(stop) || host_runtime::cancelled(done) {
+        return ready.load() == 1 && !host_runtime::cancelled(stop)
+      }
+      let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+      let _ = never.recv_unless(host_runtime::CancelToken::any(stop, done))
+      ready.load() == 1 && !host_runtime::cancelled(stop)
+    }
+  }
+}
+
+pub fn run_usage_cache_fill(
+  w : World,
+  db_path : String,
+  token : host_runtime::CancelToken,
+  wake : CacheWake,
+  start_ready~ : Option[(AtomicInt, host_runtime::CancelToken)] = None,
+) -> Unit {
+  if !wait_usage_cache_start_ready(token, start_ready) { return }
   let mut failures = 0
   // (a store that will not open, or a step that fails otherwise than busy, said and tried again, backing off to an
   // hour: never given up while the station runs, or quarters past 9 days would be kept, usage/module.ts `fillUsageCache`)

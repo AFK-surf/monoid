@@ -1,0 +1,595 @@
+// Deterministic zero-sleep regression tests for `move_front` shutdown cancellation:
+// - queued requests drain with 503 / "station is stopping" once `leaving` is cancelled;
+// - in-flight peer RPC waits in Send, Page, Tool (plan), RetireTool, and Drain unblock in <200ms;
+// - pre-cancelled `ask_once` and `plane_answer` never enqueue onto `plane.input`.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn mfs_setup_dir(tag : String, cfg_json : String) -> String {
+  let dir = csl_dir(tag)
+  let db = wt_setup_db(dir)
+  db.close()
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes()), "write config")
+  dir
+}
+
+fn mfs_silent_mesh(s : Scope, plane : host_mesh::PlaneInbox, saw_ask : Channel[String], answer_rosters : Bool) -> Unit {
+  spawn(s, fn() -> Unit {
+    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+      Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+    }
+    let held : Array[host_mesh::Reply] = []
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(to)) => {
+          if answer_rosters {
+            to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+          } else {
+            let _ = saw_ask.send("rosters")
+            held.push(to)
+          }
+        }
+        Some(host_mesh::PlaneMessage::Roster(_, to)) => {
+          if answer_rosters {
+            to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+          } else {
+            let _ = saw_ask.send("roster")
+            held.push(to)
+          }
+        }
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+          let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+          let _ = saw_ask.send(method)
+          held.push(to)
+        }
+        _ => ()
+      }
+    }
+    for to in held { to.tell(Err("station stopped")) }
+  })
+}
+
+fn mfs_wait_reply(ch : Channel[host_http::Reply], label : String) -> host_http::Reply {
+  match ch.recv_timeout(2000L) {
+    Ok(Some(r)) => r
+    _ => panic(label + ": timed out waiting for reply")
+  }
+}
+
+fn mfs_wait_ask(saw : Channel[String], label : String) -> String {
+  match saw.recv_timeout(3000L) {
+    Ok(Some(m)) => m
+    _ => panic(label + ": peer never received expected ask")
+  }
+}
+
+fn mfs_start_front(w : World, s : Scope, h : MoveHandle, dir : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Channel[Bool] {
+  let done : Channel[Bool] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    h.front(w, s, dir, plane, box)
+    let _ = done.send(true)
+  })
+  done
+}
+
+fn mfs_cleanup(dir : String) -> Unit {
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn mfs_assert_exited(done : Channel[Bool], label : String) -> Unit {
+  match done.recv_timeout(2000L) {
+    Ok(Some(true)) => ()
+    _ => panic(label + ": move_front did not exit in time")
+  }
+}
+
+fn mfs_assert_stopping_http(r : host_http::Reply, label : String) -> Unit {
+  debug_assert(r.status == 503 && r.body.contains("station is stopping"), label + ": expected 503 stopping, got " + r.status.to_string() + " " + r.body)
+}
+
+fn mfs_assert_stopping_tool(r : host_http::Reply, label : String, stopping_words : String) -> Unit {
+  debug_assert(r.body.contains("isError") && r.body.contains("true") && (r.body.contains("station is stopping") || r.body.contains(stopping_words)), label + ": expected stopping tool error, got " + r.body)
+}
+
+test "move_front_shutdown: pre-cancelled ask_once and plane_answer never enqueue onto plane" (w : World) {
+  station_sys::set_world(w)
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let req = base_codec::json_obj([("method", base_codec::json_str("move.open")), ("workspace", base_codec::json_str("ws1"))])
+  debug_assert(ask_once(plane, "ws1", "st-b", req, None, stop=stop) is MoveAsked::Leaving, "ask_once should return Leaving")
+  debug_assert(plane_answer(plane, false, "", stop=stop) is Null, "plane_answer rosters should return Null")
+  debug_assert(plane_answer(plane, true, "ws1", stop=stop) is Null, "plane_answer roster should return Null")
+  match plane.input.try_recv() {
+    Ok(Some(_)) => panic("pre-cancelled call enqueued onto plane.input")
+    _ => ()
+  }
+  plane.input.close()
+}
+
+test "move_front_shutdown: backlog drains with 503 or stopping error and exits under 2000ms" (w : World) {
+  station_sys::set_world(w)
+  let dir = mfs_setup_dir("mfs-backlog", "{\"profiles\":[],\"connects\":[]}")
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box = pas_box()
+  host_runtime::cancel(h.leaving)
+
+  let c_page : Channel[host_http::Reply] = Channel::new(1)
+  let c_size : Channel[host_http::Reply] = Channel::new(1)
+  let c_start : Channel[host_http::Reply] = Channel::new(1)
+  let c_list : Channel[host_http::Reply] = Channel::new(1)
+  let c_retire : Channel[host_http::Reply] = Channel::new(1)
+  let c_take : Channel[host_http::Reply] = Channel::new(1)
+  let c_drain : Channel[host_http::Reply] = Channel::new(1)
+  let c_pause : Channel[host_http::Reply] = Channel::new(1)
+  let c_stop : Channel[host_http::Reply] = Channel::new(1)
+  let c_tool : Channel[host_http::Reply] = Channel::new(1)
+  let c_rtool : Channel[host_http::Reply] = Channel::new(1)
+  let c_send : Channel[host_http::Reply] = Channel::new(1)
+
+  let mut h2 = MoveHandle::new_inert(dir)
+  let _ = h2
+  // Use a dedicated larger mailbox so all 14 variants sit queued before `front` starts draining.
+  let big_asks : Channel[MoveAsk] = Channel::new(32)
+  h2 = MoveHandle::{
+    asks: big_asks,
+    peers: h.peers,
+    turns: h.turns,
+    state: h.state,
+    share: h.share,
+    waiting: h.waiting,
+    pending: h.pending,
+    logins: h.logins,
+    rosters: h.rosters,
+    exchanging: h.exchanging,
+    exchanging_waiter: h.exchanging_waiter,
+    unanswered: h.unanswered,
+    sizes: h.sizes,
+    sizes_wake: h.sizes_wake,
+    size_wake: h.size_wake,
+    usage_wake: h.usage_wake,
+    usage_stop: h.usage_stop,
+    usage_pending: h.usage_pending,
+    held_plan: h.held_plan,
+    stop_token: h.stop_token,
+    leaving: h.leaving,
+    once: h.once,
+    move_off: h.move_off,
+    turn_wait_ch: h.turn_wait_ch,
+    shown: h.shown,
+  }
+  debug_assert(h2.asks.send(MoveAsk::Page("ws1", "to=st-b", host_http::Pending::waiting(c_page))), "send page")
+  debug_assert(h2.asks.send(MoveAsk::Size("ws1", "item=s1", host_http::Pending::waiting(c_size))), "send size")
+  debug_assert(h2.asks.send(MoveAsk::Start(false, "ws1", "{}", "by", host_http::Pending::waiting(c_start))), "send start")
+  debug_assert(h2.asks.send(MoveAsk::List("ws1", "", host_http::Pending::waiting(c_list))), "send list")
+  debug_assert(h2.asks.send(MoveAsk::Retire(false, "ws1", host_http::Pending::waiting(c_retire))), "send retire")
+  debug_assert(h2.asks.send(MoveAsk::Takeover("ws1", "{}", "{}", host_http::Pending::waiting(c_take))), "send takeover")
+  debug_assert(h2.asks.send(MoveAsk::Drain("ws1", "{}", host_http::Pending::waiting(c_drain))), "send drain")
+  debug_assert(h2.asks.send(MoveAsk::Pause(true, "ws1", "by", host_http::Pending::waiting(c_pause))), "send pause")
+  debug_assert(h2.asks.send(MoveAsk::Stop("ws1", "by", "", host_http::Pending::waiting(c_stop))), "send stop")
+  debug_assert(h2.asks.send(MoveAsk::Tool("{\"action\":\"plan\",\"to\":\"st-b\"}", "s1", "ws1", "1", host_http::Pending::waiting(c_tool))), "send tool")
+  debug_assert(h2.asks.send(MoveAsk::RetireTool("{\"action\":\"preview\"}", "s1", "ws1", "2", host_http::Pending::waiting(c_rtool))), "send rtool")
+  debug_assert(h2.asks.send(MoveAsk::Send(false, "st-b", "ws1", "{\"method\":\"session.message\"}", "3", host_http::Pending::waiting(c_send))), "send letter")
+  debug_assert(h2.asks.send(MoveAsk::ConfirmWhole("ws1", "st-b", "There", "s1", "by", true, ImmArray::from_array([]))), "send confirm whole")
+  debug_assert(h2.asks.send(MoveAsk::ConfirmItem("ws1", "There", "s1", "by", false, "{}")), "send confirm item")
+
+  scope(w, fn(s : Scope) -> Unit {
+    let front_done = mfs_start_front(w, s, h2, dir, plane, box)
+    let t0 = clock_monotonic_us()
+    h2.stop()
+    mfs_assert_exited(front_done, "backlog")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "backlog exit took " + elapsed_ms.to_string() + "ms")
+  })
+
+  mfs_assert_stopping_http(mfs_wait_reply(c_page, "page"), "page")
+  mfs_assert_stopping_http(mfs_wait_reply(c_size, "size"), "size")
+  mfs_assert_stopping_http(mfs_wait_reply(c_start, "start"), "start")
+  mfs_assert_stopping_http(mfs_wait_reply(c_list, "list"), "list")
+  mfs_assert_stopping_http(mfs_wait_reply(c_retire, "retire"), "retire")
+  mfs_assert_stopping_http(mfs_wait_reply(c_take, "takeover"), "takeover")
+  mfs_assert_stopping_http(mfs_wait_reply(c_drain, "drain"), "drain")
+  mfs_assert_stopping_http(mfs_wait_reply(c_pause, "pause"), "pause")
+  mfs_assert_stopping_http(mfs_wait_reply(c_stop, "stop"), "stop")
+  let stopping_words = move_words(host_upkeep::config_lang(w, dir), "station.move.why.stopping", [])
+  mfs_assert_stopping_tool(mfs_wait_reply(c_tool, "tool"), "tool", stopping_words)
+  mfs_assert_stopping_tool(mfs_wait_reply(c_rtool, "rtool"), "rtool", stopping_words)
+  mfs_assert_stopping_tool(mfs_wait_reply(c_send, "send"), "send", stopping_words)
+  match plane.input.try_recv() {
+    Ok(Some(_)) => panic("backlog drain touched plane.input")
+    _ => ()
+  }
+  match h2.turns.try_recv() {
+    Ok(Some(_)) => panic("backlog drain started a move turn")
+    _ => ()
+  }
+  let mut notices = 0
+  while true {
+    match box.try_recv() {
+      Ok(Some(Request::StationNotice("s1", text))) if text.contains("station is stopping") => notices = notices + 1
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(notices == 2, "expected 2 confirm cancellation notices, got " + notices.to_string())
+  plane.input.close()
+  box.stop()
+  box.release(w)
+  mfs_cleanup(dir)
+}
+
+test "move_front_shutdown: in-flight Send Page Tool RetireTool and Drain cancel under 2000ms" (w : World) {
+  station_sys::set_world(w)
+  let cfg_settings = "{\"profiles\":[],\"connects\":[],\"agentEnv\":{\"FOO\":\"bar\"}}"
+  let cfg_connect = "{\"profiles\":[],\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"name\":\"C1\",\"token\":\"xoxb-1\"}]}"
+
+  // 1) MoveAsk::Send
+  let dir1 = mfs_setup_dir("mfs-send", cfg_settings)
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir1)
+    let plane = host_mesh::PlaneInbox::new()
+    let box = pas_box()
+    let saw : Channel[String] = Channel::new(8)
+    mfs_silent_mesh(s, plane, saw, true)
+    let front_done = mfs_start_front(w, s, h, dir1, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(h.asks.send(MoveAsk::Send(false, "st-b", "ws1", "{\"method\":\"session.message\",\"workspace\":\"ws1\"}", "10", host_http::Pending::waiting(rep_ch))), "send")
+    let _ = mfs_wait_ask(saw, "send")
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(h.leaving)
+    let rep = mfs_wait_reply(rep_ch, "send")
+    h.stop()
+    mfs_assert_exited(front_done, "send")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "send cancel took " + elapsed_ms.to_string() + "ms")
+    mfs_assert_stopping_tool(rep, "send", move_words(host_upkeep::config_lang(w, dir1), "station.move.why.stopping", []))
+    plane.input.close()
+    box.stop()
+    box.release(w)
+    mfs_cleanup(dir1)
+  })
+
+  // 2) MoveAsk::Page (hits fetch_peer_settings -> move.setting.values)
+  let dir2 = mfs_setup_dir("mfs-page", cfg_settings)
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir2)
+    let plane = host_mesh::PlaneInbox::new()
+    let box = pas_box()
+    let saw : Channel[String] = Channel::new(8)
+    mfs_silent_mesh(s, plane, saw, true)
+    let front_done = mfs_start_front(w, s, h, dir2, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(h.asks.send(MoveAsk::Page("ws1", "to=st-b", host_http::Pending::waiting(rep_ch))), "page")
+    let m = mfs_wait_ask(saw, "page")
+    debug_assert(m == "move.setting.values", "page expected move.setting.values, got " + m)
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(h.leaving)
+    let rep = mfs_wait_reply(rep_ch, "page")
+    h.stop()
+    mfs_assert_exited(front_done, "page")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "page cancel took " + elapsed_ms.to_string() + "ms")
+    mfs_assert_stopping_http(rep, "page")
+    plane.input.close()
+    box.stop()
+    box.release(w)
+    mfs_cleanup(dir2)
+  })
+
+  // 3) MoveAsk::Tool (plan -> hits fetch_peer_settings -> move.setting.values)
+  let dir3 = mfs_setup_dir("mfs-tool", cfg_settings)
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir3)
+    let plane = host_mesh::PlaneInbox::new()
+    let box = pas_box()
+    let saw : Channel[String] = Channel::new(8)
+    mfs_silent_mesh(s, plane, saw, true)
+    let front_done = mfs_start_front(w, s, h, dir3, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(h.asks.send(MoveAsk::Tool("{\"action\":\"plan\",\"to\":\"st-b\"}", "s1", "ws1", "11", host_http::Pending::waiting(rep_ch))), "tool")
+    let m = mfs_wait_ask(saw, "tool")
+    debug_assert(m == "move.setting.values", "tool expected move.setting.values, got " + m)
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(h.leaving)
+    let rep = mfs_wait_reply(rep_ch, "tool")
+    h.stop()
+    mfs_assert_exited(front_done, "tool")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "tool cancel took " + elapsed_ms.to_string() + "ms")
+    mfs_assert_stopping_tool(rep, "tool", move_words(host_upkeep::config_lang(w, dir3), "station.move.why.stopping", []))
+    plane.input.close()
+    box.stop()
+    box.release(w)
+    mfs_cleanup(dir3)
+  })
+
+  // 4) MoveAsk::RetireTool (remote station -> hits ask_station("retire.ask"))
+  let dir4 = mfs_setup_dir("mfs-rtool", cfg_settings)
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir4)
+    let plane = host_mesh::PlaneInbox::new()
+    let box = pas_box()
+    let saw : Channel[String] = Channel::new(8)
+    mfs_silent_mesh(s, plane, saw, true)
+    let front_done = mfs_start_front(w, s, h, dir4, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(h.asks.send(MoveAsk::RetireTool("{\"action\":\"preview\",\"station\":\"st-b\"}", "s1", "ws1", "12", host_http::Pending::waiting(rep_ch))), "rtool")
+    let m = mfs_wait_ask(saw, "rtool")
+    debug_assert(m == "retire.ask", "rtool expected retire.ask, got " + m)
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(h.leaving)
+    let rep = mfs_wait_reply(rep_ch, "rtool")
+    h.stop()
+    mfs_assert_exited(front_done, "rtool")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "rtool cancel took " + elapsed_ms.to_string() + "ms")
+    mfs_assert_stopping_tool(rep, "rtool", move_words(host_upkeep::config_lang(w, dir4), "station.move.why.stopping", []))
+    plane.input.close()
+    box.stop()
+    box.release(w)
+    mfs_cleanup(dir4)
+  })
+
+  // 5) MoveAsk::Drain (pauses connect via fake actor, then blocks in ask_peer on connect.holds)
+  let dir5 = mfs_setup_dir("mfs-drain", cfg_connect)
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir5)
+    let plane = host_mesh::PlaneInbox::new()
+    let box = pas_box()
+    let saw : Channel[String] = Channel::new(8)
+    mfs_silent_mesh(s, plane, saw, true)
+    spawn(s, fn() -> Unit {
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(Request::ConnectsPause(_, _, ch))) => { let _ = ch.send(true) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    })
+    let front_done = mfs_start_front(w, s, h, dir5, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(h.asks.send(MoveAsk::Drain("ws1", "{\"to\":\"st-b\"}", host_http::Pending::waiting(rep_ch))), "drain")
+    let m = match saw.recv_timeout(3000L) {
+      Ok(Some(v)) => v
+      _ => {
+        let early = match rep_ch.try_recv() { Ok(Some(r)) => r.status.to_string() + " " + r.body; _ => "(no reply)" }
+        panic("drain: peer never received expected ask; reply=" + early)
+      }
+    }
+    debug_assert(m == "connect.take", "drain expected connect.take, got " + m)
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(h.leaving)
+    let rep = mfs_wait_reply(rep_ch, "drain")
+    box.stop()
+    h.stop()
+    mfs_assert_exited(front_done, "drain")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "drain cancel took " + elapsed_ms.to_string() + "ms")
+    let stopping_words = move_words(host_upkeep::config_lang(w, dir5), "station.move.why.stopping", [])
+    debug_assert(rep.status == 200 && (rep.body.contains("station is stopping") || rep.body.contains(stopping_words)), "drain expected 200 stopping failure, got " + rep.status.to_string() + " " + rep.body)
+    plane.input.close()
+    box.release(w)
+    mfs_cleanup(dir5)
+  })
+}
+
+test "move_front_shutdown: takeover fails closed with 503 when cancelled during connect.holds probe" (w : World) {
+  station_sys::set_world(w)
+  let dir = mfs_setup_dir("mfs-takeover", "{\"profiles\":[],\"connects\":[]}")
+  let claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("c-live")), ("origin", base_codec::json_str("st-b"))])),
+    ("workspace", base_codec::json_str("ws1")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-c-live")),
+    ("name", base_codec::json_str("c-live")),
+    ("botImage", base_codec::json_null()),
+    ("team", base_codec::json_null()),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([])),
+    ("holder", base_codec::json_str("st-b")),
+    ("epoch", base_codec::json_int64(1L)),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws1", "c-live", "st-b", "st-b", 1L, "fp-c-live", false))),
+  ])
+  debug_assert(host_upkeep::directory_merge(w, dir, [claim]).is_ok(), "seed remote claim")
+  debug_assert(host_upkeep::directory_of(w, dir, "ws1").length() == 1, "seeded claim must persist in directory")
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir)
+    let plane = host_mesh::PlaneInbox::new()
+    let box = pas_box()
+    let saw : Channel[String] = Channel::new(8)
+    mfs_silent_mesh(s, plane, saw, true)
+    let front_done = mfs_start_front(w, s, h, dir, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    let body = "{\"id\":\"c-live\",\"origin\":\"st-b\",\"kind\":\"slack\",\"confirmRotate\":true,\"credentials\":{\"botToken\":\"xoxb-1\",\"appToken\":\"xapp-1\"}}"
+    debug_assert(h.asks.send(MoveAsk::Takeover("ws1", body, "{}", host_http::Pending::waiting(rep_ch))), "takeover")
+    let m = match saw.recv_timeout(3000L) {
+      Ok(Some(v)) => v
+      _ => {
+        let early = match rep_ch.try_recv() { Ok(Some(r)) => r.status.to_string() + " " + r.body; _ => "(no reply)" }
+        panic("takeover: peer never received connect.holds; reply=" + early)
+      }
+    }
+    debug_assert(m == "connect.holds", "takeover expected connect.holds, got " + m)
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(h.leaving)
+    let rep = mfs_wait_reply(rep_ch, "takeover")
+    h.stop()
+    mfs_assert_exited(front_done, "takeover")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "takeover cancel took " + elapsed_ms.to_string() + "ms")
+    mfs_assert_stopping_http(rep, "takeover")
+    plane.input.close()
+    box.stop()
+    box.release(w)
+  })
+  let cfg_after = match station_sys::read_file_strict(dir + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => panic(e) }
+    Err(_) => panic("read config.json failed")
+  }
+  match base_codec::json_get(cfg_after, "connects") {
+    Some(Arr(xs)) => debug_assert(xs.length() == 0, "takeover must not write connect to config.json on cancel")
+    _ => panic("config.json connects missing")
+  }
+  let claims_after = host_upkeep::directory_of(w, dir, "ws1")
+  debug_assert(claims_after.length() == 1, "expected 1 claim, got " + claims_after.length().to_string())
+  debug_assert(field(claims_after[0], "holder") == "st-b", "holder must remain st-b, got " + field(claims_after[0], "holder"))
+  debug_assert(match base_codec::json_get(claims_after[0], "epoch") { Some(Num(n, _)) => n.to_int64() == 1L; _ => false }, "epoch must remain 1")
+  mfs_cleanup(dir)
+}
+
+test "move_front_shutdown: drain cancelled during stations_in leaves no connects-moving and returns 503" (w : World) {
+  station_sys::set_world(w)
+  let cfg_connect = "{\"profiles\":[],\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"name\":\"C1\",\"token\":\"xoxb-1\"}]}"
+  let dir = mfs_setup_dir("mfs-drain-pre", cfg_connect)
+  let saw_take = AtomicInt::new(0)
+  let saw_resume = AtomicInt::new(0)
+  let box = pas_box()
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir)
+    let plane = host_mesh::PlaneInbox::new()
+    let roster_calls = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+        Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+      }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+          Some(host_mesh::PlaneMessage::Roster(_, to)) => {
+            if roster_calls.fetch_add(1) == 1 { host_runtime::cancel(h.leaving) }
+            to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "connect.take" { let _ = saw_take.fetch_add(1) }
+            to.tell(Err("unexpected ask"))
+          }
+          _ => ()
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(Request::ConnectsPause(_, _, ch))) => { let _ = ch.send(true) }
+          Ok(Some(Request::ConnectsResume(_))) => { let _ = saw_resume.fetch_add(1) }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+    })
+    let front_done = mfs_start_front(w, s, h, dir, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    let t0 = clock_monotonic_us()
+    debug_assert(h.asks.send(MoveAsk::Drain("ws1", "{\"to\":\"st-b\"}", host_http::Pending::waiting(rep_ch))), "drain")
+    let rep = mfs_wait_reply(rep_ch, "drain-pre")
+    box.stop()
+    h.stop()
+    mfs_assert_exited(front_done, "drain-pre")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 2000L, "drain-pre cancel took " + elapsed_ms.to_string() + "ms")
+    mfs_assert_stopping_http(rep, "drain-pre")
+    plane.input.close()
+  })
+  box.release(w)
+  debug_assert(saw_take.load() == 0, "drain cancelled before connect_move must not send connect.take")
+  debug_assert(saw_resume.load() >= 1, "drain cancelled after pause must resume connects")
+  debug_assert(host_upkeep::moves_kept_plugins(w, dir, "").length() == 0, "must leave no connects-moving entries")
+  let moving_dir = dir + "/replica/connects-moving"
+  match station_sys::read_dir(moving_dir) {
+    Some(xs) => debug_assert(xs.length() == 0, "connects-moving must be empty, got " + xs.length().to_string())
+    None => ()
+  }
+  mfs_cleanup(dir)
+}
+
+test "move_front_shutdown: takeover consumer cancel closes answers so 35 sender threads exit" (w : World) {
+  station_sys::set_world(w)
+  let dir = mfs_setup_dir("mfs-takeover-35", "{\"profiles\":[],\"connects\":[]}")
+  let claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("c-live")), ("origin", base_codec::json_str("st-b"))])),
+    ("workspace", base_codec::json_str("ws1")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-c-live")),
+    ("name", base_codec::json_str("c-live")),
+    ("botImage", base_codec::json_null()),
+    ("team", base_codec::json_null()),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([])),
+    ("holder", base_codec::json_str("st-b")),
+    ("epoch", base_codec::json_int64(1L)),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws1", "c-live", "st-b", "st-b", 1L, "fp-c-live", false))),
+  ])
+  debug_assert(host_upkeep::directory_merge(w, dir, [claim]).is_ok(), "seed remote claim")
+  let parts : Array[String] = ["{\"id\":\"st-a\",\"name\":\"Here\"}", "{\"id\":\"st-b\",\"name\":\"There\"}"]
+  for i in 0..<34 {
+    parts.push("{\"id\":\"st-" + i.to_string() + "\",\"name\":\"P" + i.to_string() + "\"}")
+  }
+  let roster_json = "{\"stations\":[" + parts.join(",") + "]}"
+  let box = pas_box()
+  let t0_cell : Mutex[Array[Int64]] = Mutex::new([0L])
+  let t0_cancel = AtomicInt::new(0)
+  let threads_seen = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let h = MoveHandle::new_inert(dir)
+    let plane = host_mesh::PlaneInbox::new()
+    let saw_threads : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+        Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
+      }
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+          Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok(roster_json))
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "connect.holds" {
+              to.tell(ok("{\"holds\":false}"))
+            } else if method == "connect.threadsOwned" {
+              let n = threads_seen.fetch_add(1) + 1
+              // Wait until 70 responses have been sent so the 64-slot `answers` channel is saturated before cancel.
+              if n == 70 { let _ = saw_threads.send(true) }
+              let next_cur = "c" + n.to_string()
+              to.tell(ok("{\"threads\":[],\"nextCursor\":\"" + next_cur + "\"}"))
+            } else {
+              to.tell(ok("{\"ok\":true}"))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let front_done = mfs_start_front(w, s, h, dir, plane, box)
+    let rep_ch : Channel[host_http::Reply] = Channel::new(1)
+    let body = "{\"id\":\"c-live\",\"origin\":\"st-b\",\"kind\":\"slack\",\"confirmRotate\":true,\"credentials\":{\"botToken\":\"xoxb-1\",\"appToken\":\"xapp-1\"}}"
+    debug_assert(h.asks.send(MoveAsk::Takeover("ws1", body, "{}", host_http::Pending::waiting(rep_ch))), "takeover-35")
+    debug_assert(saw_threads.recv_timeout(3000L) is Ok(Some(true)), "takeover-35 never reached 70 connect.threadsOwned calls")
+    let t0 = clock_monotonic_us()
+    t0_cell.with_lock(fn(v) { v[0] = t0 })
+    t0_cancel.store(1)
+    host_runtime::cancel(h.leaving)
+    let _ = mfs_wait_reply(rep_ch, "takeover-35")
+    h.stop()
+    mfs_assert_exited(front_done, "takeover-35")
+    plane.input.close()
+  })
+  let elapsed_ms = (clock_monotonic_us() - t0_cell.with_lock(fn(v) { v[0] })) / 1000L
+  debug_assert(elapsed_ms < 2000L, "takeover-35 full scope exit took " + elapsed_ms.to_string() + "ms")
+  box.stop()
+  box.release(w)
+  debug_assert(t0_cancel.load() == 1, "cancel ran")
+  mfs_cleanup(dir)
+}

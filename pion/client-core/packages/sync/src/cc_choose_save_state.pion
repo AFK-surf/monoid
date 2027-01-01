@@ -24,12 +24,12 @@ fn choose_mar_clear_fast_only(o : present::ChooseOf, v : base_codec::Json, draft
   present::cj_bool(next, "fast") == Some(false)
 }
 
-/// Whether raw `draft` on an existing MAR or Pi session with no option (one that names no model) is purely letting go of
-/// its saved level: the one change that needs none, asked alone.
+/// Whether raw `draft` on an existing MAR, Pi or Claude Code session with no option (one that names no model) is purely
+/// letting go of its saved level: the one change that needs none, asked alone.
 fn choose_clear_effort_only(o : present::ChooseOf, value : base_codec::Json, option : Option[String], draft : base_codec::Json) -> Bool {
   let runtime = present::cj_text(value, "runtime")
   (o is present::ChooseOf::Session(_)) &&
-  (runtime == Some("mar") || runtime == Some("pi")) &&
+  (runtime == Some("mar") || runtime == Some("pi") || runtime == Some("claude")) &&
   option.is_none() &&
   present::cj_in(draft, "effort") && present::cj_text(draft, "effort").is_none() &&
   !ch_any_field(draft, ["model", "runtime", "fast", "speed", "context", "profile", "profiles", "tui", "agyFileInput"])

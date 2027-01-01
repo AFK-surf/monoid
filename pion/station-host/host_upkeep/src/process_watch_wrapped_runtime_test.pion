@@ -33,7 +33,7 @@ test "process watch: wrapped Windows Codex runtime stays protected under critica
     mp_proc(105, 104, 105, 35L, "C:\\Users\\3720\\Apps\\blender\\blender.exe"),
   ]
   let lr = wrapped_runner("codex-sh-acct1", 100, 101, "codex")
-  let seen = seen_of(w, data, table, [lr], fn() { Map::new() }, self_pid=10)
+  let seen = seen_of(w, data, table, [lr], fn() { Map::new() }, mp_start, self_pid=10, windows=true)
   let _ = remove_tree_under_root(parent, data)
 
   debug_assert(seen.runners.length() == 2 && seen.runners[0].pid == 101 && seen.runners[1].pid == 103, "codex.exe joins node.exe wrapper")
@@ -41,10 +41,10 @@ test "process watch: wrapped Windows Codex runtime stays protected under critica
   debug_assert(seen.own.contains(100) && seen.own.contains(101) && seen.own.contains(103), "runner, wrapper, and runtime are own")
   debug_assert(!seen.own.contains(104) && !seen.own.contains(105), "commands under codex.exe are not own")
 
-  let watch = MemoryPressureWatch::new()
+  let watch = MemoryPressureWatch::new(mp_start)
   // Even if codex.exe was remembered from a previous tick, protecting it keeps it out of stoppable units.
-  watch.remembered.set(103, (None, table[4].command, "command codex.exe (pid 103)"))
-  let units = pressure_units_of(table, [], seen.runners, 10, watch.remembered)
+  watch.remembered.set(103, (None, mp_process(103, table[4].command)))
+  let units = pressure_units_of(table, [], seen.runners, 10, watch.remembered, mp_start)
   let mut cmd_unit : Option[PressureUnit] = None
   for u in units {
     debug_assert(!u.pids.contains(101) && !u.pids.contains(103), "wrapper and codex.exe never enter a pressure unit")

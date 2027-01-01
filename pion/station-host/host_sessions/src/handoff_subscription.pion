@@ -457,8 +457,8 @@ fn auth_paid_fallback(
     Err(_) => return false
   }
   let had_read_back = owner.read_back.get(key).unwrap_or(false)
-  let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
-    Some(pair) => pair
+  let updated = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
+    Some(row) => row
     None => return false
   }
   let launch = failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH)

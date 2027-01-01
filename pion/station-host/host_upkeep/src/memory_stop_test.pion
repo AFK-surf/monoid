@@ -350,11 +350,43 @@ test "memory stop: a skill edited as it is mended keeps the edit, and is looked 
   for at in 1..<(asks + 1) { let _ = run(at) }
 }
 
+fn mst_short_exit_cmd() -> Array[String] {
+  if station_sys::os_name() == "win32" { ["cmd.exe", "/d", "/c", "exit", "0"] } else { ["true"] }
+}
+
+fn mst_mkfifo(w : World, path : String) -> Unit {
+  match proc::child_spawn(w, ["mkfifo", path], proc::spawn_options()) {
+    Ok(c) => {
+      let st = proc::child_wait(w, c)
+      proc::child_close(w, c)
+      match st {
+        Ok(Exited(code)) => debug_assert(code == 0, "mkfifo failed for " + path + ": exit " + code.to_string())
+        Ok(Signaled(sig)) => panic("mkfifo signaled for " + path + ": signal " + sig.to_string())
+        Err(e) => panic("mkfifo wait failed for " + path + ": " + e.to_string())
+      }
+    }
+    Err(e) => panic("mkfifo spawn failed for " + path + ": " + e.to_string())
+  }
+}
+
+fn mst_python_exit(w : World, code : String, args : Array[String]) -> Int {
+  let cmd : Array[String] = ["python3", "-c", code]
+  for a in args { cmd.push(a) }
+  match proc::child_spawn(w, cmd, proc::spawn_options()) {
+    Ok(c) => {
+      let st = proc::child_wait(w, c)
+      proc::child_close(w, c)
+      match st { Ok(Exited(rc)) => rc; Ok(Signaled(_)) => -1; Err(_) => -1 }
+    }
+    Err(_) => -1
+  }
+}
+
 test "memory stop: a blob half kept goes with its program, and one another program keeps stays" (w : World) {
   host_shim::set_world(w)
   let world = MemWorld::open("mst-sweep")
   let a = world.add(mp_hex("a", 64), "station-a", "w", [])
-  let gone = match proc::child_spawn(w, ["true"], proc::spawn_options()) {
+  let gone = match proc::child_spawn(w, mst_short_exit_cmd(), proc::spawn_options()) {
     Ok(c) => { let pid = proc::child_pid(c); let _ = proc::child_wait(w, c); proc::child_close(w, c); pid }
     Err(e) => panic(e.to_string())
   }
@@ -383,12 +415,223 @@ test "memory stop: what the stop cuts short is said as no failure, another's sto
     let lines : Array[String] = []
     let say = fn(line : String) -> Unit { lines.push(line) }
     let none = fn(_ : String, _ : String, _ : Int64, _ : base_codec::Json) -> Unit { () }
+    st.mem.bring_on(st.levels, peer, "w", none)
+    debug_assert(st.levels.runs.length() == 1, "exchange started before stop")
     st.mem.look_all_on(clock_now_ms(w), st.levels, host_mesh::PlaneInbox::new(), none, on_err=say)
     debug_assert(lines.length() == (if own { 0 } else { 1 }), "a look cut short: " + lines.join("; "))
     lines.clear()
-    st.mem.bring_on(st.levels, peer, "w", none)
+    if own && !stop.said() { stop.say() }
     st.mem.heard_on(st.levels, st.levels.next, Err(MEMORY_STOPPED), false, none, fn() -> Unit { () }, on_err=say)
     debug_assert(lines.length() == (if own { 0 } else { 1 }), "an exchange cut short: " + lines.join("; "))
+    debug_assert(st.levels.runs.length() == 0, "exchange cleaned up")
     world.close()
   }
+}
+
+test "memory stop: ask returns MEMORY_STOPPED promptly when a detached session keeps stdout open" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("mem-stop-detached")
+  let _ = station_sys::mkdir_p(dir)
+  let ready = dir + "/ready"
+  let release = dir + "/release"
+  let ready_out = dir + "/ready.txt"
+  for fifo in [ready, release] { mst_mkfifo(w, fifo) }
+  let holder = dir + "/holder.py"
+  let holder_src = "import os, select, signal, sys\n" +
+  "ready, release, ppid = sys.argv[1:4]\n" +
+  "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" +
+  "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n" +
+  "rel_fd = os.open(release, os.O_RDWR)\n" +
+  "rfd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)\n" +
+  "os.write(rfd, f'{ppid}:{os.getpid()}:{os.getsid(0)}\\n'.encode())\n" +
+  "select.select([rel_fd], [], [], 30.0)\n" +
+  "os.close(rfd)\n" +
+  "os.close(rel_fd)\n" +
+  "os.close(1)\n" +
+  "os._exit(0)\n"
+  debug_assert(station_sys::write_file_mode(holder, holder_src.to_bytes(), mode=493), "holder script")
+  let program = dir + "/program.py"
+  let program_src = "#!/usr/bin/env python3\n" +
+  "import os, subprocess, sys\n" +
+  "base = os.path.dirname(os.path.abspath(__file__))\n" +
+  "holder = os.path.join(base, 'holder.py')\n" +
+  "ready = os.path.join(base, 'ready')\n" +
+  "release = os.path.join(base, 'release')\n" +
+  "sys.stdin.readline()\n" +
+  "sys.stdout.write('{\"id\":1,\"ok\":true}\\n')\n" +
+  "sys.stdout.flush()\n" +
+  "sys.stdin.readline()\n" +
+  "subprocess.Popen([sys.executable, holder, ready, release, str(os.getpid())], " +
+  "stdin=subprocess.DEVNULL, stdout=1, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)\n" +
+  "sys.stdin.readline()\n"
+  debug_assert(station_sys::write_file_mode(program, program_src.to_bytes(), mode=493), "program script")
+  let stop = MemoryStop::new()
+  let said : Channel[String] = Channel::new(6)
+  let mut ready_raw = ""
+  let mut ready_rc = -1
+  let mut child_pid = 0
+  let mut holder_pid = 0
+  let mut holder_sid = 0
+  let mut holder_sid_ok = false
+  let mut child_alive_before = false
+  let mut holder_alive_before = false
+  let mut r1 : Option[String] = None
+  let mut r2 : Option[String] = None
+  let mut c2 : Option[String] = None
+  let mut r3 : Option[String] = None
+  let mut c3 : Option[String] = None
+  let mut elapsed_us = 0L
+  let mut holder_alive_after = false
+  let mut child_alive_after = true
+  let mut child_esrch_rc = -1
+  let mut release_rc = -1
+  let mut holder_exited = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let prog = MemoryProgram::new(program, dir + "/shell", stop=stop)
+      let _ = said.send(match prog.ask(w, "hash", []) { Ok(_) => "ok"; Err(e) => "err:" + e })
+      let _ = said.send(match prog.ask(w, "hash", []) { Ok(_) => "answered"; Err(e) => e })
+      let _ = said.send(if prog.child.is_none() { "none" } else { "kept" })
+      let _ = said.send(match prog.ask(w, "hash", []) { Ok(_) => "answered"; Err(e) => e })
+      let _ = said.send(if prog.child.is_none() { "none" } else { "kept" })
+    })
+    let read_ready = "import os, select, sys\n" +
+    "fifo, out = sys.argv[1:3]\n" +
+    "fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)\n" +
+    "r, _, _ = select.select([fd], [], [], 5.0)\n" +
+    "data = os.read(fd, 256) if r else b''\n" +
+    "os.close(fd)\n" +
+    "with open(out, 'wb') as f:\n    f.write(data)\n" +
+    "sys.exit(0 if data else 1)\n"
+    ready_rc = mst_python_exit(w, read_ready, [ready, ready_out])
+    ready_raw = match fs_read(w, ready_out) { Ok(t) => t.trim(); Err(_) => "" }
+    let parts = ready_raw.split(":")
+    if parts.length() == 3 {
+      child_pid = match base_codec::parse_int64_str(parts[0]) { Some(n) => n.to_int(); None => 0 }
+      holder_pid = match base_codec::parse_int64_str(parts[1]) { Some(n) => n.to_int(); None => 0 }
+      holder_sid = match base_codec::parse_int64_str(parts[2]) { Some(n) => n.to_int(); None => 0 }
+      holder_sid_ok = holder_pid > 0 && child_pid > 0 && holder_sid == holder_pid && holder_sid != child_pid
+      if child_pid > 0 { child_alive_before = proc::pid_alive(w, child_pid) }
+      if holder_pid > 0 { holder_alive_before = proc::pid_alive(w, holder_pid) }
+    }
+    let t0 = clock_monotonic_us()
+    stop.say()
+    r1 = match said.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+    r2 = match said.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+    elapsed_us = clock_monotonic_us() - t0
+    c2 = match said.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+    r3 = match said.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+    c3 = match said.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+    if holder_pid > 0 { holder_alive_after = proc::pid_alive(w, holder_pid) }
+    if child_pid > 0 {
+      child_alive_after = proc::pid_alive(w, child_pid)
+      let check_esrch = "import errno, os, sys\n" +
+      "pid = int(sys.argv[1])\n" +
+      "try:\n    os.kill(pid, 0)\n    sys.exit(1)\n" +
+      "except OSError as e:\n    sys.exit(0 if e.errno == errno.ESRCH else 2)\n"
+      child_esrch_rc = mst_python_exit(w, check_esrch, [child_pid.to_string()])
+    }
+    // Always attempt a non-blocking release write and wait via kernel exit notification before any assertion runs.
+    let wake = "import errno, os, sys\n" +
+    "try:\n" +
+    "    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)\n" +
+    "    os.write(fd, b'x\\n')\n" +
+    "    os.close(fd)\n" +
+    "except OSError as e:\n" +
+    "    if e.errno != errno.ENXIO:\n" +
+    "        sys.exit(1)\n"
+    release_rc = mst_python_exit(w, wake, [release])
+    if holder_pid > 0 {
+      holder_exited = match proc::pid_wait_exit(w, holder_pid, 5000) { Ok(true) => true; _ => false }
+    }
+  })
+  let _ = remove_tree_under_root(parent, dir)
+  debug_assert(ready_rc == 0, "failed reading ready fifo: " + ready_raw)
+  debug_assert(holder_sid_ok, "holder not detached: " + ready_raw)
+  debug_assert(child_alive_before && holder_alive_before, "child and holder alive before stop")
+  debug_assert(r1 == Some("ok"), "first ask should succeed before stop")
+  debug_assert(r2 == Some(MEMORY_STOPPED), "ask returned MEMORY_STOPPED with detached stdout holder")
+  debug_assert(c2 == Some("none"), "program let go after stop")
+  debug_assert(r3 == Some(MEMORY_STOPPED), "no ask starts after stop")
+  debug_assert(c3 == Some("none"), "no other program started after stop")
+  debug_assert(holder_alive_after, "holder stayed alive keeping stdout open")
+  debug_assert(!child_alive_after && child_esrch_rc == 0, "direct child reaped (ESRCH)")
+  debug_assert(elapsed_us < 2000L * 1000L, "ask took too long after stop: " + (elapsed_us / 1000L).to_string() + "ms")
+  debug_assert(release_rc == 0, "failed releasing holder")
+  debug_assert(holder_exited, "holder did not exit cleanly after release")
+}
+
+test "memory stop: put, take, sweep_blobs, and look_all_on return early when stop is already set" (w : World) {
+  host_shim::set_world(w)
+  let id = mp_hex("a", 64)
+  let peer = mp_hex("b", 64)
+  let world = MemWorld::open("mst-early")
+  let st = world.add(id, "station-a", "w", [(id, "station-a"), (peer, "station-b")])
+  let stop = MemoryStop::new()
+  let asked : Array[String] = []
+  st.mem = Memory::{ ..st.mem, program: MemoryProgram::new("", "", stop=stop), ask_program: fn(op : String, _ : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    asked.push(op)
+    Ok(base_codec::json_obj([]))
+  } }
+  let dead_pid = match proc::child_spawn(w, mst_short_exit_cmd(), proc::spawn_options()) {
+    Ok(c) => { let pid = proc::child_pid(c); let _ = proc::child_wait(w, c); proc::child_close(w, c); pid }
+    Err(e) => panic(e.to_string())
+  }
+  let half = "." + dead_pid.to_string() + "-9.memory-tmp"
+  mw_put(st.mem.blobs(), half, "kept")
+  stop.say()
+  let content = "hello from peer\n".to_bytes()
+  let h = crypto::sha256_hex(content)
+  let rec = Rec::{ hash: h, at: 1L, by: peer, prev: [], size: content.length().to_int64(), mode: 420, origin: false }
+  let req = base_codec::json_obj([
+    ("files", base_codec::json_obj([("MEMORY.md", rec.to_json())])),
+    ("blobs", base_codec::json_obj([(h, base_codec::json_str(base_codec::base64_encode(content)))])),
+  ])
+  match st.mem.put("w", req) {
+    Err(e) => debug_assert(e == MEMORY_STOPPED, "put aborted immediately on stop: " + e)
+    Ok(_) => panic("put should abort immediately on stop")
+  }
+  let theirs : Map[String, Rec] = Map::new()
+  theirs.set("MEMORY.md", rec)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h, content)
+  match st.mem.take("w", theirs, given) {
+    Err(e) => debug_assert(e == MEMORY_STOPPED, "take aborted immediately on stop: " + e)
+    Ok(_) => panic("take should abort immediately on stop")
+  }
+  let sent : Array[String] = []
+  let lines : Array[String] = []
+  let send_req = fn(rws : String, rpeer : String, _ : Int64, _ : base_codec::Json) -> Unit { sent.push(rws + "|" + rpeer) }
+  let say = fn(line : String) -> Unit { lines.push(line) }
+  st.mem.look_all_on(clock_now_ms(w), st.levels, host_mesh::PlaneInbox::new(), send_req, on_err=say)
+  st.mem.sweep_blobs(w)
+  debug_assert(asked.length() == 0, "ask_program not called after stop: " + asked.join(" "))
+  debug_assert(sent.length() == 0 && st.levels.runs.length() == 0, "no peer requests started after stop")
+  debug_assert(lines.length() == 0, "no error logged after stop: " + lines.join("; "))
+  debug_assert(!st.mem.kept.contains("w"), "state not loaded after stop")
+  debug_assert(mw_read(st.mem.blobs(), half).is_some(), "sweep_blobs returned early on stop")
+  world.close()
+}
+
+test "memory stop: look_all_on and bring_on stop before requesting subsequent peers" (w : World) {
+  host_shim::set_world(w)
+  let id = mp_hex("a", 64)
+  let peer1 = mp_hex("b", 64)
+  let peer2 = mp_hex("c", 64)
+  let world = MemWorld::open("mst-peers")
+  let st = world.add(id, "station-a", "w", [(id, "station-a"), (peer1, "station-b"), (peer2, "station-c")])
+  let plane = host_mesh::PlaneInbox::new()
+  plane.listening.store(1)
+  let sent : Array[String] = []
+  let send_req = fn(rws : String, rpeer : String, _ : Int64, _ : base_codec::Json) -> Unit {
+    sent.push(rws + "|" + rpeer)
+    st.mem.program.stop.say()
+  }
+  st.mem.look_all_on(clock_now_ms(w), st.levels, plane, send_req)
+  debug_assert(sent.length() == 1, "expected only first peer asked before stop, got " + sent.length().to_string())
+  debug_assert(st.levels.runs.length() == 1 && st.levels.going.length() == 1, "second peer must not enter runs/going after stop")
+  st.mem.bring_on(st.levels, peer2, "w", send_req)
+  debug_assert(sent.length() == 1 && st.levels.runs.length() == 1, "bring_on must return early when stop is already set")
+  world.close()
 }

@@ -1,0 +1,76 @@
+// Read-only module-level `KeyedSpec` constants for `spec_for_topic` (zero allocation per call).
+
+fn spec_items(key_field : String) -> KeyedSpec {
+  KeyedSpec::{ key: [key_field], item: None, fields: [] }
+}
+
+fn spec_fields(fs : Array[(String, KeyedSpec)]) -> KeyedSpec {
+  KeyedSpec::{ key: [], item: None, fields: fs }
+}
+
+fn spec_rows() -> KeyedSpec {
+  KeyedSpec::{ key: ["station", "id"], item: None, fields: [] }
+}
+
+let MARKS_ITEM_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }
+
+let MARKS_DISMISS_KEY_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session", "dismissKey"], item: None, fields: [] }
+
+let MARKS_DISMISS_FIELDS : String = fields_text(MARKS_DISMISS_KEY_SPEC.key)
+
+fn marks_spec() -> KeyedSpec {
+  let ws_item = spec_fields([("items", MARKS_ITEM_SPEC), ("snoozedItems", MARKS_ITEM_SPEC)])
+  let ws_map = KeyedSpec::{ key: [], item: Some(ws_item), fields: [] }
+  spec_fields([("workspaces", ws_map)])
+}
+
+let MARKS_SPEC : Option[KeyedSpec] = Some(marks_spec())
+
+fn lock_spec() -> KeyedSpec {
+  let devices = spec_items("id")
+  let groups = KeyedSpec::{ key: ["appText"], item: Some(spec_fields([("devices", devices)])), fields: [] }
+  let members = KeyedSpec::{ key: ["sub"], item: Some(spec_fields([("groups", groups)])), fields: [] }
+  spec_fields([
+    ("members", members),
+    ("stations", spec_items("id")),
+    ("renew", devices),
+    ("waitingPeople", spec_items("base")),
+    ("pending", spec_items("id")),
+    ("own", spec_fields([("devices", devices)])),
+  ])
+}
+
+let LOCK_SPEC : Option[KeyedSpec] = Some(lock_spec())
+
+let RESOURCES_SPEC : Option[KeyedSpec] = Some(spec_fields([
+  ("tiles", spec_items("key")),
+  ("kinds", spec_items("key")),
+  ("groups", KeyedSpec::{ key: ["key"], item: Some(spec_fields([("processes", spec_items("key"))])), fields: [] }),
+  ("stations", spec_items("station")),
+]))
+
+let STATION_RESOURCES_SPEC : Option[KeyedSpec] = Some(spec_fields([
+  ("groups", KeyedSpec::{ key: ["key"], item: Some(spec_fields([("processes", spec_items("pid"))])), fields: [] }),
+]))
+
+let PICK_SPEC : Option[KeyedSpec] = Some(spec_fields([
+  ("options", spec_items("model")),
+  ("contexts", spec_items("id")),
+  ("accounts", spec_items("id")),
+  ("combos", KeyedSpec::{ key: ["model", "runtime", "effort", "fast", "tui", "agyFileInput", "speed", "context"], item: None, fields: [] }),
+  ("makers", spec_items("id")),
+]))
+
+let SCREENS_SPEC : Option[KeyedSpec] = Some(spec_fields([
+  ("screens", KeyedSpec::{ key: ["id"], item: Some(spec_fields([("views", spec_items("id"))])), fields: [] }),
+]))
+
+let NEW_CHAT_SPEC : Option[KeyedSpec] = Some(spec_fields([
+  ("stations", spec_items("station")),
+  ("presets", spec_rows()),
+]))
+
+let PROFILES_SPEC : Option[KeyedSpec] = Some(spec_fields([
+  ("items", spec_items("key")),
+  ("machineLogins", spec_items("station")),
+]))

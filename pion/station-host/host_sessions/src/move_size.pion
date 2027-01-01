@@ -10,12 +10,16 @@ import "sql_db"
 // where not known, and `measuring` while they are measured, "move" told once they are (host_upkeep move_size_one.pion).
 
 fn MoveHandle::size_later(self : MoveHandle, ws : String, q : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Size(ws, q, done)) { let _ = done.send(move_error(503, "station is stopping")) }
+  if let Err(e) = self.try_ask(MoveAsk::Size(ws, q, done)) { let _ = done.send(move_error(503, e)) }
 }
 
 fn MoveHandle::size_reply(self : MoveHandle, data : String, plane : host_mesh::PlaneInbox, asked : String, item : String) -> host_http::Reply {
-  let ws = if asked == "" { here_of(plane).1 } else { asked }
-  self.size_said(data, here_of(plane).1, ws, item)
+  let stop = self.told_to_leave()
+  if host_runtime::cancelled(stop) { return move_error(503, "station is stopping") }
+  let (_, home) = here_of(plane, stop=stop)
+  if host_runtime::cancelled(stop) { return move_error(503, "station is stopping") }
+  let ws = if asked == "" { home } else { asked }
+  self.size_said(data, home, ws, item)
 }
 
 fn MoveHandle::size_said(self : MoveHandle, data : String, home : String, ws : String, item : String) -> host_http::Reply {

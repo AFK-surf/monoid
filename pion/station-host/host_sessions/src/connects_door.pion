@@ -777,7 +777,7 @@ fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, ow
 }
 
 // Stop `ids` under explicit `op_id` and reply once built-in workers and matching plugin drivers have drained (P1-02).
-fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,host_runtime::WaitChan[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : host_runtime::WaitChan[Bool]) -> Unit {
   pause_connects_with_plugins(w, s, data, home, pausing, reload, inbound, op_id, ids, reply)
 }
 

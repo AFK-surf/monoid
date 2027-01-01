@@ -7,6 +7,7 @@ import esbuild from "esbuild";
 async function loadStationBundle(): Promise<{
   CAP_ORG_ONEWAY: string;
   CAP_ORG_RPC: string;
+  CAP_ORG_NO_CLAUDE_SUBAGENTS: string;
   hasCap: (caps: string | null | undefined, cap: string) => boolean;
   stationCaps: (input: unknown) => string;
   Station: new (ctx: unknown, env: unknown) => {
@@ -54,7 +55,7 @@ async function loadStationBundle(): Promise<{
   const built = await esbuild.build({
     stdin: {
       contents: `
-        export { CAP_ORG_ONEWAY, CAP_ORG_RPC, hasCap, stationCaps } from "./station-caps.ts";
+        export { CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_NO_CLAUDE_SUBAGENTS, hasCap, stationCaps } from "./station-caps.ts";
         export { Station } from "./station.ts";
       `,
       resolveDir: cloudSrc,
@@ -72,15 +73,18 @@ async function loadStationBundle(): Promise<{
 }
 
 test("stationCaps keeps normalized allowlisted caps and hasCap checks membership", async () => {
-  const { CAP_ORG_ONEWAY, CAP_ORG_RPC, hasCap, stationCaps } = await loadStationBundle();
+  const { CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_NO_CLAUDE_SUBAGENTS, hasCap, stationCaps } = await loadStationBundle();
   assert.equal(stationCaps("org-oneway"), "org-oneway");
   assert.equal(stationCaps("org-rpc"), "org-rpc");
+  assert.equal(stationCaps("org-no-claude-subagents"), "org-no-claude-subagents");
   assert.equal(stationCaps("org-rpc, org-oneway, unknown-cap, org-rpc"), "org-oneway,org-rpc");
   assert.equal(stationCaps(["org-rpc", "org-oneway", "evil"]), "org-oneway,org-rpc");
   assert.equal(stationCaps("org-oneway-extra"), "");
   assert.equal(stationCaps("x".repeat(300)), "");
   assert.equal(hasCap("org-oneway,org-rpc", CAP_ORG_ONEWAY), true);
   assert.equal(hasCap("org-oneway,org-rpc", CAP_ORG_RPC), true);
+  assert.equal(hasCap("org-oneway,org-no-claude-subagents", CAP_ORG_NO_CLAUDE_SUBAGENTS), true);
+  assert.equal(hasCap("org-oneway", CAP_ORG_NO_CLAUDE_SUBAGENTS), false);
   assert.equal(hasCap("org-oneway", CAP_ORG_RPC), false);
   assert.equal(hasCap("org-rpc", CAP_ORG_ONEWAY), false);
   assert.equal(hasCap("", CAP_ORG_RPC), false);

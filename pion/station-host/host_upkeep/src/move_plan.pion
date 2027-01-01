@@ -154,6 +154,10 @@ fn apply_console_pool_chat_plan(
   out
 }
 
+fn move_plan_stopped(stop : Option[host_runtime::CancelToken]) -> Bool {
+  match stop { Some(t) => host_runtime::cancelled(t); None => false }
+}
+
 fn build_snapshot_core(
   data : String,
   db : sql_db::Db,
@@ -177,7 +181,9 @@ fn build_snapshot_core(
   peer_accounts_err : String = "",
   share_moves : Bool = true,
   repo_dirs~ : Map[String, String] = Map::new(),
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[MoveSnapshot, String] {
+  if move_plan_stopped(stop) { return Err("station is stopping") }
   let moving_key = match moving { Obj(_) => jstr(moving, "id"); _ => "" }
   let item = jstr(jget(last, "failed"), "item")
   let failed = if item.starts_with("chats ") { (item.slice(6, item.length()), jstr(jget(last, "failed"), "error")) } else { ("", "") }
@@ -224,6 +230,7 @@ fn build_snapshot_core(
     sizes=sizes,
     chat_runtimes=Some(chat_runtimes),
     gone=gone,
+    stop=stop,
   )?
   // Include connect-bound, service, and pending-host-move profiles via shared `whole_account_entries`.
   for entry in whole_account_entries(cfg, here, home, ws, used, pending_accounts) {
@@ -249,7 +256,9 @@ fn build_snapshot_core(
   let omitted_accounts = omitted_third_station_account_needs(here, to, profiles, peer_accounts, peer_accounts_err)
   let chats = prune_dangling_account_needs(chats, omitted_accounts)
   let chats = apply_console_pool_chat_plan(lang, to, peer_accounts, peer_accounts_err, chats, chat_runtimes)
+  if move_plan_stopped(stop) { return Err("station is stopping") }
   let jobs = job_items(data, db, home, ws, to, primary_by_session=primary_by_session)?
+  if move_plan_stopped(stop) { return Err("station is stopping") }
   let connects = connect_items_of(
     db,
     here,
@@ -265,6 +274,7 @@ fn build_snapshot_core(
   )?
   for r in discovered_repos { repo_dirs.set(r.0, r.1) }
   let repos = repo_items_from(data, ws, to, discovered_repos)
+  if move_plan_stopped(stop) { return Err("station is stopping") }
   let vaults = vault_items(data, db, ws, to=to)?
   let settings = setting_items(data, lang, cfg, peer_settings, peer_settings_err)
   Ok(MoveSnapshot::{
@@ -303,7 +313,9 @@ fn build_snapshot(
   peer_accounts_err : String = "",
   share_moves : Bool = true,
   repo_dirs~ : Map[String, String] = Map::new(),
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[MoveSnapshot, String] {
+  if move_plan_stopped(stop) { return Err("station is stopping") }
   let cfg = read_json(w, data + "/config.json")?
   let raw_connects = connects_in_cfg(cfg, home, ws)
   if to != "" {
@@ -336,6 +348,7 @@ fn build_snapshot(
     peer_accounts_err=peer_accounts_err,
     share_moves=share_moves,
     repo_dirs=repo_dirs,
+    stop=stop,
   )
 }
 
@@ -357,8 +370,9 @@ pub fn build_move_snapshot(
   peer_accounts : Option[base_codec::Json] = None,
   peer_accounts_err : String = "",
   repo_dirs~ : Map[String, String] = Map::new(),
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[MoveSnapshot, String] {
-  build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, repo_dirs=repo_dirs)
+  build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, repo_dirs=repo_dirs, stop=stop)
 }
 
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
@@ -379,8 +393,9 @@ pub fn move_page(
   sizes : Option[MoveSizes] = None,
   peer_accounts : Option[base_codec::Json] = None,
   peer_accounts_err : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[upkeep_move_page::MovePage, String] {
-  let plan = build_snapshot(w, data, db, lang, here, home, read.to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err)?
+  let plan = build_snapshot(w, data, db, lang, here, home, read.to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, stop=stop)?
   Ok(move_view(ws, read, plan))
 }
 
@@ -467,8 +482,9 @@ pub fn move_summary(
   there_disk : Option[(Double, Option[Double])] = None,
   peer_accounts : Option[base_codec::Json] = None,
   peer_accounts_err : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[base_codec::Json, String] {
-  let plan = build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err)?
+  let plan = build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, stop=stop)?
   let mod_list : Array[(String, Array[base_codec::Json])] = []
   let going_chats : Array[String] = []
   for m in plan.modules {

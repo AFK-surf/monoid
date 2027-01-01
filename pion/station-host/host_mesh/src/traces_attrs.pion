@@ -237,6 +237,9 @@ fn handover_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)]
         "stillfail.prewarm_ms", "stillfail.presence_init_ms", "stillfail.cloud_store_ms",
         "stillfail.hub_init_ms", "stillfail.ways_ms", "stillfail.hub_change_ms",
         "stillfail.inbox_db_ms", "stillfail.actor_serving_ms",
+        "stillfail.start_pre_ms", "stillfail.start_open_ms", "stillfail.start_recover_ms",
+        "stillfail.start_runners_ms", "stillfail.start_transcripts_ms", "stillfail.start_accounts_ms",
+        "stillfail.start_turns_ms", "stillfail.start_waits_ms", "stillfail.start_workers_ms",
       ].contains(k) => Some(IntAttr(n.to_int64()))
       _ => None
     }
@@ -288,4 +291,63 @@ fn record_serving_payload(tr : Traces, payload : base_codec::Json) -> Unit {
   let eff_slow = if slow_ms >= 1000 { slow_ms } else { 1000 }
   let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
   tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.serving", serving_trace_attrs(fields), false, always_keep=always_keep, slow_ms=eff_slow)
+}
+
+/// Zero-PII slow-round attributes for `station.actor.slow_round`: strictly closed enums,
+/// booleans, and exact non-negative integers.
+fn actor_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n && [
+        "stillfail.total_ms", "stillfail.uptime_ms", "stillfail.suppressed",
+        "stillfail.top_sub_ms", "stillfail.members_taken", "stillfail.members_rem",
+      ].contains(k) => Some(IntAttr(n.to_int64()))
+      (k, Bool(b)) if ["stillfail.handover", "stillfail.serving", "stillfail.bg_ready"].contains(k) => Some(BoolAttr(b))
+      ("stillfail.step", Str(v)) if ["round", "mesh", "system", "request", "shell"].contains(v) => Some(StrAttr(v))
+      ("stillfail.top_sub", Str(v)) if [
+        "none",
+        "store_drain", "remoting_fire", "logins_overview", "system_cards", "deliver_pending",
+        "cmft", "cards_shown", "profiles", "profiles:handoff", "profiles:leases",
+        "profiles:lengths", "profiles:counts", "profiles:status_flush", "profiles:procs",
+        "profiles:round", "profiles:publish", "profiles:kimi_renew", "awake_procs", "archive",
+        "aux_events:terminals", "aux_events:passwords", "aux_events:vault", "aux_events:plugins",
+        "aux_events:devices", "aux_events:rigs", "aux_events:screens", "aux_events:account_summary",
+        "timers",
+        "remoting_drain", "drain_archived", "borrow_wake", "members_in",
+        "Serving", "PublishOverview", "PlatformUsersFound", "StoreChanged", "Profiled",
+        "CatalogRepriced", "Other",
+      ].contains(v) => Some(StrAttr(v))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+fn record_actor_slow_round_payload(tr : Traces, payload : base_codec::Json) -> Unit {
+  let start_ms = match base_codec::json_get(payload, "startMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int64()
+    _ => (tr.wall_ms)()
+  }
+  let raw_end_ms = match base_codec::json_get(payload, "endMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int64()
+    _ => start_ms
+  }
+  let end_ms = if raw_end_ms < start_ms { start_ms } else { raw_end_ms }
+  let slow_ms = match base_codec::json_get(payload, "slowMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int()
+    _ => 1000
+  }
+  let eff_slow = if slow_ms >= 1000 { slow_ms } else { 1000 }
+  if end_ms - start_ms < eff_slow.to_int64() { return }
+  let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+  tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.actor.slow_round", actor_slow_round_attrs(fields), false, always_keep=false, slow_ms=eff_slow)
 }

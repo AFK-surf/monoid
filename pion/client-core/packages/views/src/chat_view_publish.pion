@@ -172,6 +172,8 @@ pub fn PublishProjectStepper::new_i64(
   out_quota_superseded : Option[Array[String]] = None,
   md_batch~ : Int = 0,
   apart~ : Option[Int64] = None,
+  outbox_override : Option[Option[String]] = None,
+  changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[PublishProjectStepper] {
   let th_in_i32 = thread_i64 >= -2147483648L && thread_i64 <= 2147483647L
   let thread = if th_in_i32 { thread_i64.to_int() } else { 0 }
@@ -218,24 +220,30 @@ pub fn PublishProjectStepper::new_i64(
       sql::SqlResult::Ok(p) => p
     }
   }
-  let outbox_json : Option[String] = if given_i64.is_some() {
-    None
-  } else if th_in_i32 {
-    match store::get_outbox(db, station, thread) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some(ob)) => Some(ob.json)
-      sql::SqlResult::Ok(None) => None
-    }
-  } else {
-    match store::get_outbox_json_i64(db, station, thread_i64) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
+  let outbox_json : Option[String] = match outbox_override {
+    Some(v) => v
+    None => if given_i64.is_some() {
+      None
+    } else if th_in_i32 {
+      match store::get_outbox(db, station, thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(ob)) => Some(ob.json)
+        sql::SqlResult::Ok(None) => None
+      }
+    } else {
+      match store::get_outbox_json_i64(db, station, thread_i64) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(v) => v
+      }
     }
   }
-  let changing_rows = if given_i64.is_some() { [] } else {
-    match store::changing_for_chat_row(db, station) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
+  let changing_rows = match changing_override {
+    Some(rs) => rs
+    None => if given_i64.is_some() { [] } else {
+      match store::changing_for_chat_row(db, station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(v) => v
+      }
     }
   }
   let parsed_changing : Array[(store::ChangingRow, base_codec::Json)] = []
@@ -603,6 +611,8 @@ pub fn PublishProjectStepper::new(
   out_quota_superseded : Option[Array[String]] = None,
   md_batch~ : Int = 0,
   apart~ : Option[Int64] = None,
+  outbox_override : Option[Option[String]] = None,
+  changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[PublishProjectStepper] {
   let to_i64 = fn(opt : Option[Array[(Int, base_codec::Json)]]) -> Option[Array[(Int64, base_codec::Json)]] {
     match opt {
@@ -622,7 +632,7 @@ pub fn PublishProjectStepper::new(
     given_i64=to_i64(given), out_thread_read=out_thread_read, out_chat_row=out_chat_row,
     held_thread=held_thread, out_thread=out_thread, answered=answered, out_handoff=out_handoff,
     out_quota_superseded=out_quota_superseded,
-    md_batch=md_batch, apart=apart,
+    md_batch=md_batch, apart=apart, outbox_override~, changing_override~,
   )
 }
 

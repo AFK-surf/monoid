@@ -123,6 +123,7 @@ pub struct CoreBusFrame {
   pub conn : Option[Int64]
   pub auth_gen : Option[Int]
   pub vault_gen : Option[Int]
+  pub page_seq : Int64
 }
 
 struct Entry {
@@ -351,7 +352,7 @@ pub fn release(frame : CoreBusFrame) -> Unit {
 /// A typed view the UI thread is done with (one read over by a later, its subscription let go of): let go of on the
 /// core's thread as it next sends, never node by node on the UI's (as `release`).
 pub fn release_view(view : TypedView) -> Unit {
-  release(CoreBusFrame::{ kind: CoreFrameKind::Typed(0L, view), conn: None, auth_gen: None, vault_gen: None })
+  release(CoreBusFrame::{ kind: CoreFrameKind::Typed(0L, view), conn: None, auth_gen: None, vault_gen: None, page_seq: 0L })
 }
 
 /// What the UI thread was done with let go of now (the core's thread, each wake and as it goes to sleep), so nothing

@@ -338,9 +338,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let defaults = if is_session && m.is_none() { present::default_model_accounts(overview, scope_ws, choose_station_is_joined(all_stations, station), on_name, asked) } else { [] }
   let efforts = present::pick_efforts(option, on_name, accounts, profile, profiles, defaults, fixed || is_session)
-  // (a MAR or Pi chat keeps a saved level its accounts no longer take, said but never offered, whatever else is changed:
-  // it goes only as another is picked, or none, or the chat goes to another model, runtime or account)
-  let keep_saved_effort = is_session && (value_rt == Some("mar") || value_rt == Some("pi")) && on == value_rt && !user_switched_target && !present::cj_in(draft, "effort")
+  // (a MAR, Pi or Claude Code chat keeps a saved level its accounts no longer take, said but never offered, whatever else
+  // is changed: it goes only as another is picked, or none, or the chat goes to another model, runtime or account)
+  let keep_saved_effort = is_session && (value_rt == Some("mar") || value_rt == Some("pi") || value_rt == Some("claude")) && on == value_rt && !user_switched_target && !present::cj_in(draft, "effort")
   let mut effort = match picked_of("effort") {
     Some(e) => if keep_saved_effort || present::ch_has(efforts, e) { Some(e) } else { None }
     None => None

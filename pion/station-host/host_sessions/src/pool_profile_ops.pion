@@ -3,9 +3,9 @@ import "host_upkeep"
 import "sql_db"
 
 // Console pool profile_ops execution (station/src/share/index.ts `applyPoolProfileOpOnce`,
-// sessions/agents.ts `applyPoolProfileOp`): applies idempotent name, label and enable/disable
-// patches to local owned non-machine profiles through config.json and triggers cooldown clear,
-// health check, quota refresh, or disable cleanup.
+// sessions/agents.ts `applyPoolProfileOp`): applies idempotent name, label, enable/disable,
+// max_concurrent_sessions, and disable_subagents patches to local owned non-machine profiles
+// through config.json and refreshes scheduling/share state, cooldowns, health checks, or cleanup.
 
 fn ProfileDoor::apply_pool_profile_ops(
   self : ProfileDoor,
@@ -22,7 +22,9 @@ fn ProfileDoor::apply_pool_profile_ops(
   if raw == "" { return (patched, settled) }
   let ops = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => return (patched, settled) }
   let q_applied = q.applied_profile_ops()
-  let mut labels_changed = false
+  let mut scheduling_changed = false
+  let mut max_concurrent_changed = false
+  let mut config_changed = false
   for op in ops {
     let (cur_left, cur_pool) = q.pool_role_state()
     if !cur_pool || cur_left != expected_left_gen { break }
@@ -64,7 +66,17 @@ fn ProfileDoor::apply_pool_profile_ops(
     let name_opt = match base_codec::json_get(op, "name") { Some(Str(s)) => Some(s); _ => None }
     let enabled_opt = match base_codec::json_get(op, "enabled") { Some(Bool(b)) => Some(b); _ => None }
     let labels = prop(op, "labels")
-    if name_opt.is_none() && enabled_opt.is_none() && !(labels is Obj(_)) {
+    let max_concurrent_opt : Option[Option[Int]] = match base_codec::json_get(op, "max_concurrent_sessions") {
+      Some(Null) => Some(None)
+      Some(Num(n, _)) if n >= 1.0 && n <= 64.0 && n == n.floor() => Some(Some(n.to_int()))
+      _ => None
+    }
+    let disable_subagents_opt : Option[Bool] = match base_codec::json_get(op, "disable_subagents") {
+      Some(Bool(true)) => Some(true)
+      Some(Bool(false)) | Some(Null) => Some(false)
+      _ => None
+    }
+    if name_opt.is_none() && enabled_opt.is_none() && !(labels is Obj(_)) && max_concurrent_opt.is_none() && disable_subagents_opt.is_none() {
       if op_id != "" {
         self.logins.pool_ops_seen.set(op_id, true)
         settled.push(op_id)
@@ -85,23 +97,42 @@ fn ProfileDoor::apply_pool_profile_ops(
               match name_opt { Some(n) => { base_codec::json_obj_set(pfs, "name", base_codec::json_str(n)); changed = true }; None => () }
               match enabled_opt {
                 Some(false) => {
-                  let filtered : Array[(String, base_codec::Json)] = []
-                  for kv in pfs { if kv.0 != "withheld" { filtered.push(kv) } }
-                  pfs.clear()
-                  for kv in filtered { pfs.push(kv) }
+                  fields_drop(pfs, "withheld")
                   base_codec::json_obj_set(pfs, "enabled", base_codec::json_bool(false))
                   changed = true
                 }
                 Some(true) => {
-                  let filtered : Array[(String, base_codec::Json)] = []
-                  for kv in pfs { if kv.0 != "enabled" && (cur_enabled || kv.0 != "withheld") { filtered.push(kv) } }
-                  pfs.clear()
-                  for kv in filtered { pfs.push(kv) }
+                  fields_drop(pfs, "enabled")
+                  if !cur_enabled { fields_drop(pfs, "withheld") }
                   changed = true
                 }
                 None => ()
               }
               if labels is Obj(_) { host_upkeep::apply_pool_labels(pfs, labels); changed = true }
+              match max_concurrent_opt {
+                Some(Some(n)) => {
+                  base_codec::json_obj_set(pfs, "maxConcurrentSessions", base_codec::json_int(n))
+                  fields_drop(pfs, "newAccountProtection")
+                  changed = true
+                }
+                Some(None) => {
+                  fields_drop(pfs, "maxConcurrentSessions")
+                  fields_drop(pfs, "newAccountProtection")
+                  changed = true
+                }
+                None => ()
+              }
+              match disable_subagents_opt {
+                Some(true) => {
+                  base_codec::json_obj_set(pfs, "claudeDisableSubagents", base_codec::json_bool(true))
+                  changed = true
+                }
+                Some(false) => {
+                  fields_drop(pfs, "claudeDisableSubagents")
+                  changed = true
+                }
+                None => ()
+              }
               let np = base_codec::json_obj(pfs)
               updated_prof = Some(np)
               next_ps.push(np)
@@ -132,7 +163,9 @@ fn ProfileDoor::apply_pool_profile_ops(
       match enabled_opt { Some(_) => enabled_opt; None => prev_patch.1 },
       if labels is Obj(_) { labels } else { prev_patch.2 }
     ))
-    if labels is Obj(_) { labels_changed = true }
+    config_changed = true
+    if labels is Obj(_) || max_concurrent_opt.is_some() || disable_subagents_opt.is_some() { scheduling_changed = true }
+    if max_concurrent_opt.is_some() { max_concurrent_changed = true }
     let now_enabled = !(prop(next_prof, "enabled") is Bool(false))
     if was_enabled && !now_enabled {
       match (w_opt, db_opt, owner_opt) {
@@ -163,7 +196,17 @@ fn ProfileDoor::apply_pool_profile_ops(
       }
     }
   }
-  if labels_changed { self.profile_scheduling_changed() }
+  if config_changed { self.logins.dirty = true }
+  if scheduling_changed { self.profile_scheduling_changed() }
+  if max_concurrent_changed {
+    match owner_opt {
+      Some(owner) => {
+        if owner.failover.cap_queue.len() > 0 { owner.failover.cap_redeliver_pending = true }
+        owner.borrow.sync_local_active(owner)
+      }
+      None => ()
+    }
+  }
   (patched, settled)
 }
 

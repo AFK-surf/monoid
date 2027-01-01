@@ -98,6 +98,7 @@ test "w7-station-e2e: join_workspace signs Ed25519 token proof and persist mesh/
     debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_ONEWAY), "station enrollment declares org-oneway")
     debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS), "station enrollment declares org-no-claude-artifacts")
     debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS_V2), "station enrollment declares org-no-claude-artifacts-v2")
+    debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_NO_CLAUDE_SUBAGENTS), "station enrollment declares org-no-claude-subagents")
     let tok = match base_codec::json_get(parsed, "token") { Some(Str(s)) => s; _ => "" }
     let sig = match base_codec::json_get(parsed, "signature") { Some(Str(s)) => s; _ => "" }
     asked_paths.push(url)

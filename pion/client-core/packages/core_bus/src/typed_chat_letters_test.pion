@@ -33,7 +33,7 @@ test "chat letters round-trip via view_text/view_read_or, enforce I54, and cross
   let other = TypedChatLettersView::{ ..snap, whole: false }
   if typed_chat_letters_same(snap, other) { panic("whole difference ignored") }
   let gen = enable(typed=true)
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::ChatLetters(snap)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::ChatLetters(snap)), conn: Some(1L), auth_gen: None, vault_gen: None, page_seq: 0L })
   let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
   match take(gen, seq) {
     Some(f) =>

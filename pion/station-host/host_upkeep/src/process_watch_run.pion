@@ -454,7 +454,7 @@ struct PendingKill { pid : Int; command : String; start_id : String; session : S
 
 struct WatchLoop { watch : ProcessWatch; app_bundles : AppBundles; bundle_reads : Array[(String, String)]; pressure : MemoryPressureWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; mut oom_due : Int64; kills : Array[PendingKill]; watch_db : WatchDb }
 
-fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),app_bundles:AppBundles::new(),bundle_reads:[],pressure:MemoryPressureWatch::new(),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[],watch_db:WatchDb::new()} }
+fn WatchLoop::new(start_id : (Int) -> Option[Int64] = pressure_start_id) -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),app_bundles:AppBundles::new(),bundle_reads:[],pressure:MemoryPressureWatch::new(start_id),waiting:[],wanted_at:-1L,due:-1L,oom_due:-1L,kills:[],watch_db:WatchDb::new()} }
 
 // The bundles' files a look asked for (`bundle_reads`: path, bundle), each read on a thread of its own in `s`.
 fn WatchLoop::start_bundle_reads(self : WatchLoop, s : Scope) -> Unit {
@@ -1072,7 +1072,8 @@ fn seen_now(
   let args_of = fn() -> Map[Int, String] {
     match command(w, token, ["/bin/ps", "-axo", "pid=,args="], 5000) { Ok(t) => parse_ps_args(t); Err(_) => Map::new() }
   }
-  Some(seen_of(w, data, table, read_live_runners(w, data), args_of, is_app=is_app, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names))
+  let start_ms = sampled_starts(station_sys::proc_start_time_ms)
+  Some(seen_of(w, data, table, read_live_runners(w, data, table, start_ms), args_of, start_ms, is_app=is_app, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names))
 }
 
 // `seen_now` over a table and runners already read, each process's command line read by `args_of` only when some
@@ -1083,6 +1084,8 @@ fn seen_of(
   table : Array[WatchedProc],
   live_runners : Array[LiveRunner],
   args_of : () -> Map[Int, String],
+  start_ms : (Int) -> Option[Int64],
+  windows : Bool = station_sys::os_name() == "win32",
   is_app : (String) -> Bool = fn(_ : String) -> Bool { false },
   watch_db : Option[WatchDb] = None,
   on_need_dir : () -> Unit = fn() -> Unit { () },
@@ -1105,26 +1108,22 @@ fn seen_of(
   let station = [self_pid]
   let ppid = station_sys::proc_ppid()
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
-  let launched = launch_socket_agents(table, live_runners, self_pid, fd_link)
-  let wrapped = wrapped_runtime_agents(table, live_runners)
-  let runners_of = fn(found : Map[String, String]) -> Array[RunnerSeen] {
-    let out : Array[RunnerSeen] = []
-    for lr in live_runners { out.push(RunnerSeen::{ runner: lr.runner, pid: lr.pid, session: found.get(lr.id) }) }
-    for pair in launched {
-      let (lr, pid) = pair
-      out.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: found.get(lr.id) })
+  let runners : Array[RunnerSeen] = []
+  let seed_owners = fn() -> WhoseSeed {
+    if windows { check_windows_parents(table, live_runners, jobs, start_ms) }
+    let add = fn(lr : LiveRunner, pid : Int) -> Unit {
+      runners.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: runner_sessions.get(lr.id) })
     }
-    for pair in wrapped {
-      let (lr, pid) = pair
-      out.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: found.get(lr.id) })
-    }
-    out
+    for lr in live_runners { add(lr, lr.pid) }
+    for pair in launch_socket_agents(table, live_runners, self_pid, fd_link) { add(pair.0, pair.1) }
+    for pair in wrapped_runtime_agents(table, live_runners) { add(pair.0, pair.1) }
+    whose_seed(table, jobs, runners, station, is_app=is_app)
   }
   let mut seeded : Option[WhoseSeed] = None
   let _ = watch_with_db(watch_db, data, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // (a read failed here is said and the look goes on without it; the connection is let go after)
     let mut failed : Option[sql_db::SqlError] = None
-    match load_running_jobs_with(db, on_need_process_jobs) {
+    match load_running_jobs_with(db, on_need_process_jobs, start_ms) {
       Ok((js, ji)) => { jobs = js; jobs_info = ji }
       Err(e) => { io_eprintln(w, "process_watch: running jobs query failed: " + e.message); failed = Some(e) }
     }
@@ -1132,7 +1131,7 @@ fn seen_of(
       Ok(found) => runner_sessions = found
       Err(e) => { io_eprintln(w, "process_watch: runner_name_sessions failed: " + e.message); failed = Some(e) }
     }
-    let seed = whose_seed(table, jobs, runners_of(runner_sessions), station, is_app=is_app)
+    let seed = seed_owners()
     seeded = Some(seed)
     // (only a process neither the jobs, the runners, the apps nor the station took, nor its parent, is looked for by
     // the directory its command line names: with none, no command line is read)
@@ -1145,7 +1144,7 @@ fn seen_of(
       Err(e) => { failed = Some(e); false }
     }
     // (Windows has no ps to say each process's command line: windows.ts `cwds` gives none either)
-    if has_ws && station_sys::os_name() != "win32" {
+    if has_ws && !windows {
       args = args_of()
       if args.length() > 0 {
         // (the open processes' lines alone: the agents' and jobs' long command lines outgrew the lookup's bounds and
@@ -1168,8 +1167,7 @@ fn seen_of(
     }
     match failed { Some(e) => Err(e); None => Ok(()) }
   })
-  let runners = runners_of(runner_sessions)
-  let seed = match seeded { Some(sd) => sd; None => whose_seed(table, jobs, runners, station, is_app=is_app) }
+  let seed = match seeded { Some(sd) => sd; None => seed_owners() }
   let whose = seed.finish(table, places, args, arg_owners=arg_owners)
   let own : Map[Int, Bool] = Map::new()
   for r in runners { own.set(r.runner, true); own.set(r.pid, true) }
