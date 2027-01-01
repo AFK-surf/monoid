@@ -15,23 +15,20 @@ import "view"
 /// The card of the station at `address` (`ws/station`) over the page: the library's panel, titled its name, opened
 /// `from` what was pressed (its tag in a chat's bar: a sheet with touch short of Large, else beside it), what it holds
 /// nodes of the window's tree made once as it opens (@sf.panel_nodes), with the frame's core (panels_core: as it is
-/// said, where it was put up before it was, a fixture's). `folders`: those the chat it is opened from works in, each by
-/// the agents that work in it, its files' first.
+/// said, where it was put up before it was, a fixture's).
 pub fn open_station_peek(
   address : String,
   from~ : sf::Anchor,
   offline_note? : () -> String,
-  folders? : () -> Array[(String, String)],
 ) -> Unit {
   let offline_note = match offline_note { Some(x) => x, None => fn() { "" } }
-  let folders = match folders { Some(x) => x, None => fn() { [] } }
 
   sf::panel_nodes("", fn(v, close) {
     // (with the frame's core as it is said: made with it as one comes (put up before it was said: coming in then, as
     // anything coming down a column does), made again with another workspace's as that one is said; none, nothing)
     v.pick(fn() { collections::opt_map(panels_core.v.get(), fn(p) { p.0 }) }, fn(b, workspace) {
       match (workspace, panels_core_as_is()) {
-        (Some(_), Some(core)) => station_peek_node(b, core, address, close, offline_note, folders)
+        (Some(_), Some(core)) => station_peek_node(b, core, address, close, offline_note)
         _ => ()
       }
     }, loc="src/sfapp/settings/station_peek.pion@stillfail")
@@ -391,36 +388,23 @@ fn peek_screen_items(core : Core, address : String, screens_read : Read, termina
 }
 
 ///|
-/// Its files as its card's 文件 offers them (`drive`, its overview's): where it lends any, the folder the chat it was
-/// opened from works in (`folders`), or, its agents working in several, under a heading each of those by who works in it;
-/// all of them; where it lends only some folders, under a heading each of those. Pressed, opened (the card closed first).
-fn peek_file_items(core : Core, address : String, drive : Option[(Bool, Array[(String, String)])], folders : Array[(String, String)], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
-  let files : Array[Option[sf::MenuItem]] = []
-  let folder_item = fn(said : String, path : String) {
-    Some(sf::menu_item_of(said, icon="folder", fn() {
-      close()
-      (core.open_folder)(address, path)
-    }))
-  }
-  if drive is Some((true, _)) && folders.length() > 0 {
-    let works_in = sf::t("web-main.skillMenu.source.session")
-    if folders.length() == 1 {
-      files.push(folder_item(works_in, folders[0].1))
-    } else {
-      files.push(Some(sf::menu_item_of(works_in, heading=true, fn() { })))
-      for f in folders { files.push(folder_item(f.0, f.1)) }
-      files.push(Option::None)
-    }
-  }
-  files.push(Some(sf::menu_item_of(tr("web-pages.drive.viewAll"), icon="folder", fn() {
+/// Its files as its card's 文件 offers them (`drive`, its overview's): all of them; where it lends only some folders,
+/// under a heading each of those. Pressed, opened (the card closed first).
+fn peek_file_items(core : Core, address : String, drive : Option[(Bool, Array[(String, String)])], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
+  let files : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(tr("web-pages.drive.viewAll"), icon="folder", fn() {
     close()
     (core.open_drive)(address)
-  })))
+  }))]
   match drive {
     Some((anywhere, roots)) if !anywhere && roots.length() > 0 => {
       files.push(Option::None)
       files.push(Some(sf::menu_item_of(tr("web-pages.drive.pinnedFolders"), heading=true, fn() { })))
-      for r in roots { files.push(folder_item(r.0, r.1)) }
+      for r in roots {
+        files.push(Some(sf::menu_item_of(r.0, icon="folder", fn() {
+          close()
+          (core.open_folder)(address, r.1)
+        })))
+      }
     }
     _ => ()
   }
@@ -502,7 +486,6 @@ fn station_peek_node(
   address : String,
   close : () -> Unit,
   offline_note : () -> String,
-  folders : () -> Array[(String, String)],
 ) -> Unit {
   let tips = match v.lent(sf::panel_tips_lent) { Some(tl) => tl, None => sf::TipLayer::new(fn() { Some(v) }) }
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
@@ -590,7 +573,7 @@ fn station_peek_node(
     // where to go on: the panel's rows, their grounds out across its sides, their words on its line (in a dialog, at
     // its foot: concentric with its foot corners)
     sf::dialog_foot_rows_node(b, peek_rows(), fn(r) {
-      peek_action_rows_node(r, core, address, s, online, folders, close)
+      peek_action_rows_node(r, core, address, s, online, close)
     }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek.pion@stillfail")
 }

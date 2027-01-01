@@ -1,0 +1,135 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+
+// A chat's 文件 tab and the folders its agents work in (drive_tab.pion's files_left_work and files_to_work, its places
+// in drive_tab_node.pion): where 工作目录 puts it, what it is called there and elsewhere, what its places begin with;
+// and where it is as a new chat becomes its chat (newchat.pion's new_sent).
+
+///|
+fn work_chat() -> sfbase::ChatRef {
+  sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
+}
+
+///|
+/// A chat on Willow, which lends every folder (its home /home), its agents each of a model of its own (M1, M2, …) and at
+/// work in one of `folders`; its workspace's new chat on Willow too, its 文件 open beside it; the stations not read yet
+/// where `unread`.
+fn work_source(folders : Array[String], unread? : Bool) -> sfbase::Source {
+  let drive = settings::obj([("anywhere", codec::Json::True), ("home", settings::str("/home")), ("roots", codec::Json::Array([]))])
+  let willow = settings::obj([("station", settings::str("ws1/st1")), ("name", settings::str("Willow")), ("online", codec::Json::True), ("overview", settings::obj([("drive", drive)]))])
+  let agents : Array[codec::Json] = []
+  for i, folder in folders {
+    let model = settings::str("M\{i + 1}")
+    agents.push(settings::obj([("session", settings::obj([("key", settings::str("s-\{i + 1}")), ("runtime", settings::str("claude")), ("agentText", model), ("model", model), ("modelName", model), ("workspace", settings::str(folder))]))]))
+  }
+  sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "chat" => Some(settings::obj([("key", settings::str("s-c1")), ("title", settings::str("")), ("agents", codec::Json::Array(agents))]))
+      "stations" if unread != Some(true) => Some(codec::Json::Array([willow]))
+      "newChat" => Some(settings::obj([("station", willow), ("stations", codec::Json::Array([willow]))]))
+      "prefs" => Some(settings::obj([("chatTabs", settings::obj([("new:ws1", settings::obj([("tabs", codec::Json::Array([settings::str("files")]))]))]))]))
+      _ => Option::None
+    }
+  }, call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+}
+
+///|
+fn work_at(root : String, path? : String, station? : String) -> Option[sfbase::DriveAt] {
+  Some(sfbase::DriveAt::{ station: station.unwrap_or("ws1/st1"), root: Some(root), path: path.unwrap_or("") })
+}
+
+///|
+test "a chat's 文件 tab is called 工作目录 in the folder its agent works in, as deep as it is gone into, and Station 文件 anywhere else; 工作目录 asked for puts it there, leaves it where it is in it, and brings it back from elsewhere" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  tab_reset()
+  let (r, key) = (work_chat(), tabs_key(work_chat()))
+  let src = work_source(["/home/a/work"])
+  let called = fn(tag : String, said : String) {
+    let label = sf::t(said)
+    if side_tab_names(src, r, Option::None, "files") != (label, sf::t("web-pages.chat.close", args=[("name", label)])) { panic("\{tag}: called \{side_tab_names(src, r, Option::None, "files").0}") }
+  }
+  let (work, files) = ("web-main.skillMenu.source.session", "web-pages.chat.files")
+  let folder = work_at("/home/a/work")
+  // as it starts, nothing chosen in it
+  called("at its start", work)
+  if files_to_work(src, r) || ftab_place_of(key) != Some(folder) { panic("asked for the first time") }
+  // gone into, from its own top or from a folder over it
+  for at in [work_at("/home/a/work", path="shots"), work_at("/home/a", path="work/shots")] {
+    ftab_put(key, at)
+    called("in it", work)
+    if files_to_work(src, r) || ftab_place_of(key) != Some(at) { panic("in it, it moved") }
+  }
+  // over it, beside it under a name that begins as its, the same path on another station, and at the places
+  for at in [work_at("/home"), work_at("/home/a/workshop"), work_at("/home/a/work", station="ws1/st2"), Option::None] {
+    ftab_put(key, at)
+    called("elsewhere", files)
+    if !files_to_work(src, r) || ftab_place_of(key) != Some(folder) { panic("not brought back") }
+    called("back", work)
+  }
+  tab_reset()
+}
+
+///|
+test "a chat whose agents work in several folders: its 文件 tab, 工作目录 asked for, at its places, each of theirs first by whose it is, and left in any of them; one whose agents name none: the station's files, its places the station's alone" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  tab_reset()
+  let (r, key) = (work_chat(), tabs_key(work_chat()))
+  let src = work_source(["/w/1", "/w/2"])
+  let label = fn(src : sfbase::Source) { side_tab_names(src, r, Option::None, "files").0 }
+  let (work, files) = (sf::t("web-main.skillMenu.source.session"), sf::t("web-pages.chat.files"))
+  let places = fn(src : sfbase::Source) {
+    let lines = ftab_place_lines(src, "ws1", sfbase::dv_stations(src, "ws1").0.unwrap_or([]), sfpages::chat_work(src, r))
+    collections::arr_map(lines, fn(l) { if l.head { "[\{l.title}]" } else { "\{l.title} \{l.station}:\{l.root}\{l.path}" } }).join("|")
+  }
+  let home = "[Willow]|\{sf::t("web-pages.drive.home")} ws1/st1:/home"
+  if places(src) != "[\{work}]|M1 ws1/st1:/w/1|M2 ws1/st1:/w/2|" + home { panic("the places: " + places(src)) }
+  if label(src) != work || files_to_work(src, r) || ftab_place_of(key) != Some(Option::None) || label(src) != work { panic("asked for: not at the places") }
+  ftab_put(key, work_at("/w/2"))
+  if label(src) != work || files_to_work(src, r) || ftab_place_of(key) != Some(work_at("/w/2")) { panic("in the second's, it moved") }
+  ftab_put(key, work_at("/home"))
+  if label(src) != files || !files_to_work(src, r) || ftab_place_of(key) != Some(Option::None) { panic("from elsewhere: not at the places") }
+  tab_reset()
+  let src = work_source([""])
+  if places(src) != home { panic("none named: " + places(src)) }
+  if label(src) != files || files_to_work(src, r) || ftab_place_of(key) is Some(_) { panic("none named: not the station's files") }
+  tab_reset()
+}
+
+///|
+test "a chat's 文件 tab is called what it is from before the stations are read: 工作目录 as it starts and in its agent's folder, Station 文件 where it was left elsewhere; its places hold nothing till then" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  tab_reset()
+  let (r, key) = (work_chat(), tabs_key(work_chat()))
+  for at in [Option::None, Some(work_at("/home/a/work", path="shots")), Some(work_at("/home")), Some(Option::None)] {
+    if at is Some(at) { ftab_put(key, at) }
+    let called = fn(unread : Bool) { side_tab_names(work_source(["/home/a/work"], unread=unread), r, Option::None, "files").0 }
+    if called(true) != called(false) { panic("called \{called(true)}, then \{called(false)}") }
+  }
+  let src = work_source(["/w/1", "/w/2"], unread=true)
+  if !ftab_place_lines(src, "ws1", sfbase::dv_stations(src, "ws1").0.unwrap_or([]), sfpages::chat_work(src, r)).is_empty() { panic("places of stations not read") }
+  tab_reset()
+}
+
+///|
+test "a new chat sent with its 文件 open beside it: the chat's tab stays where it was beside the new chat, where it was put there or started, never in what its agent works in by itself" {
+  let w = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
+  let (r, key) = (work_chat(), tabs_key(work_chat()))
+  for case in [("where it started", Option::None, work_at("/home")), ("where it was put", Some(work_at("/home/b")), work_at("/home/b")), ("at the places", Some(Option::None), Option::None)] {
+    let (name, put, stays) = case
+    sfbase::reset()
+    tab_reset()
+    let src = work_source(["/home/a/work"])
+    if put is Some(at) { ftab_put(w.id, at) }
+    new_sent(src, w, r)
+    if ftab_place_of(key) != Some(stays) { panic(name) }
+  }
+  tab_reset()
+  sfbase::reset()
+}

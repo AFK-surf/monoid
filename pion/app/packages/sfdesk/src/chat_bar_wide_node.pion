@@ -774,7 +774,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       sf::hover_ground_node(sp, lit=Some(hot))
       let station_hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
       let hold_station = fn() { if station_hand.v is Some(h) { (h.hold)() } }
-      station_hand.v = Some(sf::hover_card_node(tips, sp, fn(c) { settings::station_peek_card_node(c, group.station, stint, offline_note=offline_note, folders=fn() { sfpages::chat_folders(sfbase::chat_head_raw(src, r), r.station, group.station) }) }, tile=true, padded=false, side=view::Side::Top, press=hold_station, tapped=hold_station, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"))
+      station_hand.v = Some(sf::hover_card_node(tips, sp, fn(c) { settings::station_peek_card_node(c, group.station, stint, offline_note=offline_note) }, tile=true, padded=false, side=view::Side::Top, press=hold_station, tapped=hold_station, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"))
       sfpages::station_via_mark_node(sp, fn() { collections::opt_map(station_now(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station_now(), fn(s) { sfbase::station_display_icon(s.address, s.emoji, s.icon, s.os, s.name, s.os_icon) }).unwrap_or("") }, via, fn() { sf::theme().p.text }, stint)
       sf::words_node(sp, fn() { collections::opt_map(station_now(), fn(s) { s.name }).unwrap_or("") }, fn() { chat_station_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

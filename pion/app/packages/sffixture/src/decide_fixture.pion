@@ -149,7 +149,7 @@ pub fn fix_agent_first(chat : codec::Json) -> codec::Json {
       ("agentText", settings::str("Gemini 4 Neon · low")), ("model", settings::str("gemini-4-neon")), ("modelName", settings::str("Gemini 4 Neon")), ("modelShort", settings::str("Neon")),
       ("effort", settings::str("low")), ("tone", settings::str("amber")), ("statusText", settings::str("进行中")), ("process", settings::str("running")),
       ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("22s"))]))])),
-      ("workspace", settings::str("/Users/lin/.stillfail/sessions/chat/c-1/workspace")),
+      ("workspace", settings::str(fix_work)),
     ] { session.set(f.0, f.1) }
     let window = fn(label : String, mark : String, left : Double) {
       settings::obj([("label", settings::str(label)), ("mark", settings::str(mark)), ("scope", settings::str("gemini")), ("left", codec::Json::Number(left, Option::None)), ("level", settings::str("ok")), ("refills", settings::str("3 小时后刷新"))])

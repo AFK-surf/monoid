@@ -1,5 +1,4 @@
 import "codec"
-import "collections"
 import "core_bus"
 import "settings"
 import "sf"
@@ -8,9 +7,9 @@ import "text"
 import "ui"
 import "view"
 
-// An agent said one way wherever it is shown (a chat's sheet's agent title, its history's details): its name, the folder
-// it works in, and where it stands: the library's dot of its tone, its words and, muted, for how long, counting on each
-// second from when it began (agent_card_node.mbt's agent_wait_of, agent_card_seconds: the agent card's clock, the same).
+// An agent said one way wherever it is shown (a chat's sheet's agent title, its history's details): its name, and where
+// it stands: the library's dot of its tone, its words and, muted, for how long, counting on each second from when it
+// began (agent_card_node.mbt's agent_wait_of, agent_card_seconds: the agent card's clock, the same).
 
 ///|
 /// The model of agent `a`: its name, its id where the core says no name of it, the default one where it was given none.
@@ -33,23 +32,6 @@ pub fn agent_name_said(a : Option[core_bus::TypedChatAgent]) -> String {
   if (x.session.model_name.unwrap_or(""), x.session.model.unwrap_or(""), effort) is ("", "", "") { return x.session.agent_text }
   let nth = x.nth.unwrap_or(0L)
   agent_model_said(a) + (if effort == "" { "" } else { " · " + effort_text(effort) }) + (if nth > 0L { " #" + nth.to_string() } else { "" })
-}
-
-///|
-/// The folders the agents of chat `h` work in on the station at `address`, in their order, each by the names of those that
-/// work in it: none of an agent that says none, nor of a chat that is on another (`station`, where it names none).
-pub fn chat_folders(h : Option[core_bus::TypedChatView], station : String, address : String) -> Array[(String, String)] {
-  guard h is Some(s) && sfbase::chat_head_raw_station(station, h) == address else { return [] }
-  let folders : Array[(String, String)] = []
-  for a in s.agents.items {
-    guard a.session.workspace is Some(path) && path != "" else { continue }
-    let name = agent_name_said(Some(a))
-    match collections::arr_search_by(folders, fn(f) { f.1 == path }) {
-      Some(i) => folders[i] = (folders[i].0 + sf::t("web-main.list.separator") + name, path)
-      Option::None => folders.push((name, path))
-    }
-  }
-  folders
 }
 
 ///|

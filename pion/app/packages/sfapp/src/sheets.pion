@@ -406,28 +406,29 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
           })
           |> ignore
         }, loc="src/sfapp/sheets.pion@stillfail")
-        // the files of the workspace's stations: this chat's station's drive where it lends one, else the files'
-        // page of them all
+        // the folder its agents work in, opened at once; of several, whose, in a menu by their names, a level of this
+        // sheet. None of them there to open: this chat's station's files where it lends any, else the files' page of
+        // the workspace's stations
         k.show(fn() { holds.get().files }, fn(m) {
-          info_more_row_node(m, "folder", fn() { sfbase::tr("web-pages.chat.files") }, fn() { "" }, fn() {
-            let th_st = sfbase::chat_live_station(src, r)
-            let here = signals::untracked(fn() {
-              let sts = sfbase::dv_stations(src, settings::workspace_of(th_st)).0.unwrap_or([])
-              for i in 0..<sts.length() {
-                if sts[i].station == th_st && sts[i].drive {
-                  return true
-                }
-              }
-              false
-            })
-            close()
-            if here {
-              sfbase::open_page(.Drive(sfbase::DriveAt::{ station: th_st, root: Option::None, path: "" }))
-            } else {
-              sfbase::open_page(.Files)
+          let said = fn() { sfpages::chat_files_said(src, r) }
+          let at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          at.v = Some(info_more_row_node(m, "folder", said, fn() { "" }, fn() {
+            let opened = fn(page : sfbase::Page) {
+              close()
+              sfbase::open_page(page)
             }
-          })
-          |> ignore
+            let work = signals::untracked(fn() { sfpages::chat_work(src, r) })
+            if work.length() > 1 {
+              guard at.v is Some(from) else { return }
+              sf::menu(collections::arr_map(work, fn(w) { Some(sf::menu_item_of(w.0, icon="folder", keeps_end=true, fn() { opened(.Drive(w.1)) })) }), from=.Node(from), title=signals::untracked(said))
+            } else if work.length() == 1 {
+              opened(.Drive(work[0].1))
+            } else {
+              let th_st = sfbase::chat_live_station(src, r)
+              let sts = signals::untracked(fn() { sfbase::dv_stations(src, settings::workspace_of(th_st)).0.unwrap_or([]) })
+              opened(if collections::arr_any(sts, fn(s) { s.station == th_st && s.drive }) { .Drive(sfbase::DriveAt::{ station: th_st, root: Option::None, path: "" }) } else { .Files })
+            }
+          }),)
         }, loc="src/sfapp/sheets.pion@stillfail")
         // what its agents and other chats' wrote each other, not in the chat: their own sheet
         k.show(fn() { holds.get().letters > 0 }, fn(m) {

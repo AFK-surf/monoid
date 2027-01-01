@@ -490,7 +490,7 @@ test "desk 2560x1392: opening non-preview file from parked files tab menu produc
   let tree = collections::opt_unwrap(ui::view_tree())
 
   // Open the side panel files tab at docs and open the overlay menu on the non-preview `.zip` row.
-  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::tab_place_set(sfdesk::tabs_key(r), Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   sfdesk::side_change(src, r, "open", Some("files"))
   t.run_for(ui::move_most_ms)
   guard t.find("archive.zip") is Some((fx, fy)) else {
@@ -600,7 +600,7 @@ test "desk 2560x1392: sending file to chat from parked files tab menu produces 0
   let tree = collections::opt_unwrap(ui::view_tree())
 
   // Open the side panel files tab at docs and open the overlay menu on `archive.zip`.
-  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::tab_place_set(sfdesk::tabs_key(r), Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   sfdesk::side_change(src, r, "open", Some("files"))
   t.run_for(ui::move_most_ms)
   guard t.find("archive.zip") is Some((fx, fy)) else {

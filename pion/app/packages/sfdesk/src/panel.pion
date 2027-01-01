@@ -803,7 +803,8 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
     if tab == "jobs" {
       sf::t("web-pages.chat.jobs")
     } else if tab == "files" {
-      sf::t("web-pages.chat.files")
+      // (gone from what the chat's agents work in to another folder: the stations' files)
+      if files_left_work(src, r) { sf::t("web-pages.chat.files") } else { sfpages::chat_files_said(src, r) }
     } else if tab == "things" {
       sf::t("web-main.things.title")
     } else if tab == "subchats" {
@@ -820,11 +821,9 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
     _ =>
     if tab == "jobs" {
       sf::t("web-pages.chat.closeJobs")
-    } else if tab == "files" {
-      sf::t("web-pages.chat.closeFiles")
     } else if tab == "things" {
       sf::t("web-main.things.close")
-    } else if tab == "subchats" {
+    } else if tab == "files" || tab == "subchats" {
       sf::t("web-pages.chat.close", args=[("name", label)])
     } else if tab == "letters" {
       sf::t("web-main.letters.close")

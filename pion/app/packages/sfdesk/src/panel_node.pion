@@ -878,7 +878,7 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
 }
 
 ///|
-/// Where `front` is 文件 (the workspace's stations', "": the chat's station first) or a station's 文件 tab (that
+/// Where `front` is 文件 (the workspace's stations', "": what the chat's agents work in first) or a station's 文件 tab (that
 /// station's alone), which station: the tab made as nodes (drive_tab_node.mbt).
 fn side_files_tab(front : String) -> Option[String] {
   if front == "files" {
@@ -892,9 +892,9 @@ fn side_files_tab(front : String) -> Option[String] {
 
 ///|
 /// 文件 (`station` "") or station `station`'s 文件 in chat `r`'s panel, in node `q` (as large as the panel under its
-/// bar): the tab made as nodes (files_tab_node) in the workspace in view, what it adds going into the chat's draft, a
-/// station's kept where it is by its own scope (station_files_scope); 添加 at its foot as `foot` lays it; what is said
-/// of what the pointer rests on in `tips`.
+/// bar): the tab made as nodes (files_tab_node) in the workspace in view, what it adds going into the chat's draft, 文件
+/// starting in what the chat's agents work in and kept where it is by the chat, a station's by its own scope
+/// (station_files_scope); 添加 at its foot as `foot` lays it; what is said of what the pointer rests on in `tips`.
 fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, station : String, foot : () -> ui::Style, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
@@ -906,7 +906,7 @@ fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
         p.lies_along(.Is(.Middle), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
         sf::empty_state_node(p, "folder", fn() { sf::t("web-pages.deviceAccess.filesTitle") }, note=fn() { sf::t("web-pages.deviceAccess.filesLead") }, loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
       } else if station == "" {
-        files_tab_node(p, src, ws, tabs_key(r), sfbase::chat_live_station(src, r), foot, tips, action_src?=action_src)
+        files_tab_node(p, src, ws, tabs_key(r), sfbase::chat_live_station(src, r), foot, tips, scope_=tabs_key(r), work=fn() { sfpages::chat_work(src, r) }, action_src?=action_src)
       } else {
         files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station), action_src?=action_src)
       }

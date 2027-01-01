@@ -269,8 +269,9 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
           }
           n.show(tiered, fn(t) { sf::row_tag_node(t, plan, loc="src/sfpages/agent_card_node.pion@stillfail") }, loc="src/sfpages/agent_card_node.pion@stillfail")
         }
-        let chips = fn(c : view::View) {
-          sfbase::quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true, localized_marks=true)
+        // (the model they are for heads the card; under the name, on as many lines as they take)
+        let chips = fn(c : view::View, lines : Bool) {
+          sfbase::quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips=tips, tips_within=true, localized_marks=true, model_said=true, lines=lines)
         }
         ways.box(fn(o) {
           sf::style_node(o, fn() { agent_card_account() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -279,7 +280,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
             identity(n, false)
           }, loc="src/sfpages/agent_card_node.pion@stillfail")
           |> ignore
-          chips(o)
+          chips(o, false)
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
         |> ignore
         ways.box(fn(o) {
@@ -289,7 +290,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
             identity(n, true)
           }, loc="src/sfpages/agent_card_node.pion@stillfail")
           |> ignore
-          chips(o)
+          chips(o, true)
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/agent_card_node.pion@stillfail")

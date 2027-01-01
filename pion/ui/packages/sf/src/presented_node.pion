@@ -54,6 +54,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       heading: false,
       further: false,
       quick: false,
+      keeps_end: false,
       select: fn() { choose(x.key) },
       submenu: Option::None,
       submenu_panel: Option::None,

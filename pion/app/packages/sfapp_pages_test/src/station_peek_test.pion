@@ -54,14 +54,9 @@ test "an agent's rows stand in columns in both languages, at a larger text size 
 }
 
 ///|
-/// A chat on a phone (`mode`, what it opens over it put down), its station's half of the key over the message field
-/// pressed: the station's card.
-fn peek_from_chat(calls : Array[sfapptest::Made], mode? : String) -> ui::Tester {
-  let t = sfapptest::decide_core(calls, mode.unwrap_or("chat"), loc="src/sfapp_pages_test/station_peek_test.mbt:35:11-35:43@stillfail")
-  if sf::presenting() {
-    t.key(ui::key_escape)
-    t.run_for(ui::move_most_ms)
-  }
+/// A chat on a phone, its station's half of the key over the message field pressed: the station's card.
+fn peek_from_chat(calls : Array[sfapptest::Made]) -> ui::Tester {
+  let t = sfapptest::decide_core(calls, "chat", loc="src/sfapp_pages_test/station_peek_test.mbt:35:11-35:43@stillfail")
   if sf::presenting() { panic("something over the chat") }
   t.click(.Button, label="Willow")
   t.run_for(ui::move_most_ms)
@@ -120,54 +115,6 @@ test "a chat's station's card: 文件 opens its files" {
     }
     _ => { panic("abort: fail at station_peek_test.mbt:89: not the station's files") }
   }
-}
-
-///|
-test "a chat's station's card, its 文件: first the folder the chat's agents work in, on a phone and beside a wide chat, opened at it; none where the card is opened from no chat" {
-  let folder = "/Users/lin/.stillfail/sessions/chat/c-1/workspace"
-  let said = fn() { sf::t("web-main.skillMenu.source.session") }
-  let calls : Array[sfapptest::Made] = []
-  let t = peek_from_chat(calls, mode="chat-agent-first")
-  t.tap_text("文件")
-  t.run_for(ui::move_most_ms)
-  let (_, own) = collections::opt_unwrap(t.find(said()))
-  let (_, all) = collections::opt_unwrap(t.find("查看所有文件"))
-  if own >= all { panic("the chat's folder first: \{own} \{all}") }
-  t.tap_text(said())
-  if sf::presenting() { panic("the card and its menu gone") }
-  match sfbase::app.nav.top() {
-    .Drive(at) => if at != (sfbase::DriveAt::{ station: "ws1/st1", root: Some(folder), path: "" }) { panic("opened at \{at.station} \{at.root.unwrap_or("no folder")} \{at.path}") }
-    _ => panic("not the station's files")
-  }
-  // beside a wide chat, the pointer resting on the station's half
-  let opened : Array[sfbase::Page] = []
-  let w = sfapptest::decide_core([], "chat-agent-first", wide=true, loc="src/sfapp_pages_test/station_peek_test.pion:folder-wide")
-  w.key(ui::key_escape)
-  w.run_for(ui::move_most_ms)
-  let half = collections::arr_filter(w.locate("Willow"), fn(p) { p.1 > 600.0 && p.0 > 260.0 })[0]
-  w.move_to(half.0, half.1)
-  w.run_for(sfpages::hover_open_ms * 2.0)
-  let (fx, fy) = peek_row(w, "文件")
-  w.tap(fx, fy)
-  w.run_for(motion::presence_in_ms)
-  let was = sfbase::shell.v
-  sfbase::shell.v = sfbase::Shell::{ ..was, open: fn(p) { opened.push(p) } }
-  w.tap_text(said())
-  w.frame()
-  sfbase::shell.v = was
-  match collections::arr_get(opened, 0) {
-    Some(.Drive(at)) if opened.length() == 1 => if at.station != "ws1/st1" || at.root != Some(folder) || at.path != "" { panic("wide: opened at \{at.station} \{at.root.unwrap_or("no folder")} \{at.path}") }
-    _ => panic("wide: not the folder's files: \{opened.length()} pages")
-  }
-  // of no chat: none
-  let t = sfapptest::decide_core([], "chat-agent-first", loc="src/sfapp_pages_test/station_peek_test.pion:folder-none")
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  settings::open_station_peek("ws1/st1", from=.Unanchored)
-  t.run_for(ui::move_most_ms)
-  t.tap_text("文件")
-  t.run_for(ui::move_most_ms)
-  if t.find("查看所有文件") is None || t.find(said()) is Some(_) { panic("a card of no chat's names a folder") }
 }
 
 ///|

@@ -290,8 +290,9 @@ fn info_agents_node(a : view::View, agents : () -> Array[core_bus::TypedChatAgen
 ///|
 /// What is in it (chat_info's last group) in `g`, as `holds` says it now (and whether the system's bars are on): the pull requests linked in it, the latest 3
 /// (the user, 2026-10-29: most chats have one or two, seen at a look), each a row by its link, 全部 N 个 to the rest
-/// beside the chat, pressed, one opens in the browser; what else was said in it besides words, the stations' files
-/// beside it, what its agents and other chats' wrote each other: each row there while it has something to say.
+/// beside the chat, pressed, one opens in the browser; what else was said in it besides words, the folders its agents
+/// work in (else the stations' files) beside it, what its agents and other chats' wrote each other: each row there while
+/// it has something to say.
 fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, holds : () -> (sfpages::ChatHolds, Bool), bg_count : () -> Int, gpus_val : () -> core_bus::TypedChatGpusView, done : () -> Unit) -> Unit {
   let said = fn() { holds().0 }
   g.box(fn(t) {
@@ -326,9 +327,10 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
       })
     }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     t.show(fn() { said().files && !sfbase::view_only_at(r.station) }, fn(row) {
-      info_row_node(row, "folder", fn() { sf::t("web-pages.chat.files") }, fn() { "" }, fn() {
+      info_row_node(row, "folder", fn() { sfpages::chat_files_said(src, r) }, fn() { "" }, fn() {
         done()
-        side_toggle(src, r, "files")
+        // (the tab left in another folder: in what the chat's agents work in, never closed for that)
+        if files_to_work(src, r) { side_tab_open(src, r, "files") } else { side_toggle(src, r, "files") }
       })
     }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     t.show(fn() { said().letters > 0 }, fn(row) {

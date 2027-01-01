@@ -8,7 +8,8 @@ import "sfbase"
 // What a chat's info says of it, worked out once for every screen: 小屏's sheet (sfapp sheets.mbt chat_info_node) and
 // 中屏's and 大屏's panel (sfdesk chat_info_node.mbt) each lay it out their way over the same reading of the chat's
 // head: where it came from (Comma, Feishu, Slack), who started it, and what is in it (its pull requests, what else was
-// said, the stations' files, the letters its agents and other chats' wrote); and its rename, the core's `chat.rename`.
+// said, the folders its agents work in or else the stations' files, the letters its agents and other chats' wrote); and
+// its rename, the core's `chat.rename`.
 
 ///|
 /// Where a chat came from, as its info names it (its thread's surface, its place, a Feishu link).
@@ -77,6 +78,35 @@ pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[
   let letters = if thread is Some(_) { match chat { Some(s) => s.letters.unwrap_or(0L).to_int(); _ => 0 } } else { 0 }
   let files = collections::arr_iter(sfbase::dv_stations(src, settings::workspace_of(r.station)).0.unwrap_or([])).any(fn(s) { s.drive })
   ChatHolds::{ thread: thread, pulls: pulls, said: said, files: files, letters: letters }
+}
+
+///|
+/// The folders the agents of chat `r` work in, in their order, each by the names of those that work in it, as they open:
+/// none of an agent that says none, and none at all where the chat's station does not lend every folder of it. (Taken to
+/// lend them while the stations are not read yet, as most do: what is named by these as a chat opens is called what it is
+/// from its first frame.)
+pub fn chat_work(src : sfbase::Source, r : sfbase::ChatRef) -> Array[(String, sfbase::DriveAt)] {
+  guard sfbase::chat_head_raw(src, r) is Some(chat) else { return [] }
+  let station = sfbase::chat_head_raw_station(r.station, Some(chat))
+  let stations = sfbase::dv_stations(src, settings::workspace_of(station)).0
+  guard collections::opt_map_or(stations, true, fn(all) { collections::arr_any(all, fn(s) { s.station == station && s.drive && s.anywhere }) }) else { return [] }
+  let folders : Array[(String, sfbase::DriveAt)] = []
+  for a in chat.agents.items {
+    guard a.session.workspace is Some(path) && path != "" else { continue }
+    let name = agent_name_said(Some(a))
+    match collections::arr_search_by(folders, fn(f) { f.1.root == Some(path) }) {
+      Some(i) => folders[i] = (folders[i].0 + sf::t("web-main.list.separator") + name, folders[i].1)
+      Option::None => folders.push((name, sfbase::DriveAt::{ station: station, root: Some(path), path: "" }))
+    }
+  }
+  folders
+}
+
+///|
+/// Chat `r`'s way to files as its info and its panel name it, by where it goes: 工作目录, what its agents work in
+/// (chat_work); with none of that to open, Station 文件, its station's.
+pub fn chat_files_said(src : sfbase::Source, r : sfbase::ChatRef) -> String {
+  sf::t(if chat_work(src, r).is_empty() { "web-pages.chat.files" } else { "web-main.skillMenu.source.session" })
 }
 
 ///|

@@ -230,6 +230,8 @@ pub fn panel_edge() -> Int64 {
 /// What a menu holds (parts.tsx MenuItem): its words, its icon, in red (`danger`: what cannot be undone), not to be
 /// chosen now (`disabled`), one of a choice (`chosen`: whether it is the one chosen; a menu with one is a menu of
 /// choices, each checked or not in a column before its words: parts.tsx ChooserItem); what choosing it does.
+/// `keeps_end`: a name that may part from the next one's at its end alone (two agents of one model), cut in its middle
+/// where the menu has not the room for it.
 pub struct MenuItem {
   pub label : String
   pub icon : String
@@ -243,6 +245,7 @@ pub struct MenuItem {
   pub heading : Bool
   pub further : Bool
   pub quick : Bool
+  pub keeps_end : Bool
   pub select : () -> Unit
   pub submenu : Option[() -> Array[Option[MenuItem]]]
   pub submenu_panel : Option[(Double, (view::View, () -> Unit) -> Unit)]
@@ -255,7 +258,7 @@ fn menu_disabled(item : MenuItem) -> Bool {
 }
 
 ///|
-pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, stays_open~ : Bool = false, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
+pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, stays_open~ : Bool = false, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, keeps_end~ : Bool = false, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
   let icon = match icon { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let disabled = match disabled { Some(v) => v, None => false }
@@ -269,7 +272,7 @@ pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? :
   }
 
   MenuItem::{
-    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, disabled_by, stays_open, heading: heading, further: further, quick: quick, select: select,
+    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, disabled_by, stays_open, heading: heading, further: further, quick: quick, keeps_end, select: select,
     chosen: if checked is Some(_) { checked } else { chosen },
     checkbox: checked is Some(_),
     submenu: submenu,

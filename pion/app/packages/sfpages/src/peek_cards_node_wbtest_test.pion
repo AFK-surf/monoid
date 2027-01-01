@@ -294,53 +294,6 @@ test "a station's card as nodes, its 屏幕 rested on: its menu beside it, with 
 }
 
 ///|
-test "a station's card as nodes, its 文件 rested on: the folder the chat it is opened from works in over all of its files, pressed, opened at it; each of its agents' by their names under one heading where they work in several; none where no folder is given, nor where the station lends only some of its own" {
-  // (its overview the fixture's, all of its files lent or some folders of them alone)
-  let lends = fn(anywhere : Bool) {
-    let said = sffixture::fixture_station_overview()
-    guard said is codec::Json::Object(o) && settings::field(Some(said), "drive") is Some(codec::Json::Object(d)) else { panic("the fixture's files") }
-    let (overview, drive) = (o.copy(), d.copy())
-    drive.set("anywhere", if anywhere { codec::Json::True } else { codec::Json::False })
-    overview.set("drive", codec::Json::Object(drive))
-    fn(topic : String, v : Option[codec::Json]) -> Option[codec::Json] {
-      if topic == "station" { peek_said_as(v, [("overview", codec::Json::Object(overview))]) } else { v }
-    }
-  }
-  let opened : Array[sfbase::Page] = []
-  let was = sfbase::shell.v
-  sfbase::shell.v = sfbase::Shell::{ ..was, open: fn(p) { opened.push(p) } }
-  let one = ("Opus 5.6 · High", "/work/list")
-  let other = ("GPT-6.3 Astra · Low", "/work/review")
-  for case in [("a chat's", true, [one], true), ("two agents'", true, [one, other], true), ("no chat's", true, [], false), ("only some folders lent", false, [one, other], false)] {
-    let (name, anywhere, folders, shown) = case
-    let works_in = sf::t("web-main.skillMenu.source.session")
-    // (pressed by its own words where there is one alone, else by whose it is)
-    for i in 0..<(if shown { folders.length() } else { 1 }) {
-      let t = peek_new(lends(anywhere), fn(b) { settings::station_peek_card_node(b, peek_at, fn() { 0 }, folders=fn() { folders }) }, menu="android-misc.drive.title")
-      guard t.find(sf::t("web-pages.drive.viewAll")) is Some((_, all)) else { panic("\{name}: no menu of its files") }
-      if !shown {
-        for said in [works_in, one.0, other.0] { if t.find(said) is Some(_) { panic("\{name}: \{said} there") } }
-        continue
-      }
-      let mut over = 0.0
-      let listed = if folders.length() == 1 { [works_in] } else { collections::arr_concat([works_in], collections::arr_map(folders, fn(f) { f.0 })) }
-      for said in listed {
-        guard t.find(said) is Some((_, y)) && y > over && y < all else { panic("\{name}: \{said} not in its place over all of its files") }
-        over = y
-      }
-      opened.clear()
-      t.tap_text(listed[listed.length() - folders.length() + i])
-      t.frame()
-      match collections::arr_get(opened, 0) {
-        Some(.Drive(at)) if opened.length() == 1 => if at.station != peek_at || at.root != Some(folders[i].1) || at.path != "" { panic("\{name}: opened at \{at.station} \{at.root.unwrap_or("no folder")}") }
-        _ => panic("\{name}: pressed, \{opened.length()} pages opened")
-      }
-    }
-  }
-  sfbase::shell.v = was
-}
-
-///|
 test "station_peek_card_node prefers P2P RTT over Hub, omits hostnames, shows egress, used % meters, live rates, divider and action icons" {
   let hub_and_p2p = fn(topic : String, v : Option[codec::Json]) -> Option[codec::Json] {
     if topic == "stationNet" {
