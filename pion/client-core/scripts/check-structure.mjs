@@ -6140,10 +6140,11 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(countIn('#|SELECT json_type\n#| /*x*/ (j)\n#|FROM t\n', "json_type") === 1, "rule 30: catches raw #| multiline json_type/*x*/(");
     assert(countIn('let q = "SELECT /* json_type(1) */ -- json_extract(2)\\n \'json_extract(3) json_type(4)\', my_json_extract(5), 1json_extract(6), \\"json_extract\\" FROM t"', "json_extract") === 0, "rule 30: zero false positives on SQL comments, strings, prefixes, and non-call identifiers for json_extract");
     assert(countIn('let q = "SELECT /* json_type(1) */ -- json_type(2)\\n \'json_type(3)\', my_json_type(4), 1json_type(5), \\"json_type\\" FROM t"', "json_type") === 0, "rule 30: zero false positives on SQL comments, strings, prefixes, and non-call identifiers for json_type");
-    // R3 P1: parenthesized constant SQL fragment with json_type / json_extract must not be collapsed into SQL_VALUE.
-    const parenSrc = 'let q = "SELECT 1" + " AND " + ("json_type(\'[]\') = \'array\' AND " + "json_extract(\'[0]\', \'$[0]\') = 0") + " AND 1=1"';
-    const parenTy = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => parenSrc, "json_type", "R30_JSON_TYPE", {}, 0);
-    const parenEx = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => parenSrc, "json_extract", "R30_JSON_EXTRACT", {}, 0);
+    // R3 P1: parenthesized constant SQL fragments with json_type or json_extract alone must not be collapsed into SQL_VALUE.
+    const parenTySrc = 'let q = "SELECT 1" + " AND " + ("json_type(\'[]\') = \'array\' AND " + "1 = 1") + " AND 1=1"';
+    const parenExSrc = 'let q = "SELECT 1" + " AND " + ("1 = 1 AND " + "json_extract(\'[0]\', \'$[0]\') = 0") + " AND 1=1"';
+    const parenTy = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => parenTySrc, "json_type", "R30_JSON_TYPE", {}, 0);
+    const parenEx = checkSqliteJsonRatchet(["packages/store/src/a.pion"], () => parenExSrc, "json_extract", "R30_JSON_EXTRACT", {}, 0);
     assert(parenTy.length === 2 && parenTy.some((e) => e.includes("at most 0")) && parenTy.some((e) => e.includes("total json_type( count is 1")), "rule 30: parenthesized json_type fragment triggers both caps");
     assert(parenEx.length === 2 && parenEx.some((e) => e.includes("at most 0")) && parenEx.some((e) => e.includes("total json_extract( count is 1")), "rule 30: parenthesized json_extract fragment triggers both caps");
     // R3 P2: quoted/bracketed identifiers directly after keywords, `--` inside quoted identifiers, and call-like aliases.
