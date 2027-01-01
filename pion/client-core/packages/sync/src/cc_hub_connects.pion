@@ -413,6 +413,8 @@ fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> 
         revision: match present::cj_num(row, "revision") { Some(n) => Some(n.to_int64()); None => None },
         auto_station: present::cj_bool(row, "autoStation"),
         allowlist: if present::cj_get(row, "allowlist") is Some(base_codec::Json::Arr(_)) { Some(core_bus::Rows::of(json_strs(row, "allowlist"))) } else { None },
+        transport: j_opt_str(row, "transport"),
+        can_export_to_station: present::cj_bool(row, "canExportToStation"),
       })
     }
   }

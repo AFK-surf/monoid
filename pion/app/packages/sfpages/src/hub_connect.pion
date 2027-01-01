@@ -116,13 +116,17 @@ fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[co
       })
     }, danger=true, facts=[(sf::t("web-pages.connect.hub.name"), cd_cv_str(cv, fn(c) { c.name }))])
   }
-  [
+  let items : Array[Option[sf::MenuItem]] = [
     Some(sf::menu_item_of(sf::t("web-pages.connect.hub.verify"), icon="shield-check", disabled=busy, fn() { act("connect.hubVerify", sf::t("web-pages.connect.hub.verified")) })),
     Some(sf::menu_item_of(sf::t("web-pages.connect.reconnect"), icon="refresh", disabled=busy, fn() { act("connect.hubReconnect", sf::t("web-pages.connect.reconnected")) })),
     Some(sf::menu_item_of(sf::t("web-pages.connect.hub.rename"), icon="edit", fn() { hub_rename_dialog(core, here, item) })),
-    Some(sf::menu_item_of(sf::t(if cd_cv_str(cv, fn(c) { c.kind }) == "feishu" { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
+  ]
+  if !cd_view_flag(item, fn(v) { v.transport == Some("events_api") }) {
+    items.push(Some(sf::menu_item_of(sf::t(if cd_cv_str(cv, fn(c) { c.kind }) == "feishu" { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
       hub_credentials_dialog(core, here, item)
-    })),
+    })))
+  }
+  items.extend([
     None,
     Some(if cd_cv_flag(cv, fn(c) { c.enabled }) {
       sf::menu_item_of(sf::t("web-pages.profiles.disable"), icon="power", disabled=busy, fn() {
@@ -135,7 +139,8 @@ fn hub_menu_items(core : settings::Core, here : settings::Here, item : Option[co
     }),
     None,
     Some(sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, disabled=busy, delete)),
-  ]
+  ])
+  items
 }
 
 /// A station's connect moved into Monoid Hub, asked first (its 托管位置's): done, its page the Hub's.
@@ -410,8 +415,11 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
           sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { }, note=fn() { hub_routing_label(core, here(), item()) }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
         }
       }, loc="src/sfpages/hub_connect.pion@stillfail")
-      // where it is run: Monoid Hub; an administrator's, moved back to a station from it
-      g.pick(admin, fn(p, editable) {
+      // where it is run: Monoid Hub; an administrator's, moved back to a station from it when exportable
+      let can_move_out = fn() {
+        admin() && !cd_view_flag(item(), fn(v) { v.can_export_to_station == Some(false) || v.transport == Some("events_api") })
+      }
+      g.pick(can_move_out, fn(p, editable) {
         sf::link_row_node(p, fn() { sf::t("web-pages.connect.hub.hosting") }, fn() {
           if editable { hub_move_out_dialog(core, here(), cd_cv_str(cv(), fn(c) { c.id }), hub_revision_json(item()), on_back) }
         }, value=fn() { sf::t("web-pages.admin.hub") }, note=fn() { sf::t("web-pages.connect.hub.hostingHub") }, goes=editable, chevron=editable, busy=fn() { settings::is_doing(core, ["connect.hubMoveOut"], hub_on(here(), item())) }, loc="src/sfpages/hub_connect.pion@stillfail")

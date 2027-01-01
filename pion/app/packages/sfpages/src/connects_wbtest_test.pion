@@ -516,6 +516,58 @@ test "Hub connector pages show hosting and handoff actions only when available" 
   }
 }
 
+test "Hub connector detail hides move-out for non-exportable/events_api and hides replace-token for events_api" {
+  let cases = [
+    ("events_api", Some("events_api"), Some(false), false, false),
+    ("events_api_only", Some("events_api"), None, false, false),
+    ("non_exportable_socket", Some("socket"), Some(false), false, true),
+    ("socket_exportable", Some("socket"), Some(true), true, true),
+    ("legacy_omitted", None, None, true, true),
+  ]
+  for item in cases {
+    let (label, transport, can_export, expect_move_out, expect_replace_token) = item
+    let t = setting_tester(.Connect("hub", "k1"), 1280.0, platform=0, mode="settings-connect-hub-hosted", over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        if name == "connect" {
+          match v.value {
+            Some(codec::Json::Object(o)) => {
+              let m = o.copy()
+              match transport {
+                Some(tr) => m.set("transport", settings::str(tr))
+                None => m.remove("transport")
+              }
+              match can_export {
+                Some(flag) => m.set("canExportToStation", if flag { codec::Json::True } else { codec::Json::False })
+                None => m.remove("canExportToStation")
+              }
+              return sfbase::Topic::{ ..v, value: Some(codec::Json::Object(m)) }
+            }
+            _ => ()
+          }
+        }
+        v
+      } }
+    })
+    t.tap_text(sf::t("web-pages.connect.hub.hosting"))
+    t.run_for(ui::move_most_ms)
+    let move_open = sf::presenting() && t.find(sf::t("web-pages.connect.hub.moveOut")).is_some()
+    if move_open != expect_move_out {
+      panic(label + ": expected moveOut=" + expect_move_out.to_string() + ", got " + move_open.to_string())
+    }
+    if sf::presenting() {
+      t.tap_text(sf::t("common.cancel"))
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label=sf::t("common.more"))
+    t.run_for(ui::move_most_ms)
+    let has_replace = t.find(sf::t("web-pages.connect.replaceToken")).is_some()
+    if has_replace != expect_replace_token {
+      panic(label + ": expected replaceToken=" + expect_replace_token.to_string() + ", got " + has_replace.to_string() + " | " + cw_words(t))
+    }
+  }
+}
+
 test "Hub routing and handoff labels fit at 320 points in English at 1.3 scale" {
   let t = setting_tester(.Connect("hub", "k1"), 320.0, platform=2, mode="settings-connect-hub-hosted")
   sf::set_language(Some("en"))

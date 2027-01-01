@@ -127,7 +127,7 @@ test "a connect's page and the list with every field said are sent whole" {
   let run = core_bus::TypedConnectAutoRun::{ decision_model: "m", decision_name: "M", tiers: Some(core_bus::TypedConnectTiers::{ high: Some("h"), medium: Some("m"), low: Some("l") }) }
   let page = core_bus::TypedConnectView::{
     station: "ws/st1", station_name: "Maple", connect: cst_full(), hub_hosted: Some(true), revision: Some(3L), allowlist: Some(core_bus::Rows::of(["st1"])),
-    auto_station: Some(true), hub_can_manage: Some(true), hub_can_resume: Some(true), offline: Some(true), origin: Some("st2"), directory_id: Some("d"),
+    auto_station: Some(true), hub_can_manage: Some(true), hub_can_resume: Some(true), transport: Some("events_api"), can_export_to_station: Some(false), offline: Some(true), origin: Some("st2"), directory_id: Some("d"),
     can_takeover: Some(true), targets: Some(core_bus::Rows::of([core_bus::TypedConnectTarget::{ station: "ws/st1", station_name: "Maple" }])), runtime_changes: true,
     telegram_pairing: Some(core_bus::TypedTelegramPairing::{ connect: "c1", code: "AAAA1111", link: "l", expires_at: 1796997600000L }),
     telegram_pairing_qr: Some(core_bus::TypedQrCode::{ size: 1, rows: core_bus::Rows::of(["1"]) }),

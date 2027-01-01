@@ -3159,6 +3159,7 @@ let words_keys : String =
 "web-pages.connect.hub.hostingHub\u{1e}" +
 "web-pages.connect.hub.hostingStation\u{1e}" +
 "web-pages.connect.hub.installLead\u{1e}" +
+"web-pages.connect.hub.installLeadEventsApi\u{1e}" +
 "web-pages.connect.hub.installTitle\u{1e}" +
 "web-pages.connect.hub.madeOauth\u{1e}" +
 "web-pages.connect.hub.manualLead\u{1e}" +
@@ -9076,6 +9077,7 @@ let zh_packed : String =
 "由 Monoid Hub 维持连接，不依赖单台 Station 在线\u{1e}" +
 "由这台 Station 维持连接，离线时无法接收消息\u{1e}" +
 "把应用安装到工作区，再填入 Socket Mode 的 App-Level Token。\u{1e}" +
+"把应用安装到工作区，安装完成后即可添加连接。\u{1e}" +
 "安装并连接\u{1e}" +
 "app 已创建。将其安装到工作区：在 Slack 中点击「允许」，bot token 会自动发送给 Monoid Hub。\u{1e}" +
 "用预设清单在 Slack 创建应用，安装后填入两个 token，校验通过即可添加。\u{1e}" +
@@ -14993,6 +14995,7 @@ let zh_tw_packed : String =
 "由 Monoid Hub 維持連線，不依賴單一 Station 在線\u{1e}" +
 "由此 Station 維持連線，離線時無法接收訊息\u{1e}" +
 "把應用安裝到工作區，再填入 Socket Mode 的 App-Level Token。\u{1e}" +
+"把應用安裝到工作區，安裝完成後即可新增連線。\u{1e}" +
 "安裝並連線\u{1e}" +
 "app 已建立。將其安裝到工作區：在 Slack 中點擊「允許」，bot token 會自動傳送給 Monoid Hub。\u{1e}" +
 "用預設清單在 Slack 建立應用，安裝後填入兩個 token，驗證通過即可新增。\u{1e}" +
@@ -20910,6 +20913,7 @@ let en_packed : String =
 "Connection stays on Monoid Hub without depending on a single Station.\u{1e}" +
 "Connection stays on this Station; messages stop while it is offline.\u{1e}" +
 "Install the app in the workspace, then paste its Socket Mode App-Level Token.\u{1e}" +
+"Install the app in the workspace, then add the connection.\u{1e}" +
 "Install and connect\u{1e}" +
 "The app is created. Install it in the workspace: click Allow in Slack and the bot token goes to Monoid Hub automatically.\u{1e}" +
 "Create the app in Slack from the preset manifest, install it, then paste both tokens and verify them.\u{1e}" +
@@ -26827,6 +26831,7 @@ let ja_packed : String =
 "Monoid Hub で接続を維持するため、特定の Station がオンラインである必要はありません。\u{1e}" +
 "この Station で接続を維持します。オフライン中はメッセージを受信できません。\u{1e}" +
 "アプリをワークスペースにインストールし、Socket Mode の App-Level Token を入力します。\u{1e}" +
+"アプリをワークスペースにインストールし、完了後に接続を追加します。\u{1e}" +
 "インストールして接続\u{1e}" +
 "アプリを作成しました。ワークスペースにインストールしてください。Slack で「許可する」を押すと、bot token が自動で Monoid Hub に送られます。\u{1e}" +
 "プリセットのマニフェストで Slack にアプリを作成し、インストール後に 2 つの token を入力して検証します。\u{1e}" +
@@ -32744,6 +32749,7 @@ let ko_packed : String =
 "Monoid Hub에서 연결을 유지하므로 특정 Station이 온라인일 필요가 없습니다.\u{1e}" +
 "이 Station에서 연결을 유지하며, 오프라인일 때는 메시지를 받을 수 없습니다.\u{1e}" +
 "앱을 워크스페이스에 설치한 다음 Socket Mode의 App-Level Token을 붙여 넣으세요.\u{1e}" +
+"앱을 워크스페이스에 설치한 다음 연결을 추가하세요.\u{1e}" +
 "설치하고 연결\u{1e}" +
 "앱이 만들어졌습니다. 워크스페이스에 설치하세요. Slack에서 허용을 누르면 bot token이 Monoid Hub로 자동 전송됩니다.\u{1e}" +
 "미리 준비된 매니페스트로 Slack에 앱을 만들고 설치한 뒤, 두 token을 붙여 넣고 확인하세요.\u{1e}" +
