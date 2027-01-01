@@ -574,7 +574,7 @@ test "bar: Comma/Solid back-to-home notch return skips idle bindings" {
     platform=2,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/bar_spring_wbtest_test.pion:567@stillfail",
+    loc="src/sfapp/bar_spring_wbtest_test.pion:569@stillfail",
   )
   let period = 1000.0 / 120.0
   t.set_frame_period(period)
@@ -666,6 +666,17 @@ test "bar: bar_k_sat_until bounds notch saturation cleanly and stays conservativ
     if !(bar.k_at(si) >= 0.90) { panic("k dipped below 0.90 after end_icon at \{si}") }
     si = si + 12.0
   }
+  for track_i in 48..<63 {
+    let track = track_i.to_double()
+    let k_break = (track + bar_bond_break_gap) / (track + act_gap)
+    let kb_end = bar_k_sat_until(0.001, k_break)
+    if !(kb_end > end_icon && kb_end < end_full) {
+      panic("expected k_break bound between end_icon and end_full for track=\{track_i}: kb_end=\{kb_end} icon=\{end_icon} full=\{end_full}")
+    }
+    if !(bar.k_at(kb_end - 0.1) < k_break && bar.k_at(kb_end) >= k_break) {
+      panic("k_break bound not tight for track=\{track_i}: before=\{bar.k_at(kb_end - 0.1)} at=\{bar.k_at(kb_end)} k_break=\{k_break}")
+    }
+  }
   // Verify closing-stroke saturation bounds (0.55, 0.05, 0.001) are tight and never stop early.
   t.run_for(ui::move_most_ms * 2.0 + 400.0)
   let tree = collections::opt_unwrap(ui::view_tree())
@@ -691,7 +702,6 @@ test "bar: bar_k_sat_until bounds notch saturation cleanly and stays conservativ
   t.run_for_exact(145.0)
   let rev_t = t.time()
   tree.event(rev_t, fn() { sfbase::go_place("chats") |> ignore })
-  t.draw()
   let rev_end = bar.k.end()
   let rev_alpha_end = bar_k_sat_until(bar_disc_k_start, bar_disc_k_start + 0.15)
   let rev_dx_end = bar_k_sat_until(0.0, bar_disc_k_full)
@@ -699,10 +709,9 @@ test "bar: bar_k_sat_until bounds notch saturation cleanly and stays conservativ
   if !(rev_alpha_end == rev_end && rev_dx_end == rev_end && rev_icon_end == rev_end) {
     panic("mid-flight reversal must return bar.k.end() conservatively: end=\{rev_end} got=(\{rev_alpha_end}, \{rev_dx_end}, \{rev_icon_end})")
   }
-  // `t.draw()` advances the tester clock by one step; target exact `rev_t + 13.0` (`k ~= 0.199665`).
-  let rem = rev_t + 13.0 - t.time()
-  if rem > 0.0 {
-    t.run_for_exact(rem)
+  t.run_for_exact(13.0)
+  if !((t.time() - bar.k.set_at - 13.0).abs() < 0.01) {
+    panic("expected exact +13ms after reversal: rev_t=\{rev_t} set_at=\{bar.k.set_at} now=\{t.time()} dt=\{t.time() - bar.k.set_at}")
   }
   let dip_k = bar.k_at(t.time())
   let want_alpha = bar_disc_look_at(t.time()).0
@@ -823,6 +832,28 @@ test "bar: collapsed bar opening and closing menu restores non-active slot scale
   }
   if !((tree.drawn_scale(slot_id) - 0.88).abs() < 0.01) {
     panic("expected live tree.drawn_scale(slot_id) back at ~0.88 after menu close, got \{tree.drawn_scale(slot_id)}")
+  }
+  ui::run_let_go()
+}
+
+///|
+test "bar: collapsed bar opening menu registers collapse end in clock_brought" {
+  new_run()
+  let t = tester("home")
+  t.set_frame_period(1000.0 / 120.0)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  tree.event(t.time(), fn() { bar_set_collapsed(true, t.time()) })
+  t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  tree.event(t.time(), fn() { bar.open_menu(false, 0.0, t.time()) })
+  let c_end = bar.collapse.ends_at()
+  let dt = c_end - t.time()
+  if !(dt > 0.0) {
+    panic("expected finite future collapse.ends_at() after open_menu on collapsed bar: c_end=\{c_end} now=\{t.time()}")
+  }
+  t.run_for_exact(dt)
+  let cb = tree.clock_brought()
+  if !((cb - c_end).abs() < 0.01) {
+    panic("expected tree.clock_brought() to hit collapse.ends_at(): got=\{cb} want=\{c_end}")
   }
   ui::run_let_go()
 }

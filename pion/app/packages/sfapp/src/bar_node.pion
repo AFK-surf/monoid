@@ -866,7 +866,7 @@ fn bar_disc_look(d : view::View) -> Unit {
   .alpha(.By(fn() { bar_disc_look_at(bar_moment(d, .Notch, bar_k_sat_until(bar_disc_k_start, bar_disc_k_start + 0.15))).0 }), loc="src/sfapp/bar_node.pion@stillfail")
   .scale(.By(fn() { bar_disc_look_at(bar_moment(d, .Notch, bar_notch_recoil_until())).1 }), loc="src/sfapp/bar_node.pion@stillfail")
   |> ignore
-  bar_moved(d, .Notch, bar_k_until, fn(t) { (bar_disc_dx_at(t), 0.0) })
+  bar_moved(d, .Notch, fn() { bar_part_said(BarPart::Collapse); bar_k_until() }, fn(t) { (bar_disc_dx_at(t), 0.0) })
 }
 
 ///|
