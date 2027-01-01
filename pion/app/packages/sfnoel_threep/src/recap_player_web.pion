@@ -49,182 +49,209 @@ struct WebRecap {
   mut drawn_req : Option[(Double, sfnoel::Recap3dFrame)]
 }
 
-fn web_req_matches(drawn : Option[(Double, sfnoel::Recap3dFrame)], t : Double, f : sfnoel::Recap3dFrame) -> Bool {
-  match drawn {
-    Some((dt, df)) =>
-    dt == t &&
-    df.cover == f.cover &&
-    df.embedded == f.embedded &&
-    df.year_view == f.year_view &&
-    df.opacity == f.opacity &&
-    df.wind == f.wind &&
-    df.reduced == f.reduced &&
-    df.has_entry == f.has_entry &&
-    df.entry_idle == f.entry_idle &&
-    df.entry_start == f.entry_start
-    None => false
-  }
+struct WebRecapStore {
+  scenes : Map[Int, WebRecap]
+  custom_make : Option[(Bool) -> Option[WebRecapScene]]
+  mut made : Int
+  mut out_handle : Int
 }
 
-///| Takes the scene to this size; `true` where there is nothing to wait for.
-fn WebRecap::fit(self : WebRecap, w : Int, h : Int, dpr : Double) -> Result[Bool, String] {
-  let mut why = "the size was refused"
-  let sent = self.size.ask(w, h, dpr, fn() {
-    match (self.scene.send)(w, h, dpr) {
-      Ok(_) => true
-      Err(e) => {
-        why = e
-        false
-      }
-    }
-  })
-  if sent { (self.scene.compiled)() } else { Err(why) }
+enum WebRecapCmd {
+  Create(Bool)
+  Step(Int, Int, Int, Double, Double, sfnoel::Recap3dFrame)
+  Dispose(Int)
 }
 
-fn WebRecap::step(
-  self : WebRecap,
-  w : Int,
-  h : Int,
-  dpr : Double,
-  t : Double,
-  f : sfnoel::Recap3dFrame,
-) -> Result[sfnoel::Recap3dStep, String] {
-  let s = self.scene
-  match self.stage {
-    .Making => {
-      match (s.make)() {
-        Ok(whole) =>
-        if whole {
-          self.stage = WebRecapStage::Compiling
+///| Single cold entry for the Web 3D recap player so startup registration does not pull ThreeP/GPU into hot.wasm.
+fn web_recap_cold(store : WebRecapStore, cmd : WebRecapCmd) -> sfnoel::Recap3dStep {
+  match cmd {
+    .Create(dark) => {
+      store.out_handle = 0
+      let scene = match store.custom_make {
+        Some(make) =>
+        match make(dark) {
+          Some(sc) => sc
+          None => return .Unavailable
         }
-        // (as a scene the other players cannot make: no 3D here)
-        Err(_) => self.stage = WebRecapStage::Broken
-      }
-      Ok(.Pending)
-    }
-    .Compiling => {
-      if self.fit(w, h, dpr)? {
-        (s.draw)(t, f)?
-        self.drawn_req = Some((t, f))
-        self.stage = WebRecapStage::Drawing
-        return self.look()
-      }
-      Ok(.Pending)
-    }
-    .Drawing => {
-      if !self.size.holds(w, h, dpr) {
-        // (another size meanwhile: what was drawn is gone with its buffer)
-        self.drawn_req = None
-        self.stage = WebRecapStage::Compiling
-        return Ok(.Pending)
-      }
-      if !web_req_matches(self.drawn_req, t, f) {
-        // (different frame requested while waiting for GPU: drop stale buffer and redraw now)
-        (s.draw)(t, f)?
-        self.drawn_req = Some((t, f))
-        return self.look()
-      }
-      self.look()
-    }
-    .Playing => {
-      if !self.fit(w, h, dpr)? {
-        return Ok(.Pending)
-      }
-      (s.draw)(t, f)?
-      (s.read)()
-    }
-    .Broken => Ok(.Unavailable)
-  }
-}
-
-///| Reads the first frame back once the GPU is through with it.
-fn WebRecap::look(self : WebRecap) -> Result[sfnoel::Recap3dStep, String] {
-  if !(self.scene.drawn)()? {
-    return Ok(.Pending)
-  }
-  self.drawn_req = None
-  self.stage = WebRecapStage::Playing
-  (self.scene.read)()
-}
-
-///| The recap's own scene on a renderer of its own; `None` on a page with no WebGL2.
-fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
-  let renderer = match threep_gpu::new_renderer(16, 16) {
-    Ok(r) => r
-    Err(_) => return None
-  }
-  let build = RecapBuild::new(renderer, dark)
-  let whole : Array[RecapScene] = []
-  let the = fn() -> Result[RecapScene, String] { if whole.length() > 0 { Ok(whole[0]) } else { Err("the scene is not made") } }
-  Some(WebRecapScene::{
-    make: fn() {
-      let begun = hostapi::now()
-      while whole.length() == 0 {
-        match build.step()? {
-          Some(s) => whole.push(s)
-          None => ()
-        }
-        if hostapi::now() - begun >= making_ms {
-          break
+        None => {
+          let renderer = match threep_gpu::new_renderer(16, 16) {
+            Ok(r) => r
+            Err(_) => return .Unavailable
+          }
+          let build = RecapBuild::new(renderer, dark)
+          let whole : Array[RecapScene] = []
+          let the = fn() -> Result[RecapScene, String] { if whole.length() > 0 { Ok(whole[0]) } else { Err("the scene is not made") } }
+          WebRecapScene::{
+            make: fn() {
+              let begun = hostapi::now()
+              while whole.length() == 0 {
+                match build.step()? {
+                  Some(s) => whole.push(s)
+                  None => ()
+                }
+                if hostapi::now() - begun >= making_ms {
+                  break
+                }
+              }
+              Ok(whole.length() > 0)
+            },
+            send: fn(w, h, dpr) {
+              let s = the()?
+              s.resize(w, h, dpr~)?
+              s.prepare(wait=false)
+            },
+            compiled: fn() { renderer.compile_ready() },
+            draw: fn(t, f) { the()?.draw(t, frame_options(t, f)) },
+            drawn: fn() { renderer.gpu_idle() },
+            read: fn() {
+              let s = the()?
+              let px = s.read_rgba()?
+              let (bw, bh) = s.drawing_buffer_size()
+              Ok(.Ready(bw, bh, px))
+            },
+            dispose: fn() { build.dispose(if whole.length() > 0 { Some(whole[0]) } else { None }) },
+          }
         }
       }
-      Ok(whole.length() > 0)
+      store.made = store.made + 1
+      let handle = store.made
+      store.scenes.set(handle, WebRecap::{ scene, size: SizeTaken::new(), stage: WebRecapStage::Making, drawn_req: None })
+      store.out_handle = handle
+      .Pending
+    }
+    .Dispose(handle) => {
+      if store.scenes.get(handle) is Some(r) {
+        store.scenes.remove(handle)
+        (r.scene.dispose)()
+      }
+      .Pending
+    }
+    .Step(handle, w, h, dpr, t, f) => {
+      let r = match store.scenes.get(handle) {
+        Some(v) => v
+        None => return .Failed
+      }
+      let s = r.scene
+      let fit_ready = fn() -> Result[Bool, String] {
+        let mut why = "the size was refused"
+        let sent = r.size.ask(w, h, dpr, fn() {
+          match (s.send)(w, h, dpr) {
+            Ok(_) => true
+            Err(e) => {
+              why = e
+              false
+            }
+          }
+        })
+        if sent { (s.compiled)() } else { Err(why) }
+      }
+      let look_ready = fn() -> Result[sfnoel::Recap3dStep, String] {
+        if !(s.drawn)()? {
+          return Ok(.Pending)
+        }
+        r.drawn_req = None
+        r.stage = WebRecapStage::Playing
+        (s.read)()
+      }
+      let res : Result[sfnoel::Recap3dStep, String] = match r.stage {
+        .Making => {
+          match (s.make)() {
+            Ok(whole) =>
+            if whole {
+              r.stage = WebRecapStage::Compiling
+            }
+            // (as a scene the other players cannot make: no 3D here)
+            Err(_) => r.stage = WebRecapStage::Broken
+          }
+          Ok(.Pending)
+        }
+        .Compiling =>
+        match fit_ready() {
+          Err(e) => Err(e)
+          Ok(false) => Ok(.Pending)
+          Ok(true) =>
+          match (s.draw)(t, f) {
+            Err(e) => Err(e)
+            Ok(_) => {
+              r.drawn_req = Some((t, f))
+              r.stage = WebRecapStage::Drawing
+              look_ready()
+            }
+          }
+        }
+        .Drawing =>
+        if !r.size.holds(w, h, dpr) {
+          // (another size meanwhile: what was drawn is gone with its buffer)
+          r.drawn_req = None
+          r.stage = WebRecapStage::Compiling
+          Ok(.Pending)
+        } else {
+          let same = match r.drawn_req {
+            Some((dt, df)) =>
+            dt == t &&
+            df.cover == f.cover &&
+            df.embedded == f.embedded &&
+            df.year_view == f.year_view &&
+            df.opacity == f.opacity &&
+            df.wind == f.wind &&
+            df.reduced == f.reduced &&
+            df.has_entry == f.has_entry &&
+            df.entry_idle == f.entry_idle &&
+            df.entry_start == f.entry_start
+            None => false
+          }
+          if !same {
+            // (different frame requested while waiting for GPU: drop stale buffer and redraw now)
+            match (s.draw)(t, f) {
+              Err(e) => Err(e)
+              Ok(_) => {
+                r.drawn_req = Some((t, f))
+                look_ready()
+              }
+            }
+          } else {
+            look_ready()
+          }
+        }
+        .Playing =>
+        match fit_ready() {
+          Err(e) => Err(e)
+          Ok(false) => Ok(.Pending)
+          Ok(true) =>
+          match (s.draw)(t, f) {
+            Err(e) => Err(e)
+            Ok(_) => (s.read)()
+          }
+        }
+        .Broken => Ok(.Unavailable)
+      }
+      match res {
+        Ok(got) => got
+        Err(_) => .Failed
+      }
+    }
+  }
+}
+
+fn recap_web_player_store(store : WebRecapStore) -> sfnoel::Recap3dPlayer {
+  sfnoel::Recap3dPlayer::{
+    create: fn(dark) {
+      web_recap_cold(store, .Create(dark)) |> ignore
+      store.out_handle
     },
-    send: fn(w, h, dpr) {
-      let s = the()?
-      s.resize(w, h, dpr~)?
-      s.prepare(wait=false)
-    },
-    compiled: fn() { renderer.compile_ready() },
-    draw: fn(t, f) { the()?.draw(t, frame_options(t, f)) },
-    drawn: fn() { renderer.gpu_idle() },
-    read: fn() {
-      let s = the()?
-      let px = s.read_rgba()?
-      let (bw, bh) = s.drawing_buffer_size()
-      Ok(.Ready(bw, bh, px))
-    },
-    dispose: fn() { build.dispose(if whole.length() > 0 { Some(whole[0]) } else { None }) },
-  })
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(handle) { web_recap_cold(store, .Dispose(handle)) |> ignore },
+    step: Some(fn(handle, w, h, dpr, t, f) { web_recap_cold(store, .Step(handle, w, h, dpr, t, f)) }),
+  }
 }
 
 ///| The player `stillfail_web` registers (`sfnoel::recap_register_3d_player`).
 pub fn recap_threep_web_player() -> sfnoel::Recap3dPlayer {
-  recap_web_player_on(web_recap_scene)
+  recap_web_player_store(WebRecapStore::{ scenes: Map::new(), custom_make: None, made: 0, out_handle: 0 })
 }
 
 ///| `recap_threep_web_player` on the scenes `make` gives.
 fn recap_web_player_on(make : (Bool) -> Option[WebRecapScene]) -> sfnoel::Recap3dPlayer {
-  let scenes : Map[Int, WebRecap] = Map::new()
-  let made = [0]
-  sfnoel::Recap3dPlayer::{
-    create: fn(dark) {
-      match make(dark) {
-        Some(scene) => {
-          made[0] = made[0] + 1
-          scenes.set(made[0], WebRecap::{ scene, size: SizeTaken::new(), stage: WebRecapStage::Making, drawn_req: None })
-          made[0]
-        }
-        None => 0
-      }
-    },
-    resize: fn(_, _, _, _) { true },
-    render_to_rgba: fn(_, _, _) { None },
-    dispose: fn(handle) {
-      if scenes.get(handle) is Some(r) {
-        scenes.remove(handle)
-        (r.scene.dispose)()
-      }
-    },
-    step: Some(fn(handle, w, h, dpr, t, f) {
-      match scenes.get(handle) {
-        Some(r) =>
-        match r.step(w, h, dpr, t, f) {
-          Ok(got) => got
-          Err(_) => .Failed
-        }
-        None => .Failed
-      }
-    }),
-  }
+  recap_web_player_store(WebRecapStore::{ scenes: Map::new(), custom_make: Some(make), made: 0, out_handle: 0 })
 }

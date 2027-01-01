@@ -119,6 +119,7 @@ enum TobColdMode {
   TobColdEnsureState
   TobColdResume(sfbase::Source, view::View, () -> Bool)
   TobColdPage(sfbase::Source, view::View, Option[settings::Core], sfbase::Workspace, () -> Double)
+  TobColdTakes(settings::Core, TeamOnboardingWs, sfbase::Workspace, String, TobOwed)
 }
 
 fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboardingWs] {
@@ -236,6 +237,60 @@ fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboar
           f.up.v = true
         }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
       }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      Option::None
+    }
+    TobColdMode::TobColdTakes(core, st, w, id, owed) => {
+      if st.own_connect.untracked() != id {
+        // (there now: another page of Slack's asked for meanwhile is waited for no more)
+        tob_let_go(st)
+        st.own_connect.set(id)
+      }
+      match owed {
+        Nothing => ()
+        Keep => team_onboarding_own(core, st, w.id, id)
+        Channels => if st.channels_connect_id.untracked() != id { team_onboarding_fetch_channels(core, st, w.id, id) }
+        Rights(revision) => {
+          // (once at each revision of it, whichever window sees it first)
+          if st.righted.untracked() == revision { return Option::None }
+          st.righted.set(revision)
+          st.channels_error.set("")
+          st.oauth_error.set("")
+          let seq = st.req_seq.v
+          let runs = signals::untracked(fn() { team_onboarding_runs(core, settings::here_of(core, w.id, w.name)) })
+          let config = [("mode", settings::str("single-session")), ("bind", hub_colleague_bind(runs))]
+          let name = st.renamed.untracked()
+          if name != "" { config.push(("settings", settings::obj([("botName", settings::str(name))]))) }
+          (core.call)("connect.hubUpsert", hub_params(w.id, id, [
+            ("revision", codec::Json::Number(revision.to_double(), Option::None)),
+            ("config", settings::obj(config)),
+          ]), fn(r) {
+            // (its own already: another tab of this browser put it right first, and this one's was refused for that)
+            let kept = signals::untracked(fn() { team_onboarding_kept(core, w.id) }).unwrap_or("")
+            if st.req_seq.v != seq || kept == "asked:" + id { return }
+            match r {
+              // (set, whatever its record says by now: it is not set round and round)
+              Ok(_) => team_onboarding_own(core, st, w.id, id)
+              // (it was changed since, and is being set as it is now; otherwise stay on step 1 with the error so the person
+              // can retry, pick another bot, or switch to the config token wizard)
+              Err(e) => if st.righted.untracked() == revision {
+                let waited = tob_waits(kept)
+                signals::batch(fn() {
+                  st.own_connect.set("")
+                  // (where asked=<state> brought it, keep connect_started true with empty asked_states so stale prefs do not
+                  // re-fire Rights before prefs.set("") echoes back)
+                  st.connect_started.set(waited)
+                  st.asked_states.set([])
+                  st.righted.set(0L)
+                  st.renamed.set("")
+                  st.oauth_opened.set(false)
+                  st.oauth_error.set(settings::error_text(e))
+                  if waited { team_onboarding_keep(core, w.id, "") }
+                })
+              }
+            }
+          })
+        }
+      }
       Option::None
     }
   }
@@ -508,57 +563,7 @@ fn team_onboarding_right(core : settings::Core, st : TeamOnboardingWs, here : se
 
 /// Its connector is `id`, and no other from here on; and what is next of it (`owed`) done.
 fn team_onboarding_takes(core : settings::Core, st : TeamOnboardingWs, w : sfbase::Workspace, id : String, owed : TobOwed) -> Unit {
-  if st.own_connect.untracked() != id {
-    // (there now: another page of Slack's asked for meanwhile is waited for no more)
-    tob_let_go(st)
-    st.own_connect.set(id)
-  }
-  match owed {
-    Nothing => ()
-    Keep => team_onboarding_own(core, st, w.id, id)
-    Channels => if st.channels_connect_id.untracked() != id { team_onboarding_fetch_channels(core, st, w.id, id) }
-    Rights(revision) => {
-      // (once at each revision of it, whichever window sees it first)
-      if st.righted.untracked() == revision { return }
-      st.righted.set(revision)
-      st.channels_error.set("")
-      st.oauth_error.set("")
-      let seq = st.req_seq.v
-      let runs = signals::untracked(fn() { team_onboarding_runs(core, settings::here_of(core, w.id, w.name)) })
-      let config = [("mode", settings::str("single-session")), ("bind", hub_colleague_bind(runs))]
-      let name = st.renamed.untracked()
-      if name != "" { config.push(("settings", settings::obj([("botName", settings::str(name))]))) }
-      (core.call)("connect.hubUpsert", hub_params(w.id, id, [
-        ("revision", codec::Json::Number(revision.to_double(), Option::None)),
-        ("config", settings::obj(config)),
-      ]), fn(r) {
-        // (its own already: another tab of this browser put it right first, and this one's was refused for that)
-        let kept = signals::untracked(fn() { team_onboarding_kept(core, w.id) }).unwrap_or("")
-        if st.req_seq.v != seq || kept == "asked:" + id { return }
-        match r {
-          // (set, whatever its record says by now: it is not set round and round)
-          Ok(_) => team_onboarding_own(core, st, w.id, id)
-          // (it was changed since, and is being set as it is now; otherwise stay on step 1 with the error so the person
-          // can retry, pick another bot, or switch to the config token wizard)
-          Err(e) => if st.righted.untracked() == revision {
-            let waited = tob_waits(kept)
-            signals::batch(fn() {
-              st.own_connect.set("")
-              // (where asked=<state> brought it, keep connect_started true with empty asked_states so stale prefs do not
-              // re-fire Rights before prefs.set("") echoes back)
-              st.connect_started.set(waited)
-              st.asked_states.set([])
-              st.righted.set(0L)
-              st.renamed.set("")
-              st.oauth_opened.set(false)
-              st.oauth_error.set(settings::error_text(e))
-              if waited { team_onboarding_keep(core, w.id, "") }
-            })
-          }
-        }
-      })
-    }
-  }
+  team_onboarding_cold("", TobColdMode::TobColdTakes(core, st, w, id, owed)) |> ignore
 }
 
 /// The connector `id` runs as the colleague does: kept as its own, after a restart too.
