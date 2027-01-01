@@ -406,4 +406,36 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
     panic("standalone window ⌘W on sign-in tab A must close only the standalone window")
   }
   screen_done(r_win.t)
+
+  // 7. Ordinary entry (`until_gone: false`) on a long-URL browser tab (`address` & `openUrl` omitted so
+  //    `browser_shown == false`) before `screens` lists the tab (both empty/unsubscribed and `screens_unlisted`):
+  //    Apple ⌘W and non-Apple Ctrl+W keydown+keyup are consumed locally with 0 screen.close and 0 KeyW forwarded.
+  for pair in [(0, mod_meta), (1, mod_ctrl)] {
+    let (platform, mods) = pair
+    for listed_screens in [None, Some(screens_unlisted(true))] {
+      let r7 = match listed_screens {
+        Some(sc) => screen_rig(w=1280.0, h=800.0, platform=platform, until_gone=false, screen="browser:tab-1", screens=sc)
+        None => screen_rig(w=1280.0, h=800.0, platform=platform, until_gone=false, screen="browser:tab-1")
+      }
+      r7.state("live", more=long_oauth_state())
+      r7.config()
+      r7.frame(1000.0)
+      if browser_shown(r7.sess()) { panic("expected browser_shown=false when address is omitted for long OAuth URL") }
+      let before7 = r7.inputs().length()
+      r7.key_in(true, "w", "KeyW", mods)
+      r7.key_in(false, "w", "KeyW", mods)
+      r7.t.run_for(ui::move_most_ms)
+      if !r7.told("screen.close").is_empty() {
+        panic("⌘W/Ctrl+W on unlisted hidden-bar browser tab must never send screen.close")
+      }
+      let sent7 = collections::array_slice_clamp(r7.inputs(), before7, r7.inputs().length())
+      if collections::arr_iter(sent7).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+        panic("⌘W/Ctrl+W on unlisted hidden-bar browser tab must never forward KeyW (keydown or keyup) into remote Chrome")
+      }
+      if !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) {
+        panic("⌘W/Ctrl+W on non-until_gone unlisted hidden-bar browser tab should keep viewer open")
+      }
+      screen_done(r7.t)
+    }
+  }
 }

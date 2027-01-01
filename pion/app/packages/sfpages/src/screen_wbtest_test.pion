@@ -416,7 +416,8 @@ fn ScreenRig::state(self : ScreenRig, phase : String, control? : Bool, may? : Bo
   let message = match message { Some(x) => x, None => "" }
   let more = match more { Some(x) => x, None => collections::ordered_map_new() }
 
-  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("phase", codec::Json::String(phase)), ("title", codec::Json::String("still.fail — Chrome")), ("kind", codec::Json::String("browser")), ("control", (if control { codec::Json::True } else { codec::Json::False })), ("may", (if may { codec::Json::True } else { codec::Json::False })), ("others", codec::Json::Array(collections::arr_map(others, codec::Json::string))), ("line", codec::Json::String(match line {
+  let default_kind = if self.sess().screen.starts_with("desktop:") { "desktop" } else { "browser" }
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("phase", codec::Json::String(phase)), ("title", codec::Json::String("still.fail — Chrome")), ("kind", codec::Json::String(default_kind)), ("control", (if control { codec::Json::True } else { codec::Json::False })), ("may", (if may { codec::Json::True } else { codec::Json::False })), ("others", codec::Json::Array(collections::arr_map(others, codec::Json::string))), ("line", codec::Json::String(match line {
     Some(l) => l
     Option::None =>
     (if control { "控制" } else { "只看" }) +

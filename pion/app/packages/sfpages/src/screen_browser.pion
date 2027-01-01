@@ -828,21 +828,16 @@ fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : B
   // Always handle ⌘W / Ctrl+W locally on live browser tabs before `browser_shown(s)` so KeyW is never forwarded into
   // remote Chrome when the browser bar is hidden (e.g. >2048-char OAuth/SAML URLs where the station omits `address`).
   if is_browser_tab && code == "KeyW" && (mods & (mod_meta | mod_ctrl)) != 0 && (mods & mod_alt) == 0 {
-    let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
-    let listed = collections::arr_filter(settings::items(sr.value, "screens"), fn(item) { is_browser_screen(Some(item)) })
-    let confirmed_browser_tab = browser_shown(s) ||
-    (u.at is Some(at) && at.until_gone) ||
-    collections::arr_iter(listed).any(fn(item) { settings::text(Some(item), "id") == s.screen })
-    if confirmed_browser_tab {
-      if down {
-        if sfbase::cap_said(sr) is Some(_) && tab_closable(s, sr.value, listed, s.screen) {
-          browser_key_do(s, u, "KeyW")
-        } else {
-          browser_key_do(s, u, if u.at is Some(at) && at.until_gone { "CloseView" } else { "Ignore" })
-        }
+    if down {
+      let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
+      let listed = collections::arr_filter(settings::items(sr.value, "screens"), fn(item) { is_browser_screen(Some(item)) })
+      if sfbase::cap_said(sr) is Some(_) && tab_closable(s, sr.value, listed, s.screen) {
+        browser_key_do(s, u, "KeyW")
+      } else {
+        browser_key_do(s, u, if u.at is Some(at) && at.until_gone { "CloseView" } else { "Ignore" })
       }
-      return true
     }
+    return true
   }
   guard browser_shown(s) else { return false }
   let code = match code {
