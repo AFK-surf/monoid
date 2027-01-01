@@ -297,7 +297,7 @@ test "opened summary: switching chats reuses a split summary through both entry 
   om_must(first == second, "same summary after switching")
   fsb_say("summary switch whole-page SQL=" + (sh.ran.length() - start).to_string())
   for i in start..<sh.ran.length() {
-    for word in ["chat_opened", "moved", "chat_counts", "INDEXED BY chat_listed_id", "INDEXED BY chat_named_id", "INDEXED BY chat_session", "c.state IS NULL AND c.made"] {
+    for word in ["chat_opened", "moved", "chat_counts", "INDEXED BY chat_listed_id", "INDEXED BY chat_listed_session", "INDEXED BY chat_named_id", "INDEXED BY chat_session", "c.state IS NULL AND c.made"] {
       om_must(!sh.ran[i].contains(word), "switch SQL " + sh.ran[i])
     }
   }
@@ -441,8 +441,46 @@ test "opened summary: sixteen point lookups and seventeen changes rebuild" {
     om_must(summary_read(c, parent) == expected, "boundary bytes")
     if n == 16 {
       om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "c.id = k.value") > 0 && co_ran(sh, start, "MATERIALIZED") == 0, "point patch")
-    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0 && co_ran(sh, start, "MATERIALIZED") > 0, "cold rebuild") }
+      let mut patch_keys = 0
+      for i in start..<sh.ran.length() {
+        if sh.ran[i].contains("SELECT c.station, c.id, c.id, c.ord,") {
+          match sh.ran_params[i][0] {
+            base_codec::Json::Str(arg) =>
+            match base_codec::json_get(b6a_q(arg), CO_ST) {
+              Some(base_codec::Json::Arr(xs)) => patch_keys = xs.length()
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      om_must(patch_keys == 16, "point patch reads exactly 16 keys: " + patch_keys.to_string())
+    } else {
+      om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0 && co_ran(sh, start, "INDEXED BY chat_listed_session") > 0 && co_ran(sh, start, "UNION ALL") > 0 && co_ran(sh, start, "MATERIALIZED") == 0, "ready cold rebuild uses atomic UNION ALL point")
+      let mut full_keys = 0
+      for i in start..<sh.ran.length() {
+        if sh.ran[i].contains("INDEXED BY chat_listed_id") && sh.ran[i].contains("c.id = k.value") {
+          match sh.ran_params[i][0] {
+            base_codec::Json::Str(arg) =>
+            match base_codec::json_get(b6a_q(arg), CO_ST) {
+              Some(base_codec::Json::Arr(xs)) => full_keys = xs.length()
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      om_must(full_keys == 200, "cold rebuild reads all 200 keys: " + full_keys.to_string())
+    }
   }
+  // Deferred `chat_listed_session` still takes the legacy MATERIALIZED scan rebuild path for 17 dirty children.
+  c.db.verified_tables.remove("chat_listed_session")
+  let ids17 : Array[String] = []
+  for i in 0..<17 { ids17.push("sub-" + i.to_string()) }
+  let _ = c.forget_drawn_chats_pages(CO_ST, ids17, known_sessions=Some(Map::new()))
+  let start_fb = sh.ran.length()
+  om_must(summary_read(c, parent) == expected, "deferred boundary bytes")
+  om_must(co_ran(sh, start_fb, "INDEXED BY chat_listed_id") > 0 && co_ran(sh, start_fb, "MATERIALIZED") > 0, "deferred cold rebuild")
   sh.dispose()
 }
 

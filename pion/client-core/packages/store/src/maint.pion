@@ -533,7 +533,7 @@ pub fn maint_is_small_index(name : String) -> Bool {
 /// forced, for the one no list waits for (`chat_summary_plain`: its reads are right without it, only slower), and
 /// `index.counted:<name>`, after `chat.counts`, for those that replace what the list is counted of until then.
 pub fn maint_chat_index_task(name : String) -> String {
-  let family = if name == "chat_summary_plain" {
+  let family = if name == "chat_summary_plain" || name == "chat_listed_session" {
     "log.index:"
   } else if chat_index_after_counts(name) {
     "index.counted:"

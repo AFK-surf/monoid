@@ -65,6 +65,8 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     "json_object('id', 'foreign-'||i, 'session', 's-'||i, 'title', 'foreign', 'thread', 7000+i) FROM r"
   ))
   cor_ok(reader.exec("COMMIT"))
+  // Exercise the legacy scan/probe fallback matrix while `chat_listed_session` is deferred, then also assert ready mode.
+  reader.verified_tables.remove("chat_listed_session")
   let check = fn(n : Int, scan : Bool, mixed : Bool) -> Unit {
     let group : Array[(String, String)] = []
     for i in 0..<n { group.push(if mixed && i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
@@ -75,7 +77,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let mut probed = false
     let ran_n = sh.ran.length() - start
     let split = mixed && scan
-    let want_n = if split { 4 } else if n >= 32 && scan { 2 } else if n >= 32 { 3 } else { 2 }
+    let want_n = if split { 3 } else if n >= 32 { 2 } else { 1 }
     for i in start..<sh.ran.length() {
       let q = sh.ran[i]
       if q.contains("chat_counts") { counted = true }
@@ -83,17 +85,14 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     }
     let filtered = if split {
       let scan_q = sh.ran[start + 1]
-      let point_q1 = sh.ran[start + 2]
-      let point_q2 = sh.ran[start + 3]
-      cor_must(!scan_q.contains("INDEXED BY chat_session") && !point_q1.contains("INDEXED BY chat_session") && !point_q2.contains("INDEXED BY chat_listed_id"), "mixed split separates scan and 2-stmt point")
+      let point_q = sh.ran[start + 2]
+      cor_must(!scan_q.contains("INDEXED BY chat_session"), "mixed split separates scan and UNION ALL point")
       scan_q.contains("INDEXED BY chat_listed_id") && scan_q.contains("c.session <> c.id") && scan_q.contains("MATERIALIZED") &&
-      point_q1.contains("INDEXED BY chat_listed_id") && point_q1.contains("json_each(s.value)") &&
-      point_q2.contains("INDEXED BY chat_session") && point_q2.contains("json_each(s.value)")
+      point_q.contains("INDEXED BY chat_listed_id") && point_q.contains("UNION ALL") &&
+      point_q.contains("INDEXED BY chat_session") && point_q.contains("json_each(s.value)")
     } else if !scan {
-      let q1 = sh.ran[sh.ran.length() - 2]
-      let q2 = sh.ran[sh.ran.length() - 1]
-      cor_must(q1.contains("INDEXED BY chat_listed_id") && !q1.contains("INDEXED BY chat_session") && !q1.contains("UNION ALL"), "small batches probe chat_listed_id first")
-      q1.contains("json_each(s.value)") && q2.contains("INDEXED BY chat_session") && !q2.contains("INDEXED BY chat_listed_id") && q2.contains("json_each(s.value)")
+      let q = sh.ran[sh.ran.length() - 1]
+      q.contains("INDEXED BY chat_listed_id") && q.contains("UNION ALL") && q.contains("INDEXED BY chat_session") && q.contains("json_each(s.value)")
     } else {
       let main_q = sh.ran[sh.ran.length() - 1]
       cor_must(!main_q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
@@ -125,18 +124,18 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   for i in 0..<500 { mixed_500.push(if i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
   mixed_500.push(targets[0])
   let cold_mixed = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  cold_mixed.verified_tables.remove("chat_listed_session")
   let cold_file = match sh.db_of(cold_mixed.id) { Some(d) => d; None => panic("missing cold mixed reader") }
   let cold_start = sh.ran.length()
   let cold_miss0 = cold_file.cache_misses()
   let cold_rows = cor_ok(store::chat_opened_summary_active(cold_mixed, mixed_500))
   let cold_misses = cold_file.cache_misses() - cold_miss0
   cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
-  cor_must(sh.ran.length() - cold_start == 4, "cold mixed active summary uses probe + scan(ws/a) + point_id(ws/b) + point_sess(ws/b): " + (sh.ran.length() - cold_start).to_string())
+  cor_must(sh.ran.length() - cold_start == 3, "cold mixed active summary uses probe + scan(ws/a) + UNION ALL(ws/b): " + (sh.ran.length() - cold_start).to_string())
   let cold_scan_sql = sh.ran[cold_start + 1]
-  let cold_point_id = sh.ran[cold_start + 2]
-  let cold_point_sess = sh.ran[cold_start + 3]
+  let cold_point_sql = sh.ran[cold_start + 2]
   cor_must(cold_scan_sql.contains("INDEXED BY chat_listed_id") && cold_scan_sql.contains("c.session <> c.id") && cold_scan_sql.contains("MATERIALIZED") && !cold_scan_sql.contains("INDEXED BY chat_session"), "cold mixed scans ws/a")
-  cor_must(cold_point_id.contains("INDEXED BY chat_listed_id") && !cold_point_id.contains("INDEXED BY chat_session") && cold_point_sess.contains("INDEXED BY chat_session") && !cold_point_sess.contains("INDEXED BY chat_listed_id"), "cold mixed 2-stmt point-reads sparse ws/b")
+  cor_must(cold_point_sql.contains("INDEXED BY chat_listed_id") && cold_point_sql.contains("UNION ALL") && cold_point_sql.contains("INDEXED BY chat_session"), "cold mixed UNION ALL point-reads sparse ws/b")
   cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
   let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
   cor_must(cold_rows.length() == 5, "cold mixed five active pairs")
@@ -150,6 +149,16 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     }
   }
   cold_mixed.close()
+  // Ready `chat_listed_session` on a fresh cold WAL connection: single atomic `UNION ALL` lookup with zero probe/scan.
+  let cold_ready = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let cold_ready_file = match sh.db_of(cold_ready.id) { Some(d) => d; None => panic("missing cold ready reader") }
+  let cr0 = sh.ran.length()
+  let crm0 = cold_ready_file.cache_misses()
+  let cr_rows = cor_ok(store::chat_opened_summary_active(cold_ready, mixed_500))
+  let cr_misses = cold_ready_file.cache_misses() - crm0
+  cor_must(sh.ran.length() - cr0 == 1 && sh.ran[cr0].contains("INDEXED BY chat_listed_id") && sh.ran[cr0].contains("UNION ALL") && sh.ran[cr0].contains("INDEXED BY chat_listed_session") && !sh.ran[cr0].contains("MATERIALIZED"), "cold ready mixed 500 uses single UNION ALL point")
+  cor_must(cr_rows.length() == 5 && cr_misses > 0L && cr_misses <= 60L, "cold ready mixed 500 misses=" + cr_misses.to_string())
+  cold_ready.close()
   let odd = "quote\"\\\n\u{2}key"
   cor_chat(reader, "ws/b", odd, odd, 0, 0.0, "escaped", 8000)
   cor_chat(reader, "ws/b", "null-session", "unused", 0, 0.0, "no session", 8001)
@@ -157,8 +166,12 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_chat(reader, "ws/a", "shared-k", "local", 0, 0.0, "local", 8002)
   let special = [("ws/b", odd), ("ws/b", odd), ("ws/b", "null-session"), ("ws/b", "shared-k"), ("ws/b", ""), targets[0], targets[5], targets[6], targets[7], targets[8]]
   for i in 10..<20 { special.push(targets[i]) }
-  let hits = cor_ok(store::chat_listed_active_matches(reader, special))
-  cor_must(hits.length() == 3 && hits.contains(special[0]) && hits.contains(special[2]) && hits.contains(targets[0]), "escaped equal names, null session and duplicate targets")
+  for ready_mode in [false, true] {
+    if ready_mode { reader.verified_tables.set("chat_listed_session", true) } else { reader.verified_tables.remove("chat_listed_session") }
+    let hits = cor_ok(store::chat_listed_active_matches(reader, special))
+    cor_must(hits.length() == 3 && hits.contains(special[0]) && hits.contains(special[2]) && hits.contains(targets[0]), "escaped equal names, null session and duplicate targets ready=" + ready_mode.to_string())
+  }
+  reader.verified_tables.remove("chat_listed_session")
   let few : Array[(String, String)] = []
   for i in 0..<8 { few.push(targets[i]) }
   cor_ok(reader.exec("BEGIN IMMEDIATE"))
@@ -185,19 +198,27 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_chat(reader, "ws/a", "a-second", "s-ord", 0, 2.0, "a-second", 6005)
   let big : Array[(String, String)] = [("ws/a", "s-tie"), ("ws/a", "s-ord")]
   for i in 0..<130 { big.push(("ws/a", "miss-" + i.to_string())) }
-  for batch in [[("ws/a", "s-tie"), ("ws/a", "s-ord")], big] {
-    let start = sh.ran.length()
-    let got = cor_ok(store::chat_opened_summary_active(reader, batch))
-    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 3 } else { 2 }), "disambiguation uses 2-stmt point, and the counts for a long list")
-    cor_must(got.get(store::listed_target_key("ws/a", "s-tie")) is Some(t) && t.id == "tie-a", "id tie-break")
-    cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "z-first", "ord tie-break")
+  for ready_mode in [false, true] {
+    if ready_mode { reader.verified_tables.set("chat_listed_session", true) } else { reader.verified_tables.remove("chat_listed_session") }
+    for batch in [[("ws/a", "s-tie"), ("ws/a", "s-ord")], big] {
+      let start = sh.ran.length()
+      let got = cor_ok(store::chat_opened_summary_active(reader, batch))
+      let want_sql = if !ready_mode && batch.length() >= 32 { 2 } else { 1 }
+      cor_must(sh.ran.length() - start == want_sql, "disambiguation uses single UNION ALL point (ready=" + ready_mode.to_string() + ")")
+      cor_must(got.get(store::listed_target_key("ws/a", "s-tie")) is Some(t) && t.id == "tie-a", "id tie-break ready=" + ready_mode.to_string())
+      cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "z-first", "ord tie-break ready=" + ready_mode.to_string())
+    }
   }
   cor_chat(reader, "ws/a", "s-ord", "other-ord", 0, 9.0, "direct-ord", 6006)
-  for batch in [[("ws/a", "s-ord")], big] {
-    let start = sh.ran.length()
-    let got = cor_ok(store::chat_opened_summary_active(reader, batch))
-    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 3 } else { 1 }), "exact id disambiguation uses 1 SQL, and the counts+2-stmt for a long list")
-    cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "s-ord", "exact id beats lower ord")
+  for ready_mode in [false, true] {
+    if ready_mode { reader.verified_tables.set("chat_listed_session", true) } else { reader.verified_tables.remove("chat_listed_session") }
+    for batch in [[("ws/a", "s-ord")], big] {
+      let start = sh.ran.length()
+      let got = cor_ok(store::chat_opened_summary_active(reader, batch))
+      let want_sql = if !ready_mode && batch.length() >= 32 { 2 } else { 1 }
+      cor_must(sh.ran.length() - start == want_sql, "exact id disambiguation uses single UNION ALL point (ready=" + ready_mode.to_string() + ")")
+      cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "s-ord", "exact id beats lower ord ready=" + ready_mode.to_string())
+    }
   }
   reader.close()
   sh.dispose()
@@ -245,7 +266,7 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   let before = file.cache_misses()
   let rows = cor_ok(store::chat_opened_summary_active(reader, targets))
   let misses = file.cache_misses() - before
-  cor_must(sh.ran.length() - start == 2, "cold active summary uses 1 SQL and the counts: " + (sh.ran.length() - start).to_string())
+  cor_must(sh.ran.length() - start == 1, "cold active summary uses 1 atomic UNION ALL SQL: " + (sh.ran.length() - start).to_string())
   cor_must(misses <= 60L, "cold page misses: " + misses.to_string())
   cor_must(targets.length() == 600 && rows.length() == 10, "ten active chats")
   let expected = cor_ok(store::chat_named_many(reader, targets, false))
@@ -305,8 +326,10 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   cor_must(ur_count(db, "SELECT count(*) FROM chat WHERE station='ws/a' AND archived=0") == 2049, "2049 active rows")
   db.close()
 
-  // Warm listed index (matches the test above) and fully cold connection must both scan and stay <= 60 page misses.
+  // Warm connection + third cold connection simulate deferred `chat_listed_session` (legacy scan fallback);
+  // cold connection uses `chat_listed_session` 2-arm point reads. All three must stay <= 60 page misses.
   let warm = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  warm.verified_tables.remove("chat_listed_session")
   cor_must(ur_count(warm, "SELECT count(*) FROM chat INDEXED BY chat_listed_id WHERE station='ws/a' AND archived=0") == 2049, "warm listed index")
   let warm_file = match sh.db_of(warm.id) { Some(d) => d; None => panic("missing warm reader") }
   let w0 = sh.ran.length()
@@ -316,19 +339,32 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   let warm_main = sh.ran[sh.ran.length() - 1]
   warm.close()
 
+  let cold_fb = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  cold_fb.verified_tables.remove("chat_listed_session")
+  let cold_fb_file = match sh.db_of(cold_fb.id) { Some(d) => d; None => panic("missing cold fallback reader") }
+  let cf0 = sh.ran.length()
+  let cfm0 = cold_fb_file.cache_misses()
+  let cold_fb_rows = cor_ok(store::chat_opened_summary_active(cold_fb, targets))
+  let cold_fb_misses = cold_fb_file.cache_misses() - cfm0
+  let cold_fb_main = sh.ran[sh.ran.length() - 1]
+  let cold_fb_ran = sh.ran.length() - cf0
+  cold_fb.close()
+
   let cold = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
   let cold_file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold reader") }
   let c0 = sh.ran.length()
   let cm0 = cold_file.cache_misses()
   let cold_rows = cor_ok(store::chat_opened_summary_active(cold, targets))
   let cold_misses = cold_file.cache_misses() - cm0
+  let cold_arm0 = sh.ran[c0]
   let cold_main = sh.ran[sh.ran.length() - 1]
   let cold_ran = sh.ran.length() - c0
   cold.close()
   sh.dispose()
   let _ = unsafe { po_unlink(path.as_cstr()) }
   cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
-  cor_must(targets.length() == 600 && warm_rows.length() == 10 && cold_rows.length() == 10, "ten active chats")
+  cor_must(targets.length() == 600 && warm_rows.length() == 10 && cold_fb_rows.length() == 10 && cold_rows.length() == 10, "ten active chats")
   cor_must(sh.ran.length() - w0 >= 2 && warm_main.contains("INDEXED BY chat_listed_id") && warm_misses <= 60L, "warm scan misses=" + warm_misses.to_string() + " main=" + warm_main)
-  cor_must(cold_ran == 2 && cold_main.contains("INDEXED BY chat_listed_id") && cold_misses <= 60L, "cold scan misses=" + cold_misses.to_string() + " main=" + cold_main)
+  cor_must(cold_fb_ran == 2 && cold_fb_main.contains("INDEXED BY chat_listed_id") && cold_fb_misses <= 60L, "cold scan fallback misses=" + cold_fb_misses.to_string() + " main=" + cold_fb_main)
+  cor_must(cold_ran == 1 && cold_arm0.contains("INDEXED BY chat_listed_id") && cold_arm0.contains("UNION ALL") && cold_main.contains("INDEXED BY chat_listed_session") && cold_misses <= 60L, "cold point misses=" + cold_misses.to_string() + " main=" + cold_main)
 }

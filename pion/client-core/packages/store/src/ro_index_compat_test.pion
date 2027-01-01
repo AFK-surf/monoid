@@ -61,6 +61,10 @@ test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal c
     ("chat_session", "CREATE INDEX chat_session ON chat (station, session COLLATE NOCASE)"),
     ("chat_session", "CREATE INDEX chat_session ON chat (station, session COLLATE NOCASE, archived, ord, id)"),
     ("chat_session", "CREATE INDEX chat_session ON chat (station, session DESC, archived, ord, id)"),
+    ("chat_listed_session", "CREATE UNIQUE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"),
+    ("chat_listed_session", "CREATE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session AND led = 1"),
+    ("chat_listed_session", "CREATE INDEX chat_listed_session ON chat (station, session COLLATE NOCASE, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"),
+    ("chat_listed_session", "CREATE INDEX chat_listed_session ON chat (station, session, ord, id) WHERE archived = 0 AND session IS NOT NULL AND id <> session"),
     ("chat_recent", "CREATE INDEX chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 1"),
     ("chat_recent", "CREATE INDEX chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0 AND mine = 1"),
     ("chat_at_work", "CREATE INDEX chat_at_work ON chat (station, state, id, session) WHERE archived = 0 AND state = 'run' AND mine = 1"),
@@ -95,4 +99,32 @@ test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal c
   for pair in rejected {
     ric_must(!ro_index_ddl_compatible(pair.0, pair.1), pair.0 + " must reject: " + pair.1)
   }
+}
+
+test "chat_index_current accepts chat_listed_session whitespace/case/quoting variants and rejects drift" {
+  let ok_variants = [
+    chat_listed_session_ddl(),
+    sqlite_kept_ddl(chat_listed_session_ddl()),
+    "CREATE INDEX   chat_listed_session\n  ON  \"chat\" (station,  [session],\tid, ord)\nWHERE  archived=0  AND session IS NOT NULL AND id<>session",
+    "create index chat_listed_session on chat(station,session,id,ord) where archived = 0 and session is not null and id <> session",
+  ]
+  for v in ok_variants {
+    ric_must(chat_index_current("chat_listed_session", v), "chat_index_current should accept: " + v)
+  }
+  let bad_variants = [
+    "CREATE UNIQUE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session",
+    "CREATE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session AND led = 1",
+    "CREATE INDEX chat_listed_session ON chat (station, session COLLATE NOCASE, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session",
+    "CREATE INDEX chat_listed_session ON chat (station, session, ord, id) WHERE archived = 0 AND session IS NOT NULL AND id <> session",
+  ]
+  for v in bad_variants {
+    ric_must(!chat_index_current("chat_listed_session", v), "chat_index_current should reject: " + v)
+  }
+}
+
+test "schema_object_state recognizes uppercase CHAT_LISTED_SESSION on chat" {
+  let upper = "CREATE INDEX \"CHAT_LISTED_SESSION\" ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"
+  ric_must(schema_object_state("index", "chat", "CHAT_LISTED_SESSION", upper) == Some(upper), "uppercase name keeps raw DDL for normalized check")
+  ric_must(schema_object_state("index", "CHAT", "CHAT_LISTED_SESSION", sqlite_kept_ddl(chat_listed_session_ddl())) == Some("match"), "uppercase name with canonical DDL matches")
+  ric_must(schema_object_state("index", "other_tbl", "CHAT_LISTED_SESSION", upper) == None, "wrong owner table still rejected")
 }

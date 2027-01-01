@@ -22,6 +22,8 @@ fn clb_open(name : String) -> (SqliteShell, sql::Sql) {
   let sh = SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account(name)
   let db = cor_ok(store::open_account_db(sh.sh, name)).db
+  // Exercise the legacy scan/probe fallback matrix (while `chat_listed_session` is still deferred on upgrade).
+  db.verified_tables.remove("chat_listed_session")
   (sh, db)
 }
 
@@ -195,8 +197,7 @@ fn clb_assert_mode(sh : SqliteShell, db : sql::Sql, targets : Array[(String, Str
 fn clb_assert_split(sh : SqliteShell, db : sql::Sql, targets : Array[(String, String)], want_sqls : Int, want_probes : Int, want_scan : Bool, want_point : Bool, label : String) -> (String, String) {
   let check_run = fn(kind : String, s0 : Int) -> Unit {
     let n = sh.ran.length() - s0
-    let max_sqls = if want_point { want_sqls + 1 } else { want_sqls }
-    cor_must(n >= want_sqls && n <= max_sqls, label + " " + kind + " sqls=" + n.to_string() + " want=" + want_sqls.to_string() + ".." + max_sqls.to_string())
+    cor_must(n == want_sqls, label + " " + kind + " sqls=" + n.to_string() + " want=" + want_sqls.to_string())
     for i in 0..<want_probes {
       let p = sh.ran[s0 + i]
       cor_must(p.contains("LIMIT 1 OFFSET"), label + " " + kind + " probe bounded: " + p)
@@ -209,13 +210,8 @@ fn clb_assert_split(sh : SqliteShell, db : sql::Sql, targets : Array[(String, St
     }
     if want_point {
       let q_point = sh.ran[next]
-      cor_must(q_point.contains("INDEXED BY chat_listed_id") && !q_point.contains("INDEXED BY chat_session") && !q_point.contains("UNION ALL"), label + " " + kind + " point arm1 sql: " + q_point)
+      cor_must(q_point.contains("INDEXED BY chat_listed_id") && q_point.contains("UNION ALL") && q_point.contains("INDEXED BY chat_session"), label + " " + kind + " point UNION ALL sql: " + q_point)
       next += 1
-      if next < sh.ran.length() {
-        let q_sess = sh.ran[next]
-        cor_must(q_sess.contains("INDEXED BY chat_session") && !q_sess.contains("INDEXED BY chat_listed_id") && !q_sess.contains("UNION ALL"), label + " " + kind + " point arm2 sql: " + q_sess)
-        next += 1
-      }
     }
     cor_must(next == sh.ran.length(), label + " " + kind + " sql count mismatch")
   }
@@ -364,6 +360,16 @@ test "listed bound: differential parity across small scan, led-dense point looku
     let dm_r = clb_snapshot(dense_db, batch, false)
     let ds_r = clb_snapshot(dense_db, batch, true)
     cor_must(sm == tm && ss == ts && dm_r == tm && ds_r == ts, "rand#" + trial.to_string() + " parity")
+    // Re-check ready `chat_listed_session` mode alongside the deferred fallback mode.
+    small_db.verified_tables.set("chat_listed_session", true)
+    dense_db.verified_tables.set("chat_listed_session", true)
+    let sm_r = clb_snapshot(small_db, batch, false)
+    let ss_r = clb_snapshot(small_db, batch, true)
+    let dm_rr = clb_snapshot(dense_db, batch, false)
+    let ds_rr = clb_snapshot(dense_db, batch, true)
+    cor_must(sm_r == tm && ss_r == ts && dm_rr == tm && ds_rr == ts, "rand#" + trial.to_string() + " ready parity")
+    small_db.verified_tables.remove("chat_listed_session")
+    dense_db.verified_tables.remove("chat_listed_session")
     if trial % 3 == 0 {
       small_db.verified_tables.remove("chat_counts")
       dense_db.verified_tables.remove("chat_counts")
@@ -472,16 +478,16 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   let _ = clb_assert_mode(sh, db, t260, 2, true, false, "no counts 2081 > cap(260)=2080")
   db.verified_tables.set("chat_counts", true)
 
-  // Missing chat_creator / missing scan indexes -> 2-stmt point lookup
+  // Missing chat_creator / missing scan indexes -> single atomic UNION ALL point lookup
   db.verified_tables.remove("chat_creator")
   let s_nc = sh.ran.length()
   cor_must(cor_ok(store::chat_listed_active_matches(db, t64)).length() == 64, "no chat_creator matches")
-  cor_must(sh.ran.length() - s_nc == 2 && sh.ran[s_nc].contains("INDEXED BY chat_listed_id") && !sh.ran[s_nc + 1].contains("INDEXED BY "), "no chat_creator uses bare session arm2")
+  cor_must(sh.ran.length() - s_nc == 1 && sh.ran[s_nc].contains("INDEXED BY chat_listed_id") && sh.ran[s_nc].contains("UNION ALL") && !sh.ran[s_nc].contains("INDEXED BY chat_session"), "no chat_creator uses bare session arm2 in UNION ALL")
   db.verified_tables.set("chat_creator", true)
   db.indexes_later.set("chat_listed_id", true)
   let s_ni = sh.ran.length()
   cor_must(cor_ok(store::chat_listed_active_matches(db, t64)).length() == 64, "no scan index matches")
-  cor_must(sh.ran.length() - s_ni == 2 && !sh.ran[s_ni].contains("chat_listed"), "no scan index uses point SQL")
+  cor_must(sh.ran.length() - s_ni == 1 && !sh.ran[s_ni].contains("chat_listed") && sh.ran[s_ni].contains("UNION ALL"), "no scan index uses UNION ALL point SQL")
   db.indexes_later.remove("chat_listed_id")
 
   // chat_counts short-circuit: 513 non-led rows > cap(64)=512
@@ -510,7 +516,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   let (g64_m, g64_s) = clb_check_against_named_many(grp_db, g64, "1500 groups k=64")
   let (g64_gm, g64_gs) = clb_assert_mode(sh_grp, grp_db, g64, 2, true, false, "1500 project groups k=64")
   cor_must(g64_gm == g64_m && g64_gs == g64_s, "1500 groups k=64 parity")
-  let grp_probe = sh_grp.ran[sh_grp.ran.length() - 3]
+  let grp_probe = sh_grp.ran[sh_grp.ran.length() - 2]
   cor_must(grp_probe.contains("LIMIT ?2 + 1") && !grp_probe.contains("json_each"), "1500 groups probe uses direct LIMIT ?2 + 1: " + grp_probe)
   let grp_plan = clb_plan(grp_db, grp_probe, [base_codec::json_str("ws/a"), base_codec::json_int(512)])
   cor_must(grp_plan.contains("SEARCH cc USING PRIMARY KEY (station=?)") && !grp_plan.contains("SCAN cc") && !grp_plan.contains("BLOOM"), "EQP 1500 groups: " + grp_plan)
@@ -557,7 +563,7 @@ test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan,
   clb_exec(old_db, "COMMIT")
   let l1 = sh_old.ran.length()
   cor_must(cor_ok(store::chat_opened_summary_active(old_db, t64)).length() == 64, "legacy 513 matches")
-  cor_must(sh_old.ran.length() - l1 == 3 && sh_old.ran[l1].contains("INDEXED BY chat_listed") && sh_old.ran[l1 + 1].contains("INDEXED BY chat_named_id") && sh_old.ran[l1 + 2].contains("INDEXED BY chat_session"), "legacy 513 falls back to 2-stmt point lookup")
+  cor_must(sh_old.ran.length() - l1 == 2 && sh_old.ran[l1].contains("INDEXED BY chat_listed") && sh_old.ran[l1 + 1].contains("INDEXED BY chat_named_id") && sh_old.ran[l1 + 1].contains("UNION ALL") && sh_old.ran[l1 + 1].contains("INDEXED BY chat_session"), "legacy 513 falls back to atomic UNION ALL point lookup")
   old_db.close()
   sh_old.dispose()
 }
@@ -636,25 +642,24 @@ test "listed bound: cross-station A+B isolation stays scan on A and flat across 
     db.close()
 
     let cold = cor_ok(store::open_account_db(sh.sh, "ab")).db
+    cold.verified_tables.remove("chat_listed_session")
     let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
     let _ = clb_meter_list(cold)
     let s0 = sh.ran.length()
     let m0 = file.cache_misses()
     let got = cor_ok(store::chat_opened_summary_active(cold, targets))
     let misses = file.cache_misses() - m0
-    cor_must(sh.ran.length() - s0 == 4, "A+B uses probe + scan + point arm1 + point arm2")
+    cor_must(sh.ran.length() - s0 == 3, "A+B uses probe + scan + UNION ALL point")
     cor_must(!sh.ran[s0].contains("UNION ALL") && sh.ran[s0].contains("LIMIT ?2 + 1"), "B is not probed: " + sh.ran[s0])
     cor_must(sh.ran_params[s0].length() == 2 && clb_pstr(sh.ran_params[s0][0]) == "\"ws/a\"" && clb_pstr(sh.ran_params[s0][1]) == "256", "probe binds only ws/a cap=256")
     cor_must(sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id") && sh.ran[s0 + 1].contains("c.station = ?1"), "A stays on single-station scan: " + sh.ran[s0 + 1])
     cor_must(sh.ran_params[s0 + 1].length() == 2 && clb_pstr(sh.ran_params[s0 + 1][0]) == "\"ws/a\"", "scan binds only ws/a")
-    cor_must(sh.ran[s0 + 2].contains("INDEXED BY chat_listed_id") && !sh.ran[s0 + 2].contains("INDEXED BY chat_session"), "B point arm1 uses chat_listed_id: " + sh.ran[s0 + 2])
-    cor_must(base_codec::json_stringify(sh.ran_params[s0 + 2][0]) == "\"{\\\"ws/b\\\":[\\\"bs-1\\\"]}\"", "point arm1 binds only ws/b")
-    cor_must(sh.ran[s0 + 3].contains("INDEXED BY chat_session") && !sh.ran[s0 + 3].contains("INDEXED BY chat_listed_id"), "B point arm2 uses chat_session: " + sh.ran[s0 + 3])
-    cor_must(base_codec::json_stringify(sh.ran_params[s0 + 3][0]) == "\"{\\\"ws/b\\\":[\\\"bs-1\\\"]}\"", "point arm2 binds only ws/b")
+    cor_must(sh.ran[s0 + 2].contains("INDEXED BY chat_listed_id") && sh.ran[s0 + 2].contains("UNION ALL") && sh.ran[s0 + 2].contains("INDEXED BY chat_session"), "B point uses UNION ALL: " + sh.ran[s0 + 2])
+    cor_must(base_codec::json_stringify(sh.ran_params[s0 + 2][0]) == "\"{\\\"ws/b\\\":[\\\"bs-1\\\"]}\"", "point binds only ws/b")
     cor_must(got.length() == 33, "33 active matches")
     let s_probe = sh.ran_steps[s0]
     let s_scan = sh.ran_steps[s0 + 1]
-    cor_must(s_probe > 0L && s_scan > 0L && sh.ran_steps[s0 + 2] > 0L && sh.ran_steps[s0 + 3] > 0L, "recorded ran_steps in statement order")
+    cor_must(s_probe > 0L && s_scan > 0L && sh.ran_steps[s0 + 2] > 0L, "recorded ran_steps in statement order")
     let (bm, bs) = clb_check_against_named_many(cold, targets, "A+B b_n=" + b_n.to_string())
     let (gm, gs) = clb_assert_split(sh, cold, targets, 3, 1, true, true, "A+B split b_n=" + b_n.to_string())
     cor_must(gm == bm && gs == bs, "A+B parity b_n=" + b_n.to_string())
@@ -742,7 +747,7 @@ test "listed bound: dual-dense split, dense A + sparse B no mis-scan, and 18-sta
   let sp_s0 = sh_sp.ran.length()
   let _ = cor_ok(store::chat_listed_active_matches(sp, sp_targets))
   let sp_steps_400 = clb_meter_list(sp)
-  cor_must(sh_sp.ran.length() - sp_s0 == 4 && !sh_sp.ran[sp_s0].contains("UNION ALL"), "sparse B skipped by probe")
+  cor_must(sh_sp.ran.length() - sp_s0 == 3 && !sh_sp.ran[sp_s0].contains("UNION ALL"), "sparse B skipped by probe")
   let mut max10 = 0L
   let mut max400 = 0L
   for v in sp_steps_10 { if v > max10 { max10 = v } }
@@ -856,6 +861,7 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
     db.close()
 
     let cold = cor_ok(store::open_account_db(sh.sh, "p11")).db
+    cold.verified_tables.remove("chat_listed_session")
     cor_must(cold.verified_tables.contains("chat_creator") && cold.verified_tables.contains("chat_counts") && cold.indexes_later.contains("chat_session") && !store::job_creator_ready(cold), "legacy chat_session deferred on reopen")
     let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
     let s0 = sh.ran.length()
@@ -900,6 +906,7 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
   clb_exec(db2, "COMMIT")
   db2.close()
   let old2 = cor_ok(store::open_account_db(sh2.sh, "p11b")).db
+  old2.verified_tables.remove("chat_listed_session")
   cor_must(!store::job_creator_ready(old2) && old2.indexes_later.contains("chat_session"), "p11b legacy deferred")
   let t_ab : Array[(String, String)] = []
   for i in 1..=32 { t_ab.push(("ws/a", "as-" + i.to_string())) }
@@ -944,6 +951,7 @@ test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86
       // mode 0 = summary hit, 1 = summary all-miss, 2 = matches (no summary) all-miss
       let asked = if mode == 0 { hit_q } else { miss_q }
       let cold = cor_ok(store::open_account_db(sh.sh, "bkt")).db
+      cold.verified_tables.remove("chat_listed_session")
       let s0 = sh.ran.length()
       let got_len = if mode == 2 {
         cor_ok(store::chat_listed_active_matches(cold, asked)).length()
@@ -952,8 +960,8 @@ test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86
       }
       let probe_sql = sh.ran[s0]
       let probe_steps = sh.ran_steps[s0]
-      cor_must(sh.ran.length() - s0 == 3, "bucket probe+point_id+point_sess=3")
-      cor_must(probe_sql.contains("LIMIT ?2 + 1") && sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id") && sh.ran[s0 + 2].contains("INDEXED BY chat_session"), "bucket short-circuits to 2-stmt point")
+      cor_must(sh.ran.length() - s0 == 2, "bucket probe+UNION ALL point=2")
+      cor_must(probe_sql.contains("LIMIT ?2 + 1") && sh.ran[s0 + 1].contains("INDEXED BY chat_listed_id") && sh.ran[s0 + 1].contains("UNION ALL") && sh.ran[s0 + 1].contains("INDEXED BY chat_session"), "bucket short-circuits to UNION ALL point")
       cor_must(got_len == (if mode == 0 { req_k } else { 0 }), "bucket exact result count")
       // Confirm probe stayed strictly cheaper than scanning `chat_listed_id` via index-only EXISTS.
       let idx_only_sql = "SELECT NOT EXISTS (SELECT 1 FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1 AND c.archived = 0 LIMIT 1 OFFSET ?2)"
@@ -997,7 +1005,7 @@ test "listed bound: 18 stations with identical 16-name sets use 1-col wanted(v) 
     let s0 = sh.ran.length()
     let got = clb_snapshot(db, targets, with_sum)
     cor_must(got == (if with_sum { bs } else { bm }), "18 same parity")
-    cor_must(sh.ran.length() - s0 == 5, "18 same uses 2 probes + scan + 2-stmt point")
+    cor_must(sh.ran.length() - s0 == 4, "18 same uses 2 probes + scan + UNION ALL point")
     let scan_q = sh.ran[s0 + 2]
     cor_must(scan_q.contains("WITH wanted(v) AS MATERIALIZED") && !scan_q.contains("wanted(st, v)") && !scan_q.contains("(c.station, c.id) IN"), "18 same uses 1-col wanted(v): " + scan_q)
     cor_must(clb_pstr(sh.ran_params[s0 + 2][0]) == base_codec::json_stringify(base_codec::json_str(scan_sts_json)) && clb_pstr(sh.ran_params[s0 + 2][1]) == base_codec::json_stringify(base_codec::json_str(names_json)), "18 same binds scan stations and 16 names")
@@ -1065,12 +1073,13 @@ test "listed bound: multi-station scan filters (station, name) pairs before summ
   targets.push(("ws/b", "bs-1"))
 
   let cold = cor_ok(store::open_account_db(sh.sh, "p13")).db
+  cold.verified_tables.remove("chat_listed_session")
   let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing p13 db") }
   let s0 = sh.ran.length()
   let m0 = file.cache_misses()
   let got = cor_ok(store::chat_opened_summary_active(cold, targets))
   let misses = file.cache_misses() - m0
-  cor_must(sh.ran.length() - s0 == 4, "p13 uses UNION ALL probe + pair-filtered scan + 2-stmt point")
+  cor_must(sh.ran.length() - s0 == 3, "p13 uses UNION ALL probe + pair-filtered scan + UNION ALL point")
   let scan_sql = sh.ran[s0 + 1]
   let scan_params = sh.ran_params[s0 + 1]
   cor_must(scan_sql.contains("(c.station, c.id) IN (SELECT st, v FROM wanted)") && scan_sql.contains("(c.station, c.session) IN (SELECT st, v FROM wanted)"), "multi-station pair filter SQL: " + scan_sql)
@@ -1105,14 +1114,17 @@ test "listed bound: bijective target key prevents \\u{1} delimiter collision" {
   let big : Array[(String, String)] = [("ws/a", "sub\u{1}foo"), ("ws/a\u{1}sub", "foo")]
   for i in 1..=16 { big.push(("ws/a", "m-" + i.to_string())) }
   for i in 1..=16 { big.push(("ws/a\u{1}sub", "n-" + i.to_string())) }
-  for batch in [small, big] {
-    let matches = cor_ok(store::chat_listed_active_matches(db, batch))
-    cor_must(matches.length() == 2 && matches.contains(("ws/a", "sub\u{1}foo")) && matches.contains(("ws/a\u{1}sub", "foo")), "both distinct tuples returned")
-    let rows = cor_ok(store::chat_opened_summary_active(db, batch))
-    cor_must(rows.length() == 2, "summary map has 2 distinct keys")
-    let r1 = match rows.get(store::listed_target_key("ws/a", "sub\u{1}foo")) { Some(r) => r; None => panic("missing r1") }
-    let r2 = match rows.get(store::listed_target_key("ws/a\u{1}sub", "foo")) { Some(r) => r; None => panic("missing r2") }
-    cor_must(r1.id == "c-1" && r1.record == Some(j1) && r2.id == "c-2" && r2.record == Some(j2), "exact non-colliding records")
+  for ready_mode in [false, true] {
+    if ready_mode { db.verified_tables.set("chat_listed_session", true) } else { db.verified_tables.remove("chat_listed_session") }
+    for batch in [small, big] {
+      let matches = cor_ok(store::chat_listed_active_matches(db, batch))
+      cor_must(matches.length() == 2 && matches.contains(("ws/a", "sub\u{1}foo")) && matches.contains(("ws/a\u{1}sub", "foo")), "both distinct tuples returned ready=" + ready_mode.to_string())
+      let rows = cor_ok(store::chat_opened_summary_active(db, batch))
+      cor_must(rows.length() == 2, "summary map has 2 distinct keys ready=" + ready_mode.to_string())
+      let r1 = match rows.get(store::listed_target_key("ws/a", "sub\u{1}foo")) { Some(r) => r; None => panic("missing r1") }
+      let r2 = match rows.get(store::listed_target_key("ws/a\u{1}sub", "foo")) { Some(r) => r; None => panic("missing r2") }
+      cor_must(r1.id == "c-1" && r1.record == Some(j1) && r2.id == "c-2" && r2.record == Some(j2), "exact non-colliding records ready=" + ready_mode.to_string())
+    }
   }
   db.close()
   sh.dispose()

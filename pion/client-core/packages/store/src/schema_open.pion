@@ -141,11 +141,16 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
     }
     return Some("drift")
   }
+  if typ == "index" && SCHEMA_CHAT_INDEX_SET.contains(lower_name) {
+    if SCHEMA_SPACED_NAMES.contains(lower_name) {
+      return Some(if raw_sql != "" && SCHEMA_SPACED_SQL_SET.contains(raw_sql) { "match" } else { raw_sql })
+    }
+    return Some("present")
+  }
   if SCHEMA_SPACED_NAMES.contains(name) {
     if raw_sql != "" && SCHEMA_SPACED_SQL_SET.contains(raw_sql) { return Some("match") }
     return Some(raw_sql)
   }
-  if typ == "index" && SCHEMA_CHAT_INDEX_SET.contains(name) { return Some("present") }
   if name == "chat_marks" {
     return Some(if raw_sql.contains("coalesce(led, 0) = 0") { "match" } else { "drift" })
   }
@@ -240,7 +245,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
           None => ()
           Some(stmt) => {
             let lower = ascii_lower_preserve(name)
-            let key = if typ == "index" && (lower == STATION_MADE_NAME || lower == STATION_PART_BRIEF_NAME) {
+            let key = if typ == "index" && (lower == STATION_MADE_NAME || lower == STATION_PART_BRIEF_NAME || SCHEMA_CHAT_INDEX_SET.contains(lower)) {
               lower
             } else if (typ == "table" || typ == "view" || typ == "index") && is_entry_companion_table(lower) {
               lower
