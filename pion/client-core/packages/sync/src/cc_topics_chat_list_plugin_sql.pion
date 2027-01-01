@@ -91,7 +91,7 @@ fn clp_no_hs() -> ClpHostSearchPlan {
 }
 
 fn clp_json_text(j : String, path : String) -> String {
-  "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '" + path + "') = 'text' THEN json_extract(" + j + ", '" + path + "') ELSE '' END)"
+  "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '" + path + "', 1, 1) IS '\"' THEN " + j + " ->> '" + path + "' ELSE '' END)"
 }
 
 fn clp_cap_utf8(expr : String, max_bytes : Int) -> String {
@@ -153,18 +153,18 @@ fn clp_folder_expr(db : sql::Sql) -> String {
 }
 
 fn clp_parent_expr(j : String) -> String {
-  let op_sess = "coalesce(CASE WHEN json_type(" + j + ", '$.opener.session') = 'text' THEN nullif(json_extract(" + j + ", '$.opener.session'), '') END, " +
-  "CASE WHEN json_type(" + j + ", '$.opener.id') = 'text' THEN nullif(json_extract(" + j + ", '$.opener.id'), '') END, '')"
-  "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.opener') = 'object' AND " + op_sess + " <> '' THEN " +
-  "coalesce(CASE WHEN json_type(" + j + ", '$.opener.station') = 'text' THEN nullif(json_extract(" + j + ", '$.opener.station'), '') END, '') || char(1) || " + op_sess +
-  " WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.parent') = 'text' AND json_extract(" + j + ", '$.parent') <> '' THEN char(2) || json_extract(" + j + ", '$.parent') ELSE '' END)"
+  let op_sess = "coalesce(CASE WHEN substr(" + j + " -> '$.opener.session', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.opener.session', '') END, " +
+  "CASE WHEN substr(" + j + " -> '$.opener.id', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.opener.id', '') END, '')"
+  "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.opener', 1, 1) IS '{' AND " + op_sess + " <> '' THEN " +
+  "coalesce(CASE WHEN substr(" + j + " -> '$.opener.station', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.opener.station', '') END, '') || char(1) || " + op_sess +
+  " WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.parent', 1, 1) IS '\"' AND (" + j + " ->> '$.parent') <> '' THEN char(2) || (" + j + " ->> '$.parent') ELSE '' END)"
 }
 
 fn clp_summary_expr(j : String) -> String {
-  let last_txt = "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last') = 'text' THEN nullif(json_extract(" + j + ", '$.last'), '')" +
-  " WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last') = 'object' THEN coalesce(" +
-  "CASE WHEN json_type(" + j + ", '$.last.text') = 'text' THEN nullif(json_extract(" + j + ", '$.last.text'), '') END, " +
-  "CASE WHEN json_type(" + j + ", '$.last.preview') = 'text' THEN nullif(json_extract(" + j + ", '$.last.preview'), '') END) ELSE NULL END)"
+  let last_txt = "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.last', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.last', '')" +
+  " WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.last', 1, 1) IS '{' THEN coalesce(" +
+  "CASE WHEN substr(" + j + " -> '$.last.text', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.last.text', '') END, " +
+  "CASE WHEN substr(" + j + " -> '$.last.preview', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.last.preview', '') END) ELSE NULL END)"
   clp_cap_utf8("coalesce(nullif(" + clp_json_text(j, "$.decisionText") + ", ''), nullif(" + clp_json_text(j, "$.stateText") + ", ''), " + last_txt + ", '')", 120)
 }
 

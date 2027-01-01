@@ -722,7 +722,6 @@ fn filter_and_sort(
   s_ids : Array[String],
   unread_only : Bool,
   mine_only : Bool,
-  mine_locked : Bool,
   focus : String,
   wait_sub : String,
   active_mode : Bool,
@@ -763,7 +762,7 @@ fn filter_and_sort(
       stats.need += 1
       if is_dm(r) { stats.need_mine += 1 } else { stats.need_others += 1 }
     }
-    if waiting_only && !mine_locked {
+    if waiting_only {
       if wait_sub == "mine" && !is_dm(r) { continue }
       if wait_sub == "others" && is_dm(r) { continue }
     }
@@ -1357,7 +1356,7 @@ fn render_with_seen(req : proto::Json, patch_sb : Option[StringBuilder], patch_n
   let need_overlap = mode != "gantt" && !waiting_only && (!sum_has || group_by == "tag")
   let stats = Stats::new(if need_overlap { tag_ids.length() } else { 0 }, if need_overlap { p_ids.length() } else { 0 })
   let raw_chats = proto::jarr(req, "chats")
-  let recs = filter_and_sort(raw_chats, tag_ids, p_ids, s_ids, unread_only, mine_only, mine_locked, focus, wait_sub, active_mode, f_tags, f_people, f_states, f_sites, parallel_tag, sort_by, stats, need_overlap)
+  let recs = filter_and_sort(raw_chats, tag_ids, p_ids, s_ids, unread_only, mine_only, focus, wait_sub, active_mode, f_tags, f_people, f_states, f_sites, parallel_tag, sort_by, stats, need_overlap)
   let n_recs = recs.length()
   let page = proto::jget(req, "page").unwrap_or(proto::Json::Null)
   let total_page = proto::jint(page, "total").unwrap_or(n_recs.to_int64()).to_int()
@@ -1440,7 +1439,7 @@ fn render_with_seen(req : proto::Json, patch_sb : Option[StringBuilder], patch_n
     }
     w_wsub_btn(out_sb, false, if wt_k { tr(zh, "全部待处理 ", "All ") + wt.to_string() } else { tr(zh, "全部待处理", "All") }, "wsub_all", wait_sub == "")
     w_wsub_btn(out_sb, true, if sub_k { tr(zh, "等我 ", "Mine ") + nm_n.to_string() } else { tr(zh, "等我", "Mine") }, "wsub_mine", wait_sub == "mine")
-    if !mine_locked { w_wsub_btn(out_sb, true, if sub_k { tr(zh, "等他人 ", "Others ") + no_n.to_string() } else { tr(zh, "等他人", "Others") }, "wsub_others", wait_sub == "others") }
+    w_wsub_btn(out_sb, true, if sub_k { tr(zh, "等他人 ", "Others ") + no_n.to_string() } else { tr(zh, "等他人", "Others") }, "wsub_others", wait_sub == "others")
     first_c = false
   } else if mode != "gantt" && group_by != "tag" && parallel_tag.length() == 0 {
     let mut pc = 0
@@ -1524,11 +1523,9 @@ fn build_query(state : proto::Json, cursor : String, now_ms : Int64) -> proto::J
   let p_tag = proto::jstr_or(state, PARALLEL_TAG, "")
   if focus == "waiting" {
     fs.push(("needsHuman", proto::Json::Bool(true)))
-    if !locked {
-      let ws = wait_sub_of(state)
-      if ws == "mine" { fs.push(("decider", proto::js("me"))) }
-      else if ws == "others" { fs.push(("decider", proto::js("others"))) }
-    }
+    let ws = wait_sub_of(state)
+    if ws == "mine" { fs.push(("decider", proto::js("me"))) }
+    else if ws == "others" { fs.push(("decider", proto::js("others"))) }
   } else if (focus == "active" && !f_states.contains("done") && !archived) || p_tag.length() > 0 {
     fs.push(("activeOnly", proto::Json::Bool(true)))
   }

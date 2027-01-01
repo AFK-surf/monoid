@@ -64,8 +64,8 @@ pub fn sql_chat_clp_status_expr(row : String) -> String {
   "WHEN " + row + ".running=1 THEN'working'" +
   "WHEN " + row + ".waiting IS 1" +
   " OR iif(json_valid(" + j + ")," + j + "->>'$.stateLead'='wait'" +
-  " OR json_type(" + j + ",'$.waiting')='true'" +
-  " OR(" + row + ".state IS NULL AND json_type(" + j + ",'$.agents')='array' AND EXISTS(" +
+  " OR (" + j + "->'$.waiting')IS'true'" +
+  " OR(" + row + ".state IS NULL AND substr(" + j + "->'$.agents',1,1)IS'[' AND EXISTS(" +
   "SELECT 1 FROM json_each(" + j + ",'$.agents')a" +
   " WHERE a.type='object'" +
   " AND a.value->>'$.lastTurn.ending'='waiting'" +
@@ -82,42 +82,42 @@ pub fn sql_chat_clp_status_expr(row : String) -> String {
 /// Canonical `last_active` SQL expression shared by `chat_clp` maintenance and canonical `chat` reads.
 pub fn sql_chat_clp_last_active_expr(row : String) -> String {
   let j = row + ".json"
-  "iif(json_valid(" + j + ")AND json_type(" + j + ",'$.lastActiveAt')IN('integer','real')AND CAST(" + j + "->>'$.lastActiveAt'AS INT)>0," +
+  "iif(json_valid(" + j + ")AND substr(" + j + "->'$.lastActiveAt',1,1)GLOB'[-0-9]'AND CAST(" + j + "->>'$.lastActiveAt'AS INT)>0," +
   "CAST(" + j + "->>'$.lastActiveAt'AS INT)," + row + ".last_active)"
 }
 
 /// Canonical `created_at` SQL expression shared by `chat_clp` maintenance and canonical `chat` reads.
 pub fn sql_chat_clp_created_at_expr(row : String) -> String {
   let j = row + ".json"
-  "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.createdAt') IN ('integer', 'real') AND CAST(json_extract(" + j + ", '$.createdAt') AS INTEGER) > 0\n" +
-  "  THEN CAST(json_extract(" + j + ", '$.createdAt') AS INTEGER)\n" +
+  "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.createdAt', 1, 1) GLOB '[-0-9]' AND CAST(" + j + " ->> '$.createdAt' AS INTEGER) > 0\n" +
+  "  THEN CAST(" + j + " ->> '$.createdAt' AS INTEGER)\n" +
   "  ELSE " + sql_chat_clp_last_active_expr(row) + " END)"
 }
 
 /// Safe JSON text extractor returning `''` when invalid or non-text.
 pub fn sql_chat_clp_json_text_expr(j : String, path : String) -> String {
-  "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '" + path + "') = 'text' THEN json_extract(" + j + ", '" + path + "') ELSE '' END)"
+  "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '" + path + "', 1, 1) IS '\"' THEN " + j + " ->> '" + path + "' ELSE '' END)"
 }
 
 /// Extract a canonical person identifier (`id` / `sub` / `email`) from a JSON object expression.
 pub fn sql_chat_clp_person_id_of(v : String) -> String {
   "coalesce(" +
-  "CASE WHEN json_type(" + v + ", '$.id') = 'text' THEN nullif(json_extract(" + v + ", '$.id'), '') END, " +
-  "CASE WHEN json_type(" + v + ", '$.sub') = 'text' THEN nullif(json_extract(" + v + ", '$.sub'), '') END, " +
-  "CASE WHEN json_type(" + v + ", '$.email') = 'text' THEN nullif(json_extract(" + v + ", '$.email'), '') END)"
+  "CASE WHEN substr((" + v + ") -> '$.id', 1, 1) IS '\"' THEN nullif((" + v + ") ->> '$.id', '') END, " +
+  "CASE WHEN substr((" + v + ") -> '$.sub', 1, 1) IS '\"' THEN nullif((" + v + ") ->> '$.sub', '') END, " +
+  "CASE WHEN substr((" + v + ") -> '$.email', 1, 1) IS '\"' THEN nullif((" + v + ") ->> '$.email', '') END)"
 }
 
 /// Build the canonical lowercased searchable text SQL expression using `people_expr`.
 pub fn sql_chat_clp_search_text_expr_with_people(row : String, people_expr : String) -> String {
   let j = row + ".json"
-  let last_expr = "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last') = 'text' THEN json_extract(" + j + ", '$.last')\n" +
-  "  WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last') = 'object' THEN\n" +
+  let last_expr = "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.last', 1, 1) IS '\"' THEN " + j + " ->> '$.last'\n" +
+  "  WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.last', 1, 1) IS '{' THEN\n" +
   "    coalesce(\n" +
-  "      CASE WHEN json_type(" + j + ", '$.last.text') = 'text' THEN nullif(json_extract(" + j + ", '$.last.text'), '') END,\n" +
-  "      CASE WHEN json_type(" + j + ", '$.last.preview') = 'text' THEN nullif(json_extract(" + j + ", '$.last.preview'), '') END,\n" +
+  "      CASE WHEN substr(" + j + " -> '$.last.text', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.last.text', '') END,\n" +
+  "      CASE WHEN substr(" + j + " -> '$.last.preview', 1, 1) IS '\"' THEN nullif(" + j + " ->> '$.last.preview', '') END,\n" +
   "      '')\n" +
   "  ELSE '' END)"
-  let tags_expr = "coalesce((SELECT group_concat(jt.value || ' #' || jt.value, ' ') FROM json_each(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.tags') = 'array' THEN " + j + " ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value <> ''), '')"
+  let tags_expr = "coalesce((SELECT group_concat(jt.value || ' #' || jt.value, ' ') FROM json_each(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.tags', 1, 1) IS '[' THEN " + j + " ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value <> ''), '')"
   "lower(" +
   sql_chat_clp_json_text_expr(j, "$.title") + " || char(10) || " +
   tags_expr + " || char(10) || " +
@@ -134,16 +134,16 @@ pub fn sql_chat_clp_search_text_raw(row : String) -> String {
   let j = row + ".json"
   let id_of = sql_chat_clp_person_id_of
   let people_expr = "coalesce((SELECT group_concat(pid, ' ') FROM (\n" +
-  "  SELECT CASE json_type(" + j + ", '$.creator')\n" +
-  "    WHEN 'text' THEN json_extract(" + j + ", '$.creator')\n" +
-  "    WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + "\n" +
+  "  SELECT CASE substr(" + j + " -> '$.creator', 1, 1)\n" +
+  "    WHEN '\"' THEN " + j + " ->> '$.creator'\n" +
+  "    WHEN '{' THEN " + id_of(j + " -> '$.creator'") + "\n" +
   "  END AS pid WHERE json_valid(" + j + ")\n" +
   "  UNION ALL\n" +
   "  SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid\n" +
-  "  FROM json_each(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.people') = 'array' THEN " + j + " ELSE '{\"people\":[]}' END, '$.people') AS p\n" +
+  "  FROM json_each(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.people', 1, 1) IS '[' THEN " + j + " ELSE '{\"people\":[]}' END, '$.people') AS p\n" +
   "  UNION ALL\n" +
   "  SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid\n" +
-  "  FROM json_each(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.participants') = 'array' THEN " + j + " ELSE '{\"participants\":[]}' END, '$.participants') AS p\n" +
+  "  FROM json_each(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.participants', 1, 1) IS '[' THEN " + j + " ELSE '{\"participants\":[]}' END, '$.participants') AS p\n" +
   ") WHERE pid IS NOT NULL AND pid <> ''), '')"
   sql_chat_clp_search_text_expr_with_people(row, people_expr)
 }

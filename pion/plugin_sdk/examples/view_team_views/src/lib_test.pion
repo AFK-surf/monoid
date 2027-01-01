@@ -1141,7 +1141,7 @@ test "view_team_views: manager upgrades (active/waiting/all, oldest smart defaul
   let t_wm = proto::json_text(render_tree(proto::obj([("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("mine"))])), ("people", people), ("tags", tags), ("chats", chats)])))
   ck(t_wm.contains("c_old_mine") && !t_wm.contains("c_new_other") && t_wm.contains("等他人 1"), "waitSub=mine keeps full count")
   let t_wlk = proto::json_text(render_tree(proto::obj([("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting"))])), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("people", people), ("tags", tags), ("chats", chats)])))
-  ck(!t_wlk.contains("wsub_others"), "mineOnly policy hides 等他人")
+  ck(t_wlk.contains("wsub_all") && t_wlk.contains("wsub_mine") && t_wlk.contains("wsub_others"), "mineOnly policy keeps decider sub-filters: " + t_wlk)
 
   // 4) Smart default sort on focus switch; manual sort preserved across active/waiting/all; clear_filters resets sortSet
   let hh = h()
@@ -1242,4 +1242,29 @@ test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge 
   let p_off = proto::json_text(hh_lk.ui_patches[hh_lk.ui_patches.length() - 1])
   let t_off = proto::json_text(hh_lk.ui_trees[hh_lk.ui_trees.length() - 1])
   ck(p_off.contains("\"mineLocked\":false") && !p_off.contains("\"mineOnly\":true") && t_off.contains("lin_card_wu") && t_off.contains("wu_card_lin"), "unlock restores full list: " + p_off + " / " + t_off)
+
+  // R2: mineLocked=true stays orthogonal to decider filtering/pushdown/sub-filter buttons
+  let c_m_dm_t = proto::obj([("k", proto::js("mine_dm_me")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(true))])
+  let c_m_dm_f = proto::obj([("k", proto::js("mine_dm_wu")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(false))])
+  let hh_ml = h()
+  ck(hh_ml.call(proto::OP_UI_INIT, proto::obj([("state", proto::obj([])), ("locale", proto::js("zh")), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))]))])).is_done(), "init mineLocked")
+  let st_ml = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("mineLocked", proto::Json::Bool(true)), ("waitSub", proto::js(""))])
+  ck(hh_ml.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("wsub_mine")), ("state", st_ml)])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "mineLocked wsub_mine")
+  let q_ml_m = proto::json_text(hh_ml.ui_queries[hh_ml.ui_queries.length() - 1])
+  ck(q_ml_m.contains("\"scope\":\"mine\"") && q_ml_m.contains("\"needsHuman\":true") && q_ml_m.contains("\"decider\":\"me\""), "mineLocked wsub_mine pushes decider=me: " + q_ml_m)
+  let t_ml_m = proto::json_text(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("mineLocked", proto::Json::Bool(true)), ("waitSub", proto::js("mine"))])),
+    ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])),
+    ("chats", proto::Json::Arr([c_m_dm_t, c_m_dm_f])),
+  ])))
+  ck(t_ml_m.contains("mine_dm_me") && !t_ml_m.contains("mine_dm_wu") && t_ml_m.contains("wsub_others"), "mineLocked wsub_mine keeps only dm=true: " + t_ml_m)
+  ck(hh_ml.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("wsub_others")), ("state", st_ml)])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "mineLocked wsub_others")
+  let q_ml_o = proto::json_text(hh_ml.ui_queries[hh_ml.ui_queries.length() - 1])
+  ck(q_ml_o.contains("\"scope\":\"mine\"") && q_ml_o.contains("\"needsHuman\":true") && q_ml_o.contains("\"decider\":\"others\""), "mineLocked wsub_others pushes decider=others: " + q_ml_o)
+  let t_ml_o = proto::json_text(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("mineLocked", proto::Json::Bool(true)), ("waitSub", proto::js("others"))])),
+    ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])),
+    ("chats", proto::Json::Arr([c_m_dm_t, c_m_dm_f])),
+  ])))
+  ck(t_ml_o.contains("mine_dm_wu") && !t_ml_o.contains("mine_dm_me"), "mineLocked wsub_others keeps only dm=false: " + t_ml_o)
 }

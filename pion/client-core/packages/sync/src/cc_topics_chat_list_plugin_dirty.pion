@@ -78,18 +78,18 @@ fn clp_sql_ordered_people_pairs(cte_name : String) -> String {
   let id_of = store::sql_chat_clp_person_id_of
   "raw_pe(ord, pos, val) AS (" +
   "SELECT k.ord, 0, " +
-  "CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END " +
+  "CASE substr(" + j + " -> '$.creator', 1, 1) WHEN '\"' THEN " + j + " ->> '$.creator' WHEN '{' THEN " + id_of(j + " -> '$.creator'") + " END " +
   "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id WHERE json_valid(" + j + ") " +
   "UNION ALL " +
   "SELECT k.ord, 100000000 + p.rowid, " +
   "CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
   "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
-  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.people', 1, 1) IS '[' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
   "UNION ALL " +
   "SELECT k.ord, 200000000 + p.rowid, " +
   "CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
   "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
-  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.participants', 1, 1) IS '[' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
   "), ppairs(ord, pos, val) AS (" +
   "SELECT ord, MIN(pos) AS pos, val FROM raw_pe WHERE val IS NOT NULL AND val <> '' GROUP BY ord, val" +
   ")"
@@ -100,7 +100,7 @@ fn clp_sql_ordered_tag_pairs(cte_name : String) -> String {
   "raw_tg(ord, pos, val) AS (" +
   "SELECT k.ord, t.rowid, t.value " +
   "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
-  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS t " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS t " +
   "WHERE t.type = 'text' AND t.value <> ''" +
   "), tpairs(ord, pos, val) AS (" +
   "SELECT ord, MIN(pos) AS pos, val FROM raw_tg GROUP BY ord, val" +
@@ -191,7 +191,7 @@ fn clp_wire_bounds_ctes(
     "rt(ord, val) AS (" +
     "SELECT DISTINCT k.ord, jt.value " +
     "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
-    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
     "WHERE jt.type = 'text' AND jt.value <> '')",
   )
   let t_lb_sql = if t_overflow {
@@ -224,16 +224,16 @@ fn clp_wire_bounds_ctes(
     extra.push(
       "rp(ord, val) AS (" +
       "SELECT DISTINCT ord, pid FROM (" +
-      "SELECT k.ord, CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END AS pid " +
+      "SELECT k.ord, CASE substr(" + j + " -> '$.creator', 1, 1) WHEN '\"' THEN " + j + " ->> '$.creator' WHEN '{' THEN " + id_of(j + " -> '$.creator'") + " END AS pid " +
       "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id WHERE json_valid(" + j + ") " +
       "UNION ALL " +
       "SELECT k.ord, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid " +
       "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
-      "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+      "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.people', 1, 1) IS '[' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
       "UNION ALL " +
       "SELECT k.ord, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid " +
       "FROM " + cte_name + " AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id " +
-      "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+      "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.participants', 1, 1) IS '[' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
       ") WHERE pid IS NOT NULL AND pid <> '')",
     )
     let p_lb_sql = if p_overflow {
@@ -503,8 +503,8 @@ fn clp_hydrate_host_rows(
   let state_lead_expr = "substr(" + clp_json_text(j, "$.stateLead") + ", 1, 24)"
   let tone_expr = "coalesce(nullif(c.tone, ''), nullif(" + clp_json_text(j, "$.tone") + ", ''))"
   let ago_expr = "substr(" + clp_json_text(j, "$.time.lastActiveAt.ago") + ", 1, 32)"
-  let last_seq_expr = "(CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.last.seq') IN ('integer', 'real') THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE NULL END)"
-  let thread_expr = "coalesce(c.thread, CASE WHEN json_valid(" + j + ") AND json_type(" + j + ", '$.thread') IN ('integer', 'real') THEN CAST(json_extract(" + j + ", '$.thread') AS INTEGER) ELSE NULL END)"
+  let last_seq_expr = "(CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.last.seq', 1, 1) GLOB '[-0-9]' THEN CAST(" + j + " ->> '$.last.seq' AS INTEGER) ELSE NULL END)"
+  let thread_expr = "coalesce(c.thread, CASE WHEN json_valid(" + j + ") AND substr(" + j + " -> '$.thread', 1, 1) GLOB '[-0-9]' THEN CAST(" + j + " ->> '$.thread' AS INTEGER) ELSE NULL END)"
   let params : Array[sql::SqlParam] = []
   let stmt = clp_dedup_keys_cte(keys, params) +
   " SELECT k.ord, " + title_expr + ", " + summary_expr + ", " + people_text_expr + ", " +
@@ -737,16 +737,16 @@ fn clp_dirty_merge_summary(
   "WHERE dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st2 + " AND " + d_cond2 +
   " AND " + status_expr + " IN ('need_human', 'working', 'waiting')" +
   "), dpe(station, archived, id, pid) AS (" +
-  "SELECT c.station, c.archived, c.id, CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END " +
+  "SELECT c.station, c.archived, c.id, CASE substr(" + j + " -> '$.creator', 1, 1) WHEN '\"' THEN " + j + " ->> '$.creator' WHEN '{' THEN " + id_of(j + " -> '$.creator'") + " END " +
   "FROM d_act AS c WHERE json_valid(" + j + ") " +
   "UNION ALL SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
-  "FROM d_act AS c CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "FROM d_act AS c CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.people', 1, 1) IS '[' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
   "UNION ALL SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END " +
-  "FROM d_act AS c CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  "FROM d_act AS c CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.participants', 1, 1) IS '[' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
   "), drows(tag, pid, ck) AS (" +
   "SELECT jt.value, dpe.pid, dpe.station || char(1) || dpe.id " +
   "FROM d_act AS c CROSS JOIN dpe ON dpe.station = c.station AND dpe.archived = c.archived AND dpe.id = c.id " +
-  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+  "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
   "WHERE jt.type = 'text' AND jt.value <> '' AND dpe.pid IS NOT NULL AND dpe.pid <> ''" +
   ") SELECT tag, COUNT(DISTINCT pid) AS pc, COUNT(DISTINCT ck) AS cc FROM (" +
   clean_branch + "SELECT tag, pid, ck FROM drows" +
@@ -791,9 +791,9 @@ fn clp_dirty_cand_vis_sql(archived : Int, mine_forced : Bool, addrs : Array[Stri
   let dm_st = clp_station_in_sql("dm.station", addrs, params)
   let c_st = clp_station_in_sql("c.station", addrs, params)
   "dm.gram_dirty = 1 AND dm.archived = ?1 AND " + dm_st + " AND c.archived = ?1" +
-  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
-  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" +
-  (if archived == 1 { " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND coalesce(json_type(c.json, '$.archived'), '') = 'object'))" } else { "" }) +
+  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.hidden') IS 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.opener.led') IS 'true')" +
+  (if archived == 1 { " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND substr(c.json -> '$.archived', 1, 1) IS '{'))" } else { "" }) +
   (if mine_forced { " AND coalesce(c.mine, 0) = 1" } else { "" }) +
   " AND " + c_st
 }
@@ -835,7 +835,7 @@ fn clp_cand_gate_tags_sql(
     ", dvis(json) AS (SELECT c.json FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
     "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id WHERE " + vis_t + ")" +
     ", dirty(val) AS (SELECT DISTINCT jt.value AS val FROM dvis AS d, " +
-    "json_each(CASE WHEN json_valid(d.json) AND json_type(d.json, '$.tags') = 'array' THEN d.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+    "json_each(CASE WHEN json_valid(d.json) AND substr(d.json -> '$.tags', 1, 1) IS '[' THEN d.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
     "WHERE jt.type = 'text' AND jt.value <> '' ORDER BY val ASC LIMIT " + CLP_MAX_CAND_TAGS.to_string() + ")" +
     ", merged(val) AS (SELECT val FROM clean UNION SELECT val FROM dirty)" +
     ", top(val) AS (SELECT val FROM merged ORDER BY val ASC LIMIT " + CLP_MAX_CAND_TAGS.to_string() + ")"
@@ -884,9 +884,9 @@ fn clp_cand_gate_people_sql(
     ", dvis(json) AS (SELECT c.json FROM chat_clp_meta AS dm INDEXED BY chat_clp_meta_dirty " +
     "CROSS JOIN chat AS c ON c.station = dm.station AND c.archived = dm.archived AND c.id = dm.id WHERE " + vis_p + ")" +
     ", pe(pid) AS (" +
-    "SELECT CASE json_type(a.json, '$.creator') WHEN 'text' THEN json_extract(a.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(a.json, '$.creator')") + " END FROM dvis AS a WHERE json_valid(a.json) " +
-    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM dvis AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
-    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM dvis AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p)" +
+    "SELECT CASE substr(a.json -> '$.creator', 1, 1) WHEN '\"' THEN a.json ->> '$.creator' WHEN '{' THEN " + id_of("a.json -> '$.creator'") + " END FROM dvis AS a WHERE json_valid(a.json) " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM dvis AS a, json_each(CASE WHEN json_valid(a.json) AND substr(a.json -> '$.people', 1, 1) IS '[' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM dvis AS a, json_each(CASE WHEN json_valid(a.json) AND substr(a.json -> '$.participants', 1, 1) IS '[' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p)" +
     ", dirty(val) AS (SELECT DISTINCT pid FROM pe WHERE pid IS NOT NULL AND pid <> '' ORDER BY pid ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")" +
     ", merged(val) AS (SELECT val FROM clean UNION SELECT val FROM dirty)" +
     ", top(val) AS (SELECT val FROM merged ORDER BY val ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")"

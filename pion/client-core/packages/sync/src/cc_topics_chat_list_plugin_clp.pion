@@ -76,7 +76,7 @@ fn sql_clp_unread_expr(row : String) -> String {
 
 fn sql_clp_vis_expr(row : String) -> String {
   let j = row + ".json"
-  "NOT(" + row + ".hidden IS 1 OR " + row + ".led IS 1 OR(" + row + ".archived=1 AND " + row + ".archived_mark IS NOT 1 AND iif(json_valid(" + j + "),json_type(" + j + ",'$.archived')IS NOT'object',1))OR iif(json_valid(" + j + "),json_type(" + j + ",'$.hidden')IS'true'OR json_type(" + j + ",'$.opener.led')IS'true',0))"
+  "NOT(" + row + ".hidden IS 1 OR " + row + ".led IS 1 OR(" + row + ".archived=1 AND " + row + ".archived_mark IS NOT 1 AND iif(json_valid(" + j + "),substr(" + j + "->'$.archived',1,1)IS NOT'{',1))OR iif(json_valid(" + j + "),(" + j + "->'$.hidden')IS'true'OR(" + j + "->'$.opener.led')IS'true',0))"
 }
 
 fn sql_clp_minify(s : String) -> String {
@@ -192,9 +192,9 @@ fn sql_ensure_chat_clp() -> String {
   " WHEN(OLD.station,OLD.archived,OLD.id)IS(NEW.station,NEW.archived,NEW.id)AND(OLD.json IS NEW.json OR OLD.made IS NOT NEW.made)" +
   "AND(OLD.hidden,OLD.led,OLD.mine,OLD.archived_mark)IS NOT(NEW.hidden,NEW.led,NEW.mine,NEW.archived_mark)" +
   "BEGIN UPDATE chat_clp_meta SET mine=" + mine_new + "," +
-  "hidden=iif(OLD.hidden IS NEW.hidden,hidden,NEW.hidden IS 1 OR iif(json_valid(NEW.json),json_type(NEW.json,'$.hidden')IS'true',0))," +
-  "led=iif(OLD.led IS NEW.led,led,NEW.led IS 1 OR iif(json_valid(NEW.json),json_type(NEW.json,'$.opener.led')IS'true',0))," +
-  "archived_mark=iif(OLD.archived_mark IS NEW.archived_mark,archived_mark,NEW.archived_mark IS 1 OR iif(json_valid(NEW.json),json_type(NEW.json,'$.archived')IS'object',0))," +
+  "hidden=iif(OLD.hidden IS NEW.hidden,hidden,NEW.hidden IS 1 OR iif(json_valid(NEW.json),(NEW.json->'$.hidden')IS'true',0))," +
+  "led=iif(OLD.led IS NEW.led,led,NEW.led IS 1 OR iif(json_valid(NEW.json),(NEW.json->'$.opener.led')IS'true',0))," +
+  "archived_mark=iif(OLD.archived_mark IS NEW.archived_mark,archived_mark,NEW.archived_mark IS 1 OR iif(json_valid(NEW.json),substr(NEW.json->'$.archived',1,1)IS'{',0))," +
   "gram_dirty=iif((OLD.hidden,OLD.led,OLD.archived_mark)IS(NEW.hidden,NEW.led,NEW.archived_mark)OR NEW.hidden IS 1 OR NEW.led IS 1 OR last_active/86400000-created_at/86400000<1,gram_dirty,1)" +
   "WHERE " + k_new + " AND gram_dirty=0;" +
   "UPDATE chat_clp_person SET vis=" + vis_sel + ",mine=" + mine_new + " WHERE " + k_new + ";" +
@@ -425,7 +425,7 @@ fn sql_clp_flush_dirty_batch_stmts() -> Array[String] {
     // 2) Re-insert creator/people/participants from chat.json for batch keys, syncing `vis`, `mine`, and `unread`.
     "INSERT INTO chat_clp_person (station, archived, id, person_id, vis, mine, unread) " +
     "SELECT DISTINCT station, archived, id, pid, vis, mine, unread FROM (" +
-    "SELECT c.station, c.archived, c.id, CASE json_type(" + j + ", '$.creator') WHEN 'text' THEN json_extract(" + j + ", '$.creator') WHEN 'object' THEN " + id_of("json_extract(" + j + ", '$.creator')") + " END AS pid, " +
+    "SELECT c.station, c.archived, c.id, CASE substr(" + j + " -> '$.creator', 1, 1) WHEN '\"' THEN " + j + " ->> '$.creator' WHEN '{' THEN " + id_of(j + " -> '$.creator'") + " END AS pid, " +
     sql_clp_vis_expr("c") + " AS vis, " + sql_clp_mine_expr("c") + " AS mine, " + sql_clp_unread_expr("c") + " AS unread " +
     "FROM (" + batch + ") AS b JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id WHERE json_valid(" + j + ")" +
     ") WHERE pid IS NOT NULL AND pid <> '' ON CONFLICT (station, archived, id, person_id) DO NOTHING",
@@ -434,21 +434,21 @@ fn sql_clp_flush_dirty_batch_stmts() -> Array[String] {
     "SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid, " +
     sql_clp_vis_expr("c") + " AS vis, " + sql_clp_mine_expr("c") + " AS mine, " + sql_clp_unread_expr("c") + " AS unread " +
     "FROM (" + batch + ") AS b CROSS JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id " +
-    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p" +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.people', 1, 1) IS '[' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p" +
     ") WHERE pid IS NOT NULL AND pid <> '' ON CONFLICT (station, archived, id, person_id) DO NOTHING",
     "INSERT INTO chat_clp_person (station, archived, id, person_id, vis, mine, unread) " +
     "SELECT DISTINCT station, archived, id, pid, vis, mine, unread FROM (" +
     "SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid, " +
     sql_clp_vis_expr("c") + " AS vis, " + sql_clp_mine_expr("c") + " AS mine, " + sql_clp_unread_expr("c") + " AS unread " +
     "FROM (" + batch + ") AS b CROSS JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id " +
-    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.participants', 1, 1) IS '[' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
     ") WHERE pid IS NOT NULL AND pid <> '' ON CONFLICT (station, archived, id, person_id) DO NOTHING",
     // 3) Re-insert tags from chat.json `$.tags` into owned `chat_clp_tag` table, syncing `vis`, `mine`, and `unread`.
     "INSERT INTO chat_clp_tag (station, archived, id, tag, vis, mine, unread) " +
     "SELECT DISTINCT c.station, c.archived, c.id, jt.value, " +
     sql_clp_vis_expr("c") + ", " + sql_clp_mine_expr("c") + ", " + sql_clp_unread_expr("c") + " " +
     "FROM (" + batch + ") AS b CROSS JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id " +
-    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
     "WHERE jt.type = 'text' AND jt.value <> '' ON CONFLICT (station, archived, id, tag) DO NOTHING",
     // 4) Update meta columns + search_text + search_overflow (> 1536) via UPDATE ... FROM.
     "UPDATE chat_clp_meta SET " +
@@ -463,11 +463,11 @@ fn sql_clp_flush_dirty_batch_stmts() -> Array[String] {
     store::sql_chat_clp_last_active_expr("c") + " AS last_active, " +
     "coalesce(c.archived_at, 0) AS archived_at, c.pinned_at AS pinned_at, coalesce(c.ord, 0) AS ord, " +
     "CASE WHEN coalesce(c.mine, 0) = 1 THEN 1 ELSE 0 END AS mine, " +
-    "CASE WHEN coalesce(c.hidden, 0) = 1 OR (json_valid(" + j + ") AND json_type(" + j + ", '$.hidden') = 'true') THEN 1 ELSE 0 END AS hidden, " +
-    "CASE WHEN coalesce(c.led, 0) = 1 OR (json_valid(" + j + ") AND json_type(" + j + ", '$.opener.led') = 'true') THEN 1 ELSE 0 END AS led, " +
+    "CASE WHEN coalesce(c.hidden, 0) = 1 OR (json_valid(" + j + ") AND (" + j + " -> '$.hidden') IS 'true') THEN 1 ELSE 0 END AS hidden, " +
+    "CASE WHEN coalesce(c.led, 0) = 1 OR (json_valid(" + j + ") AND (" + j + " -> '$.opener.led') IS 'true') THEN 1 ELSE 0 END AS led, " +
     "CASE WHEN coalesce(c.unread, 0) > 0 THEN 1 ELSE 0 END AS unread, " +
     "CASE WHEN coalesce(c.watched, 0) = 1 THEN 1 ELSE 0 END AS watched, " +
-    "CASE WHEN coalesce(c.archived_mark, 0) = 1 OR (json_valid(" + j + ") AND json_type(" + j + ", '$.archived') = 'object') THEN 1 ELSE 0 END AS archived_mark, " +
+    "CASE WHEN coalesce(c.archived_mark, 0) = 1 OR (json_valid(" + j + ") AND substr(" + j + " -> '$.archived', 1, 1) IS '{') THEN 1 ELSE 0 END AS archived_mark, " +
     st_expr + " AS st " +
     "FROM (" + batch + ") AS b JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id) AS src " +
     "WHERE chat_clp_meta.station = src.station AND chat_clp_meta.archived = src.archived AND chat_clp_meta.id = src.id",

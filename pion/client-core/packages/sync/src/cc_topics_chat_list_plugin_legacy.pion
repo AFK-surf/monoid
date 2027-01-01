@@ -52,9 +52,9 @@ fn clp_canonical_people_exists_sql(people : Array[String], params : Array[sql::S
     "instr(?" + params.length().to_string() + ", char(1) || pid || char(1)) > 0"
   }
   "EXISTS (SELECT 1 FROM (" +
-  "SELECT CASE json_type(c.json, '$.creator') WHEN 'text' THEN json_extract(c.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(c.json, '$.creator')") + " END AS pid WHERE json_valid(c.json) " +
-  "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.people') = 'array' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
-  "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.participants') = 'array' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  "SELECT CASE substr(c.json -> '$.creator', 1, 1) WHEN '\"' THEN c.json ->> '$.creator' WHEN '{' THEN " + id_of("c.json -> '$.creator'") + " END AS pid WHERE json_valid(c.json) " +
+  "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid FROM json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.people', 1, 1) IS '[' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid FROM json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.participants', 1, 1) IS '[' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
   ") WHERE " + cond + ")"
 }
 
@@ -75,11 +75,11 @@ fn clp_canonical_cond_into(
   let la_expr = store::sql_chat_clp_last_active_expr("c")
   let (st_cond, st_pos) = clp_station_in_sql_pos("c.station", stations, params)
   let mut cond_sql = "c.archived = ?1" +
-  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
-  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" +
+  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.hidden') IS 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.opener.led') IS 'true')" +
   " AND " + st_cond
   if archived == 1 {
-    cond_sql += " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND coalesce(json_type(c.json, '$.archived'), '') = 'object'))"
+    cond_sql += " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND substr(c.json -> '$.archived', 1, 1) IS '{'))"
   }
   if q.unread { cond_sql += " AND coalesce(c.unread, 0) > 0" }
   if mine_forced { cond_sql += " AND coalesce(c.mine, 0) = 1" }
@@ -108,7 +108,7 @@ fn clp_canonical_cond_into(
     if q.tag_all {
       for tg in q.tags {
         params.push(sql::SqlParam::Text(tg))
-        cond_sql += " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value = ?" + params.length().to_string() + ")"
+        cond_sql += " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value = ?" + params.length().to_string() + ")"
       }
     } else {
       let tm : Array[String] = []
@@ -116,7 +116,7 @@ fn clp_canonical_cond_into(
         params.push(sql::SqlParam::Text(tg))
         tm.push("?" + params.length().to_string())
       }
-      cond_sql += " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.json) AND json_type(c.json, '$.tags') = 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value IN (" + tm.join(",") + "))"
+      cond_sql += " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt WHERE jt.type = 'text' AND jt.value IN (" + tm.join(",") + "))"
     }
   }
   if q.host_search.length() > 0 {
@@ -220,9 +220,9 @@ fn clp_legacy_summary(
   "SELECT c.station, c.archived, c.id, c.json FROM chat AS c " + where_sql +
   " AND " + status_expr + " IN ('need_human', 'working', 'waiting')" +
   "), pe(station, archived, id, pid) AS (" +
-  "SELECT a.station, a.archived, a.id, CASE json_type(a.json, '$.creator') WHEN 'text' THEN json_extract(a.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(a.json, '$.creator')") + " END FROM active_c AS a WHERE json_valid(a.json) " +
-  "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
-  "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+  "SELECT a.station, a.archived, a.id, CASE substr(a.json -> '$.creator', 1, 1) WHEN '\"' THEN a.json ->> '$.creator' WHEN '{' THEN " + id_of("a.json -> '$.creator'") + " END FROM active_c AS a WHERE json_valid(a.json) " +
+  "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND substr(a.json -> '$.people', 1, 1) IS '[' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+  "UNION ALL SELECT a.station, a.archived, a.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM active_c AS a, json_each(CASE WHEN json_valid(a.json) AND substr(a.json -> '$.participants', 1, 1) IS '[' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
   ") SELECT t.tag, COUNT(DISTINCT pe.pid) AS pc, COUNT(DISTINCT pe.station || char(1) || pe.id) AS cc " +
   "FROM pe CROSS JOIN chat_tag AS t ON t.station = pe.station AND t.archived = pe.archived AND t.id = pe.id " +
   "WHERE pe.pid IS NOT NULL AND pe.pid <> '' " +
@@ -264,9 +264,9 @@ fn clp_legacy_candidates(
     return sql::SqlResult::Ok(clp_empty_cands(cand_cap))
   }
   let vis_cond = "c.archived = ?1" +
-  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
-  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" +
-  (if archived == 1 { " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND coalesce(json_type(c.json, '$.archived'), '') = 'object'))" } else { "" }) +
+  " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.hidden') IS 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.opener.led') IS 'true')" +
+  (if archived == 1 { " AND (coalesce(c.archived_mark, 0) = 1 OR (json_valid(c.json) AND substr(c.json -> '$.archived', 1, 1) IS '{'))" } else { "" }) +
   (if mine_forced { " AND coalesce(c.mine, 0) = 1" } else { "" })
   let mut rem_cap = cand_cap
 
@@ -366,9 +366,9 @@ fn clp_legacy_candidates(
     let p_sql =
     "WITH base_c(json) AS (SELECT c.json FROM chat AS c WHERE " + vis_cond + " AND " + p_st_sql + "), " +
     "pe(pid) AS (" +
-    "SELECT CASE json_type(a.json, '$.creator') WHEN 'text' THEN json_extract(a.json, '$.creator') WHEN 'object' THEN " + id_of("json_extract(a.json, '$.creator')") + " END FROM base_c AS a WHERE json_valid(a.json) " +
-    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM base_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.people') = 'array' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
-    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM base_c AS a, json_each(CASE WHEN json_valid(a.json) AND json_type(a.json, '$.participants') = 'array' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+    "SELECT CASE substr(a.json -> '$.creator', 1, 1) WHEN '\"' THEN a.json ->> '$.creator' WHEN '{' THEN " + id_of("a.json -> '$.creator'") + " END FROM base_c AS a WHERE json_valid(a.json) " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM base_c AS a, json_each(CASE WHEN json_valid(a.json) AND substr(a.json -> '$.people', 1, 1) IS '[' THEN a.json ELSE '{\"people\":[]}' END, '$.people') AS p " +
+    "UNION ALL SELECT CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END FROM base_c AS a, json_each(CASE WHEN json_valid(a.json) AND substr(a.json -> '$.participants', 1, 1) IS '[' THEN a.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
     "), top(val) AS (SELECT DISTINCT pid FROM pe WHERE pid IS NOT NULL AND pid <> '' ORDER BY pid ASC LIMIT " + CLP_MAX_CAND_PEOPLE.to_string() + ")" + mn_part +
     ", tot(n, b) AS (SELECT COUNT(*), CASE WHEN COUNT(*) = 0 THEN 0 ELSE 12 + SUM(19 + length(CAST(val AS BLOB)) + " + nm_len_sql + ") + (COUNT(*) - 1) END FROM top) " +
     "SELECT 1, NULL FROM tot WHERE tot.b > " + cap_s + " " +
@@ -472,8 +472,8 @@ fn clp_legacy_keys_by_key(
   let ca_expr = store::sql_chat_clp_created_at_expr("c")
   let la_expr = store::sql_chat_clp_last_active_expr("c")
   let mine_sql = if mine_only_policy { " AND coalesce(c.mine, 0) = 1" } else { "" }
-  let cond = " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.hidden'), '') = 'true')" +
-  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND coalesce(json_type(c.json, '$.opener.led'), '') = 'true')" + mine_sql
+  let cond = " AND coalesce(c.hidden, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.hidden') IS 'true')" +
+  " AND coalesce(c.led, 0) = 0 AND NOT (json_valid(c.json) AND (c.json -> '$.opener.led') IS 'true')" + mine_sql
   let cols = "SELECT 0, c.archived, c.id, c.pinned_at, " + la_expr + ", " + ca_expr + ", coalesce(c.archived_at, 0), c.unread, coalesce(c.ord, 0) "
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(target)]
   let mapper = clp_key_row_mapper(one_st)
