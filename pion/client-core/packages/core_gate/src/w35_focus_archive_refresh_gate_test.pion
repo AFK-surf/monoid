@@ -106,16 +106,18 @@ fn w35_build_multi_ws(path : String, ws_list : Array[String], stations_per_ws : 
 
 fn w35_item_line(prefix : String, item : base_codec::Json) -> String {
   let st = opt_str(item, "station")
+  let id = opt_str(item, "id")
   let sess = opt_str(item, "session")
   let th = match base_codec::json_get(item, "thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
+    Some(base_codec::Json::Num(_, raw)) => raw
+    Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
   let pinned = match opt_bool(item, "pinned") { Some(true) => "1"; _ => "0" }
   let title = opt_str(item, "title")
   let unread = match opt_bool(item, "unread") { Some(true) => "1"; _ => "0" }
   let arch = match opt_bool(item, "archived") { Some(true) => "1"; _ => "0" }
-  prefix + ":" + st + "|" + sess + "|" + th + "|" + pinned + "|" + title + "|" + unread + "|" + arch
+  prefix + ":" + st + "|" + id + "|" + sess + "|" + th + "|" + pinned + "|" + title + "|" + unread + "|" + arch
 }
 
 fn w35_list_digest(v : base_codec::Json) -> String {

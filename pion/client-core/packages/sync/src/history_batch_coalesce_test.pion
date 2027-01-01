@@ -254,3 +254,124 @@ test "thread list retry after concurrent live thread waits for digests and uses 
   core.stop()
   sh.dispose()
 }
+
+test "history_focus_moved: reentrant behind_in_view_k callback preserves new focus and marks priority" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ws1 = "ws-1"
+  let ws2 = "ws-2"
+  let st1 = ws1 + "/s0"
+  let st2 = ws2 + "/s0"
+  core.attach_station_transport(st1, fs.transport(), workspace=ws1)
+  core.attach_station_transport(st2, fs.transport(), workspace=ws2)
+  core.set_online(true)
+  core.start()
+  core.history_start(st1)
+  core.history_start(st2)
+  if let Some(ev1) = core.station_events(st1) {
+    let _ = ev1.apply_sse_batch([wire::Event::{ name: "chat-mark", data: "{\"thread\":1001,\"read\":1}", id: Some("r1") }])
+  }
+  if let Some(ev2) = core.station_events(st2) {
+    let _ = ev2.apply_sse_batch([wire::Event::{ name: "chat-mark", data: "{\"thread\":1002,\"read\":1}", id: Some("r2") }])
+  }
+  let _ = rt.run_ready()
+  hbc_must(core.marks_wanted.contains(st1) && core.marks_wanted.contains(st2), "both marks_wanted present")
+  let f_ws1 = nr_json("{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws1 + "\",\"chat\":null}")
+  let f_ws2 = nr_json("{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws2 + "\",\"chat\":null}")
+  core.history_focus(f_ws1)
+  let reentered = [0]
+  core.note_station_link(st1, ConnectionState::Connecting)
+  core.behind_in_view_k(Some(ws2), 1000, fn() {
+    if reentered[0] == 0 {
+      reentered[0] = 1
+      core.history_focus(f_ws1)
+    }
+  })
+  core.history_focus(f_ws2)
+  hbc_must(reentered[0] == 1, "reentrant callback fired")
+  hbc_must(core.focus_workspaces() == [ws1], "focus_workspaces must stay [ws-1], got " + core.focus_workspaces().join(","))
+  let sy1 = match core.station_sync(st1) { Some(s) => s; None => panic("missing sync st1") }
+  let sy2 = match core.station_sync(st2) { Some(s) => s; None => panic("missing sync st2") }
+  hbc_must(sy1.marks_raised(), "ws-1 marks_raised must stay true after reentrant history_focus")
+  hbc_must(!sy2.marks_raised(), "ws-2 marks_raised must stay false after reentrant history_focus")
+  core.stop()
+  sh.dispose()
+}
+
+test "history_focus_moved: cancels ws0 idle_cut on move to ws1 and resumes on prefs.workspace fallback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ws0 = "01J00000000000000000000010"
+  let ws1 = "01J00000000000000000000011"
+  let st0 = ws0 + "/s0"
+  let st1 = ws1 + "/s0"
+  let tr = fs.transport()
+  let batch_chunks : Array[(Bytes) -> Unit] = []
+  let batch_n = [0]
+  core.attach_station_transport(st0, tr, workspace=ws0, streams=Some(StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(
+      m : String,
+      p : String,
+      _h : Array[(String, String)],
+      _b : Bytes,
+      on_head : (Int, Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      if m == "POST" && p == "/batch" {
+        batch_n[0] = batch_n[0] + 1
+        on_head(200, [("content-type", BATCH_LINES)])
+        batch_chunks.push(on_piece)
+      } else {
+        on_head(404, [])
+        k(effect::Exit::Succeeded(()))
+      }
+    },
+    duplex_k: None,
+    screen_k: None,
+  }))
+  core.attach_station_transport(st1, fs.transport(), workspace=ws1)
+  let me_raw = "{\"sub\":\"u-test\",\"email\":\"test@example.com\",\"name\":\"Test\",\"workspaces\":[{\"id\":\"" + ws0 + "\",\"name\":\"ws0\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1},{\"id\":\"" + ws1 + "\",\"name\":\"ws1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1}]}"
+  let me_parsed = match parse_cloud_me_strict(nr_json(me_raw)) { Ok(m) => m; Err(e) => panic("parse_cloud_me_strict failed: " + e) }
+  hbc_must(store::put_account_doc(core.db, "me", me_raw) is sql::SqlResult::Ok(_), "seed me doc")
+  let _ = me_parsed
+  let prefs_raw = "{\"workspace\":\"" + ws0 + "\"}"
+  hbc_must(store::put_account_doc(core.db, "prefs", prefs_raw) is sql::SqlResult::Ok(_), "seed prefs.workspace")
+  core.set_online(true)
+  core.start()
+  let _ = core.history_link(st1)
+  if let Some(ev0) = core.station_events(st0) {
+    let rows : Array[base_codec::Json] = []
+    for th in 31..=34 {
+      rows.push(nr_json("{\"id\":" + th.to_string() + ",\"last\":1,\"read\":1,\"unread\":0}"))
+    }
+    hbc_must(ev0.put_threads_listed(rows), "seed ws0 idle threads")
+  }
+  let link0 = core.history_link(st0)
+  link0.sweep = 1
+  link0.first_done = 1
+  for th in 31..=34 {
+    link0.rest.push(HistoryRead::Entries(th, TRead::Latest))
+  }
+  let f_ws0 = nr_json("{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws0 + "\",\"chat\":null}")
+  let f_ws1 = nr_json("{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws1 + "\",\"chat\":null}")
+  let f_empty = nr_json("{\"visible\":false,\"focused\":false,\"workspace\":\"\",\"chat\":null}")
+  core.history_focus(f_ws0)
+  let _ = rt.run_ready()
+  hbc_must(batch_n[0] == 1 && link0.idle_cut.is_some(), "ws0 idle batch active with idle_cut armed: batch_n=" + batch_n[0].to_string() + " idle_cut=" + link0.idle_cut.is_some().to_string() + " rest=" + link0.rest.length().to_string())
+  core.history_focus(f_ws1)
+  hbc_must(link0.idle_cut.is_none(), "moving to ws1 must cancel ws0 idle_cut")
+  let _ = rt.run_ready()
+  hbc_must(batch_n[0] == 1 && link0.rest.length() > 0, "ws0 idle batch stays paused while ws1 focused")
+  core.history_focus(f_empty)
+  let _ = rt.run_ready()
+  hbc_must(batch_n[0] >= 2, "empty focus fallback to ws0 must resume idle batch, got batch_n=" + batch_n[0].to_string())
+  core.stop()
+  sh.dispose()
+}

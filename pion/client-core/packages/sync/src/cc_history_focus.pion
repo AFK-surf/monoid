@@ -36,7 +36,7 @@ pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json, d
     self.hub_shown_again()
   }
   if now_ws != was {
-    self.history_focus_moved(in_view=Some(now_ws))
+    self.history_focus_moved()
   }
 }
 
@@ -105,12 +105,12 @@ fn ClientCore::workspace_is_in_view(self : ClientCore, ws : String, active : Arr
   if active.length() > 0 { active.contains(ws) } else { match fallback { Some(last) => last == ws; None => true } }
 }
 
-pub fn ClientCore::history_focus_moved(self : ClientCore, in_view : Option[Array[String]] = None) -> Unit {
+pub fn ClientCore::history_focus_moved(self : ClientCore) -> Unit {
   // (a link of a workspace switched to, waiting behind the one in view after a wake: no longer, `focusChanged`)
   self.focus_changed()
   let links = self.history.links.keys()
   if links.length() == 0 && self.marks_wanted.length() == 0 { return }
-  let active = match in_view { Some(ws) => ws; None => self.focus_workspaces() }
+  let active = self.focus_workspaces()
   let fallback = if active.length() == 0 { self.fallback_workspace_in_view() } else { None }
   self.marks_follow_focus(in_view=Some(active), fallback_known=true, fallback=fallback)
   for st in links {
