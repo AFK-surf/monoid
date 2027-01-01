@@ -208,6 +208,72 @@ export function catalog(canonical: Json, providers: Json): Record<string, Facts>
   return out;
 }
 
+/// A model's base key (without `[context]`), matching `station_sessions::base_model_key`.
+function baseModelKey(id: string): string {
+  let m = id.trim().toLowerCase();
+  const bracket = m.indexOf("[");
+  if (bracket >= 0) m = m.slice(0, bracket);
+  const slash = m.lastIndexOf("/");
+  if (slash >= 0) m = m.slice(slash + 1);
+  const at = m.indexOf("@");
+  if (at >= 0) m = m.slice(0, at);
+  while (true) {
+    const dot = m.indexOf(".");
+    if (dot <= 0) break;
+    const head = m.slice(0, dot);
+    const rest = m.slice(dot + 1);
+    if (!/^[a-z]+$/.test(head) || rest === "") break;
+    m = rest;
+  }
+  if (m.startsWith("claude-")) m = m.replace(/(\d)\.(\d)/g, "$1-$2");
+  m = m.replace(/-v\d+:\d+$/, "");
+  m = m.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "");
+  return m;
+}
+
+/// Normalized provider model aliases (`baseModelKey(provider_model_id) -> canonical_key`) derived from models.dev's
+/// `canonical_model_id` links across all providers. Excludes keys already present in `models`, `OWN_MODEL_PROVIDERS`
+/// derivative names, and ambiguous aliases that map to more than one canonical model.
+export function catalogAliases(
+  canonical: Json,
+  providers: Json,
+  models: Record<string, Facts>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isObject(canonical) || !isObject(providers)) return out;
+  const canonicalKeys = new Set<string>();
+  for (const id of Object.keys(canonical)) {
+    const slash = id.indexOf("/");
+    const own = (slash > 0 ? id.slice(slash + 1) : id).trim().toLowerCase();
+    if (own !== "" && own in models) canonicalKeys.add(own);
+  }
+  const ownProviders = new Set(OWN_MODEL_PROVIDERS);
+  const seen = new Map<string, string | null>();
+  for (const providerId of Object.keys(providers).sort()) {
+    if (ownProviders.has(providerId)) continue;
+    const offered = providers[providerId]?.models;
+    if (!isObject(offered)) continue;
+    for (const mid of Object.keys(offered).sort()) {
+      const m = offered[mid];
+      if (!isObject(m) || typeof m.canonical_model_id !== "string") continue;
+      const cid = m.canonical_model_id.trim().toLowerCase();
+      const slash = cid.indexOf("/");
+      const target = slash > 0 ? cid.slice(slash + 1) : cid;
+      if (target === "" || !canonicalKeys.has(target)) continue;
+      const alias = baseModelKey(mid);
+      if (alias === "" || alias === target || alias in models) continue;
+      const prev = seen.get(alias);
+      if (prev === undefined) seen.set(alias, target);
+      else if (prev !== null && prev !== target) seen.set(alias, null);
+    }
+  }
+  for (const alias of [...seen.keys()].sort()) {
+    const target = seen.get(alias);
+    if (target) out[alias] = target;
+  }
+  return out;
+}
+
 async function made(): Promise<Response> {
   const [canonical, providers] = await Promise.all([CANONICAL, PROVIDERS].map(async (url) => {
     const r = await fetch(url, { headers: { "user-agent": "stillfail-cloud" } });
@@ -217,7 +283,9 @@ async function made(): Promise<Response> {
     }
     return r.json();
   }));
-  const body = JSON.stringify({ models: catalog(canonical, providers) });
+  const models = catalog(canonical, providers);
+  const aliases = catalogAliases(canonical, providers, models);
+  const body = JSON.stringify({ models, aliases });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
   const etag = `"${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
   return new Response(body, { headers: { "content-type": "application/json", etag, "cache-control": `public, max-age=${KEPT_SECONDS}` } });
