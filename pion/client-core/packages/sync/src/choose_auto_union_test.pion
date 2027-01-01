@@ -38,7 +38,7 @@ test "choose auto union: default picker, isolated choice, placement and creation
     ch_must(cp_at(placed) == ch_st("st2") && cp_last_body(oak, "POST", "/scheduling/place").contains("claude-opus-5-6"), "preview and route")
     let made = ch_ok(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:u\"}")
     ch_must(ch_s(made, "station") == ch_st("st2") && ch_s(made, "model") == "claude-opus-5-6" && ch_s(made, "runtime") == "claude", "placed choice")
-    ch_must(match core.choose_create(ch_st("st2"), "new", None) { Ok(ask) => present::cj_true(ask, "autoStation"); Err(_) => false }, "automatic create")
+    ch_must(match core.choose_create(ch_st("st2"), "new", None) { Ok(ask) => base_codec::json_stringify(present::cj_at(ask, "stationLabels")) == "{\"" + views::WHITELIST_LABEL + "\":\"true\"}"; Err(_) => false }, "automatic create")
   }
 }
 

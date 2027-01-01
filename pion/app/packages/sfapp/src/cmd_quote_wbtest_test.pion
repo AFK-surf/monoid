@@ -74,7 +74,7 @@ test "cmdQuote: off by default does not highlight or quote; turning it on draws 
       t.run_for(ui::move_most_ms)
       let quotes = sfbase::writing(src, draft).quotes.get()
       if !(quotes.length() == 1) { panic("assert_eq failed at cmd_quote_wbtest.mbt:68: one quote added on Cmd+click") }
-      if !(settings::text(Some(quotes[0]), "text") == "高度先按 90 估") { panic("assert_eq failed at cmd_quote_wbtest.mbt:69: quoted the hovered clause up to the comma") }
+      if !(quotes[0].text == "高度先按 90 估") { panic("assert_eq failed at cmd_quote_wbtest.mbt:69: quoted the hovered clause up to the comma") }
 
       // Rapid second Cmd+click on the same sentence deduplicates.
       match t.rect_of(para) {
@@ -120,7 +120,7 @@ test "cmdQuote: on Windows/Linux (platform=3), Ctrl triggers highlight and click
       t.run_for(ui::move_most_ms)
       let quotes = sfbase::writing(src, draft).quotes.get()
       if !(quotes.length() == 1) { panic("assert_eq failed at cmd_quote_wbtest.mbt:104: Ctrl+click quotes hovered sentence") }
-      if !(settings::text(Some(quotes[0]), "text") == "高度先按 90 估") { panic("assert_eq failed at cmd_quote_wbtest.mbt:105") }
+      if !(quotes[0].text == "高度先按 90 估") { panic("assert_eq failed at cmd_quote_wbtest.mbt:105") }
     }
     _ => {
       panic("abort: fail at cmd_quote_wbtest.mbt:92: no target message drawn")
@@ -167,8 +167,8 @@ test "cmdQuote: manually selected text shows underline when Cmd is pressed (even
       t.run_for(ui::move_most_ms)
       let quotes = sfbase::writing(src, draft).quotes.get()
       if !(quotes.length() == 1) { panic("assert_eq failed at cmd_quote_wbtest.mbt:146: Cmd+click on manual selection quotes it") }
-      if !(settings::text(Some(quotes[0]), "text") != "") { panic("assertion failed at cmd_quote_wbtest.mbt:147: quoted text is non-empty") }
-      if !(utf16::len(settings::text(Some(quotes[0]), "text")) < utf16::len("高度先按 90 估，量过一次就记住。")) { panic("assertion failed at cmd_quote_wbtest.mbt:148: quoted custom substring rather than full sentence") }
+      if !(quotes[0].text != "") { panic("assertion failed at cmd_quote_wbtest.mbt:147: quoted text is non-empty") }
+      if !(utf16::len(quotes[0].text) < utf16::len("高度先按 90 估，量过一次就记住。")) { panic("assertion failed at cmd_quote_wbtest.mbt:148: quoted custom substring rather than full sentence") }
     }
     _ => {
       panic("abort: fail at cmd_quote_wbtest.mbt:115: no target message drawn")

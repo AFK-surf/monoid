@@ -327,14 +327,14 @@ test "shared chat moving between workspaces emits removal to old workspace and a
     let row = to([("id", base_codec::json_str("chat-1")), ("title", base_codec::json_str("Moved")), ("ws", base_codec::json_str(ws))])
     base_codec::json_stringify(to([("rows", base_codec::json_arr([row])), ("scope", base_codec::json_arr([base_codec::json_str("chat-1")]))]))
   }
-  debug_assert(ev.submit_shared_job([], [], true, true), "submit initial baseline")
+  debug_assert(match ev.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "submit initial baseline")
   let j1 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: row_json("w1") }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, status: 200, body: row_json("w1") }, fn(_) { None }, fn(_) { () })
   let heard = ev.log.at()
   ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("chat-1"))])])
   ev.flush_shared()
   let j2 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: true, body: row_json("w2") }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: true, status: 200, body: row_json("w2") }, fn(_) { None }, fn(_) { () })
   let w1_events : Array[String] = []
   let w2_events : Array[String] = []
   for e in ev.log.after(heard) {
@@ -369,7 +369,7 @@ test "old handover without shared baseline and failed shared update both refuse 
   let ask1 = host_mesh::MemberAsk::new(home, "GET", "/events?since=ef99.1&noping=1", "{}", "", 1L, inbox)
   ev.open(ask1, fn(_) { None })
   let j1 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, status: 200, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Streamed(tok, status, hdrs, body, _))) => {
       debug_assert(tok == 1L && status == 200, "stream opened")
@@ -383,14 +383,14 @@ test "old handover without shared baseline and failed shared update both refuse 
   ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home"))])])
   ev.flush_shared()
   let j2 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, body: "reader failed" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, status: 500, body: "reader failed" }, fn(_) { None }, fn(_) { () })
   debug_assert(ev.shared.told.is_none(), "failed shared update drops baseline")
   // Drain prior More/EOF frames from inbox before opening second stream.
   while match inbox.input.try_recv() { Ok(Some(_)) => true; _ => false } {}
   let ask2 = host_mesh::MemberAsk::new(home, "GET", "/events?since=" + heard + "&noping=1", "{}", "", 2L, inbox)
   ev.open(ask2, fn(_) { None })
   let j3 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j3.dirty_gen, seq: j3.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j3.dirty_gen, seq: j3.seq, is_baseline: true, ok: true, status: 200, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Streamed(tok, status, hdrs, body, _))) => {
       debug_assert(tok == 2L && status == 200, "second stream opened")
@@ -419,9 +419,9 @@ test "station handover preserves viewer display names so shared chats do not rep
     let row = to([("id", base_codec::json_str("1")), ("title", base_codec::json_str("one")), ("ws", base_codec::json_str("w1")), ("author", base_codec::json_str(author))])
     base_codec::json_stringify(to([("rows", base_codec::json_arr([row])), ("scope", base_codec::json_arr([base_codec::json_str("1")]))]))
   }
-  debug_assert(before.submit_shared_job([], [], true, true), "before baseline")
+  debug_assert(match before.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "before baseline")
   let j1 = pop_shared_job(before)
-  before.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: row_for(j1.names) }, fn(_) { None }, fn(_) { () })
+  before.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, status: 200, body: row_for(j1.names) }, fn(_) { None }, fn(_) { () })
   before.tell("chat-changed", to([("thread", base_codec::json_int(1))]), sees("thread", base_codec::json_int(1)), None)
   let heard = before.log.at()
   before.hand_over()
@@ -432,7 +432,7 @@ test "station handover preserves viewer display names so shared chats do not rep
   after.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("1"))])])
   after.flush_shared()
   let j2 = pop_shared_job(after)
-  after.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: true, body: row_for(j2.names) }, fn(_) { None }, fn(_) { () })
+  after.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: true, status: 200, body: row_for(j2.names) }, fn(_) { None }, fn(_) { () })
   let mut replayed_shared = 0
   for e in after.log.after(heard) {
     if e.text.contains("event: chat-shared\n") { replayed_shared += 1 }
@@ -511,7 +511,7 @@ test "open fails closed with 503 when async sharedOf baseline read fails" (w : W
   let ask = host_mesh::MemberAsk::new(home, "GET", "/events?noping=1", "{}", "", 7L, inbox)
   ev.open(ask, fn(_) { None })
   let j1 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: false, body: "db unavailable" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: false, status: 503, body: "db unavailable" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Told(tok, status, _, _))) => debug_assert(tok == 7L && status == 503, "failed baseline read returns 503")
     _ => panic("expected 503 Told refusal when sharedOf baseline fails")
@@ -547,7 +547,7 @@ test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale don
   debug_assert(!ev.shared.reading && ev.shared.told.is_none(), "idle tick resets reading and told when pending_opens is empty")
 
   // Delivering the stale done from j1 must be ignored and leave reading == false.
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: true, ok: true, status: 200, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   debug_assert(!ev.shared.reading && ev.shared.told.is_none(), "stale done ignored without wedging state")
 
   // Subsequent open must submit a fresh baseline job instead of hanging in pending_opens.
@@ -555,7 +555,7 @@ test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale don
   ev.open(ask2, fn(_) { None })
   let j2 = pop_shared_job(ev)
   debug_assert(j2.seq > j1.seq && ev.shared.reading, "subsequent open submits a fresh baseline SharedOfJob")
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: true, ok: true, status: 200, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
   match inbox.input.try_recv() {
     Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 12L && status == 200, "second open streams 200")
     _ => panic("expected Streamed 200 for second open")
@@ -583,7 +583,7 @@ test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drain
   ev.listened = events_now()
 
   // 1. Kick off async baseline SharedOfJob on WaitPool.
-  debug_assert(ev.submit_shared_job([], [], true, true), "submit async baseline job")
+  debug_assert(match ev.submit_shared_job([], [], true, true) { LaneAccepted => true; _ => false }, "submit async baseline job")
   debug_assert(ev.shared.reading, "baseline read is in flight off-actor")
   let job1 = pop_shared_job(ev)
   // Execute baseline job BEFORE the racing mutation commits (captures 'Initial').
@@ -1257,4 +1257,137 @@ test "link_rooms tells the person whose AI it is that the rooms are to be read a
   let row = base_codec::json_obj([("type", base_codec::json_str("linkRooms")), ("ws", base_codec::json_str("w1")), ("person", base_codec::json_str("u-new"))])
   debug_assert(heard(fn() -> Unit { ev.changed([row]) }) == "new ", "by their sub")
   s.over(w)
+}
+
+test "SharedOfJob::refuse and SessionsOfJob::refuse preserve status and detail, and fail_shared truncates UTF-8 safely" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("events-refuse-and-trunc")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+
+  let why = lane_attach_failed("out of memory")
+  let shared_reply : Channel[SharedOfDone] = Channel::new(1)
+  let sjob = SharedOfJob::{
+    dirty_gen: 3L,
+    data: dir,
+    db_path: dir + "/stillfail.db",
+    names: ImmArray::new(),
+    sessions: ["home"].to_imm(),
+    threads: ImmArray::new(),
+    whole: false,
+    seq: 4L,
+    is_baseline: true,
+    box,
+    reply: shared_reply,
+    cancel: host_runtime::CancelToken::new(),
+  }
+  sjob.refuse(why)
+  match shared_reply.try_recv() {
+    Ok(Some(done)) => {
+      debug_assert(!done.ok && done.status == 503 && done.dirty_gen == 3L && done.seq == 4L && done.is_baseline, "SharedOfJob::refuse fields")
+      debug_assert(done.body == why.body && done.body.contains("out of memory"), "SharedOfJob::refuse body: " + done.body)
+    }
+    _ => panic("missing SharedOfJob::refuse reply")
+  }
+  match box.try_recv() {
+    Ok(Some(Request::SharedOfRead(done))) => {
+      debug_assert(!done.ok && done.status == 503 && done.body == why.body, "SharedOfJob::refuse mailbox payload")
+    }
+    _ => panic("missing SharedOfRead in mailbox")
+  }
+
+  let sessions_reply : Channel[SessionsOfDone] = Channel::new(1)
+  let kjob = SessionsOfJob::{
+    data: dir,
+    db_path: dir + "/stillfail.db",
+    names: ImmArray::new(),
+    keys: ["home"].to_imm(),
+    seq: 5L,
+    box,
+    reply: sessions_reply,
+    cancel: host_runtime::CancelToken::new(),
+  }
+  kjob.refuse(why)
+  match sessions_reply.try_recv() {
+    Ok(Some(done)) => {
+      debug_assert(!done.ok && done.seq == 5L && done.told == "[]" && done.status == 503, "SessionsOfJob::refuse fields")
+      debug_assert(done.error == why.body && done.error.contains("out of memory"), "SessionsOfJob::refuse error: " + done.error)
+    }
+    _ => panic("missing SessionsOfJob::refuse reply")
+  }
+  match box.try_recv() {
+    Ok(Some(Request::SessionsOfRead(done))) => {
+      debug_assert(!done.ok && done.status == 503 && done.error == why.body, "SessionsOfJob::refuse mailbox payload")
+    }
+    _ => panic("missing SessionsOfRead in mailbox")
+  }
+
+  // UTF-8 safe truncation <= 256 bytes.
+  debug_assert(truncate_fail_shared_detail("") == "", "empty detail unchanged")
+  debug_assert(truncate_fail_shared_detail("short") == "short", "short detail unchanged")
+  let mut zh = ""
+  let mut zh_85 = ""
+  for i in 0..<100 {
+    zh = zh + "错"
+    if i < 85 { zh_85 = zh_85 + "错" }
+  }
+  debug_assert(zh.length() == 300, "100 Chinese chars = 300 bytes")
+  let zh_cut = truncate_fail_shared_detail(zh)
+  debug_assert(zh_cut.length() == 255 && zh_cut == zh_85, "Chinese detail cut on 3-byte char boundary (255 bytes)")
+
+  let mut a255 = ""
+  for _ in 0..<255 { a255 = a255 + "a" }
+  let cross_zh = truncate_fail_shared_detail(a255 + "错")
+  debug_assert(cross_zh.length() == 255 && cross_zh == a255, "3-byte char crossing 256 bytes dropped cleanly")
+
+  let mut a254 = ""
+  for _ in 0..<254 { a254 = a254 + "a" }
+  let cross_emoji = truncate_fail_shared_detail(a254 + "😀")
+  debug_assert(cross_emoji.length() == 254 && cross_emoji == a254, "4-byte emoji crossing 256 bytes dropped cleanly")
+
+  let multiline = truncate_fail_shared_detail("first\r\nsecond\nthird\rfourth")
+  debug_assert(multiline == "first second third fourth", "CR/LF folded into single spaces: " + multiline)
+  debug_assert(!multiline.contains("\r") && !multiline.contains("\n"), "no CR/LF left in detail")
+  let multiline_zh = truncate_fail_shared_detail("甲\r\n乙\n" + zh)
+  debug_assert(!multiline_zh.contains("\r") && !multiline_zh.contains("\n") && multiline_zh.length() <= 256, "multibyte multiline stays single-line within 256 bytes")
+  debug_assert(multiline_zh.starts_with("甲 乙 "), "multibyte chars preserved around folded CR/LF")
+
+  let stderr_failed = fail_shared_stderr_line("shared_read_failed", 503, "first\r\n" + zh, true, false, false, 0, 2, 1, 9L)
+  debug_assert(stderr_failed.contains("reason=shared_read_failed status=503 "), "stderr includes status=503: " + stderr_failed)
+  debug_assert(stderr_failed.contains(" detail=first "), "stderr includes collapsed detail: " + stderr_failed)
+  debug_assert(!stderr_failed.contains("\r") && !stderr_failed.contains("\n"), "stderr stays single-line")
+  let fields_failed_json = base_codec::json_stringify(base_codec::json_obj(fail_shared_log_fields("shared_read_failed", 503, "first\r\n" + zh, 2, 1, true, false)))
+  debug_assert(fields_failed_json.contains("\"status\":503") && fields_failed_json.contains("\"detail\":\"first "), "structured log includes status and detail: " + fields_failed_json)
+
+  let bad_body = "{\"title\":\"secret-chat-title\"," + zh
+  let bad_detail = shared_bad_json_detail(bad_body)
+  let expected_bad = "bad_shared_json len=" + bad_body.length().to_string()
+  debug_assert(bad_detail == expected_bad, "shared_bad_json_detail records length only: " + bad_detail)
+  let stderr_bad = fail_shared_stderr_line("shared_bad_json", 200, bad_detail, true, false, false, 0, 1, 0, 5L)
+  let fields_bad_json = base_codec::json_stringify(base_codec::json_obj(fail_shared_log_fields("shared_bad_json", 200, bad_detail, 1, 0, true, false)))
+  debug_assert(stderr_bad.contains("status=200") && stderr_bad.contains("detail=" + expected_bad), "bad json stderr carries status and len: " + stderr_bad)
+  debug_assert(fields_bad_json.contains("\"status\":200") && fields_bad_json.contains("\"detail\":\"" + expected_bad + "\""), "bad json log carries status and len: " + fields_bad_json)
+  debug_assert(!stderr_bad.contains("secret-chat-title") && !fields_bad_json.contains("secret-chat-title"), "bad json logs never leak payload contents")
+
+  ev.shared.told = Some(Map::new())
+  ev.listened = events_now()
+  ev.fail_shared(reason="shared_read_failed", status=503, detail=zh)
+  debug_assert(ev.shared.told.is_none() && ev.listened == 0L, "fail_shared with multibyte detail resets cleanly")
+
+  ev.shared.told = Some(Map::new())
+  ev.listened = events_now()
+  ev.shared.seq = 10L
+  ev.shared.reading = true
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: 1L, seq: 10L, is_baseline: false, ok: true, status: 200, body: bad_body }, fn(_) { None }, fn(_) { () })
+  debug_assert(ev.shared.told.is_none() && !ev.shared.reading && ev.listened == 0L, "shared_bad_json passes redacted length detail and resets cleanly")
+
+  ev.shared.told = Some(Map::new())
+  ev.listened = events_now()
+  ev.shared.sessions.seq = 11L
+  ev.shared.sessions.reading = true
+  ev.sessions_read_done(SessionsOfDone::{ seq: 11L, told: "[]", ok: false, status: 500, error: zh })
+  debug_assert(ev.shared.told.is_none() && !ev.shared.sessions.reading && ev.listened == 0L, "sessions_read_failed passes status/detail and resets cleanly")
+  db.close()
 }

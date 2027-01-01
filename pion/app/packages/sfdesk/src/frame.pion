@@ -161,6 +161,7 @@ fn wide_reset() -> Unit {
   wide.side_key = ""
   board_frame_src.v = Option::None
   board_kept_chat.clear()
+  chat_view_notice_hook.v = (0, Option::None)
   room_held.v = Option::None
   wide.kept_w.set(0.0)
   wide.kept_folded.set(false)
@@ -1046,7 +1047,7 @@ fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::
   match mv.workspaces.get(ws) {
     Some(m) => match m.chat {
       Some(c) => if c.station != "" && c.key != "" {
-        Some(.Chat(sfbase::ChatRef::{ station: c.station, session: c.key, title: "", station_name: "" }))
+        Some(.Chat(sfbase::ChatRef::{ station: c.station, session: c.key, title: "", station_name: "", chat_id: "" }))
       } else {
         Some(.NewChat)
       }

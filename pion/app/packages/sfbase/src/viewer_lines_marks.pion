@@ -166,16 +166,11 @@ pub fn Viewer::lines_notes(self : Viewer) -> Array[LinesMark] {
   let whose = self.lines_mark_whose()
   let out : Array[LinesMark] = []
   for q in w.quotes.get() {
-    let mark = settings::text(Some(q), "mark")
-    guard settings::text(Some(q), "role") == "file" && mark.starts_with(whose) && out.length() < md_marks_most else { continue }
+    let mark = q.mark.unwrap_or("")
+    guard q.role.unwrap_or("") == "file" && mark.starts_with(whose) && out.length() < md_marks_most else { continue }
     match lines_where_of(mark, from=utf16::len(whose)) {
       Some(lines) =>
-      out.push(LinesMark::{
-        id: settings::text(Some(q), "id"),
-        lines: lines,
-        text: settings::text(Some(q), "text"),
-        comment: settings::text(Some(q), "comment"),
-      })
+      out.push(LinesMark::{ id: q.id, lines: lines, text: q.text, comment: q.comment })
       Option::None => ()
     }
   }
@@ -223,8 +218,8 @@ fn Viewer::lines_mark_picked(self : Viewer, p : ui::WordsPicked, from_row : Int,
   let quotes = signals::untracked(fn() { w.quotes.get() })
   let mut id = ""
   for let mut i = quotes.length() - 1; i >= 0; i = i - 1 {
-    if settings::text(Some(quotes[i]), "mark") == mark {
-      id = settings::text(Some(quotes[i]), "id")
+    if quotes[i].mark == Some(mark) {
+      id = quotes[i].id
       break
     }
   }

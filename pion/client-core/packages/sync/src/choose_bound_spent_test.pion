@@ -125,7 +125,7 @@ test "bound preset spent: with no preset the pool used up says so too, back with
 test "bound preset spent: a station picked by hand speaks of itself" {
   for more in [bs_spent(29), bs_spent(0)] {
     let core = bs_core(effect::Runtime::new(), ChStation::new(), bs_station(0, [bs_account("a", more)]), bs_station(6, [bs_account("b", BS_OK)]), more="")
-    core.choose_keep_station(CH_WS, "st1")
+    core.choose.preset_override.set(CH_WS, present::StationTarget::Stations(["st1"]))
     let (at, spent) = bs_page(core, 1)
     ch_must(at == "st1" && spent.contains("当前 station") && spent.contains("其他 station 或模型"), at + ": " + spent)
     ch_must(!spent.contains(BS_OLD_WORDS) && !spent.contains("自动分配") && spent.contains("29 小时后恢复") == (more == bs_spent(29)), spent)

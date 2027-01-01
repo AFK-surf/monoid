@@ -4,6 +4,7 @@ import "builders_core"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "readops_core"
 import "readops_local"
 import "sql_db"
@@ -14,7 +15,7 @@ import "station_sys"
 // receives absolute transcript entry counts (`tail.length()` from `live.pion:2202` / `{"type":"length","n":...}`,
 // `GET /timeline`'s `end`, or authoritative on-disk chain length via off-actor `TranscriptLengthsReader`).
 // Each session's first length in this process is written at once; subsequent updates coalesce into a single
-// non-blocking multi-row `json_each` upsert every `LENGTHS_GATHER_MS` (exact 4 SQLite statements via `try_now_db`).
+// non-blocking multi-row `json_each` upsert every `LENGTHS_GATHER_MS` (exact 2 SQLite statements via `try_now_db`).
 // When another connection holds the SQLite write lock (`SQLITE_BUSY`), deferred entries not superseded by newer
 // updates are re-queued and retried on the next gather tick.
 // Whoever has a chat at work open is told its length as it grows, apart from the store (transcript_looks.pion).
@@ -425,17 +426,30 @@ fn TranscriptLengthsReader::ask(self : TranscriptLengthsReader, session : String
   if notify { let _ = self.wake.send(true) }
 }
 
-fn TranscriptLengthsReader::drain_pending(self : TranscriptLengthsReader, clear_wake~ : Bool = false) -> Array[(String, Int64)] {
-  let out = self.pending.with_lock(fn(p) {
+fn TranscriptLengthsReader::has_pending_work(self : TranscriptLengthsReader) -> Bool {
+  let has = self.pending.with_lock(fn(p) { p.items.length() > 0 || p.owed })
+  has
+}
+
+fn TranscriptLengthsReader::clear_wake_flag(self : TranscriptLengthsReader) -> Unit {
+  self.pending.with_lock(fn(p) {
+    p.wake_pending = false
+  })
+}
+
+fn TranscriptLengthsReader::take_pending(self : TranscriptLengthsReader, clear_wake~ : Bool = false) -> (Array[(String, Int64)], Bool) {
+  let taken = self.pending.with_lock(fn(p) {
     let out : Array[(String, Int64)] = []
     for k in p.items.keys() {
       match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
       let _ = p.items.remove(k)
     }
+    let begin = p.owed
+    p.owed = false
     if clear_wake { p.wake_pending = false }
-    out
+    (out, begin)
   })
-  out
+  taken
 }
 
 fn TranscriptLengthsReader::complete_shell(self : TranscriptLengthsReader, d : host_shim::ShellDone) -> Unit {
@@ -604,10 +618,29 @@ fn TranscriptLengthsReader::read_asked(
 
 fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
   if data == "" { return }
+  self.serve_loop(
+    w,
+    data,
+    stop,
+    box,
+    fn() -> Int64 { clock_monotonic_us() / 1000L },
+    fn() -> Result[sql_db::Db, String] { attach_lengths_reader(data, stop=Some(self.reads)) },
+  )
+}
+
+fn TranscriptLengthsReader::serve_loop(
+  self : TranscriptLengthsReader,
+  w : World,
+  data : String,
+  stop : host_runtime::CancelToken,
+  box : host_runtime::Mailbox[Request],
+  now_mono : () -> Int64,
+  attach : () -> Result[sql_db::Db, String],
+) -> Unit {
   // Attach SQLite lazily on the first transcript-length batch so cold startup
   // avoids opening and parsing the schema on an idle background reader.
   let mut db_opt : Option[sql_db::Db] = None
-  let mut attach_failed = false
+  let retry = StoreAttachRetry::new()
   // (the reader's caches, made as a batch comes and let go of once the thread idled past a memory sample, with the
   // allocator caches its reads left: `host_runtime::recv_trim_idle`)
   let held : Array[readops_core::ReaderState] = []
@@ -616,6 +649,18 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
   while !self.told_to_stop(stop) {
     let (awake, woke_from_chan) = if owed.length() > 0 {
       (true, false)
+    } else if db_opt.is_none() && self.has_pending_work() {
+      let delay = retry.wait_ms(now_mono())
+      if delay <= 0L {
+        (true, false)
+      } else {
+        trimmed_idle = false
+        match self.wake.recv_timeout(delay) {
+          Ok(None) => (false, false)
+          Ok(Some(_)) => (true, true)
+          Err(_) => (true, false)
+        }
+      }
     } else if !self.has_undelivered() {
       let (got, idle) = host_runtime::recv_trim_idle(
         trimmed_idle,
@@ -635,27 +680,40 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
       }
     }
     if !awake || self.told_to_stop(stop) { break }
-    let batch = self.drain_pending(clear_wake=woke_from_chan)
-    let begin = self.pending.with_lock(fn(p) {
-      let asked = p.owed
-      p.owed = false
-      asked
-    })
-    if batch.length() > 0 || begin || owed.length() > 0 {
-      if db_opt.is_none() && !attach_failed {
-        match attach_lengths_reader(data, stop=Some(self.reads)) {
-          Ok(d) => db_opt = Some(d)
-          Err(e) => {
-            if !self.told_to_stop(stop) { io_eprintln(w, "transcript_lengths reader db attach: " + e) }
-            attach_failed = true
+    let mut cleared_wake = false
+    if db_opt.is_none() {
+      if woke_from_chan {
+        self.clear_wake_flag()
+        cleared_wake = true
+      }
+      if self.has_pending_work() {
+        match try_attach_store(retry, now_mono, attach) {
+          Ok(Some(d)) => db_opt = Some(d)
+          Ok(None) => ()
+          Err((e, delay)) => if !self.told_to_stop(stop) {
+            io_eprintln(w, "transcript_lengths reader db attach: " + e)
+            host_upkeep::station_log_emit_ms(
+              clock_now_ms(w),
+              host_upkeep::LogLevel::Warn,
+              "sessions",
+              "transcript_lengths attach failed",
+              [
+                ("error", base_codec::json_str(e)),
+                ("failures", base_codec::json_int(retry.failures)),
+                ("retry_ms", base_codec::json_int64(delay)),
+              ],
+            )
           }
         }
       }
-      if let Some(db) = db_opt {
+    }
+    if let Some(db) = db_opt {
+      let (batch, begin) = self.take_pending(clear_wake=woke_from_chan && !cleared_wake)
+      if batch.length() > 0 || begin || owed.length() > 0 {
         if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
         let state = held[0]
         self.read_asked(db, state, data, batch, stop, box)
-        if begin { owed = owed_lengths(db) }
+        if begin && !self.told_to_stop(stop) { owed = owed_lengths(db) }
         // (one a round, so what is asked meanwhile goes first)
         if batch.length() == 0 && !self.told_to_stop(stop) { self.make_up(db, state, data, owed) }
         host_runtime::trim_thread_if_due()

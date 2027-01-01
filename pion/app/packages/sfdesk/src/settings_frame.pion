@@ -74,10 +74,11 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "vault-editor" => sfpages::vault_editor_dialog(core, "ws1", "v1", Option::None, kind="token")
     "vault-workspace-members" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
-      let row = collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value, "vaults")).find_first(fn(r) {
-        settings::text(Some(r), "scope") == "workspace"
-      })
-      sfpages::vault_members_dialog(core, here, settings::text(row, "id"))
+      let vid = match settings::vaults_of(core, "ws1") {
+        Some(vv) => if collections::arr_iter(vv.vaults.items.to_array()).find_first(fn(r) { r.vault_scope == Some("workspace") }) is Some(r) { r.id } else { "" }
+        None => ""
+      }
+      sfpages::vault_members_dialog(core, here, vid)
     }
     "vault-devices-dialog" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
@@ -88,16 +89,11 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "vault-recover" => sfpages::vault_recover_dialog(core, "ws1")
     "vault-reset-dialog" => {
       let here = settings::here_of(core, "ws1", "星火工作室") // non-ui: fixture data
-      let v = ((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value)
-      sfpages::vault_reset_dialog(core, here, v)
+      sfpages::vault_reset_dialog(core, here, settings::vaults_of(core, "ws1"))
     }
     "vault-setup-confirm" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
-      let v = { let subject = ((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value); match subject {
-        Option::Some(_) => { let cur = subject; cur }
-        None => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("thisDeviceText", settings::str("林的 MacBook Pro"))]; collections::ordered_map_from_array(pairs) })))
-      } }
-      sfpages::vault_setup_confirm(core, here, v, create_only=false)
+      sfpages::vault_setup_confirm(core, here, settings::vaults_of(core, "ws1"), create_only=false)
     }
     "copies-confirm" =>
     match sfbase::station_part_copies_of(settings::fixture_copies()) {

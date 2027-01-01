@@ -619,3 +619,158 @@ test "search_corpus_live_tier: R9 P1 drifting ext_token during fill never publis
   db_b.close()
   db_a.close()
 }
+
+test "search_corpus_live_tier: PR D P1-1 empty string session key is loaded and archived thread 202 stays hidden" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-prd-empty-key")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("UPDATE sessions SET key = '' WHERE key = 's-arch'", [])?
+    let _ = t.run("UPDATE threads SET home = '' WHERE id = 202", [])?
+    let _ = t.run("UPDATE thread_sessions SET session = '' WHERE thread = 202", [])?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("empty key seed: " + e.message)
+  }
+  let mut of_params = ""
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM json_each(?1) j") && sql.contains("JOIN sessions s ON s.key = j.value") && p.length() > 0 {
+      of_params = readops_core::js_text(p[0])
+    }
+  }))
+  let live_args = scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))])
+  let got_live = match readops_chats::search_chat_list_at(db, live_args, SCL_NOW) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => {
+      db.set_query_observer(None)
+      panic("empty key live err: " + readops_core::read_error_message(e))
+    }
+  }
+  db.set_query_observer(None)
+  debug_assert(of_params.contains("\"\""), "SESSIONS_OF params must retain empty string key: " + of_params)
+  debug_assert(got_live.contains("t-201") && !got_live.contains("t-202"), "archived 202 with empty key must stay excluded: " + got_live)
+  readops_chats::clear_search_chats_cache()
+  let _ = scl_check(db, live_args, SCL_NOW + 1L, "empty key archived=false parity")
+  let _ = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 2L,
+    "empty key archived=true parity",
+  )
+  db.close()
+}
+
+test "search_corpus_live_tier: PR D P1-2 non-ambiguous thread ignores ambiguous home session begun across modes 1, 0, 2" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-prd-creator-begun")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO account_emails(ws, sub, email, first_at, last_at) VALUES\n" +
+      "('ws-a', 'sub-a', 'old@example.com', 100, 200),\n" +
+      "('ws-a', 'sub-a', 'now@example.com', 300, 400),\n" +
+      "('ws-a', 'sub-a', 'team@example.com', 50, 100),\n" +
+      "('ws-a', 'sub-b', 'team@example.com', 200, 600)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-shared','chat','s-shared','claude','cc','/w','tok-sh',500,500,'ws-a','Shared','claude-opus-5','team@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run("INSERT INTO session_creators(session_key, sub) VALUES('s-shared', 'sub-b')", [])?
+    let _ = t.run("UPDATE threads SET created_by = 'old@example.com', home = 's-shared' WHERE id = 201", [])?
+    let _ = t.run("UPDATE thread_sessions SET session = 's-shared' WHERE thread = 201", [])?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("creator begun seed: " + e.message)
+  }
+  let (l1, _, _, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("now@example.com")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+    "creator begun mode=1",
+  )
+  debug_assert(l1 == 1, "mode=1 cold filled live tier")
+  let (_, h0, _, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("now@example.com"))]),
+    SCL_NOW + 1L,
+    "creator begun mode=0",
+  )
+  debug_assert(h0 == 1, "mode=0 upgraded hidden tier")
+  let (l2, h2, a2, _) = scl_check(
+    db,
+    scl_args([("createdBy", base_codec::json_str("now@example.com")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 2L,
+    "creator begun mode=2",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0, "mode=2 hits upgraded cache")
+  db.close()
+}
+
+test "search_corpus_live_tier: PR D P2-2 non-member home swap refresh, sessions_of EQP, and post-upgrade archived hit" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scl_db(w, "scl-prd-home-swap")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-hidden-only','chat','s-hidden-only','claude','cc','/w','tok-ho',100,100,'ws-ho','Hidden Only','claude-opus-5','zoe@example.com',NULL),\n" +
+      "('s-new-home','chat','s-new-home','claude','cc','/w','tok-nh',100,100,'ws-nh','New Home','claude-opus-5','pat@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run("UPDATE threads SET home = 's-hidden-only' WHERE id = 203", [])?
+    let _ = t.run("UPDATE thread_sessions SET session = 's-hidden-only' WHERE thread = 203", [])?
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("home swap seed: " + e.message)
+  }
+  let mut of_sql = ""
+  let mut of_params = ""
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM json_each(?1) j") && sql.contains("JOIN sessions s ON s.key = j.value") && p.length() > 0 {
+      of_sql = sql
+      of_params = readops_core::js_text(p[0])
+    }
+  }))
+  let r0 = readops_chats::search_chat_list_at(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW,
+  )
+  db.set_query_observer(None)
+  debug_assert(r0.is_ok(), "warm live ok")
+  debug_assert(of_sql != "", "captured production SESSIONS_OF SQL")
+  let plan = scl_plan(db, of_sql, [base_codec::json_str(of_params)])
+  debug_assert(plan.contains("SEARCH s") && !plan.contains("SCAN s"), "SESSIONS_OF must seek sessions PK: " + plan)
+  debug_assert(of_params.contains("s-live") && !of_params.contains("s-hidden-only") && !of_params.contains("s-new-home"), "live SESSIONS_OF params scoped to live keys: " + of_params)
+  // Swap thread 201's non-member home to previously unloaded s-new-home (thread_sessions stays s-live).
+  match db.run_outflow_thread("UPDATE threads SET home = 's-new-home' WHERE id = 201", [], 201L) {
+    Ok(_) => ()
+    Err(e) => panic("swap home 201: " + e.message)
+  }
+  let (l1, h1, a1, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-nh")), ("archived", base_codec::json_bool(false))]),
+    SCL_NOW + 1L,
+    "match swapped non-member home ws",
+  )
+  debug_assert(l1 == 0 && h1 == 0 && a1 == 0, "home swap must refresh incrementally")
+  // Upgrade to archived=true, then repeat archived=true and verify zero hidden/full rescans.
+  let (_, hu, _, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 2L,
+    "upgrade archived=true",
+  )
+  debug_assert(hu == 1, "upgrade scanned hidden tier once")
+  let (l2, h2, a2, _) = scl_check(
+    db,
+    scl_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    SCL_NOW + 3L,
+    "repeat archived=true hits upgraded cache",
+  )
+  debug_assert(l2 == 0 && h2 == 0 && a2 == 0, "post-upgrade archived search must hit cache")
+  db.close()
+}

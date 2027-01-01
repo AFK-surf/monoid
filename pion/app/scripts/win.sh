@@ -74,7 +74,7 @@ app_dlls() {
   echo stillfail_shell.dll
   echo ghostty-vt.dll
 }
-# bundled pinned Skydive helper (v0.2.4, win32-x64 only) placed anonymously beside the app exe
+# bundled pinned Skydive helper (v0.2.7, win32-x64 only) placed anonymously beside the app exe
 skydive_fetch_into() {
   local dest=$1
   [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ] || return 0
@@ -569,6 +569,7 @@ case ${1:-build} in
     # found none of the system's libraries under clang for either machine; without it clang finds Visual Studio's and
     # the SDK's for the target itself, as pion-ui.yml's Windows jobs link. The shell's import library named whole.)
     rm -rf "$dir" && mkdir -p "$dir"
+    echo "win.sh: linking windows/$ARCH (AR=${AR:-<unset>} OS=${OS:-<unset>} PATH_LEN=${#PATH})"
     env -u LIB -u LIBPATH STILLFAIL_CORE=pion sh "$AD/link-stillfail.sh" windows "$dir/stillfail.exe" "$STILLFAIL_WIN_RES" \
       "$(cygpath -m "$shell/stillfail_shell.dll.lib")" || exit 1
     cp "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || exit 1

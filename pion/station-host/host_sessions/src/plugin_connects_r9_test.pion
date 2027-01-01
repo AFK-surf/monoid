@@ -68,7 +68,8 @@ fn r9_ev(channel : String, thread_ts : String, message_ts : String) -> host_conn
     kind: "plugin-edit", connect_id: "plugin:acme.r9", workspace: "ws_1", surface: "plugin:acme.r9",
     channel, thread_ts, message_ts, author: "", text: "edited",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "",
     message_position: "", card_choices: [],
   }
 }

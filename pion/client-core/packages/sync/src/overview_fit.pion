@@ -19,7 +19,7 @@ let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMaker
 let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving"]
 
 /// Overview fields projected into `station_part.row`.
-let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode", "consoleManaged", "scheduling"]
+let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode", "consoleManaged", "scheduling", "shareSelector"]
 
 /// Overview fields projected into `station_part.connects`.
 let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectDirectory"]
@@ -78,21 +78,33 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
       has_group_scope = true
     }
   }
-  let full_of = fn(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let projected_expiries = present::quota_project_borrow_expiries(q)
+  let full_of = fn(list : Array[base_codec::Json], keep_for_expiry : Bool) -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
     for i in 0..<list.length() {
       let w = list[i]
       match present::cj_num(w, "usedPercent") {
-        Some(u) if u >= 100.0 => {
+        Some(u) if u >= 100.0 || keep_for_expiry => {
           let fs : Array[(String, base_codec::Json)] = []
           match present::cj_text(w, "scope") {
             Some(sc) => fs.push(("scope", base_codec::json_str(sc)))
             None => ()
           }
-          fs.push(("usedPercent", base_codec::json_int(100)))
+          match present::cj_text(w, "kind") {
+            Some("trial") => fs.push(("kind", base_codec::json_str("trial")))
+            Some("bonus") => fs.push(("kind", base_codec::json_str("bonus")))
+            _ => ()
+          }
+          fs.push(("usedPercent", base_codec::json_int(if u >= 100.0 { 100 } else { 0 })))
           match present::cj_num(w, "resetsAt") {
             Some(ra) => fs.push(("resetsAt", present::cj_opt_num(Some(ra))))
             None => ()
+          }
+          if keep_for_expiry {
+            match present::cj_num(w, "minutes") {
+              Some(m) if m > 0.0 => fs.push(("minutes", present::cj_opt_num(Some(m))))
+              _ => ()
+            }
           }
           out.push(base_codec::json_obj(fs))
         }
@@ -101,8 +113,8 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
     }
     out
   }
-  let windows = full_of(raw_windows)
-  let scoped = full_of(present::cj_arr(q, "scoped"))
+  let windows = full_of(raw_windows, projected_expiries.length() > 0)
+  let scoped = full_of(present::cj_arr(q, "scoped"), false)
   if windows.length() == 0 && scoped.length() == 0 {
     return base_codec::Json::Null
   }
@@ -130,6 +142,9 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
     ("state", base_codec::json_str("ok")),
     ("windows", base_codec::json_arr(windows)),
   ]
+  if projected_expiries.length() > 0 && windows.length() > 0 {
+    fs.push(("poolExpiries", base_codec::json_arr(projected_expiries)))
+  }
   if scoped.length() > 0 {
     fs.push(("scoped", base_codec::json_arr(scoped)))
   }
@@ -267,10 +282,27 @@ pub fn project_borrow_overview(raw : base_codec::Json) -> base_codec::Json {
 }
 
 /// Cached typed profiled overview shared by `stationPart(profiles)` and `stationPart(machineLogins)`.
+fn sync_min_expiry(a : Int64, b : Int64) -> Int64 {
+  if a <= 0L { b } else if b <= 0L { a } else if a < b { a } else { b }
+}
+
+fn sync_next_pool_expiry_overview(raw : base_codec::Json, now : Int64) -> Int64 {
+  if now <= 0L || !present::cj_is_obj(raw) {
+    return 0L
+  }
+  let mut best = 0L
+  for p in present::cj_arr(raw, "profiles") {
+    let nxt = present::quota_next_transition_after(present::cj_at(p, "quota"), now)
+    if nxt > 0L { best = sync_min_expiry(best, nxt) }
+  }
+  best
+}
+
 struct OverviewProfiledShown {
   raw : base_codec::Json
   clock : present::PresentClock
   minute : Int64
+  valid_before : Int64
   offset_min : Int
   lang : String
   origin : String
@@ -331,7 +363,7 @@ pub struct OverviewCache {
   ov_index_order : Array[String]
   pool_profiles : Map[String, Bool]
   fit_readable : Map[String, Option[Bool]]
-  switch_chats : Map[String, Bool]
+  switch_chats : Map[String, (Bool, Bool)]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
   /// Each scope's `newChat`, the stations whose overview it read as it was last made (`new_chat_read`): an overview
@@ -581,7 +613,8 @@ fn ClientCore::choose_stations_answer(self : ClientCore, scope_ws : String) -> O
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
   let made = match self.answer_stations_topic(0L, topic, self.choose_host()) {
     // (each row with what a model's choice reads of its overview where it does not say it: `choose_rows`)
-    Some(protocol::CoreEvent::Value(i, v, x)) => Some(protocol::CoreEvent::Value(i, base_codec::json_arr(self.choose_rows(present::cj_arr_of(v))), x))
+    Some(protocol::CoreEvent::View(i, v)) =>
+    Some(protocol::CoreEvent::Value(i, base_codec::json_arr(self.choose_rows(present::cj_arr_of(protocol::view_as_json(v)))), None))
     other => other
   }
   // (making it may keep a station's missing fit, a write: what is held is of the database as it stands after)
@@ -1037,7 +1070,7 @@ fn ClientCore::profiled_overview_part_view(self : ClientCore, station : String, 
   let cache = self.overview_cache
   let kept = cache.profiled_shown
   match kept.get(station) {
-    Some(entry) if entry.minute == minute && entry.offset_min == c.offset_min && entry.lang == c.lang && entry.origin == c.origin => {
+    Some(entry) if entry.minute == minute && (entry.valid_before == 0L || c.now < entry.valid_before) && entry.offset_min == c.offset_min && entry.lang == c.lang && entry.origin == c.origin => {
       if physical_equal(entry.raw, raw) || present::cj_eq(entry.raw, raw) {
         cache.full_shown_tick += 1L
         entry.used = cache.full_shown_tick
@@ -1063,7 +1096,8 @@ fn ClientCore::profiled_overview_part_view(self : ClientCore, station : String, 
   }
   cache.profiled_parts_decorated += 1
   cache.full_shown_tick += 1L
-  let entry = OverviewProfiledShown::{ raw, clock: c, minute, offset_min: c.offset_min, lang: c.lang, origin: c.origin, parts: Map::new(), used: cache.full_shown_tick }
+  let valid_before = sync_next_pool_expiry_overview(raw, c.now)
+  let entry = OverviewProfiledShown::{ raw, clock: c, minute, valid_before, offset_min: c.offset_min, lang: c.lang, origin: c.origin, parts: Map::new(), used: cache.full_shown_tick }
   kept.set(station, entry)
   entry.part_view(part)
 }

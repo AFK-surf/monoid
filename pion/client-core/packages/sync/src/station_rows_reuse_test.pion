@@ -35,7 +35,7 @@ fn srr_host(now : Int64, online : Bool, lang : String) -> TopicHost {
 
 fn srr_rows(core : ClientCore, host : TopicHost) -> String {
   match core.station_rows_of(OPS_WS, host) {
-    Some(rows) => base_codec::json_stringify(base_codec::json_arr(rows))
+    Some(rows) => core_bus::view_text(core_bus::TypedView::Stations(core_bus::Rows::of(rows))).1
     None => panic("no rows")
   }
 }
@@ -229,7 +229,7 @@ test "station rows reuse: a row kept found differing lets the rows after it be r
   for i in [2, 3] {
     let key = OPS_WS + "\u{1}" + pcs_address(i) + "\u{1}true"
     match memo.rows.get(key) {
-      Some(m) => memo.rows.set(key, StationRowMade::{ ..m, row: base_codec::json_str("stale") })
+      Some(m) => memo.rows.set(key, StationRowMade::{ ..m, row: core_bus::TypedStationRow::{ ..m.row, name: "stale" } })
       None => panic("kept")
     }
   }

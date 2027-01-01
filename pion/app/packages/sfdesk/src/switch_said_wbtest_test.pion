@@ -8,7 +8,7 @@ import "ui"
 ///|
 /// The chat a new chat is left for here.
 fn switch_chat() -> sfbase::Page {
-  .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
 }
 
 ///|
@@ -60,8 +60,8 @@ test "the page on top: a new chat become its chat in place (its words sent) no s
   sfbase::app.nav.push(sfbase::Page::NewChat)
   sfbase::fresh.room.set(7.0)
   // (as the new chat's words are sent: became said first, the page become the chat after)
-  sfbase::fresh.became.set(Some(sfbase::ChatRef::{ station: "ws1/st1", session: "s-new", title: "", station_name: "Willow" }))
-  sfbase::app.nav.become(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-new", title: "", station_name: "Willow" }))
+  sfbase::fresh.became.set(Some(sfbase::ChatRef::{ station: "ws1/st1", session: "s-new", title: "", station_name: "Willow", chat_id: "" }))
+  sfbase::app.nav.become(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-new", title: "", station_name: "Willow", chat_id: "" }))
   if !(sfbase::fresh.room.get() == 7.0) { panic("assert_eq failed at switch_said_wbtest.mbt:61") }
   t.draw()
 }

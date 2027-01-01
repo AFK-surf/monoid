@@ -25,6 +25,13 @@ fn parse_s3_headers(raw : String) -> Result[Map[String, String], String] {
   Ok(out)
 }
 
+fn s3_effective_stop(stop : host_runtime::CancelToken, store : Option[CloudStoreStop]) -> host_runtime::CancelToken {
+  match store {
+    Some(s) if s.is_held() => s.late
+    _ => stop
+  }
+}
+
 fn s3_pace_sleep(w : World, stop : host_runtime::CancelToken, ms : Double) -> Bool {
   if host_runtime::cancelled(stop) { return false }
   if !(ms > 0.0) { return true }
@@ -138,6 +145,7 @@ pub fn s3_pace(
   rtts : () -> Array[station_replica::RttSample],
   now_ms : Option[() -> Double] = None,
   log : (String) -> Unit = fn(line) { host_runtime::log_out(line + "\n") },
+  store~ : () -> Option[CloudStoreStop] = fn() { None },
 ) -> station_replica::S3Pace {
   let observe_slow = fn(rate_opt : Option[Double], ceiling : Double, now : Double, delay : Double, most : Double, samples_n : Int) -> Unit {
     let word = match rate_opt {
@@ -163,10 +171,11 @@ pub fn s3_pace(
       wait
     },
     reserve: fn(n : Int, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Result[station_replica::PaceTicket, station_replica::S3ErrorKind] {
-      if host_runtime::cancelled(stop) { return Err(station_replica::S3ErrorKind::Cancelled) }
+      let eff = s3_effective_stop(stop, store())
+      if host_runtime::cancelled(eff) { return Err(station_replica::S3ErrorKind::Cancelled) }
       let (ticket_res, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
         let live_ceiling = station_replica::bytes_per_second(mbps())
-        if host_runtime::cancelled(stop) {
+        if host_runtime::cancelled(eff) {
           let (delay, most, samples_n) = p.last_delay_stats()
           return (Err(station_replica::S3ErrorKind::Cancelled), live_ceiling, p.current_rate(), delay, most, samples_n)
         }
@@ -194,9 +203,10 @@ pub fn s3_pace(
     now_ms: now_ms.unwrap_or(fn() -> Double { clock_monotonic_us().to_double() / 1000.0 }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {
+      let eff = s3_effective_stop(stop, store())
       match w {
-        Some(ww) => s3_pace_sleep(ww, stop, ms)
-        None => !host_runtime::cancelled(stop)
+        Some(ww) => s3_pace_sleep(ww, eff, ms)
+        None => !host_runtime::cancelled(eff)
       }
     },
   }
@@ -255,6 +265,183 @@ fn s3_send_with_timeout(
 
 pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
   s3_send_with_timeout(w, stop, s3_request_timeout_ms(method, body.length()), method, url, headers, body)
+}
+
+/// Sends an S3 HTTP request using `s.late` while inside `CloudStoreStop::held`, so a handover stop does not cut an
+/// in-flight publish request before its bounded settle window; outside `held`, cancels immediately on `stop`.
+pub fn s3_send_settled(
+  w : World,
+  stop : host_runtime::CancelToken,
+  store : Option[CloudStoreStop],
+  method : String,
+  url : String,
+  headers : Map[String, String],
+  body : Bytes,
+) -> Result[station_replica::S3HttpResponse, String] {
+  s3_send(w, s3_effective_stop(stop, store), method, url, headers, body)
+}
+
+struct S3BatchJob {
+  method : String
+  url : String
+  raw_headers : String
+  body_text : String
+  timeout_ms : Int
+  most : Int
+}
+
+struct S3BatchReply {
+  idx : Int
+  ok : Bool
+  status : Int
+  head_text : String
+  body_text : String
+  err : String
+}
+
+fn s3_batch_most(method : String, url : String, limit : Int) -> Int {
+  if limit > 0 {
+    limit
+  } else if method == "GET" && url.contains("list-type=2") {
+    station_replica::S3_KNOWN_MAX_PAGE_BYTES
+  } else if method == "GET" && url.ends_with("/manifest.json.enc") {
+    34603008
+  } else {
+    PLACE_MOST
+  }
+}
+
+/// Dispatches pre-signed HTTP requests concurrently with bounded worker count (`<= max_concurrency`).
+/// Returns results strictly in input order.
+pub fn s3_send_batch(
+  w : World,
+  stop : host_runtime::CancelToken,
+  reqs : Array[(String, String, ImmArray[(String, String)], Bytes)],
+  max_concurrency~ : Int = station_replica::S3_PUT_BATCH_CONCURRENCY,
+) -> Array[Result[station_replica::S3HttpResponse, String]] {
+  let n = reqs.length()
+  let out : Array[Result[station_replica::S3HttpResponse, String]] = []
+  if n == 0 { return out }
+  for _ in 0..<n { out.push(Err("S3 request failed")) }
+  let jobs : Array[S3BatchJob] = []
+  let job_orig : Array[Int] = []
+  for i in 0..<n {
+    if host_runtime::cancelled(stop) {
+      out[i] = Err("S3 request cancelled")
+      continue
+    }
+    let (method, url, headers, body) = reqs[i]
+    let mut limit = 0
+    let mut bad_header = false
+    let lines = StringBuilder()
+    for pair in headers {
+      let key = pair.0
+      let value = pair.1
+      if key == ":response-limit" {
+        let parsed = value.to_int().unwrap_or(0)
+        if parsed > 0 { limit = parsed }
+        continue
+      }
+      if value.contains("\r") || value.contains("\n") || value.contains("\x00") {
+        bad_header = true
+        break
+      }
+      lines.write_string(key + ": " + value + "\n")
+    }
+    if bad_header {
+      out[i] = Err("invalid S3 HTTP header")
+      continue
+    }
+    jobs.push(S3BatchJob::{
+      method: method,
+      url: url,
+      raw_headers: lines.to_string(),
+      body_text: body.to_string(),
+      timeout_ms: s3_request_timeout_ms(method, body.length()),
+      most: s3_batch_most(method, url, limit),
+    })
+    job_orig.push(i)
+  }
+  let m = jobs.length()
+  if m == 0 { return out }
+  let workers = if max_concurrency < 1 { 1 } else if max_concurrency > m { m } else { max_concurrency }
+  let jobs_imm = ImmArray::from_array(jobs)
+  let next_idx = AtomicInt::new(0)
+  let replies : Channel[S3BatchReply] = Channel::new(m)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<workers {
+      spawn(s, fn() -> Unit {
+        while true {
+          let ji = next_idx.fetch_add(1)
+          if ji >= m { break }
+          if host_runtime::cancelled(stop) {
+            let _ = replies.send(S3BatchReply::{ idx: ji, ok: false, status: 0, head_text: "", body_text: "", err: "S3 request cancelled" })
+            continue
+          }
+          let job = jobs_imm[ji]
+          let body_bytes = job.body_text.to_bytes()
+          let reply = host_runtime::with_wake(stop, fn(wake : Int) -> S3BatchReply {
+            if wake < 0 {
+              return S3BatchReply::{ idx: ji, ok: false, status: 0, head_text: "", body_text: "", err: "cannot watch S3 request cancellation" }
+            }
+            let buf_out = unsafe { ptr_alloc(12L) }
+            let raw = unsafe {
+              hn_http_full(job.method.as_cstr(), job.url.as_cstr(), job.raw_headers.as_cstr(), bytes_data_ptr(body_bytes), body_bytes.length(), wake, job.timeout_ms, job.most, buf_out, ptr_offset(buf_out, 4L), ptr_offset(buf_out, 8L))
+            }
+            let _ = body_bytes.length()
+            if ptr_is_null(raw) {
+              unsafe { ptr_free(buf_out) }
+              return S3BatchReply::{
+                idx: ji,
+                ok: false,
+                status: 0,
+                head_text: "",
+                body_text: "",
+                err: if host_runtime::cancelled(stop) { "S3 request cancelled" } else { "S3 request failed" },
+              }
+            }
+            let status = unsafe { ptr_read_i32(buf_out, 0L) }
+            let head_len = unsafe { ptr_read_i32(buf_out, 4L) }
+            let body_len = unsafe { ptr_read_i32(buf_out, 8L) }
+            let head_text = if head_len > 0 { unsafe { bytes_from_ptr(raw, head_len) }.to_string() } else { "" }
+            let resp_text = if body_len > 0 { unsafe { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) }.to_string() } else { "" }
+            unsafe { ptr_free(buf_out) }
+            unsafe { ptr_free(raw) }
+            S3BatchReply::{ idx: ji, ok: true, status: status, head_text: head_text, body_text: resp_text, err: "" }
+          })
+          let _ = replies.send(reply)
+        }
+      })
+    }
+  })
+  for _ in 0..<m {
+    match replies.recv() {
+      Some(r) => {
+        let orig_i = job_orig[r.idx]
+        if r.ok {
+          out[orig_i] = match parse_s3_headers(r.head_text) {
+            Ok(hdrs) => Ok(station_replica::S3HttpResponse::{ status: r.status, headers: hdrs, body: r.body_text.to_bytes() })
+            Err(e) => Err(e)
+          }
+        } else {
+          out[orig_i] = Err(r.err)
+        }
+      }
+      None => break
+    }
+  }
+  out
+}
+
+pub fn s3_reach_send_batch(
+  w : Option[World],
+  stop : host_runtime::CancelToken,
+  send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]],
+) -> Option[(Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[station_replica::S3HttpResponse, String]]] {
+  match (send, w) {
+    (None, Some(ww)) => Some(fn(reqs) { s3_step("request", fn() { s3_send_batch(ww, stop, reqs) }) })
+    _ => None
+  }
 }
 
 /// Uncancelled short-timeout transport for `AbortMultipartUpload` cleanup (aligned with Node `s3.ts:408-411`): only `late`,

@@ -1,7 +1,7 @@
 import "codec"
 
 test "chat_opens requests chat first with every combination of answers" {
-  let r = ChatRef::{ station: "ws/test", session: "s", title: "", station_name: "" }
+  let r = ChatRef::{ station: "ws/test", session: "s", title: "", station_name: "", chat_id: "" }
   let pending = TopicState::{ value: None, error: None, waiting: false, version: 0 }
   let answered = TopicState::{ ..pending, value: Some(codec::Json::Null), version: 1 }
   for chat in [pending, TopicState::{ ..pending, waiting: true }, answered] {

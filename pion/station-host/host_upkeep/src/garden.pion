@@ -7,6 +7,7 @@ import "host_native"
 import "station_cloud"
 import "station_sys"
 import "station_tools"
+import "url"
 
 /// Extracts active full-workspace Garden bindings from `CloudState` (ignoring rigs and oneway nodes).
 pub fn active_garden_bindings(state : Option[station_cloud::CloudState]) -> Array[(String, station_cloud::CloudGarden)] {
@@ -59,6 +60,25 @@ pub fn reconcile_garden_gitconfig(data : String, state : Option[station_cloud::C
     None => ()
   }
   active
+}
+
+/// Per-chat Garden Social identity headers injected on dynamic `sf-garden` MCP calls.
+/// Returns empty when `chat_id` is empty or contains header-unsafe characters.
+/// When `display_name` is non-empty, adds percent-encoded UTF-8 `X-Garden-Social-Display-Name`
+/// so Garden Social shows the chat's human-readable title instead of its opaque `c-*` sub_handle.
+pub fn garden_social_headers(chat_id : String, display_name~ : String = "") -> Array[(String, String)] {
+  if chat_id == "" || chat_id.contains("\r") || chat_id.contains("\n") || chat_id.contains("\0") {
+    return []
+  }
+  let hdrs : Array[(String, String)] = [
+    ("X-Garden-Social-Actor", station_cloud::garden_social_actor_handle(chat_id)),
+    ("X-Garden-Social-Chat", "monoid:" + chat_id),
+  ]
+  let clean_name = display_name.replace("\r", " ").replace("\n", " ").replace("\0", "").trim()
+  if clean_name != "" {
+    hdrs.push(("X-Garden-Social-Display-Name", url::percent_encode(clean_name, .Component)))
+  }
+  hdrs
 }
 
 fn garden_mcp_config(g : station_cloud::CloudGarden) -> station_tools::ManagedServerConfig {

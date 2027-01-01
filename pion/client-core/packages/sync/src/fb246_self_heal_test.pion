@@ -274,15 +274,14 @@ test "fb246 self-heal: colliding A + non-colliding B both rotate K1 -> K2 before
   // Dismissible old-device notice appears on A; unloaded lock MUST NOT clear `rotatedSharedSignKey`!
   let view1 = core.safe_mode_view_for(ws_a)
   let mut notice_id = ""
-  for i in 0..<view1.pending_rows.length() {
-    let id = match base_codec::json_get(view1.pending_rows[i], "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    if id.starts_with(ROTATED_SHARED_NOTICE_PREFIX) { notice_id = id }
+  for row in view1.pending.items {
+    if row.id.starts_with(ROTATED_SHARED_NOTICE_PREFIX) { notice_id = row.id }
   }
   sh_must(notice_id.length() > 0, "old-device notice appears on ws_a")
   // The notice names the device as the device list does; every one of them where there are several.
   let said = fn() -> String {
-    for row in core.safe_mode_view_for(ws_a).pending_rows {
-      if j_str(row, "id") == notice_id { return j_str(row, "text") }
+    for row in core.safe_mode_view_for(ws_a).pending.items {
+      if row.id == notice_id { return row.text }
     }
     ""
   }
@@ -290,8 +289,13 @@ test "fb246 self-heal: colliding A + non-colliding B both rotate K1 -> K2 before
   sh_must(old_names.length() == 1 && old_names[0].length() > 0, "one device still on the old key: " + old_names.join("|"))
   sh_must(said() == i18n::tr(core.lang, "core-misc.lock.sharedSignerOldDeviceNamed", [("name", old_names[0])]), "named in the notice: " + said())
   let mut listed = false
-  for m in core.safe_mode_view_for(ws_a).members_json {
-    if base_codec::json_stringify(m).contains(base_codec::json_stringify(base_codec::json_str(old_names[0]))) { listed = true }
+  match base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(core.safe_mode_view_for(ws_a))), "members") {
+    Some(base_codec::Json::Arr(ms)) => {
+      for m in ms {
+        if base_codec::json_stringify(m).contains(base_codec::json_stringify(base_codec::json_str(old_names[0]))) { listed = true }
+      }
+    }
+    _ => ()
   }
   sh_must(listed, "the name is the device list's: " + old_names[0])
   // Simulate ws_a lock temporarily unloaded: read-only notice projection & reconcile MUST keep pref!
@@ -426,10 +430,10 @@ test "fb246 personal_join & lock_view: dup_key retries safely without overwritin
   // Fault-first lock_view: suppresses waiting/unsigned, shows retry confirm_text, and lock.confirmSigner invokes retry hook!
   let _ = core.set_secure_fault(Some("secure_kek_locked"))
   let v_fault = core.safe_mode_view_for(PT_WS)
-  sh_must(!v_fault.signs && !v_fault.me.waiting && !v_fault.me.unsigned, "secure_fault suppresses waiting/unsigned")
-  sh_must(v_fault.me.confirm_text == Some(i18n::tr(core.lang, "core-misc.lock.secure.retry")), "retryable fault exposes retry button")
+  sh_must(!v_fault.signs && !(v_fault.me is Some(mf) && (mf.waiting || mf.unsigned.unwrap_or(false))), "secure_fault suppresses waiting/unsigned")
+  sh_must(v_fault.me is Some(mf2) && mf2.confirm_text == Some(i18n::tr(core.lang, "core-misc.lock.secure.retry")), "retryable fault exposes retry button")
   // The `lock` topic's value as pages get it keeps the fault's title, its words and its button.
-  let shaped = match base_codec::json_get(lock_view_shaped(v_fault.to_json()), "me") { Some(m) => m; None => panic("lock topic without me") }
+  let shaped = match base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(v_fault)), "me") { Some(m) => m; None => panic("lock topic without me") }
   sh_must(proto_str(shaped, "faultTitleText") == Some(i18n::tr(core.lang, "core-misc.lock.secure.faultTitle")) &&
     proto_str(shaped, "stateText") == Some(i18n::tr(core.lang, "core-misc.lock.secure.kekLocked")) &&
     proto_str(shaped, "confirmText") == Some(i18n::tr(core.lang, "core-misc.lock.secure.retry")),
@@ -446,8 +450,8 @@ test "fb246 personal_join & lock_view: dup_key retries safely without overwritin
     lang="en",
     secure_fault=Some("secure_backend_mismatch"),
   )
-  sh_must(v_off.pending_rows.length() == 0 && v_off.me.confirm_text == Some("Retry") &&
-    v_off.me.fault_title_text == Some(i18n::tr("en", "core-misc.lock.secure.faultTitle")), "safe-mode-off shows the fault's card with retry, once")
+  sh_must(v_off.pending.items.length() == 0 && (v_off.me is Some(mo) && mo.confirm_text == Some("Retry") &&
+    mo.fault_title_text == Some(i18n::tr("en", "core-misc.lock.secure.faultTitle"))), "safe-mode-off shows the fault's card with retry, once")
   let retried = [0]
   core.set_secure_retry_hook(Some(fn(cb : (Result[Unit, String]) -> Unit) -> Unit {
     retried[0] += 1
@@ -745,8 +749,8 @@ test "fb246 R4: unmigrated bound ws vault_sign+confirm, dual-key return_linear, 
   // `safe_mode_view_for(ws)` keeps `signs == true` AND exposes `confirm_text` + `sharedSignerUnsaid`!
   let v_bound = core.safe_mode_view_for(ws)
   sh_must(v_bound.signs, "unmigrated bound ws on K2 keeps signs == true")
-  sh_must(v_bound.me.confirm_text.is_some(), "unmigrated bound ws exposes confirm_text while personal lock still colliding")
-  sh_must(v_bound.me.state_text == Some(i18n::tr(core.lang, "core-misc.lock.sharedSignerUnsaid")), "unmigrated bound ws shows sharedSignerUnsaid")
+  sh_must(v_bound.me.unwrap_or(core_bus::TypedLockMe::empty()).confirm_text.is_some(), "unmigrated bound ws exposes confirm_text while personal lock still colliding")
+  sh_must(v_bound.me.unwrap_or(core_bus::TypedLockMe::empty()).state_text == Some(i18n::tr(core.lang, "core-misc.lock.sharedSignerUnsaid")), "unmigrated bound ws shows sharedSignerUnsaid")
   // Stage C: personal lock updated to K2.
   let p_k2 = lw_entry(pseed, "person:u-alice", 2, Some(lock_entry_hash(p_other, native_lock_crypto())), 2.0, "device", form::Json::Obj([
     ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("A1")), ("sign_key", lw_s(k2_id)),
@@ -1008,8 +1012,8 @@ test "fb246 R5: PersonWrite failure, confirmSigner K2 failed guard, unbound safe
   core_off.lock_writes.personal.loaded = true
   let _ = core_off.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(None))
   let v_off = core_off.safe_mode_view_for(ws)
-  sh_must(!v_off.locked && v_off.me.confirm_text.is_some(), "unbound safe-mode-off workspace exposes confirm_text")
-  sh_must(v_off.me.state_text == Some(i18n::tr(core_off.lang, "core-misc.lock.sharedSignerUnsaid")), "unbound safe-mode-off workspace shows sharedSignerUnsaid")
+  sh_must(!v_off.locked && v_off.me.unwrap_or(core_bus::TypedLockMe::empty()).confirm_text.is_some(), "unbound safe-mode-off workspace exposes confirm_text")
+  sh_must(v_off.me.unwrap_or(core_bus::TypedLockMe::empty()).state_text == Some(i18n::tr(core_off.lang, "core-misc.lock.sharedSignerUnsaid")), "unbound safe-mode-off workspace shows sharedSignerUnsaid")
 
   // 3) `local_vault_box_pub_k` prefers envelope over stale in-memory `self.vault.box`.
   let box_pub_env = match vault_core::box_public(lw_seed(316)) { Ok(p) => p; Err(e) => panic(e) }
@@ -1132,8 +1136,8 @@ test "fb246 R6: PersonWrite single-source recovery, disabled Some(ef) confirm, c
   core_b.lock_writes.personal.loaded = true
   let _ = core_b.set_device_identity(lw_pub_hex(k.a1_base), Some(k1_id), next_sign_key=Some(None))
   let v_dis = core_b.safe_mode_view_for(ws)
-  sh_must(!v_dis.locked && v_dis.me.confirm_text.is_some(), "disabled Some(ef) workspace exposes confirm_text")
-  sh_must(v_dis.me.state_text == Some(i18n::tr(core_b.lang, "core-misc.lock.sharedSignerUnsaid")), "disabled Some(ef) workspace shows sharedSignerUnsaid")
+  sh_must(!v_dis.locked && v_dis.me.unwrap_or(core_bus::TypedLockMe::empty()).confirm_text.is_some(), "disabled Some(ef) workspace exposes confirm_text")
+  sh_must(v_dis.me.unwrap_or(core_bus::TypedLockMe::empty()).state_text == Some(i18n::tr(core_b.lang, "core-misc.lock.sharedSignerUnsaid")), "disabled Some(ef) workspace shows sharedSignerUnsaid")
 
   // (c) Full `lock.confirmSigner` + concurrent `self_heal_check_soon()` promotes K1 -> K2 cleanly.
   let st_c = LwStation::new(rt)

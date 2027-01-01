@@ -72,7 +72,7 @@ test "personal call: a silent station bounds four calls and two signing operatio
           None => panic("the checked workspace lock remains pinned")
         }
         let people = vj_arr(base_codec::json_get(pt_topic(w.core, "adbShare", ""), "personal"))
-        pr_must(w.core.safe_mode_view_for(LW_WS).pending_rows.length() == 0 && vj_arr(base_codec::json_get(people[0], "pending")).length() == 0, "neither removal leaves a pending row")
+        pr_must(w.core.safe_mode_view_for(LW_WS).pending.items.length() == 0 && vj_arr(base_codec::json_get(people[0], "pending")).length() == 0, "neither removal leaves a pending row")
       } else if operation == "adb.personalRestart" {
         let pinned = w.core.personal_pinned()
         pr_must(pinned.length() == 1 && lw_hash(pinned[0]) != lw_hash(old) && lw_hash(pinned[0]) == lw_hash(personal[0][0]), "the new Cloud genesis is already pinned")

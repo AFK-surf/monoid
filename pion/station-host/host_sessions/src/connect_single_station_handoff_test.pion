@@ -46,16 +46,19 @@ test "connect_single_station_handoff: without a policy use the peer description 
 test "connect_single_station_handoff: automatic moves only contact an allowed candidate and manual moves may leave the list" (w : World) {
   station_sys::set_world(w)
   let dir = csh_test_dir("single-target")
+  let db = csh_test_db(dir)
   let candidates = [("station-c", "C"), ("station-b", "B")]
-  let peer = handoff_test_peer()
+  let peer = with_key(handoff_test_peer(), HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true))
   for reason in ["rate_limit", "manual"] {
     let base = csh_make_job(dir, reason, reason, candidates, 1700000000000L)
     let target = if reason == "manual" { "station-c" } else { "station-b" }
+    let threads = ImmArray::from_array([HandoffThreadSpec::{ ..base.threads[0], thread_id: 0L }])
     let job = CrossStationHandoffJob::{
       ..base,
       connect_host: station_mesh::HUB_PEER,
       described_json: "{\"stations\":[\"station-b\"]}",
       explicit_to: if reason == "manual" { target } else { "" },
+      threads,
     }
     let contacts : Array[String] = []
     let out = execute_cross_station_handoff_with(job, fn(id, req) {
@@ -68,6 +71,7 @@ test "connect_single_station_handoff: automatic moves only contact an allowed ca
           debug_assert(base_codec::json_stringify(sent) == job.described_json, "forward the original description without a policy")
           Ok(sched_j("{\"session\":\"target\",\"link\":\"link\"}"))
         }
+        "session.handoff.rows" => Ok(sched_j("{\"ok\":true}"))
         _ => Err("unexpected request")
       }
     }, fn(_, _, _, to, _) { contacts.push("route:" + to); Ok(()) })
@@ -79,31 +83,35 @@ test "connect_single_station_handoff: automatic moves only contact an allowed ca
   let out = execute_cross_station_handoff_with(blocked, fn(id, _) { panic("unexpected probe of " + id) },
     fn(_, _, _, to, _) { panic("unexpected route to " + to) })
   debug_assert(!out.ok && out.failure_reason == "no_target", "no fallback outside the list")
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
 test "connect_single_station_handoff: a manual move under a policy keeps the live list for the next automatic move" (w : World) {
   station_sys::set_world(w)
   let dir = csh_test_dir("single-manual")
+  let db = csh_test_db(dir)
   let cfg = "{\"connects\":[{\"id\":\"feishu-1\",\"station\":\"station-b\"}]}"
   if !station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=384) { panic("write local route") }
   let base = csh_make_job(dir, "manual", "manual", [("station-c", "C")], 1700000000000L)
-  let job = CrossStationHandoffJob::{ ..base, connect_host: base.here, explicit_to: "station-c", policy_json: HANDOFF_ROUTER_POLICY }
+  let job = CrossStationHandoffJob::{ ..base, connect_host: base.here, explicit_to: "station-c", policy_json: HANDOFF_ROUTER_POLICY, threads: ImmArray::from_array([HandoffThreadSpec::{ ..base.threads[0], thread_id: 0L }]) }
   let plugins = handoff_test_plugins(dir)
   let out = execute_cross_station_handoff_with(job, fn(id, req) {
     debug_assert(id == "station-c", "use the manual target")
     match field(req, "method") {
-      "describe" => Ok(handoff_test_peer())
+      "describe" => Ok(with_key(handoff_test_peer(), HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true)))
       "session.handoff" => {
         let sent = prop(prop(req, "session"), "described")
         debug_assert(stations_of_entry(sent).1 == ["station-b"], "manual choice does not erase the live list")
         Ok(sched_j("{\"session\":\"target\",\"link\":\"link\"}"))
       }
+      "session.handoff.rows" => Ok(sched_j("{\"ok\":true}"))
       _ => Err("unexpected request")
     }
   }, fn(_, _, _, _, _) { Ok(()) }, plugins=Some(plugins))
   debug_assert(out.ok && out.to == "station-c", out.error)
   debug_assert(plugins.done().length() == 0, "router released")
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
@@ -152,8 +160,9 @@ test "connect_single_station_handoff: a local, remote or directory route limited
       if id == "station-host" && field(req, "method") == "describe" { return Ok(sched_j("{\"connectRouteCas\":true}")) }
       debug_assert(id == "station-c", "manual target")
       match field(req, "method") {
-        "describe" => Ok(handoff_test_peer())
-        "session.handoff" => Ok(sched_j("{\"session\":\"target\",\"link\":\"link\"}"))
+        "describe" => Ok(with_key(handoff_test_peer(), HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true)))
+        "session.handoff" => Ok(sched_j("{\"session\":\"target\",\"link\":\"link\",\"thread\":1,\"threadMap\":[{\"from\":1,\"to\":1}]}"))
+        "session.handoff.rows" => Ok(sched_j("{\"ok\":true}"))
         _ => Err("unexpected request")
       }
     }, fn(_, _, _, to, _) { debug_assert(to == "station-c", "route to manual target"); Ok(()) })

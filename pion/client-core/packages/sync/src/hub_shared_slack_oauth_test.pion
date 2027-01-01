@@ -1,0 +1,139 @@
+import "base_codec"
+import "present"
+import "protocol"
+
+test "hub shared slack: hub_admin_action allows what the colleague's onboarding asks and rejects unknown" {
+  hub_must(hub_admin_action("slack", "people"), "slack people allowed")
+  hub_must(hub_admin_action("slack", "channels"), "slack channels allowed")
+  hub_must(hub_admin_action("slack", "joinChannels"), "slack joinChannels allowed")
+  hub_must(hub_admin_action("slack", "suggestOnboarding"), "slack suggestOnboarding allowed")
+  hub_must(hub_admin_action("slack", "setProactiveLoop"), "slack setProactiveLoop allowed")
+  hub_must(!hub_admin_action("slack", "unknownAction"), "slack unknown action rejected")
+  for action in ["channels", "suggestOnboarding", "setProactiveLoop"] { hub_must(!hub_admin_action("feishu", action), "feishu " + action + " rejected") }
+  hub_must(is_hub_connect_call("connect.hubSharedSlackOAuthStart"), "hubSharedSlackOAuthStart registered")
+}
+
+test "hub shared slack: connect.hubAdmin forwards people/channels/joinChannels and connect.hubSharedSlackOAuthStart forwards optional fields and maps errors" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let ov = mm_overview(auto)
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(ov, ov, hca_auto_row(1, "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"), refreshed)
+
+  // 1) connect.hubAdmin slack people / channels, and what is of one connect
+  for action in ["people", "channels", "joinChannels", "suggestOnboarding", "setProactiveLoop"] {
+    let cid = if action == "people" || action == "channels" { "" } else { ",\"id\":\"bot\"" }
+    let _ = ch_call(core, 10, "connect.hubAdmin", "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"slack\",\"action\":\"" + action + "\"" + cid + ",\"params\":{\"channelIds\":[\"C01\"],\"startOnboarding\":true}}")
+    h.drain()
+    let sent = h.text[h.text.length() - 1]
+    hub_must(j_str(sent, "type") == "connect.admin" && j_str(sent, "kind") == "slack" && j_str(sent, "action") == action, "hubAdmin forwarded " + action + ": " + base_codec::json_stringify(sent))
+    h.control("{\"type\":\"connect.admin.ok\",\"id\":\"" + j_str(sent, "id") + "\",\"result\":{\"ok\":true,\"action\":\"" + action + "\"}}")
+    h.drain()
+  }
+
+  // Illegal action is rejected synchronously with invalid_params.
+  let bad_action = ch_call(core, 11, "connect.hubAdmin", "{\"workspace\":\"" + CH_WS + "\",\"kind\":\"slack\",\"action\":\"notAllowed\",\"params\":{}}")
+  let bad_action_code = match bad_action {
+    Some(f) => j_str(present::cj_at(f, "error"), "code")
+    None => ""
+  }
+  hub_must(bad_action_code == "invalid_params", "illegal hubAdmin action rejected: " + bad_action_code)
+
+  // 2) connect.hubSharedSlackOAuthStart forwards optional fields and returns authorizeUrl/redirectUri/state
+  let ok_reply : Array[Option[Result[base_codec::Json, protocol::CoreError]]] = [None]
+  let start_params = hub_test_json(
+    "{\"workspace\":\"" + CH_WS + "\",\"connectName\":\"Team Helper\",\"returnUrl\":\"https://app.example.com/return\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"bind\":{\"runtime\":\"claude\"}}",
+  )
+  let sync_ev = core.call_hub_connect(12L, "connect.hubSharedSlackOAuthStart", start_params, then=fn(r) { ok_reply[0] = Some(r) })
+  hub_must(sync_ev.is_none(), "async sharedOAuthStart call")
+  h.drain()
+  let start_wire = h.text[h.text.length() - 1]
+  hub_must(j_str(start_wire, "type") == "connect.slack.sharedOAuthStart", "wire type: " + base_codec::json_stringify(start_wire))
+  hub_must(j_str(start_wire, "connectName") == "Team Helper", "connectName forwarded")
+  hub_must(j_str(start_wire, "returnUrl") == "https://app.example.com/return", "returnUrl forwarded")
+  hub_must(j_str(start_wire, "mode") == "single-session", "mode forwarded")
+  let mention_false = match base_codec::json_get(start_wire, "requireMention") {
+    Some(base_codec::Json::Bool(false)) => true
+    _ => false
+  }
+  hub_must(mention_false, "requireMention=false forwarded")
+  hub_must(base_codec::json_get(start_wire, "ambientTriage") is Some(base_codec::Json::Bool(true)), "ambientTriage=true forwarded")
+  hub_must(j_str(present::cj_at(start_wire, "bind"), "runtime") == "claude", "bind forwarded")
+  h.control("{\"type\":\"connect.slack.sharedOAuthStart.ok\",\"id\":\"" + j_str(start_wire, "id") + "\",\"authorizeUrl\":\"https://slack.com/oauth/v2/authorize?state=s1\",\"redirectUri\":\"https://hub.example.com/slack/cb\",\"state\":\"s1\"}")
+  h.drain()
+  match ok_reply[0] {
+    Some(Ok(r)) => {
+      hub_must(j_str(r, "authorizeUrl") == "https://slack.com/oauth/v2/authorize?state=s1", "authorizeUrl returned")
+      hub_must(j_str(r, "redirectUri") == "https://hub.example.com/slack/cb", "redirectUri returned")
+      hub_must(j_str(r, "state") == "s1", "state returned")
+    }
+    _ => panic("expected ok reply for connect.hubSharedSlackOAuthStart")
+  }
+
+  // 3) Error code passthrough (e.g. not_configured)
+  let err_reply : Array[Option[Result[base_codec::Json, protocol::CoreError]]] = [None]
+  let err_params = hub_test_json("{\"workspace\":\"" + CH_WS + "\",\"connectName\":\"Team Helper\"}")
+  let _ = core.call_hub_connect(13L, "connect.hubSharedSlackOAuthStart", err_params, then=fn(r) { err_reply[0] = Some(r) })
+  h.drain()
+  let err_wire = h.text[h.text.length() - 1]
+  hub_must(base_codec::json_get(err_wire, "ambientTriage").is_none(), "ambientTriage not said where it is not asked for")
+  h.control("{\"type\":\"error\",\"id\":\"" + j_str(err_wire, "id") + "\",\"code\":\"not_configured\",\"error\":\"Shared Slack app is not configured\"}")
+  h.drain()
+  match err_reply[0] {
+    Some(Err(e)) => hub_must(e.code == "not_configured", "error code preserved: " + e.code)
+    _ => panic("expected err reply for connect.hubSharedSlackOAuthStart")
+  }
+
+  // 4) Invalid mode rejected synchronously via wire
+  let bad_mode = ch_call(core, 14, "connect.hubSharedSlackOAuthStart", "{\"workspace\":\"" + CH_WS + "\",\"mode\":\"bad-mode\"}")
+  let bad_mode_code = match bad_mode {
+    Some(f) => j_str(present::cj_at(f, "error"), "code")
+    None => ""
+  }
+  hub_must(bad_mode_code == "invalid_params", "invalid mode rejected: " + bad_mode_code)
+  let bad_triage = match ch_call(core, 16, "connect.hubSharedSlackOAuthStart", "{\"workspace\":\"" + CH_WS + "\",\"ambientTriage\":\"yes\"}") {
+    Some(f) => j_str(present::cj_at(f, "error"), "code")
+    None => ""
+  }
+  hub_must(bad_triage == "invalid_params", "ambientTriage that is no boolean rejected: " + bad_triage)
+
+  // 5) Missing workspace permission rejected with hub_connectors_unavailable
+  let no_perm = ch_call(core, 15, "connect.hubSharedSlackOAuthStart", "{\"workspace\":\"ws-unknown\"}")
+  let no_perm_code = match no_perm {
+    Some(f) => j_str(present::cj_at(f, "error"), "code")
+    None => ""
+  }
+  hub_must(no_perm_code == "hub_connectors_unavailable", "no permission rejected: " + no_perm_code)
+
+  h.stop()
+}
+
+test "hub shared slack: the connects list says of the Hub's Slack rows which shared app and which authorization put them on, and those turned off" {
+  let ov = mm_overview("")
+  let row = fn(id : String, kind : String, more : String) -> String {
+    "{\"connectId\":\"" + id + "\",\"kind\":\"" + kind + "\",\"revision\":1,\"autoStation\":true,\"mode\":\"single-session\",\"bind\":{\"runtime\":\"agy\"}" + more + "}"
+  }
+  let rows = [
+    row("top", "slack", ",\"sharedApp\":true,\"lastOAuthState\":\"st-1\",\"settings\":{\"botName\":\"Maya\",\"lastOAuthState\":\"st-0\"}"),
+    row("within", "slack", ",\"sharedApp\":true,\"settings\":{\"botName\":\"Maya\",\"lastOAuthState\":\"st-2\"}"),
+    row("silent", "slack", ",\"sharedApp\":true,\"lastOAuthState\":\"\",\"settings\":{\"botName\":\"Maya\"}"),
+    row("own", "slack", ",\"sharedApp\":false,\"enabled\":true,\"state\":\"connected\",\"settings\":{\"botName\":\"Atlas\"}"),
+    // (its link not up yet: its presence is "offline" as one turned off has it)
+    row("before", "slack", ",\"enabled\":true,\"state\":\"connecting\""),
+    row("off", "slack", ",\"enabled\":false,\"state\":\"disabled\""),
+    row("lark", "feishu", ",\"sharedApp\":true,\"lastOAuthState\":\"st-3\",\"enabled\":false,\"state\":\"disabled\""),
+  ]
+  let (h, core) = hub_pick_rig(ov, ov, rows.join(","), [0])
+  let list = ch_topic(core, 1, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\"}")
+  let said : Array[String] = []
+  for item in present::cj_arr(list, "items") {
+    if !j_bool(item, "hubHosted") { continue }
+    let shared = match base_codec::json_get(item, "sharedApp") {
+      Some(base_codec::Json::Bool(on)) => on.to_string()
+      _ => "-"
+    }
+    said.push(j_str(hub_field(item, "connect"), "id") + " " + shared + " " + j_opt_str(item, "lastOAuthState").unwrap_or("-") + (if j_bool(item, "turnedOff") { " off" } else { "" }))
+  }
+  let want = ["top true st-1", "within true st-2", "silent true -", "own false -", "before - -", "off - - off", "lark - -"]
+  hub_must(said == want, "the Hub's rows: " + said.join(", "))
+  h.stop()
+}

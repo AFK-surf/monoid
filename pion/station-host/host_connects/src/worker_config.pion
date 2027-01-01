@@ -12,6 +12,7 @@ struct WorkerConfig {
   hub_transfer_pending : Bool
   mode : String
   require_mention : Bool
+  ambient_triage : Bool
   bind_json : String
   bind_runtime : String
   bind_profile : String
@@ -57,13 +58,14 @@ struct WorkerConfig {
   plugin_bot_name : String
   plugin_bot_id : String
   plugin_secret_ref : String
+  plugin_secrets : ImmArray[(String, String)]
   owner_email : String
   starts_on : Option[String]
   starts_on_stations : Option[ImmArray[String]]
   starts_on_auto : Bool
 }
 
-fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
+pub fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
   WorkerConfig::{
     id: self.id,
     name: self.name,
@@ -74,6 +76,7 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
     hub_transfer_pending: self.hub_transfer_pending,
     mode: self.mode,
     require_mention: self.require_mention,
+    ambient_triage: self.ambient_triage,
     bind_json: base_codec::json_stringify(self.bind_json),
     bind_runtime: self.bind_runtime,
     bind_profile: self.bind_profile,
@@ -118,6 +121,13 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
     plugin_bot_name: self.plugin_bot_name,
     plugin_bot_id: self.plugin_bot_id,
     plugin_secret_ref: self.plugin_secret_ref,
+    plugin_secrets: {
+      let pairs : Array[(String, String)] = []
+      for k in sorted_plugin_secret_keys(self.plugin_secrets) {
+        pairs.push((k, self.plugin_secrets.get(k).unwrap_or("")))
+      }
+      pairs.to_imm()
+    },
     owner_email: self.owner_email,
     starts_on: self.starts_on,
     starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_imm()); None => None },
@@ -125,7 +135,7 @@ fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
   }
 }
 
-fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
+pub fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
   LiveConnectConfig::{
     id: self.id,
     name: self.name,
@@ -136,6 +146,7 @@ fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
     hub_transfer_pending: self.hub_transfer_pending,
     mode: self.mode,
     require_mention: self.require_mention,
+    ambient_triage: self.ambient_triage,
     bind_json: match base_codec::json_parse(self.bind_json) { Ok(j) => j; Err(_) => panic("invalid bind snapshot") },
     bind_runtime: self.bind_runtime,
     bind_profile: self.bind_profile,
@@ -180,6 +191,11 @@ fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
     plugin_bot_name: self.plugin_bot_name,
     plugin_bot_id: self.plugin_bot_id,
     plugin_secret_ref: self.plugin_secret_ref,
+    plugin_secrets: {
+      let m : Map[String, String] = Map::new()
+      for kv in self.plugin_secrets { m.set(kv.0, kv.1) }
+      m
+    },
     owner_email: self.owner_email,
     starts_on: self.starts_on,
     starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_array()); None => None },

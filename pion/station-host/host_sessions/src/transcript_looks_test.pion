@@ -49,7 +49,7 @@ fn LookRig::round(self : LookRig, now : Int64) -> Array[String] {
 fn LookRig::asked(self : LookRig) -> Array[String] {
   let _ = self.lengths.reader.wake.try_recv()
   let out : Array[String] = []
-  for asked in self.lengths.reader.drain_pending(clear_wake=true) { out.push(asked.0) }
+  for asked in self.lengths.reader.take_pending(clear_wake=true).0 { out.push(asked.0) }
   out
 }
 

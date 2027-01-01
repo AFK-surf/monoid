@@ -340,10 +340,19 @@ test "vault_crypto_view: non-safe-mode personal_lock_of, can_manage, level_vault
   b2_assert(q.approve("req-use", "hour", 2001.to_int64()).is_ok())
   b2_assert(q.deny("req-del", 2002.to_int64(), note=Some("still needed")).is_ok())
 
-  let proj = project_vault_approvals(q, "ws-shared")
-  b2_assert(!j_bool(proj, "plainMode"))
-  b2_assert_eq(j_arr(proj, "pending").length(), 1)
-  b2_assert_eq(j_arr(proj, "decided").length(), 2)
+  b2_assert(!vault_plain_mode("ws-shared"))
+  let mut pending_n = 0
+  let mut decided_n = 0
+  for r in q.requests {
+    if r.ws != "ws-shared" { continue }
+    match r.status {
+      VaultRequestStatus::Pending => pending_n += 1
+      VaultRequestStatus::Granted | VaultRequestStatus::Denied => decided_n += 1
+      _ => ()
+    }
+  }
+  b2_assert_eq(pending_n, 1)
+  b2_assert_eq(decided_n, 2)
 }
 
 // ---------------------------------------------------------------------------

@@ -106,7 +106,7 @@ fn mono_ms() -> Int64 {
 
 // The roots a machine's owner adds for everything the station dials (`SSL_CERT_FILE`, else `NODE_EXTRA_CA_CERTS`): a
 // network whose own authority signs what passes through it is one a plugin works on too.
-fn env_ca() -> Result[String, String] {
+pub fn env_ca() -> Result[String, String] {
   Ok(host_native::env_ca_pem()?.unwrap_or(""))
 }
 

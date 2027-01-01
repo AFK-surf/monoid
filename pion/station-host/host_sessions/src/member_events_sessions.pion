@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_http"
 import "host_runtime"
 import "sql_db"
 
@@ -56,10 +57,13 @@ struct SessionEventsState {
   // waiting, told after `session-pending` said they were taken; it is dropped, and the change that told it reads again.
   taken : Map[String, Int64]
   taken_inflight : Map[String, Int64]
+  retry : StoreAttachRetry
+  mut retry_waiting : Bool
+  inflight_keys : Array[String]
 }
 
 fn SessionEventsState::new() -> SessionEventsState {
-  SessionEventsState::{ procs: OverviewProcTracker::{ active: [], warm: [], failed: [] }, overview_sig: Map::new(), seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new(), taken: Map::new(), taken_inflight: Map::new() }
+  SessionEventsState::{ procs: OverviewProcTracker::{ active: [], warm: [], failed: [] }, overview_sig: Map::new(), seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new(), taken: Map::new(), taken_inflight: Map::new(), retry: StoreAttachRetry::new(), retry_waiting: false, inflight_keys: [] }
 }
 
 /// Queue `key` to be read unless it already waits.
@@ -108,6 +112,8 @@ pub struct SessionsOfDone {
   // `session-removed` tells it); a string, as what crosses to the actor is.
   pub told : String
   pub ok : Bool
+  pub status : Int
+  pub error : String
 }
 
 struct SessionsOfJob {
@@ -136,6 +142,8 @@ fn session_overview_sig(db : sql_db::Db, key : String) -> base_codec::Json {
 fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64, bring : Option[BringBudget] = Some(BringBudget::whole())) -> Unit {
   let told : Array[base_codec::Json] = []
   let mut ok = true
+  let mut status = 200
+  let mut error = ""
   let names : Map[String, String] = Map::new()
   for pair in self.names {
     names.set(pair.0, pair.1)
@@ -143,11 +151,15 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
   for key in self.keys {
     if host_runtime::cancelled(self.cancel) {
       ok = false
+      status = 0
+      error = "cancelled"
       break
     }
     let rep = answer_read_at_with_cancel(conn, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, self.cancel, bring=bring)
     if host_runtime::cancelled(self.cancel) {
       ok = false
+      status = 0
+      error = "cancelled"
       break
     }
     if rep.status == 200 {
@@ -155,6 +167,8 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
         Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary, session_overview_sig(conn.db, key)]))
         Err(_) => {
           ok = false
+          status = 200
+          error = "bad_summary_json"
           break
         }
       }
@@ -163,20 +177,22 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
       continue
     } else {
       ok = false
+      status = rep.status
+      error = rep.body
       break
     }
   }
-  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))), ok)
+  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))), ok, status, error)
 }
 
-fn SessionsOfJob::deliver(self : SessionsOfJob, told : String, ok : Bool) -> Unit {
-  let _ = self.reply.send(SessionsOfDone::{ seq: self.seq, told: own_str(told), ok })
-  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told, ok }))
+fn SessionsOfJob::deliver(self : SessionsOfJob, told : String, ok : Bool, status : Int, error : String) -> Unit {
+  let _ = self.reply.send(SessionsOfDone::{ seq: self.seq, told: own_str(told), ok, status, error: own_str(error) })
+  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told, ok, status, error }))
   wake()
 }
 
-fn SessionsOfJob::refuse(self : SessionsOfJob) -> Unit {
-  self.deliver("[]", false)
+fn SessionsOfJob::refuse(self : SessionsOfJob, why : host_http::Reply) -> Unit {
+  self.deliver("[]", false, why.status, why.body)
 }
 
 /// The sessions that changed, their summaries asked (one read in flight; what changes meanwhile waits for it).
@@ -233,6 +249,7 @@ fn MemberEvents::reset_sessions(self : MemberEvents) -> Unit {
   st.overview_sig.clear()
   st.taken.clear()
   st.taken_inflight.clear()
+  reset_sessions_retry_state(st)
 }
 
 fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
@@ -241,7 +258,7 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     st.clear_pending()
     return
   }
-  if st.reading || st.pending_at.length() == 0 {
+  if st.reading || st.retry_waiting || st.pending_at.length() == 0 {
     return
   }
   let (_, box) = match (self.shared.pool, self.shared.box) {
@@ -253,8 +270,10 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
   }
   let keys : Array[String] = []
   st.taken_inflight.clear()
+  st.inflight_keys.clear()
   for k in st.pending_keys() {
     keys.push(own_str(k))
+    st.inflight_keys.push(own_str(k))
     st.taken_inflight.set(k, st.taken.get(k).unwrap_or(0L))
   }
   st.clear_pending()
@@ -278,19 +297,36 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     reply,
     cancel,
   }
-  let taken = match member_read_lane_for(self.data) { Some(l) => l.submit(LaneJob::SessionsOf(job), quiet=true); None => false }
-  if taken {
-    st.reading = true
-    st.inflight_done = Some(reply)
-    st.inflight_cancel = Some(cancel)
-  } else {
-    // (pool full or stopping: as a shared read refused, every stream told to read afresh, nothing let drift)
-    self.fail_shared(reason="sessions_submit")
+  let submitted = match member_read_lane_for(self.data) {
+    Some(l) => l.try_submit(LaneJob::SessionsOf(job), quiet=true)
+    None => LaneSubmit::LaneStopped
+  }
+  match submitted {
+    LaneAccepted => {
+      st.reading = true
+      st.inflight_done = Some(reply)
+      st.inflight_cancel = Some(cancel)
+    }
+    LaneBusy => if !self.shared.draining_handover && self.shared_listening() {
+      self.handle_sessions_transient_503(event_retry_now(), 503, lane_busy().body)
+    } else {
+      st.inflight_keys.clear()
+      self.fail_shared(reason="sessions_submit")
+    }
+    LaneStopped => {
+      st.inflight_keys.clear()
+      // (lane stopping or missing: as a shared read refused, every stream told to read afresh, nothing let drift)
+      self.fail_shared(reason="sessions_submit")
+    }
   }
 }
 
 /// A `SessionsOfJob` read back on the actor: each summary told as `session`, then what changed meanwhile asked.
 fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) -> Unit {
+  self.sessions_read_done_at(done, event_retry_now())
+}
+
+fn MemberEvents::sessions_read_done_at(self : MemberEvents, done : SessionsOfDone, now_mono : Int64) -> Unit {
   let st = self.shared.sessions
   if done.seq != st.seq {
     return
@@ -299,9 +335,17 @@ fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) 
   st.inflight_done = None
   st.inflight_cancel = None
   if !done.ok {
-    self.fail_shared(reason="sessions_read_failed")
+    if !self.shared.draining_handover && self.shared_listening() && is_transient_read_503(done.status, done.error) {
+      self.handle_sessions_transient_503(now_mono, done.status, done.error)
+      return
+    }
+    st.inflight_keys.clear()
+    self.fail_shared(reason="sessions_read_failed", status=done.status, detail=done.error)
     return
   }
+  st.retry.record_success()
+  st.retry_waiting = false
+  st.inflight_keys.clear()
   let rows = match base_codec::json_parse(done.told) {
     Ok(base_codec::Json::Arr(rows)) => rows
     _ => []

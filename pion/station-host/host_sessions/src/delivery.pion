@@ -67,10 +67,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     }
   }
   let raw_quotes = base_codec::json_get(parsed,"quotes").unwrap_or(base_codec::json_null())
-  let (quotes_json, quotes_count) = match parse_message_quotes(w, data, raw_quotes) {
-    Ok(q) => q
-    Err(_) => return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.admin.tooManyQuotes")
-  }
+  let (quotes_json, quotes_count) = parse_message_quotes(w, data, raw_quotes)
   if text == "" && files.is_none() && inline_spec.is_none() && quotes_count == 0 { return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.admin.emptyMessage") }
   let answered_card : Option[Int64] = match check_quoted_card_option(w, data, lang, db, thread, text, files.is_some() || inline_spec.is_some(), raw_quotes) {
     Ok(QuotedCardCheck::Allow(ans)) => ans
@@ -367,8 +364,8 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
   let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING *",
     [thread,sql_db::int64_to_json(count),base_codec::json_str(eff_ts),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
   let kept = match row { Some(r) => r; None => return Err(reject("letter was not stored")) }
+  let id = json_id(thread)?; station_store::note_unconfirmed_connect_local_in_tx(db,id,count,true)?
   if to.length() > 0 {
-    let id = json_id(thread)?
     for key in to { let _ = station_store::deliver_letter_in_tx(db,id,count,key,now)? }
     let back = station_store::bring_back_in_tx(db,id,"agent",sender,given_to=Some(to))?
     told.extend(archive_change_rows(back.threads,back.sessions,back.leaders,opened_parents=back.opened_parents))

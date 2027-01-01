@@ -213,6 +213,7 @@ test "plugin.view: sign-ins go with the account's turn, the account, the workspa
 
 fn pvs_builtin_said(core : ClientCore, station : String, id : String) -> base_codec::Json {
   match core.evaluate_plugins_topic(9L, protocol::Topic::{ name: "plugin", params: [("workspace", base_codec::json_str(LW_WS)), ("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))] }) {
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     _ => panic("no value of " + id)
   }

@@ -519,7 +519,24 @@ fn load_catalog_into_reader_state(state : readops_core::ReaderState, data : Stri
       if state.client.going_sync().is_err() { return }
       match base_codec::json_parse(raw.to_string()) {
         Ok(doc) => match base_codec::json_get(doc, "models") {
-          Some(models) => readops_local::learn_catalog(state, models)
+          Some(models) => {
+            readops_local::learn_catalog(state, models)
+            match base_codec::json_get(doc, "aliases") {
+              Some(Obj(a_fs)) => {
+                for pair in a_fs {
+                  if state.model_catalog.contains(pair.0) { continue }
+                  match pair.1 {
+                    Str(target) => match state.model_catalog.get(target) {
+                      Some(entry) => state.model_catalog.set(pair.0, entry)
+                      None => ()
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
           None => ()
         }
         Err(_) => ()

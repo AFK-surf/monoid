@@ -245,7 +245,7 @@ test "chat.around time accepts the last I32 thread and rejects an overflowing ne
   let params = "{\"thread\":2147483647,\"ts\":\"max\"}"
   let path = "/threads/2147483647/entries?limit=50&aroundTs=max"
   let hit = quote_test_row(2147483647, "max").replace(":7,", ":2147483647,")
-  let overflow = hit.replace("\"n\":2147483647", "\"n\":2147483648")
+  let overflow = hit.replace("\"n\":2147483647", "\"n\":9007199254740992")
   for bad in [hit.replace("\"thread\":2147483647", "\"thread\":2147483648"), hit + "," + overflow] {
     ch_must(cw_call(core, 1, "chat.around", params).is_none(), "requested maximum thread")
     rt.tick()

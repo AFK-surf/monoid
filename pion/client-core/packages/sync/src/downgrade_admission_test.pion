@@ -922,7 +922,7 @@ test "2B-2.5: Strict GET /threads/<id>/entries validator across foreground fetch
     "{\"last\":1,\"entries\":[{\"thread\":\"7\",\"n\":1}]}",
     "{\"last\":1,\"entries\":[{\"thread\":7}]}",
     "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":-1}]}",
-    "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":2147483648}]}",
+    "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":9007199254740992}]}",
     "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":99999999999999999999}]}",
     "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":1.5}]}",
     "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":1.0}]}",
@@ -957,7 +957,7 @@ test "2B-2.5: Strict GET /threads/<id>/entries validator across foreground fetch
   // [Opus P1-4] Idle `prefetch_idle_k` MUST ALSO reject cross-thread & overflow payloads with 0 DB writes!
   let idle_bad : Array[String] = [
     "{\"last\":1,\"entries\":[{\"thread\":8,\"n\":2,\"ts\":100,\"body\":\"cross-thread\"}]}",
-    "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":2147483648,\"ts\":100,\"body\":\"overflow\"}]}",
+    "{\"last\":1,\"entries\":[{\"thread\":7,\"n\":9007199254740992,\"ts\":100,\"body\":\"overflow\"}]}",
   ]
   for i in 0..<idle_bad.length() {
     next_body = idle_bad[i]

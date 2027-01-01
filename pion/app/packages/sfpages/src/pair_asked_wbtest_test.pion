@@ -21,7 +21,7 @@ fn pa_try(state : String, more? : Array[(String, codec::Json)]) -> (String, code
   let device = fn(id : String, kind : String, name : String, shows : Bool) {
     settings::obj([("id", settings::str(id)), ("kind", settings::str(kind)), ("nameText", settings::str(name)), ("showing", if shows { codec::Json::True } else { codec::Json::False })])
   }
-  let said = [("state", settings::str(state)), ("approvers", codec::Json::Array([device("d-phone", "phone", "Pixel 9", codes), device("d-laptop", "computer", "林的 MacBook Pro", false)]))]
+  let said = [("state", settings::str(state)), ("devices", codec::Json::Number(0.0, Option::None)), ("approvers", codec::Json::Array([device("d-phone", "phone", "Pixel 9", codes), device("d-laptop", "computer", "林的 MacBook Pro", false)]))]
   if codes { said.push(("untilText", settings::str("14:05 前有效"))) }
   if state == "failed" { said.push(("error", settings::str("配对超时"))) }
   ("pair", settings::obj(collections::arr_concat(said, more.unwrap_or([]))))
@@ -85,7 +85,7 @@ fn pa_own(core : AwHeld, step : signals::Signal[Array[(String, codec::Json)]], r
       let v = s.topic(name, params).get().snapshot()
       guard name == "adbShare" else { return v }
       let own = collections::arr_concat([("sub", settings::str(pa_account)), ("email", settings::str("lin@example.com")), ("standing", settings::str("outside")), ("devices", codec::Json::Array([]))], step.get())
-      sfbase::Topic::{ ..v, value: Some(settings::obj([("personal", codec::Json::Array([settings::obj(own)]))])) }
+      sfbase::Topic::{ ..v, value: Some(settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", codec::Json::Number(0.0, Option::None)), ("personal", codec::Json::Array([settings::obj(own)]))])) }
     } }
   })
 }
@@ -472,7 +472,7 @@ test "a page moved to an account, or a workspace, whose approval is being asked 
   let until = "14:05 前有效"
   for c in ["密钥, locked", "密钥, of a lock before", "安全, their own lock", "安全, a workspace's safe mode"] {
     let who = signals::signal("s")
-    let step = fn(of : String) { collections::arr_concat([("sub", settings::str(of)), ("standing", settings::str("outside")), ("device", settings::str("d-me")), ("waiting", codec::Json::True)], if of == "s" { [pa_try("code")] } else { [] }) }
+    let step = fn(of : String) { collections::arr_concat([("sub", settings::str(of)), ("email", settings::str("lin@example.com")), ("standing", settings::str("outside")), ("device", settings::str("d-me")), ("kind", settings::str("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True)], if of == "s" { [pa_try("code")] } else { [] }) }
     let core = aw_held([])
     core.rows.set([pa_elsewhere("adb.personalJoin", "s2"), pa_elsewhere("lock.pair", "s2")])
     sfbase::reset()
@@ -484,14 +484,14 @@ test "a page moved to an account, or a workspace, whose approval is being asked 
     let shown = sfbase::settings_core(core.over(sfbase::Source::{ ..made, topic_read: fn(name, params) {
       let v = made.topic(name, params).get().snapshot()
       let value = match name {
-        "adbShare" => settings::obj([("personal", codec::Json::Array([settings::obj(step("s")), settings::obj(step("s2"))]))])
-        "lock" => settings::obj([("me", settings::obj(step(who.get())))])
+        "adbShare" => settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", codec::Json::Number(0.0, Option::None)), ("personal", codec::Json::Array([settings::obj(step("s")), settings::obj(step("s2"))]))])
+        "lock" => settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False), ("role", settings::str("member")), ("manages", codec::Json::False), ("owner", codec::Json::False), ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([])), ("stations", codec::Json::Array([])), ("protected", codec::Json::Number(0.0, Option::None)), ("renew", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("me", settings::obj(step(who.get())))])
         _ => return v
       }
       sfbase::Topic::{ ..v, value: Some(value) }
     } }), rig_workspace)
     let here = fn() { settings::Here::{ workspace: who.get(), name: "", sub: who.get(), email: "lin@example.com", person: "林", picture: "" } }
-    let nothing = fn() { settings::Read::{ value: Option::None, error: Option::None, version: 0 } }
+    let nothing = fn() -> Option[core_bus::TypedVaultsView] { None }
     let t = station_part_tester(fn(p) {
       match c {
         "密钥, locked" => vault_locked_node(p, shown, here, nothing)

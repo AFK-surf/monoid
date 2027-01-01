@@ -43,6 +43,7 @@ fn transcript_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit
 pub enum TRead {
   Latest
   After(Int)
+  AfterI64(Int64)
   Range(Int, Int, Bool)
   Before(Int)
 }
@@ -607,6 +608,7 @@ pub fn transcript_path(key : String, read : TRead) -> String {
     TRead::Range(from, to, whole) => timeline + "?from=" + from.to_string() + "&to=" + to.to_string() + (if whole { "" } else { "&brief=1" })
     TRead::Before(b) => timeline + "?before=" + b.to_string() + "&limit=" + TRANSCRIPT_PAGE.to_string() + "&brief=1"
     TRead::After(a) => timeline + "?after=" + a.to_string() + "&before=1000000000000000&limit=" + TRANSCRIPT_PAGE.to_string() + "&brief=1"
+    TRead::AfterI64(a) => timeline + "?after=" + a.to_string() + "&before=1000000000000000&limit=" + TRANSCRIPT_PAGE.to_string() + "&brief=1"
     TRead::Latest => timeline + "?before=1000000000000000&limit=" + TRANSCRIPT_PAGE.to_string() + "&brief=1"
   }
 }
@@ -1123,6 +1125,7 @@ fn ClientCore::live_calls_stream_opened(self : ClientCore, st : String) -> Unit 
 /// station's sessions listed where they were not this run.
 pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
+  if st == "hub" { self.hub_connect_shown_lists(topic) }
   if st.length() == 0 || st == "hub" {
     return
   }
@@ -1243,6 +1246,9 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
       listed = true
       self.sessions_read(st)
     }
+  }
+  if !listed {
+    for t in self.stream_topics(StreamGroup::Reopen("hub")) { self.hub_connect_shown_lists(t, only=Some(st)) }
   }
   // (what the chats shown read of it: what was said in Slack, as a `live` topic shown is read: sync.ts `#catchUpShown`)
   for key in self.transcripts.chat_reads.reopen(st) {

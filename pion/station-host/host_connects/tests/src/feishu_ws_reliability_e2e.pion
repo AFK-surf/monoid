@@ -235,7 +235,7 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
                     })
                   }
                   heard.with_lock(fn(g) { g.push(ev.message_ts + (if take { "" } else { "!" })) })
-                  match ev.ack { Some(ch) => { let _ = ch.send(take) }; None => () }
+                  match ev.ack { Some(ch) => { let _ = ch.send(if take { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () }
                 }
                 Ok(None) => break
                 Err(_) => ()

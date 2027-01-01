@@ -139,10 +139,12 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       // neither (the old one's end, drawing nothing)
       let picked_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
       r.reacts(chosen, at_start=false, fn(on) {
-        if on {
-          picked_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choice_row_node.pion@ui")
-        } else {
+        if !on {
           picked_w.put(0.0, loc="src/controls/choice_row_node.pion@ui")
+        } else if view::answering_now() {
+          picked_w.put(1.0, loc="src/controls/choice_row_node.pion@ui")
+        } else {
+          picked_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choice_row_node.pion@ui")
         }
       })
       let ended = fn() { trail is Some(_) || chosen() }
@@ -252,11 +254,12 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
               |> ignore
               // (its end on that line where a note or more of its label is under it; a `compact` row's, its sides and its
               // top nearer, there by the row's top corner out of that corner's arc: as far in from the row's side as the
-              // corner is round, a capsule in it not standing nearer its top than its side, unlike the row's corner)
+              // corner is round, a capsule in it not standing nearer its top than its side, unlike the row's corner; in
+              // Comma's look as round as it is drawn there, so at the end of the row's line where that is less)
               first.show(fn() { on_first() && ended() }, at_once=true, fn(e) {
                 e.row(view::Live::Is(true), loc="src/controls/choice_row_node.pion@ui").gap(view::Live::Is(12.0), loc="src/controls/choice_row_node.pion@ui").lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/choice_row_node.pion@ui") |> ignore
                 if compact {
-                  e.margin(view::Live::Is((0.0, 0.0, dmax(0.0, corner - side), 0.0)), loc="src/controls/choice_row_node.pion@ui") |> ignore
+                  e.margin(view::Live::Is((0.0, 0.0, dmax(0.0, (if comma_look_now() { drawn } else { corner }) - side), 0.0)), loc="src/controls/choice_row_node.pion@ui") |> ignore
                 }
                 // (as tall as that line, what is taller in it (a button) standing over and under it alike: the line
                 // no taller for it, its label and its lead across the same middle; words on its baseline as tall as they are)

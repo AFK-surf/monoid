@@ -788,21 +788,78 @@ fn slack_learn_channel(
   let mut ok = false
   match http_request_cancel(w, stop, "POST", base + "/conversations.info", [("Authorization", "Bearer " + token), ("Content-Type", "application/x-www-form-urlencoded")], "channel=" + url_encode_form_part(channel), PERSON_LOOKUP_MS) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-      Ok(j) => match slack_channel_name_of(j) {
-        Some(ch_name) => {
-          ok = true
-          people.learn_channel(connect, channel, ch_name)
-          if data != "" {
-            namebook_note_channel(data, "slack", place, channel, ch_name, now)
+      Ok(j) => {
+        if j_bool(j, "ok", false) {
+          match base_codec::json_get(j, "channel") {
+            Some(ch) => match slack_channel_obj_ext_shared(ch) {
+              Some(true) => slack_note_ext_shared_channel(connect, channel, shared=true)
+              _ => ()
+            }
+            None => ()
           }
         }
-        None => ()
+        match slack_channel_name_of(j) {
+          Some(ch_name) => {
+            ok = true
+            people.learn_channel(connect, channel, ch_name)
+            if data != "" {
+              namebook_note_channel(data, "slack", place, channel, ch_name, now)
+            }
+          }
+          None => ()
+        }
       }
       _ => ()
     }
     _ => ()
   }
   people.finish_lookup(lkey, ok, now)
+}
+
+/// Ensures external-shared status (`is_ext_shared` / `is_org_shared` / `is_pending_ext_shared`) is known
+/// for Slack channel `channel` BEFORE handing an unmentioned `ambientTriage: true` message to the sessions
+/// actor. Does not short-circuit on `slack-names.json` cache hits (which do not store external-shared flags).
+/// Returns `true` when the channel is confirmed external-shared OR when status cannot be confirmed (fail-safe).
+pub fn slack_ensure_channel_ext_shared(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  token : String,
+  connect : String,
+  channel : String,
+  timeout_ms~ : Int = PERSON_LOOKUP_MS,
+) -> Bool {
+  if channel == "" { return false }
+  match slack_channel_ext_shared_state(connect, channel) {
+    Some(is_ext) => return is_ext
+    None => ()
+  }
+  if token == "" || timeout_ms <= 0 { return true }
+  match http_request_cancel(w, stop, "POST", base + "/conversations.info", [("Authorization", "Bearer " + token), ("Content-Type", "application/x-www-form-urlencoded")], "channel=" + url_encode_form_part(channel), timeout_ms) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) if j_bool(j, "ok", false) => match base_codec::json_get(j, "channel") {
+        Some(ch) => {
+          if people.known_channel(connect, channel).is_none() {
+            match slack_channel_name_of(j) {
+              Some(ch_name) => people.learn_channel(connect, channel, ch_name)
+              None => ()
+            }
+          }
+          match slack_channel_obj_ext_shared(ch) {
+            Some(is_ext) => {
+              slack_note_ext_shared_channel(connect, channel, shared=is_ext)
+              is_ext
+            }
+            None => true
+          }
+        }
+        None => true
+      }
+      _ => true
+    }
+    _ => true
+  }
 }
 
 // The name a Feishu user answer gives (feishu/surface.ts `lookUp`): name, else English name.
@@ -827,7 +884,7 @@ pub fn feishu_user_email(u : base_codec::Json) -> String {
   http::ascii_lower(raw)
 }
 
-fn feishu_learn_person(
+pub fn feishu_learn_person(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,

@@ -21,6 +21,13 @@ fn push_agent_agy_file(v : Array[(String, base_codec::Json)], row : Map[String, 
   }
 }
 
+fn push_last_stable_ids(l : Array[(String, base_codec::Json)], last_view : base_codec::Json) -> Unit {
+  match readops_core::json_val_or_null(last_view, "ts") {
+    base_codec::Json::Str(s) if s != "" => l.push(("ts", base_codec::json_str(s)))
+    _ => ()
+  }
+}
+
 fn agy_file_of_last(last_view : base_codec::Json, text0 : String) -> Option[(String, String)] {
   if text0 != "" { return None }
   if !base_codec::json_eq(readops_core::json_val_or_null(last_view, "authorKind"), base_codec::json_str("person")) { return None }
@@ -1964,6 +1971,7 @@ pub fn shared_rows(
           Some(p) => l.push(("authorRuntime", p))
           None => ()
         }
+        push_last_stable_ids(l, last_view)
         base_codec::json_obj(l)
       }
       _ => base_codec::json_null()

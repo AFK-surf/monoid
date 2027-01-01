@@ -392,10 +392,28 @@ fn plugin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Opti
   let bot_name = pick_str("botName")
   let bot_id = pick_str("botId")
   let secret_ref = pick_str("secretRef")
+  if !host_plugins::is_valid_secret_ref(secret_ref) {
+    return Err(refusal(400, "plugin.secretRef contains invalid characters"))
+  }
+  let old_secrets = match base_codec::json_get(old, "secrets") { Some(sv) => sv; None => base_codec::json_null() }
+  let secrets_val = match base_codec::json_get(g, "secrets") {
+    Some(pv) => match host_connects::merge_plugin_secrets_patch(old_secrets, pv) {
+      Ok(sv) => sv
+      Err(e) => return Err(refusal(400, e))
+    }
+    None => match host_connects::merge_plugin_secrets_patch(old_secrets, base_codec::json_obj([])) {
+      Ok(sv) => sv
+      Err(_) => base_codec::json_obj([])
+    }
+  }
   let out : Array[(String, base_codec::Json)] = [("pluginId", base_codec::json_str(pid)), ("config", cfg_val)]
   if bot_name != "" { out.push(("botName", base_codec::json_str(bot_name))) }
   if bot_id != "" { out.push(("botId", base_codec::json_str(bot_id))) }
   if secret_ref != "" { out.push(("secretRef", base_codec::json_str(secret_ref))) }
+  match secrets_val {
+    Obj(sfs) if sfs.length() > 0 => out.push(("secrets", base_codec::json_obj(sfs)))
+    _ => ()
+  }
   Ok(Some(base_codec::json_obj(out)))
 }
 
@@ -771,8 +789,15 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   let kind = match prop(input,"kind") { Str(k) => k; _ => "slack" }
   if kind == "plugin" && id.starts_with("plugin:") { return Err(refusal(400, "plugin connect id must not start with 'plugin:'")) }
   next.push(("kind",base_codec::json_str(kind)))
-  next.push(("mode",base_codec::json_str(match field(input,"mode") { "multi-session" | "single-session" => field(input,"mode"); _ => "multi-session" })))
+  let mode = match field(input,"mode") { "multi-session" | "single-session" => field(input,"mode"); _ => "multi-session" }
+  next.push(("mode",base_codec::json_str(mode)))
   next.push(("requireMention",base_codec::json_bool(match prop(input,"requireMention") { Bool(b) => b; _ => true })))
+  let ambient_triage = match base_codec::json_get(input,"ambientTriage") {
+    None | Some(Null) => false
+    Some(Bool(b)) => b
+    Some(_) => return Err(refusal(400,"ambientTriage must be a boolean or null"))
+  }
+  if mode == "single-session" && ambient_triage { next.push(("ambientTriage",base_codec::json_bool(true))) }
   let own_opt = kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null())?
   match own_opt {
     Some(own) => {
@@ -887,6 +912,12 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
     _ => match field(existing,"mode") { "multi-session" | "single-session" => field(existing,"mode"); _ => "multi-session" }
   }
   let req_mention = match prop(input,"requireMention") { Bool(b) => b; _ => match prop(existing,"requireMention") { Bool(b) => b; _ => true } }
+  let ambient_triage = match base_codec::json_get(input,"ambientTriage") {
+    None => prop(existing,"ambientTriage") is Bool(true)
+    Some(Null) => false
+    Some(Bool(b)) => b
+    Some(_) => return Err(refusal(400,"ambientTriage must be a boolean or null"))
+  }
   let next : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(id)),
     ("enabled",base_codec::json_bool(enabled)),
@@ -894,6 +925,7 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
     ("mode",base_codec::json_str(mode)),
     ("requireMention",base_codec::json_bool(req_mention)),
   ]
+  if mode == "single-session" && ambient_triage { next.push(("ambientTriage",base_codec::json_bool(true))) }
   let own_opt = kind_entry(asker.words,kind,prop(input,kind),prop(existing,kind))?
   let old_shared = old_kind == "feishu" && feishu_shared_of(prop(existing,"feishu"))
   let next_shared = kind == "feishu" && (match own_opt { Some(own) => feishu_shared_of(own); None => false })
@@ -959,7 +991,7 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
   match visibility_put(input,existing,asker)? { Some(v) => next.push(("defaultVisibility",base_codec::json_str(v))); None => () }
   let next_json = base_codec::json_obj(next)
   if !acp_connect_bindings_ok(bind) || !acp_connect_bindings_ok(prop(next_json,"workerBind")) { return Err(refusal(400,"An ACP connect must bind exactly one profile")) }
-  let known : Array[String] = ["id","enabled","kind","mode","requireMention","createdBy","bind","workerBind","defaultVisibility","station","stations","autoStation",kind,old_kind]
+  let known : Array[String] = ["id","enabled","kind","mode","requireMention","ambientTriage","createdBy","bind","workerBind","defaultVisibility","station","stations","autoStation",kind,old_kind]
   match existing {
     Obj(efs) => { for kv in efs { if !known.contains(kv.0) { next.push(kv) } } }
     _ => ()

@@ -1,0 +1,130 @@
+// Shared station label validation, canonicalization, and formatting used by both preset records
+// (`views/presets_view*.pion`) and station targeting (`present/station_target.pion`, `sync/cc_station_target.pion`).
+// Limits match `pion/station-host/host_upkeep/src/station_scheduling.pion` (`STATION_LABELS_MOST = 64`).
+
+import "base_codec"
+import "protocol"
+
+pub let STATION_LABELS_MOST : Int = 64
+pub let STATION_LABEL_LEN_MOST : Int = 256
+pub let WHITELIST_LABEL : String = "工作区白名单" // non-ui: station label key matching host_upkeep share_selector.pion
+
+/// Sort label pairs deterministically by UTF-16 key order and deduplicate keys (last wins).
+pub fn sort_station_labels(xs : Array[(String, String)]) -> Array[(String, String)] {
+  let dedup : Array[(String, String)] = []
+  for i in 0..<xs.length() {
+    let (k, v) = xs[i]
+    let mut replaced = false
+    for j in 0..<dedup.length() {
+      if dedup[j].0 == k {
+        dedup[j] = (k, v)
+        replaced = true
+        break
+      }
+    }
+    if !replaced {
+      dedup.push((k, v))
+    }
+  }
+  let n = dedup.length()
+  let mut gap = n / 2
+  while gap > 0 {
+    for i in gap..<n {
+      let cur = dedup[i]
+      let mut j = i
+      while j >= gap && protocol::compare_utf16(dedup[j - gap].0, cur.0) > 0 {
+        dedup[j] = dedup[j - gap]
+        j -= gap
+      }
+      dedup[j] = cur
+    }
+    gap /= 2
+  }
+  dedup
+}
+
+/// Validate and normalize a raw `stationLabels` JSON field.
+/// Returns `Ok(None)` for `Null` or empty `{}` object, `Ok(Some(sorted))` for 1..=64 valid entries.
+/// Each key and value must be a non-empty string within `STATION_LABEL_LEN_MOST` UTF-16 units.
+pub fn parse_station_labels_json(v : base_codec::Json) -> Result[Option[Array[(String, String)]], String] {
+  match v {
+    base_codec::Json::Null => Ok(None)
+    base_codec::Json::Obj(fs) => {
+      if fs.length() == 0 {
+        return Ok(None)
+      }
+      if fs.length() > STATION_LABELS_MOST {
+        return Err("stationLabels: at most " + STATION_LABELS_MOST.to_string() + " labels")
+      }
+      let out : Array[(String, String)] = []
+      for kv in fs {
+        let k = trim_js_pv(kv.0)
+        if k.length() == 0 || utf16_len_pv(k) > STATION_LABEL_LEN_MOST {
+          return Err("stationLabels: key must be 1 to " + STATION_LABEL_LEN_MOST.to_string() + " characters")
+        }
+        match kv.1 {
+          base_codec::Json::Str(raw_v) => {
+            if utf16_len_pv(raw_v) > STATION_LABEL_LEN_MOST {
+              return Err("stationLabels." + k + ": value must be at most " + STATION_LABEL_LEN_MOST.to_string() + " characters")
+            }
+            out.push((k, raw_v))
+          }
+          _ => return Err("stationLabels." + k + ": value must be a string")
+        }
+      }
+      let sorted = sort_station_labels(out)
+      if sorted.length() == 0 { Ok(None) } else { Ok(Some(sorted)) }
+    }
+    _ => Err("stationLabels: must be an object of string labels")
+  }
+}
+
+/// Parse a `stationLabels` JSON field leniently for read/projection paths, dropping invalid entries.
+pub fn station_labels_from_json_opt(v : base_codec::Json) -> Array[(String, String)] {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, String)] = []
+      for kv in fs {
+        if out.length() >= STATION_LABELS_MOST { break }
+        let k = trim_js_pv(kv.0)
+        if k.length() == 0 || utf16_len_pv(k) > STATION_LABEL_LEN_MOST { continue }
+        match kv.1 {
+          base_codec::Json::Str(raw_v) => {
+            if utf16_len_pv(raw_v) <= STATION_LABEL_LEN_MOST {
+              out.push((k, raw_v))
+            }
+          }
+          _ => ()
+        }
+      }
+      sort_station_labels(out)
+    }
+    _ => []
+  }
+}
+
+/// Encode sorted label pairs as a JSON object.
+pub fn station_labels_to_json(labels : Array[(String, String)]) -> base_codec::Json {
+  let sorted = sort_station_labels(labels)
+  let fs : Array[(String, base_codec::Json)] = []
+  for kv in sorted {
+    fs.push((kv.0, base_codec::json_str(kv.1)))
+  }
+  base_codec::json_obj(fs)
+}
+
+/// Check exact equality of two label maps regardless of input order.
+pub fn station_labels_equal(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
+  let sa = sort_station_labels(a)
+  let sb = sort_station_labels(b)
+  if sa.length() != sb.length() { return false }
+  for i in 0..<sa.length() {
+    if sa[i].0 != sb[i].0 || sa[i].1 != sb[i].1 { return false }
+  }
+  true
+}
+
+/// Format a single label as displayed in chips and capsules: `"true"` omits value (`gpu`), empty string shows `gpu=""`.
+pub fn station_label_display(k : String, v : String) -> String {
+  if v == "true" { k } else if v == "" { k + "=\"\"" } else { k + "=" + v }
+}

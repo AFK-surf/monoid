@@ -14,7 +14,7 @@ test("a link to anyone: a member's or an admin's, never an owner's; opened once;
     const carol = h.as(await h.login("carol"));
     const dave = h.as(await h.login("dave"));
     const erin = h.as(await h.login("erin"));
-    const { code } = (await (await aliceAdmin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const { code } = await (await h.object("DIRECTORY", "primary")).createInviteCode();
     const w = ((await (await bob("POST", "/v1/workspaces", { name: "Team", invite_code: code })).json()) as any).id as string;
     const link = (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${w}/invitations`, body);
 

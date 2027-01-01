@@ -1,0 +1,180 @@
+import "base_codec"
+
+fn fmo_joined(
+  ws : String,
+  peers : Array[String],
+  locked~ : Bool = false,
+  access~ : String = "full",
+  rig~ : Option[RigSelf] = None,
+) -> Joined {
+  let ps : Array[base_codec::Json] = []
+  for id in peers {
+    ps.push(base_codec::json_obj([("id", base_codec::json_str(id))]))
+  }
+  Joined::{
+    workspace: ws,
+    workspace_name: ws,
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "st1",
+    peers: ps,
+    revocations: [],
+    locked,
+    rigs: None,
+    ways: None,
+    access,
+    vault_allow: false,
+    rig,
+    garden: None,
+    agent_limits: None,
+  }
+}
+
+fn fmo_membership_eq(a : Option[Membership], b : Option[Membership]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if x.workspace != y.workspace || x.home != y.home || x.access != y.access || x.locked != y.locked {
+        return false
+      }
+      if x.rig.is_some() != y.rig.is_some() || x.peers.length() != y.peers.length() {
+        return false
+      }
+      let mut i = 0
+      while i < x.peers.length() {
+        if base_codec::json_stringify(x.peers[i]) != base_codec::json_stringify(y.peers[i]) {
+          return false
+        }
+        i = i + 1
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn fmo_find_in_full(ms : Array[Membership], ws : String) -> Option[Membership] {
+  for m in ms {
+    if m.workspace == ws { return Some(m) }
+  }
+  None
+}
+
+fn fmo_assert_parity(store : CloudStore, targets : Array[String], now_secs : Double, label : String) -> Unit {
+  let all = store.full_memberships(now_secs)
+  for ws in targets {
+    let want = fmo_find_in_full(all, ws)
+    let got = store.full_membership_of(ws, now_secs)
+    debug_assert(fmo_membership_eq(got, want), label + " mismatch for ws=" + ws)
+  }
+}
+
+fn fmo_rig() -> RigSelf {
+  RigSelf::{ owner: "o1", owner_email: "o1@example.com", owner_name: "Owner", person: "p1" }
+}
+
+test "CloudStore::full_membership_of matches full_memberships across home, joined, restricted, locked, org, removed, and unknown workspaces" {
+  let now = 1000.0
+  let targets = ["ws_home", "ws_j_full", "ws_j_rig", "ws_j_oneway", "ws_j_locked", "ws_j_pending", "ws_unknown", ""]
+
+  // 1) Mixed home + joined full, rig, oneway, locked (unpinned), pending lock, duplicate home entry.
+  let mem = MemCloudFs::new()
+  mem.files.set(joined_pending_path("/d", "ws_j_pending"), "{\"hash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}")
+  let base = sample_cloud_state("ws_home")
+  let st = CloudState::{
+    ..base,
+    peers: [base_codec::json_obj([("id", base_codec::json_str("p-home"))])],
+    joined: [
+      fmo_joined("ws_home", ["p-dup"]),
+      fmo_joined("ws_j_full", ["p-j1", "p-j2"]),
+      fmo_joined("ws_j_rig", ["p-rig"], rig=Some(fmo_rig())),
+      fmo_joined("ws_j_oneway", ["p-ow"], access="oneway"),
+      fmo_joined("ws_j_locked", ["p-lk"], locked=true),
+      fmo_joined("ws_j_pending", ["p-pd"]),
+    ],
+  }
+  let store = CloudStore::open("/d", mem.as_fs())
+  store.state = Some(st)
+  fmo_assert_parity(store, targets, now, "mixed")
+  debug_assert(store.full_membership_of("ws_home", now).is_some(), "home full present")
+  debug_assert(store.full_membership_of("ws_j_full", now).is_some(), "joined full present")
+  debug_assert(store.full_membership_of("ws_j_rig", now) is None, "joined rig excluded")
+  debug_assert(store.full_membership_of("ws_j_oneway", now) is None, "joined oneway excluded")
+  debug_assert(store.full_membership_of("ws_j_locked", now) is None, "unpinned locked joined excluded")
+  debug_assert(store.full_membership_of("ws_j_pending", now) is None, "pending locked joined excluded")
+  debug_assert(store.full_membership_of("ws_unknown", now) is None, "unknown excluded")
+  debug_assert(store.full_membership_of("", now) is None, "empty excluded")
+
+  // 2) Home lookup skips unrelated joined workspaces' lock-pending.json checks.
+  let raw_fs = mem.as_fs()
+  let j_pending = joined_pending_path("/d", "ws_j_pending")
+  let j_pending_reads = AtomicInt::new(0)
+  let counted_fs = CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if path == j_pending { let _ = j_pending_reads.fetch_add(1) }
+      (raw_fs.exists)(path)
+    },
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == j_pending { let _ = j_pending_reads.fetch_add(1) }
+      (raw_fs.read_text)(path)
+    },
+  }
+  let counted_store = CloudStore::open("/d", counted_fs)
+  counted_store.state = Some(st)
+  let _ = counted_store.full_membership_of("ws_home", now)
+  debug_assert(j_pending_reads.load() == 0, "home lookup must not read unrelated joined pending lock")
+
+  // 3) Restricted home (rig / oneway).
+  store.state = Some(CloudState::{ ..st, rig: Some(fmo_rig()) })
+  fmo_assert_parity(store, targets, now, "home-rig")
+  debug_assert(store.full_membership_of("ws_home", now) is None, "home rig excluded")
+  debug_assert(store.full_membership_of("ws_j_full", now).is_some(), "joined full kept when home is rig")
+
+  store.state = Some(CloudState::{ ..st, access: "oneway" })
+  fmo_assert_parity(store, targets, now, "home-oneway")
+  debug_assert(store.full_membership_of("ws_home", now) is None, "home oneway excluded")
+
+  // 4) Org modes: compute, agent, unknown.
+  store.state = Some(CloudState::{
+    ..st,
+    org: Some(OrgPolicy::{ id: "o1", name: "Org", managed: true, mode: "compute", allow_external_xshare: false, workspaces: [] }),
+  })
+  fmo_assert_parity(store, targets, now, "org-compute")
+  debug_assert(store.full_membership_of("ws_home", now) is None && store.full_membership_of("ws_j_full", now) is None, "compute excludes all")
+
+  store.state = Some(CloudState::{
+    ..st,
+    org: Some(OrgPolicy::{ id: "o1", name: "Org", managed: true, mode: "agent", allow_external_xshare: false, workspaces: [] }),
+  })
+  fmo_assert_parity(store, targets, now, "org-agent")
+  debug_assert(store.full_membership_of("ws_home", now).is_some() && store.full_membership_of("ws_j_full", now) is None, "agent keeps only home")
+
+  store.state = Some(CloudState::{
+    ..st,
+    org: Some(OrgPolicy::{ id: "o1", name: "Org", managed: true, mode: "mystery", allow_external_xshare: false, workspaces: [] }),
+  })
+  fmo_assert_parity(store, targets, now, "org-unknown")
+
+  // 5) Removed station and missing state.
+  store.state = Some(CloudState::{ ..st, removed_at: Some(10L) })
+  fmo_assert_parity(store, targets, now, "removed")
+  debug_assert(store.full_membership_of("ws_home", now) is None, "removed excludes all")
+
+  store.state = None
+  fmo_assert_parity(store, targets, now, "none-state")
+
+  // 6) Duplicate empty workspace entry in joined (must not short-circuit ws=="").
+  store.state = Some(CloudState::{
+    ..base,
+    joined: [fmo_joined("", ["p-empty-ws"])],
+  })
+  fmo_assert_parity(store, targets, now, "empty-joined-ws")
+
+  // 7) Home pending lock keeps home membership but excludes unlocked joined workspace (left_out == "home").
+  let mem2 = MemCloudFs::new()
+  mem2.files.set(pending_lock_path("/d"), "{\"hash\":\"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\"}")
+  let store2 = CloudStore::open("/d", mem2.as_fs())
+  store2.state = Some(st)
+  fmo_assert_parity(store2, targets, now, "home-pending-lock")
+}

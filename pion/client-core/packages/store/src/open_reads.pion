@@ -173,16 +173,27 @@ pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResu
   }
 }
 
-/// Look up the moved session key on `station` that previously owned `thread`: kept as read, moved or not, till
-/// `moved` is written.
-pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
+/// Read outbox JSON losslessly for any `Int64` thread id (including wide threads `> Int32`).
+pub fn get_outbox_json_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[String]] {
+  if thread >= -2147483648L && thread <= 2147483647L {
+    return match get_outbox(db, station, thread.to_int()) {
+      sql::SqlResult::Ok(Some(r)) => sql::SqlResult::Ok(Some(r.json))
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+  row_typed(db, "SELECT json FROM outbox WHERE station = ? AND thread = ? LIMIT 1", [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], fn(r : sql::SqlRow) -> String { r.col_text(0) })
+}
+
+/// Lossless `Int64` lookup of the moved session key on `station` that previously owned `thread`.
+pub fn get_moved_session_by_thread_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[String]] {
   let key = open_reads_key(station, thread.to_string())
   match row_cache_get_opt_str(db, CACHE_MOVED_BY_THREAD, "moved", key) {
     Some(hit) => return sql::SqlResult::Ok(hit)
     None => ()
   }
   let gen = db.table_generation("moved")
-  match row_typed(db, sql_moved_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+  match row_typed(db, sql_moved_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
       if !db.is_closed() {
@@ -191,6 +202,12 @@ pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int
       sql::SqlResult::Ok(found)
     }
   }
+}
+
+/// Look up the moved session key on `station` that previously owned `thread`: kept as read, moved or not, till
+/// `moved` is written.
+pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
+  get_moved_session_by_thread_i64(db, station, thread.to_int64())
 }
 
 /// Keep the jobs text until a write changes the session, its snapshot or

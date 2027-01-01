@@ -14,16 +14,16 @@ fn slack_stop_parse_ts(s : String) -> Double {
   }
 }
 
-fn slack_stop_send_ack(ack : Option[Channel[Bool]], ok : Bool) -> Unit {
+fn slack_stop_send_ack(ack : Option[Channel[host_connects::InboundAck]], ok : Bool) -> Unit {
   match ack {
-    Some(ch) => { let _ = ch.send(ok) }
+    Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }
     None => ()
   }
 }
 
 /// Settles `ack` synchronously only when forwarding did not enqueue (`ForwardFailed`);
 /// when `Handled` (queued in `connect_pool`/`waits`), defers ACK to `on_done` after peer RPC completes.
-fn slack_stop_settle_forward_route(route : ConnectInboundRoute, ack : Option[Channel[Bool]]) -> Unit {
+fn slack_stop_settle_forward_route(route : ConnectInboundRoute, ack : Option[Channel[host_connects::InboundAck]]) -> Unit {
   match route {
     ForwardFailed => slack_stop_send_ack(ack, false)
     Handled | Local => ()
@@ -102,7 +102,8 @@ fn apply_slack_stop_coords(
           Some(run) if run.thread_id == tid_v && prev_turn != "" && run.turn == prev_turn => {
             // Only retry if the turn is NOT already stopping; a duplicate delivery while exiting
             // must confirm without escalating `stop_session` to a second-stop warm-runner kill.
-            let already_stopping = match owner.stopping.get(sk) { Some(t) => t == run.turn; None => false }
+            // (one stopped to go on with another model or in a new context is not stopped by a person: that stop failed)
+            let already_stopping = owner.stopping.get(sk) == Some(run.turn) && !stopped_to_go_on(owner, sk, run.turn)
             if !already_stopping {
               if !stop_fn(sk) { all_ok = false }
             }
@@ -113,6 +114,7 @@ fn apply_slack_stop_coords(
       }
       _ => ()
     }
+    owner.failover.turn_ends.bump_stop_gen(sk)
     let target_turn : Option[String] = match owner.active.get(sk) {
       Some(run) if run.thread_id == tid_v => {
         let first_ts = slack_stop_parse_ts(run.trigger_ts)

@@ -504,6 +504,7 @@ struct WRead {
   u : Array[Int]
   marks : Bool
   origin : String
+  collect_styles : Bool
   placed : Array[WPlaced]
   set : Array[WStyle]
 }
@@ -626,7 +627,9 @@ fn WRead::itemized(self : WRead, items : Array[(Int, Int, Bool)], lo : Int, hi :
     self.referring(done, from)
     let text = if number { words_str(self.u, from, to) } else { "• " }
     self.placed.push(WPlaced::{ run: WRun::{ ..wr_run(text), li: Some([]) }, at: from })
-    self.set.push(wr_style(from, to, ["li"]))
+    if self.collect_styles {
+      self.set.push(wr_style(from, to, ["li"]))
+    }
     done = to
   }
   self.referring(done, hi)
@@ -650,8 +653,8 @@ fn wr_padded(u : Array[Int], a : Int, b : Int) -> Bool {
 }
 
 /// What is written read once for its runs and how its field sets it (`read`).
-fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun], Array[WStyle]) {
-  let r = WRead::{ u, marks, origin, placed: [], set: [] }
+fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "", collect_styles~ : Bool = true) -> (Array[WRun], Array[WStyle]) {
+  let r = WRead::{ u, marks, origin, collect_styles, placed: [], set: [] }
   let n = u.length()
   if !wr_marked(u) {
     r.referring(0, n)
@@ -664,16 +667,18 @@ fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun],
   for block in wr_cut(2, u, 0, n) {
     match block.m {
       Some(m) => {
-        let body = m.g1s
-        let code = m.g1e - m.g1s
-        if m.g2s > m.start {
-          r.set.push(wr_style(m.start, m.g2s, ["mark"]))
-        }
-        if m.g2e < m.end {
-          r.set.push(wr_style(m.g2e, m.end, ["mark"]))
-        }
-        if code > 0 {
-          r.set.push(wr_style(body, body + code, ["code", "pre"]))
+        if collect_styles {
+          let body = m.g1s
+          let code = m.g1e - m.g1s
+          if m.g2s > m.start {
+            r.set.push(wr_style(m.start, m.g2s, ["mark"]))
+          }
+          if m.g2e < m.end {
+            r.set.push(wr_style(m.g2e, m.end, ["mark"]))
+          }
+          if code > 0 {
+            r.set.push(wr_style(body, body + code, ["code", "pre"]))
+          }
         }
         r.placed.push(WPlaced::{ run: WRun::{ ..wr_run(words_str(u, m.g1s, m.g1e)), pre: true }, at: m.start })
       }
@@ -683,10 +688,12 @@ fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun],
           match part.m {
             None => r.itemized(items, part.at, part.end)
             Some(m) => {
-              let ticks = m.g1e - m.g1s
-              r.set.push(wr_style(m.start, m.start + ticks, ["mark"]))
-              r.set.push(wr_style(m.start + ticks, m.end - ticks, ["code"]))
-              r.set.push(wr_style(m.end - ticks, m.end, ["mark"]))
+              if collect_styles {
+                let ticks = m.g1e - m.g1s
+                r.set.push(wr_style(m.start, m.start + ticks, ["mark"]))
+                r.set.push(wr_style(m.start + ticks, m.end - ticks, ["code"]))
+                r.set.push(wr_style(m.end - ticks, m.end, ["mark"]))
+              }
               let text = if wr_padded(u, m.g2s, m.g2e) { words_str(u, m.g2s + 1, m.g2e - 1) } else { words_str(u, m.g2s, m.g2e) }
               r.placed.push(WPlaced::{ run: WRun::{ ..wr_run(text), code: true }, at: m.start })
             }
@@ -695,7 +702,7 @@ fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun],
       }
     }
   }
-  (wr_items_in(wr_emphasized(r.placed, r.set)), r.set)
+  (wr_items_in(wr_emphasized(r.placed, r.set, collect_styles~)), r.set)
 }
 
 // ── emphasis (`emphasized`) ──
@@ -715,6 +722,7 @@ struct WEmph {
   from : Map[Int, Array[String]]
   to : Map[Int, Array[String]]
   open : Array[(String, Int)]
+  collect_styles : Bool
   set : Array[WStyle]
 }
 
@@ -757,11 +765,13 @@ fn WEmph::meet(self : WEmph, mark : String, where_ : Int, opens : Bool, closes :
     let style = wr_style_of(mark)
     wr_push_at(self.from, start, style)
     wr_push_at(self.to, at, style)
-    let began = self.pieces[start].at
-    let ml = mark.length()
-    self.set.push(wr_style(began, began + ml, ["mark"]))
-    self.set.push(wr_style(began + ml, where_, [style]))
-    self.set.push(wr_style(where_, where_ + ml, ["mark"]))
+    if self.collect_styles {
+      let began = self.pieces[start].at
+      let ml = mark.length()
+      self.set.push(wr_style(began, began + ml, ["mark"]))
+      self.set.push(wr_style(began + ml, where_, [style]))
+      self.set.push(wr_style(where_, where_ + ml, ["mark"]))
+    }
   } else if opens {
     self.open.push((mark, at))
   }
@@ -786,8 +796,8 @@ fn wr_is_plain_text(r : WRun) -> Bool {
   r.link.is_none() && !r.ref_ && !r.code && !r.pre && r.li.is_none()
 }
 
-fn wr_emphasized(placed : Array[WPlaced], set : Array[WStyle]) -> Array[WRun] {
-  let e = WEmph::{ pieces: [], from: Map::new(), to: Map::new(), open: [], set }
+fn wr_emphasized(placed : Array[WPlaced], set : Array[WStyle], collect_styles~ : Bool = true) -> Array[WRun] {
+  let e = WEmph::{ pieces: [], from: Map::new(), to: Map::new(), open: [], collect_styles, set }
   let np = placed.length()
   for r in 0..<np {
     let run = placed[r].run
@@ -975,9 +985,143 @@ pub fn draft_words(u : Array[Int], origin~ : String = "") -> base_codec::Json {
   drawn_words(u, true, origin~)
 }
 
+/// Returns true only when `text` cannot trigger any Markdown mark, list item, link, composer mark, bare URL,
+/// or UTF-8 replacement in `words_units`, so `drawn_words` is guaranteed to be `[wr_run(text)]` for non-empty `text`.
+fn wr_is_plain_run(text : String) -> Bool {
+  let n = text.length()
+  let mut i = 0
+  let mut line_start = true
+  while i < n {
+    let b = text.code_unit_at(i)
+    if b < 0x80 {
+      if b == 42 || b == 95 || b == 126 || b == 96 || b == 91 {
+        return false
+      }
+      if b == 58 && i + 2 < n && text.code_unit_at(i + 1) == 47 && text.code_unit_at(i + 2) == 47 {
+        return false
+      }
+      if b == 10 || b == 13 {
+        line_start = true
+        i += 1
+        continue
+      }
+      if line_start {
+        if b == 32 {
+          i += 1
+          continue
+        }
+        if b == 45 && i + 1 < n && text.code_unit_at(i + 1) == 32 {
+          return false
+        }
+        if b >= 48 && b <= 57 {
+          let mut d = 1
+          while d <= 9 && i + d < n {
+            let c = text.code_unit_at(i + d)
+            if c < 48 || c > 57 { break }
+            d += 1
+          }
+          if d <= 9 && i + d + 1 < n {
+            let sep = text.code_unit_at(i + d)
+            if (sep == 46 || sep == 41) && text.code_unit_at(i + d + 1) == 32 {
+              return false
+            }
+          }
+          line_start = false
+          i += d
+          continue
+        }
+        line_start = false
+      }
+      i += 1
+    } else if b >= 0xF0 {
+      if b > 0xF4 || i + 3 >= n { return false }
+      let b1 = text.code_unit_at(i + 1)
+      let b2 = text.code_unit_at(i + 2)
+      let b3 = text.code_unit_at(i + 3)
+      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 { return false }
+      if (b == 0xF0 && b1 < 0x90) || (b == 0xF4 && b1 >= 0x90) { return false }
+      line_start = false
+      i += 4
+    } else if b >= 0xE0 {
+      if i + 2 >= n { return false }
+      let b1 = text.code_unit_at(i + 1)
+      let b2 = text.code_unit_at(i + 2)
+      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return false }
+      if (b == 0xE0 && b1 < 0xA0) || (b == 0xED && b1 >= 0xA0) { return false }
+      line_start = b == 0xE2 && b1 == 0x80 && (b2 == 0xA8 || b2 == 0xA9)
+      i += 3
+    } else if b >= 0xC2 {
+      if i + 1 >= n || (text.code_unit_at(i + 1) & 0xC0) != 0x80 { return false }
+      line_start = false
+      i += 2
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+fn wr_write_run_json(sb : StringBuilder, r : WRun) -> Unit {
+  sb.write_string("{\"text\":")
+  base_codec::json_write_string_to(sb, r.text)
+  match r.link {
+    Some(l) => {
+      sb.write_string(",\"link\":")
+      base_codec::json_write_string_to(sb, l)
+    }
+    None => ()
+  }
+  if r.ref_ {
+    sb.write_string(",\"ref\":true")
+  }
+  match r.to {
+    Some(t) => {
+      sb.write_string(",\"to\":")
+      base_codec::json_write_to(sb, t)
+    }
+    None => ()
+  }
+  if r.code {
+    sb.write_string(",\"code\":true")
+  }
+  if r.pre {
+    sb.write_string(",\"pre\":true")
+  }
+  if r.b {
+    sb.write_string(",\"b\":true")
+  }
+  if r.i {
+    sb.write_string(",\"i\":true")
+  }
+  if r.s {
+    sb.write_string(",\"s\":true")
+  }
+  match r.li {
+    Some(xs) => {
+      sb.write_string(",\"li\":[")
+      for k in 0..<xs.length() {
+        if k > 0 { sb.write_byte(44 as Byte) }
+        sb.write_string(xs[k].to_string())
+      }
+      sb.write_byte(93 as Byte)
+    }
+    None => ()
+  }
+  sb.write_byte(125 as Byte)
+}
+
+fn wr_write_runs_json(sb : StringBuilder, runs : Array[WRun]) -> Unit {
+  sb.write_byte(91 as Byte)
+  for k in 0..<runs.length() {
+    if k > 0 { sb.write_byte(44 as Byte) }
+    wr_write_run_json(sb, runs[k])
+  }
+  sb.write_byte(93 as Byte)
+}
+
 /// Typed runs of `text` (`marks`: whether `@[title]` composer marks are also recognized).
 pub fn words_runs_of(text : String, marks : Bool = false, origin~ : String = "") -> Array[WRun] {
-  let (runs, _) = wr_read(words_units(text), marks, origin~)
+  let (runs, _) = wr_read(words_units(text), marks, origin~, collect_styles=false)
   runs
 }
 
@@ -988,13 +1132,39 @@ pub fn words_styles_of(text : String, marks : Bool = false) -> Array[WStyle] {
 }
 
 pub fn drawn_words(u : Array[Int], draft : Bool, origin~ : String = "") -> base_codec::Json {
-  let (runs, _) = wr_read(u, draft, origin~)
+  let (runs, _) = wr_read(u, draft, origin~, collect_styles=false)
   wr_runs_json(runs)
+}
+
+/// Byte-identical to `base_codec::json_stringify(drawn_words(words_units(text), draft, origin~))`, skipping
+/// `words_units`, style collection, and intermediate `Json` AST allocations on plain messages.
+pub fn drawn_words_json(text : String, draft : Bool, origin~ : String = "") -> String {
+  if text.length() == 0 {
+    return "[]"
+  }
+  if wr_is_plain_run(text) {
+    let sb = StringBuilder::with_capacity(text.length() + 16)
+    sb.write_string("[{\"text\":")
+    base_codec::json_write_string_to(sb, text)
+    sb.write_string("}]")
+    return sb.to_string()
+  }
+  let (runs, _) = wr_read(words_units(text), draft, origin~, collect_styles=false)
+  words_runs_json_str(runs)
 }
 
 /// The core's wire representation for a caller with a different JSON type.
 pub fn words_runs_json_str(runs : Array[WRun]) -> String {
-  base_codec::json_stringify(wr_runs_json(runs))
+  if runs.length() == 0 {
+    return "[]"
+  }
+  let mut cap = 2
+  for r in runs {
+    cap += r.text.length() + 16
+  }
+  let sb = StringBuilder::with_capacity(cap)
+  wr_write_runs_json(sb, runs)
+  sb.to_string()
 }
 
 fn wr_runs_json(runs : Array[WRun]) -> base_codec::Json {

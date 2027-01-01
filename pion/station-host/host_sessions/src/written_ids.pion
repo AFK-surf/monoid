@@ -175,6 +175,19 @@ fn written_ids_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlE
   Ok(())
 }
 
+fn written_ids_forget_except(t : sql_db::Db, key : String, keep_turn : Option[String]) -> Result[Unit, sql_db::SqlError] {
+  match keep_turn {
+    Some(turn) if turn != "" => {
+      handed_unread_forget(t, key)?
+      if written_ids_kept(t)? {
+        let _ = t.run("DELETE FROM written_ids WHERE session=?1 AND turn!=?2", [base_codec::json_str(key), base_codec::json_str(turn)])?
+      }
+      Ok(())
+    }
+    _ => written_ids_forget(t, key)
+  }
+}
+
 // Where a session file is looked for, and the names of `turn` looked for in it, each with when it was written.
 struct WrittenLook {
   turn : String

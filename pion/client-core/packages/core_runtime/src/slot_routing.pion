@@ -490,27 +490,33 @@ fn dispatch_routed_call(
   let told_first = physical_equal(s, dev) && slots_multi(dev) && is_device_call(name) && !is_classic_only
   if told_first {
     shadow_hold()
-    if name == "client.focus" {
+    if name == "client.focus" || name == "prefs.set" {
       let other_from = unsafe { pion_core_mono_us() }
       tell_other_slots(dev, name, params, req)
-      dev.telemetry.steps.note_part("focus", "other_slots", other_from, unsafe { pion_core_mono_us() })
+      dev.telemetry.steps.note_part(if name == "prefs.set" { "prefs" } else { "focus" }, "other_slots", other_from, unsafe { pion_core_mono_us() })
     } else {
       tell_other_slots(dev, name, params, req)
     }
   }
   deliver_request(s, raw, req, focus_was_shown=focus_was_shown)
   if told_first {
-    shadow_release(dev)
+    if name == "prefs.set" {
+      let sr_from = unsafe { pion_core_mono_us() }
+      shadow_release(dev)
+      dev.telemetry.steps.note_part("prefs", "shadow_release", sr_from, unsafe { pion_core_mono_us() })
+    } else {
+      shadow_release(dev)
+    }
   }
   if is_told_call(name) {
     // (said again to a slot opened after it: `replay_device_calls`)
     record_told_call(dev, name, params)
   }
   if physical_equal(s, dev) && slots_multi(dev) && !told_first && !is_classic_only {
-    if name == "client.focus" {
+    if name == "client.focus" || name == "prefs.set" {
       let other_from = unsafe { pion_core_mono_us() }
       tell_other_slots(dev, name, params, req)
-      dev.telemetry.steps.note_part("focus", "other_slots", other_from, unsafe { pion_core_mono_us() })
+      dev.telemetry.steps.note_part(if name == "prefs.set" { "prefs" } else { "focus" }, "other_slots", other_from, unsafe { pion_core_mono_us() })
     } else {
       tell_other_slots(dev, name, params, req)
     }

@@ -36,7 +36,7 @@ fn keep_for_awaited(data : String, ev : host_connects::ConnectInboundEvent) -> B
     Some(ok) => {
       // (told its platform's reader taken, or not, as the actor tells one it took)
       if card { host_connects::feishu_card_delivery_done(ts, ok) }
-      match ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+      match ack { Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () }
       true
     }
     None => false

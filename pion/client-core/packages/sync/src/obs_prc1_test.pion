@@ -1,0 +1,266 @@
+// Unit tests for PR-C1 foreground attribution and station.first_round cause/gap spans.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+
+fn prc1_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("obs_prc1_test: " + msg)
+  }
+}
+
+fn prc1_has_step(steps : Array[String], want : String) -> Bool {
+  for s in steps {
+    if s == want { return true }
+  }
+  false
+}
+
+fn prc1_attach_steps(core : ClientCore) -> Array[String] {
+  let seen : Array[String] = []
+  let tick : Array[Int64] = [1_000L]
+  core.set_spent_clock_us(Some(fn() -> Int64 {
+    tick[0] += 1_000L
+    tick[0]
+  }))
+  core.set_on_fg_step(Some(fn(kind : String, name : String, from : Int64, to : Int64) -> Unit {
+    prc1_must(to >= from, "monotonic step span for " + kind + ":" + name)
+    seen.push(kind + ":" + name)
+  }))
+  seen
+}
+
+test "obs_prc1: vault_took_station (path A) emits chains, holds, boxes, asks, and joins steps" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = vjm_open(rt, s, VtStation::new())
+  let seen = prc1_attach_steps(core)
+  let then = VaultHeldEdit::of(match core.vault_held(LW_WS) { Ok(h) => h; Err(e) => panic(e.message) })
+  let ok = fn() -> Bool { true }
+  let bx = base_codec::json_obj([("boxes", base_codec::json_arr([]))])
+  let joins = Some(VaultJoinsRead::{ joins: [], dismisses: [], d_cur: None, c_cur: None, pages: 1 })
+  let _ = core.vault_took_station(
+    vt_addr(), LW_WS, LW_ST, then, [], [], bx, [], [], false, [], joins, ok, false,
+  )
+  for step in [
+    "vault_station:chains",
+    "vault_station:holds",
+    "vault_station:boxes",
+    "vault_station:asks",
+    "vault_station:joins",
+  ] {
+    prc1_must(prc1_has_step(seen, step), "missing path A step: " + step)
+  }
+  core.stop()
+}
+
+test "obs_prc1: vault_read_joins (path B) emits preflight, refresh_boxes, and merge steps" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = VtStation::new()
+  // Return an unverifiable join so preflight returns false, triggering /vault/boxes refresh then merge.
+  st.joins.push(vjm_dismiss(VJM_ID, 1))
+  st.dismisses.push(vjm_dismiss(VJM_ID, 1))
+  let core = vjm_open(rt, s, st)
+  let seen = prc1_attach_steps(core)
+  vjm_read(core, vt_addr())
+  for step in [
+    "vault_joins:preflight",
+    "vault_joins:refresh_boxes",
+    "vault_joins:merge",
+  ] {
+    prc1_must(prc1_has_step(seen, step), "missing path B step: " + step)
+  }
+  core.stop()
+}
+
+test "obs_prc1: prefs.set emits sub-steps and allowlists top-level key names with no values or PII" {
+  let p = base_codec::json_obj([
+    ("workspace", base_codec::json_str("secret-ws-value")),
+    ("language", base_codec::json_str("secret-lang-value")),
+    ("workspace", base_codec::json_str("dup-ws-value")),
+    ("fill", base_codec::json_bool(true)),
+    ("classic", base_codec::json_obj([("inner_classic", base_codec::json_str("leaked"))])),
+    ("account", base_codec::json_obj([("inner_account", base_codec::json_str("leaked"))])),
+    ("13800138000", base_codec::json_str("phone-val")),
+    ("tok_abc123", base_codec::json_str("token-val")),
+    ("alice@example.com", base_codec::json_str("secret-password")),
+    ("nested", base_codec::json_obj([("inner_secret", base_codec::json_str("leaked"))])),
+  ])
+  let label = prefs_patch_keys_label(p)
+  prc1_must(label == "<other>,account,classic,fill,language,workspace", "unexpected label: " + label)
+  for forbidden in [
+    "secret",
+    "dup-ws",
+    "13800138000",
+    "phone-val",
+    "tok_abc123",
+    "token-val",
+    "alice",
+    "example.com",
+    "nested",
+    "inner_secret",
+    "inner_classic",
+    "inner_account",
+    "leaked",
+  ] {
+    prc1_must(!label.contains(forbidden), "leaked forbidden text: " + forbidden)
+  }
+  let many : Array[(String, base_codec::Json)] = []
+  for k in [
+    "boardShowEmpty",
+    "chatViewOptions",
+    "christmasRecapSeen",
+    "commaCustomChroma",
+    "commaCustomLightness",
+    "commaCustomScheme",
+    "driveFavoritesHidden",
+    "folderStatusOrder",
+    "gardenAsksClosed",
+    "monoidHintDismissed",
+    "noticeWindowOnTop",
+    "profileProviderGroups",
+    "screenBrowserDesktop",
+    "screenGamepadMouse",
+    "screenHoldMenu",
+    "workspaceWindows",
+  ] {
+    many.push((k, base_codec::json_str("val_" + k)))
+  }
+  let bounded = prefs_patch_keys_label(base_codec::json_obj(many))
+  prc1_must(bounded.length() <= PREFS_KEYS_MAX_LEN, "keys label exceeded bound: " + bounded.length().to_string())
+  prc1_must(bounded.ends_with("..."), "truncated keys label should end with ...: " + bounded)
+  prc1_must(!bounded.contains("val_"), "bounded label leaked values")
+
+  let rt = effect::Runtime::new()
+  let core = dp_core(rt, HeldStation::new())
+  let seen = prc1_attach_steps(core)
+  let _ = dl_call(core, 1, "prefs.set", "{\"language\":\"zh\",\"appearance\":\"dark\"}")
+  for step in [
+    "prefs:db_read",
+    "prefs:patch",
+    "prefs:commit_hook",
+    "prefs:db_put",
+    "prefs:row_lang",
+    "prefs:push_prefs",
+    "prefs:refresh_chat",
+  ] {
+    prc1_must(prc1_has_step(seen, step), "missing prefs.set step: " + step)
+  }
+  core.stop()
+}
+
+test "obs_prc1: station.first_round emits round_cause enum, clears on boundary, and enforces bounded retention" {
+  let rt = effect::Runtime::new()
+  let core = dp_core(rt, HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let st = "ws/prc1-round"
+  let causes = [
+    ("no_since", "no_since"),
+    ("no_resumed_hdr", "no_resumed_hdr"),
+    ("event_missed", "event_missed"),
+    ("another", "another"),
+    ("confirm_released", "confirm_released"),
+    ("owes", "owes"),
+    ("other", "other"),
+    ("bogus_unlisted", "other"),
+  ]
+  for i in 0..<causes.length() {
+    let (input, want) = causes[i]
+    core.history_catching_from(st, false, cause=input)
+    core.client_reports.first_round_ends(st, false)
+    let spans = first_round_spans(core)
+    prc1_must(spans.length() == 1, "expected 1 span for " + input)
+    prc1_must(present::hw_str(spans[0], "stillfail.round_cause") == Some(want), "cause mismatch for " + input)
+    let want_gap = if i == 0 { -1.0 } else { 12.0 }
+    prc1_must(present::hw_num(spans[0], "stillfail.prev_round_gap_s") == Some(want_gap), "gap mismatch at " + i.to_string())
+    rt.advance(12_345)
+  }
+
+  // clear_client_spans (account switch / reporting boundary) resets prev_round_at.
+  prc1_must(core.client_reports.prev_round_at.contains(st), "expected st in prev_round_at before clear_client_spans")
+  core.clear_client_spans()
+  prc1_must(!core.client_reports.prev_round_at.contains(st), "clear_client_spans must clear prev_round_at")
+  core.history_catching_from(st, false, cause="no_since")
+  core.client_reports.first_round_ends(st, false)
+  let after_clear = first_round_spans(core)
+  prc1_must(after_clear.length() == 1 && present::hw_num(after_clear[0], "stillfail.prev_round_gap_s") == Some(-1.0), "gap after clear_client_spans should be -1")
+
+  // Toggling client.reports off then on also resets prev_round_at.
+  prc1_must(core.client_reports.prev_round_at.contains(st), "expected st in prev_round_at before reporting toggle")
+  let _ = dl_call(core, 2, "client.reports", "{\"on\":false}")
+  let _ = dl_call(core, 3, "client.reports", "{\"on\":true}")
+  prc1_must(!core.client_reports.prev_round_at.contains(st), "reporting toggle must clear prev_round_at")
+  core.history_catching_from(st, false, cause="no_since")
+  core.client_reports.first_round_ends(st, false)
+  let after_toggle = first_round_spans(core)
+  prc1_must(after_toggle.length() == 1 && present::hw_num(after_toggle[0], "stillfail.prev_round_gap_s") == Some(-1.0), "gap after reporting off->on should be -1")
+
+  // Check real callers pass event_missed and confirm_released, and StationEvents::last_open_cause defaults to "other".
+  prc1_must(core.events.last_open_cause() == "other", "default last_open_cause should be other")
+  let live_st = core.station
+  core.station_stream_missed(live_st)
+  core.client_reports.first_round_ends(live_st, false)
+  let missed = first_round_spans(core)
+  prc1_must(missed.length() == 1 && present::hw_str(missed[0], "stillfail.round_cause") == Some("event_missed"), "event_missed caller")
+  core.station_confirm_released(live_st)
+  core.client_reports.first_round_ends(live_st, false)
+  let released = first_round_spans(core)
+  prc1_must(released.length() == 1 && present::hw_str(released[0], "stillfail.round_cause") == Some("confirm_released"), "confirm_released caller")
+
+  // Bounded 128-entry retention and non-vacuous drop_stations cleanup on a retained entry.
+  for i in 0..<140 {
+    let s = "ws/cap-" + i.to_string()
+    core.client_reports.first_round_begins(s, false, cause="no_since")
+    core.client_reports.first_round_ends(s, false)
+    prc1_must(core.client_reports.prev_round_at.length() <= 128, "prev_round_at exceeded 128")
+  }
+  let _ = first_round_spans(core)
+  let retained = "ws/cap-139"
+  prc1_must(core.client_reports.prev_round_at.contains(retained), "expected latest entry retained before drop_stations")
+  core.client_reports.drop_stations([retained])
+  prc1_must(!core.client_reports.prev_round_at.contains(retained), "drop_stations should clear retained prev_round_at")
+  core.client_reports.first_round_begins(retained, false, cause="no_since")
+  core.client_reports.first_round_ends(retained, false)
+  let after_drop = first_round_spans(core)
+  prc1_must(after_drop.length() == 1 && present::hw_num(after_drop[0], "stillfail.prev_round_gap_s") == Some(-1.0), "gap after drop_stations should be -1")
+  core.stop()
+}
+
+test "obs_prc1: resumed stream with owed list forces full refresh and emits round_cause=owes" {
+  let rt = effect::Runtime::new()
+  let db = rs_open_db(rt, "acct-prc1-resumed-owed")
+  let st = ResumedStation::new()
+  st.fail_threads = true
+  let core = rs_core(rt, db, st)
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  core.start()
+  let _ = rt.run_ready()
+
+  // Initial connect fails GET /threads -> cursor owes "threads".
+  let s0 = st.streams[0]
+  (s0.on_headers)([])
+  (s0.on_chunk)("id: abcdef.10\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  prc1_must(core.events.heard_needs_refresh(), "cursor owes threads after failed GET /threads")
+
+  // Reconnect gets stillfail-resumed: 1, but because threads is owed it must read afresh with round_cause=owes.
+  st.fail_threads = false
+  (s0.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(3000)
+  let _ = rt.run_ready()
+  prc1_must(st.streams.length() == 2, "reconnected")
+  let _ = core.take_client_spans()
+  let s1 = st.streams[1]
+  (s1.on_headers)([("stillfail-resumed", "1")])
+  (s1.on_chunk)(": ok\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let spans = first_round_spans(core)
+  prc1_must(spans.length() == 1, "expected 1 first_round span on owed resume, got " + spans.length().to_string())
+  prc1_must(present::hw_str(spans[0], "stillfail.round_cause") == Some("owes"), "expected round_cause=owes")
+  core.stop()
+}

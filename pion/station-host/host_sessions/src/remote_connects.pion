@@ -18,6 +18,10 @@ fn hub_relay_id_of_local(key : station_store::HubInboxScope) -> String {
   "hub:" + crypto::sha256_hex(raw.to_bytes())
 }
 
+fn hub_inbox_stream_id(key : station_store::HubInboxScope) -> String {
+  "hub:" + key.hub_id + ":" + key.workspace_id + ":" + key.station_id
+}
+
 fn hub_relay_id_valid(raw : String) -> Option[String] {
   if raw != "" && raw.length() <= 256 { Some(raw) } else { None }
 }
@@ -1458,6 +1462,8 @@ fn remote_inbound(
   event : base_codec::Json,
   data~ : String = "",
   told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None,
+  single_session~ : Bool = false,
+  ambient_triage~ : Bool = false,
 ) -> Result[Option[host_connects::ConnectInboundEvent], String] {
   match field(event, "type") {
     "message" => {
@@ -1465,7 +1471,15 @@ fn remote_inbound(
       let author = field(m, "user")
       let from_bot = prop(m, "fromBot") is Bool(true) || is_known_remote_bot(data, workspace, kind, author, told_bots~)
       if from_bot && field(m, "text").trim().ends_with(station_connects::NOTICE_MARK) { return Ok(None) }
-      let addressed = prop(m, "addressed") is Bool(true) || (!require_mention && !from_bot)
+      // Keep explicit `@mention` distinct from legacy `requireMention: false` promotion:
+      // only opted-in `single-session` + `requireMention: false` + `ambientTriage: true` connects
+      // withhold auto-addressed promotion so unmentioned group messages enter ambient triage;
+      // legacy connects without `ambientTriage: true` retain 100% identical wake/restore semantics.
+      let explicit_mention = prop(m, "addressed") is Bool(true)
+      let ambient_triage_active = single_session && !require_mention && ambient_triage
+      let addressed = explicit_mention || (!ambient_triage_active && !require_mention && !from_bot)
+      let ext_shared = json_has_ext_shared_flag(m) || json_has_ext_shared_flag(event) ||
+      (kind == "slack" && host_connects::slack_is_ext_shared(local, field(m, "channel"), message_ts=field(m, "ts")))
       let files_json = match prop(m, "files") {
         Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
         _ => ""
@@ -1485,6 +1499,7 @@ fn remote_inbound(
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
         from_bot,
+        ext_shared,
         open_thread_id: field(m, "openThreadId").trim(),
         message_position: station_connects::feishu_position_value(prop(m, "messagePosition")),
         card_choices: [],
@@ -1496,6 +1511,7 @@ fn remote_inbound(
       is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
       quoted: "",
       from_bot: false,
+      ext_shared: false,
       open_thread_id: "",
       message_position: "",
       card_choices: [],
@@ -1516,6 +1532,7 @@ fn remote_inbound(
         is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
         quoted: "",
         from_bot: false,
+        ext_shared: false,
         open_thread_id: "",
         message_position: "",
         card_choices: picked.to_imm(),
@@ -1547,12 +1564,32 @@ fn peer_owns_learned_connect(data : String, local : String, peer : String, works
   }
 }
 
+/// Builds one canonical connect description from a live local connect entry so mention promotion
+/// and ambient triage always read the exact same effective configuration on imported / kept paths (P1-6).
+fn local_connect_effective_desc(c : host_connects::LiveConnectConfig, workspace : String, fallback_desc : base_codec::Json) -> base_codec::Json {
+  let mode = if c.mode == "single-session" { "single-session" } else { "multi-session" }
+  let eff_ambient = mode == "single-session" && c.ambient_triage
+  let fs : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(c.kind)),
+    ("workspace", base_codec::json_str(workspace)),
+    ("mode", base_codec::json_str(mode)),
+    ("requireMention", base_codec::json_bool(c.require_mention)),
+    ("bind", c.bind_json),
+  ]
+  if eff_ambient { fs.push(("ambientTriage", base_codec::json_bool(true))) }
+  let team = field(fallback_desc, "team")
+  if team != "" { fs.push(("team", base_codec::json_str(team))) }
+  let platform = field(fallback_desc, "platform")
+  if platform != "" { fs.push(("platform", base_codec::json_str(platform))) }
+  base_codec::json_obj(fs)
+}
+
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns whether a deliverable message was persisted, or why it could not be handled.
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None, ambient_triage~ : Bool = false, ambient_out~ : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = [], ambient_skip_out~ : Array[(AmbientTriageCandidate, String)] = [], delivered_out~ : Array[String] = []) -> Result[Bool, String] {
   if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
     hub_dup.push(true)
     return Ok(false)
@@ -1595,37 +1632,57 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   } else {
     connect_local_of(id, origin, here)
   }
-  let ev_opt = if !from_hub && origin == PLUGIN_ORIGIN {
+  let (ev_opt, eff_desc) = if !from_hub && origin == PLUGIN_ORIGIN {
     // (a connect plugin's, of the station holding it: plugin_connect_peer.pion; where it is held is the directory's word,
     // so nothing of it is kept in `remote-connects.json`)
     let holder = host_upkeep::plugin_connect_holder(data, workspace, id)
     if holder == here { return Err("that connect runs on this station") }
     let ev = plugin_remote_event(workspace, id, request)?
     if workspace_channel(ev) && holder != peer { return Err("not the workspace connect holder") }
-    Some(ev)
+    (Some(ev), base_codec::json_null())
   } else if imported.is_some() {
     let c = match local_connect_entry(data,local) { Some(c) => c; None => return Err("Imported connector is not available yet") }
     let event = prop(request,"event")
-    let team = field(prop(request,"described"),"team")
+    let d = prop(request,"described")
+    let eff = local_connect_effective_desc(c, workspace, d)
+    let team = field(eff,"team")
     let surface = local_connect_surface(db,local,c.kind,team)
-    remote_inbound(local,workspace,surface,c.kind,c.require_mention,c.bind_runtime,c.bind_profile,event,data~,told_bots~)?
+    let is_single = field(eff,"mode") == "single-session"
+    let req_mention = !(prop(eff,"requireMention") is Bool(false))
+    let is_ambient = ambient_triage && ambient_triage_enabled_on_connect(eff)
+    (remote_inbound(local,workspace,surface,c.kind,req_mention,c.bind_runtime,c.bind_profile,event,data~,told_bots~,single_session=is_single,ambient_triage=is_ambient)?, eff)
   } else if prop(request,"hubRelay") is Bool(true) && from_hub {
-    let (_,desc) = match remote_connect_of(data,local) {
+    let (_,known_desc) = match remote_connect_of(data,local) {
       Some(pair) if pair.0 == station_mesh::HUB_PEER && field(pair.1,"workspace") == workspace => pair
       _ => return Err("Hub connector handover not found")
     }
-    let kind = field(desc,"kind")
-    let surface = connect_base_surface(kind, relay_described_team(desc))
-    let bind = prop(desc,"bind")
-    remote_inbound(local,workspace,surface,kind,!(prop(desc,"requireMention") is Bool(false)),field(bind,"runtime"),"",prop(request,"event"),data~,told_bots~)?
+    let req_d = prop(request,"described")
+    let eff = if req_d is Obj(_) && field(req_d,"kind") != "" && field(req_d,"workspace") == workspace {
+      req_d
+    } else {
+      known_desc
+    }
+    let kind = field(eff,"kind")
+    let team = { let t = relay_described_team(eff); if t != "" { t } else { relay_described_team(known_desc) } }
+    let surface = connect_base_surface(kind, team)
+    let bind = prop(eff,"bind")
+    let is_single = field(eff,"mode") == "single-session"
+    let req_mention = !(prop(eff,"requireMention") is Bool(false))
+    let is_ambient = ambient_triage && ambient_triage_enabled_on_connect(eff)
+    (remote_inbound(local,workspace,surface,kind,req_mention,field(bind,"runtime"),"",prop(request,"event"),data~,told_bots~,single_session=is_single,ambient_triage=is_ambient)?, eff)
   } else if prop(request, "kept") is Bool(true) {
     let c = match local_connect_entry(data, local) { Some(c) => c; None => return Err("no such connect") }
     let eff_ws = if c.workspace != "" { c.workspace } else { home_ws.unwrap_or("") }
     if eff_ws == "" || eff_ws != workspace { return Err("no such connect") }
     let event = prop(request, "event")
-    let team_hint = optional(field(prop(request, "described"), "team")).unwrap_or(field(prop(event, "message"), "team"))
+    let d = prop(request, "described")
+    let eff = local_connect_effective_desc(c, workspace, d)
+    let team_hint = optional(field(eff, "team")).unwrap_or(field(prop(event, "message"), "team"))
     let surface = local_connect_surface(db, local, c.kind, team_hint)
-    remote_inbound(local, workspace, surface, c.kind, c.require_mention, c.bind_runtime, c.bind_profile, event, data~, told_bots~)?
+    let is_single = field(eff, "mode") == "single-session"
+    let req_mention = !(prop(eff, "requireMention") is Bool(false))
+    let is_ambient = ambient_triage && ambient_triage_enabled_on_connect(eff)
+    (remote_inbound(local, workspace, surface, c.kind, req_mention, c.bind_runtime, c.bind_profile, event, data~, told_bots~, single_session=is_single, ambient_triage=is_ambient)?, eff)
   } else {
     let d = prop(request, "described")
     let kind = field(d, "kind")
@@ -1648,7 +1705,9 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let surface = connect_base_surface(kind, relay_described_team(d))
     let bind = prop(d, "bind")
     let req_mention = !(prop(d, "requireMention") is Bool(false))
-    remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"), data~, told_bots~)?
+    let is_single = field(d, "mode") == "single-session"
+    let is_ambient = ambient_triage && ambient_triage_enabled_on_connect(d)
+    (remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"), data~, told_bots~, single_session=is_single, ambient_triage=is_ambient)?, d)
   }
   let m = prop(prop(request, "event"), "message")
   let quoted = field(m, "quoted")
@@ -1662,15 +1721,8 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   match ev_opt {
     None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now, hub_inbox_key~, hub_relay_key~, hub_dup~)
     Some(ev) => {
-      let peer_forwarded = !from_hub && origin != PLUGIN_ORIGIN && imported.is_none() && !(prop(request, "kept") is Bool(true))
-      let desc = if from_hub {
-        match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
-      } else if peer_forwarded {
-        prop(request, "described")
-      } else {
-        base_codec::json_null()
-      }
-      let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
+      let desc = eff_desc
+      let bind = prop(if !(desc is Null) { desc } else { prop(request,"described") },"bind")
       if ev.kind == "feishu" && !ev.from_bot {
         let union_id = field(m, "unionId")
         if union_id != "" {
@@ -1696,14 +1748,48 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         }
       }
       let auto = if workspace_channel(ev) || ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() { None } else { auto_run_of(bind) }
-      // (the Hub hears no refusal: what a person said is told in its thread to say again, `hub_refused_told`)
-      let went = if !from_hub { THREAD_WENT } else if is_hub_relay || ev.from_bot { "" } else { CONNECT_REFUSED + THREAD_WENT }
+      // (the Hub hears no refusal: what a person said is told in its thread to say again, `hub_refused_told`;
+      // `slack-edit` retries to the new route instead of posting a group refusal notice)
+      let went = if !from_hub || ev.kind == "slack-edit" { THREAD_WENT } else if is_hub_relay || ev.from_bot { "" } else { CONNECT_REFUSED + THREAD_WENT }
       // (the Hub keeps for this station what is said while it is away: that is on its way from then on)
-      let since = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L && at < now => at; _ => now }
+      let event_at = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L => at; _ => 0L }
+      let since = if event_at > 0L && event_at < now { event_at } else { now }
+      let raw_rs = field(request, "hubRelayStream")
+      let hub_relay_stream = if is_hub_relay && raw_rs != "" && raw_rs.length() <= 256 { raw_rs } else { "" }
+      let hub_relay_seq = if is_hub_relay { match station_store::json_i64(prop(request, "hubRelaySeq")) { Some(sq) if sq > 0L => sq; _ => 0L } } else { 0L }
       let pick = fn() { match account { Some(f) => f(ev, bind); None => (None, "") } }
       let (picked, refused) = if workspace_channel(ev) { (None, "") } else { pick() }
       let eff_cfg = if workspace_channel(ev) || !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~)
+      let triage_ext_shared = ambient_triage && ambient_triage_block_external_shared(ev, desc, card_message_id, prop(request, "event"), require_confirmed_internal=true)
+      let mark_ext = triage_ext_shared || ambient_triage_is_external_shared(ev, desc, prop(request, "event"))
+      let triage_eligible = ambient_triage && !triage_ext_shared && ambient_triage_eligible(ev, desc, card_message_id)
+      let triage_gate = triage_ext_shared || triage_eligible
+      let triage_picked = if triage_eligible {
+        let target_ws_opt = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
+        ambient_triage_pick_model(db, data, eff_cfg, target_ws_opt, home_ws, desc, auto, fn() -> Int64 { now })
+      } else {
+        None
+      }
+      let triage_cands : Array[AmbientTriageCandidate] = []
+      let res = handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~,hub_relay_stream~,hub_relay_seq~,ambient_triage=triage_gate,ambient_ext_shared=triage_ext_shared,ambient_out=triage_cands,delivered_out=delivered_out,mark_ext_entry=mark_ext)
+      match res {
+        Ok(_) => {
+          if triage_ext_shared {
+            for cand in triage_cands { ambient_skip_out.push((cand, "external shared channel/member")) }
+          } else {
+            match triage_picked {
+              Some(picked_dec) => {
+                for cand in triage_cands { ambient_out.push((cand, picked_dec)) }
+              }
+              None => {
+                for cand in triage_cands { ambient_skip_out.push((cand, "no ready decision model")) }
+              }
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      res
     }
   }
 }
@@ -1727,6 +1813,33 @@ fn resolve_connect_event_surface(db : sql_db::Db, data : String, home_ws : Strin
     connect_base_surface(kind, team_key)
   }
   Ok((local, surface))
+}
+
+/// Checks whether `peer` handed `sess` to this station via SQLite provenance (`came_from`/`began_on`)
+/// or (after retirement clears `came_from`) via `in-*.json`'s `origin.station` / `chain`.
+fn remote_hub_relay_peer_authorized(
+  db : sql_db::Db,
+  data : String,
+  sess : String,
+  peer : String,
+  came_from : String,
+  began_on : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if station_store::hub_handover_peer_authorized(db, sess, peer, came_from, began_on)? {
+    return Ok(true)
+  }
+  Ok(match handoff_record(handoff_in_path(data, sess)) {
+    Ok(Some(in_rec)) => {
+      let mut ok = field(prop(in_rec, "origin"), "station") == peer
+      if !ok {
+        for hop in values(prop(in_rec, "chain")) {
+          if field(hop, "station") == peer { ok = true; break }
+        }
+      }
+      ok
+    }
+    _ => false
+  })
 }
 
 /// workspace.ts `taken`: an event of a connect another station runs, for a chat of its thread here.
@@ -1777,11 +1890,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         }
       }
     }
+    let origin_sess = if message { field(item, "originSession").trim() } else { "" }
     let has_direct_alias = remote_hub_aliases(self.data,req.workspace,connect).length() > 0
     let alias = if imported.is_some() && !relayed {
       None
     } else {
-      match remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~) {
+      match remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~,origin_session=origin_sess) {
         Ok(a) => a
         Err(e) => {
           if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
@@ -1799,23 +1913,78 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     hub_resolved_local = Some(local)
     let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(home),base_codec::json_str(req.workspace)]
-    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND m.left_at IS NULL AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions s ON s.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(s.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session)) ORDER BY h.at DESC LIMIT 1",args) {
-      Ok(Some(row)) => text_column(row,"station")
-      Ok(None) => ""
+    if origin_sess != "" { args.push(base_codec::json_str(origin_sess)) }
+    let has_hi = self.db.has_schema("table", "handed_in").unwrap_or(false)
+    let left_or_went = if has_hi {
+      "(m.left_at IS NULL OR EXISTS (SELECT 1 FROM handed_in w WHERE w.handoff='connect_went:' || m.thread || ':' || m.session AND w.state='connect_went'))"
+    } else {
+      "m.left_at IS NULL"
+    }
+    let relay_filter = if origin_sess != "" {
+      " AND m.session=?6"
+    } else {
+      " AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions so ON so.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(so.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session))"
+    }
+    let (target, relay_sess, relay_came_from, relay_began_on) = match self.db.first("SELECT h.station, m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND " + left_or_went + " AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5" + relay_filter + " ORDER BY h.at DESC LIMIT 1",args) {
+      Ok(Some(row)) => (text_column(row,"station"), text_column(row,"session"), text_column(row,"came_from"), text_column(row,"began_on"))
+      Ok(None) => ("", "", "", "")
       Err(e) => {
         if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
         return
       }
     }
     if target != "" && target != here && !station_left(self.cloud_state(), req.workspace, target) {
-      if relayed { req.reject("This station has handed the Hub connector chat on"); return }
-      let mut out = without_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)), "hubRelayId")
-      // Derive `hubRelayId` strictly from transport-authenticated `hub_key` (never trust JSON input).
-      match hub_key {
-        Some(lk) => out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
-        None => ()
+      let visited : Array[String] = []
+      for v in values(prop(request, "hubRelayVisited")) { if v is Str(vs) && vs != "" { visited.push(vs) } }
+      let mut fwd_relay_id = ""
+      if relayed {
+        if visited.contains(target) || visited.length() >= 8 {
+          req.reject("This station has handed the Hub connector chat on")
+          return
+        }
+        let peer_ok = match remote_hub_relay_peer_authorized(self.db, self.data, relay_sess, req.peer, relay_came_from, relay_began_on) {
+          Ok(v) => v
+          Err(e) => {
+            if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+            return
+          }
+        }
+        if !peer_ok {
+          req.reject("Hub connector handover not found")
+          return
+        }
+        let raw_rid = field(request, "hubRelayId")
+        if raw_rid != "" {
+          match hub_relay_id_valid(raw_rid) {
+            Some(rid) => fwd_relay_id = rid
+            None => { req.reject("Hub connector handover not found"); return }
+          }
+        }
       }
-      let retry = if kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
+      if !visited.contains(here) { visited.push(here) }
+      let mut out = without_key(without_key(without_key(with_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)),"hubRelayVisited",strs_json(visited)), "hubRelayId"), "hubRelayStream"), "hubRelaySeq")
+      // Derive `hubRelayId`, `hubRelayStream`, and `hubRelaySeq` from transport-authenticated `hub_key` on hop 1, else forward validated values.
+      if from_hub {
+        match hub_key {
+          Some(lk) => {
+            out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
+            out = with_key(out, "hubRelayStream", base_codec::json_str(hub_inbox_stream_id(lk)))
+            if lk.seq > 0L { out = with_key(out, "hubRelaySeq", sql_db::int64_to_json(lk.seq)) }
+          }
+          None => ()
+        }
+      } else if relayed {
+        if fwd_relay_id != "" { out = with_key(out, "hubRelayId", base_codec::json_str(fwd_relay_id)) }
+        let fwd_stream = field(request, "hubRelayStream")
+        if fwd_stream != "" && fwd_stream.length() <= 256 {
+          out = with_key(out, "hubRelayStream", base_codec::json_str(fwd_stream))
+          match station_store::json_i64(prop(request, "hubRelaySeq")) {
+            Some(sq) if sq > 0L => out = with_key(out, "hubRelaySeq", sql_db::int64_to_json(sq))
+            _ => ()
+          }
+        }
+      }
+      let retry = if relayed || kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
       self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit {
         match reply {
           // (a code is given once: the Hub's mailbox would give one answered with an error again, for as long as a day)
@@ -1838,17 +2007,20 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         base_codec::json_str(home),
         base_codec::json_str(req.workspace),
       ]
+      if origin_sess != "" { prov_args.push(base_codec::json_str(origin_sess)) }
+      let prov_sess_filter = if origin_sess != "" { " AND m.session = ?6" } else { "" }
       match self.db.all(
         "SELECT m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id = m.thread JOIN sessions s ON s.key = m.session " +
         "WHERE m.connect = ?1 AND m.left_at IS NULL AND t.channel = ?2 AND t.thread_ts = ?3 " +
-        "AND COALESCE(s.ws, ?4) = ?5",
+        "AND (COALESCE(s.ws, ?4) = ?5 OR s.ws = 'coming:' || ?5)" + prov_sess_filter,
         prov_args,
       ) {
         Ok(rows) => {
           let mut authorized = false
           for r in rows {
-            match station_store::hub_handover_peer_authorized(
+            match remote_hub_relay_peer_authorized(
               self.db,
+              self.data,
               text_column(r, "session"),
               req.peer,
               text_column(r, "came_from"),
@@ -2094,9 +2266,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
   }
   let made : Array[String] = []
+  let delivered_out : Array[String] = []
   let hub_dup : Array[Bool] = []
+  let ambient_out : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+  let ambient_skip_out : Array[(AmbientTriageCandidate, String)] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local, ambient_triage=true, ambient_out=ambient_out, ambient_skip_out=ambient_skip_out, delivered_out=delivered_out) {
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {
@@ -2112,8 +2287,30 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
           Some(e) => say_new_session_link(w, self.db, owner, connect_mode_of(self.data, e.connect_id), e, made, now)
           None => ()
         }
-        if field(ev, "type") == "message" && resolved_auto.is_some() {
-          for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
+        if field(ev, "type") == "message" {
+          if deliver {
+            if resolved_auto.is_some() {
+              for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
+            }
+            for k in delivered_out {
+              if !made.contains(k) {
+                match owner.tiers.take_deferred_ask_new(k) {
+                  Some(def) => ask_new(w, self.db, owner, "connect", k, auto_text, def.auto, def.visibility, Map::new(), def.ws, def.thread, remote=def.remote)
+                  None => ()
+                }
+              }
+            }
+          } else if resolved_auto.is_some() {
+            for k in made {
+              owner.tiers.defer_ask_new(k, DeferredAskNew::{ auto: resolved_auto, visibility: "show", ws: auto_ws, thread: 0L, remote: imported.is_none() })
+            }
+          }
+        }
+        for item in ambient_skip_out {
+          log_ambient_triage_fail_safe(w, item.1, item.0)
+        }
+        for item in ambient_out {
+          let _ = submit_ambient_triage(w, self.db, owner, item.1, item.0)
         }
         if deliver {
           match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }

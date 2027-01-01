@@ -14,10 +14,12 @@ struct CloudStoreStop {
   state : Mutex[(Int, Bool)]
   // cancelled as the word is said whatever holds it back: nothing goes on after it
   late : host_runtime::CancelToken
+  // outer stop checked before opening a new `held` window while `held == 0`
+  stop : Option[host_runtime::CancelToken]
 }
 
-fn CloudStoreStop::new() -> CloudStoreStop {
-  CloudStoreStop::{ word: unsafe { gc_stop_word_addr(sql_db::stop_word()) }, state: Mutex::new((0, false)), late: host_runtime::CancelToken::new() }
+fn CloudStoreStop::new(stop~ : Option[host_runtime::CancelToken] = None) -> CloudStoreStop {
+  CloudStoreStop::{ word: unsafe { gc_stop_word_addr(sql_db::stop_word()) }, state: Mutex::new((0, false)), late: host_runtime::CancelToken::new(), stop: stop }
 }
 
 // (any thread)
@@ -40,17 +42,30 @@ fn CloudStoreStop::say_now(self : CloudStoreStop) -> Unit {
 // `db`'s statements and waits end once the word is said. False: it could not be told so.
 fn CloudStoreStop::stops(self : CloudStoreStop, db : sql_db::Db) -> Bool { unsafe { db.stop_on(gc_stop_word_at(self.word)) } }
 
-// `f` with the word held back. None, `f` not begun: it was said already.
+// Whether a `held` window is active right now. (any thread)
+fn CloudStoreStop::is_held(self : CloudStoreStop) -> Bool {
+  let (held, _) = self.state.lock()
+  self.state.unlock()
+  held > 0
+}
+
+// `f` with the word held back. None, `f` not begun: it was said already (or outer `stop` is cancelled while `held == 0`).
 fn CloudStoreStop::held[T](self : CloudStoreStop, f : () -> T) -> Option[T] {
   let (held, said) = self.state.lock()
-  let go = !said || held > 0
+  let outer_stopped = held == 0 && match self.stop { Some(tok) => host_runtime::cancelled(tok); None => false }
+  let go = (!said && !outer_stopped) || held > 0
   if go { self.state.set((held + 1, said)) }
+  else if outer_stopped && !said {
+    self.state.set((0, true))
+    unsafe { sql_db::stop_word_say(gc_stop_word_at(self.word)) }
+  }
   self.state.unlock()
   if !go { return None }
   let out = f()
   let (now, asked) = self.state.lock()
-  self.state.set((now - 1, asked))
-  if asked && now == 1 { unsafe { sql_db::stop_word_say(gc_stop_word_at(self.word)) } }
+  let stop_now = asked || (now == 1 && match self.stop { Some(tok) => host_runtime::cancelled(tok); None => false })
+  self.state.set((now - 1, stop_now))
+  if stop_now && now == 1 { unsafe { sql_db::stop_word_say(gc_stop_word_at(self.word)) } }
   self.state.unlock()
   Some(out)
 }
@@ -61,7 +76,7 @@ let CLOUD_SETTLE_MS : Int64 = 2000L
 
 // `f`, a thread's whole work, its store's word said once `stop` is cancelled meanwhile.
 fn with_store_stop(w : World, stop : host_runtime::CancelToken, f : (CloudStoreStop) -> Unit) -> Unit {
-  let store = CloudStoreStop::new()
+  let store = CloudStoreStop::new(stop=Some(stop))
   let ended = host_runtime::CancelToken::new()
   scope(w, fn(s) -> Unit {
     spawn(s, fn() -> Unit {

@@ -17,7 +17,7 @@ import "view"
 
 ///|
 fn side_parent() -> sfbase::ChatRef {
-  sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 }
 
 ///|
@@ -74,10 +74,10 @@ test "大屏: 侧边问 over picked words opens the side NewChat with the chat's
   let draft = sfbase::writing(src, sfpages::side_draft_key(side_parent()))
   if !(draft.field.text() == "@整理发布清单 ") { panic("the side NewChat's draft is \{draft.field.text()}") }
   let quotes = signals::untracked(fn() { draft.quotes.get() })
-  if !(quotes.length() == 1 && settings::text(Some(quotes[0]), "text").contains("滚动位置记成")) { panic("the side NewChat's draft does not hold the picked words as its quote") }
+  if !(quotes.length() == 1 && quotes[0].text.contains("滚动位置记成")) { panic("the side NewChat's draft does not hold the picked words as its quote") }
   // (whose words and what they say, of no message: its message is the chat beside it's, nowhere to go to from the new
   // chat (a quote's card with a ts jumps within its own chat))
-  if !(settings::text(Some(quotes[0]), "author") != "" && settings::text(Some(quotes[0]), "ts") == "") { panic("the side quote: \{quotes[0].stringify()}") }
+  if !(quotes[0].author != "" && quotes[0].ts.unwrap_or("") == "") { panic("the side quote: " + quotes[0].author + " ts=" + quotes[0].ts.unwrap_or("")) }
   if !(sfbase::writing(src, "ws1/st1:s-c1").quotes.untracked().is_empty()) { panic("the chat's own draft got the quote") }
   if !(named(calls, "chat.ref").length() == 0 && named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("made or sent something") }
   // (the NewChat page's own UI beside the chat: its composer at the window's right)
@@ -101,7 +101,7 @@ test "大屏: the side NewChat sent makes a chat as NewChat does, the panel then
   let sent = collections::arr_filter(named(calls, "chat.send"), fn(m) { m.params.stringify().contains(key) })
   if !(sent.length() == 1) { panic("its message sent \{sent.length()} times into \{key}") }
   if !(sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1") { panic("the chat beside it left") }
-  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "", chat_id: "" })
   if !(side_tabs_now(src) == ([tab], tab)) { panic("the panel is not the chat made: " + side_tabs_now(src).0.join(",")) }
 }
 
@@ -122,7 +122,7 @@ test "/btw with question opens the side panel and sends it into a new side chat"
   let station = settings::text(Some(made[0].params), "station")
   let sent = collections::arr_filter(named(calls, "chat.send"), fn(m) { m.params.stringify().contains(key) })
   if !(sent.length() == 1) { panic("its message sent \{sent.length()} times into \{key}") }
-  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "", chat_id: "" })
   if !(side_tabs_now(src) == ([tab], tab)) { panic("the panel is not the chat made: " + side_tabs_now(src).0.join(",")) }
 }
 
@@ -197,7 +197,7 @@ test "大屏: the side NewChat's chat not made (newChat.create failing): its tab
   guard made.length() == 1 else { panic("newChat.create called \{made.length()} times") }
   let key = settings::text(Some(made[0].params), "key")
   let station = settings::text(Some(made[0].params), "station")
-  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "", chat_id: "" })
   if !(side_tabs_now(src) == ([tab], tab)) { panic("the panel not the chat sent: " + side_tabs_now(src).0.join(",")) }
   (made[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("station 不在线"))]))))
   t.run_for(ui::move_most_ms)
@@ -481,7 +481,7 @@ test "大屏: asked aside again while its chat is being made: that send untouche
   guard made.length() == 1 else { panic("newChat.create called \{made.length()} times") }
   let key = settings::text(Some(made[0].params), "key")
   let station = settings::text(Some(made[0].params), "station")
-  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "", chat_id: "" })
   let draft = sfbase::writing(src, sfpages::side_draft_key(side_parent()))
   let held_text = draft.field.text()
   // (asked again while that chat is made: its tab and its draft as they were)
@@ -926,7 +926,7 @@ test "大屏: a chat of another station beside the chat has its own station and 
     (base.call)(name, params, done)
   }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
   // (a chat of another station, Maple's, open; the long chat on Willow beside it)
-  let page = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple" }
+  let page = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple", chat_id: "" }
   sfbase::open_chat(page)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest_test.pion:1@stillfail")
   t.run_for(ui::move_most_ms)

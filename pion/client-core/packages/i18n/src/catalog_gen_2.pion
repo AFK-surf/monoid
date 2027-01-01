@@ -78,6 +78,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.lock.pending.failedWhy{action}：没有生效。请查看现在的状态，仍然需要的话再操作一次{action}：沒有生效。請查看現在的狀態，仍然需要的話再操作一次{action}: didn't take effect. Check how it stands now, and do it again if it's still needed{action}：反映されませんでした。現在の状態を確認し、まだ必要な場合はもう一度操作してください{action}: 적용되지 않았습니다. 현재 상태를 확인하고 여전히 필요하면 다시 시도하세요
   #|core-misc.lock.pending.header以下改动还没有生效以下變更還沒有生效These changes haven't taken effect yet以下の変更はまだ反映されていません다음 변경 사항이 아직 적용되지 않았습니다
   #|core-misc.lock.pendingGone这个批准请求已失效，请在新设备上重新申请這個核准請求已失效，請在新裝置上重新申請This approval request is no longer available; ask again on the new deviceこの承認リクエストは無効になりました。新しいデバイスでもう一度申請してください이 승인 요청은 더 이상 유효하지 않습니다. 새 기기에서 다시 요청하세요
+  #|core-misc.lock.pendingUntil{time} 前{time} 前{time}{time} まで{time}까지
   #|core-misc.lock.reason.adoptApprove批准 {name} 切换到新的安全模式记录批准 {name} 切換到新的安全模式紀錄Approve {name} switching to the new security mode record{name} が新しいセキュリティモード記録へ切り替えることを承認する{name}의 새 보안 모드 기록 전환 승인
   #|core-misc.lock.reason.adoptNewRoot切换到新的安全模式记录切換到新的安全模式紀錄Switch to the new security mode record新しいセキュリティモード記録に切り替える새 보안 모드 기록으로 전환
   #|core-misc.lock.reason.confirmSigner确认此设备可以使用密钥库確認此裝置可以使用金鑰庫Confirm that this device may use the vaultこのデバイスでキー保管庫を使用することを確認する이 기기에서 키 보관함을 사용할 수 있도록 확인
@@ -153,6 +154,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.params.not_bool参数应为是或否參數應為是或否Must be true or falsetrue または false で指定してください매개변수는 true 또는 false여야 합니다
   #|core-misc.params.not_object参数无效：应为对象參數無效：應為物件Invalid params: must be an object無効なパラメータ：オブジェクトである必要があります잘못된 매개변수: 객체여야 합니다
   #|core-misc.params.not_text参数应为文字參數應為文字Must be textテキストである必要があります매개변수는 텍스트여야 합니다
+  #|core-misc.params.note_too_long参数无效：补充说明不能超过 1000 个字符參數無效：補充說明不能超過 1000 個字元Invalid params: note must be at most 1000 characters無効なパラメータ：補足メモは1000文字以内にしてください잘못된 매개변수: 메모는 1000자 이내여야 합니다
   #|core-misc.params.one_frametext、binary、close 必须且只能提供一个text、binary、close 必須且只能提供一個Give exactly one of text, binary or closetext、binary、close のいずれか 1 つだけを指定してくださいtext, binary, close 중 정확히 하나만 지정해야 합니다
   #|core-misc.params.push_registration要么是 {kind: "web", endpoint, keys: {p256dh, auth}}，要么是 {kind: "fcm" 或 "apns", token, sandbox?}應為 {kind: "web", endpoint, keys: {p256dh, auth}} 或 {kind: "fcm" 或 "apns", token, sandbox?}Must be either {kind: "web", endpoint, keys: {p256dh, auth}} or {kind: "fcm" | "apns", token, sandbox?}{kind: "web", endpoint, keys: {p256dh, auth}} または {kind: "fcm" | "apns", token, sandbox?} のいずれかである必要があります{kind: "web", endpoint, keys: {p256dh, auth}} 또는 {kind: "fcm" | "apns", token, sandbox?} 형식이어야 합니다
   #|core-misc.personal.begunMeanwhile你的受信任设备刚刚有了变化：请查看现在的状态，仍然需要的话再操作一次你的受信任裝置剛剛有了變化：請查看現在的狀態，仍然需要的話再操作一次Your trusted devices just changed: check how they stand now, and do it again if it's still needed信頼済みデバイスがたった今変わりました。現在の状態を確認し、まだ必要ならもう一度操作してください신뢰할 수 있는 기기가 방금 바뀌었습니다. 현재 상태를 확인하고, 여전히 필요하면 다시 시도하세요
@@ -682,6 +684,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.codexVersionUnknown没能确认 Codex 更新后的版本沒能確認 Codex 更新後的版本Couldn't confirm the updated Codex version更新後の Codex のバージョンを確認できませんでした업데이트된 Codex 버전을 확인하지 못했습니다
   #|core-views.notice.compactFailed没能压缩上下文沒能壓縮上下文Couldn't compact the contextコンテキストを圧縮できませんでした컨텍스트를 압축하지 못했습니다
   #|core-views.notice.context这段对话太长，超出了模型的上限這段對話太長，超出了模型的上限This chat got too long for the modelチャットが長くなりすぎて、モデルの上限を超えました대화가 너무 길어 모델의 한도를 넘었습니다
+  #|core-views.notice.contextAfreshNote换新上下文后继续換新上下文後繼續Start afresh to continue新しいコンテキストで続行します새 컨텍스트로 계속합니다
   #|core-views.notice.contextNote先压缩上下文，再继续先壓縮上下文，再繼續Compact the context, then continueコンテキストを圧縮してから続行してください컨텍스트를 압축한 뒤 계속하세요
   #|core-views.notice.cutOffRestartstation 重启了，这轮没做完station 重新啟動了，這輪沒做完The station restarted before this turn finishedstation の再起動により、このターンは途中で終わりましたstation이 다시 시작되어 이번 턴을 끝내지 못했습니다
   #|core-views.notice.denied模型服务拒绝了请求（403）模型服務拒絕了請求（403）The model service refused the request (403)モデルサービスがリクエストを拒否しました（403）모델 서비스가 요청을 거부했습니다(403)
@@ -737,7 +740,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.retryStopped已停止自动重试已停止自動重試Automatic retry stopped自動再試行を停止しました자동 재시도를 중지했습니다
   #|core-views.notice.runtimeMissing这台 station 没装 {name}這台 station 沒裝 {name}{name} wasn't installed on this stationこの station には {name} がインストールされていませんでした이 station에 {name}이(가) 설치되어 있지 않았습니다
   #|core-views.notice.setProxy设置代理設定代理伺服器Set proxyプロキシを設定프록시 설정
-  #|core-views.notice.signInAgain重新登录重新登入Sign in again再度サインイン다시 로그인
+  #|core-views.notice.signInAgain查看 Profile查看 ProfileView profileProfile を確認프로필 보기
   #|core-views.notice.silentRetryingagent 很久没有回应agent 很久沒有回應No answer from the agent for a long timeagent から長時間応答がありませんでしたagent가 오랫동안 응답하지 않았습니다
   #|core-views.notice.softwareSettings软件设置軟體設定Software settingsソフトウェア設定소프트웨어 설정
   #|core-views.notice.startUnansweredCodex 没有回应，已经停下Codex 沒有回應，已經停下Codex didn't answer, so it was stoppedCodex から応答がなく、停止しましたCodex가 응답하지 않아 중지했습니다

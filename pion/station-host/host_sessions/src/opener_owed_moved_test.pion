@@ -156,9 +156,11 @@ test "opener_owed: what a failed turn gives back stands where it ended, and neve
   a.given("p1")
   a.ends("c", "t9", at=9000L)
   a.fails("p1")
+  // (as many wait as may, but those a turn had are left out for none that ended since)
   let b = a.again(w)
   let heard = b.heard("p")
-  debug_assert(heard.length() == 8 && heard[0].contains("words of t2") && heard[0].contains("1 earlier ends") && heard[7].contains("words of t9"), b.owes())
+  debug_assert(heard.length() == 9 && !heard.join("|").contains("earlier ends"), b.owes() + heard.join("|"))
+  for i, one in heard { debug_assert(one.contains("words of t" + (i + 1).to_string()), one) }
   b.close()
 }
 

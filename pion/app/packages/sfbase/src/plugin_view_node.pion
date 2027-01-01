@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -21,9 +22,9 @@ import "view"
 /// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
   guard plugins_on(ws) else { return "" }
-  match station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
-    _ => ""
+  match stations_view_of(station_rows(src, ws).value) {
+    Some(rows) => plugins_healthy_station(src, ws, rows.to_array())
+    None => ""
   }
 }
 
@@ -39,54 +40,193 @@ pub fn plugin_place_of(place : String) -> Option[(String, String)] {
 }
 
 ///|
-/// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
-pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
-  guard plugins_on(ws) else { return false }
-  guard plugin_place_of(place) is Some((id, vid)) else { return false }
-  let station = plugin_views_station(src, ws)
-  guard station != "" else { return false }
-  let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      for mp in settings::items(r, "mainPages") {
-        if settings::text(Some(mp), "id") == vid {
-          return true
+/// Five-way host status for a workspace plugin place (`plugin:<id>/<view>`), distinguishing cold-start loading,
+/// offline station with no cached plugins list, missing capable station, topic error, disabled, and ready.
+#derive(Eq)
+pub enum PluginPlaceStatus {
+  Disabled
+  Loading
+  Offline(String)
+  NoStation
+  Error(String, String)
+  Ready(String)
+}
+
+fn pv_topic_err_text(e : codec::Json) -> String {
+  let m = settings::text(Some(e), "message")
+  if m != "" { m } else { settings::text(Some(e), "code") }
+}
+
+///|
+/// Classify the current status of workspace `ws`'s plugin host (keeping subscriptions active so reconnecting
+/// automatically transitions `Offline` -> `Ready`). Separates explicit station routes (`of = Some(s)`, including
+/// virtual station `builtin`) from workspace auto-pick (`of = None`).
+pub fn plugin_place_status(src : Source, ws : String, of? : String, plugin_id? : String) -> PluginPlaceStatus {
+  guard plugins_on(ws) else { return PluginPlaceStatus::Disabled }
+  match of {
+    Some(s) if s == speech_builtin_station => return PluginPlaceStatus::Ready(s)
+    Some(s) if s != "" => {
+      let st_topic = station_rows(src, ws)
+      match st_topic.error {
+        Some(e) => return PluginPlaceStatus::Error("", pv_topic_err_text(e))
+        Option::None => ()
+      }
+      let rows = match stations_view_of(st_topic.value) {
+        Some(rs) => rs
+        _ => return PluginPlaceStatus::Loading
+      }
+      let mut found = false
+      let mut online = false
+      for r in rows {
+        if r.id == s {
+          found = true
+          online = r.online
+          break
         }
+      }
+      if !found {
+        return PluginPlaceStatus::NoStation
+      }
+      if !online {
+        match plugin_id {
+          Some(pid) if pid != "" => {
+            let (pn, pp) = plugin_ask(ws, s, pid)
+            let pt = src.topic(pn, pp).get()
+            if pt.value is Option::None && pt.error is Option::None {
+              return PluginPlaceStatus::Offline(s)
+            }
+          }
+          _ => return PluginPlaceStatus::Offline(s)
+        }
+      }
+      return PluginPlaceStatus::Ready(s)
+    }
+    _ => ()
+  }
+  let st_topic = station_rows(src, ws)
+  match st_topic.error {
+    Some(e) => return PluginPlaceStatus::Error("", pv_topic_err_text(e))
+    Option::None => ()
+  }
+  let rows = match stations_view_of(st_topic.value) {
+    Some(rs) => rs.to_array()
+    _ => return PluginPlaceStatus::Loading
+  }
+  let online = plugins_stations(rows)
+  if online.length() > 0 {
+    let st = plugins_healthy_station(src, ws, rows)
+    let (name, params) = plugins_ask(ws, st, 0)
+    let t = src.topic(name, params).get()
+    if t.value is Some(_) {
+      return PluginPlaceStatus::Ready(st)
+    }
+    if t.error is Some(e) {
+      return PluginPlaceStatus::Error(st, pv_topic_err_text(e))
+    }
+    return PluginPlaceStatus::Loading
+  }
+  let off_st = plugins_station(rows)
+  if off_st != "" {
+    let (name, params) = plugins_ask(ws, off_st, 0)
+    let t = src.topic(name, params).get()
+    if t.value is Some(_) {
+      return PluginPlaceStatus::Ready(off_st)
+    }
+    if t.error is Some(e) {
+      return PluginPlaceStatus::Error(off_st, pv_topic_err_text(e))
+    }
+    return PluginPlaceStatus::Offline(off_st)
+  }
+  PluginPlaceStatus::NoStation
+}
+
+///|
+/// Refresh `stations` and (when `station` is known) either the singular `plugin` detail topic (explicit routes)
+/// or the plural `plugins` catalog page 0 (auto-pick routes).
+pub fn plugin_place_retry(src : Source, ws : String, station : String, plugin_id? : String) -> Unit {
+  let (sn, sp) = station_rows_ask(ws)
+  (src.refresh)(sn, sp)
+  if station != "" {
+    match plugin_id {
+      Some(pid) if pid != "" => {
+        let (pn, pp) = plugin_ask(ws, station, pid)
+        (src.refresh)(pn, pp)
+      }
+      _ => {
+        let (pn, pp) = plugins_ask(ws, station, 0)
+        (src.refresh)(pn, pp)
       }
     }
   }
-  false
+}
+
+///|
+/// Display name of station `id` in workspace `ws` (falls back to `id` when absent).
+pub fn plugin_station_display_name(src : Source, ws : String, id : String) -> String {
+  match stations_view_of(station_rows(src, ws).value) {
+    Some(rows) => {
+      for r in rows {
+        if r.id == id && r.name != "" {
+          return r.name
+        }
+      }
+    }
+    _ => ()
+  }
+  id
+}
+
+///|
+/// Whether the workspace's `plugins` topic has answered or reached a terminal state (not initial `Loading`).
+pub fn plugin_place_answered(src : Source, ws : String) -> Bool {
+  !(plugin_place_status(src, ws) is PluginPlaceStatus::Loading)
+}
+
+///|
+fn plugin_slot_icon(slots : Option[core_bus::Rows[core_bus::TypedPluginSlotView]], vid : String) -> Option[String] {
+  if slots is Some(xs) {
+    for x in xs.items {
+      if x.id == vid { return Some(match x.icon { Some(ic) => if ic != "" { ic } else { "boxes" }; _ => "boxes" }) }
+    }
+  }
+  Option::None
+}
+
+fn plugin_ready_row(src : Source, ws : String, place : String) -> Option[(core_bus::TypedPluginRow, String)] {
+  guard plugins_on(ws) else { return Option::None }
+  guard plugin_place_of(place) is Some((id, vid)) else { return Option::None }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return Option::None }
+  let (name, params) = plugins_ask(ws, station, 0)
+  guard plugins_view_of(src.topic(name, params).get().value) is Some(pv) else { return Option::None }
+  for row in pv.plugins.items {
+    if row.id == id && row.enabled && row.state == "ready" {
+      return Some((row, vid))
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
+pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
+  match plugin_ready_row(src, ws, place) {
+    Some((row, vid)) => plugin_slot_icon(row.main_pages, vid) is Some(_)
+    None => false
+  }
 }
 
 ///|
 /// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
 pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
-  guard plugins_on(ws) else { return "boxes" }
-  guard plugin_place_of(place) is Some((id, vid)) else { return "boxes" }
-  let station = plugin_views_station(src, ws)
-  guard station != "" else { return "boxes" }
-  let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      for mp in settings::items(r, "mainPages") {
-        let m = Some(mp)
-        if settings::text(m, "id") == vid {
-          let icon = settings::text(m, "icon")
-          return if icon != "" { icon } else { "boxes" }
-        }
-      }
-      for cl in settings::items(r, "chatListViews") {
-        let m = Some(cl)
-        if settings::text(m, "id") == vid {
-          let icon = settings::text(m, "icon")
-          return if icon != "" { icon } else { "boxes" }
-        }
-      }
+  match plugin_ready_row(src, ws, place) {
+    Some((row, vid)) =>
+    match plugin_slot_icon(row.main_pages, vid) {
+      Some(ic) => ic
+      None => plugin_slot_icon(row.chat_list_views, vid).unwrap_or("boxes")
     }
+    None => "boxes"
   }
-  "boxes"
 }
 
 ///|
@@ -100,33 +240,19 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      let id = settings::text(r, "id")
-      let shown = if settings::text(r, "name") != "" { settings::text(r, "name") } else { id }
-      for view in settings::items(r, "views") {
-        match view {
-          codec::Json::String(vid) => out.push(("plugin:" + id + "/" + vid, shown))
-          _ => ()
+  guard plugins_view_of(src.topic(name, params).get().value) is Some(pv) else { return out }
+  for row in pv.plugins.items {
+    if row.enabled && row.state == "ready" {
+      let shown = if row.name != "" { row.name } else { row.id }
+      for vid in row.views.items { out.push(("plugin:" + row.id + "/" + vid, shown)) }
+      if row.main_pages is Some(mps) {
+        for mp in mps.items {
+          if mp.id != "" { out.push(("plugin:" + row.id + "/" + mp.id, if mp.title != "" { mp.title } else { shown })) }
         }
       }
-      for mp in settings::items(r, "mainPages") {
-        let m = Some(mp)
-        let vid = settings::text(m, "id")
-        if vid != "" {
-          let title = settings::text(m, "title")
-          let label = if title != "" { title } else { shown }
-          out.push(("plugin:" + id + "/" + vid, label))
-        }
-      }
-      for cl in settings::items(r, "chatListViews") {
-        let m = Some(cl)
-        let vid = settings::text(m, "id")
-        if vid != "" {
-          let title = settings::text(m, "title")
-          let label = if title != "" { title } else { shown }
-          out.push(("plugin:" + id + "/" + vid, label))
+      if row.chat_list_views is Some(cls) {
+        for cl in cls.items {
+          if cl.id != "" { out.push(("plugin:" + row.id + "/" + cl.id, if cl.title != "" { cl.title } else { shown })) }
         }
       }
     }
@@ -134,27 +260,29 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
   out
 }
 
+fn plugin_entry_stops(
+  enabled : Bool,
+  state : String,
+  views : core_bus::Rows[String],
+  main_pages : Option[core_bus::Rows[core_bus::TypedPluginSlotView]],
+  chat_list_views : Option[core_bus::Rows[core_bus::TypedPluginSlotView]],
+  view : String,
+) -> String {
+  if !enabled { return "disabled" }
+  if state != "ready" { return state }
+  for vid in views.items {
+    if vid == view { return "" }
+  }
+  if plugin_slot_icon(main_pages, view) is Some(_) || plugin_slot_icon(chat_list_views, view) is Some(_) { "" } else { "removed" }
+}
+
 ///|
-/// Why the view's plugin may not run now, as the `plugin` topic's `pv` says it; "" where it may.
-pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
+/// Why the view's plugin may not run now, as the `plugin` topic says it; "" where it may.
+pub fn plugin_view_stops(pv : Option[core_bus::TypedPluginView], view : String) -> String {
   match pv {
-    Some(codec::Json::Object(_)) => ()
-    _ => return "removed"
+    Some(p) => plugin_entry_stops(p.enabled, p.state, p.views, p.main_pages, p.chat_list_views, view)
+    None => "removed"
   }
-  if !settings::flag(pv, "enabled") {
-    return "disabled"
-  }
-  let state = settings::text(pv, "state")
-  if state != "ready" {
-    return state
-  }
-  let in_applets = collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) })
-  let in_pages = collections::arr_iter(settings::items(pv, "mainPages")).any(fn(x) { settings::text(Some(x), "id") == view })
-  let in_chat_lists = collections::arr_iter(settings::items(pv, "chatListViews")).any(fn(x) { settings::text(Some(x), "id") == view })
-  if !in_applets && !in_pages && !in_chat_lists {
-    return "removed"
-  }
-  ""
 }
 
 ///|
@@ -169,23 +297,44 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   }
   // (its plugin cannot be read now, whatever was read before: what is not known to may run does not)
   if read.error is Some(_) {
+    v.detail_error_recoverable.set(true)
     return stop("away")
   }
-  // (nothing read yet: as it is)
-  guard read.value is Some(_) else { return }
-  let why = plugin_view_stops(read.value, v.view)
+  // (nothing read yet: clear confirmation, invalidate any in-flight module request, and stay waiting)
+  guard read.value is Some(_) else {
+    v.confirmed_entry = ""
+    v.detail_confirmed.set(false)
+    v.detail_error_recoverable.set(false)
+    if v.asked != "" {
+      v.module_req_gen += 1
+      v.asked = ""
+    }
+    return
+  }
+  v.detail_error_recoverable.set(false)
+  let pv = plugin_detail_of(read.value)
+  let why = plugin_view_stops(pv, v.view)
   if why != "" {
     return stop(why)
   }
-  let sha = settings::text(read.value, "wasmSha256")
+  guard pv is Some(p) else { return stop("removed") }
+  let sha = p.wasm_sha256
   // (a plugin said to be ready with no module named: none to run)
   if sha == "" {
     return stop("invalid")
   }
   // (another manifest of the same module is another installed epoch, loaded anew: what a sign-in's panel names is the
   // manifest's. An entry refused for its API is not asked for again, nor its words said otherwise)
-  let entry = sha + ":" + pv_epoch_of(read.value)
-  if entry == v.entry || entry == v.asked || entry == v.api_refused {
+  let entry = sha + ":" + p.installed_epoch.to_string()
+  if entry == v.entry {
+    v.confirmed_entry = entry
+    v.detail_confirmed.set(true)
+    if v.state.untracked() is PluginViewState::Loading && v.bytes is Some(_) && !v.data_topic_failed {
+      v.state.set(PluginViewState::Live)
+    }
+    return
+  }
+  if entry == v.asked || entry == v.api_refused {
     return
   }
   // (another module named, or another manifest of it: stop the running instance while keeping mounted page callbacks)
@@ -193,6 +342,10 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
     plugin_view_reload_stop(v)
   }
   v.state.set(PluginViewState::Loading)
+  let req_mount = v.mount_gen
+  v.module_req_gen += 1
+  let req_gen = v.module_req_gen
+  v.confirmed_entry = entry
   v.asked = entry
   let params = codec::Json::Object(collections::ordered_map_from_array([
     ("workspace", codec::Json::String(ws)),
@@ -202,34 +355,23 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
     ("bytes", codec::Json::True),
   ]))
   (src.read_bytes)("plugin.module", params, fn(r) {
-    // (stopped, or another asked meanwhile: what came is not what is wanted)
-    guard v.asked == entry else { return }
+    // (stopped, unmounted, re-asked, or another entry confirmed meanwhile: discard stale bytes)
+    guard v.mounts > 0 && v.mount_gen == req_mount && v.module_req_gen == req_gen && v.asked == entry && v.confirmed_entry == entry else { return }
     v.asked = ""
-    // (shown by no page any longer: nothing begun, asked again as it is next shown)
-    guard v.mounts > 0 else { return }
     match r {
       Ok((said, bytes)) =>
       match plugin_view_load(v, sha, settings::text(Some(said), "manifest"), settings::text(Some(said), "granted"), bytes) {
         Err(code) if code == "api_host_too_old" || code == "api_plugin_too_old" => v.api_refused = entry
         // (begun, though it did not open: `common.retry` is the person's)
-        _ => if v.sha != "" { v.entry = entry }
+        _ => if v.sha != "" {
+          v.entry = entry
+          v.confirmed_entry = entry
+          v.detail_confirmed.set(true)
+        }
       }
       Err(e) => plugin_view_stop(v, "refused:" + settings::text(Some(e), "message"))
     }
   })
-}
-
-///|
-/// The installed epoch the `plugin` topic says of the view's plugin, as text ("": none).
-fn pv_epoch_of(pv : Option[codec::Json]) -> String {
-  match pv {
-    Some(codec::Json::Object(o)) =>
-    match collections::ordered_map_get_mapkey(o, "installedEpoch") {
-      Some(e) => e.stringify()
-      Option::None => ""
-    }
-    _ => ""
-  }
 }
 
 ///|
@@ -253,7 +395,12 @@ fn plugin_view_stopped_words(why : String) -> String {
 ///|
 /// The words a view shows in its place now ("": its tree alone).
 pub fn plugin_view_words(v : PluginView) -> String {
-  match v.state.get() {
+  let st = v.state.get()
+  let confirmed = v.detail_confirmed.get()
+  if !confirmed && v.entry != "" && !(st is PluginViewState::Stopped(_)) {
+    return sf::t("web-pages.plugins.view.loading")
+  }
+  match st {
     PluginViewState::Loading => sf::t("web-pages.plugins.view.loading")
     PluginViewState::Live => ""
     PluginViewState::Unopened(e) => sf::t("web-pages.plugins.view.unopened", args=[("error", e)])
@@ -269,43 +416,78 @@ pub fn plugin_view_words(v : PluginView) -> String {
 /// to be had, nothing read. `page`: which of its two pages (plugin_view_pages.pion) is drawn, where each is one of the
 /// stack's; else both are drawn here, the second in the first's place. `in_use`: whether back is this place's to take
 /// (none: always), where another panel over it can have it.
-pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, page? : PluginViewPage, embed? : (view::View, PluginViewEmbed) -> Unit, in_use? : () -> Bool, on_fallback? : () -> Unit, on_chat_open? : (ChatRef, Bool) -> Unit, on_new_chat? : () -> Unit, on_split_clear? : () -> Unit, on_view? : (PluginView) -> Unit) -> Unit {
+pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, page? : PluginViewPage, embed? : (view::View, PluginViewEmbed) -> Unit, in_use? : () -> Bool, on_fallback? : () -> Unit, on_chat_open? : (ChatRef, Bool) -> Unit, on_new_chat? : () -> Unit, on_split_clear? : () -> Unit, on_view? : (PluginView) -> Unit, on_reveal_x? : (Double, Double) -> Unit, on_lane_report? : (Int, () -> (Double, Array[LaneHit])) -> (() -> Unit), on_lane_notify? : () -> Unit, external_scroll_x? : Bool) -> Unit {
   let page = match page { Some(p) => p, None => PluginViewPage::Both }
   let in_use = match in_use { Some(f) => f, None => fn() { true } }
-  let station = fn(w : String) {
-    match of {
-      Some(s) if s != "" => s
-      _ => plugin_views_station(src, w)
-    }
-  }
+  let ext_scroll_x = match external_scroll_x { Some(b) => b, None => false }
+  let is_explicit = match of { Some(s) => s != "", Option::None => false }
   parent.switch_by(fn() {
     let w = ws()
-    let w = if plugins_on(w) { w } else { "" }
-    if w == "" { ("", "", false, "") } else {
-      let st = station(w)
-      // (whose it is: another account's view is another one, plugin_view_of)
-      (w, st, st != "" || station_rows(src, w).value is Some(_), plugin_view_owner(w))
+    let status = plugin_place_status(src, w, of?=of, plugin_id=id)
+    match status {
+      PluginPlaceStatus::Ready(st) => (w, st, "ready", "", plugin_view_owner(w))
+      PluginPlaceStatus::Offline(st) => (w, st, "offline", "", plugin_view_owner(w))
+      PluginPlaceStatus::Error(err_st, msg) => (w, err_st, "error", msg, plugin_view_owner(w))
+      PluginPlaceStatus::NoStation => (w, "", "away", "", plugin_view_owner(w))
+      PluginPlaceStatus::Disabled => ("", "", "disabled", "", "")
+      PluginPlaceStatus::Loading => (w, "", "loading", "", plugin_view_owner(w))
     }
   }, fn(p, now) {
     if embed is Some(_) {
       p.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
     }
-    let (w, st, known, _) = now
-    if w == "" || st == "" {
-      sf::read_words_node(p, fn() {
-        if w == "" {
-          plugin_view_stopped_words("")
-        } else if known {
-          plugin_view_stopped_words("away")
-        } else {
-          sf::t("web-pages.plugins.view.loading")
+    let (w, st, kind, detail, _) = now
+    if kind != "ready" {
+      p.box(fn(note) {
+        sf::style_node(note, fn() { viz_card_box() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+        sf::read_words_node(note, fn() {
+          match kind {
+            "disabled" => plugin_view_stopped_words("")
+            "offline" => sf::t("web-pages.plugins.ws.offline", args=[("station", plugin_station_display_name(src, w, st))])
+            "away" => plugin_view_stopped_words("away")
+            "error" => sf::t("web-pages.plugins.view.failed", args=[("error", detail)])
+            _ => sf::t("web-pages.plugins.view.loading")
+          }
+        }, fn() {
+          if kind == "error" { sf::body.then(sf::bad) } else { sf::caption }
+        }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+        |> ignore
+        if kind == "offline" || kind == "error" || kind == "away" {
+          note.box(fn(acts) {
+            sf::style_node(acts, fn() { ui::style(row=true, gap=.S2, pt=.S2) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+            if kind != "away" {
+              sf::button_node(acts, fn() { sf::t("common.retry") }, fn() {
+                if is_explicit {
+                  plugin_place_retry(src, w, st, plugin_id=id)
+                } else {
+                  plugin_place_retry(src, w, st)
+                }
+              }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+              |> ignore
+            }
+            match on_fallback {
+              Some(fb) =>
+              sf::button_node(acts, fn() { sf::t("web-pages.plugins.view.nativeList") }, fb, tone=.Ghost, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+              Option::None => ()
+            }
+          }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          |> ignore
         }
-      }, fn() { sf::caption }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       |> ignore
       return
     }
-    let v = plugin_view_of(w, st, id, view)
+    let v = plugin_view_of(w, st, id, view, explicit=is_explicit)
+    v.external_scroll_x = ext_scroll_x
     plugin_view_bind_chat_slot(v)
+    match on_lane_report {
+      Some(f) => v.on_lane_report = Some(f)
+      Option::None => ()
+    }
+    match on_lane_notify {
+      Some(f) => v.on_lane_notify = Some(f)
+      Option::None => ()
+    }
     let bind_page_callbacks = fn() {
       match on_chat_open {
         Some(f) => v.on_chat_open = Some(f)
@@ -317,6 +499,18 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       }
       match on_split_clear {
         Some(f) => v.on_split_clear = Some(f)
+        Option::None => ()
+      }
+      match on_reveal_x {
+        Some(f) => v.on_reveal_x = Some(f)
+        Option::None => ()
+      }
+      match on_lane_report {
+        Some(f) => v.on_lane_report = Some(f)
+        Option::None => ()
+      }
+      match on_lane_notify {
+        Some(f) => v.on_lane_notify = Some(f)
         Option::None => ()
       }
     }
@@ -332,37 +526,67 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       // When a mounted page enters `Live` (or recovers from a transient `plugin` error, initial failure, or
       // disable->enable cycle which cleared callbacks while stopped), bind this page's callbacks. Leaving this off
       // while `Stopped` avoids pre-binding callbacks when re-entering a disabled board.
-      root.reacts(fn() { (v.state.get(), v.load_gen.get()) }, fn(sl) {
-        if sl.0 is PluginViewState::Live && v.mounts > 0 {
+      if v.detail_confirmed.untracked() && v.state.untracked() is PluginViewState::Live {
+        bind_page_callbacks()
+      }
+      root.reacts(fn() { (v.state.get(), v.load_gen.get(), v.detail_confirmed.get()) }, fn(sl) {
+        if sl.2 && sl.0 is PluginViewState::Live && v.mounts > 0 {
           bind_page_callbacks()
+          match on_lane_notify {
+            Some(f) => f()
+            Option::None => ()
+          }
+          if v.slot == "chat_list" {
+            let expected = match v.kept_split.untracked() {
+              Some(r) => r.station + "/" + r.session
+              Option::None => ""
+            }
+            if v.selected_chat.untracked() != expected {
+              v.selected_chat.set(expected)
+            }
+          }
         }
       }, at_start=true)
       // Keep `authorized_chats` synced independently so row renames/updates hot-update `chat_section`
-      // without re-invoking Wasm. Always read `state`, `slot_sig`, and `load_gen` unconditionally first
-      // so async module arrivals and same-page reloads are tracked!
+      // without re-invoking Wasm. Always read `detail_confirmed`, `state`, `slot_sig`, and `load_gen`
+      // unconditionally first so async detail confirmations, module arrivals, and reloads are tracked!
       root.reacts(fn() {
+        let confirmed = v.detail_confirmed.get()
         let st_now = v.state.get()
         let slot_now = v.slot_sig.get()
         let _ = v.load_gen.get()
-        if slot_now == "chat_list" && st_now is PluginViewState::Live {
+        if confirmed && slot_now == "chat_list" && st_now is PluginViewState::Live {
           let (cparams, _) = chats_asked_said(w, "all")
           src.topic("chats", cparams).get().value
         } else {
           Option::None
         }
       }, fn(cval) {
-        if v.slot == "chat_list" && v.state.untracked() is PluginViewState::Live {
+        if v.detail_confirmed.untracked() && v.slot == "chat_list" && v.state.untracked() is PluginViewState::Live {
           plugin_view_sync_authorized_chats(v, cval)
         }
       })
-      // Reactive `OP_UI_DATA` push for `views.chat_list`: read `state`, `slot_sig`, and `load_gen`
-      // unconditionally first, compute remaining budget for core, and handle both `value` and `error`
-      // (clearing stale cards on error and recovering cleanly when error clears).
+      // Language switches re-send `OP_UI_INIT` (which already carries `locale`) without changing frozen `OP_UI_DATA`.
+      // `at_start=true` ensures returning from another page after a locale change immediately re-syncs `OP_UI_INIT`.
       root.reacts(fn() {
+        let confirmed = v.detail_confirmed.get()
+        let st_now = v.state.get()
+        let slot_now = v.slot_sig.get()
+        let loc = sf::language()
+        if confirmed && slot_now == "chat_list" && st_now is PluginViewState::Live { loc } else { "" }
+      }, fn(loc) {
+        if loc != "" && v.detail_confirmed.untracked() {
+          plugin_view_sync_locale(v) |> ignore
+        }
+      }, at_start=true)
+      // Reactive `OP_UI_DATA` push for `views.chat_list`: read `detail_confirmed`, `state`, `slot_sig`, and `load_gen`
+      // unconditionally first; never subscribe `chatListPluginData` until singular `plugin` detail is confirmed.
+      root.reacts(fn() {
+        let confirmed = v.detail_confirmed.get()
         let st_now = v.state.get()
         let slot_now = v.slot_sig.get()
         let lg = v.load_gen.get()
-        let active = st_now is PluginViewState::Live || (st_now is PluginViewState::Failed(_) && v.data_topic_failed)
+        let active = confirmed && (st_now is PluginViewState::Live || (st_now is PluginViewState::Failed(_) && v.data_topic_failed))
         if slot_now == "chat_list" && active {
           let qv = v.data_query_ver.get()
           let hw = v.host_layout_w.get()
@@ -371,7 +595,6 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           let wh = if hh > 0 { hh } else { root.window_h().to_int() }
           let eff_w = if ww > 0 { ww } else { 1280 }
           let eff_h = if wh > 0 { wh } else { 800 }
-          let _ = v.selected_chat.get()
           match plugin_chat_list_data_budget(v, eff_w, eff_h, eff_w < 720) {
             Err(bmsg) => (Option::None, Some(bmsg), eff_w, eff_h, qv, lg)
             Ok(budget) => {
@@ -391,7 +614,7 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           (Option::None, Option::None, 0, 0, 0, lg)
         }
       }, fn(snap) {
-        if v.slot != "chat_list" {
+        if v.slot != "chat_list" || !v.detail_confirmed.untracked() {
           return
         }
         // Ignore stale callbacks belonging to a previous instance generation.
@@ -410,8 +633,16 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
             if v.data_topic_failed {
               v.data_topic_failed = false
               v.state.set(PluginViewState::Live)
+              // Align locale before pushing OP_UI_DATA so error recovery with a changed locale sends INIT+1, DATA+1.
+              if plugin_view_sync_locale(v) {
+                return
+              }
             }
             if v.state.untracked() is PluginViewState::Live {
+              // Skip stale OP_UI_DATA push when locale is out of sync; OP_UI_INIT will bump load_gen and push once.
+              if v.last_init_locale != "" && signals::untracked(fn() { sf::language() }) != v.last_init_locale {
+                return
+              }
               match plugin_view_push_data(v, dval, snap.2, snap.3, snap.2 < 720) {
                 Ok(_) => ()
                 Err(msg) => plugin_view_fail_data(v, msg)
@@ -432,11 +663,27 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           if v.state.get() is PluginViewState::Failed(_) || v.state.get() is PluginViewState::Unopened(_) { sf::body.then(sf::bad) } else { sf::caption }
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
         |> ignore
-        // Recovery buttons on error/unopened/stopped: Retry and Switch back to native list
-        note.show(fn() { v.state.get() is PluginViewState::Unopened(_) || v.state.get() is PluginViewState::Failed(_) || (on_fallback is Some(_) && v.state.get() is PluginViewState::Stopped(_)) }, fn(again) {
+        // Recovery buttons on error/unopened/stopped: Retry (after detail confirms, or on recoverable singular detail error) and native exit.
+        let can_retry_detail = fn() {
+          v.detail_error_recoverable.get() && v.state.get() == PluginViewState::Stopped("away")
+        }
+        let can_retry_view = fn() {
+          v.detail_confirmed.get() && (v.state.get() is PluginViewState::Unopened(_) || v.state.get() is PluginViewState::Failed(_))
+        }
+        let can_retry = fn() { can_retry_view() || can_retry_detail() }
+        note.show(fn() { can_retry() || (on_fallback is Some(_) && v.state.get() is PluginViewState::Stopped(_)) }, fn(again) {
           sf::style_node(again, fn() { ui::style(row=true, gap=.S2, pt=.S2) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-          again.show(fn() { v.state.get() is PluginViewState::Unopened(_) || v.state.get() is PluginViewState::Failed(_) }, fn(rb) {
-            sf::button_node(rb, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v, win_w=root.window_w().to_int(), win_h=root.window_h().to_int()) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+          again.show(can_retry, fn(rb) {
+            sf::button_node(rb, fn() { sf::t("common.retry") }, fn() {
+              if signals::untracked(can_retry_detail) {
+                let (sn, sp) = station_rows_ask(w)
+                (src.refresh)(sn, sp)
+                let (pn, pp) = plugin_ask(w, st, v.plugin)
+                (src.refresh)(pn, pp)
+              } else {
+                plugin_view_retry(v, win_w=root.window_w().to_int(), win_h=root.window_h().to_int())
+              }
+            }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/plugin_view_node.pion@stillfail")
           match on_fallback {
             Some(fb) =>
@@ -445,8 +692,8 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           }
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(at_once=true, fn() { !(v.signin.get() is PluginSigninShown::None) }, fn(panel) { plugin_view_signin_node(panel, v) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(at_once=true, fn() { v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || (v.state.get() is PluginViewState::Failed(_) && !v.data_topic_failed)) }, fn(t) {
+      root.show(at_once=true, fn() { v.detail_confirmed.get() && !(v.signin.get() is PluginSigninShown::None) }, fn(panel) { plugin_view_signin_node(panel, v) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      root.show(at_once=true, fn() { v.detail_confirmed.get() && v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || (v.state.get() is PluginViewState::Failed(_) && !v.data_topic_failed)) }, fn(t) {
         // (whether the second stands in the first's place: where each is a page of the stack, the second is there)
         let layered = fn() { page is PluginViewPage::Both && v.pages.open.get() }
         match embed {
@@ -540,6 +787,100 @@ pub fn plugin_layer_opens_node(parent : view::View, v : PluginView, first : Page
       open()
     }
   }, at_start=false)
+}
+
+///|
+/// Whether `list_val` (a `plugins` topic page 0 value) proves that `view` of `plugin_id` may no longer run.
+fn plugin_view_stops_in_list(list_val : Option[codec::Json], plugin_id : String, view_id : String) -> String {
+  guard plugins_view_of(list_val) is Some(pv) else { return "" }
+  for row in pv.plugins.items {
+    if row.id == plugin_id {
+      return plugin_entry_stops(row.enabled, row.state, row.views, row.main_pages, row.chat_list_views, view_id)
+    }
+  }
+  if pv.total <= pv.plugins.items.length().to_int64() { "removed" } else { "" }
+}
+
+///|
+/// Watches `stations` and `plugins` at the window root for any workspace with a cached non-explicit `PluginView`,
+/// stopping instances immediately on disable, uninstall, or primary station switch even while navigated away.
+pub fn plugin_views_catalog_watch_node(parent : view::View, src : Source) -> Unit {
+  let sid = current_shell()
+  parent.reacts(fn() {
+    let _ = plugin_views_ver.get()
+    let stop_list : Array[(String, String)] = []
+    let ws_seen : Array[String] = []
+    for v in plugin_views {
+      if v.shell != sid || v.station == speech_builtin_station || v.explicit_station {
+        continue
+      }
+      if !ws_seen.contains(v.ws) {
+        ws_seen.push(v.ws)
+      }
+    }
+    for ws in ws_seen {
+      if !plugins_on(ws) {
+        for v in plugin_views {
+          if v.shell == sid && v.ws == ws && !v.explicit_station && v.station != speech_builtin_station {
+            stop_list.push((v.key, "disabled"))
+          }
+        }
+        continue
+      }
+      let st_topic = station_rows(src, ws)
+      if st_topic.error is Some(_) {
+        continue
+      }
+      let rows = match stations_view_of(st_topic.value) {
+        Some(rs) => rs.to_array()
+        _ => continue
+      }
+      let active_st = if plugins_stations(rows).length() > 0 {
+        plugins_healthy_station(src, ws, rows)
+      } else {
+        plugins_station(rows)
+      }
+      if active_st == "" {
+        for v in plugin_views {
+          if v.shell == sid && v.ws == ws && !v.explicit_station && v.station != speech_builtin_station {
+            stop_list.push((v.key, "away"))
+          }
+        }
+        continue
+      }
+      let (pn, pp) = plugins_ask(ws, active_st, 0)
+      let pt = src.topic(pn, pp).get()
+      for v in plugin_views {
+        if v.shell != sid || v.ws != ws || v.explicit_station || v.station == speech_builtin_station {
+          continue
+        }
+        if v.station != active_st {
+          stop_list.push((v.key, "away"))
+        } else if pt.value is Some(_) {
+          let why = plugin_view_stops_in_list(pt.value, v.plugin, v.view)
+          if why != "" {
+            stop_list.push((v.key, why))
+          }
+        }
+      }
+    }
+    stop_list
+  }, fn(stops) {
+    for item in stops {
+      let (key, why) = item
+      let mut found : Option[PluginView] = Option::None
+      for v in plugin_views {
+        if v.key == key {
+          found = Some(v)
+          break
+        }
+      }
+      match found {
+        Some(v) if !(v.state.untracked() == PluginViewState::Stopped(why)) => plugin_view_stop(v, why)
+        _ => ()
+      }
+    }
+  })
 }
 
 ///|

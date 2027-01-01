@@ -16,6 +16,7 @@ pub fn entries_path_i64(id : Int64, read : TRead) -> String {
   match read {
     TRead::Latest => entries + "?limit=" + ENTRIES_PAGE.to_string()
     TRead::After(a) => entries + "?after=" + a.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
+    TRead::AfterI64(a) => entries + "?after=" + a.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
     TRead::Before(b) => entries + "?before=" + b.to_string() + "&limit=" + ENTRIES_PAGE.to_string()
     TRead::Range(f, t, _) => entries + "?from=" + f.to_string() + "&to=" + t.to_string()
   }
@@ -87,9 +88,10 @@ fn ClientCore::entry_progress(self : ClientCore, st : String, th : Int, read : T
   match read {
     TRead::Range(lo, hi, _) => self.entry_present(st, th, lo, hi) == Some(true)
     // `entry_max` reads the held span first, so a page just committed costs no `log_max_n`.
-    TRead::Latest | TRead::After(_) => match self.entry_max(st, th) {
+    TRead::Latest | TRead::After(_) | TRead::AfterI64(_) => match self.entry_max(st, th) {
       Some(n) => match read {
         TRead::After(old) => n > old
+        TRead::AfterI64(old) => n.to_int64() > old
         _ => n >= 0
       }
       None => false

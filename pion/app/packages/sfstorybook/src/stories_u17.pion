@@ -30,8 +30,14 @@ fn stories_u17() -> Array[Story] {
       let joining = kept(false)
       let answered = kept("")
       sfbase::workspace_label_node(card, fn() { "邀请" }, loc="src/sfstorybook/stories_u17.mbt:49:13-49:62@stillfail")
-      sfbase::invitation_line_node(card, fn() { "周知远 邀请你加入 Acme" }, fn() { "zhouzy@example.com" }, fn() { joining.set(!joining.get()) }, fn() { answered.set("已忽略") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:50:13-58:14@stillfail")
+      sfbase::invitation_line_node(card, fn() { "周知远 邀请你加入 Acme" }, fn() { "zhouzy@example.com" }, fn() { joining.set(!joining.get()) }, fn() { answered.set("已拒绝") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:50:13-58:14@stillfail")
       sf::words_node(card, fn() { answered.get() }, fn() { story_fact_words }, loc="src/sfstorybook/stories_u17.mbt:59:13-59:85@stillfail") |> ignore
+    }), ("邀请（Comma：与 workspace 同一种行，加入在字头，拒绝在行尾）", fn(card) {
+      let joining = kept(false)
+      let answered = kept("")
+      sfbase::invitation_row_node(card, fn() { "Acme" }, fn() { "周知远邀请你加入" }, fn() { "" }, fn() { joining.set(!joining.get()) }, fn() { answered.set("已拒绝") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.pion@stillfail")
+      sfbase::invitation_row_node(card, fn() { "Initech Research Lab" }, fn() { "一位名字很长很长的同事周知远邀请你加入，这一行放不下时折行" }, fn() { "zhouzy@example.com" }, fn() { }, fn() { }, joining=fn() { false }, ignoring=fn() { true }, loc="src/sfstorybook/stories_u17.pion@stillfail")
+      sf::words_node(card, fn() { answered.get() }, fn() { story_fact_words }, loc="src/sfstorybook/stories_u17.pion@stillfail") |> ignore
     }), ("邀请（文案多行：按钮对齐首行，放不下折到下面）", fn(card) {
       sfbase::workspace_label_node(card, fn() { "邀请" }, loc="src/sfstorybook/stories_u17.mbt:65:13-65:62@stillfail")
       sfbase::invitation_line_node(card, fn() { "周知远 邀请你加入 Initech Research Lab 的工作区，一起处理还没合并的修复和本周的发布计划" }, fn() { "zhouzy@example.com" }, fn() { }, fn() { }, joining=fn() { false }, ignoring=fn() { false }, loc="src/sfstorybook/stories_u17.mbt:66:13-74:14@stillfail")

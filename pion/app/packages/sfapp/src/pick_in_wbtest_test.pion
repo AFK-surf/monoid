@@ -49,7 +49,7 @@ test "small touch ＋ → recent photo in the strip: what Picks.photo reads goes
   new_run()
   let calls : Array[Made] = []
   let src = pick_test_source(calls)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_in_wbtest.mbt:43:11-43:100@stillfail")
   t.check_looks(false)
   let shot : hostapi::GalleryPhoto = hostapi::GalleryPhoto::{
@@ -105,7 +105,7 @@ test "large touch ＋ → 照片 (an unfolded phone or tablet's panel beside ＋
   new_run()
   let calls : Array[Made] = []
   let src = pick_test_source(calls)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=960.0, h=844.0, platform=2, loc="src/sfapp/pick_in_wbtest.mbt:102:11-102:100@stillfail")
   t.check_looks(false)
   t.run_for(ui::move_most_ms)
@@ -135,7 +135,7 @@ test "pointer ＋ (with the field let go) and ⌘U: the file picked goes into th
     new_run()
     let calls : Array[Made] = []
     let src = pick_test_source(calls)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/pick_in_wbtest.mbt:132:13-132:103@stillfail")
     t.check_looks(false)
     t.run_for(ui::move_most_ms)
@@ -264,7 +264,7 @@ fn attach_sheet_tester(w : Double, photos : Int, limited? : Bool, platform? : In
   new_run()
   let calls : Array[Made] = []
   let src = pick_test_source(calls)
-  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, loc="src/sfapp/pick_in_wbtest.mbt:267:11-267:94@stillfail")
   t.check_looks(false)
   t.set_dark(dark)
@@ -464,7 +464,7 @@ test "small touch ＋: composer prewarmed gallery mounts initial photo strip at 
   new_run()
   let calls : Array[Made] = []
   let src = pick_test_source(calls)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, scale=3.0, platform=2)
   t.check_looks(false)
   let shots : Array[hostapi::GalleryPhoto] = []

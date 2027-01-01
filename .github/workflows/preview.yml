@@ -1036,15 +1036,21 @@ jobs:
             LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
           fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
       # The app built in the background from here on (the shell put beside it below, win.sh put)
       - name: Build (the Windows app), started
         id: started
         run: |
           B=$RUNNER_TEMP/build; mkdir -p "$B"
-          nohup bash -c 'bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" > /dev/null 2>&1 &
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          nohup bash -c 'export PATH="$1:$PATH"; bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$LLVM" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # The artifact lookup needs 16 commits. Fetch the rest for release notes while the app builds.
@@ -1474,18 +1480,24 @@ jobs:
             LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
           fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
           done
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       # (in the background, as the windows job's: the installer's programs made beside it)
       - name: Build (the Windows app, ARM64), started
         id: started
         run: |
           B=$RUNNER_TEMP/build; mkdir -p "$B"
-          nohup bash -c 'bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" > /dev/null 2>&1 &
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          nohup bash -c 'export PATH="$1:$PATH"; bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$LLVM" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # The artifact lookup needs 16 commits. Fetch the rest for release notes while the app builds.
       - run: bash scripts/git-history.sh

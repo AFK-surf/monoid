@@ -157,7 +157,7 @@ fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons, 
       guard bit != 0 && (m.extra & bit) == 0 else { return }
       guard screen_frame_at(b.x, b.y, shown, false) is Some(at) else { return }
       u.fling.stop()
-      match u.catcher {
+      match screen_catcher_for(u, stage) {
         Some(k) => ui::key_catcher_focus_set(k, true)
         Option::None => ()
       }

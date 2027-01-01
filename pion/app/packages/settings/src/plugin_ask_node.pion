@@ -67,16 +67,22 @@ enum PluginStanding {
 /// admin), and whether this device approves one (`canWrite` of the station's `plugins`: in safe mode an owner's own
 /// trusted device alone). Fails closed: nothing approves while either is unread or could not be read.
 fn plugin_viewer(core : Core, ws : String, station : String) -> PluginStanding {
-  let w = (core.topic)("workspace", collections::ordered_map_from_array([("workspace", str(ws))])).get()
+  let w = (core.topic)("workspace", ws_params(ws)).get()
   match w.value {
     Some(_) if text(w.value, "role") == "owner" || text(w.value, "role") == "admin" => ()
     Some(_) => return PluginStanding::NotManager
     Option::None => return if w.error is Some(_) { PluginStanding::NotManager } else { PluginStanding::Unknown }
   }
   let ps = (core.topic)("plugins", collections::ordered_map_from_array([("workspace", str(ws)), ("station", str(station))])).get()
-  match ps.value {
-    Some(_) if flag(ps.value, "canWrite") => PluginStanding::Approves
-    Some(_) => if flag(ps.value, "locked") { PluginStanding::OwnerDevice } else { PluginStanding::NotManager }
+  match (plugins_view_read.v)(ps.value) {
+    Some(v) =>
+    if v.can_write {
+      PluginStanding::Approves
+    } else if v.locked {
+      PluginStanding::OwnerDevice
+    } else {
+      PluginStanding::NotManager
+    }
     Option::None => if ps.error is Some(_) { PluginStanding::Unchecked } else { PluginStanding::Checking }
   }
 }
@@ -360,7 +366,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
       what.box(fn(head) {
         sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
         head.box(fn(title_col) {
-          sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+          sf::style_node(title_col, fn() { ask_head_title() }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
           title_col
           .words_runs(.By(fn() { [text::span(title(), weight=600, color=sf::theme().p.text)] }), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
           .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")

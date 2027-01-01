@@ -31,7 +31,7 @@ test "a streamed answer that cannot be written lets its socket go" (w : World) {
   let _ = mac_setup_door(p, 77L)
   zz_sock(h.front, 77L, 900L)
   p.members.streams.set(2L, MemberStream::{
-    conn: 77L, sid: 900L, key: "", queue: [], queued: 0, writing: true, ending: false, want: false, zstd_opening: false,
+    conn: 77L, sid: 900L, key: "", queue: [], queued: 0, writing: true, ending: false, want: false, passive: false, zstd_opening: false,
     zstd_id: -1L, zstd_pushing: false, zstd_finished: false, zstd_head: None, raw_queue: [], raw_queued: 0,
   })
   p.members.calls.set(-5000L, MemberCall::{ conn: 77L, step: StreamWrite(2L) })

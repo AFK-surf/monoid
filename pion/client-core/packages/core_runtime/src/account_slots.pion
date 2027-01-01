@@ -849,7 +849,7 @@ fn mount_staged_slot_account(slot : RuntimeSession, a : AccountInfo, staged : St
   let first_mount = !dev.slots.auth_epoch_checked_subs.contains(a.sub)
   dev.slots.auth_epoch_checked_subs.set(a.sub, true)
   if first_mount && pre_db_ep > 0L && pre_db_ep > dev.slots.startup_auth_epoch_base {
-    let _ = dev.core.auth.bump_all()
+    let _ = slot.core.auth.bump_all_for_mount()
   }
   slot.login_gen += 1L
   slot.active_account_gen += 1L

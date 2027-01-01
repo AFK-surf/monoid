@@ -1,0 +1,448 @@
+// Built-in Slack Socket Mode connect bridge (`STILLFAIL_SLACK_PLUGIN=1`, default off):
+// runs the embedded `connect_slack.wasm` module (`builtin_slack_wasm.pion`, SHA-256 verified)
+// under `ConnectDriver v2` while reusing `BuiltinConnectRegistry` directly (zero copied
+// supervisor/drain/backoff boilerplate) and keeping native routing keys (`kind: "slack"`,
+// `connect_id: cfg.id`, `surface: "slack:" + team_id`, `channel`, `thread_ts`, `message_ts`).
+//
+// State transition table (built-in Slack plugin mode):
+// | # | State                 | Event / Trigger                              | Guard                              | Next State / Invariant |
+// |---|-----------------------|----------------------------------------------|------------------------------------|------------------------|
+// | 1 | Stopped (default)     | `STILLFAIL_SLACK_PLUGIN` unset or `0`        | —                                  | `slack_plugin_active=false`; native `run_slack_worker` runs unchanged |
+// | 2 | Stopped -> Starting   | `STILLFAIL_SLACK_PLUGIN=1` + verified Wasm   | Enabled Slack cfg with both tokens | `plugin_handled_kinds` includes `"slack"`; native skipped; `auth.test` (`bot_token`) |
+// | 3 | Auth check            | `auth.test` 200 `{ok:true}`                  | —                                  | Calls `apps.connections.open` (`app_token`) |
+// | 4 | Auth / Open WS        | Fatal auth error or HTTP 401                 | —                                  | Emits `stopped_auth`; `ConnectDriver.auth_stopped=true`; no retry loop |
+// | 5 | Auth / Open WS        | Transient error / 5xx / network              | —                                  | Emits `error`; supervisor backs off and restarts with fresh inbox |
+// | 6 | Opening Socket Mode   | `apps.connections.open` returns `wss://...`  | Valid `wss://*.slack.com/...`      | `ws_connect(ws_url, "")` (no token on WS URL or header) |
+// | 7 | Connected             | WS frame `hello`                             | —                                  | Emits `connected` -> `SocketEvent::Opened`, resets backoff |
+// | 8 | Inbound `events_api`  | `app_mention`/`message`/DM/`message_changed`/`agent_session_stopped` | New `envelope_id` | Delivers `ConnectInboundEvent` FIRST (2500ms `INBOUND_TAKEN_MS`); ACKs in `after_event` unless `delivery_failed` |
+// | 9 | Inbound duplicate     | Repeat `envelope_id` (cap 256 ring buffer)   | Already seen                       | ACK immediately, zero duplicate emit |
+// |10 | Interactive           | `block_actions`                              | Valid envelope                     | ACK immediately; emits `card.answered` / `slack-press` (`ack: None`) |
+// |11 | Disconnect / EOF      | `disconnect` (`refresh_requested`/`link_disabled`) or WS close | `!auth_stopped`  | Emits `degraded`, `ws_close`, driver reconnects |
+// |12 | Outbound / Media      | `post`/`delete`/`typing`/`card`/`media_download` | `bot_token` via host  | Zero-copy `body_file`/`stage_media`; no file bytes or secrets in Wasm |
+// |13 | Secret isolation      | `bot_token` or `app_token` echoed anywhere   | Any echo                           | Host redacts/withholds both tokens; never in Wasm memory/KV/events |
+// |14 | Move pause / Drain    | `collect_builtin_slack_runs_for_move_pause` / `drain_builtin_slack_connects` | Shared `PLUGIN_CONNECTS_SETTLING` | Cancels+nudges, waits `ended` within budget |
+// |15 | Toggle 0 <-> 1        | Flip `STILLFAIL_SLACK_PLUGIN`                | Same `config.json`                 | Identical routing keys; `slack_api` tool unaffected |
+//
+// Known gaps before enabling by default (`STILLFAIL_SLACK_PLUGIN=1` stays opt-in):
+// - `/sf` slash commands, `view_submission` modals, and `block_suggestion` are ACKed and dropped
+//   until wired to host model lookup and `views.open` (never forwarded as fake chats).
+// - Outbound `chat.update` edits stay on native `slack_edit_message` to preserve full `blocks`
+//   and avoid 3,500 B truncation until `P2-3d-2` adds `blocks` support to plugin edit.
+// - Socket Mode 5s ping / 20s silent-disconnect watchdog is not yet implemented in Wasm.
+// - Receive/send share a single driver loop; `builtin_slack_media_hook` does not enforce `_deadline`.
+// - `block_actions` payloads larger than 40 KB omit `slackPayload`.
+// - `check_file_info` attachment hydration via `files.info` is not yet performed.
+// - User display name, channel name, and identity sync (`people_names` / `conversations.info`) are absent.
+// - Multi-file upload falls back to the first `file_id` when `files.completeUploadExternal` omits `ts`.
+// - Typing fallback does not yet match `not_authorized`/`feature_disabled` or clear lingering eyes reactions.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "station_sys"
+
+let BUILTIN_SLACK_PLUGIN_ID : String = "monoid.connect.slack"
+
+let BUILTIN_SLACK_MANIFEST : String =
+"{\"schema\":1,\"id\":\"monoid.connect.slack\",\"version\":\"0.1.0\",\"name\":\"Slack connect\"," +
+"\"summary\":\"Built-in Slack Socket Mode WebSocket and Web API bridge.\",\"abi\":\"monoid-plugin-v1\"," +
+"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_SLACK_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
+"\"contributes\":{\"connect\":{\"kind\":\"slack\",\"identityMode\":\"claimed\",\"label\":\"Slack\"," +
+"\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"edit\",\"delete\",\"typing\",\"attachments_in\",\"attachments_out\",\"cards.options\",\"cards.multiple\",\"cards.text\",\"cards.close\",\"verify\"]}}," +
+"\"capabilities\":{\"http\":{\"outbound\":[\"https://slack.com/*\",\"https://*.slack.com/*\",\"https://files.slack.com/*\",\"https://*.slack-edge.com/*\"],\"allowPrivateIp\":false}," +
+"\"ws\":{\"outbound\":[\"wss://*.slack.com/*\",\"wss://slack.com/*\"],\"allowPrivateIp\":false}," +
+"\"identityClaim\":true," +
+"\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Slack bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"slack.com\",\"files.slack.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}," +
+"{\"key\":\"app_token\",\"label\":\"Slack app-level token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"slack.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}," +
+"\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
+
+let BUILTIN_SLACK_REGISTRY : BuiltinConnectRegistry = BuiltinConnectRegistry::new("slack")
+
+fn slack_resave_id(call : ConnectsCall) -> String {
+  if call.method != "PUT" { return "" }
+  let parts : Array[String] = []
+  for p in call.path.split("/") { if p != "" { parts.push(p) } }
+  if parts.length() == 2 && parts[0] == "connects" {
+    match base_codec::json_parse(call.body) {
+      Ok(b) => match base_codec::json_get(b, "slack") { Some(Obj(_)) => return seg(parts[1]); _ => () }
+      Err(_) => ()
+    }
+  }
+  ""
+}
+
+pub fn builtin_slack_run(connect_id : String) -> Option[BuiltinConnectRun] {
+  BUILTIN_SLACK_REGISTRY.get(connect_id)
+}
+
+/// Queues a forced stop+start for built-in Slack `connect_id` even if its config fingerprint is unchanged.
+pub fn request_builtin_slack_reconnect(connect_id : String) -> Unit {
+  if !host_connects::slack_plugin_enabled() { return }
+  BUILTIN_SLACK_REGISTRY.request_reconnect(connect_id, host_plugins::connects_changed)
+}
+
+pub fn load_builtin_slack_wasm() -> Result[Bytes, String] {
+  host_connects::load_builtin_slack_wasm()
+}
+
+pub fn builtin_slack_manifest() -> Result[proto::Manifest, String] {
+  let raw = if builtin_slack_api_override().is_some() {
+    BUILTIN_SLACK_MANIFEST.replace("\"allowPrivateIp\":false", "\"allowPrivateIp\":true")
+  } else {
+    BUILTIN_SLACK_MANIFEST
+  }
+  match proto::parse_manifest(raw) {
+    Ok(m) => Ok(m)
+    Err(errs) => Err("invalid builtin slack manifest: " + errs.length().to_string())
+  }
+}
+
+fn builtin_slack_bare_uid(raw_author : String) -> String {
+  let pfx = "plugin:" + BUILTIN_SLACK_PLUGIN_ID + ":"
+  if raw_author.starts_with(pfx) { raw_author.slice(pfx.length(), raw_author.length()) } else { raw_author }
+}
+
+fn builtin_slack_files_json(payload : proto::Json) -> String {
+  let atts = proto::jarr(payload, "attachments")
+  if atts.length() == 0 { return "" }
+  let out : Array[base_codec::Json] = []
+  for a in atts {
+    let id = proto::jstr_or(a, "id", "")
+    let name = proto::jstr_or(a, "name", id)
+    let ref_url = proto::jstr_or(a, "ref", "")
+    let size = proto::jint_or(a, "size", 0L)
+    let url_j = if ref_url != "" && !ref_url.starts_with("check_file_info:") {
+      base_codec::json_str(ref_url)
+    } else {
+      base_codec::json_null()
+    }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(name)),
+      ("size", base_codec::json_int64(size)),
+      ("url", url_j),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+/// Maps a `connect_slack.wasm` `ConnectEvent` into a native `ConnectInboundEvent` while preserving
+/// exact Slack routing keys (`kind`, `surface`, `channel`, `thread_ts`, `message_ts`, `author`).
+pub fn builtin_slack_map_event(
+  cfg : host_connects::LiveConnectConfig,
+  ev : host_plugins::ConnectEvent,
+  ack : Option[Channel[host_connects::InboundAck]],
+) -> Option[host_connects::ConnectInboundEvent] {
+  if ev.event_type == "status" { return None }
+  let tid = proto::jstr_or(ev.payload, "teamId", "")
+  let surface = "slack:" + tid
+  let channel = proto::jstr_or(ev.payload, "channel", "")
+  let mid = proto::jstr_or(ev.payload, "messageId", "")
+  let thread_ts = {
+    let t = proto::jstr_or(ev.payload, "threadId", "")
+    if t != "" { t } else { mid }
+  }
+  let author = builtin_slack_bare_uid(ev.author)
+  let slack_kind = proto::jstr_or(ev.payload, "slackKind", "")
+  let text = proto::jstr_or(ev.payload, "text", "")
+  let (kind, out_text, is_mention, from_bot, files_json, choices_arr) = if ev.event_type == "message.edited" {
+    ("slack-edit", text, false, false, "", [])
+  } else if ev.event_type == "card.answered" {
+    let payload_s = proto::jstr_or(ev.payload, "slackPayload", "")
+    let cs : Array[String] = []
+    for c in proto::jarr(ev.payload, "choices") {
+      match c { proto::Json::Str(s) if s != "" => cs.push(s); _ => () }
+    }
+    ("slack-press", if payload_s != "" { payload_s } else { text }, true, false, "", cs)
+  } else if slack_kind == "slack-stop" {
+    ("slack-stop", "", false, false, "", [])
+  } else if slack_kind == "slack-own-notice" {
+    ("slack-own-notice", text, false, true, "", [])
+  } else if slack_kind == "slack-bot-notice" {
+    ("slack-bot-notice", text, false, true, "", [])
+  } else if slack_kind == "slack-view-submission" || slack_kind == "slack-slash" {
+    // Defense in depth: never forward unwired modal/slash events into `inbound`.
+    return None
+  } else {
+    (
+      "slack",
+      text,
+      proto::jbool(ev.payload, "addressed").unwrap_or(false),
+      proto::jbool(ev.payload, "fromBot").unwrap_or(false),
+      builtin_slack_files_json(ev.payload),
+      [],
+    )
+  }
+  Some(host_connects::ConnectInboundEvent::{
+    kind,
+    connect_id: cfg.id,
+    workspace: cfg.workspace,
+    surface,
+    channel: if kind == "slack-press" { "" } else { channel },
+    thread_ts: if kind == "slack-press" { "" } else { thread_ts },
+    message_ts: if kind == "slack-press" { "" } else if kind == "slack-stop" { text } else { mid },
+    author,
+    text: out_text,
+    attachments: None,
+    is_mention,
+    bind_runtime: cfg.bind_runtime,
+    bind_profile: cfg.bind_profile,
+    explicit_runtime: proto::jstr_or(ev.payload, "explicitRuntime", ""),
+    explicit_model: proto::jstr_or(ev.payload, "explicitModel", ""),
+    ack,
+    files_json,
+    quoted: "",
+    from_bot,
+    ext_shared: proto::jbool(ev.payload, "extShared").unwrap_or(false) || {
+      let ut = proto::jstr_or(ev.payload, "userTeam", "").trim()
+      ut != "" && tid != "" && ut != tid
+    },
+    open_thread_id: "",
+    message_position: "",
+    card_choices: choices_arr.to_imm(),
+  })
+}
+
+/// Runs one built-in Slack plugin driver until cancelled or terminally stopped.
+pub fn run_builtin_slack_driver(
+  w : World,
+  data : String,
+  cfg : host_connects::LiveConnectConfig,
+  tools : host_plugins::PluginTools,
+  wasm : Bytes,
+  handle : Option[host_connects::ConnectsHandle],
+  on_change : Option[host_runtime::BoundedChan[Bool]],
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  inbox : host_plugins::ConnectInbox,
+  stop : host_runtime::CancelToken,
+  media_dir : String,
+  clock~ : Option[() -> Int64] = None,
+  connected_flag~ : Option[AtomicInt] = None,
+  auth_flag~ : Option[AtomicInt] = None,
+  wire_override~ : Option[host_plugins::Wire] = None,
+) -> Unit {
+  let m = match builtin_slack_manifest() {
+    Ok(m) => m
+    Err(e) => { io_eprintln(w, "builtin slack: " + e); return }
+  }
+  let wake = host_runtime::subscribe(stop)
+  let net = match builtin_slack_net(wake, plugin_way_out) {
+    Ok(n) => n
+    Err(e) => {
+      if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+      io_eprintln(w, "builtin slack: " + e)
+      return
+    }
+  }
+  let bot_token = cfg.slack_bot_token.trim()
+  let app_token = cfg.slack_app_token.trim()
+  let clk = match clock { Some(c) => c; None => host_plugins::wall_clock }
+  let secret_fn = fn(_pid : String, key : String, host : String) -> Result[host_plugins::Secret, proto::PolicyError] {
+    if key == "bot_token" && (host == "slack.com" || host == "files.slack.com") && bot_token != "" {
+      Ok(host_plugins::Secret::{ value: bot_token, active: fn() { !host_runtime::cancelled(stop) } })
+    } else if key == "app_token" && host == "slack.com" && app_token != "" {
+      Ok(host_plugins::Secret::{ value: app_token, active: fn() { !host_runtime::cancelled(stop) } })
+    } else {
+      Err(proto::policy_err("secret_unavailable", "slack secret unavailable for host " + host))
+    }
+  }
+  let env = host_plugins::CallEnv::{
+    secret: secret_fn,
+    net,
+    stop,
+    now_ms: clk(),
+    clock: clk,
+  }
+  let ca_pem = host_plugins::env_ca().unwrap_or("")
+  let media_hooks = host_plugins::disk_media_hooks(media_dir)
+  let on_event = fn(ev : host_plugins::ConnectEvent) -> Result[Unit, (String, String)] {
+    if host_runtime::cancelled(stop) { return Err(("delivery_failed", "stopping")) }
+    if ev.event_type == "status" {
+      let st = proto::jstr_or(ev.payload, "state", "")
+      let detail = proto::jstr_or(ev.payload, "detail", "")
+      let bot_uid = proto::jstr_or(ev.payload, "botUid", "")
+      if st == "connected" {
+        match connected_flag { Some(f) => f.store(1); None => () }
+      } else if st == "stopped_auth" || st == "stopped_conflict" {
+        match auth_flag { Some(f) => f.store(1); None => () }
+      }
+      match handle {
+        Some(h) => {
+          if st == "connected" {
+            let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::Opened(bot_uid))
+          } else if st == "stopped_auth" || st == "stopped_conflict" {
+            let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::AuthFailed(if detail != "" { detail } else { st }))
+          } else if st == "error" || st == "degraded" {
+            let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::TransientError(if detail != "" { detail } else { st }))
+          }
+        }
+        None => ()
+      }
+      match on_change { Some(oc) => { let _ = oc.try_send(true) }; None => () }
+      return Ok(())
+    }
+    if ev.event_type == "card.answered" {
+      // Native `slack_new_chat.pion` passes `ack: None` for `slack-press`; actor never replies on `ev.ack`.
+      let in_ev = match builtin_slack_map_event(cfg, ev, None) {
+        Some(v) => v
+        None => return Ok(())
+      }
+      return if inbound.send(move in_ev) {
+        Ok(())
+      } else {
+        Err(("delivery_failed", "slack inbound delivery queue closed"))
+      }
+    }
+    let ack : Channel[host_connects::InboundAck] = Channel::new(host_connects::INBOUND_ACK_ROOM)
+    let in_ev = match builtin_slack_map_event(cfg, ev, Some(ack)) {
+      Some(v) => v
+      None => return Ok(())
+    }
+    let sent = inbound.send(move in_ev)
+    let ack_opt = if sent { builtin_connect_wait_ack(ack, stop, host_connects::INBOUND_TAKEN_MS) } else { None }
+    match ack_opt {
+      Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => Ok(())
+      _ => Err(("delivery_failed", "slack inbound delivery not durably accepted"))
+    }
+  }
+  let drive_with = fn(wire : host_plugins::Wire) -> Unit {
+    let driver = host_plugins::ConnectDriver::new(
+      tools,
+      cfg.workspace,
+      BUILTIN_SLACK_PLUGIN_ID,
+      m,
+      host_connects::BUILTIN_SLACK_WASM_SHA256,
+      wasm,
+      wire,
+      env,
+      fn(_m) { () },
+      instance_id=cfg.id,
+      config=proto::obj([]),
+      on_event=Some(on_event),
+      media=Some(media_hooks),
+      ca_pem=ca_pem,
+      media_dir=media_dir,
+      enforce_emit_rate_limit=false,
+      media_hook=Some(builtin_slack_media_hook(w, data, cfg, media_hooks)),
+    )
+    driver.said = fn(s) { io_eprintln(w, "builtin slack " + cfg.id + ": " + s) }
+    let drained : Channel[String] = Channel::new(1)
+    driver.run(inbox, stop, drained)
+  }
+  match wire_override {
+    Some(wire) => drive_with(wire)
+    None => host_plugins::with_link_readers(w, host_plugins::LinkInbox::Connect(inbox), wake, fn(readers : host_plugins::LinkReaders) -> Unit {
+      let wire = builtin_slack_wire(
+        wake,
+        plugin_way_out,
+        fn(k, h) { secret_fn(BUILTIN_SLACK_PLUGIN_ID, k, h) },
+        clk,
+        fn(conn, fh, first) { readers.hand(conn, fh, first) },
+      )
+      drive_with(wire)
+    })
+  }
+  if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+}
+
+fn builtin_slack_fingerprint(data : String, cfg : host_connects::LiveConnectConfig) -> String {
+  crypto::sha256_hex((host_connects::connect_worker_fingerprint(data, cfg) + "\n" + cfg.slack_app_token + "\n" + cfg.slack_bot_token).to_bytes())
+}
+
+fn builtin_slack_local_blocked(data : String, connect_id : String) -> Option[String] {
+  let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+    Ok(s) => (s.station, s.workspace)
+    Err(_) => ("", "")
+  }
+  host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, connect_id)
+}
+
+fn builtin_slack_run_supervisor(w : World, data : String, cid : String, run : BuiltinConnectRun, tools : host_plugins::PluginTools, wasm_imm : ImmBytes, h_opt : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
+  let paused = fn() { is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) || builtin_slack_local_blocked(data, cid).is_some() }
+  run_builtin_connect_supervisor(
+    run, PLUGIN_CONNECTS_STOP, paused, host_plugins::ConnectInbox::new,
+    fn(cur_inbox) {
+      match host_connects::read_connects_config_path_strict(data) {
+        Ok(list) => {
+          for c in list {
+            if c.id == cid && c.kind == "slack" && c.enabled {
+              let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+              if !in_scope { return BuiltinDriverExit::Stopped }
+              match builtin_slack_local_blocked(data, c.id) {
+                Some(why) => {
+                  io_eprintln(w, "builtin slack " + c.id + ": WARN stopping local activation: " + why)
+                  return BuiltinDriverExit::Stopped
+                }
+                None => ()
+              }
+              let auth_flag = AtomicInt::new(0)
+              run_builtin_slack_driver(w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir, connected_flag=Some(run.connected), auth_flag=Some(auth_flag))
+              return if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || host_runtime::cancelled(run.stop) || auth_flag.load() != 0 { BuiltinDriverExit::Stopped } else { BuiltinDriverExit::Retryable }
+            }
+          }
+          BuiltinDriverExit::Stopped
+        }
+        Err(e) => { io_eprintln(w, "builtin slack " + cid + ": config unreadable: " + e); BuiltinDriverExit::Retryable }
+      }
+    },
+    fn(ms) { builtin_connect_sleep_cancellable(run.stop, PLUGIN_CONNECTS_STOP, ms) },
+    data,
+    on_log=fn(msg) { io_eprintln(w, msg) },
+  )
+}
+
+fn settle_builtin_slack_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
+  if !host_connects::slack_plugin_active() { let _ = drain_builtin_slack_connects(); return }
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { io_eprintln(w, "builtin slack: " + e); return } }
+  let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+    Ok(sn) => (sn.station, sn.workspace)
+    Err(_) => ("", "")
+  }
+  let to_spawn = BUILTIN_SLACK_REGISTRY.settle(
+    PLUGIN_CONNECTS_STOP,
+    fn() -> Result[Array[BuiltinConnectTarget], String] {
+      let cfgs = match host_connects::read_connects_config_path_strict(data) { Ok(list) => list; Err(e) => return Err(e) }
+      let out : Array[BuiltinConnectTarget] = []
+      for c in cfgs {
+        if c.kind != "slack" || !c.enabled || c.slack_bot_token.trim() == "" || c.slack_app_token.trim() == "" { continue }
+        match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, c.id) {
+          Some(why) => {
+            io_eprintln(w, "builtin slack " + c.id + ": WARN skipping local activation: " + why)
+            continue
+          }
+          None => ()
+        }
+        let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+        if in_scope {
+          out.push(BuiltinConnectTarget::{
+            connect_id: c.id,
+            config_hash: builtin_slack_fingerprint(data, c),
+            media_dir: plugin_media_dir_for(data, c.workspace, BUILTIN_SLACK_PLUGIN_ID, c.id),
+          })
+        }
+      }
+      Ok(out)
+    },
+    fn(id) { is_plugin_move_paused(id) || host_upkeep::connect_move_pending(data, id) || host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, id).is_some() },
+    data,
+    on_log=fn(msg) { io_eprintln(w, msg) },
+  )
+  for pair in to_spawn {
+    let (run, _tgt) = pair
+    let h_opt = match connects { Some(h) => Some(h.clone()); None => None }
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-plugin", fn(_s : Scope) -> Unit {
+      builtin_slack_run_supervisor(w, data, run.connect_id, run, tools, wasm_imm, h_opt, on_change, inbound)
+      BUILTIN_SLACK_REGISTRY.finish_run(run, PLUGIN_CONNECTS_STOP, host_plugins::connects_changed)
+    }) })
+  }
+}
+
+pub fn collect_builtin_slack_runs_for_move_pause(ids : ImmArray[String], op_id : String, op_gen : Int64) -> Array[BuiltinConnectRun] { BUILTIN_SLACK_REGISTRY.collect_for_move_pause(ids, op_id, op_gen) }
+pub fn drained_builtin_slack_in(runs : Array[BuiltinConnectRun], budget_ms : Int64) -> Bool { BUILTIN_SLACK_REGISTRY.drained_in(runs, budget_ms) }
+pub fn drain_builtin_slack_connects(budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool { BUILTIN_SLACK_REGISTRY.drain_all(budget_ms~) }

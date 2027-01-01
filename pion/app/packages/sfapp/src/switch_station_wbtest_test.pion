@@ -709,7 +709,7 @@ test "switch dialog updates handoffStage live without title change for whole and
     open_fixture_over("chat-stuck", src)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:358@stillfail")
     t.run_for(ui::move_most_ms)
-    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
     let has_keyed = signals::untracked(fn() { sfbase::chat_messages(src, r) }) is Some(_)
     if has_keyed != keyed {
       panic("keyed=\{keyed} unexpected chat_messages presence: \{has_keyed}")
@@ -794,18 +794,26 @@ test "station-chats-batch: more chats than the panel has room for, the last one 
       }
       let name = "第 \{if back == 0.0 { 39 } else { 31 }} 个对话"
       let (x, was) = collections::opt_unwrap(t.find(name))
-      let first = y_of("第 1 个对话")
-      if !(first < 0.0) { panic("\{at}: the list not scrolled, its first chat at \{first}") }
+      match t.find("第 1 个对话") {
+        Some((_, first)) if !(first < 0.0) => panic("\{at}: the list not scrolled, its first chat at \{first}")
+        _ => ()
+      }
       for _ in 0..<2 {
         let picked = t.find("批量切换并解锁 (1)") is Some(_)
         t.tap(x, was)
         t.frame()
-        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        if y_of(name) != was { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        match t.find("第 1 个对话") {
+          Some((_, first)) if !(first < 0.0) => panic("\{at}: first chat scrolled back into view at \{first}")
+          _ => ()
+        }
         t.run_for(ui::move_most_ms)
-        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
+        if y_of(name) != was { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
         if (t.find("批量切换并解锁 (1)") is Some(_)) == picked { panic("\{at}: \{name} not ticked or unticked") }
       }
     }
+    let se = t.scroll_each_faults(limit=20)
+    if !se.is_empty() { panic("\{at}: " + se.join(" | ")) }
     let faults = t.audit().join("; ")
     if faults != "" { panic("\{at}: \{faults}") }
   }

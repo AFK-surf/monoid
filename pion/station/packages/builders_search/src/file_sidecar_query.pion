@@ -1,0 +1,869 @@
+// Query, candidate selection, and ranking engine for `builders_search::file_sidecar`.
+//
+// Design invariants:
+// - Two read snapshots on one `sql_db::Db` reader connection (closed on every exit path):
+//   - Snapshot 1 validates `meta`/`dirs` coverage, builds the bounded shared-subdirectory `scoped`
+//     fast path (`WHERE path >= r+'/' AND path < r+'0' LIMIT min(rem_total, 20000) + 1`), and gathers
+//     full-name hits plus multi-word "first word in name, rest in content" hits into `name_cands`.
+//   - Post-Snapshot-1 ranks `name_cands` by `(depth, -mtime_ns, path)` and runs `listable` /
+//     `verify_content` strictly outside SQLite. Reaching `probes >= 400` skips later `needs_verify`
+//     entries while continuing to emit full-name hits; timeouts switch to draining remaining
+//     full-name hits (no content reads, at most 64 post-timeout `listable` calls) instead of
+//     dropping already-collected name results.
+//   - Snapshot 2 opens only when `!timed_out && out_paths.length() < limit + 1 && probes < 400` to
+//     gather pure body candidates and remaining `has_content = 2` overflow rows, closes `db`
+//     immediately, and then ranks and verifies `body_cands` outside SQLite.
+// - Global chunk scans (`fs_scan_chunks_head_and_tail`) walk `0..max_chunk` upward up to 4,096 rows
+//   and, if capped, walk `max_chunk` downward to `head_done_end` up to 4,096 rows, skipping the
+//   tail pass when the head pass completes cleanly. Within each chunk, `fs_visit_chunk_ids` queries
+//   posting IDs in ascending 128-ID batches (`ORDER BY file_id DESC` within each batch).
+// - Single end-of-query `cut` calculation distinguishes normal `limit` truncation (`left=true,
+//   cut=false`) from incomplete sources (`cut=true` when `timed_out` or `< hit_target`, while still
+//   setting `left=true` whenever `source_incomplete` is true even at exact `hit_target`).
+
+import "sql_db"
+
+let FILE_SIDECAR_SCOPED_PER_DIR_MAX_ROWS : Int = 20000
+let FILE_SIDECAR_SCOPED_TOTAL_MAX_ROWS : Int = 100000
+
+struct FsCand {
+  depth : Int
+  mtime_ns : Int64
+  path : String
+  needs_verify : Bool
+}
+
+struct FsScopedRow {
+  file_id : Int64
+  path : String
+  name_lower : String
+  mtime_ns : Int64
+  is_dir : Bool
+  has_content : Int
+}
+
+fn fs_cand_cmp(a : FsCand, b : FsCand) -> Int {
+  if a.depth != b.depth {
+    return if a.depth < b.depth { -1 } else { 1 }
+  }
+  if a.mtime_ns != b.mtime_ns {
+    return if a.mtime_ns > b.mtime_ns { -1 } else { 1 }
+  }
+  if a.path < b.path { -1 } else if a.path > b.path { 1 } else { 0 }
+}
+
+/// UTF-8 safe strict upper bound for `idx_files_name` prefix scans (ASCII final byte `< 0x7F` only).
+fn prefix_upper_bound(prefix : String) -> Option[String] {
+  let b = prefix.to_bytes()
+  if b.length() == 0 {
+    return None
+  }
+  let last = b[b.length() - 1].to_int() & 0xFF
+  if last < 0x7F {
+    let out = Bytes::new(b.length())
+    for i in 0..<(b.length() - 1) {
+      out[i] = b[i]
+    }
+    out[b.length() - 1] = (last + 1) as Byte
+    return Some(out.to_string())
+  }
+  None
+}
+
+fn lower_words_match_all(haystack_lower : String, lower_words : Array[String]) -> Bool {
+  for w in lower_words {
+    if w != "" && !haystack_lower.contains(w) {
+      return false
+    }
+  }
+  true
+}
+
+fn fs_depth_from_roots(path : String, norm_req : Array[String]) -> Int {
+  let mut best = 1000000
+  for r in norm_req {
+    if !file_sidecar_path_under(path, r) {
+      continue
+    }
+    let rel = if r == "/" {
+      path
+    } else if path.length() == r.length() {
+      ""
+    } else {
+      path.slice(r.length(), path.length())
+    }
+    let rb = rel.to_bytes()
+    let mut d = 0
+    for i in 0..<rb.length() {
+      if (rb[i].to_int() & 0xFF) == 47 {
+        d = d + 1
+      }
+    }
+    if d < best {
+      best = d
+    }
+  }
+  best
+}
+
+fn fs_intersect_chunk(db : sql_db::Db, ck : Int64, per_word : Array[Array[Int]]) -> Result[Option[ChunkPosting], String] {
+  let mut acc : Option[ChunkPosting] = None
+  for wi in 0..<per_word.length() {
+    let gs = per_word[wi]
+    for gi in 0..<gs.length() {
+      let g = gs[gi]
+      let mut blob_opt : Option[Bytes] = None
+      match db.each_row_args(
+        "SELECT data FROM postings WHERE chunk_kind = ?1 AND gram = ?2",
+        [fs_i64(ck), fs_i64(g.to_int64())],
+        fn(cur : sql_db::RowCursor) -> Unit { blob_opt = Some(cur.blob(0)) },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match blob_opt {
+        None => return Ok(None)
+        Some(blob) => {
+          let p = match spec_posting_decode(SEARCH_POSTING_SPEC, g, ck, blob) {
+            Ok(v) => v
+            Err(_) => return Err("corrupt_posting")
+          }
+          acc = match acc {
+            None => Some(p)
+            Some(prev) => match spec_posting_intersect(SEARCH_POSTING_SPEC, prev, p) {
+              Some(next) => Some(next)
+              None => return Ok(None)
+            }
+          }
+        }
+      }
+    }
+  }
+  Ok(acc)
+}
+
+fn fs_path_strictly_under_any(path : String, roots : Array[String]) -> Bool {
+  for r in roots {
+    if path != r && file_sidecar_path_under(path, r) {
+      return true
+    }
+  }
+  false
+}
+
+/// Scan a single chunk's posting IDs in ascending 128-ID batches (`ORDER BY file_id DESC` within
+/// each batch), invoking `on_row`. Returns `(rows_seen, hit_cap)`.
+fn fs_visit_chunk_ids(
+  db : sql_db::Db,
+  ch : Int64,
+  posting : ChunkPosting,
+  remaining : Int,
+  is_cut : () -> Bool,
+  on_row : (String, String, Int64, Bool) -> Unit,
+) -> Result[(Int, Bool), String] {
+  let ids : Array[Int64] = []
+  let _ = spec_posting_append_bids(SEARCH_POSTING_SPEC, ch, posting, ids)
+  let mut off = 0
+  let mut seen = 0
+  while off < ids.length() && seen < remaining && !is_cut() {
+    let take = if remaining - seen < FILE_SIDECAR_SQL_IN_BATCH { remaining - seen } else { FILE_SIDECAR_SQL_IN_BATCH }
+    let end = if off + take < ids.length() { off + take } else { ids.length() }
+    let bargs : Array[sql_db::SqlArg] = []
+    for bi in off..<end {
+      bargs.push(fs_i64(ids[bi]))
+    }
+    match db.each_row_args(
+      "SELECT path, name_lower, mtime_ns, is_dir FROM files WHERE file_id IN (" + build_in_placeholders(1, end - off) + ") ORDER BY file_id DESC",
+      bargs,
+      fn(cur : sql_db::RowCursor) -> Unit {
+        seen = seen + 1
+        on_row(cur.raw_str(0), cur.str(1), cur.raw_i64(2), cur.raw_i64(3) != 0L)
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    off = end
+  }
+  Ok((seen, off < ids.length()))
+}
+
+/// Scan `0..max_chunk` upward up to `FILE_SIDECAR_CHUNK_ROW_CAP` rows; if all chunks complete
+/// cleanly return `Ok(false)` with no tail pass. Otherwise scan `max_chunk` downward to
+/// `head_done_end` up to `FILE_SIDECAR_CHUNK_ROW_CAP` rows. Returns `true` if capped or cut.
+fn fs_scan_chunks_head_and_tail(
+  max_chunk : Int64,
+  is_cut : () -> Bool,
+  visit : (Int64, Int) -> Result[(Int, Bool), String],
+) -> Result[Bool, String] {
+  if max_chunk < 0L {
+    return Ok(false)
+  }
+  let mut head_done_end = 0L
+  let mut head_capped = false
+  let mut head_seen = 0
+  let mut ch = 0L
+  while ch <= max_chunk && !is_cut() {
+    let rem = FILE_SIDECAR_CHUNK_ROW_CAP - head_seen
+    if rem <= 0 {
+      head_capped = true
+      break
+    }
+    let (n, more_in_ch) = visit(ch, rem)?
+    head_seen = head_seen + n
+    if more_in_ch {
+      head_capped = true
+      break
+    }
+    ch = ch + 1L
+    head_done_end = ch
+  }
+  if head_done_end > max_chunk {
+    return Ok(false)
+  }
+  if is_cut() || !head_capped {
+    return Ok(true)
+  }
+  let mut tail_seen = 0
+  let mut tc = max_chunk
+  let mut tail_capped = false
+  let mut tail_done = false
+  while tc >= head_done_end && !is_cut() {
+    let rem = FILE_SIDECAR_CHUNK_ROW_CAP - tail_seen
+    if rem <= 0 {
+      tail_capped = true
+      break
+    }
+    let (n, more_in_ch) = visit(tc, rem)?
+    tail_seen = tail_seen + n
+    if more_in_ch {
+      tail_capped = true
+      break
+    }
+    if tc == head_done_end {
+      tail_done = true
+      break
+    }
+    tc = tc - 1L
+  }
+  if is_cut() {
+    return Ok(true)
+  }
+  Ok(tail_capped || !tail_done)
+}
+
+fn fs_unique_sorted_chunks(chunks : Array[Int64]) -> Array[Int64] {
+  if chunks.length() == 0 {
+    return []
+  }
+  sort_by(chunks, fn(a : Int64, b : Int64) -> Int { if a < b { -1 } else if a > b { 1 } else { 0 } })
+  let out : Array[Int64] = []
+  for c in chunks {
+    if out.length() == 0 || out[out.length() - 1] != c {
+      out.push(c)
+    }
+  }
+  out
+}
+
+fn fs_drain_name_candidates(
+  name_cands : Array[FsCand],
+  lower_words : Array[String],
+  want : Int,
+  name_skip_content_at : Int,
+  start_timed_out : Bool,
+  is_cut : () -> Bool,
+  listable : (String) -> Bool,
+  verify_content : (String, Array[String]) -> Bool,
+) -> (Array[String], Bool, Int, Int, Bool, Bool) {
+  // Returns (out_paths, left, confirmed, probes, content_verify_capped, timed_out).
+  sort_by(name_cands, fs_cand_cmp)
+  let out_paths : Array[String] = []
+  let mut left = false
+  let mut confirmed = 0
+  let mut probes = 0
+  let mut content_verify_capped = false
+  let mut timed_out = start_timed_out
+  let mut post_to_list = 0
+  for c in name_cands {
+    if !timed_out && is_cut() {
+      timed_out = true
+    }
+    if timed_out {
+      if c.needs_verify {
+        continue
+      }
+      if out_paths.length() >= name_skip_content_at || post_to_list >= 64 {
+        left = true
+        break
+      }
+      post_to_list = post_to_list + 1
+      if listable(c.path) {
+        out_paths.push(c.path)
+      }
+      continue
+    }
+    if out_paths.length() >= want {
+      left = true
+      break
+    }
+    if c.needs_verify && probes >= FILE_SIDECAR_CONTENT_PROBE_CAP {
+      content_verify_capped = true
+      continue
+    }
+    if !listable(c.path) {
+      continue
+    }
+    if c.needs_verify {
+      probes = probes + 1
+      let ok = verify_content(c.path, lower_words)
+      if is_cut() {
+        timed_out = true
+        if ok {
+          out_paths.push(c.path)
+          confirmed = confirmed + 1
+        }
+        continue
+      }
+      if !ok {
+        continue
+      }
+      confirmed = confirmed + 1
+    }
+    out_paths.push(c.path)
+  }
+  (out_paths, left, confirmed, probes, content_verify_capped, timed_out)
+}
+
+/// Query the Linux disk-persistent file sidecar index.
+pub fn query_file_sidecar(
+  path : String,
+  words : Array[String],
+  req_roots : Array[String],
+  enabled : Bool,
+  is_cut : () -> Bool,
+  verify_content : (String, Array[String]) -> Bool,
+  limit~ : Int = FILE_SIDECAR_NAME_CAP,
+  listable~ : (String) -> Bool = fn(_p : String) -> Bool { true },
+  watch_overflow~ : Bool = false,
+  watch_capped~ : Bool = false,
+  wait_ms~ : Int = FILE_SIDECAR_QUERY_WAIT_MS,
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+) -> FileSidecarLookup {
+  if !enabled {
+    return FileSidecarLookup::Fallback("disabled")
+  }
+  if words.length() == 0 {
+    return FileSidecarLookup::Fallback("empty_query")
+  }
+  let lower_words : Array[String] = []
+  for w in words {
+    let lw = lower_for_grams(w).to_string()
+    if lw != "" {
+      lower_words.push(lw)
+    }
+  }
+  if lower_words.length() == 0 {
+    return FileSidecarLookup::Fallback("empty_query")
+  }
+  if !file_sidecar_query_grams_eligible(lower_words) {
+    return FileSidecarLookup::Fallback("short_query")
+  }
+  let norm_req = file_sidecar_normalize_roots(req_roots)
+  if norm_req.length() == 0 {
+    return FileSidecarLookup::Fallback("no_roots")
+  }
+  if is_cut() {
+    return FileSidecarLookup::Fallback("cancelled")
+  }
+  let db = match open_file_sidecar_reader(path, wait_ms=wait_ms, open_db=open_db) {
+    Ok(d) => d
+    Err(r) => return FileSidecarLookup::Fallback(r)
+  }
+  let hit_target = if limit > 0 { limit } else { FILE_SIDECAR_NAME_CAP }
+  let name_skip_content_at = if limit > 0 { limit + 1 } else { FILE_SIDECAR_NAME_CAP }
+  let want = if limit > 0 {
+    let w4 = limit * 4
+    let wf = if w4 > 64 { w4 } else { 64 }
+    if wf < FILE_SIDECAR_NAME_CAP { wf } else { FILE_SIDECAR_NAME_CAP }
+  } else {
+    FILE_SIDECAR_NAME_CAP
+  }
+  let name_cands : Array[FsCand] = []
+  let seen_name : Map[String, Bool] = Map::new()
+  let body_cands : Array[FsCand] = []
+  let seen_body : Map[String, Bool] = Map::new()
+  let scoped_files : Array[FsScopedRow] = []
+  let scoped_by_fid : Map[Int64, Int] = Map::new()
+  let global_roots : Array[String] = []
+  let mut max_chunk = -1L
+  let mut meta_capped = false
+  let mut name_scan_capped = false
+  let mut content_cands_capped = false
+  let mut overflow_rows_capped = false
+  let mut timed_out = false
+  let w0 = lower_words[0]
+  let (per_word, _) = sample_word_grams(lower_words)
+  let w0_grams = sample_word_grams([w0]).1
+
+  // Snapshot 1: validate metadata/coverage, load small shared subdirs, collect all name + multi-word name+body candidates.
+  let snap1_res = db.read_snapshot_err(fs_sql_msg, fn() -> Result[Option[String], String] {
+    if is_cut() {
+      return Ok(Some("cancelled"))
+    }
+    let has_meta = match db.has_schema("table", "meta") {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    if !has_meta {
+      return Ok(Some("no_meta"))
+    }
+    let meta = meta_get_all(db)?
+    if meta.get("format_version") != Some(FILE_SIDECAR_FORMAT_VERSION) {
+      return Ok(Some("format_version"))
+    }
+    if meta.get("ready") != Some("1") {
+      return Ok(Some("not_ready"))
+    }
+    for r in norm_req {
+      let mut found = false
+      match db.each_row_args("SELECT 1 FROM dirs WHERE path = ?1 LIMIT 1", [fs_str(r)], fn(_ : sql_db::RowCursor) -> Unit {
+        found = true
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if !found {
+        return Ok(Some("roots_uncovered"))
+      }
+    }
+    if meta.get("capped") == Some("1") {
+      meta_capped = true
+    }
+    let indexed_roots = file_sidecar_normalize_roots(meta.get("roots").unwrap_or("").split("\n"))
+    let mut covers_all = indexed_roots.length() > 0
+    for ir in indexed_roots {
+      if !file_sidecar_path_under_any(ir, norm_req) {
+        covers_all = false
+        break
+      }
+    }
+    for r in norm_req {
+      if r == "/" || covers_all || is_cut() {
+        global_roots.push(r)
+      } else {
+        let rem_total = FILE_SIDECAR_SCOPED_TOTAL_MAX_ROWS - scoped_files.length()
+        let per_lim = if rem_total < FILE_SIDECAR_SCOPED_PER_DIR_MAX_ROWS { rem_total } else { FILE_SIDECAR_SCOPED_PER_DIR_MAX_ROWS }
+        if per_lim <= 0 {
+          global_roots.push(r)
+        } else {
+          let local_rows : Array[FsScopedRow] = []
+          match db.each_row_args(
+            "SELECT file_id, path, name_lower, mtime_ns, is_dir, has_content FROM files WHERE path >= ?1 AND path < ?2 LIMIT ?3",
+            [fs_str(r + "/"), fs_str(r + "0"), fs_i64((per_lim + 1).to_int64())],
+            fn(cur : sql_db::RowCursor) -> Unit {
+              local_rows.push(FsScopedRow::{
+                file_id: cur.raw_i64(0),
+                path: cur.raw_str(1),
+                name_lower: cur.str(2),
+                mtime_ns: cur.raw_i64(3),
+                is_dir: cur.raw_i64(4) != 0L,
+                has_content: cur.raw_i64(5).to_int(),
+              })
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          if local_rows.length() > per_lim {
+            global_roots.push(r)
+          } else {
+            for sr in local_rows {
+              if !scoped_by_fid.contains(sr.file_id) {
+                scoped_by_fid.set(sr.file_id, scoped_files.length())
+                scoped_files.push(sr)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Scoped fast path (Snapshot 1): zero 4,096 cap, never crowded out by files outside requested subdirs.
+    if scoped_files.length() > 0 {
+      for sr in scoped_files {
+        if !seen_name.contains(sr.path) && lower_words_match_all(sr.name_lower, lower_words) {
+          seen_name.set(sr.path, true)
+          name_cands.push(FsCand::{ depth: fs_depth_from_roots(sr.path, norm_req), mtime_ns: sr.mtime_ns, path: sr.path, needs_verify: false })
+        }
+      }
+      if lower_words.length() > 1 && per_word.length() > 0 && !is_cut() {
+        let w0_fids : Map[Int64, Bool] = Map::new()
+        let raw_chunks : Array[Int64] = []
+        for sr in scoped_files {
+          if !sr.is_dir && !seen_name.contains(sr.path) && sr.name_lower.contains(w0) {
+            if sr.has_content == 2 {
+              seen_name.set(sr.path, true)
+              name_cands.push(FsCand::{ depth: fs_depth_from_roots(sr.path, norm_req), mtime_ns: sr.mtime_ns, path: sr.path, needs_verify: true })
+            } else if sr.has_content == 1 {
+              w0_fids.set(sr.file_id, true)
+              raw_chunks.push(sr.file_id >> SEARCH_POSTING_SPEC.chunk_shift)
+            }
+          }
+        }
+        for ch in fs_unique_sorted_chunks(raw_chunks) {
+          if is_cut() {
+            timed_out = true
+            break
+          }
+          match fs_intersect_chunk(db, file_sidecar_chunk_kind(ch, FILE_SIDECAR_KIND_CONTENT), per_word)? {
+            Some(p) => {
+              let ids : Array[Int64] = []
+              let _ = spec_posting_append_bids(SEARCH_POSTING_SPEC, ch, p, ids)
+              for id in ids {
+                if w0_fids.contains(id) {
+                  let sr = scoped_files[scoped_by_fid[id]]
+                  if !seen_name.contains(sr.path) {
+                    seen_name.set(sr.path, true)
+                    name_cands.push(FsCand::{ depth: fs_depth_from_roots(sr.path, norm_req), mtime_ns: sr.mtime_ns, path: sr.path, needs_verify: true })
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+
+    // Global path (only when `covers_all` is true, or a root is `/`, or a scoped subdir exceeded its budget).
+    if global_roots.length() > 0 && !is_cut() {
+      let mut prefix_capped = false
+      if lower_for_grams(w0).length() >= FILE_SIDECAR_MIN_WORD_BYTES {
+        let hi_opt = prefix_upper_bound(w0)
+        let mut first_page = true
+        let mut cur_name = w0
+        let mut cur_fid = -1L
+        let mut scanned = 0
+        while scanned < FILE_SIDECAR_NAME_MAX_ROWS && !is_cut() {
+          let (psql, pargs) = if first_page {
+            match hi_opt {
+              Some(hi) => ("SELECT file_id, path, name_lower, mtime_ns FROM files WHERE name_lower >= ?1 AND name_lower < ?2 ORDER BY name_lower, file_id LIMIT ?3", [fs_str(w0), fs_str(hi), fs_i64(FILE_SIDECAR_NAME_PAGE.to_int64())])
+              None => ("SELECT file_id, path, name_lower, mtime_ns FROM files WHERE name_lower >= ?1 ORDER BY name_lower, file_id LIMIT ?2", [fs_str(w0), fs_i64(FILE_SIDECAR_NAME_PAGE.to_int64())])
+            }
+          } else {
+            match hi_opt {
+              Some(hi) => ("SELECT file_id, path, name_lower, mtime_ns FROM files WHERE (name_lower > ?1 OR (name_lower = ?1 AND file_id > ?2)) AND name_lower < ?3 ORDER BY name_lower, file_id LIMIT ?4", [fs_str(cur_name), fs_i64(cur_fid), fs_str(hi), fs_i64(FILE_SIDECAR_NAME_PAGE.to_int64())])
+              None => ("SELECT file_id, path, name_lower, mtime_ns FROM files WHERE (name_lower > ?1 OR (name_lower = ?1 AND file_id > ?2)) ORDER BY name_lower, file_id LIMIT ?3", [fs_str(cur_name), fs_i64(cur_fid), fs_i64(FILE_SIDECAR_NAME_PAGE.to_int64())])
+            }
+          }
+          let mut page_rows = 0
+          let mut last_nl = ""
+          let mut last_fid = -1L
+          let mut passed_prefix = false
+          match db.each_row_args(psql, pargs, fn(cur : sql_db::RowCursor) -> Unit {
+            page_rows = page_rows + 1
+            let fid = cur.raw_i64(0)
+            let p = cur.raw_str(1)
+            let nl = cur.str(2)
+            let mns = cur.raw_i64(3)
+            last_fid = fid
+            last_nl = nl
+            if !nl.starts_with(w0) {
+              passed_prefix = true
+              return
+            }
+            if !seen_name.contains(p) && lower_words_match_all(nl, lower_words) && fs_path_strictly_under_any(p, global_roots) {
+              seen_name.set(p, true)
+              name_cands.push(FsCand::{ depth: fs_depth_from_roots(p, norm_req), mtime_ns: mns, path: p, needs_verify: false })
+            }
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          scanned = scanned + page_rows
+          if page_rows < FILE_SIDECAR_NAME_PAGE || passed_prefix || last_nl == "" {
+            break
+          }
+          if !first_page && last_nl == cur_name && last_fid == cur_fid {
+            break
+          }
+          first_page = false
+          cur_name = last_nl
+          cur_fid = last_fid
+          if scanned >= FILE_SIDECAR_NAME_MAX_ROWS {
+            prefix_capped = true
+          }
+        }
+      }
+      name_scan_capped = prefix_capped
+
+      let mut max_fid = 0L
+      match db.each_row_args("SELECT COALESCE(MAX(file_id), 0) FROM files", [], fn(cur : sql_db::RowCursor) -> Unit {
+        max_fid = cur.raw_i64(0)
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      max_chunk = if max_fid > 0L { max_fid >> SEARCH_POSTING_SPEC.chunk_shift } else { -1L }
+
+      if per_word.length() > 0 && max_chunk >= 0L && !is_cut() {
+        let name_post_capped = fs_scan_chunks_head_and_tail(max_chunk, is_cut, fn(ch : Int64, rem : Int) -> Result[(Int, Bool), String] {
+          match fs_intersect_chunk(db, file_sidecar_chunk_kind(ch, FILE_SIDECAR_KIND_NAME), per_word)? {
+            Some(p) => fs_visit_chunk_ids(db, ch, p, rem, is_cut, fn(pth : String, nl : String, mns : Int64, _is_dir : Bool) -> Unit {
+              if !seen_name.contains(pth) && lower_words_match_all(nl, lower_words) && fs_path_strictly_under_any(pth, global_roots) {
+                seen_name.set(pth, true)
+                name_cands.push(FsCand::{ depth: fs_depth_from_roots(pth, norm_req), mtime_ns: mns, path: pth, needs_verify: false })
+              }
+            })
+            None => Ok((0, false))
+          }
+        })?
+        name_scan_capped = name_post_capped
+      }
+
+      if lower_words.length() > 1 && per_word.length() > 0 && max_chunk >= 0L && !is_cut() {
+        let nb_capped = fs_scan_chunks_head_and_tail(max_chunk, is_cut, fn(ch : Int64, rem : Int) -> Result[(Int, Bool), String] {
+          let c_post = match fs_intersect_chunk(db, file_sidecar_chunk_kind(ch, FILE_SIDECAR_KIND_CONTENT), per_word)? {
+            Some(p) => p
+            None => return Ok((0, false))
+          }
+          let eff_post = if w0_grams.length() > 0 {
+            let n_post = match fs_intersect_chunk(db, file_sidecar_chunk_kind(ch, FILE_SIDECAR_KIND_NAME), [w0_grams])? {
+              Some(np) => np
+              None => return Ok((0, false))
+            }
+            match spec_posting_intersect(SEARCH_POSTING_SPEC, c_post, n_post) {
+              Some(ip) => ip
+              None => return Ok((0, false))
+            }
+          } else {
+            c_post
+          }
+          fs_visit_chunk_ids(db, ch, eff_post, rem, is_cut, fn(pth : String, nl : String, mns : Int64, is_dir : Bool) -> Unit {
+            if !is_dir && !seen_name.contains(pth) && nl.contains(w0) && fs_path_strictly_under_any(pth, global_roots) {
+              seen_name.set(pth, true)
+              name_cands.push(FsCand::{ depth: fs_depth_from_roots(pth, norm_req), mtime_ns: mns, path: pth, needs_verify: true })
+            }
+          })
+        })?
+        if nb_capped {
+          content_cands_capped = true
+        }
+      }
+
+      if lower_words.length() > 1 && !is_cut() {
+        let mut ov_rows = 0
+        match db.each_row_args(
+          "SELECT path, name_lower, mtime_ns, is_dir FROM files WHERE has_content = 2 ORDER BY file_id DESC LIMIT ?1",
+          [fs_i64(FILE_SIDECAR_OVERFLOW_LIMIT.to_int64())],
+          fn(cur : sql_db::RowCursor) -> Unit {
+            ov_rows = ov_rows + 1
+            let pth = cur.raw_str(0)
+            let nl = cur.str(1)
+            let mns = cur.raw_i64(2)
+            let is_dir = cur.raw_i64(3) != 0L
+            if !is_dir && !seen_name.contains(pth) && nl.contains(w0) && fs_path_strictly_under_any(pth, global_roots) {
+              seen_name.set(pth, true)
+              name_cands.push(FsCand::{ depth: fs_depth_from_roots(pth, norm_req), mtime_ns: mns, path: pth, needs_verify: true })
+            }
+          },
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        if ov_rows >= FILE_SIDECAR_OVERFLOW_LIMIT {
+          overflow_rows_capped = true
+        }
+      }
+    }
+
+    if is_cut() {
+      timed_out = true
+    }
+    Ok(None)
+  })
+
+  match snap1_res {
+    Err(e) => {
+      db.close()
+      return FileSidecarLookup::Fallback(if file_sidecar_is_nomem(e) { "sqlite_nomem" } else if e == "corrupt_posting" { "corrupt_posting" } else { "query_error" })
+    }
+    Ok(Some(reason)) => {
+      db.close()
+      return FileSidecarLookup::Fallback(reason)
+    }
+    Ok(None) => ()
+  }
+
+  let (out_paths, left0, confirmed0, probes0, cvc0, snap1_timed_out) = fs_drain_name_candidates(
+    name_cands, lower_words, want, name_skip_content_at, timed_out, is_cut, listable, verify_content,
+  )
+  let mut left = left0
+  let mut confirmed = confirmed0
+  let mut probes = probes0
+  let mut content_verify_capped = cvc0
+  timed_out = snap1_timed_out
+
+  // Snapshot 2: pure body candidates and remaining overflow files, only when name hits < limit + 1 and probe budget remains.
+  let mut need_snap2 = !timed_out && out_paths.length() < name_skip_content_at
+  if need_snap2 && probes >= FILE_SIDECAR_CONTENT_PROBE_CAP {
+    content_verify_capped = true
+    need_snap2 = false
+  }
+  if !need_snap2 {
+    db.close()
+  } else {
+    let snap2_res = db.read_snapshot_err(fs_sql_msg, fn() -> Result[Option[String], String] {
+      if is_cut() {
+        return Ok(Some("cancelled"))
+      }
+      if scoped_files.length() > 0 {
+        let body_chunks : Array[Int64] = []
+        for sr in scoped_files {
+          if sr.is_dir || seen_name.contains(sr.path) {
+            continue
+          }
+          if sr.has_content == 2 {
+            if !seen_body.contains(sr.path) {
+              seen_body.set(sr.path, true)
+              body_cands.push(FsCand::{ depth: fs_depth_from_roots(sr.path, norm_req), mtime_ns: sr.mtime_ns, path: sr.path, needs_verify: true })
+            }
+          } else if sr.has_content == 1 {
+            body_chunks.push(sr.file_id >> SEARCH_POSTING_SPEC.chunk_shift)
+          }
+        }
+        if per_word.length() > 0 {
+          for ch in fs_unique_sorted_chunks(body_chunks) {
+            if is_cut() {
+              timed_out = true
+              break
+            }
+            match fs_intersect_chunk(db, file_sidecar_chunk_kind(ch, FILE_SIDECAR_KIND_CONTENT), per_word)? {
+              Some(p) => {
+                let ids : Array[Int64] = []
+                let _ = spec_posting_append_bids(SEARCH_POSTING_SPEC, ch, p, ids)
+                for id in ids {
+                  match scoped_by_fid.get(id) {
+                    Some(idx) => {
+                      let sr = scoped_files[idx]
+                      if !sr.is_dir && !seen_name.contains(sr.path) && !seen_body.contains(sr.path) {
+                        seen_body.set(sr.path, true)
+                        body_cands.push(FsCand::{ depth: fs_depth_from_roots(sr.path, norm_req), mtime_ns: sr.mtime_ns, path: sr.path, needs_verify: true })
+                      }
+                    }
+                    None => ()
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      if global_roots.length() > 0 && !is_cut() {
+        if per_word.length() > 0 && max_chunk >= 0L {
+          let body_capped = fs_scan_chunks_head_and_tail(max_chunk, is_cut, fn(ch : Int64, rem : Int) -> Result[(Int, Bool), String] {
+            match fs_intersect_chunk(db, file_sidecar_chunk_kind(ch, FILE_SIDECAR_KIND_CONTENT), per_word)? {
+              Some(p) => fs_visit_chunk_ids(db, ch, p, rem, is_cut, fn(pth : String, _nl : String, mns : Int64, is_dir : Bool) -> Unit {
+                if !is_dir && !seen_name.contains(pth) && !seen_body.contains(pth) && fs_path_strictly_under_any(pth, global_roots) {
+                  seen_body.set(pth, true)
+                  body_cands.push(FsCand::{ depth: fs_depth_from_roots(pth, norm_req), mtime_ns: mns, path: pth, needs_verify: true })
+                }
+              })
+              None => Ok((0, false))
+            }
+          })?
+          if body_capped {
+            content_cands_capped = true
+          }
+        }
+        if !is_cut() {
+          let mut ov_rows = 0
+          match db.each_row_args(
+            "SELECT path, mtime_ns, is_dir FROM files WHERE has_content = 2 ORDER BY file_id DESC LIMIT ?1",
+            [fs_i64(FILE_SIDECAR_OVERFLOW_LIMIT.to_int64())],
+            fn(cur : sql_db::RowCursor) -> Unit {
+              ov_rows = ov_rows + 1
+              let pth = cur.raw_str(0)
+              let mns = cur.raw_i64(1)
+              let is_dir = cur.raw_i64(2) != 0L
+              if !is_dir && !seen_name.contains(pth) && !seen_body.contains(pth) && fs_path_strictly_under_any(pth, global_roots) {
+                seen_body.set(pth, true)
+                body_cands.push(FsCand::{ depth: fs_depth_from_roots(pth, norm_req), mtime_ns: mns, path: pth, needs_verify: true })
+              }
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+          if ov_rows >= FILE_SIDECAR_OVERFLOW_LIMIT {
+            overflow_rows_capped = true
+          }
+        }
+      }
+      if is_cut() {
+        timed_out = true
+      }
+      Ok(None)
+    })
+    db.close()
+
+    match snap2_res {
+      Err(e) => return FileSidecarLookup::Fallback(if file_sidecar_is_nomem(e) { "sqlite_nomem" } else if e == "corrupt_posting" { "corrupt_posting" } else { "query_error" })
+      Ok(Some("cancelled")) => {
+        if out_paths.length() == 0 {
+          return FileSidecarLookup::Fallback("cancelled")
+        }
+        timed_out = true
+      }
+      Ok(Some(reason)) => return FileSidecarLookup::Fallback(reason)
+      Ok(None) => ()
+    }
+
+    if !timed_out {
+      sort_by(body_cands, fs_cand_cmp)
+      if body_cands.length() > FILE_SIDECAR_CONTENT_PROBE_CAP {
+        content_cands_capped = true
+      }
+      let body_lim = if body_cands.length() < FILE_SIDECAR_CONTENT_PROBE_CAP { body_cands.length() } else { FILE_SIDECAR_CONTENT_PROBE_CAP }
+      for bi in 0..<body_lim {
+        if is_cut() {
+          timed_out = true
+          break
+        }
+        if out_paths.length() >= want {
+          left = true
+          break
+        }
+        if confirmed >= FILE_SIDECAR_CONTENT_CAP || probes >= FILE_SIDECAR_CONTENT_PROBE_CAP {
+          content_verify_capped = true
+          break
+        }
+        let c = body_cands[bi]
+        if !listable(c.path) {
+          continue
+        }
+        probes = probes + 1
+        if verify_content(c.path, lower_words) {
+          out_paths.push(c.path)
+          confirmed = confirmed + 1
+        }
+        if is_cut() {
+          timed_out = true
+          break
+        }
+      }
+    }
+  }
+
+  if out_paths.length() > hit_target {
+    left = true
+  }
+  let source_incomplete = meta_capped || watch_overflow || name_scan_capped || content_cands_capped || overflow_rows_capped || content_verify_capped
+  let cut = timed_out || (source_incomplete && out_paths.length() < hit_target)
+  if cut || source_incomplete || watch_capped {
+    left = true
+  }
+  FileSidecarLookup::Hits(out_paths, left, cut)
+}

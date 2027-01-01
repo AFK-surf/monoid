@@ -171,7 +171,10 @@ pub fn reauth_short(reauth_at : Double, c : PresentClock) -> String {
 /// `refillsOf`: the live part of a window already named and marked in a kept profile row.
 pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match cj_num(w, "resetsAt") {
-    Some(at) => {
+    Some(at) =>
+    if quota_window_non_recurring(w) {
+      cj_with(w, "refills", base_codec::Json::Null)
+    } else {
       let out = cj_with(w, "refills", base_codec::json_str(refills_in(at, c.now, c.lang)))
       if cj_num(w, "left") == Some(0.0) { cj_with(out, "refillShort", base_codec::json_str(refill_short(at, c.now))) }
       else { out }
@@ -240,10 +243,12 @@ fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_co
     let mut short_val = base_codec::Json::Null
     match cj_num(w, "resetsAt") {
       Some(at) => {
-        refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
-        if left == 0L {
-          set_short = true
-          short_val = base_codec::json_str(refill_short(at, c.now))
+        if !quota_window_non_recurring(w) {
+          refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
+          if left == 0L {
+            set_short = true
+            short_val = base_codec::json_str(refill_short(at, c.now))
+          }
         }
       }
       None => ()
@@ -908,6 +913,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   let mut has_state = false
   let mut has_machines = false
   let mut has_last = false
+  let mut has_pool_expiries = false
   let mut reauth_at : Double = 0.0
   let mut out : Option[Array[(String, base_codec::Json)]] = None
   let mut stamps : Option[Array[(String, base_codec::Json)]] = None
@@ -925,6 +931,8 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       has_machines = true
     } else if kl == 4 && from[i].0 == "last" {
       has_last = true
+    } else if kl == 12 && from[i].0 == "poolExpiries" {
+      has_pool_expiries = true
     }
     if drop_scoped && kl == 6 && from[i].0 == "scoped" {
       continue
@@ -963,7 +971,19 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if windows_is_arr && (pt_any_used(from[i].1) || pt_any_used(cj_at(obj, "scoped"))) {
-        let all = cj_arr_of(from[i].1)
+        let all = if (mode & PT_FIT) != 0 {
+          cj_arr_of(from[i].1)
+        } else {
+          if !has_pool_expiries {
+            for k in (i + 1)..<n {
+              if from[k].0.length() == 12 && from[k].0 == "poolExpiries" {
+                has_pool_expiries = true
+                break
+              }
+            }
+          }
+          if has_pool_expiries { quota_apply_pool_expiries(obj, cj_arr_of(from[i].1), c.now) } else { cj_arr_of(from[i].1) }
+        }
         let list : Array[base_codec::Json] = []
         for j in 0..<all.length() {
           list.push(all[j])
@@ -1084,8 +1104,19 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     match base_codec::json_obj_get(fields, "credits") {
       Some(base_codec::Json::Obj(cf)) => {
-        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(base_codec::Json::Obj(cf), c.lang) }), 2 + st_extra)
-        owned = true
+        if (mode & PT_FIT) != 0 || !has_pool_expiries {
+          fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(base_codec::Json::Obj(cf), c.lang) }), 2 + st_extra)
+          owned = true
+        } else {
+          let raw_c = base_codec::Json::Obj(cf)
+          let eff_c = quota_apply_pool_credits(obj, raw_c, c.now)
+          if !physical_equal(eff_c, raw_c) {
+            fields = pt_with(fields, owned, "credits", eff_c, 2 + st_extra)
+            owned = true
+          }
+          fields = pt_with(fields, owned, "creditsText", base_codec::json_str(views::credits_text(eff_c, c.lang)), 2 + st_extra)
+          owned = true
+        }
       }
       _ => ()
     }

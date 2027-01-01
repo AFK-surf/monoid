@@ -113,7 +113,8 @@ pub enum Request {
   CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String, Bool)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, String, Bool, Bool, String)
-  HandoffActivateDone(String, Bool)
+  HandoffActivateDone(String, String, Bool, Option[HandoffActivateReply])
+  SlackWriteDone(String)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
@@ -239,6 +240,8 @@ pub enum Request {
   TranscriptLengthRead(String, Int64, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // An ambient group message's triage verdict (ambient_triage.pion): deliver if intervene, else stay record_only.
+  AmbientTriageDecided(AmbientTriageDecided)
   // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
   HeldEnded(String, String, Bool, ImmArray[(String, Bool)])
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.

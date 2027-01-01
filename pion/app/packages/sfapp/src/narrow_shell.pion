@@ -31,7 +31,8 @@ import "view"
 /// window's tree's nodes; the tape (laid out Medium with a sidebar to show, or beside the system's bars: sfdesk's
 /// tape_holds), its panels the window's tree's nodes (tape_shell.mbt); the wide frame off the tape (laid out Large, or
 /// with no sidebar to show), its page and its block the tree's nodes (tape_shell.mbt's paned_shell); the landing's nodes
-/// (no workspace yet, every account answered: entry_tree.mbt); the splash's nodes while the workspaces are read or fail
+/// (no workspace yet, every account answered: entry_tree.mbt); the AI colleague's onboarding over the whole window while
+/// its page is on top (entry_tree.pion's onboarding_tree); the splash's nodes while the workspaces are read or fail
 /// to be (app.mbt's reading_tree); a window of its own, its page in the tree's frame (app.mbt's lone_tree); or nothing
 /// while the window's width is not known yet (the tree made before its first frame).
 
@@ -41,6 +42,7 @@ enum ShellIs {
   Taped
   Paned
   Landing
+  TeamOnboarding
   Reading
   Lone
   Unsized
@@ -60,6 +62,10 @@ fn shell_is(src : sfbase::Source, width : Double) -> ShellIs {
   // (no workspace yet, every account answered with none: the landing's nodes, entry_tree.mbt)
   if landing_now(src) {
     return ShellIs::Landing
+  }
+  // (the AI colleague's onboarding, opened by its link, from 连接 or taken up again: no page of a pane's or the stack's)
+  if sfbase::app.nav.top() == sfbase::onboarding_page && sfbase::workspace_in_view(src).0 is Some(_) {
+    return ShellIs::TeamOnboarding
   }
   let wide = !(sf::layout(width) is sf::Layout::Small) || sf::native_able()
   match sfbase::workspace_in_view(src).0 {

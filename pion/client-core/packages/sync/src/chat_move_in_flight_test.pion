@@ -432,7 +432,7 @@ fn mif_moving_refusal(move_first : Bool, settled : String = "") -> Unit {
     panic("wrong message: " + mif_outbox(core))
   }
   if settled == "sent" {
-    if m.state != "sent" || m.seq != Some(4) { panic("lost acknowledgement") }
+    if m.state != "sent" || m.seq != Some(4L) { panic("lost acknowledgement") }
     return
   }
   if m.state != "failed" || m.final_failed || m.unreached || m.seq.is_some() || m.error != Some(i18n::tr(ob.lang, key)) {
@@ -567,6 +567,7 @@ test "move_chat_work preserves pinFolder, held, and changesArchive and releases 
     lane_key: overlay_lane_key("ws/s1", "chat.pin", "/sessions/chat/pin", "chat"),
     resolved_session: Some("chat"),
     resolved_thread: Some(7),
+    resolved_thread_i64: Some(7L),
     is_restore: false,
     restore_guard: false,
     raw_json: "{\"id\":101,\"station\":\"ws/s1\",\"chat\":\"chat\",\"kind\":\"chat.pin\",\"method\":\"POST\",\"path\":\"/sessions/chat/pin\",\"pinned\":true,\"pinFolder\":\"f-work\",\"changesArchive\":false}",
@@ -598,6 +599,7 @@ test "move_chat_work preserves pinFolder, held, and changesArchive and releases 
     lane_key: overlay_lane_key("ws/s1", "chat.archive", "/threads/7/archive", "t:7"),
     resolved_session: Some("chat"),
     resolved_thread: Some(7),
+    resolved_thread_i64: Some(7L),
     is_restore: false,
     restore_guard: false,
     raw_json: "{\"id\":102,\"station\":\"ws/s1\",\"chat\":\"thread:7\",\"kind\":\"chat.archive\",\"method\":\"POST\",\"path\":\"/threads/7/archive\",\"archived\":true,\"held\":true,\"changesArchive\":true}",

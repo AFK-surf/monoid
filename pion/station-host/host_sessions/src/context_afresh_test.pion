@@ -1,0 +1,740 @@
+// Context-overflow automatic afresh recovery (failover.pion `handle_context_afresh_ended`) and
+// one-click clear+continue body parsing (session_context.pion `clear_body_flags`).
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn ca_setup(name : String) -> (String, sql_db::Db, TurnOwner, SessionEngine) {
+  let dir = station_sys::tmpdir() + "/context-afresh-" + name + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"cp1\",\"name\":\"CP 1\",\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cp1\",\"models\":[\"gemini-4-neon\"]},{\"id\":\"cc1\",\"name\":\"CC 1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc1\",\"models\":[\"opus\"]},{\"id\":\"mr1\",\"name\":\"MR 1\",\"runtime\":\"mar\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/mr1\",\"models\":[\"sonnet\"]},{\"id\":\"gr1\",\"name\":\"GR 1\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/gr1\",\"models\":[\"grok-4\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let engine = r2_test_engine(dir, owner.events)
+  (dir, store.db, owner, engine)
+}
+
+fn ca_rs_id(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "runtime_session_id")
+    _ => ""
+  }
+}
+
+fn ca_compactions(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT compactions FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "compactions")
+    _ => ""
+  }
+}
+
+fn ca_read_back_row(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT 1 AS ok FROM session_read_back WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn ca_seed_with_history(db : sql_db::Db, key : String, rt : String, prof : String, model : String, rs_id : String, now : Int64) -> Unit {
+  fo_seed_session(db, key, rt, prof, 0, "NULL", model)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id=?1 WHERE key=?2", [base_codec::json_str(rs_id), base_codec::json_str(key)]).is_ok(), "set runtime_session_id")
+  r2_seed_turn(db, key, "t-prev-" + key, prof, "message", now - 10_000L)
+  debug_assert(db.run("UPDATE turns SET ended_at=?1,outcome='completed' WHERE id=?2", [base_codec::json_num((now - 5_000L).to_double()), base_codec::json_str("t-prev-" + key)]).is_ok(), "finish prior turn")
+}
+
+fn ca_afresh_notices(db : sql_db::Db, key : String) -> Int {
+  match db.first("SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = ?1 AND e.notice LIKE '%station.notice.afreshContinuing%'", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+test "context afresh: non-compacting runtime and request-body-too-large rotate once, guard loops, and preserve claude token compact" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = ca_setup("guard")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1. Copilot with prior turns failing on 400 request body too large rotates to a fresh context and relaunches.
+  ca_seed_with_history(db, "s-cp", "copilot", "cp1", "gemini-4-neon", "rs-old-1", now)
+  r2_seed_turn(db, "s-cp", "t-cp-1", "cp1", "message", now)
+  let run1 = Running::{ ..r2_make_run("cp1", "t-cp-1", ["cp1"]), prompt: "continue rendering" }
+  owner.active.set("s-cp", run1)
+  let launched : Array[(String, String)] = []
+  let on_start = Some(fn(row : Map[String, base_codec::Json], turn : String, prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    launched.push((text_column(row, "runtime_session_id"), turn + ":" + prompt))
+    Ok(())
+  })
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-cp", "t-cp-1", Some("400 request body too large"), dir, now, mono, on_start~),
+    "copilot 400 request body too large auto-rotates",
+  )
+  debug_assert(launched.length() == 1 && launched[0].0 == "" && launched[0].1 == "t-cp-1:continue rendering", "relaunched with cleared runtime_session_id and opening prompt")
+  debug_assert(owner.read_back.get("s-cp") == Some(true), "read_back armed for new conversation")
+  debug_assert(ca_afresh_notices(db, "s-cp") == 1, "afreshContinuing notice posted")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-cp") == 1, "ContextAfresh guard armed")
+
+  // 2. A second consecutive context failure in the same turn chain must NOT loop, even if a new runtime_session_id opened.
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-new-2' WHERE key='s-cp'").is_ok(), "seed rs-new-2")
+  r2_seed_turn(db, "s-cp", "t-cp-2", "cp1", "message", now + 1000L)
+  owner.active.set("s-cp", r2_make_run("cp1", "t-cp-2", ["cp1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-cp", "t-cp-2", Some("400 request body too large"), dir, now + 1000L, mono + 1000L, on_start~),
+    "second consecutive context failure stops auto-rotating",
+  )
+  debug_assert(launched.length() == 1, "no second launch")
+
+  // 3. A succeeding turn resets ContextAfresh so a later turn can recover again.
+  r2_seed_turn(db, "s-cp", "t-cp-3", "cp1", "message", now + 2000L)
+  owner.active.set("s-cp", r2_make_run("cp1", "t-cp-3", ["cp1"]))
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-cp", "t-cp-3", None, dir, now + 2000L, mono + 2000L)
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-cp") == 0, "success resets ContextAfresh")
+
+  // 4. Claude hitting request body too large auto-rotates (compacting would also fail with 413/400).
+  ca_seed_with_history(db, "s-cc-body", "claude", "cc1", "opus", "rs-cc-1", now)
+  r2_seed_turn(db, "s-cc-body", "t-cc-1", "cc1", "message", now)
+  owner.active.set("s-cc-body", r2_make_run("cc1", "t-cc-1", ["cc1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-cc-body", "t-cc-1", Some("HTTP 413 Payload Too Large"), dir, now, mono, on_start~),
+    "claude 413 Payload Too Large auto-rotates",
+  )
+  debug_assert(launched.length() == 2, "claude body-too-large relaunched")
+
+  // 5. Claude hitting normal token-limit error is left for the person (can compact in place).
+  ca_seed_with_history(db, "s-cc-tok", "claude", "cc1", "opus", "rs-cc-2", now)
+  r2_seed_turn(db, "s-cc-tok", "t-cc-2", "cc1", "message", now)
+  owner.active.set("s-cc-tok", r2_make_run("cc1", "t-cc-2", ["cc1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-cc-tok", "t-cc-2", Some("prompt is too long for the context window"), dir, now, mono, on_start~),
+    "claude normal token overflow stays for compact",
+  )
+  debug_assert(launched.length() == 2, "no auto-rotate for claude token overflow")
+
+  // 6. First-turn oversized prompt (no prior turns) does NOT auto-rotate.
+  fo_seed_session(db, "s-first", "copilot", "cp1", 0, "NULL", "gemini-4-neon")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-first' WHERE key='s-first'").is_ok(), "seed rs-first")
+  r2_seed_turn(db, "s-first", "t-first", "cp1", "message", now)
+  owner.active.set("s-first", r2_make_run("cp1", "t-first", ["cp1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-first", "t-first", Some("400 request body too large"), dir, now, mono, on_start~),
+    "first turn oversized message does not auto-rotate",
+  )
+
+  // 7. clear_body_flags parses readBack and continue cleanly.
+  debug_assert(clear_body_flags("") == (false, false), "empty body")
+  debug_assert(clear_body_flags("{\"readBack\":true}") == (true, false), "readBack only")
+  debug_assert(clear_body_flags("{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":2}") == (true, true), "readBack + continue")
+  let _ = station_drivers::GO_ON_AFTER_CONTEXT_AFRESH
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "context afresh: rollback on launch error, compactable runtimes, prior completed turns, transient errors, handover, and dedup" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = ca_setup("rollback")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1. P1-2: launch error in handle_context_afresh_ended rolls back runtime_session_id, read_back, compactions,
+  // ContextAfresh count, and posts zero afreshContinuing notices.
+  ca_seed_with_history(db, "s-rb", "grok", "gr1", "grok-4", "rs-keep", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[1000]' WHERE key='s-rb'").is_ok(), "seed compactions")
+  r2_seed_turn(db, "s-rb", "t-rb-1", "gr1", "message", now)
+  owner.active.set("s-rb", Running::{ ..r2_make_run("gr1", "t-rb-1", ["gr1"]), prompt: "finish" })
+  let fail_start = Some(fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    Err("simulated launch error")
+  })
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-rb", "t-rb-1", Some("400 request body too large"), dir, now, mono, on_start=fail_start),
+    "launch error returns false",
+  )
+  debug_assert(ca_rs_id(db, "s-rb") == "rs-keep", "runtime_session_id rolled back")
+  debug_assert(ca_compactions(db, "s-rb") == "[1000]", "compactions untouched on rollback")
+  debug_assert(!ca_read_back_row(db, "s-rb") && !owner.read_back.contains("s-rb"), "read_back rolled back")
+  debug_assert(ca_afresh_notices(db, "s-rb") == 0, "no afreshContinuing notice on rollback")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-rb") == 0, "ContextAfresh guard not armed on rollback")
+
+  // 2. P1-4: mar and copilot are compactable on normal token-limit errors, while grok auto-rotates;
+  // mar still auto-rotates on request body too large.
+  let ok_launched : Array[String] = []
+  let ok_start = Some(fn(_row : Map[String, base_codec::Json], turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    ok_launched.push(turn)
+    Ok(())
+  })
+  ca_seed_with_history(db, "s-mar-tok", "mar", "mr1", "sonnet", "rs-mar-1", now)
+  r2_seed_turn(db, "s-mar-tok", "t-mar-tok", "mr1", "message", now)
+  owner.active.set("s-mar-tok", r2_make_run("mr1", "t-mar-tok", ["mr1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-mar-tok", "t-mar-tok", Some("prompt is too long for the context window"), dir, now, mono, on_start=ok_start),
+    "mar token overflow stays for compact",
+  )
+  ca_seed_with_history(db, "s-cp-tok", "copilot", "cp1", "gemini-4-neon", "rs-cp-tok", now)
+  r2_seed_turn(db, "s-cp-tok", "t-cp-tok", "cp1", "message", now)
+  owner.active.set("s-cp-tok", r2_make_run("cp1", "t-cp-tok", ["cp1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-cp-tok", "t-cp-tok", Some("prompt is too long for the context window"), dir, now, mono, on_start=ok_start),
+    "copilot token overflow stays for compact",
+  )
+  ca_seed_with_history(db, "s-mar-body", "mar", "mr1", "sonnet", "rs-mar-2", now)
+  r2_seed_turn(db, "s-mar-body", "t-mar-body", "mr1", "message", now)
+  owner.active.set("s-mar-body", r2_make_run("mr1", "t-mar-body", ["mr1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-mar-body", "t-mar-body", Some("HTTP 413 Payload Too Large"), dir, now, mono, on_start=ok_start),
+    "mar 413 auto-rotates",
+  )
+  ca_seed_with_history(db, "s-gr-tok", "grok", "gr1", "grok-4", "rs-gr-1", now)
+  r2_seed_turn(db, "s-gr-tok", "t-gr-tok", "gr1", "message", now)
+  owner.active.set("s-gr-tok", r2_make_run("gr1", "t-gr-tok", ["gr1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-gr-tok", "t-gr-tok", Some("prompt is too long for the context window"), dir, now, mono, on_start=ok_start),
+    "grok non-compacting token overflow auto-rotates",
+  )
+  debug_assert(ok_launched.length() == 2, "only mar 413 and grok token overflow relaunched")
+
+  // 3. P2-6a: failed-only prior turns do not satisfy session_has_prior_work_turns.
+  fo_seed_session(db, "s-failed-prior", "grok", "gr1", 0, "NULL", "grok-4")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-fp' WHERE key='s-failed-prior'").is_ok(), "seed rs-fp")
+  r2_seed_turn(db, "s-failed-prior", "t-fp-0", "gr1", "message", now - 10_000L)
+  debug_assert(db.exec("UPDATE turns SET ended_at=" + (now - 5_000L).to_string() + ",outcome='failed' WHERE id='t-fp-0'").is_ok(), "failed prior turn")
+  r2_seed_turn(db, "s-failed-prior", "t-fp-1", "gr1", "message", now)
+  owner.active.set("s-failed-prior", r2_make_run("gr1", "t-fp-1", ["gr1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, owner, "s-failed-prior", "t-fp-1", Some("400 request body too large"), dir, now, mono, on_start=ok_start),
+    "failed-only prior turns do not auto-rotate",
+  )
+
+  // 4. P2-6b: transient non-context error and forget_net do NOT reset ContextAfresh; handover preserves it.
+  ca_seed_with_history(db, "s-trans", "grok", "gr1", "grok-4", "rs-tr-1", now)
+  r2_seed_turn(db, "s-trans", "t-tr-1", "gr1", "message", now)
+  owner.active.set("s-trans", r2_make_run("gr1", "t-tr-1", ["gr1"]))
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-trans", "t-tr-1", Some("400 request body too large"), dir, now, mono, on_start=ok_start),
+    "first 400 body-too-large rotates",
+  )
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-trans") == 1, "ContextAfresh=1 after first rotate")
+  // Simulate a transient network error and forget_net; ContextAfresh must survive both.
+  r2_seed_turn(db, "s-trans", "t-tr-net", "gr1", "message", now + 1_000L)
+  owner.active.set("s-trans", r2_make_run("gr1", "t-tr-net", ["gr1"]))
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-trans", "t-tr-net", Some("503 Service Unavailable"), dir, now + 1_000L, mono + 1_000L, on_start=ok_start)
+  owner.retries.forget_net("s-trans")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-trans") == 1, "transient failure and forget_net preserve ContextAfresh=1")
+  // Handover round-trip preserves ContextAfresh=1 on the successor TurnOwner.
+  let snap = retry_handover_snapshot(owner)
+  debug_assert(snap.context_afresh.get("s-trans") == Some(1), "handover_snapshot includes context_afresh=1")
+  let snaps = left_running(db, dir, now + 2_000L, [], Map::new(), now_mono=mono + 2_000L, waiting=Some(owner.waiting), context_afresh=snap.context_afresh)
+  let cf = handed_counts(snaps, "contextAfresh")
+  debug_assert(cf.get("s-trans") == Some(1), "left_running emits contextAfresh=1")
+  let ho_owner = wt_test_owner(dir)
+  let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, context_afresh: cf }
+  restore_silent_retry_state(ho_owner, handed)
+  debug_assert(ho_owner.retries.count_of(RetryCountKind::ContextAfresh, "s-trans") == 1, "restore_silent_retry_state restores ContextAfresh=1")
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-tr-2' WHERE key='s-trans'").is_ok(), "seed rs-tr-2")
+  r2_seed_turn(db, "s-trans", "t-tr-2", "gr1", "message", now + 3_000L)
+  ho_owner.active.set("s-trans", r2_make_run("gr1", "t-tr-2", ["gr1"]))
+  debug_assert(
+    !actor_handle_ended_with(None, None, engine, db, ho_owner, "s-trans", "t-tr-2", Some("400 request body too large"), dir, now + 3_000L, mono + 3_000L, on_start=ok_start),
+    "restored ContextAfresh=1 stops second auto-rotate after handover",
+  )
+
+  // 5. P1-1: afresh_continue_session refuses stale notice / non-retryable / empty context with zero side effects.
+  ca_seed_with_history(db, "s-btn", "grok", "gr1", "grok-4", "rs-btn-1", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[2000]' WHERE key='s-btn'").is_ok(), "seed btn compactions")
+  r2_seed_turn(db, "s-btn", "t-btn-fail", "gr1", "message", now)
+  debug_assert(db.exec("UPDATE turns SET ended_at=" + (now + 500L).to_string() + ",outcome='failed',detail='context: 400 request body too large',about_thread=1,about_n=2 WHERE id='t-btn-fail'").is_ok(), "seed failed turn")
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(
+      afresh_continue_session(w, s, engine, db, owner, "s-btn", "{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":999}", "en").is_err(),
+      "stale notice seq refused",
+    )
+    debug_assert(ca_rs_id(db, "s-btn") == "rs-btn-1", "stale notice refusal preserves runtime_session_id")
+    debug_assert(ca_compactions(db, "s-btn") == "[2000]", "stale notice refusal preserves compactions")
+    debug_assert(!ca_read_back_row(db, "s-btn") && !owner.read_back.contains("s-btn"), "stale notice refusal preserves read_back")
+    debug_assert(ca_afresh_notices(db, "s-btn") == 0, "stale notice refusal posts no notice")
+    // Non-retryable completed turn (with declared='all_done') is also refused without clearing context.
+    debug_assert(db.exec("UPDATE turns SET outcome='completed',declared='all_done',detail='' WHERE id='t-btn-fail'").is_ok(), "mark completed")
+    debug_assert(
+      afresh_continue_session(w, s, engine, db, owner, "s-btn", "{\"readBack\":true,\"continue\":true,\"thread\":1,\"seq\":2}", "en").is_err(),
+      "completed turn refused",
+    )
+    debug_assert(ca_rs_id(db, "s-btn") == "rs-btn-1" && ca_afresh_notices(db, "s-btn") == 0, "completed refusal has zero side effects")
+  })
+
+  // 6. P2-2: rebind_failure_notice rebinds with real station entries and turns rows when no afresh/clear
+  // notice intervenes, and refuses to rebind across every afresh/clear notice key.
+  let f_json = base_codec::json_stringify(base_codec::json_obj([("key", base_codec::json_str("station.notice.context")), ("failed", base_codec::json_bool(true))]))
+  let f_notice = station_store::EntryNotice::{ profile: None, runtime: None, change: None, notice: Some(f_json) }
+  // 6a. Positive control: no intervening afresh/clear notice -> Ok(true) and turns.about_n rebounds to 2.
+  ca_seed_with_history(db, "s-dedup-pos", "grok", "gr1", "grok-4", "rs-dd-pos", now)
+  let tid_pos = match db.first("SELECT id FROM threads WHERE home='s-dedup-pos'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(tid_pos > 0, "positive home thread exists")
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) VALUES(?1,1,'1','message','person','u@x','hi',NULL,?2),(?1,2,'2','notice','station','station','ctx',?3,?4)",
+      [
+        base_codec::json_num(tid_pos.to_double()),
+        base_codec::json_num((now - 3_000L).to_double()),
+        base_codec::json_str(f_json),
+        base_codec::json_num((now - 2_000L).to_double()),
+      ],
+    ).is_ok(),
+    "seed positive dedup entries",
+  )
+  r2_seed_turn(db, "s-dedup-pos", "t-dd-p1", "gr1", "message", now - 2_500L)
+  debug_assert(db.exec("UPDATE turns SET thread=" + tid_pos.to_string() + ",ended_at=" + (now - 2_000L).to_string() + ",outcome='failed',detail='context: 400 request body too large',about_thread=" + tid_pos.to_string() + ",about_n=2 WHERE id='t-dd-p1'").is_ok(), "seed t-dd-p1")
+  r2_seed_turn(db, "s-dedup-pos", "t-dd-p2", "gr1", "message", now)
+  debug_assert(db.exec("UPDATE turns SET thread=" + tid_pos.to_string() + ",about_thread=" + tid_pos.to_string() + ",about_n=1 WHERE id='t-dd-p2'").is_ok(), "seed t-dd-p2")
+  let pos_row = match db.first("SELECT kind,thread FROM turns WHERE id='t-dd-p2'", []) { Ok(Some(r)) => r; _ => panic("pos_row") }
+  let pos_rebound = match rebind_failure_notice(db, "s-dedup-pos", "t-dd-p2", pos_row, "ctx", f_notice) { Ok(b) => b; Err(e) => panic(e.message) }
+  debug_assert(pos_rebound, "rebind_failure_notice positive control rebinds without intervening afresh/clear notice")
+  // 6b. Negative controls: every afresh/clear notice key blocks rebinding.
+  let boundary_keys = [
+    "station.notice.afresh",
+    "station.notice.afreshCold",
+    "station.notice.afreshCompactions",
+    "station.notice.afreshContinuing",
+    "station.notice.afreshRefused",
+    "station.notice.afreshWaiting",
+    "station.notice.cleared",
+  ]
+  for i = 0; i < boundary_keys.length(); i = i + 1 {
+    let bkey = boundary_keys[i]
+    let sk = "s-dedup-neg-" + i.to_string()
+    ca_seed_with_history(db, sk, "grok", "gr1", "grok-4", "rs-dd-" + i.to_string(), now)
+    let tid_neg = match db.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(sk)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int(); _ => 0 }
+      _ => 0
+    }
+    debug_assert(tid_neg > 0, "negative home thread exists")
+    let a_json = base_codec::json_stringify(base_codec::json_obj([("key", base_codec::json_str(bkey)), ("failed", base_codec::json_bool(false))]))
+    debug_assert(
+      db.run(
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) VALUES(?1,1,'1','message','person','u@x','hi',NULL,?2),(?1,2,'2','notice','station','station','ctx',?3,?4),(?1,3,'3','notice','station','station','afresh',?5,?6)",
+        [
+          base_codec::json_num(tid_neg.to_double()),
+          base_codec::json_num((now - 3_000L).to_double()),
+          base_codec::json_str(f_json),
+          base_codec::json_num((now - 2_000L).to_double()),
+          base_codec::json_str(a_json),
+          base_codec::json_num((now - 1_000L).to_double()),
+        ],
+      ).is_ok(),
+      "seed entries with intervening " + bkey,
+    )
+    let t1 = "t-dd-n1-" + i.to_string()
+    let t2 = "t-dd-n2-" + i.to_string()
+    r2_seed_turn(db, sk, t1, "gr1", "message", now - 2_500L)
+    debug_assert(db.exec("UPDATE turns SET thread=" + tid_neg.to_string() + ",ended_at=" + (now - 2_000L).to_string() + ",outcome='failed',detail='context: 400 request body too large',about_thread=" + tid_neg.to_string() + ",about_n=2 WHERE id='" + t1 + "'").is_ok(), "seed t1")
+    r2_seed_turn(db, sk, t2, "gr1", "message", now)
+    debug_assert(db.exec("UPDATE turns SET thread=" + tid_neg.to_string() + ",about_thread=" + tid_neg.to_string() + ",about_n=1 WHERE id='" + t2 + "'").is_ok(), "seed t2")
+    let neg_row = match db.first("SELECT kind,thread FROM turns WHERE id=?1", [base_codec::json_str(t2)]) { Ok(Some(r)) => r; _ => panic("neg_row") }
+    let neg_rebound = match rebind_failure_notice(db, sk, t2, neg_row, "ctx", f_notice) { Ok(b) => b; Err(e) => panic(e.message) }
+    debug_assert(!neg_rebound, "rebind_failure_notice must not rebind across intervening " + bkey)
+  }
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "context afresh: deferred borrow/hold commit and rollback, full state restoration, TerminalNotice error, db error propagation, codex 413, and benign 413" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = ca_setup("round2")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1. P1-2: stage + rollback restores handed_unread, written_ids, nudging, held_said, runtime_session_id, and read_back.
+  ca_seed_with_history(db, "s-full-rb", "grok", "gr1", "grok-4", "rs-full-keep", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[3000]' WHERE key='s-full-rb'").is_ok(), "seed compactions")
+  debug_assert(db.exec(HANDED_UNREAD_DDL).is_ok(), "create handed_unread")
+  debug_assert(db.exec(WRITTEN_IDS_DDL).is_ok(), "create written_ids")
+  debug_assert(
+    db.exec("INSERT INTO handed_unread(session,marks) VALUES('s-full-rb','{\"1\":5}')").is_ok(),
+    "seed handed_unread",
+  )
+  debug_assert(
+    db.exec("INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES('s-full-rb','t-prev-s-full-rb','u-1','rs-full-keep',1000,1,1,2)").is_ok(),
+    "seed written_ids",
+  )
+  let seeded_nudge = Nudging::{ ..Nudging::new(), count: 2, answer: "nudge-ans" }
+  owner.nudging.set("s-full-rb", seeded_nudge)
+  owner.failover.held_said.set("s-full-rb", "hold-text")
+  let staged_full = match stage_afresh_context(db, owner, "s-full-rb", "rs-full-keep", "empty") {
+    Ok(st) => st
+    Err(_) => panic("stage_afresh_context failed")
+  }
+  debug_assert(ca_rs_id(db, "s-full-rb") == "", "staged clears runtime_session_id")
+  // Simulate mutations performed by a failed launch attempt before rolling back.
+  let _ = owner.nudging.remove("s-full-rb")
+  let _ = owner.failover.held_said.remove("s-full-rb")
+  debug_assert(db.exec("DELETE FROM handed_unread WHERE session='s-full-rb'").is_ok(), "mutate handed_unread")
+  debug_assert(db.exec("DELETE FROM written_ids WHERE session='s-full-rb'").is_ok(), "mutate written_ids")
+  debug_assert(rollback_afresh_context(db, owner, "s-full-rb", staged_full).is_ok(), "rollback succeeds")
+  debug_assert(ca_rs_id(db, "s-full-rb") == "rs-full-keep", "rollback restores runtime_session_id")
+  debug_assert(ca_compactions(db, "s-full-rb") == "[3000]", "rollback preserves compactions")
+  debug_assert(match owner.nudging.get("s-full-rb") { Some(n) => n.count == 2 && n.answer == "nudge-ans"; None => false }, "rollback restores nudging")
+  debug_assert(owner.failover.held_said.get("s-full-rb") == Some("hold-text"), "rollback restores held_said")
+  debug_assert(match db.first("SELECT marks FROM handed_unread WHERE session='s-full-rb'", []) { Ok(Some(r)) => text_column(r, "marks") == "{\"1\":5}"; _ => false }, "rollback restores handed_unread")
+  debug_assert(match db.first("SELECT uuid,sid,at,kind,thread,n FROM written_ids WHERE session='s-full-rb'", []) {
+    Ok(Some(r)) => text_column(r, "uuid") == "u-1" && text_column(r, "sid") == "rs-full-keep" && int_column(r, "at") == 1000L && int_column(r, "kind") == 1L && int_column(r, "thread") == 1L && int_column(r, "n") == 2L
+    _ => false
+  }, "rollback restores written_ids row intact")
+
+  // 2. P1-1: deferred staged afresh waits when launch is held (e.g. borrowed failover / login_starts) and
+  // rolls back completely if the deferred wait is refused or cancelled, or commits when the runner starts.
+  ca_seed_with_history(db, "s-def-rb", "grok", "gr1", "grok-4", "rs-def-keep", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[4000]' WHERE key='s-def-rb'").is_ok(), "seed def compactions")
+  r2_seed_turn(db, "s-def-rb", "t-def-rb", "gr1", "message", now)
+  owner.active.set("s-def-rb", Running::{ ..r2_make_run("gr1", "t-def-rb", ["gr1"]), prompt: "keep going" })
+  let hold_start = Some(fn(row : Map[String, base_codec::Json], turn : String, prompt : String, tried : Array[String]) -> Result[Unit, String] {
+    owner.failover.pending_borrowed_failover.set("s-def-rb", PendingFailover::{
+      row,
+      turn,
+      prompt,
+      tried,
+      pending: None,
+      thread_id: 1L,
+      trigger_ts: "1",
+      unsupported_from: None,
+      on_start: None,
+    })
+    Ok(())
+  })
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-def-rb", "t-def-rb", Some("400 request body too large"), dir, now, mono, on_start=hold_start),
+    "auto-afresh succeeds into deferred hold",
+  )
+  debug_assert(owner.failover.staged_afresh.contains("s-def-rb"), "staged_afresh remains pending while held")
+  debug_assert(ca_compactions(db, "s-def-rb") == "[4000]", "compactions NOT cleared while held")
+  debug_assert(ca_afresh_notices(db, "s-def-rb") == 0, "no afreshContinuing notice while held")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-def-rb") == 0, "ContextAfresh NOT armed while held")
+  // Now simulate borrow refusal / expiry via settle_waiting_turn -> rolls back staged afresh cleanly.
+  let _ = owner.failover.pending_borrowed_failover.remove("s-def-rb")
+  settle_waiting_turn(db, owner, "s-def-rb", "t-def-rb", "failed", "borrow refused", now + 1_000L)
+  debug_assert(!owner.failover.staged_afresh.contains("s-def-rb"), "staged_afresh cleared after refusal rollback")
+  debug_assert(ca_rs_id(db, "s-def-rb") == "rs-def-keep", "runtime_session_id restored after deferred borrow refusal")
+  debug_assert(ca_compactions(db, "s-def-rb") == "[4000]", "compactions preserved after deferred borrow refusal")
+  debug_assert(!ca_read_back_row(db, "s-def-rb") && !owner.read_back.contains("s-def-rb"), "read_back restored after deferred borrow refusal")
+  debug_assert(ca_afresh_notices(db, "s-def-rb") == 0, "no afreshContinuing notice posted on deferred borrow refusal")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-def-rb") == 0, "ContextAfresh remains 0 after refusal")
+
+  // 2b. Deferred staged afresh commits once the deferred launch succeeds without holds.
+  ca_seed_with_history(db, "s-def-ok", "grok", "gr1", "grok-4", "rs-def-ok", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[5000]' WHERE key='s-def-ok'").is_ok(), "seed def-ok compactions")
+  r2_seed_turn(db, "s-def-ok", "t-def-ok", "gr1", "message", now)
+  owner.active.set("s-def-ok", Running::{ ..r2_make_run("gr1", "t-def-ok", ["gr1"]), prompt: "run" })
+  let hold_ok = Some(fn(row : Map[String, base_codec::Json], turn : String, prompt : String, tried : Array[String]) -> Result[Unit, String] {
+    owner.failover.pending_borrowed_failover.set("s-def-ok", PendingFailover::{
+      row,
+      turn,
+      prompt,
+      tried,
+      pending: None,
+      thread_id: 1L,
+      trigger_ts: "1",
+      unsupported_from: None,
+      on_start: None,
+    })
+    Ok(())
+  })
+  debug_assert(
+    actor_handle_ended_with(None, None, engine, db, owner, "s-def-ok", "t-def-ok", Some("400 request body too large"), dir, now, mono, on_start=hold_ok),
+    "auto-afresh held for commit test",
+  )
+  let _ = owner.failover.pending_borrowed_failover.remove("s-def-ok")
+  let committed = match commit_staged_afresh_if_any(db, owner, "s-def-ok", now + 500L, w_opt=None) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(committed && !owner.failover.staged_afresh.contains("s-def-ok"), "deferred commit clears staged_afresh")
+  debug_assert(ca_compactions(db, "s-def-ok") == "", "deferred commit clears compactions")
+  debug_assert(ca_afresh_notices(db, "s-def-ok") == 1, "deferred commit posts afreshContinuing notice")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-def-ok") == 1, "deferred commit arms ContextAfresh=1")
+
+  // 3. P1-2: afresh_continue_session returns Err((409, ...)) and rolls back when retry_failed_checked returns TerminalNotice.
+  // Trigger TerminalNotice cleanly via a missing profile on the session so retry_failed_checked cannot start a runner.
+  ca_seed_with_history(db, "s-term", "grok", "missing-prof", "grok-4", "rs-term-keep", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[6000]' WHERE key='s-term'").is_ok(), "seed term compactions")
+  r2_seed_turn(db, "s-term", "t-term-fail", "missing-prof", "message", now)
+  let tid_term = match db.first("SELECT id FROM threads WHERE home='s-term'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(db.exec("UPDATE turns SET thread=" + tid_term.to_string() + ",ended_at=" + (now + 500L).to_string() + ",outcome='failed',detail='context: 400 request body too large',about_thread=" + tid_term.to_string() + ",about_n=2 WHERE id='t-term-fail'").is_ok(), "seed failed turn with missing profile")
+  scope(w, fn(s : Scope) -> Unit {
+    let res = afresh_continue_session(w, s, engine, db, owner, "s-term", "{\"readBack\":true,\"continue\":true,\"thread\":" + tid_term.to_string() + ",\"seq\":2}", "en")
+    debug_assert(match res { Err((409, _)) => true; _ => false }, "afresh_continue_session returns 409 on TerminalNotice")
+    debug_assert(ca_rs_id(db, "s-term") == "rs-term-keep", "TerminalNotice rollback restores runtime_session_id")
+    debug_assert(ca_compactions(db, "s-term") == "[6000]", "TerminalNotice rollback preserves compactions")
+    debug_assert(!ca_read_back_row(db, "s-term") && !owner.read_back.contains("s-term"), "TerminalNotice rollback restores read_back")
+    debug_assert(ca_afresh_notices(db, "s-term") == 0, "TerminalNotice rollback posts zero notices")
+  })
+
+  // 4. P1-3: commit_afresh_context and rollback_afresh_context propagate db.tx errors and preserve in-memory state.
+  let closed_dir = station_sys::tmpdir() + "/context-afresh-closed-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(closed_dir), "mkdir closed_dir")
+  let closed_store = match station_store::Store::open(closed_dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let closed_db = closed_store.db
+  closed_db.close()
+  let bad_stage = StagedAfresh::{
+    left: "rs-err",
+    had_read_back_db: false,
+    had_read_back_mem: false,
+    prev_warm_stamp: None,
+    prev_nudging: Some(Nudging::new()),
+    prev_held_said: Some("held-err"),
+    prev_handed_unread: "",
+    prev_written_ids: [],
+    notice: "station.notice.afreshContinuing",
+    said: "afresh",
+    is_auto: true,
+    auto_turn: "t-err",
+    auto_error_msg: "400 request body too large",
+    auto_has_prompt: true,
+  }
+  owner.read_back.set("s-err", true)
+  let commit_err = commit_afresh_context(closed_db, owner, "s-err", bad_stage, "station.notice.afreshContinuing", "afresh", now)
+  debug_assert(commit_err.is_err(), "commit_afresh_context propagates db.tx error")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-err") == 0, "failed commit does not arm ContextAfresh")
+  let rb_err = rollback_afresh_context(closed_db, owner, "s-err", bad_stage)
+  debug_assert(rb_err.is_err(), "rollback_afresh_context propagates db.tx error")
+  debug_assert(owner.read_back.get("s-err") == Some(true), "failed rollback does not mutate in-memory read_back")
+  debug_assert(owner.nudging.get("s-err") is None && owner.failover.held_said.get("s-err") is None, "failed rollback does not mutate in-memory nudging/held_said")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(closed_dir)
+
+  // 5. P1-4: Codex structured HTTP 413 propagates through codex_failure into body-too-large detection.
+  let codex_413_json = match base_codec::json_parse("{\"message\":\"The request failed\",\"codexErrorInfo\":{\"httpConnectionFailed\":{\"httpStatusCode\":413}}}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let (codex_msg, codex_kind) = codex_failure(codex_413_json, "failed")
+  debug_assert(match codex_kind { TurnFailKind::Context => true; _ => false }, "codex HTTP 413 classifies as Context")
+  debug_assert(station_drivers::is_request_body_too_large(codex_msg), "codex HTTP 413 failure string triggers is_request_body_too_large: " + codex_msg)
+  // Non-413 Codex context window exceeded does NOT falsely trigger is_request_body_too_large.
+  let codex_ctx_json = match base_codec::json_parse("{\"message\":\"context window exceeded\",\"codexErrorInfo\":\"contextWindowExceeded\"}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let (codex_ctx_msg, codex_ctx_kind) = codex_failure(codex_ctx_json, "failed")
+  debug_assert((match codex_ctx_kind { TurnFailKind::Context => true; _ => false }) && !station_drivers::is_request_body_too_large(codex_ctx_msg), "codex contextWindowExceeded stays normal context overflow")
+
+  // 6. P1-6: actor-level negative test — benign 413 strings do not trigger auto-afresh on compactable runtimes.
+  let neg_launched : Array[String] = []
+  let neg_start = Some(fn(_row : Map[String, base_codec::Json], turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    neg_launched.push(turn)
+    Ok(())
+  })
+  for idx_msg in [(0, "code 413"), (1, "error 413"), (2, "413 payload bytes"), (3, "status 413.5")] {
+    let sk = "s-neg413-" + idx_msg.0.to_string()
+    let tk = "t-neg413-" + idx_msg.0.to_string()
+    ca_seed_with_history(db, sk, "claude", "cc1", "opus", "rs-neg-" + idx_msg.0.to_string(), now)
+    r2_seed_turn(db, sk, tk, "cc1", "message", now)
+    owner.active.set(sk, r2_make_run("cc1", tk, ["cc1"]))
+    debug_assert(
+      !actor_handle_ended_with(None, None, engine, db, owner, sk, tk, Some(idx_msg.1), dir, now, mono, on_start=neg_start),
+      "benign 413 '" + idx_msg.1 + "' must not auto-rotate",
+    )
+  }
+  debug_assert(neg_launched.length() == 0, "zero auto-rotates for benign 413 strings")
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "context afresh round 3: canonical launch commit across Waiting/deferred failover, full rollback cleanup, and cached compact_acp" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/context-afresh-r3-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir r3")
+  let home_cc = dir + "/homes/cc-ok"
+  debug_assert(station_sys::mkdir_p(home_cc), "mkdir home_cc")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-r3\",\"workspace\":\"W1\"}".to_bytes(), 384), "write r3 cloud.json")
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"gr1\",\"name\":\"GR 1\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/gr1\",\"enabled\":true,\"models\":[\"grok-4\"]},{\"id\":\"gr2\",\"name\":\"GR 2\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/gr2\",\"enabled\":true,\"models\":[\"grok-4\"]},{\"id\":\"cc-ok\",\"name\":\"Claude OK\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cc + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write r3 config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let launches : Channel[ActorRunnerRequest] = Channel::new(16)
+  let launched : Channel[String] = Channel::new(16)
+  let now : Int64 = 1_800_000_100_000L
+  let base_owner = wt_test_owner(dir)
+  let sp = StatusProcesses::new()
+  let status_gen = register_read_status_procs(dir, sp)
+  let owner = TurnOwner::{
+    ..base_owner,
+    port: 39999,
+    events: ev,
+    status_procs: Some(sp),
+    hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 1000L)), runner_launches: Some(launches), suppress_host_daemons: false }),
+  }
+  let engine = r2_test_engine(dir, owner.events)
+
+  // 1a. P1: real resume_deferred_failover -> primary auth fails -> OpenFailoverOutcome::Launched on fallback profile commits staged_afresh.
+  ca_seed_with_history(db, "s-r3-fb", "grok", "gr1", "grok-4", "rs-r3-fb", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[7000]' WHERE key='s-r3-fb'").is_ok(), "seed fb compactions")
+  r2_seed_turn(db, "s-r3-fb", "t-r3-fb", "gr1", "message", now)
+  let staged_fb = match stage_afresh_context(db, owner, "s-r3-fb", "rs-r3-fb", "", is_auto=true, auto_turn="t-r3-fb", auto_error_msg="400 request body too large", auto_has_prompt=true) {
+    Ok(st) => st
+    Err((_, e)) => panic(e)
+  }
+  owner.failover.staged_afresh.set("s-r3-fb", staged_fb)
+  let fb_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-fb'", []) { Ok(Some(r)) => r; _ => panic("fb row") }
+  let fb_tried : Array[String] = []
+  let fb_launch = PendingFailover::{
+    row: fb_row,
+    turn: "t-r3-fb",
+    prompt: "continue",
+    tried: ["gr1"],
+    pending: None,
+    thread_id: 1L,
+    trigger_ts: "1",
+    unsupported_from: None,
+    on_start: Some(fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+      let prof = text_column(row, "profile")
+      fb_tried.push(prof)
+      if prof == "gr1" { Err("401 unauthorized") } else { Ok(()) }
+    }),
+  }
+  resume_deferred_failover(Some(w), None, engine, db, owner, "s-r3-fb", fb_launch, now + 100L)
+  debug_assert(fb_tried.length() == 2 && fb_tried[0] == "gr1" && fb_tried[1] == "gr2", "fallback launched on gr2 after gr1 auth failure")
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-fb"), "staged_afresh committed via fallback launch")
+  debug_assert(ca_compactions(db, "s-r3-fb") == "", "compactions cleared on fallback launch commit")
+  debug_assert(ca_afresh_notices(db, "s-r3-fb") == 1, "afreshContinuing notice posted once on fallback commit")
+  debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-r3-fb") == 1, "ContextAfresh armed on fallback commit")
+
+  // 1b. P1: real resume_deferred_failover -> unrecoverable failure rolls back staged_afresh cleanly.
+  ca_seed_with_history(db, "s-r3-fb-err", "grok", "gr1", "grok-4", "rs-r3-fb-err", now)
+  debug_assert(db.exec("UPDATE sessions SET compactions='[7500]' WHERE key='s-r3-fb-err'").is_ok(), "seed fb-err compactions")
+  r2_seed_turn(db, "s-r3-fb-err", "t-r3-fb-err", "gr1", "message", now)
+  let staged_fb_err = match stage_afresh_context(db, owner, "s-r3-fb-err", "rs-r3-fb-err", "", is_auto=true, auto_turn="t-r3-fb-err", auto_error_msg="400 request body too large", auto_has_prompt=true) {
+    Ok(st) => st
+    Err((_, e)) => panic(e)
+  }
+  owner.failover.staged_afresh.set("s-r3-fb-err", staged_fb_err)
+  let fb_err_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-fb-err'", []) { Ok(Some(r)) => r; _ => panic("fb-err row") }
+  let fb_err_launch = PendingFailover::{
+    row: fb_err_row,
+    turn: "t-r3-fb-err",
+    prompt: "continue",
+    tried: ["gr1"],
+    pending: None,
+    thread_id: 1L,
+    trigger_ts: "1",
+    unsupported_from: None,
+    on_start: Some(fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+      Err("provider 503 overloaded")
+    }),
+  }
+  resume_deferred_failover(Some(w), None, engine, db, owner, "s-r3-fb-err", fb_err_launch, now + 100L)
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-fb-err"), "staged_afresh rolled back on unrecoverable deferred open error")
+  debug_assert(ca_rs_id(db, "s-r3-fb-err") == "rs-r3-fb-err", "runtime_session_id restored on deferred open error")
+  debug_assert(ca_compactions(db, "s-r3-fb-err") == "[7500]", "compactions preserved on deferred open error")
+  debug_assert(ca_afresh_notices(db, "s-r3-fb-err") == 0, "no afreshContinuing notice posted on deferred open error")
+
+  // 2a. P1: real ParkedRetry -> replay_parked -> canonical runner_launches commit.
+  rpf_insert_session(db, dir, "s-r3-park", 99L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-park', compactions='[8000]' WHERE key='s-r3-park'").is_ok(), "seed park session")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-park','s-r3-park','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',99,'cc-ok',99,2)").is_ok(), "seed failed turn for park")
+  let staged_park = match stage_afresh_context(db, owner, "s-r3-park", "rs-r3-park", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-park", staged_park)
+  debug_assert(park_for_login(owner, "cc-ok", "s-r3-park", "", ParkedRetry("s-r3-park", "{\"readBack\":true,\"continue\":true,\"thread\":99,\"seq\":2}")), "park ParkedRetry")
+  debug_assert(has_pending_afresh_launch(owner, "s-r3-park"), "has_pending_afresh_launch sees ParkedRetry")
+  debug_assert(ca_compactions(db, "s-r3-park") == "[8000]" && ca_afresh_notices(db, "s-r3-park") == 0, "parked afresh uncommitted before replay")
+
+  // 2b. P1: real ParkedRetry abandon -> replay_parked rolls back staged_afresh cleanly.
+  rpf_insert_session(db, dir, "s-r3-park-ab", 100L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-park-ab', compactions='[8100]' WHERE key='s-r3-park-ab'").is_ok(), "seed park-ab session")
+  let staged_park_ab = match stage_afresh_context(db, owner, "s-r3-park-ab", "rs-r3-park-ab", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-park-ab", staged_park_ab)
+  debug_assert(db.exec("UPDATE sessions SET archived_at=" + now.to_string() + " WHERE key='s-r3-park-ab'").is_ok(), "archive park-ab")
+  debug_assert(park_for_login(owner, "cc-ok", "s-r3-park-ab", "", ParkedRetry("s-r3-park-ab", "{\"readBack\":true,\"continue\":true,\"thread\":100,\"seq\":2}")), "park abandoned ParkedRetry")
+
+  // 2c. P1: real Waiting (cap_queue ResumeWake) -> deliver_pending -> wake_auto -> canonical runner_launches commit.
+  rpf_insert_session(db, dir, "s-r3-wait", 101L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-wait', compactions='[8500]' WHERE key='s-r3-wait'").is_ok(), "seed wait session")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-wait','s-r3-wait','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',101,'cc-ok',101,2)").is_ok(), "seed failed turn for wait")
+  let wait_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-wait'", []) { Ok(Some(r)) => r; _ => panic("wait row") }
+  let staged_wait = match stage_afresh_context(db, owner, "s-r3-wait", "rs-r3-wait", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-wait", staged_wait)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    // First replay ParkedRetry items (s-r3-park launches & commits; s-r3-park-ab fails & rolls back).
+    replay_parked(w, s, engine, db, owner, "cc-ok")
+    debug_assert(!owner.failover.staged_afresh.contains("s-r3-park"), "ParkedRetry replay commits staged_afresh")
+    debug_assert(ca_rs_id(db, "s-r3-park") == "" && ca_compactions(db, "s-r3-park") == "" && ca_afresh_notices(db, "s-r3-park") == 1, "ParkedRetry commit cleared compactions and posted notice")
+    debug_assert(!owner.failover.staged_afresh.contains("s-r3-park-ab"), "abandoned ParkedRetry rolled back")
+    debug_assert(ca_rs_id(db, "s-r3-park-ab") == "rs-r3-park-ab" && ca_compactions(db, "s-r3-park-ab") == "[8100]" && ca_afresh_notices(db, "s-r3-park-ab") == 0, "abandoned ParkedRetry restored runtime_session_id & compactions")
+    // Now cc-ok's 1 slot is occupied by s-r3-park; resume_turn_checked queues s-r3-wait in cap_queue (Waiting).
+    let wres = resume_turn_checked(w, s, engine, db, owner, wait_row, "s-r3-wait", 101L, "continue", park_item=None)
+    debug_assert(match wres { Ok(ResumeTurnOutcome::Waiting) => true; _ => false }, "resume_turn_checked queues into cap_queue Waiting")
+    debug_assert(owner.failover.staged_afresh.contains("s-r3-wait"), "staged_afresh stays pending while Waiting in cap_queue")
+    debug_assert(owner.failover.cap_queue.is_queued("s-r3-wait") && has_pending_afresh_launch(owner, "s-r3-wait"), "s-r3-wait queued in cap_queue")
+    debug_assert(ca_compactions(db, "s-r3-wait") == "[8500]" && ca_afresh_notices(db, "s-r3-wait") == 0, "compactions NOT cleared while Waiting")
+    // Release cc-ok's slot and drain cap_queue through real deliver_pending -> wake_auto -> runner_launches.
+    let _ = owner.active.remove("s-r3-park")
+    owner.unclaim("s-r3-park")
+    debug_assert(db.exec("UPDATE sessions SET running=0 WHERE key='s-r3-park'").is_ok(), "mark s-r3-park idle in db")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver_pending drains cap_queue")
+    launches.close()
+  })
+  let went = bpr_launched(launched)
+  debug_assert(went.length() == 2, "both ParkedRetry and cap_queue ResumeWake launched: " + went.join(","))
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-wait"), "staged_afresh committed automatically on wake_auto launch")
+  debug_assert(ca_rs_id(db, "s-r3-wait") == "", "runtime_session_id cleared after wake_auto commit")
+  debug_assert(ca_compactions(db, "s-r3-wait") == "", "compactions cleared after wake_auto commit")
+  debug_assert(ca_afresh_notices(db, "s-r3-wait") == 1, "afreshContinuing notice posted once after wake_auto commit")
+
+  // 3. P1: real drain_due_waits rolls back staged_afresh when a waiting session is archived/abandoned.
+  ca_seed_with_history(db, "s-r3-ab", "grok", "gr1", "grok-4", "rs-r3-ab", now)
+  let staged_ab = match stage_afresh_context(db, owner, "s-r3-ab", "rs-r3-ab", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  owner.failover.staged_afresh.set("s-r3-ab", staged_ab)
+  debug_assert(db.exec("UPDATE sessions SET archived_at=" + now.to_string() + " WHERE key='s-r3-ab'").is_ok(), "archive waiting session")
+  owner.waiting.set("s-r3-ab", WaitingTimer::{ due_mono_ms: 500L, seconds: 5L })
+  scope(w, fn(s : Scope) -> Unit {
+    fire_due_waiting(w, s, engine, db, owner, 1000L)
+  })
+  debug_assert(!owner.failover.staged_afresh.contains("s-r3-ab"), "drain_due_waits rolls back staged_afresh on abandoned session")
+  debug_assert(ca_rs_id(db, "s-r3-ab") == "rs-r3-ab", "runtime_session_id restored on abandoned wait")
+  debug_assert(!ca_read_back_row(db, "s-r3-ab") && !owner.read_back.contains("s-r3-ab"), "read_back restored on abandoned wait")
+  debug_assert(ca_afresh_notices(db, "s-r3-ab") == 0, "no notice posted on abandoned wait")
+
+  // 4. P2 #3: rollback_afresh_context deletes newly created handed_unread, written_ids, nudging, and held_said when prior state was empty.
+  ca_seed_with_history(db, "s-r3-rb", "grok", "gr1", "grok-4", "rs-r3-rb", now)
+  let staged_rb = match stage_afresh_context(db, owner, "s-r3-rb", "rs-r3-rb", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  // Simulate failed launch writing new handed_unread, written_ids, nudging, and held_said.
+  debug_assert(db.exec(HANDED_UNREAD_DDL).is_ok(), "ensure handed_unread table")
+  debug_assert(db.run("INSERT OR REPLACE INTO handed_unread (session, marks) VALUES (?1, ?2)", [base_codec::json_str("s-r3-rb"), base_codec::json_str("{\"m\":1}")]).is_ok(), "insert dirty handed_unread")
+  debug_assert(db.exec(WRITTEN_IDS_DDL).is_ok(), "ensure written_ids table")
+  debug_assert(db.run("INSERT INTO written_ids (session, turn, uuid, sid, at, kind, thread, n) VALUES (?1, 't-dirty', 'u1', 'sid1', 1, 0, 1, 1)", [base_codec::json_str("s-r3-rb")]).is_ok(), "insert dirty written_ids")
+  owner.nudging.set("s-r3-rb", Nudging::new())
+  owner.failover.held_said.set("s-r3-rb", "dirty-held")
+  debug_assert(rollback_afresh_context(db, owner, "s-r3-rb", staged_rb).is_ok(), "rollback succeeds")
+  debug_assert(ca_rs_id(db, "s-r3-rb") == "rs-r3-rb", "runtime_session_id restored")
+  let dirty_hu = match handed_unread(db, "s-r3-rb") { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(dirty_hu == "", "dirty handed_unread deleted on rollback: " + dirty_hu)
+  let dirty_wids = match db.first("SELECT COUNT(*) AS n FROM written_ids WHERE session='s-r3-rb'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(dirty_wids == 0, "dirty written_ids deleted on rollback")
+  debug_assert(owner.nudging.get("s-r3-rb") is None, "dirty nudging cleared on rollback")
+  debug_assert(owner.failover.held_said.get("s-r3-rb") is None, "dirty held_said cleared on rollback")
+
+  // 5. P2 #2: StatusProcesses caches compact_acp snapshot via actor sync (zero SQL/disk I/O on read_compact_acp_for).
+  sp.set_compact_acp([("acp-prof\u{0}ws1", "1")])
+  let cached = read_compact_acp_for(dir)
+  debug_assert(cached.length() == 1 && cached[0].0 == "acp-prof\u{0}ws1" && cached[0].1 == "1", "read_compact_acp_for serves lock-protected snapshot without db")
+  sync_owner_compact_acp(Some(w), db, owner)
+  debug_assert(read_compact_acp_for(dir).length() == 0, "sync_owner_compact_acp clears stale snapshot when no ACP plugin profiles exist")
+
+  unregister_read_status_procs(dir, status_gen)
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

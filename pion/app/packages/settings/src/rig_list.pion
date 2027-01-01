@@ -1,59 +1,69 @@
 import "codec"
-import "collections"
+import "core_bus"
 
-// A station that only runs tasks (a rig: the core's `rigs`), in the settings' own package for what the stations' lists
-// and their ＋ (station_add.mbt) need of it: the rigs as listed, and what a row says of one.
+// A station that only runs tasks (`rigs`), typed as `core_bus::TypedRigRow`.
 
-///|
-/// The workspace's stations that only run tasks, as the core's `rigs` says them: asked for only where the workspace's
-/// view lists any (a workspace with none asks nothing more than it did).
-pub fn rigs_listed(core : Core, here : Here) -> Array[codec::Json] {
-  if items(workspace_view(core, here).value, "rigs").length() == 0 {
-    return []
-  }
-  items((core.topic)("rigs", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "rigs")
+pub fn rigs_listed(core : Core, here : Here) -> Array[core_bus::TypedRigRow] {
+  if items(workspace_view(core, here).value, "rigs").length() == 0 { return [] }
+  match rigs_view_now(core, here) { Some(v) => v.rigs.items.to_array(); None => [] }
 }
 
-///|
-/// The one at `address` (its workspace, a slash, its id), if it is one of them.
-pub fn rig_at(core : Core, here : Here, address : String) -> Option[codec::Json] {
+pub fn rig_at(core : Core, here : Here, address : String) -> Option[core_bus::TypedRigRow] {
   for r in rigs_listed(core, here) {
-    if here.workspace + "/" + text(Some(r), "id") == address {
-      return Some(r)
-    }
+    if here.workspace + "/" + r.id == address { return Some(r) }
   }
   Option::None
 }
 
-///|
-/// Whose rig `r` is, to the viewer: 我的, or its owner's name.
-pub fn rig_whose(r : Option[codec::Json]) -> String {
-  if text(r, "managed") == "org" { return fill("web-pages.rigs.orgManaged", [("org", text(r, "ownerName"))]) }
-  if flag(r, "mine") {
+pub fn rig_whose(r : core_bus::TypedRigRow) -> String {
+  if r.managed == Some("org") { return fill("web-pages.rigs.orgManaged", [("org", r.owner_name)]) }
+  if r.mine {
     tr("web-pages.rigs.mine")
   } else {
-    let who = if text(r, "ownerName") != "" { text(r, "ownerName") } else { text(r, "ownerEmail") }
-    fill("web-pages.rigs.owner", [("who", who)])
+    fill("web-pages.rigs.owner", [("who", if r.owner_name != "" { r.owner_name } else { r.owner_email })])
   }
 }
 
-///|
-/// How rig `r` is: its code not compared yet (security mode), reached by a station or not, or not said.
-pub fn rig_state(r : Option[codec::Json]) -> String {
-  if !flag(r, "vouched") {
+pub fn rig_state(r : core_bus::TypedRigRow) -> String {
+  if !r.vouched {
     tr("web-pages.rigs.state.unvouched")
   } else {
-    match field(r, "reached") {
-      Some(codec::Json::True) => tr("web-pages.rigs.state.online")
-      Some(codec::Json::False) => tr("web-pages.rigs.state.offline")
-      _ => tr("web-pages.rigs.state.unknown")
+    match r.reached {
+      Some(true) => tr("web-pages.rigs.state.online")
+      Some(false) => tr("web-pages.rigs.state.offline")
+      None => tr("web-pages.rigs.state.unknown")
     }
   }
 }
 
-///|
-/// What a list's row says of rig `r`: that it only runs tasks, whose it is, how it is.
-pub fn rig_said(r : Option[codec::Json]) -> String {
-  let mode = if text(r, "managed") == "org" { tr("web-pages.rigs.mode.org") } else { tr("web-pages.rigs.mode.tasks") }
+pub fn rig_or(r : Option[core_bus::TypedRigRow]) -> core_bus::TypedRigRow {
+  match r {
+    Some(x) => x
+    None => core_bus::TypedRigRow::{
+      id: "", name: "", owner: "", owner_email: "", owner_name: "",
+      managed: None, pool_id: None, pool_name: None, isolation_mode: None, vault_allow: None,
+      mine: false, code: "", vouched: false, reached: None, known: false, open: false, offline: None,
+      grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
+      host: None, software: None, network: None,
+    }
+  }
+}
+
+pub fn rig_decide_req(core : Core, rig_id : String, rig_name : String, q : core_bus::TypedRigRequestRow, allow : Bool) -> Unit {
+  let args : Array[(String, codec::Json)] = [("station", str(q.station)), ("request", str(q.id)), ("allow", if allow { codec::Json::True } else { codec::Json::False })]
+  if !allow {
+    act(core, sf::t("web-pages.rigs.deny"), "rig.decide", obj(args))
+    return
+  }
+  let ask : Array[(String, codec::Json)] = [("rig", str(rig_id)), ("name", str(rig_name)), ("session", str(q.session)), ("chat", str(q.chat)), ("title", str(q.title)), ("by", str(q.by))]
+  if q.target_station is Some(ts) && ts != "" { ask.push(("station", str(ts))) }
+  args.push(("timeoutKind", str(q.timeout_kind)))
+  args.push(("timeoutSeconds", codec::Json::Number(q.timeout_seconds.unwrap_or(0L).to_double(), None)))
+  args.push(("ask", obj(ask)))
+  act(core, sf::t("web-pages.rigs.allow"), "rig.decide", obj(args))
+}
+
+pub fn rig_said(r : core_bus::TypedRigRow) -> String {
+  let mode = if r.managed == Some("org") { tr("web-pages.rigs.mode.org") } else { tr("web-pages.rigs.mode.tasks") }
   join([mode, rig_whose(r), rig_state(r)], " · ")
 }

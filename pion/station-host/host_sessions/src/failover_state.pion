@@ -172,6 +172,9 @@ struct FailoverState {
   pending_afresh_carry : Map[String, (String, PendingFailover)]
   // Turns whose input may already have been delivered. Only their own continuation may restart them.
   pending_borrowed_failover : Map[String, PendingFailover]
+  // Staged context rotations whose continuation turn has not launched yet (queued/borrowed/login-held);
+  // committed once the runner starts or rolled back if the launch is refused, cancelled, or dropped.
+  staged_afresh : Map[String, StagedAfresh]
   // Point-lookup toggle for `should_carry_subagents` (true in production; tests may exercise fallback scan).
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
@@ -190,6 +193,8 @@ struct FailoverState {
   handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
+  handoff_activate_gen : Map[String, String]
+  slack_writes_in_flight : Map[String, Int]
   handoff_prepared : Map[String, Int64]
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
@@ -342,6 +347,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     tell_work: None,
     pending_afresh_carry: Map::new(),
     pending_borrowed_failover: Map::new(),
+    staged_afresh: Map::new(),
     afresh_use_point_lookup: true,
     afresh_next_id: None,
     rate_limit_ctx: Map::new(),
@@ -364,6 +370,8 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_stages: Map::new(),
     handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
+    handoff_activate_gen: Map::new(),
+    slack_writes_in_flight: Map::new(),
     handoff_prepared: Map::new(),
     handoff_verify_in_flight: Map::new(),
     handoff_skip_preturn: Map::new(),
@@ -473,7 +481,7 @@ fn FailoverState::on_spent_table(self : FailoverState, db_opt : Option[sql_db::D
     Some(d) => { self.spent_db = Some(d); d }
     None => match self.spent_db { Some(d) => d; None => return }
   }
-  let make = fn() -> Unit {
+  let make = fn() -> Bool {
     let objs : Array[(String, String)] = []
     for o in station_store::PROFILE_SPENT_SCHEMA_OBJECTS {
       objs.push(o)
@@ -486,18 +494,21 @@ fn FailoverState::on_spent_table(self : FailoverState, db_opt : Option[sql_db::D
         }
         all
       }
-      Err(_) => false
+      Err(_) => return false
     }
     if ready {
       self.spent_table_ready = true
-      return
+      return true
     }
-    match d.exec(station_store::PROFILE_SPENT_DDL) { Ok(_) => self.spent_table_ready = true; Err(_) => self.spent_table_ready = false }
+    match d.exec(station_store::PROFILE_SPENT_DDL) {
+      Ok(_) => { self.spent_table_ready = true; true }
+      Err(_) => { self.spent_table_ready = false; false }
+    }
   }
-  make()
+  if !make() { return }
   if op(d) { return }
   self.spent_table_ready = false
-  make()
+  if !make() { return }
   let _ = op(d)
 }
 

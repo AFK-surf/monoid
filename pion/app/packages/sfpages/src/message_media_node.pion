@@ -163,13 +163,14 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
         Some(q) => items.push(Some(sf::menu_item_of(sf::t("web-main.chat.quote"), q, icon="quote")))
         Option::None => ()
       }
+      let act = place.action_src.unwrap_or(src)
       // (those offered here alone, no line where one is not: message_files's file_options)
-      for x in [beside_option(here, a, signals::untracked(at)), download_option(src, here, a, owner_of(here, a)), share_option(src, here, a, owner_of(here, a))] {
+      for x in [beside_option(here, a, signals::untracked(at)), download_option(act, here, a, owner_of(here, a)), share_option(act, here, a, owner_of(here, a))] {
         if x is Some(_) {
           items.push(x)
         }
       }
-      with_reveal(src, here, a, owner_of(here, a), fn(reveal) {
+      with_reveal(act, here, a, owner_of(here, a), fn(reveal) {
         if reveal is Some(_) {
           items.push(reveal)
         }

@@ -101,6 +101,24 @@ test "card context: projects title/context/context_md/quote and keeps legacy car
     }
     None => panic("expected card")
   }
+
+  // `card_context_md` also populates per-question `context_md` inside `questions` cards.
+  let (qcard, _) = project_card(ccx_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Roll out?\",\"context\":\"Check [metrics](https://example.com/metrics)\",\"options\":[{\"label\":\"Yes\"}]},{\"question\":\"Skip?\",\"optional\":true,\"options\":[{\"label\":\"No\"}]}]}"), lang="en")
+  let q_msgs = [ccx_msg(2L, "100.3", "agent", "sess-a", false, "Decide", Some(qcard), [])]
+  let q_with_md = card_context_md(q_msgs, md_store, 7, 2000L)
+  match q_with_md[0].card {
+    Some(c) => match c.questions {
+      Some(qs) => {
+        match qs.items[0].context_md {
+          Some(md) => ccx_must(md.raw.contains("https://example.com/metrics"), "q0 context_md contains link: " + md.raw)
+          None => panic("expected q0 context_md")
+        }
+        ccx_must(qs.items[1].context_md is None, "q1 context_md stays None")
+      }
+      None => panic("expected questions")
+    }
+    None => panic("expected card")
+  }
 }
 
 test "agent quotes never settle pending cards or mark agents queued" {

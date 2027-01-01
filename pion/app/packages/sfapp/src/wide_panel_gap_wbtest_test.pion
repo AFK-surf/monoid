@@ -27,7 +27,7 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
 
   new_run()
   let base = sffixture::fixture("chat")
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let params = sfbase::chat_params(chat)
   let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {
     name == "prefs" || (name == "chat" && collections::ordered_map_get_mapkey(p, "session") == Some(codec::Json::String("s-c1")))
@@ -91,7 +91,7 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_id.to_double(), Option::None)), ("value", codec::Json::Object(with_tabs))])))
   // (each frame held to rows_steady.mbt as it is drawn)
   t.run_for(ui::move_most_ms)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   if !(side_now(r) == (["service:j-web"], "service:j-web")) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:79") }
   // (its column narrow at rest beside the panel: the way it took crossed chat_narrow_w)
   let widths = collections::arr_filter(collections::arr_map(t.list_row_boxes(), fn(rows) { collections::arr_map(rows, fn(b) { b.2 }) }), fn(ws) { ws.length() > 3 })
@@ -219,7 +219,7 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   let widths = collections::arr_filter(collections::arr_map(t.list_row_boxes(), fn(rows) { collections::arr_map(rows, fn(b) { b.2 }) }), fn(ws) { ws.length() > 3 })
   if !(widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w) { panic("assertion failed at wide_panel_gap_wbtest.mbt:206: \{repr_array(collections::arr_map(widths, fn(x) { repr_array(collections::arr_map(x, fn(e) { dmath::format_double_shortest(e) })) }))}") }
   // and out again, the tabs closed coming late as well
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let stop = rows_held(t, 7.5)
   // (closed by its ×: the hand's)
   t.by_hand(fn() { side_change(r, "close", Some("service:j-web")) })
@@ -277,7 +277,7 @@ fn panel_way_seen(every : Double) -> Array[String] {
   with_tabs.set("tabs", codec::Json::Object(collections::ordered_map_from_array([("open", codec::Json::Array([codec::Json::String("service:j-web")])), ("shown", codec::Json::String("service:j-web")), ("auto", codec::Json::True)])))
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_id.to_double(), Option::None)), ("value", codec::Json::Object(with_tabs))])))
   look("in")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   // (closed by its ×: the hand's)
   t.by_hand(fn() { side_change(r, "close", Some("service:j-web")) })
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(chat_id.to_double(), Option::None)), ("value", codec::Json::Object(chat_value))])))

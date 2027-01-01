@@ -25,6 +25,8 @@ pub let HISTORY_V3_SEG_PREFIX : String = "history-v3-seg-"
 pub let HISTORY_V3_MANIFEST_MAX_BYTES : Int64 = 1048576L
 pub let HISTORY_V3_SEG_MAX_CHUNKS : Int64 = 16L
 pub let HISTORY_V3_SEG_MAX_BYTES : Int64 = 64L * 1024L * 1024L
+pub let HISTORY_V3_WRITER_MAX_OPEN_COLD : Int = 8
+pub let HISTORY_V3_READER_MAX_OPEN_COLD : Int = 4
 pub let HISTORY_V3_COMPACT_MAX_COLD_SEGS : Int = 32
 pub let HISTORY_V3_COMPACT_BATCH_MIN : Int = 2
 pub let HISTORY_V3_COMPACT_BATCH_MAX : Int = 4
@@ -642,6 +644,12 @@ pub fn find_unhealthy_v3_cold_segment_status(
   let mut first_retry : Option[(Int64, String)] = None
   for s in manifest.segments {
     if !s.sealed { continue }
+    match stop_word {
+      Some(sw) if unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(sw)) } => {
+        return V3ColdHealth::RetryLater(s.id, "cancelled")
+      }
+      _ => ()
+    }
     match check_v3_cold_segment_health(data, s, wall_ms, stop_word) {
       V3ColdHealth::AllHealthy => ()
       V3ColdHealth::RetryLater(id, reason) => {
@@ -688,6 +696,8 @@ pub fn repair_v3_corrupt_cold_segment(
   now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
   is_cancelled~ : Option[() -> Bool] = None,
+  pending_verify_after_ms~ : Int64 = 0L,
+  cur_now_ms~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if expected_bad_id < 1L {
     return Ok(false)
@@ -729,6 +739,9 @@ pub fn repair_v3_corrupt_cold_segment(
     V3ColdHealth::AllHealthy => {
       if !verify_full {
         return Ok(false)
+      }
+      if pending_verify_after_ms > 0L && cur_now_ms < pending_verify_after_ms {
+        return Err("verify_cooldown")
       }
       match v3_check_repair_stop(stop_word, now_ms, deadline_ms, is_cancelled) {
         Some(r) => return Err(r)
@@ -889,9 +902,12 @@ pub fn repair_v3_manifest_after_open_error(
     V3ColdHealth::AllHealthy => {
       if manifest.segments.length() > 0 && !manifest.segments[manifest.segments.length() - 1].sealed {
         let last_idx = manifest.segments.length() - 1
-        let protected = match collect_protected_files_for_removed(data, manifest, [manifest.segments[last_idx]]) {
+        let protected = match collect_protected_files_for_removed(data, manifest, [manifest.segments[last_idx]], stop_word=stop_word) {
           Ok(pf) => pf
           Err(_) => return false
+        }
+        if v3_check_repair_stop(stop_word, None, 0L, None).is_some() {
+          return false
         }
         let next_segs : Array[HistoryV3SegmentEntry] = []
         for i in 0..<last_idx {
@@ -906,9 +922,12 @@ pub fn repair_v3_manifest_after_open_error(
       false
     }
     V3ColdHealth::Corrupt(_, _) => {
-      let protected = match collect_protected_files_for_removed(data, manifest, manifest.segments) {
+      let protected = match collect_protected_files_for_removed(data, manifest, manifest.segments, stop_word=stop_word) {
         Ok(pf) => pf
         Err(_) => return false
+      }
+      if v3_check_repair_stop(stop_word, None, 0L, None).is_some() {
+        return false
       }
       let empty_m = HistoryV3Manifest::{ next_seg_id: next_id, segments: [], protected_files: protected }
       write_history_v3_manifest(data, empty_m).is_ok()
@@ -984,615 +1003,6 @@ fn manifest_fingerprint(m : HistoryV3Manifest, data~ : String = "") -> String {
   sb.to_string()
 }
 
-// ── Multi-segment Reader ──
-
-pub struct HistorySegmentHits {
-  priv seg_hits : Array[(Int64, HistorySidecarHits)]
-  priv query_grams : Int
-  priv used_grams : Int
-  priv candidate_blocks : Int
-  priv unindexed_blocks : Int
-  priv normalized_words : Array[String]
-}
-
-pub fn HistorySegmentHits::candidate_blocks(self : HistorySegmentHits) -> Int {
-  self.candidate_blocks
-}
-
-pub fn HistorySegmentHits::unindexed_blocks(self : HistorySegmentHits) -> Int {
-  self.unindexed_blocks
-}
-
-pub fn HistorySegmentHits::query_grams(self : HistorySegmentHits) -> Int {
-  self.query_grams
-}
-
-pub fn HistorySegmentHits::used_grams(self : HistorySegmentHits) -> Int {
-  self.used_grams
-}
-
-pub enum HistorySegmentLookup {
-  NoGrams
-  NotReady
-  Hits(HistorySegmentHits)
-}
-
-pub struct HistorySegmentReader {
-  priv data : String
-  priv manifest : HistoryV3Manifest
-  priv fingerprint : String
-  // Ordered oldest -> newest, matching `manifest.segments`.
-  priv readers : Array[(HistoryV3SegmentEntry, HistorySidecarReader)]
-  priv mut closed : Bool
-}
-
-fn open_v3_seg_reader(
-  data : String,
-  entry : HistoryV3SegmentEntry,
-  wall_ms : Int64,
-  opened : Option[(sql_db::Db) -> Bool],
-  allow_full_verify : Bool,
-) -> Result[HistorySidecarReader, String] {
-  let p = history_v3_seg_db_path(data, entry.id)
-  if (entry.sealed || entry.files > 0 || entry.tombstones > 0 || entry.live_blocks > 0L || entry.chunks > 0L) && entry.file_id == "" {
-    return Err("corrupt_manifest")
-  }
-  // Acquire refcount BEFORE opening so concurrent compaction cleanup cannot unlink mid-open.
-  if entry.sealed && take_cold_open_err_once() {
-    return Err("database disk image is malformed")
-  }
-  v3_seg_ref_acquire(p)
-  let r_res = if entry.sealed {
-    // Sealed cold segments MUST have non-empty file_id, open SQLITE_OPEN_READONLY (`immutable_cold=true`),
-    // and validate via `.seal`.
-    HistorySidecarReader::open_fast(p, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true)
-  } else if allow_full_verify {
-    HistorySidecarReader::open(p, verify=true, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
-  } else {
-    HistorySidecarReader::open_fast(p, wall_ms=wall_ms, opened=opened, format_version=HISTORY_SIDECAR_FORMAT_V3)
-  }
-  let r = match r_res {
-    Ok(x) => x
-    Err(e) => {
-      v3_seg_ref_release(p)
-      return Err(e)
-    }
-  }
-  if entry.file_id != "" {
-    match r.opened_file_id() {
-      Some(fid) if fid == entry.file_id => ()
-      Some(fid) if fid != "" => {
-        r.close()
-        v3_seg_ref_release(p)
-        return Err("sidecar_file_replaced")
-      }
-      _ => {
-        r.close()
-        v3_seg_ref_release(p)
-        return Err("sql_retryable:open_stat_io")
-      }
-    }
-  }
-  Ok(r)
-}
-
-fn close_v3_seg_reader(data : String, id : Int64, r : HistorySidecarReader) -> Unit {
-  r.close()
-  v3_seg_ref_release(history_v3_seg_db_path(data, id))
-}
-
-fn v3_stop_opened_cb(stop_word : Option[Int64]) -> Option[(sql_db::Db) -> Bool] {
-  match stop_word {
-    Some(sw) => {
-      let word = sql_db::stop_word_from_id(sw)
-      Some(fn(d : sql_db::Db) -> Bool {
-        if unsafe { sql_db::stop_word_said(word) } {
-          return false
-        }
-        unsafe { d.stop_on(word) }
-      })
-    }
-    None => None
-  }
-}
-
-fn is_v3_open_race_err(e : String) -> Bool {
-  e == "sidecar_missing" ||
-  e == "sidecar_file_replaced" ||
-  e.contains("unable to open database file") ||
-  e.contains("no such file")
-}
-
-pub fn HistorySegmentReader::open_fast(
-  data : String,
-  wall_ms~ : Int64 = 0L,
-  opened~ : Option[(sql_db::Db) -> Bool] = None,
-  stop_word~ : Option[Int64] = None,
-) -> Result[HistorySegmentReader, String] {
-  let eff_opened = match opened {
-    Some(f) => Some(f)
-    None => v3_stop_opened_cb(stop_word)
-  }
-  let mut attempt = 0
-  while attempt < 2 {
-    let manifest = match read_history_v3_manifest_status(data) {
-      HistoryV3ManifestRead::Ok(m) => m
-      HistoryV3ManifestRead::Missing => return Err("no_sidecar")
-      HistoryV3ManifestRead::Corrupt(e) => return Err(e)
-    }
-    if manifest.segments.length() == 0 {
-      return Err("not_ready")
-    }
-    let fp = manifest_fingerprint(manifest, data=data)
-    let readers : Array[(HistoryV3SegmentEntry, HistorySidecarReader)] = []
-    let mut open_err : Option[String] = None
-    for i in 0..<manifest.segments.length() {
-      let entry = manifest.segments[i]
-      // Even if manifest still reports an empty tail segment, peek disk size/WAL: if a crash
-      // happened between DB commit and manifest sync, still open it so committed rows are visible.
-      let manifest_empty_tail = !entry.sealed && entry.files == 0 && entry.tombstones == 0
-      if manifest_empty_tail {
-        let hp = history_v3_seg_db_path(data, entry.id)
-        let has_disk = match sql_db::file_stat_of(hp) {
-          Some((_, sz, _)) => sz > 0L || history_wal_size_bytes(hp) > 0L
-          None => false
-        }
-        if !has_disk {
-          continue
-        }
-      }
-      match open_v3_seg_reader(data, entry, wall_ms, eff_opened, false) {
-        Ok(r) => readers.push((entry, r))
-        Err(e) => {
-          if manifest_empty_tail && (e == "not_ready" || e == "no_sidecar") {
-            continue
-          }
-          for pair in readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
-          open_err = Some(e)
-          break
-        }
-      }
-    }
-    match open_err {
-      Some(e) => {
-        if attempt == 0 && is_v3_open_race_err(e) {
-          match read_history_v3_manifest_status(data) {
-            HistoryV3ManifestRead::Ok(m2) if manifest_fingerprint(m2, data=data) != fp => {
-              attempt = attempt + 1
-              continue
-            }
-            _ => ()
-          }
-        }
-        return Err(e)
-      }
-      None => {
-        if readers.length() == 0 {
-          return Err("not_ready")
-        }
-        // Re-check manifest fingerprint after opening all segments; retry once if it rotated mid-open.
-        if attempt == 0 {
-          match read_history_v3_manifest_status(data) {
-            HistoryV3ManifestRead::Ok(m2) if manifest_fingerprint(m2, data=data) != fp => {
-              for pair in readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
-              attempt = attempt + 1
-              continue
-            }
-            _ => ()
-          }
-        }
-        return Ok(HistorySegmentReader::{
-          data,
-          fingerprint: fp,
-          manifest,
-          readers,
-          closed: false,
-        })
-      }
-    }
-  }
-  Err("sidecar_file_replaced")
-}
-
-pub fn HistorySegmentReader::close(self : HistorySegmentReader) -> Unit {
-  if self.closed { return }
-  self.closed = true
-  for pair in self.readers {
-    close_v3_seg_reader(self.data, pair.0.id, pair.1)
-  }
-}
-
-pub fn HistorySegmentReader::is_closed(self : HistorySegmentReader) -> Bool {
-  self.closed
-}
-
-pub fn HistorySegmentReader::segment_count(self : HistorySegmentReader) -> Int {
-  self.readers.length()
-}
-
-pub fn HistorySegmentReader::manifest_fingerprint(self : HistorySegmentReader) -> String {
-  self.fingerprint
-}
-
-pub fn HistorySegmentReader::can_reuse(self : HistorySegmentReader, data : String) -> Bool {
-  if self.closed || self.data != data {
-    return false
-  }
-  match read_history_v3_manifest_status(data) {
-    HistoryV3ManifestRead::Ok(m) => {
-      if manifest_fingerprint(m, data=data) != self.fingerprint {
-        return false
-      }
-      for pair in self.readers {
-        let entry = pair.0
-        let r = pair.1
-        let expected_fid = if entry.file_id != "" {
-          entry.file_id
-        } else {
-          r.opened_file_id().unwrap_or("")
-        }
-        if expected_fid == "" || !r.can_reuse(expected_fid) {
-          return false
-        }
-      }
-      true
-    }
-    _ => false
-  }
-}
-
-pub fn HistorySegmentReader::refresh_cache_mem(self : HistorySegmentReader) -> Unit {
-  if self.closed { return }
-  for pair in self.readers {
-    pair.1.refresh_cache_mem()
-  }
-}
-
-pub fn HistorySegmentReader::query(
-  self : HistorySegmentReader,
-  words : Array[String],
-  max_candidate_blocks~ : Int = HISTORY_MAX_CANDIDATE_BLOCKS,
-  now_ms~ : Option[() -> Int64] = None,
-  deadline_ms~ : Int64 = 0L,
-  is_cancelled~ : Option[() -> Bool] = None,
-  allow_full_verify~ : Bool = false,
-  wall_ms~ : Int64 = 0L,
-) -> Result[HistorySegmentLookup, String] {
-  if self.closed { return Err("sidecar_closed") }
-  let stable_words = copy_words(words)
-  let (per_word, unique_grams) = sample_word_grams(stable_words)
-  if unique_grams.length() == 0 {
-    return Ok(HistorySegmentLookup::NoGrams)
-  }
-  let cap = history_normalize_cap(max_candidate_blocks)
-  let seg_hits : Array[(Int64, HistorySidecarHits)] = []
-  let mut total_cand = 0
-  let mut total_rs = 0
-  let mut total_unidx = 0
-  let mut used_grams = 0
-  let mut any_ready = false
-  // Query newest -> oldest with shared candidate block & ReadState byte budgets.
-  let mut si = self.readers.length() - 1
-  while si >= 0 {
-    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-      Some(r) => return Err(r)
-      None => ()
-    }
-    let (entry, r) = self.readers[si]
-    let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
-    let rem_cap = if cap > total_cand { cap - total_cand } else { 1 }
-    let rem_rs = if HISTORY_MAX_CANDIDATE_RS_BYTES > total_rs {
-      HISTORY_MAX_CANDIDATE_RS_BYTES - total_rs
-    } else {
-      return Err("candidate_budget_exceeded")
-    }
-    match r.query_prepared(
-      stable_words,
-      per_word,
-      unique_grams,
-      max_candidate_blocks=rem_cap,
-      max_rs_bytes=rem_rs,
-      now_ms=now_ms,
-      deadline_ms=deadline_ms,
-      is_cancelled=is_cancelled,
-      allow_full_verify=seg_allow_fv,
-      wall_ms=wall_ms,
-    )? {
-      HistorySidecarLookup::NoGrams => return Ok(HistorySegmentLookup::NoGrams)
-      HistorySidecarLookup::NotReady => ()
-      HistorySidecarLookup::Hits(h) => {
-        any_ready = true
-        total_cand = total_cand + h.candidate_blocks()
-        total_rs = total_rs + h.rs_bytes()
-        total_unidx = total_unidx + h.unindexed_blocks()
-        if h.used_grams() > used_grams { used_grams = h.used_grams() }
-        seg_hits.push((entry.id, h))
-        if total_cand > cap || total_rs > HISTORY_MAX_CANDIDATE_RS_BYTES {
-          return Err("candidate_budget_exceeded")
-        }
-      }
-    }
-    si = si - 1
-  }
-  if !any_ready {
-    return Ok(HistorySegmentLookup::NotReady)
-  }
-  Ok(HistorySegmentLookup::Hits(HistorySegmentHits::{
-    seg_hits,
-    query_grams: unique_grams.length(),
-    used_grams,
-    candidate_blocks: total_cand,
-    unindexed_blocks: total_unidx,
-    normalized_words: stable_words,
-  }))
-}
-
-fn HistorySegmentReader::resolve_owners_for_paths(
-  self : HistorySegmentReader,
-  paths : Array[(String, String)],
-  now_ms : Option[() -> Int64],
-  deadline_ms : Int64,
-  is_cancelled : Option[() -> Bool],
-  allow_full_verify : Bool,
-  wall_ms : Int64,
-  sql_q : Array[Int],
-) -> Result[(Array[Int], Array[Bool]), String] {
-  let n = paths.length()
-  // owner_idx[pi] = index into `self.readers` (>= 0), or -1 if missing / shadowed by tombstone.
-  let owner_idx : Array[Int] = []
-  let tombstoned : Array[Bool] = []
-  let unresolved : Array[String] = []
-  let resolved : Map[String, Bool] = Map::new()
-  let path_owner : Map[String, Int] = Map::new()
-  let path_tomb : Map[String, Bool] = Map::new()
-  for p in paths {
-    if !resolved.contains(p.0) {
-      unresolved.push(p.0)
-    }
-  }
-  let mut remaining = unresolved.length()
-  let mut si = self.readers.length() - 1
-  while si >= 0 && remaining > 0 {
-    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-      Some(r) => return Err(r)
-      None => ()
-    }
-    let (entry, r) = self.readers[si]
-    let to_query : Array[String] = []
-    for p in unresolved {
-      if !resolved.contains(p) { to_query.push(p) }
-    }
-    let seg_allow_fv = if entry.sealed { false } else { allow_full_verify }
-    let statuses = r.core.run_verified_read(
-      now_ms, deadline_ms, is_cancelled,
-      fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
-        db_load_file_statuses_by_paths_in_snapshot(
-          r.core.db, to_query, r.core.allows_tombstone(), now_ms, deadline_ms, is_cancelled, sql_q,
-        )
-      },
-      allow_full_verify=seg_allow_fv,
-      wall_ms=wall_ms,
-    )?
-    for p in to_query {
-      match statuses.get(p) {
-        Some(HistorySidecarFileStatus::Live(_)) => {
-          resolved.set(p, true)
-          path_owner.set(p, si)
-          remaining = remaining - 1
-        }
-        Some(HistorySidecarFileStatus::Tombstone(_)) => {
-          resolved.set(p, true)
-          path_tomb.set(p, true)
-          remaining = remaining - 1
-        }
-        _ => ()
-      }
-    }
-    si = si - 1
-  }
-  for i in 0..<n {
-    let p = paths[i].0
-    owner_idx.push(path_owner.get(p).unwrap_or(-1))
-    tombstoned.push(path_tomb.contains(p))
-  }
-  Ok((owner_idx, tombstoned))
-}
-
-fn find_seg_hits(hits_opt : Option[HistorySegmentHits], seg_id : Int64) -> Option[HistorySidecarHits] {
-  match hits_opt {
-    Some(sh) => {
-      for pair in sh.seg_hits {
-        if pair.0 == seg_id { return Some(pair.1) }
-      }
-      None
-    }
-    None => None
-  }
-}
-
-pub fn HistorySegmentReader::collect_session_with_fallback(
-  self : HistorySegmentReader,
-  w : World,
-  paths : Array[(String, String)],
-  words : Array[String],
-  room : Int,
-  fallback_file : (String, String, Int, Int, Bool) -> Result[(Int64, Array[HistStep]), String],
-  zstd_unpack~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
-  precomputed_lookup~ : Option[HistorySegmentHits] = None,
-  trust_append_only~ : Bool = false,
-  wall_ms~ : Int64 = 0L,
-  now_ms~ : Option[() -> Int64] = None,
-  deadline_ms~ : Int64 = 0L,
-  is_cancelled~ : Option[() -> Bool] = None,
-  max_candidate_blocks~ : Int = HISTORY_MAX_CANDIDATE_BLOCKS,
-  open_file~ : Option[(World, String) -> Result[fs::File, ioerr::IoError]] = None,
-  allow_full_verify~ : Bool = false,
-) -> HistorySidecarCollectResult {
-  if self.closed {
-    return HistorySidecarCollectResult::Fallback("sidecar_closed")
-  }
-  if room <= 0 || paths.length() == 0 {
-    return HistorySidecarCollectResult::Collected([], HistorySidecarCollectStats::{
-      source_bytes_read: 0L, logical_bytes_scanned: 0L, blocks_read: 0, tail_bytes_read: 0L,
-      zst_frames_decoded: 0, zst_decompressed_bytes: 0L, files_exact: 0, files_appended: 0,
-      files_skipped: 0, files_fallback: 0, sql_queries: 0, stopped_early: false,
-    })
-  }
-  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-    Some(r) => return HistorySidecarCollectResult::Fallback(r)
-    None => ()
-  }
-  let sql_q = [0]
-  let (owners, tombstoned) = match self.resolve_owners_for_paths(paths, now_ms, deadline_ms, is_cancelled, allow_full_verify, wall_ms, sql_q) {
-    Ok(v) => v
-    Err(r) => return HistorySidecarCollectResult::Fallback(r)
-  }
-  // Fast single-segment path is valid ONLY when no path is tombstoned and all live paths share one segment.
-  let mut unique_seg = -1
-  let mut multi_seg = false
-  let mut any_tomb = false
-  for pi in 0..<owners.length() {
-    if tombstoned[pi] {
-      any_tomb = true
-    } else {
-      let oi = owners[pi]
-      if oi >= 0 {
-        if unique_seg < 0 {
-          unique_seg = oi
-        } else if unique_seg != oi {
-          multi_seg = true
-        }
-      }
-    }
-  }
-  if !any_tomb && !multi_seg && unique_seg >= 0 {
-    let (entry, r) = self.readers[unique_seg]
-    let seg_pre = find_seg_hits(precomputed_lookup, entry.id)
-    let seg_fv = if entry.sealed { false } else { allow_full_verify }
-    return r.core.collect_session_inner(
-      w, paths, words, room, zstd_unpack, seg_pre, trust_append_only,
-      wall_ms, now_ms, deadline_ms, is_cancelled, max_candidate_blocks, open_file, Some(fallback_file),
-      allow_full_verify=seg_fv,
-    )
-  }
-  // Unified multi-segment / tombstoned / all-unindexed path:
-  // Strictly mirrors `history_sidecar.pion`'s 2-phase sequential traversal so every cross-segment
-  // hit receives the exact cumulative `entry_index_base` (with overflow checking), tombstoned
-  // paths are strictly excluded from all cold segments and fallbacks, and shadowed paths are never
-  // passed back to older segments.
-  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
-  let open_fn = match open_file { Some(f) => f; None => fs::open_read }
-  let mut source_bytes_read = 0L
-  let mut logical_bytes_scanned = 0L
-  let mut blocks_read = 0
-  let mut tail_bytes_read = 0L
-  let mut zst_frames_decoded = 0
-  let mut zst_decompressed_bytes = 0L
-  let mut files_exact = 0
-  let mut files_appended = 0
-  let mut files_skipped = 0
-  let mut files_fallback = 0
-  let mut total_sql = sql_q[0]
-  let mut stopped_early = false
-  // Single forward pass (0..<n): each file is opened/read/fallen-back AT MOST ONCE, so concurrent
-  // appends can never cause mismatched entry indices between two passes.
-  // Tombstones mask older cold segments only (`oi = -1`): if the file is missing/0-byte it yields
-  // 0 hits; if it was recreated/appended after the tombstone, fallback scans the new file cleanly.
-  let per_file_hits : Array[Array[HistStep]] = []
-  let mut running_entries = 0L
-  for pi in 0..<paths.length() {
-    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-      Some(r) => return HistorySidecarCollectResult::Fallback(r)
-      None => ()
-    }
-    let (fpath, rt) = paths[pi]
-    let oi = if tombstoned[pi] { -1 } else { owners[pi] }
-    let is_tail = pi == paths.length() - 1
-    let base_idx = running_entries.to_int()
-    if oi < 0 {
-      match open_transcript_file_with(w, fpath, open_fn) {
-        Err(e) => return HistorySidecarCollectResult::Fallback(e)
-        Ok(None) => {
-          per_file_hits.push([])
-        }
-        Ok(Some((f, meta, is_zst))) => {
-          let _ = fs::close(w, f)
-          if meta.size == 0L && !is_zst {
-            per_file_hits.push([])
-          } else {
-            enqueue_history_sidecar_path(fpath, runtime=rt)
-            files_fallback = files_fallback + 1
-            match fallback_file(fpath, rt, base_idx, room, is_tail) {
-              Ok((cnt, hs)) => {
-                if cnt < 0L || running_entries > HISTORY_SIDECAR_MAX_BID || cnt > HISTORY_SIDECAR_MAX_BID - running_entries {
-                  return HistorySidecarCollectResult::Fallback("entry_index_overflow")
-                }
-                running_entries = running_entries + cnt
-                per_file_hits.push(hs)
-              }
-              Err(e) => return HistorySidecarCollectResult::Fallback(e)
-            }
-          }
-        }
-      }
-      continue
-    }
-    let (entry, r) = self.readers[oi]
-    let seg_pre = find_seg_hits(precomputed_lookup, entry.id)
-    let seg_fv = if entry.sealed { false } else { allow_full_verify }
-    let eo : Array[Int64] = []
-    match r.core.collect_session_inner(
-      w, [(fpath, rt)], words, room, zstd_unpack, seg_pre, trust_append_only,
-      wall_ms, now_ms, deadline_ms, is_cancelled, max_candidate_blocks, open_file, Some(fallback_file),
-      allow_full_verify=seg_fv,
-      entry_index_base=base_idx,
-      require_tail_for_append=!is_tail,
-      entries_out=Some(eo),
-    ) {
-      HistorySidecarCollectResult::Collected(hs, st) => {
-        source_bytes_read = source_bytes_read + st.source_bytes_read
-        logical_bytes_scanned = logical_bytes_scanned + st.logical_bytes_scanned
-        blocks_read = blocks_read + st.blocks_read
-        tail_bytes_read = tail_bytes_read + st.tail_bytes_read
-        zst_frames_decoded = zst_frames_decoded + st.zst_frames_decoded
-        zst_decompressed_bytes = zst_decompressed_bytes + st.zst_decompressed_bytes
-        files_exact = files_exact + st.files_exact
-        files_appended = files_appended + st.files_appended
-        files_skipped = files_skipped + st.files_skipped
-        files_fallback = files_fallback + st.files_fallback
-        total_sql = total_sql + st.sql_queries
-        if !is_tail {
-          let file_cnt = if eo.length() > 0 && eo[0] >= 0L {
-            eo[0]
-          } else {
-            return HistorySidecarCollectResult::Fallback("missing_entry_count")
-          }
-          if running_entries > HISTORY_SIDECAR_MAX_BID || file_cnt > HISTORY_SIDECAR_MAX_BID - running_entries {
-            return HistorySidecarCollectResult::Fallback("entry_index_overflow")
-          }
-          running_entries = running_entries + file_cnt
-        }
-        per_file_hits.push(hs)
-      }
-      HistorySidecarCollectResult::Fallback(e) => return HistorySidecarCollectResult::Fallback(e)
-    }
-  }
-  let rev_hits : Array[HistStep] = []
-  let mut pi = per_file_hits.length() - 1
-  while pi >= 0 && !stopped_early {
-    for h in per_file_hits[pi] {
-      if rev_hits.length() >= room { stopped_early = true; break }
-      rev_hits.push(h)
-    }
-    pi = pi - 1
-  }
-  HistorySidecarCollectResult::Collected(rev_hits, HistorySidecarCollectStats::{
-    source_bytes_read, logical_bytes_scanned, blocks_read, tail_bytes_read,
-    zst_frames_decoded, zst_decompressed_bytes, files_exact, files_appended,
-    files_skipped, files_fallback, sql_queries: total_sql, stopped_early,
-  })
-}
-
 // ── Multi-segment Writer & Bounded Compaction ──
 
 /// Persistent compaction scheduling state owned by the worker so cooldowns, failure counts,
@@ -1602,7 +1012,10 @@ pub struct HistoryV3CompactState {
   pub cooldown_until : Map[String, Int64]
   pub mut failed_attempts : Int
   pub mut backoff_until_ms : Int64
+  pub mut next_due_ms : Int64
+  pub mut last_yielded_fg : Bool
   pub mut cold_sig : String
+  pub mut no_progress_sig : String
 }
 
 pub fn HistoryV3CompactState::new() -> HistoryV3CompactState {
@@ -1611,7 +1024,10 @@ pub fn HistoryV3CompactState::new() -> HistoryV3CompactState {
     cooldown_until: Map::new(),
     failed_attempts: 0,
     backoff_until_ms: 0L,
+    next_due_ms: 0L,
+    last_yielded_fg: false,
     cold_sig: "",
+    no_progress_sig: "",
   }
 }
 
@@ -1620,14 +1036,17 @@ pub fn HistoryV3CompactState::reset_for_manifest_change(self : HistoryV3CompactS
   self.cooldown_until.clear()
   self.failed_attempts = 0
   self.backoff_until_ms = 0L
+  self.next_due_ms = 0L
+  self.last_yielded_fg = false
   self.cold_sig = new_sig
+  self.no_progress_sig = ""
 }
 
-fn v3_cold_sig_of(readers : Array[(HistoryV3SegmentEntry, HistorySidecarReader)]) -> String {
+fn v3_cold_sig_of(entries : Array[HistoryV3SegmentEntry]) -> String {
   let sb = StringBuilder::new()
-  for i in 0..<readers.length() {
+  for i in 0..<entries.length() {
     if i > 0 { sb.write_string(",") }
-    sb.write_string(readers[i].0.id.to_string())
+    sb.write_string(entries[i].id.to_string())
   }
   sb.to_string()
 }
@@ -1639,11 +1058,16 @@ pub struct HistorySegmentWriter {
   priv max_bytes : Int64
   priv stop_word : Option[Int64]
   priv mut manifest : HistoryV3Manifest
-  priv cold_readers : Array[(HistoryV3SegmentEntry, HistorySidecarReader)]
+  priv cold_entries : Array[HistoryV3SegmentEntry]
+  priv cold_pool : V3ColdHandlePool
+  priv cold_path_owner : Map[String, Int64]
   priv pending_cleanup : Array[(Int64, String)]
   priv mut hot_writer : Option[HistorySidecarWriter]
   priv mut hot_entry : Option[HistoryV3SegmentEntry]
   priv mut sync_off : Bool
+  priv mut write_peak_wal_bytes : Int64
+  priv mut initial_wal_bytes : Int64
+  priv mut compact_peak_wal_bytes : Int64
   priv mut last_delta_partial_cap_cached : Bool
   priv mut last_committed_while_growing_cached : Bool
   priv compact_state : HistoryV3CompactState
@@ -1676,15 +1100,43 @@ pub fn HistorySegmentWriter::open(
     }
   }
   let opened_cb = v3_stop_opened_cb(stop_word)
-  let cold_readers : Array[(HistoryV3SegmentEntry, HistorySidecarReader)] = []
+  let cold_entries : Array[HistoryV3SegmentEntry] = []
+  let cold_pool = V3ColdHandlePool::new(data, HISTORY_V3_WRITER_MAX_OPEN_COLD)
+  let cold_path_owner : Map[String, Int64] = Map::new()
   let mut hot_writer : Option[HistorySidecarWriter] = None
   let mut hot_entry : Option[HistoryV3SegmentEntry] = None
   for entry in manifest.segments {
     if entry.sealed {
-      match open_v3_seg_reader(data, entry, wall_ms, opened_cb, false) {
-        Ok(r) => cold_readers.push((entry, r))
+      match cold_pool.acquire(entry, wall_ms, opened_cb, false) {
+        Ok(r) => {
+          match r.list_segment_files(wall_ms=wall_ms, allow_full_verify=false) {
+            Ok((live, tombs)) => {
+              for rec in live { cold_path_owner.set(rec.path, entry.id) }
+              for tp in tombs { cold_path_owner.set(tp, entry.id) }
+              cold_entries.push(seg_entry_copy(entry))
+            }
+            Err(e) => {
+              cold_pool.close_all()
+              if e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) {
+                return Err(e)
+              }
+              match check_v3_cold_segment_health(data, entry, wall_ms, stop_word) {
+                V3ColdHealth::Corrupt(id, reason) => return Err("cold_seg_corrupt:" + id.to_string() + ":" + reason)
+                V3ColdHealth::RetryLater(_, reason) => return Err("sql_retryable:" + reason)
+                V3ColdHealth::AllHealthy => ()
+              }
+              if history_is_definite_corrupt_err(e) || e == "parser_tag_changed" || e.starts_with("rebuild:") || e.starts_with("foreign_") {
+                return Err(wrap_cold_seg_err(entry.id, e))
+              }
+              if e.starts_with("sql_retryable:") {
+                return Err(e)
+              }
+              return Err("sql_retryable:" + e)
+            }
+          }
+        }
         Err(e) => {
-          for pair in cold_readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
+          cold_pool.close_all()
           if e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) {
             return Err(e)
           }
@@ -1707,12 +1159,12 @@ pub fn HistorySegmentWriter::open(
       if entry.file_id != "" {
         match sql_db::file_stat_status(hp) {
           sql_db::FileStatStatus::Error => {
-            for pair in cold_readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
+            cold_pool.close_all()
             return Err("sql_retryable:hot_stat_io")
           }
           sql_db::FileStatStatus::Ok(cur_fid, _, _) if cur_fid == entry.file_id => ()
           sql_db::FileStatStatus::Missing | sql_db::FileStatStatus::NonRegular | sql_db::FileStatStatus::Ok(_, _, _) => {
-            for pair in cold_readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
+            cold_pool.close_all()
             return Err("sidecar_file_replaced")
           }
         }
@@ -1721,14 +1173,14 @@ pub fn HistorySegmentWriter::open(
         Ok(wr) => {
           if entry.file_id != "" && wr.file_id() != entry.file_id {
             wr.close()
-            for pair in cold_readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
+            cold_pool.close_all()
             return Err("sidecar_file_replaced")
           }
           hot_writer = Some(wr)
           hot_entry = Some(seg_entry_copy(entry))
         }
         Err(e) => {
-          for pair in cold_readers { close_v3_seg_reader(data, pair.0.id, pair.1) }
+          cold_pool.close_all()
           if history_is_definite_corrupt_err(e) || e == "parser_tag_changed" || e.starts_with("rebuild:") || e.starts_with("sql_retryable:") || e == "cancelled" || e == "deadline_exceeded" || history_is_busy_msg(e) {
             return Err(e)
           }
@@ -1741,7 +1193,7 @@ pub fn HistorySegmentWriter::open(
     Some(cs) => cs
     None => HistoryV3CompactState::new()
   }
-  let sig = v3_cold_sig_of(cold_readers)
+  let sig = v3_cold_sig_of(cold_entries)
   if cstate.cold_sig != "" && cstate.cold_sig != sig {
     cstate.reset_for_manifest_change(sig)
   } else {
@@ -1754,11 +1206,16 @@ pub fn HistorySegmentWriter::open(
     max_bytes: eff_bytes,
     stop_word,
     manifest,
-    cold_readers,
+    cold_entries,
+    cold_pool,
+    cold_path_owner,
     pending_cleanup: [],
     hot_writer,
     hot_entry,
     sync_off: false,
+    write_peak_wal_bytes: 0L,
+    initial_wal_bytes: 0L,
+    compact_peak_wal_bytes: 0L,
     last_delta_partial_cap_cached: false,
     last_committed_while_growing_cached: false,
     compact_state: cstate,
@@ -1791,6 +1248,38 @@ pub fn HistorySegmentWriter::is_closed(self : HistorySegmentWriter) -> Bool {
   self.closed || self.poisoned
 }
 
+fn HistorySegmentWriter::record_hot_wal_telemetry(self : HistorySegmentWriter) -> Unit {
+  match self.hot_writer {
+    Some(wr) => {
+      let pw = wr.peak_wal_bytes()
+      if pw > self.write_peak_wal_bytes { self.write_peak_wal_bytes = pw }
+      let iw = wr.initial_wal_bytes()
+      if iw > self.initial_wal_bytes { self.initial_wal_bytes = iw }
+    }
+    None => ()
+  }
+}
+
+fn HistorySegmentWriter::record_compact_wal(self : HistorySegmentWriter, dst_wr : HistorySidecarWriter) -> Unit {
+  let pw = dst_wr.peak_wal_bytes()
+  if pw > self.compact_peak_wal_bytes { self.compact_peak_wal_bytes = pw }
+}
+
+pub fn HistorySegmentWriter::take_wal_telemetry(self : HistorySegmentWriter) -> (Int64, Int64, Int64) {
+  self.record_hot_wal_telemetry()
+  let wp = self.write_peak_wal_bytes
+  let iw = self.initial_wal_bytes
+  let cp = self.compact_peak_wal_bytes
+  self.write_peak_wal_bytes = 0L
+  self.initial_wal_bytes = 0L
+  self.compact_peak_wal_bytes = 0L
+  match self.hot_writer {
+    Some(wr) => wr.reset_peak_wal_bytes()
+    None => ()
+  }
+  (wp, iw, cp)
+}
+
 fn HistorySegmentWriter::poison(self : HistorySegmentWriter) -> Unit {
   if self.poisoned {
     return
@@ -1799,15 +1288,15 @@ fn HistorySegmentWriter::poison(self : HistorySegmentWriter) -> Unit {
   self.closed = true
   match self.hot_writer {
     Some(wr) => {
+      self.record_hot_wal_telemetry()
       wr.close_no_ckpt()
       self.hot_writer = None
     }
     None => ()
   }
-  for pair in self.cold_readers {
-    close_v3_seg_reader(self.data, pair.0.id, pair.1)
-  }
-  self.cold_readers.clear()
+  self.cold_pool.close_all()
+  self.cold_entries.clear()
+  self.cold_path_owner.clear()
 }
 
 pub fn HistorySegmentWriter::segment_count(self : HistorySegmentWriter) -> Int {
@@ -1815,7 +1304,23 @@ pub fn HistorySegmentWriter::segment_count(self : HistorySegmentWriter) -> Int {
 }
 
 pub fn HistorySegmentWriter::cold_count(self : HistorySegmentWriter) -> Int {
-  self.cold_readers.length()
+  self.cold_entries.length()
+}
+
+pub fn HistorySegmentWriter::open_cold_count(self : HistorySegmentWriter) -> Int {
+  self.cold_pool.open_map.length()
+}
+
+pub fn HistorySegmentWriter::peak_open_cold_count(self : HistorySegmentWriter) -> Int {
+  self.cold_pool.peak_open
+}
+
+pub fn HistorySegmentWriter::cold_open_count(self : HistorySegmentWriter) -> Int {
+  self.cold_pool.open_count
+}
+
+pub fn HistorySegmentWriter::compact_state(self : HistorySegmentWriter) -> HistoryV3CompactState {
+  self.compact_state
 }
 
 pub fn HistorySegmentWriter::has_hot(self : HistorySegmentWriter) -> Bool {
@@ -1938,6 +1443,7 @@ pub fn HistorySegmentWriter::drop_hot_segment(self : HistorySegmentWriter) -> Un
   if dropped_id <= 0L {
     match self.hot_writer {
       Some(wr) => {
+        self.record_hot_wal_telemetry()
         wr.close_no_ckpt()
         self.hot_writer = None
       }
@@ -1970,6 +1476,7 @@ pub fn HistorySegmentWriter::drop_hot_segment(self : HistorySegmentWriter) -> Un
   let dropped_fid = match self.hot_writer {
     Some(wr) => {
       let fid = wr.file_id()
+      self.record_hot_wal_telemetry()
       wr.close_no_ckpt()
       self.hot_writer = None
       fid
@@ -2022,7 +1529,7 @@ fn HistorySegmentWriter::hot_over_limit(self : HistorySegmentWriter, wr : Histor
   if sealed_chunks >= self.max_chunks || total_chunks >= self.max_chunks {
     return true
   }
-  wr.db_size_bytes() >= self.max_bytes
+  wr.db_only_size_bytes() >= self.max_bytes
 }
 
 fn HistorySegmentWriter::ensure_hot_open(
@@ -2152,9 +1659,15 @@ pub fn HistorySegmentWriter::roll_hot_to_cold(
   self : HistorySegmentWriter,
   wall_ms~ : Int64 = 0L,
   force_sync_fsync~ : Bool = false,
+  is_cancelled~ : Option[() -> Bool] = None,
+  nonblocking_ckpt~ : Bool = false,
 ) -> Result[Bool, String] {
   if self.closed || self.poisoned {
     return Err("sidecar_closed")
+  }
+  match is_cancelled {
+    Some(cf) if cf() => return Err("cancelled")
+    _ => ()
   }
   let wr = match self.hot_writer {
     Some(x) => x
@@ -2172,15 +1685,16 @@ pub fn HistorySegmentWriter::roll_hot_to_cold(
     return Ok(false)
   }
   let eff_sync = force_sync_fsync || wr.is_sync_off() || wr.used_sync_off()
-  match wr.finalize_for_cold_immutable(wall_ms=wall_ms, force_sync_fsync=eff_sync)? {
+  match wr.finalize_for_cold_immutable(wall_ms=wall_ms, force_sync_fsync=eff_sync, is_cancelled=is_cancelled, nonblocking_ckpt=nonblocking_ckpt)? {
     true => ()
     false => return Ok(false)
   }
   let fid = wr.file_id()
+  self.record_hot_wal_telemetry()
   wr.close()
   self.hot_writer = None
   let hp = history_v3_seg_db_path(self.data, he.id)
-  if fid == "" || sql_db::file_id_of(hp) != Some(fid) || history_wal_size_bytes(hp) > 0L || !history_sidecar_seal_valid_for_file(hp, fid, wall_ms=wall_ms) {
+  if fid == "" || sql_db::file_id_of(hp) != Some(fid) || history_wal_size_status(hp) != Ok(0L) || !history_sidecar_seal_valid_for_file(hp, fid, wall_ms=wall_ms) {
     self.poison()
     return Err("seal_file_changed")
   }
@@ -2208,6 +1722,8 @@ pub fn HistorySegmentWriter::roll_hot_to_cold(
   }
   self.hot_entry = None
   self.manifest = next_m
+  // Evict LRU BEFORE opening the new cold reader so true SQLite handles never exceed max_open.
+  self.cold_pool.reserve_one_slot()
   let r = match open_v3_seg_reader(self.data, sealed_entry, wall_ms, v3_stop_opened_cb(self.stop_word), false) {
     Ok(x) => x
     Err(e) => {
@@ -2215,8 +1731,20 @@ pub fn HistorySegmentWriter::roll_hot_to_cold(
       return Err(e)
     }
   }
-  self.cold_readers.push((sealed_entry, r))
-  self.compact_state.reset_for_manifest_change(v3_cold_sig_of(self.cold_readers))
+  match r.list_segment_files(wall_ms=wall_ms, allow_full_verify=false) {
+    Ok((live, tombs)) => {
+      for rec in live { self.cold_path_owner.set(rec.path, sealed_entry.id) }
+      for tp in tombs { self.cold_path_owner.set(tp, sealed_entry.id) }
+    }
+    Err(e) => {
+      close_v3_seg_reader(self.data, sealed_entry.id, r)
+      self.poison()
+      return Err(e)
+    }
+  }
+  self.cold_entries.push(sealed_entry)
+  self.cold_pool.insert_open(sealed_entry.id, r)
+  self.compact_state.reset_for_manifest_change(v3_cold_sig_of(self.cold_entries))
   Ok(true)
 }
 
@@ -2254,6 +1782,10 @@ pub fn HistorySegmentWriter::seal_hot(
     }
   }
   if files == 0 && tombs == 0 {
+    let has_staged = wr.has_any_staged_rows()?
+    if has_staged {
+      return Err("seal_checkpoint_busy")
+    }
     self.drop_hot_segment()
     return Ok(())
   }
@@ -2281,15 +1813,15 @@ pub fn HistorySegmentWriter::close(self : HistorySegmentWriter) -> Unit {
   self.closed = true
   match self.hot_writer {
     Some(wr) => {
+      self.record_hot_wal_telemetry()
       wr.close()
       self.hot_writer = None
     }
     None => ()
   }
-  for pair in self.cold_readers {
-    close_v3_seg_reader(self.data, pair.0.id, pair.1)
-  }
-  self.cold_readers.clear()
+  self.cold_pool.close_all()
+  self.cold_entries.clear()
+  self.cold_path_owner.clear()
 }
 
 pub fn HistorySegmentWriter::close_no_ckpt(self : HistorySegmentWriter) -> Unit {
@@ -2297,15 +1829,27 @@ pub fn HistorySegmentWriter::close_no_ckpt(self : HistorySegmentWriter) -> Unit 
   self.closed = true
   match self.hot_writer {
     Some(wr) => {
+      self.record_hot_wal_telemetry()
       wr.close_no_ckpt()
       self.hot_writer = None
     }
     None => ()
   }
-  for pair in self.cold_readers {
-    close_v3_seg_reader(self.data, pair.0.id, pair.1)
+  self.cold_pool.close_all()
+  self.cold_entries.clear()
+  self.cold_path_owner.clear()
+}
+
+fn HistorySegmentWriter::find_cold_entry_by_id(
+  self : HistorySegmentWriter,
+  id : Int64,
+) -> Option[HistoryV3SegmentEntry] {
+  for ce in self.cold_entries {
+    if ce.id == id {
+      return Some(ce)
+    }
   }
-  self.cold_readers.clear()
+  None
 }
 
 fn HistorySegmentWriter::lookup_cold_status(
@@ -2316,24 +1860,54 @@ fn HistorySegmentWriter::lookup_cold_status(
   deadline_ms~ : Int64 = 0L,
   is_cancelled~ : Option[() -> Bool] = None,
 ) -> Result[HistorySidecarFileStatus, String] {
-  let mut si = self.cold_readers.length() - 1
-  while si >= 0 {
-    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-      Some(r) => return Err(r)
-      None => ()
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
+  if self.cold_entries.length() <= HISTORY_V3_WRITER_MAX_OPEN_COLD {
+    let mut si = self.cold_entries.length() - 1
+    while si >= 0 {
+      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+        Some(r) => return Err(r)
+        None => ()
+      }
+      let ce = self.cold_entries[si]
+      if take_cold_lookup_err_once() {
+        return Err(wrap_cold_seg_err(ce.id, "not_verified"))
+      }
+      let r = match self.cold_pool.acquire(ce, wall_ms, opened_cb, false) {
+        Ok(x) => x
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      match r.lookup_file_status(path, wall_ms=wall_ms, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+        Ok(HistorySidecarFileStatus::Missing) => ()
+        Ok(st) => return Ok(st)
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
+      si = si - 1
     }
-    let (ce, r) = self.cold_readers[si]
-    if take_cold_lookup_err_once() {
-      return Err(wrap_cold_seg_err(ce.id, "not_verified"))
-    }
-    match r.lookup_file_status(path, wall_ms=wall_ms, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
-      Ok(HistorySidecarFileStatus::Missing) => ()
-      Ok(st) => return Ok(st)
-      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
-    }
-    si = si - 1
+    return Ok(HistorySidecarFileStatus::Missing)
   }
-  Ok(HistorySidecarFileStatus::Missing)
+  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  match self.cold_path_owner.get(path) {
+    None => Ok(HistorySidecarFileStatus::Missing)
+    Some(oid) => match self.find_cold_entry_by_id(oid) {
+      None => Ok(HistorySidecarFileStatus::Missing)
+      Some(ce) => {
+        if take_cold_lookup_err_once() {
+          return Err(wrap_cold_seg_err(ce.id, "not_verified"))
+        }
+        let r = match self.cold_pool.acquire(ce, wall_ms, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+        }
+        match r.lookup_file_status(path, wall_ms=wall_ms, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
+          Ok(st) => Ok(st)
+          Err(e) => Err(wrap_cold_seg_err(ce.id, e))
+        }
+      }
+    }
+  }
 }
 
 pub fn HistorySegmentWriter::index_file(
@@ -2348,6 +1922,7 @@ pub fn HistorySegmentWriter::index_file(
   wall_ms~ : Int64 = 0L,
   force_rebuild~ : Bool = false,
   is_cancelled~ : Option[() -> Bool] = None,
+  is_tx_cancelled~ : Option[() -> Bool] = None,
   clock_now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
 ) -> Result[HistoryIndexFileOutcome, String] {
@@ -2359,7 +1934,10 @@ pub fn HistorySegmentWriter::index_file(
   // unless it holds in-session staged rows for a chunked file currently being built.
   match (self.hot_writer, self.hot_entry) {
     (Some(hw), Some(he)) if !hw.has_in_session_staged() && (he.files > 0 || he.tombstones > 0) && self.hot_over_limit(hw) => {
-      let _ = self.roll_hot_to_cold(wall_ms=eff_wall)?
+      match self.roll_hot_to_cold(wall_ms=eff_wall, is_cancelled=is_cancelled, nonblocking_ckpt=true)? {
+        true => ()
+        false => return Err("seal_checkpoint_busy")
+      }
     }
     _ => ()
   }
@@ -2379,6 +1957,7 @@ pub fn HistorySegmentWriter::index_file(
         path, runtime, zstd_unpack=zstd_unpack, now_ms=now_ms, world=world,
         skip_noise_lines=skip_noise_lines, trust_append_only=trust_append_only,
         wall_ms=eff_wall, force_rebuild=force_rebuild, is_cancelled=is_cancelled,
+        is_tx_cancelled=is_tx_cancelled,
         clock_now_ms=clock_now_ms, deadline_ms=deadline_ms,
         tombstone_on_delete=in_cold_live,
       )?
@@ -2413,7 +1992,7 @@ pub fn HistorySegmentWriter::index_file(
                   wr.index_file(
                     path, runtime, zstd_unpack=zstd_unpack, now_ms=now_ms, world=world,
                     skip_noise_lines=skip_noise_lines, trust_append_only=trust_append_only,
-                    wall_ms=eff_wall, force_rebuild=true, is_cancelled=is_cancelled,
+                    wall_ms=eff_wall, force_rebuild=true, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled,
                     clock_now_ms=clock_now_ms, deadline_ms=deadline_ms,
                     tombstone_on_delete=true,
                   )?
@@ -2426,7 +2005,7 @@ pub fn HistorySegmentWriter::index_file(
           wr.index_file(
             path, runtime, zstd_unpack=zstd_unpack, now_ms=now_ms, world=world,
             skip_noise_lines=skip_noise_lines, trust_append_only=trust_append_only,
-            wall_ms=eff_wall, force_rebuild=force_rebuild, is_cancelled=is_cancelled,
+            wall_ms=eff_wall, force_rebuild=force_rebuild, is_cancelled=is_cancelled, is_tx_cancelled=is_tx_cancelled,
             clock_now_ms=clock_now_ms, deadline_ms=deadline_ms,
           )?
         }
@@ -2436,21 +2015,24 @@ pub fn HistorySegmentWriter::index_file(
   self.last_delta_partial_cap_cached = wr.last_delta_partial_cap()
   self.last_committed_while_growing_cached = wr.last_committed_while_growing()
   let mut should_roll = false
-  let has_staged = wr.has_in_session_staged()
+  let mut hot_was_empty = false
+  let has_staged = wr.has_in_session_staged() || wr.has_any_staged_rows()?
   match outcome {
     HistoryIndexFileOutcome::UpToDate | HistoryIndexFileOutcome::SkippedRacy => ()
     HistoryIndexFileOutcome::SkippedEmpty if !hot_had_live => ()
     HistoryIndexFileOutcome::Deleted | HistoryIndexFileOutcome::SkippedEmpty => {
       let updated = self.sync_hot_entry_in_manifest(wr)?
       if updated.files == 0 && updated.tombstones == 0 {
-        // Retire empty tail immediately so startup seal check never loops and starves urgent queue.
-        self.drop_hot_segment()
+        if !has_staged {
+          // Retire empty tail immediately so startup seal check never loops and starves urgent queue.
+          self.drop_hot_segment()
+        }
       } else if !has_staged && !self.last_delta_partial_cap_cached && self.hot_over_limit(wr) {
         should_roll = true
       }
     }
     _ => {
-      let hot_was_empty = match self.hot_entry {
+      hot_was_empty = match self.hot_entry {
         Some(he) => he.files == 0 && he.tombstones == 0
         None => true
       }
@@ -2460,14 +2042,23 @@ pub fn HistorySegmentWriter::index_file(
         // Transition the manifest hot entry from empty to non-empty once per segment so
         // concurrent readers discover it immediately; avoid per-file manifest fsyncs.
         let updated = self.sync_hot_entry_in_manifest(wr)?
-        if !has_staged && !self.last_delta_partial_cap_cached && (updated.chunks >= self.max_chunks || wr.db_size_bytes() >= self.max_bytes) {
+        hot_was_empty = false
+        if !has_staged && !self.last_delta_partial_cap_cached && (updated.chunks >= self.max_chunks || self.hot_over_limit(wr)) {
           should_roll = true
         }
       }
     }
   }
   if should_roll {
-    let _ = self.roll_hot_to_cold(wall_ms=eff_wall)?
+    // Sync empty tail counts BEFORE rolling so if `roll_hot_to_cold` returns `Ok(false)`
+    // (`seal_checkpoint_busy`), the next `index_file` call sees non-empty `hot_entry` and pre-rolls.
+    if hot_was_empty {
+      let _ = self.sync_hot_entry_in_manifest(wr)?
+    }
+    match self.roll_hot_to_cold(wall_ms=eff_wall, is_cancelled=is_cancelled, nonblocking_ckpt=true)? {
+      true => ()
+      false => return Err("seal_checkpoint_busy")
+    }
   }
   Ok(outcome)
 }
@@ -2492,12 +2083,14 @@ pub fn HistorySegmentWriter::delete_file(
   if in_cold {
     let _ = wr.write_tombstone(path, now_ms=now_ms, is_cancelled=is_cancelled)?
     let _ = self.sync_hot_entry_in_manifest(wr)?
+    self.compact_state.no_progress_sig = ""
     Ok(true)
   } else {
     let removed = wr.delete_live_file(path, is_cancelled=is_cancelled)?
     if removed {
       let updated = self.sync_hot_entry_in_manifest(wr)?
-      if updated.files == 0 && updated.tombstones == 0 {
+      let has_staged = wr.has_in_session_staged() || wr.has_any_staged_rows()?
+      if updated.files == 0 && updated.tombstones == 0 && !has_staged {
         self.drop_hot_segment()
       }
     }
@@ -2518,11 +2111,12 @@ pub fn HistorySegmentWriter::compact_cold_range(
   is_cancelled~ : Option[() -> Bool] = None,
 ) -> Result[Bool, String] {
   if self.closed { return Err("sidecar_closed") }
-  let n_cold = self.cold_readers.length()
+  let n_cold = self.cold_entries.length()
   if start_idx < 0 || end_idx >= n_cold || end_idx - start_idx + 1 < HISTORY_V3_COMPACT_BATCH_MIN {
     return Ok(false)
   }
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
   // 1) Resolve surviving paths inside [start_idx ..= end_idx] (newest wins within the window).
   let winner_seg : Map[String, Int] = Map::new()
   let winner_rec : Map[String, HistorySidecarFileRec] = Map::new()
@@ -2535,7 +2129,11 @@ pub fn HistorySegmentWriter::compact_cold_range(
       Some(r) => return Err(r)
       None => ()
     }
-    let (ce, r) = self.cold_readers[si]
+    let ce = self.cold_entries[si]
+    let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+      Ok(x) => x
+      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+    }
     let (live, tombs) = match r.list_segment_files(wall_ms=eff_wall, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
       Ok(v) => v
       Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
@@ -2567,7 +2165,11 @@ pub fn HistorySegmentWriter::compact_cold_range(
         Some(r) => return Err(r)
         None => ()
       }
-      let (ce, r) = self.cold_readers[newer_i]
+      let ce = self.cold_entries[newer_i]
+      let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+        Ok(x) => x
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
       let sts = match r.core.run_verified_read(
         now_ms, deadline_ms, is_cancelled,
         fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
@@ -2614,7 +2216,11 @@ pub fn HistorySegmentWriter::compact_cold_range(
         Some(r) => return Err(r)
         None => ()
       }
-      let (ce, r) = self.cold_readers[old_i]
+      let ce = self.cold_entries[old_i]
+      let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+        Ok(x) => x
+        Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+      }
       let sts = match r.core.run_verified_read(
         now_ms, deadline_ms, is_cancelled,
         fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
@@ -2653,8 +2259,13 @@ pub fn HistorySegmentWriter::compact_cold_range(
   if self.closed || self.poisoned { return Err("sidecar_closed") }
   let win_len = end_idx - start_idx + 1
 
+  let release_built_refs = fn(built : Array[(HistoryV3SegmentEntry, Array[String])]) -> Unit {
+    for bp in built {
+      v3_seg_ref_release(history_v3_seg_db_path(self.data, bp.0.id))
+    }
+  }
   let apply_manifest_swap = fn(
-    built : Array[(HistoryV3SegmentEntry, HistorySidecarReader)],
+    built : Array[(HistoryV3SegmentEntry, Array[String])],
   ) -> Result[Bool, String] {
     let next_segs : Array[HistoryV3SegmentEntry] = []
     let old_entries : Array[HistoryV3SegmentEntry] = []
@@ -2678,9 +2289,95 @@ pub fn HistorySegmentWriter::compact_cold_range(
     ) {
       Ok(pf) => pf
       Err(e) => {
-        for bp in built { close_v3_seg_reader(self.data, bp.0.id, bp.1) }
+        release_built_refs(built)
         return Err(e)
       }
+    }
+    match v3_check_repair_stop(self.stop_word, now_ms, deadline_ms, is_cancelled) {
+      Some(r) => {
+        release_built_refs(built)
+        return Err(r)
+      }
+      None => ()
+    }
+    let removed_ids : Map[Int64, Bool] = Map::new()
+    for oe in old_entries { removed_ids.set(oe.id, true) }
+    let drop_owner_paths : Array[String] = []
+    for p in self.cold_path_owner.keys() {
+      match self.cold_path_owner.get(p) {
+        Some(oid) if removed_ids.contains(oid) => drop_owner_paths.push(p)
+        _ => ()
+      }
+    }
+    let built_path_set : Map[String, Bool] = Map::new()
+    for bp in built {
+      if bp.0.files > 0 || bp.0.tombstones > 0 {
+        for p in bp.1 {
+          built_path_set.set(p, true)
+        }
+      }
+    }
+    // Restore `cold_path_owner` for paths dropped from the compacted window (e.g. shadowed by hot
+    // segment H) that still exist in older cold segments strictly before `start_idx`, so deleting
+    // H later still writes a tombstone instead of resurrecting the older cold segment.
+    let restored_owners : Map[String, Int64] = Map::new()
+    if start_idx > 0 {
+      let mut remaining_restore : Array[String] = []
+      for p in drop_owner_paths {
+        if !built_path_set.contains(p) {
+          remaining_restore.push(p)
+        }
+      }
+      let mut old_i = start_idx - 1
+      while old_i >= 0 && remaining_restore.length() > 0 {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => {
+            release_built_refs(built)
+            return Err(r)
+          }
+          None => ()
+        }
+        let ce = self.cold_entries[old_i]
+        let r = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => {
+            release_built_refs(built)
+            return Err(wrap_cold_seg_err(ce.id, e))
+          }
+        }
+        let sts = match r.core.run_verified_read(
+          now_ms, deadline_ms, is_cancelled,
+          fn(_m : HistorySidecarMeta) -> Result[Map[String, HistorySidecarFileStatus], String] {
+            db_load_file_statuses_by_paths_in_snapshot(r.core.db, remaining_restore, r.core.allows_tombstone(), now_ms, deadline_ms, is_cancelled, sql_q)
+          },
+          allow_full_verify=false,
+          wall_ms=eff_wall,
+        ) {
+          Ok(v) => v
+          Err(e) => {
+            release_built_refs(built)
+            return Err(wrap_cold_seg_err(ce.id, e))
+          }
+        }
+        let next_rem : Array[String] = []
+        for p in remaining_restore {
+          match sts.get(p) {
+            Some(HistorySidecarFileStatus::Live(_)) | Some(HistorySidecarFileStatus::Tombstone(_)) => {
+              restored_owners.set(p, ce.id)
+            }
+            _ => next_rem.push(p)
+          }
+        }
+        remaining_restore = next_rem
+        old_i = old_i - 1
+      }
+    }
+    match v3_check_repair_stop(self.stop_word, now_ms, deadline_ms, is_cancelled) {
+      Some(r) => {
+        release_built_refs(built)
+        return Err(r)
+      }
+      None => ()
     }
     let next_m_tmp = HistoryV3Manifest::{ next_seg_id: self.manifest.next_seg_id, segments: next_segs, protected_files: protected }
     let max_id = v3_manifest_max_seg_id(next_m_tmp)
@@ -2689,32 +2386,52 @@ pub fn HistorySegmentWriter::compact_cold_range(
     match write_history_v3_manifest(self.data, next_m) {
       Ok(()) => ()
       Err(e) => {
-        for bp in built { close_v3_seg_reader(self.data, bp.0.id, bp.1) }
+        release_built_refs(built)
         self.poison()
         return Err(e)
       }
     }
     self.manifest = next_m
-    let next_readers : Array[(HistoryV3SegmentEntry, HistorySidecarReader)] = []
-    for i in 0..<self.cold_readers.length() {
+    let next_entries : Array[HistoryV3SegmentEntry] = []
+    let keep_open_ids : Map[Int64, Bool] = Map::new()
+    for i in 0..<self.cold_entries.length() {
       if i == start_idx {
         for bp in built {
           if bp.0.files > 0 || bp.0.tombstones > 0 {
-            next_readers.push(bp)
+            next_entries.push(seg_entry_copy(bp.0))
           } else {
-            close_v3_seg_reader(self.data, bp.0.id, bp.1)
             self.pending_cleanup.push((bp.0.id, bp.0.file_id))
           }
         }
-        close_v3_seg_reader(self.data, self.cold_readers[i].0.id, self.cold_readers[i].1)
       } else if i > start_idx && i <= end_idx {
-        close_v3_seg_reader(self.data, self.cold_readers[i].0.id, self.cold_readers[i].1)
+        ()
       } else {
-        next_readers.push(self.cold_readers[i])
+        let e = self.cold_entries[i]
+        next_entries.push(e)
+        keep_open_ids.set(e.id, true)
       }
     }
-    self.cold_readers.clear()
-    for pair in next_readers { self.cold_readers.push(pair) }
+    self.cold_pool.evict_except(keep_open_ids)
+    self.cold_entries.clear()
+    for e in next_entries { self.cold_entries.push(e) }
+    self.compact_state.no_progress_sig = ""
+    for p in drop_owner_paths {
+      let _ = self.cold_path_owner.remove(p)
+    }
+    for p in restored_owners.keys() {
+      match restored_owners.get(p) {
+        Some(oid) => self.cold_path_owner.set(p, oid)
+        None => ()
+      }
+    }
+    for bp in built {
+      if bp.0.files > 0 || bp.0.tombstones > 0 {
+        for p in bp.1 {
+          self.cold_path_owner.set(p, bp.0.id)
+        }
+      }
+    }
+    release_built_refs(built)
     for oe in old_entries {
       self.pending_cleanup.push((oe.id, oe.file_id))
     }
@@ -2752,7 +2469,11 @@ pub fn HistorySegmentWriter::compact_cold_range(
           Some(r) => return Err(r)
           None => ()
         }
-        let (se, sr) = self.cold_readers[src_i]
+        let se = self.cold_entries[src_i]
+        let sr = match self.cold_pool.acquire(se, eff_wall, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => return Err(wrap_cold_seg_err(se.id, e))
+        }
         let src_sz = match sql_db::file_stat_of(history_v3_seg_db_path(self.data, se.id)) {
           Some((_, b, _)) => b
           None => 0L
@@ -2835,10 +2556,10 @@ pub fn HistorySegmentWriter::compact_cold_range(
 
   // 5) Build each output cold segment using O_CREAT|O_EXCL, k-way PK-order merge, and batched commits.
   // Recheck actual built `.db` size against `self.max_bytes`; split multi-file groups in order if oversized.
-  let built : Array[(HistoryV3SegmentEntry, HistorySidecarReader)] = []
+  let built : Array[(HistoryV3SegmentEntry, Array[String])] = []
   let built_ids : Array[(Int64, String)] = []
   let cleanup_built = fn() -> Unit {
-    for bp in built { close_v3_seg_reader(self.data, bp.0.id, bp.1) }
+    release_built_refs(built)
     for bi in built_ids { let _ = remove_v3_seg_files_safe(self.data, bi.0, bi.1) }
   }
   let mut pending : Array[(Array[(Int, HistorySidecarFileRec)], Array[String])] = groups
@@ -2848,7 +2569,7 @@ pub fn HistorySegmentWriter::compact_cold_range(
     match self.compact_build_one_seg(
       start_idx, end_idx, grp_live, grp_tombs, eff_wall, now_ms, deadline_ms, is_cancelled,
     ) {
-      Ok((entry, rd)) => {
+      Ok((entry, rd, bpaths)) => {
         let out_db_sz = match sql_db::file_stat_status(history_v3_seg_db_path(self.data, entry.id)) {
           sql_db::FileStatStatus::Ok(_, sz, _) => sz
           _ => {
@@ -2886,8 +2607,12 @@ pub fn HistorySegmentWriter::compact_cold_range(
           gi = 0
           continue
         }
+        // Keep a refcount pin so orphan cleanup cannot delete the staging segment, while
+        // closing the SQLite reader handle so `built` holds 0 open DB fds.
+        v3_seg_ref_acquire(history_v3_seg_db_path(self.data, entry.id))
+        close_v3_seg_reader(self.data, entry.id, rd)
         built_ids.push((entry.id, entry.file_id))
-        built.push((entry, rd))
+        built.push((entry, bpaths))
         gi = gi + 1
       }
       Err(e) => {
@@ -3082,40 +2807,77 @@ fn HistorySegmentWriter::compact_build_one_seg(
   now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   is_cancelled : Option[() -> Bool],
-) -> Result[(HistoryV3SegmentEntry, HistorySidecarReader), String] {
-  let (new_id, new_path, excl_fid) = v3_alloc_exclusive_seg(self.data, self.manifest.next_seg_id)?
-  let next_m_reserve = manifest_clone(self.manifest)
-  next_m_reserve.next_seg_id = new_id + 1L
-  match write_history_v3_manifest(self.data, next_m_reserve) {
-    Ok(()) => ()
+) -> Result[(HistoryV3SegmentEntry, HistorySidecarReader, Array[String]), String] {
+  // Keep total live SQLite connections strictly <= 5 during compaction:
+  // `1 dst_wr` + (`1 hot_writer` if open) + up to `3` or `4` source cold readers.
+  let saved_max_open = self.cold_pool.max_open
+  let src_cap = if self.hot_writer.is_some() { 3 } else { 4 }
+  if self.cold_pool.max_open > src_cap {
+    self.cold_pool.max_open = src_cap
+  }
+  let keep_src_ids : Map[Int64, Bool] = Map::new()
+  for si in start_idx..<(end_idx + 1) {
+    keep_src_ids.set(self.cold_entries[si].id, true)
+  }
+  self.cold_pool.evict_except(keep_src_ids)
+  while self.cold_pool.open_map.length() > src_cap && self.cold_pool.lru_order.length() > 0 {
+    self.cold_pool.evict_one_lru()
+  }
+  let (new_id, new_path, excl_fid) = match v3_alloc_exclusive_seg(self.data, self.manifest.next_seg_id) {
+    Ok(v) => v
     Err(e) => {
-      let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
-      self.poison()
+      self.cold_pool.max_open = saved_max_open
       return Err(e)
     }
   }
-  self.manifest = next_m_reserve
   let dst_wr = match HistorySidecarWriter::open(new_path, self.main_db_path, stop_word=self.stop_word, format_version=HISTORY_SIDECAR_FORMAT_V3) {
     Ok(x) => x
     Err(e) => {
+      self.cold_pool.max_open = saved_max_open
       let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
       return Err(e)
     }
   }
   if dst_wr.file_id() != excl_fid {
+    self.record_compact_wal(dst_wr)
     dst_wr.close_no_ckpt()
+    self.cold_pool.max_open = saved_max_open
     return Err("seg_id_conflict")
   }
   let res = self.compact_build_one_seg_inner(
     dst_wr, new_id, new_path, excl_fid, start_idx, end_idx, grp_live, grp_tombs,
     eff_wall, now_ms, deadline_ms, is_cancelled,
   )
+  self.cold_pool.max_open = saved_max_open
   match res {
-    Ok(pair) => {
-      dst_wr.close_no_ckpt()
-      Ok(pair)
+    Ok((new_entry, bpaths)) => {
+      // `dst_wr` and source cold handles were already closed before validating the dest reader.
+      let new_cold_reader = match open_v3_seg_reader(self.data, new_entry, eff_wall, v3_stop_opened_cb(self.stop_word), false) {
+        Ok(r) => r
+        Err(e) => {
+          let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
+          return Err(e)
+        }
+      }
+      // Persist monotonic `next_seg_id` ONLY after destination build + open validation both succeeded,
+      // so a failed build or reader open never leaks `next_seg_id`.
+      let next_m_reserve = manifest_clone(self.manifest)
+      if new_id + 1L > next_m_reserve.next_seg_id {
+        next_m_reserve.next_seg_id = new_id + 1L
+        match write_history_v3_manifest(self.data, next_m_reserve) {
+          Ok(()) => self.manifest = next_m_reserve
+          Err(e) => {
+            close_v3_seg_reader(self.data, new_entry.id, new_cold_reader)
+            let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
+            self.poison()
+            return Err(e)
+          }
+        }
+      }
+      Ok((new_entry, new_cold_reader, bpaths))
     }
     Err(e) => {
+      self.record_compact_wal(dst_wr)
       dst_wr.close_no_ckpt()
       let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
       Err(e)
@@ -3137,7 +2899,7 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
   now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   is_cancelled : Option[() -> Bool],
-) -> Result[(HistoryV3SegmentEntry, HistorySidecarReader), String] {
+) -> Result[(HistoryV3SegmentEntry, Array[String]), String] {
   // Unpublished staging DB uses synchronous=OFF for speed; finalize_for_cold_immutable switches
   // back to synchronous=NORMAL + wal_checkpoint(TRUNCATE) + DELETE mode + fsync + .seal before publish.
   let _ = dst_wr.set_synchronous_off()
@@ -3159,6 +2921,7 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
   let mut commit_gen = 0L
   let kway_srcs : Array[V3KWaySrc] = []
 
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
   // Pass A: copy surviving live files, blocks, and tombstones in logical order (single short write tx).
   let pass_a = dst_wr.core.write_tx_err(
     fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String, HistorySidecarMeta), TxAbort] {
@@ -3167,7 +2930,11 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
           Some(r) => return Err(TxAbort::Err(r))
           None => ()
         }
-        let (_, sr) = self.cold_readers[src_i]
+        let ce = self.cold_entries[src_i]
+        let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+          Ok(x) => x
+          Err(e) => return Err(TxAbort::Err(wrap_cold_seg_err(ce.id, e)))
+        }
         let old_fid_to_new : Map[Int64, Int64] = Map::new()
         let old_bid_to_new : Map[Int64, Int64] = Map::new()
         for lr in grp_live {
@@ -3249,7 +3016,7 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
         }
         match src_res {
           Ok(()) => ()
-          Err(e) => return Err(TxAbort::Err(wrap_cold_seg_err(self.cold_readers[src_i].0.id, e)))
+          Err(e) => return Err(TxAbort::Err(wrap_cold_seg_err(self.cold_entries[src_i].id, e)))
         }
         if src_has_blocks {
           kway_srcs.push(V3KWaySrc::{
@@ -3297,6 +3064,7 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
         next_fid,
         next_bid,
         sealed_max_chunk: new_sealed,
+        sealing_chunk: -1L,
         files_count: f_cnt,
         files_xor: f_xor,
         blocks_count: b_cnt,
@@ -3348,16 +3116,34 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
     let cur_locs : Array[Int] = []
 
     while batch_grams < HISTORY_V3_COMPACT_GRAM_BATCH {
+      if (batch_grams & 15) == 0 && batch_grams > 0 {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+      }
       let mut min_g = -1
       for ks in kway_srcs {
-        let (ce, sr) = self.cold_readers[ks.src_i]
-        match v3_kway_refill_postings(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
-          Ok(()) => ()
-          Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
-        }
-        match v3_kway_refill_active(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
-          Ok(()) => ()
-          Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+        let need_p = !ks.p_done && ks.p_idx >= ks.p_rows.length()
+        let need_a = !ks.a_done && ks.a_idx >= ks.a_rows.length()
+        if need_p || need_a {
+          let ce = self.cold_entries[ks.src_i]
+          let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+            Ok(x) => x
+            Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+          }
+          if need_p {
+            match v3_kway_refill_postings(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+          }
+          if need_a {
+            match v3_kway_refill_active(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+          }
         }
         if ks.p_idx < ks.p_rows.length() {
           let g = ks.p_rows[ks.p_idx].0
@@ -3374,11 +3160,17 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
       }
       cur_bids.clear()
       for ks in kway_srcs {
-        let (ce, sr) = self.cold_readers[ks.src_i]
+        let ce = self.cold_entries[ks.src_i]
         while true {
-          match v3_kway_refill_postings(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
-            Ok(()) => ()
-            Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+          if !ks.p_done && ks.p_idx >= ks.p_rows.length() {
+            let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+              Ok(x) => x
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+            match v3_kway_refill_postings(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
           }
           if ks.p_idx >= ks.p_rows.length() || ks.p_rows[ks.p_idx].0 != min_g {
             break
@@ -3402,9 +3194,15 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
           }
         }
         while true {
-          match v3_kway_refill_active(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
-            Ok(()) => ()
-            Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+          if !ks.a_done && ks.a_idx >= ks.a_rows.length() {
+            let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+              Ok(x) => x
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
+            match v3_kway_refill_active(ks, sr, eff_wall, now_ms, deadline_ms, is_cancelled) {
+              Ok(()) => ()
+              Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+            }
           }
           if ks.a_idx >= ks.a_rows.length() || ks.a_rows[ks.a_idx].0 != min_g {
             break
@@ -3468,7 +3266,11 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
           let chunk_buf : Array[PostingWriteRow] = []
           for r in batch_p_rows {
             chunk_buf.push(r)
-            if chunk_buf.length() >= 64 {
+            if chunk_buf.length() >= 16 {
+              match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                Some(e) => return Err(TxAbort::Err(e))
+                None => ()
+              }
               flush_posting_writes(tx, chunk_buf, false, is_active=false)?;
             }
           }
@@ -3481,6 +3283,10 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
           for r in batch_ap_rows {
             ap_buf.push(r)
             if ap_buf.length() >= 256 {
+              match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                Some(e) => return Err(TxAbort::Err(e))
+                None => ()
+              }
               flush_active_posting_rows(tx, ap_buf)?;
             }
           }
@@ -3496,6 +3302,7 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
           next_fid,
           next_bid,
           sealed_max_chunk: new_sealed,
+          sealing_chunk: -1L,
           files_count: f_cnt,
           files_xor: f_xor,
           blocks_count: b_cnt,
@@ -3532,14 +3339,19 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
     Some(r) => return Err(r)
     None => ()
   }
-  match dst_wr.finalize_for_cold_immutable(wall_ms=eff_wall, force_sync_fsync=true)? {
+  match dst_wr.finalize_for_cold_immutable(wall_ms=eff_wall, force_sync_fsync=true, is_cancelled=is_cancelled)? {
     true => ()
     false => return Err("seal_checkpoint_busy")
   }
   let new_fid = dst_wr.file_id()
-  if new_fid != excl_fid || sql_db::file_id_of(new_path) != Some(excl_fid) || history_wal_size_bytes(new_path) > 0L || !history_sidecar_seal_valid_for_file(new_path, excl_fid, wall_ms=eff_wall) {
+  if new_fid != excl_fid || sql_db::file_id_of(new_path) != Some(excl_fid) || history_wal_size_status(new_path) != Ok(0L) || !history_sidecar_seal_valid_for_file(new_path, excl_fid, wall_ms=eff_wall) {
     return Err("seal_file_changed")
   }
+  // Close target writer and release finished source cold handles BEFORE caller opens dest reader
+  // so true SQLite connection peak stays strictly <= 5.
+  self.record_compact_wal(dst_wr)
+  dst_wr.close_no_ckpt()
+  self.cold_pool.close_all()
   let new_entry = HistoryV3SegmentEntry::{
     id: new_id,
     sealed: true,
@@ -3549,8 +3361,10 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
     tombstones: tomb_cnt,
     file_id: excl_fid,
   }
-  let new_cold_reader = open_v3_seg_reader(self.data, new_entry, eff_wall, v3_stop_opened_cb(self.stop_word), false)?;
-  Ok((new_entry, new_cold_reader))
+  let bpaths : Array[String] = []
+  for lr in grp_live { bpaths.push(lr.1.path) }
+  for tp in grp_tombs { bpaths.push(tp) }
+  Ok((new_entry, bpaths))
 }
 
 fn v3_est_file_bytes(seg_sz : Int64, file_blks : Int64, seg_tot_blks : Int64) -> Int64 {
@@ -3606,20 +3420,59 @@ pub fn HistorySegmentWriter::compact_if_needed(
   now_ms~ : Option[() -> Int64] = None,
   deadline_ms~ : Int64 = 0L,
   is_cancelled~ : Option[() -> Bool] = None,
+  is_fg_yield~ : Option[() -> Bool] = None,
 ) -> Result[Bool, String] {
-  let n_cold = self.cold_readers.length()
+  // Latch foreground-read yield inside the cancel callback so a short foreground read that ends
+  // right before `compact_cold_range` returns never causes false failure/backoff penalties.
+  let fg_yield_latched : Array[Bool] = [false]
+  let was_fg_yield = self.compact_state.last_yielded_fg
+  let fg_yielded_now = fn() -> Bool {
+    if fg_yield_latched[0] { return true }
+    match is_fg_yield {
+      Some(f) => {
+        if f() {
+          fg_yield_latched[0] = true
+          self.compact_state.last_yielded_fg = true
+          true
+        } else {
+          false
+        }
+      }
+      None => false
+    }
+  }
+  let eff_cancelled : Option[() -> Bool] = match (is_cancelled, is_fg_yield) {
+    (Some(c), Some(_)) => Some(fn() -> Bool {
+      if fg_yielded_now() { return true }
+      c()
+    })
+    (Some(c), None) => Some(c)
+    (None, Some(_)) => Some(fn() -> Bool { fg_yielded_now() })
+    (None, None) => None
+  }
+  let n_cold = self.cold_entries.length()
   if n_cold < HISTORY_V3_COMPACT_BATCH_MIN {
+    self.compact_state.last_yielded_fg = false
+    self.compact_state.next_due_ms = 0L
     return Ok(false)
   }
   let mut total_live = 0
   let mut total_tomb = 0
-  for pair in self.cold_readers {
-    total_live = total_live + pair.0.files
-    total_tomb = total_tomb + pair.0.tombstones
+  for ce in self.cold_entries {
+    total_live = total_live + ce.files
+    total_tomb = total_tomb + ce.tombstones
   }
   let too_many_segs = n_cold > HISTORY_V3_COMPACT_MAX_COLD_SEGS
   let high_tombstones = n_cold >= 4 && total_tomb > 0 && total_tomb * 2 >= total_live
   if !too_many_segs && !high_tombstones {
+    self.compact_state.last_yielded_fg = false
+    self.compact_state.next_due_ms = 0L
+    return Ok(false)
+  }
+  let cur_sig = v3_cold_sig_of(self.cold_entries)
+  if cur_sig != "" && self.compact_state.no_progress_sig == cur_sig {
+    self.compact_state.last_yielded_fg = false
+    self.compact_state.next_due_ms = 0L
     return Ok(false)
   }
   let cur_now = fn() -> Int64 {
@@ -3628,10 +3481,33 @@ pub fn HistorySegmentWriter::compact_if_needed(
       None => host_shim::now_ms()
     }
   }
+  let earliest_compact_due = fn(now_v : Int64) -> Int64 {
+    let mut best = 0L
+    if self.compact_state.backoff_until_ms > now_v {
+      best = self.compact_state.backoff_until_ms
+    }
+    for k in self.compact_state.cooldown_until.keys() {
+      match self.compact_state.cooldown_until.get(k) {
+        Some(until) if until > now_v && (best == 0L || until < best) => {
+          best = until
+        }
+        _ => ()
+      }
+    }
+    best
+  }
   let start_now = cur_now()
   if start_now < self.compact_state.backoff_until_ms {
+    self.compact_state.last_yielded_fg = false
+    if too_many_segs {
+      self.compact_state.next_due_ms = earliest_compact_due(start_now)
+    }
     return Ok(false)
   }
+  if was_fg_yield && start_now < self.compact_state.next_due_ms {
+    return Ok(false)
+  }
+  self.compact_state.last_yielded_fg = false
   let dyn_cd = n_cold.to_int64() * 60_000L
   let cd_ms = if dyn_cd > HISTORY_V3_COMPACT_COOLDOWN_MS { dyn_cd } else { HISTORY_V3_COMPACT_COOLDOWN_MS }
   let expired_keys : Array[String] = []
@@ -3645,7 +3521,7 @@ pub fn HistorySegmentWriter::compact_if_needed(
     let _ = self.compact_state.cooldown_until.remove(k)
   }
   let is_cooled_down = fn(s_idx : Int, win_len : Int) -> Bool {
-    let wkey = v3_compact_window_key(self.cold_readers[s_idx].0.id, win_len)
+    let wkey = v3_compact_window_key(self.cold_entries[s_idx].id, win_len)
     match self.compact_state.cooldown_until.get(wkey) {
       Some(until) => until > start_now
       None => false
@@ -3671,36 +3547,66 @@ pub fn HistorySegmentWriter::compact_if_needed(
   let max_win = if n_cold < cap_win { n_cold } else { cap_win }
   let max_seg_blocks = self.max_chunks * (1L << HISTORY_CHUNK_SHIFT)
   let seg_bytes : Array[Int64] = []
-  for pair in self.cold_readers {
-    let sz = match sql_db::file_stat_of(history_v3_seg_db_path(self.data, pair.0.id)) {
+  for ce in self.cold_entries {
+    let sz = match sql_db::file_stat_of(history_v3_seg_db_path(self.data, ce.id)) {
       Some((_, b, _)) => b
       None => 0L
     }
     seg_bytes.push(sz)
   }
 
-  // Load exact per-file `(path, block_count)` from each cold segment to compute newest-wins survival.
+  // Load exact per-file `(path, block_count)` from each cold segment via bounded LRU pool.
+  let opened_cb = v3_stop_opened_cb(self.stop_word)
   let newest_seg_of : Map[String, Int] = Map::new()
   let oldest_live_of : Map[String, Int] = Map::new()
   let seg_live_paths : Array[Array[(String, Int64)]] = []
   let seg_total_blocks : Array[Int64] = []
   let seg_tomb_paths : Array[Array[String]] = []
   for si in 0..<n_cold {
-    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+    match history_check_stop(now_ms, deadline_ms, eff_cancelled) {
       Some(r) => {
+        if r == "cancelled" && fg_yield_latched[0] {
+          if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+          return Ok(false)
+        }
         if r == "deadline_exceeded" || r == "cancelled" {
           self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+          if too_many_segs {
+            self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
+          }
           return Ok(false)
         }
         return Err(r)
       }
       None => ()
     }
-    let (ce, sr) = self.cold_readers[si]
-    let (live, tombs) = match sr.list_segment_file_blocks(wall_ms=eff_wall, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled) {
-      Ok(v) => v
+    let ce = self.cold_entries[si]
+    let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
+      Ok(x) => x
+      Err(e) if e == "cancelled" && fg_yield_latched[0] => {
+        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        return Ok(false)
+      }
       Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
         self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+        if too_many_segs {
+          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
+        }
+        return Ok(false)
+      }
+      Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
+    }
+    let (live, tombs) = match sr.list_segment_file_blocks(wall_ms=eff_wall, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=eff_cancelled) {
+      Ok(v) => v
+      Err(e) if e == "cancelled" && fg_yield_latched[0] => {
+        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        return Ok(false)
+      }
+      Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
+        self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+        if too_many_segs {
+          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
+        }
         return Ok(false)
       }
       Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
@@ -3733,11 +3639,11 @@ pub fn HistorySegmentWriter::compact_if_needed(
 
   let run_compact_range = fn(s_idx : Int, e_idx : Int) -> Result[Bool, String] {
     let wlen = e_idx - s_idx + 1
-    let wkey = v3_compact_window_key(self.cold_readers[s_idx].0.id, wlen)
-    let res = self.compact_cold_range(s_idx, e_idx, wall_ms=eff_wall, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled)
+    let wkey = v3_compact_window_key(self.cold_entries[s_idx].id, wlen)
+    let res = self.compact_cold_range(s_idx, e_idx, wall_ms=eff_wall, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=eff_cancelled)
     match res {
       Ok(true) => {
-        self.compact_state.reset_for_manifest_change(v3_cold_sig_of(self.cold_readers))
+        self.compact_state.reset_for_manifest_change(v3_cold_sig_of(self.cold_entries))
         res
       }
       Ok(false) => {
@@ -3746,7 +3652,15 @@ pub fn HistorySegmentWriter::compact_if_needed(
         if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
           self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
         }
+        if too_many_segs {
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+        }
         res
+      }
+      Err(e) if e == "cancelled" && fg_yield_latched[0] => {
+        // Foreground-read yield must never burn compaction budget, shrink window, or enter 60s cooldown.
+        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        return Ok(false)
       }
       Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
         if wlen > HISTORY_V3_COMPACT_BATCH_MIN {
@@ -3756,13 +3670,22 @@ pub fn HistorySegmentWriter::compact_if_needed(
         self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
         if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
           self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+          if too_many_segs {
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+          }
           return Ok(false)
+        }
+        if too_many_segs {
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
         }
         res
       }
       Err(e) => {
         if e.starts_with("cold_seg_corrupt:") {
           cool_window(wkey)
+          if too_many_segs {
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+          }
           return Err(e)
         }
         if !self.poisoned {
@@ -3770,7 +3693,13 @@ pub fn HistorySegmentWriter::compact_if_needed(
           self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
           if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
             self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+            if too_many_segs {
+              self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+            }
             return Ok(false)
+          }
+          if too_many_segs {
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
           }
         }
         res
@@ -3800,12 +3729,14 @@ pub fn HistorySegmentWriter::compact_if_needed(
     win_order.push(w1)
     w1 = w1 + 1
   }
+  let mut skipped_cooldown = false
   for win in win_order {
     if win > max_win && best_start >= 0 {
       break
     }
     for s in 0..<(n_cold - win + 1) {
       if is_cooled_down(s, win) {
+        skipped_cooldown = true
         continue
       }
       let e = s + win - 1
@@ -3814,7 +3745,7 @@ pub fn HistorySegmentWriter::compact_if_needed(
       let mut est_surv_blks = 0L
       let surv_items : Array[(Int64, Int64)] = []
       for j in s..<(e + 1) {
-        let denom = if seg_total_blocks[j] > 0L { seg_total_blocks[j] } else { self.cold_readers[j].0.live_blocks }
+        let denom = if seg_total_blocks[j] > 0L { seg_total_blocks[j] } else { self.cold_entries[j].live_blocks }
         let lp = seg_live_paths[j]
         for item in lp {
           let (p, b) = item
@@ -3869,11 +3800,12 @@ pub fn HistorySegmentWriter::compact_if_needed(
     let mut best_tomb = -1
     for s in 0..<(n_cold - HISTORY_V3_COMPACT_BATCH_MIN + 1) {
       if is_cooled_down(s, HISTORY_V3_COMPACT_BATCH_MIN) {
+        skipped_cooldown = true
         continue
       }
       let mut t_sum = 0
       for j in s..<(s + HISTORY_V3_COMPACT_BATCH_MIN) {
-        t_sum = t_sum + self.cold_readers[j].0.tombstones
+        t_sum = t_sum + self.cold_entries[j].tombstones
       }
       if t_sum > best_tomb {
         best_tomb = t_sum
@@ -3883,6 +3815,14 @@ pub fn HistorySegmentWriter::compact_if_needed(
     if tomb_start >= 0 && best_tomb > 0 {
       return run_compact_range(tomb_start, tomb_start + HISTORY_V3_COMPACT_BATCH_MIN - 1)
     }
+  }
+  if too_many_segs && skipped_cooldown {
+    self.compact_state.next_due_ms = earliest_compact_due(cur_now())
+  } else {
+    if !skipped_cooldown && cur_sig != "" {
+      self.compact_state.no_progress_sig = cur_sig
+    }
+    self.compact_state.next_due_ms = 0L
   }
   Ok(false)
 }

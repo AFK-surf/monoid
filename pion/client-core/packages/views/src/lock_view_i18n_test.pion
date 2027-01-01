@@ -30,8 +30,9 @@ test "lock_view i18n: signer-unsaid state and confirm button in five languages" 
   for i in 0..<want.length() {
     let (lang, state, confirm) = want[i]
     let v = project_safe_mode(None, i18n_input(true), lang=lang)
-    assert_opt_eq(v.me.state_text, Some(state))
-    assert_opt_eq(v.me.confirm_text, Some(confirm))
+    let me = v.me.unwrap_or(core_bus::TypedLockMe::empty())
+    assert_opt_eq(me.state_text, Some(state))
+    assert_opt_eq(me.confirm_text, Some(confirm))
   }
 }
 
@@ -67,12 +68,12 @@ test "lock_view i18n: a rebound owner is told the product's own command" {
     Err(m) => panic(m)
   }
   let inp = SafeModeInput::{ ..i18n_input(false), device_id: hex_id(68), device_sign_key: None, personal_standing: "rebound" }
-  let mono = project_safe_mode(Some(eff), inp, lang="en", cloud_origin="https://monoid.build").me.rebound_text.unwrap_or("")
+  let mono = project_safe_mode(Some(eff), inp, lang="en", cloud_origin="https://monoid.build").me.unwrap_or(core_bus::TypedLockMe::empty()).rebound_text.unwrap_or("")
   assert(mono.contains("run monoid lock reset"))
   assert(!mono.contains("stillfail"))
-  let still = project_safe_mode(Some(eff), inp, lang="en").me.rebound_text.unwrap_or("")
+  let still = project_safe_mode(Some(eff), inp, lang="en").me.unwrap_or(core_bus::TypedLockMe::empty()).rebound_text.unwrap_or("")
   assert(still.contains("run stillfail lock reset"))
-  let zh = project_safe_mode(Some(eff), inp, lang="zh", cloud_origin="https://monoid.build").me.rebound_text.unwrap_or("")
+  let zh = project_safe_mode(Some(eff), inp, lang="zh", cloud_origin="https://monoid.build").me.unwrap_or(core_bus::TypedLockMe::empty()).rebound_text.unwrap_or("")
   assert(zh.contains("运行 monoid lock reset"))
 }
 
@@ -82,25 +83,26 @@ test "lock_view i18n: a key fault says what to do in five languages, its retry n
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
     for code in codes {
       let v = project_safe_mode(None, i18n_input(true), lang=lang, secure_fault=Some(code), secure_dir=dir, shared_signer_unsaid=true)
-      let said = v.me.state_text.unwrap_or("")
+      let me = v.me.unwrap_or(core_bus::TypedLockMe::empty())
+      let said = me.state_text.unwrap_or("")
       let at = lang + " " + code + ": " + said
-      if v.me.fault_title_text != Some(i18n::tr(lang, "core-misc.lock.secure.faultTitle")) || v.me.confirm_title_text.is_some() { panic("title " + at) }
-      match v.me.confirm_text {
+      if me.fault_title_text != Some(i18n::tr(lang, "core-misc.lock.secure.faultTitle")) || me.confirm_title_text.is_some() { panic("title " + at) }
+      match me.confirm_text {
         Some(button) => if !secure_fault_retryable(code) || !said.contains(button) || said.contains(dir) { panic("retry " + at) }
         None => if secure_fault_retryable(code) || !said.contains(dir) || said.contains(i18n::tr(lang, "core-misc.lock.secure.retry")) { panic("recover " + at) }
       }
-      if v.pending_rows.length() != 0 { panic("said twice " + at) }
+      if v.pending.length() != 0 { panic("said twice " + at) }
     }
     // (a directory nobody can reach is never named: the app installed again)
     let v = project_safe_mode(None, i18n_input(false), lang=lang, secure_fault=Some("secure_kek_missing"))
-    if !v.me.state_text.unwrap_or("").contains(i18n::tr(lang, "core-misc.lock.secure.recoverReinstall")) { panic("reinstall " + lang) }
+    if !v.me.unwrap_or(core_bus::TypedLockMe::empty()).state_text.unwrap_or("").contains(i18n::tr(lang, "core-misc.lock.secure.recoverReinstall")) { panic("reinstall " + lang) }
   }
 }
 
 test "lock_view i18n: a trusted device sharing its key is told to replace it, never to become a trusted device" {
-  let shared = project_safe_mode(None, i18n_input(true), lang="zh", shared_signer_unsaid=true).me
+  let shared = project_safe_mode(None, i18n_input(true), lang="zh", shared_signer_unsaid=true).me.unwrap_or(core_bus::TypedLockMe::empty())
   if shared.confirm_title_text != Some("更换此设备的密钥") || shared.fault_title_text.is_some() || shared.confirm_text != Some("验证") { panic("shared key's title") }
-  let unsaid = project_safe_mode(None, i18n_input(true), lang="zh").me
+  let unsaid = project_safe_mode(None, i18n_input(true), lang="zh").me.unwrap_or(core_bus::TypedLockMe::empty())
   if unsaid.confirm_title_text.is_some() { panic("not shared: the card's own title") }
 }
 
@@ -108,7 +110,7 @@ test "lock_view i18n: a fault this build does not know is one to try again, and 
   let dir = "/Users/lin/Library/Application Support/still.fail/core"
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
     for code in ["secure_something_new", "device base key not read: EIO"] {
-      let me = project_safe_mode(None, i18n_input(true), lang=lang, secure_fault=Some(code), secure_dir=dir).me
+      let me = project_safe_mode(None, i18n_input(true), lang=lang, secure_fault=Some(code), secure_dir=dir).me.unwrap_or(core_bus::TypedLockMe::empty())
       let said = me.state_text.unwrap_or("")
       if said != i18n::tr(lang, "core-misc.lock.secure.ioRetry") || said.contains(dir) || me.confirm_text != Some(i18n::tr(lang, "core-misc.lock.secure.retry")) { panic(lang + " " + code + ": " + said) }
     }
@@ -119,12 +121,9 @@ test "lock_view i18n: a fault this build does not know is one to try again, and 
 
 test "lock_view i18n: the devices still on the old key are named, one, several or none" {
   let row = fn(names : Array[String], lang : String) -> String {
-    match base_codec::json_get(pending_row_json(PendingLockEntry::{
+    pending_row_typed(PendingLockEntry::{
       id: "x", entry: form::Json::Null, act: "sharedSignerOldDevice", name: "", names, role: "", at_ms: 0L, state: "failed", what: None, why: None, shown_as: "",
-    }, lang), "text") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    }, lang).text
   }
   if row(["Mac mini"], "zh") != "此设备已换用新密钥。「Mac mini」仍在用旧密钥，如果不再使用，请在设备列表中移除它。" { panic(row(["Mac mini"], "zh")) }
   if row(["Mac mini", "Pixel 9"], "zh") != "此设备已换用新密钥。「Mac mini」、「Pixel 9」仍在用旧密钥，如果不再使用，请在设备列表中移除它们。" { panic(row(["Mac mini", "Pixel 9"], "zh")) }

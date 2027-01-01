@@ -71,10 +71,10 @@ fn peek_name(core : Core, address : String) -> String {
 ///|
 /// The station's name (peek_name's), of the workspace's stations as the core says them (`stations`).
 fn peek_name_of(stations : Option[codec::Json], address : String) -> String {
-  guard stations is Some(_) else { return "" }
-  match text(peek_station_of(stations, address), "name") {
-    "" => station_name(address)
-    name => name
+  guard stations_rows(stations) is Some(rs) else { return "" }
+  match station_row_find(Some(rs), address) {
+    Some(r) => if r.name != "" { r.name } else { station_name(address) }
+    None => station_name(address)
   }
 }
 
@@ -448,15 +448,9 @@ pub fn station_updating(s : Option[codec::Json]) -> Bool {
 }
 
 ///|
-/// How this device reaches a station of the workspace's `stations`: `direct`,
+/// How this device reaches a station read (`PeekStation`): `direct`,
 /// `relay`, `waiting` (coming back, or a way still being chosen), `offline`, or "" while there is no reading of it.
 /// One answer wherever a station's dot says it: its tile in a chat's bar, its card.
-pub fn station_via(s : Option[codec::Json]) -> String {
-  via_of(flag(s, "online"), station_updating(s), flag(s, "reconnecting"), text(field(s, "way"), "via"))
-}
-
-///|
-/// The same of a station read (station_via).
 fn station_view_via(s : Option[PeekStation]) -> String {
   match s {
     Some(v) => via_of(v.online, peek_has_problem(s, "updating"), v.reconnecting, v.way_via)
@@ -495,7 +489,7 @@ fn station_peek_node(
 ) -> Unit {
   let tips = match v.lent(sf::panel_tips_lent) { Some(tl) => tl, None => sf::TipLayer::new(fn() { Some(v) }) }
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
-  let row = fn() { peek_station_of(stations.get().value, address) }
+  let row = fn() { station_row_find(stations_rows(stations.get().value), address) }
   // `stations` yields `StationRow` (trimmed `HostRow` / `OverviewRow`), never full `StationView`.
   let read = signals::computed(fn(_) { peek_station_of_row(row()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   let s = fn() { read.get() }
@@ -518,9 +512,9 @@ fn station_peek_node(
     b.show(fn() { s() is Some(_) || stations_err() is Some(_) || offline_note() != "" }, fn(w) {
       // (its words as far in as its rows' words: a dialog's, a small panel's)
       sf::style_node(w, fn() { peek_words().then(sf::panel_words_in_node(w)) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
-      w.show(fn() { station_console_only(row()) || station_console_managed(row()) }, at_once=true, fn(t) {
+      w.show(fn() { sr_bool(row(), fn(r) { r.profile_mode == Some("console_only") || r.console_managed == Some(true) }) }, at_once=true, fn(t) {
         t.row(.Is(true), loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
-        t.pick(fn() { station_console_only(row()) }, at_once=true, fn(k, is_co) {
+        t.pick(fn() { sr_bool(row(), station_row_console_only) }, at_once=true, fn(k, is_co) {
           if is_co {
             let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfapp/settings/station_peek.pion@stillfail")
             sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
@@ -595,17 +589,8 @@ fn peek_scope(address : String) -> String {
 
 ///|
 /// The station of `address` in the workspace's stations as the core says them (`stations`), once they are read.
-fn peek_station_of(stations : Option[codec::Json], address : String) -> Option[codec::Json] {
-  match stations {
-    Some(codec::Json::Array(a)) =>
-    { for x in a {
-      if text(Some(x), "station") == address {
-        return Some(x)
-      }
-    } }
-    _ => ()
-  }
-  Option::None
+fn peek_station_of(stations : Option[codec::Json], address : String) -> Option[core_bus::TypedStationRow] {
+  station_row_find(stations_rows(stations), address)
 }
 
 ///|

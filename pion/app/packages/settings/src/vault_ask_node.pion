@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "text"
@@ -82,7 +83,7 @@ pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], act
         r.box(fn(f) {
           f.width_share(.Is(1.0), loc=loc) |> ignore
           f.box(fn(o) {
-            sf::style_node(o, fn() { ui::css("row pl=S2 pr=S2 pb=S2") }, loc=loc)
+            sf::style_node(o, fn() { ui::css("row pb=S2") }, loc=loc)
             chooser(o)
           }, loc=loc) |> ignore
           actions_row(f, true)
@@ -103,31 +104,33 @@ pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], act
 /// where the item may be given for the chat, a row to tick over the buttons, ticked to begin with where the item is
 /// shared so already (`shared()`), unticked where it is not yet. Ticked, how long is chosen as ever but for 仅一次 (one
 /// use is no grant to share: choosing it unticks the row), and approved for the chat with that timeout.
-pub fn vault_route_for_ask_value(v : Option[codec::Json], request : String, is_setup : Bool, save_shared : Bool) -> Route {
+pub fn vault_route_for_ask_value(v : Option[core_bus::TypedVaultsView], request : String, is_setup : Bool, save_shared : Bool) -> Route {
+  guard v is Some(view) else {
+    return if is_setup || save_shared { Route::WsVault } else { Route::Vault }
+  }
   let mut req_vid = ""
-  for r in items(v, "requests") {
-    if text(Some(r), "id") == request {
-      req_vid = text(Some(r), "vault")
+  for r in view.requests.items {
+    if r.id == request {
+      req_vid = r.vault
       break
     }
   }
   if req_vid != "" {
-    for row in items(v, "vaults") {
-      if text(Some(row), "id") == req_vid {
-        return if text(Some(row), "scope") == "workspace" { Route::WsVault } else { Route::Vault }
+    for row in view.vaults.items {
+      if row.id == req_vid {
+        return if row.vault_scope == Some("workspace") { Route::WsVault } else { Route::Vault }
       }
     }
-    for row in items(v, "availableWorkspaceVaults") {
-      if text(Some(row), "id") == req_vid {
-        return Route::WsVault
+    if view.available_workspace_vaults is Some(ds) {
+      for row in ds.items {
+        if row.id == req_vid {
+          return Route::WsVault
+        }
       }
     }
   }
-  if req_vid == "" && is_setup && v is Option::None {
-    return Route::WsVault
-  }
-  let has_personal = collections::arr_iter(items(v, "vaults")).any(fn(r) { text(Some(r), "scope") != "workspace" })
-  if req_vid == "" && is_setup && has(v, "setUp") && !flag(v, "setUp") && !has_personal {
+  let has_personal = collections::arr_iter(view.vaults.items.to_array()).any(fn(r) { r.vault_scope != Some("workspace") })
+  if req_vid == "" && is_setup && !view.set_up && !has_personal {
     return Route::WsVault
   }
   if save_shared { Route::WsVault } else { Route::Vault }
@@ -708,11 +711,13 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     } else if kind == 2 {
       // Only a missing device approval leads to Security. A missing vault key still goes to Vault.
       let join = fn() {
-        let lock = (core.topic)("lock", collections::ordered_map_from_array([("workspace", str(ws()))])).get().value
-        let me = field(lock, "me")
-        let standing = text(field(lock, "own"), "standing")
-        (on_trust is Some(_)) && flag(lock, "canSign") && (standing == "outside" || standing == "replaced" || flag(me, "ownStep") ||
-          (flag(lock, "locked") && (!flag(me, "confirmed") || flag(me, "ownLock"))))
+        guard lock_view_of(core, ws()) is Some(l) && on_trust is Some(_) && l.can_sign else { return false }
+        let standing = match l.own { Some(o) => o.standing; None => "" }
+        let me_own = match l.me {
+          Some(m) => m.own_step == Some(true) || (l.locked && (!m.confirmed || m.own_lock == Some(true)))
+          None => l.locked
+        }
+        standing == "outside" || standing == "replaced" || me_own
       }
       sf::button_node(p, fn() { if join() { tr("web-pages.security.trustGo") } else { tr("web-pages.vault.approve.authorize") } }, fn() {
         fallback_answer.set(Option::None)
@@ -886,7 +891,6 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       z.show(line_in_zone, fn(s) {
         s
         .grow(.Is(vault_comma_field_grow), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-        .padding(.Is((vault_comma_field_in, 0.0, 0.0, 0.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         |> ignore
         sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -907,20 +911,28 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
 pub fn vault_actions_node(v : view::View, core : Core, ws : () -> String, request : () -> String, mine : () -> Bool, who? : () -> Option[String]) -> Unit {
   let who = match who { Some(x) => x, None => fn() { Option::None } }
 
-  let row = fn() -> Option[codec::Json] {
+  let row = fn() -> Option[core_bus::TypedVaultRequest] {
     let req = request()
-    for r in items(vaults_of(core, ws()), "requests") {
-      if text(Some(r), "id") == req {
+    guard vaults_of(core, ws()) is Some(vv) else { return None }
+    for r in vv.requests.items {
+      if r.id == req {
         return Some(r)
       }
     }
-    Option::None
+    None
   }
+  let has_r = fn(p : (core_bus::TypedVaultRequest) -> Bool) { row() is Some(r) && p(r) }
   let said = fn() { topic_answer(core, ws(), request(), mine(), who()) }
   vault_foot_node(v, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() {
-    let r = row()
-    (text(r, "timeoutKind"), count(r, "timeoutSeconds"))
-  }, foot=false, describe=fn() { field(row(), "describe") is Some(_) }, remove=fn() { flag(row(), "remove") }, browse=fn() { field(row(), "browse") is Some(_) }, targets=fn() { vault_save_targets(core, ws()) }, shares=fn() { flag(row(), "mine") }, shared=fn() { flag(row(), "mine") && !flag(row(), "mineAsk") }, save_shared=fn() { flag(field(row(), "save"), "shared") })
+    if row() is Some(r) { (r.timeout_kind.unwrap_or(""), r.timeout_seconds.unwrap_or(0L).to_int()) } else { ("", 0) }
+  }, foot=false,
+  describe=fn() { has_r(fn(r) { r.describe is Some(_) }) },
+  remove=fn() { has_r(fn(r) { r.remove == Some(true) }) },
+  browse=fn() { has_r(fn(r) { r.browse is Some(_) }) },
+  targets=fn() { vault_save_targets(core, ws()) },
+  shares=fn() { has_r(fn(r) { r.mine == Some(true) }) },
+  shared=fn() { has_r(fn(r) { r.mine == Some(true) && r.mine_ask != Some(true) }) },
+  save_shared=fn() { has_r(fn(r) { r.save is Some(s) && s.shared == Some(true) }) })
 }
 
 ///|
@@ -1029,7 +1041,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
     w.box(fn(head) {
       sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       head.box(fn(title_col) {
-        sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        sf::style_node(title_col, fn() { ask_head_title(over=if ask().oauth != "" { 0.0 } else if vault_hero(ask()) { 4.0 } else { 2.0 }) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
         title_col.pick(fn() { ask().oauth != "" }, fn(s, is_oauth) {
           if is_oauth {
@@ -1253,7 +1265,7 @@ fn ask_tray_note_node(v : view::View, words : () -> String, standalone? : () -> 
     .padding(.By(fn() {
       let p = sf::card_foot_in(sf::button_height())
       if words_in {
-        (8.0, if standalone() { 2.0 } else { 0.0 }, 8.0, if standalone() { 8.0 } else { 0.0 })
+        (0.0, if standalone() { 2.0 } else { 0.0 }, 0.0, 0.0)
       } else {
         let more = sf::card_pad_now() - p
         if standalone() {
@@ -1264,6 +1276,8 @@ fn ask_tray_note_node(v : view::View, words : () -> String, standalone? : () -> 
       }
     }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
+    // (the last line of the card, its words as far from the foot as from its side: a line is taller than they are)
+    n.margin(.By(fn() { (0.0, 0.0, 0.0, if words_in && standalone() { -3.0 } else { 0.0 }) }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     sf::words_node(n, words, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   |> ignore
@@ -1323,6 +1337,13 @@ fn vault_top_deny_node(v : view::View, core : Core, ws : () -> String, request :
 // moved to 00_init_order.pion: vault_head_title
 
 ///|
+/// An asking card's title, its words as far from the card's top as from its side in Comma's look: a line is taller than
+/// its words, by `over` over them.
+fn ask_head_title(over~ : Double = 2.0) -> ui::Style {
+  if sf::comma_look_now() { vault_head_title().then(ui::style(mt=sf::room_of(-over))) } else { vault_head_title() }
+}
+
+///|
 /// Top-right concentric `×` (28×28 at 12pt from top and right of the 26pt card corner;
 /// top padding of `vault_asked_node` is 18pt, right padding is `card_pad = 24pt`).
 // moved to 00_init_order.pion: vault_dismiss_side
@@ -1367,8 +1388,8 @@ fn vault_pass_card_node(parent : view::View, body : (view::View) -> Unit, comma_
 /// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment. Every ask's glass card's (a vault's,
 /// a sign-in's: message_signin_node).
 /// `words_in`: its foot's edges where the card's words are (card_pad), not concentric with its corners (a vault card's in
-/// Comma's look, its buttons squared to the words over them).
-pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit, words_in? : Bool) -> Unit {
+/// Comma's look, its buttons squared to the words over them); `over`: how far it is under what is over it, then.
+pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit, words_in? : Bool, over~ : Double = 0.0) -> Unit {
   let words_in = match words_in { Some(w) => w, None => false }
   let comma = sf::comma_look_now()
   parent.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").gap(.Is(0.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
@@ -1384,7 +1405,7 @@ pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit, words_in?
     .padding(.By(fn() {
       let p = sf::card_foot_in(sf::button_height())
       if words_in {
-        (8.0, 0.0, 8.0, 8.0)
+        (16.0, over, 16.0, 16.0)
       } else {
         (p, if comma { 4.0 } else { 10.0 }, p, p)
       }

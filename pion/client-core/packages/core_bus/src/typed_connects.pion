@@ -42,6 +42,11 @@ pub struct TypedConnectRow {
   pub connect : TypedConnectBrief
   pub hub_hosted : Option[Bool]
   pub offline : Option[Bool]
+  /// The Hub's Slack connects' alone, drawn by no row (the shape's `ConnectRow` says what reads them).
+  pub shared_app : Option[Bool]
+  #json(rename = "lastOAuthState")
+  pub last_oauth_state : Option[String]
+  pub turned_off : Option[Bool]
 }
 
 /// A Slack app the viewer made that no connect has taken yet: never its secrets or tokens.

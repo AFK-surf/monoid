@@ -107,7 +107,7 @@ fn relay_over(src : sfbase::Source, platform~ : Int, wide~ : Bool) -> ui::Tester
     t.resize(1200.0, 800.0)
   }
   t.run_for(ui::move_most_ms)
-  sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "" }, 1.0, from=.Unanchored)
+  sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "", chat_id: "" }, 1.0, from=.Unanchored)
   t.frame()
   t.run_for(ui::move_most_ms)
   t
@@ -500,7 +500,7 @@ test "接力到频道: what the core answers for it after it closed falls on not
   if !(held.length() == 1) { panic("assert_eq failed at relay_panel_wbtest.mbt:554") }
   if !(t.find("正在读取频道…") is Some(_)) { panic("assertion failed at relay_panel_wbtest.mbt:555: expected true") }
   relay_cancelled(t, "the first")
-  sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "" }, 1.0, from=.Unanchored)
+  sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "", chat_id: "" }, 1.0, from=.Unanchored)
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(held.length() == 2) { panic("assert_eq failed at relay_panel_wbtest.mbt:560") }
@@ -529,7 +529,7 @@ test "接力到频道: relayed and gone, opened again as it was at first: nothin
   t.run_for(ui::move_most_ms)
   presented_rested(t)
   if !(relay_dialog(t) is Option::None) { panic("assertion failed at relay_panel_wbtest.mbt:585: still up once relayed") }
-  sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "" }, 1.0, from=.Unanchored)
+  sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "", chat_id: "" }, 1.0, from=.Unanchored)
   t.frame()
   t.run_for(ui::move_most_ms)
   if !((sfbase::relaying.query.text(), sfbase::relaying.note.text(), sfbase::relaying.picked.get() is Option::None, sfbase::relaying.busy.get()) == ("", "", true, false)) { panic("assert_eq failed at relay_panel_wbtest.mbt:589") }

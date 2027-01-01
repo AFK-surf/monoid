@@ -1,6 +1,6 @@
 // Pure runtime topic projections strictly conforming to `client/core-ts/src/shapes/`:
 // - `project_status` (`StatusView`, `shapes/common.ts` & `client/core-ts/src/status.ts`)
-// - `project_lock_prompts` (`LockPromptsView`, `shapes/lock.ts` & `client/core-ts/src/views/lock.ts`)
+// - `project_lock_pairing` (`LockPromptsView.pairing`, `shapes/lock.ts` & `client/core-ts/src/views/lock.ts`)
 // - `notices_in_order` (`NoticesView`, `shapes/common.ts` & `client/core-ts/src/notices.ts`)
 // - `project_notify_typed` (`NotifyView`, `shapes/prefs.ts` & `client/core-ts/src/attention.ts`)
 //
@@ -363,68 +363,6 @@ pub fn project_lock_pairing(
     })
   }
   out
-}
-
-/// Project `lockPrompts` topic (`LockPromptsView`: `{ pairing, asks, pendingApprovals }`),
-/// strictly conforming to `shared/shapes/lock.ts LockPromptsView` and `shared/shapes/vault.ts VaultKeyAsk`:
-/// - Drops expired pairing prompts (`until <= now_ms`).
-/// - Drops dismissed vault key asks and sorts remaining asks newest-first (`at` desc).
-pub fn project_lock_prompts(
-  pairing : Array[LockPairingPromptInput],
-  asks : Array[VaultKeyAskInput],
-  now_ms : Int64,
-) -> core_bus::TypedLockPromptsView {
-  let pairing_out = project_lock_pairing(pairing, now_ms)
-
-  let active_asks : Array[VaultKeyAskInput] = []
-  for i in 0..<asks.length() {
-    if !asks[i].dismissed {
-      active_asks.push(asks[i])
-    }
-  }
-  // Newest asking first (`shapes/lock.ts:150`).
-  for i in 1..<active_asks.length() {
-    let cur = active_asks[i]
-    let mut j = i - 1
-    while j >= 0 && active_asks[j].at < cur.at {
-      active_asks[j + 1] = active_asks[j]
-      j -= 1
-    }
-    active_asks[j + 1] = cur
-  }
-  let asks_out : Array[core_bus::TypedVaultKeyAsk] = []
-  for i in 0..<active_asks.length() {
-    let a = active_asks[i]
-    let vault_items = match a.vault_items {
-      Some(n) if n >= 0 => Some(n.to_int64())
-      _ => None
-    }
-    asks_out.push(core_bus::TypedVaultKeyAsk::{
-      workspace: a.workspace,
-      workspace_name: a.workspace_name,
-      vault: a.vault,
-      vault_name: a.vault_name,
-      device: a.device,
-      sub: a.sub,
-      box: a.box,
-      device_text: a.device_text,
-      device_code: a.device_code,
-      owner_name: a.owner_name,
-      owner_email: a.owner_email,
-      is_own_device: a.is_own_device,
-      vault_scope: a.vault_scope,
-      vault_items,
-      safe_mode: a.safe_mode,
-      at: a.at,
-      at_text: a.at_text,
-    })
-  }
-
-  core_bus::TypedLockPromptsView::{
-    pairing: core_bus::Rows::of(pairing_out),
-    asks: core_bus::Rows::of(asks_out),
-    pending_approvals: core_bus::Rows::of([]),
-  }
 }
 
 // ---------------------------------------------------------------------------

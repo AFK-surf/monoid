@@ -26,7 +26,7 @@ fn mk_slack_inbound(
   text : String,
   is_mention~ : Bool = true,
   kind~ : String = "slack",
-  ack~ : Option[Channel[Bool]] = None,
+  ack~ : Option[Channel[host_connects::InboundAck]] = None,
 ) -> host_connects::ConnectInboundEvent {
   host_connects::ConnectInboundEvent::{
     kind: kind,
@@ -48,6 +48,7 @@ fn mk_slack_inbound(
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -92,8 +93,8 @@ fn suite_slack_stop_wave4(w : World) -> Unit {
 
     // Do NOT call t1.mark_written() — simulate runtime still starting.
     // Deliver the exact same stop twice: both ACK true, only 1 abort, and NO stopped notice before t1 ends.
-    let ack1 : Channel[Bool] = Channel::new(1)
-    let ack1_dup : Channel[Bool] = Channel::new(1)
+    let ack1 : Channel[host_connects::InboundAck] = Channel::new(1)
+    let ack1_dup : Channel[host_connects::InboundAck] = Channel::new(1)
     rig.send_connect_inbound(mk_slack_inbound(
       "cl", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "U1", "",
       is_mention=false, kind="slack-stop", ack=Some(ack1),
@@ -103,11 +104,11 @@ fn suite_slack_stop_wave4(w : World) -> Unit {
       is_mention=false, kind="slack-stop", ack=Some(ack1_dup),
     ))
     let got_ack1 = match ack1.recv_timeout(5000L) {
-      Ok(Some(v)) => v
+      Ok(Some(host_connects::InboundAck::Taken)) => true
       _ => false
     }
     let got_ack1_dup = match ack1_dup.recv_timeout(5000L) {
-      Ok(Some(v)) => v
+      Ok(Some(host_connects::InboundAck::Taken)) => true
       _ => false
     }
     rig_assert(got_ack1 && got_ack1_dup, "startup slack-stop and duplicate both ACKed true")
@@ -142,13 +143,13 @@ fn suite_slack_stop_wave4(w : World) -> Unit {
     rig.send_connect_inbound(mk_slack_inbound("cl", "slack:T1", "C1", "1700000000.000100", "1700000002.000100", "U1", "turn two"))
     let t2 = rig.wait_turn()
     t2.mark_written()
-    let ack_dup : Channel[Bool] = Channel::new(1)
+    let ack_dup : Channel[host_connects::InboundAck] = Channel::new(1)
     rig.send_connect_inbound(mk_slack_inbound(
       "cl", "slack:T1", "C1", "1700000000.000100", "1700000001.000000", "U1", "",
       is_mention=false, kind="slack-stop", ack=Some(ack_dup),
     ))
     let got_ack_dup = match ack_dup.recv_timeout(5000L) {
-      Ok(Some(v)) => v
+      Ok(Some(host_connects::InboundAck::Taken)) => true
       _ => false
     }
     rig_assert(got_ack_dup, "duplicate older slack-stop ACKed true")
@@ -160,13 +161,13 @@ fn suite_slack_stop_wave4(w : World) -> Unit {
     rig.send_connect_inbound(mk_slack_inbound("cl", "slack:T1", "C1", "1700000000.000100", "1700000002.200000", "U1", "another detail"))
     let steered = t2.take_steer(w, timeout_ms=2000L)
     rig_assert(steered.is_some(), "turn 2 received steer")
-    let ack2 : Channel[Bool] = Channel::new(1)
+    let ack2 : Channel[host_connects::InboundAck] = Channel::new(1)
     rig.send_connect_inbound(mk_slack_inbound(
       "cl", "slack:T1", "C1", "1700000000.000100", "1700000002.100000", "U1", "",
       is_mention=false, kind="slack-stop", ack=Some(ack2),
     ))
     let got_ack2 = match ack2.recv_timeout(5000L) {
-      Ok(Some(v)) => v
+      Ok(Some(host_connects::InboundAck::Taken)) => true
       _ => false
     }
     rig_assert(got_ack2, "post-steer pre-steer-ts slack-stop ACKed true")

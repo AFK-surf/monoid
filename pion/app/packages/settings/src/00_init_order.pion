@@ -529,7 +529,7 @@ let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "pr
 let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "last", "limitHitAt", "limitRefreshState", "limitScope"]
 
 // origin: fixture_stations.mbt:12:1:34:34
-let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
+let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "labels", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
 
 // origin: fixture_stations.mbt:19:1:39:39
 let row_host_fields : Array[String] = ["identity", "os", "meters", "egressText"]
@@ -710,49 +710,35 @@ fn pair_column() -> ui::Style {
 // origin: lock_prompts.mbt:243:1:33:33
 let pair_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))), w=.Full)
 
-// origin: lock_prompts.mbt:249:1:33:33
-fn pair_meta_box() -> ui::Style {
-  style_kept("pair_meta_box", fn() { ui::css("w=Full p=S4 gap=S1_5 clip").then(sf::quiet_card_ground()) })
+// lock_prompts.pion: a device's sheet, its parts 20 apart, what each holds 6
+fn ask_parts() -> ui::Style {
+  css_kept("w=Full gap=S5")
 }
 
-// origin: lock_prompts.mbt:254:1:40:40
-let pair_device_hero : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg, w=.Full)
-
-// origin: lock_prompts.mbt:259:1:32:32
-fn pair_meta_kv() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=AFirstLine")
+fn ask_part() -> ui::Style {
+  css_kept("w=Full gap=S1_5")
 }
 
-// origin: lock_prompts.mbt:263:1:37:37
-let pair_meta_key : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))))
+/// The labels' column of its facts, at least.
+let ask_labels_w : Double = 78.0
 
-// origin: lock_prompts.mbt:267:1:37:37
-let pair_meta_val : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg)
+let ask_device : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, w=.Full)
 
-// origin: lock_prompts.mbt:272:1:37:37
-let pair_code_val : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, tracking=.Wider)
+let ask_fact : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, w=.Full)
 
-// origin: lock_prompts.mbt:277:1:39:39
-let pair_grant_item : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, w=.Full)
+let ask_can : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L5, w=.Full)
 
-// origin: lock_prompts.mbt:282:1:31:31
-fn pair_places() -> ui::Style {
-  css_kept("w=Full gap=S1")
+/// A fact of several, 4 apart.
+fn ask_several() -> ui::Style {
+  style_kept("ask_several", fn() { ui::style(w=sf::grow, min_w=.S0, gap=.S1) })
 }
 
-// origin: lock_prompts.mbt:286:1:40:40
-let pair_places_head : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
-
-// origin: lock_prompts.mbt:290:1:34:34
-let pair_place : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
-
-// origin: lock_prompts.mbt:295:1:35:35
-fn pair_place_line() -> ui::Style {
-  css_kept("row gap=S2 align=ACenter")
+/// A workspace among them: its mark 6 before its name.
+fn ask_place() -> ui::Style {
+  css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
-// origin: lock_prompts.mbt:298:1:32:32
-let pair_place_mark : Double = 20.0
+let ask_place_mark : Double = 16.0
 
 // origin: lock_prompts.mbt:303:1:34:34
 let pair_until : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, center=true, w=.Full)
@@ -1018,19 +1004,9 @@ fn machine_go_row() -> ui::Style {
   css_kept("row w=Full pt=S2_5 pb=S6 gap=S2 justify=JEnd")
 }
 
-// origin: run_more.mbt:1102:1:36:36
-fn add_people_block() -> ui::Style {
-  css_kept("w=Full pt=S2_5 gap=S1_5")
-}
-
-// origin: run_more.mbt:1107:1:42:42
-fn add_people_button_line() -> ui::Style {
-  css_kept("row w=Full pt=S2_5")
-}
-
 // origin: run_more.mbt:1112:1:42:42
 fn add_people_picked_line() -> ui::Style {
-  css_kept("row w=Full pt=S2_5 gap=S3 align=ACenter")
+  css_kept("row w=Full gap=S3 align=ACenter")
 }
 
 // origin: run_more.mbt:1117:1:35:35
@@ -1040,6 +1016,14 @@ fn add_people_grow() -> ui::Style {
 
 // origin: run_more.mbt:1122:1:40:40
 let add_people_label : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, w=.Full, leading=.L5)
+
+let add_people_label_inline : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, leading=.L5)
+
+let add_people_link_url : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=.Full, leading=.L5)
+
+fn add_people_head_row() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S2")
+}
 
 // origin: run_more.mbt:1127:1:39:39
 let add_people_said : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Full, leading=.L6)
@@ -1212,6 +1196,11 @@ let login_marked : signals::Ref[Option[(String, String, Bool)]] = signals::ref_n
 let station_emoji : Array[String] = ["🖥️", "💻", "🍎", "🐧", "🪟", "☁️", "🏠", "🏢", "🚀", "⚡", "🔥", "🧪", "🛠️", "🐳", "🦀", "🐙", "🌲", "🌊", "🌙", "☀️", "🍊", "🍋", "🍇", "🐱", "🐶", "🦊", "🐼", "🐸", "🦉", "🐝", "🦄", "🐢", "🌵", "🌸", "🍄", "🌈", "❄️", "⭐", "🪐", "🌍", "🍉", "🍒", "🥑", "🍕", "☕", "🎧", "🎮", "🤖"]
 
 // origin: station_mark.mbt:18:1:35:35
+///|
+/// Colour icons offered in the mark picker (`glyph:color-<name>`, no `:colour` suffix).
+// non-ui: the colour icon picker's search words (matched on input, never shown)
+let color_glyph_list : Array[(String, String, String)] = [("color-mini-pc", "🖥️", "mini pc mac mini apple 小主机 迷你主机"), ("color-mini-pc-studio", "🖥️", "mini pc studio mac studio apple 工作站 塔式"), ("color-laptop-pro", "💻", "laptop pro macbook 笔记本 电脑"), ("color-monitor-windows", "🪟", "monitor windows win pc 微软 显示器 台式机"), ("color-linux", "🐧", "linux tux penguin 企鹅 系统 服务器"), ("color-chrome", "🌐", "chrome browser 浏览器 谷歌 网页"), ("color-smartphone-island", "📱", "smartphone iphone ios island 手机 灵动岛 苹果"), ("color-smartphone-android", "📱", "smartphone android pixel 安卓 手机"), ("color-foldable-phone", "📱", "foldable phone duo 折叠屏 折叠手机"), ("color-foldable-phone-open", "📲", "foldable phone open duo 展开 折叠屏 折叠手机"), ("color-foldable-phone-back", "📱", "foldable phone back duo 折叠屏 背面"), ("color-foldable-phone-half", "📱", "foldable phone half duo 折叠屏 半折"), ("color-foldable-phone-open-back", "📲", "foldable phone open back duo 展开 背面"), ("color-foldable-phone-laptop", "💻", "foldable phone laptop duo 折叠屏 笔记本态"), ("color-foldable-phone-tent", "⛺", "foldable phone tent duo 折叠屏 帐篷态"), ("color-monitor", "🖥️", "monitor desktop display 显示器 台式机 屏幕"), ("color-laptop", "💻", "laptop notebook 笔记本"), ("color-smartphone", "📱", "smartphone phone mobile 手机"), ("color-server", "🗄️", "server host 服务器 机房"), ("color-terminal", "⌨️", "terminal shell cli 终端 命令行"), ("color-cpu", "🧠", "cpu chip processor 芯片 处理器 算力"), ("color-database", "💾", "database db sql 数据库"), ("color-hard-drive", "💽", "hard drive disk storage 硬盘 存储"), ("color-battery", "🔋", "battery power 电池 电量"), ("color-printer", "🖨️", "printer print 打印机"), ("color-mail", "✉️", "mail email inbox 邮件 邮箱 信"), ("color-chat", "💬", "chat message 对话 聊天 消息"), ("color-bell", "🔔", "bell notify alert 铃铛 通知 提醒"), ("color-inbox", "📥", "inbox mail 收件箱"), ("color-phone", "📞", "phone call 电话 通话"), ("color-mic", "🎤", "mic microphone voice 麦克风 语音"), ("color-headphones", "🎧", "headphones audio 耳机 音频"), ("color-megaphone", "📣", "megaphone announce 喇叭 公告 广播"), ("color-image", "🖼️", "image picture photo 图片 照片"), ("color-camera", "📷", "camera photo 相机 拍照"), ("color-music", "🎵", "music audio song 音乐 音符"), ("color-music-album", "💿", "music album vinyl 专辑 唱片"), ("color-folder", "📁", "folder dir 文件夹 目录"), ("color-package", "📦", "package box build 包裹 发版 打包"), ("color-file", "📄", "file doc 文件 文档"), ("color-book", "📖", "book docs manual 书 文档 手册"), ("color-bookmark", "🔖", "bookmark save 书签 收藏"), ("color-clipboard", "📋", "clipboard paste note 剪贴板 笔记"), ("color-archive", "🗃️", "archive box 归档 存档"), ("color-calendar", "📅", "calendar date schedule 日历 日程"), ("color-clock", "🕒", "clock time 时钟 时间"), ("color-alarm-clock", "⏰", "alarm clock timer 闹钟 定时"), ("color-hourglass", "⏳", "hourglass wait loading 沙漏 等待"), ("color-calculator", "🧮", "calculator math 计算器"), ("color-palette", "🎨", "palette art design 调色板 设计"), ("color-brush", "🖌️", "brush draw paint 画笔 绘制"), ("color-search", "🔍", "search find magnifier 搜索 查找 放大镜"), ("color-settings", "⚙️", "settings gear config 设置 齿轮"), ("color-wrench", "🔧", "wrench tool fix 扳手 工具 修复"), ("color-hammer", "🔨", "hammer build tool 锤子 构建"), ("color-flask", "🧪", "flask lab test 实验 烧瓶 测试"), ("color-magnet", "🧲", "magnet attract 磁铁"), ("color-puzzle", "🧩", "puzzle plugin extension 拼图 插件"), ("color-light-bulb", "💡", "light bulb idea 灯泡 灵感"), ("color-trash", "🗑️", "trash delete bin 垃圾桶 删除"), ("color-lock", "🔒", "lock security private 锁 安全 加密"), ("color-shield-check", "🛡️", "shield check security safe 盾 安全 认证"), ("color-credit-card", "💳", "credit card pay billing 信用卡 支付 账单"), ("color-key", "🔑", "key secret auth 钥匙 密钥 登录"), ("color-wallet", "👛", "wallet money 钱包 资产"), ("color-shopping-bag", "🛍️", "shopping bag store 购物袋 商店"), ("color-gift", "🎁", "gift reward present 礼物 奖励"), ("color-tag", "🏷️", "tag label 标签"), ("color-receipt", "🧾", "receipt invoice 发票 收据"), ("color-coin", "🪙", "coin money credit 金币 费用"), ("color-map-pin", "📍", "map pin location 定位 坐标"), ("color-home", "🏠", "home house 家 首页"), ("color-building", "🏢", "building office company 大楼 办公室 公司"), ("color-globe", "🌍", "globe web world 地球 网络 全球"), ("color-compass", "🧭", "compass navigate explore 指南针 导航"), ("color-car", "🚗", "car drive auto 汽车"), ("color-rocket", "🚀", "rocket launch fast deploy 火箭 发布 加速"), ("color-sun", "☀️", "sun day light 太阳 浅色"), ("color-moon", "🌙", "moon night dark 月亮 深色"), ("color-cloud", "☁️", "cloud server sync 云 云端"), ("color-cloud-sun", "⛅", "cloud sun weather 多云 天气"), ("color-flame", "🔥", "flame fire hot 火焰 热门"), ("color-leaf", "🍃", "leaf green eco 叶子 绿色"), ("color-heart", "❤️", "heart like love 爱心 喜欢"), ("color-star", "⭐", "star favorite 星星 收藏"), ("color-trophy", "🏆", "trophy award win 奖杯 冠军"), ("color-medal", "🏅", "medal badge 奖牌 徽章"), ("color-crown", "👑", "crown pro admin 皇冠 管理员"), ("color-user", "👤", "user person profile 用户 个人"), ("color-comma-logo", "🟠", "comma logo brand 逗号 标志"), ("color-comma-logo-tile", "🟧", "comma logo tile app 逗号 应用图标")]
+
 let mark_colors : Array[String] = ["red", "orange", "amber", "green", "teal", "blue", "purple", "pink"]
 
 // origin: station_mark.mbt:172:1:29:29
@@ -1242,7 +1231,7 @@ fn mark_body_wide() -> ui::Style {
 }
 
 fn mark_body_narrow() -> ui::Style {
-  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(sf::panel_words)) })
+  style_kept("mark_body_narrow", fn() { ui::style(w=.Full, h=sf::grow, px=sf::room_of(sf::card_pad_now())) })
 }
 
 // origin: station_mark.mbt:618:1:26:26
@@ -1283,17 +1272,22 @@ fn mark_colour_dot() -> ui::Style {
 let mark_ring : Double = 2.0
 
 // origin: station_mark.mbt:654:1:34:34
-// (bleed the grid out so the first/last icon centers sit at 40pt from the panel edge, aligned with the first/last colour dots)
+// (bleed the grid out so the first/last icon centers sit at 40pt from the panel edge, aligned with the first/last colour
+// dots; at 32pt in Comma's look, whose panels keep 16pt at their sides)
 let mark_grid_bleed_narrow : Double = 5.0
 
 let mark_grid_bleed_wide : Double = 7.5
 
+let mark_grid_bleed_narrow_comma : Double = 6.3
+
+let mark_grid_bleed_wide_comma : Double = 8.3
+
 fn mark_grid_room_narrow() -> ui::Style {
-  style_kept("mark_grid_room_narrow", fn() { ui::style(h=sf::grow, mx=sf::room_of(-mark_grid_bleed_narrow)) })
+  style_kept("mark_grid_room_narrow", fn() { ui::style(h=sf::grow, mx=sf::room_of(if sf::comma_look_now() { -mark_grid_bleed_narrow_comma } else { -mark_grid_bleed_narrow })) })
 }
 
 fn mark_grid_room_wide() -> ui::Style {
-  style_kept("mark_grid_room_wide", fn() { ui::style(h=sf::grow, mx=sf::room_of(-mark_grid_bleed_wide)) })
+  style_kept("mark_grid_room_wide", fn() { ui::style(h=sf::grow, mx=sf::room_of(if sf::comma_look_now() { -mark_grid_bleed_wide_comma } else { -mark_grid_bleed_wide })) })
 }
 
 // origin: station_mark.mbt:657:1:29:29
@@ -1925,6 +1919,9 @@ pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmAr
 /// Every account's workspaces (`workspaces`), read so too.
 pub let workspaces_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedWorkspacesView]] = signals::ref_new(fn(_) { Option::None })
 
+/// A workspace's station rows (`stations`), read typed from native bus or JSON wire/fixture.
+pub let stations_view_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationRow]]] = signals::ref_new(fn(_) { Option::None })
+
 /// Stations that could be added to a workspace (`joinable`), read so too (sensitive).
 pub let joinable_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedJoinableView]] = signals::ref_new(fn(_) { Option::None })
 
@@ -1941,6 +1938,48 @@ pub let terminals_typed_only : signals::Ref[(Option[codec::Json]) -> Option[core
 /// What waits on this device from new devices (`lockPrompts`, sensitive), read typed (`sfbase::lock_prompts_view` fills this once linked).
 pub let lock_prompts_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView]] = signals::ref_new(fn(_) { Option::None })
 
+/// A workspace's rigs (`rigs`, sensitive), read typed (`sfbase::rigs_view_of` fills this once linked).
+pub let rigs_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedRigsView]] = signals::ref_new(fn(_) { Option::None })
+
+/// A workspace's devices (`devices`, sensitive), read typed (`sfbase::devices_view_of` fills this once linked).
+pub let devices_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedDevicesView]] = signals::ref_new(fn(_) { Option::None })
+
+pub let passwords_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedPasswordsView]] = signals::ref_new(fn(_) { Option::None })
+
+pub let vaults_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedVaultsView]] = signals::ref_new(fn(_) { Option::None })
+
+pub let lock_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedLockView]] = signals::ref_new(fn(_) { Option::None })
+pub let plugins_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedPluginsView]] = signals::ref_new(fn(_) { Option::None })
+pub let adb_share_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedAdbShareView]] = signals::ref_new(fn(_) { Option::None })
+
+pub fn ws_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("workspace", str(ws))])
+}
+
+fn ws_topic(core : Core, name : String, ws : String) -> Option[codec::Json] {
+  (core.topic)(name, ws_params(ws)).get().value
+}
+
+pub fn rigs_view_now(core : Core, here : Here) -> Option[core_bus::TypedRigsView] {
+  (rigs_view_read.v)(ws_topic(core, "rigs", here.workspace))
+}
+
+pub fn passwords_of(core : Core, ws : String) -> Option[core_bus::TypedPasswordsView] {
+  (passwords_view_read.v)(ws_topic(core, "passwords", ws))
+}
+
+pub fn vaults_of(core : Core, ws : String) -> Option[core_bus::TypedVaultsView] {
+  (vaults_view_read.v)(ws_topic(core, "vaults", ws))
+}
+
+pub fn lock_view_of(core : Core, ws : String) -> Option[core_bus::TypedLockView] {
+  (lock_view_read.v)(ws_topic(core, "lock", ws))
+}
+
+pub fn adb_share_of(core : Core) -> Option[core_bus::TypedAdbShareView] {
+  (adb_share_view_read.v)((core.topic)("adbShare", collections::ordered_map_new()).get().value)
+}
+
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {
-  (joinable_view_read.v)((core.topic)("joinable", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value)
+  (joinable_view_read.v)(ws_topic(core, "joinable", here.workspace))
 }

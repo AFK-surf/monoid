@@ -540,6 +540,15 @@ fn live_commit_pass(
         if let Some(err) = pw.stale_read_err {
           return if allow_contended_retry { Ok(Retry(false)) } else { Err(err) }
         }
+      }
+      if let Some(out) = live_try_commit_prepared(cat, heads, current, single, inv, head, tf, retire,
+        plan, stager, carry, proven, settled, archive_releases, commit_stats, t_enter, prewrite,
+        allow_contended_retry, obj_swept, round_swept, on_landed, on_released, verified_packs,
+        now_mono_ms, post_commit_out, cached_heads)? {
+        head_started = true
+        return Ok(out)
+      }
+      if let Some(pw) = prewrite {
         if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true) }
       }
       for p in cat.previous { prev_set.set(p, true) }
@@ -635,12 +644,12 @@ fn live_commit_pass(
     }
     match current {
       Some(old) if stager.stepped && !old.head.partial => {
-        let mut did_pub = false
+        let mut did_pub = false; let mut pre_commit_pages : Option[Map[String, String]] = None
         if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
           let t_head0 = live_cs_lap(commit_stats, 2, t_seg)
           head_started = true
           if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
-          cat.unpublished = Some([])
+          pre_commit_pages = if contended || plan.inv_refreshed { Some(cat.pages.copy()) } else { None }; cat.unpublished = Some([])
           let step_plan = if !contended && !round_swept && !obj_swept {
             live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, true,
               old.head.gen, old.head.to, old.head.partial, false, true, old.head.batches, old.logs, stager)
@@ -661,7 +670,7 @@ fn live_commit_pass(
           cat.unpublished = None; did_pub = true
         }
         let sweep_skip = obj_swept || cat.replayed
-        live_run_or_defer(post_commit_out, fn() { if did_pub { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) } }; live_post_head_finish(did_pub, verified_packs, adopted_bundles, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms) })
+        live_run_or_defer(post_commit_out, fn() { if did_pub { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) } }; live_post_head_finish(did_pub, verified_packs, adopted_bundles, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms, base_pages=pre_commit_pages) })
         return Ok(Stepped(did_pub))
       }
       _ => ()
@@ -763,7 +772,7 @@ fn live_commit_pass(
     let t_head0 = clock_monotonic_us() / 1000L
     head_started = true
     if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
-    cat.unpublished = Some([])
+    let pre_commit_pages = if contended || plan.inv_refreshed { Some(cat.pages.copy()) } else { None }; cat.unpublished = Some([])
     cat.forbid_remote_leaf_reads = allow_contended_retry
     let pub_res = match main_plan {
       Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
@@ -779,7 +788,7 @@ fn live_commit_pass(
     if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None
     let sweep_skip = obj_swept || cat.replayed; let keep_step = stager.files_left || plan.partial || stager.stepped
-    live_run_or_defer(post_commit_out, fn() { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }; live_post_head_finish(true, verified_packs, adopted_bundles, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms) })
+    live_run_or_defer(post_commit_out, fn() { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }; live_post_head_finish(true, verified_packs, adopted_bundles, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms, base_pages=pre_commit_pages) })
     if stager.files_left { return Ok(Stepped(true)) }
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()

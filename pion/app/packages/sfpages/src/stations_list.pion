@@ -1,4 +1,5 @@
 import "codec"
+import "core_bus"
 import "collections"
 import "settings"
 import "sf"
@@ -31,26 +32,27 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   let topic = fn() { settings::stations_of(core, here()) }
   // (each list worked out once for each change of what it reads, read by the blocks and by each row)
   // (this machine's station first, the rest as the workspace lists them, as they joined it: the user, 2026-11-16)
-  let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
-    match topic().value {
-      Some(codec::Json::Array(a)) => {
+  let stations_now : signals::Computed[Option[Array[core_bus::TypedStationRow]]] = signals::computed(fn(_) {
+    match settings::stations_rows(topic().value) {
+      Some(rs) => {
+        let a = rs.to_array()
         let here_id = settings::this_machine_id()
-        let here = collections::arr_filter(a, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
-        Some(if here.length() == 0 { a } else { collections::arr_concat(here, collections::arr_filter(a, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })) })
+        let here = collections::arr_filter(a, fn(st) { settings::station_row_is_this(st, here_id) })
+        Some(if here.length() == 0 { a } else { collections::arr_concat(here, collections::arr_filter(a, fn(st) { !settings::station_row_is_this(st, here_id) })) })
       }
-      _ => Option::None
+      Option::None => Option::None
     }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   let stations = fn() { stations_now.get() }
   // (how many of them safe mode leaves out, for the strip over them: their rows say `unprotected`)
   let unprotected_now : signals::Computed[Int] = signals::computed(fn(_) {
-    collections::arr_iter(stations().unwrap_or([])).filter(fn(st) { settings::flag(Some(st), "unprotected") }).count()
+    collections::arr_iter(stations().unwrap_or([])).filter(fn(st) { st.unprotected == Some(true) }).count()
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (station addresses in stable order—this machine first, then workspace join order—compared by value so online/offline
   // flapping and metric/name updates update in place without jumping rows or re-running other rows' card-piece bindings)
   let addresses_now : signals::Computed[Array[String]] = signals::computed(fn(_) {
     match stations() {
-      Some(a) => collections::arr_map(a, fn(st) { settings::text(Some(st), "station") })
+      Some(a) => collections::arr_map(a, fn(st) { st.station })
       Option::None => []
     }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -73,26 +75,26 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
     }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (the list kept by address once, so a station's row is told only as its own station changes: View::keyed_by)
-  let stations_by = v.keyed_by(fn() { stations().unwrap_or([]) }, fn(st) { settings::text(Some(st), "station") })
-  let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_list.pion@stillfail")
-  let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_list.pion@stillfail")
-  let rig_ids_now = signals::computed(fn(_) { collections::arr_map(rigs_now.get(), fn(x) { settings::text(Some(x), "id") }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let stations_by = v.keyed_by(fn() { stations().unwrap_or([]) }, fn(st) { st.station })
+  let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let rig_ids_now = signals::computed(fn(_) { collections::arr_map(rigs_now.get(), fn(x) { x.id }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   let shown_records = collections::opt_map(src, fn(source) { station_shown_records(v, source, fn() { here().workspace }) })
   let groups = signals::computed(fn(_) -> Option[sfbase::StationGroups] {
     guard shown_records is Some(read) else { return Option::None }
     let (folders, items) = read()
     guard !folders.is_empty() else { return Option::None }
-    Some(sfbase::station_folder_groups(folders, items, stations().unwrap_or([]), rigs_now.get()))
+    Some(sfbase::station_folder_groups(folders, items, stations().unwrap_or([]), rigs_now.get(), here_id=settings::this_machine_id()))
   })
   let loose_keys = fn() {
     match groups.get() {
-      Some(g) => collections::arr_map(g.stations, fn(st) { settings::text(Some(st), "station") })
+      Some(g) => collections::arr_map(g.stations, fn(st) { st.station })
       None => station_keys.get()
     }
   }
   let loose_rigs = fn() {
     match groups.get() {
-      Some(g) => collections::arr_map(g.rigs, sfbase::station_bare_id)
+      Some(g) => collections::arr_map(g.rigs, fn(r) { r.id })
       None => rig_ids_now.get()
     }
   }
@@ -104,10 +106,10 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       }
     }
   }
-  let device_keys_now = signals::computed(fn(_) { collections::arr_map(devices_now.get(), fn(x) { "device/" + settings::text(Some(x), "station") + "/" + settings::text(Some(x), "id") }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let device_keys_now = signals::computed(fn(_) { collections::arr_map(devices_now.get(), fn(x) { "device/" + x.station + "/" + x.id }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (the rigs and the devices kept by their keys once, so a row is told only as its own one changes: View::keyed_by)
-  let rigs_by = v.keyed_by(fn() { rigs_now.get() }, fn(x) { settings::text(Some(x), "id") })
-  let devices_by = v.keyed_by(fn() { devices_now.get() }, fn(x) { "device/" + settings::text(Some(x), "station") + "/" + settings::text(Some(x), "id") })
+  let rigs_by = v.keyed_by(fn() { rigs_now.get() }, fn(x) { x.id }, same=fn(a, b) { a == b })
+  let devices_by = v.keyed_by(fn() { devices_now.get() }, fn(x) { "device/" + x.station + "/" + x.id }, same=fn(a, b) { a == b })
   // (per-group lit-row trackers so each hairline divider fades smoothly when either adjacent row is hovered or pressed)
   let station_lit = sf::CardRowLit::new()
   let rig_lit = sf::CardRowLit::new()
@@ -157,13 +159,13 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
             if folded_of(f.realm, f.id) { continue }
             if group.members.is_empty() { out.push("fe/" + fk) }
             for m in group.members {
-              out.push("fi/" + fk + (if m.rig { "/r/" } else { "/s/" }) + sfbase::station_bare_id(m.row))
+              out.push("fi/" + fk + (if m.rig { "/r/" } else { "/s/" }) + m.id())
             }
           }
           if !g.stations.is_empty() || !g.rigs.is_empty() { out.push("loose") }
-          for st in g.stations { out.push("fu/s/" + settings::text(Some(st), "station")) }
+          for st in g.stations { out.push("fu/s/" + st.station) }
           if !g.stations.is_empty() && !g.rigs.is_empty() { out.push("rigs_flat") }
-          for r in g.rigs { out.push("fu/r/" + sfbase::station_bare_id(r)) }
+          for r in g.rigs { out.push("fu/r/" + r.id) }
           if serverless_listed(core, here()) { out.push("serverless") }
         } else {
           let rigs = loose_rigs()
@@ -273,22 +275,34 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
               let rig = parts[if child { 3 } else { 1 }] == "r"
               let id = parts[parts.length() - 1]
               let address = if child || rig { signals::untracked(ws) + "/" + id } else { utf16::exact_view(k, start=5) }
-              let last_data : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
-              let data = fn() {
-                let next = if rig { rigs_by.get(id) } else { stations_by.get(address) }
-                if next.is_some() { last_data.v = next }
-                last_data.v
+              let last_st_data : signals::Ref[Option[core_bus::TypedStationRow]] = signals::ref_new(Option::None)
+              let last_rig : signals::Ref[Option[core_bus::TypedRigRow]] = signals::ref_new(None)
+              let st_data = fn() {
+                if rig { return None }
+                let next = stations_by.get(address)
+                if next.is_some() { last_st_data.v = next }
+                last_st_data.v
+              }
+              let rig_data = fn() {
+                if !rig { return None }
+                let next = rigs_by.get(id)
+                if next.is_some() { last_rig.v = next }
+                last_rig.v
               }
               if child {
                 line.padding(.By(fn() {
                   let last = match group() {
-                    Some(g) if !g.members.is_empty() => sfbase::station_bare_id(g.members[g.members.length() - 1].row) == id
-                    _ => false
+                    Some(g) => !g.members.is_empty() && g.members[g.members.length() - 1].id() == id
+                    None => false
                   }
                   (0.0, 0.0, 0.0, if last { folder_end_room(at, true) } else { 0.0 })
                 })) |> ignore
               }
-              sl_flat_member_node(line, source, at, data, rig, address, fn() { (core.push)(.Station(address)) }, folder_menu(id, fk), child, tl)
+              if rig {
+                sl_flat_rig_node(line, at, rig_data, address, fn() { (core.push)(.Station(address)) }, folder_menu(id, fk), child)
+              } else {
+                sl_flat_station_node(line, source, at, st_data, address, fn() { (core.push)(.Station(address)) }, folder_menu(id, fk), child, tl)
+              }
             }
           }
         })
@@ -303,7 +317,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         // after its address leaves the list, keep the last known station and piece so the leaving row does not
         // blank, flip height or snap its corners mid-transition)
         let in_group = signals::computed(fn(_) { group_keys().contains(address) }, loc="src/sfpages/stations_list.pion@stillfail")
-        let last_station : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+        let last_station : signals::Ref[Option[core_bus::TypedStationRow]] = signals::ref_new(Option::None)
         let station = fn() {
           if !in_group.get() && last_station.v is Some(_) {
             return last_station.v
@@ -323,7 +337,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       k if k.starts_with("rig/") => {
         let id = utf16::exact_view(k, start=4)
         let in_group = signals::computed(fn(_) { loose_rigs().contains(id) }, loc="src/sfpages/stations_list.pion@stillfail")
-        let last_rig : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+        let last_rig : signals::Ref[Option[core_bus::TypedRigRow]] = signals::ref_new(Option::None)
         let r = fn() {
           if !in_group.get() && last_rig.v is Some(_) {
             return last_rig.v
@@ -343,7 +357,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       k if k.starts_with("device/") => {
         let in_group = signals::computed(fn(_) { device_keys_now.get().contains(k) }, loc="src/sfpages/stations_list.pion@stillfail")
-        let last_dev : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+        let last_dev : signals::Ref[Option[core_bus::TypedDeviceRow]] = signals::ref_new(None)
         let d = fn() {
           if !in_group.get() && last_dev.v is Some(_) {
             return last_dev.v
@@ -360,8 +374,9 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         let piece = sl_piece_of(group_keys, k)
         let prev_key = sl_prev_of(group_keys, k)
         sl_device_row_node(b, d, piece, fn() {
-          let dv = signals::untracked(fn() { d() })
-          settings::open_device(core, signals::untracked(here), settings::text(dv, "station"), settings::text(dv, "id"), .Unanchored)
+          if signals::untracked(fn() { d() }) is Some(dv) {
+            settings::open_device(core, signals::untracked(here), dv.station, dv.id, .Unanchored)
+          }
         }, lit=device_lit, key=k, prev_key=prev_key)
       }
       _ => ()
@@ -370,38 +385,40 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
 }
 
 ///|
-fn sl_flat_member_node(line : view::View, source : sfbase::Source, at : sf::ListAt, data : () -> Option[codec::Json], rig : Bool, address : String, press : () -> Unit, folders : () -> Array[Option[sf::MenuItem]], child : Bool, tips : sf::TipLayer) -> Unit {
-  let name = fn() { settings::text(data(), "name") }
-  let online = fn() { settings::flag(data(), "online") }
+fn sl_flat_rig_node(line : view::View, at : sf::ListAt, data : () -> Option[core_bus::TypedRigRow], address : String, press : () -> Unit, folders : () -> Array[Option[sf::MenuItem]], child : Bool) -> Unit {
+  let name = fn() { settings::rig_or(data()).name }
+  let indent = if child { Some(folder_row_in_now) } else { None }
+  let mark = fn(m : view::View) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text })) |> ignore }
+  let title = fn(t : view::View) { sf::nav_title_node(t, name) }
+  let end_s = fn(e : view::View) { rig_state_node(e, data) }
+  let lines_s = fn(ls : view::View) { rig_figures_node(ls, data) }
+  sf::nav_item_roomy_node(line, at, fn() { false }, name, fn(_) { press() }, mark, title, end=end_s, lines=lines_s, keep_lines=1, indent?=indent, on_menu=fn(m) {
+    sf::menu(signals::untracked(folders), from=sf::at_point(m.wx, m.wy))
+  }, loc="src/sfpages/stations_list.pion@stillfail")
+}
+
+fn sl_flat_station_node(line : view::View, source : sfbase::Source, at : sf::ListAt, data : () -> Option[core_bus::TypedStationRow], address : String, press : () -> Unit, folders : () -> Array[Option[sf::MenuItem]], child : Bool, tips : sf::TipLayer) -> Unit {
+  let name = fn() { settings::sr_str(data(), fn(r) { r.name }) }
+  let online = fn() { settings::sr_bool(data(), fn(r) { r.online }) }
+  let here_id = settings::this_machine_id()
+  let is_local = fn() { settings::sr_bool(data(), fn(r) { settings::station_row_is_this(r, here_id) }) }
+  let c_only = fn() { settings::sr_bool(data(), settings::station_row_console_only) }
+  let c_mgd = fn() { settings::sr_bool(data(), settings::station_row_console_managed) }
   let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
-  sf::nav_item_roomy_node(line, at, fn() { false }, name, fn(_) { press() }, fn(m) {
-    if rig {
-      sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text })) |> ignore
-    } else {
-      sfbase::station_mark_at_node(m, fn() { address }, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink)
-    }
-  }, fn(t) {
-    if rig {
-      sf::nav_title_node(t, name)
-    } else {
-      sf::nav_title_node(t, name, away=fn() { !online() }, after=fn(a) {
-        a.show(fn() { settings::is_this_machine(data()) }, fn(x) { sf::row_tag_node(x, fn() { sf::t("web-pages.stations.thisMachine") }) })
-        a.show(fn() { !settings::is_this_machine(data()) && (settings::station_console_only(data()) || settings::station_console_managed(data())) }, fn(x) {
-          console_mark_node(x, 13.0, fn() { settings::station_console_only(data()) }, online, Some(tips), drop=2.0)
-        })
+  let mark = fn(m : view::View) { sfbase::station_mark_row_node(m, fn() { address }, data, .Row, words=ink) }
+  sf::nav_item_roomy_node(line, at, fn() { false }, name, fn(_) { press() }, mark, fn(t) {
+    sf::nav_title_node(t, name, away=fn() { !online() }, after=fn(a) {
+      a.show(is_local, fn(x) { sf::row_tag_node(x, fn() { sf::t("web-pages.stations.thisMachine") }) })
+      a.show(fn() { !is_local() && (c_only() || c_mgd()) }, fn(x) {
+        console_mark_node(x, 13.0, c_only, online, Some(tips), drop=2.0)
       })
-    }
-  }, end=fn(e) { if rig { rig_state_node(e, data) } else { station_side_state_node(e, data) } }, lines=fn(ls) {
-    if rig { rig_figures_node(ls, data) } else { station_side_line_node(ls, source, data) }
-  }, keep_lines=1, indent?=if child { Some(folder_row_in_now) } else { Option::None }, on_menu=fn(m) {
-    let menu : Array[Option[sf::MenuItem]] = []
-    if !rig {
-      menu.push(Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right")))
-      if copy_item("web-pages.rowMenu.copyName", signals::untracked(name)) is Some(item) { menu.push(Some(item)) }
-      menu.push(copy_item("web-pages.rowMenu.copyAddress", address))
-    }
+    })
+  }, end=fn(e) { station_side_state_node(e, data) }, lines=fn(ls) { station_side_line_node(ls, source, data) }, keep_lines=1, indent?=if child { Some(folder_row_in_now) } else { Option::None }, on_menu=fn(m) {
+    let menu : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right"))]
+    if copy_item("web-pages.rowMenu.copyName", signals::untracked(name)) is Some(item) { menu.push(Some(item)) }
+    menu.push(copy_item("web-pages.rowMenu.copyAddress", address))
     let choices = signals::untracked(folders)
-    if !menu.is_empty() && !choices.is_empty() { menu.push(Option::None) }
+    if !choices.is_empty() { menu.push(Option::None) }
     for item in choices { menu.push(item) }
     sf::menu(menu, from=sf::at_point(m.wx, m.wy))
   }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -539,29 +556,34 @@ fn copy_item(label : String, words : String) -> Option[sf::MenuItem] {
 ///   right; offline rows show their summary full-width on line 2.
 /// - Optional extra lines: cross-workspace origin (`joined`), offline block reason (`blocked`), and `加入安全模式`
 ///   action row (`protect`).
-fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], tips? : sf::TipLayer, folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
+fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[core_bus::TypedStationRow], piece : () -> sf::CardPiece, press : () -> Unit, shown : () -> Bool, menu_address? : String, sample? : Bool, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], tips? : sf::TipLayer, folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
   let menu_address = match menu_address { Some(v) => v, None => "" }
   let sample = match sample { Some(v) => v, None => false }
   let key = match key { Some(v) => v, None => "" }
   let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
-  let online = fn() { settings::flag(s(), "online") }
-  let reconnecting = fn() { settings::flag(s(), "reconnecting") }
-  let unreadable = fn() { collections::arr_iter(settings::items(s(), "problems")).any(fn(p) { settings::text(Some(p), "key") == "incompatible" }) }
+  let online = fn() { settings::sr_bool(s(), fn(r) { r.online }) }
+  let reconnecting = fn() { settings::sr_bool(s(), fn(r) { r.reconnecting }) }
+  let here_id = settings::this_machine_id()
+  let is_local = fn() { settings::sr_bool(s(), fn(r) { settings::station_row_is_this(r, here_id) }) }
+  let c_only = fn() { settings::sr_bool(s(), settings::station_row_console_only) }
+  let c_mgd = fn() { settings::sr_bool(s(), settings::station_row_console_managed) }
+  let s_name = fn() { settings::sr_str(s(), fn(r) { r.name }) }
+  let s_addr = fn() { settings::sr_str(s(), fn(r) { r.station }) }
+  let s_sum = fn() { settings::sr_str(s(), fn(r) { r.summary }) }
+  let s_blk = fn() { settings::sr_str(s(), fn(r) { r.blocked.unwrap_or("") }) }
+  let unreadable = fn() { settings::sr_bool(s(), fn(r) { for p in r.problems.items { if p.key == "incompatible" { return true } }; false }) }
   let busy = signals::computed(fn(_) { settings::cpu_busy(core) }, loc="src/sfpages/stations_list.pion@stillfail")
-  let host = fn() {
-    match settings::field(s(), "host") {
-      h if (match h { Some(codec::Json::Object(_)) => (online()), _ => false }) => h
-      _ => None
-    }
-  }
-  let meters = signals::computed(fn(_) { settings::meters_said(settings::items(host(), "meters"), busy.get()) }, loc="src/sfpages/stations_list.pion@stillfail")
+  let meters = signals::computed(fn(_) -> Array[core_bus::TypedMeter] {
+    guard s() is Some(r) && r.online else { return [] }
+    if r.host is Some(h) { settings::typed_meters_said(h.meters.items, busy.get()) } else { [] }
+  }, loc="src/sfpages/stations_list.pion@stillfail")
   let has_meters = fn() { !meters.get().is_empty() }
   let net = fn() {
     if sample || !online() || reconnecting() || !shown() {
       return None
     }
-    station_net_in(core, settings::text(s(), "station"))()
+    station_net_in(core, s_addr())()
   }
   b.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
@@ -576,11 +598,11 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           Option::None => ()
         }
         sf::hover_ground_node(row)
-        sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), fn() { settings::text(s(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), s_name, loc="src/sfpages/stations_list.pion@stillfail")
       }
       if menu_address != "" {
         row.on_menu(fn(m) {
-          let name = settings::text(signals::untracked(s), "name")
+          let name = signals::untracked(s_name)
           let menu = collections::arr_filter([
             Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), press, icon="arrow-up-right")),
             copy_item("web-pages.rowMenu.copyName", name),
@@ -602,14 +624,14 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
           let ink = fn() { if online() && !reconnecting() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
-          sfbase::station_mark_at_node(m, fn() { settings::text(s(), "station") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfpages/stations_list.pion@stillfail")
+          sfbase::station_mark_row_node(m, s_addr, s, .Row, words=ink, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
         head.box(fn(n) {
           sf::style_node(n, fn() { sl_name_row() }, loc="src/sfpages/stations_list.pion@stillfail")
           n.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           // (one reconnecting as soft as one away, so a list reads at once which are up)
-          sf::words_node(n, fn() { settings::text(s(), "name") }, fn() {
+          sf::words_node(n, s_name, fn() {
             if online() && !reconnecting() { sl_name } else { sl_name_off }
           }, loc="src/sfpages/stations_list.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
@@ -617,15 +639,15 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           .fit_whole(.Is(true), loc="src/sfpages/stations_list.pion@stillfail")
           |> ignore
           // (本机, one still.fail runs at the workspace's L4ES: workspace_l4es.pion, or a Monoid Console station; one pill, so a row makes no more)
-          n.show(fn() { settings::is_this_machine(s()) || (!sample && (serverless_of(core, s()) || settings::station_console_only(s()) || settings::station_console_managed(s()))) }, fn(x) {
+          n.show(fn() { is_local() || (!sample && (serverless_of(core, s()) || c_only() || c_mgd())) }, fn(x) {
             // (the first to leave the line where it has not the room, so the station's name is never cut for it)
             x.drops(.Is(1), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             x.pick(fn() {
-              if settings::is_this_machine(s()) {
+              if is_local() {
                 0
               } else if serverless_of(core, s()) {
                 1
-              } else if settings::station_console_only(s()) {
+              } else if c_only() {
                 2
               } else {
                 3
@@ -645,7 +667,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           head.pick(fn() {
             if !online() {
               // (gone for its update: its update's mark, as its chats' rows have it, never 离线's red)
-              if settings::station_updating(s()) { 3 } else { 0 }
+              if settings::sr_bool(s(), settings::station_row_updating) { 3 } else { 0 }
             } else if reconnecting() {
               1
             } else {
@@ -660,7 +682,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
                 sf::spinner_node(x, size=12.0, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
                 sf::words_node(x, fn() { sf::t("common.reconnecting") }, fn() { sl_reconnecting_words }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
               }
-              _ => station_state_node(x, s)
+              _ => station_state_row_node(x, s)
             }
           }, loc="src/sfpages/stations_list.pion@stillfail")
         }
@@ -679,7 +701,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           1
         } else if has_meters() {
           2
-        } else if settings::text(s(), "summary") != "" {
+        } else if s_sum() != "" {
           3
         } else {
           4
@@ -688,8 +710,8 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
         // (words start under the name, the meters' first icon under the mark: sl_signals_line_node)
         if mode != 2 { sl_under_name(sub) }
         match mode {
-          0 => sf::styled_words(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_muted_cut }) |> ignore
-          1 => sf::styled_words(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_amber_cut }) |> ignore
+          0 => sf::styled_words(sub, s_sum, fn() { sl_meta_muted_cut }) |> ignore
+          1 => sf::styled_words(sub, s_sum, fn() { sl_meta_amber_cut }) |> ignore
           2 => {
             sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             sl_signals_line_node(sub, fn() { meters.get() }, net, hide_net=reconnecting, quiet=reconnecting)
@@ -698,11 +720,8 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
             sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             sf::style_node(sub, fn() { sl_sub_row() }, loc="src/sfpages/stations_list.pion@stillfail")
             sf::words_node(sub, fn() {
-              match settings::text(s(), "summary") {
-                "" if !online() => {
-                  let blk = settings::text(s(), "blocked")
-                  if blk != "" { blk } else { sf::t("web-pages.stations.offline") }
-                }
+              match s_sum() {
+                "" if !online() => if s_blk() != "" { s_blk() } else { sf::t("web-pages.stations.offline") }
                 sum => sum
               }
             }, fn() { sl_meta_muted_cut }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -725,33 +744,33 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }, loc="src/sfpages/stations_list.pion@stillfail")
       // Offline block reason (e.g. safe mode) when distinct from line 2 summary
       row.show(fn() {
-        if online() {
-          return false
-        }
-        let blk = settings::text(s(), "blocked")
-        blk != "" && blk != settings::text(s(), "summary") && settings::text(s(), "summary") != ""
+        !online() && s_blk() != "" && s_blk() != s_sum() && s_sum() != ""
       }, at_once=true, fn(bl) {
         sl_under_name(bl)
-        sf::styled_words(bl, fn() { settings::text(s(), "blocked") }, fn() { sl_blocked_words }) |> ignore
+        sf::styled_words(bl, s_blk, fn() { sl_blocked_words }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
     }, loc="src/sfpages/stations_list.pion@stillfail")
     |> ignore
     // Safe mode join action when station is unprotected and viewer may protect it: a sibling action row below the
     // station row inside card_piece_node, sharing its row_corner (concentric with card_piece_node), content left edge
     // (rule 8), and separated from the station row by 2pt (rule 1).
-    card.show(fn() { !sample && settings::flag(s(), "protect") }, fn(p) {
-      let address = fn() { settings::text(s(), "station") }
+    card.show(fn() { !sample && settings::sr_bool(s(), fn(r) { r.protect == Some(true) }) }, fn(p) {
+      let address = s_addr
       let ws = fn() {
         match utf16::find(address(), "/") {
           Some(i) => utf16::substr(address(), start=0, end=i)
           None => ""
         }
       }
-      let joining = fn() { settings::is_doing(core, ["lock.joinStation"], [("workspace", ws()), ("station", settings::text(s(), "id"))]) }
+      let s_id = fn() { settings::sr_str(s(), fn(r) { r.id }) }
+      let joining = fn() { settings::is_doing(core, ["lock.joinStation"], [("workspace", ws()), ("station", s_id())]) }
       p.padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/stations_list.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       sf::button_while_node(p, fn() { !joining() }, fn() { sf::t("web-pages.security.joinShort") }, fn(_) {
         let sv = signals::untracked(s)
-        settings::join_dialog(core, signals::untracked(ws), settings::text(sv, "id"), settings::text(sv, "name"))
+        match sv {
+          Some(r) => settings::join_dialog(core, signals::untracked(ws), r.id, r.name)
+          None => ()
+        }
       }, fn(btn, live) {
         btn.transitions_only() |> ignore
         sf::style_node(btn, fn() { sf::list_row_style_own(btn, sl_protect_row().then(ui::style(min_h=.Fixed(sf::theme().items.least)))) }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -791,7 +810,7 @@ fn sl_under_name(b : view::View) -> Unit {
 /// an icon and as few words as say it (what is left of the memory or disk, how slow the network is or how much it
 /// loses; the CPU's icon alone, held full, its figure saying nothing a person acts on), grey while all is well, in its
 /// level's ink once it is not.
-fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[core_bus::TypedStationNet], hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
+fn sl_signals_line_node(r : view::View, meters : () -> Array[core_bus::TypedMeter], net : () -> Option[core_bus::TypedStationNet], hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
   station_signals_row_node(r, meters, net, row_gap=ui::Space::S2.px(), under_mark_w=ui::Space::S5.px(), cpu_extra_right=0.0, icon_side=sl_signal_icon, col_min_w=fn() { sl_signal_least[1] }, net_min_w=Some(sl_signal_net_least), fits_narrow=false, hide_net?=hide_net, quiet?=quiet)
 }
 
@@ -807,7 +826,7 @@ fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net :
 /// every figure and icon is grey, levels and all. Otherwise a level's ink is on its figure; its icon takes it only once
 /// red, so a list of stations running low does not read as a wall of warnings. The CPU's icon is drawn only once red,
 /// its place kept so memory still begins under the name.
-fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[core_bus::TypedStationNet], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
+fn station_signals_row_node(r : view::View, meters : () -> Array[core_bus::TypedMeter], net : () -> Option[core_bus::TypedStationNet], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
   let hide_net = match hide_net { Some(v) => v, None => fn() { false } }
   let quiet = match quiet { Some(v) => v, None => fn() { false } }
   r.row(.Is(true), loc="src/sfpages/stations_list.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(row_gap), loc="src/sfpages/stations_list.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
@@ -821,10 +840,10 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
     }
   }
   for kind in [0, 1, 2] {
-    let m = fn() { sp_meter_of(meters(), kind) }
+    let m = fn() { collections::arr_get(meters(), kind) }
     // (the CPU off only held full; memory and disk once running low)
     let level = fn() {
-      match (kind, settings::text(m(), "level")) {
+      match (kind, if m() is Some(x) { x.level } else { "" }) {
         (0, "red") => "red"
         (0, _) => "ok"
         (_, l) => l
@@ -985,31 +1004,34 @@ fn sl_net_figure(net : Option[core_bus::TypedStationNet]) -> (String, String) {
   }
 }
 
-///|
-/// A meter as the core says it, for whoever cannot see its icon: CPU 空闲 72%, 内存剩 5.8 G.
-fn sl_meter_said(m : Option[codec::Json]) -> String {
-  let short = settings::text(m, "short")
-  let rem = settings::text(m, "remaining")
-  if short == "" {
-    rem
-  } else if rem == "" {
-    short
-  } else if sf::chip_joined(short, rem) {
-    short + rem
+fn typed_meter_wide(m : Option[core_bus::TypedMeter]) -> String {
+  match m {
+    Some(x) => if x.big == "" { x.remaining } else if x.unit == "%" || x.unit == "" { x.big + x.unit } else { x.big + " " + x.unit }
+    None => ""
+  }
+}
+
+fn sl_meter_said(m : Option[core_bus::TypedMeter]) -> String {
+  guard m is Some(x) else { return "" }
+  if x.short == "" {
+    x.remaining
+  } else if x.remaining == "" {
+    x.short
+  } else if sf::chip_joined(x.short, x.remaining) {
+    x.short + x.remaining
   } else {
-    short + " " + rem
+    x.short + " " + x.remaining
   }
 }
 
 ///|
 /// What is left of a meter in brief: its figure with its unit's first letter (24G), else what is left.
-fn sl_issue_figure(m : Option[codec::Json]) -> String {
-  let unit = settings::text(m, "unit")
-  let big = settings::text(m, "big")
-  if big != "" {
-    big + (if unit == "%" || unit == "" { unit } else { utf16::clamped_view(unit, end=1) })
+fn sl_issue_figure(m : Option[core_bus::TypedMeter]) -> String {
+  guard m is Some(x) else { return "" }
+  if x.big != "" {
+    x.big + (if x.unit == "%" || x.unit == "" { x.unit } else { utf16::clamped_view(x.unit, end=1) })
   } else {
-    settings::text(m, "remaining")
+    x.remaining
   }
 }
 
@@ -1090,7 +1112,9 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[core_bus::TypedStationNet
 
 ///|
 /// Compact grouped row for a task-only station (rig).
-fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
+fn sl_rig_row_node(b : view::View, r : () -> Option[core_bus::TypedRigRow], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String], folders? : () -> Array[Option[sf::MenuItem]]) -> Unit {
+  let r0 = fn() { settings::rig_or(r()) }
+  let r_name = fn() { r0().name }
   let key = match key { Some(v) => v, None => "" }
   let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
@@ -1112,7 +1136,7 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), fn() { settings::text(r(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), r_name, loc="src/sfpages/stations_list.pion@stillfail")
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
@@ -1120,22 +1144,19 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
           sf::icon_node(m, "boxes", sl_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
-        sf::words_node(head, fn() { settings::text(r(), "name") }, fn() { sl_name }, loc="src/sfpages/stations_list.pion@stillfail")
+        sf::words_node(head, r_name, fn() { sl_name }, loc="src/sfpages/stations_list.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
         sf::state_dot_node(head, fn() {
-          match settings::field(r(), "reached") {
-            Some(codec::Json::True) if settings::flag(r(), "vouched") => "up"
-            _ => "offline"
-          }
+          if rig_up(r()) { "up" } else { "offline" }
         }, size=station_dot_side, loc="src/sfpages/stations_list.pion@stillfail")
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
       row.box(fn(sub) {
         sl_under_name(sub)
-        sf::styled_words(sub, fn() { settings::rig_said(r()) }, fn() { sl_meta_muted_cut }) |> ignore
+        sf::styled_words(sub, fn() { settings::rig_said(r0()) }, fn() { sl_meta_muted_cut }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -1145,11 +1166,13 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
 
 ///|
 /// Compact grouped row for a workspace device.
-fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
+fn sl_device_row_node(b : view::View, d : () -> Option[core_bus::TypedDeviceRow], piece : () -> sf::CardPiece, press : () -> Unit, lit? : sf::CardRowLit, key? : String, prev_key? : () -> Option[String]) -> Unit {
+  let d0 = fn() { settings::dev_or(d()) }
+  let d_name = fn() { d0().name }
   let key = match key { Some(v) => v, None => "" }
   let prev_key = match prev_key { Some(v) => v, None => fn() { Option::None } }
 
-  let online = fn() { !(settings::field(d(), "online") is Some(codec::Json::False)) }
+  let online = fn() { d0().online != Some(false) }
   b.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
     sf::card_sep_node(card, piece, lit?=lit, key=key, prev_key=prev_key, loc="src/sfpages/stations_list.pion@stillfail")
@@ -1162,17 +1185,17 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), fn() { settings::text(d(), "name") }, loc="src/sfpages/stations_list.pion@stillfail")
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), d_name, loc="src/sfpages/stations_list.pion@stillfail")
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() }, loc="src/sfpages/stations_list.pion@stillfail")
         head.box(fn(m) {
           sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
           let ink = fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
-          sf::icon_node(m, "", sl_mark_side, .By(ink), name_now=fn() { settings::device_icon(d()) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          sf::icon_node(m, "", sl_mark_side, .By(ink), name_now=fn() { settings::device_color_icon(d0()) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
-        sf::words_node(head, fn() { settings::text(d(), "name") }, fn() {
+        sf::words_node(head, d_name, fn() {
           if online() { sl_name } else { sl_name_off }
         }, loc="src/sfpages/stations_list.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
@@ -1183,7 +1206,7 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
       |> ignore
       row.box(fn(sub) {
         sl_under_name(sub)
-        sf::styled_words(sub, fn() { settings::device_said(d()) }, fn() { sl_meta_muted_cut }) |> ignore
+        sf::styled_words(sub, fn() { settings::device_said(d0()) }, fn() { sl_meta_muted_cut }) |> ignore
       }, loc="src/sfpages/stations_list.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -1193,12 +1216,10 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
 
 ///|
 /// Where a station this workspace joined is at home, as grey words.
-fn sl_joined(s : Option[codec::Json]) -> String {
-  if !settings::flag(s, "joined") {
-    return ""
-  }
-  match settings::opt_text(s, "home") {
-    Some(h) => sf::t("web-pages.stations.joinedFrom", args=[("name", h)])
+fn sl_joined(s : Option[core_bus::TypedStationRow]) -> String {
+  guard s is Some(r) && r.joined else { return "" }
+  match r.home {
+    Some(h) => if h != "" { sf::t("web-pages.stations.joinedFrom", args=[("name", h)]) } else { sf::t("web-pages.stations.joinedElsewhere") }
     Option::None => sf::t("web-pages.stations.joinedElsewhere")
   }
 }
@@ -1306,8 +1327,8 @@ fn sl_joined(s : Option[codec::Json]) -> String {
 
 ///|
 /// Whether station `s` of the list is one of the workspace's serverless stations (its address `<workspace>/<id>`).
-fn serverless_of(core : settings::Core, s : Option[codec::Json]) -> Bool {
-  let address = settings::text(s, "station")
+fn serverless_of(core : settings::Core, s : Option[core_bus::TypedStationRow]) -> Bool {
+  let address = settings::sr_str(s, fn(r) { r.station })
   let cut = address.split("/")
   if cut.length() != 2 {
     return false

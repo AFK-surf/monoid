@@ -1,0 +1,510 @@
+// SQLite integration tests for `builders_search::file_sidecar` and `file_sidecar_query` (PR23A R3):
+// covers P1-1 shared subdir fast path, P1-2 two-snapshot timeout drain (stepped k sweep),
+// P2-1 tail downward cross-chunk scan, P2-2 probe cap preserves later full-name hits,
+// plus R1/R2 regressions (ranking, rollback, exact-limit, overflow, capped, 0-verify skip,
+// 260-path batch dir primitives, watch_overflow, pending cursor, wait_ms, corrupt, NOMEM).
+
+import "builders_search"
+import "host_shim"
+import "jscase"
+import "sql_db"
+import "station_sys"
+
+fn fss_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-fss-" + tag + "-" + host_shim::pid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn fss_input(dir_id : Int64, path : String, name : String, mtime_ns : Int64, content : Option[Bytes], has_content : Int) -> builders_search::FileSidecarFileInput {
+  let nl = jscase::lower(name)
+  let (ng, cg, ov) = builders_search::file_sidecar_extract_split_grams(nl, content)
+  let hc = if has_content == 2 || ov { 2 } else { match content { Some(_) => 1; None => has_content } }
+  builders_search::FileSidecarFileInput::{ dir_id, path, name_lower: nl, size: 16L, mtime_ns, has_content: hc, is_dir: false, name_grams: ng, content_grams: cg }
+}
+
+fn fss_open_new(db_path : String) -> sql_db::Db {
+  match builders_search::open_file_sidecar_writer(db_path) {
+    Ok(d) => d
+    Err(e) => panic("open_file_sidecar_writer failed: " + e)
+  }
+}
+
+fn fss_commit(db : sql_db::Db, upserts : Array[builders_search::FileSidecarFileInput], db_path : String) -> Unit {
+  match builders_search::file_sidecar_commit_slice(db, upserts, [], [], db_path=db_path) {
+    Ok(_) => ()
+    Err(e) => panic("commit_slice failed: " + e)
+  }
+}
+
+fn fss_ready(db : sql_db::Db, root : String, capped : Bool) -> Unit {
+  match builders_search::file_sidecar_set_ready(db, [root], [root], capped) {
+    Ok(_) => ()
+    Err(e) => panic("set_ready failed: " + e)
+  }
+}
+
+fn fss_count_files(db : sql_db::Db) -> Int64 {
+  let mut n = 0L
+  let _ = db.each_row_args("SELECT COUNT(*) FROM files", [], fn(cur : sql_db::RowCursor) -> Unit { n = cur.raw_i64(0) })
+  n
+}
+
+fn fss_insert_filler(db : sql_db::Db, fid : Int64, dir_id : Int64, path : String) -> Unit {
+  let _ = db.run_args(
+    "INSERT INTO files(file_id, dir_id, path, name_lower, size, mtime_ns, has_content, is_dir) VALUES(?1, ?2, ?3, 'filler.txt', 1, 1, 0, 0)",
+    [sql_db::SqlArg::I64(fid), sql_db::SqlArg::I64(dir_id), sql_db::SqlArg::Str(path)],
+  )
+}
+
+test "file_sidecar store P1-1: shared subdir fast path, shallow ranking, tail cross-chunk, multi-word, listable, and P2-2" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let base = fss_tmp("p11")
+  let home = base + "/home"
+  let shared = home + "/shared"
+
+  // 1) Shared subdir fast path: 4,200 matching files outside + 6 inside NOT in max_chunk (file_id >= 8192 filler).
+  let db_sc = base + "/scoped.db"
+  let ds = fss_open_new(db_sc)
+  let root_id = match builders_search::file_sidecar_upsert_dir(ds, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let shared_id = match builders_search::file_sidecar_upsert_dir(ds, shared, 100L, 1) { Ok(id) => id; Err(e) => panic(e) }
+  let sb : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<4200 {
+    let nm = "crowd_" + i.to_string() + ".txt"
+    sb.push(fss_input(root_id, home + "/" + nm, nm, 500L, None, 0))
+    if sb.length() >= 500 { fss_commit(ds, sb, db_sc); sb.clear() }
+  }
+  for i in 0..<6 {
+    let nm = "crowd_shared_" + i.to_string() + ".txt"
+    sb.push(fss_input(shared_id, shared + "/" + nm, nm, 900L + i.to_int64(), None, 0))
+  }
+  fss_commit(ds, sb, db_sc)
+  // Push max_chunk to 2 (`>= 8192`) so the 6 shared files are NOT in `max_chunk`, then add 4,200 late outside rows.
+  fss_insert_filler(ds, 8200L, root_id, home + "/chunk_filler.txt")
+  let late_b : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<4200 {
+    let nm = "crowd_late_" + i.to_string() + ".txt"
+    late_b.push(fss_input(root_id, home + "/" + nm, nm, 500L, None, 0))
+    if late_b.length() >= 500 { fss_commit(ds, late_b, db_sc); late_b.clear() }
+  }
+  fss_commit(ds, late_b, db_sc)
+  // Put both `home` and `shared` in `meta.roots` to verify `covers_all` still triggers the scoped fast path.
+  let _ = builders_search::file_sidecar_set_ready(ds, [home, shared], [home, shared], false)
+  // Also place 1 pure body hit + 1 multi-word name+body hit inside `shared`.
+  let p_sc_body = shared + "/note_plain.txt"
+  let p_sc_mw = shared + "/alpha_guide.txt"
+  fss_commit(ds, [
+    fss_input(shared_id, p_sc_body, "note_plain.txt", 950L, Some("sharedbodyonlytoken inside".to_bytes()), 1),
+    fss_input(shared_id, p_sc_mw, "alpha_guide.txt", 960L, Some("sharedmwtail inside".to_bytes()), 1),
+  ], db_sc)
+  ds.close()
+
+  match builders_search::query_file_sidecar(db_sc, ["crowd"], [shared], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=10) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() == 6 && !left && !cut, "shared subdir in meta.roots returns all 6 hits with left=false, cut=false, got n=" + ps.length().to_string())
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("shared subdir fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_sc, ["sharedbodyonlytoken"], [shared], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_sc_body }, limit=10) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() == 1 && ps[0] == p_sc_body && !left && !cut, "shared subdir pure body hit returned cleanly")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("shared subdir body fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_sc, ["alpha", "sharedmwtail"], [shared], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_sc_mw }, limit=10) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() == 1 && ps[0] == p_sc_mw && !left && !cut, "shared subdir multi-word name+body hit returned cleanly")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("shared subdir mw fallback: " + r)
+  }
+
+  // 2) Tail downward cross-chunk (P2-1): shallow modified file in max_chunk-1 behind deep files in max_chunk.
+  let db_tail = base + "/tail.db"
+  let dt = fss_open_new(db_tail)
+  let r_t = match builders_search::file_sidecar_upsert_dir(dt, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let d_t = match builders_search::file_sidecar_upsert_dir(dt, home + "/d1/d2/d3", 100L, 3) { Ok(id) => id; Err(e) => panic(e) }
+  let tb : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<4100 {
+    let nm = "taillook_" + i.to_string() + ".txt"
+    tb.push(fss_input(d_t, home + "/d1/d2/d3/" + nm, nm, 500L, None, 0))
+    if tb.length() >= 500 { fss_commit(dt, tb, db_tail); tb.clear() }
+  }
+  fss_commit(dt, tb, db_tail)
+  // Place shallow modified file in chunk 1 (`file_id >= 4096`), then jump to chunk 2 (`file_id >= 8192`) with deep rows.
+  let p_shallow_mid = home + "/taillook_shallow_fresh.txt"
+  fss_commit(dt, [fss_input(r_t, p_shallow_mid, "taillook_shallow_fresh.txt", 9999L, None, 0)], db_tail)
+  fss_insert_filler(dt, 8200L, r_t, home + "/jump_c2.txt")
+  let deep_c2 : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<20 {
+    let nm = "taillook_c2_" + i.to_string() + ".txt"
+    deep_c2.push(fss_input(d_t, home + "/d1/d2/d3/" + nm, nm, 8000L, None, 0))
+  }
+  fss_commit(dt, deep_c2, db_tail)
+  fss_ready(dt, home, false)
+  dt.close()
+
+  match builders_search::query_file_sidecar(db_tail, ["taillook"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() > 0 && ps[0] == p_shallow_mid, "tail downward scan finds shallow file in max_chunk-1 first")
+      debug_assert(left && !cut, "4,120+ matching rows returning >= limit hits sets left=true, cut=false")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("tail fallback: " + r)
+  }
+
+  // 3) P2-2: 4,100 prefix rows matching `w0`, while `w0 + w1` name postings finishes completely -> cut=false.
+  let db_p22 = base + "/p22.db"
+  let dp = fss_open_new(db_p22)
+  let r_p = match builders_search::file_sidecar_upsert_dir(dp, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let pb : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<4100 {
+    let nm = "pref_" + i.to_string() + ".txt"
+    pb.push(fss_input(r_p, home + "/" + nm, nm, 100L + i.to_int64(), None, 0))
+    if pb.length() >= 500 { fss_commit(dp, pb, db_p22); pb.clear() }
+  }
+  let p_rare1 = home + "/pref_rarealpha_1.txt"
+  let p_rare2 = home + "/pref_rarealpha_2.txt"
+  pb.push(fss_input(r_p, p_rare1, "pref_rarealpha_1.txt", 9000L, None, 0))
+  pb.push(fss_input(r_p, p_rare2, "pref_rarealpha_2.txt", 8000L, None, 0))
+  fss_commit(dp, pb, db_p22)
+  fss_ready(dp, home, false)
+  dp.close()
+
+  let mut list_calls = 0
+  let count_list = fn(_p : String) -> Bool { list_calls = list_calls + 1; true }
+  match builders_search::query_file_sidecar(db_p22, ["pref"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, listable=count_list) {
+    builders_search::FileSidecarLookup::Hits(ps, left, _) => {
+      debug_assert(ps.length() == 64 && left && list_calls == 64, "listable runs post-close only up to want=64")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("listable count fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_p22, ["pref", "rarealpha"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() == 2 && ps.contains(p_rare1) && ps.contains(p_rare2) && !cut && !left, "complete name postings clears prefix_capped")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("p22 fallback: " + r)
+  }
+
+  let _ = remove_tree_under_root(root, base)
+}
+
+test "file_sidecar store P1-2 & P2-2: stepped is_cut preserves name hits, <=64 post-timeout listable, probe cap keeps full-name" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let base = fss_tmp("p12cut")
+  let home = base + "/home"
+  let db_path = base + "/sweep.db"
+  let db = fss_open_new(db_path)
+  let r_id = match builders_search::file_sidecar_upsert_dir(db, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let d_id = match builders_search::file_sidecar_upsert_dir(db, home + "/sub/deep", 100L, 2) { Ok(id) => id; Err(e) => panic(e) }
+
+  // 80 full-name hits + 410 multi-word `session timeout` name+body hits (shallow, so they sort ahead of deep full-name hits).
+  let batch : Array[builders_search::FileSidecarFileInput] = []
+  let to_body = "timeout text payload".to_bytes()
+  for i in 0..<410 {
+    let nm = "session_nb_" + i.to_string() + ".txt"
+    batch.push(fss_input(r_id, home + "/" + nm, nm, 5000L + i.to_int64(), Some(to_body), 1))
+    if batch.length() >= 200 { fss_commit(db, batch, db_path); batch.clear() }
+  }
+  let deep_full : Array[String] = []
+  for i in 0..<80 {
+    let nm = "session_timeout_full_" + i.to_string() + ".txt"
+    let p = home + "/sub/deep/" + nm
+    deep_full.push(p)
+    batch.push(fss_input(d_id, p, nm, 1000L + i.to_int64(), None, 0))
+  }
+  fss_commit(db, batch, db_path)
+  fss_ready(db, home, false)
+  db.close()
+
+  // P2-2: 410 shallow `needs_verify` candidates hit the 400 probe cap, yet later deep full-name hits MUST still emit!
+  let mut probe_n = 0
+  let fail_verify = fn(_p : String, _lw : Array[String]) -> Bool { probe_n = probe_n + 1; false }
+  match builders_search::query_file_sidecar(db_path, ["session", "timeout"], [home], true, fn() -> Bool { false }, fail_verify, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(probe_n == 400, "probe cap stops at 400, got: " + probe_n.to_string())
+      debug_assert(ps.length() == 64 && ps.contains(deep_full[79]), "full-name hits emitted even after probes hit 400")
+      debug_assert(left && !cut, ">= limit hits keeps cut=false, left=true")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("probe cap fallback: " + r)
+  }
+
+  // Exact 400 multi-word name+body candidates, all failing verify_content -> 0 hits, left=true, cut=true.
+  let db_400 = base + "/exact400.db"
+  let d400 = fss_open_new(db_400)
+  let r400 = match builders_search::file_sidecar_upsert_dir(d400, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let b400 : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<400 {
+    let nm = "exactword_" + i.to_string() + ".txt"
+    b400.push(fss_input(r400, home + "/" + nm, nm, 500L + i.to_int64(), Some("tailcheck body".to_bytes()), 1))
+    if b400.length() >= 200 { fss_commit(d400, b400, db_400); b400.clear() }
+  }
+  fss_commit(d400, b400, db_400)
+  fss_ready(d400, home, false)
+  d400.close()
+  let mut p400 = 0
+  let v400 = fn(_p : String, _lw : Array[String]) -> Bool { p400 = p400 + 1; false }
+  match builders_search::query_file_sidecar(db_400, ["exactword", "tailcheck"], [home], true, fn() -> Bool { false }, v400, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(p400 == 400 && ps.length() == 0 && left && cut, "exact 400 failing probes -> 0 hits, left=true, cut=true")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("exact400 fallback: " + r)
+  }
+
+  // P1-2: stepped `is_cut` sweep from k=1..end on full-name hits.
+  let db_sw = base + "/stepped.db"
+  let dsw = fss_open_new(db_sw)
+  let rsw = match builders_search::file_sidecar_upsert_dir(dsw, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let swb : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<80 {
+    let nm = "keepname_" + i.to_string() + ".txt"
+    swb.push(fss_input(rsw, home + "/" + nm, nm, 500L + i.to_int64(), None, 0))
+  }
+  fss_commit(dsw, swb, db_sw)
+  fss_ready(dsw, home, false)
+  dsw.close()
+
+  for k in 1..<120 {
+    let mut calls = 0
+    let mut list_n = 0
+    let cut_at_k = fn() -> Bool { calls = calls + 1; calls >= k }
+    let list_cnt = fn(_p : String) -> Bool { list_n = list_n + 1; true }
+    let res = builders_search::query_file_sidecar(db_sw, ["keepname"], [home], true, cut_at_k, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, listable=list_cnt)
+    match res {
+      builders_search::FileSidecarLookup::Fallback("cancelled") => debug_assert(k <= 2, "cancelled fallback only before snapshot 1 finishes, k=" + k.to_string())
+      builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+        debug_assert(list_n <= 64, "post-timeout listable never exceeds 64, got " + list_n.to_string())
+        if k >= 5 {
+          debug_assert(ps.length() >= 6 && left, "stepped k=" + k.to_string() + " preserves name hits")
+        }
+        let _ = cut
+      }
+      builders_search::FileSidecarLookup::Fallback(r) => panic("unexpected fallback at k=" + k.to_string() + ": " + r)
+    }
+  }
+  // Verify exact post-timeout `listable == 64` cap when `listable` always returns `false`.
+  let mut to_calls = 0
+  let mut to_cut_fired = false
+  let mut to_post_n = 0
+  let cut_after_snap1 = fn() -> Bool {
+    to_calls = to_calls + 1
+    if to_calls >= 12 { to_cut_fired = true; true } else { false }
+  }
+  let deny_all = fn(_p : String) -> Bool {
+    if to_cut_fired { to_post_n = to_post_n + 1 }
+    false
+  }
+  match builders_search::query_file_sidecar(db_sw, ["keepname"], [home], true, cut_after_snap1, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, listable=deny_all) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() == 0 && left && cut && to_post_n == 64, "post-timeout deny-all listable stops at exact 64, got " + to_post_n.to_string())
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("deny-all timeout fallback: " + r)
+  }
+
+  let _ = remove_tree_under_root(root, base)
+}
+
+test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflow/capped/watch_overflow, and P2 primitives" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let base = fss_tmp("r1r3")
+  let home = base + "/home"
+
+  // Trigger rollback (P1-2).
+  let db_tx = base + "/tx.db"
+  let dtx = fss_open_new(db_tx)
+  let parent_id = match builders_search::file_sidecar_upsert_dir(dtx, home, 12345L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let _ = dtx.exec("CREATE TEMP TRIGGER fail_dir_ins BEFORE INSERT ON dirs BEGIN SELECT RAISE(ABORT, 'disk_full_sim'); END")
+  let tx_res = builders_search::file_sidecar_commit_slice(
+    dtx,
+    [fss_input(parent_id, home + "/a.txt", "a.txt", 999L, None, 0)],
+    [], [], db_path=db_tx, update_dirs=[(parent_id, 99999L)], add_pending_dirs=[(home + "/sub", 1)],
+  )
+  debug_assert(tx_res.is_err() && fss_count_files(dtx) == 0L, "commit_slice rolls back files on trigger error")
+  let meta_tx = match builders_search::file_sidecar_read_meta(dtx) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(meta_tx.get("indexed_files") == Some("0"), "meta.indexed_files unchanged")
+  let pdir = match builders_search::file_sidecar_load_dirs_by_paths(dtx, [home]) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(pdir.length() == 1 && pdir[0].mtime_ns == 12345L, "parent mtime_ns unchanged")
+  dtx.close()
+
+  // R1: limit=5 with 20 name hits + 200 overflowed body hits -> 0 verify_content calls; overflow >= 200 -> cut=true, left=true.
+  let db_ov = base + "/ov.db"
+  let dov = fss_open_new(db_ov)
+  let rid = match builders_search::file_sidecar_upsert_dir(dov, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let ob : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<20 {
+    let nm = "needle_" + i.to_string() + ".md"
+    ob.push(fss_input(rid, home + "/" + nm, nm, 500L + i.to_int64(), None, 0))
+  }
+  let body = "contains needle inside text".to_bytes()
+  for i in 0..<220 {
+    let nm = "doc_" + i.to_string() + ".txt"
+    ob.push(fss_input(rid, home + "/" + nm, nm, 100L, Some(body), 2))
+  }
+  fss_commit(dov, ob, db_ov)
+  fss_ready(dov, home, false)
+  dov.close()
+
+  let mut v_calls = 0
+  let v_cnt = fn(_p : String, _lw : Array[String]) -> Bool { v_calls = v_calls + 1; true }
+  match builders_search::query_file_sidecar(db_ov, ["needle"], [home], true, fn() -> Bool { false }, v_cnt, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(v_calls == 0 && ps.length() == 20 && left && !cut, "20 name hits trigger 0 verify calls")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("0-verify fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_ov, ["nonexistentoverflow"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(ps.length() == 0 && left && cut, "200+ overflow rows sets left=true, cut=true")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("overflow fallback: " + r)
+  }
+
+  // Restore R2 body-hit regressions:
+  // (a) Multi-word shallow first-word-in-name ranks #1 ahead of deeper full-name and newer body-only hits.
+  let db_mw = base + "/mw.db"
+  let dmw = fss_open_new(db_mw)
+  let mw_r = match builders_search::file_sidecar_upsert_dir(dmw, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let mw_d = match builders_search::file_sidecar_upsert_dir(dmw, home + "/p/q/r", 100L, 3) { Ok(id) => id; Err(e) => panic(e) }
+  let mwb : Array[builders_search::FileSidecarFileInput] = []
+  let mw_body = "session timeout happened here".to_bytes()
+  for i in 0..<40 { mwb.push(fss_input(mw_r, home + "/log_" + i.to_string() + ".txt", "log_" + i.to_string() + ".txt", 9000L + i.to_int64(), Some(mw_body), 1)) }
+  for i in 0..<6 { mwb.push(fss_input(mw_d, home + "/p/q/r/session_timeout_deep_" + i.to_string() + ".txt", "session_timeout_deep_" + i.to_string() + ".txt", 1000L, None, 0)) }
+  let p_mw_shallow = home + "/session_notes.txt"
+  mwb.push(fss_input(mw_r, p_mw_shallow, "session_notes.txt", 2000L, Some("timeout inside body".to_bytes()), 1))
+  fss_commit(dmw, mwb, db_mw)
+  fss_ready(dmw, home, false)
+  dmw.close()
+  match builders_search::query_file_sidecar(db_mw, ["session", "timeout"], [home], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_mw_shallow }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() > 0 && ps[0] == p_mw_shallow && left && !cut, "shallow first-word-in-name ranks #1")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("mw fallback: " + r)
+  }
+
+  // (b) 220 pure body hits with limit=200 returns exactly 200 (CONTENT_CAP) with left=true, cut=false.
+  let db_b200 = base + "/b200.db"
+  let db200 = fss_open_new(db_b200)
+  let b2r = match builders_search::file_sidecar_upsert_dir(db200, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let b200b : Array[builders_search::FileSidecarFileInput] = []
+  let qb_body = "unique quartzbodyword inside text".to_bytes()
+  for i in 0..<220 { b200b.push(fss_input(b2r, home + "/bdoc_" + i.to_string() + ".txt", "bdoc_" + i.to_string() + ".txt", 100L + i.to_int64(), Some(qb_body), 1)) }
+  // (c) 6 name hits + 1 body hit where `listable` allows only `shortskip_0.txt` and `hidden_body_match.txt`.
+  for i in 0..<6 { b200b.push(fss_input(b2r, home + "/shortskip_" + i.to_string() + ".txt", "shortskip_" + i.to_string() + ".txt", 100L, None, 0)) }
+  let p_hid_body = home + "/hidden_body_match.txt"
+  b200b.push(fss_input(b2r, p_hid_body, "hidden_body_match.txt", 100L, Some("shortskip inside body".to_bytes()), 1))
+  fss_commit(db200, b200b, db_b200)
+  fss_ready(db200, home, false)
+  db200.close()
+  match builders_search::query_file_sidecar(db_b200, ["quartzbodyword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { true }, limit=200) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 200 && left && !cut, "220 body hits with limit=200 caps at 200 with left=true, cut=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("b200 fallback: " + r)
+  }
+  let p_ss0 = home + "/shortskip_0.txt"
+  let allow_two = fn(p : String) -> Bool { p == p_ss0 || p == p_hid_body }
+  match builders_search::query_file_sidecar(db_b200, ["shortskip"], [home], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_hid_body }, limit=5, listable=allow_two) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 2 && ps.contains(p_ss0) && ps.contains(p_hid_body) && !cut && !left, "two-snapshot query finds hidden body hit when listable filters name hits below limit+1")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("allow_two fallback: " + r)
+  }
+
+  // P1-3 & R1: capped=1 with 5 hits (cut=false, left=true), 1 hit (cut=true, left=true), 0 hits (cut=true, left=true).
+  let db_cap = base + "/cap.db"
+  let dcap = fss_open_new(db_cap)
+  let cid = match builders_search::file_sidecar_upsert_dir(dcap, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let cb : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<5 { cb.push(fss_input(cid, home + "/ex_" + i.to_string() + ".txt", "ex_" + i.to_string() + ".txt", 100L, None, 0)) }
+  cb.push(fss_input(cid, home + "/onehit_0.txt", "onehit_0.txt", 100L, None, 0))
+  fss_commit(dcap, cb, db_cap)
+  fss_ready(dcap, home, true)
+  dcap.close()
+
+  match builders_search::query_file_sidecar(db_cap, ["ex_"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 5 && left && !cut, "capped=1 exact 5 -> left=true, cut=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("cap5 fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_cap, ["onehit"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 1 && left && cut, "capped=1 1 hit -> left=true, cut=true")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("cap1 fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 0 && left && cut, "capped=1 0 hits -> left=true, cut=true")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("cap0 fallback: " + r)
+  }
+
+  // Watch overflow on uncapped DB: < limit -> cut=true, left=true; == limit -> cut=false, left=true.
+  let db_wo = base + "/wo.db"
+  let dwo = fss_open_new(db_wo)
+  let wid = match builders_search::file_sidecar_upsert_dir(dwo, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let wb : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<5 { wb.push(fss_input(wid, home + "/wofive_" + i.to_string() + ".txt", "wofive_" + i.to_string() + ".txt", 100L, None, 0)) }
+  wb.push(fss_input(wid, home + "/woone_0.txt", "woone_0.txt", 100L, None, 0))
+  fss_commit(dwo, wb, db_wo)
+  fss_ready(dwo, home, false)
+  dwo.close()
+
+  match builders_search::query_file_sidecar(db_wo, ["woone"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, watch_overflow=true) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 1 && left && cut, "watch_overflow < limit -> left=true, cut=true")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("wo1 fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(db_wo, ["wofive"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, watch_overflow=true) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 5 && left && !cut, "watch_overflow == limit -> left=true, cut=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("wo5 fallback: " + r)
+  }
+
+  // P2-3/P2-4/P2-6 + R1 260-path batch dir primitives + reader no-create + corrupt + NOMEM.
+  debug_assert(builders_search::FILE_SIDECAR_MAX_DB_BYTES == 512L * 1024L * 1024L, "max db bytes is 512 MiB")
+  debug_assert(builders_search::FILE_SIDECAR_MIN_FREE_BYTES == 1024L * 1024L * 1024L, "min free bytes is 1 GiB")
+  let absent = base + "/absent.db"
+  match builders_search::open_file_sidecar_reader(absent) { Err("missing") => (); _ => panic("expected missing") }
+  debug_assert(sql_db::file_stat_of(absent).is_none(), "reader must not create db")
+
+  let db_d = base + "/dirs.db"
+  let dd = fss_open_new(db_d)
+  let dr_id = match builders_search::file_sidecar_upsert_dir(dd, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let dpaths : Array[String] = []
+  let dbatch : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<260 {
+    let dp = home + "/d_" + i.to_string()
+    let did = match builders_search::file_sidecar_upsert_dir(dd, dp, 100L + i.to_int64(), 1) { Ok(id) => id; Err(e) => panic(e) }
+    dpaths.push(dp)
+    dbatch.push(fss_input(did, dp + "/dupname.txt", "dupname.txt", 100L, None, 0))
+    if dbatch.length() >= 100 { fss_commit(dd, dbatch, db_d); dbatch.clear() }
+  }
+  fss_commit(dd, dbatch, db_d)
+  fss_ready(dd, home, false)
+
+  let loaded_260 = match builders_search::file_sidecar_load_dirs_by_paths(dd, dpaths) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(loaded_260.length() == 260, "load_dirs_by_paths handles 260 paths across batches")
+  match builders_search::file_sidecar_mark_dirs_pending_by_paths(dd, dpaths) { Ok(_) => (); Err(e) => panic(e) }
+  let p1 = match builders_search::file_sidecar_load_pending_dirs(dd, 100) { Ok(xs) => xs; Err(e) => panic(e) }
+  let p2 = match builders_search::file_sidecar_load_pending_dirs(dd, 200, after_dir_id=p1[p1.length() - 1].dir_id) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(p1.length() == 100 && p2.length() == 160, "pending cursor drains all 260 marked dirs")
+  dd.close()
+
+  let rdb = match builders_search::open_file_sidecar_reader(db_d, wait_ms=100) { Ok(d) => d; Err(e) => panic(e) }
+  let mut bt = 0L
+  let _ = rdb.each_row_args("PRAGMA busy_timeout", [], fn(cur : sql_db::RowCursor) -> Unit { bt = cur.raw_i64(0) })
+  rdb.close()
+  debug_assert(bt == 100L, "reader busy_timeout matches wait_ms=100")
+
+  let nomem_open = fn(_p : String, _w : Int, _c : Bool) -> Result[sql_db::Db, sql_db::SqlError] { Err(sql_db::sql_error(7, "out of memory")) }
+  match builders_search::query_file_sidecar(db_d, ["dupname"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, open_db=Some(nomem_open)) {
+    builders_search::FileSidecarLookup::Fallback("sqlite_nomem") => ()
+    _ => panic("expected sqlite_nomem")
+  }
+  let cdb = fss_open_new(db_d)
+  let bad = Bytes::new(6)
+  bad[0] = 1 as Byte
+  let _ = cdb.run_args("UPDATE postings SET data = ?1", [sql_db::SqlArg::Blob(bad)])
+  match builders_search::file_sidecar_commit_slice(cdb, [fss_input(dr_id, home + "/new.txt", "new.txt", 300L, None, 0)], [], [], db_path=db_d) {
+    Err("corrupt_posting") => ()
+    _ => panic("write merge must reject corrupt posting")
+  }
+  cdb.close()
+  match builders_search::query_file_sidecar(db_d, ["dupname"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }) {
+    builders_search::FileSidecarLookup::Fallback("corrupt_posting") => ()
+    _ => panic("query must reject corrupt posting")
+  }
+
+  let _ = remove_tree_under_root(root, base)
+}

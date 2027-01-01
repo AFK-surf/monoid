@@ -1,0 +1,189 @@
+// Real-SQLite parity tests for Wave 31 Lane A `subscribe:chats` optimizations:
+//   - `sql_chat_counts_latest_batch` vs single-group `CHAT_COUNTS_LATEST` (NULL, "", named, empty-after-excl)
+//   - `read_chat_group_sums_by_station(..., with_run=true)` + `ChatApartScanCache` vs `read_chat_counts`
+//   - `chat_client_keys_exist` (active, archived, missing, NULL, cross-station)
+//   - `query_chat_overlaid_with(..., pre_pinned=...)` parity and ordering
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn w31p_open_db(tag : String) -> sql::Sql {
+  let s = SqliteShell::new(effect::Runtime::new())
+  cor_ok(store::open_account_db(s.sh, tag)).db
+}
+
+fn w31p_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w31 parity: " + msg) }
+}
+
+fn w31p_seed_chat(
+  db : sql::Sql,
+  st : String,
+  id : String,
+  archived : Int,
+  proj : Option[String],
+  la : Int64,
+  state : Option[String],
+  running : Int,
+  mine : Int,
+  unread : Int,
+  th : Int64,
+  sess : String,
+  ck : Option[String],
+  pinned : Option[Int64],
+  ord : Double,
+) -> Unit {
+  let pj = match proj { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }
+  let sj = match state { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  let ckj = match ck { Some(k) => base_codec::json_str(k); None => base_codec::json_null() }
+  let pinj = match pinned { Some(p) => base_codec::json_int64(p); None => base_codec::json_null() }
+  let doc = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("thread", base_codec::json_int64(th)),
+    ("session", base_codec::json_str(sess)),
+    ("lastActiveAt", base_codec::json_int64(la)),
+    ("mine", base_codec::json_bool(mine != 0)),
+    ("unread", base_codec::json_bool(unread != 0)),
+  ]))
+  let _ = match db.run(
+    "INSERT INTO chat(station, archived, id, json, unread, last_active, ord, project, state, running, mine, hidden, led, watched, thread, session, client_key, pinned_at, asks, tone) " +
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, 0, NULL)",
+    params=[
+      base_codec::json_str(st), base_codec::json_int(archived), base_codec::json_str(id),
+      base_codec::json_str(doc), base_codec::json_int(unread), base_codec::json_int64(la),
+      base_codec::json_num(ord), pj, sj, base_codec::json_int(running), base_codec::json_int(mine),
+      base_codec::json_int64(th), base_codec::json_str(sess), ckj, pinj,
+    ],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("insert chat: " + e.to_string())
+  }
+}
+
+test "w31p: chat_client_keys_exist matches active/archived/missing/cross-station semantics" {
+  let db = w31p_open_db("w31p-ck")
+  w31p_seed_chat(db, "ws/s0", "c1", 0, None, 1000L, Some("run"), 1, 1, 1, 10L, "s1", Some("ck-active"), None, 1.0)
+  w31p_seed_chat(db, "ws/s0", "c2", 1, None, 900L, None, 0, 1, 0, 11L, "s2", Some("ck-arch"), None, 2.0)
+  w31p_seed_chat(db, "ws/s0", "c3", 0, None, 800L, None, 0, 0, 0, 12L, "s3", None, None, 3.0)
+  w31p_seed_chat(db, "ws/s1", "c4", 0, None, 700L, None, 0, 0, 0, 13L, "s4", Some("ck-other-st"), None, 4.0)
+
+  let empty = match store::chat_client_keys_exist(db, "ws/s0", []) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  w31p_must(empty.length() == 0, "empty input returns empty map")
+
+  let got = match store::chat_client_keys_exist(db, "ws/s0", ["ck-active", "ck-arch", "ck-missing", "ck-other-st"]) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w31p_must(got.contains("ck-active"), "active key found")
+  w31p_must(got.contains("ck-arch"), "archived key found")
+  w31p_must(!got.contains("ck-missing"), "missing key absent")
+  w31p_must(!got.contains("ck-other-st"), "other station key isolated")
+}
+
+test "w31p: groups_with_run + apart cache + latest batch match reference counts and run!=group_run" {
+  let db = w31p_open_db("w31p-buckets")
+  let _ = store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true })
+  // Distinguish `run` (state IS 'run') from `group_run` (state IS NULL AND running=1).
+  // Group NULL on s0: latest row (t=5000) is apart, second row (t=4000) stays, state=NULL/running=1 row (t=3000) stays.
+  w31p_seed_chat(db, "ws/s0", "n1", 0, None, 5000L, Some("run"), 1, 1, 1, 101L, "n1", None, Some(9000L), 1.0)
+  w31p_seed_chat(db, "ws/s0", "n2", 0, None, 4000L, None, 1, 1, 0, 102L, "n2", None, None, 2.0)
+  // Group "" on s0: latest row (t=6000) is apart, next row (t=3500) is state='run'.
+  w31p_seed_chat(db, "ws/s0", "e1", 0, Some(""), 6000L, Some("run"), 1, 1, 1, 103L, "e1", None, Some(8000L), 3.0)
+  w31p_seed_chat(db, "ws/s0", "e2", 0, Some(""), 3500L, Some("run"), 1, 0, 0, 104L, "e2", None, None, 4.0)
+  // Group "alpha" on s0: ALL rows apart -> emptied group must vanish cleanly and subtract its run.
+  w31p_seed_chat(db, "ws/s0", "a1", 0, Some("alpha"), 7000L, Some("run"), 1, 1, 1, 105L, "a1", None, Some(7000L), 5.0)
+  // Group "beta" on s1: latest row (t=8000) apart, remaining row (t=2000).
+  w31p_seed_chat(db, "ws/s1", "b1", 0, Some("beta"), 8000L, None, 0, 1, 1, 201L, "b1", None, Some(6000L), 1.0)
+  w31p_seed_chat(db, "ws/s1", "b2", 0, Some("beta"), 2000L, Some("run"), 1, 1, 0, 202L, "b2", None, None, 2.0)
+  // Empty station s2 (no rows in chat_counts).
+  let _ = db.flush_soon()
+  w31p_must(db.verified_tables.contains("chat_counts"), "chat_counts verified")
+
+  let q = store::ChatWindowQuery::{
+    stations: ["ws/s0", "ws/s1", "ws/s2"],
+    mine: false, hidden: 0, watching: false,
+    apart_threads: ["ws/s0\u{1}101", "ws/s0\u{1}103", "ws/s0\u{1}105", "ws/s1\u{1}201"],
+    apart_sessions: [], limit: 50,
+  }
+  let f = store::chat_list_filter_none()
+
+  // Reference: without apart_cache and without with_run.
+  let ref_groups : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  match store::read_chat_group_sums_by_station(db, q, f, ref_groups) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ref groups: " + e.to_string())
+  }
+  let ref_counts : Map[String, (Int, Int)] = Map::new()
+  match store::read_chat_counts(db, q, f, ref_counts) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ref counts: " + e.to_string())
+  }
+
+  // Optimized: with_run (via station_counts) + shared apart_cache, verifying list.count executes 0 apart SQL!
+  let apart_cache = store::ChatApartScanCache::new()
+  let opt_groups : Map[String, Array[store::ChatGroupSum]] = Map::new()
+  let opt_counts : Map[String, (Int, Int)] = Map::new()
+  match store::read_chat_group_sums_by_station(db, q, f, opt_groups, station_counts=Some(opt_counts), apart_cache=Some(apart_cache)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("opt groups: " + e.to_string())
+  }
+  // Exact station totals: s0 has n2(state=NULL,running=1) + e2(state='run') => (2, 1); s1 has b2(state='run') => (1, 1); s2 => (0, 0).
+  w31p_must(opt_counts.get("ws/s0") == Some((2, 1)) && ref_counts.get("ws/s0") == Some((2, 1)), "s0 count/run parity (distinguishes run vs group_run)")
+  w31p_must(opt_counts.get("ws/s1") == Some((1, 1)) && ref_counts.get("ws/s1") == Some((1, 1)), "s1 count/run parity")
+  w31p_must(opt_counts.get("ws/s2") == Some((0, 0)) && ref_counts.get("ws/s2") == Some((0, 0)), "s2 empty station parity")
+
+  // Verify group parity (NULL + "" merged into unclassified with latest=max(4000,3500)=4000, alpha dropped, beta latest=2000).
+  let s0g = opt_groups.get("ws/s0").unwrap_or([])
+  w31p_must(s0g.length() == 1 && s0g[0].unclassified && s0g[0].chat_count == 2 && s0g[0].running == 2 && s0g[0].latest == 4000L, "s0 unclassified merged & alpha emptied")
+  let s1g = opt_groups.get("ws/s1").unwrap_or([])
+  w31p_must(s1g.length() == 1 && s1g[0].project == "beta" && s1g[0].chat_count == 1 && s1g[0].latest == 2000L, "s1 beta latest recomputed via batch")
+
+  // Verify read_chat_counts reuses apart_cache with 0 apart SQL.
+  let apart_hits = [0]
+  let cached_counts : Map[String, (Int, Int)] = Map::new()
+  let _ = db.with_read_trace(fn(stmt : String) -> Unit {
+    if stmt.contains("INDEXED BY chat_thread") { apart_hits[0] += 1 }
+  }, fn() -> Int {
+    match store::read_chat_counts(db, q, f, cached_counts, apart_cache=Some(apart_cache)) {
+      sql::SqlResult::Ok(_) => 0
+      sql::SqlResult::Err(e) => panic("cached counts: " + e.to_string())
+    }
+  })
+  w31p_must(apart_hits[0] == 0, "read_chat_counts reused apart_cache without re-running apart SQL")
+  w31p_must(cached_counts.get("ws/s0") == Some((2, 1)) && cached_counts.get("ws/s1") == Some((1, 1)), "cached counts exact match")
+
+  // Verify pre_pinned parity on query_chat_overlaid_with:
+  // (a) unrequested pinned rows MUST NOT leak into `out`,
+  // (b) a row carrying both `th` and `sess` still matches when requested solely via `apart_sessions` (0 DB reads).
+  let pinned = match store::query_chat_window_pinned(db, store::ChatWindowQuery::{ ..q, apart_threads: [], apart_sessions: [], limit: 10 }, f) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pinned: " + e.to_string())
+  }
+  w31p_must(pinned.length() == 4, "all 4 pinned rows fetched")
+  // Case (a): request only thread 101 + thread 103 while passing all 4 pinned rows (105, 201 are unrequested).
+  let q_sub = store::ChatWindowQuery::{ ..q, apart_threads: ["ws/s0\u{1}101", "ws/s0\u{1}103"], apart_sessions: [] }
+  let ov_sub_ref = match store::query_chat_overlaid_with([], db, q_sub) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let ov_sub_hits = [0]
+  let ov_sub_opt = db.with_read_trace(fn(stmt : String) -> Unit {
+    if stmt.contains("FROM chat") { ov_sub_hits[0] += 1 }
+  }, fn() -> Array[store::ChatWindowRow] {
+    match store::query_chat_overlaid_with([], db, q_sub, pre_pinned=pinned) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  })
+  w31p_must(ov_sub_ref.length() == 2 && ov_sub_opt.length() == 2 && ov_sub_hits[0] == 0, "pre_pinned never leaks unrequested pinned rows and skips DB")
+  for i in 0..<ov_sub_ref.length() {
+    w31p_must(ov_sub_ref[i].station == ov_sub_opt[i].station && ov_sub_ref[i].id == ov_sub_opt[i].id && ov_sub_ref[i].ord == ov_sub_opt[i].ord, "pre_pinned subset row order parity")
+  }
+  // Case (b): pinned row n1 has both th=Some(101) and sess=Some("n1"); request ONLY via apart_sessions=["ws/s0\u{1}n1"].
+  let q_sess = store::ChatWindowQuery::{ ..q, apart_threads: [], apart_sessions: ["ws/s0\u{1}n1"] }
+  let ov_sess_ref = match store::query_chat_overlaid_with([], db, q_sess) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let ov_sess_hits = [0]
+  let ov_sess_opt = db.with_read_trace(fn(stmt : String) -> Unit {
+    if stmt.contains("FROM chat") { ov_sess_hits[0] += 1 }
+  }, fn() -> Array[store::ChatWindowRow] {
+    match store::query_chat_overlaid_with([], db, q_sess, pre_pinned=pinned) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  })
+  w31p_must(ov_sess_ref.length() == 1 && ov_sess_opt.length() == 1 && ov_sess_opt[0].id == "n1" && ov_sess_hits[0] == 0, "pre_pinned matches apart_sessions even when th is Some")
+  w31p_must(ov_sess_ref[0].station == ov_sess_opt[0].station && ov_sess_ref[0].id == ov_sess_opt[0].id && ov_sess_ref[0].ord == ov_sess_opt[0].ord, "pre_pinned session row parity")
+}

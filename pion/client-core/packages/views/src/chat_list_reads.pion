@@ -59,6 +59,7 @@ struct ListReads {
   mut tags_checked : Bool
   mut tags_ready : Bool
   mut db_id : Int
+  mut db_ref : Option[sql::Sql]
   mut refill : Option[(Array[store::ChatWindowRow], Int)]
   /// Every session moved away from the list's stations (`station\x01session`), as its last read took them: a told row of
   /// one is read apart however few of them `query.apart_sessions` names (`chat_list_overlays.pion`).
@@ -79,6 +80,7 @@ struct ListReads {
   told : Map[String, Option[base_codec::Json]]
   told_seen : Map[String, Bool]
   opener_keys : Map[String, Bool]
+  apart_asks : ApartAsksCache
   mut arc_grouped : Bool
   emitted_groups : Map[String, Bool]
   expanded_groups : Map[String, Bool]
@@ -101,8 +103,7 @@ struct ListReads {
   mut shape_limit : Int
   mut project_info : Option[String]
   mut shape_paging : Option[String]
-  /// How thinly `window`'s stations' rows lay on the index its read walked: a page grown of it merges station by
-  /// station once sparse (`store::WindowDensity`). Learned again by every read of a window from its first row.
+  /// How thinly `window` lay on its index (`store::WindowDensity`).
   density : store::WindowDensity
 }
 
@@ -120,9 +121,9 @@ fn ListReads::new() -> ListReads {
     asking: [],
     has_pending: false,
     has_changing: false,
-    tags_ready: false,
-    tags_checked: false,
+    tags_ready: false, tags_checked: false,
     db_id: -1,
+    db_ref: None,
     refill: None, overlay_shrink: false, slim: Map::new(), slim_aliases: Map::new(),
     group_window: None,
     window_gen: -1L,
@@ -139,6 +140,7 @@ fn ListReads::new() -> ListReads {
     told: Map::new(),
     told_seen: Map::new(),
     opener_keys: Map::new(),
+    apart_asks: ApartAsksCache::new(),
     arc_grouped: false,
     emitted_groups: Map::new(),
     expanded_groups: Map::new(),
@@ -488,6 +490,7 @@ fn ListReads::drop_reads(self : ListReads) -> Unit {
   self.open_injected = false
   self.open_hidden = []
   self.open_read = None
+  self.apart_asks.clear()
 }
 
 fn ListReads::drop_counts(self : ListReads) -> Unit {
@@ -578,7 +581,7 @@ pub fn RowsMemo::commit_restore_delete(
   self.row_told(station, id, Some(doc), None, counts)
   if counts.is_none() || span.0 < 0L || span.1 != span.0 + 1L || !self.fleet.guard_.matches_gens(db, [span.1]) { return }
   for key in self.list_keys {
-    if self.lists.get(key) is Some(list) && list.db_id == db.id && (list.window_gen == span.0 || list.window_gen == span.1) &&
+    if self.lists.get(key) is Some(list) && list.same_db(db) && (list.window_gen == span.0 || list.window_gen == span.1) &&
     list.window is Some(win) && !list.group_by_project && list.has_changing && list.query is Some(q) && q.stations.contains(station) {
       let mut found = false
       for r in win { if r.station == station && r.id == id { found = true; break } }
@@ -1125,7 +1128,7 @@ fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindow
   }
 }
 
-fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, pre~ : Array[store::ArcApartRow] = []) -> sql::SqlResult[Int] {
+fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, pre~ : Array[store::ArcApartRow] = [], apart_cache~ : Option[store::ChatApartScanCache] = None) -> sql::SqlResult[Int] {
   let missing : Array[String] = []
   for station in q.stations { if !self.counts.contains(station) { missing.push(station) } }
   // A tag table that is being rebuilt may still lack old rows. The trigger
@@ -1137,7 +1140,7 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
       sql::SqlResult::Err(_) => false
     }
   }
-  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts, pre~) {
+  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts, pre~, apart_cache~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -1173,12 +1176,12 @@ fn ListReads::refresh_latest(self : ListReads, db : sql::Sql, q : store::ChatWin
   }
 }
 
-fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts]) -> sql::SqlResult[Unit] {
+fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts], apart_cache~ : Option[store::ChatApartScanCache] = None) -> sql::SqlResult[Unit] {
   self.refresh_latest(db, q, f)
   let missing : Array[String] = []
   for station in q.stations { if !self.group_sums.contains(station) { missing.push(station) } }
   if missing.length() > 0 {
-    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums, station_counts=Some(self.counts)) {
+    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums, station_counts=Some(self.counts), apart_cache~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -1429,7 +1432,7 @@ fn RowsMemo::advance_list_reads(self : RowsMemo, db : sql::Sql, stations : Array
   if unread && self.projects is Some(c) && c.chat_guard.same_db(db) { for st in stations { c.projects.drop(st) } }
   for key in self.list_keys {
     let list = match self.lists.get(key) { Some(l) => l; None => continue }
-    if list.db_id != db.id { continue }
+    if !list.same_db(db) { continue }
     if list.count_gen != first || (unread && list.query.is_none()) {
       list.drop_reads()
       list.count_gen = -1L

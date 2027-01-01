@@ -7,6 +7,7 @@ fn itk_event() -> ConnectInboundEvent {
     kind: "slack", connect_id: "c1", workspace: "w1", surface: "slack:T1", channel: "C1", thread_ts: "1.1", message_ts: "1.1",
     author: "U1", text: "hi", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -19,17 +20,17 @@ test "a connect's message is answered only once the actor says true: not on fals
   let stop = host_runtime::CancelToken::new()
   let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
   // The actor's true: taken, the event handed on with its answer's channel.
-  let yes : Channel[Bool] = Channel::new(4)
-  let _ = yes.send(true)
+  let yes : Channel[InboundAck] = Channel::new(4)
+  let _ = yes.send(InboundAck::Taken)
   itk_must(inbound_taken_on(inbound, itk_event(), yes, stop, 1000L), "true: taken")
   itk_must(match inbound.try_recv() { Ok(Some(ev)) => ev.ack.is_some() && ev.message_ts == "1.1"; _ => false }, "handed on with its answer's channel")
   // Its false, the first word only.
-  let no : Channel[Bool] = Channel::new(4)
-  let _ = no.send(false)
-  let _ = no.send(true)
+  let no : Channel[InboundAck] = Channel::new(4)
+  let _ = no.send(InboundAck::Refused)
+  let _ = no.send(InboundAck::Taken)
   itk_must(!inbound_taken_on(inbound, itk_event(), no, stop, 1000L), "false first: not taken")
   // Its channel closed (the actor gone): not taken.
-  let gone : Channel[Bool] = Channel::new(4)
+  let gone : Channel[InboundAck] = Channel::new(4)
   gone.close()
   itk_must(!inbound_taken_on(inbound, itk_event(), gone, stop, 1000L), "closed: not taken")
   // No word within the wait: not taken.

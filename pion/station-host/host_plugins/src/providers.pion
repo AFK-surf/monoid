@@ -303,16 +303,64 @@ pub fn claims_changed() -> Unit {
   CLAIMS_WAKE.notify()
 }
 
-/// Secret `key` of plugin `id`'s connect of `ws` for `host`: a `credentials` provider's, else the vault's word on item
-/// `plugin/<id>/<key>` opened to the workspace (`vault(item, host)`). A provider's own secrets are the vault's alone.
-pub fn PluginTools::connect_secret(self : PluginTools, w : World, ws : String, id : String, key : String, host : String, vault : (String, String) -> Result[Secret, proto::PolicyError], net : Net, stop : host_runtime::CancelToken, said : (String) -> Unit) -> Result[Secret, proto::PolicyError] {
-  let item = fn(plugin : String, k : String, h : String) { vault("plugin/" + plugin + "/" + k, h) }
+/// Validates an explicit connect instance `secretRef` segment (empty is allowed for legacy singletons).
+/// Rejects `/`, `\`, `..`, NUL, control chars, whitespace, non-ASCII bytes, and values longer than 128 bytes.
+pub fn is_valid_secret_ref(s : String) -> Bool {
+  if s == "" { return true }
+  if s == "." || s.contains("..") { return false }
+  let bytes = s.to_bytes()
+  if bytes.length() > 128 { return false }
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b <= 32 || b >= 127 || b == 47 || b == 92 { return false }
+  }
+  true
+}
+
+/// Secret `key` of plugin `id`'s connect of `ws` for `host`:
+/// 1) a `credentials` provider plugin of the workspace,
+/// 2) the instance's local `config.json` `plugin.secrets[key]` (`local_secrets`),
+/// 3) the vault's word on `plugin/<id>/<secret_ref>/<key>` (when `secret_ref != ""`, fail-closed) or
+///    `plugin/<id>/<key>` for legacy singletons (`vault(item, host)`).
+/// A provider's own secrets are the vault's alone (never `local_secrets`).
+pub fn PluginTools::connect_secret(
+  self : PluginTools,
+  w : World,
+  ws : String,
+  id : String,
+  key : String,
+  host : String,
+  vault : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  stop : host_runtime::CancelToken,
+  said : (String) -> Unit,
+  secret_ref~ : String = "",
+  local_secrets~ : Map[String, String] = Map::new(),
+) -> Result[Secret, proto::PolicyError] {
+  if !is_valid_secret_ref(secret_ref) {
+    return Err(proto::policy_err("secret_unavailable", "invalid secretRef"))
+  }
+  let provider_item = fn(plugin : String, k : String, h : String) { vault("plugin/" + plugin + "/" + k, h) }
   if self.policy(w, ws) is None {
     return Err(proto::policy_err("secret_unavailable", "this is no full station of the workspace now"))
   }
-  let env = CallEnv::{ secret: item, net, stop, now_ms: wall_clock(), clock: wall_clock }
-  match self.provider_secret(ws, fn() { self.policy(w, ws) }, id, key, host, env, said) {
+  let env = CallEnv::{ secret: provider_item, net, stop, now_ms: wall_clock(), clock: wall_clock }
+  let scoped_key = if secret_ref != "" { secret_ref + "/" + key } else { key }
+  match self.provider_secret(ws, fn() { self.policy(w, ws) }, id, scoped_key, host, env, said) {
     Some(s) => Ok(s)
-    None => item(id, key, host)
+    None =>
+    match local_secrets.get(key) {
+      Some(v) if v != "" =>
+      match proto::check_secret_value(v) {
+        Ok(_) => Ok(Secret::{ value: v, active: fn() { !host_runtime::cancelled(stop) } })
+        Err(pe) => Err(pe)
+      }
+      _ =>
+      if secret_ref != "" {
+        vault("plugin/" + id + "/" + secret_ref + "/" + key, host)
+      } else {
+        vault("plugin/" + id + "/" + key, host)
+      }
+    }
   }
 }

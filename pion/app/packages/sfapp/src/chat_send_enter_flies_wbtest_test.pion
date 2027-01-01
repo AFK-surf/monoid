@@ -22,7 +22,7 @@ fn csef_way(screen : (String, Double, Double, Int), send : (ui::Tester) -> Unit)
   let (name, w, h, platform) = screen
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_send_enter_flies_wbtest.mbt:18:11-18:89@stillfail")
   nav_rested(t)
   files_page_over(t, w, h)
@@ -70,7 +70,7 @@ test "words sent with Enter fly from the field as with the send button" {
 test "sent opaque bubble (kind==0 with tail) animates x and alpha across flight and lands cleanly" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_send_enter_flies_wbtest.mbt:51:11-51:101@stillfail")
   nav_rested(t)
   files_page_over(t, 1280.0, 800.0)
@@ -142,7 +142,7 @@ test "sent opaque bubble (kind==0 with tail) animates x and alpha across flight 
 test "embedded quote send launches reply words from composer field height without card offset" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_send_enter_flies_wbtest.mbt:113:11-113:101@stillfail")
   nav_rested(t)
   files_page_over(t, 1280.0, 800.0)
@@ -196,7 +196,7 @@ fn csef_scroll(interrupt : Bool) -> Unit {
   new_run()
   sffixture::fix_pace.v = if interrupt { (30.0, 30000.0, 700.0) } else { csa_pace }
   let src = sffixture::fixture("chat-subchats-flight")
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(chat)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_send_enter_flies_wbtest_test.pion:201:11@stillfail")
   t.set_rows_on_pixels(true)
@@ -211,7 +211,7 @@ fn csef_scroll(interrupt : Bool) -> Unit {
   let early = collections::opt_unwrap(t.rect_of("继续"))
   if csa_list(t, "takeoff").count <= count || raised() <= before { panic("no send flight at takeoff") }
   if interrupt {
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow", chat_id: "" })
     ui::came_from_outside()
     t.run_for(ui::move_most_ms)
     if t.rect_of("继续") is Some(_) { panic("did not leave the sending chat") }

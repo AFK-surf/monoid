@@ -111,53 +111,38 @@ fn ClientCore::return_lacking(self : ClientCore, ws : String) -> Result[Array[St
 /// it: the stations not said `moved-return` yet, a line each; all said and nothing lacking, its button (`askText`);
 /// nothing while a body lacks (`Some(None)`). For a signing `admin` on an active moved workspace, shows waited stations
 /// so they can clean up blocking entries, without exposing `askText` / `lock.returnToLinear`, and returns `None` once empty.
-fn ClientCore::return_upgrade_of(self : ClientCore, ws : String) -> Option[Option[base_codec::Json]] {
+fn ClientCore::return_upgrade_of(self : ClientCore, ws : String) -> Option[Option[core_bus::TypedLockUpgrade]] {
+  let title_text = i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle")
+  let note_text = Some(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))
+  let mk_waited = fn(waited : Array[String]) -> core_bus::TypedLockUpgrade {
+    core_bus::TypedLockUpgrade::{ title_text, lines: core_bus::Rows::of(self.return_waited_lines(ws, waited)), ask_text: None, note_text, waited_count: Some(waited.length().to_int64()) }
+  }
   match self.returner(ws) {
     Some(r) => {
       let waited = self.moved_return_stations_waited(ws, r.force.state)
-      if waited.length() > 0 {
-        return Some(Some(base_codec::json_obj([
-          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
-          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
-          ("waitedCount", base_codec::json_int(waited.length())),
-        ])))
-      }
+      if waited.length() > 0 { return Some(Some(mk_waited(waited))) }
       if return_collides(r.force.state, (self.rt.now() / 1000L).to_double()) {
-        return Some(Some(base_codec::json_obj([
-          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-          ("lines", base_codec::json_arr([base_codec::json_obj([
-            ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision"))),
-            ("of", base_codec::json_str("device")),
-          ])])),
-          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
-        ])))
+        return Some(Some(core_bus::TypedLockUpgrade::{
+          title_text,
+          lines: core_bus::Rows::of([upgrade_line_base(i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision"), "device", None)]),
+          ask_text: None, note_text, waited_count: None,
+        }))
       }
       match self.return_lacking(ws) {
         Ok(l) => if l.length() > 0 { return Some(None) }
         Err(_) => return Some(None)
       }
-      return Some(Some(base_codec::json_obj([
-        ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-        ("lines", base_codec::json_arr([])),
-        ("askText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnAction"))),
-      ])))
+      return Some(Some(core_bus::TypedLockUpgrade::{
+        title_text, lines: core_bus::Rows::of([]),
+        ask_text: Some(i18n::tr(self.lang, "core-misc.lock.upgrade.returnAction")), note_text: None, waited_count: None,
+      }))
     }
     None => ()
   }
   match self.moved_cached_signer_role(ws) {
     Some((force, "admin")) => {
       let waited = self.moved_return_stations_waited(ws, force.state)
-      if waited.length() > 0 {
-        Some(Some(base_codec::json_obj([
-          ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
-          ("waitedCount", base_codec::json_int(waited.length())),
-          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
-        ])))
-      } else {
-        None
-      }
+      if waited.length() > 0 { Some(Some(mk_waited(waited))) } else { None }
     }
     _ => None
   }
@@ -206,12 +191,7 @@ fn ClientCore::return_plan(self : ClientCore, ws : String, at : Double) -> Resul
   let waited = self.moved_return_stations_waited(ws, r.force.state)
   if waited.length() > 0 {
     let names : Array[String] = []
-    for l in self.hand_over_waited_lines(ws, waited) {
-      match proto_str(l, "text") {
-        Some(t) => names.push(t)
-        None => ()
-      }
-    }
+    for l in self.hand_over_waited_lines(ws, waited) { names.push(l.text) }
     return Err(lock_err("lock_stations_not_ready", names.join(i18n::tr(self.lang, "core-misc.lock.listSep"))))
   }
   if return_collides(r.force.state, at) {

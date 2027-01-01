@@ -53,6 +53,7 @@ struct ChatPage {
   draw : DrawReads
   messages : views::ChatMessages
   mut tail_changed : Bool
+  mut has_wide_tail : Bool
   mut older : ChatOlder
   mut older_prefetch : Option[OlderPrefetch]
   mut entries : Option[Array[(Int, base_codec::Json)]]
@@ -85,12 +86,18 @@ struct ChatPage {
   mut only_ahead : Bool
   /// The edits held past its end of what it shows, and the very entries they were read for (`page_edits_past`).
   mut edits_past : Option[(Array[(Int, base_codec::Json)], Array[(Int, base_codec::Json)])]
+  /// Skipped hole span `(lo, hi)` currently bridged in this window while background refill completes.
+  mut skipped_holes : Option[(Int, Int)]
+  /// Last rendered `chat` view snapshot for incremental `chat.older` prepend (`cc_chat_draw.pion`).
+  mut older_frame : Option[OlderPrependFrame]
+  mut pending_frame_meta : Option[ChatFrameMeta]
 }
 
-fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
+fn chat_page_key_i64(station : String, thread : Int64) -> String { station + "\u{01}" + thread.to_string() }
+fn chat_page_key(station : String, thread : Int) -> String { chat_page_key_i64(station, thread.to_int64()) }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None, window_rows : Int = CHAT_PAGE) -> ChatPage {
@@ -124,7 +131,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.note_chat_entry_opened(station, thread)
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, has_wide_tail: false, older: ChatOlder::Ready(0), older_prefetch: None, entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, ""), archivable_on_answer: false, block_asker_row_fallback: false, row_card_info: None, thread_times: (None, None), only_ahead: false, edits_past: None, skipped_holes: None, older_frame: None, pending_frame_meta: None }
         }
       }
     }
@@ -152,6 +159,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
           p.entries = Some(joined)
           p.has_gap = gap
           p.tail_changed = false
+          p.older_frame = None
           return sql::SqlResult::Ok(joined)
         }
       }
@@ -186,6 +194,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
       if raw.length() > 0 { p.first = Some(raw[0].0) }
       p.tail_changed = false
       p.entries = Some(raw)
+      p.older_frame = None
     }
     _ => ()
   }
@@ -239,9 +248,14 @@ fn invalidate_chat_entry(pages : Map[String, ChatPage], station : String, thread
       // at the chat's end meanwhile)
       match (page.edits_past, edits) {
         (Some((raw, _)), Some(t)) if raw.length() == 0 || t < raw[0].0 || t > raw[raw.length() - 1].0 => ()
-        _ => page.edits_past = None
+        _ => { page.edits_past = None; page.older_frame = None }
       }
     } else if n >= page.first.unwrap_or(0) {
+      match page.skipped_holes {
+        Some((hlo, hhi)) if n >= hlo && n <= hhi => return
+        _ => ()
+      }
+      page.older_frame = None
       if n > page.shown_last() { page.tail_changed = true } else { page.entries = None }
     }
     None => ()
@@ -276,7 +290,7 @@ pub fn ClientCore::chat_entry_changed(self : ClientCore, station : String, threa
 
 pub fn ClientCore::imported_chat_entries(self : ClientCore, owners : Map[String, Bool]) -> Unit {
   for owner in owners.keys() {
-    match self.chat_pages.get(owner) { Some(page) => page.entries = None; None => () }
+    match self.chat_pages.get(owner) { Some(page) => { page.entries = None; page.older_frame = None }; None => () }
   }
 }
 
@@ -589,6 +603,7 @@ fn ClientCore::chat_page_jumped(self : ClientCore, st : String, th : Int, p : Ch
 /// A jump asked of `(st, th)`'s window (`chat.latest`, `chat.around`), counted as it is asked; its count.
 fn ClientCore::chat_page_jump(self : ClientCore, p : ChatPage) -> Int {
   p.jump_gen = p.jump_gen + 1
+  p.older_frame = None
   p.jump_gen
 }
 
@@ -635,8 +650,10 @@ fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int
   page.first = Some(first)
   page.last = last
   page.entries = None
+  page.older_frame = None
   page.tail_changed = false
   page.has_gap = false
+  page.skipped_holes = None
   // (moved: the page before it asked for anew, what was asked of the one before and its backoff no longer its own)
   self.cancel_older_prefetch(page)
   page.older = ChatOlder::Ready(0)
@@ -657,9 +674,10 @@ fn ClientCore::chat_page_target(self : ClientCore, id : Int64, params : base_cod
   if self.station_confirm_pending(st) {
     return Err(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
-  match proto_int(params, "thread") {
-    Some(th) => if th >= 0 { Ok((st, th)) } else { Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread"))) }
-    None => Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
+  match proto_int64(params, "thread") {
+    Some(th) if th >= 0L && th <= 2147483647L => Ok((st, th.to_int()))
+    Some(th) if th > 2147483647L => Err(protocol::CoreEvent::Err(id, invalid_params("wide thread pagination not supported")))
+    _ => Err(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "thread")))
   }
 }
 
@@ -792,7 +810,35 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
   }
 }
 
+fn is_page_unreachable_err(e : protocol::CoreError) -> Bool {
+  e.code == "offline" || e.code == "timeout" || e.code == "host" || e.code == "mesh" ||
+  e.code == "station_sleeping" || e.code == "station_wake_failed"
+}
+
+/// Whether `st` should be treated as unreachable for chat page loads, including an initial
+/// `connecting` link before the stream has spoken (`seen.told == false`).
+fn ClientCore::chat_page_offline(self : ClientCore, st : String) -> Bool {
+  if !self.local_outbox.online || !self.link_online(st) { return true }
+  match self.station_links.get(st) {
+    Some(seen) => !link_usable(seen)
+    None => false
+  }
+}
+
+/// Whether `st` is confirmed down (not merely initial `connecting` or sleeping) and cannot serve page reads.
+fn ClientCore::chat_page_confirmed_down(self : ClientCore, st : String) -> Bool {
+  !self.local_outbox.online || (self.station_down(st) && !(self.local_outbox.station_sleeping)(st))
+}
+
 fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if let Some(th64) = proto_int64(params, "thread") {
+    if th64 > 2147483647L {
+      let st = match self.call_station_param(params) { Ok(s) => s; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      if !self.can_read_station(st) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
+      if self.station_confirm_pending(st) { return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err())) }
+      return self.call_chat_older_wide_i64(id, st, th64, params)
+    }
+  }
   let (st, th) = match self.chat_page_target(id, params) { Ok(t) => t; Err(e) => return Some(e) }
   let size = self.chat_window_for(st, Some(th), None)
   let (before, _) = self.chat_window_bounds(st, th, size)
@@ -808,11 +854,15 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
   let jump = p.jump_gen
   let finish = fn(prior : Array[(Int, base_codec::Json)]) -> protocol::CoreEvent {
     if prior.length() == 0 || p.first != Some(before) || p.jump_gen != jump { return page_more(id, false) }
-    match self.page_entries(p, st, th, size, self.rt.now()) {
+    let prev_last = p.last
+    let prev_gap = p.has_gap
+    let prepended_len = prior.length()
+    let prev_raw = match self.page_entries(p, st, th, size, self.rt.now()) {
       sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-      sql::SqlResult::Ok(current) => { for row in current { prior.push(row) } }
+      sql::SqlResult::Ok(current) => { for row in current { prior.push(row) }; current }
     }
     cap_chat_window(p, prior, true)
+    p.note_older_prepend(prior, prepended_len, prev_raw, before, prev_last, prev_gap, jump)
     self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
     page_more(id, p.first.unwrap_or(1) > 1)
   }
@@ -826,6 +876,29 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     _ => ()
+  }
+  let try_local_below_hole = fn() -> Option[protocol::CoreEvent] {
+    match store::older_chat_entries_below_hole(md, th, before, asked, preload_md=false) {
+      sql::SqlResult::Ok(Some((max_below, prior, enough))) if prior.length() > 0 && (enough || raw_has_shown(prior)) => {
+        self.record_skipped_hole_range(st, th, max_below + 1, before - 1, p.weighted)
+        Some(finish(prior))
+      }
+      _ => None
+    }
+  }
+  if self.chat_page_offline(st) {
+    if let Some(ev) = try_local_below_hole() {
+      return Some(ev)
+    }
+    if self.chat_page_confirmed_down(st) {
+      let offline = protocol::CoreError::{
+        code: "offline",
+        message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+      }
+      p.older = ChatOlder::Failed(offline.message)
+      self.refresh_open_chat_subs(st, th)
+      return Some(protocol::CoreEvent::Err(id, offline))
+    }
   }
   let epoch = self.account_epoch
   // (this read's own: one asked after it, or the window moved, makes what it says and its backoff nothing)
@@ -855,6 +928,15 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
       return
     }
     let result = match r {
+      Err(e) if is_page_unreachable_err(e) => match try_local_below_hole() {
+        Some(ev) => {
+          p.older = ChatOlder::Ready(0)
+          self.refresh_open_chat_subs(st, th)
+          self.chat_page_answer(c, ev)
+          return
+        }
+        None => protocol::CoreEvent::Err(id, e)
+      }
       Err(e) => protocol::CoreEvent::Err(id, e)
       Ok(_) => match store::older_chat_entries(md, th, before, asked, preload_md=false) {
         sql::SqlResult::Ok((prior, _)) => finish(prior)
@@ -865,16 +947,18 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     match result {
       protocol::CoreEvent::Err(_, error) => {
         p.older = ChatOlder::Failed(error.message)
-        let _ = self.rt.fork_quiet_named("chat-older-backoff:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-          // timer: let the page ask again after the same failed-read backoff as history.
-          effect::sleep_k(retry_after_ms(misses), fn(ex : effect::Exit[Unit]) -> Unit {
-            if ex is effect::Exit::Succeeded(_) && current() {
-              p.older = ChatOlder::Ready(misses + 1)
-              self.refresh_open_chat_subs(st, th)
-            }
-            done(ex)
+        if !self.chat_page_offline(st) {
+          let _ = self.rt.fork_quiet_named("chat-older-backoff:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // timer: let the page ask again after the same failed-read backoff as history.
+            effect::sleep_k(retry_after_ms(misses), fn(ex : effect::Exit[Unit]) -> Unit {
+              if ex is effect::Exit::Succeeded(_) && current() {
+                p.older = ChatOlder::Ready(misses + 1)
+                self.refresh_open_chat_subs(st, th)
+              }
+              done(ex)
+            })
           })
-        })
+        }
       }
       _ => {
         p.older = ChatOlder::Ready(0)
@@ -973,6 +1057,7 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
         p.last = if end < self.chat_latest(st, th) { Some(end) } else { None }
         p.has_gap = false
         cap_chat_window(p, joined, false)
+        p.older_frame = None
         self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
         page_more(id, p.last.is_some())
       }
@@ -986,8 +1071,45 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   let mut k = 0
   while k + 1 < held_after.length() && held_after[k + 1] == held_after[k] + 1 { k += 1 }
   let local_to = if held_after.length() > 0 && held_after[0] == after + 1 { Some(held_after[k]) } else { None }
-  if local_to is Some(lt) && (!self.link_online(st) || (self.chat_open_sync.slots.get(cos_slot_key(st, th)) is Some(slot) && slot.capped_offline)) {
-    return Some(finish(lt))
+  let try_local_above_hole = fn() -> Option[protocol::CoreEvent] {
+    match store::newer_chat_entries_above_hole(self.md_store_for(st), th, after, CHAT_PAGE) {
+      sql::SqlResult::Ok(Some((min_above, next))) if next.length() > 0 && min_above <= latest => {
+        if self.chat_page_jumped(st, th, p, jump) || p.first != first || p.last != last {
+          return Some(page_more(id, p.last.is_some() || p.has_gap))
+        }
+        self.record_skipped_hole_range(st, th, after + 1, min_above - 1, p.weighted)
+        match self.page_entries(p, st, th, size, self.rt.now()) {
+          sql::SqlResult::Ok(current) => {
+            let joined : Array[(Int, base_codec::Json)] = []
+            for row in current { if row.0 > after { break }; joined.push(row) }
+            for row in next { joined.push(row) }
+            let end = next[next.length() - 1].0
+            p.last = if end < self.chat_latest(st, th) { Some(end) } else { None }
+            p.has_gap = false
+            cap_chat_window(p, joined, false)
+            self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
+            Some(page_more(id, p.last.is_some()))
+          }
+          sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      _ => None
+    }
+  }
+  let offline_or_down = self.chat_page_offline(st)
+  if offline_or_down || (self.chat_open_sync.slots.get(cos_slot_key(st, th)) is Some(slot) && slot.capped_offline) {
+    if local_to is Some(lt) {
+      return Some(finish(lt))
+    }
+    if let Some(ev) = try_local_above_hole() {
+      return Some(ev)
+    }
+    if self.chat_page_confirmed_down(st) {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+        code: "offline",
+        message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+      }))
+    }
   }
   held_before[0] = match store::chat_entry_range(self.md_store_for(st), th, after + 1, to) {
     sql::SqlResult::Ok((rows, _)) => rows.length()
@@ -1010,7 +1132,11 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
   }
   self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?from=" + (after + 1).to_string() + "&to=" + to.to_string(), fn(c : OpenCall, r : Result[Unit, protocol::CoreError]) -> Unit {
     match (r, local_to) {
-      (Err(e), Some(lt)) if e.code == "offline" => self.chat_page_answer(c, finish(lt))
+      (Err(e), Some(lt)) if is_page_unreachable_err(e) => self.chat_page_answer(c, finish(lt))
+      (Err(e), None) if is_page_unreachable_err(e) => match try_local_above_hole() {
+        Some(ev) => self.chat_page_answer(c, ev)
+        None => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
+      }
       (Err(e), _) => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
       (Ok(_), _) => self.chat_page_answer(c, finish(to))
     }
@@ -1047,8 +1173,38 @@ fn ClientCore::call_chat_latest(self : ClientCore, id : Int64, params : base_cod
     self.chat_page_moved(st, th, from, None)
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
+  let move_to_cached_latest = fn() -> Bool {
+    let span_max = self.held_entry_max_n(st, th)
+    if span_max <= 0 { return false }
+    let lo = if span_max - CHAT_PAGE + 1 < 1 { 1 } else { span_max - CHAT_PAGE + 1 }
+    let held = self.entry_window_numbers(st, th, lo, span_max, false)
+    if held.length() == 0 { return false }
+    let mut first = span_max
+    let mut i = held.length() - 1
+    while i >= 0 && held[i] == first {
+      if i == 0 || held[i - 1] != first - 1 { break }
+      first -= 1
+      i -= 1
+    }
+    self.chat_page_moved(st, th, first, if span_max < latest { Some(span_max) } else { None })
+    true
+  }
+  if self.chat_page_offline(st) {
+    if move_to_cached_latest() {
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+    if self.chat_page_confirmed_down(st) {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+        code: "offline",
+        message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]),
+      }))
+    }
+  }
   self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?from=" + from.to_string() + "&to=" + latest.to_string(), fn(c : OpenCall, r : Result[Unit, protocol::CoreError]) -> Unit {
     match r {
+      Err(e) if is_page_unreachable_err(e) && !self.chat_page_jumped(st, th, page, jump) && move_to_cached_latest() => {
+        self.chat_page_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      }
       Err(e) => self.chat_page_answer(c, protocol::CoreEvent::Err(id, e))
       // (a jump asked after it, let go of, or opened again: the later wins, nothing made again for it)
       Ok(_) if self.chat_page_jumped(st, th, page, jump) => self.chat_page_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
@@ -1159,9 +1315,28 @@ fn chat_around_answer(id : Int64, seq : Option[Int]) -> protocol::CoreEvent {
 
 /// The window around a message (`topics.ts` `around`), bringing missing history when a quote gives its time.
 fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if let Some(th64) = proto_int64(params, "thread") {
+    let seq_opt = proto_int64(params, "seq")
+    if th64 > 2147483647L || (match seq_opt { Some(s) => s > 2147483647L; None => false }) {
+      let st = match self.call_station_param(params) { Ok(s) => s; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      if !self.can_read_station(st) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
+      if self.station_confirm_pending(st) { return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err())) }
+      return match seq_opt {
+        Some(s64) if s64 >= 0L => self.call_chat_around_wide_i64(id, st, th64, s64)
+        Some(_) => Some(protocol::CoreEvent::Err(id, invalid_params("expected u64")))
+        None => {
+          let ts = proto_str(params, "ts").unwrap_or("")
+          if ts.length() == 0 { Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "seq"))) }
+          else { self.call_chat_around_wide_ts_i64(id, st, th64, ts) }
+        }
+      }
+    }
+  }
   let (st, th) = match self.chat_page_target(id, params) { Ok(t) => t; Err(e) => return Some(e) }
-  match proto_int(params, "seq") {
-    Some(n) => return self.chat_around_seq(id, st, th, n)
+  match proto_int64(params, "seq") {
+    Some(n) if n >= 0L && n <= 2147483647L => return self.chat_around_seq(id, st, th, n.to_int())
+    Some(n) if n > 2147483647L => return Some(protocol::CoreEvent::Err(id, invalid_params("wide seq around not supported")))
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params("expected u64")))
     None => ()
   }
   let ts = proto_str(params, "ts").unwrap_or("")

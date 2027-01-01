@@ -86,11 +86,11 @@ test "shard plan: four shards of the real suites differ by at most 2500 ms" {
 
 test "shard plan: unknown suites weigh the default and spread evenly" {
   debug_assert(hub_rig_weight_ms("not-a-suite") == hub_rig_default_weight_ms(), "default weight")
-  debug_assert(hub_rig_default_weight_ms() == 550, "default is 550 ms")
+  debug_assert(hub_rig_default_weight_ms() == 800, "default is 800 ms")
   let names = ["new-a", "new-b", "new-c", "new-d", "new-e", "new-f", "new-g"]
   let assignments = hub_rig_assign_lpt_shards(names, 3)
   debug_assert(shard_plan_same(assignments, [0, 1, 2, 0, 1, 2, 0]), "equal weights go round in index order")
-  debug_assert(shard_plan_spread(shard_plan_loads(names, assignments, 3)) == 550, "at most one default apart")
+  debug_assert(shard_plan_spread(shard_plan_loads(names, assignments, 3)) == 800, "at most one default apart")
   let mixed = ["fb44-auth-failover", "new-a", "new-b"]
   debug_assert(shard_plan_same(hub_rig_assign_lpt_shards(mixed, 2), [0, 1, 1]), "heaviest alone, defaults together")
   debug_assert(shard_plan_same(hub_rig_assign_lpt_shards(mixed, 1), [0, 0, 0]), "one shard takes all")

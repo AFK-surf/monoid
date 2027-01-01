@@ -103,6 +103,17 @@ test "generic ACP runner identity changes with its command, arguments, profile a
   debug_assert(generic_acp_digest(station_drivers::DriverLaunchSpec::{ ..spec, program: "/bin/other" },"acp-a") != original,"program")
   debug_assert(generic_acp_digest(station_drivers::DriverLaunchSpec::{ ..spec, args: ["two"] },"acp-a") != original,"arguments")
   debug_assert(generic_acp_digest(station_drivers::DriverLaunchSpec::{ ..spec, env: [("KEY","changed")] },"acp-a") != original,"environment")
+
+  // Upgrade handover adopts an in-flight ACP runner started before keep_local always added loopback NO_PROXY,
+  // while rejecting any other env change or proxied launch, and recycling idle runners (allow_stale=false).
+  let with_default_np = station_drivers::DriverLaunchSpec::{ ..spec, env: [("KEY","fixture"), ("NO_PROXY","localhost,127.0.0.1,::1"), ("no_proxy","localhost,127.0.0.1,::1")] }
+  debug_assert(generic_acp_legacy_no_proxy_digest(with_default_np, "acp-a") == Some(original), "legacy digest matches pre-fix spec without loopback NO_PROXY")
+  let changed_env = station_drivers::DriverLaunchSpec::{ ..spec, env: [("KEY","changed"), ("NO_PROXY","localhost,127.0.0.1,::1")] }
+  debug_assert(generic_acp_legacy_no_proxy_digest(changed_env, "acp-a") != Some(original), "legacy digest still rejects changed user env")
+  let with_proxy = station_drivers::DriverLaunchSpec::{ ..spec, env: [("KEY","fixture"), ("HTTPS_PROXY","http://p:1"), ("NO_PROXY","localhost,127.0.0.1,::1")] }
+  debug_assert(generic_acp_legacy_no_proxy_digest(with_proxy, "acp-a").is_none(), "legacy fallback disabled when proxy env is set")
+  let custom_np = station_drivers::DriverLaunchSpec::{ ..spec, env: [("KEY","fixture"), ("NO_PROXY","corp.example,localhost,127.0.0.1,::1")] }
+  debug_assert(generic_acp_legacy_no_proxy_digest(custom_np, "acp-a").is_none(), "legacy fallback disabled for non-default NO_PROXY")
 }
 
 test "generic ACP uses the same UTF-8 argument and home workspace bounds as Node" {
@@ -247,6 +258,7 @@ test "generic ACP unavailable auto tier deletes unstarted session and forces fre
     kind:"slack",connect_id:"c1",workspace:"w1",surface:"slack",channel:"C1",thread_ts:"1.0",message_ts:"2.0",
     author:"U1",text:"follow up",attachments:None,is_mention:true,bind_runtime:"claude",bind_profile:"cc",
     explicit_runtime:"",explicit_model:"",ack:None,files_json:"",quoted:"",from_bot:false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],

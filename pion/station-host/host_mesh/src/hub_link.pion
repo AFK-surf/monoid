@@ -134,6 +134,7 @@ struct HubRuntime {
   mut sending_work_reply : Bool
   idle_ms : Int64
   clock_ms : Option[() -> Int64]
+  mut inbox_db_ms : Int64
 }
 
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
@@ -153,7 +154,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
-    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms,
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L,
   }
 }
 
@@ -206,6 +207,14 @@ fn hub_cursor_parse_for_station(text : String, station_id : String, require_stat
 }
 
 fn Plane::hub_load_durable_cursor(self : Plane) -> Bool {
+  let t0 = self.hub.now_ms(clock_monotonic_us() / 1000L)
+  let ok = self.hub_load_durable_cursor_inner()
+  let dt = self.hub.now_ms(clock_monotonic_us() / 1000L) - t0
+  if dt > 0L { self.hub.inbox_db_ms = self.hub.inbox_db_ms + dt }
+  ok
+}
+
+fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
   self.hub.cursor_station_id = self.client.key.id
   if !self.hub.inbox_store.is_active() {
     return true
@@ -383,7 +392,12 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     h.reconfigure_by = 0L
     self.hub_sync_sleep_policy(at)
     if self.hub_sync_carried(secs) { self.rosters_changed() }
-    if was_reconfiguring { self.hub_output_next() }
+    if was_reconfiguring {
+      self.hub_output_next()
+      if h.machine.records && h.machine.welcomed && h.handle.is_some() {
+        for ws in h.announced { h.records.publish_pending.set(ws, true) }
+      }
+    }
     return
   }
   if h.sending != 0L || h.out_at < h.outbox.length() {
@@ -438,6 +452,11 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
         // Detach only reply waiters; any executing worker keeps its immutable `PeerRequest.hub_inbox_scope`.
         h.inbound.clear()
         h.heads.clear()
+        h.records.hub.clear()
+        h.records.hub_inflight.clear()
+        h.records.hub_refused.clear()
+        h.records.publish_pending.clear()
+        h.records.put_retry.clear()
         h.memory_loaded.clear()
         h.memory_sync.clear()
         h.state.clear()
@@ -525,31 +544,51 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
-  if self.inbox.presence_retired() || self.inbox.is_dark_wake() { return }
+  let _ = self.hub_tick_timed(now, secs, default_monotonic_ms)
+}
+
+fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () -> Int64) -> SlowItemStat {
+  let stat = SlowItemStat::new()
+  if self.inbox.presence_retired() || self.inbox.is_dark_wake() { return stat }
+  let mut t0 = clock_ms()
   self.sync_marks_tick(now, secs)
+  let mut t1 = clock_ms(); stat.record("sync_marks", t1 - t0); t0 = t1
   self.sync_records_tick(now, secs)
+  t1 = clock_ms(); stat.record("sync_records", t1 - t0); t0 = t1
   self.hub_peer_tick(now, secs)
+  t1 = clock_ms(); stat.record("peer_tick", t1 - t0); t0 = t1
   self.hub_sched_tick(now, secs)
+  t1 = clock_ms(); stat.record("sched_tick", t1 - t0); t0 = t1
   self.hub_connector_asks_tick(now)
+  t1 = clock_ms(); stat.record("connector_asks", t1 - t0); t0 = t1
   self.hub_connector_streams_tick(now, secs)
+  t1 = clock_ms(); stat.record("connector_streams", t1 - t0); t0 = t1
   self.hub_answers_tick(now, secs)
+  t1 = clock_ms(); stat.record("answers_tick", t1 - t0); t0 = t1
   self.hub_expire_members(secs)
+  t1 = clock_ms(); stat.record("expire_members", t1 - t0); t0 = t1
   if self.hub_sync_carried(secs) { self.rosters_changed() }
+  t1 = clock_ms(); stat.record("sync_carried", t1 - t0); t0 = t1
   let h = self.hub
-  if h.reconfigure_by != 0L { self.hub_on_change(now, secs) }
-  let cfg = match h.settings { Some(s) => s; None => return }
-  if h.workspaces.length() == 0 { return }
+  if h.reconfigure_by != 0L {
+    self.hub_on_change(now, secs)
+    t1 = clock_ms(); stat.record("on_change", t1 - t0); t0 = t1
+  }
+  let cfg = match h.settings { Some(s) => s; None => return stat }
+  if h.workspaces.length() == 0 { return stat }
   if h.handle.is_some() {
-    if h.reconfigure_by != 0L { return }
+    if h.reconfigure_by != 0L { return stat }
     self.hub_input(h.machine.tick(now), now, secs)
+    t1 = clock_ms(); stat.record("machine_tick", t1 - t0); t0 = t1
     let generation = self.inbox.description_generation.load()
     if h.machine.welcomed && generation != h.description_generation {
       h.description_generation = generation
       for ws in h.announced { self.hub_put_describe(ws, false) }
+      t1 = clock_ms(); stat.record("describe", t1 - t0)
     }
-    return
+    return stat
   }
-  if h.now_ms(now) < h.retry || h.opening != 0L { return }
+  if h.now_ms(now) < h.retry || h.opening != 0L { return stat }
   if h.key.is_none() {
     let file = (h.fs.read_text)(h.data + "/mesh/hub-mldsa87.key")
     let args : Array[(String, base_codec::Json)] = []
@@ -563,24 +602,36 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
         }
         if !pkcs8.starts_with(HUB_SEED_PREFIX) || pkcs8.length() != HUB_SEED_PREFIX.length() + 64 {
           self.hub_disconnect(now, secs, "Hub key could not be read")
-          return
+          stat.record("key_load", clock_ms() - t0)
+          return stat
         }
         args.push(("seed", base_codec::json_str(pkcs8.slice(HUB_SEED_PREFIX.length(), pkcs8.length()))))
       }
-      Err(_) => { self.hub_disconnect(now, secs, "Hub key could not be read"); return }
+      Err(_) => {
+        self.hub_disconnect(now, secs, "Hub key could not be read")
+        stat.record("key_load", clock_ms() - t0)
+        return stat
+      }
     }
     // sync: the shell's bounded, in-memory FIPS 204 key derivation, once per station process.
     let json = hub_sync_crypto("crypto.mldsa87Keygen", args)
-    if !self.hub_identity(json) { self.hub_disconnect(now, secs, "Hub key generation failed"); return }
+    if !self.hub_identity(json) {
+      self.hub_disconnect(now, secs, "Hub key generation failed")
+      stat.record("key_load", clock_ms() - t0)
+      return stat
+    }
+    t1 = clock_ms(); stat.record("key_load", t1 - t0); t0 = t1
   }
   if h.dscp_refused != "" {
     self.hub_disconnect(now, secs, h.dscp_refused)
-    return
+    return stat
   }
   let fields = hub_ws_open_args(cfg.url, h.dscp)
-  if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return }
-  if self.inbox.presence_retired() { return }
+  if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return stat }
+  if self.inbox.presence_retired() { return stat }
   h.opening = self.call("ws.open", fields)
+  t1 = clock_ms(); stat.record("ws_open", t1 - t0)
+  stat
 }
 
 fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_codec::Json)] {
@@ -696,7 +747,28 @@ fn Plane::hub_signed(self : Plane, json : base_codec::Json) -> Bool {
   true
 }
 
+fn hub_input_kind(input : station_mesh::HubInput) -> String {
+  match input {
+    Challenge(_) => "hub:challenge"
+    Welcome => "hub:welcome"
+    Control(json) => match hub_text(json, "type") {
+      "state.sync.ok" => "hub:sync"
+      "state.event" => "hub:event"
+      "ask.in" | "inbox.msg" => "hub:in"
+      "state.put.ok" | "state.put.err" => "hub:put"
+      _ => "hub:ctrl"
+    }
+    Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => "hub:conn_stream"
+    Stream(_) => "hub:stream"
+    _ => "hub:read"
+  }
+}
+
 fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
+  self.hub_completed_kind(d, now, secs) != ""
+}
+
+fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> String {
   let h = self.hub
   if d.id == h.opening {
     h.opening = 0L
@@ -714,11 +786,11 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
       Err(e) if !stale => self.hub_disconnect(now, secs, e.message)
       Err(_) => ()
     }
-    return true
+    return "hub:open"
   }
   if d.id == h.obtaining {
     h.obtaining = 0L
-    if self.inbox.presence_retired() { return true }
+    if self.inbox.presence_retired() { return "hub:token" }
     let answer = match station_http::decode_fetch_done(d) {
       Ok(r) if r.status == 200 => decoded(r.body.to_string())
       _ => base_codec::json_null()
@@ -738,13 +810,13 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
       h.token = Some(HubToken::{ token, expires, workspaces: allowed })
       self.hub_sign(station_mesh::hub_filter_workspaces(h.workspaces, Some(allowed)))
     }
-    return true
+    return "hub:token"
   }
   if d.id == h.sending {
     h.sending = 0L
     if self.inbox.presence_retired() {
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
-      return true
+      return "hub:send"
     }
     if d.error != "" { self.hub_disconnect(now, secs, d.error) }
     else {
@@ -752,25 +824,35 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
       if h.reconfigure_by != 0L && h.sending == 0L { self.hub_on_change(now, secs) }
       if h.reconfigure_by == 0L { self.hub_output_next() }
     }
-    return true
+    return "hub:send"
   }
   if d.id == h.reading {
     h.reading = 0L
     if self.inbox.presence_retired() {
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
-      return true
+      return "hub:read"
     }
-    match station_http::decode_ws_next_done(d) {
-      Ok(Text(t)) => self.hub_input(h.machine.text(t, now), now, secs)
-      Ok(Binary(b)) => self.hub_input(h.machine.binary(b, now), now, secs)
-      Ok(Closed(_, why)) => self.hub_disconnect(now, secs, why)
-      Err(e) => self.hub_disconnect(now, secs, e.message)
-      _ => ()
+    let kind = match station_http::decode_ws_next_done(d) {
+      Ok(Text(t)) => {
+        let inp = h.machine.text(t, now)
+        let k = hub_input_kind(inp)
+        self.hub_input(inp, now, secs)
+        k
+      }
+      Ok(Binary(b)) => {
+        let inp = h.machine.binary(b, now)
+        let k = hub_input_kind(inp)
+        self.hub_input(inp, now, secs)
+        k
+      }
+      Ok(Closed(_, why)) => { self.hub_disconnect(now, secs, why); "hub:read" }
+      Err(e) => { self.hub_disconnect(now, secs, e.message); "hub:read" }
+      _ => "hub:read"
     }
     match h.handle { Some(id) => h.reading = self.call("ws.next", socket_arg(id)); None => () }
-    return true
+    return kind
   }
-  self.hub_codec_done(d, now, secs)
+  if self.hub_codec_done(d, now, secs) { "hub:codec" } else { "" }
 }
 
 // The most of a hub's refusal words the log says (hub-client.ts `REFUSAL_WORDS`).

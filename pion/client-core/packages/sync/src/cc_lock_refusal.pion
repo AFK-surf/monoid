@@ -451,7 +451,7 @@ fn ClientCore::project_lock_with_refusals(
   inp : views::SafeModeInput,
   corrupt : Bool,
   marks : Map[String, (Option[String], Option[String])] = Map::new(),
-) -> views::SafeModeView {
+) -> core_bus::TypedLockView {
   let ws = if ws.length() == 0 { self.workspace } else { ws }
   let left = match effective {
     Some(e) => e.moved && self.lock_left_approvers(ws).is_some()
@@ -535,7 +535,7 @@ fn ClientCore::project_lock_with_refusals(
     secure_fault=self.secure_fault,
     secure_dir=self.secure_data_dir,
     shared_signer_unsaid=self.personal_shared_signer_unsaid())
-  if !corrupt && view.locked && view.me.confirmed && !view.signs && inp.device_kind == "app" {
+  if !corrupt && view.locked && (view.me is Some(me) && me.confirmed) && !view.signs && inp.device_kind == "app" {
     self.recover_held_lock_signer(ws, effective)
   }
   view

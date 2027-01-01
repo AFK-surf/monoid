@@ -25,12 +25,30 @@ pub fn PlaneInbox::remove_presence(self : PlaneInbox, fs : station_cloud::CloudF
 }
 
 // What the presence client says of the station written to `presence.json` as it changes, not after a handover.
-fn Plane::publish_presence(self : Plane, fs : station_cloud::CloudFs, path : String) -> Result[Bool, String] {
+fn Plane::publish_presence(self : Plane, fs : station_cloud::CloudFs, path : String, now : Int64 = 0L) -> Result[Bool, String] {
+  if self.inbox.presence_handed_over() { return Ok(false) }
   let status = self.client.last_presence_json
-  if status == "" || status == self.last || self.inbox.presence_handed_over() { return Ok(false) }
-  (fs.write_private_text)(path, status)?
-  self.last = status
-  Ok(true)
+  match self.disk_writer {
+    Some(dw) => {
+      if dw.take_presence_failed() {
+        self.last = ""
+        if dw.note_presence_failure(now) {
+          self.said.push("failed to write presence.json: async write failed")
+        }
+      }
+      if status == "" || status == self.last { return Ok(false) }
+      if !dw.should_submit_presence(status, now) { return Ok(false) }
+      dw.submit_presence(path, status)
+      self.last = status
+      Ok(true)
+    }
+    None => {
+      if status == "" || status == self.last { return Ok(false) }
+      (fs.write_private_text)(path, status)?
+      self.last = status
+      Ok(true)
+    }
+  }
 }
 
 // Whether the socket is retired: closed now if open, an open under way cancelled (closed as it completes). The plane's

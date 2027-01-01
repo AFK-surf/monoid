@@ -343,7 +343,7 @@ test "catalog pin recovery: concurrent SQLite pin advance cleanly discards stale
   }
 
   // Record stale unsaved P0 -> p_unsaved, then advance SQLite to p_other.
-  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_unsaved, None)
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_unsaved, None, catalog_unsaved_db_key(rig.db), "ws", CA_ORIGIN, t)
   let _ = live_ok(save_catalog_pin(rig.db, domain, Some(p0), p_other, false, "ws", CA_ORIGIN, t, None))
 
   // Case 5a: catalog_access sees DB already at p_other and discards stale entry.
@@ -352,7 +352,7 @@ test "catalog pin recovery: concurrent SQLite pin advance cleanly discards stale
   debug_assert(!cpr_has_unsaved(ukey), "stale unsaved entry discarded")
 
   // Case 5b: TOCTOU path where save_catalog_pin returns "The backup pin changed. Open the catalog again.".
-  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_unsaved, None)
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_unsaved, None, catalog_unsaved_db_key(rig.db), "ws", CA_ORIGIN, t)
   let rec = live_ok(catalog_recover_unsaved_pin(rig.db, ukey, domain, Some(p0), "ws", CA_ORIGIN, t, true))
   debug_assert(same_catalog_pin(rec, Some(p_other)), "TOCTOU fallback re-reads DB pin p_other")
   debug_assert(!cpr_has_unsaved(ukey), "stale unsaved entry discarded on pin-changed error")

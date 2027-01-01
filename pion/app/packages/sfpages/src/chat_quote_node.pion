@@ -175,7 +175,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
         // (avoid duplicate quotes from accidental rapid double Cmd+click on the same sentence)
         let dup = signals::untracked(fn() {
           collections::arr_iter(sfbase::writing(src, draft).quotes.get()).any(fn(q) {
-            settings::text(Some(q), "ts") == m.ts && settings::text(Some(q), "text") == trimmed
+            q.ts.unwrap_or("") == m.ts && q.text == trimmed
           })
         })
         if !dup {

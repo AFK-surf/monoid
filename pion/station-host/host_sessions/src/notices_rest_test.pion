@@ -32,9 +32,9 @@ struct NrPool {
   mut uses : Int
 }
 
-fn nr_pool_new(w : World, name : String) -> NrPool {
+fn nr_pool_new(w : World, name : String, mem~ : Bool = false) -> NrPool {
   station_sys::set_world(w)
-  let cr = cr_pool_new("nr-" + name, mem=false)
+  let cr = cr_pool_new("nr-" + name, mem=mem)
   cr_assert_table_cols(cr.db, "opened_chats", 11)
   cr_assert_table_cols(cr.db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()
@@ -57,11 +57,11 @@ fn nr_pool_run(pool : NrPool, f : (Scope, NrChat) -> Unit, hourly~ : Bool = true
   pool.uses = n + 1
   if n > 0 {
     let db = pool.cr.db
-    db.lock_waits_most(-1L, fn() -> Int64 { 0L })
+    let _ = unsafe { db.lock_waits_most(0, None) }
     let _ = db.set_busy_timeout_ms(5000)
     db.set_timing_hook(None)
     if let Some(own) = pool.cr.engine.app.gen().resources.db {
-      own.lock_waits_most(-1L, fn() -> Int64 { 0L })
+      let _ = unsafe { own.lock_waits_most(0, None) }
       let _ = own.set_busy_timeout_ms(5000)
       own.set_timing_hook(None)
     }
@@ -390,7 +390,7 @@ fn NrChat::stays(self : NrChat, s : Scope, why : String, turn : String) -> Unit 
   handle_native_chat_handoff_prepared(self.w, s, self.engine, self.db, self.owner, self.dir, None, NativeChatHandoffOutcome::{
     deferred: false, resolved_runtime: "", choice: None, token: 1L, key: "chat", ws: "ws1", home_ws: "ws1", reason: why, ok: false,
     to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: "no eligible peer station available for handoff",
-    failure_reason: "", turn, error_msg: why, fail_kind: if why == "auth" { TurnFailKind::Auth } else { TurnFailKind::RateLimit }, pending_reply: None, subscription_only: true, allow_active_jobs_leave: false,
+    failure_reason: "", turn, error_msg: why, fail_kind: if why == "auth" { TurnFailKind::Auth } else { TurnFailKind::RateLimit }, pending_reply: None, subscription_only: true, allow_active_jobs_leave: false, exact_model: false,
   })
 }
 
@@ -679,8 +679,10 @@ test "notices rest: written to an agent that went, its chat stopped before what 
 
 test "notices rest: with the words of what a failed turn had not read as its chat is stopped, that begins nothing once they are" (w : World) {
   nr_run(w, "no words", fn(s : Scope, chat : NrChat) -> Unit {
-    // (written into the turn by the process before, so its words are read only as it is told again; a message by this one)
+    // (written into the turn by the process before, its words not to be read as this one started: they are only as it is told
+    // again; a message by this one)
     chat.has(s, "adopted", false, "the build", fn() -> Unit { chat.told("the build", "") })
+    for n in chat.owner.notices.given.get("chat").unwrap_or([]) { if n.kept is Some(k) { n.text = ""; k.text_loaded = false } }
     chat.says(20L, "from lin")
     sched_must(pt_deliver(w, chat.db, chat.owner, "chat", [], [], chat.clock.now_wall()).is_ok(), "steered")
     jno_must_run(chat.db, "CREATE TEMP VIEW station_notices AS SELECT id,json('') AS text FROM main.station_notices", [])

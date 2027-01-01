@@ -29,7 +29,7 @@ fn vault_src(requests : Array[String], available : Bool, calls : Array[String], 
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "vaults" {
       sfbase::Topic::{
-        value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", (if available { codec::Json::True } else { codec::Json::False })), ("locked", codec::Json::True), ("setUp", (if set_up { codec::Json::True } else { codec::Json::False })), ("requests", codec::Json::Array(collections::arr_map(requests, fn(r) {
+        value: Some(vcw_fill_vaults(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", (if available { codec::Json::True } else { codec::Json::False })), ("locked", codec::Json::True), ("setUp", (if set_up { codec::Json::True } else { codec::Json::False })), ("requests", codec::Json::Array(collections::arr_map(requests, fn(r) {
           let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(r))])
           if lasts != "" {
             o.set("lasts", codec::Json::String(lasts))
@@ -38,7 +38,7 @@ fn vault_src(requests : Array[String], available : Bool, calls : Array[String], 
             o.set("save", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("kind", codec::Json::String("login")), ("username", codec::Json::String("demo-user"))]; collections::ordered_map_from_array(entries) })))
           }
           codec::Json::Object(o)
-        })))]; collections::ordered_map_from_array(pairs) })),),
+        })))]; collections::ordered_map_from_array(pairs) })),)),
         error: Option::None,
         version: 1,
       }
@@ -322,8 +322,8 @@ test "comma look: the card's title alone at its head; the row to tick, then how 
     if !((tick.0 - title.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: row x \{dmath::format_double_shortest(tick.0)} vs title x \{dmath::format_double_shortest(title.0)}")
     }
-    if !((chooser.0 + 8.0 - title.0).abs() <= 0.5) {
-      panic("assertion failed at vault_cards_wbtest: \{at}: how long x+8 \{dmath::format_double_shortest(chooser.0 + 8.0)} vs title x \{dmath::format_double_shortest(title.0)}")
+    if !((chooser.0 - title.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: how long x \{dmath::format_double_shortest(chooser.0)} vs title x \{dmath::format_double_shortest(title.0)}")
     }
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
     if !(faults.is_empty()) { panic("assertion failed at vault_cards_wbtest: \{at}: audit faults: " + faults.join(" | ")) }
@@ -720,7 +720,7 @@ fn vt_open(calls : Array[String], platform~ : Int, wide~ : Bool, narrow~ : Bool 
   let env = [("STILLFAIL_LOCALE", if english { "en" } else { "zh" })]
   if comma { env.push(("STILLFAIL_LOOK", "comma")) }
   if dark { env.push(("STILLFAIL_DARK", "1")) }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, env=env, dark=dark, w=390.0, h=844.0, platform=platform, loc="src/sfapp/vault_cards_wbtest_test.pion@stillfail")
   if wide {
     t.resize(1200.0, 800.0)
@@ -1012,7 +1012,7 @@ test "a request to rename an item: what changes a part each, 确认修改 writes
     calls.push(name + " " + params.stringify())
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_cards_wbtest.mbt:710:11-710:100@stillfail")
   t.run_for(ui::move_most_ms)
   for w in ["修改密钥的名称与说明", "名称", "说明", "确认修改"] {
@@ -1045,7 +1045,7 @@ test "a request to delete an item: 删除密钥 and its name, 删除 deletes it"
     calls.push(name + " " + params.stringify())
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_cards_wbtest.mbt:744:11-744:100@stillfail")
   t.run_for(ui::move_most_ms)
   for w in ["删除密钥 办公室 Mac 主机管理员登录", "删除"] {
@@ -1066,7 +1066,7 @@ test "a save request card defaults to personal vault and only shows shared notic
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("v1")), ("name", codec::Json::String("个人密钥库")), ("keyed", codec::Json::True), ("mine", codec::Json::True)]; collections::ordered_map_from_array(entries) })), codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("v-ws")), ("name", codec::Json::String("Workspace 密钥库")), ("scope", codec::Json::String("workspace")), ("keyed", codec::Json::True), ("manages", codec::Json::True)]; collections::ordered_map_from_array(entries) }))])), ("requests", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("save", codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("kind", codec::Json::String("token"))]; collections::ordered_map_from_array(pairs2) })))]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) })),),
+          value: Some(vcw_fill_vaults(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("v1")), ("name", codec::Json::String("个人密钥库")), ("keyed", codec::Json::True), ("mine", codec::Json::True)]; collections::ordered_map_from_array(entries) })), codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("v-ws")), ("name", codec::Json::String("Workspace 密钥库")), ("scope", codec::Json::String("workspace")), ("keyed", codec::Json::True), ("manages", codec::Json::True)]; collections::ordered_map_from_array(entries) }))])), ("requests", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("save", codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("kind", codec::Json::String("token"))]; collections::ordered_map_from_array(pairs2) })))]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) })),)),
           error: Option::None,
           version: 1,
         }
@@ -1234,7 +1234,7 @@ test "cross-workspace browse picker expands workspace, toggles item, updates sum
     calls.push(name + " " + params.stringify())
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1100.0, h=800.0, platform=0, loc="src/sfapp/vault_cards_wbtest.mbt:986:11-986:101@stillfail")
   t.run_for(ui::move_most_ms)
   // Cross-workspace secret_use source notice is visible on the earlier card in the chat.
@@ -1331,9 +1331,14 @@ test "a secret_save request on an untrusted device (noKey) opens Security, a mis
     let base = vault_src(["r1"], true, calls, save=true, set_up=false)
     let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "lock" {
-        let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" }))])
-        let me = settings::obj([("confirmed", if outside { codec::Json::False } else { codec::Json::True })])
-        let lock = settings::obj([("locked", codec::Json::True), ("canSign", codec::Json::True), ("me", me), ("own", own)])
+        let own = settings::obj([("standing", settings::str(if outside { "outside" } else { "member" })), ("devices", codec::Json::Array([]))])
+        let me = settings::obj([("kind", settings::str("app")), ("confirmed", if outside { codec::Json::False } else { codec::Json::True }), ("waiting", codec::Json::False)])
+        let z = codec::Json::Number(0.0, Option::None)
+        let lock = settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("notice", codec::Json::False),
+          ("role", settings::str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True),
+          ("canSign", codec::Json::True), ("signs", codec::Json::False), ("signers", z), ("members", codec::Json::Array([])),
+          ("stations", codec::Json::Array([])), ("protected", z), ("renew", codec::Json::Array([])), ("attention", z),
+          ("me", me), ("own", own)])
         sfbase::Topic::{ value: Some(lock), error: None, version: 1 }
       } else { (base.topic_read)(name, params) }
     } }
@@ -1361,7 +1366,7 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", (if can_sign { codec::Json::True } else { codec::Json::False })), ("setUp", (if set_up { codec::Json::True } else { codec::Json::False })), ("requests", codec::Json::Array([codec::Json::Object(req_obj)]))]; collections::ordered_map_from_array(pairs) })),),
+          value: Some(vcw_fill_vaults(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", (if can_sign { codec::Json::True } else { codec::Json::False })), ("setUp", (if set_up { codec::Json::True } else { codec::Json::False })), ("requests", codec::Json::Array([codec::Json::Object(req_obj)]))]; collections::ordered_map_from_array(pairs) })),)),
           error: Option::None,
           version: 1,
         }
@@ -1384,7 +1389,7 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
 
   // 3. canSign=false on cross -> NoKey
   new_run()
-  let t_cross = vault_ask(make_src(false, false, ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("vault", codec::Json::String("v1")), ("cross", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws2"))]; collections::ordered_map_from_array(entries) }))), ("lasts", codec::Json::String("chat"))]; collections::ordered_map_from_array(pairs) })))
+  let t_cross = vault_ask(make_src(false, false, ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("vault", codec::Json::String("v1")), ("cross", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws2")), ("workspaceName", codec::Json::String("")), ("vaultName", codec::Json::String(""))]; collections::ordered_map_from_array(entries) }))), ("lasts", codec::Json::String("chat"))]; collections::ordered_map_from_array(pairs) })))
   if !(t_cross.find("未获") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1123: expected true") }
   if !(t_cross.find("允许") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:1124: expected true") }
 
@@ -1419,14 +1424,14 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
         ("keyed", codec::Json::False),
       ])
       sfbase::Topic::{
-        value: Some(codec::Json::Object(collections::ordered_map_from_array([
+        value: Some(vcw_fill_vaults(codec::Json::Object(collections::ordered_map_from_array([
           ("available", codec::Json::True),
           ("locked", codec::Json::False),
           ("canSign", codec::Json::True),
           ("setUp", codec::Json::False),
           ("vaults", codec::Json::Array([codec::Json::Object(personal_v)])),
           ("requests", codec::Json::Array([codec::Json::Object(req_u)])),
-        ]))),
+        ])))),
         error: Option::None,
         version: 1,
       }
@@ -1578,4 +1583,104 @@ test "a PEM key pasted where a request asks for a token, or for a sign-in's pass
     let want = codec::Json::String(vt_made_up_pem).stringify()
     if !(calls[0].contains("\"secret\":" + want)) { panic(kind + ": another key approved: " + calls[0]) }
   }
+}
+
+fn vcw_def(m : collections::OrderedMap[String, codec::Json], k : String, v : codec::Json) -> Unit {
+  if !m.contains(k) { m.set(k, v) }
+}
+
+fn vcw_fill_vaults(j : codec::Json) -> codec::Json {
+  guard j is codec::Json::Object(o) else { return j }
+  vcw_def(o, "available", codec::Json::True)
+  vcw_def(o, "locked", codec::Json::False)
+  vcw_def(o, "canSign", codec::Json::True)
+  vcw_def(o, "setUp", codec::Json::True)
+  vcw_def(o, "vaults", codec::Json::Array([]))
+  vcw_def(o, "requests", codec::Json::Array([]))
+  vcw_def(o, "refused", codec::Json::Array([]))
+  if o.get("availableWorkspaceVaults") is Some(codec::Json::Array(ds)) {
+    for d in ds {
+      if d is codec::Json::Object(do_) {
+        vcw_def(do_, "id", codec::Json::String(""))
+        vcw_def(do_, "name", codec::Json::String(""))
+        vcw_def(do_, "ownerName", codec::Json::String(""))
+        vcw_def(do_, "memberCount", codec::Json::Number(0.0, Option::None))
+        vcw_def(do_, "requested", codec::Json::False)
+      }
+    }
+  }
+  if o.get("vaults") is Some(codec::Json::Array(vs)) {
+    for v in vs {
+      if v is codec::Json::Object(vo) {
+        vcw_def(vo, "id", codec::Json::String(""))
+        vcw_def(vo, "name", codec::Json::String(""))
+        vcw_def(vo, "owner", codec::Json::String(""))
+        vcw_def(vo, "ownerName", codec::Json::String(""))
+        vcw_def(vo, "mine", codec::Json::False)
+        vcw_def(vo, "members", codec::Json::Array([]))
+        if vo.get("members") is Some(codec::Json::Array(ms)) {
+          for m in ms {
+            if m is codec::Json::Object(mo) {
+              vcw_def(mo, "sub", codec::Json::String(""))
+              vcw_def(mo, "name", codec::Json::String(""))
+            }
+          }
+        }
+        if vo.get("joinRequests") is Some(codec::Json::Array(js)) {
+          for jr in js {
+            if jr is codec::Json::Object(jo) {
+              vcw_def(jo, "sub", codec::Json::String(""))
+              vcw_def(jo, "name", codec::Json::String(""))
+              vcw_def(jo, "device", codec::Json::String(""))
+              vcw_def(jo, "deviceText", codec::Json::String(""))
+              vcw_def(jo, "deviceCode", codec::Json::String(""))
+              vcw_def(jo, "box", codec::Json::String(""))
+              vcw_def(jo, "at", codec::Json::Number(0.0, Option::None))
+              vcw_def(jo, "atText", codec::Json::String(""))
+            }
+          }
+        }
+        for dk in ["authorizedDevices", "pendingDevices"] {
+          if vo.get(dk) is Some(codec::Json::Array(ds)) {
+            for dv in ds {
+              if dv is codec::Json::Object(dvo) {
+                vcw_def(dvo, "device", codec::Json::String(""))
+                vcw_def(dvo, "deviceText", codec::Json::String(""))
+                vcw_def(dvo, "deviceCode", codec::Json::String(""))
+                vcw_def(dvo, "ownerName", codec::Json::String(""))
+                vcw_def(dvo, "current", codec::Json::False)
+                vcw_def(dvo, "at", codec::Json::Number(0.0, Option::None))
+                vcw_def(dvo, "atText", codec::Json::String(""))
+              }
+            }
+          }
+        }
+        vcw_def(vo, "station", codec::Json::String(""))
+        vcw_def(vo, "stationName", codec::Json::String(""))
+        vcw_def(vo, "items", codec::Json::Number(0.0, Option::None))
+        vcw_def(vo, "devices", codec::Json::Number(0.0, Option::None))
+        vcw_def(vo, "open", codec::Json::False)
+        vcw_def(vo, "keyed", codec::Json::False)
+        vcw_def(vo, "missing", codec::Json::Number(0.0, Option::None))
+        vcw_def(vo, "recoverable", codec::Json::False)
+      }
+    }
+  }
+  if o.get("requests") is Some(codec::Json::Array(qs)) {
+    for q in qs {
+      if q is codec::Json::Object(qo) {
+        vcw_def(qo, "id", codec::Json::String(""))
+        vcw_def(qo, "vault", codec::Json::String(""))
+        vcw_def(qo, "vaultName", codec::Json::String(""))
+        vcw_def(qo, "item", codec::Json::String(""))
+        vcw_def(qo, "session", codec::Json::String(""))
+        vcw_def(qo, "chat", codec::Json::String(""))
+        vcw_def(qo, "mode", codec::Json::String(""))
+        vcw_def(qo, "reason", codec::Json::String(""))
+        vcw_def(qo, "hosts", codec::Json::Array([]))
+        vcw_def(qo, "at", codec::Json::Number(0.0, Option::None))
+      }
+    }
+  }
+  codec::Json::Object(o)
 }

@@ -70,7 +70,7 @@ test "foldable tape: notifications bring their page over from the sidebar and ta
       t.run_for(ui::move_most_ms)
     }, sfdesk::TapePane::Side, false),
     ("from side after chat back", "/o/ws1/st1/s-c2\n2", false, fn(t : ui::Tester) {
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       sfdesk::bring_page()
       t.draw()
       t.run_for(ui::move_most_ms)
@@ -172,7 +172,7 @@ test "phone: cold start, overlays, and predictive back return to Home" {
   let (t1, _) = notice_back_case(390.0, 844.0, "/o/ws1/st1/s-c2?message=2\n2", async_parse=true, setup=fn(t) {
     t.check_looks(false)
     say_room(t, "compact", "medium")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     t.draw()
     t.run_for(ui::move_most_ms)
     // (a menu over the chat as the notice is tapped: put down before its chat comes over)
@@ -197,7 +197,7 @@ test "phone: cold start, overlays, and predictive back return to Home" {
   let (t2, _) = notice_back_case(390.0, 844.0, "/o/ws1/st1/s-c2\n2", async_parse=true, setup=fn(t) {
     t.check_looks(false)
     say_room(t, "compact", "medium")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一个", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一个", station_name: "Willow", chat_id: "" })
     t.draw()
     t.run_for(ui::move_most_ms)
   })
@@ -307,7 +307,7 @@ test "phone: mid-slide, pages, overlays, and menu return to Home on back" {
         t.run_for(ui::move_most_ms)
       }
       "history" => {
-        let c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "c1", station_name: "st1" }
+        let c1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "c1", station_name: "st1", chat_id: "" }
         sfbase::open_page(sfbase::Page::Chat(c1))
         t.run_for(ui::move_most_ms)
         sfbase::open_page(sfbase::Page::History(c1, "", Option::None))
@@ -399,7 +399,7 @@ test "phone: tapping a notification for the currently open chat keeps its live p
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/notice_back_wbtest.mbt:379:11-379:100@stillfail")
   t.check_looks(false)
   t.run_for(ui::move_most_ms)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一个", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一个", station_name: "Willow", chat_id: "" })
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at notice_back_wbtest.mbt:385: currently on s-c2") }

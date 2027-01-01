@@ -1,0 +1,123 @@
+// Round 16 regression tests for PR #18749 (Codex Astra persistent fourteenth review — 3 P0s, 1 P1):
+// 1. P0 #1: expired/rejected edit (`rejected=[true]`) matching staged text `"S-only"` never protects
+//    the staged row on shared-room unstage.
+// 2. P0 #2: foreign `prepare` edit (`originHop="relay:st-X"`, `localReceived=false`) does NOT replay
+//    onto shared sibling `T` on abort; receiving the same `editId` locally upgrades `localReceived=true`
+//    in place and replays cleanly.
+// 3. P0 #3: original Hub stream (`verStream`) + monotonic `verSeq` propagate across `deltaEditVersions`,
+//    `pending_edit`, and `connect_edit` (so `A` direct `E1@seq10` -> `A->B` -> relay `E2@seq11` and
+//    multi-hop `X->A->B@seq12` all advance while stale `seq=10` and cross-stream ties are rejected).
+// 4. P1: `complete_existing_entry_in_tx` skips staged-only edits in shared rooms and syncs
+//    `connect_edit_ver` winning text so `> the quoted words\n\nedited` survives reconcile.
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "cross_station_handoff_connect_history: (r16-p0-1,2) rejected edit never protects and explicit localReceived" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r16-1")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  r12_ensure_merged(db)
+  let ws = "ws-r16"
+  let now = 1_760_000_000_000L
+
+  let tid = chh_seed_rich_session(db, "s-live-t16", "hub-bot@hub", "feishu:feishu-1", "C_R161", "16.1", 1)
+  chh_must(db.run("UPDATE sessions SET ws=?1 WHERE key='s-live-t16'", [base_codec::json_str(ws)]).is_ok(), "set T ws")
+  chh_must(db.run("UPDATE thread_sessions SET connect='hub-bot@hub' WHERE thread=?1 AND session='s-live-t16'", [sql_db::int64_to_json(tid)]).is_ok(), "set T connect")
+  chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "clear entries")
+  chh_must(db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws) VALUES('s-stage-16','hub-bot@hub','thread','codex','p1',0,?1,'tok16',?2,?2,'coming:' || ?1)", [base_codec::json_str(ws), sql_db::int64_to_json(now)]).is_ok(), "seed staged S")
+  chh_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,'s-stage-16','hub-bot@hub',?2,NULL)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(now)]).is_ok(), "bind staged S")
+  chh_must(handoff_write_json(handoff_in_path(dir, "s-stage-16"), base_codec::json_obj([
+    ("handoffId", base_codec::json_str("hid-r16-s")), ("state", base_codec::json_str("prepared")),
+    ("preserveSession", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)),
+  ])), "write in-s-stage-16")
+
+  // P0 #1: M#1 delivered to T, staged edit #5 ("S-only") stays isolated in connect_stage; stale @500 "S-only" rejected.
+  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-r16','person','lin@example.com','orig',100)", [sql_db::int64_to_json(tid)]).is_ok(), "seed m-r16")
+  chh_must(db.run("INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,1,'s-live-t16',100)", [sql_db::int64_to_json(tid)]).is_ok(), "deliver m-r16")
+  let st_r16 = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([
+    base_codec::json_obj([("n", base_codec::json_int(5)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("S-only")), ("at", base_codec::json_int(130))]),
+  ]))])]
+  chh_must(handoff_step(db, fn(t) {
+    ix(advance_connect_edit_ver_in_tx(t, tid, "m-r16", 2000L, text="E1", has_text=true))?;
+    handoff_connect_stage_page_in_tx(t, "hid-r16-s", "s-stage-16", tid, "p1", st_r16, "st-A", "st-B", "")
+  }).is_ok(), "set ver + stage #5")
+  let ev = host_connects::ConnectInboundEvent::{ ..pe_event("m-r16", "S-only"), kind: "slack-edit", connect_id: "hub-bot@hub", workspace: ws, surface: "feishu:feishu-1", channel: "C_R161", thread_ts: "16.1", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db, now + 10L, ev, ws, ws, event_at=500L) == Ok(false), "stale same-text S-only rejected")
+
+  // P0 #2: foreign prepare relay:st-X (localReceived=false) must NOT replay on shared abort; same editId upgraded locally DOES replay.
+  let tmap = [base_codec::json_obj([("from", sql_db::int64_to_json(tid)), ("to", sql_db::int64_to_json(tid))])]
+  chh_must(handoff_step(db, fn(t) {
+    let f1 = base_codec::json_obj([("editId", base_codec::json_str("hr:hub:foreign-1")), ("sourceThreadId", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str("m-r16")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("foreign-rel")), ("at", sql_db::int64_to_json(now + 11L)), ("eventAt", base_codec::json_int(2100)), ("originHop", base_codec::json_str("relay:st-X"))])
+    let f2 = base_codec::json_obj([("editId", base_codec::json_str("hr:hub:upgrade-2")), ("sourceThreadId", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str("m-r16")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("upgraded-rel")), ("at", sql_db::int64_to_json(now + 12L)), ("eventAt", base_codec::json_int(2200)), ("originHop", base_codec::json_str("relay:st-X"))])
+    handoff_connect_ingest_prepare_staged_edits_in_tx(t, "hid-r16-s", "s-stage-16", tmap, [f1, f2])?;
+    // Upgrade f2 in place via local receipt of the exact same editId.
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-r16-s", "s-stage-16", tid, "m-r16", "lin@example.com", "upgraded-rel", now + 12L, origin_hop="relay:st-X", event_at=2200L, edit_id="hr:hub:upgrade-2", local_received=true))
+  }).is_ok(), "ingest foreign + upgrade local")
+  let rb = base_codec::json_obj([("thread", sql_db::int64_to_json(tid)), ("leftAt", base_codec::json_null()), ("wasExclusive", base_codec::json_bool(false))])
+  chh_must(handoff_step(db, fn(t) { handoff_connect_unstage_in_tx(t, "s-stage-16", ws, base_codec::json_obj([("ws", base_codec::json_str("handed:" + ws))]), [rb], [], handoff_id="hid-r16-s") }).is_ok(), "unstage S")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n=5", [sql_db::int64_to_json(tid)]) == 0L, "P0 #1: expired same-text S-only did NOT protect #5")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='foreign-rel'", [sql_db::int64_to_json(tid)]) == 0L, "P0 #2: foreign relay:st-X did NOT leak to T")
+  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid)]) == "upgraded-rel", "P0 #2: upgraded localReceived edit replayed to T")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff_connect_history: (r16-p0-3,p1) verStream/verSeq propagation and quote completion sync" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r16-2a")
+  let dir_b = csh_test_dir("chh-r16-2b")
+  for d in [dir_a, dir_b] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  for d in [db_a, db_b] { chh_ensure_extra_tables(d); r12_ensure_merged(d) }
+  let key = "feishu-1:C_R162:16.2"
+  let tid_a = chh_seed_rich_session(db_a, key, "feishu-1", "feishu:feishu-1", "C_R162", "16.2", 1)
+  let tid_b = chh_seed_rich_session(db_b, key, "feishu-1", "feishu:feishu-1", "C_R162", "16.2", 1)
+  for pair in [(db_a, tid_a), (db_b, tid_b)] {
+    chh_must(pair.0.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(pair.1)]).is_ok(), "clear entries")
+  }
+
+  // P0 #3: A direct E1(2000, seq=10) -> A->B deltaEditVersions -> relay E2(2000, seq=11) & X->A->B E3(2000, seq=12); stale seq=10 and cross-stream rejected.
+  chh_must(db_a.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-s','person','lin@example.com','orig',100)", [sql_db::int64_to_json(tid_a)]).is_ok(), "seed m-s A")
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-s','person','lin@example.com','orig',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed m-s B")
+  let mk_ev = fn(ts : String, txt : String) { host_connects::ConnectInboundEvent::{ ..pe_event(ts, txt), kind: "slack-edit", connect_id: "feishu-1", workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R162", thread_ts: "16.2", author: "lin@example.com" } }
+  let ik10 = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st-A", workspace_id: "ws-1", seq: 10L, msg_id: "m10" }
+  let st_a = hub_inbox_stream_id(ik10)
+  chh_must(edit_inbound_in_db(db_a, 2000L, mk_ev("m-s", "E1"), "ws-1", "ws-1", hub_inbox_key=Some(ik10), event_at=2000L) == Ok(true), "A direct E1@seq10")
+  let vers : Array[base_codec::Json] = []
+  chh_must(handoff_step(db_a, fn(t) { for v in handoff_connect_read_edit_versions_in_tx(t, key)? { vers.push(v) }; Ok(()) }).is_ok(), "export A vers")
+  let tmap = [base_codec::json_obj([("from", sql_db::int64_to_json(tid_a)), ("to", sql_db::int64_to_json(tid_b))])]
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_merge_edit_versions_in_tx(t, key, tmap, None, vers, now_ms=2001L) }).is_ok(), "merge A vers into B")
+  let rk = fn(peer : String, id : String) { station_store::HubRelayDedupKey::{ source_peer: peer, workspace_id: "ws-1", method: "connect.event", target: "feishu-1", relay_key: id } }
+  chh_must(edit_inbound_in_db(db_b, 2002L, mk_ev("m-s", "E2"), "ws-1", "ws-1", hub_relay_key=Some(rk("st-A", "hub:r11")), event_at=2000L, hub_relay_stream=st_a, hub_relay_seq=11L) == Ok(true), "P0 #3: relay E2@seq11 advances")
+  chh_must(edit_inbound_in_db(db_b, 2003L, mk_ev("m-s", "E3"), "ws-1", "ws-1", hub_relay_key=Some(rk("st-M", "hub:r12")), event_at=2000L, hub_relay_stream=st_a, hub_relay_seq=12L) == Ok(true), "P0 #3: multi-hop E3@seq12 via st-M advances")
+  chh_must(edit_inbound_in_db(db_b, 2004L, mk_ev("m-s", "E1-stale"), "ws-1", "ws-1", hub_relay_key=Some(rk("st-A", "hub:r10")), event_at=2000L, hub_relay_stream=st_a, hub_relay_seq=10L) == Ok(false), "P0 #3: stale seq=10 rejected")
+  chh_must(edit_inbound_in_db(db_b, 2005L, mk_ev("m-s", "E-other"), "ws-1", "ws-1", hub_relay_key=Some(rk("st-Z", "hub:rz")), event_at=2000L, hub_relay_stream="hub:hub-1:ws-1:st-Z", hub_relay_seq=99L) == Ok(false), "P0 #3: cross-stream tie rejected")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_b)]) == "E3", "P0 #3: merged stays E3")
+
+  // P1: Hub edit @2100 then quote completion syncs connect_edit_ver text; shared room skips staged-only edit.
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,10,'message','m-q','person','lin@example.com','orig',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed m-q")
+  chh_must(edit_inbound_in_db(db_b, 2100L, mk_ev("m-q", "edited"), "ws-1", "ws-1", event_at=2100L) == Ok(true), "edit m-q @2100")
+  chh_must(handoff_step(db_b, fn(t) { let _ = ix(complete_existing_entry_in_tx(t, tid_b, 10L, "q-ts", "the quoted words", "", 2110L))?; Ok(()) }).is_ok(), "complete quote m-q")
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_reconcile_edit_versions_in_tx(t, key, [], 2200L) }).is_ok(), "reconcile keeps quoted text")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=10", [sql_db::int64_to_json(tid_b)]) == "> the quoted words\n\nedited", "P1: quote + edited survives reconcile")
+  // Shared room: S staged #21 "S-old-text" in connect_stage on m-qs (#20); quote completion builds on live "live-orig".
+  chh_must(db_b.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "stage coming")
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,20,'message','m-qs','person','lin@example.com','live-orig',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed m-qs")
+  let st_r16q = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([
+    base_codec::json_obj([("n", base_codec::json_int(21)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(20)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("S-old-text")), ("at", base_codec::json_int(110))]),
+  ]))])]
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_stage_page_in_tx(t, "hid-r16-q", key, tid_b, "p1", st_r16q, "st-A", "st-B", "") }).is_ok(), "stage #21")
+  chh_must(handoff_step(db_b, fn(t) { let _ = ix(complete_existing_entry_in_tx(t, tid_b, 20L, "q-ts2", "quoted", "", 2120L))?; Ok(()) }).is_ok(), "complete quote ignoring staged #21")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM entries WHERE thread=?1 AND target=20 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid_b)]) == "> quoted\n\nlive-orig", "P1: quote built on live-orig (staged #21 absent)")
+
+  for d in [db_a, db_b] { d.close() }
+  for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}

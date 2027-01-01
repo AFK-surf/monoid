@@ -422,6 +422,11 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.drop_lock_drafts(None)
       self.station_presets_forget(None)
       self.station_memory_forget_kept(None)
+      if !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() {
+        self.park_in_flight_reads_for_auth_bump(ws_filter=None)
+      } else {
+        self.drop_read_recovery_all()
+      }
     }
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
       self.etag_cache.forget_workspace(ws)
@@ -459,7 +464,11 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.station_presets_forget(Some(ws))
       // (the screens and terminals kept of its stations: off the disk, as `clearProtectedMemory` takes them)
       self.station_memory_forget_kept(Some(ws))
-      self.drop_read_recovery_workspace(ws)
+      if self.membership.is_workspace_readable(ws) {
+        self.park_in_flight_reads_for_auth_bump(ws_filter=Some(ws))
+      } else {
+        self.drop_read_recovery_workspace(ws)
+      }
     }
     _ => ()
   }

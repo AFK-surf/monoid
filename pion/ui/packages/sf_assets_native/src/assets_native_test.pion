@@ -5,6 +5,7 @@
 //   - `math.json` & `math-mac.textrec` pre-build fixture consistency
 
 import "crypto"
+import "flate"
 import "pixels"
 import "sf"
 
@@ -117,4 +118,136 @@ test "pre-build math.json and math-mac.textrec fixtures match exact SHA-256 and 
     crypto::sha256_hex(mt) == "eb3197183f1252d7382e30e4e1b20022f7111664f023421a3e844ae88faa2cc1",
     "math-mac.textrec exact SHA-256",
   )
+}
+
+test "color_icons_gz length, SHA-256, and exact shape parity across all 89 color icons" {
+  let gz = color_icons_gz()
+  check_native_assets(gz.length() == 139715, "color_icons_gz must be 139715 bytes")
+  check_native_assets((gz[0].to_int() & 0xFF) == 0x1F, "color icon gzip magic byte 0")
+  check_native_assets((gz[1].to_int() & 0xFF) == 0x8B, "color icon gzip magic byte 1")
+  check_native_assets((gz[4].to_int() & 0xFF) == 0, "color icon gzip mtime byte 0")
+  check_native_assets((gz[9].to_int() & 0xFF) == 0, "color icon gzip OS byte 0")
+  check_native_assets(
+    crypto::sha256_hex(gz) == "7f22200fdc7422182d8e91c86ebf116a797ec2269e9e42f07037f7c9a0777c01",
+    "color_icons_gz exact SHA-256",
+  )
+  let raw = match flate::gzip_decompress(gz) {
+    Ok(b) => b
+    Err(_) => panic("color_icons_gz failed to gunzip")
+  }
+  let table = match sf::decode_color_icon_table(raw) {
+    Some(t) => t
+    None => panic("color_icons_gz failed CICO decode")
+  }
+  check_native_assets(sf::color_icon_table_count(table) == 89, "decoded table must contain 89 icons")
+
+  let all_keys = [
+    "color:mail",
+    "color:chat",
+    "color:bell",
+    "color:inbox",
+    "color:phone",
+    "color:mic",
+    "color:headphones",
+    "color:megaphone",
+    "color:folder",
+    "color:package",
+    "color:file",
+    "color:book",
+    "color:bookmark",
+    "color:clipboard",
+    "color:archive",
+    "color:printer",
+    "color:calendar",
+    "color:clock",
+    "color:alarm-clock",
+    "color:hourglass",
+    "color:image",
+    "color:camera",
+    "color:music",
+    "color:music-album",
+    "color:palette",
+    "color:brush",
+    "color:lock",
+    "color:shield-check",
+    "color:credit-card",
+    "color:key",
+    "color:wallet",
+    "color:shopping-bag",
+    "color:gift",
+    "color:tag",
+    "color:receipt",
+    "color:coin",
+    "color:terminal",
+    "color:cpu",
+    "color:database",
+    "color:server",
+    "color:hard-drive",
+    "color:battery",
+    "color:laptop",
+    "color:monitor",
+    "color:smartphone",
+    "color:mini-pc",
+    "color:mini-pc-studio",
+    "color:monitor-windows",
+    "color:laptop-pro",
+    "color:smartphone-island",
+    "color:smartphone-android",
+    "color:calculator",
+    "color:foldable-phone",
+    "color:foldable-phone-back",
+    "color:foldable-phone-half",
+    "color:foldable-phone-open",
+    "color:foldable-phone-open-back",
+    "color:foldable-phone-laptop",
+    "color:foldable-phone-tent",
+    "color:search",
+    "color:settings",
+    "color:wrench",
+    "color:hammer",
+    "color:flask",
+    "color:magnet",
+    "color:map-pin",
+    "color:home",
+    "color:building",
+    "color:globe",
+    "color:compass",
+    "color:car",
+    "color:rocket",
+    "color:sun",
+    "color:moon",
+    "color:cloud",
+    "color:cloud-sun",
+    "color:flame",
+    "color:leaf",
+    "color:heart",
+    "color:star",
+    "color:trophy",
+    "color:medal",
+    "color:crown",
+    "color:light-bulb",
+    "color:puzzle",
+    "color:trash",
+    "color:user",
+    "color:comma-logo",
+    "color:comma-logo-tile",
+  ]
+  check_native_assets(all_keys.length() == 89, "all_keys must contain 89 icons")
+  sf::reset_assets()
+  install_native_assets()
+  let mut variants = 0
+  for k in all_keys {
+    for size in [16.0, 32.0] {
+      for dark in [false, true] {
+        let want = color_icon_shapes(k, size, dark)
+        check_native_assets(want.length() > 0, "native shapes non-empty for " + k)
+        let got_native = sf::color_icon_shapes(k, size, dark=dark)
+        check_native_assets(got_native == want, "sf native hook parity for " + k)
+        let got_gz = sf::color_shapes_from_table(table, k, size, dark=dark)
+        check_native_assets(got_gz == want, "gzipped table parity for " + k)
+        variants = variants + 1
+      }
+    }
+  }
+  check_native_assets(variants == 356, "expected 89 * 4 = 356 parity variants")
 }

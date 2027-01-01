@@ -134,6 +134,16 @@ fn letter_kept(call : StationTool, to : String, key : String, answer : base_code
   match call.box { Some(b) => if b.send(Request::LetterWent(base_codec::json_stringify(sent))) { wake() }; None => () }
 }
 
+/// Live `describe` check for a `stationLabels`-bound preset before sending remote `chat_create`.
+/// Requires BOTH `sessionStationLabels: true` capability and matching live `scheduling.labels`.
+fn peer_label_preset_check(p : base_codec::Json, station : String, desc : base_codec::Json) -> Option[String] {
+  if preset_labels_bound(p).length() == 0 { return None }
+  if !(prop(desc, HANDOFF_SESSION_LABELS_FLAG) is Bool(true)) {
+    return Some("station " + station + " does not support dynamic stationLabels presets yet")
+  }
+  preset_station_refusal(p, station, target_labels=prop(prop(desc, "scheduling"), "labels"))
+}
+
 fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
   let (opening,body) = peer_opening(
     call,
@@ -144,6 +154,16 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
     fn(preset : String) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) },
     clock_now_ms(w),
   )?
+  let copy = prop(body, "presetCopy")
+  if !(copy is Null) && preset_labels_bound(copy).length() > 0 {
+    let desc = match plane.ask_cancel_reply(call.stop, Some(ws), opening.station, build_connect_describe_request(ws), None).result {
+      Ok(ans) => ans.json()
+      Err(e) => return Err("could not verify stationLabels on station " + opening.station + ": " + e)
+    }
+    if peer_label_preset_check(copy, opening.station, desc) is Some(why) {
+      return Err(why)
+    }
+  }
   Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:Some(ws),station:opening.station,request:base_codec::json_stringify(body),answer:AnswerOpened(opening)}))
 }
 
@@ -224,6 +244,7 @@ fn peer_opening(
     match preset_row {
       Some(p) => {
         if preset_station_refusal(p,station) is Some(why) { return Err(why) }
+        // Dynamic `stationLabels` are verified against live `describe` in `create_peer_chat` (never stale cache).
         preset_copy_for(p,field(cloud,"station"),station,fn(id : String) -> String { local_device_station_name(cloud,id) })
       }
       None => return Err("unknown preset: "+preset)
@@ -248,6 +269,13 @@ fn peer_opening(
     match created_context(args,model,Some(target),data=call.data) { Err(e) => return Err(e.message); Ok(_) => () }
   }
   let from = peer_sender_book(row,call.session,cloud,ws)
+  let explicit_single = match base_codec::json_get(args, "explicitStation") {
+    Some(Bool(b)) => b
+    _ => {
+      let s = field(args, "station").trim()
+      s != "" && station_common::ascii_lower(s) != "auto"
+    }
+  }
   let settings : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),
     ("key",base_codec::json_str(key)),("led",base_codec::json_bool(mode=="me")),
@@ -256,6 +284,7 @@ fn peer_opening(
     ("profile",prop(args,"profile")),
     ("createdBy",base_codec::json_str(opener_by)),("from",from),
   ]
+  if explicit_single { settings.push(("autoStation", base_codec::json_bool(false))) }
   for k in ["title","model","effort","speed","fast","context"] {
     match base_codec::json_get(args,k) { Some(v) => settings.push((k,v)); None => () }
   }
@@ -287,9 +316,8 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   // (said once, with its record, for people in the opener's chat: a retry finds the record and says nothing again)
   if stored is Ok(n) && n > 0 {
     let words = host_upkeep::words_at(call.data)
-    match local.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64)],sql_db::SqlError] { say_opened_in_tx(t,words,call.session,args,link,now_ms) }) {
-      Ok(Some((tid,n))) => {
-        thread_told(call.box,tid,[])
+    match local.tx(fn(t : sql_db::Db) -> Result[Option[(Int64,Int64,Bool)],sql_db::SqlError] { say_opened_in_tx(t,words,call.session,args,link,now_ms) }) {
+      Ok(Some((tid,n,_))) => {
         match call.box { Some(b) => if b.try_send(Request::StationSaid(tid,n,call.session)) { wake() }; None => () }
       }
       _ => ()

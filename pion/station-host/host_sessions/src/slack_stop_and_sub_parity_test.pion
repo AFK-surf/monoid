@@ -72,6 +72,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -83,7 +84,8 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
   // handle_remote_slack_stop_reply enforces local_at_ms on the receiving station!
   let entry = host_connects::LiveConnectConfig::{
     id: "sl", name: "sl", bot_name: "Bot", kind: "slack", workspace: "ws-1", enabled: true,
-    hub_transfer_pending: false, mode: "socket", require_mention: true, bind_json: base_codec::json_obj([]),
+    hub_transfer_pending: false, mode: "socket", require_mention: true,
+    ambient_triage: false, bind_json: base_codec::json_obj([]),
     bind_runtime: "claude", bind_profile: "p1", slack_app_token: "", slack_bot_token: "",
     feishu_app_id: "", feishu_app_secret: "", feishu_domain: "", feishu_threads: false,
     feishu_direct_threads: false, feishu_shared: false, feishu_bot_open_id: "", comma_server: "", comma_token: "",
@@ -91,7 +93,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     group_relays: [], group_ips: [], group_key: "", group_code: "", group_bound: "",
     group_bot_name: "", group_member_id: "", group_name: "", weixin_bot_token: "",
     weixin_bot_id: "", weixin_user_id: "", weixin_base_url: "", weixin_cdn_base_url: "",
-    weixin_route_tag: "", telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [], plugin_id: "", plugin_config_json: "{}", plugin_bot_name: "", plugin_bot_id: "", plugin_secret_ref: "", weixin_bot_name: "", weixin_binding_id: "", owner_email: "",
+    weixin_route_tag: "", telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [], plugin_id: "", plugin_config_json: "{}", plugin_bot_name: "", plugin_bot_id: "", plugin_secret_ref: "", plugin_secrets: Map::new(), weixin_bot_name: "", weixin_binding_id: "", owner_email: "",
     starts_on: None, starts_on_stations: None, starts_on_auto: false,
   }
   let fwd_early = build_forward_connect_event("st-sender", "ws-1", entry, "UBOT", early_ev)

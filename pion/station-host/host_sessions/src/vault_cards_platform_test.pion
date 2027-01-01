@@ -4,11 +4,13 @@ import "host_upkeep"
 import "sql_db"
 import "station_ops"
 import "station_store"
+import "station_sys"
 
 // A vault request's card asked in a platform thread (secrets.ts `#postCard`): the words and where to answer them said
 // there, the card in the session's still.fail chat for its decider.
 
-fn vcp_db() -> sql_db::Db {
+fn vcp_db(w : World) -> sql_db::Db {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
   debug_assert(db.exec(
@@ -30,8 +32,8 @@ fn vcp_words() -> host_upkeep::Words {
   host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
 }
 
-test "a vault card asked in a Slack thread says its words and where to answer there, and goes to the still.fail chat" {
-  let db = vcp_db()
+test "a vault card asked in a Slack thread says its words and where to answer there, and goes to the still.fail chat" (w : World) {
+  let db = vcp_db(w)
   let box = vcp_box()
   let card = "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"vault\":{\"request\":\"r1\",\"name\":\"GH\"}}"
   let home = match vault_card_elsewhere(db, vcp_words(), "s-slack", "w1", "r1", "Use GH?", card, 1L, Some(box)) {
@@ -73,8 +75,8 @@ test "a vault card asked in a Slack thread says its words and where to answer th
   debug_assert(match vault_card_elsewhere(db, vcp_words(), "s-slack", "w1", "r1", "x", card, 1L, None) { Ok(None) => true; _ => false }, "hidden: no card")
 }
 
-test "a card that asks to sign in or type the secret says so in the platform thread" {
-  let db = vcp_db()
+test "a card that asks to sign in or type the secret says so in the platform thread" (w : World) {
+  let db = vcp_db(w)
   let oauth = "{\"type\":\"options\",\"vault\":{\"request\":\"r1\",\"save\":{\"kind\":\"token\",\"oauth\":\"github\"}}}"
   let _ = vault_card_elsewhere(db, vcp_words(), "s-slack", "w1", "r1", "Sign in", oauth, 1L, None)
   match db.first("SELECT text FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []) {

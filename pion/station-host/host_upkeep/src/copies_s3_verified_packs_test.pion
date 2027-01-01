@@ -14,7 +14,7 @@ fn s3_verified_packs_path(real : String, ws : String, target_id : String, origin
 }
 
 fn vpt_write_config(rig : W8hRig) -> Unit {
-  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json_for(rig.target)]))]))])
   debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
 }
 

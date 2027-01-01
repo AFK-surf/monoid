@@ -1,7 +1,10 @@
 import "base_codec"
 import "crypto"
 import "group_proto"
+import "host_runtime"
+import "station_common"
 import "station_connects"
+import "station_sys"
 
 // Parity tests for `findNoticeInHistory` across Slack, Feishu (chat & thread), Group (Ed25519 + aseq > 20000),
 // own-bot/own-app strict identity matchers, and Slack Socket Mode `classify_slack_talk_event`
@@ -18,6 +21,7 @@ fn nh_test_cfg(id : String) -> LiveConnectConfig {
     hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: true,
+    ambient_triage: false,
     bind_json: base_codec::json_null(),
     bind_runtime: "claude",
     bind_profile: "cc",
@@ -62,6 +66,7 @@ fn nh_test_cfg(id : String) -> LiveConnectConfig {
     plugin_bot_name: "",
     plugin_bot_id: "",
     plugin_secret_ref: "",
+    plugin_secrets: Map::new(),
     owner_email: "",
     starts_on: None,
     starts_on_stations: None,
@@ -191,6 +196,35 @@ test "parity(projects-jsonl-and-sync): classify_slack_talk_event isolates ownNot
     Some(e) => debug_assert(e.kind == "slack" && e.author == "U_LIN", "person message")
     None => panic("expected slack person event")
   }
+  debug_assert(!slack_is_ext_shared("sl-1", "C1", message_ts="1700.5"), "internal channel message is not ext_shared")
+
+  // Slack Connect externally shared channel (`is_ext_shared_channel: true`) and cross-team author (`user_team != team_id`).
+  let ext_payload = base_codec::json_obj([
+    ("team_id", base_codec::json_str("T1")),
+    ("is_ext_shared_channel", base_codec::json_bool(true)),
+  ])
+  let ev_ext_ch = base_codec::json_obj([
+    ("type", base_codec::json_str("message")),
+    ("user", base_codec::json_str("U_LIN")),
+    ("channel", base_codec::json_str("C_EXT_SL")),
+    ("ts", base_codec::json_str("1700.6")),
+    ("text", base_codec::json_str("hello ext")),
+  ])
+  debug_assert(classify_slack_talk_event(cfg, "T1", "U_BOT_1", "B_BOT_1", ext_payload, ev_ext_ch).is_some(), "ext channel event parsed")
+  debug_assert(slack_is_ext_shared("sl-1", "C_EXT_SL", message_ts="1700.6"), "is_ext_shared_channel marks channel ext_shared")
+  slack_note_ext_shared_channel("sl-1", "C_EXT_SL", shared=false)
+
+  let ev_cross_team = base_codec::json_obj([
+    ("type", base_codec::json_str("message")),
+    ("user", base_codec::json_str("U_PARTNER")),
+    ("user_team", base_codec::json_str("T_EXTERNAL")),
+    ("channel", base_codec::json_str("C_CROSS_TEAM")),
+    ("ts", base_codec::json_str("1700.7")),
+    ("text", base_codec::json_str("partner question")),
+  ])
+  debug_assert(classify_slack_talk_event(cfg, "T1", "U_BOT_1", "B_BOT_1", payload, ev_cross_team).is_some(), "cross-team event parsed")
+  debug_assert(slack_is_ext_shared("sl-1", "C_CROSS_TEAM", message_ts="1700.7"), "user_team != team_id marks message ext_shared")
+  debug_assert(!slack_is_ext_shared("sl-1", "C_CROSS_TEAM", message_ts="1700.8"), "other ts in non-ext channel remains false")
 }
 
 test "parity(projects-jsonl-and-sync): scan_group_events_page rejects unsigned & wrong-bot Ed25519 events and resumes across aseq > 20000" {
@@ -351,4 +385,153 @@ test "parity(projects-jsonl-and-sync): feishu_find_notice_in_history_with scans 
   debug_assert(j_str(thread_res, "ts") == "om_thread_ok" && j_bool(thread_res, "done", false), "feishu thread container matched om_thread_ok")
   let last_u = seen_urls[seen_urls.length() - 1]
   debug_assert(last_u.contains("container_id_type=thread") && !last_u.contains("start_time="), "thread request omits start_time")
+}
+
+fn nh_read_http_req(w : World, fd : Int) -> (String, String) {
+  let mut raw = ""
+  let mut header_end = -1
+  let mut content_len = 0
+  while true {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk.length() == 0 { break }
+    raw = raw + chunk.to_string()
+    if header_end < 0 {
+      let sep = raw.index_of("\r\n\r\n")
+      if sep >= 0 {
+        header_end = sep + 4
+        let hdrs = raw.slice(0, sep)
+        for line in hdrs.split("\r\n") {
+          let lower = station_common::ascii_lower(line)
+          if lower.starts_with("content-length:") {
+            content_len = line.slice(15, line.length()).trim().to_int().unwrap_or(0)
+          }
+        }
+      }
+    }
+    if header_end >= 0 && raw.to_bytes().length() - raw.slice(0, header_end).to_bytes().length() >= content_len {
+      break
+    }
+  }
+  let first_nl = raw.index_of("\r\n")
+  let req_line = if first_nl > 0 { raw.slice(0, first_nl) } else { raw }
+  let body = if header_end >= 0 { raw.slice(header_end, raw.length()) } else { "" }
+  (req_line, body)
+}
+
+fn nh_write_http_json(w : World, fd : Int, status : Int, body : String) -> Unit {
+  let reason = if status == 200 { "OK" } else { "Internal Server Error" }
+  let resp = "HTTP/1.1 " + status.to_string() + " " + reason +
+  "\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() +
+  "\r\nConnection: close\r\n\r\n" + body
+  let _ = tcp_write(w, fd, resp)
+}
+
+test "ambient triage P1-3: slack ext_shared cache evicts FIFO instead of clearing all and slack_ensure_channel_ext_shared bypasses namebook hit and fails safe" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+
+  // 1) Bounded FIFO ring eviction past SLACK_EXT_SHARED_MAX (2048) AND repeated updates to an existing key
+  //    keep `order.length() <= limit` (P2-9: zero unbounded growth on hot channels).
+  let ring = SlackExtSharedCache::new()
+  for i in 0..<500 {
+    ring.put("hot-key", i % 2 == 0, 4)
+  }
+  debug_assert(ring.order.length() == 1 && ring.entries.length() == 1, "repeated updates to existing key keep order.length() == 1")
+  ring.put("k2", true, 4)
+  ring.put("k3", false, 4)
+  ring.put("k4", true, 4)
+  ring.put("k5", false, 4)
+  debug_assert(ring.order.length() == 4 && ring.entries.length() == 4, "ring buffer strictly bounded by limit")
+  debug_assert(ring.get("hot-key").is_none() && ring.get("k5") == Some(false), "FIFO evicted oldest entry")
+
+  slack_note_ext_shared_channel("sl-fifo", "C_OLDEST", shared=true)
+  for i in 0..<2046 {
+    slack_note_ext_shared_channel("sl-fifo", "C_FILL_" + i.to_string(), shared=false)
+  }
+  slack_note_ext_shared_channel("sl-fifo", "C_RECENT_EXT", shared=true)
+  // One more entry pushes total past 2048 -> evicts C_OLDEST (and only oldest), retaining C_RECENT_EXT!
+  slack_note_ext_shared_channel("sl-fifo", "C_EXTRA_1", shared=false)
+  slack_note_ext_shared_channel("sl-fifo", "C_EXTRA_2", shared=false)
+  debug_assert(slack_channel_ext_shared_state("sl-fifo", "C_OLDEST").is_none(), "oldest channel evicted FIFO")
+  debug_assert(slack_channel_ext_shared_state("sl-fifo", "C_RECENT_EXT") == Some(true), "recent known external channel retained instead of clear()")
+  debug_assert(slack_is_ext_shared("sl-fifo", "C_RECENT_EXT"), "slack_is_ext_shared still true for retained channel")
+
+  // 2) slack_ensure_channel_ext_shared against local mock /conversations.info:
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock slack api")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let calls = AtomicInt::new(0)
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      while stop_srv.load() == 0 {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if stop_srv.load() != 0 {
+          let _ = tcp_close(w, cfd)
+          break
+        }
+        let (_, body) = nh_read_http_req(w, cfd)
+        let _ = calls.fetch_add(1)
+        if body.contains("C_EXT_LOOKUP") {
+          nh_write_http_json(w, cfd, 200, "{\"ok\":true,\"channel\":{\"id\":\"C_EXT_LOOKUP\",\"name\":\"partner-room\",\"is_ext_shared\":true}}")
+        } else if body.contains("C_INT_LOOKUP") {
+          nh_write_http_json(w, cfd, 200, "{\"ok\":true,\"channel\":{\"id\":\"C_INT_LOOKUP\",\"name\":\"eng-room\",\"is_ext_shared\":false,\"is_shared\":false,\"is_org_shared\":false}}")
+        } else if body.contains("C_EMPTY_LOOKUP") {
+          nh_write_http_json(w, cfd, 200, "{\"ok\":true,\"channel\":{}}")
+        } else if body.contains("C_PARTIAL_LOOKUP") {
+          nh_write_http_json(w, cfd, 200, "{\"ok\":true,\"channel\":{\"id\":\"C_PARTIAL_LOOKUP\",\"name\":\"partial-room\",\"is_ext_shared\":false}}")
+        } else {
+          nh_write_http_json(w, cfd, 500, "{\"ok\":false,\"error\":\"internal_error\"}")
+        }
+        let _ = tcp_close(w, cfd)
+      }
+    })
+
+    let base = "http://127.0.0.1:" + port.to_string()
+    let stop_tok = host_runtime::CancelToken::new()
+    let people = PeopleNames::new()
+    // Pre-populate people channel name cache (simulating post-restart slack-names.json hit!).
+    people.learn_channel("sl-lk", "C_EXT_LOOKUP", Some("partner-room"))
+
+    // Must NOT skip conversations.info just because people.known_channel already hit!
+    debug_assert(slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_EXT_LOOKUP"), "C_EXT_LOOKUP detected as external shared")
+    debug_assert(calls.load() == 1, "queried conversations.info despite people namebook cache hit")
+    debug_assert(slack_channel_ext_shared_state("sl-lk", "C_EXT_LOOKUP") == Some(true), "cached Some(true)")
+    // Second call hits cache with 0 HTTP calls.
+    debug_assert(slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_EXT_LOOKUP"), "cached C_EXT_LOOKUP returns true")
+    debug_assert(calls.load() == 1, "2nd call served from cache")
+
+    // Internal channel (is_ext_shared == false && is_shared == false) caches Some(false) and avoids repeat HTTP calls.
+    debug_assert(!slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_INT_LOOKUP"), "C_INT_LOOKUP detected as internal")
+    debug_assert(calls.load() == 2, "queried conversations.info for C_INT_LOOKUP")
+    debug_assert(slack_channel_ext_shared_state("sl-lk", "C_INT_LOOKUP") == Some(false), "cached Some(false)")
+    debug_assert(!slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_INT_LOOKUP"), "cached C_INT_LOOKUP returns false")
+    debug_assert(calls.load() == 2, "2nd internal call served from cache")
+
+    // Empty channel object {} or partial flags (missing is_shared) MUST fail closed (true) and NEVER cache Some(false)!
+    debug_assert(slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_EMPTY_LOOKUP"), "empty channel {} fails closed as ext_shared=true")
+    debug_assert(slack_channel_ext_shared_state("sl-lk", "C_EMPTY_LOOKUP").is_none(), "empty channel {} never cached as Some(false)")
+    debug_assert(slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_PARTIAL_LOOKUP"), "missing is_shared fails closed as ext_shared=true")
+    debug_assert(slack_channel_ext_shared_state("sl-lk", "C_PARTIAL_LOOKUP").is_none(), "partial channel never cached as Some(false)")
+
+    // Lookup failure (HTTP 500) fails safe (returns true) and does NOT cache false.
+    debug_assert(slack_ensure_channel_ext_shared(w, stop_tok, people, base, "xoxb-test", "sl-lk", "C_ERR_LOOKUP"), "HTTP 500 fails safe as ext_shared=true")
+    debug_assert(slack_channel_ext_shared_state("sl-lk", "C_ERR_LOOKUP").is_none(), "failed lookup not cached")
+
+    // WorkerConfig snapshot/local round-trip preserves ambient_triage.
+    let amb_cfg = connects_of_config(
+      match base_codec::json_parse("{\"connects\":[{\"id\":\"sl-snap\",\"kind\":\"slack\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true}]}") {
+        Ok(j) => j
+        Err(e) => panic(e)
+      },
+    )[0]
+    debug_assert(amb_cfg.ambient_triage && amb_cfg.snapshot().local().ambient_triage, "WorkerConfig preserves ambient_triage across snapshot/local")
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
 }

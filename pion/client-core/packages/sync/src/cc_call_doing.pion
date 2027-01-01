@@ -105,7 +105,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "screen.relaunch" | "screen.reload" | "screen.setSetting" | "screen.sleep" | "screen.statusBar" |
     "screen.uninstall" | "screen.watchOnly" | "screenService.set" | "session.cancelRetry" | "session.clear" |
     "session.compact" | "session.delete" | "session.evict" | "session.handoff" | "session.handoffBatch" | "session.new" | "session.reassign" |
-    "session.retry" | "session.settings" | "session.stop" | "session.unlockAuto" | "signin.deny" | "signin.self" |
+    "session.retry" | "session.settings" | "session.stations" | "session.stop" | "session.unlockAuto" | "signin.deny" | "signin.self" |
     "slack.addConfigToken" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
     "slack.tokens.verify" | "slack.verify" | "software.cancel" | "software.check" | "software.uninstall" | "software.update" |
     "software.updateAll" | "software.wait" | "station.decideEnroll" | "station.dismissInterrupted" | "station.join" | "station.pair" | "station.pairConfirm" | "station.restart" |
@@ -126,7 +126,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" |
     "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" | "tag.delete" | "tag.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
-    "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
+    "chat.send" | "connect.flow.go" | "connect.hubAdmin" | "connect.hubSharedSlackOAuthStart" |
     "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
     "auth.identityToken" | "linkRoom.ask" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |

@@ -229,7 +229,7 @@ test "right-edge sub-chats panel shows full normal tooltip bubbles for same-stat
   let o_cross0 = subchat_titled("s2", cross_long)
   let o_cross = sfbase::OpenedChat::{ ..o_cross0, chat: sfbase::ChatRef::{ ..o_cross0.chat, station: "ws1/st2", station_name: "Maple" }, station_icon: "glyph:laptop:teal" }
   let opened = signals::signal([o_same, o_cross])
-  let here = sfbase::ChatRef::{ station: "ws1/st1", session: "parent", title: "父对话", station_name: "Willow" }
+  let here = sfbase::ChatRef::{ station: "ws1/st1", session: "parent", title: "父对话", station_name: "Willow", chat_id: "" }
   let t = ui::Tester::new(fn(_c) { }, w=1200.0, h=630.0, platform=0, loc="src/sfpages/subchats_title_tip_wbtest_test.pion@stillfail")
   t.check_looks(false)
   ui::set_view_app(fn(root) {

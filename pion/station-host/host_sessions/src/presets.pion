@@ -97,7 +97,7 @@ fn preset_record(at : PresetsAt, p : base_codec::Json) -> base_codec::Json {
     dirs.push(base_codec::json_obj([("path",prop(d,"path")),("repo",prop(d,"repo")),("station",match prop(d,"station") { Str(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_str(at.address) })]))
   }
   let out : Array[(String,base_codec::Json)] = [("id",prop(p,"id")),("name",prop(p,"name")),("dirs",base_codec::json_arr(dirs)),("instructions",prop(p,"instructions"))]
-  for k in ["autoStation","station","stations","model"] { match base_codec::json_get(p,k) { Some(v) => out.push((k,v)); None => () } }
+  for k in ["stationLabels","station","stations","model"] { match base_codec::json_get(p,k) { Some(v) => out.push((k,v)); None => () } }
   for k in ["createdBy","createdAt","updatedAt","owner","rev","home"] { out.push((k,prop(p,k))) }
   base_codec::json_obj(out)
 }
@@ -185,7 +185,7 @@ fn presets_carry(at : PresetsAt, sub : String, email : String, given : Array[bas
     }
     if !asked.contains(id) { asked.push(id) }
     match held {
-      Some(h) if canonical_json(newer_record(h,r)) == canonical_json(h) || canonical_json(h) == canonical_json(r) => continue
+      Some(h) if canonical_json(h) == canonical_json(r) || canonical_json(newer_record(h,r)) != canonical_json(r) => continue
       _ => ()
     }
     let now_live = !is_gone_record(r) && (match held { None => true; Some(h) => is_gone_record(h) })
@@ -266,6 +266,21 @@ fn preset_input(v : base_codec::Json, home_dir : String) -> Result[Array[(String
   }
   if dirs.length() > PRESET_DIRS_MAX { return Err("a preset has " + PRESET_DIRS_MAX.to_string() + " directories at most") }
   let out : Array[(String,base_codec::Json)] = [("name",base_codec::json_str(name)),("dirs",base_codec::json_arr(dirs)),("instructions",base_codec::json_str(instructions))]
+  match base_codec::json_get(v, "stations") {
+    Some(Arr(xs)) => {
+      let seen_ids : Array[String] = []
+      for x in xs {
+        match x {
+          Str(s) if s.trim() != "" && !seen_ids.contains(s.trim()) => seen_ids.push(s.trim())
+          _ => ()
+        }
+      }
+      if seen_ids.length() > PRESET_LABELS_MOST {
+        return Err("stations: at most " + PRESET_LABELS_MOST.to_string() + " stations")
+      }
+    }
+    _ => ()
+  }
   for f in preset_stations_of(v) { out.push(f) }
   let model = match preset_model_of(prop(v,"model")) { Some(m) => Some(m); None => preset_model_of(prop(prop(v,"models"),"lead")) }
   match model { Some(m) => out.push(("model",m)); None => () }

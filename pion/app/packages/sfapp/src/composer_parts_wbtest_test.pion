@@ -38,7 +38,7 @@ test "a picture waiting in the composer, tapped, opens in the viewer from the by
     sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", "照片.png", png_head())
     t.draw()
     t.run_for(ui::move_most_ms)
-    let id = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").files.get()[0]), "id")
+    let id = sfbase::writing(src, "ws1/st1:s-c1").files.get()[0].id
     let seen = "ws1/st1//draft:" + id
     let (tx, ty, tw, th, _) = match waiting_tile_at(t, seen) {
       Some(tile) => tile
@@ -85,7 +85,7 @@ test "a picture waiting in the composer, tapped, opens in the viewer from the by
 fn waiting_picture_return(new_chat : Bool) -> Unit {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_parts_wbtest.mbt:75:11-75:101@stillfail")
   t.set_rows_on_pixels(true)
   t.drawn_again(true)
@@ -100,7 +100,7 @@ fn waiting_picture_return(new_chat : Bool) -> Unit {
   sfbase::writing_add(src, w, "ws1/st1", "照片.png", png_head())
   t.draw()
   t.run_for(ui::move_most_ms)
-  let id = settings::text(Some(w.files.get()[0]), "id")
+  let id = w.files.get()[0].id
   let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id))
   // (its tile where the node composer draws it: the picture drawn whole, as the frame has it)
   let drawn_whole = fn(a : Array[Double]) { a[5] == 4.0 && t.image_src(a[20].to_int()) == picture && a[11] > 0.99 }
@@ -215,7 +215,7 @@ test "what waits to go has its ✕ hung on its corner, its centre on the curve, 
       t.draw()
       t.run_for(ui::move_most_ms)
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
-        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+        waiting_tile_at(t, "ws1/st1//draft:" + f.id)
       })
       if !(tiles.length() == 2) { panic("assert_eq failed at composer_parts_wbtest.mbt:206") }
       let (fx, fy, fw, _, corner) = tiles[0]
@@ -253,7 +253,7 @@ test "what waits to go has its ✕ hung on its corner, its centre on the curve, 
       t.draw()
       let left = sfbase::writing(src, "ws1/st1:s-c1").files.get()
       if !(left.length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:241") }
-      if !(settings::text(Some(left[0]), "name") == "第二张.png") { panic("assert_eq failed at composer_parts_wbtest.mbt:242") }
+      if !(left[0].name == "第二张.png") { panic("assert_eq failed at composer_parts_wbtest.mbt:242") }
     }
   })
 }
@@ -283,7 +283,7 @@ test "a waiting file's card stands off the composer's frosted ground by its own 
       if !(collections::arr_iter(drawn).any(fn(r) { r.4 == ground })) { panic("assertion failed at composer_parts_wbtest.mbt:269: its ground (platform \{platform}): \{repr_array(collections::arr_map(collections::arr_map(drawn, fn(r) { r.4 }), fn(e) { (e).to_string() }))}, not \{ground}") }
       if collections::arr_iter(t.drawn_shadows()).any(fn(s) { near(s.0, x) && near(s.2, cw) }) { panic("assertion failed at composer_parts_wbtest.mbt:270: a shadow under it (platform \{platform})") }
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
-        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+        waiting_tile_at(t, "ws1/st1//draft:" + f.id)
       })
       if !(tiles.length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:274") }
       if !(near(ch, tiles[0].3)) { panic("assertion failed at composer_parts_wbtest.mbt:275: the card \{dmath::format_double_shortest(ch)} high, the picture \{dmath::format_double_shortest(tiles[0].3)} (platform \{platform})") }
@@ -984,7 +984,7 @@ test "a picture restored in the composer remains visible in the sending message"
         _ => (base.call)(name, params, done)
       }
     } }
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_parts_wbtest.mbt:974:13-974:103@stillfail")
     t.run_for(ui::move_most_ms + ui::image_fade_ms)
     if !(t.locate("img:mem:test/restored").length() > 0) { panic("assertion failed at composer_parts_wbtest.mbt:976: expected true") }
@@ -1016,7 +1016,7 @@ test "a freshly picked picture remains visible throughout sending" {
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_parts_wbtest.mbt:1006:13-1006:103@stillfail")
     t.run_for(ui::move_most_ms)
     sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", "截图.png", png_head())
@@ -1119,7 +1119,7 @@ test "a video waiting in the composer made as nodes stands on a video's black in
     // (no picture of it yet: its tile its ground alone)
     sfbase::writing_add(src, w, "ws1/st1", "视频.mov", "video".to_bytes())
     t.run_for(ui::move_most_ms)
-    let id = settings::text(Some(w.files.get()[0]), "id")
+    let id = w.files.get()[0].id
     let (x, y, tw, th) = match t.stays_of("ws1/st1//draft:" + id) {
       Some((r, _)) => r
       Option::None => { panic("abort: fail at composer_parts_wbtest.mbt:1118: dark \{dark}: no tile for the video") }
@@ -1145,7 +1145,7 @@ test "a picture restored in the composer made as nodes shows as the device reads
     m.set("ready", codec::Json::True)
     sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: now.error, version: now.version + 1 }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_parts_wbtest.mbt:1147:11-1147:101@stillfail")
   t.run_for(ui::move_most_ms)
   if !(answer.v is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1149: the device's kept picture was not asked") }
@@ -1182,7 +1182,7 @@ test "a message's picture quoted in the composer made as nodes shows as its stat
       answer.v = Some(done)
     })
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_parts_wbtest.mbt:1188:11-1188:101@stillfail")
   t.run_for(ui::move_most_ms)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -1400,8 +1400,8 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
       t.tap(rx, ry)
       t.run_for(ui::move_most_ms)
       if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "files") == "without" && settings::text(Some(c.params), "to") == "st-cedar" && settings::text(Some(c.params), "module") == "chats" })) { panic("assertion failed at composer_parts_wbtest.mbt:1408: retry sends move.start with target station") }
-      // (the row's own, over the composer: a decision of the chat's may be put aside too)
-      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "忽略" && s.rect.1 >= ry - 20.0 }) {
+      // (知道了: the row's own word, which puts it away; nothing of 待处理 is let go of by it)
+      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "知道了" && s.rect.1 >= ry - 20.0 }) {
         Some(dismiss_btn) => {
 
           t.tap(dismiss_btn.rect.0 + dismiss_btn.rect.2 / 2.0, dismiss_btn.rect.1 + dismiss_btn.rect.3 / 2.0)
@@ -1506,7 +1506,7 @@ test "what waits in the composer is concentric with its corner where it stands, 
       // (the corner it stands in: Comma's composer corner (26 phone, 24 desk), the app's the corner of its place; 8 in from it)
       let want = if comma { paint::concentric(sf::composer_box_corner(sf::card_corner), sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
-        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+        waiting_tile_at(t, "ws1/st1//draft:" + f.id)
       })
       if !(tiles.length() == 1) { panic("assert_eq failed: one picture waiting (comma \{comma}, platform \{platform})") }
       let (fx, fy, fw, _, corner) = tiles[0]
@@ -1774,7 +1774,7 @@ test "Comma look: collapsed and expanded composer corners are concentric with se
         Some(s) => s
         Option::None => {
           let s = sffixture::fixture("chat")
-          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
           src_ref.v = Some(s)
           s
         }

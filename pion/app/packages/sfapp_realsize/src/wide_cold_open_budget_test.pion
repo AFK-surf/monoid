@@ -64,7 +64,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
         station: first.station,
         session: first.session,
         title: first.title,
-        station_name: first.station_name,
+        station_name: first.station_name, chat_id: "",
       }
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([sfbase::Page::Chat(r)]) })
       t.run_for(sfapptest::kept_switch_over_ms)

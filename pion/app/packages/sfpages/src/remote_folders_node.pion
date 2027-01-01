@@ -900,12 +900,8 @@ pub fn remote_drag_ghost_node(v : view::View, top? : () -> Double, foot? : () ->
 fn ritem_icon(i : core_bus::TypedRemoteItem) -> String {
   if i.kind == "terminal" {
     "terminal"
-  } else if i.screen.starts_with("browser:") {
-    "web"
-  } else if i.screen.starts_with("sim:") || i.screen.starts_with("phone:") || i.screen.starts_with("adb:") {
-    "phone"
   } else {
-    "monitor"
+    sfbase::remote_color_icon(i.screen, title=i.title)
   }
 }
 
@@ -1694,7 +1690,7 @@ fn rplan_item_node(line : view::View, src : sfbase::Source, ws : () -> String, a
   }
   line.box(fn(slot) {
     sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
-    let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(tab().unwrap_or(first).page) }, fn() {
+    let row = arc_line_row_node(slot, at, sfbase::remote_page_color_icon(first.page), fn() { sfbase::remote_page_title(tab().unwrap_or(first).page) }, fn() {
       let tn = team_name()
       if tn != "" { "" } else { collections::opt_map_or(tab(), "", fn(t) { arc_tab_under(src, t.page) }) }
     }, fn() { false }, fn() { false }, fn() { }, end_room=fn() { rrow_keys_end_room(slot, at) + (if team_name() != "" { rplan_team_room } else { 0.0 }) }, compact=true, indent=fn() { folder_row_in })

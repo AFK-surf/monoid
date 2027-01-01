@@ -560,7 +560,8 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
       channel, thread_ts, message_ts: ts, author: "", text: field(ev_json, "text"),
       attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
       explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-      from_bot: false, open_thread_id: "", message_position: "",
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
       card_choices: [],
     })
   }
@@ -592,7 +593,8 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
       channel, thread_ts, message_ts: ts, author, text: field(ev_json, "text"),
       attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
       explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-      from_bot: false, open_thread_id: "", message_position: "",
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
       card_choices: picked.to_imm(),
     })
   }
@@ -663,19 +665,34 @@ fn hand_plugin_connect(data : String, here : String, home : String, ws : String,
     None => return Err("that station does not answer")
   }
   (h.pause)()
-  let done = if !(h.taken_in)() { Err("the plugin " + id + "'s connect did not stop taking messages in time") } else {
-    match host_upkeep::plugin_connect_threads(data, here, home, ws, id, to) {
-      Err(e) => Err(e)
-      Ok(threads) => {
-        let mut told = true
-        let mut at = 0
-        while told && at < threads.length() {
-          let page : Array[base_codec::Json] = []
-          while at < threads.length() && page.length() < host_upkeep::PAGE_SIZE { page.push(threads[at]); at = at + 1 }
-          told = asked("connect.route", [("threads", base_codec::json_arr(page))]) is Some(_)
-        }
-        if !told { Err("that station did not take the plugin " + id + "'s threads") } else {
-          match host_upkeep::plugin_connect_give(data, ws, id, here, to) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  let spool_check : Result[Unit, String] = {
+    let mut err = ""
+    let ids = if id.starts_with("plugin:") { [id] } else { [id, "plugin:" + id] }
+    for sid in ids {
+      match plugin_inbound_spool_state(data, ws, sid) {
+        Ok(0) => ()
+        Ok(n) => { err = "the plugin " + id + "'s inbound spool still has " + n.to_string() + " pending event(s); move refused"; break }
+        Err(why) => { err = "the plugin " + id + "'s inbound spool is unreadable (" + why + "); move refused"; break }
+      }
+    }
+    if err == "" { Ok(()) } else { Err(err) }
+  }
+  let done = match spool_check {
+    Err(e) => Err(e)
+    Ok(_) => if !(h.taken_in)() { Err("the plugin " + id + "'s connect did not stop taking messages in time") } else {
+      match host_upkeep::plugin_connect_threads(data, here, home, ws, id, to) {
+        Err(e) => Err(e)
+        Ok(threads) => {
+          let mut told = true
+          let mut at = 0
+          while told && at < threads.length() {
+            let page : Array[base_codec::Json] = []
+            while at < threads.length() && page.length() < host_upkeep::PAGE_SIZE { page.push(threads[at]); at = at + 1 }
+            told = asked("connect.route", [("threads", base_codec::json_arr(page))]) is Some(_)
+          }
+          if !told { Err("that station did not take the plugin " + id + "'s threads") } else {
+            match host_upkeep::plugin_connect_give(data, ws, id, here, to) { Ok(_) => Ok(()); Err(e) => Err(e) }
+          }
         }
       }
     }

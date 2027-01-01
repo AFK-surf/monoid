@@ -341,7 +341,7 @@ test "b6b1b1 lock-adopt-new-root [2],[3],[4]: unmoved two-step E2E, moved alread
   c2.cloud_b.chain = c2.cloud_a.chain.copy()
   hc_read(c2.rt, c2.core_b)
   let v2 = c2.core_b.safe_mode_view_for(LW_WS)
-  ho_must(v2.me.confirmed && v2.signs, "two-step recovery ends confirmed & signing")
+  ho_must(v2.me.unwrap_or(core_bus::TypedLockMe::empty()).confirmed && v2.signs, "two-step recovery ends confirmed & signing")
 
   // [3] Moved workspace (already-admitted): biometric cancel retry + zero Cloud writes + immediate lockLogs & lockBodies persistence
   let s2_m = hc_member("s2", 31, false)

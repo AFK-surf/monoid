@@ -34,9 +34,9 @@ fn ms_new(text : String, prep : MdPrep) -> MdSpans {
     }
   }
   let src_starts : Array[Int] = [0]
-  let b = prep.src.to_bytes()
-  for i in 0..<b.length() {
-    if b[i].to_int() == 0x0a {
+  let sn = prep.src.length()
+  for i in 0..<sn {
+    if prep.src.code_unit_at(i) == 0x0a {
       src_starts.push(i + 1)
     }
   }

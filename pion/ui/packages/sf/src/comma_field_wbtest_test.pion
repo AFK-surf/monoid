@@ -68,6 +68,7 @@ test "solid input and textarea keep the skin's border, ring and placeholder in b
         bad.set(false)
         off.set(true)
         check("disabled", rest, none)
+        editor.tree.focus_to(None) |> ignore
         if comma {
           t.move_to(28.0, 65.0)
           check("disabled padding", rest, none)

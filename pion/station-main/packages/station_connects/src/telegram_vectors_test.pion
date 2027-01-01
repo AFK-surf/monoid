@@ -461,3 +461,45 @@ test "telegram parity: reaction vectors (which message, what to ask, what Telegr
     assert_eq_str(got, want, "params " + on.to_string())
   }
 }
+
+fn tgv_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+test "telegram parity: 3500/3501 paragraph and newline boundary (native oracle)" {
+  let exact_ascii = tgv_repeat("a", TG_MAX_CHUNK)
+  let s1 = split_for_slack(exact_ascii, TG_MAX_CHUNK)
+  assert_eq_str(s1.length().to_string(), "1", "exact 3500 ASCII count")
+  assert_eq_str(s1[0], exact_ascii, "exact 3500 ASCII text")
+
+  let exact_cjk = tgv_repeat("中", TG_MAX_CHUNK)
+  let s1c = split_for_slack(exact_cjk, TG_MAX_CHUNK)
+  assert_eq_str(s1c.length().to_string(), "1", "exact 3500 CJK count")
+  assert_eq_str(s1c[0], exact_cjk, "exact 3500 CJK text")
+
+  let nl_at_3500 = tgv_repeat("a", 1800) + "\n" + tgv_repeat("b", 1699) + "\nc"
+  let s2 = split_for_slack(nl_at_3500, TG_MAX_CHUNK)
+  assert_eq_str(s2.length().to_string(), "2", "nl at 3500 count")
+  assert_eq_str(s2[0], tgv_repeat("a", 1800) + "\n" + tgv_repeat("b", 1699), "nl at 3500 head")
+  assert_eq_str(s2[1], "c", "nl at 3500 tail")
+
+  let para_at_3499 = tgv_repeat("a", 1800) + "\n\n" + tgv_repeat("b", 1697) + "\n\nd"
+  let s3 = split_for_slack(para_at_3499, TG_MAX_CHUNK)
+  assert_eq_str(s3.length().to_string(), "2", "para at 3499..3500 count")
+  assert_eq_str(s3[0], tgv_repeat("a", 1800) + "\n\n" + tgv_repeat("b", 1697), "para at 3499..3500 head")
+  assert_eq_str(s3[1], "d", "para at 3499..3500 tail")
+
+  let half_para = tgv_repeat("a", 1749) + "\n\n" + tgv_repeat("b", 1800)
+  let s4 = split_for_slack(half_para, TG_MAX_CHUNK)
+  assert_eq_str(s4.length().to_string(), "2", "halfway para count")
+  assert_eq_str(s4[0], tgv_repeat("a", 1749) + "\n", "halfway para head")
+  assert_eq_str(s4[1], tgv_repeat("b", 1800), "halfway para tail")
+
+  let emoji_3501 = tgv_repeat("a", 3499) + "\n😀"
+  let c5 = tg_markdown_chunks(emoji_3501, TG_MAX_CHUNK)
+  assert_eq_str(c5.length().to_string(), "2", "emoji 3501 count")
+  assert_eq_str(c5[0].md, tgv_repeat("a", 3499), "emoji 3501 head")
+  assert_eq_str(c5[1].md, "😀", "emoji 3501 tail")
+}

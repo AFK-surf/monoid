@@ -1,5 +1,6 @@
 // Core vectors copied verbatim from `station/test/fixtures/telegram-vectors.json`.
-// Verified against source fixture by `scripts/examples.sh` (all 20 non-`note` groups accounted for):
+// Verified against source fixture by `scripts/examples.sh` (all 20 non-`note` groups accounted for;
+// 10 groups remain host/builtin-only; plugin mode is default on, set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back):
 // AUDIT: markdown -> plugin (tg_vec_markdown, 32 cases, tg_to_markdown_v2)
 // AUDIT: chunks -> plugin (tg_vec_chunks, 4 cases, tg_markdown_chunks)
 // AUDIT: fallbacks -> plugin (tg_vec_fallbacks, 6 cases, tg_fallback_chunks)
@@ -9,7 +10,7 @@
 // AUDIT: retryAfterHeaders -> plugin (tg_vec_retryAfterHeaders, 13 cases, tg_retry_after_header)
 // AUDIT: addresses -> plugin (tg_vec_addresses, 8 cases, tg_address_of)
 // AUDIT: cards -> plugin (tg_vec_cards, 10 cases: 7 tested via tg_format_card; 3 login cases skipped because host plugin_card_out only forwards options/text cards)
-// AUDIT: picks -> host/builtin only (connect_telegram omits cards.multiple; pion/station-main/packages/station_connects/src/telegram_picks.pion:137-179, telegram_vectors_test.pion:272-278)
+// AUDIT: picks -> plugin (tg_pick_keyboard verified in lib_test.pion; multi-select toggle & submit handled in lib.pion)
 // AUDIT: posts -> host/builtin only (album/show_caption_above_media planner; pion/station-main/packages/station_connects/src/telegram_media.pion:47, telegram_vectors_test.pion:205)
 // AUDIT: mediaGroups -> host/builtin only (multi-file sendMediaGroup JSON; pion/station-main/packages/station_connects/src/telegram_media.pion:79, telegram_vectors_test.pion:218)
 // AUDIT: replied -> host/builtin only (quoted-message enrichment; pion/station-main/packages/station_connects/src/telegram_inbound.pion, telegram_vectors_test.pion:294)

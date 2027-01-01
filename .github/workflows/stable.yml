@@ -596,11 +596,19 @@ jobs:
         with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI
         run: |
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           "$LLVM/clang.exe" --version | head -n 1
       - if: steps.core.outputs.legacy == '1'
         uses: actions/cache/restore@v6
@@ -631,6 +639,8 @@ jobs:
           # This checkout is the reviewed release and can be older than the workflow.
           git show "$GITHUB_SHA:pion/app/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
           . "$RUNNER_TEMP/win-compiler.sh"
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
           sh scripts/release.sh desktop-win
       # its files (named by its version: nothing points at them yet) put here; its feeds by desktop-win-feeds, after the
       # deltas to it, which are not this job's to make (it takes most of its 5 minutes already)
@@ -650,6 +660,8 @@ jobs:
           RELEASE_DIR: ${{ runner.temp }}/monoid
         run: |
           . "$RUNNER_TEMP/win-compiler.sh"
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
           sh scripts/release.sh --product monoid desktop-win
       - if: steps.monoid-build.outcome == 'success'
         id: monoid-upload
@@ -785,14 +797,22 @@ jobs:
       - name: Visual Studio's clang for the pure-Pion UI, for ARM64
         if: steps.made.outputs.made == '1'
         run: |
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
+          test -x "$LLVM/llvm-ar.exe" || { echo "::error::llvm-ar.exe not found under $LLVM"; exit 1; }
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
           done
+          [ -n "${VS_LLVM_DIR:-}" ] || echo "VS_LLVM_DIR=$(cygpath -w "$LLVM")" >> "$GITHUB_ENV"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
-          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          AR_BIN="$(cygpath -m "$LLVM/llvm-ar.exe")"
+          [ -n "$AR_BIN" ] || { echo "::error::failed to convert $LLVM/llvm-ar.exe"; exit 1; }
+          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=$AR_BIN"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       - if: steps.made.outputs.made == '1' && steps.made.outputs.legacy == '1'
         uses: actions/cache/restore@v6
@@ -821,6 +841,8 @@ jobs:
         run: |
           git show "$GITHUB_SHA:pion/app/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
           . "$RUNNER_TEMP/win-compiler.sh"
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
           sh scripts/release.sh desktop-win-arm64
       - name: Put its files
         if: steps.made.outputs.made == '1'
@@ -839,6 +861,8 @@ jobs:
           RELEASE_DIR: ${{ runner.temp }}/monoid
         run: |
           . "$RUNNER_TEMP/win-compiler.sh"
+          [ -n "${VS_LLVM_DIR:-}" ] || { echo "::error::VS_LLVM_DIR is unset"; exit 1; }
+          export PATH="$(cygpath -u "$VS_LLVM_DIR"):$PATH"
           sh scripts/release.sh --product monoid desktop-win-arm64
       - if: steps.monoid-build.outcome == 'success'
         id: monoid-upload

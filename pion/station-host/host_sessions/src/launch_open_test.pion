@@ -140,5 +140,5 @@ test "a Codex reset's app-server is given config.json's agentEnv over the statio
   debug_assert(env.get("PATH") == Some("/usr/bin"), "the station's kept")
   debug_assert(match env.get("NO_PROXY") { Some(v) => v.contains("127.0.0.1"); None => false }, "this machine kept out of the proxy")
   let none = codex_reset_env(p, [("PATH", "/usr/bin")], [], "/", fn(_p : String) -> Bool { false })
-  debug_assert(none.get("HTTPS_PROXY") is None && none.get("NO_PROXY") is None, "none set: none")
+  debug_assert(none.get("HTTPS_PROXY") is None && none.get("NO_PROXY") == Some("localhost,127.0.0.1,::1"), "no proxy env still keeps loopback in NO_PROXY")
 }

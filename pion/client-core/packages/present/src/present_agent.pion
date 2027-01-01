@@ -81,9 +81,13 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
         }
         let label = views::window_name_for(w, lang)
         let left = ch_round(if left0 > 0.0 { left0 } else { 0.0 })
-        let until_ms = match cj_num(w, "resetsAt") {
-          Some(at) if at == at.floor() && at >= -9007199254740991.0 && at <= 9007199254740991.0 => Some(at)
-          _ => None
+        let until_ms = if quota_window_non_recurring(w) {
+          None
+        } else {
+          match cj_num(w, "resetsAt") {
+            Some(at) if at == at.floor() && at >= -9007199254740991.0 && at <= 9007199254740991.0 => Some(at)
+            _ => None
+          }
         }
         let (more, refill_short_text, until) = match until_ms {
           Some(at) => (

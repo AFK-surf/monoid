@@ -8,6 +8,8 @@ fn failure_notice_key(raw : String) -> String {
   match base_codec::json_parse(raw) { Ok(v) => field(v, "key"); Err(_) => "" }
 }
 
+let SWITCHED_AFTER_NOTICE_SQL : String = "EXISTS (SELECT 1 FROM entries sw WHERE sw.thread=e.thread AND sw.n>e.n AND sw.author_kind='station' AND json_valid(sw.notice) AND json_extract(sw.notice,'$.key') IN ('station.notice.runChanged','station.notice.accountChosen'))"
+
 // Only the immediately preceding ended turn can lend its notice to this retry.
 fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice) -> Result[Bool,sql_db::SqlError] {
   let tid = sql_db::row_val(row, "thread")
@@ -22,6 +24,7 @@ fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map
   if !sessions_core::same_failure_notice(text,current_key,before,old_key) { return Ok(false) }
   let n = sql_db::row_val(prev,"n")
   if text_column(row,"kind") == "message" && db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND author_kind!='station' LIMIT 1",[tid,n])?.is_some() { return Ok(false) }
+  if db.first("SELECT 1 FROM entries sw WHERE sw.thread=?1 AND sw.n>?2 AND sw.author_kind='station' AND json_valid(sw.notice) AND json_extract(sw.notice,'$.key') IN ('station.notice.runChanged','station.notice.accountChosen','station.notice.afresh','station.notice.afreshCold','station.notice.afreshCompactions','station.notice.afreshContinuing','station.notice.afreshRefused','station.notice.afreshWaiting','station.notice.cleared') LIMIT 1",[tid,n])?.is_some() { return Ok(false) }
   let _ = db.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[tid,n,sql_db::row_val(prev,"ts"),args[1],args[0]], key)?
   Ok(true)
 }

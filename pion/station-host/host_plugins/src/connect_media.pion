@@ -420,18 +420,32 @@ pub fn prepare_connect_http_ask(
     headers.push((h.name, h.value))
   }
   let mut final_url = url_of(u)
+  let mut final_body = ask_body
   let mut is_url_path_secret = false
   if req.secret_ref != "" {
     let plan = proto::plan_secret_any(m, req.secret_ref, u)?
     let s = secret(plan.secret_key, u.host)?
     proto::check_secret_value(s.value)?
-    record_given(given, None, s.value)
+    for form in proto::ws_secret_echo_forms(s.value) {
+      record_given(given, None, form)
+    }
     if !s.active() {
       return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
     }
     if plan.location == "url_path" {
       is_url_path_secret = true
       final_url = proto::apply_url_path_secret(url_of(u), s.value)?
+    } else if plan.location == "json_body" {
+      if req.body_file.is_some() {
+        return Err(proto::policy_err("http_body", "bodyFile and `json_body` secret may not both be set"))
+      }
+      is_url_path_secret = true
+      let raw_body = match ask_body {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      let (sub_body, _) = proto::apply_json_body_secret(raw_body, s.value, json_field=plan.json_field)?
+      final_body = Some(sub_body.to_bytes())
     } else {
       headers.push((plan.header, plan.prefix + s.value))
     }
@@ -441,7 +455,7 @@ pub fn prepare_connect_http_ask(
   } else {
     HTTP_DEADLINE_MS
   }
-  let body_imm = match ask_body {
+  let body_imm = match final_body {
     Some(b) => Some(b.to_imm())
     None => None
   }
@@ -581,6 +595,7 @@ fn connect_http_inner(
     }
     let mut ready : () -> Bool = fn() { true }
     let mut final_url = url_of(u)
+    let mut req_body = ask_body
     if req.secret_ref != "" {
       let plan = match held_plan {
         Some(p) => p
@@ -595,8 +610,10 @@ fn connect_http_inner(
         None => {
           let s = secret(plan.secret_key, u.host)?
           proto::check_secret_value(s.value)?
-          // Record before placeholder substitution or send so error redaction holds even on failure.
-          record_given(given, added_given, s.value)
+          // Record raw + JSON-escaped forms before placeholder substitution or send so error redaction holds even on failure.
+          for form in proto::ws_secret_echo_forms(s.value) {
+            record_given(given, added_given, form)
+          }
           held = Some(s)
           s
         }
@@ -605,11 +622,22 @@ fn connect_http_inner(
       if plan.location == "url_path" {
         is_url_path_secret = true
         final_url = proto::apply_url_path_secret(url_of(u), s.value)?
+      } else if plan.location == "json_body" {
+        if req.body_file.is_some() {
+          return Err(proto::policy_err("http_body", "bodyFile and `json_body` secret may not both be set"))
+        }
+        is_url_path_secret = true
+        let raw_body = match ask_body {
+          Some(b) => b.to_string()
+          None => ""
+        }
+        let (sub_body, _) = proto::apply_json_body_secret(raw_body, s.value, json_field=plan.json_field)?
+        req_body = Some(sub_body.to_bytes())
       } else {
         headers.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
       }
     }
-    let ask = HttpAsk::{ method, url: final_url, ips, proxy, headers, body: ask_body }
+    let ask = HttpAsk::{ method, url: final_url, ips, proxy, headers, body: req_body }
     let mut answer_opt : Option[HttpAnswer] = None
     while true {
       let ms = left(deadline, stop, clock)?
@@ -656,7 +684,7 @@ fn connect_http_inner(
     if Fetch::is_redirect(h.status) {
       (a.close)()
       if is_url_path_secret {
-        return Err(proto::policy_err("redirect_forbidden", "redirects are forbidden for `url_path` secret requests"))
+        return Err(proto::policy_err("redirect_forbidden", "redirects are forbidden for non-header secret requests"))
       }
       hops = hops + 1
       if hops > MAX_REDIRECTS {

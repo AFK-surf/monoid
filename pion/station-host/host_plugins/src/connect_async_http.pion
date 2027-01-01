@@ -116,7 +116,7 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
   if Fetch::is_redirect(h.status) {
     (a.close)()
     if ask_in.is_url_path_secret {
-      return proto::AsyncResult::Failed(ask_in.id, "redirect_forbidden", "redirects are forbidden for `url_path` secret requests")
+      return proto::AsyncResult::Failed(ask_in.id, "redirect_forbidden", "redirects are forbidden for non-header secret requests")
     }
     return proto::AsyncResult::Failed(ask_in.id, "redirect_unsupported", "background long-poll does not follow redirects")
   }
@@ -151,9 +151,25 @@ pub fn run_async_http_job_shell(job : AsyncHttpJob, ca_pem : String, media_dir :
     return
   }
   let given = job.given.to_array()
+  let eff_ca = if ca_pem != "" {
+    ca_pem
+  } else {
+    match env_ca() {
+      Ok(pem) => pem
+      Err(e) => {
+        let replies : Array[proto::AsyncResult] = []
+        for req in job.requests {
+          replies.push(proto::AsyncResult::Failed(req.id, "network", proto::redact_secrets(given, e)))
+        }
+        host_runtime::detach_and_close(job.stop, wake)
+        finish_async_http_job(job, replies, [].to_imm())
+        return
+      }
+    }
+  }
   let replies : Array[proto::AsyncResult] = []
   for req in job.requests {
-    replies.push(run_async_http_ask_shell(req, given, job.stop, wake, ca_pem, media_dir))
+    replies.push(run_async_http_ask_shell(req, given, job.stop, wake, eff_ca, media_dir))
   }
   host_runtime::detach_and_close(job.stop, wake)
   finish_async_http_job(job, replies, [].to_imm())

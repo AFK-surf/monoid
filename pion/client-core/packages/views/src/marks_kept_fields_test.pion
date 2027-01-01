@@ -18,13 +18,13 @@ fn mkf_said(raw : base_codec::Json, col : Option[Int64], lang : String) -> Strin
     Some(base_codec::Json::Bool(b)) if b == unread => raw
     _ => nv_set(raw, "unread", base_codec::json_bool(unread))
   }
-  let thread = j_opt_int(raw, "thread")
+  let thread = j_opt_int64(raw, "thread")
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   let parts : Array[String] = [
     json_is_archived(raw).to_string(), j_bool(raw, "muted").to_string(), is_led_subchat(raw).to_string(),
     j_bool(raw, "mine").to_string(), asked_decider_of_row(raw).unwrap_or("-"),
-    mkf_int(thread), j_opt_str(raw, "session").unwrap_or("-"),
-    mkf_int(marks_change_thread(raw, thread)),
+    mkf_int64(thread), j_opt_str(raw, "session").unwrap_or("-"),
+    mkf_int64(marks_change_thread(raw, thread)),
     unread.to_string(), marks_state_what(held, session_state::raw_sessions_of_row(raw), lang),
     mkf_int64(j_opt_int64(last, "seq")),
     mkf_int64(j_opt_int64(raw, "lastActiveAt")),

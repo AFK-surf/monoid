@@ -1,0 +1,548 @@
+import "collections"
+import "motion"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Shared split-pane layout for chat-list views (`board_node`, `views.chat_list` plugins):
+// keeps the left content canvas at its full layout width when the right Side Peek chat slides in or out,
+// springs `across` directly in physical scroll coordinates (no fake offset overlay), and provides the draggable
+// divider edge (double-click resets, width persisted in `prefs.sidebars` via `sfbase::board_chat_w_of`).
+
+///|
+/// Control handle handed to the left body of `chat_view_split_node`.
+pub struct ChatViewSplitHandle {
+  pub mut glide_to : (Double) -> Unit
+  pub mut to_start : () -> Unit
+  pub mut cancel_glide : () -> Unit
+  pub mut cancel_glide_revert : () -> Unit
+  pub mut prog_put : (Double) -> Unit
+  pub mut across_now : () -> Double
+  pub mut viewport_rect : () -> (Double, Double, Double, Double)
+  pub mut beside_w : () -> Double
+  pub mut beside_most : () -> Double
+  pub mut is_gliding : () -> Bool
+  pub mut glide_target : () -> Option[Double]
+}
+
+///|
+/// Draggable start edge of the right Side Peek chat pane in `e` (over the left canvas by `board_edge_reach`):
+/// invisible at rest, shown on hover/focus/drag; dragging resizes and saves on drop; double-click resets width.
+pub fn chat_view_split_edge(
+  e : view::View,
+  src : sfbase::Source,
+  tips : sf::TipLayer,
+  width : () -> Double,
+  most : () -> Double,
+  loc? : String,
+) -> Unit {
+  let loc = match loc { Some(l) => l, None => "src/sfpages/chat_view_split.pion@stillfail" }
+  let held = signals::signal(false, same=fn(a, b) { a == b })
+  e.over(.Is(true), loc=loc).width(.Is(Some(sf::handle_w)), loc=loc).offset(.Is((-board_edge_reach, 0.0)), loc=loc) |> ignore
+  let pull = sf::EdgePull::new()
+  let edge = sf::edge_node(e, fn() { sf::t("web-pages.chat.resizePanel") }, width, fn() { sfbase::board_chat_least }, most, .Left, fn(said, _) {
+    match said {
+      .Dragging(x) => sfbase::set_board_chat_w(src, Some(x), save=false)
+      sf::Resized::Dropped(x) => sfbase::set_board_chat_w(src, Some(x), save=true)
+      .Twice => sfbase::set_board_chat_w(src, Option::None, save=true)
+      sf::Resized::Pressed | .Untouched => ()
+    }
+  }, fn(h) { held.set(h) }, tips=tips, side=.Left, pull=pull, loc=loc)
+  edge.box(fn(g) {
+    g.over(.Is(true), loc=loc) |> ignore
+    sf::edge_look_node(g, fn() { false }, fn() { edge.pointed() || edge.focus_shown() || held.get() }, fn() { held.get() }, pull=pull, loc=loc)
+    |> ignore
+  }, loc=loc)
+  |> ignore
+}
+
+///|
+/// Shared left/right split container with horizontal-scroll viewport, non-reflowing body, animated Side Peek
+/// slide-in/slide-out, draggable divider, double-click reset, and `prefs.sidebars` width persistence.
+pub fn chat_view_split_node(
+  p : view::View,
+  src : sfbase::Source,
+  tips : sf::TipLayer,
+  width : () -> Double,
+  pick : () -> Option[sfbase::ChatRef],
+  beside_most : () -> Double,
+  bar : (view::View) -> Unit,
+  body : (view::View, ChatViewSplitHandle) -> Unit,
+  beside : Option[(view::View, sfbase::ChatRef) -> Unit],
+  across? : view::Scroll,
+  flights_within? : Bool,
+  on_close_clamp? : (Double) -> Double,
+  on_resize_clamp? : (Double) -> Double,
+  on_resize_reveal? : (Double) -> Unit,
+  on_scroll_save? : (Double) -> Unit,
+  on_user_takeover? : () -> Unit,
+  settle_ready? : (Double, Double) -> Bool,
+  clamp_scroll? : (Double) -> Double,
+  split_allowed? : () -> Bool,
+  loc? : String,
+) -> Unit {
+  let loc = match loc { Some(l) => l, None => "src/sfpages/chat_view_split.pion@stillfail" }
+  let across = match across { Some(s) => s, None => view::Scroll::across() }
+  let flights_within = match flights_within { Some(f) => f, None => false }
+  let split_allowed = match split_allowed { Some(f) => f, None => fn() { width() >= board_beside_from } }
+  let split = fn() { beside is Some(_) && split_allowed() && pick() is Option::Some(_) }
+  let beside_w = fn() { sf::dmax(sfbase::board_chat_least, sf::dmin(beside_most(), sfbase::board_chat_w_of(src))) }
+  let spec = fn() { sf::comma_move_unit(over=signals::untracked(beside_w)) }
+  let opened = motion::Way::new(if signals::untracked(split) { 1.0 } else { 0.0 })
+  let closing = signals::signal(false)
+  let shown : signals::Signal[Option[sfbase::ChatRef]] = signals::signal(if signals::untracked(split) { signals::untracked(pick) } else { Option::None })
+  let glide = motion::Way::new(1.0)
+  let glides = signals::ref_new((0.0, 0.0))
+  let glide_gen = signals::ref_new(0)
+  let glide_active = signals::ref_new(false)
+  let pending_settle : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  let handle = ChatViewSplitHandle::{
+    glide_to: fn(_) { },
+    to_start: fn() { },
+    cancel_glide: fn() { },
+    cancel_glide_revert: fn() { },
+    prog_put: fn(_) { },
+    across_now: fn() { 0.0 },
+    viewport_rect: fn() { (0.0, 0.0, 0.0, 0.0) },
+    beside_w,
+    beside_most,
+    is_gliding: fn() { false },
+    glide_target: fn() { Option::None },
+  }
+  p.row(.Is(true), loc=loc) |> ignore
+  p.box(fn(left) {
+    left.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc).min_height(.Is(Some(0.0)), loc=loc) |> ignore
+    bar(left)
+    left.box(fn(area) {
+      area.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc).min_height(.Is(Some(0.0)), loc=loc) |> ignore
+      if flights_within {
+        area.flights_within(loc=loc) |> ignore
+      }
+      // Short of the chat beside it by as much as that chat's edge reaches over the view: a press there belongs to the edge alone.
+      area.margin(.By(fn() { (0.0, 0.0, if split() { board_edge_reach } else { 0.0 }, 0.0) }), loc=loc) |> ignore
+      let clamp_target = fn(to : Double) -> Double {
+        let c = match clamp_scroll {
+          Some(cf) => cf(to)
+          Option::None => if to < 0.0 { 0.0 } else { to }
+        }
+        if c < 0.0 { 0.0 } else { c }
+      }
+      let down_seen = signals::ref_new(signals::untracked(fn() { area.window_downs() }))
+      let prog_writing = signals::ref_new(false)
+      let prog_expected : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+      let last_at = signals::ref_new(signals::untracked(fn() { across.at(area.tree) }))
+      let last_most = signals::ref_new(signals::untracked(fn() { across.most() }))
+      // Tracks the pre-write physical offset of the first unpainted programmatic write before the
+      // next real drawn frame boundary (`ui::after_drawn_frame`), so a higher-priority intent arriving
+      // before draw cleanly reverts all unpainted writes while between-frame events never roll back a drawn frame.
+      let prog_frame_active = signals::ref_new(false)
+      let prog_frame_gen = signals::ref_new(0)
+      let prog_frame_prev = signals::ref_new(0.0)
+      let prog_frame_val = signals::ref_new(0.0)
+      let note_prog_frame = fn(before : Double, after : Double) {
+        if !prog_frame_active.v {
+          prog_frame_prev.v = before
+          prog_frame_active.v = true
+          prog_frame_gen.v += 1
+          let my_frame_gen = prog_frame_gen.v
+          ui::after_drawn_frame(fn() {
+            if prog_frame_gen.v == my_frame_gen {
+              prog_frame_active.v = false
+            }
+          })
+        }
+        prog_frame_val.v = after
+      }
+      let prog_put_tracked = fn(x : Double) {
+        let before = across.at(area.tree)
+        let most = across.most()
+        let clamped = sf::dclamp(x, 0.0, most)
+        prog_writing.v = true
+        prog_expected.v = Some(clamped)
+        across.put(clamped)
+        let actual = across.at(area.tree)
+        prog_expected.v = Some(actual)
+        last_at.v = actual
+        last_most.v = most
+        prog_writing.v = false
+        note_prog_frame(before, actual)
+      }
+      // Sole controlled programmatic write entry for `across.put(...)` so real user scrolls
+      // (scrollbar thumb drag, track click, wheel over thumb, trackpad, touch) are reliably detected.
+      let prog_put = fn(x : Double) {
+        let most = across.most()
+        let clamped = sf::dclamp(x, 0.0, most)
+        prog_writing.v = true
+        prog_expected.v = Some(clamped)
+        across.put(clamped)
+        let actual = across.at(area.tree)
+        prog_expected.v = Some(actual)
+        last_at.v = actual
+        last_most.v = most
+        prog_writing.v = false
+      }
+      let cancel_glide = fn() {
+        glide_active.v = false
+        pending_settle.v = Option::None
+        glide_gen.v += 1
+        glide.put(1.0, loc=loc)
+      }
+      // Used when a higher-priority intent (e.g. a new notification) arrives later in the same
+      // frame after old-generation programmatic writes already ran (tick, `reach()`, or `finish_glide`):
+      // rolls back to the frame's pre-write position while preserving real user takeovers.
+      let cancel_glide_revert = fn() {
+        if prog_frame_active.v && (across.at(area.tree) - prog_frame_val.v).abs() <= 0.0001 {
+          prog_put(prog_frame_prev.v)
+        }
+        prog_frame_active.v = false
+        prog_frame_gen.v += 1
+        cancel_glide()
+      }
+      let user_takeover_glide = fn(force_notify : Bool) {
+        prog_frame_active.v = false
+        prog_frame_gen.v += 1
+        let was_active = glide_active.v || pending_settle.v is Some(_)
+        if was_active {
+          cancel_glide()
+          let cur = sf::dclamp(across.at(area.tree), 0.0, across.most())
+          last_at.v = cur
+          last_most.v = across.most()
+          prog_expected.v = Some(cur)
+          match on_scroll_save {
+            Some(save) => save(cur)
+            Option::None => ()
+          }
+        }
+        if was_active || force_notify {
+          match on_user_takeover {
+            Some(f) => f()
+            Option::None => ()
+          }
+        }
+      }
+      let scroll_eps = 0.0001
+      let detect_user_scroll = fn() -> Bool {
+        if prog_writing.v { return false }
+        let cur = across.at(area.tree)
+        let most = across.most()
+        if (cur - last_at.v).abs() <= scroll_eps && (most - last_most.v).abs() <= 0.5 {
+          return false
+        }
+        if (cur - last_at.v).abs() <= scroll_eps {
+          last_most.v = most
+          return false
+        }
+        match prog_expected.v {
+          Some(tx) if (cur - sf::dclamp(tx, 0.0, most)).abs() <= scroll_eps => {
+            last_at.v = cur
+            last_most.v = most
+            return false
+          }
+          _ => ()
+        }
+        if most < last_most.v - scroll_eps && cur <= last_at.v + scroll_eps && (cur - most).abs() <= scroll_eps {
+          // Pure container shrink clamping `cur` to the new `most` (not a user scroll).
+          last_at.v = cur
+          last_most.v = most
+          prog_expected.v = Some(cur)
+          return false
+        }
+        last_at.v = cur
+        last_most.v = most
+        prog_expected.v = Some(cur)
+        prog_frame_active.v = false
+        prog_frame_gen.v += 1
+        cancel_glide()
+        match on_scroll_save {
+          Some(save) => save(cur)
+          Option::None => ()
+        }
+        match on_user_takeover {
+          Some(f) => f()
+          Option::None => ()
+        }
+        true
+      }
+      // Single unified completion path for both `p >= 1.0` and `at_moment(end)`:
+      // always clamp target against latest host geometry BEFORE deciding whether layout still needs to catch up.
+      let finish_glide = fn(my_gen : Int, raw_to : Double) {
+        guard glide_gen.v == my_gen else { return }
+        if detect_user_scroll() { return }
+        let clamped_to = clamp_target(raw_to)
+        let most = across.most()
+        let settled = match settle_ready {
+          Some(ok) => ok(clamped_to, most)
+          Option::None => clamped_to <= most + 0.5
+        }
+        prog_put_tracked(clamped_to)
+        glide_active.v = false
+        if settled {
+          pending_settle.v = Option::None
+          glide_gen.v += 1
+          match on_scroll_save {
+            Some(save) => save(clamped_to)
+            Option::None => ()
+          }
+        } else if signals::untracked(split_allowed) {
+          pending_settle.v = Some(clamped_to)
+        } else {
+          pending_settle.v = Option::None
+          glide_gen.v += 1
+          match on_scroll_save {
+            Some(save) => save(sf::dclamp(clamped_to, 0.0, most))
+            Option::None => ()
+          }
+        }
+      }
+      let glide_to = fn(to : Double) {
+        let at = area.cause_at()
+        let now = sf::dclamp(across.at(area.tree), 0.0, across.most())
+        let want = clamp_target(to)
+        down_seen.v = signals::untracked(fn() { area.window_downs() })
+        glide_gen.v += 1
+        let my_gen = glide_gen.v
+        if (want - now).abs() < 0.5 {
+          cancel_glide()
+          prog_put(want)
+          match on_scroll_save {
+            Some(save) => save(want)
+            Option::None => ()
+          }
+          return
+        }
+        glides.v = (now, want)
+        glide_active.v = true
+        pending_settle.v = Option::None
+        glide.put(0.0, loc=loc)
+        glide.go(1.0, spec(), at=at, loc=loc)
+        match on_scroll_save {
+          Some(save) => save(want)
+          Option::None => ()
+        }
+        let end = glide.end()
+        area.at_moment(end, fn() {
+          if glide_gen.v == my_gen && glide.end() == end {
+            finish_glide(my_gen, want)
+          }
+        }, loc=loc)
+        |> ignore
+      }
+      handle.glide_to = glide_to
+      handle.cancel_glide = cancel_glide
+      handle.cancel_glide_revert = cancel_glide_revert
+      handle.prog_put = prog_put
+      handle.across_now = fn() { across.at(area.tree) }
+      handle.viewport_rect = fn() { area.placed_window_now() }
+      handle.is_gliding = fn() { glide_active.v || pending_settle.v is Some(_) }
+      handle.glide_target = fn() {
+        if glide_active.v {
+          Some(glides.v.1)
+        } else {
+          pending_settle.v
+        }
+      }
+      handle.to_start = fn() {
+        cancel_glide()
+        prog_put(0.0)
+        match on_scroll_save {
+          Some(save) => save(0.0)
+          Option::None => ()
+        }
+      }
+      // Detect any real user scroll on `across` (thumb drag, track click, wheel over thumb, touch, trackpad).
+      area.reacts(fn() { (across.drawn(area.tree), across.reach()) }, fn(_) {
+        detect_user_scroll() |> ignore
+      }, at_start=false)
+      // Drive `across` directly with real physical scroll position every frame (no fake `.offset(...)`).
+      area.reacts(fn() { glide.shown_on(area) }, fn(p) {
+        guard glide_active.v else { return }
+        if detect_user_scroll() { return }
+        let (from, to) = glides.v
+        let clamped_to = clamp_target(to)
+        if p >= 1.0 {
+          finish_glide(glide_gen.v, clamped_to)
+          return
+        }
+        let cur = from + (clamped_to - from) * p
+        prog_put_tracked(cur)
+      }, at_start=false)
+      area.reacts(fn() { across.reach() }, fn(most) {
+        if detect_user_scroll() { return }
+        if glide_active.v {
+          let (from, to) = glides.v
+          let clamped_to = clamp_target(to)
+          let p = glide.value_at(area.cause_at())
+          let cur = if p >= 1.0 { clamped_to } else { from + (clamped_to - from) * p }
+          prog_put_tracked(cur)
+          return
+        }
+        match pending_settle.v {
+          Some(aim) => {
+            if !signals::untracked(split_allowed) || signals::untracked(fn() { across.in_hand() }) {
+              pending_settle.v = Option::None
+              return
+            }
+            let clamped = clamp_target(aim)
+            let settled = match settle_ready {
+              Some(ok) => ok(clamped, most)
+              Option::None => clamped <= most + 0.5
+            }
+            prog_put_tracked(clamped)
+            if settled {
+              pending_settle.v = Option::None
+              match on_scroll_save {
+                Some(save) => save(clamped)
+                Option::None => ()
+              }
+            }
+          }
+          Option::None => ()
+        }
+      }, at_start=false)
+      area.reacts(fn() { area.window_downs() }, fn(n) {
+        if n != down_seen.v {
+          down_seen.v = n
+          if glide_active.v || pending_settle.v is Some(_) {
+            let (px, py) = signals::untracked(fn() { area.window_down_point() })
+            let (ax, ay, aw, ah) = area.placed_window_now()
+            if aw > 0.0 && ah > 0.0 && px >= ax && px < ax + aw && py >= ay && py < ay + ah {
+              user_takeover_glide(false)
+            }
+          }
+        }
+      }, at_start=false)
+      area.reacts(fn() { across.in_hand() }, fn(in_hand) {
+        if in_hand {
+          user_takeover_glide(true)
+        }
+      }, at_start=false)
+      area.owns(fn() {
+        prog_frame_active.v = false
+        prog_frame_gen.v += 1
+        handle.glide_to = fn(_) { }
+        handle.to_start = fn() { }
+        handle.cancel_glide = fn() { }
+        handle.cancel_glide_revert = fn() { }
+        handle.prog_put = fn(_) { }
+        handle.across_now = fn() { 0.0 }
+        handle.viewport_rect = fn() { (0.0, 0.0, 0.0, 0.0) }
+        handle.is_gliding = fn() { false }
+        handle.glide_target = fn() { Option::None }
+      })
+      |> ignore
+      let was_open = signals::ref_new(signals::untracked(split))
+      area.reacts(fn() { (split(), split_allowed()) }, fn(sa) {
+        let (open, allowed) = sa
+        let prev_open = was_open.v
+        was_open.v = open
+        let at = area.cause_at()
+        if open && allowed {
+          closing.set(false)
+          shown.set(signals::untracked(pick))
+          opened.go(1.0, spec(), at=at, loc=loc)
+        } else if !allowed {
+          // Window shrank below split width or switched to tape mode (even mid-close): unmount immediately and
+          // drop focus so no zero-width chat retains subscriptions, keyboard focus, or draft writes.
+          if prev_open || signals::untracked(fn() { closing.get() }) {
+            area.focus_let_go()
+          }
+          closing.set(false)
+          opened.put(0.0, loc=loc)
+          shown.set(Option::None)
+          cancel_glide()
+        } else if prev_open {
+          // Drop focus and make the closing pane inert immediately while keeping its visual slide-out animation.
+          area.focus_let_go()
+          closing.set(true)
+          opened.go(0.0, spec(), at=at, loc=loc)
+          let end = opened.end()
+          area.at_moment(end, fn() {
+            if opened.end() == end && !signals::untracked(split) {
+              closing.set(false)
+              shown.set(Option::None)
+            }
+          }, loc=loc)
+          |> ignore
+          let now = across.at(area.tree)
+          match on_close_clamp {
+            Some(clamp) => glide_to(clamp(now))
+            Option::None => ()
+          }
+        }
+      }, at_start=false)
+      let was_w = signals::ref_new(0.0)
+      area.reacts(fn() { if split() { beside_w() } else { 0.0 } }, fn(bw) {
+        let was = was_w.v
+        was_w.v = bw
+        guard bw > 0.0 && was > 0.0 else { return }
+        match on_resize_reveal {
+          Some(rev) => rev(bw)
+          Option::None =>
+          match on_resize_clamp {
+            Some(clamp) => {
+              let most = clamp(bw)
+              if across.at(area.tree) > most {
+                prog_put(most)
+              }
+            }
+            Option::None => ()
+          }
+        }
+      }, at_start=false)
+      area.reacts(pick, fn(r) { if r is Some(_) && signals::untracked(split) { shown.set(r) } }, at_start=false)
+      area.scrolls(across, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
+        held.min_height(.Is(Some(0.0)), loc=loc) |> ignore
+        held.on_wheel_moves(fn(w) {
+          if (w.mods & ui::wheel_mod_pinch) == 0 && w.dx != 0.0 && w.dx.abs() >= w.dy.abs() {
+            user_takeover_glide(true)
+          }
+          false
+        })
+        |> ignore
+        body(held, handle)
+      })
+      |> ignore
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  |> ignore
+  match beside {
+    Some(make) =>
+    p.show(fn() { shown.get() is Some(_) && split_allowed() && (split() || closing.get()) }, fn(s) {
+      s
+      .presses(.By(split))
+      .in_use(.By(split))
+      .hides(.By(fn() { !split() }), loc=loc)
+      // det-ok(layout-drawn-while): split viewport between full-width view body and beside chat reshapes smoothly with no card or chat reflow
+      .width(.By(fn() { Some(beside_w() * opened.shown_on(s)) }), loc=loc)
+      .shrink(.Is(0.0), loc=loc)
+      .min_height(.Is(Some(0.0)), loc=loc)
+      .clips(.By(fn() { opened.shown_on(s) < 1.0 }), loc=loc)
+      |> ignore
+      s.box(fn(inner) {
+        inner.width(.By(fn() { Some(beside_w()) }), loc=loc).lays_anew(.By(fn() { beside_w() }), loc=loc).grow(.Is(1.0), loc=loc).min_height(.Is(Some(0.0)), loc=loc)
+        |> ignore
+        inner.pick(fn() { shown.get() }, fn(b, r) {
+          b.grow(.Is(1.0), loc=loc).min_height(.Is(Some(0.0)), loc=loc) |> ignore
+          match r {
+            Some(r) => make(b, r)
+            None => ()
+          }
+        }, at_once=true, loc=loc)
+      }, loc=loc)
+      |> ignore
+      s.show(at_once=true, fn() { split() && opened.shown_on(s) >= 1.0 }, fn(e) {
+        chat_view_split_edge(e, src, tips, beside_w, beside_most, loc=loc)
+      }, loc=loc)
+    }, at_once=true, loc=loc)
+    Option::None => ()
+  }
+}
+
+///|
+/// Default upper bound for the Side Peek width, leaving at least one whole column and board margins beside it.
+pub fn chat_view_beside_most(width : Double) -> Double {
+  sf::dmax(sfbase::board_chat_least, sf::dmin(sfbase::board_chat_most, width - (2.0 * board_pad + board_col_least)))
+}

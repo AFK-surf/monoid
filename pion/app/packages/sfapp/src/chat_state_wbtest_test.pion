@@ -140,7 +140,7 @@ test "a state ask added without changing its words moves the ask to the state an
       Option::None => topic
     }
   })
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let (before_view, before, _) = sfbase::view_of_chat(collections::opt_unwrap(src.v), r)
   let old = collections::opt_unwrap(before_view)
   let old_ask = sfbase::ask_rows_of(old, before)[0]

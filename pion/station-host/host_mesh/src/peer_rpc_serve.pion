@@ -82,27 +82,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
 // Whether a station has any standing here as the rosters are now: what it may ask is checked at each request
 // (`request_head`).
 fn Plane::peer_known(self : Plane,id : String,secs : Int64) -> Bool {
-  let mut allowed=false
-  if self.client.store.peers_current && !self.client.store.removed() {
-    for m in self.client.store.full_memberships(secs.to_double()) {
-      if (eligible_in_membership(m, id).is_some() && workspace_admitted(self.client.store, m, secs)) || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
-    }
-  }
-  if !allowed {
-    for m in self.client.store.memberships(secs.to_double()) {
-      if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
-    }
-  }
-  if !allowed {
-    match self.client.store.home() {
-      Some(h) if inbound_controller_peer(self.client.store,h,id,secs).is_some() => allowed=true
-      _ => ()
-    }
-  }
-  if !allowed && controlled_target_peer(self.client.store,None,id,secs).is_some() { allowed=true }
-  if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
-  if !allowed { allowed=bootstrap_peer_any(self.client.store,self.client.key.id,id,secs) }
-  allowed
+  peer_known_in(self.client.store, self.client.key.id, id, secs)
 }
 
 fn hex_of(s : String) -> String {

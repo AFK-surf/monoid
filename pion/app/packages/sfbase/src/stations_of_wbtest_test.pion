@@ -1,24 +1,41 @@
 import "codec"
 import "collections"
+import "core_bus"
 
 // The stations' rows a page names them by (stations_of), made again as the core changes one: the core's delta keeps
 // every row it does not touch the same object, so only the row it changed is read again; what is made of each is as
 // a read of the whole list makes it.
 
 ///|
-fn st_row(station : String, name : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("name", codec::Json::String(name)), ("emoji", codec::Json::String("")), ("online", codec::Json::True)]))
+fn st_row(station : String, name : String) -> core_bus::TypedStationRow {
+  core_bus::TypedStationRow::{
+    station, id: station, name, emoji: Some(""), icon: None, os_icon: None, summary: "", face: None, line: None,
+    online: true, reconnecting: false, blocked: None, state_text: "", state_busy: false, problems: core_bus::Rows::of([]),
+    unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None, version: None, way: None,
+    joined: false, home: None, mine: false, accept_auto_chats: false, labels: None, egress_group: None,
+    profile_mode: None, console_managed: None, mode: None, host: None, overview: None,
+  }
+}
+
+fn st_mark(rows : Array[core_bus::TypedStationRow]) -> Option[codec::Json] {
+  let mark = codec::Json::Object(collections::ordered_map_new())
+  let snap = core_bus::Rows::{ items: ImmArray::from_array(rows) }
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, mark) { Some(core_bus::TypedView::Stations(snap)) } else { Option::None }
+  }
+  Some(mark)
 }
 
 ///|
 test "stations_of: one station's row changed, the rows made as a whole read makes them, the others kept" {
   stations_made.v = Option::None
+  let prev_lookup = chats_typed_lookup.v
   let rows = [st_row("ws/a", "Maple"), st_row("ws/b", "Willow"), st_row("ws/c", "Cedar")]
-  let first = stations_of(Some(codec::Json::Array(rows)))
+  let first = stations_of(st_mark(rows))
   // (the second row renamed, as a delta leaves the others: the same objects in a new list)
   let changed = [rows[0], st_row("ws/b", "Willow 2"), rows[2]]
-  let now = stations_of(Some(codec::Json::Array(changed)))
-  let whole = stations_read(Some(codec::Json::Array(changed)))
+  let now = stations_of(st_mark(changed))
+  let whole = stations_read_rows(ImmArray::from_array(changed))
   if !(collections::arr_map(now, fn(s) { (s.address, s.name) }) == collections::arr_map(whole, fn(s) { (s.address, s.name) })) {
     panic("stations_of made otherwise than a whole read")
   }
@@ -27,10 +44,11 @@ test "stations_of: one station's row changed, the rows made as a whole read make
   }
   // (a station more: the list read whole again)
   let more = [rows[0], rows[1], rows[2], st_row("ws/d", "Ash")]
-  if !(stations_of(Some(codec::Json::Array(more))).length() == 4) {
+  if !(stations_of(st_mark(more)).length() == 4) {
     panic("stations_of: a station more not read")
   }
   stations_made.v = Option::None
+  chats_typed_lookup.v = prev_lookup
 }
 
 ///|

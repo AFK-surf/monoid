@@ -212,7 +212,7 @@ test "tab_viewer revokes on workspace owner change and tab_full_close does not s
   if !(t.view_said("{\"info\":{\"view\":\{vid_a},\"state\":3,\"at\":[2000,10000,1,0,0,0,640,360,300,0]}}")) { panic("assertion failed at viewer_first_frame_wbtest.mbt:222: expected true") }
   t.draw()
   // Closing fullscreen when chat is not on nav stack must NOT set goes_on.
-  let chat_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "C1", station_name: "st1" }
+  let chat_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "C1", station_name: "st1", chat_id: "" }
   tab_full.set(Some(TabFull::{ chat: chat_ref, tab: tab }))
   full_lone.v = false
   tab_full_close()

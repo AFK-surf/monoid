@@ -430,7 +430,7 @@ fn slp_build_moved(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : 
 fn slp_eval_json(core : ClientCore, ws : String) -> base_codec::Json {
   let topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }
   match core.evaluate_lock_topic(1L, topic) {
-    Some(protocol::CoreEvent::Value(_, j, _)) => j
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     _ => panic("evaluate_lock_topic returned non-value")
   }
 }
@@ -473,8 +473,8 @@ fn slp_profile_scene(label : String, core : ClientCore, ws : String, rounds : In
   for _ in 0..<rounds {
     let t0 = clock_monotonic_us()
     match core.evaluate_lock_topic(1L, topic) {
-      Some(protocol::CoreEvent::Value(_, j, _)) => {
-        if last_s.length() == 0 { last_s = base_codec::json_stringify(j) }
+      Some(protocol::CoreEvent::View(_, v)) => {
+        if last_s.length() == 0 { last_s = core_bus::view_text(v).1 }
       }
       _ => panic("non-value")
     }
@@ -485,11 +485,11 @@ fn slp_profile_scene(label : String, core : ClientCore, ws : String, rounds : In
     sm_us.push(clock_monotonic_us() - t1)
 
     let t2 = clock_monotonic_us()
-    let raw = sm.to_json()
+    let raw = core_bus::view_text(core_bus::TypedView::Lock(sm)).1
     to_json_us.push(clock_monotonic_us() - t2)
 
     let t3 = clock_monotonic_us()
-    let paired = core.pair_in_lock_view(ws, raw)
+    let paired = core.pair_in_lock_view(ws, sm)
     pair_us.push(clock_monotonic_us() - t3)
 
     let t4 = clock_monotonic_us()
@@ -505,7 +505,7 @@ fn slp_profile_scene(label : String, core : ClientCore, ws : String, rounds : In
     adopt_us.push(clock_monotonic_us() - t6)
 
     let t7 = clock_monotonic_us()
-    let _ = lock_view_shaped(adopted)
+    let _ = raw.length() + core_bus::view_text(core_bus::TypedView::Lock(lock_with_code(adopted))).1.length()
     shape_us.push(clock_monotonic_us() - t7)
 
     let t8 = clock_monotonic_us()
@@ -554,7 +554,7 @@ fn slp_profile_scene(label : String, core : ClientCore, ws : String, rounds : In
     let _ = core.personal_pending_queue(core.lock_pending_queue_for_view(ws), ws=Some(ws))
     let _ = core.personal_load_shown()
     let _ = t_re
-    let _ = core.brands_in_lock_view(ws, raw)
+    let _ = core.brands_in_lock_view(ws, sm)
     if added_us.length() == 1 {
       let mv_on_flag = match eff {
         Some(e) => "eff_moved=" + e.moved.to_string() + " st_moved=" + e.state.moved.is_some().to_string() + " root=" + e.moved_root.is_some().to_string() + " span=" + core.moved_span.get(ws).is_some().to_string()
@@ -866,7 +866,7 @@ test "subscribe_lock_cpu_edges: corrupt lockLogs, soon_tx rollback, personal pin
   // Unreadable workspace lists 0 stations.
   let unreadable_topic = protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str("ws-forbidden"))] }
   let vu = match core.evaluate_lock_topic(99L, unreadable_topic) {
-    Some(protocol::CoreEvent::Value(_, j, _)) => j
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     _ => panic("unreadable lock topic non-value")
   }
   slp_must(base_codec::json_stringify(base_codec::json_get(vu, "stations").unwrap_or(base_codec::json_null())) == "[]", "unreadable workspace lists no stations")

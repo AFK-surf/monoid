@@ -81,14 +81,22 @@ fn handoff_chat_insert_row_in_tx(
   let sk_j = base_codec::json_str(session_key)
   let g = fn(k : String) -> base_codec::Json { handoff_json_opt_val(r, k) }
   let res = match table {
-    "entries" => t.run(
-      "INSERT OR IGNORE INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,declared,at,client,profile,runtime,options,card,proposal,agent_identity,change,letter,notice,from_bot,agy_text) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
-      [
-        tid_j, g("n"), g("kind"), g("target"), g("ts"), g("author_kind"), g("author"), g("text"),
-        g("attachments"), g("quotes"), g("declared"), g("at"), g("client"), g("profile"), g("runtime"),
-        g("options"), g("card"), g("proposal"), g("agent_identity"), g("change"), g("letter"), g("notice"), g("from_bot"), g("agy_text"),
-      ],
-    )
+    "entries" => {
+      let er = t.run(
+        "INSERT OR IGNORE INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,declared,at,client,profile,runtime,options,card,proposal,agent_identity,change,letter,notice,from_bot,agy_text) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
+        [
+          tid_j, g("n"), g("kind"), g("target"), g("ts"), g("author_kind"), g("author"), g("text"),
+          g("attachments"), g("quotes"), g("declared"), g("at"), g("client"), g("profile"), g("runtime"),
+          g("options"), g("card"), g("proposal"), g("agent_identity"), g("change"), g("letter"), g("notice"), g("from_bot"), g("agy_text"),
+        ],
+      )
+      if er.is_ok() && field(r, "kind") == "message" && field(r, "_sysQuotePrefix") != "" {
+        match handoff_connect_note_row_qprefix_in_tx(t, tid, handoff_json_i64(r, "n", 0L), r) {
+          Ok(()) => er
+          Err(e) => Err(e)
+        }
+      } else { er }
+    }
     "letters" => t.run(
       "INSERT OR IGNORE INTO letters(thread,n,ts,author_kind,author,text,attachments,at,letter) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
       [tid_j, g("n"), g("ts"), g("author_kind"), g("author"), g("text"), g("attachments"), g("at"), g("letter")],
@@ -97,6 +105,7 @@ fn handoff_chat_insert_row_in_tx(
       "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
       [tid_j, g("n"), g("viewer"), g("at")],
     )
+    "card_choices" => return handoff_connect_upsert_card_choice_in_tx(t, tid, session_key, r)
     "entry_proposals" => t.run(
       "INSERT OR IGNORE INTO entry_proposals(thread,n,proposal) VALUES(?1,?2,?3)",
       [tid_j, g("n"), g("proposal")],
@@ -679,7 +688,7 @@ fn handoff_chat_activate_db(
         }
       }
     }
-    by_itself = words != "" && !ix(station_store::has_pending_db(t, session_key))?
+    by_itself = words != "" && !(prop(said, HANDOFF_DELTAS[5]) is Bool(true)) && !ix(station_store::has_pending_db(t, session_key))?
     if by_itself { ix(notices.ahead_in_tx(t, session_key, words, "", eff_now))? }
     Ok(())
   })

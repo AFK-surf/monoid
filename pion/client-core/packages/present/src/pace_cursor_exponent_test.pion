@@ -217,3 +217,20 @@ test "model cache: model names are made once a call and the same with memo or wi
   }
   pce_must(names.length() == 3, "kept once")
 }
+
+test "pace cursor: decimal fast path matches to_double bit-for-bit across boundaries" {
+  let cases : Array[String] = [
+    "0.0", "-0.0", "-0.000", "0.000", "0.5", "-0.5", "1.25", "1.2000",
+    "0.012345", "-0.012345", "0.000123", "0.0000000001", "0.00000000001",
+    "123456789.123456", "9999999999.99999", "1234567890.123456",
+    "1.0000000000000001", "0.12345678901", "42.75", "100.0", "99.999999",
+    "-9999999999.99999", "0.00001", "5e-06", "1.25e-3",
+  ]
+  for text in cases {
+    let want = match text.to_double() { Some(v) => v; None => panic("bad test case " + text) }
+    match pce_number(text) {
+      Some(got) => pce_must(got.to_bits() == want.to_bits(), text + " bits mismatch: got=" + got.to_string() + " want=" + want.to_string())
+      None => pce_must(false, "refused " + text)
+    }
+  }
+}

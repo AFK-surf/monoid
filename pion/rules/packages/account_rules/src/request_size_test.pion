@@ -1,0 +1,59 @@
+fn rs_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+test "is_request_body_too_large matches provider 413 and body-too-large phrasings" {
+  let positives : Array[String] = [
+    "400 request body too large",
+    "HTTP 413 Payload Too Large",
+    "413 Request Entity Too Large",
+    "API Error: 413",
+    "HTTP/1.1 413",
+    "HTTP/2 413",
+    "status_code: 413",
+    "status code 413",
+    "httpStatusCode: 413",
+    "413 Content Too Large",
+    "413 — Payload Too Large",
+    "413 – Request Entity Too Large",
+    "request is too large for the model",
+    "request exceeds maximum request size",
+    "input exceeded the maximum request size",
+    "{\"type\":\"error\",\"error\":{\"type\":\"request_too_large\",\"message\":\"Request exceeds the maximum size\"}}",
+    "request_too_large",
+    "Request exceeds the maximum size",
+    "Request payload size exceeds the limit: 20971520 bytes",
+  ]
+  for s in positives {
+    rs_must(is_request_body_too_large(s), "expected true for: " + s)
+  }
+}
+
+test "is_request_body_too_large rejects TPM rate limits, non-HTTP 413s, and tool fetch errors" {
+  let negatives : Array[String] = [
+    "Request too large for gpt-4o in organization org-abc on tokens per min (TPM): Limit 30000, Requested 35000",
+    "Rate limit reached for gpt-4o: Request too large on tokens per min (TPM)",
+    "exit status 413",
+    "command exited with exit_status: 413",
+    "chunk 413 too large",
+    "tool fetch failed: HTTP 413 from https://example.com/upload",
+    "fetch failed: HTTP 413 from https://example.com/data",
+    "prompt is too long: 210000 tokens > 200000 maximum",
+    "failed while checking PR #413",
+    "error at line 413 of app.ts",
+    "took 413ms on port 413",
+    "error 4130",
+    "error 413",
+    "code 413",
+    "err: 413",
+    "exit code 413",
+    "413 payload bytes",
+    "413 request items",
+    "status 413.5",
+    "port 413 too large",
+    "output content too large to display",
+  ]
+  for s in negatives {
+    rs_must(!is_request_body_too_large(s), "expected false for: " + s)
+  }
+}

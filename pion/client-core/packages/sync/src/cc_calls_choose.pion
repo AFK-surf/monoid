@@ -237,8 +237,10 @@ fn ClientCore::choose_others_found(self : ClientCore, ws : String, id : String) 
       ("instructions", base_codec::json_str(r.instructions)),
       ("dirs", base_codec::json_arr(dirs)),
     ]
-    if r.auto_station {
-      fields.push(("autoStation", base_codec::json_bool(true)))
+    if r.station_labels.length() > 0 {
+      fields.push(("stationLabels", views::station_labels_to_json(r.station_labels)))
+    } else if r.auto_station {
+      fields.push(("stationLabels", views::station_labels_to_json(present::whitelist_labels())))
     }
     match r.station {
       Some(s) => fields.push(("station", base_codec::json_str(s)))
@@ -259,28 +261,46 @@ fn ClientCore::choose_others_found(self : ClientCore, ws : String, id : String) 
   None
 }
 
-/// `pickNew` (`newChat.pick`): the station a scope's new chat starts on, the preset it is opened with, and what it
-/// runs there.
+/// `pickNew` (`newChat.pick`): the 3-state station target (`all`, `labels`, or `stations`) a scope's
+/// new chat starts on, the preset it is opened with, and what it runs there.
 fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let lang = self.lang
-  let station = present::cj_text(params, "station")
-  let auto_station = present::cj_true(params, "autoStation")
+  if present::cj_true(params, "resetPresetScope") {
+    if self.choose.preset_override.contains(scope_ws) {
+      self.choose.preset_override.remove(scope_ws)
+      self.choose_changed()
+    }
+    return Ok(())
+  }
+  let req_target = match pick_params_target(params) {
+    Ok(t) => t
+    Err(msg) => return Err(invalid_params(msg))
+  }
+  let station = match req_target {
+    Some(t) => present::station_target_single(t)
+    None => present::cj_text(params, "station")
+  }
   let any_field = ch_any_field(params, present::CHOOSE_FIELDS)
   // (what the preset picked binds is not changed here: one asked for is refused saying how to have it)
   let bound = match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(_)) => None
-    _ => self.choose_bound(scope_ws)
+    _ => match self.choose_picked_one(scope_ws) {
+      Some((p, _)) => Some((present::cj_text(p, "name").unwrap_or(""), present::preset_binds(p).0, preset_binds_restricted_target(p)))
+      None => None
+    }
   }
   match bound {
-    Some((name, model, stations)) => {
+    Some((name, model, restricted)) => {
       if model.is_some() && any_field {
         return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model", args=[("name", name)])))
       }
-      match stations {
-        Some(ss) => if auto_station || (match station { Some(s) => !present::ch_has(ss, s); None => false }) {
-          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
+      match (restricted, req_target) {
+        (Some(rt), Some(want)) => {
+          if !self.target_within_constraint(scope_ws, rt, want) {
+            return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
+          }
         }
-        None => ()
+        _ => ()
       }
       match (model, station) {
         (Some(pm), Some(s)) => if !self.choose_runs_bound(choose_address(scope_ws, s), pm) {
@@ -292,29 +312,61 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     None => ()
   }
-  if auto_station {
-    self.choose_keep_station(scope_ws, present::AUTO_STATION)
-  } else {
-    match station {
-      Some(s) => self.choose_keep_station(scope_ws, s)
+  let has_preset_param = match present::cj_get(params, "preset") {
+    Some(base_codec::Json::Str(_)) => true
+    _ => false
+  }
+  let target_for_model = present::cj_true(params, "targetForModel")
+  if !has_preset_param && !target_for_model {
+    match req_target {
+      Some(t) => {
+        match self.choose_picked_one(scope_ws) {
+          Some((p, _)) => {
+            if station_targets_equal(t, present::preset_station_target(p)) {
+              if self.choose.preset_override.contains(scope_ws) {
+                self.choose.preset_override.remove(scope_ws)
+                self.choose_changed()
+              }
+            } else {
+              self.choose.preset_override.set(scope_ws, t)
+              self.choose_changed()
+            }
+          }
+          None => self.choose_keep_target(scope_ws, t)
+        }
+      }
       None => ()
     }
   }
   // the preset, whichever station it is of (`presetStation`, its address; "" for none)
   match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(preset)) => {
-      let prev = match self.choose_record("ws:" + scope_ws + ":preset") {
+      let existing_kept = self.choose_record("ws:" + scope_ws + ":preset")
+      let prev = match existing_kept {
         Some(r) => match present::cj_text(r, "id") { Some(x) => x; None => "" }
         None => ""
+      }
+      let prev_record = match existing_kept {
+        Some(r) if preset.length() > 0 && preset == prev => {
+          let rec = present::cj_at(r, "record")
+          if present::cj_is_obj(rec) && cj_string(rec, "id") == Some(preset) { Some(rec) } else { None }
+        }
+        _ => None
       }
       let preset_station = match present::cj_text(params, "presetStation") {
         Some(x) => x
         None => ""
       }
       // (someone else's: kept with its content as read now, so that the page and what it binds hold with its station
-      // away)
+      // away; re-selecting the same preset merges with the cached record so an unready `others` read never drops it)
       let records = self.choose_presets_held(scope_ws)
-      let other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
+      let fresh_other = if preset.length() > 0 && held_record(records, preset).is_none() { self.choose_others_found(scope_ws, preset) } else { None }
+      let other = match (prev_record, fresh_other) {
+        (Some(old_r), Some(new_r)) => Some(views::newer_record_json(old_r, new_r))
+        (Some(old_r), None) => Some(old_r)
+        (None, Some(new_r)) => Some(new_r)
+        (None, None) => None
+      }
       let kept : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(preset)), ("station", base_codec::json_str(preset_station))]
       match other {
         Some(o) => kept.push(("record", o))
@@ -324,86 +376,33 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       if preset.length() > 0 && preset != prev {
         self.choose_record_preset_usage(scope_ws, preset, 1)
       }
-      if preset.length() > 0 && station.is_none() && !auto_station && !any_field {
-        let online = match self.choose_online(scope_ws) {
-          Ok((up, _)) => up
-          Err(_) => []
+      // Always clear stale manual override on preset switch; never copy preset target into `ws:<scope>:last`.
+      if self.choose.preset_override.contains(scope_ws) {
+        self.choose.preset_override.remove(scope_ws)
+        self.choose_changed()
+      }
+      if preset.length() > 0 {
+        let picked_now = self.choose_picked_one(scope_ws)
+        let picked_pool = match picked_now {
+          Some((p, _)) => match present::preset_station_target(p) {
+            present::StationTarget::All => false
+            pt => present::station_target_is_pool(pt)
+          }
+          None => false
         }
-        match self.choose_picked_one(scope_ws) {
-          Some((p, at)) => {
-            let picked = Some((p, at))
-            let (pm, _) = present::preset_binds(p)
-            let runs = fn(s : base_codec::Json) -> Bool {
-              match pm {
-                None => true
-                Some(m) => match cj_string(s, "station") { Some(st) => self.choose_runs_bound(st, m); None => false }
-              }
-            }
-            let mut target : Option[String] = None
-            let single = present::cj_text(p, "station")
-            let subset = present::ch_strings(present::cj_arr(p, "stations"), empty=false)
-            match single {
-              Some(one) => {
-                let mut hit : Option[base_codec::Json] = None
-                for i in 0..<online.length() {
-                  if cj_string(online[i], "id") == Some(one) || cj_string(online[i], "station") == Some(one) {
-                    hit = Some(online[i])
-                    break
-                  }
-                }
-                target = match hit {
-                  Some(h) => match cj_string(h, "id") { Some(x) => Some(x); None => Some(present::choose_station_id(one)) }
-                  None => Some(present::choose_station_id(one))
-                }
-              }
-              None =>
-              if subset.length() > 0 {
-                let pool : Array[base_codec::Json] = []
-                for i in 0..<online.length() {
-                  let sid = match cj_string(online[i], "id") { Some(x) => x; None => "\u{0}" }
-                  let sst = match cj_string(online[i], "station") { Some(x) => x; None => "\u{0}" }
-                  if present::ch_has(subset, sid) || present::ch_has(subset, sst) {
-                    pool.push(online[i])
-                  }
-                }
-                target = match self.choose_pick_best(pool, scope_ws, pm) {
-                  Some(b) => cj_string(b, "id")
-                  None => None
-                }
-              } else if present::cj_true(p, "autoStation") {
-                // Strictly the workspace's allowlist: never one off it.
-                target = Some(present::AUTO_STATION)
-              } else {
-                match pm {
-                  Some(_) =>
-                  if !self.choose_is_auto_mode(scope_ws, online, picked) {
-                    // any station: the one it is on where that runs its model, else the least busy that does
-                    let held = self.choose_held(scope_ws)
-                    let allowlisted = choose_allowlisted(online)
-                    let on = match held {
-                      Some(h) => Some(h)
-                      None => if allowlisted.length() > 0 { Some(allowlisted[0]) } else if online.length() > 0 { Some(online[0]) } else { None }
-                    }
-                    match on {
-                      Some(o) => if !runs(o) {
-                        let pool = if held.is_none() && allowlisted.length() > 0 { allowlisted } else { online }
-                        target = match self.choose_pick_best(pool, scope_ws, pm) {
-                          Some(b) => cj_string(b, "id")
-                          None => None
-                        }
-                      }
-                      None => ()
-                    }
-                  }
-                  None => ()
-                }
-              }
-            }
-            match target {
-              Some(t) => if t.length() > 0 { self.choose_keep_station(scope_ws, t) }
-              None => ()
+        match req_target {
+          Some(t) => {
+            let skip = picked_pool && present::cj_get(params, "station").is_some() && present::station_target_single(t).is_some()
+            if !skip {
+              self.choose.preset_override.set(scope_ws, t)
+              self.choose_changed()
             }
           }
+          None => ()
+        }
+      } else {
+        match req_target {
+          Some(t) => self.choose_keep_target(scope_ws, t)
           None => ()
         }
       }
@@ -572,80 +571,36 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   Ok(())
 }
 
-/// `assertCreateStation`: in automatic assignment, a station no longer on the workspace's allowlist up now is refused,
-/// never silently swapped.
-fn ClientCore::choose_assert_create_station(self : ClientCore, station : String, of_name : String, placed : Option[ChoosePlacement]) -> Result[Unit, protocol::CoreError] {
-  if of_name != "new" {
-    return Ok(())
-  }
-  match placed {
-    Some(p) => if p.policy { return Ok(()) }
-    None => ()
-  }
-  let scope_ws = choose_scope_of(station)
-  let online = match self.choose_online(scope_ws) {
-    Ok((up, _)) => up
-    Err(_) => return Ok(())
-  }
-  let picked = self.choose_picked_one(scope_ws)
-  if !self.choose_is_auto_mode(scope_ws, online, picked) {
-    return Ok(())
-  }
-  let sid = present::choose_station_id(station)
-  let allowlisted = self.choose_auto_pool(online, choose_allowlisted(online))
-  for i in 0..<allowlisted.length() {
-    if cj_string(allowlisted[i], "station") == Some(station) || cj_string(allowlisted[i], "id") == Some(sid) {
-      return Ok(())
-    }
-  }
-  Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty")))
-}
-
-fn ClientCore::choose_create_plan(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[(base_codec::Json, Bool), protocol::CoreError] {
-  let scope_ws = choose_scope_of(station)
-  self.new_chat_read_once(fn() -> Result[(base_codec::Json, Bool), protocol::CoreError] {
-    let ask = self.choose_ask_on(station, of_name, carry)?
-    let auto_mode = match self.choose_online(scope_ws) {
-      Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws))
-      Err(_) => false
-    }
-    Ok((ask, auto_mode))
-  })
-}
-
-fn ClientCore::choose_create_finish(self : ClientCore, station : String, of_name : String, ask : base_codec::Json, auto_mode : Bool) -> base_codec::Json {
-  let scope_ws = choose_scope_of(station)
-  let sid = present::choose_station_id(station)
-  if auto_mode {
-    self.choose_note_recent(scope_ws, sid)
-  } else {
-    self.choose_keep_station(scope_ws, sid)
-  }
-  self.choose_changed()
-  // (left to automatic assignment, the chat may be handed to another station by itself later; one put on a station
-  // stays there: host_sessions `session_stations.pion`. A board draft's is made where it was put. One with a preset's
-  // copy and no stations of its own says `false`, so its station never reads the preset's in their place)
-  if of_name == "new" && auto_mode {
-    j_set_field(ask, "autoStation", base_codec::json_bool(true))
-  } else if present::cj_get(ask, "presetCopy").is_some() && present::cj_get(ask, "stations").is_none() {
-    j_set_field(ask, "autoStation", base_codec::json_bool(false))
-  } else {
-    ask
-  }
-}
-
-/// `create` (`newChat.create`): what a new chat on `station` is asked to be made with, as picked in the new chat's own
-/// control (`new`) or a board draft's (`board:<id>`).
-fn ClientCore::choose_create(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[base_codec::Json, protocol::CoreError] {
-  let (ask, auto_mode) = self.choose_create_plan(station, of_name, carry)?
-  Ok(self.choose_create_finish(station, of_name, ask, auto_mode))
-}
-
 /// `#askOn`: what `create` asks for, changing nothing. `carry`: what was picked on the station the page showed, made
 /// here where the scheduler put the chat, there or on another (runtime, model, effort, fast, speed, context; the
 /// policy's account only where this station has it, else none, this station picking by the same policy:
 /// cc_choose_place.pion).
-fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json], preview : Bool = false) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::choose_ask_on(
+  self : ClientCore,
+  station : String,
+  of_name : String,
+  carry : Option[base_codec::Json],
+  preview : Bool = false,
+  target_override? : Option[present::StationTarget] = None,
+  picked_override? : Option[base_codec::Json] = None,
+  has_picked_override : Bool = false,
+) -> Result[base_codec::Json, protocol::CoreError] {
+  let read_bound = fn() -> Option[(String, Option[base_codec::Json], Option[Array[String]])] {
+    if has_picked_override {
+      match picked_override {
+        Some(Some(pj)) => match choose_picked_of(pj) {
+          Some((p, _)) => {
+            let (model, stations) = present::preset_binds(p)
+            Some((match present::cj_text(p, "name") { Some(n) => n; None => "" }, model, stations))
+          }
+          None => None
+        }
+        _ => None
+      }
+    } else {
+      self.choose_bound(choose_scope_of(station))
+    }
+  }
   let lang = self.lang
   if of_name != "new" {
     match present::choose_of(of_name, lang) {
@@ -677,14 +632,24 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       let _ = read_ov()
       match self.choose_on_station_for(station, of_name) {
         Ok((local, resolved)) => {
-          let pool = if automatic && !preview { self.choose_auto_pool_active(scope_ws, station) } else { None }
+          let pool = if automatic && !preview {
+            self.choose_auto_pool_active(
+              scope_ws,
+              station,
+              target_override?=target_override,
+              picked_override?=picked_override,
+              has_picked_override=has_picked_override,
+            )
+          } else {
+            None
+          }
           match pool {
             Some(rows) => {
               let choice = self.choose_auto_effective_choice(scope_ws, rows)
               (local, present::resolve_choice(local, choice, lang), Some(choice))
             }
             None => {
-              let raw = match self.choose_bound(scope_ws) {
+              let raw = match read_bound() {
                 Some((_, Some(pm), _)) if of_name == "new" => Some(pm)
                 _ => match self.choose_choice_of(station, of_name) { Ok(c) => Some(c); Err(_) => None }
               }
@@ -705,7 +670,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let mut profile = r.profile
   let mut profiles = r.profiles
   if carry.is_none() && !preview && profile.is_none() && profiles.is_none() && r.entry.is_some() {
-    let is_bound = of_name == "new" && (match self.choose_bound(scope_ws) { Some((_, Some(_), _)) => true; _ => false })
+    let is_bound = of_name == "new" && (match read_bound() { Some((_, Some(_), _)) => true; _ => false })
     if is_bound || runtime == Some("mar") {
       match raw_choice {
         Some(src) => {
@@ -727,7 +692,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let mut context = r.context
   let missing = r.entry.is_none() || runtime.is_none()
   let preview_bound = if preview && carry.is_none() {
-    match self.choose_bound(scope_ws) { Some((_, pm, _)) => pm; None => None }
+    match read_bound() { Some((_, pm, _)) => pm; None => None }
   } else { None }
   let use_bound_raw = match preview_bound {
     Some(pm) => agg.is_none() && (read_ov().is_none() || !self.choose_runs_bound(station, pm))
@@ -736,7 +701,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   if (missing && read_ov().is_none()) || use_bound_raw {
     let saved = match preview_bound {
       Some(pm) if use_bound_raw => present::bound_choice(pm, self.choose_bound_base_choice(scope_ws, sid, pm))
-      _ => match self.choose_bound(scope_ws) {
+      _ => match read_bound() {
         Some((_, Some(pm), _)) => present::bound_choice(pm, self.choose_bound_base_choice(scope_ws, sid, pm))
         _ => match self.choose_choice_of(station, of_name) {
           Ok(c) => c
@@ -836,7 +801,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
     if (runtime.is_some() && runtime != Some("codex")) || (!preview && (runtime != Some("codex") || !available)) {
       // Check the bound model and runtime separately from the speed that failed above.
-      if !preview && carry.is_none() && read_ov().is_some() && self.choose_bound(scope_ws) is Some((name, Some(pm), _)) && !self.choose_runs_bound(station, present::cj_without(pm, "speed")) {
+      if !preview && read_ov().is_some() && read_bound() is Some((name, Some(pm), _)) && !self.choose_runs_bound(station, present::cj_without(pm, "speed")) {
         return Err(choose_bound_model_error(name, pm, lang))
       }
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
@@ -911,8 +876,19 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   // (the preset picked as the scheduler was asked, where it was: carried, never what is picked meanwhile)
   let picked = match carry {
-    Some(c) => match present::cj_get(c, "picked") { Some(snap) => choose_picked_of(snap); None => self.choose_picked_one(scope_ws) }
-    None => self.choose_picked_one(scope_ws)
+    Some(c) => match present::cj_get(c, "picked") {
+      Some(snap) => choose_picked_of(snap)
+      None => if has_picked_override {
+        match picked_override { Some(Some(pj)) => choose_picked_of(pj); _ => None }
+      } else {
+        self.choose_picked_one(scope_ws)
+      }
+    }
+    None => if has_picked_override {
+      match picked_override { Some(Some(pj)) => choose_picked_of(pj); _ => None }
+    } else {
+      self.choose_picked_one(scope_ws)
+    }
   }
   let bound = match picked {
     Some((p, _)) => {
@@ -921,9 +897,28 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
     None => None
   }
-  match bound {
-    Some((name, _, Some(ss))) => if !preview && !present::ch_has(ss, sid) {
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
+  match picked {
+    Some((p, _)) if !preview => match preset_binds_restricted_target(p) {
+      Some(rt) => {
+        let mut allowed = false
+        match rt {
+          present::StationTarget::Stations(ss) => allowed = present::ch_has(ss, sid)
+          present::StationTarget::Labels(ls) => {
+            for row in self.choose_listed(scope_ws) {
+              if cj_string(row, "id") == Some(sid) && present::station_labels_match_row(ls, row) {
+                allowed = true
+                break
+              }
+            }
+          }
+          _ => allowed = true
+        }
+        if !allowed {
+          let name = match present::cj_text(p, "name") { Some(n) => n; None => "" }
+          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
+        }
+      }
+      None => ()
     }
     _ => ()
   }
@@ -1042,17 +1037,29 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
         Some((_, Some(pm), _)) => copy.push(("model", pm))
         _ => ()
       }
-      match bound {
-        Some((_, _, Some(ss))) => copy.push(("stations", present::ch_str_arr(ss)))
-        _ => ()
-      }
+      push_preset_copy_target_fields(copy, p)
       ask.push(("presetCopy", base_codec::json_obj(copy)))
     }
     None => ()
   }
-  // (a new chat of a preset of several stations: it may be handed among them alone; a board draft's stays put)
-  match bound {
-    Some((_, _, Some(ss))) => if of_name == "new" && ss.length() >= 2 { ask.push(("stations", present::ch_str_arr(ss))) }
+  // (a new chat of a preset of several stations or labels: it may be handed among the effective target alone; a board draft's stays put)
+  match picked {
+    Some((_, _)) if of_name == "new" => {
+      let wire_target = match target_override {
+        Some(Some(t)) => t
+        _ => self.choose_effective_target(scope_ws, picked)
+      }
+      match wire_target {
+        present::StationTarget::Stations(ss) if ss.length() >= 2 => ask.push(("stations", present::ch_str_arr(ss)))
+        present::StationTarget::Labels(ls) => {
+          ask.push(("stationLabels", views::station_labels_to_json(ls)))
+          let online = match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] }
+          let snap = target_matched_station_ids(present::StationTarget::Labels(ls), online)
+          if snap.length() > 0 { ask.push(("stations", present::ch_str_arr(snap))) }
+        }
+        _ => ()
+      }
+    }
     _ => ()
   }
   Ok(base_codec::json_obj(ask))

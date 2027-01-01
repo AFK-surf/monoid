@@ -281,7 +281,7 @@ pub fn cache_titles(db : sql::Sql, chats : Array[CacheChat], from : Int, most : 
     paths.push("'$." + f + "'")
   }
   let q = "SELECT t.station, t.id, json_type(t.json), json_extract(t.json, " + paths.join(", ") +
-  ")\n     FROM json_each(?) AS k JOIN thread AS t ON t.station = k.value ->> 0 AND t.id = k.value ->> 1"
+  ")\n     FROM json_each(?) AS k CROSS JOIN thread AS t ON t.station = k.value ->> 0 AND t.id = k.value ->> 1"
   for r in cu_rows(db, q, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))]) {
     match by.get(cu_key(sql::col_text(r, 0), sql::col_int64(r, 1))) {
       Some(c) =>

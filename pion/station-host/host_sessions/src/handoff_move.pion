@@ -24,6 +24,7 @@ pub struct HandoffMoveSpec {
   pub viewer_manages : Bool
   pub repo_urls : ImmArray[String]
   pub unlock_auto : Bool
+  pub include_target : Bool
   pub resume_unanswered : Bool
   pub subscription_only : Bool
   pub expected_active_jobs : ExpectedActiveJobs
@@ -48,6 +49,7 @@ struct HandoffMovePrecheckJob {
   subscription_only : Bool
   expected_active_jobs : ExpectedActiveJobs
   unlock_auto : Bool
+  include_target : Bool
   resume_unanswered : Bool
 }
 
@@ -213,6 +215,7 @@ fn HandoffMovePrecheckJob::run(self : HandoffMovePrecheckJob) -> Unit {
     viewer_manages: self.viewer_manages,
     repo_urls: ImmArray::from_array(urls),
     unlock_auto: self.unlock_auto,
+    include_target: self.include_target,
     resume_unanswered: self.resume_unanswered,
     subscription_only: self.subscription_only,
     expected_active_jobs: self.expected_active_jobs,
@@ -249,6 +252,7 @@ fn handle_member_handoff_move(
   jobs~ : Option[station_jobs::JobManager] = None,
   subscription_only~ : Bool = true,
   expected_active_jobs~ : ExpectedActiveJobs,
+  include_target~ : Bool = false,
 ) -> host_http::Reply {
   let _ = jobs
   if to == "" {
@@ -304,7 +308,7 @@ fn handle_member_handoff_move(
   let speed = handoff_speed(runtime, handoff_row_to_json(srow))
   let by = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
   if !pool.submit(Job::HandoffMovePrecheck(HandoffMovePrecheckJob::{
-    ask, moves, plane, stop: owner.stop, data: owner.data, ws, to, key, by, viewer_manages: ask.viewer.manages(), runtime, model, speed, subscription_only, expected_active_jobs, unlock_auto, resume_unanswered,
+    ask, moves, plane, stop: owner.stop, data: owner.data, ws, to, key, by, viewer_manages: ask.viewer.manages(), runtime, model, speed, subscription_only, expected_active_jobs, unlock_auto, include_target, resume_unanswered,
   })) {
     return said(503, "station is busy; retry shortly")
   }
@@ -390,6 +394,7 @@ fn run_handoff_move_post_and_jobs(
     ("moveId", base_codec::json_str(handover_id)),
     ("sourceStation", base_codec::json_str(here)),
     ("unlockAuto", base_codec::json_bool(prop(payload, "unlockAuto") is Bool(true))),
+    ("includeTarget", base_codec::json_bool(prop(payload, "includeTarget") is Bool(true))),
     ("resumeUnanswered", base_codec::json_bool(prop(payload, "resumeUnanswered") is Bool(true))),
     ("subscriptionOnly", base_codec::json_bool(subscription_only)),
     ("leftJobSources", prop(payload, "leftJobSources")),
@@ -640,6 +645,7 @@ fn MoveHandle::run_handoff_move(
       ("schedules", base_codec::json_arr([])),
       ("stoppedCommands", base_codec::json_arr(plains)),
       ("unlockAuto", base_codec::json_bool(spec.unlock_auto)),
+      ("includeTarget", base_codec::json_bool(spec.include_target)),
       ("resumeUnanswered", base_codec::json_bool(spec.resume_unanswered)),
       ("subscriptionOnly", base_codec::json_bool(spec.subscription_only)),
       ("leftJobSources", base_codec::json_arr(left_sources_arr)),

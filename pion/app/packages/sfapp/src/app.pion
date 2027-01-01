@@ -381,7 +381,7 @@ fn open_in_window_where(p : sfbase::Page) -> Bool {
 fn open_over_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   if wide {
     match (sfbase::app.nav.top(), p) {
-      (.Chat(open), .Chat(r)) if open.station != r.station || open.session != r.session => {
+      (.Chat(open), .Chat(r)) if !sfbase::chat_same_row(open, r) => {
         sfbase::app.nav.push_over(p)
         sfdesk::show_page()
         return
@@ -411,7 +411,7 @@ fn new_chat_beside() -> Unit {
 fn open_chat_beside(r : sfbase::ChatRef) -> Unit {
   if sfdesk::page_goes_on() {
     match sfbase::app.nav.top() {
-      .Chat(open) if open.station == r.station && open.session == r.session => ()
+      .Chat(open) if sfbase::chat_same_row(open, r) => ()
       _ => sfbase::app.nav.push_over(sfbase::Page::Chat(r))
     }
     return
@@ -422,7 +422,7 @@ fn open_chat_beside(r : sfbase::ChatRef) -> Unit {
     let pages = sfbase::app.nav.pages()
     for let mut k = pages.length() - 1; k >= 0; k = k - 1 {
       match pages[k] {
-        .Chat(open) if open.station == r.station && open.session == r.session => return
+        .Chat(open) if sfbase::chat_same_row(open, r) => return
         .Chat(_) | .NewChat => break
         _ => ()
       }
@@ -715,7 +715,7 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
 /// it does in every tier (signed_in_frame) and the shell's own: laid out Small how the lists take the hand
 /// (narrow_lists), on the tape and off it the wide frame's (sfdesk's tape_under, pane_under).
 fn shell_under(c : ui::Ctx, src : sfbase::Source, shell : ShellIs) -> Unit {
-  guard (match shell { .Stacked | .Taped | .Paned => true, _ => false }) else { return }
+  guard (match shell { .Stacked | .Taped | .Paned | .TeamOnboarding => true, _ => false }) else { return }
   frame_bare.v = false
   let (now, all, _, _) = sfbase::workspace_in_view(src)
   match now {
@@ -805,7 +805,7 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
     .SignedOut | .Carrying => sfbase::Shown::SignIn
     .SignedIn =>
     match shell_is(src, width) {
-      .Stacked | .Taped | .Paned => sfbase::Shown::Shows(sfbase::app.nav.top())
+      .Stacked | .Taped | .Paned | .TeamOnboarding => sfbase::Shown::Shows(sfbase::app.nav.top())
       .Lone =>
       match sfbase::first_lone_page() {
         Some(p) => sfbase::Shown::Shows(p)
@@ -1691,6 +1691,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
       .SignedIn => {
         // (a plugin's second page that closed, off the stack before the history is told where the app is)
         sfbase::plugin_layers_close_node(v)
+        sfbase::plugin_views_catalog_watch_node(v, src)
         // where the app is, put in the history's entry now as the stack or the workspace in view changes, at that
         // change (sfbase's app_history.mbt: a person's act pushed an entry before it moved the stack, one for all the
         // steps it takes, noted once it is done: history_acts_ended); on the wide frame Home alone is passing (land)
@@ -1758,6 +1759,8 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             }
           }
         }, first_waits=fn() { !first_shown.get() })
+        // the AI colleague's onboarding taken up where it was left (sfpages' team_onboarding.pion)
+        sfpages::team_onboarding_resume_node(v, src, fn() { sfbase::process_host_is(wid) })
         // signed in, the shell it is laid out in a node picked by the window's width and what is in view
         // (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels' nodes
         // (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width
@@ -1816,6 +1819,10 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
       ShellIs::Landing => {
         launch_intro_spend()
         landing_tree(s, src)
+      }
+      ShellIs::TeamOnboarding => {
+        launch_intro_spend()
+        onboarding_tree(s, src)
       }
       .Reading => if wid != 0 {
         reading_tree(s, src)

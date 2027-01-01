@@ -242,7 +242,7 @@ test "r12: #18706 wide Int64 thread multi-ID lookup, blank guard, and stale-unre
   // Verify confirmed read heal clears both wide rows and leaves adj unread=1.
   let _ = pcb_ok(c.db.run("INSERT INTO thread (station, id, last, read, unread, sort_at, created_at, json) VALUES (?, ?, 5, 5, 0, 100, 100, '{}')", params=[base_codec::json_str(st), base_codec::json_int64(tid)]))
   let _ = pcb_ok(c.db.run("INSERT INTO shared_mark (station, kind, k, v) VALUES (?, 'read', ?, '5')", params=[base_codec::json_str(st), base_codec::json_str(tid.to_string())]))
-  c.read_recovery.confirmed_reads.set(rr_mark_key_i64(st, tid), 5)
+  c.read_recovery.confirmed_reads.set(rr_mark_key_i64(st, tid), 5L)
   c.read_recovery.marks_loaded.set(st, true)
   let (healed, deferred) = pcb_ok(c.try_heal_stale_unread_i64(c.db, c.run_epoch, st, LW_WS, rr_thread_key_i64(st, tid), tid, false, None, 5L, 5L, Some(5L), false, false, false))
   r9t_must(healed && !deferred, "wide stale-unread heal did not run")

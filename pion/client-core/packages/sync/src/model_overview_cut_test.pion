@@ -49,7 +49,7 @@ test "model overview: of the stream, no statement and nothing parsed, the same a
     let whole = mc_whole(core, st)
     ch_must(present::cj_eq(warms[i - 1], cold) && present::cj_eq(cold, whole), "the same of the stream, cut and whole: " + i.to_string())
     ch_must(present::cj_arr(cold, "profiles").length() == 15 && present::cj_true(cold, "schedulingEnforced"), "what a choice reads: " + base_codec::json_stringify(cold))
-    ch_must(present::cj_get(cold, "connects").is_none() && present::cj_get(cold, "counts").is_none() && present::cj_get(cold, "viewer").is_none(), "nothing else")
+    ch_must(present::cj_get(cold, "connects").is_none() && present::cj_get(cold, "counts").is_none() && present::cj_get(cold, "viewer").is_none() && present::cj_get(cold, "ultraRuntimes").is_none(), "nothing else (7 fields only, no ultraRuntimes)")
     // (its fields in the order the row has them, as parsed whole)
     match (cold, whole) {
       (base_codec::Json::Obj(a), base_codec::Json::Obj(b)) => {
@@ -86,7 +86,7 @@ test "model overview cut: a row not JSON, not an object, naming none of the fiel
   ch_must(present::cj_eq(none_named, base_codec::json_obj([])), "an object naming none: {}: " + base_codec::json_stringify(none_named))
   ch_must(present::cj_eq(none_named, mc_whole(core, st)), "as projected whole")
   // (values of every kind kept as they were: booleans never numbers, nested JSON never strings, numbers as written)
-  mc_set_row(core, st, "{\"schedulingEnforced\":false,\"sharing\":true,\"modelMakers\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"profiles\":[],\"other\":1}")
+  mc_set_row(core, st, "{\"schedulingEnforced\":false,\"sharing\":true,\"modelMakers\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[],\"other\":1}")
   let kinds = mc_cold(core, st)
   ch_must(present::cj_eq(kinds, mc_whole(core, st)), "every kind as parsed whole: " + base_codec::json_stringify(kinds))
   ch_must(present::cj_false(kinds, "schedulingEnforced") && present::cj_true(kinds, "sharing"), "booleans: " + base_codec::json_stringify(kinds))

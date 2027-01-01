@@ -323,50 +323,6 @@ fn safe_mode_inline_hint_node(parent : view::View, src : sfbase::Source, station
 }
 
 ///|
-/// Compact top status strip on an unprotected station's detail page or profiles page.
-/// Supports 1-click in-place `lock.joinStation` (when `canProtect`) or `software.update` (when `tooOld && canUpdate`).
-fn safe_mode_banner_card_node(parent : view::View, core : settings::Core, here : () -> settings::Here, station_id : () -> String, station_name : () -> String, block : () -> Option[codec::Json], on_station_page? : Bool) -> Unit {
-  let on_station_page = match on_station_page { Some(v) => v, None => false }
-
-  let addr = fn() {
-    let ws = here().workspace
-    let id = station_id()
-    if ws != "" && id != "" { ws + "/" + id } else { "" }
-  }
-  let busy = fn() {
-    settings::is_doing(core, ["lock.joinStation"], [("workspace", here().workspace), ("station", station_id())]) ||
-    settings::is_doing(core, ["software.update"], [("station", addr()), ("id", "station")])
-  }
-  let on_protect = fn() {
-    let ws = signals::untracked(here).workspace
-    let id = signals::untracked(station_id)
-    let name = signals::untracked(station_name)
-    settings::lock_call(core, ws, "joinStation", sf::t("web-pages.security.join"), [("station", id)], done=sf::t("web-pages.security.joined", args=[("name", name)]))
-  }
-  let on_update = fn() {
-    let a = signals::untracked(addr)
-    if a != "" {
-      settings::act(core, sf::t("web-main.versions.update"), "software.update", settings::obj([("station", settings::str(a)), ("id", settings::str("station"))]))
-    }
-  }
-  let on_open_station = fn() {
-    let a = signals::untracked(addr)
-    if a != "" {
-      (core.push)(.Station(a))
-    } else {
-      (core.push)(.Security)
-    }
-  }
-  let on_open_security = fn() { (core.push)(.Security) }
-  parent.box(fn(room) {
-    sf::style_node(room, fn() { sm_banner_room() }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
-    let names = fn() { if safe_mode_block_can_manage(block()) { "" } else { settings::manager_names(roles=["owner"], settings::workspace_view(core, here()).value, here().sub) } }
-    safe_mode_strip_node(room, block, fn() { safe_mode_banner_body(block(), names=names()) }, on_protect, on_update, on_open_station, on_open_security, busy, on_station_page=on_station_page)
-  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
-  |> ignore
-}
-
-///|
 /// Over the stations' list, while safe mode leaves `count()` of them out: how many, and to an owner 安全设置 (where each
 /// is protected; a row of the list offers 加入安全模式 itself where this device can), to anyone else whom to ask.
 fn safe_mode_list_banner_node(parent : view::View, core : settings::Core, here : () -> settings::Here, count : () -> Int) -> Unit {

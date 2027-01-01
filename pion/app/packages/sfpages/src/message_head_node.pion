@@ -71,7 +71,7 @@ fn message_inline(here : MessageNodeHere) -> Bool {
 ///|
 /// The chat a message's node is shown in, as a page.
 fn message_node_ref(here : MessageNodeHere) -> sfbase::ChatRef {
-  sfbase::ChatRef::{ station: here.station, session: here.session, title: (here.view)().title, station_name: "" }
+  sfbase::ChatRef::{ station: here.station, session: here.session, title: (here.view)().title, station_name: "", chat_id: "" }
 }
 
 ///|

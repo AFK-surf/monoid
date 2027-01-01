@@ -4032,7 +4032,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
       `${jobName} must allow pion-ui-cold-cas success or skipped`,
     );
     assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, `${jobName} must skip CAS cache restore when prewarmed`);
-    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas/, `${jobName} must download pion-ui-cold-cas artifact`);
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*(?:\*download-cold-cas-run|&download-cold-cas-run bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-ui-cold-cas "\$RUNNER_TEMP\/cold-cas")/, `${jobName} must download pion-ui-cold-cas artifact`);
     assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
   }
 
@@ -4046,7 +4046,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(uiCheck, /id:\s*cas-cache\n\s+if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, "pion-ui-check must skip CAS cache restore when prewarmed");
   assert.match(
     uiCheck,
-    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
+    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*&download-cold-cas-run bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-ui-cold-cas "\$RUNNER_TEMP\/cold-cas"[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
     "pion-ui-check must download and unpack pion-ui-cold-cas before marking pion-ui-cas-start",
   );
   assert.match(
@@ -4285,7 +4285,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(coreTest, /id:\s*git-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
   assert.match(
     coreTest,
-    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-client-core-cold-cas/,
+    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-client-core-cold-cas "\$RUNNER_TEMP\/cold-core-cas"/,
   );
   assert.match(
     coreTest,
@@ -4361,7 +4361,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(host, new RegExp(`id:\\s*cas-cache\\n\\s*if:\\s*needs\\.${coldJob}\\.result != 'success'`), hostJob);
     assert.match(
       host,
-      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*uses:\\s*actions\\/download-artifact@v8[\\s\\S]*name:\\s*pion-app-host-win-${arch}-cold-cas`),
+      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*GH_TOKEN:\\s*\\$\\{\\{\\s*github\\.token\\s*\\}\\}[\\s\\S]*\\. \\.github/ensure-win-unzip\\.sh[\\s\\S]*bash scripts/download-artifact\\.sh "\\$GITHUB_RUN_ID" pion-app-host-win-${arch}-cold-cas "\\$RUNNER_TEMP/cold-win-cas"`),
       hostJob,
     );
     assert.match(host, new RegExp(`Unpack prewarmed cold Windows ${arch === "x64" ? "x64" : "ARM64"} CAS[\\s\\S]*cas`), hostJob);
@@ -4942,11 +4942,12 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
   assert.ok(parts.length > 0);
   assert.ok(!parts.includes("share"));
 
+  const ENTERPRISE_PARTS = new Set(["api", "admin"]);
   const deployParts = JSON.parse(execFileSync("python3", [
     "-c",
     'import importlib.util, json; s = importlib.util.spec_from_file_location("deploy", "cloud/deploy.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(list(m.PARTS)))',
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", env: { ...process.env, STILLFAIL_CLOUD: "" } })) as string[];
-  const known = new Set(deployParts);
+  const known = new Set([...deployParts, ...ENTERPRISE_PARTS]);
   for (const part of parts) assert.ok(known.has(part), `unknown default part in monoid.yml: ${part}`);
 
   const script = doc.jobs!.deploy!.steps!.find((s) => s.id === "parts")!.run!;
@@ -4969,7 +4970,7 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     assert.equal(ok.res.status, 0, ok.res.stderr);
     assert.equal(ok.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview\nhas_admin=true\n");
 
-    const all = run(deployParts.join(" "));
+    const all = run([...new Set([...deployParts, ...ENTERPRISE_PARTS])].join(" "));
     assert.equal(all.res.status, 0, all.res.stderr);
     assert.equal(all.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview status site site-beta\nhas_admin=true\n");
 
@@ -4987,6 +4988,38 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow step env blocks contain no duplicate keys", () => {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud", "contributions-cloud"]) {
+    const lines = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").split(/\r?\n/);
+    let envIndent: number | null = null;
+    let seen = new Map<string, number>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (envIndent !== null) {
+        if (indent <= envIndent) {
+          envIndent = null;
+          seen = new Map();
+        } else {
+          const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(trimmed);
+          if (m) {
+            const key = m[1]!;
+            assert.equal(seen.has(key), false, `${name}.yml:${i + 1} duplicates env key ${key} (first defined at line ${seen.get(key)})`);
+            seen.set(key, i + 1);
+          }
+          continue;
+        }
+      }
+      if (/^env:\s*(#.*)?$/.test(trimmed)) {
+        envIndent = indent;
+        seen = new Map();
+      }
+    }
   }
 });
 
@@ -6388,7 +6421,7 @@ test("station-host-macos-sessions mounts its HFS+ RAM disk in background, falls 
   const testStep = steps[testIdx]!;
   const stopStep = steps[stopIdx]!;
   assert.equal(mountStep.if, "runner.os == 'macOS'");
-  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS' && runner.environment == 'self-hosted'");
   const mountRun = String(mountStep.run ?? "");
   const testRun = String(testStep.run ?? "");
   const stopRun = String(stopStep.run ?? "");
@@ -6459,6 +6492,7 @@ exit 1
 
     const runStep = (script: string, extraEnv: Record<string, string> = {}) => {
       const r = spawnSync("bash", ["-c", script], {
+        cwd: join(import.meta.dirname, ".."),
         encoding: "utf8",
         env: {
           ...process.env,
@@ -6469,19 +6503,23 @@ exit 1
           CALL_LOG: logFile,
           MOUNTS_FILE: mountsFile,
           DEV_ALIVE: join(tmp, "dev-alive"),
+          RUNNER_ENVIRONMENT: "self-hosted",
           ...extraEnv,
         },
       });
       assert.equal(r.status, 0, `stderr=${r.stderr}\nstdout=${r.stdout}`);
     };
+    const mountDisk = (extraEnv: Record<string, string> = {}) => {
+      runStep(mountRun, extraEnv);
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    };
 
     // Happy path: background mount writes rc=0 and dev, then stop step unmounts, detaches, and clears temp state.
-    runStep(mountRun);
+    mountDisk();
     const pid = readFileSync(join(runnerTemp, "hfs-ram.pid"), "utf8").trim();
-    const deadline = Date.now() + 5000;
-    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
     assert.match(pid, /^[1-9][0-9]*$/);
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "0");
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.dev"), "utf8").trim(), "/dev/disk99");
@@ -6494,16 +6532,33 @@ exit 1
 
     // Failure path: erasevolume fails, background cleanup detaches, rc=1, stop step removes empty dir and state.
     writeFileSync(logFile, "");
-    runStep(mountRun, { FAKE_ERASE_OK: "0" });
-    const deadline2 = Date.now() + 5000;
-    while (!existsSync(join(runnerTemp, "hfs-ram.rc")) && Date.now() < deadline2) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
+    mountDisk({ FAKE_ERASE_OK: "0" });
     assert.equal(readFileSync(join(runnerTemp, "hfs-ram.rc"), "utf8").trim(), "1");
     assert.match(readFileSync(logFile, "utf8"), /hdiutil detach -force \/dev\/disk99/);
     const failDir = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
     runStep(stopRun);
     assert.equal(existsSync(failDir), false);
+
+    // Each job's own step, from the disk it takes to its end: a hosted Mac keeps its disk, ready or half made, and no
+    // tool is asked to take it down (one that did not answer held a job until its limit, all its tests passed); a Mac of
+    // ours gets the disk's memory back.
+    const buildRun = String(docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-build"]!.steps!
+      .find((s) => s.name === "Build and run macOS host contracts/integration")!.run ?? "");
+    for (const run of [testRun, buildRun]) for (const hosted of [true, false]) for (const ready of [true, false]) {
+      const env = { RUNNER_ENVIRONMENT: hosted ? "github-hosted" : "self-hosted", FAKE_ERASE_OK: ready ? "1" : "0" };
+      writeFileSync(logFile, "");
+      mountDisk(env);
+      const made = readFileSync(join(runnerTemp, "hfs-ram.dir"), "utf8").trim();
+      const script = /^source scripts\/station-host-macos-cleanup\.sh\n[\s\S]*?^export TMPDIR="\$job_tmp"\n/m.exec(run)![0];
+      runStep(`${script}echo "$TMPDIR" > "$RUNNER_TEMP/used"\n`, env);
+      const used = readFileSync(join(runnerTemp, "used"), "utf8").trim();
+      const calls = readFileSync(logFile, "utf8");
+      if (hosted) assert.doesNotMatch(calls, /force|info/);
+      else assert.match(calls, /hdiutil detach -force \/dev\/disk99/);
+      assert.equal(used === made, ready || !hosted, "a half-made disk's directory may be its mount point");
+      assert.equal(existsSync(used), hosted);
+      runStep(stopRun);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -6530,7 +6585,7 @@ test("station-host-macos-build reuses the HFS+ RAM disk mount and cleanup anchor
   assert.equal(mountStep.if, "runner.os == 'macOS'");
   assert.equal(mountStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
   assert.equal(String(mountStep.run ?? ""), String(sessionsMount.run ?? ""), "reuses sessions mount anchor");
-  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS' && runner.environment == 'self-hosted'");
   assert.equal(stopStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
   assert.equal(String(stopStep.run ?? ""), String(sessionsStop.run ?? ""), "reuses sessions stop anchor");
 

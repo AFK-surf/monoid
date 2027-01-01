@@ -280,8 +280,9 @@ test "imageNear cold: 2,000 entries read only the pictures and edits of entry_me
   let kept = em_read(core, summary, latest)
   let (m, t, at, l) = em_reads(s, from)
   em_must(m == 1 && t == 0 && l == 0, "of entry_media alone: " + m.to_string() + "/" + t.to_string() + "/" + l.to_string())
-  // (13 gets a picture by 1990: read; 14's edit gives none: not read)
+  // (13 gets a picture by 1990: read; 14's edit gives none: not read; 1992 and 1996 pre-projected as clearing edits at write time)
   em_must(at == 2 && work.get("history") == Some(20) && work.get("candidates") == Some(19), "read 19 + 1: " + work.get("history").unwrap_or(-1).to_string())
+  em_must(em_count(core.db, "SELECT count(*) FROM entry_media WHERE n IN (1992, 1996) AND media IS NOT NULL AND json_extract(media, '$.v') = 2") == 2, "clearing edits pre-projected at write time")
   let truth = em_truth(core, summary, latest)
   em_must(em_pictures(kept.some) == truth, "the same as all merged: " + em_pictures(kept.some) + " vs " + truth)
   em_must(truth.contains("late.png") && !truth.contains("shot400.png") && !truth.contains("shot800.png") && truth.contains("shot1500.png"), "the edits applied")
@@ -675,16 +676,16 @@ test "entry_media bench: a cold imageNear of entry_thing against entry_media, an
   let without_db = em_open(s, "em-bench-wo")
   em_seed(without_db, 1, 400)
   for t in ["entry_media_put", "entry_media_set", "entry_media_drop"] { em_run(without_db, "DROP TRIGGER " + t) }
-  let kinds = ["insert plain x300", "insert link x300", "insert picture x300", "replace x300", "delete x300"]
+  let kinds = ["insert plain x300", "insert link x300", "insert picture x300", "replace x300", "delete x300", "insert edit x300"]
   let w_steps : Array[Array[Int64]] = []
   let w_us : Array[Array[Int64]] = []
-  for _ in 0..<10 {
+  for _ in 0..<12 {
     w_steps.push([])
     w_us.push([])
   }
   let put = store::sql_log_put("entry")
   let body = fn(k : Int) -> String {
-    if k == 0 { "{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\",\"attachments\":[]}" } else if k == 1 { "{\"kind\":\"message\",\"text\":\"see https://example.com/" + ES_Y200 + "\",\"attachments\":[]}" } else { "{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\",\"attachments\":" + EM_PIC + "}" }
+    if k == 0 { "{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\",\"attachments\":[]}" } else if k == 1 { "{\"kind\":\"message\",\"text\":\"see https://example.com/" + ES_Y200 + "\",\"attachments\":[]}" } else if k == 5 { "{\"kind\":\"edit\",\"target\":14,\"text\":\"" + ES_Y200 + "\",\"attachments\":[]}" } else { "{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\",\"attachments\":" + EM_PIC + "}" }
   }
   for r in 0..<rounds {
     for o in 0..<2 {
@@ -700,8 +701,8 @@ test "entry_media bench: a cold imageNear of entry_thing against entry_media, an
           }
         }
         let m = cw_meter(s, "INSERT OR REPLACE INTO entry")
-        w_steps[which * 5 + k].push(m.0)
-        w_us[which * 5 + k].push(m.3)
+        w_steps[which * 6 + k].push(m.0)
+        w_us[which * 6 + k].push(m.3)
       }
       let _ = cw_meter(s, "")
       for i in 0..<300 {
@@ -711,19 +712,30 @@ test "entry_media bench: a cold imageNear of entry_thing against entry_media, an
         }
       }
       let d = cw_meter(s, "DELETE FROM entry WHERE")
-      w_steps[which * 5 + 4].push(d.0)
-      w_us[which * 5 + 4].push(d.3)
+      w_steps[which * 6 + 4].push(d.0)
+      w_us[which * 6 + 4].push(d.3)
+      let _ = cw_meter(s, "")
+      for i in 0..<300 {
+        let n = 100000 + r * 10000 + 3000 + i
+        match db.run(put, params=[base_codec::json_str("b"), base_codec::json_int(9), base_codec::json_int(n), base_codec::json_str(body(5))]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+      }
+      let e = cw_meter(s, "INSERT OR REPLACE INTO entry")
+      w_steps[which * 6 + 5].push(e.0)
+      w_us[which * 6 + 5].push(e.3)
     }
   }
   em_oracle(with_db, "bench writes")
-  for k in 0..<5 {
+  for k in 0..<6 {
     let a = w_steps[k].copy()
-    let b = w_steps[5 + k].copy()
+    let b = w_steps[6 + k].copy()
     let mut sa = 0L
     let mut sb = 0L
     for x in a { sa += x }
     for x in b { sb += x }
-    cw_say("write " + kinds[k] + ": main steps " + es_dist(w_steps[k]) + " sqlite_us " + es_dist(w_us[k]) + " | entry_media steps " + es_dist(w_steps[5 + k]) + " sqlite_us " + es_dist(w_us[5 + k]) + " | steps total " + sa.to_string() + " -> " + sb.to_string() + " (+" + (sb - sa).to_string() + ", per row +" + ((sb - sa) / (300L * rounds.to_int64())).to_string() + ")")
+    cw_say("write " + kinds[k] + ": main steps " + es_dist(w_steps[k]) + " sqlite_us " + es_dist(w_us[k]) + " | entry_media steps " + es_dist(w_steps[6 + k]) + " sqlite_us " + es_dist(w_us[6 + k]) + " | steps total " + sa.to_string() + " -> " + sb.to_string() + " (+" + (sb - sa).to_string() + ", per row +" + ((sb - sa) / (300L * rounds.to_int64())).to_string() + ")")
   }
   with_db.close()
   without_db.close()
@@ -796,7 +808,8 @@ test "imageNear matches every location through compact reads, chained card edits
   core.flush_entry_media()
   em_must(gen == db.table_generation("entry"), "projection does not invalidate entry")
   em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (1, 10, 22) AND media IS NOT NULL") == 3, "placement filled")
-  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (4, 6, 8, 9, 13, 15) AND media IS NULL") == 6, "cards, mentions, letter heads")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (4, 6, 8, 9) AND media IS NULL") == 4, "card edits and agent mention links stay NULL")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (13, 15) AND json_extract(media, '$.v') = 3 AND json_extract(media, '$.sentOpened') = 0") == 2, "sent_head edits cached as v=3 with sentOpened=false")
   em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 16 AND json_array_length(media, '$.attachments') = 4 AND instr(media, 'preview') = 0 AND instr(media, 'pv') = 0 AND instr(media, 'quote-body') = 0 AND instr(media, 'a.log') = 0") == 1, "compact mixed files")
   check("filled")
   core.stop()
@@ -823,4 +836,396 @@ test "imageNear fills 300 pictures together and reads no originals on the next c
   em_must(em_reads(s, again) == (1, 0, 0, 0) && em_pictures(warm.some) == em_pictures(cold.some), "no originals")
   core.stop()
   s.dispose()
+}
+
+test "entry_media refreshes legacy projection lacking v=2 so card image order applies" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-card-v2")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", 1)
+  let raw = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"10.0\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\"},{\"name\":\"a.png\",\"path\":\"/w/a.png\"}],\"card\":{\"type\":\"options\",\"context\":\"![before](a.png) ![after](b.png)\"}}"
+  em_run(core.db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 1, '" + raw + "')")
+  let legacy_media = "{\"kind\":\"message\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\"},{\"name\":\"a.png\",\"path\":\"/w/a.png\"}],\"quotes\":[],\"placed\":[],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+  em_run(core.db, "UPDATE entry_media SET media = '" + legacy_media + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+  let (summary, latest) = em_summary(core)
+  let got = em_read(core, summary, latest)
+  em_must(got.some.length() == 1, "expected 1 media entry")
+  let placed = present::cj_arr(got.some[0], "placed")
+  em_must(placed.length() == 2 && sp_s(placed[0]) == "\"a.png\"" && sp_s(placed[1]) == "\"b.png\"", "legacy row must refresh to card order [a.png, b.png]")
+  core.flush_entry_media()
+  em_must(em_count(core.db, "SELECT count(*) FROM entry_media WHERE n = 1 AND json_extract(media, '$.v') = 2") == 1, "persisted refreshed media with v=2")
+  core.stop()
+  s.dispose()
+}
+
+test "entry_media preserves card image order across text-only edit without card (cold, warm v2, warm v2 no hasCard, legacy v1)" {
+  for mode in ["cold", "warm_v2", "warm_v2_no_hascard", "legacy_v1"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = ms_core(rt, s, "em-edit-" + mode)
+    let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+    em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+    co_thread(core, 7, "parent-0", 2)
+    let m1 = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"10.0\",\"text\":\"old\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"card\":{\"type\":\"options\",\"context\":\"![before](a.png) ![after](b.png)\"}}"
+    let e2 = "{\"kind\":\"edit\",\"target\":1,\"text\":\"new text\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"at\":2}"
+    em_run(core.db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 1, '" + m1 + "'), ('" + CO_ST + "', 7, 2, '" + e2 + "')")
+    if mode == "warm_v2" {
+      let cached1 = "{\"v\":2,\"kind\":\"message\",\"hasCard\":true,\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[\"a.png\",\"b.png\"],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+      let cached2 = "{\"v\":2,\"kind\":\"edit\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"target\":1}"
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached1 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached2 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 2")
+    } else if mode == "warm_v2_no_hascard" {
+      let cached1 = "{\"v\":2,\"kind\":\"message\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[\"a.png\",\"b.png\"],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+      let cached2 = "{\"v\":2,\"kind\":\"edit\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"target\":1}"
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached1 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached2 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 2")
+    } else if mode == "legacy_v1" {
+      let cached1 = "{\"kind\":\"message\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+      let cached2 = "{\"kind\":\"edit\",\"text\":\"\",\"attachments\":[{\"name\":\"b.png\",\"path\":\"/w/b.png\",\"size\":10},{\"name\":\"a.png\",\"path\":\"/w/a.png\",\"size\":10}],\"quotes\":[],\"placed\":[],\"target\":1}"
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached1 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+      em_run(core.db, "UPDATE entry_media SET media = '" + cached2 + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 2")
+    }
+    let (summary, latest) = em_summary(core)
+    let got = em_read(core, summary, latest)
+    let order = present::ImageOrder::new()
+    order.append_messages(got.some, [base_codec::json_obj([("session", base_codec::json_str("parent-0")), ("key", base_codec::json_str("parent-0"))])], views::Members::none())
+    let res = order.near("/w/a.png", Some("m:10.0/f"), Map::new(), [], fn(_) { None })
+    match res {
+      Some(near) => {
+        em_must(near.index == Some(0L) && near.count == 2L, mode + ": a.png must be index 0 of 2")
+        match near.after {
+          Some(f) if f.name == "b.png" => ()
+          _ => panic(mode + ": expected b.png after a.png")
+        }
+      }
+      None => panic(mode + ": expected near result")
+    }
+    core.stop()
+    s.dispose()
+  }
+}
+
+test "entry_media persists hasCard backfill for unedited v2 row and avoids re-reading entry" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-backfill-hascard")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", 1)
+  let raw = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"10.0\",\"text\":\"![](shot.png)\",\"attachments\":" + EM_PIC + "}"
+  em_run(core.db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 1, '" + raw + "')")
+  let cached_no_hascard = "{\"v\":2,\"kind\":\"message\",\"text\":\"![](shot.png)\",\"attachments\":" + EM_PIC + ",\"quotes\":[],\"placed\":[\"shot.png\"],\"ts\":\"10.0\",\"author\":\"parent-0\",\"authorKind\":\"agent\"}"
+  em_run(core.db, "UPDATE entry_media SET media = '" + cached_no_hascard + "' WHERE station = '" + CO_ST + "' AND thread = 7 AND n = 1")
+  let (summary, latest) = em_summary(core)
+  let _ = em_read(core, summary, latest)
+  core.flush_entry_media()
+  em_must(em_count(core.db, "SELECT count(*) FROM entry_media WHERE n = 1 AND json_extract(media, '$.hasCard') IS NOT NULL") == 1, "flush must persist hasCard onto stale v2 row")
+  core.chat_page_reads.clear()
+  let again = s.ran.length()
+  let _ = em_read(core, summary, latest)
+  em_must(em_reads(s, again) == (1, 0, 0, 0), "second cold read must not re-read entry table")
+  core.stop()
+  s.dispose()
+}
+
+extern "C" fn em_unlink(path : Ptr) -> Int = "unlink"
+
+fn em_env(name : String) -> String {
+  let held = name + "\u{0}"
+  let p = unsafe { cw_getenv(str_data_ptr(held)) }
+  if ptr_is_null(p) { "" } else { unsafe { cstr_to_str(p) } }
+}
+
+fn em_unlink_db(path : String) -> Unit {
+  for suf in ["", "-wal", "-shm"] {
+    let held = path + suf + "\u{0}"
+    let _ = unsafe { em_unlink(str_data_ptr(held)) }
+  }
+}
+
+test "entry_media pre-projects text-only edits, caches >512 pictures, narrows <@ skip, caches sent_head v=3, and handles late card targets" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-w30b")
+  let db = core.db
+  let _ = store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+
+  // 1. Over 512 pictures (650 total) + person <@ + agent <@ without ]( + sent_head (in-chat & external, opened=true/false)
+  //    + text-only edits (including ones with <@ and sent_head text!) + late card target edit + non-card missing target edit.
+  em_run(db, "BEGIN")
+  for i in 1..=650 {
+    let raw = "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"" + i.to_string() + ".0\",\"text\":\"![](p" + i.to_string() + ".png)\",\"attachments\":[{\"name\":\"p" + i.to_string() + ".png\",\"path\":\"/w/k1/p" + i.to_string() + ".png\",\"size\":10}]}"
+    match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(i), base_codec::json_str(raw)]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+  let extras = [
+    // 651: person message with <@ and ]( -> MUST be cached!
+    "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"u1\",\"ts\":\"651.0\",\"text\":\"<@U123> [ref](a.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a651.png\",\"size\":10}]}",
+    // 652: agent message with <@ and NO ]( -> MUST be cached!
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"652.0\",\"text\":\"<@U123> check screenshot\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a652.png\",\"size\":10}]}",
+    // 653: agent message with <@ AND ]( -> stays NULL (mentions can alter placement)
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"653.0\",\"text\":\"<@U123> ![](b.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a653.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b653.png\",\"size\":10}]}",
+    // 654: external agent sent_head (opened=false) -> letter, cached as v=3
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"ext-agent\",\"ts\":\"654.0\",\"text\":\"来自 [Other](https://example.com/c/1)：\\n\\n![](b.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a654.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b654.png\",\"size\":10}]}",
+    // 655: external agent sent_head (opened=true) -> NOT a letter, cached as v=3 with placedRest=[b.png]
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"ext-agent\",\"ts\":\"655.0\",\"text\":\"Opened by [Other](https://example.com/c/1):\\n\\n![](b.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a655.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b655.png\",\"size\":10}]}",
+    // 656: in-chat agent sent_head (opened=false) -> NOT a letter (member), cached as v=3
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"656.0\",\"text\":\"From [Other](https://example.com/c/1):\\n\\n![](b.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a656.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b656.png\",\"size\":10}]}",
+    // 657: text-only edit clearing 10 (with <@ and ]( in text) -> pre-projected at write time!
+    "{\"kind\":\"edit\",\"target\":10,\"text\":\"<@U123> [removed](x)\",\"attachments\":[]}",
+    // 658: text-only edit clearing 11 (with sent_head in text) -> pre-projected at write time!
+    "{\"kind\":\"edit\",\"target\":11,\"text\":\"From [Other](https://example.com/c/1):\\n\\nremoved\"}",
+    // 659: plain message (no image, no card) -> edited by 661 to add image
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"659.0\",\"text\":\"plain\"}",
+    // 660: card message with NO image -> edited by 662 to add image (late_card_targets!)
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"660.0\",\"text\":\"card\",\"card\":{\"type\":\"options\",\"context\":\"![second](b.png) ![first](a.png)\"}}",
+    // 661: non-card edit adding image to plain 659 -> cached on open #1, NOT re-read on open #2!
+    "{\"kind\":\"edit\",\"target\":659,\"text\":\"now pic\",\"attachments\":[{\"name\":\"late659.png\",\"path\":\"/w/k1/late659.png\",\"size\":10}]}",
+    // 662: non-card edit adding images to card 660 -> target 660 has card, stays raw / preserves card order!
+    "{\"kind\":\"edit\",\"target\":660,\"text\":\"card pics\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a660.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b660.png\",\"size\":10}]}",
+    // 663: text-only edit with malformed missing target -> excluded by predicate
+    "{\"kind\":\"edit\",\"text\":\"orphan\"}",
+  ]
+  for i in 0..<extras.length() {
+    match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(651 + i), base_codec::json_str(extras[i])]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+  em_run(db, "COMMIT")
+  em_oracle(db, "w30b")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 663") == 0, "edit without numeric target excluded")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (657, 658) AND media IS NOT NULL AND json_extract(media, '$.v') = 2") == 2, "text-only edits pre-projected at write time")
+  co_thread(core, 7, "parent-0", 663)
+  let (summary, latest) = em_summary(core)
+  let truth = em_truth(core, summary, latest)
+  let cold1 = em_read(core, summary, latest)
+  em_must(em_pictures(cold1.some) == truth, "w30b cold1 parity with things_merged(media=false)")
+  core.flush_entry_media()
+  // All 650 pics + 651 + 652 + 654 + 655 + 656 + 657 + 658 + 661 are persisted!
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n <= 650 AND media IS NOT NULL") == 650, "all 650 pictures persisted past 512 cap")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (651, 652) AND media IS NOT NULL") == 2, "person <@ and agent <@ without ]( persisted")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 653 AND media IS NULL") == 1, "agent <@ with ]( stays NULL")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (654, 655, 656) AND json_extract(media, '$.v') = 3") == 3, "sent_head messages persisted as v=3")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 661 AND media IS NOT NULL") == 1, "non-card edit adding image to plain msg persisted")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 662 AND media IS NULL") == 1, "non-card edit adding image to card msg stays NULL")
+  // Cold second read: matches truth 100%, and 650/651/652/654/655/656/657/658/661 are NOT re-read!
+  core.chat_page_reads.clear()
+  let from = s.ran.length()
+  let cold2 = em_read(core, summary, latest)
+  em_must(em_pictures(cold2.some) == truth, "w30b cold2 parity with things_merged(media=false)")
+  let (m2, t2, at2, _) = em_reads(s, from)
+  em_must(m2 == 1 && t2 == 0 && at2 >= 1, "cold2 reads entry_media + minimal originals: " + m2.to_string() + "/" + t2.to_string() + "/" + at2.to_string())
+  // Verify v=2 compatibility (existing v=2 row without sentOpened never triggers stale refresh)
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 1 AND json_extract(media, '$.v') = 2 AND json_extract(media, '$.sentOpened') IS NULL") == 1, "normal row stays v=2")
+  // Verify clearing edit before a later card edit restores raw text: if 665 kept text="" instead of restoring "changed",
+  // 666's text=="changed" would mismatch and falsely add ok.png!
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 664, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"664.0\",\"text\":\"orig\",\"attachments\":[{\"name\":\"keep.png\",\"path\":\"/w/k1/keep.png\",\"size\":10}]}'), ('" + CO_ST + "', 7, 665, '{\"kind\":\"edit\",\"target\":664,\"text\":\"changed\",\"attachments\":[]}'), ('" + CO_ST + "', 7, 666, '{\"kind\":\"edit\",\"target\":664,\"text\":\"changed\",\"card\":{},\"attachments\":[{\"name\":\"ok.png\",\"path\":\"/w/k1/ok.png\",\"size\":10}]}')")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 665 AND media IS NOT NULL AND json_extract(media, '$.v') = 2") == 1, "665 pre-projected")
+  co_thread(core, 7, "parent-0", 666)
+  core.chat_page_reads.clear()
+  let (s2, l2) = em_summary(core)
+  let cold3 = em_read(core, s2, l2)
+  let truth3 = em_truth(core, s2, l2)
+  em_must(em_pictures(cold3.some) == truth3 && !truth3.contains("ok.png") && !em_pictures(cold3.some).contains("ok.png"), "clearing edit before card edit restores raw text")
+  // Verify a sent_head v=3 message followed by a non-sent_head edit clears sentOpened/placedRest cleanly,
+  // and a v=3 row has v != 2 so older cores safely reject it and fall back to raw entry.
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 667, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"ext-agent\",\"ts\":\"667.0\",\"text\":\"From [Other](https://example.com/c/1):\\n\\n![](b.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a667.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b667.png\",\"size\":10}]}'), ('" + CO_ST + "', 7, 668, '{\"kind\":\"edit\",\"target\":667,\"text\":\"![](a.png)\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/w/k1/a667.png\",\"size\":10},{\"name\":\"b.png\",\"path\":\"/w/k1/b667.png\",\"size\":10}]}')")
+  co_thread(core, 7, "parent-0", 668)
+  core.chat_page_reads.clear()
+  let (s3, l3) = em_summary(core)
+  let cold4 = em_read(core, s3, l3)
+  let truth4 = em_truth(core, s3, l3)
+  em_must(em_pictures(cold4.some) == truth4 && truth4.contains("a667.png"), "edit clearing sent_head turns letter back into image")
+  core.flush_entry_media()
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 667 AND json_extract(media, '$.v') = 3 AND json_extract(media, '$.sentOpened') = 0") == 1, "667 cached as v=3 (rejected by v=2-only older cores)")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 668 AND json_extract(media, '$.v') = 2") == 1, "668 cached as v=2")
+  // Cold read after flushing 667 and 668 still matches truth4.
+  core.chat_page_reads.clear()
+  let cold5 = em_read(core, s3, l3)
+  em_must(em_pictures(cold5.some) == truth4, "cold5 parity after sent_head edit cleared")
+  // Verify read-only handle and transaction rollback safety on clearing edits.
+  em_run(db, "BEGIN IMMEDIATE")
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 669, '{\"kind\":\"edit\",\"target\":1,\"text\":\"tmp\"}')")
+  em_run(db, "ROLLBACK")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 669") == 0, "rolled-back clearing edit leaves no row")
+  db.set_read_only(true)
+  core.chat_page_reads.clear()
+  let ro = em_read(core, s3, l3)
+  em_must(em_pictures(ro.some) == truth4, "read-only parity")
+  db.set_read_only(false)
+  // Verify entry_rows_at query plan uses PRIMARY KEY.
+  let eqp = em_rows(db, "EXPLAIN QUERY PLAN SELECT n, json FROM entry WHERE station = 's' AND thread = 7 AND n IN (SELECT CAST(value AS INTEGER) FROM json_each('[1,2,3]')) ORDER BY n")
+  let mut eqp_s = ""
+  for r in eqp { eqp_s = eqp_s + sql::col_text(r, 3) + " | " }
+  em_must(eqp_s.contains("USING PRIMARY KEY") && !eqp_s.contains("SCAN entry"), "entry_rows_at plan: " + eqp_s)
+  core.stop()
+  s.dispose()
+}
+
+extern "C" fn em_open_c(path : Ptr, flags : Int) -> Int = "open"
+extern "C" fn em_read_c(fd : Int, buf : Ptr, n : Int64) -> Int64 = "read"
+extern "C" fn em_close_c(fd : Int) -> Int = "close"
+extern "C" fn em_clock_gettime(clk_id : Int, tp : Ptr) -> Int = "clock_gettime"
+
+fn em_proc_io_rchar() -> Int64 {
+  let held = "/proc/self/io\u{0}"
+  let fd = unsafe { em_open_c(str_data_ptr(held), 0) }
+  if fd < 0 { return -1L }
+  let buf = Bytes::new(512)
+  let n = unsafe { em_read_c(fd, bytes_data_ptr(buf), 511L) }
+  let _ = unsafe { em_close_c(fd) }
+  if n <= 0L { return -1L }
+  let text = buf.slice(0, n.to_int()).to_string()
+  for line in text.split("\n") {
+    if line.starts_with("rchar: ") {
+      let raw = line.slice(7, line.length())
+      let mut v = 0L
+      for i in 0..<raw.length() {
+        let c = raw.code_unit_at(i)
+        if c >= 48 && c <= 57 { v = v * 10L + (c - 48).to_int64() }
+      }
+      return v
+    }
+  }
+  -1L
+}
+
+fn em_u64_le(buf : Bytes, off : Int) -> Int64 {
+  let mut v = 0L
+  for i in 0..<8 {
+    v = v | ((buf[off + i].to_int() & 0xFF).to_int64() << (i * 8))
+  }
+  v
+}
+
+fn em_proc_cpu_us() -> Int64 {
+  let buf = Bytes::new(16)
+  // CLOCK_PROCESS_CPUTIME_ID = 2 on Linux.
+  if unsafe { em_clock_gettime(2, bytes_data_ptr(buf)) } != 0 { return -1L }
+  em_u64_le(buf, 0) * 1_000_000L + em_u64_le(buf, 8) / 1000L
+}
+
+fn em_meter_detail(s : sqlite_shell::SqliteShell) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int64) {
+  let j = match sql::meter(s.sh, take=true) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("meter: " + e.message)
+  }
+  let mut total_calls = 0L
+  let mut total_steps = 0L
+  let mut total_us = 0L
+  let mut em_steps = 0L
+  let mut em_us = 0L
+  let mut at_steps = 0L
+  let mut at_us = 0L
+  for e in present::cj_arr(j, "entries") {
+    let text = present::cj_text(e, "text").unwrap_or("")
+    let calls = cw_num(e, "calls")
+    let steps = cw_num(e, "steps")
+    let us = cw_num(e, "us")
+    total_calls += calls
+    total_steps += steps
+    total_us += us
+    if text.contains("SELECT n, media FROM entry_media WHERE") {
+      em_steps += steps
+      em_us += us
+    }
+    if text.contains("FROM json_each") && text.contains("FROM entry") {
+      at_steps += steps
+      at_us += us
+    }
+  }
+  (total_calls, total_steps, total_us, em_steps, em_us, at_steps, at_us)
+}
+
+test "entry_media real 4KiB WAL cold benchmark (2000 msgs: 200 pics + 500 text edits + 50 <@/sent_head pics)" {
+  let path = em_env("EM_WAL_BENCH_DB")
+  if path == "" { return }
+  em_unlink_db(path)
+  let rt = effect::Runtime::new()
+  let s0 = sqlite_shell::SqliteShell::new(rt)
+  s0.keep_wal_file("em-wal", path)
+  let core0 = ms_core(rt, s0, "em-wal")
+  let db0 = core0.db
+  let ps = sql::col_int(em_rows(db0, "PRAGMA page_size")[0], 0)
+  let jm = sql::col_text(em_rows(db0, "PRAGMA journal_mode")[0], 0)
+  em_must(ps == 4096 && jm == "wal", "real 4KiB WAL: " + ps.to_string() + "/" + jm)
+  let _ = store::upsert_workspace(db0, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core0.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core0, 7, "parent-0", 2000)
+  let _ = em_meter_detail(s0)
+  let tc0 = em_proc_cpu_us()
+  let tw0 = clock_monotonic_us()
+  em_run(db0, "BEGIN")
+  for n in 1..=2000 {
+    let raw = if n <= 200 {
+      "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"" + n.to_string() + ".0\",\"text\":\"shot " + n.to_string() + " " + ES_Y200 + "\",\"attachments\":[{\"name\":\"s" + n.to_string() + ".png\",\"path\":\"/w/k1/s" + n.to_string() + ".png\",\"size\":10}]}"
+    } else if n <= 225 {
+      "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"u1\",\"ts\":\"" + n.to_string() + ".0\",\"text\":\"<@U123> [doc](https://example.com) " + ES_Y200 + "\",\"attachments\":[{\"name\":\"m" + n.to_string() + ".png\",\"path\":\"/w/k1/m" + n.to_string() + ".png\",\"size\":10}]}"
+    } else if n <= 250 {
+      "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"ext-a\",\"ts\":\"" + n.to_string() + ".0\",\"text\":\"来自 [Other](https://example.com/c/1)：\\n\\n" + ES_Y200 + "\",\"attachments\":[{\"name\":\"l" + n.to_string() + ".png\",\"path\":\"/w/k1/l" + n.to_string() + ".png\",\"size\":10}]}"
+    } else if n <= 750 {
+      "{\"kind\":\"edit\",\"target\":" + (1000 + (n - 250)).to_string() + ",\"text\":\"edited " + ES_Y200 + "\",\"attachments\":[]}"
+    } else if n == 751 {
+      "{\"kind\":\"edit\",\"target\":1501,\"text\":\"added pic\",\"attachments\":[{\"name\":\"added.png\",\"path\":\"/w/k1/added.png\",\"size\":10}]}"
+    } else if n == 752 {
+      "{\"kind\":\"edit\",\"target\":1,\"text\":\"removed pic\",\"attachments\":[]}"
+    } else {
+      "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"" + n.to_string() + ".0\",\"text\":\"line " + n.to_string() + " " + ES_Y200 + "\",\"attachments\":[]}"
+    }
+    match db0.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(n), base_codec::json_str(raw)]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+  em_run(db0, "COMMIT")
+  let seed_wall = clock_monotonic_us() - tw0
+  let seed_cpu = em_proc_cpu_us() - tc0
+  let seed_m = em_meter_detail(s0)
+  em_run(db0, "PRAGMA wal_checkpoint(TRUNCATE)")
+  let total_rows = em_count(db0, "SELECT count(*) FROM entry_media")
+  let edit_pre = em_count(db0, "SELECT count(*) FROM entry_media WHERE n BETWEEN 251 AND 750 AND media IS NOT NULL")
+  let (sum0, lat0) = em_summary(core0)
+  let truth = em_truth(core0, sum0, lat0)
+  core0.stop()
+  s0.dispose()
+  let measure = fn(label : String, do_flush : Bool) -> (Int, Int, Int, Int) {
+    let sx = sqlite_shell::SqliteShell::new(rt)
+    sx.keep_wal_file("em-wal", path)
+    let cx = ms_core(rt, sx, "em-wal")
+    let (sumx, latx) = em_summary(cx)
+    let fromx = sx.ran.length()
+    let _ = em_meter_detail(sx)
+    let rx0 = em_proc_io_rchar()
+    let cx0 = em_proc_cpu_us()
+    let tx0 = clock_monotonic_us()
+    let kx = em_read(cx, sumx, latx)
+    let wx = clock_monotonic_us() - tx0
+    let cpux = em_proc_cpu_us() - cx0
+    let rbx = em_proc_io_rchar() - rx0
+    let mx = em_meter_detail(sx)
+    em_must(em_pictures(kx.some) == truth, label + " parity")
+    let reads = em_reads(sx, fromx)
+    if do_flush {
+      cx.flush_entry_media()
+      let _ = cx.db.flush_soon()
+      em_run(cx.db, "PRAGMA wal_checkpoint(TRUNCATE)")
+    }
+    let nulls = em_count(cx.db, "SELECT count(*) FROM entry_media WHERE media IS NULL")
+    let pages = em_count(cx.db, "PRAGMA page_count")
+    cw_say(label + ": pages=" + pages.to_string() + " null=" + nulls.to_string() + " sql_n=" + mx.0.to_string() + " em=" + reads.0.to_string() + " th=" + reads.1.to_string() + " at=" + reads.2.to_string() + " steps=" + mx.1.to_string() + " em_steps=" + mx.3.to_string() + " at_steps=" + mx.5.to_string() + " sqlite_us=" + mx.2.to_string() + " at_us=" + mx.6.to_string() + " wall_us=" + wx.to_string() + " cpu_us=" + cpux.to_string() + " rchar_B=" + rbx.to_string())
+    cx.stop()
+    sx.dispose()
+    reads
+  }
+  cw_say("WAL 2000-msg: page_size=4096 entry_media=" + total_rows.to_string() + " edit_pre=" + edit_pre.to_string() + " seed_steps=" + seed_m.1.to_string() + " seed_sqlite_us=" + seed_m.2.to_string() + " seed_wall_us=" + seed_wall.to_string() + " seed_cpu_us=" + seed_cpu.to_string())
+  let _ = measure("WAL cold1 (pre-flush)", true)
+  let _ = measure("WAL cold2 (post-flush)", false)
+  let _ = measure("WAL cold3 (repeat)", false)
+  em_unlink_db(path)
 }

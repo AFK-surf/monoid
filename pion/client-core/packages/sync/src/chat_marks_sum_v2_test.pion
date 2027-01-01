@@ -123,12 +123,12 @@ test "marks counts name the waiting chats apart and read them and the inbox's ch
   cv2_asked(cv2_same(db, s, [alert_key], "failure where a row alerts"), 0, 1, 1, 0, "failure where a row alerts")
   cv2_asked(cv2_same(db, s, ["chat:" + cv2_st(1) + "/thread:5"], "a chat named by its thread"), 0, 1, 1, 0, "a chat named by its thread")
   cv2_asked(cv2_same(db, s, ["chat:" + cv2_st(1) + "/thread:5", "chat:" + cv2_st(2) + "/thread:"], "two named by thread"), 1, 0, 0, 0, "two named by thread")
-  // (the plan: MARKS_POINTS uses chat_marks first then chat_marks_row PK; MARKS_POINTS_ROW probes chat_marks_row PK only; MARKS_POINTS_MISS probes chat_marks only)
+  // (the plan: MARKS_POINTS uses chat_marks first then chat_marks_row PK/autoindex; MARKS_POINTS_ROW probes chat_marks_row PK/autoindex only; MARKS_POINTS_MISS probes chat_marks only)
   let plan = mbb_plan(db, views::MARKS_POINTS, "[[\"" + cv2_st(2) + "\",\"k2000\"]]")
-  mt_must(plan.contains("SEARCH c USING INDEX chat_marks") && plan.contains("SEARCH m USING PRIMARY KEY") && !plan.contains("SCAN c") &&
+  mt_must(plan.contains("SEARCH c USING INDEX chat_marks") && (plan.contains("SEARCH m USING PRIMARY KEY") || plan.contains("SEARCH m USING INDEX sqlite_autoindex_chat_marks_row_1")) && !plan.contains("SCAN c") &&
     !plan.contains("SCAN m") && !plan.contains("chat_listed"), plan)
   let plan_row = mbb_plan(db, views::MARKS_POINTS_ROW, "[[\"" + cv2_st(2) + "\",\"k2000\"]]")
-  mt_must(plan_row.contains("SEARCH m USING PRIMARY KEY") && !plan_row.contains("chat_marks") && !plan_row.contains("SCAN m"), plan_row)
+  mt_must((plan_row.contains("SEARCH m USING PRIMARY KEY") || plan_row.contains("SEARCH m USING INDEX sqlite_autoindex_chat_marks_row_1")) && !plan_row.contains("USING INDEX chat_marks") && !plan_row.contains("SCAN m"), plan_row)
   let plan_miss = mbb_plan(db, views::MARKS_POINTS_MISS, "[[\"" + cv2_st(2) + "\",\"k2000\"]]")
   mt_must(plan_miss.contains("SEARCH c USING INDEX chat_marks") && !plan_miss.contains("chat_marks_row") && !plan_miss.contains("SCAN c"), plan_miss)
   s.dispose()

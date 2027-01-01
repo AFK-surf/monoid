@@ -37,7 +37,6 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
   let back = fn() { flow_back(keyed) || panel_pop(keyed) || back_under(keyed) }
   dialog_layer_node(parent, open, cancel, outside=true, shown=shown, gone=gone, dims=dims, covered=covered, within=back, fn(across, layer, look, veil) {
     let w = fn() { dmin(if x.wide { dialog_wide_w } else { dialog_w }, over_room(layer).0 - dialog_margin) }
-    let words_in = panel_words - dialog_pad
     // (in a column of its own in the window's middle: its height's way down that column, View::resizes)
     across.box(fn(column) {
       column.box(fn(d) {
@@ -392,7 +391,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               wy.2 + wy.3
             }, holds_leaving=true, loc="src/controls/panel_steps_node.pion@ui")
             |> ignore
-            step_page_node(page, px, k, shows, close, keyed, look, words_in, w, page_pos, loc="src/controls/panel_steps_node.pion@ui")
+            step_page_node(page, px, k, shows, close, keyed, look, w, page_pos, loc="src/controls/panel_steps_node.pion@ui")
             // (per-page receding dim: uses only this page's own `cover` across its visible [0, split] slice down to `d`'s
             // live animated height, so rapid double push/pop never bleeds a deeper page's opacity onto an upper page)
             let dim_state : signals::Ref[(Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0))
@@ -498,7 +497,7 @@ fn steps_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
 /// buttons on both sides), what it says, what it holds (a share of the window tall where `px` says one, as tall as
 /// what it holds up to it where it `hugs`) and its foot, on the dialog's words' line.
 
-fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, close : () -> Unit, keyed : Presented, look : () -> ui::Look, words_in : Double, w : () -> Double, page_pos : (view::View) -> Double, loc~ : String = "") -> Unit {
+fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, close : () -> Unit, keyed : Presented, look : () -> ui::Look, w : () -> Double, page_pos : (view::View) -> Double, loc~ : String = "") -> Unit {
   let now = fn() {
     match px.live {
       Some(f) => f()
@@ -507,15 +506,15 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
   }
   let has_own_back = k != 0 || keyed.under is Some(_)
   page.box(made_for=loc, fn(part) {
-    // (aligned on the dialog's 24pt padding with corner keys shifted to concentric (20,20) and right clearance for
+    // (aligned on the dialog's padding (dialog_pad), its corner keys dialog_corner_key_inset in, and right clearance for
     // the stationary top-right 36pt close button)
-    style_node(part, fn() { centred_part_in(dialog_pad, 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
+    style_node(part, fn() { centred_part_in(dialog_pad(), 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
     part.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
     // (its head: reserves exact 36pt top-left clearance for the stationary back button past the first step, then its
     // title aligned on its first line, clearing both stationary corner buttons during slides)
     part.box(fn(line) {
       style_node(line, fn() {
-        dialog_step_head().then(ui::style(pl=room(words_in), pr=room(dialog_close_clear())))
+        dialog_step_head().then(ui::style(pr=room(dialog_close_clear())))
       }, loc="src/controls/panel_steps_node.pion@ui")
       if has_own_back {
         line.box(fn(key) {
@@ -531,7 +530,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
         style_node(l, fn() {
           let d = dialog_corner_key_inset()
           let drop = head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side)
-          dialog_title_line().then(ui::style(mt=room(d - dialog_pad + drop)))
+          dialog_title_line().then(ui::style(mt=room(d - dialog_pad() + drop)))
         }, in_row=true, loc="src/controls/panel_steps_node.pion@ui")
         l
         .shrink(.Is(1.0), loc="src/controls/panel_steps_node.pion@ui")
@@ -559,7 +558,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
           }
           let sw = w()
           let d_in = dialog_corner_key_inset()
-          let l_start = if has_own_back { d_in + dialog_corner_key_side + ui::Space::S2_5.px() } else { dialog_pad + words_in }
+          let l_start = if has_own_back { d_in + dialog_corner_key_side + ui::Space::S2_5.px() } else { dialog_pad() }
           let safe_left = if has_own_back { d_in + dialog_corner_key_side + 4.0 } else { 0.0 }
           let safe_right = sw - d_in - dialog_corner_key_side - 8.0
           let from = dmax(0.0, safe_left - l_start - pos * sw)
@@ -575,7 +574,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
     }, loc="src/controls/panel_steps_node.pion@ui")
     |> ignore
     part.show(fn() { now().2 != "" }, fn(lead) {
-      style_node(lead, fn() { dialog_lead_at().then(ui::style(pl=room(words_in))) }, loc="src/controls/panel_steps_node.pion@ui")
+      style_node(lead, fn() { dialog_lead_at() }, loc="src/controls/panel_steps_node.pion@ui")
       words_node(lead, fn() { now().2 }, fn() { dialog_lead }, loc="src/controls/panel_steps_node.pion@ui") |> ignore
     }, loc="src/controls/panel_steps_node.pion@ui")
   }, loc="src/controls/panel_steps_node.pion@ui")
@@ -591,14 +590,14 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
       // scrolled, each a node of every step's every opening)
       s.box(fn(col) {
         style_node(col, fn() {
-          (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(px=room(dialog_pad + words_in))).then(step_body_one())
+          (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(px=room(dialog_pad()))).then(step_body_one())
         }, loc="src/controls/panel_steps_node.pion@ui")
         col.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
-        panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true, apart=false)
+        panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad(), rows_out=dialog_pad() - panel_rows_in(), centred=true, apart=false)
         // (a share of the window tall where it says one, in a box of its own that height)
         if px.tall > 0.0 && !px.form {
           col.box(fn(held) {
-            let share = fn() { Some(dmax(0.0, px.tall * over_room(held).1 - dialog_frame_h)) }
+            let share = fn() { Some(dmax(0.0, px.tall * over_room(held).1 - dialog_frame_h())) }
             if nodes.hugs {
               held.max_height(.By(share), loc="src/controls/panel_steps_node.pion@ui") |> ignore
             } else {
@@ -625,7 +624,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
       style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
       fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
       fv.box(fn(row) {
-        style_node(row, fn() { dialog_foot().then(dialog_corner_foot(dialog_pad)) }, loc="src/controls/panel_steps_node.pion@ui")
+        style_node(row, fn() { dialog_foot().then(dialog_corner_foot(dialog_pad())) }, loc="src/controls/panel_steps_node.pion@ui")
         // (its look a wide panel's, as its body's: what its foot holds asks it, look_node, as a body's part does)
         look_lent(row, Look::Wide)
         f(row, close)

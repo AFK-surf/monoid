@@ -1,0 +1,1496 @@
+// Round 22 Pillar 2: slim, identity-verified `chat-moved` read locator.
+// - Never runs a parallel `pump_read_thread_k` queue; commits into destination `read-asked:*` and delegates
+//   to the single existing `parked` / `rr_enqueue_ready` / `drain_station_reads` scheduler (`P1-13`, `P1-14`).
+// - Stores compact FNV-1a text hash (never full message body text) in `rm:*` (`P1-15`).
+// - Rejects corrupt `rm:*` records missing both `p` and `l` (`P2-6`) and never deletes source on read `Err`/`Corrupt`.
+// - Uses an in-memory `(dest_st -> session)` index so unrelated list updates issue 0 `meta` / `entry` scans (`P2-7`).
+// - Uses bounded `entry` SQL windows (`LIMIT 64`) and checks `ts`, `clientKey`, and edit `target` strictly (`P1-9`).
+// - Verifies `(db0, account_epoch0, run_epoch0, auth_gen0)` and current `moved` route on every replayed record (`P1-15`, `P1-16`).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "store"
+
+let READ_MOVED_PREFIX : String = "rm:"
+let READ_MOVED_UPPER : String = "rm;"
+
+struct ReadMsgFp {
+  src_n : Int64
+  ts : String
+  author : String
+  client_key : String
+  kind : String
+  at : Int64
+  target : String
+  text_hash : String
+  target_ts : String
+  target_ck : String
+}
+
+fn fp_has_usable_id(fp : ReadMsgFp) -> Bool {
+  fp.ts.length() > 0 || fp.client_key.length() > 0 || fp.target_ts.length() > 0 || fp.target_ck.length() > 0
+}
+
+fn fp_hint_ts(fp_opt : Option[ReadMsgFp]) -> String {
+  match fp_opt {
+    Some(fp) => if fp.ts.length() > 0 { fp.ts } else if fp.kind == "edit" { fp.target_ts } else { "" }
+    None => ""
+  }
+}
+
+enum FpResolve {
+  Hit(Int64)
+  Miss
+  Unmappable
+}
+
+struct ReadMovedRecord {
+  src_st : String
+  src_th : Int64
+  dest_st : String
+  dest_th : Option[Int64]
+  session : String
+  pending_n : Option[Int64]
+  local_only_n : Option[Int64]
+  row_target : ReadRowTarget
+  auto : Bool
+  keep : Bool
+  clicked_sigs : Array[(String, String, Int64)]
+  local_only_sigs : Array[(String, String)]
+  platform_reusable : Bool
+  src_fp : Option[ReadMsgFp]
+  local_only_fp : Option[ReadMsgFp]
+}
+
+enum DestSeqCheck {
+  Resolved(Option[Int64], Option[Int64])
+  PendingFetch
+  Unmappable
+}
+
+enum MoveRedirect {
+  NotMoved
+  Redirected
+  RetryPending
+}
+
+enum MovedReadMap {
+  Mapped(Int64)
+  Deferred
+  Unlocatable
+  Stale
+  Failed(protocol::CoreError)
+}
+
+fn fp_text_hash(s : String) -> String {
+  if s.length() == 0 { return "" }
+  let mut h : Int64 = -3750763034362895579L
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    h = (h ^ bs[i].to_int().to_int64()) * 1099511628211L
+  }
+  h.to_string()
+}
+
+fn is_platform_reusable_surface(surf : String) -> Bool {
+  surf.length() > 0 && surf != "chat" && surf != "ember" && surf != "stillfail"
+}
+
+fn read_moved_meta_key(dest_st : String, session : String, src_st : String, src_th : Int64) -> String {
+  READ_MOVED_PREFIX + dest_st + "\u{0}" + session + "\u{0}" + src_st + "\u{0}" + src_th.to_string()
+}
+
+fn parse_rm_key_dest_session(key : String) -> Option[(String, String)] {
+  if !key.starts_with(READ_MOVED_PREFIX) { return None }
+  let rest = key.slice(READ_MOVED_PREFIX.length(), key.length())
+  let s1 = rest.index_of("\u{0}")
+  if s1 <= 0 { return None }
+  let dest_st = rest.slice(0, s1)
+  let rest2 = rest.slice(s1 + 1, rest.length())
+  let s2 = rest2.index_of("\u{0}")
+  if s2 < 0 { return None }
+  Some((dest_st, rest2.slice(0, s2)))
+}
+
+fn read_row_target_json(rt : ReadRowTarget) -> base_codec::Json {
+  match rt {
+    ReadRowTarget::ThreadOnly => base_codec::json_null()
+    ReadRowTarget::ExplicitId(id) => base_codec::json_arr([base_codec::json_str("i"), base_codec::json_str(id)])
+    ReadRowTarget::UniqueSession(s) => base_codec::json_arr([base_codec::json_str("s"), base_codec::json_str(s)])
+  }
+}
+
+fn fp_of_entry_json(n : Int64, ej : base_codec::Json) -> ReadMsgFp {
+  let ck = { let c = j_str(ej, "clientKey"); if c.length() > 0 { c } else { j_str(ej, "idem") } }
+  let tg = match base_codec::json_get(ej, "target") {
+    Some(base_codec::Json::Str(s)) => s
+    Some(v) => match parse_exact_non_neg_i64(v) { Some(t) => t.to_string(); None => "" }
+    None => ""
+  }
+  ReadMsgFp::{
+    src_n: n,
+    ts: j_str(ej, "ts"),
+    author: j_str(ej, "author"),
+    client_key: ck,
+    kind: j_str(ej, "kind"),
+    at: match j_opt_int64(ej, "at") { Some(v) if v > 0L => v; _ => j_opt_int64(ej, "createdAt").unwrap_or(0L) },
+    target: tg,
+    text_hash: fp_text_hash(j_str(ej, "text")),
+    target_ts: "",
+    target_ck: "",
+  }
+}
+
+/// Strict handover-aligned fingerprint matcher (P1-5 / P1-6 / P1-8):
+/// Requires matching `kind` AND an exact stable identifier (`clientKey`/`idem` or `ts`).
+/// Never guesses a destination seq from body text (`text_hash`) alone.
+fn fp_matches_entry(fp : ReadMsgFp, ej : base_codec::Json, dest_platform : Bool = false) -> Bool {
+  let _ = dest_platform
+  let e_ts = j_str(ej, "ts")
+  let e_au = j_str(ej, "author")
+  let e_ck = { let c = j_str(ej, "clientKey"); if c.length() > 0 { c } else { j_str(ej, "idem") } }
+  let e_kind = j_str(ej, "kind")
+  if fp.kind == "edit" || e_kind == "edit" { if fp.kind != e_kind { return false } }
+  else if fp.kind.length() > 0 && e_kind.length() > 0 && fp.kind != e_kind { return false }
+  if fp.ts.length() > 0 && e_ts.length() > 0 && fp.ts != e_ts { return false }
+  if fp.client_key.length() > 0 && e_ck.length() > 0 { return fp.client_key == e_ck }
+  fp.ts.length() > 0 && e_ts.length() > 0 && fp.ts == e_ts && (fp.author.length() == 0 || fp.author == e_au)
+}
+
+fn capture_read_msg_fp_in_burst(b : sql::Burst, st : String, th : Int64, n : Int64) -> sql::SqlResult[(Option[ReadMsgFp], Bool)] {
+  let mut platform_reusable = false
+  if b.db.is_closed() { return sql::SqlResult::Ok((None, false)) }
+  match store::row_typed(
+    b.db,
+    "SELECT surface FROM thread WHERE station = ?1 AND id = ?2 LIMIT 1",
+    [sql::SqlParam::Text(st), sql::SqlParam::Int64(th)],
+    fn(r : sql::SqlRow) -> String { r.col_opt_text(0).unwrap_or("") },
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(surf)) => if is_platform_reusable_surface(surf) { platform_reusable = true }
+    sql::SqlResult::Ok(None) => ()
+  }
+  if n > 0L {
+    match store::row_typed(
+      b.db,
+      store::sql_entry_by_seq(),
+      [sql::SqlParam::Text(st), sql::SqlParam::Int64(th), sql::SqlParam::Int64(n)],
+      fn(r : sql::SqlRow) -> String { r.col_text(0) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(ej_s)) => if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(ej_s) {
+        if is_platform_reusable_surface(j_str(ej, "via")) { platform_reusable = true }
+        let mut fp = fp_of_entry_json(n, ej)
+        // R26 P1-3: trailing `edit` with missing `ts`/`clientKey` anchors via its target message's stable ID.
+        if fp.kind == "edit" && fp.ts.length() == 0 && fp.client_key.length() == 0 && fp.target.length() > 0 {
+          if let Some(tg_n) = store::parse_strict_non_neg_i64_str(fp.target) {
+            if tg_n > 0L {
+              match store::row_typed(b.db, store::sql_entry_by_seq(), [sql::SqlParam::Text(st), sql::SqlParam::Int64(th), sql::SqlParam::Int64(tg_n)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(Some(tjs)) => if let base_codec::JsonParseResult::Ok(tj) = base_codec::json_parse(tjs) {
+                  let t_ck = { let c = j_str(tj, "clientKey"); if c.length() > 0 { c } else { j_str(tj, "idem") } }
+                  fp = ReadMsgFp::{ ..fp, target_ts: j_str(tj, "ts"), target_ck: t_ck }
+                }
+                sql::SqlResult::Ok(None) => ()
+              }
+            }
+          }
+        }
+        return sql::SqlResult::Ok((Some(fp), platform_reusable))
+      }
+      sql::SqlResult::Ok(None) => ()
+    }
+    match store::rows_typed(
+      b.db,
+      "SELECT json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 LIMIT 4",
+      [sql::SqlParam::Text(st), sql::SqlParam::Int64(th)],
+      fn(r : sql::SqlRow) -> String { r.col_text(0) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for cs in rs {
+          if let base_codec::JsonParseResult::Ok(cj) = base_codec::json_parse(cs) {
+            if is_platform_reusable_surface(j_str(cj, "via")) { platform_reusable = true }
+            if let Some(last) = base_codec::json_get(cj, "last") {
+              if j_opt_int64(last, "seq") == Some(n) {
+                let fp = ReadMsgFp::{
+                  src_n: n,
+                  ts: j_str(last, "ts"),
+                  author: j_str(last, "author"),
+                  client_key: { let c = j_str(last, "clientKey"); if c.length() > 0 { c } else { j_str(last, "idem") } },
+                  kind: j_str(last, "kind", fallback="message"),
+                  at: match j_opt_int64(last, "at") { Some(v) if v > 0L => v; _ => j_opt_int64(last, "createdAt").unwrap_or(0L) },
+                  target: j_str(last, "target"),
+                  text_hash: fp_text_hash(j_str(last, "text")),
+                  target_ts: "",
+                  target_ck: "",
+                }
+                if fp.ts.length() > 0 || fp.client_key.length() > 0 {
+                  return sql::SqlResult::Ok((Some(fp), platform_reusable))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok((None, platform_reusable))
+}
+
+/// R24 P1-4: monotone merge when writing an `rm:*` key so repeat clicks never overwrite higher seqs or drop fingerprints.
+fn merge_read_moved_records(old : ReadMovedRecord, incoming : ReadMovedRecord) -> ReadMovedRecord {
+  let (pending_n, src_fp) = match (old.pending_n, incoming.pending_n) {
+    (Some(op), Some(np)) if op > np => (Some(op), match old.src_fp { Some(f) if f.src_n == op => Some(f); _ => match incoming.src_fp { Some(f) if f.src_n == op => Some(f); _ => None } })
+    (Some(op), Some(np)) if op == np => (Some(op), match incoming.src_fp { Some(f) => Some(f); None => old.src_fp })
+    (_, Some(np)) => (Some(np), match incoming.src_fp { Some(f) if f.src_n == np => Some(f); _ => None })
+    (Some(op), None) => (Some(op), old.src_fp)
+    (None, None) => (None, None)
+  }
+  let (local_only_n, local_only_fp) = match (old.local_only_n, incoming.local_only_n) {
+    (Some(ol), Some(nl)) if ol > nl => (Some(ol), match old.local_only_fp { Some(f) if f.src_n == ol => Some(f); _ => match incoming.local_only_fp { Some(f) if f.src_n == ol => Some(f); _ => None } })
+    (Some(ol), Some(nl)) if ol == nl => (Some(ol), match incoming.local_only_fp { Some(f) => Some(f); None => old.local_only_fp })
+    (_, Some(nl)) => (Some(nl), match incoming.local_only_fp { Some(f) if f.src_n == nl => Some(f); _ => None })
+    (Some(ol), None) => (Some(ol), old.local_only_fp)
+    (None, None) => (None, None)
+  }
+  let cs : Array[(String, String, Int64)] = []
+  for v in old.clicked_sigs { cs.push(v) }
+  for v in incoming.clicked_sigs {
+    let mut found = false
+    for ex in cs { if ex.0 == v.0 && ex.1 == v.1 { found = true; break } }
+    if !found { cs.push(v) }
+  }
+  let ls : Array[(String, String)] = []
+  for v in old.local_only_sigs { ls.push(v) }
+  for v in incoming.local_only_sigs {
+    let mut found = false
+    for ex in ls { if ex.0 == v.0 && ex.1 == v.1 { found = true; break } }
+    if !found { ls.push(v) }
+  }
+  ReadMovedRecord::{
+    src_st: old.src_st,
+    src_th: old.src_th,
+    dest_st: incoming.dest_st,
+    dest_th: match incoming.dest_th { Some(d) => Some(d); None => old.dest_th },
+    session: if incoming.session.length() > 0 { incoming.session } else { old.session },
+    pending_n,
+    local_only_n,
+    row_target: if incoming.row_target != ReadRowTarget::ThreadOnly { incoming.row_target } else { old.row_target },
+    auto: old.auto && incoming.auto,
+    keep: old.keep || incoming.keep,
+    clicked_sigs: cs,
+    local_only_sigs: ls,
+    platform_reusable: old.platform_reusable || incoming.platform_reusable,
+    src_fp,
+    local_only_fp,
+  }
+}
+
+fn put_read_moved_merged_in_burst(b : sql::Burst, rm_key : String, incoming : ReadMovedRecord) -> sql::SqlResult[ReadMovedRecord] {
+  if rm_key != read_moved_meta_key(incoming.dest_st, incoming.session, incoming.src_st, incoming.src_th) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "read_moved key mismatch" })
+  }
+  let final_rec = match b.all(store::sql_meta_get(), params=[base_codec::json_str(rm_key)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) if rs.length() > 0 => match read_moved_parse(sql::col_text(rs[0], 0)) {
+      Some(old) => if rm_key != read_moved_meta_key(old.dest_st, old.session, old.src_st, old.src_th) {
+        return sql::SqlResult::Err(corrupt_read_asked_err())
+      } else {
+        merge_read_moved_records(old, incoming)
+      }
+      None => return sql::SqlResult::Err(corrupt_read_asked_err())
+    }
+    sql::SqlResult::Ok(_) => incoming
+  }
+  match b.run(store::sql_meta_put(), params=[base_codec::json_str(rm_key), base_codec::json_str(read_moved_json(final_rec))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(final_rec)
+  }
+}
+
+/// R26 P1-2 / P1-3: never guess `seq` when `fp` is missing or lacks a usable stable ID; supports `edit` anchored by `target_ts`/`target_ck`.
+fn resolve_one_fp_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, target_n : Int64, fp_opt : Option[ReadMsgFp], dest_platform : Bool) -> sql::SqlResult[FpResolve] {
+  if target_n <= 0L { return sql::SqlResult::Ok(FpResolve::Hit(0L)) }
+  let fp = match fp_opt { Some(f) => f; None => return sql::SqlResult::Ok(FpResolve::Unmappable) }
+  if !fp_has_usable_id(fp) { return sql::SqlResult::Ok(FpResolve::Unmappable) }
+  if fp.kind == "edit" && fp.ts.length() == 0 && fp.client_key.length() == 0 {
+    let trows = match store::rows_typed(
+      b.db,
+      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND COALESCE(json_extract(json, '$.kind'), 'message') <> 'edit' AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 32",
+      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.target_ts), sql::SqlParam::Text(fp.target_ck)],
+      fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+    let tfp = ReadMsgFp::{ ..fp, ts: fp.target_ts, client_key: fp.target_ck, kind: "", author: "" }
+    let mut t_n = -1L
+    let mut t_cnt = 0
+    for pair in trows {
+      if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(pair.1) {
+        if fp_matches_entry(tfp, ej, dest_platform=dest_platform) {
+          t_n = pair.0; t_cnt += 1
+          if t_cnt > 1 { break }
+        }
+      }
+    }
+    if t_cnt != 1 || t_n <= 0L { return sql::SqlResult::Ok(if t_cnt > 1 { FpResolve::Unmappable } else { FpResolve::Miss }) }
+    let erows = match store::rows_typed(
+      b.db,
+      "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_extract(json, '$.kind') = 'edit' AND CAST(json_extract(json, '$.target') AS INTEGER) = ?3 LIMIT 32",
+      [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Int64(t_n)],
+      fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+    let mut e_n = -1L
+    let mut e_cnt = 0
+    for pair in erows {
+      if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(pair.1) {
+        let e_at = match j_opt_int64(ej, "at") { Some(v) if v > 0L => v; _ => j_opt_int64(ej, "createdAt").unwrap_or(0L) }
+        if j_str(ej, "author") == fp.author && e_at == fp.at && fp_text_hash(j_str(ej, "text")) == fp.text_hash {
+          e_n = pair.0; e_cnt += 1
+          if e_cnt > 1 { break }
+        }
+      }
+    }
+    return sql::SqlResult::Ok(if e_cnt == 1 { FpResolve::Hit(e_n) } else if e_cnt > 1 { FpResolve::Unmappable } else { FpResolve::Miss })
+  }
+  let rows = match store::rows_typed(
+    b.db,
+    "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 32",
+    [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Text(fp.ts), sql::SqlParam::Text(fp.client_key)],
+    fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  let mut match_n = -1L
+  let mut match_cnt = 0
+  for pair in rows {
+    if let base_codec::JsonParseResult::Ok(ej) = base_codec::json_parse(pair.1) {
+      if fp_matches_entry(fp, ej, dest_platform=dest_platform) {
+        match_n = pair.0; match_cnt += 1
+        if match_cnt > 1 { break }
+      }
+    }
+  }
+  if match_cnt == 1 { return sql::SqlResult::Ok(FpResolve::Hit(match_n)) }
+  if match_cnt > 1 { return sql::SqlResult::Ok(FpResolve::Unmappable) }
+  if fp.kind != "edit" {
+    let rs = match store::rows_typed(b.db, "SELECT json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 LIMIT 4", [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+    for cs in rs {
+      if let base_codec::JsonParseResult::Ok(cj) = base_codec::json_parse(cs) {
+        if let Some(last) = base_codec::json_get(cj, "last") {
+          if let Some(l_seq) = j_opt_int64(last, "seq") {
+            if l_seq > 0L {
+              let has_full = match store::row_typed(b.db, "SELECT 1 FROM entry WHERE station = ?1 AND thread = ?2 AND n = ?3 LIMIT 1", [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th), sql::SqlParam::Int64(l_seq)], fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(Some(_)) => true
+                sql::SqlResult::Ok(None) => false
+              }
+              if has_full || j_str(last, "kind") == "edit" { continue }
+              if fp_matches_entry(fp, last, dest_platform=dest_platform) { return sql::SqlResult::Ok(FpResolve::Hit(l_seq)) }
+            }
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(FpResolve::Miss)
+}
+
+/// Independent verification of destination `pending` and `local_only` seqs (P1-5 / P1-7 / P2-4 / R26 P1-2/3).
+fn verify_dest_read_seq_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, rec : ReadMovedRecord) -> sql::SqlResult[DestSeqCheck] {
+  let mut dest_platform = rec.platform_reusable
+  match store::row_typed(b.db, "SELECT surface FROM thread WHERE station = ?1 AND id = ?2 LIMIT 1", [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th)], fn(r : sql::SqlRow) -> String { r.col_opt_text(0).unwrap_or("") }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(surf)) => if is_platform_reusable_surface(surf) { dest_platform = true }
+    sql::SqlResult::Ok(None) => ()
+  }
+  let (dest_p, p_unmap) : (Option[Int64], Bool) = match rec.pending_n {
+    Some(pn) => match resolve_one_fp_in_burst(b, dest_st, dest_th, pn, rec.src_fp, dest_platform) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(FpResolve::Hit(n)) => (Some(n), false)
+      sql::SqlResult::Ok(FpResolve::Miss) => (None, false)
+      sql::SqlResult::Ok(FpResolve::Unmappable) => (None, true)
+    }
+    None => (None, true)
+  }
+  let (dest_l, l_unmap) : (Option[Int64], Bool) = match rec.local_only_n {
+    Some(ln) => {
+      let lfp = match rec.local_only_fp { Some(f) => Some(f); None => if rec.pending_n.is_none() { rec.src_fp } else { None } }
+      match resolve_one_fp_in_burst(b, dest_st, dest_th, ln, lfp, dest_platform) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(FpResolve::Hit(n)) => (Some(n), false)
+        sql::SqlResult::Ok(FpResolve::Miss) => (None, false)
+        sql::SqlResult::Ok(FpResolve::Unmappable) => (None, true)
+      }
+    }
+    None => (None, true)
+  }
+  if dest_p.is_none() && dest_l.is_none() {
+    sql::SqlResult::Ok(if p_unmap && l_unmap { DestSeqCheck::Unmappable } else { DestSeqCheck::PendingFetch })
+  } else {
+    sql::SqlResult::Ok(DestSeqCheck::Resolved(dest_p, dest_l))
+  }
+}
+
+fn ClientCore::rm_index_ensure(self : ClientCore) -> Bool {
+  if let Some(d) = self.read_recovery.rm_index_db {
+    if physical_equal(d, self.db) { return true }
+  }
+  self.read_recovery.rm_index.clear()
+  self.read_recovery.rm_index_threads.clear()
+  self.read_recovery.rm_index_sessions.clear()
+  self.read_recovery.rm_index_wild.clear()
+  if self.db.is_closed() { return false }
+  match store::rows_typed(
+    self.db,
+    "SELECT key, value FROM meta WHERE key >= ?1 AND key < ?2",
+    [sql::SqlParam::Text(READ_MOVED_PREFIX), sql::SqlParam::Text(READ_MOVED_UPPER)],
+    fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
+  ) {
+    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Ok(rows) => {
+      for pair in rows {
+        if let Some((ds, sess)) = parse_rm_key_dest_session(pair.0) {
+          let dt = match read_moved_parse(pair.1) { Some(r) => r.dest_th; None => None }
+          self.rm_index_add(ds, sess, dest_th=dt, rm_key=Some(pair.0))
+        }
+      }
+      self.read_recovery.rm_index_db = Some(self.db)
+      true
+    }
+  }
+}
+
+fn ClientCore::rm_index_add(self : ClientCore, dest_st : String, session : String, dest_th : Option[Int64] = None, rm_key : Option[String] = None) -> Unit {
+  let m = match self.read_recovery.rm_index.get(dest_st) {
+    Some(x) => x
+    None => { let x : Map[String, Bool] = Map::new(); self.read_recovery.rm_index.set(dest_st, x); x }
+  }
+  m.set(session, true)
+  if let Some(k) = rm_key {
+    let sm = match self.read_recovery.rm_index_sessions.get(dest_st) {
+      Some(x) => x
+      None => { let x : Map[String, Map[String, Bool]] = Map::new(); self.read_recovery.rm_index_sessions.set(dest_st, x); x }
+    }
+    let sk = match sm.get(session) { Some(s) => s; None => { let s : Map[String, Bool] = Map::new(); sm.set(session, s); s } }
+    sk.set(k, true)
+  }
+  match (dest_th, rm_key) {
+    (Some(dt), Some(k)) if dt > 0L => {
+      let tm = match self.read_recovery.rm_index_threads.get(dest_st) {
+        Some(x) => x
+        None => { let x : Map[Int64, Map[String, Bool]] = Map::new(); self.read_recovery.rm_index_threads.set(dest_st, x); x }
+      }
+      let ks = match tm.get(dt) { Some(s) => s; None => { let s : Map[String, Bool] = Map::new(); tm.set(dt, s); s } }
+      ks.set(k, true)
+    }
+    (Some(dt), None) if dt > 0L => {
+      let tm = match self.read_recovery.rm_index_threads.get(dest_st) {
+        Some(x) => x
+        None => { let x : Map[Int64, Map[String, Bool]] = Map::new(); self.read_recovery.rm_index_threads.set(dest_st, x); x }
+      }
+      if !tm.contains(dt) { let s : Map[String, Bool] = Map::new(); tm.set(dt, s) }
+    }
+    (_, Some(k)) => {
+      let wm = match self.read_recovery.rm_index_wild.get(dest_st) { Some(x) => x; None => { let x : Map[String, Bool] = Map::new(); self.read_recovery.rm_index_wild.set(dest_st, x); x } }
+      wm.set(k, true)
+    }
+    _ => self.read_recovery.rm_index_db = None
+  }
+}
+
+fn ClientCore::rm_index_keys_for(self : ClientCore, dest_st : String, trigger_th : Option[Int64], trigger_session : Option[String] = None) -> Option[Array[String]] {
+  if !self.rm_index_ensure() { return None }
+  if dest_st.length() == 0 {
+    let all : Array[String] = []
+    for ds in self.read_recovery.rm_index_threads.keys() {
+      if let Some(tm) = self.read_recovery.rm_index_threads.get(ds) {
+        for dt in tm.keys() { if let Some(ks) = tm.get(dt) { for k in ks.keys() { if !all.contains(k) { all.push(k) } } } }
+      }
+    }
+    for ds in self.read_recovery.rm_index_wild.keys() {
+      if let Some(wm) = self.read_recovery.rm_index_wild.get(ds) {
+        for k in wm.keys() { if !all.contains(k) { all.push(k) } }
+      }
+    }
+    all.sort()
+    return Some(all)
+  }
+  let out : Array[String] = []
+  // R25 P2-5: O(1) lookup by `(dest_st, session)` + wildcard `""` bucket when `trigger_session` is known.
+  if let Some(ts) = trigger_session {
+    if ts.length() > 0 {
+      if let Some(sm) = self.read_recovery.rm_index_sessions.get(dest_st) {
+        if let Some(ks) = sm.get(ts) { for k in ks.keys() { if !out.contains(k) { out.push(k) } } }
+        if let Some(wk) = sm.get("") { for k in wk.keys() { if !out.contains(k) { out.push(k) } } }
+      }
+      out.sort()
+      return Some(out)
+    }
+  }
+  if let Some(th) = trigger_th {
+    if th > 0L {
+      if let Some(tm) = self.read_recovery.rm_index_threads.get(dest_st) {
+        if let Some(ks) = tm.get(th) { for k in ks.keys() { if !out.contains(k) { out.push(k) } } }
+      }
+      if let Some(wm) = self.read_recovery.rm_index_wild.get(dest_st) {
+        for k in wm.keys() { if !out.contains(k) { out.push(k) } }
+      }
+      out.sort()
+      return Some(out)
+    }
+  }
+  if let Some(tm) = self.read_recovery.rm_index_threads.get(dest_st) {
+    for dt in tm.keys() { if let Some(ks) = tm.get(dt) { for k in ks.keys() { if !out.contains(k) { out.push(k) } } } }
+  }
+  if let Some(wm) = self.read_recovery.rm_index_wild.get(dest_st) {
+    for k in wm.keys() { if !out.contains(k) { out.push(k) } }
+  }
+  out.sort()
+  Some(out)
+}
+
+/// R26 P2-4: incremental `rm_index` removal to avoid O(N^2) full rebuilds when deleting or rekeying `rm:*`.
+fn ClientCore::rm_index_remove_key(self : ClientCore, dest_st : String, session : String, dest_th : Option[Int64], rm_key : String) -> Unit {
+  if let Some(sm) = self.read_recovery.rm_index_sessions.get(dest_st) {
+    if let Some(ks) = sm.get(session) {
+      ks.remove(rm_key)
+      if ks.length() == 0 {
+        sm.remove(session)
+        if let Some(m) = self.read_recovery.rm_index.get(dest_st) { m.remove(session) }
+      }
+    }
+    if sm.length() == 0 { self.read_recovery.rm_index_sessions.remove(dest_st) }
+  }
+  if let Some(m) = self.read_recovery.rm_index.get(dest_st) {
+    if m.length() == 0 { self.read_recovery.rm_index.remove(dest_st) }
+  }
+  if let Some(dt) = dest_th {
+    if let Some(tm) = self.read_recovery.rm_index_threads.get(dest_st) {
+      if let Some(ks) = tm.get(dt) {
+        ks.remove(rm_key)
+        if ks.length() == 0 { tm.remove(dt) }
+      }
+      if tm.length() == 0 { self.read_recovery.rm_index_threads.remove(dest_st) }
+    }
+  }
+  if let Some(wm) = self.read_recovery.rm_index_wild.get(dest_st) {
+    wm.remove(rm_key)
+    if wm.length() == 0 { self.read_recovery.rm_index_wild.remove(dest_st) }
+  }
+}
+
+fn ClientCore::rm_clear_fetch_state(self : ClientCore, dest_st : String, dest_th : Int64) -> Unit {
+  let fk_key = dest_st + "\u{0}" + dest_th.to_string()
+  self.read_recovery.rm_fetch_after.remove(fk_key)
+  self.read_recovery.rm_fetch_total_pages.remove(fk_key)
+  let pref = fk_key + "\u{0}"
+  for k in self.read_recovery.rm_fetch_around_tried.keys() {
+    if k.starts_with(pref) { self.read_recovery.rm_fetch_around_tried.remove(k) }
+  }
+}
+
+fn ClientCore::rm_index_has(self : ClientCore, dest_st : String, session : Option[String], trigger_th : Option[Int64] = None) -> Bool {
+  if !self.rm_index_ensure() { return false }
+  if dest_st.length() == 0 {
+    return self.read_recovery.rm_index.length() > 0
+  }
+  match self.read_recovery.rm_index.get(dest_st) {
+    None => false
+    Some(m) => {
+      if let Some(s) = session {
+        if s.length() > 0 && !m.contains(s) { return false }
+      }
+      if let Some(th) = trigger_th {
+        if th > 0L {
+          let has_th = match self.read_recovery.rm_index_threads.get(dest_st) {
+            Some(tm) => tm.contains(th)
+            None => false
+          }
+          let has_wild = match self.read_recovery.rm_index_wild.get(dest_st) {
+            Some(wm) => wm.length() > 0
+            None => false
+          }
+          return has_th || has_wild
+        }
+      }
+      m.length() > 0
+    }
+  }
+}
+
+/// R25 P1-10: delete matching `rm:*` rows inside the caller's `Burst` transaction so revocation is atomic with `read-asked:*`.
+fn delete_read_moved_matching_in_burst(b : sql::Burst, pred : (String, String) -> Bool) -> sql::SqlResult[Unit] {
+  let rows = match b.all("SELECT key, value FROM meta WHERE key >= ?1 AND key < ?2", params=[base_codec::json_str(READ_MOVED_PREFIX), base_codec::json_str(READ_MOVED_UPPER)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  for r in rows {
+    let k = sql::col_text(r, 0)
+    let v = sql::col_text(r, 1)
+    let del = match read_moved_parse(v) {
+      Some(rec) => pred(rec.src_st, rec.dest_st)
+      None => match parse_rm_key_dest_session(k) {
+        Some((ds, _)) => pred("", ds)
+        None => false
+      }
+    }
+    if del {
+      if let sql::SqlResult::Err(e) = b.run(store::sql_meta_delete(), params=[base_codec::json_str(k)]) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn collect_clicked_sigs_flat(m : Option[Map[String, Map[String, Int64]]]) -> Array[(String, String, Int64)] {
+  let out : Array[(String, String, Int64)] = []
+  if let Some(by_id) = m {
+    for id in by_id.keys() {
+      if let Some(sm) = by_id.get(id) {
+        for sig in sm.keys() {
+          if let Some(cn) = sm.get(sig) { out.push((id, sig, cn)) }
+        }
+      }
+    }
+  }
+  out
+}
+
+fn collect_local_only_sigs_flat(m : Option[Map[String, Map[String, Bool]]]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if let Some(by_id) = m {
+    for id in by_id.keys() {
+      if let Some(sm) = by_id.get(id) {
+        for sig in sm.keys() { out.push((id, sig)) }
+      }
+    }
+  }
+  out
+}
+
+fn resolve_dest_null_scope_in_burst(b : sql::Burst, dest_st : String, dest_th : Int64, rt : ReadRowTarget, auto : Bool) -> sql::SqlResult[NullRowScope] {
+  match rt {
+    ReadRowTarget::ThreadOnly if auto => sql::SqlResult::Ok(NullRowScope::NoneRow)
+    ReadRowTarget::ThreadOnly => sql::SqlResult::Ok(NullRowScope::AllThread)
+    _ => match resolve_target_chat_row_id_db(b.db, dest_st, dest_th, rt) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(id)) => sql::SqlResult::Ok(NullRowScope::OnlyRow(id))
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(NullRowScope::NoneRow)
+    }
+  }
+}
+
+/// Apply destination row clearing and merge BOTH `pending` and `local_only` independently (P1-6, P1-7).
+fn ClientCore::apply_read_moved_resolved_in_burst(
+  self : ClientCore,
+  b : sql::Burst,
+  dest_th : Int64,
+  dest_p : Option[Int64],
+  dest_l : Option[Int64],
+  rec : ReadMovedRecord,
+) -> sql::SqlResult[Array[String]] {
+  let (me, vid, selves) = match self.shared_viewer_identity_in_burst(b, rec.dest_st) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(t) => t
+  }
+  let dest_max : Int64 = match (dest_p, dest_l) {
+    (Some(p), Some(l)) => if p >= l { p } else { l }
+    (Some(p), None) => p
+    (None, Some(l)) => l
+    (None, None) => 0L
+  }
+  let null_scope = match resolve_dest_null_scope_in_burst(b, rec.dest_st, dest_th, rec.row_target, rec.auto) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(s) => s
+  }
+  let mem_floor = self.read_recovery.confirmed_reads.get(rr_mark_key_i64(rec.dest_st, dest_th)).unwrap_or(-1L)
+  let eff_floor = match confirmed_read_floor_in_burst(b, rec.dest_st, dest_th, mem_floor) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(f) => f
+  }
+  let mut plan = match collect_covered_unread_in_burst(b, rec.dest_st, dest_th, dest_max, ReadCoverageMode::OptimisticClick(eff_floor, eff_floor), me, selves, null_scope=null_scope, viewer_id=vid) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(p) => p
+  }
+  // P1-6: across station move, NEVER clear an unread NULL-seq row unless a non-empty clicked/local-only signature matches that exact version.
+  let allow_sigs : Map[String, Map[String, Bool]] = Map::new()
+  for item in rec.clicked_sigs { sig_set_add(allow_sigs, item.0, item.1) }
+  for item in rec.local_only_sigs { sig_set_add(allow_sigs, item.0, item.1) }
+  let kept_rows : Array[ReadAskedRow] = []
+  let kept_ids : Array[String] = []
+  for r in plan.legacy_rows {
+    let allow = match r.last_seq {
+      Some(s) if s > 0L => true
+      _ => match r.sig { Some(sg) => sig_set_contains(allow_sigs, r.id, sg); None => false }
+    }
+    if allow {
+      kept_rows.push(r)
+      if !kept_ids.contains(r.id) { kept_ids.push(r.id) }
+    }
+  }
+  plan = ReadCoveragePlan::{ ..plan, legacy_rows: kept_rows, legacy_ids: kept_ids }
+  let cleared_ids : Array[String] = []
+  for id in plan.legacy_ids { if !cleared_ids.contains(id) { cleared_ids.push(id) } }
+  for id in plan.shared_ids { if !cleared_ids.contains(id) { cleared_ids.push(id) } }
+  if cleared_ids.length() > 0 {
+    if let sql::SqlResult::Err(e) = clear_covered_plan_in_burst(b, rec.dest_st, dest_th, dest_max, plan, materialize_null=false) {
+      return sql::SqlResult::Err(e)
+    }
+  }
+  let existing = match read_asked_get_in_burst(b, rec.dest_st, dest_th) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+    sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+    sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+  }
+  if let Some(dp) = dest_p {
+    existing.pending = match existing.pending { Some(p) if p >= dp => Some(p); _ => Some(dp) }
+  }
+  if let Some(dl) = dest_l {
+    existing.local_only = match existing.local_only { Some(l) if l >= dl => Some(l); _ => Some(dl) }
+  }
+  existing.masked = true
+  existing.row_target = rec.row_target
+  existing.auto = rec.auto
+  existing.scoped_up_to = match existing.scoped_up_to { Some(s) if s >= dest_max => Some(s); _ => Some(dest_max) }
+  for c in plan.legacy_rows {
+    let _ = existing.push_row_unique(c)
+    if let Some(sg) = c.sig { let _ = existing.push_clicked_version(c.id, sg, dest_max) }
+  }
+  if let Some(dp) = dest_p {
+    for item in rec.clicked_sigs {
+      let _ = existing.push_clicked_version(item.0, item.1, dp)
+    }
+  }
+  if let Some(dl) = dest_l {
+    for item in rec.local_only_sigs {
+      let _ = existing.push_clicked_version(item.0, item.1, dl)
+    }
+  }
+  if let sql::SqlResult::Err(e) = read_asked_put_in_burst(b, rec.dest_st, dest_th, existing) {
+    return sql::SqlResult::Err(e)
+  }
+  sql::SqlResult::Ok(cleared_ids)
+}
+
+fn ClientCore::rr_clear_source_memory(self : ClientCore, st : String, th : Int64, rk : String) -> Unit {
+  let mk = rr_mark_key_i64(st, th)
+  self.cancel_read_backoff(rk)
+  self.cancel_local_persist_retry(rk)
+  self.read_recovery.next_put_gen = self.read_recovery.next_put_gen + 1L
+  self.rr_release_in_flight(st, rk, drain=false)
+  self.read_recovery.parked.remove(rk)
+  self.read_recovery.queued_target.remove(rk)
+  self.read_recovery.held_reads.remove(rk)
+  self.read_recovery.asked.remove(rk)
+  self.read_recovery.local_only_reads.remove(rk)
+  self.read_recovery.local_only_sigs.remove(rk)
+  self.read_recovery.clicked_sigs.remove(rk)
+  self.read_recovery.pending_local_only_persist.remove(rk)
+  self.read_recovery.persisted_pending.remove(rk)
+  self.read_recovery.rate_limit_until_ms.remove(rk)
+  self.read_recovery.net_backoff_until_ms.remove(rk)
+  self.read_recovery.backoff_attempts.remove(rk)
+  self.read_recovery.null_scoped_up_to.remove(rk)
+  self.read_recovery.station_accepted.remove(rk)
+  self.read_recovery.pending_row_target.remove(rk)
+  self.read_recovery.pending_auto.remove(rk)
+  self.read_recovery.pending_keep.remove(rk)
+  self.read_recovery.confirmed_reads.remove(mk)
+}
+
+fn ClientCore::rr_activate_dest_memory(self : ClientCore, dest_st : String, dest_th : Int64, dest_p : Option[Int64], dest_l : Option[Int64], rec : ReadMovedRecord, push_subs : Bool = false, cleared_ids : Array[String] = []) -> Unit {
+  let drk = rr_thread_key_i64(dest_st, dest_th)
+  let dws = self.membership.station_workspace(dest_st, fallback_ws=self.workspace)
+  let dest_max : Int64 = match (dest_p, dest_l) {
+    (Some(p), Some(l)) => if p >= l { p } else { l }
+    (Some(p), None) => p
+    (None, Some(l)) => l
+    (None, None) => 0L
+  }
+  rr_track_thread(self.read_recovery, dest_st, dest_th)
+  self.read_recovery.asked.set(drk, true)
+  self.read_recovery.pending_row_target.set(drk, rec.row_target)
+  self.read_recovery.pending_auto.set(drk, rec.auto)
+  self.read_recovery.pending_keep.set(drk, rec.keep)
+  match self.read_recovery.null_scoped_up_to.get(drk) {
+    Some(prev) if prev >= dest_max => ()
+    _ => self.read_recovery.null_scoped_up_to.set(drk, dest_max)
+  }
+  if let Some(dest_l_n) = dest_l {
+    match self.read_recovery.local_only_reads.get(drk) {
+      Some(prev) if prev >= dest_l_n => ()
+      _ => self.read_recovery.local_only_reads.set(drk, dest_l_n)
+    }
+    let lo_map : Map[String, Map[String, Bool]] = match self.read_recovery.local_only_sigs.get(drk) { Some(m) => m; None => Map::new() }
+    for item in rec.local_only_sigs { sig_set_add(lo_map, item.0, item.1) }
+    if sig_set_non_empty(lo_map) { self.set_local_only_sigs(dest_st, dest_th, lo_map) }
+  }
+  if let Some(dest_p_n) = dest_p {
+    match self.read_recovery.held_reads.get(drk) {
+      Some(prev) if prev >= dest_p_n => ()
+      _ => self.read_recovery.held_reads.set(drk, dest_p_n)
+    }
+    match self.read_recovery.persisted_pending.get(drk) {
+      Some(prev) if prev >= dest_p_n => ()
+      _ => self.read_recovery.persisted_pending.set(drk, dest_p_n)
+    }
+    if rec.clicked_sigs.length() > 0 {
+      let c_rows : Array[ReadAskedRow] = []
+      for item in rec.clicked_sigs {
+        c_rows.push(ReadAskedRow::{ id: item.0, tone: None, last_seq: None, has_seq: true, ord_opt: None, base_floor: None, sig: Some(item.1), cleared_n: Some(dest_p_n), prev_unread: 1, prev_unread_is_null: false })
+      }
+      self.merge_clicked_sigs(dest_st, dest_th, c_rows)
+    }
+  }
+  self.sync_thread_read_overlay(dest_st, dest_th)
+  self.mark_thread_rows_dirty_i64(dest_st, dest_th)
+  if push_subs {
+    self.push_read_affected_subs_i64(dest_st, dws, thread=dest_th, known_ids=if cleared_ids.length() > 0 { Some(cleared_ids) } else { None })
+  }
+}
+
+/// Hand destination pending read solely to the existing single-thread queue (P1-8).
+/// Queues and parks even during `station_confirm_pending(dest_st)` so confirmation release drains it.
+fn ClientCore::rr_hand_off_dest_read(self : ClientCore, dest_st : String, dest_th : Int64, dest_p : Int64) -> Unit {
+  let confirm_pending = self.station_confirm_pending(dest_st)
+  if !confirm_pending && self.write_refused(dest_st).is_some() { return }
+  let drk = rr_thread_key_i64(dest_st, dest_th)
+  match self.read_recovery.in_flight.get(drk) {
+    Some((_, inflight_n)) if inflight_n >= dest_p => return
+    Some(_) => {
+      match self.read_recovery.queued_target.get(drk) {
+        Some(prev) if prev >= dest_p => ()
+        _ => self.read_recovery.queued_target.set(drk, dest_p)
+      }
+      return
+    }
+    None => ()
+  }
+  match self.read_recovery.queued_target.get(drk) {
+    Some(prev) if prev >= dest_p => ()
+    _ => self.read_recovery.queued_target.set(drk, dest_p)
+  }
+  self.read_recovery.parked.set(drk, dest_th)
+  self.rr_enqueue_ready(dest_st, dest_th, priority=true)
+  let now = self.rt.now()
+  if !confirm_pending && !self.read_backoff_active(drk, now) && self.read_station_reachable(dest_st) {
+    self.drain_station_reads(dest_st)
+  }
+}
+
+fn ClientCore::rm_cloud_evicted(self : ClientCore, dest_st : String, dest_th : Int64) -> Bool {
+  match store::row_typed(
+    self.db,
+    store::sql_thread_cloud_evicted(),
+    [sql::SqlParam::Text(dest_st), sql::SqlParam::Int64(dest_th)],
+    fn(r : sql::SqlRow) -> Bool { r.col_int(0) == 1 },
+  ) {
+    sql::SqlResult::Ok(Some(v)) => v
+    sql::SqlResult::Ok(None) => false
+    // R25 P2-4: fail-safe on SQL error — defer background unsubscribed fetch rather than waking cloud archive.
+    sql::SqlResult::Err(_) => true
+  }
+}
+
+/// R26 P1-4: 1-RTT `aroundTs` locator with fallback `after=0` pagination (up to 64 total pages across gentle yields).
+fn ClientCore::rr_kick_dest_fetch(self : ClientCore, dest_st : String, dest_th : Int64, target_n : Int64 = 0L, attempt : Int = 0, pages_fetched : Int = 0, hint_ts : String = "") -> Unit {
+  if self.read_recovery.explicit_offline || self.station_down(dest_st) || !self.can_read_station(dest_st) || self.station_transport_of(dest_st).is_none() {
+    return
+  }
+  if attempt >= 8 || pages_fetched >= 8 { return }
+  if !self.has_open_chat_sub_for_thread_i64(dest_st, dest_th) && self.rm_cloud_evicted(dest_st, dest_th) {
+    return
+  }
+  let fk_key = dest_st + "\u{0}" + dest_th.to_string()
+  if self.read_recovery.rm_fetch_inflight.contains(fk_key) { return }
+  let total_so_far = self.read_recovery.rm_fetch_total_pages.get(fk_key).unwrap_or(0)
+  let around_key = fk_key + "\u{0}" + hint_ts
+  let use_around = hint_ts.length() > 0 && !self.read_recovery.rm_fetch_around_tried.contains(around_key)
+  if !use_around && total_so_far >= 64 { return }
+  self.read_recovery.rm_fetch_gen = self.read_recovery.rm_fetch_gen + 1L
+  let my_gen = self.read_recovery.rm_fetch_gen
+  self.read_recovery.rm_fetch_inflight.set(fk_key, my_gen)
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let dws0 = self.membership.station_workspace(dest_st, fallback_ws=self.workspace)
+  let auth_gen0 = self.auth.workspace_auth_gen(dws0)
+  let release_gen = fn() -> Unit {
+    if self.read_recovery.rm_fetch_inflight.get(fk_key) == Some(my_gen) {
+      self.read_recovery.rm_fetch_inflight.remove(fk_key)
+    }
+  }
+  let still_live = fn() -> Bool {
+    physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.run_epoch == run_epoch0 && self.auth.workspace_auth_gen(dws0) == auth_gen0 && self.read_recovery.rm_fetch_inflight.get(fk_key) == Some(my_gen)
+  }
+  let finish_failed = fn() -> Unit {
+    let ok = still_live()
+    release_gen()
+    if ok { self.schedule_rm_replay_retry(dest_st, attempt=attempt) }
+  }
+  let cut = match self.station_events(dest_st) { Some(ev) => ev.revisions.cut; None => -1L }
+  let after = self.read_recovery.rm_fetch_after.get(fk_key).unwrap_or(0L)
+  let path = if use_around {
+    self.read_recovery.rm_fetch_around_tried.set(around_key, true)
+    "/threads/" + dest_th.to_string() + "/entries?aroundTs=" + encode_uri_component(hint_ts)
+  } else {
+    "/threads/" + dest_th.to_string() + "/entries?after=" + after.to_string() + "&limit=50"
+  }
+  let sent = self.station_get_k(dest_st, path, "read-moved-fetch-window", fn(got : StationGot) -> Unit {
+    if !still_live() { release_gen(); return }
+    match got {
+      StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => if let Some(ev) = self.station_events(dest_st) {
+        if ev.revisions.stale_i64(dest_th, cut) {
+          release_gen()
+          let _ = self.replay_read_moved_for_station(dest_st, trigger_th=Some(dest_th), kick_fetch=false, attempt=0, pages_fetched=pages_fetched)
+          return
+        }
+        let mut es_len = 0
+        let mut last_n = -1L
+        if let Some(base_codec::Json::Arr(es)) = base_codec::json_get(body, "entries") {
+          es_len = es.length()
+          if es_len > 0 { last_n = j_opt_int64(es[es_len - 1], "n").unwrap_or(-1L) }
+        }
+        let applied = ev.apply_thread_entries_i64(dest_th, body, quiet=true, cut=cut)
+        release_gen()
+        match applied {
+          sql::SqlResult::Ok(_) => {
+            if use_around {
+              let _ = self.replay_read_moved_for_station(dest_st, trigger_th=Some(dest_th), kick_fetch=true, attempt=0, pages_fetched=pages_fetched + 1)
+            } else {
+              let next_total = self.read_recovery.rm_fetch_total_pages.get(fk_key).unwrap_or(0) + 1
+              self.read_recovery.rm_fetch_total_pages.set(fk_key, next_total)
+              let progressed = last_n > after
+              if progressed { self.read_recovery.rm_fetch_after.set(fk_key, last_n) }
+              let more_now = es_len >= 50 && progressed && pages_fetched + 1 < 8 && next_total < 64
+              let _ = self.replay_read_moved_for_station(dest_st, trigger_th=Some(dest_th), kick_fetch=more_now, attempt=0, pages_fetched=pages_fetched + 1)
+              if es_len >= 50 && progressed && pages_fetched + 1 >= 8 && next_total < 64 && self.rm_index_has(dest_st, None, trigger_th=Some(dest_th)) {
+                self.schedule_rm_replay_retry(dest_st, attempt=0)
+              }
+            }
+          }
+          sql::SqlResult::Err(_) => self.schedule_rm_replay_retry(dest_st, attempt=attempt)
+        }
+      } else {
+        release_gen()
+        self.schedule_rm_replay_retry(dest_st, attempt=attempt)
+      }
+      StationGot::Answered(sc, _) if use_around && (sc == 400 || sc == 404 || sc == 422) => {
+        release_gen()
+        let _ = self.replay_read_moved_for_station(dest_st, trigger_th=Some(dest_th), kick_fetch=true, attempt=0, pages_fetched=pages_fetched)
+      }
+      _ => {
+        release_gen()
+        self.schedule_rm_replay_retry(dest_st, attempt=attempt)
+      }
+    }
+  }, on_drop=fn() -> Unit { finish_failed() })
+  if !sent { finish_failed() }
+  let _ = target_n
+}
+
+/// Map a post-move old-address `chat.read` call through the exact same fingerprint verification (P1-8 / P1-16 / R25 P1-5).
+fn ClientCore::rr_map_moved_read_seq(
+  self : ClientCore,
+  src_st : String,
+  src_th : Int64,
+  dest_st : String,
+  dest_th : Int64,
+  src_seq : Int64,
+  session : String,
+  row_target : ReadRowTarget,
+  auto : Bool,
+  keep : Bool,
+  hint_ts : String = "",
+  hint_ck : String = "",
+) -> MovedReadMap {
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let dws0 = self.membership.station_workspace(dest_st, fallback_ws=self.workspace)
+  let auth_gen0 = self.auth.workspace_auth_gen(dws0)
+  let res_box : Array[Option[Int64]] = [None]
+  let unlocatable = [false]
+  let resolved_hint_ts = [hint_ts]
+  let rm_key = read_moved_meta_key(dest_st, session, src_st, src_th)
+  let tx_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let (captured_fp, plat) = match capture_read_msg_fp_in_burst(b, src_st, src_th, src_seq) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(pair) => pair
+    }
+    let fp_opt : Option[ReadMsgFp] = match captured_fp {
+      Some(f) => Some(f)
+      None => if hint_ts.length() > 0 || hint_ck.length() > 0 {
+        Some(ReadMsgFp::{ src_n: src_seq, ts: hint_ts, author: "", client_key: hint_ck, kind: "message", at: 0L, target: "", text_hash: "", target_ts: "", target_ck: "" })
+      } else {
+        None
+      }
+    }
+    let h = fp_hint_ts(fp_opt); if h.length() > 0 { resolved_hint_ts[0] = h }
+    let rec = ReadMovedRecord::{
+      src_st, src_th, dest_st, dest_th: Some(dest_th), session,
+      pending_n: Some(src_seq), local_only_n: None,
+      row_target, auto, keep, clicked_sigs: [], local_only_sigs: [],
+      platform_reusable: plat, src_fp: fp_opt, local_only_fp: None,
+    }
+    match verify_dest_read_seq_in_burst(b, dest_st, dest_th, rec) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(DestSeqCheck::Resolved(Some(dn), _)) => { res_box[0] = Some(dn); sql::SqlResult::Ok(()) }
+      sql::SqlResult::Ok(DestSeqCheck::Resolved(None, _)) | sql::SqlResult::Ok(DestSeqCheck::Unmappable) => { unlocatable[0] = true; sql::SqlResult::Ok(()) }
+      sql::SqlResult::Ok(DestSeqCheck::PendingFetch) => {
+        match put_read_moved_merged_in_burst(b, rm_key, rec) {
+          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        }
+      }
+    }
+  })
+  // R24 P1-16: check ownership immediately after commit so a synchronous `soon` callback switching accounts stops cleanly.
+  if !physical_equal(db0, self.db) || self.account_epoch != epoch0 || self.run_epoch != run_epoch0 || self.auth.workspace_auth_gen(dws0) != auth_gen0 {
+    return MovedReadMap::Stale
+  }
+  if let sql::SqlResult::Err(e) = tx_res {
+    return MovedReadMap::Failed(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+  }
+  if unlocatable[0] { return MovedReadMap::Unlocatable }
+  match res_box[0] {
+    Some(dn) => MovedReadMap::Mapped(dn)
+    None => {
+      self.rm_index_add(dest_st, session, dest_th=Some(dest_th), rm_key=Some(rm_key))
+      self.rr_kick_dest_fetch(dest_st, dest_th, target_n=src_seq, hint_ts=resolved_hint_ts[0])
+      MovedReadMap::Deferred
+    }
+  }
+}
+
+struct StagedReadMove {
+  src_st : String
+  src_th : Int64
+  dest_st : String
+  target_th : Option[Int64]
+  session : String
+  rm_key : String
+  eff_n : Int64
+  is_local_only : Bool
+  db0 : sql::Sql
+  epoch0 : Int64
+  run_epoch0 : Int64
+  auth_gen0 : Int
+}
+
+/// R24b P1-7 / R25 P1-4 / P1-9: single unified move staging inside the SAME SQL transaction BEFORE
+/// `put_moved_in_burst_i64` deletes source rows, capturing BOTH `pending_n` and `local_only_n` fingerprints
+/// and snapshotting `(db0, epoch0, run_epoch0, auth_gen0)`.
+fn ClientCore::rr_stage_move_in_burst(
+  self : ClientCore,
+  b : sql::Burst,
+  st : String,
+  src_th : Int64,
+  dest_st : String,
+  dest_th : Option[Int64],
+  session : String,
+) -> sql::SqlResult[Option[StagedReadMove]] {
+  if dest_st == st || src_th <= 0L { return sql::SqlResult::Ok(None) }
+  let rk = rr_thread_key_i64(st, src_th)
+  let mut pending_n : Int64 = self.read_recovery.queued_target.get(rk).unwrap_or(-1L)
+  let h = self.read_recovery.held_reads.get(rk).unwrap_or(-1L)
+  if h > pending_n { pending_n = h }
+  let inf = match self.read_recovery.in_flight.get(rk) { Some((_, n)) => n; None => -1L }
+  if inf > pending_n { pending_n = inf }
+  let lo_opt = self.read_recovery.local_only_reads.get(rk)
+  let disk_src = match read_asked_get_in_burst(b, st, src_th) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+    sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => Some(e)
+    sql::SqlResult::Ok(ReadAskedLookup::Missing) => None
+  }
+  let src_p_opt : Option[Int64] = if pending_n >= 0L { Some(pending_n) } else { match disk_src { Some(e) => e.pending; None => None } }
+  let src_l_opt : Option[Int64] = match lo_opt { Some(l) => Some(l); None => match disk_src { Some(e) => e.local_only; None => None } }
+  if src_p_opt.is_none() && src_l_opt.is_none() { return sql::SqlResult::Ok(None) }
+  let is_local_only = src_p_opt.is_none() && src_l_opt.is_some()
+  let eff_n : Int64 = src_p_opt.unwrap_or(src_l_opt.unwrap_or(0L))
+  let rt = match self.read_recovery.pending_row_target.get(rk) {
+    Some(r) if r != ReadRowTarget::ThreadOnly => r
+    _ => match disk_src { Some(e) => e.row_target; None => ReadRowTarget::ThreadOnly }
+  }
+  let auto = self.read_recovery.pending_auto.get(rk).unwrap_or(match disk_src { Some(e) => e.auto; None => false })
+  let keep = self.read_recovery.pending_keep.get(rk).unwrap_or(true)
+  let clicked_flat = collect_clicked_sigs_flat(self.read_recovery.clicked_sigs.get(rk))
+  if let Some(ds) = disk_src {
+    for v in ds.clicked_versions {
+      let mut seen = false
+      for ex in clicked_flat { if ex.0 == v.0 && ex.1 == v.1 { seen = true; break } }
+      if !seen { clicked_flat.push(v) }
+    }
+  }
+  let lo_flat = collect_local_only_sigs_flat(self.read_recovery.local_only_sigs.get(rk))
+  let (src_fp, plat_p) = match src_p_opt {
+    Some(pn) => match capture_read_msg_fp_in_burst(b, st, src_th, pn) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(pair) => pair
+    }
+    None => (None, false)
+  }
+  let (lo_fp, plat_l) = match src_l_opt {
+    Some(ln) => match capture_read_msg_fp_in_burst(b, st, src_th, ln) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(pair) => pair
+    }
+    None => (None, false)
+  }
+  let target_th : Option[Int64] = match dest_th {
+    Some(dt) if dt > 0L => Some(dt)
+    _ => if session.length() > 0 {
+      match store::chat_thread_by_session_i64(b.db, dest_st, session) {
+        sql::SqlResult::Ok(Some(Some(dt))) if dt > 0L => Some(dt)
+        _ => None
+      }
+    } else { None }
+  }
+  let rec = ReadMovedRecord::{
+    src_st: st, src_th, dest_st, dest_th: target_th, session,
+    pending_n: src_p_opt, local_only_n: src_l_opt,
+    row_target: rt, auto, keep,
+    clicked_sigs: clicked_flat, local_only_sigs: lo_flat,
+    platform_reusable: plat_p || plat_l, src_fp, local_only_fp: lo_fp,
+  }
+  let rm_key = read_moved_meta_key(dest_st, session, st, src_th)
+  if let sql::SqlResult::Err(e) = put_read_moved_merged_in_burst(b, rm_key, rec) { return sql::SqlResult::Err(e) }
+  if let sql::SqlResult::Err(e) = read_asked_delete_in_burst(b, st, src_th) { return sql::SqlResult::Err(e) }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  sql::SqlResult::Ok(Some(StagedReadMove::{
+    src_st: st, src_th, dest_st, target_th, session, rm_key, eff_n, is_local_only,
+    db0: self.db, epoch0: self.account_epoch, run_epoch0: self.run_epoch, auth_gen0: self.auth.workspace_auth_gen(ws),
+  }))
+}
+
+fn ClientCore::rr_finish_staged_move(self : ClientCore, sm : StagedReadMove, drain_src : Bool = true) -> Unit {
+  let ws = self.membership.station_workspace(sm.src_st, fallback_ws=self.workspace)
+  // R25 P1-9: verify 4-gen entry snapshot BEFORE mutating any memory or waking destination replay.
+  if !physical_equal(sm.db0, self.db) || self.account_epoch != sm.epoch0 || self.run_epoch != sm.run_epoch0 || self.auth.workspace_auth_gen(ws) != sm.auth_gen0 {
+    return
+  }
+  let rk = rr_thread_key_i64(sm.src_st, sm.src_th)
+  self.rm_index_add(sm.dest_st, sm.session, dest_th=sm.target_th, rm_key=Some(sm.rm_key))
+  let ready = self.take_read_waiters_up_to(rk, if sm.eff_n >= 0L { sm.eff_n } else { 0L })
+  self.rr_clear_source_memory(sm.src_st, sm.src_th, rk)
+  self.sync_thread_read_overlay(sm.src_st, sm.src_th)
+  if drain_src { self.drain_station_reads(sm.src_st) }
+  if physical_equal(sm.db0, self.db) && self.account_epoch == sm.epoch0 && self.run_epoch == sm.run_epoch0 && self.auth.workspace_auth_gen(ws) == sm.auth_gen0 {
+    self.push_read_affected_subs_i64(sm.src_st, ws, thread=sm.src_th, defer_marks_push=false)
+    let _ = self.replay_read_moved_for_station(sm.dest_st, trigger_session=Some(sm.session))
+  }
+  deliver_read_waiters(ready, Ok(if sm.eff_n >= 0L { sm.eff_n } else { 0L }), waiting=!sm.is_local_only)
+}
+
+fn ClientCore::rr_stage_and_finish_move(
+  self : ClientCore,
+  st : String,
+  src_th : Int64,
+  dest_st : String,
+  dest_th : Option[Int64],
+  session : String,
+  drain_src : Bool = true,
+) -> MoveRedirect {
+  if dest_st == st || src_th <= 0L { return MoveRedirect::NotMoved }
+  let staged_box : Array[Option[StagedReadMove]] = [None]
+  let tx_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.rr_stage_move_in_burst(b, st, src_th, dest_st, dest_th, session) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(opt) => { staged_box[0] = opt; sql::SqlResult::Ok(()) }
+    }
+  })
+  if tx_res is sql::SqlResult::Err(_) {
+    let rk = rr_thread_key_i64(st, src_th)
+    self.read_recovery.parked.set(rk, src_th)
+    self.schedule_read_backoff(st, src_th, rk, [], is_rate_limit=false)
+    return MoveRedirect::RetryPending
+  }
+  match staged_box[0] {
+    Some(sm) => { self.rr_finish_staged_move(sm, drain_src=drain_src); MoveRedirect::Redirected }
+    None => MoveRedirect::NotMoved
+  }
+}
+
+fn ClientCore::rr_redirect_if_moved(self : ClientCore, st : String, thread : Int64) -> MoveRedirect {
+  if self.db.is_closed() { return MoveRedirect::NotMoved }
+  match store::resolve_chat_now_by_thread_i64(self.db, st, thread) {
+    sql::SqlResult::Ok(Some(loc)) if loc.station != st => self.rr_stage_and_finish_move(st, thread, loc.station, loc.thread, loc.session)
+    sql::SqlResult::Err(_) => {
+      let rk = rr_thread_key_i64(st, thread)
+      self.read_recovery.parked.set(rk, thread)
+      self.schedule_read_backoff(st, thread, rk, [], is_rate_limit=false)
+      MoveRedirect::RetryPending
+    }
+    _ => MoveRedirect::NotMoved
+  }
+}
+
+/// R24 P1-9 / R25 P1-7: single coalesced retry timer per `dest_st`, capped at 8 failed attempts & 300s backoff.
+fn ClientCore::schedule_rm_replay_retry(self : ClientCore, dest_st : String, attempt : Int = 0) -> Unit {
+  if attempt >= 8 || self.read_recovery.rm_retry_scheduled.contains(dest_st) { return }
+  self.read_recovery.rm_retry_scheduled.set(dest_st, true)
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let raw_delay = retry_after_ms(attempt)
+  let delay = if raw_delay > 300000 { 300000 } else { raw_delay }
+  let _ = self.rt.fork_quiet_named("rm-replay-retry:" + dest_st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+      if physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.run_epoch == run_epoch0 {
+        self.read_recovery.rm_retry_scheduled.remove(dest_st)
+        if ex is effect::Exit::Succeeded(_) && !self.db.is_closed() {
+          let _ = self.replay_read_moved_for_station(dest_st, attempt=attempt + 1)
+        }
+      }
+      fk(ex)
+    })
+  })
+}
+
+/// Replay persisted `rm:*` records using O(1) session/thread index, partial delivery, cancel-restore, revocation gate, and 4-gen guards.
+fn ClientCore::replay_read_moved_for_station(
+  self : ClientCore,
+  dest_st : String,
+  trigger_th : Option[Int64] = None,
+  trigger_session : Option[String] = None,
+  kick_fetch : Bool = true,
+  attempt : Int = 0,
+  hops : Int = 0,
+  pages_fetched : Int = 0,
+) -> Bool {
+  if self.db.is_closed() || self.db.is_read_only() { return true }
+  let dws0 = if dest_st.length() > 0 { self.membership.station_workspace(dest_st, fallback_ws=self.workspace) } else { "" }
+  // R25 P1-10: never replay `rm:*` while revocation cleanup is still pending.
+  if self.read_recovery.revoked_all_pending || (dws0.length() > 0 && self.read_recovery.revoked_ws_pending.contains(dws0)) {
+    return false
+  }
+  let keys = match self.rm_index_keys_for(dest_st, trigger_th, trigger_session=trigger_session) {
+    Some(xs) => xs
+    None => return false
+  }
+  if keys.length() == 0 { return true }
+  let db0 = self.db
+  let epoch0 = self.account_epoch
+  let run_epoch0 = self.run_epoch
+  let auth_gen0 = if dws0.length() > 0 { self.auth.workspace_auth_gen(dws0) } else { -1 }
+  let still_owned = fn() -> Bool {
+    physical_equal(db0, self.db) && self.account_epoch == epoch0 && self.run_epoch == run_epoch0 && (dws0.length() == 0 || self.auth.workspace_auth_gen(dws0) == auth_gen0)
+  }
+  let mut all_ok = true
+  let rekeyed_dests : Array[String] = []
+  for rm_key in keys {
+    if !still_owned() { return false }
+    let promoted : Array[Option[(ReadMovedRecord, Int64, Option[Int64], Option[Int64], Array[String])]] = [None]
+    let restored_src : Array[Option[ReadMovedRecord]] = [None]
+    let unmappable_drop : Array[Option[(ReadMovedRecord, Int64)]] = [None]
+    let need_fetch : Array[Option[(String, Int64, Int64, String)]] = [None]
+    let removed_idx : Array[Option[(String, String, Option[Int64])]] = [None]
+    let rekeyed_idx : Array[Option[(String, String, Option[Int64], String)]] = [None]
+    let partial_idx : Array[Option[(String, String, Option[Int64], Int64)]] = [None]
+    let blocked_ws : Array[Bool] = [false]
+    let auth_snap : Array[Option[(String, Int, String, Int)]] = [None]
+    let tx_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let raw = match b.all(store::sql_meta_get(), params=[base_codec::json_str(rm_key)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) if rs.length() > 0 => sql::col_text(rs[0], 0)
+        sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(())
+      }
+      let rec = match read_moved_parse(raw) { Some(r) => r; None => return sql::SqlResult::Ok(()) }
+      if rm_key != read_moved_meta_key(rec.dest_st, rec.session, rec.src_st, rec.src_th) { return sql::SqlResult::Ok(()) }
+      if dest_st.length() > 0 && rec.dest_st != dest_st { return sql::SqlResult::Ok(()) }
+      // R26 P1-5: per-record workspace revocation & pending-undo gate (essential when `dest_st == ""`).
+      let sws = self.membership.station_workspace(rec.src_st, fallback_ws=self.workspace)
+      let dws = self.membership.station_workspace(rec.dest_st, fallback_ws=self.workspace)
+      if self.read_recovery.revoked_all_pending || self.read_recovery.revoked_ws_pending.contains(sws) || self.read_recovery.revoked_ws_pending.contains(dws) || self.read_recovery.pending_undo_threads.contains(rr_thread_key_i64(rec.src_st, rec.src_th)) {
+        blocked_ws[0] = true
+        return sql::SqlResult::Ok(())
+      }
+      auth_snap[0] = Some((sws, self.auth.workspace_auth_gen(sws), dws, self.auth.workspace_auth_gen(dws)))
+      if let Some(ts) = trigger_session {
+        if ts.length() > 0 && rec.session.length() > 0 && rec.session != ts { return sql::SqlResult::Ok(()) }
+      }
+      if let Some(tt) = trigger_th {
+        if tt > 0L && rec.dest_th.is_some() && rec.dest_th != Some(tt) { return sql::SqlResult::Ok(()) }
+      }
+      let mut latest_dest_th = rec.dest_th
+      let mut redirected_to : Option[(String, Option[Int64])] = None
+      let restore_or_drop = fn() -> sql::SqlResult[Unit] {
+        if self.can_read_station(rec.src_st) {
+          let src_rec = ReadMovedRecord::{ ..rec, dest_st: rec.src_st, dest_th: Some(rec.src_th) }
+          if let sql::SqlResult::Err(e) = self.apply_read_moved_resolved_in_burst(b, rec.src_th, rec.pending_n, rec.local_only_n, src_rec) {
+            return sql::SqlResult::Err(e)
+          }
+          restored_src[0] = Some(rec)
+        }
+        removed_idx[0] = Some((rec.dest_st, rec.session, rec.dest_th))
+        match b.run(store::sql_meta_delete(), params=[base_codec::json_str(rm_key)]) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+        }
+      }
+      if rec.session.length() > 0 {
+        match store::get_moved_i64(b.db, rec.src_st, rec.session) {
+          sql::SqlResult::Ok(None) => return restore_or_drop()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(_)) => match store::resolve_chat_now_i64(b.db, rec.src_st, rec.session) {
+            sql::SqlResult::Ok(Some(fin)) if fin.station != rec.dest_st => { redirected_to = Some((fin.station, fin.thread)) }
+            sql::SqlResult::Ok(Some(fin)) => { if let Some(dt) = fin.thread { if dt > 0L { latest_dest_th = Some(dt) } } }
+            sql::SqlResult::Ok(None) => return restore_or_drop()
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        }
+      }
+      if let Some((next_st, next_th)) = redirected_to {
+        let next_rec = ReadMovedRecord::{ ..rec, dest_st: next_st, dest_th: next_th }
+        let next_key = read_moved_meta_key(next_st, rec.session, rec.src_st, rec.src_th)
+        if let sql::SqlResult::Err(e) = put_read_moved_merged_in_burst(b, next_key, next_rec) { return sql::SqlResult::Err(e) }
+        if let sql::SqlResult::Err(e) = b.run(store::sql_meta_delete(), params=[base_codec::json_str(rm_key)]) { return sql::SqlResult::Err(e) }
+        removed_idx[0] = Some((rec.dest_st, rec.session, rec.dest_th))
+        rekeyed_idx[0] = Some((next_st, rec.session, next_th, next_key))
+        return sql::SqlResult::Ok(())
+      }
+      if !self.can_read_station(rec.dest_st) { return sql::SqlResult::Ok(()) }
+      let target_th : Option[Int64] = match latest_dest_th {
+        Some(dt) if dt > 0L => Some(dt)
+        _ => if rec.session.length() > 0 {
+          match store::chat_thread_by_session_i64(b.db, rec.dest_st, rec.session) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(Some(Some(dt))) if dt > 0L => Some(dt)
+            _ => None
+          }
+        } else { None }
+      }
+      let dt = match target_th { Some(t) => t; None => return sql::SqlResult::Ok(()) }
+      if self.read_recovery.pending_undo_threads.contains(rr_thread_key_i64(rec.dest_st, dt)) {
+        blocked_ws[0] = true
+        return sql::SqlResult::Ok(())
+      }
+      let hts = { let h = fp_hint_ts(rec.src_fp); if h.length() > 0 { h } else { fp_hint_ts(rec.local_only_fp) } }
+      match verify_dest_read_seq_in_burst(b, rec.dest_st, dt, rec) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(DestSeqCheck::Unmappable) => {
+          if let sql::SqlResult::Err(e) = b.run(store::sql_meta_delete(), params=[base_codec::json_str(rm_key)]) {
+            return sql::SqlResult::Err(e)
+          }
+          removed_idx[0] = Some((rec.dest_st, rec.session, rec.dest_th))
+          unmappable_drop[0] = Some((rec, dt))
+          sql::SqlResult::Ok(())
+        }
+        sql::SqlResult::Ok(DestSeqCheck::PendingFetch) => {
+          need_fetch[0] = Some((rec.dest_st, dt, rec.pending_n.unwrap_or(rec.local_only_n.unwrap_or(0L)), hts))
+          sql::SqlResult::Ok(())
+        }
+        sql::SqlResult::Ok(DestSeqCheck::Resolved(dp, dl)) => {
+          let cleared = match self.apply_read_moved_resolved_in_burst(b, dt, dp, dl, rec) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(ids) => ids
+          }
+          let rem_p = if dp.is_some() { None } else { match rec.src_fp { Some(f) if fp_has_usable_id(f) => rec.pending_n; _ => None } }
+          let rem_l = if dl.is_some() { None } else {
+            let lfp = match rec.local_only_fp { Some(f) => Some(f); None => if rec.pending_n.is_none() { rec.src_fp } else { None } }
+            match lfp { Some(f) if fp_has_usable_id(f) => rec.local_only_n; _ => None }
+          }
+          if rem_p.is_none() && rem_l.is_none() {
+            if let sql::SqlResult::Err(e) = b.run(store::sql_meta_delete(), params=[base_codec::json_str(rm_key)]) {
+              return sql::SqlResult::Err(e)
+            }
+            removed_idx[0] = Some((rec.dest_st, rec.session, rec.dest_th))
+          } else {
+            let rem_rec = ReadMovedRecord::{
+              ..rec,
+              dest_th: Some(dt),
+              pending_n: rem_p,
+              src_fp: if rem_p.is_some() { rec.src_fp } else { None },
+              local_only_n: rem_l,
+              local_only_fp: if rem_l.is_some() { rec.local_only_fp } else { None },
+            }
+            if let sql::SqlResult::Err(e) = b.run(store::sql_meta_put(), params=[base_codec::json_str(rm_key), base_codec::json_str(read_moved_json(rem_rec))]) {
+              return sql::SqlResult::Err(e)
+            }
+            let r_hts = if rem_p.is_some() { fp_hint_ts(rem_rec.src_fp) } else { fp_hint_ts(rem_rec.local_only_fp) }
+            partial_idx[0] = Some((rec.dest_st, rec.session, rec.dest_th, dt))
+            need_fetch[0] = Some((rec.dest_st, dt, rem_p.unwrap_or(rem_l.unwrap_or(0L)), r_hts))
+          }
+          promoted[0] = Some((rec, dt, dp, dl, cleared))
+          sql::SqlResult::Ok(())
+        }
+      }
+    })
+    if tx_res is sql::SqlResult::Err(_) {
+      all_ok = false
+      if still_owned() { self.schedule_rm_replay_retry(dest_st, attempt=attempt) }
+      continue
+    }
+    if blocked_ws[0] { all_ok = false; continue }
+    if let Some((ds, sess, dth)) = removed_idx[0] { self.rm_index_remove_key(ds, sess, dth, rm_key) }
+    if !still_owned() { return false }
+    if let Some((nst, nsess, nth, nkey)) = rekeyed_idx[0] {
+      self.rm_index_add(nst, nsess, dest_th=nth, rm_key=Some(nkey))
+      if !rekeyed_dests.contains(nst) { rekeyed_dests.push(nst) }
+    }
+    if let Some((dst, sess, old_dth, dt)) = partial_idx[0] {
+      if old_dth != Some(dt) { self.rm_index_remove_key(dst, sess, old_dth, rm_key); self.rm_index_add(dst, sess, dest_th=Some(dt), rm_key=Some(rm_key)) }
+    }
+    let rec_auth_ok = match auth_snap[0] {
+      Some((sws, sg, dws, dg)) => self.auth.workspace_auth_gen(sws) == sg && self.auth.workspace_auth_gen(dws) == dg
+      None => true
+    }
+    if !rec_auth_ok { all_ok = false; continue }
+    if let Some((rec, dt)) = unmappable_drop[0] {
+      self.rm_clear_fetch_state(rec.dest_st, dt)
+      let dws = self.membership.station_workspace(rec.dest_st, fallback_ws=self.workspace)
+      self.push_read_affected_subs_i64(rec.dest_st, dws, thread=dt)
+      continue
+    }
+    if let Some(rec) = restored_src[0] {
+      let sws = self.membership.station_workspace(rec.src_st, fallback_ws=self.workspace)
+      let sgen = self.auth.workspace_auth_gen(sws)
+      self.rr_activate_dest_memory(rec.src_st, rec.src_th, rec.pending_n, rec.local_only_n, rec, push_subs=false)
+      if let Some(pn) = rec.pending_n { self.rr_hand_off_dest_read(rec.src_st, rec.src_th, pn) }
+      if still_owned() && self.auth.workspace_auth_gen(sws) == sgen {
+        self.push_read_affected_subs_i64(rec.src_st, sws, thread=rec.src_th)
+      }
+      continue
+    }
+    if kick_fetch {
+      if let Some((dst, dt, tn, hts)) = need_fetch[0] {
+        self.rr_kick_dest_fetch(dst, dt, target_n=tn, attempt=attempt, pages_fetched=pages_fetched, hint_ts=hts)
+      }
+    }
+    if let Some((rec, dt, dp, dl, cleared)) = promoted[0] {
+      if removed_idx[0].is_some() { self.rm_clear_fetch_state(rec.dest_st, dt) }
+      let dws = self.membership.station_workspace(rec.dest_st, fallback_ws=self.workspace)
+      let dgen = self.auth.workspace_auth_gen(dws)
+      self.rr_activate_dest_memory(rec.dest_st, dt, dp, dl, rec, push_subs=false)
+      if let Some(dest_p) = dp { self.rr_hand_off_dest_read(rec.dest_st, dt, dest_p) }
+      if still_owned() && self.auth.workspace_auth_gen(dws) == dgen {
+        self.push_read_affected_subs_i64(rec.dest_st, dws, thread=dt, known_ids=if cleared.length() > 0 { Some(cleared) } else { None })
+      }
+    }
+  }
+  // P1-10: deliver re-keyed multi-hop moves (`st1 -> st2 -> st3`) immediately with bounded hop count.
+  if hops < 4 && still_owned() {
+    for next_st in rekeyed_dests {
+      if !self.replay_read_moved_for_station(next_st, kick_fetch=kick_fetch, attempt=attempt, hops=hops + 1) {
+        all_ok = false
+      }
+    }
+  }
+  all_ok
+}

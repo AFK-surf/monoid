@@ -218,9 +218,10 @@ fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String,
   }
   // (the other workspaces' records stand: every write of the table is this one)
   let wrote = self.inbox_memo.records.over_write(db, fn() -> sql::SqlResult[T] {
-    // When `immediate` is set, commit synchronously right now instead of deferring into `soon_tx`.
+    // When `immediate` is set, use the exact same immediate-commit guard as `run_read_asked_tx(true, ...)`
+    // so an outer `soon_tx` flushes instead of nesting a SAVEPOINT, and an uncommitted outer host tx returns `Err` (P2-1).
     if immediate {
-      sql::Burst::new(db).in_tx(step)
+      self.run_read_asked_tx(true, step)
     } else if !db.has_soon_open() && !db.is_closed() && db.in_transaction() is sql::SqlResult::Ok(true) {
       // (a transaction the host opened is its own: the write goes in it, whole or not at all)
       sql::Burst::in_host_tx(db, step)

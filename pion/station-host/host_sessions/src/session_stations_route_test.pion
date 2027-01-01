@@ -1,0 +1,230 @@
+// Regression tests for `readops_views` `stationScope`, `POST /sessions/:key/stations`,
+// and `POST /sessions/:key/handoff` with `includeTarget: true`.
+import "base_codec"
+import "builders_core"
+import "host_mesh"
+import "readops_views"
+import "sql_db"
+import "station_sys"
+
+test "station_scope: readops summary exposes 4 states for stationAuto and stationScope" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("scope-readops")
+  let db = sw_db(dir)
+  let _ = csh_chat_seed_native(db, dir, "chat:sc-all", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:sc-labels", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:sc-multi", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:sc-locked", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:sc-empty-lbl", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:sc-one", "ws-1", 1)
+  let _ = db.exec(
+    "INSERT INTO session_turns(session, n) VALUES('chat:sc-all',0),('chat:sc-labels',0),('chat:sc-multi',0),('chat:sc-locked',0),('chat:sc-empty-lbl',0),('chat:sc-one',0);" +
+    "INSERT INTO session_stations(session, auto, stations) VALUES" +
+    "('chat:sc-all', 1, NULL)," +
+    "('chat:sc-labels', 0, '{\"labels\":{\"gpu\":\"true\",\"region\":\"tokyo\"}}')," +
+    "('chat:sc-multi', 0, '[\"ws-1/alpha\",\"beta\",\"alpha\"]')," +
+    "('chat:sc-empty-lbl', 0, '{\"labels\":{}}')," +
+    "('chat:sc-one', 0, '[\"alpha\",\"ws-1/alpha\"]');",
+  )
+  let ask_of = fn(k : String) -> base_codec::Json {
+    base_codec::json_obj([("args", base_codec::json_obj([("key", base_codec::json_str(k))]))])
+  }
+  let get_sum = fn(k : String) -> base_codec::Json {
+    match readops_views::session_summary(db, builders_core::ShellClient::new(), dir, "/", ask_of(k)) {
+      Ok(v) => v
+      Err(e) => panic(k + ": " + sw_err(e))
+    }
+  }
+  let s_all = get_sum("chat:sc-all")
+  let sc_all = prop(s_all, "stationScope")
+  debug_assert(prop(s_all, "stationAuto") is Bool(true), "all -> stationAuto true")
+  debug_assert(prop(sc_all, "auto") is Bool(true) && values(prop(sc_all, "stations")).length() == 0, "all -> scope auto=true")
+  debug_assert(base_codec::json_get(sc_all, "stationLabels").is_none(), "all omits stationLabels")
+
+  let s_lbl = get_sum("chat:sc-labels")
+  let sc_lbl = prop(s_lbl, "stationScope")
+  debug_assert(prop(s_lbl, "stationAuto") is Bool(true), "labels -> stationAuto true")
+  debug_assert(prop(sc_lbl, "auto") is Bool(false) && values(prop(sc_lbl, "stations")).length() == 0, "labels -> auto=false stations=[]")
+  let lbls = prop(sc_lbl, "stationLabels")
+  debug_assert(field(lbls, "gpu") == "true" && field(lbls, "region") == "tokyo", "labels preserved")
+
+  let s_multi = get_sum("chat:sc-multi")
+  let sc_multi = prop(s_multi, "stationScope")
+  debug_assert(prop(s_multi, "stationAuto") is Bool(true), "multi -> stationAuto true")
+  let m_ids = values(prop(sc_multi, "stations"))
+  debug_assert(prop(sc_multi, "auto") is Bool(false) && m_ids.length() == 2 && m_ids[0] is Str("alpha") && m_ids[1] is Str("beta"), "multi dedup bare ids")
+
+  let s_lock = get_sum("chat:sc-locked")
+  let sc_lock = prop(s_lock, "stationScope")
+  debug_assert(prop(s_lock, "stationAuto") is Bool(false), "locked -> stationAuto false")
+  debug_assert(prop(sc_lock, "auto") is Bool(false) && values(prop(sc_lock, "stations")).length() == 0, "locked -> scope auto=false stations=[]")
+
+  let s_el = get_sum("chat:sc-empty-lbl")
+  debug_assert(prop(s_el, "stationAuto") is Bool(false) && prop(prop(s_el, "stationScope"), "auto") is Bool(false), "empty labels -> locked")
+
+  let s_one = get_sum("chat:sc-one")
+  debug_assert(prop(s_one, "stationAuto") is Bool(false) && values(prop(prop(s_one, "stationScope"), "stations")).length() == 0, "one id -> locked")
+  db.close()
+}
+
+test "station_scope: POST /sessions/:key/stations supports 4 states, allows pinned, and rejects invalid/foreign/archived/non-native" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("set-stations")
+  let db = sw_db(dir)
+  let key = "chat:ss-main"
+  let key_arch = "chat:ss-arch"
+  let key_handed = "chat:ss-handed"
+  let _ = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, key_arch, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, key_handed, "ws-1", 1)
+  let _ = db.exec(
+    "UPDATE sessions SET profile_pinned=1 WHERE key='chat:ss-main';" +
+    "UPDATE sessions SET archived_at=100 WHERE key='chat:ss-arch';" +
+    "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES('chat:ss-handed', 'maple', 'ws-1', 1, 2, 100);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('slack:ss-nn','slack','thread','claude','prof-1','/w','tok-ss',1,1,'ws-1');",
+  )
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let call_set = fn(ws : String, k : String, body : String) -> host_http::Reply {
+    handle_member_set_stations(db, owner, sw_member_ask(plane, 1L, ws, "POST", "/sessions/" + k + "/stations", body=body), k)
+  }
+  // 1) All (even with profile_pinned=1)
+  let r_all = call_set("ws-1", key, "{\"allStations\":true}")
+  debug_assert(r_all.status == 200, "allStations 200")
+  let j_all = sw_parse(r_all)
+  debug_assert(prop(j_all, "stationAuto") is Bool(true) && prop(prop(j_all, "stationScope"), "auto") is Bool(true), "allStations response")
+  debug_assert(session_stations_read(db, key).auto, "allStations persisted")
+  // 2) Labels
+  let r_lbl = call_set("ws-1", key, "{\"stationLabels\":{\"工作区白名单\":\"true\",\"gpu\":\"a100\"}}")
+  debug_assert(r_lbl.status == 200, "stationLabels 200")
+  let j_lbl = sw_parse(r_lbl)
+  debug_assert(prop(j_lbl, "stationAuto") is Bool(true) && field(prop(prop(j_lbl, "stationScope"), "stationLabels"), "gpu") == "a100", "labels response")
+  debug_assert(session_stations_read(db, key).labels.length() == 2, "labels persisted")
+  // 3) Multi-station pool
+  let r_multi = call_set("ws-1", key, "{\"stations\":[\"ws-1/alpha\",\"beta\",\"alpha\"]}")
+  debug_assert(r_multi.status == 200, "stations multi 200")
+  let j_multi = sw_parse(r_multi)
+  let m_st = values(prop(prop(j_multi, "stationScope"), "stations"))
+  debug_assert(prop(j_multi, "stationAuto") is Bool(true) && m_st.length() == 2 && m_st[0] is Str("alpha") && m_st[1] is Str("beta"), "multi response")
+  // 4) Single / empty array locks current station
+  let r_lock1 = call_set("ws-1", key, "{\"stations\":[\"alpha\"]}")
+  debug_assert(r_lock1.status == 200 && prop(sw_parse(r_lock1), "stationAuto") is Bool(false), "single station locks")
+  debug_assert(!session_stations_allow_auto(session_stations_read(db, key)), "single cleared row")
+  let r_lock0 = call_set("ws-1", key, "{\"stations\":[]}")
+  debug_assert(r_lock0.status == 200 && prop(sw_parse(r_lock0), "stationAuto") is Bool(false), "empty array locks")
+  // Invalid payloads -> 400
+  debug_assert(call_set("ws-1", key, "{bad").status == 400, "invalid json 400")
+  debug_assert(call_set("ws-1", key, "{}").status == 400, "missing fields 400")
+  debug_assert(call_set("ws-1", key, "{\"stationLabels\":{}}").status == 400, "empty labels 400")
+  debug_assert(call_set("ws-1", key, "{\"stationLabels\":{\"gpu\":123}}").status == 400, "non-string label 400")
+  debug_assert(call_set("ws-1", key, "{\"stations\":\"alpha\"}").status == 400, "non-array stations 400")
+  debug_assert(call_set("ws-1", key, "{\"stations\":[\"\",123]}").status == 400, "all invalid station ids 400")
+  // Workspace / state guards
+  debug_assert(call_set("ws-other", key, "{\"allStations\":true}").status == 404, "cross-ws 404")
+  debug_assert(call_set("ws-1", key_arch, "{\"allStations\":true}").status == 409, "archived 409")
+  debug_assert(call_set("ws-1", key_handed, "{\"allStations\":true}").status == 409, "handed_over 409")
+  debug_assert(call_set("ws-1", "slack:ss-nn", "{\"allStations\":true}").status == 409, "non-native 409")
+  // Member write gate includes POST /sessions/:key/stations
+  debug_assert(admit_member_write(w, db, owner, sw_member_ask(plane, 88L, "ws-1", "POST", "/sessions/" + key_handed + "/stations", body="{\"allStations\":true}")).is_none(), "admit_member_write blocks handed_over")
+  moving_answer(plane, 88L)
+  db.close()
+}
+
+test "station_scope: handoff includeTarget=true appends target only for multi-station pools" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("include-target")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let k_lock = "chat:it-lock"
+  let k_multi = "chat:it-multi"
+  let k_lbl = "chat:it-lbl"
+  let k_all = "chat:it-all"
+  let _ = csh_chat_seed_native(db, dir, k_lock, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_multi, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_lbl, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_all, "ws-1", 1)
+  let _ = db.exec(
+    "INSERT INTO session_stations(session, auto, stations) VALUES" +
+    "('chat:it-multi', 0, '[\"st-a\",\"st-b\"]')," +
+    "('chat:it-lbl', 0, '{\"labels\":{\"gpu\":\"true\"}}')," +
+    "('chat:it-all', 1, NULL);",
+  )
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let cloud = base_codec::json_obj([("station", base_codec::json_str("willow")), ("origin", base_codec::json_str("https://still.example")), ("workspace", base_codec::json_str("ws-1"))])
+  let submit_and_scope = fn(k : String) -> SessionStations {
+    let _ = match try_submit_native_chat_handoff(
+      db, owner, cloud, "willow", "Willow", "ws-1", pool, plane, k, "manual", "ws-1/st-c",
+      1000L, "", "", TurnFailKind::Other, None, None, unlock_auto=false, include_target=true, allow_pinned_manual=true,
+    ) { Ok(t) => t; Err(e) => panic(k + ": " + e) }
+    let job = match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j
+      _ => panic("expected StartChat job for " + k)
+    }
+    session_stations_of_wire(match base_codec::json_parse(job.station_scope_json) { Ok(v) => v; Err(_) => base_codec::json_null() })
+  }
+  let s_lock = submit_and_scope(k_lock)
+  debug_assert(!s_lock.auto && s_lock.stations.length() == 0 && s_lock.labels.length() == 0, "locked stays locked")
+  let s_multi = submit_and_scope(k_multi)
+  debug_assert(!s_multi.auto && s_multi.labels.length() == 0 && s_multi.stations.length() == 3 && s_multi.stations.contains("st-a") && s_multi.stations.contains("st-b") && s_multi.stations.contains("st-c"), "multi appends st-c without opening to All")
+  let s_lbl = submit_and_scope(k_lbl)
+  debug_assert(!s_lbl.auto && s_lbl.labels.length() == 1 && s_lbl.labels[0].0 == "gpu" && s_lbl.labels[0].1 == "true", "labels preserved")
+  let s_all = submit_and_scope(k_all)
+  debug_assert(s_all.auto && s_all.stations.length() == 0 && s_all.labels.length() == 0, "all preserved")
+  db.close()
+}
+
+test "station_scope: activeJobs=move movePost includeTarget=true appends target only for multi-station pools" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("move-post-include-target")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "st-c", "Gamma", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let k_lock = "chat:mp-lock"
+  let k_multi = "chat:mp-multi"
+  let k_lbl = "chat:mp-lbl"
+  let k_all = "chat:mp-all"
+  let _ = csh_chat_seed_native(db, dir, k_lock, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_multi, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_lbl, "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, k_all, "ws-1", 1)
+  let _ = db.exec(
+    "INSERT INTO session_stations(session, auto, stations) VALUES" +
+    "('chat:mp-multi', 0, '[\"st-a\",\"st-b\"]')," +
+    "('chat:mp-lbl', 0, '{\"labels\":{\"gpu\":\"true\"}}')," +
+    "('chat:mp-all', 1, NULL);",
+  )
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let run_mp = fn(k : String, mid : String) -> SessionStations {
+    let ask = base_codec::json_obj([
+      ("session", base_codec::json_str(k)),
+      ("moveId", base_codec::json_str(mid)),
+      ("sourceStation", base_codec::json_str("st-a")),
+      ("unlockAuto", base_codec::json_bool(false)),
+      ("includeTarget", base_codec::json_bool(true)),
+      ("resumeUnanswered", base_codec::json_bool(false)),
+      ("subscriptionOnly", base_codec::json_bool(false)),
+    ])
+    let _ = match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", ask, 1000L) {
+      Ok(r) => r
+      Err(e) => panic(k + ": " + e.message)
+    }
+    session_stations_read(db, k)
+  }
+  let s_lock = run_mp(k_lock, "mv-lock")
+  debug_assert(!s_lock.auto && s_lock.stations.length() == 0 && s_lock.labels.length() == 0, "movePost locked stays locked")
+  let s_multi = run_mp(k_multi, "mv-multi")
+  debug_assert(!s_multi.auto && s_multi.labels.length() == 0 && s_multi.stations.length() == 3 && s_multi.stations.contains("st-a") && s_multi.stations.contains("st-b") && s_multi.stations.contains("st-c"), "movePost multi appends st-c")
+  let s_lbl = run_mp(k_lbl, "mv-lbl")
+  debug_assert(!s_lbl.auto && s_lbl.labels.length() == 1 && s_lbl.labels[0].0 == "gpu" && s_lbl.labels[0].1 == "true", "movePost labels preserved")
+  let s_all = run_mp(k_all, "mv-all")
+  debug_assert(s_all.auto && s_all.stations.length() == 0 && s_all.labels.length() == 0, "movePost all preserved")
+  db.close()
+}

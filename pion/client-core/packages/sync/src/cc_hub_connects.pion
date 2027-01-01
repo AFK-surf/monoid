@@ -380,6 +380,18 @@ fn hub_connect_shown(row : base_codec::Json, lang : String, reconnecting : Bool 
   if mode is Some(_) { shown } else { core_bus::TypedConnect::{ ..shown, mode_text: "", mode_short: "", mode_label: "", mode_sentence: "" } }
 }
 
+/// The `state` of the Slack authorization connect `row` was last put on by, as the Hub's row says it, or its settings where
+/// it says it there; none where it says none.
+fn hub_connect_oauth_state(row : base_codec::Json) -> Option[String] {
+  for said in [row, hub_field(row, "settings")] {
+    match j_opt_str(said, "lastOAuthState") {
+      Some(state) if state != "" => return Some(state)
+      _ => ()
+    }
+  }
+  None
+}
+
 /// The Hub's rows of the `connects` topic.
 fn ClientCore::hub_connect_rows(self : ClientCore, ws : String) -> Array[core_bus::TypedConnectRow] {
   let out : Array[core_bus::TypedConnectRow] = []
@@ -387,12 +399,40 @@ fn ClientCore::hub_connect_rows(self : ClientCore, ws : String) -> Array[core_bu
   for row in held.rows {
     if hub_connection_kind(row) {
       let shown = hub_connect_shown(row, self.lang, reconnecting=reconnecting)
-      out.push(core_bus::TypedConnectRow::{ station: "hub", station_name: "Monoid Hub", connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: Some(true), offline: None })
+      let slack = shown.kind == "slack"
+      out.push(core_bus::TypedConnectRow::{
+        station: "hub", station_name: "Monoid Hub", connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: Some(true), offline: None,
+        shared_app: if slack { present::cj_bool(row, "sharedApp") } else { None }, last_oauth_state: if slack { hub_connect_oauth_state(row) } else { None },
+        turned_off: if slack && !shown.enabled { Some(true) } else { None },
+      })
     }
   }
   out
 }
 
+/// The work `row`'s connect was last put to as a colleague; none where it was put to none.
+fn hub_connect_onboarding(row : base_codec::Json) -> Option[core_bus::TypedConnectOnboarding] {
+  let said = hub_field(hub_field(row, "settings"), "onboarding")
+  let report_id = j_str(said, "reportId")
+  if report_id == "" { return None }
+  let signal : Array[core_bus::TypedOnboardingChannel] = []
+  for c in present::cj_arr(said, "signalChannels") { signal.push(core_bus::TypedOnboardingChannel::{ id: j_str(c, "id"), name: j_str(c, "name") }) }
+  Some(core_bus::TypedConnectOnboarding::{
+    report_id,
+    status: j_str(said, "status"),
+    triggered_at: j_int64(said, "triggeredAt"),
+    mode: j_str(said, "mode"),
+    report_channel_id: j_str(said, "reportChannelId"),
+    report_channel_name: j_str(said, "reportChannelName"),
+    report_thread_ts: j_str(said, "reportThreadTs"),
+    invited_count: j_int64(said, "invitedCount"),
+    signal_channels: core_bus::Rows::of(signal),
+    restricted_channel_count: j_int64(said, "restrictedChannelCount"),
+    proactive_loop: j_bool(said, "proactiveLoop"),
+  })
+}
+
+/// A Hub connect's page but for its chats, which its stations say (`evaluate_hub_connect`).
 fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> Option[core_bus::TypedConnectView] {
   guard self.hub_connector_display_snapshot(ws) is Some((held, reconnecting)) else { return None }
   for row in held.rows {
@@ -413,10 +453,64 @@ fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> 
         revision: match present::cj_num(row, "revision") { Some(n) => Some(n.to_int64()); None => None },
         auto_station: present::cj_bool(row, "autoStation"),
         allowlist: if present::cj_get(row, "allowlist") is Some(base_codec::Json::Arr(_)) { Some(core_bus::Rows::of(json_strs(row, "allowlist"))) } else { None },
+        transport: j_opt_str(row, "transport"),
+        can_export_to_station: present::cj_bool(row, "canExportToStation"),
+        onboarding: hub_connect_onboarding(row),
       })
     }
   }
   None
+}
+
+/// What the workspace's stations call connect `id` of its Hub (`host_sessions`' `connect_local_of`): by the Hub's name for
+/// the workspace, or, on a chat from before, the Hub's alone.
+fn hub_connect_ids(ws : String, id : String) -> Array[String] { [id + "@hub." + ws, id + "@hub"] }
+
+/// The `connect` topic of a connect of the Hub's: its page, with the chats the stations read here run for it.
+fn ClientCore::evaluate_hub_connect(self : ClientCore, id : Int64, topic : protocol::Topic, ws : String, cid : String, infos : Array[present::StationInfo]) -> protocol::CoreEvent {
+  guard self.hub_connect_page(ws, cid) is Some(page) else { return connect_said(id, None) }
+  let stations : Array[String] = []
+  for s in infos {
+    if self.can_read_station(s.address) { stations.push(s.address) }
+  }
+  let ids = hub_connect_ids(ws, cid)
+  let rows = store::connect_rows_over(self.db, stations, ids).unwrap_or([])
+  // (as it went out while it is made the same, as a station's own connect's page is)
+  protocol::CoreEvent::View(id, self.made_value(topic, self.station_clock(), fn(c : present::PresentClock) -> core_bus::TypedView {
+    let profiles : Map[String, (String) -> base_codec::Json] = Map::new()
+    let (sessions, bound) = present::connect_sessions_over(rows, ids, page.connect.mode == "single-session", fn(st : String, x : base_codec::Json) -> base_codec::Json {
+      let profile = match profiles.get(st) {
+        Some(read) => read
+        None => {
+          let read = self.chat_profile_reader(st)
+          profiles.set(st, read)
+          read
+        }
+      }
+      present::present_times(self.session_shown_of(x, c, profile), c)
+    })
+    core_bus::TypedView::Connect(core_bus::TypedConnectView::{ ..page, sessions, bound })
+  }))
+}
+
+/// A Hub connect's page shown lists the chats the workspace's stations run for it, by each one's own list: read of those
+/// not read this run, or of `only`, whose stream just opened.
+fn ClientCore::hub_connect_shown_lists(self : ClientCore, topic : protocol::Topic, only : Option[String] = None) -> Unit {
+  if topic.name != "connect" { return }
+  let ws = topic_scope(self, topic)
+  let wanted = match only {
+    Some(st) => if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws { [st] } else { [] }
+    None => {
+      let up : Array[String] = []
+      for s in self.station_infos(ws, with_last_seen=false).unwrap_or([]) {
+        if s.online { up.push(s.address) }
+      }
+      up
+    }
+  }
+  for st in wanted {
+    if self.can_read_station(st) && self.transcripts.sessions_listed.get(st) != Some(true) { self.sessions_read(st) }
+  }
 }
 
 /// What a Hub connect may be bound to while an administrator chooses (a new one too, `id` ""), `#hubCandidates`: the

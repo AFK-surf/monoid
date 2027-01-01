@@ -270,3 +270,27 @@ test "a fresh store has the actors' own tables before any actor opens it" (w : W
   for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
   let _ = station_sys::rmdir(dir)
 }
+
+test "create_isolated counts file DBs toward derived_db_count and exempts :memory: and derived=false" (w : World) {
+  station_sys::set_world(w)
+  let dir = sbt_dir("derived")
+  let path = dir + "/derived.db"
+  let base = sql_db::derived_db_count()
+
+  let iso = match sql_db::Db::create_isolated(path) { Ok(d) => d; Err(e) => panic("create_isolated: " + e.message) }
+  debug_assert(sql_db::derived_db_count() == base + 1L, "isolated file db increments derived_db_count")
+  debug_assert(sql_db::derived_db_peak() >= base + 1L, "derived_db_peak tracks isolated open")
+  iso.close()
+  debug_assert(sql_db::derived_db_count() == base, "closing isolated file db restores derived_db_count")
+
+  let mem = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic("create_isolated :memory:: " + e.message) }
+  debug_assert(sql_db::derived_db_count() == base, ":memory: isolated open does not consume derived slot")
+  mem.close()
+
+  let auth = match sql_db::Db::create_isolated(path, derived=false) { Ok(d) => d; Err(e) => panic("create_isolated derived=false: " + e.message) }
+  debug_assert(sql_db::derived_db_count() == base, "derived=false isolated open does not consume derived slot")
+  auth.close()
+
+  for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
+  let _ = station_sys::rmdir(dir)
+}

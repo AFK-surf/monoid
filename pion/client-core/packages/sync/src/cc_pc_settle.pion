@@ -448,8 +448,22 @@ fn ClientCore::pc_flush_moved(self : ClientCore, ws : String) -> Unit {
     self.pc.moved.remove(ws)
     self.pc.moved_seen.remove(ws)
     let dirty : Array[String] = []
-    for st in xs {
-      if self.pc_link_differs(st) { dirty.push(st) }
+    match store::pc_heads_of(self.db, xs) {
+      sql::SqlResult::Ok(heads) => {
+        for st in xs {
+          let differs = match heads.get(st) {
+            Some(h) => match present::cj_get(pc_parse(h), "online") {
+              Some(base_codec::Json::Bool(was)) => was != self.pc_online(st)
+              _ => true
+            }
+            None => true
+          }
+          if differs { dirty.push(st) }
+        }
+      }
+      sql::SqlResult::Err(_) => {
+        for st in xs { dirty.push(st) }
+      }
     }
     self.pc_write_dirty(dirty)
   } else {

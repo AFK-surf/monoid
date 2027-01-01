@@ -244,19 +244,41 @@ test "plugin_embed: plugin_view_node propagates bounded viewport height down to 
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   sfbase::plugins_feature.set(true)
-  let src = pe_source(pe_stations_fixture, "{}", fn(name, _params, done) {
+  let pv_base = sffixture::fixture("plugin-view-list")
+  let st_fixture = pe_stations_fixture.replace("\"station\":\"ws1/winbox\"", "\"id\":\"ws1/winbox\",\"station\":\"ws1/winbox\"")
+  let base_src = pe_source(st_fixture, "{}", fn(name, params, done) {
     if name == "drive.read" {
       done(Ok((pe_json("{\"total\":24}"), utf16::encode_utf8("<h1>PR Dashboard</h1>"))))
+    } else if name == "plugin.module" {
+      let p = match params {
+        codec::Json::Object(o) => {
+          let c = o.copy()
+          c.set("station", codec::Json::String("st1"))
+          codec::Json::Object(c)
+        }
+        other => other
+      }
+      (pv_base.read_bytes)(name, p, done)
     }
   })
-  let v = sfbase::plugin_view_of("ws1", "ws1/winbox", "demo.board", "board")
-  v.state.set(sfbase::PluginViewState::Live)
-  v.embed.set(sfbase::PluginViewEmbed::File("winbox", "docs", "pr-dashboard.html"))
+  let src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      if name == "plugin" {
+        let p = params.copy()
+        p.set("station", codec::Json::String("st1"))
+        (pv_base.topic_read)(name, p)
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    },
+  }
+  let v = sfbase::plugin_view_of("ws1", "ws1/winbox", "monoid.example.view-list", "drafts", explicit=true)
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(pane) {
       pane.grow(.Is(1.0), loc="test@stillfail").min_height(.Is(Some(0.0)), loc="test@stillfail") |> ignore
-      sfbase::plugin_view_node(pane, src, fn() { "ws1" }, "demo.board", "board", of="ws1/winbox", embed=fn(eb, emb) {
+      sfbase::plugin_view_node(pane, src, fn() { "ws1" }, "monoid.example.view-list", "drafts", of="ws1/winbox", embed=fn(eb, emb) {
         plugin_embed_node(eb, src, "ws1", emb)
       })
     }, loc="test@stillfail")
@@ -264,15 +286,23 @@ test "plugin_embed: plugin_view_node propagates bounded viewport height down to 
   }, w=800.0, h=600.0, platform=1, loc="test@stillfail")
   t.frame()
   t.frame()
+  v.embed.set(sfbase::PluginViewEmbed::File("winbox", "docs", "pr-dashboard.html"))
+  t.frame()
+  t.frame()
   let natives = t.native_nodes()
   pe_ck(natives.length() == 1, "expected one native WebView node, got " + natives.length().to_string())
   let views = t.views()
+  let mut placed_y = 0.0
   let mut placed_h = 0.0
   for line in views {
     if line.starts_with("place ") {
       // format: "place <id> <x> <y> <w> <h> in ..."
       let parts = line.split(" ")
       if parts.length() >= 6 {
+        match codec::parse_json(parts[3]) {
+          Ok(codec::Json::Number(y, _)) => placed_y = y
+          _ => ()
+        }
         match codec::parse_json(parts[5]) {
           Ok(codec::Json::Number(h, _)) => placed_h = h
           _ => ()
@@ -280,5 +310,5 @@ test "plugin_embed: plugin_view_node propagates bounded viewport height down to 
       }
     }
   }
-  pe_ck(placed_h > 400.0, "embedded WebView placed with bounded height (got " + placed_h.to_string() + ", views=" + views.join(" | ") + ")")
+  pe_ck(placed_y >= 0.0 && placed_h > 250.0 && placed_h <= 600.0 && (placed_y + placed_h - 600.0).abs() <= 0.5, "embedded WebView placed with bounded height (got y=" + placed_y.to_string() + ", h=" + placed_h.to_string() + ", views=" + views.join(" | ") + ")")
 }

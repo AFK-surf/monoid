@@ -42,6 +42,20 @@ pub fn Topic::param_num(self : Topic, key : String) -> Option[Double] {
   }
 }
 
+pub fn Topic::param_int64(self : Topic, key : String) -> Option[Int64] {
+  match self.param(key) {
+    Some(base_codec::Json::Num(n, repr)) =>
+    if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
+      base_codec::parse_int64_str(repr)
+    } else if n == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n {
+      Some(n.to_int64())
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
 pub fn Topic::to_json(self : Topic) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [("topic", base_codec::json_str(self.name))]
   for i in 0..<self.params.length() {

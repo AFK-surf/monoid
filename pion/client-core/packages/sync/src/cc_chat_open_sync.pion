@@ -20,7 +20,7 @@ struct SlotTurnSeen {
 struct ChatOpenSlot {
   slot_id : Int64
   station : String
-  thread : Int
+  thread : Int64
   mut opened : Bool
   mut cold_req : Int64
   mut cold_cancel : Option[() -> Unit]
@@ -58,10 +58,10 @@ struct ChatOpenSlot {
   mut view_had_future_unread : Bool
   mut focus_clean : Bool
   mut focus_patchable : Bool
-  mut view_shown_newest : Int
+  mut view_shown_newest : Int64
   mut view_short : Bool
   /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
-  mut view_tail : Int
+  mut view_tail : Int64
   mut view_thread_read : Int
   // A committed read changes the summary without refreshing the chat during a visit.
   mut focus_unread : Option[Int]
@@ -75,18 +75,18 @@ struct ChatOpenSlot {
   mut visit_again : Bool
   mut visit_made : Bool
   mut visit_settled_epoch : Option[Int]
-  mut visit_top : Int
+  mut visit_top : Int64
   mut visit_read : Int
   mut visit_at : Int64
-  said_seqs : Map[Int, Bool]
-  visit_live_ranges : Array[(Int, Int)]
-  live_seqs : Map[Int, Bool]
+  said_seqs : Map[Int64, Bool]
+  visit_live_ranges : Array[(Int64, Int64)]
+  live_seqs : Map[Int64, Bool]
   agent_statuses : Map[String, String]
   agent_turns : Map[String, SlotTurnSeen]
   started_agents : Map[String, Bool]
 }
 
-fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpenSlot {
+fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int64) -> ChatOpenSlot {
   ChatOpenSlot::{
     slot_id,
     station,
@@ -119,9 +119,9 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     view_had_future_unread: false,
     focus_clean: false,
     focus_patchable: false,
-    view_shown_newest: 0,
+    view_shown_newest: 0L,
     view_short: false,
-    view_tail: 0,
+    view_tail: 0L,
     view_thread_read: 0,
     focus_unread: None,
     view_read_cursor: 0,
@@ -133,7 +133,7 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     visit_again: false,
     visit_made: false,
     visit_settled_epoch: None,
-    visit_top: 0,
+    visit_top: 0L,
     visit_read: 0,
     visit_at: 0L,
     said_seqs: Map::new(),
@@ -290,7 +290,7 @@ fn ChatOpenSyncState::remove_slot(self : ChatOpenSyncState, st : String, key : S
 
 fn ChatOpenSyncState::mark_slot_opened(self : ChatOpenSyncState, slot : ChatOpenSlot) -> Unit {
   slot.opened = true
-  let key = cos_slot_key(slot.station, slot.thread)
+  let key = cos_slot_key_i64(slot.station, slot.thread)
   match self.waiting_by_station.get(slot.station) {
     Some(bucket) => {
       bucket.remove(key)
@@ -304,7 +304,7 @@ fn ChatOpenSyncState::mark_slot_opened(self : ChatOpenSyncState, slot : ChatOpen
 
 fn ChatOpenSyncState::mark_slot_waiting(self : ChatOpenSyncState, slot : ChatOpenSlot) -> Unit {
   slot.opened = false
-  let key = cos_slot_key(slot.station, slot.thread)
+  let key = cos_slot_key_i64(slot.station, slot.thread)
   match self.waiting_by_station.get(slot.station) {
     Some(bucket) => bucket.set(key, true)
     None => {
@@ -388,9 +388,7 @@ pub fn ChatOpenSyncState::drop_stations(self : ChatOpenSyncState, stations : Arr
   }
 }
 
-fn cos_slot_key(station : String, thread : Int) -> String {
-  station + "\u{01}" + thread.to_string()
-}
+fn cos_slot_key(station : String, thread : Int) -> String { cos_slot_key_i64(station, thread.to_int64()) }
 
 fn ClientCore::alloc_chat_open_req_gen(self : ClientCore) -> Int64 {
   let g = self.chat_open_sync.next_req_gen
@@ -400,25 +398,10 @@ fn ClientCore::alloc_chat_open_req_gen(self : ClientCore) -> Int64 {
 
 /// The slot of chat `th` of `st`, made where it has none. One only read ahead of its page has none kept: what is made
 /// for it is let go of with what it was asked for, so nothing takes the chat as open or waiting.
-fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> ChatOpenSlot {
-  let key = cos_slot_key(st, th)
-  match self.chat_open_sync.slots.get(key) {
-    Some(s) => s
-    None => {
-      let sid = self.chat_open_sync.next_slot_id
-      self.chat_open_sync.next_slot_id = sid + 1L
-      let s = ChatOpenSlot::new(sid, st, th)
-      s.visit_visible = self.attend_shown()
-      if !self.chat_only_ahead(st, th) { self.chat_open_sync.insert_slot(st, key, s) }
-      s
-    }
-  }
-}
+fn ClientCore::chat_open_slot_for(self : ClientCore, st : String, th : Int) -> ChatOpenSlot { self.chat_open_slot_for_i64(st, th.to_int64()) }
 
-/// Drop open-sync slot (and all its bounded `live_seqs` / `said_seqs` / in-flight handles) when the last
-/// `chat` subscription for `(station, thread)` unsubscribes.
-pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thread : Int) -> Unit {
-  let key = cos_slot_key(station, thread)
+pub fn ClientCore::close_chat_open_slot_i64(self : ClientCore, station : String, thread : Int64) -> Unit {
+  let key = cos_slot_key_i64(station, thread)
   match self.chat_open_sync.remove_slot(station, key) {
     Some(s) => {
       s.cancel_all()
@@ -427,6 +410,12 @@ pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thr
     }
     None => ()
   }
+}
+
+/// Drop open-sync slot (and all its bounded `live_seqs` / `said_seqs` / in-flight handles) when the last
+/// `chat` subscription for `(station, thread)` unsubscribes.
+pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thread : Int) -> Unit {
+  self.close_chat_open_slot_i64(station, thread.to_int64())
 }
 
 /// Whether `chat` topic evaluation has a live running station sync (as opposed to pure-SQLite or stood-in offline unit tests).
@@ -535,21 +524,7 @@ pub fn ClientCore::prepare_chat_open_sync(
     // (an unread opening's range not had whole: what is missing of it asked again, after its backoff, unless the
     // station answered that same ask without it; a catch-up read after what is held that failed, again too)
     if online && slot.range_in_flight.is_none() && slot.retry_fiber.is_none() {
-      match slot.pending_range {
-        Some((pf, pt, pw)) => {
-          let window_numbers = self.entry_window_numbers(st, th, pf, pt, false)
-          let mut miss = pf
-          for n in window_numbers {
-            if n == miss { miss += 1 } else if n > miss { break }
-          }
-          if miss > pt {
-            slot.pending_range = None
-          } else if slot.gap_tried != Some((miss, pt, self.chat_latest(st, th, held~), self.station_stream_no(st))) {
-            self.schedule_chat_open_range(st, th, miss, pt, pw, None, None, false, held~)
-          }
-        }
-        None => ()
-      }
+      self.chat_pending_range_again(st, th, slot, held~)
     }
     if online { self.chat_after_again(st, th, slot) }
     if online && slot.capped_offline {
@@ -557,7 +532,7 @@ pub fn ClientCore::prepare_chat_open_sync(
       match self.chat_pages.get(chat_page_key(st, th)) {
         Some(p) => {
           p.last = None
-          p.entries = None
+          if p.skipped_holes.is_none() { p.entries = None }
         }
         None => ()
       }
@@ -634,10 +609,14 @@ pub fn ClientCore::prepare_chat_open_sync(
       // (those up to `n` of what it holds of the window, ascending: `[from..n]` within `[from..to]`)
       let held_up_to_n : Array[Int] = []
       for x in held_in_win { if x <= n { held_up_to_n.push(x) } }
-      if missing_in_win && online {
-        slot.pending_range = Some((from, to, weighted))
-        self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false, held~,
-          read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
+      if missing_in_win {
+        if online {
+          slot.pending_range = Some((from, to, weighted))
+          self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false, held~,
+            read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
+        } else if held_up_to_n.length() > 0 {
+          slot.pending_range = Some((from, to, weighted))
+        }
       }
       if held_up_to_n.length() == 0 {
         if online || (!has_span && shown_online) {
@@ -751,6 +730,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
   self.clear_attend_failed_station(st)
   self.send_parked_reads(st)
+  self.wake_failed_chat_older_on_stream_open(st)
   let ks = match self.chat_open_sync.slots_by_station.get(st) {
     Some(bucket) => bucket.keys()
     None => return
@@ -759,21 +739,26 @@ pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : Strin
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
-        if slot.opened && !slot.capped_offline { shown.push((slot.thread, slot.slot_id)) }
+        let in_i32 = slot.thread >= -2147483648L && slot.thread <= 2147483647L
+        if slot.opened && !slot.capped_offline && in_i32 { shown.push((slot.thread.to_int(), slot.slot_id)) }
         slot.cancel_retry()
         slot.retry_attempt = 0
         if !slot.opened {
-          // Force immediate retry on stream resume if no request is currently in flight! (a range on its way or
-          // answered without: asked again by `chat_gaps_stream_opened` alone, once)
           if slot.cold_req == 0L && slot.range_in_flight.is_none() && slot.gap_tried.is_none() {
-            self.refresh_open_chat_subs(st, slot.thread)
+            if in_i32 {
+              self.refresh_open_chat_subs(st, slot.thread.to_int())
+            } else if !slot.cold_done {
+              self.schedule_chat_open_cold_i64(st, slot.thread, slot)
+            }
           }
         } else if slot.capped_offline {
-          self.refresh_open_chat_subs(st, slot.thread)
-        } else {
-          if slot.view_rendered {
-            self.attend_check_due_read(st, slot.thread, None, slot.view_shown_newest, slot.view_short, slot.view_tail)
+          if in_i32 {
+            self.refresh_open_chat_subs(st, slot.thread.to_int())
+          } else if slot.cold_req == 0L && !slot.cold_done {
+            self.schedule_chat_open_cold_i64(st, slot.thread, slot)
           }
+        } else if slot.view_rendered {
+          self.attend_check_due_read_i64(st, slot.thread, self.unique_focused_chat_session(st, slot.thread), slot.view_shown_newest, slot.view_short, slot.view_tail)
         }
       }
       None => ()
@@ -1389,17 +1374,14 @@ fn ClientCore::schedule_chat_open_range(
         // range is not asked again at once (`channels.ts` `range` fails it as `incompleteReply`; `topics.ts` `chat`
         // brings it again only once its entries change). Asked again it would answer the same.
         // (the unread range had whole only once all of it is held: a part of it come, the rest asked again)
-        match cur.pending_range {
-          Some((pf, pt, _)) if applied && self.entry_window_numbers(st, th, pf, pt, false).length() >= pt - pf + 1 => cur.pending_range = None
-          _ => ()
+        if applied {
+          self.chat_pending_range_applied(st, th, cur, from, to, jump_to_latest, body)
         }
         if applied && self.entry_window_numbers(st, th, from, to, false).length() == held_before {
           cur.cancel_retry()
           cur.retry_attempt = 0
           // (said on the stream it was asked on alone: one of a stream before blocks nothing on this one)
-          if req_stream == self.station_stream_no(st) {
-            cur.gap_tried = Some((from, to, self.chat_latest(st, th), req_stream))
-          }
+          self.chat_pending_range_stopped(st, th, cur, from, to, req_stream)
           if !cur.opened {
             if !cur.cold_done {
               self.schedule_chat_open_cold(st, th, false, read_parent)

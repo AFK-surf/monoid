@@ -19,20 +19,21 @@ fn tgi_connect(id : String, runtime : String) -> String {
   "{\"id\":\"" + id + "\",\"kind\":\"telegram\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"" + runtime + "\"},\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b\",\"users\":[\"555\"]}}"
 }
 
-fn tgi_event(connect : String, runtime : String, thread : String, ack : Channel[Bool]) -> host_connects::ConnectInboundEvent {
+fn tgi_event(connect : String, runtime : String, thread : String, ack : Channel[host_connects::InboundAck]) -> host_connects::ConnectInboundEvent {
   host_connects::ConnectInboundEvent::{
     kind: "telegram", connect_id: connect, workspace: "w1", surface: "telegram:" + connect, channel: "tg_555", thread_ts: thread, message_ts: thread,
     author: "555", text: "hello", attachments: None, is_mention: true, bind_runtime: runtime, bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: Some(ack), files_json: "", quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
   }
 }
 
-fn tgi_acked(ack : Channel[Bool]) -> String {
-  match ack.recv() { Some(true) => "true"; Some(false) => "false"; None => "none" }
+fn tgi_acked(ack : Channel[host_connects::InboundAck]) -> String {
+  match ack.recv() { Some(host_connects::InboundAck::Taken) => "true"; Some(host_connects::InboundAck::Refused) => "false"; Some(host_connects::InboundAck::Dropped) => "dropped"; None => "none" }
 }
 
 fn tgi_job(pool : WaitPool) -> ConnectRefusedJob {
@@ -43,7 +44,7 @@ fn tgi_job(pool : WaitPool) -> ConnectRefusedJob {
 }
 
 // Whether the message's update was answered yet (the worker holds its offset until it is).
-fn tgi_pending(ack : Channel[Bool]) -> Bool { ack.try_recv() is Err(_) }
+fn tgi_pending(ack : Channel[host_connects::InboundAck]) -> Bool { ack.try_recv() is Err(_) }
 
 test "a Telegram message whose new chat is refused for good is acked only once its notice went; a store error is not acked" (w : World) {
   station_sys::set_world(w)

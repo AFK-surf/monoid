@@ -448,7 +448,7 @@ fn share_opened(station : String, session : String, title : String, files : Arra
     sfbase::open_page(.NewChat)
   } else {
     // (as any chat is opened: the one page of it, its composer once)
-    sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: title, station_name: "" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: title, station_name: "", chat_id: "" })
   }
 }
 

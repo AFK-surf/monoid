@@ -569,7 +569,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           _ => {
             s.gone_empty(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
             let size = if which == "glyph" { kind_glyph } else { kind_mark }
-            sf::station_mark_node(s, row_part(fn() { item().station_emoji }), row_part(fn() { item().station_icon }), size, fn() { if offline() { t().p.subtle } else { t().p.muted } }, stint, visible_only=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+            sf::station_mark_node(s, row_part(fn() { item().station_emoji }), row_part(fn() { sfbase::station_auto_os_display_icon(item().station, item().station_emoji, item().station_icon, item().station_name) }), size, fn() { if offline() { t().p.subtle } else { t().p.muted } }, stint, visible_only=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           }
         }
         if !finger {

@@ -208,7 +208,7 @@ test("unlocked selfhost login updates an existing added row role in place over q
     // Add bob (signs in) and carol (remains pending in `added`), then lower max_members to 2 (3 seats > cap 2).
     assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@sso.example.test", "carol@sso.example.test"] })).status, 200);
     await signIn("bob", "member");
-    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 2, stations: 5 })).status, 200);
+    await dir.setWorkspaceLimits(ws, { members: 2, stations: 5 });
 
     const roleOf = async (tokens: Tokens) =>
       ((await (await h.as(tokens)("GET", "/v1/me")).json()) as { workspaces: { id: string; role: string }[] }).workspaces.find((w) => w.id === ws)?.role;
@@ -254,7 +254,7 @@ test("linear-locked selfhost login never overrides signed roles on first login o
     );
     const bob = await signIn("bob", "member");
     // Lower cap to 4 while 5 seats are held (owner, bob, added carol, added erin, added dave) -> over quota.
-    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 4, stations: 5 })).status, 200);
+    await dir.setWorkspaceLimits(ws, { members: 4, stations: 5 });
 
     // Enable linear lock: sign bob=member, pending:carol=member, pending:erin=admin, pending:dave=member (downgraded vs stale added=admin).
     const lockOwner = signer(owner.subject);
@@ -289,7 +289,7 @@ test("linear-locked selfhost login never overrides signed roles on first login o
     assert.equal(await roleOf(frankOverCap), undefined, "new seat stays bounded while over quota");
 
     // 4. Once seat cap allows a new member, unsigned OIDC admin claim still joins as member under linear lock.
-    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 10, stations: 5 })).status, 200);
+    await dir.setWorkspaceLimits(ws, { members: 10, stations: 5 });
     const frankJoined = await signIn("frank", "admin");
     assert.equal(await roleOf(frankJoined), "member", "brand-new login under linear lock cannot elevate above signed lock role");
 

@@ -335,7 +335,7 @@ fn glyph_invar_drawn(name : String, size : Double, ink : Int64) -> Option[Array[
 }
 
 ///|
-/// Whether there is a glyph `name`: Invar's, or the app's own.
+/// Whether there is a glyph `name`: an explicit colour glyph (`color-*`), Invar's, or the app's own.
 fn glyph_known(name : String) -> Bool {
-  glyph_invar_of(name) is Some(_) || glyph_paths(name) is Some(_)
+  explicit_color_glyph(name) is Some(_) || glyph_invar_of(name) is Some(_) || glyph_paths(name) is Some(_)
 }

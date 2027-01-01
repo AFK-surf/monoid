@@ -9,7 +9,7 @@ import "view"
 // A panel of the presenters' opened by nothing (panel_centred's: the library's dialog, a panel in the middle of the
 // window) as nodes of the window's tree: the presenters' dialog layer (dialog_layer_node: a press outside it closes it,
 // as a dialog's does), its frame as dialog draws it (dialog_w wide, or an explicit `x.w` greater than panel_w, or at
-// least dialog_wide_w where `wide` while respecting a larger `x.w`, the window less dialog_margin at most, no taller than it less dialog_room; 24 in, a line round it, dialog_r round, the panel's ground
+// least dialog_wide_w where `wide` while respecting a larger `x.w`, the window less dialog_margin at most, no taller than it less dialog_room; dialog_pad in, a line round it, dialog_r round, the panel's ground
 // and shadow); its head (its title and its close button, what it says under them, or its close button alone in its top
 // corner where it has no title), what it holds and its foot its nodes (panel_nodes), out to the dialog's edges they
 // stand by, the dialog's padding inside them, what it holds scrolling where the window leaves the dialog short of room. Escape, back, a press outside and its close button close it (its gone told); what it holds
@@ -101,8 +101,6 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       title == "" && step == ""
     }
     let w = fn() { dmin(if x.wide { dmax(dialog_wide_w, x.w) } else if x.w > panel_w { x.w } else { dialog_w }, over_room(layer).0 - dialog_margin) }
-    // (what it holds and its head on the line of its words, a row's padding in: panel_centred's)
-    let words_in = panel_words - dialog_pad
     // (what is at its foot)
     let footed = x.nodes.foot is Some(_)
     // (which of what it holds takes the focus as it opens, where what it holds says one: panel_opens_on_node)
@@ -125,8 +123,8 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       .width(.By(fn() { Some(w()) }), loc="src/controls/panel_centred_node.pion@ui")
       // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that)
       .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, w()))) }), loc="src/controls/panel_centred_node.pion@ui")
-      // (dialog_box: 24 over its title, 24 in at its sides; each part out to them, the padding inside it)
-      .padding(.Is(if top_share > 0.0 { (top_pad, top_pad, top_pad, top_pad) } else { (dialog_pad, dialog_pad, dialog_pad, 0.0) }), loc="src/controls/panel_centred_node.pion@ui")
+      // (dialog_box: dialog_pad over its title and in at its sides; each part out to them, the padding inside it)
+      .padding(.Is(if top_share > 0.0 { (top_share_pad(), top_share_pad(), top_share_pad(), top_share_pad()) } else { (dialog_pad(), dialog_pad(), dialog_pad(), 0.0) }), loc="src/controls/panel_centred_node.pion@ui")
       .radius(.Is(r), loc="src/controls/panel_centred_node.pion@ui")
       |> ignore
       if x.solid_panel {
@@ -146,7 +144,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (a press on it its own: not outside it)
       |> ground_node
       |> ignore
-      corner_card_node(d, fn() { r }, inset=fn() { if top_share > 0.0 { top_pad } else { dialog_pad } })
+      corner_card_node(d, fn() { r }, inset=fn() { if top_share > 0.0 { top_share_pad() } else { dialog_pad() } })
       // (where what it holds starts: under an untitled one's close button; right under its own head row where it heads
       // itself (`heads_itself`: in the title's place, clear of the close button over its corner), which keeps what space
       // it wants under it; a title's gap else)
@@ -155,14 +153,15 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // the body's box starts that much lower and its column's top room is that much less, so what scrolls in it stops
       // clear of the button and what it holds stands where it did)
       // (how far in its close button's end stands from the dialog's: concentric in its corner, or on its words' line)
-      let close_end = fn() { if x.nodes.close_on_words { dialog_pad } else { dialog_corner_key_inset() } }
+      let close_end = fn() { if x.nodes.close_on_words { dialog_pad() } else { dialog_corner_key_inset() } }
       let close_under = fn() {
-        // 0 with dialog_r=38 and dialog_corner_key_side=36 (capsule_in(38, 36) = 20 <= dialog_pad = 24);
+        // 0 in both looks (its key no further in than dialog_pad: capsule_in(dialog_r, dialog_corner_key_side), Comma's
+        // dialog_pad itself);
         // kept parameterized in case dialog_r or key diameter changes.
         if top_share == 0.0 && !x.nodes.heads &&
         !untitled() &&
         now().2 == "" {
-          dmax(0.0, dialog_corner_key_inset() - dialog_pad)
+          dmax(0.0, dialog_corner_key_inset() - dialog_pad())
         } else {
           0.0
         }
@@ -206,13 +205,13 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (its head: its title (its step beside it) and its close button at its end where it has a title, what it says
       // under them where it says something: dialog's, as they are now)
       let close_above = if top_share == 0.0 {
-        dmax(0.0, dialog_pad - dialog_corner_key_inset())
+        dmax(0.0, dialog_pad() - dialog_corner_key_inset())
       } else {
         0.0
       }
       let build_head = fn(h : view::View, live_parts : Bool) {
         let h_mt = if live_parts { -close_above } else { 0.0 }
-        h.margin(.Is((-dialog_pad, h_mt, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
+        h.margin(.Is((-dialog_pad(), h_mt, -dialog_pad(), 0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
         // (as wide as the dialog, out to its sides)
         h.width(.By(fn() { Some(w()) }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
         h.box(fn(part) {
@@ -223,10 +222,10 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
           let build_line = fn(host : view::View) {
             host.box(fn(line) {
               style_node(line, fn() {
-                let mut base = dialog_head().then(ui::style(pl=room(words_in)))
+                let mut base = dialog_head()
                 if live_parts {
                   if top_share == 0.0 {
-                    let close_room = close_end() - dialog_pad + dialog_corner_key_side + ui::Space::S3.px()
+                    let close_room = close_end() - dialog_pad() + dialog_corner_key_side + ui::Space::S3.px()
                     base = base.then(ui::style(pr=room(close_room)))
                   }
                   if close_above > 0.0 {
@@ -250,7 +249,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               line.box(fn(l) {
                 style_node(l, fn() {
                   let d = dialog_corner_key_inset()
-                  let base = dialog_title_line().then(ui::style(mt=room(d - dialog_pad + head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side))))
+                  let base = dialog_title_line().then(ui::style(mt=room(d - dialog_pad() + head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side))))
                   if live_parts && now().1 == "" {
                     base.then(ui::style(gap=.S0))
                   } else {
@@ -301,11 +300,11 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             build_line(part)
           }
           part.show(fn() { now().2 != "" }, fn(lead) {
-            style_node(lead, fn() { dialog_lead_at().then(ui::style(pl=room(words_in))) }, loc="src/controls/panel_centred_node.pion@ui")
+            style_node(lead, fn() { dialog_lead_at() }, loc="src/controls/panel_centred_node.pion@ui")
             words_node(lead, fn() { now().2 }, fn() { dialog_lead }, loc="src/controls/panel_centred_node.pion@ui") |> ignore
           }, loc="src/controls/panel_centred_node.pion@ui")
           if live_parts && !x.nodes.heads && top_share == 0.0 {
-            let extra = dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad - ui::Space::S4_5.px()
+            let extra = dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad() - ui::Space::S4_5.px()
             part.show(untitled, fn(sp) { sp.height(.Is(Some(extra)), loc="src/controls/panel_centred_node.pion@ui") |> ignore }, loc="src/controls/panel_centred_node.pion@ui")
           }
         }, loc="src/controls/panel_centred_node.pion@ui")
@@ -322,7 +321,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
                 style_node(at, fn() {
                   let d = dialog_corner_key_inset()
                   let drop = head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)
-                  ui::style(mt=room(d - dialog_pad + close_above + drop), mr=room(close_end()))
+                  ui::style(mt=room(d - dialog_pad() + close_above + drop), mr=room(close_end()))
                 }, in_row=true, loc="src/controls/panel_centred_node.pion@ui")
                 close_node(at)
               }, loc="src/controls/panel_centred_node.pion@ui")
@@ -348,22 +347,22 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
           b
           .shrink(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui")
           .min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.pion@ui")
-          .margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.pion@ui")
+          .margin(.Is((-dialog_pad(), 0.0, -dialog_pad(), 0.0)), loc="src/controls/panel_centred_node.pion@ui")
           .alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui")
           |> ignore
           b.box(fn(col) {
             style_node(col, fn() {
-              (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(px=room(words_in), pt=room(ui::Space::S4_5.px() - close_under()))).then(body_top())
+              (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(pt=room(ui::Space::S4_5.px() - close_under()))).then(body_top())
             }, loc="src/controls/panel_centred_node.pion@ui")
             col.grow(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui").shrink(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
             // (its rows out across the room the dialog leaves them)
-            panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true, foot_room=dialog_foot_room(footed), clear=signals::untracked(fn() {
+            panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad(), rows_out=dialog_pad() - panel_rows_in(), centred=true, foot_room=dialog_foot_room(footed), clear=signals::untracked(fn() {
               if untitled() && top_share == 0.0 { dialog_close_clear() } else { 0.0 }
             }))
             // (what it holds, together in one box (none of the body's gap between its parts): its share tall; one as tall
             // as what it holds up to that share (`hugs`), no taller)
             col.box(fn(held) {
-              let share = fn() { Some(dmax(0.0, x.tall * over_room(layer).1 - dialog_frame_h)) }
+              let share = fn() { Some(dmax(0.0, x.tall * over_room(layer).1 - dialog_frame_h())) }
               if n.hugs || n.hugs_centred {
                 held.max_height(.By(share), loc="src/controls/panel_centred_node.pion@ui") |> ignore
               } else {
@@ -382,7 +381,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         // what it holds as far in as without: dialog's capped body)
         d.box(fn(b) {
           let scroll = view::Scroll::new()
-          b.shrink(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.pion@ui").margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
+          b.shrink(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.pion@ui").margin(.Is((-dialog_pad(), 0.0, -dialog_pad(), 0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
           // (holding nothing laid out, none of its room, its margin over it with it: what it holds gone_empty below)
           b.gone_empty(.Is(true), loc="src/controls/panel_centred_node.pion@ui") |> ignore
           b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
@@ -393,13 +392,13 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               outer.alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui").gone_empty(.Is(true), loc="src/controls/panel_centred_node.pion@ui") |> ignore
               outer.box(fn(col) {
                 style_node(col, fn() {
-                  (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(px=room(words_in), pt=room(ui::Space::S4_5.px() - close_under()))).then(body_top())
+                  (if footed { dialog_body() } else { dialog_body_end() }).then(ui::style(pt=room(ui::Space::S4_5.px() - close_under()))).then(body_top())
                 }, loc="src/controls/panel_centred_node.pion@ui")
                 // (holding nothing laid out, none of its room: its title and what it says straight over its foot)
                 col.gone_empty(.Is(true), loc="src/controls/panel_centred_node.pion@ui") |> ignore
                 // (on its words' line already: none further in; its rows out across the room the dialog leaves them;
                 // clear of its close button while untitled)
-                panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true, foot_room=dialog_foot_room(footed), clear=signals::untracked(fn() {
+                panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad(), rows_out=dialog_pad() - panel_rows_in(), centred=true, foot_room=dialog_foot_room(footed), clear=signals::untracked(fn() {
                   if untitled() && top_share == 0.0 { dialog_close_clear() } else { 0.0 }
                 }))
                 (n.body)(col, close)
@@ -421,9 +420,9 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         d.box(fn(fv) {
           x.bind_foot(fv)
           style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.pion@ui")
-          fv.margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.pion@ui").alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
+          fv.margin(.Is((-dialog_pad(), 0.0, -dialog_pad(), 0.0)), loc="src/controls/panel_centred_node.pion@ui").alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
           fv.box(fn(row) {
-            style_node(row, fn() { dialog_foot().then(dialog_corner_foot(dialog_pad)) }, loc="src/controls/panel_centred_node.pion@ui")
+            style_node(row, fn() { dialog_foot().then(dialog_corner_foot(dialog_pad())) }, loc="src/controls/panel_centred_node.pion@ui")
             row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
             // (its look a wide panel's, as its body's: what its foot holds asks it, look_node, as a body's part does)
             look_lent(row, Look::Wide)
@@ -464,7 +463,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
 /// A part of a centred panel's out to its sides (and `over` above it, `under` below it): the dialog's padding at its
 /// sides inside it.
 fn centred_part_in(over : Double, under : Double) -> ui::Style {
-  ui::style(w=.Full, pl=room(dialog_pad), pt=room(over), pr=room(dialog_pad), pb=room(under))
+  ui::style(w=.Full, pl=room(dialog_pad()), pt=room(over), pr=room(dialog_pad()), pb=room(under))
 }
 
 ///|

@@ -7,6 +7,7 @@ import "reader_serve"
 
 struct SharedFlushWaiter {
   target_gen : Int64
+  deadline_mono : Int64
   on_done : (Option[String]) -> Unit
 }
 
@@ -19,7 +20,7 @@ fn MemberEvents::shared_listening(self : MemberEvents) -> Bool {
 }
 
 fn MemberEvents::shared_has_work(self : MemberEvents) -> Bool {
-  self.shared.pool.is_some() && self.shared.told.is_some() && !self.shared.reading && self.shared_has_pending() && self.shared_listening()
+  self.shared.pool.is_some() && self.shared.told.is_some() && !self.shared.reading && !self.shared.shared_retry_waiting && self.shared_has_pending() && self.shared_listening()
 }
 
 fn MemberEvents::event_head(self : MemberEvents) -> Option[String] {
@@ -49,13 +50,17 @@ fn sessions_read_whole(method : String, path : String) -> Bool {
 
 // Callbacks stay on the sessions actor. Only the generation travels with the read.
 fn MemberEvents::after_shared_flushed(self : MemberEvents, on_done : (Option[String]) -> Unit) -> Unit {
+  self.after_shared_flushed_at(on_done, event_retry_now())
+}
+
+fn MemberEvents::after_shared_flushed_at(self : MemberEvents, on_done : (Option[String]) -> Unit, now_mono : Int64) -> Unit {
   let s = self.shared
   if !self.shared_listening() || s.pool.is_none() || (s.told.is_none() && !s.reading) {
     on_done(None)
   } else if s.told.is_some() && !s.reading && !self.shared_has_pending() && s.dirty_gen <= s.flushed_gen {
     on_done(Some(self.log.at()))
   } else {
-    s.shared_waiters.push(SharedFlushWaiter::{ target_gen: s.dirty_gen, on_done })
+    s.shared_waiters.push(SharedFlushWaiter::{ target_gen: s.dirty_gen, deadline_mono: now_mono + SHARED_WAITER_TIMEOUT_MS, on_done })
     self.flush_shared()
   }
 }

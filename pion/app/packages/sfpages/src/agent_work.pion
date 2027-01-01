@@ -220,9 +220,8 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
   let lead = match lead { Some(v) => v, None => "" }
   let smallest = match smallest { Some(v) => v, None => false }
 
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
-  let (card_topic, card_params) = agent_card_ask(station, key)
-  let card = fn() { sfbase::agent_card_of(src.topic(card_topic, card_params).get().value) }
+  let (card_topic, params) = agent_card_ask(station, key)
+  let card = fn() { sfbase::agent_card_of(src.topic(card_topic, params).get().value) }
   let mark = fn() { card().work_mark.unwrap_or("") }
   let count = fn() { card().work_mark_count.unwrap_or("") }
   let running = fn() { card().tasks.items.length() > 0 }
@@ -254,9 +253,9 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
     // (its forms a row of their own that leaves them out as it would its own parts: work_mark's; the first in its
     // row to give way)
     o.row(.Is(true), loc="src/sfpages/agent_work.pion@stillfail").fits(.Is(true), loc="src/sfpages/agent_work.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_work.pion@stillfail").shrink(.Is(work_mark_gives), loc="src/sfpages/agent_work.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
-    if smallest {
-      let rest = link.unwrap_or(words)
-      form(o, 0, fn() { count() != "" }, fn(p) {
+    let rest = link.unwrap_or(words)
+    let compact = fn(drop : Int) {
+      form(o, drop, fn() { count() != "" }, fn(p) {
         p.pick(running, fn(i, at_work) {
           if at_work {
             spokes(i)
@@ -266,21 +265,14 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
         }, loc="src/sfpages/agent_work.pion@stillfail")
         sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       })
+    }
+    if smallest {
+      compact(0)
       o.show(fn() { count() == "" }, fn(w) { work_mark_whole(w, form, spokes, mark, card, words, hot, link) }, loc="src/sfpages/agent_work.pion@stillfail")
       return
     }
-    let rest = link.unwrap_or(words)
     work_mark_whole(o, form, spokes, mark, card, words, hot, link)
-    form(o, -1, fn() { count() != "" }, fn(p) {
-      p.pick(running, fn(i, at_work) {
-        if at_work {
-          spokes(i)
-        } else {
-          sf::icon_node(i, "wait", 12.0, .By(fn() { if sf::lit_node(p) { sf::theme().p.accent } else if link is Some(_) { sf::theme().p.blue } else { sf::theme().p.muted } }), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
-        }
-      }, loc="src/sfpages/agent_work.pion@stillfail")
-      sf::words_node(p, count, fn() { if sf::lit_node(p) { hot } else { rest } }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
-    })
+    compact(-1)
   }, loc="src/sfpages/agent_work.pion@stillfail")
 }
 

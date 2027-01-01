@@ -3,6 +3,9 @@ import "collections"
 import "core"
 import "sfbase"
 import "sfpages"
+import "signals"
+import "ui"
+import "view"
 
 ///|
 test "reports_start wires chat_open_sub_id to active chat subscription and omits open_id when absent" {
@@ -10,7 +13,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
   let _ = core::serve(fn(s) { sent.push(s) })
   sfpages::reset()
   reports_start()
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-open-1", title: "t", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-open-1", title: "t", station_name: "Willow", chat_id: "" }
   let lookup = match sfpages::chat_open_sub_id.v {
     Some(f) => f
     Option::None => {
@@ -75,6 +78,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
   let want = "\"open_id\":" + got_id.to_string()
   sfpages::reset()
   core::time_topics(Option::None)
+  core::set_scroll_gliding_reader(Option::None)
   core::serve_end()
   sfbase::set_on_memory_warning(None)
   if sent.length() != 1 || !metric.contains("\"kind\":\"chat_open\"") || !metric.contains(want) {
@@ -92,6 +96,8 @@ fn cor_must(ok : Bool, what : String) -> Unit {
   if !ok {
     sfpages::reset()
     core::time_topics(Option::None)
+    core::set_scroll_gliding_reader(Option::None)
+    core::set_drag_flush_scheduler(Option::None)
     core::serve_end()
     panic(what)
   }
@@ -132,7 +138,7 @@ test "a chat open's stages are said: its lags rounded, its first value's wait an
   cor_must(lags.contains("\"mount_lag_ms\":12") && lags.contains("\"recv_lag_ms\":4"), "lags rounded: " + lags)
   cor_must(!lags.contains("\"sub_to_recv_ms\"") && !lags.contains("\"via_frame\""), "no subscription, no wait: " + lags)
   // (2) a chat's first value taken by receive_said: not via the frame
-  let said = sfbase::ChatRef::{ station: "ws1/st1", session: "s-said", title: "t", station_name: "Willow" }
+  let said = sfbase::ChatRef::{ station: "ws1/st1", session: "s-said", title: "t", station_name: "Willow", chat_id: "" }
   let a = core::follow_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(said)))
   cor_must(core::receive_said("{\"id\":\{a.id},\"value\":{}}", Option::None), "a chat's value is taken as it comes")
   let m1 = cor_tell(sent, a.id, -1.0, -1.0)
@@ -142,13 +148,14 @@ test "a chat open's stages are said: its lags rounded, its first value's wait an
   let again = cor_tell(sent, a.id, -1.0, -1.0)
   cor_must(!again.contains("\"sub_to_recv_ms\"") && !again.contains("\"via_frame\""), "told once: " + again)
   // (3) a chat's first value taken in receive: via the frame
-  let framed = sfbase::ChatRef::{ station: "ws1/st1", session: "s-framed", title: "t", station_name: "Willow" }
+  let framed = sfbase::ChatRef::{ station: "ws1/st1", session: "s-framed", title: "t", station_name: "Willow", chat_id: "" }
   let b = core::follow_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(framed)))
   core::receive("{\"id\":\{b.id},\"value\":{}}", Option::None)
   let m2 = cor_tell(sent, b.id, -1.0, -1.0)
   cor_must(m2.contains("\"sub_to_recv_ms\":") && m2.contains("\"via_frame\":true"), "framed: " + m2)
   sfpages::reset()
   core::time_topics(Option::None)
+  core::set_scroll_gliding_reader(Option::None)
   core::serve_end()
   sfbase::set_on_memory_warning(None)
 }
@@ -160,7 +167,7 @@ test "a chat open says how long its press was and how far ahead its chat was rea
   sfpages::reset()
   reports_start()
   let pressed = fn(press_ms : Double, ahead_ms : Double, ready : Bool) {
-    sfpages::ChatPress::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Private title", station_name: "Willow" }, at: 0.0, press_ms: press_ms, ahead_ms: ahead_ms, ahead_ready: ready }
+    sfpages::ChatPress::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Private title", station_name: "Willow", chat_id: "" }, at: 0.0, press_ms: press_ms, ahead_ms: ahead_ms, ahead_ready: ready }
   }
   let ready = cor_tell(sent, 0, -1.0, -1.0, press=pressed(142.4, 41.6, true))
   let partial = cor_tell(sent, 0, -1.0, -1.0, press=pressed(110.0, 9.0, false))
@@ -168,6 +175,7 @@ test "a chat open says how long its press was and how far ahead its chat was rea
   let none = cor_tell(sent, 0, -1.0, -1.0)
   sfpages::reset()
   core::time_topics(Option::None)
+  core::set_scroll_gliding_reader(Option::None)
   core::serve_end()
   sfbase::set_on_memory_warning(None)
   cor_must(ready.contains("\"press_ms\":142") && ready.contains("\"ahead_ms\":42") && ready.contains("\"ahead_state\":\"ready\""), ready)
@@ -300,6 +308,7 @@ test "reports_start forwards warm and first_frame_ms on ui.interaction and wires
   let enabled_ok = (cache_timing.enabled)()
   sfbase::interaction_reset()
   core::time_topics(Option::None)
+  core::set_scroll_gliding_reader(Option::None)
   core::serve_end()
   sfbase::set_on_memory_warning(None)
   cor_must(enabled_ok, "profiles_cache_timing.enabled must report true when reporting is allowed")
@@ -311,4 +320,137 @@ test "reports_start forwards warm and first_frame_ms on ui.interaction and wires
   cor_must(cut_inter.contains("\"warm\":false") && cut_inter.contains("\"cut\":true") && cut_inter.contains("\"cancelled\":false") && !cut_inter.contains("first_frame_ms"), "cut interaction must omit first_frame_ms: " + cut_inter)
   cor_must(!cut_cache.contains("cache_ready_ms") && !cut_cache.contains("first_frame_ms") && cut_cache.contains("\"duration_ms\":3001"), "cut/non-finite cache mismatch: " + cut_cache)
   cor_must(bad_cache_page.contains("\"duration_ms\":0") && !bad_cache_page.contains("\"warm\"") && !bad_cache_page.contains("cache_ready_ms") && !bad_cache_page.contains("first_frame_ms"), "wrong-page/negative cache mismatch: " + bad_cache_page)
+}
+
+///|
+test "reports_start wires scroll gliding reader for finger fling deferral and keeps mouse 0ms flush" {
+  // 1. Finger mode: real reports_start() wiring must suppress 0ms flush while a tracked Scroll glides.
+  sfpages::reset()
+  let clock = signals::ref_new(1000.0)
+  let timers : Array[(Int, () -> Unit)] = []
+  let _ = core::serve(fn(_) { }, clock=fn() { clock.v })
+  core::set_drag_flush_scheduler(Some(fn(ms, run) { timers.push((ms, run)) }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", Option::None)
+  reports_start()
+  let sc = view::Scroll::list()
+  let keys = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19"]
+  let t = ui::Tester::tree(
+    fn(root) {
+      let tok = sfbase::track_scroll_glide(sc)
+      root.owns(fn() { sfbase::untrack_scroll_glide(tok) }) |> ignore
+      root.width(.Is(Some(360.0)), loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail").scrolls_window(
+        sc,
+        fn() { keys },
+        fn(row, _k) { row.height(.Is(Some(80.0)), loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail") |> ignore },
+        est=80.0,
+      ) |> ignore
+    },
+    w=360.0,
+    h=400.0,
+    scale=2.0,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  t.draw()
+  let t0 = t.time()
+  t.touch_raw(0, 1, 180.0, 320.0, t0)
+  t.touch_raw(1, 1, 180.0, 220.0, t0 + 8.0)
+  t.touch_raw(2, 1, 180.0, 80.0, t0 + 16.0)
+  t.frame()
+  let finger_gliding = sfbase::any_scroll_gliding()
+  let sub = core::subscribe("chat")
+  core::receive("{\"id\":\{sub.id},\"value\":{\"n\":0},\"conn\":7,\"authGen\":2}", Option::None)
+  core::set_wire_moving()
+  core::receive_said("{\"id\":\{sub.id},\"value\":{\"n\":1},\"conn\":7,\"authGen\":2}", Option::None) |> ignore
+  let before_timers = timers.length()
+  core::clear_wire_moving()
+  let no_zero_timer = timers.length() == before_timers && (before_timers == 0 || timers[before_timers - 1].0 != 0)
+  let mut gliding_checks = 0
+  for _ in 0..<4 {
+    t.frame()
+    if sfbase::any_scroll_gliding() {
+      gliding_checks += 1
+      clock.v = clock.v + 100.0
+      let due = timers.copy()
+      timers.clear()
+      for tm in due { (tm.1)() }
+    }
+  }
+  let stayed_deferred = sub.version == 1
+  t.run_past_glides()
+  clock.v = clock.v + 100.0
+  let due_end = timers.copy()
+  timers.clear()
+  for tm in due_end { (tm.1)() }
+  let flushed_after_glide = sub.version == 2
+  t.dispose()
+  core::set_scroll_gliding_reader(Option::None)
+  core::set_drag_flush_scheduler(Option::None)
+  core::time_topics(Option::None)
+  core::serve_end()
+  sfpages::reset()
+  sfbase::set_on_memory_warning(None)
+  cor_must(finger_gliding, "expected scroll gliding after finger flick")
+  cor_must(no_zero_timer, "reports_start reader must prevent 0ms flush while finger fling glides")
+  cor_must(gliding_checks >= 2, "expected >= 2 gliding frames")
+  cor_must(stayed_deferred, "expected message deferred during finger fling, version=\{sub.version}")
+  cor_must(flushed_after_glide, "expected message flushed after fling settled, version=\{sub.version}")
+
+  // 2. Mouse mode: real reports_start() wiring must still schedule 0ms flush on release.
+  sfpages::reset()
+  let clock2 = signals::ref_new(1000.0)
+  let timers2 : Array[(Int, () -> Unit)] = []
+  let _ = core::serve(fn(_) { }, clock=fn() { clock2.v })
+  core::set_drag_flush_scheduler(Some(fn(ms, run) { timers2.push((ms, run)) }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", Option::None)
+  reports_start()
+  let sc2 = view::Scroll::list()
+  let t2 = ui::Tester::tree(
+    fn(root) {
+      let tok = sfbase::track_scroll_glide(sc2)
+      root.owns(fn() { sfbase::untrack_scroll_glide(tok) }) |> ignore
+      root.width(.Is(Some(360.0)), loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail").scrolls_window(
+        sc2,
+        fn() { keys },
+        fn(row, _k) { row.height(.Is(Some(80.0)), loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail") |> ignore },
+        est=80.0,
+      ) |> ignore
+    },
+    w=360.0,
+    h=400.0,
+    scale=2.0,
+    platform=0,
+    pointing=.Mouse,
+    native=.Mouse,
+    corners_held=false,
+    loc="src/stillfail/chat_open_reports_wbtest_test.pion@stillfail",
+  )
+  t2.set_frame_period(1000.0 / 60.0)
+  t2.draw()
+  t2.wheel(180.0, 200.0, 120.0)
+  t2.frame()
+  let sub2 = core::subscribe("chat")
+  core::receive("{\"id\":\{sub2.id},\"value\":{\"n\":0},\"conn\":7,\"authGen\":2}", Option::None)
+  core::set_wire_moving()
+  core::receive_said("{\"id\":\{sub2.id},\"value\":{\"n\":1},\"conn\":7,\"authGen\":2}", Option::None) |> ignore
+  timers2.clear()
+  core::clear_wire_moving()
+  let mouse_zero_timer = timers2.length() == 1 && timers2[0].0 == 0
+  let due2 = timers2.copy()
+  timers2.clear()
+  for tm in due2 { (tm.1)() }
+  let mouse_flushed = sub2.version == 2
+  t2.dispose()
+  core::set_scroll_gliding_reader(Option::None)
+  core::set_drag_flush_scheduler(Option::None)
+  core::time_topics(Option::None)
+  core::serve_end()
+  sfpages::reset()
+  sfbase::set_on_memory_warning(None)
+  cor_must(mouse_zero_timer, "reports_start reader must schedule 0ms flush under pointing=.Mouse")
+  cor_must(mouse_flushed, "expected message flushed after mouse 0ms turn, version=\{sub2.version}")
 }

@@ -389,6 +389,17 @@ pub fn ClientCore::commit_cloud_me(
         sql::SqlResult::Ok(_) => ()
       }
     }
+    if drop_op_gens.length() > 0 {
+      match read_asked_purge_legacy_in_burst(b, fn(st : String) -> Bool {
+        for d in drop_op_gens {
+          if d.2.contains(st) || st.starts_with(d.0 + "/") { return true }
+        }
+        false
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     for i in 0..<ws_upserts.length() {
       let (wid, wjson) = ws_upserts[i]
       match store::upsert_workspace_in_burst(b, wid, wjson, confirmed=Some(eff_now)) {

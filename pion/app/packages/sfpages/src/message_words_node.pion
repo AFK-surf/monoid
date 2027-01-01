@@ -153,7 +153,7 @@ fn message_link_held_for(href : String, at : (Double, Double, Double, Double), t
         Option::None => ""
       }
       let win_page : sfbase::Page = .SideTab(sfbase::TabFull::{
-        chat: sfbase::ChatRef::{ station: to.station, session: session, title: title, station_name: "" },
+        chat: sfbase::ChatRef::{ station: to.station, session: session, title: title, station_name: "", chat_id: "" },
         tab: "service:" + to.job,
       })
       if sfbase::window_opens_for(win_page) {
@@ -1066,7 +1066,7 @@ fn comma_file_is_pill(a : sfbase::Attachment) -> Bool {
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, said_m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, flying? : () -> Bool, lands? : (Double) -> Unit) -> MessageRowNode {
+fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, said_m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, flying? : () -> Bool, lands? : (Double) -> Unit, action_src? : sfbase::Source) -> MessageRowNode {
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -1250,7 +1250,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
         Option::None
       }
-      let files_place = message_files_at(here, fn() { m().said }, share=fn() { if said() { share } else { Option::None } })
+      let files_place = message_files_at(here, fn() { m().said }, share=fn() { if said() { share } else { Option::None } }, action_src?=action_src)
       let file_by = fn() { if said() { Some((sf::t("web-main.chat.you"), "person", m().ts)) } else { None } }
       // (on its way a while: sending_shows_ms from when it was sent (`since`), the moment its 正在发送 may stand in for
       // its time; due on the frames' clock, never read of the source's as it is drawn. Only while it is still going:
@@ -1395,7 +1395,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           let now = m()
           collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) { !comma_file_is_pill(a) })
         }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, side_of?=side_of(.SideMedia))
-        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly, side_of?=side_of(.SideQuote), commented=fn() { comma_lifted_quote_comment(said_m()) != "" })
+        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly, side_of?=side_of(.SideQuote), commented=fn() { comma_lifted_quote_comment(said_m()) != "" }, action_src?=action_src)
         // (its other files, up or still going up (out's), each a pill as it will be once up, of one wrap: one landing
         // stays the pill it was, in its place and on its way: comma_file_pills_node)
         comma_file_pills_node(col, src, here.tips, files_place, fn() {
@@ -1403,7 +1403,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           collections::arr_filter(beside_quotes(now.quotes, now.attachments), comma_file_is_pill)
         }, out, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, side_of?=side_of(.SideFile), up_side_of?=side_of(.SideUpload))
       } else {
-        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly)
+        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly, action_src?=action_src)
         message_files_node(col, src, here.tips, // (once it is the chat's, by the message it is then)
           files_place, fn() {
             if embed_file() is Some(_) {
@@ -1831,7 +1831,7 @@ fn mine_under(m : sfbase::Message) -> MineUnder {
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], stick_top? : () -> Double) -> MessageRowNode {
+fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], stick_top? : () -> Double, action_src? : sfbase::Source) -> MessageRowNode {
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -1848,7 +1848,7 @@ fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }, Option::None, fn(b) {
       // (what it quotes ahead of its words, its other files under them, as the old body's)
       let at = fn() { message_place(m()) }
-      message_quotes_node(b, src, here, fn() { m().quotes }, fn() { m().attachments }, false, at, said=fn() { m().said })
+      message_quotes_node(b, src, here, fn() { m().quotes }, fn() { m().attachments }, false, at, said=fn() { m().said }, action_src?=action_src)
       b.show(fn() { m().text != "" }, fn(w) {
         // (what is read in it starts here, its words under its head line: View::read_from)
         w.read_from() |> ignore
@@ -1858,7 +1858,7 @@ fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         person_words_node(w, m, found=found, found_at=found_at, lit=lit, cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), src=src, chat=sfbase::chat_ref(here.station, here.session))
         |> ignore
       }, loc="src/sfpages/message_words_node.pion@stillfail")
-      message_files_node(b, src, here.tips, message_files_at(here, fn() { m().said }, share=fn() { share }), fn() {
+      message_files_node(b, src, here.tips, message_files_at(here, fn() { m().said }, share=fn() { share }, action_src?=action_src), fn() {
         let now = m()
         beside_quotes(now.quotes, now.attachments)
       }, fn() { false }, fn() { Some((m().by.name, "person", m().ts)) }, fn() { at() + "/f" }, over=fn() { if m().text != "" { files_under_words - msg_gap } else { 0.0 } })
@@ -1903,10 +1903,10 @@ fn message_share_of(src : sfbase::Source, here : MessageNodeHere, m : () -> sfba
 ///|
 /// Where a message's files are (MessageFilesAt) in the chat `here` is: its station, its session, its view as it
 /// changes; whether the message was said while the chat shows (`said`); what it offers of itself as it is now (`share`).
-fn message_files_at(here : MessageNodeHere, said : () -> Bool, share? : () -> Option[MessageShare]) -> MessageFilesAt {
+fn message_files_at(here : MessageNodeHere, said : () -> Bool, share? : () -> Option[MessageShare], action_src? : sfbase::Source) -> MessageFilesAt {
   let share = match share { Some(v) => v, None => fn() { Option::None } }
 
-  MessageFilesAt::{ station: fn() { here.station }, session: fn() { here.session }, view: here.view, said: said, picture: here.picture, share: share }
+  MessageFilesAt::{ station: fn() { here.station }, session: fn() { here.session }, view: here.view, said: said, picture: here.picture, share: share, action_src: action_src }
 }
 
 ///|

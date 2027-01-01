@@ -29,3 +29,116 @@ test "Things::append skips internal agy file input attachment and keeps real fil
   if kept_name != "spec.pdf" { panic("expected spec.pdf, got " + kept_name) }
   if things.pulls.values().length() != 1 { panic("expected PR link extracted from hydrated text") }
 }
+
+test "placed_names_with_card includes card.context and question contexts without placing unreferenced files" {
+  let files = [
+    base_codec::json_obj([("name", base_codec::json_str("before.png")), ("path", base_codec::json_str("files/before.png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("after.png")), ("path", base_codec::json_str("files/after.png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("other.png")), ("path", base_codec::json_str("files/other.png"))]),
+  ]
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("questions")),
+    ("context", base_codec::json_str("Overview ![改前](before.png)")),
+    ("questions", base_codec::json_arr([
+      base_codec::json_obj([("question", base_codec::json_str("Ship?")), ("context", base_codec::json_str("Result ![改后](after.png)"))]),
+    ])),
+  ])
+  let placed = placed_names_with_card("Please review", card, files)
+  if placed != ["before.png", "after.png"] {
+    panic("unexpected placed_names_with_card result: " + placed.join(","))
+  }
+  let typed_files = [
+    core_bus::TypedChatAttachment::{ name: "before.png", path: "files/before.png", size: 100L, width: None, height: None, thumbhash: None, duration: None, frames: None, owner: None, upload: None, sub: None, unsigned: None, join: None, old_station: None, held: None, pv: None },
+    core_bus::TypedChatAttachment::{ name: "after.png", path: "files/after.png", size: 100L, width: None, height: None, thumbhash: None, duration: None, frames: None, owner: None, upload: None, sub: None, unsigned: None, join: None, old_station: None, held: None, pv: None },
+    core_bus::TypedChatAttachment::{ name: "other.png", path: "files/other.png", size: 100L, width: None, height: None, thumbhash: None, duration: None, frames: None, owner: None, upload: None, sub: None, unsigned: None, join: None, old_station: None, held: None, pv: None },
+  ]
+  let typed_card = core_bus::TypedMessageCard::{
+    assignee: None, assignee_text: None, card_type: "questions", options: None, multiple: None,
+    questions: Some(core_bus::Rows::of([
+      core_bus::TypedDecisionQuestion::{
+        question: "Ship?", multiple: None, context: Some("Result ![改后](after.png)"), context_md: None, quote: None, optional: None, allow_text: None, placeholder: None,
+        options: core_bus::Rows::of([]),
+      },
+    ])),
+    placeholder: None, vault: None, phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None,
+    folder_organize_ask: None, vault_ask: None, password_ask: None, signin_ask: None, login: None,
+    station: None, title: None, context: Some("Overview ![改前](before.png)"), context_md: None, quote: None,
+  }
+  let typed_placed = placed_names_with_card_typed("Please review", Some(typed_card), typed_files)
+  if typed_placed != ["before.png", "after.png"] {
+    panic("unexpected placed_names_with_card_typed result: " + typed_placed.join(","))
+  }
+
+  // R8 Item #3 & #8: strict card image matching (%20, ?v=1, external scheme rejected, plain links/non-images excluded,
+  // CommonMark indented fence untouched) + Item #4 ImageOrder follows card reference order.
+  let edge_files = [
+    base_codec::json_obj([("name", base_codec::json_str("a b.png")), ("path", base_codec::json_str("files/a b.png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("files/a.png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("b.png")), ("path", base_codec::json_str("files/b.png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("spec.pdf")), ("path", base_codec::json_str("files/spec.pdf"))]),
+    base_codec::json_obj([("name", base_codec::json_str("demo.mp4")), ("path", base_codec::json_str("files/demo.mp4"))]),
+  ]
+  let edge_card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("context", base_codec::json_str(
+      "![图](a%20b.png) ![v1](a.png?v=1) [规范](spec.pdf) ![演示](demo.mp4) ![外链](https://example.com/b.png)\n示例\n  ~~~\n![例](b.png)",
+    )),
+  ])
+  let edge_placed = placed_names_with_card("", edge_card, edge_files)
+  if edge_placed != ["a b.png", "a.png"] {
+    panic("unexpected edge placed_names_with_card: " + edge_placed.join(","))
+  }
+  let order = ImageOrder::new()
+  let rev_msg = base_codec::json_obj([
+    ("seq", base_codec::json_int(1)),
+    ("ts", base_codec::json_str("10.0")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("a1")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str("b.png")), ("path", base_codec::json_str("files/b.png")), ("owner", base_codec::json_str("a1")), ("size", base_codec::json_int(100))]),
+      base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("files/a.png")), ("owner", base_codec::json_str("a1")), ("size", base_codec::json_int(100))]),
+    ])),
+    ("card", base_codec::json_obj([
+      ("type", base_codec::json_str("options")),
+      ("context", base_codec::json_str("![改前](a.png) ![改后](b.png)")),
+    ])),
+  ])
+  order.append_messages([rev_msg], [], views::Members::none())
+  match order.near("files/a.png", Some("m:10.0/f"), Map::new(), [], fn(_) { None }) {
+    Some(near) => {
+      if near.index != Some(0L) || near.count != 2L { panic("expected index=0 count=2 for a.png") }
+      if near.before.is_some() { panic("a.png must be first in card image order") }
+      match near.after {
+        Some(f) if f.name == "b.png" => ()
+        _ => panic("expected b.png right after a.png")
+      }
+    }
+    None => panic("expected image_near hit for files/a.png")
+  }
+
+  // R9 Item #5: balanced parens / angle brackets / title / protocol-relative URL rejection.
+  let paren_files = [
+    base_codec::json_obj([("name", base_codec::json_str("shot (2).png")), ("path", base_codec::json_str("files/shot (2).png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("shot_(2).png")), ("path", base_codec::json_str("files/shot_(2).png"))]),
+    base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("files/a.png"))]),
+  ]
+  let paren_card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("context", base_codec::json_str("![改后](<shot (2).png>) ![改后](shot_(2).png \"标题)\") ![远端](//cdn.example.org/a.png)")),
+  ])
+  let paren_placed = placed_names_with_card("", paren_card, paren_files)
+  if paren_placed != ["shot (2).png", "shot_(2).png"] {
+    panic("unexpected R9 paren placed: " + paren_placed.join(","))
+  }
+
+  // R10 Item #2: backslash-escaped ASCII punctuation in destinations.
+  let esc_card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("context", base_codec::json_str("![改后](shot_\\(2\\).png) ![](shot_\\(2\\).png) ![远端](\\/\\/cdn.example.org/a.png)")),
+  ])
+  let esc_placed = placed_names_with_card("", esc_card, paren_files)
+  if esc_placed != ["shot_(2).png"] {
+    panic("unexpected R10 escaped placed: " + esc_placed.join(","))
+  }
+}

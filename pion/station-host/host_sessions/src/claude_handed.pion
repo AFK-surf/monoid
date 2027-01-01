@@ -460,6 +460,13 @@ fn parked_is_auto_compact(p : Parked) -> Bool {
   }
 }
 
+fn Borrowing::has_parked(self : Borrowing, key : String) -> Bool {
+  for p in self.parked {
+    if parked_key(p.1) == key { return true }
+  }
+  false
+}
+
 fn Borrowing::has_parked_auto_compact(self : Borrowing, key : String) -> Bool {
   for p in self.parked {
     if parked_key(p.1) == key && parked_is_auto_compact(p.1) { return true }
@@ -503,7 +510,7 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
   let queue = owner.failover.cap_queue
   for k in queue.order { keys.push(k) }
   for key in keys {
-    if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart, _)) && restart != "" {
+    if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart, _, _)) && restart != "" {
       let _ = queue.remove(key)
       owner.release_slot(key)
       owner.retries.drop_borrow_resume(key)
@@ -514,10 +521,16 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
   for k in owner.failover.login_holds.keys() { held.push(k) }
   for key in held {
     let turn = owner.failover.login_holds.get(key).unwrap_or("")
+    let _ = rollback_staged_afresh_if_any(db, owner, key)
     owner.borrow.drop_parked_of(key)
     let_go_login_hold(owner, key, release)
     // (one a person stopped goes on nowhere)
     if turn != "" && owner.stopping.get(key) != Some(turn) { leave_restart_to_next(db, owner, key, turn, at) }
+  }
+  let staged_keys : Array[String] = []
+  for k in owner.failover.staged_afresh.keys() { staged_keys.push(k) }
+  for key in staged_keys {
+    let _ = rollback_staged_afresh_if_any(db, owner, key)
   }
 }
 
@@ -548,12 +561,20 @@ fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
     let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
     let _ = owner.failover.login_starts.remove(key)
     let cur = match owner.active.get(key) { Some(r) if r.turn == st.turn && r.opening => r; _ => continue }
-    if host_runtime::cancelled(cur.stop) { cur.input.release(w); settle(s, key, st.turn, None, TurnFailKind::Other); continue }
+    if host_runtime::cancelled(cur.stop) {
+      let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w))
+      cur.input.release(w)
+      settle(s, key, st.turn, None, TurnFailKind::Other)
+      continue
+    }
     let failure = [TurnFailKind::Other]
     match start_runner_from_login(w, s, e, db, owner, st, None, Some(cur), failure~) {
       Ok(_) => ()
       // (a sign-in that cannot be made current is a login over here: rechecked and gone on from, as on another runtime)
-      Err(err) => settle(s, key, st.turn, Some(err), if failure[0] is TurnFailKind::RuntimeMissing(_) { failure[0] } else if is_open_auth_error(err) { TurnFailKind::Auth } else if is_launch_socket_unavailable_error(err) { TurnFailKind::Exited } else { TurnFailKind::Other })
+      Err(err) => {
+        let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w))
+        settle(s, key, st.turn, Some(err), if failure[0] is TurnFailKind::RuntimeMissing(_) { failure[0] } else if is_open_auth_error(err) { TurnFailKind::Auth } else if is_launch_socket_unavailable_error(err) { TurnFailKind::Exited } else { TurnFailKind::Other })
+      }
     }
   }
 }
@@ -572,6 +593,7 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
     match owner.active.get(key) {
       Some(cur) if cur.turn == st.turn && cur.opening => if host_runtime::cancelled(cur.stop) {
         let _ = owner.failover.login_starts.remove(key)
+        match db { Some(d) => { let _ = rollback_staged_afresh_if_any(d, owner, key) }; None => () }
         release(cur.input)
         settle(s, key, st.turn, None, TurnFailKind::Other)
       }
@@ -587,6 +609,7 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
     match owner.active.get(key) {
       Some(cur) if cur.turn == turn && cur.opening && !cur.steerable => if host_runtime::cancelled(cur.stop) {
         if owner.borrow.has_parked_auto_compact(key) { clear_stopped_auto_compact(db, key) }
+        match db { Some(d) => { let _ = rollback_staged_afresh_if_any(d, owner, key) }; None => () }
         owner.borrow.drop_parked_of(key)
         let_go_login_hold(owner, key, release)
         owner.release_slot(key)
@@ -606,7 +629,7 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
 // session put on another account, those cut off resumed by hand or as their workspace came back).
 enum ResumeFrom {
   ResumeAfterRestart(String, Int64)
-  ResumeInThread(Int64, String, Bool, Option[(String, Bool)])
+  ResumeInThread(Int64, String, Bool, Option[(String, Bool)], String)
 }
 
 fn Borrowing::park(self : Borrowing, profile : String, p : Parked) -> Unit {
@@ -644,7 +667,16 @@ fn Borrowing::read_unread(self : Borrowing, pool : Option[WaitPool], data : Stri
 fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String) -> Unit {
   replay_parked_with(s, owner, profile, fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) }, fn(s : Scope, p : Parked) -> Unit {
     match p {
-      ParkedRetry(key, body) => match retry_failed(w, s, e, db, owner, key, body, replayed=true) { Err((_, why)) => io_eprintln(w, "retry " + key + ": " + why); _ => () }
+      ParkedRetry(key, body) => match retry_failed_checked(w, s, e, db, owner, key, body, replayed=true) {
+        Err(err) => {
+          let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w))
+          io_eprintln(w, "retry " + key + ": " + err.to_pair().1)
+        }
+        Ok(RetryFailedOutcome::TerminalNotice) => {
+          let _ = rollback_staged_afresh_if_any(db, owner, key, w_opt=Some(w))
+        }
+        Ok(_) => ()
+      }
       ParkedHubRetry(key, body, hk, seq_idx, target_turn_id) => {
         let now = clock_now_ms(w)
         let mut stale_or_skip = false
@@ -731,12 +763,12 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
       // to be resumed by hand)
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid)
       // (on the session as it is now: one put on another account meanwhile resumes on that account's login)
-      ParkedResume(key, ResumeInThread(thread, words, fail_on_plan_err, locked_target)) =>
-      go_on_with(w, s, e, db, owner, key, thread, words, fail_on_plan_err~, locked_target~)
+      ParkedResume(key, ResumeInThread(thread, words, fail_on_plan_err, locked_target, failed_turn)) =>
+      go_on_with(w, s, e, db, owner, key, thread, words, fail_on_plan_err~, locked_target~, failed_turn~)
     }
     // (the station's own try came due and was let go of while this waited; locked explicit attempts never fall back to ordinary retry)
     let is_locked = match p {
-      ParkedResume(_, ResumeInThread(_, _, _, Some(_))) => true
+      ParkedResume(_, ResumeInThread(_, _, _, Some(_), _)) => true
       _ => false
     }
     if !is_locked { keep_own_try(db, owner, parked_key(p)) }
@@ -762,6 +794,7 @@ fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : 
       Some(turn) => {
         stopped.set(key, true)
         if parked_is_auto_compact(p) || owner.borrow.has_parked_auto_compact(key) { clear_stopped_auto_compact(db, key) }
+        match db { Some(d) => { let _ = rollback_staged_afresh_if_any(d, owner, key) }; None => () }
         owner.borrow.drop_parked_of(key)
         owner.release_slot(key)
         let _ = owner.failover.explicit_target.remove(key)
@@ -774,6 +807,7 @@ fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : 
       None => ()
     }
     ask(s, p)
+    match db { Some(d) => { let _ = rollback_staged_afresh_if_idle(d, owner, key) }; None => () }
     // (one that started nothing leaves its session free: those waiting for it told, as a stop's drain tells them, and
     // what was said meanwhile looked at)
     if !owner.active.contains(key) { wake_turn_waiters(owner, key); owner.inbox_changed = true }

@@ -71,6 +71,29 @@ fn finish_remote_dl_flight(flight_key : String, res : Result[String, String]) ->
   for ch in waiters { let _ = ch.send(res) }
 }
 
+fn remote_connect_plugin_loc_prefix(surface : String, fid : String, url : String) -> String {
+  if !surface.starts_with("plugin:") { return "" }
+  let (lh, mr) = parse_plugin_media_locator(fid, url)
+  let loc_key = if lh != "" && mr != "" {
+    "h:" + lh + "|r:" + mr
+  } else if mr != "" && (url.starts_with("plugin-media:") || url.starts_with("plugin-handle:")) {
+    "r:" + mr
+  } else if lh != "" {
+    "h:" + lh
+  } else {
+    ""
+  }
+  if loc_key != "" { crypto::sha256_hex(loc_key.to_bytes()).slice(0, 8) + "-" } else { "" }
+}
+
+fn remote_connect_synth_cache_key(tid : Int64, sel_n : Int64, fid : String, url : String, raw_nm : String, sz : Int64) -> String {
+  if fid != "" && !fid.starts_with("url:") { return fid }
+  if handoff_connect_deferred_is_generic(raw_nm, sz) {
+    return "synth-msg:" + tid.to_string() + ":" + sel_n.to_string() + ":" + crypto::sha256_hex(url.to_bytes()).slice(0, 16)
+  }
+  "synth:" + crypto::sha256_hex((url + "\u{0}" + handoff_connect_norm_deferred_name(raw_nm) + "\u{0}" + sz.to_string()).to_bytes()).slice(0, 24)
+}
+
 // Downloads deferred Slack/Feishu/Group attachments (both cross-station via `connect.call download` and local)
 // into `<session_workspace>/uploads/`, records the resolved attachment on the entry, and marks
 // `deferred_files.resolved_at` (matching `group_files.pion:238-289`).
@@ -102,30 +125,23 @@ fn remote_or_local_download_inbound_files(
   let connect_id = text_column(row, "connect")
   let sess_ws_dir = text_column(row, "workspace")
   let eff_ws = text_column(row, "eff_ws")
-  let specs : Array[(String, String, String, String)] = []
+  let specs : Array[(String, String, String, String, Int64, String, Int64, String, String)] = []
   for fid in file_ids {
     let df = wdb.first(
-      "SELECT name, url, upload_name FROM deferred_files WHERE thread=?1 AND file_id=?2 ORDER BY (resolved_at IS NOT NULL), n DESC LIMIT 1",
+      "SELECT n, name, size, url, upload_name FROM deferred_files WHERE thread=?1 AND file_id=?2 ORDER BY (resolved_at IS NOT NULL), n DESC LIMIT 1",
       [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
     )
     match df {
       Ok(Some(dr)) => {
-        let nm = { let s = text_column(dr, "name"); if s != "" { s } else { fid } }
+        let sel_n = int_column(dr, "n")
+        let raw_nm = text_column(dr, "name")
+        let sz = int_column(dr, "size")
+        let nm = if raw_nm != "" { raw_nm } else { fid }
         let url = text_column(dr, "url")
         let up = text_column(dr, "upload_name")
-        let base_upload = if up != "" { up } else { host_connects::group_safe_upload_name(fid, nm) }
-        let (lh, mr) = if surface.starts_with("plugin:") { parse_plugin_media_locator(fid, url) } else { ("", "") }
-        let loc_key = if surface.starts_with("plugin:") && (lh != "" || (mr != "" && (url.starts_with("plugin-media:") || url.starts_with("plugin-handle:")))) {
-          if lh != "" && mr != "" { "h:" + lh + "|r:" + mr } else if mr != "" { "r:" + mr } else { "h:" + lh }
-        } else {
-          ""
-        }
-        let upload_name = if loc_key != "" {
-          crypto::sha256_hex(loc_key.to_bytes()).slice(0, 8) + "-" + base_upload
-        } else {
-          base_upload
-        }
-        specs.push((fid, nm, url, upload_name))
+        let cache_fid = remote_connect_synth_cache_key(tid, sel_n, fid, url, raw_nm, sz)
+        let loc_pfx = remote_connect_plugin_loc_prefix(surface, fid, url)
+        specs.push((fid, nm, url, up, sel_n, raw_nm, sz, cache_fid, loc_pfx))
       }
       _ => {
         wdb.close()
@@ -153,7 +169,24 @@ fn remote_or_local_download_inbound_files(
     eff_ws + "\u{0}" + surface
   }
   for spec in specs {
-    let (fid, fname, url, upload_name) = spec
+    let (fid, fname, url, raw_up, sel_n, sel_name, sel_size, cache_fid, loc_pfx) = spec
+    let mut up_conflict = false
+    if raw_up != "" {
+      match wdb.all("SELECT file_id, name, size FROM deferred_files WHERE thread=?1 AND upload_name=?2 AND (n<>?3 OR file_id<>?4)", [sql_db::int64_to_json(tid), base_codec::json_str(raw_up), sql_db::int64_to_json(sel_n), base_codec::json_str(fid)]) {
+        Ok(crs) => {
+          for cr in crs {
+            if text_column(cr, "file_id") != fid || !handoff_connect_deferred_same_class_compatible(sel_name, sel_size, text_column(cr, "name"), int_column(cr, "size")) { up_conflict = true; break }
+          }
+        }
+        Err(_) => ()
+      }
+      if !up_conflict && sel_size > 0L {
+        let up_p = uploads_dir + "/" + loc_pfx + raw_up
+        if let Some(st) = (station_jobs::sys_fs().stat)(up_p) && st.kind == "file" && st.size != sel_size { up_conflict = true }
+      }
+    }
+    let base_upload = if raw_up != "" && !up_conflict { raw_up } else { host_connects::group_safe_upload_name(cache_fid, fname) }
+    let upload_name = loc_pfx + base_upload
     let dl_scope = if surface.starts_with("plugin:") {
       let (lh, mr) = parse_plugin_media_locator(fid, url)
       if lh != "" && mr != "" {
@@ -170,19 +203,19 @@ fn remote_or_local_download_inbound_files(
     }
     let saved = uploads_dir + "/" + upload_name
     let mut cached_size : Option[Int64] = match (station_jobs::sys_fs().stat)(saved) {
-      Some(st) if st.kind == "file" => Some(st.size)
+      Some(st) if st.kind == "file" && (sel_size <= 0L || st.size == sel_size) => Some(st.size)
       _ => None
     }
-    if cached_size.is_none() && fid != "" {
+    if cached_size.is_none() && cache_fid != "" {
       match wdb.first(
         "SELECT path FROM downloaded_files WHERE scope=?1 AND file_id=?2 LIMIT 1",
-        [base_codec::json_str(dl_scope), base_codec::json_str(fid)],
+        [base_codec::json_str(dl_scope), base_codec::json_str(cache_fid)],
       ) {
         Ok(Some(cr)) => {
           let cpath = text_column(cr, "path")
           if cpath != "" {
             match (station_jobs::sys_fs().stat)(cpath) {
-              Some(st) if st.kind == "file" => match station_sys::read_file_strict(cpath) {
+              Some(st) if st.kind == "file" && (sel_size <= 0L || st.size == sel_size) => match station_sys::read_file_strict(cpath) {
                 Ok(bs) => {
                   if station_sys::write_file_atomic(saved, bs, mode=384) {
                     cached_size = Some(bs.length().to_int64())
@@ -200,7 +233,7 @@ fn remote_or_local_download_inbound_files(
     let fsize = match cached_size {
       Some(sz) => sz
       None => {
-        let flight_key = if fid != "" { dl_scope + "\u{0}" + fid } else { "" }
+        let flight_key = if cache_fid != "" { dl_scope + "\u{0}" + cache_fid } else { "" }
         let mut waiter_ch : Option[Channel[Result[String, String]]] = None
         if flight_key != "" {
           REMOTE_DL_FLIGHTS.with_lock(fn(fm) {
@@ -345,12 +378,18 @@ fn remote_or_local_download_inbound_files(
                     }
                   }
                 } else {
-                  let dl = if surface.starts_with("feishu") {
-                    host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url)
+                  if surface.starts_with("feishu") {
+                    if host_connects::feishu_plugin_enabled() {
+                      match builtin_fs_download_media(connect_id, url, 30L * 1024L * 1024L) {
+                        Some(r) => r
+                        None => match host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
+                      }
+                    } else {
+                      match host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
+                    }
                   } else {
-                    host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url)
+                    match host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                   }
-                  match dl { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                 }
               }
             }
@@ -367,10 +406,10 @@ fn remote_or_local_download_inbound_files(
                   return Err("failed to save fetched file")
                 }
                 let sz = bytes.length().to_int64()
-                if fid != "" {
+                if cache_fid != "" {
                   let _ = wdb.run(
                     "INSERT OR REPLACE INTO downloaded_files(scope,file_id,name,size,path,at) VALUES(?1,?2,?3,?4,?5,?6)",
-                    [base_codec::json_str(dl_scope), base_codec::json_str(fid), base_codec::json_str(fname), sql_db::int64_to_json(sz), base_codec::json_str(saved), sql_db::int64_to_json(now)],
+                    [base_codec::json_str(dl_scope), base_codec::json_str(cache_fid), base_codec::json_str(fname), sql_db::int64_to_json(sz), base_codec::json_str(saved), sql_db::int64_to_json(now)],
                   )
                   let _ = wdb.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(now - 2592000000L)])
                 }
@@ -386,12 +425,18 @@ fn remote_or_local_download_inbound_files(
     let wrote : Array[Bool] = []
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       wrote.clear()
+      let is_synth_fid = fid == "" || fid.starts_with("url:")
       let ns = t.all(
-        "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND url=?3 AND resolved_at IS NULL ORDER BY n LIMIT 500",
-        [sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url)],
+        "SELECT DISTINCT n, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2 AND url=?3 AND resolved_at IS NULL ORDER BY (n = ?4) DESC, n ASC LIMIT 500",
+        [sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url), sql_db::int64_to_json(sel_n)],
       )?
+      let eff_sel_size = if sel_size > 0L || handoff_connect_deferred_is_generic(sel_name, sel_size) { sel_size } else { fsize }
+      let matched_ns : Array[Int64] = []
       for nr in ns {
         let orig_n = row_id(nr, "n")?
+        if is_synth_fid && orig_n != sel_n && !handoff_connect_deferred_same_class_compatible(sel_name, eff_sel_size, text_column(nr, "name"), int_column(nr, "size")) { continue }
+        if matched_ns.contains(orig_n) { continue }
+        matched_ns.push(orig_n)
         let orig = match t.first(
           "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)],
@@ -400,7 +445,7 @@ fn remote_or_local_download_inbound_files(
           None => continue
         }
         let latest = t.first(
-          "SELECT text, attachments FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+          "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)],
         )?
         let cur_text = match latest { Some(lr) => text_column(lr, "text"); None => text_column(orig, "text") }
@@ -415,6 +460,7 @@ fn remote_or_local_download_inbound_files(
             Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
             None => orig_n + 1L
           }
+          let cur_quotes = as_edited(orig, latest, "quotes")
           let _ = t.run_thread_entry(
             "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
             [
@@ -424,7 +470,7 @@ fn remote_or_local_download_inbound_files(
               base_codec::json_str(text_column(orig, "author")),
               base_codec::json_str(cur_text),
               base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(cur_atts))),
-              sql_db::row_val(orig, "quotes"),
+              cur_quotes,
               sql_db::int64_to_json(now),
               sql_db::int64_to_json(orig_n),
             ],
@@ -432,10 +478,12 @@ fn remote_or_local_download_inbound_files(
           )?
         }
       }
-      let _ = t.run(
-        "UPDATE deferred_files SET resolved_at=?1 WHERE thread=?2 AND file_id=?3 AND url=?4 AND resolved_at IS NULL",
-        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url)],
-      )?
+      for mn in matched_ns {
+        let _ = t.run(
+          "UPDATE deferred_files SET resolved_at=?1, size=CASE WHEN COALESCE(size,0)<=0 AND ?6>0 THEN ?6 ELSE size END WHERE thread=?2 AND n=?3 AND file_id=?4 AND url=?5 AND resolved_at IS NULL",
+          [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), sql_db::int64_to_json(mn), base_codec::json_str(fid), base_codec::json_str(url), sql_db::int64_to_json(fsize)],
+        )?
+      }
       Ok(())
     })
     match tx_res {

@@ -46,7 +46,7 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
     }
     if name == "chat" { client.leave_topic(name, params=normalize(name, params)) } }, release: fn(name, params) { if name == "chat" { client.release_topic(name, params=normalize(name, params)) } } }
   let item = sfbase::ChatItem::{ ..sfpages::sample_chat(0), title: "Owned row", station: "ws1/st1" }
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name, chat_id: "" }
   let raw = sfbase::chat_params(chat)
   let params = normalize("chat", raw)
   let row_source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)

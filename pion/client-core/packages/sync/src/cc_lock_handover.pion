@@ -568,12 +568,7 @@ fn ClientCore::hand_over_guard(self : ClientCore, ws : String, who : HandOverWho
   if waited.length() > 0 {
     let lines = self.hand_over_waited_lines(ws, waited)
     let names : Array[String] = []
-    for i in 0..<lines.length() {
-      match proto_str(lines[i], "text") {
-        Some(t) => names.push(t)
-        None => ()
-      }
-    }
+    for l in lines { names.push(l.text) }
     return Some(lock_err("lock_stations_not_ready", names.join(i18n::tr(self.lang, "core-misc.lock.listSep"))))
   }
   if self.hand_over_held_back(entries, now).length() > 0 {

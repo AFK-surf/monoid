@@ -689,10 +689,10 @@ export async function harness(
           bindings: apiBindings as any,
           r2Buckets: ["RELEASES"],
           durableObjects: {
-            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "Pairing"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "PAIRINGS"][i], { className, useSQLite: true }])),
+            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "ServiceStatus", "Station", "Pairing"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "SERVICE_STATUS", "STATIONS", "PAIRINGS"][i], { className, useSQLite: true }])),
             ...(options.openCore
               ? { DIRECTORY: { className: "OpenDirectory", useSQLite: true } }
-              : { ORG_AUDIT: { className: "OrgAudit", useSQLite: true } }),
+              : {}),
             RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
             RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
           },
@@ -839,7 +839,7 @@ export async function harness(
   const fetchWorker = async (name: string, url: string, init?: RequestInit) => ((await mf.getWorker(name)) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> }).fetch(url, init);
   /** One of the API's Durable Objects, by its binding and name, with the test hooks test/worker.ts gives it. */
   // deno-lint-ignore no-explicit-any
-  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT" | "PAIRINGS" | "LOGINS", name: string): Promise<any> => {
+  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "PAIRINGS" | "LOGINS", name: string): Promise<any> => {
     const namespace: any = await mf.getDurableObjectNamespace(binding, "api");
     return namespace.get(namespace.idFromName(name));
   };
@@ -1021,6 +1021,15 @@ export async function harness(
     fetchOld,
     fetchWorker,
     object,
+    async blockAccount(sub: string, on: boolean): Promise<{ blocked: boolean }> {
+      const answer = await fetch("/__test/block-account", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sub, blocked: on }),
+      });
+      if (!answer.ok) throw new Error(`blockAccount(${sub}, ${on}) failed: ${answer.status}`);
+      return (await answer.json()) as { blocked: boolean };
+    },
     settled,
     waited,
     heard,

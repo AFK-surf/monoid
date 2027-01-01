@@ -3,18 +3,18 @@
 // via `station_sys` `*_under_nofollow` primitives (including directory-handle stats), written 0600 atomically with
 // `sync=false` only outside catalog write locks, verified against `expected_id` on read without unlinking, and
 // hard-bounded per `root` via a single-writer `busy` slot and oldest-first `mtime_ms` pruning.
-// 1024 files / 32 MiB is the per-process managed budget cap (a ~1s rolling handover can momentarily hold 1 extra
-// file, pruned back to 768 on the next write). `catalog_write_locks_held() > 0` guarantees zero disk I/O for
+// 4096 files / 512 MiB is the per-process managed budget cap (a ~1s rolling handover can momentarily hold 1 extra
+// file, pruned back to 3072 / 384 MiB on the next write). `catalog_write_locks_held() > 0` guarantees zero disk I/O for
 // write-lock holders, and pruning yields immediately on concurrent write locks so writers never block on cache.
 import "host_shim"
 import "station_replica"
 import "station_sys"
 
 let CATALOG_LEAF_CACHE_REL : String = "replica/idx-cache"
-let CATALOG_LEAF_CACHE_MAX_FILES : Int = 1024
-let CATALOG_LEAF_CACHE_PRUNE_FILES : Int = 768
-let CATALOG_LEAF_CACHE_MAX_BYTES : Int64 = 33554432L
-let CATALOG_LEAF_CACHE_PRUNE_BYTES : Int64 = 25165824L
+let CATALOG_LEAF_CACHE_MAX_FILES : Int = 4096
+let CATALOG_LEAF_CACHE_PRUNE_FILES : Int = 3072
+let CATALOG_LEAF_CACHE_MAX_BYTES : Int64 = 536870912L
+let CATALOG_LEAF_CACHE_PRUNE_BYTES : Int64 = 402653184L
 let CATALOG_LEAF_CACHE_MAX_BLOB : Int = 1048576
 
 struct LeafCacheBudget {

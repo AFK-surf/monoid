@@ -59,7 +59,7 @@ fn rig_unsent_look(store : DevicesStore, ws : String, rig : String) -> Unit {
 
 // Marks the rigs an earlier process, or the one handing over, left an end of a grant queued for.
 fn rig_unsent_load(store : DevicesStore) -> Unit {
-  ensure_rig_outbox_schema(store.db)
+  if ensure_rig_outbox_schema(store.db).is_err() { return }
   let _ = store.db.each_row(
     "SELECT DISTINCT ws, rig FROM rig_outbox WHERE " + RIG_ENDS_SQL,
     [],

@@ -30,10 +30,14 @@ test "wave9k: staged CAS/bundle/seal verify unlocked via batch LIST with 0 locke
   debug_assert(live_ok(lpu_publish(seed_level, rig, seed_head)) == 0, "seed publish")
 
   let unlocked_lists = AtomicInt::new(0)
+  let unlocked_heads = AtomicInt::new(0)
   let locked_heads = AtomicInt::new(0)
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     if method == "GET" && url.contains("list-type=2") && catalog_write_locks_held() == 0 {
       let _ = unlocked_lists.fetch_add(1)
+    }
+    if method == "HEAD" && catalog_write_locks_held() == 0 {
+      let _ = unlocked_heads.fetch_add(1)
     }
     if method == "HEAD" && catalog_write_locks_held() > 0 {
       let _ = locked_heads.fetch_add(1)
@@ -79,7 +83,8 @@ test "wave9k: staged CAS/bundle/seal verify unlocked via batch LIST with 0 locke
   //     without overwriting real `uploaded_at_ms` (preserving 12h/24h GC safety premise).
   let verified_ok = live_ok(live_verify_staged_unlocked(plan, stager, carry, now_ms))
   debug_assert(verified_ok, "all aged objects exist")
-  debug_assert(unlocked_lists.load() >= 2, "expected >=2 unlocked batch LISTs, got " + unlocked_lists.load().to_string())
+  debug_assert(unlocked_lists.load() == 0, "expected 0 unlocked LISTs for 2 CAS + 2 bundles, got " + unlocked_lists.load().to_string())
+  debug_assert(unlocked_heads.load() == 4, "expected 4 unlocked HEADs for 2 CAS + 2 bundles, got " + unlocked_heads.load().to_string())
   for c in stager.cas_order {
     debug_assert(c.uploaded_at_ms == aged_ms, "CAS real uploaded_at_ms must not be overwritten")
     debug_assert(stager.verified_sweep_paths.get(c.path) == Some(now_ms), "CAS recorded in verified_sweep_paths")
@@ -569,4 +574,42 @@ test "wave9k: locked fallback with allow_contended_retry=false rejects swept/exp
     "swept seal fallback must reject prewritten root and write under lock: " + used_s.commit_detail())
   srig.db.close()
   ca_cleanup(srig.root)
+}
+
+test "live_check_prefix_batch: <=16 uses HEAD and 17 uses single LIST" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lcpb-thresh")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let seed_level = lpu_level(rig.target, base_send)
+  let lists = AtomicInt::new(0)
+  let heads = AtomicInt::new(0)
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "GET" && url.contains("list-type=2") && !url.contains("continuation-token=") { let _ = lists.fetch_add(1) }
+    if method == "HEAD" { let _ = heads.fetch_add(1) }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let prefix = cat.base + "/objects/cas/"
+  let paths : Array[String] = []
+  for i in 0..<17 {
+    let p = stager.allocate("cas")
+    let _ = w9k_put_dummy_obj(seed_level, p, ("lcpb-" + i.to_string()).to_bytes())
+    paths.push(p)
+  }
+  let p2 = live_ok(live_check_prefix_batch(cat.sink, prefix, [paths[0], paths[1]]))
+  debug_assert(p2.length() == 2 && lists.load() == 0 && heads.load() == 2, "n=2 uses 2 HEADs and 0 LISTs")
+  let p16_in : Array[String] = []
+  for i in 0..<16 { p16_in.push(paths[i]) }
+  let l0 = lists.load()
+  let h0 = heads.load()
+  let p16 = live_ok(live_check_prefix_batch(cat.sink, prefix, p16_in))
+  debug_assert(p16.length() == 16 && lists.load() == l0 && heads.load() - h0 == 16, "n=16 uses 16 HEADs and 0 LISTs")
+  let l1 = lists.load()
+  let h1 = heads.load()
+  let p17 = live_ok(live_check_prefix_batch(cat.sink, prefix, paths))
+  debug_assert(p17.length() == 17 && lists.load() - l1 == 1 && heads.load() == h1, "n=17 uses 1 live_list call and 0 HEADs")
+  brd_rm_rf(rig.root)
 }

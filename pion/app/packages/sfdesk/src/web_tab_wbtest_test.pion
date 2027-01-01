@@ -12,7 +12,7 @@ fn wtt_check(ok : Bool, what : String) -> Unit {
 test "web tab: a chat's pages of the open web after its core tabs, moved among their own, another account's never its" {
   sfbase::web_pages_reset()
   sfbase::workspace_owner_set("ws1", "acct-a")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let tab = fn(n : String) { "web:[\"w-" + n + "\",\"https://example.com/" + n + "\",\"acct-a\"]" }
   let (a, b, c) = (tab("a"), tab("b"), tab("c"))
   web_side_set(r, [a, b, c], b)

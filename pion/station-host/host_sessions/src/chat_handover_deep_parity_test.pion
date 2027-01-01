@@ -224,6 +224,7 @@ test "parity(chat-handover-told): unseen_path 409 moved on all write routes, 404
     ("DELETE", "/threads/7/keep"),
     ("PUT", "/threads/7/title"),
     ("PUT", "/threads/7/dismissed"),
+    ("DELETE", "/threads/7/dismissed"),
     ("POST", "/threads/7/messages"),
     ("PUT", "/sessions/chat:c-m1/pin"),
     ("DELETE", "/sessions/chat:c-m1/pin"),

@@ -62,6 +62,10 @@ fn esu_split_catalog(plain_cloud : CloudArchive, rig : CaRig, t : station_replic
       b_buckets[bp].set(k, orig_page[k])
     }
   }
+  match seed_cat.pages.get("") {
+    Some(id) => seed_cat.retired.set(seed_cat.path(id), true)
+    None => ()
+  }
   seed_cat.remove_page("")
   let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", a_rows)))
   seed_cat.set_page("A", live_ok(seed_cat.write_page("P1", a_wire)))
@@ -367,6 +371,7 @@ test "wave6a: contended seal_batch Phase 2 makes 0 leaf /idx/ GETs for unchanged
   let mut new_root_id = ""
   let mut in_side = false
   let mut root_gets = 0
+  let mut unlocked_root_gets = 0
   let mut leaf_gets = 0
   let leaf_ids_seen : Array[String] = []
   let base_send = rig.bucket.send("kept")
@@ -383,6 +388,8 @@ test "wave6a: contended seal_batch Phase 2 makes 0 leaf /idx/ GETs for unchanged
           leaf_gets += 1
           leaf_ids_seen.push(id)
         }
+      } else if id == new_root_id {
+        unlocked_root_gets += 1
       }
     }
     let resp = base_send(method, url, headers, body)
@@ -403,7 +410,9 @@ test "wave6a: contended seal_batch Phase 2 makes 0 leaf /idx/ GETs for unchanged
   }
   ca_round_must(committed_side && side_ok, "unrelated live head committed during Phase 1B (err=" + side_err + ")")
   ca_round_must(receipts.length() == 1 && took == 1, "s1 sealed")
-  ca_round_must(root_gets == 1, "expected 1 root /idx/ GET for contended reopen, got " + root_gets.to_string())
+  ca_round_must(root_gets == 0 && unlocked_root_gets >= 1,
+    "expected 0 locked root /idx/ GETs and >=1 unlocked rebase root GET, got locked=" + root_gets.to_string() +
+    " unlocked=" + unlocked_root_gets.to_string())
   ca_round_must(leaf_gets == 0,
     "expected 0 leaf /idx/ GETs in Phase 2 for unchanged pages (root_gets=" + root_gets.to_string() +
     "), got " + leaf_gets.to_string() + ": " + leaf_ids_seen.join(","))

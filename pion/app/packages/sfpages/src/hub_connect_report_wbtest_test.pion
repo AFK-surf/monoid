@@ -1,0 +1,477 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// The page of a connector the Hub runs that was put to work as a colleague: the table at its top (hub_connect_report.pion),
+// which says what the Hub keeps of that work and nothing else, what can be done from it, and the chats under it, each on the
+// station that has it (connect.pion). Over settings as the app's is (settings_rig_wbtest_test.pion).
+
+/// What was asked of the Hub, not answered yet: what (`action`), with what, and its answer's way.
+struct CrAsked {
+  action : String
+  params : codec::Json
+  done : (Result[codec::Json, codec::Json]) -> Unit
+}
+
+let cr_widths : Array[Double] = [1280.0, 390.0]
+
+fn cr_number(n : Double) -> codec::Json {
+  codec::Json::Number(n, Option::None)
+}
+
+/// The work the Hub keeps its connector was put to, its first post there; `but` says otherwise.
+fn cr_work(but~ : Array[(String, codec::Json)] = []) -> codec::Json {
+  settings::obj(collections::arr_concat([
+    ("reportId", settings::str("onb_1")),
+    ("status", settings::str("delivered")),
+    ("triggeredAt", cr_number(1000.0)),
+    ("mode", settings::str("public_channel")),
+    ("reportChannelId", settings::str("C10")),
+    ("reportChannelName", settings::str("amu")),
+    ("reportThreadTs", settings::str("1798740005.123456")),
+    ("invitedCount", cr_number(2.0)),
+    ("signalChannels", cr_channels([("C02", "product"), ("C06", "eng-release")])),
+    ("restrictedChannelCount", cr_number(0.0)),
+    ("proactiveLoop", codec::Json::True),
+  ], but))
+}
+
+fn cr_channels(channels : Array[(String, String)]) -> codec::Json {
+  codec::Json::Array(collections::arr_map(channels, fn(ch) { settings::obj([("id", settings::str(ch.0)), ("name", settings::str(ch.1))]) }))
+}
+
+/// The same, its first post not there: on its way (`pending`), or not taken (`retryable`).
+fn cr_waits(status : String, at~ : Double = 1000.0) -> codec::Json {
+  cr_work(but=[("status", settings::str(status)), ("triggeredAt", cr_number(at)), ("reportThreadTs", settings::str(""))])
+}
+
+/// The same, reporting to one person: in no channel anyone can open.
+fn cr_direct() -> codec::Json {
+  cr_work(but=[("mode", settings::str("dm")), ("reportChannelId", settings::str("D01")), ("reportChannelName", settings::str("")), ("invitedCount", cr_number(0.0)), ("restrictedChannelCount", cr_number(1.0))])
+}
+
+/// One of its chats, on `station`: how it is (`state`; `done`, with its check before that), and how long ago it was active.
+fn cr_chat(station : String, key : String, title : String, state : String, ago : String, done~ : Bool = false) -> codec::Json {
+  settings::obj(collections::arr_concat([
+    ("station", settings::str(station)),
+    ("key", settings::str(key)),
+    ("title", settings::str(title)),
+    ("titleText", settings::str(title)),
+    ("statusText", settings::str(state)),
+    ("tone", settings::str(if done { "green" } else { "accent" })),
+    ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str(ago))]))])),
+  ], if done { [("statusLead", settings::str("done")), ("statusRest", settings::str(state))] } else { [] }))
+}
+
+/// The connector "Amu" as its page is told of it: the work it was put to (`work`, null none), whether who reads it may set the
+/// Hub's connects (`admin`), whether it answers only who calls it (`called`), the chat all of it goes into (`main`, null none
+/// yet) and its latest ones (`chats`).
+fn cr_page(work~ : codec::Json = cr_work(), admin~ : Bool = true, called~ : Bool = false, main~ : codec::Json = codec::Json::Null, chats~ : Array[codec::Json] = []) -> codec::Json {
+  settings::obj(collections::arr_concat([
+    ("station", settings::str("hub")),
+    ("stationName", settings::str("Monoid Hub")),
+    ("hubHosted", codec::Json::True),
+    ("hubCanManage", hub_bool(admin)),
+    ("canExportToStation", codec::Json::True),
+    ("revision", cr_number(3.0)),
+    ("allowlist", codec::Json::Array([settings::str("st1"), settings::str("st2")])),
+    ("changes", codec::Json::Array([])),
+    ("sessions", codec::Json::Array(chats)),
+    ("connect", settings::obj([
+      ("id", settings::str("hub-slack-1")),
+      ("name", settings::str("Amu")),
+      ("kind", settings::str("slack")),
+      ("team", settings::str("Willow Lab")),
+      ("placeText", settings::str("Willow Lab")),
+      ("enabled", codec::Json::True),
+      ("mode", settings::str("single-session")),
+      ("requireMention", hub_bool(called)),
+      ("sessions", cr_number(0.0)),
+      ("statusText", settings::str("Online")),
+      ("presence", settings::str("online")),
+      ("modeText", settings::str("Single session")),
+      ("modeShort", settings::str("Single session")),
+      ("modeLabel", settings::str(sf::t("web-main.mode.single.label"))),
+      ("modeSentence", settings::str(sf::t("web-main.mode.single.description"))),
+      ("bind", settings::obj([("runtime", settings::str("agy")), ("model", settings::str("gemini-helium"))])),
+      ("runtimeText", settings::str("Antigravity CLI")),
+      ("modelName", settings::str("Gemini Helium")),
+      ("runText", settings::str("Gemini Helium")),
+    ])),
+  ], collections::arr_filter([("onboarding", work), ("bound", main)], fn(x) { x.1 != codec::Json::Null })))
+}
+
+/// Its page as the core tells of it now (`page`), at `now`, in a window high enough for all of it. What is asked of the Hub is
+/// kept in `asked` till cr_answer answers it.
+fn cr_open(page : signals::Signal[codec::Json], asked~ : Array[CrAsked] = [], now~ : signals::Ref[Double] = signals::ref_new(5000.0), w~ : Double = 1280.0) -> ui::Tester {
+  let model = to_model("agy", "gemini-helium", false)
+  let runs = settings::obj([("model", settings::str("gemini-helium")), ("runtime", settings::str("agy"))])
+  let t = setting_tester(.Connect("hub", "hub-slack-1"), w, platform=if w < 600.0 { 2 } else { 0 }, h=1700.0, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      now: fn() { now.v },
+      topic_read: fn(name, params) {
+        let got = (s.topic_read)(name, params)
+        match name {
+          "connect" => sfbase::Topic::{ ..got, value: Some(page.get()), error: None }
+          "pick" => sfbase::Topic::{ ..got, value: Some(settings::obj([("options", codec::Json::Array([model])), ("value", runs), ("draft", runs)])), error: None }
+          _ => got
+        }
+      },
+      call: fn(name, params, done) {
+        let p = Some(params)
+        if name != "connect.hubAdmin" {
+          (s.call)(name, params, done)
+          return
+        }
+        if settings::text(p, "id") != "hub-slack-1" || settings::text(p, "kind") != "slack" { panic("asked of another: " + params.stringify()) }
+        asked.push(CrAsked::{ action: settings::text(p, "action"), params: settings::field(p, "params").unwrap_or(codec::Json::Null), done })
+      },
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+/// The `i`-th of what was asked answered so, as the core's answers reach the app: what comes of one, all at once.
+fn cr_answer(t : ui::Tester, asked : Array[CrAsked], i : Int, said : Result[codec::Json, codec::Json]) -> Unit {
+  if asked.length() <= i { panic("asked " + asked.length().to_string() + " times: " + cr_says(t).join(" | ")) }
+  signals::batch(fn() { (asked[i].done)(said) })
+  t.run_for(ui::move_most_ms)
+}
+
+/// The page told of anew.
+fn cr_told(t : ui::Tester, page : signals::Signal[codec::Json], now : codec::Json) -> Unit {
+  signals::batch(fn() { page.set(now) })
+  t.run_for(ui::move_most_ms)
+}
+
+/// Words of the table's own (`web-pages.connect.report.`).
+fn cr_t(key : String, n~ : String = "", channel~ : String = "") -> String {
+  sf::t("web-pages.connect.report." + key, args=[("n", n), ("channel", channel)])
+}
+
+/// What the table says, from its title to that of the part after it, in the order it is laid.
+fn cr_says(t : ui::Tester) -> Array[String] {
+  let out : Array[String] = []
+  let mut within = false
+  for w in t.words() {
+    if w.0 == sf::t("web-pages.connect.run") { break }
+    if within { out.push(w.0) }
+    if w.0 == cr_t("title") { within = true }
+  }
+  out
+}
+
+/// The table says these facts and no more: each its label, what is said of it, and what can be done with it, which is at the
+/// end of a wide page's line and beside the label on a narrow one.
+fn cr_expect(t : ui::Tester, w : Double, facts : Array[(String, Array[String], Array[String])], at : String) -> Unit {
+  let want : Array[String] = []
+  for fact in facts {
+    want.push(fact.0)
+    want.extend(if w > 600.0 { fact.1 } else { fact.2 })
+    want.extend(if w > 600.0 { fact.2 } else { fact.1 })
+  }
+  let says = cr_says(t)
+  if says != want { panic(at + ": it says `" + says.join("` `") + "`, not `" + want.join("` `") + "`") }
+}
+
+/// What is wrong with how the page is laid or with what it says, but for the line under its name, which is every connector's.
+fn cr_faults(t : ui::Tester) -> Array[String] {
+  collections::arr_filter(to_faults(t), fn(fault) { fault != "`·` said in `Willow Lab · Monoid Hub`" })
+}
+
+fn cr_looked_at(t : ui::Tester, at : String) -> Unit {
+  let faults = cr_faults(t)
+  if faults != [] { panic(at + ": " + faults.join(" | ")) }
+}
+
+/// `words` as they are drawn: on one line, whole, or where they may give way (`gives`) cut short after a good part of a word.
+fn cr_drawn(t : ui::Tester, words : String, at : String, gives~ : Bool = false) -> Unit {
+  let lines = t.lines_of(words)
+  let whole = lines == [words]
+  let short = lines.length() == 1 && lines[0].ends_with("…") && utf16::len(lines[0]) > 6 && words.starts_with(utf16::substr(lines[0], start=0, end=6))
+  if !(whole || (gives && short)) { panic(at + "`" + words + "` is drawn as `" + lines.join("` `") + "`") }
+}
+
+fn cr_patrol() -> String {
+  sf::t("web-main.onboarding.patrol.title")
+}
+
+fn cr_patrols(t : ui::Tester) -> Bool {
+  t.get(.Switch, label=cr_patrol()).check == Some(view::Check::On)
+}
+
+/// Asked `action` of the Hub with these, last.
+fn cr_asked(asked : Array[CrAsked], action : String, params : Array[(String, codec::Json)], at : String) -> Unit {
+  guard collections::arr_last(asked) is Some(one) else { panic(at + ": nothing asked") }
+  if one.action != action || !json_same(one.params, settings::obj(params)) { panic(at + ": asked " + one.action + " " + one.params.stringify()) }
+}
+
+/// The chat the app is on at, by its station and its key; "" on another page.
+fn cr_chat_open() -> String {
+  match sfbase::app.nav.top() {
+    sfbase::Page::Chat(r) => r.station + " " + r.session
+    _ => ""
+  }
+}
+
+test "team onboarding: its connector's page says at its top what it was put to, of what the Hub keeps of that and nothing else" {
+  sf::set_words(sfbase::fill)
+  for w in cr_widths {
+    let names = ["#product", "#eng-release"]
+    let channels = (cr_t("channels"), ["#product", "#eng-release", cr_t("hears")], [])
+    let looks = (cr_patrol(), [cr_t("patrolOn"), cr_t("patrolOnNote", channel="#amu")], [])
+    let posted = (cr_t("brief"), [cr_t("posted", channel="#amu"), cr_t("postedNote")], [cr_t("post")])
+    // (what the Hub says and how its connector is set; what is read of it)
+    for case in [
+      ("reported in a channel", cr_page(), [
+        (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")]), channels, posted, looks,
+      ]),
+      ("only who began it in there, turned off", cr_page(work=cr_work(but=[("invitedCount", cr_number(0.0)), ("proactiveLoop", codec::Json::False)])), [
+        (cr_t("channel"), ["#amu", cr_t("anyone")], [cr_t("open")]), channels, posted, (cr_patrol(), [cr_t("patrolOff")], []),
+      ]),
+      ("nobody in there, turned off, answering who calls it", cr_page(called=true, work=cr_work(but=[("invitedCount", cr_number(-1.0)), ("proactiveLoop", codec::Json::False)])), [
+        (cr_t("channel"), ["#amu", cr_t("nobody")], [cr_t("open")]), (cr_t("channels"), collections::arr_concat(names, [cr_t("called")]), []), posted,
+        (cr_patrol(), [cr_t("patrolOff"), cr_t("patrolOffNote")], []),
+      ]),
+      ("reported to one person", cr_page(work=cr_direct()), [
+        (cr_t("channel"), [cr_t("direct"), cr_t("directNote")], []), (cr_t("channels"), collections::arr_concat(names, [cr_t("others", n="1"), cr_t("hears")]), []),
+        (cr_t("brief"), [cr_t("postedDirect"), cr_t("postedNote")], []), (cr_patrol(), [cr_t("patrolOn"), cr_t("patrolOnDirect")], []),
+      ]),
+      ("on its way", cr_page(work=cr_waits("pending")), [
+        (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")]), channels, (cr_t("brief"), [cr_t("preparing"), cr_t("preparingNote", channel="#amu")], []), looks,
+      ]),
+      ("not taken", cr_page(work=cr_waits("retryable")), [
+        (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")]), channels, (cr_t("brief"), [cr_t("untaken"), cr_t("untakenNote")], [sf::t("common.retry")]), looks,
+      ]),
+      ("not taken, its channels not known", cr_page(work=cr_work(but=[("status", settings::str("retryable")), ("reportThreadTs", settings::str("")), ("signalChannels", cr_channels([]))])), [
+        (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")]), (cr_t("channels"), [cr_t("hears")], []), (cr_t("brief"), [cr_t("untaken"), cr_t("untakenNote")], []), looks,
+      ]),
+    ] {
+      let (said, page, facts) = case
+      let at = w.to_int().to_string() + ", " + said
+      let t = cr_open(signals::signal(page), w=w)
+      cr_expect(t, w, facts, at)
+      cr_looked_at(t, at)
+    }
+  }
+}
+
+test "team onboarding: its first brief on its way is waited for a minute; not told of by then it was not taken, and a press asks for it again" {
+  sf::set_words(sfbase::fill)
+  for w in cr_widths {
+    let at = w.to_int().to_string() + ": "
+    // (three seconds left of the minute since it was asked for)
+    let now = signals::ref_new(58000.0)
+    let page = signals::signal(cr_page(work=cr_waits("pending")))
+    let asked : Array[CrAsked] = []
+    let t = cr_open(page, asked=asked, now=now, w=w)
+    let retry = sf::t("common.retry")
+    let stands = fn(key : String, channel : String, again : Bool, what : String) {
+      if !cr_says(t).contains(cr_t(key, channel=channel)) || (t.query(.Button, label=retry) is Some(_)) != again { panic(at + what + ": " + cr_says(t).join(" | ")) }
+      cr_looked_at(t, at + what)
+    }
+    t.run_for(2300.0)
+    stands("preparing", "", false, "waited for")
+    t.run_for(400.0)
+    stands("untaken", "", true, "a minute later")
+    t.click(.Button, label=retry)
+    t.frame()
+    t.click(.Button, label=retry)
+    t.run_for(ui::move_most_ms)
+    // As it was first asked for, for who asks now, in the channel there is by now: nobody is let into it twice.
+    cr_asked(asked, "joinChannels", [
+      ("channelIds", codec::Json::Array([settings::str("C02"), settings::str("C06")])),
+      ("startOnboarding", codec::Json::True),
+      ("proactiveLoop", codec::Json::True),
+      ("reportId", settings::str("onb_1")),
+      ("reportChannel", settings::obj([("mode", settings::str("existing")), ("channelId", settings::str("C10")), ("inviteUserIds", codec::Json::Array([]))])),
+      ("recipientEmail", settings::str("lin@example.com")),
+    ], at + "asked for again")
+    if asked.length() != 1 { panic(at + "asked for twice") }
+    now.v = 62000.0
+    cr_answer(t, asked, 0, to_begun())
+    cr_told(t, page, cr_page(work=cr_waits("pending", at=62000.0)))
+    stands("preparing", "", false, "on its way again")
+    cr_told(t, page, cr_page())
+    stands("posted", "#amu", false, "there")
+    if to_toast().0 != "" { panic(at + "said: " + to_toast().0) }
+  }
+}
+
+test "team onboarding: a brief asked for again and not taken says why, and may be asked for once more" {
+  sf::set_words(sfbase::fill)
+  let refused = to_refused("invalid", "Invalid request")
+  for case in [
+    (to_refused("unavailable", "no station"), sf::t("web-main.onboarding.stationFailed")), (refused, "Invalid request"),
+    (to_not_begun("recipient_left"), sf::t("web-main.onboarding.stationFailed")), (to_not_begun("already_queued"), ""),
+  ] {
+    let (said, says) = case
+    let asked : Array[CrAsked] = []
+    // (one that reports to one person says no channel to report in: the Hub has the person it was for)
+    let t = cr_open(signals::signal(cr_page(work=settings::obj(collections::arr_concat(cr_fields(cr_direct()), [("status", settings::str("retryable")), ("proactiveLoop", codec::Json::False)])))), asked=asked)
+    for i in 0..<2 {
+      t.click(.Button, label=sf::t("common.retry"))
+      t.run_for(ui::move_most_ms)
+      cr_asked(asked, "joinChannels", [
+        ("channelIds", codec::Json::Array([settings::str("C02"), settings::str("C06")])), ("startOnboarding", codec::Json::True), ("proactiveLoop", codec::Json::False), ("reportId", settings::str("onb_1")),
+        ("recipientEmail", settings::str("lin@example.com")),
+      ], "`" + says + "`")
+      cr_answer(t, asked, i, said)
+      if asked.length() != i + 1 || to_toast().0 != says { panic("`" + says + "`: said `" + to_toast().0 + "`") }
+    }
+  }
+}
+
+/// The fields of `v`, in their order.
+fn cr_fields(v : codec::Json) -> Array[(String, codec::Json)] {
+  let out : Array[(String, codec::Json)] = []
+  if v is codec::Json::Object(o) { for key in o.keys() { out.push((key, o.get(key).unwrap_or(codec::Json::Null))) } }
+  out
+}
+
+test "team onboarding: its table leads to its channel and its first post in Slack, and to the chat it works in, on the station that has it" {
+  sf::set_words(sfbase::fill)
+  for w in cr_widths {
+    let at = w.to_int().to_string() + ": "
+    let page = signals::signal(cr_page())
+    let t = cr_open(page, w=w)
+    // (none said by its stations yet)
+    if t.query(.Link, label=cr_t("chat")) is Some(_) { panic(at + "a chat nobody has") }
+    t.click(.Link, label=cr_t("open"))
+    t.click(.Link, label=cr_t("post"))
+    if t.opened() != ["https://slack.com/app_redirect?channel=C10", "https://slack.com/archives/C10/p1798740005123456"] { panic(at + t.opened().join(" ")) }
+    cr_told(t, page, cr_page(main=cr_chat("ws1/st1", "s-main", "First brief", "Running", "now")))
+    cr_looked_at(t, at + "its chat there")
+    t.click(.Link, label=cr_t("chat"))
+    t.run_for(ui::move_most_ms)
+    if cr_chat_open() != "ws1/st1 s-main" { panic(at + "on at `" + cr_chat_open() + "`") }
+  }
+}
+
+test "team onboarding: its looking for itself is turned off and on where it is told of; what does not come of it is said" {
+  sf::set_words(sfbase::fill)
+  for w in cr_widths {
+    let at = w.to_int().to_string() + ": "
+    let off = cr_page(work=cr_work(but=[("proactiveLoop", codec::Json::False)]))
+    let page = signals::signal(cr_page())
+    let asked : Array[CrAsked] = []
+    let t = cr_open(page, asked=asked, w=w)
+    let turned = fn(to : Bool, what : String) {
+      t.click(.Switch, label=cr_patrol())
+      t.frame()
+      // At once as the hand left it, and one press till that is answered.
+      let stands = cr_patrols(t)
+      t.click(.Switch, label=cr_patrol())
+      t.run_for(ui::move_most_ms)
+      if stands != to || cr_patrols(t) != to { panic(at + what + ": it does not stand as it was turned") }
+      cr_asked(asked, "setProactiveLoop", [("proactiveLoop", hub_bool(to))], at + what)
+    }
+    let heard = fn(there : Bool) -> Result[codec::Json, codec::Json] { Ok(settings::obj([("jobControlDispatched", hub_bool(there))])) }
+    turned(false, "turned off")
+    cr_answer(t, asked, 0, heard(true))
+    cr_told(t, page, off)
+    if cr_patrols(t) || !cr_says(t).contains(cr_t("patrolOff")) || to_toast().0 != "" { panic(at + "off: `" + to_toast().0 + "` " + cr_says(t).join(" | ")) }
+    // Kept, though its station was not there to hear it.
+    turned(true, "turned on")
+    cr_answer(t, asked, 1, heard(false))
+    cr_told(t, page, cr_page())
+    if !cr_patrols(t) || !cr_says(t).contains(cr_t("patrolOn")) || to_toast().0 != cr_t("patrolUntold") { panic(at + "on: `" + to_toast().0 + "` " + cr_says(t).join(" | ")) }
+    // Not kept, it is as it was.
+    for i in 2..<4 {
+      let (said, says) = if i == 2 { (to_refused("unavailable", "no hub"), sf::t("web-main.onboarding.stationFailed")) } else { (to_refused("forbidden", "Not yours to set"), "Not yours to set") }
+      turned(false, "turned off " + says)
+      cr_answer(t, asked, i, said)
+      if !cr_patrols(t) || to_toast().0 != says { panic(at + says + ": `" + to_toast().0 + "`") }
+    }
+    if asked.length() != 4 { panic(at + "asked " + asked.length().to_string() + " times") }
+  }
+}
+
+test "team onboarding: who may not set the Hub's connects reads the same, with nothing there to press that they may not; one put to no work has no table" {
+  sf::set_words(sfbase::fill)
+  for w in cr_widths {
+    let at = w.to_int().to_string() + ": "
+    let main = cr_chat("ws1/st1", "s-main", "First brief", "Running", "now")
+    let page = signals::signal(cr_page(admin=false, main=main))
+    let t = cr_open(page, w=w)
+    let first = (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")])
+    let channels = (cr_t("channels"), ["#product", "#eng-release", cr_t("hears")], [])
+    let looks = (cr_patrol(), [cr_t("patrolOn"), cr_t("patrolOnNote", channel="#amu")], [])
+    cr_expect(t, w, [first, channels, (cr_t("brief"), [cr_t("posted", channel="#amu"), cr_t("postedNote")], [cr_t("post"), cr_t("chat")]), looks], at + "a member")
+    if t.query(.Switch, label=cr_patrol()) is Some(_) { panic(at + "a member may turn it") }
+    cr_looked_at(t, at + "a member")
+    cr_told(t, page, cr_page(admin=false, work=cr_waits("retryable")))
+    cr_expect(t, w, [first, channels, (cr_t("brief"), [cr_t("untaken"), cr_t("untakenAsk")], []), looks], at + "a member, not taken")
+    cr_looked_at(t, at + "a member, not taken")
+    cr_told(t, page, cr_page(work=codec::Json::Null, main=main))
+    if t.find(cr_t("title")) is Some(_) || t.find(cr_patrol()) is Some(_) { panic(at + "put to no work: " + cw_words(t)) }
+    // Its chat is still there, among how it runs.
+    if t.find(sf::t("web-pages.connect.current")) is None { panic(at + "its chat: " + cw_words(t)) }
+  }
+}
+
+test "team onboarding: its chats open on the station each is on, two of one key too; a title gives way, a time or a word of how it is never" {
+  sf::set_words(sfbase::fill)
+  let title = "First brief for the product, engineering and support channels, and what came of it since"
+  let sentence = "Waiting for you to confirm the v2.4 release window"
+  let main = cr_chat("ws1/st1", "s-1", title, "Running", "just now")
+  for w in [1280.0, 390.0, 320.0] {
+    for scale in [1.0, 1.3] {
+      let at = w.to_int().to_string() + " x" + scale.to_string() + ": "
+      let t = cr_open(signals::signal(cr_page(main=main, chats=[main, cr_chat("ws1/st2", "s-1", "Kepler " + title, "Done", "2 hours ago", done=true), cr_chat("ws1/st2", "s-2", "Launch " + title, sentence, "yesterday 18:02")])), w=w)
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+      for words in [sf::t("web-pages.connect.current"), "Running", "Done", "just now", "2 hours ago", "yesterday 18:02"] { cr_drawn(t, words, at) }
+      for words in ["Kepler " + title, "Launch " + title, sentence] { cr_drawn(t, words, at, gives=true) }
+      cr_looked_at(t, at + "its chats")
+      for case in [("Kepler", "ws1/st2 s-1"), ("Launch", "ws1/st2 s-2"), (title, "ws1/st1 s-1")] {
+        // (the last by its row among how it runs, its first)
+        t.tap_text(case.0)
+        t.run_for(ui::move_most_ms)
+        if cr_chat_open() != case.1 { panic(at + case.0 + ": on at `" + cr_chat_open() + "`") }
+        sfbase::go_back() |> ignore
+        t.run_for(ui::move_most_ms)
+      }
+    }
+  }
+}
+
+test "team onboarding: every language fits its connector's page, a wide window and a phone, larger type too" {
+  sf::set_words(sfbase::fill)
+  let long = "customer-support-and-escalations-for-the-emea-region"
+  let main = cr_chat("ws1/st1", "s-1", "First brief", "Running", "just now")
+  let chats = [main, cr_chat("ws1/st2", "s-1", "v2.4 release window", "Done", "2 hours ago", done=true)]
+  let wrong : Array[String] = []
+  for w in [1280.0, 860.0, 390.0, 320.0] {
+    for stage in [
+      ("reported", cr_page(main=main, chats=chats)),
+      ("many", cr_page(called=true, main=main, chats=chats, work=cr_work(but=[("reportChannelName", settings::str(long)), ("invitedCount", cr_number(12.0)), ("restrictedChannelCount", cr_number(12.0)), ("signalChannels", cr_channels([("C1", long), ("C2", "product"), ("C3", "eng-release"), ("C4", "support"), ("C5", "design")]))]))),
+      ("waiting", cr_page(work=cr_waits("pending"))),
+      ("untaken", cr_page(main=main, work=cr_waits("retryable"))),
+      ("asked of an admin", cr_page(admin=false, work=cr_waits("retryable"))),
+      ("direct", cr_page(called=true, main=main, work=cr_direct())),
+      ("off", cr_page(called=true, work=cr_work(but=[("proactiveLoop", codec::Json::False), ("invitedCount", cr_number(-1.0))]))),
+    ] {
+      let t = cr_open(signals::signal(stage.1), w=w)
+      for scale in [1.0, 1.3] {
+        t.set_font_scale(scale)
+        for lang in to_languages {
+          sf::set_language(Some(lang))
+          t.run_for(ui::move_most_ms)
+          let at = w.to_int().to_string() + " x" + scale.to_string() + " " + stage.0 + " " + lang + ": "
+          for fault in cr_faults(t) { wrong.push(at + fault) }
+        }
+      }
+      sf::set_language(Option::None)
+    }
+  }
+  if wrong != [] { panic(wrong.length().to_string() + " faults:\n" + wrong.join("\n")) }
+}

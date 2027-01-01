@@ -340,7 +340,7 @@ fn strings_within(v : base_codec::Json, most : Int) -> Bool {
   }
 }
 
-pub let HOT_CHECKED_MAP_FIELDS : Array[String] = ["saveTo", "webPartitions", "qcc", "boardViews", "chatViewOptions", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"]
+pub let HOT_CHECKED_MAP_FIELDS : Array[String] = ["saveTo", "webPartitions", "qcc", "teamOnboarding", "boardViews", "chatViewOptions", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"]
 
 pub fn is_valid_board_views_map(v : base_codec::Json) -> Bool {
   let fs = match v {
@@ -354,8 +354,21 @@ pub fn is_valid_board_views_map(v : base_codec::Json) -> Bool {
 }
 
 fn is_kept_map_field(field : String) -> Bool {
-  field == "saveTo" || field == "webPartitions" || field == "qcc" || field == "boardViews" || field == "chatViewOptions" ||
+  field == "saveTo" || field == "webPartitions" || field == "qcc" || field == "teamOnboarding" || field == "boardViews" || field == "chatViewOptions" ||
   field == "remoteTabs" || field == "previewSizes" || field == "sidebars" || field == "trouble" || field == "jobsSeen" || field == "failsGone"
+}
+
+/// A Hub connector's id is 128 at most, and so is the `state` of an authorization (the Hub's is 43 letters).
+let ONBOARDING_ID_MOST : Int = 128
+
+/// Where a workspace's onboarding stands: `""`, `done`, `asked` or `done` with their connector's id after a colon, or
+/// `asked` with the authorization's `state` after an equals sign while its connector is not there.
+fn is_onboarding_stand(s : String) -> Bool {
+  if s == "" || s == "done" { return true }
+  for stand in ["asked:", "asked=", "done:"] {
+    if s.starts_with(stand) { return s != stand && utf16_len(s) <= stand.length() + ONBOARDING_ID_MOST }
+  }
+  false
 }
 
 fn check_kept_map_entry(field : String, k : String, v : base_codec::Json) -> Bool {
@@ -363,6 +376,7 @@ fn check_kept_map_entry(field : String, k : String, v : base_codec::Json) -> Boo
     "saveTo" => v is base_codec::Json::Str(_)
     "webPartitions" => v is base_codec::Json::Str(_) || v is base_codec::Json::Null
     "qcc" => match v { base_codec::Json::Str(s) => utf16_len(s) <= 512; _ => false }
+    "teamOnboarding" => match v { base_codec::Json::Str(s) => is_onboarding_stand(s); _ => false }
     "remoteTabs" => match v { base_codec::Json::Str(s) => utf16_len(s) <= 16384; _ => false }
     "previewSizes" => match v { base_codec::Json::Str(s) => is_preview_size(s); _ => false }
     "sidebars" => match v { base_codec::Json::Str(s) => is_sidebar_size(s); _ => false }
@@ -379,7 +393,7 @@ fn check_kept_map_entry(field : String, k : String, v : base_codec::Json) -> Boo
 
 pub fn check_kept_map_field(field : String, value : Option[base_codec::Json]) -> Bool {
   match field {
-    "saveTo" | "webPartitions" | "qcc" => match value {
+    "saveTo" | "webPartitions" | "qcc" | "teamOnboarding" => match value {
       Some(base_codec::Json::Obj(fs)) => {
         for f in fs { if !check_kept_map_entry(field, f.0, f.1) { return false } }
         true
@@ -407,7 +421,7 @@ pub fn check_kept_map_field(field : String, value : Option[base_codec::Json]) ->
 }
 
 /// The check `set` makes of a map it keeps whole once changed (`remoteTabs`, `previewSizes`, `sidebars`, `trouble`,
-/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`, `boardViews`, `chatViewOptions`): `Err(field)` for one holding what it may not.
+/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`, `teamOnboarding`, `boardViews`, `chatViewOptions`): `Err(field)` for one holding what it may not.
 pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, String] {
   for field in HOT_CHECKED_MAP_FIELDS {
     if !check_kept_map_field(field, prefs.get(field)) {
@@ -435,7 +449,7 @@ fn prefs_single_map_update(
   // Only handle simple fields and chatTabs here; complex normalizers keep the general path.
   match field {
     "chatTabs" | "sidebars" | "previewSizes" | "remoteTabs" | "filesTabs" | "openChat" | "lastChat" |
-    "jobsSeen" | "saveTo" | "webPartitions" | "qcc" | "trouble" | "moveTo" | "dropFiles" |
+    "jobsSeen" | "saveTo" | "webPartitions" | "qcc" | "teamOnboarding" | "trouble" | "moveTo" | "dropFiles" |
     "driveViews" | "driveFavorites" | "driveFavoritesHidden" | "resume" | "lockNotice" | "rails" |
     "boardDrafts" | "speechConfig" => ()
     _ => return None

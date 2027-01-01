@@ -7,10 +7,12 @@ Subcommands:
   extract-delta <cas_dir> <before_manifest> <delta_dir>
       Hardlink (or copy on cross-device error) newly added non-ephemeral CAS files
       into <delta_dir>, and write matching rows from index.tsv into <delta_dir>/index.tsv.
-  overlay-delta <cas_dir> <delta_dir>
+  overlay-delta <cas_dir> <delta_dir> [--stamp-ts <ms>]
       Hardlink (or copy on cross-device error) files from <delta_dir> missing in
       <cas_dir>, and atomically merge <delta_dir>/index.tsv keeping the max timestamp
-      per key (column 1).
+      per key (column 1). When --stamp-ts is given, newly added index rows are
+      stamped with <ms> and existing rows are left untouched so a subsequent
+      `pack-ci --used-since` drops overlaid entries that the slot never hits.
 """
 from __future__ import annotations
 
@@ -131,6 +133,15 @@ def _ts_rank(ts: Optional[int]) -> Tuple[int, int]:
     return (1, ts) if ts is not None else (0, 0)
 
 
+def _with_timestamp(line: str, ts: int) -> str:
+    parts = line.split("\t")
+    if len(parts) >= 3:
+        parts[2] = str(ts)
+    elif len(parts) == 2:
+        parts.append(str(ts))
+    return "\t".join(parts)
+
+
 def _read_index(index_path: str) -> Dict[str, Tuple[Optional[int], str]]:
     rows: Dict[str, Tuple[Optional[int], str]] = {}
     if not os.path.isfile(index_path):
@@ -216,7 +227,7 @@ def extract_delta(cas_dir: str, before_manifest: str, delta_dir: str) -> int:
     return 0
 
 
-def overlay_delta(cas_dir: str, delta_dir: str) -> int:
+def overlay_delta(cas_dir: str, delta_dir: str, stamp_ts: Optional[int] = None) -> int:
     if not os.path.isdir(delta_dir):
         print(f"cas-merge overlay-delta: skipped (no delta dir: {delta_dir})")
         return 0
@@ -247,18 +258,22 @@ def overlay_delta(cas_dir: str, delta_dir: str) -> int:
                 continue
             prev = merged.get(key)
             if prev is None:
-                merged[key] = (ts, line)
+                if stamp_ts is not None:
+                    merged[key] = (stamp_ts, _with_timestamp(line, stamp_ts))
+                else:
+                    merged[key] = (ts, line)
                 added_rows += 1
-            elif _ts_rank(ts) > _ts_rank(prev[0]):
+            elif stamp_ts is None and _ts_rank(ts) > _ts_rank(prev[0]):
                 merged[key] = (ts, line)
                 updated_rows += 1
         if added_rows > 0 or updated_rows > 0:
             body = "".join(f"{line}\n" for _, line in merged.values())
             _atomic_write_text(cas_index_path, body, mode=existing_mode)
 
+    stamp_note = f" stamp_ts={stamp_ts}" if stamp_ts is not None else ""
     print(
         f"cas-merge overlay-delta: linked={linked} skipped={skipped} "
-        f"index_added={added_rows} index_updated={updated_rows} <- {delta_dir}"
+        f"index_added={added_rows} index_updated={updated_rows}{stamp_note} <- {delta_dir}"
     )
     return 0
 
@@ -266,19 +281,32 @@ def overlay_delta(cas_dir: str, delta_dir: str) -> int:
 def main(argv: List[str]) -> int:
     if len(argv) == 5 and argv[1] == "extract-delta":
         return extract_delta(argv[2], argv[3], argv[4])
+    if len(argv) >= 4 and argv[1] == "overlay-delta":
+        stamp_ts: Optional[int] = None
+        if len(argv) == 6 and argv[4] == "--stamp-ts":
+            try:
+                stamp_ts = int(argv[5])
+            except ValueError:
+                print(f"invalid --stamp-ts value: {argv[5]!r}", file=sys.stderr)
+                return 2
+            if stamp_ts < 0:
+                print(f"invalid negative --stamp-ts value: {stamp_ts}", file=sys.stderr)
+                return 2
+        elif len(argv) != 4:
+            print(f"invalid overlay-delta arguments: {argv[2:]}", file=sys.stderr)
+            return 2
+        return overlay_delta(argv[2], argv[3], stamp_ts=stamp_ts)
     if len(argv) == 4:
         cmd, arg1, arg2 = argv[1], argv[2], argv[3]
         if cmd == "snapshot-manifest":
             return snapshot_manifest(arg1, arg2)
-        if cmd == "overlay-delta":
-            return overlay_delta(arg1, arg2)
         print(f"unknown command: {cmd}", file=sys.stderr)
         return 2
     print(
         "usage:\n"
         "  macos-pion-cache-cas-merge.py snapshot-manifest <cas_dir> <out_manifest>\n"
         "  macos-pion-cache-cas-merge.py extract-delta <cas_dir> <before_manifest> <delta_dir>\n"
-        "  macos-pion-cache-cas-merge.py overlay-delta <cas_dir> <delta_dir>",
+        "  macos-pion-cache-cas-merge.py overlay-delta <cas_dir> <delta_dir> [--stamp-ts <ms>]",
         file=sys.stderr,
     )
     return 2

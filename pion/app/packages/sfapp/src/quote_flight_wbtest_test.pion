@@ -173,7 +173,7 @@ test "a long quoted picture's words do not rewrap as the card sets out" {
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_flight_wbtest.mbt:167:13-167:102@stillfail")
     let passage = quote_passage + "，然后把表格中的每一项逐一检查，确保发送前后文字不会在这里突然换行"
     let file : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("long-quote.png")), ("path", codec::Json::String("/w/uploads/long-quote.png")), ("size", codec::Json::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))]))
@@ -335,7 +335,7 @@ test "a draft's quote with no id of its own takes no cursor on a phone, on the o
   new_run()
   sf::presenters_reset()
   let src = sffixture::fixture("chat-quote")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_flight_wbtest.mbt:334:11-334:100@stillfail")
   t.run_for(ui::move_most_ms)
   if !(focused_field(t) == "") { panic("assert_eq failed at quote_flight_wbtest.mbt:336: opened") }

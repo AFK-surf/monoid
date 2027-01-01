@@ -552,16 +552,23 @@ fn PaceCursor::number(self : PaceCursor) -> Double {
   }
   // (a fraction, then an exponent: `base_codec` writes a small double, `pace_round6`'s `5e-6`, with one)
   let len = s.length()
+  let int_digits = i - first
   let mut p = i
+  let mut frac_n = n
+  let mut frac_digits = 0
+  let mut has_exp = false
   if p < len && s.code_unit_at(p) == 46 {
     p += 1
     let begin = p
     while p < len && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 {
+      if int_digits + (p - begin) < 15 { frac_n = frac_n * 10L + (s.code_unit_at(p) - 48).to_int64() }
       p += 1
     }
-    if p == begin { self.ok = false; return 0.0 }
+    frac_digits = p - begin
+    if frac_digits == 0 { self.ok = false; return 0.0 }
   }
   if p < len && (s.code_unit_at(p) == 101 || s.code_unit_at(p) == 69) {
+    has_exp = true
     p += 1
     if p < len && (s.code_unit_at(p) == 43 || s.code_unit_at(p) == 45) { p += 1 }
     let begin = p
@@ -571,8 +578,17 @@ fn PaceCursor::number(self : PaceCursor) -> Double {
     if p == begin { self.ok = false; return 0.0 }
   }
   self.pos = p
-  if self.pos == i && i - first <= 15 && !(neg && n == 0L) {
-    return if neg { (-n).to_double() } else { n.to_double() }
+  // Clinger fast path: significand (<=10^15-1) and 10^frac_digits (<=10^10) are exact in IEEE-754 double.
+  if !has_exp && int_digits + frac_digits <= 15 && frac_digits <= 10 && !(neg && frac_n == 0L) {
+    if frac_digits == 0 {
+      return if neg { (-frac_n).to_double() } else { frac_n.to_double() }
+    }
+    let scale = match frac_digits {
+      1 => 10.0; 2 => 100.0; 3 => 1000.0; 4 => 10000.0; 5 => 100000.0
+      6 => 1000000.0; 7 => 10000000.0; 8 => 100000000.0; 9 => 1000000000.0; _ => 10000000000.0
+    }
+    let v = frac_n.to_double() / scale
+    return if neg { -v } else { v }
   }
   match s.slice(start, self.pos).to_double() {
     Some(v) if v.is_finite() => v

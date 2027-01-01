@@ -323,7 +323,7 @@ fn chats_with_session(rooms : ImmArray[core_bus::TypedLinkRoom]) -> ImmArray[Str
 fn open_ai_session(rooms : ImmArray[core_bus::TypedLinkRoom], channel : String) -> Unit {
   for r in rooms {
     if r.channel == channel && r.session != "" {
-      sfbase::open_chat(sfbase::ChatRef::{ station: r.station, session: r.session, title: "", station_name: "" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: r.station, session: r.session, title: "", station_name: "", chat_id: "" })
       return
     }
   }

@@ -18,11 +18,12 @@ pub struct FocusWindow {
   /// It said outright it is out of view (`visible: false`), as against never saying (`attend.ts` `Focus.hid`).
   mut hid : Bool
   mut focused : Bool
-  mut thread : Option[Int]
+  mut thread : Option[Int64]
   mut chat : Option[present::AttendChat]
+  mut chat_id : Option[String]
   mut chat_end : Bool
-  mut chat_end_seq : Option[Int]
-  mut chat_seen : Option[Int]
+  mut chat_end_seq : Option[Int64]
+  mut chat_seen : Option[Int64]
   /// The workspace of its chat's station (`attend.ts` `workspaceOf`'s `ofAddress`).
   mut chat_ws : Option[String]
   /// The workspace it says it shows; none where it said none or `""`.
@@ -39,6 +40,7 @@ fn FocusWindow::new() -> FocusWindow {
     focused: false,
     thread: None,
     chat: None,
+    chat_id: None,
     chat_end: false,
     chat_end_seq: None,
     chat_seen: None,
@@ -82,6 +84,7 @@ pub fn focus_params_check(lang : String, params : base_codec::Json) -> Result[Un
         param("station", ParamKind::Str, ParamMode::Req),
         param("thread", ParamKind::U64, ParamMode::Opt),
         param("session", ParamKind::Str, ParamMode::Opt),
+        param("id", ParamKind::Str, ParamMode::Opt),
         param("end", ParamKind::Bool, ParamMode::Default),
         param("endSeq", ParamKind::U64, ParamMode::Opt),
         param("seen", ParamKind::U64, ParamMode::Opt),
@@ -270,7 +273,7 @@ pub fn ClientCore::reuse_focus_view(
   }
   if !slot.visit_started {
     if slot.focus_unread.is_some() { return false }
-    if shown_unread.is_some() || (slot.view_thread_read <= 0 && tail > 0) { return false }
+    if shown_unread.is_some() || (slot.view_thread_read <= 0 && tail > 0L) { return false }
   } else if shown_unread != slot.view_unread_line || slot.visit_read != slot.view_read_cursor {
     return false
   }
@@ -359,6 +362,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
         match f.chat {
           Some(c) => if present::attend_is(c, left.station, left.thread, left.session) {
             f.chat = None
+            f.chat_id = None
             f.chat_end = false
             f.chat_end_seq = None
             f.chat_seen = None
@@ -380,6 +384,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   match base_codec::json_get(params, "chat") {
     Some(base_codec::Json::Null) => {
       f.chat = None
+      f.chat_id = None
       f.chat_end = false
       f.chat_end_seq = None
       f.chat_seen = None
@@ -389,16 +394,22 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     Some(c) => {
       f.thread = None
       f.chat = nc_chat_of(c)
+      f.chat_id = match base_codec::json_get(c, "id") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+        _ => None
+      }
       f.chat_end = match base_codec::json_get(c, "end") {
         Some(base_codec::Json::Bool(b)) => b
         _ => false
       }
       f.chat_end_seq = match base_codec::json_get(c, "endSeq") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        Some(base_codec::Json::Num(n, repr)) => if repr.length() > 0 && !repr.contains(".") { base_codec::parse_int64_str(repr) } else { Some(n.to_int64()) }
+        Some(base_codec::Json::Str(s)) => base_codec::parse_int64_str(s)
         _ => None
       }
       f.chat_seen = match base_codec::json_get(c, "seen") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        Some(base_codec::Json::Num(n, repr)) => if repr.length() > 0 && !repr.contains(".") { base_codec::parse_int64_str(repr) } else { Some(n.to_int64()) }
+        Some(base_codec::Json::Str(s)) => base_codec::parse_int64_str(s)
         _ => None
       }
       f.chat_ws = match f.chat {
@@ -421,7 +432,14 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   // (a chat raised by the call's own `thread`, as before windows: kept with its window, after the chat it names, which
   // lets an older one go)
   match base_codec::json_get(params, "thread") {
-    Some(base_codec::Json::Num(n, _)) => f.thread = Some(n.to_int())
+    Some(base_codec::Json::Num(n, repr)) =>
+    f.thread = if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
+      core_bus::parse_exact_json_i64(repr)
+    } else if n == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n {
+      Some(n.to_int64())
+    } else {
+      None
+    }
     Some(base_codec::Json::Null) => f.thread = None
     _ => ()
   }
@@ -486,8 +504,8 @@ pub fn ClientCore::focus_sync_thread(self : ClientCore) -> Option[Int] {
         continue
       }
       match f.thread {
-        Some(t) => return Some(t)
-        None => ()
+        Some(t) if t >= -2147483648L && t <= 2147483647L => return Some(t.to_int())
+        _ => ()
       }
       match f.chat {
         Some(c) => if c.station == self.station {
@@ -599,7 +617,10 @@ pub fn ClientCore::focus_window_chat(self : ClientCore, window : Int64) -> Optio
         Some(c) if c.station.length() > 0 && (c.thread.is_some() || match c.session { Some(s) => s.length() > 0; None => false }) => Some(c)
         _ => None
       }
-      if chat.is_some() || f.thread.is_some() { Some((chat, f.thread)) } else { None }
+      if chat.is_some() || f.thread.is_some() {
+        let th32 = match f.thread { Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int()); _ => None }
+        Some((chat, th32))
+      } else { None }
     }
     _ => None
   }

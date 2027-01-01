@@ -83,7 +83,7 @@ test "an answered secret request can be read again from its outcome without answ
       let vc : VaultChat = VaultChat::{ status: status, version: signals::signal(1), vaults_asked: false, use_secret: use_secret }
       let calls : Array[String] = []
       let src = vault_chat_src(vc, calls)
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow", chat_id: "" })
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=height, platform=platform, loc="src/sfapp/vault_turn_wbtest.mbt:136:15-136:104@stillfail")
       t.run_for(ui::move_most_ms)
       if !(t.find(outcome) is Some(_)) { panic("assertion failed at vault_turn_wbtest.mbt:138: expected true") }
@@ -134,7 +134,7 @@ test "a pointer pressing an answered request's outcome shows its details once, n
   let vc : VaultChat = VaultChat::{ status: "denied", version: signals::signal(1), vaults_asked: false, use_secret: false }
   let calls : Array[String] = []
   let src = vault_chat_src(vc, calls)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/vault_turn_wbtest.mbt:187:11-187:101@stillfail")
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("未存入 测试服务登录"))
@@ -158,7 +158,7 @@ test "the disclosure mark is centred on the result's first line" {
     let vc : VaultChat = VaultChat::{ status: "denied", version: signals::signal(1), vaults_asked: false, use_secret: false }
     let calls : Array[String] = []
     let src = vault_chat_src(vc, calls)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=height, platform=platform, loc="src/sfapp/vault_turn_wbtest.mbt:211:13-211:102@stillfail")
     t.set_font_scale(font_scale)
     t.run_for(ui::move_most_ms)
@@ -196,7 +196,7 @@ test "an answered secret request's history is reachable and dismissible with the
   let vc : VaultChat = VaultChat::{ status: "denied", version: signals::signal(1), vaults_asked: false, use_secret: false }
   let calls : Array[String] = []
   let src = vault_chat_src(vc, calls)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=0, loc="src/sfapp/vault_turn_wbtest.mbt:241:11-241:100@stillfail")
   t.run_for(ui::move_most_ms)
   let label = "未存入 测试服务登录 · 详情"
@@ -222,7 +222,7 @@ test "a request decided in its chat: its card closes on screen to how it went, n
   let vc : VaultChat = VaultChat::{ status: "", version: signals::signal(1), vaults_asked: false, use_secret: false }
   let calls : Array[String] = []
   let src = vault_chat_src(vc, calls)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-v1", title: "存密码", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_turn_wbtest.mbt:268:11-268:100@stillfail")
   t.run_for(ui::move_most_ms)

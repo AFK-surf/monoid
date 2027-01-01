@@ -139,6 +139,8 @@ fn search_files_group_with(
   auto_spotlight~ : Bool = false,
   spot_deps~ : Option[SpotProbeDeps] = None,
   probe_clock~ : Option[FileSearchClock] = None,
+  file_sidecar_db~ : Option[String] = None,
+  file_sidecar_live_ready~ : Option[Bool] = None,
 ) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
@@ -182,6 +184,14 @@ fn search_files_group_with(
       None
     }
   }
+  let eff_sidecar_db = match file_sidecar_db {
+    Some(p) => p
+    None => if station_sys::os_name() == "linux" {
+      builders_search::file_sidecar_active_path(data).unwrap_or("")
+    } else {
+      ""
+    }
+  }
   Ok(file_search_query(
     state,
     home,
@@ -202,6 +212,8 @@ fn search_files_group_with(
     auto_spotlight~,
     spot_deps=eff_spot_deps,
     probe_clock~,
+    file_sidecar_db=eff_sidecar_db,
+    file_sidecar_live_ready~,
   ))
 }
 
@@ -221,6 +233,8 @@ fn search_files_group_stats(
   file_helper : Option[FileSearchHelper] = None,
   spot_runner_override : Option[SpotRunner] = None,
   spot_deps~ : Option[SpotProbeDeps] = None,
+  file_sidecar_db~ : Option[String] = None,
+  file_sidecar_live_ready~ : Option[Bool] = None,
 ) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
   let home_env = match home_override {
@@ -252,6 +266,8 @@ fn search_files_group_stats(
     auto_spotlight=spot_runner_override.is_none(),
     spot_deps~,
     probe_clock=clock,
+    file_sidecar_db~,
+    file_sidecar_live_ready~,
   )
 }
 

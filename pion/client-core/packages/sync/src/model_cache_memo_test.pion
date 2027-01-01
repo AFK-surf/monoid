@@ -781,7 +781,10 @@ fn mcm_station_silent_after_version(initial : String) -> Unit {
     mcm_must(store::upsert_workspace(c.db, OPS_WS, base_codec::json_stringify(ws.raw), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "save ws")
     let host = TopicHost::{ ..c.choose_host(), now_ms: now }
     match c.answer_stations_topic(73L, topic, host) {
-      Some(protocol::CoreEvent::Value(_, reply, _)) => present::cj_arr_of(reply)[0]
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Stations(rows))) => {
+        let arr = present::cj_arr_of(protocol::view_as_json(core_bus::TypedView::Stations(rows)))
+        if arr.is_empty() { base_codec::Json::Null } else { arr[0] }
+      }
       _ => panic("modelCache memo: stations missing")
     }
   }
@@ -1042,7 +1045,7 @@ fn mcm_has_overview_or_host_sql(
 fn mcm_first_station_problems(c : ClientCore) -> Array[base_codec::Json] {
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(OPS_WS))] }
   let first_station = match c.answer_stations_topic(74L, topic, c.choose_host()) {
-    Some(protocol::CoreEvent::Value(_, reply, _)) => present::cj_arr_of(reply)[0]
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Stations(rows))) => present::cj_arr_of(protocol::view_as_json(core_bus::TypedView::Stations(rows)))[0]
     _ => panic("modelCache memo: stations missing")
   }
   present::cj_arr(first_station, "problems")

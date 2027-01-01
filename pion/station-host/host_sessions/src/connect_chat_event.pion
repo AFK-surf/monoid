@@ -110,6 +110,11 @@ fn chat_event_of(
     if quoted_text != "" { msg_fields.push(("quotedText", base_codec::json_str(quoted_text))) }
     // (said only of one a bot sent, as Node's surfaces say it)
     if ev.from_bot { msg_fields.push(("fromBot", base_codec::json_bool(true))) }
+    if ev.ext_shared || (ev.kind == "slack" && host_connects::slack_is_ext_shared(ev.connect_id, ev.channel, message_ts=ev.message_ts)) {
+      msg_fields.push(("extShared", base_codec::json_bool(true)))
+    } else if ev.kind == "slack" && host_connects::slack_channel_ext_shared_state(ev.connect_id, ev.channel) == Some(false) {
+      msg_fields.push(("extShared", base_codec::json_bool(false)))
+    }
     if ev.open_thread_id != "" { msg_fields.push(("openThreadId", base_codec::json_str(ev.open_thread_id))) }
     if ev.message_position != "" { msg_fields.push(("messagePosition", base_codec::json_str(ev.message_position))) }
     if ev.kind == "plugin" {
@@ -162,6 +167,7 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
     bind_runtime: c.bind_runtime, bind_profile: c.bind_profile, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -175,12 +181,15 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
       let ext_mid = field(m, "externalMessageId")
       if ext_mid != "" && ext_mid != ts { plugin_note_ext_msg_id(c.plugin_id, channel, ts, ext_mid) }
     }
+    let ext_shared = json_has_ext_shared_flag(m) || json_has_ext_shared_flag(event) ||
+    (kind == "slack" && host_connects::slack_is_ext_shared(c.id, channel, message_ts=ts))
     return Ok(host_connects::ConnectInboundEvent::{
       ..base,
       kind: if typ == "ownNotice" { "slack-own-notice" } else { kind },
       author: field(m, "user"), text: field(m, "text"), is_mention: prop(m, "addressed") is Bool(true),
       explicit_runtime: field(prop(m, "model"), "runtime"), explicit_model: field(prop(m, "model"), "model"),
       files_json, quoted: field(m, "quoted"), from_bot: prop(m, "fromBot") is Bool(true),
+      ext_shared,
       open_thread_id: field(m, "openThreadId").trim(),
       message_position: station_connects::feishu_position_value(prop(m, "messagePosition")),
       card_choices: [],

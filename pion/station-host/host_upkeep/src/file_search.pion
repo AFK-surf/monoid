@@ -2,6 +2,7 @@
 // lossless `enough_named` early stop, personal/noise/protected filtering, ranking, and typist debounce/cache.
 
 import "base_codec"
+import "builders_search"
 import "host_runtime"
 import "host_shim"
 import "station_common"
@@ -92,6 +93,19 @@ fn spotlight_query(words : Array[String], content : Bool = true) -> Option[Strin
     }
   }
   Some(parts.join(" && "))
+}
+
+fn spotlight_writer_said_query(words : Array[String], said_q : Option[String]) -> Option[String] {
+  match said_q {
+    None => None
+    Some(_) =>
+    if words.length() == 1 && words[0].length() >= FILE_SEARCH_SHORT {
+      let q = file_search_quote_spotlight(words[0])
+      Some("kMDItemTextContent == \"" + q + "*\"cdw")
+    } else {
+      said_q
+    }
+  }
 }
 
 fn file_search_is_noisy(path : String, home : String) -> Bool {
@@ -701,6 +715,8 @@ pub struct FileSearchStats {
   pub spot_deadline_hit : Bool
   pub hit_visit_cap : Bool
   pub cut : Bool
+  pub sidecar_used : Bool
+  pub sidecar_fallback : String
 }
 
 pub fn FileSearchStats::empty() -> FileSearchStats {
@@ -715,6 +731,8 @@ pub fn FileSearchStats::empty() -> FileSearchStats {
     spot_deadline_hit: false,
     hit_visit_cap: false,
     cut: false,
+    sidecar_used: false,
+    sidecar_fallback: "",
   }
 }
 
@@ -1069,6 +1087,10 @@ fn FileSearchState::end_typing(self : FileSearchState, id : Int) -> Unit {
     g.clear()
     for k in kept { g.push(k) }
   })
+}
+
+pub fn FileSearchState::has_active_search(self : FileSearchState) -> Bool {
+  self.slots.with_lock(fn(s) { s.running > 0 })
 }
 
 struct FileRanked {
@@ -1533,6 +1555,9 @@ fn file_search_query(
   auto_spotlight~ : Bool = false,
   spot_deps~ : Option[SpotProbeDeps] = None,
   probe_clock~ : Option[FileSearchClock] = None,
+  file_sidecar_db~ : String = "",
+  file_sidecar_enabled~ : Bool = true,
+  file_sidecar_live_ready~ : Option[Bool] = None,
 ) -> (Option[base_codec::Json], FileSearchStats) {
   if words.length() == 0 { return (None, FileSearchStats::empty()) }
   let writer = asker.scopes.contains("write")
@@ -1559,6 +1584,8 @@ fn file_search_query(
         spot_deadline_hit: false,
         hit_visit_cap: false,
         cut: false,
+        sidecar_used: false,
+        sidecar_fallback: "",
       },
     )
   }
@@ -1582,10 +1609,10 @@ fn file_search_query(
   let (res, should_cache, incomplete, stats, verified_canons) = if (!writer && pinned.length() == 0) || (writer && home == "") {
     (None, false, false, FileSearchStats::empty(), None)
   } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true }, None)
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "" }, None)
   } else if until_ms.is_some() && walk_left() <= 0L {
     state.release_slot()
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true }, None)
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true, sidecar_used: false, sidecar_fallback: "" }, None)
   } else {
     let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats, Option[ImmArray[String]]) {
       let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
@@ -1605,6 +1632,8 @@ fn file_search_query(
       let mut spot_end_timed_out = false
       let mut content_skipped = false
       let mut walk_read_err = false
+      let mut sidecar_used = false
+      let mut sidecar_fallback = ""
       let eff_tok = host_runtime::CancelToken::any(stop, turn_tok)
       let time_ok = fn() -> Bool { until_ms.is_none() || walk_left() > 0L }
       let in_time = fn() -> Bool {
@@ -1643,6 +1672,8 @@ fn file_search_query(
             spot_deadline_hit: false,
             hit_visit_cap: false,
             cut: true,
+            sidecar_used: false,
+            sidecar_fallback: "",
           },
           None,
         )
@@ -1696,9 +1727,10 @@ fn file_search_query(
             let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
             let name_q = spotlight_query(words, content=false).unwrap_or("")
             let said_q = spotlight_query(words, content=true)
+            let writer_said_q = spotlight_writer_said_query(words, said_q)
             if writer {
               if in_time() { for p in run_spot(name_q, [home], 1000, eff_tok) { raw_paths.push(p) } }
-              match said_q {
+              match writer_said_q {
                 Some(sq) => if in_time() { for p in run_spot(sq, [home], 100, eff_tok) { raw_paths.push(p) } }
                 None => ()
               }
@@ -1722,35 +1754,65 @@ fn file_search_query(
             spot_end_timed_out = until_ms.is_some() && walk_left() <= 0L
           }
           None => {
-            let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
-            used_verified_hits = mode.darwin_spot_fallback
-            let walked = file_search_walk_fallback(
-              home,
-              protect,
-              pinned,
-              words,
-              limit,
-              writer,
-              listable,
-              walk_left,
-              now,
-              eff_tok,
-              mode,
-              spot_deps,
-              world=world,
-              listable_verified=Some(listable_verified),
-            )
-            left = walked.left
-            cut = walked.cut
-            walk_read_err = walked.read_err
-            visited = walked.visited
-            max_depth = walked.max_depth
-            read_bytes = walked.read_bytes
-            searched = walked.searched
-            hit_visit_cap = walked.hit_visit_cap
-            content_skipped = walked.content_skipped
-            for p in walked.paths { raw_paths.push(p) }
-            for h in walked.hits { raw_hits.push(h) }
+            let sidecar_try : FileSidecarTry = if !mode.darwin_spot_fallback && (file_sidecar_db != "" || station_sys::os_name() == "linux") {
+              file_search_try_sidecar(
+                file_sidecar_db,
+                home,
+                pinned,
+                words,
+                limit,
+                writer,
+                listable,
+                walk_left,
+                now,
+                eff_tok,
+                enabled_override=file_sidecar_enabled,
+                live_ready_override=file_sidecar_live_ready,
+              )
+            } else {
+              FileSidecarTry::FellBack("")
+            }
+            match sidecar_try {
+              FileSidecarTry::Used(sp, sl, sc) => {
+                sidecar_used = true
+                searched = true
+                left = sl
+                if sc { cut = true }
+                for p in sp { raw_paths.push(p) }
+              }
+              FileSidecarTry::FellBack(reason) => {
+                sidecar_fallback = reason
+                let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
+                used_verified_hits = mode.darwin_spot_fallback
+                let walked = file_search_walk_fallback(
+                  home,
+                  protect,
+                  pinned,
+                  words,
+                  limit,
+                  writer,
+                  listable,
+                  walk_left,
+                  now,
+                  eff_tok,
+                  mode,
+                  spot_deps,
+                  world=world,
+                  listable_verified=Some(listable_verified),
+                )
+                left = walked.left
+                cut = walked.cut
+                walk_read_err = walked.read_err
+                visited = walked.visited
+                max_depth = walked.max_depth
+                read_bytes = walked.read_bytes
+                searched = walked.searched
+                hit_visit_cap = walked.hit_visit_cap
+                content_skipped = walked.content_skipped
+                for p in walked.paths { raw_paths.push(p) }
+                for h in walked.hits { raw_hits.push(h) }
+              }
+            }
           }
         }
       }
@@ -1771,6 +1833,8 @@ fn file_search_query(
             spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
             hit_visit_cap,
             cut,
+            sidecar_used,
+            sidecar_fallback,
           },
           None,
         )
@@ -1801,6 +1865,8 @@ fn file_search_query(
             spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
             hit_visit_cap,
             cut,
+            sidecar_used,
+            sidecar_fallback,
           },
           if rank_cancelled { None } else { saved_canons },
         )
@@ -1825,6 +1891,8 @@ fn file_search_query(
       spot_deadline_hit: stats.spot_deadline_hit,
       hit_visit_cap: stats.hit_visit_cap,
       cut: stats.cut,
+      sidecar_used: stats.sidecar_used,
+      sidecar_fallback: stats.sidecar_fallback,
     }
   } else {
     stats

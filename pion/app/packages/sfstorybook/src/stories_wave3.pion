@@ -408,26 +408,27 @@ fn stories_wave3(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Arra
           h.col(fn() { "账号" }, sort_key="name", sort=fn() { sort.get() }, on_sort=on_sort, loc="src/sfstorybook/stories_wave3.mbt:705:17-705:90@stillfail")
           h.col(fn() { "剩余额度" }, width=fn() { Some(88.0) }, align=.End, sort_key="quota", sort=fn() { sort.get() }, on_sort=on_sort, loc="src/sfstorybook/stories_wave3.mbt:706:17-713:18@stillfail")
         })
-        dt.virtual_rows(ordered_keys, fn(tr, k) {
-          let entry = by_key(k)
+        dt.virtual_rows(ordered_keys, fn(tr, k_fn) {
+          let entry = fn() { by_key(k_fn()) }
           tr.lead(fn(l) {
-            let is_on = fn() { picked.get().contains(k) }
+            let is_on = fn() { picked.get().contains(k_fn()) }
             sf::check_node_of(l, is_on, fn(on) {
+              let k = signals::untracked(k_fn)
               let cur = collections::arr_filter(picked.untracked(), fn(x) { x != k })
               if on {
                 cur.push(k)
               }
               picked.set(cur)
-            }, fn() { entry.1 }, loc="src/sfstorybook/stories_wave3.mbt:721:21-732:22@stillfail")
+            }, fn() { entry().1 }, loc="src/sfstorybook/stories_wave3.mbt:721:21-732:22@stillfail")
             |> ignore
           })
           tr.cell(fn(c) {
-            sf::words_node(c, fn() { entry.1 }, fn() { sf::theme().rows.title }, loc="src/sfstorybook/stories_wave3.mbt:736:21-736:89@stillfail")
+            sf::words_node(c, fn() { entry().1 }, fn() { sf::theme().rows.title }, loc="src/sfstorybook/stories_wave3.mbt:736:21-736:89@stillfail")
             .shrink(.Is(1.0), loc="src/sfstorybook/stories_wave3.mbt:736:21-737:37@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfstorybook/stories_wave3.mbt:736:21-738:46@stillfail")
             |> ignore
           }, loc="src/sfstorybook/stories_wave3.mbt:735:19-740:21@stillfail")
-          tr.cell(width=fn() { Some(88.0) }, align=.End, fn(c) { sf::words_node(c, fn() { entry.2 }, fn() { story_dt_num_words }, loc="src/sfstorybook/stories_wave3.mbt:744:29-744:93@stillfail") |> ignore }, loc="src/sfstorybook/stories_wave3.mbt:741:19-745:20@stillfail")
+          tr.cell(width=fn() { Some(88.0) }, align=.End, fn(c) { sf::words_node(c, fn() { entry().2 }, fn() { story_dt_num_words }, loc="src/sfstorybook/stories_wave3.mbt:744:29-744:93@stillfail") |> ignore }, loc="src/sfstorybook/stories_wave3.mbt:741:19-745:20@stillfail")
         }, est=44.0, loc="src/sfstorybook/stories_wave3.mbt:715:15-748:16@stillfail")
       }, loc="src/sfstorybook/stories_wave3.mbt:693:13-749:15@stillfail")
       |> ignore

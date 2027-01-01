@@ -29,15 +29,15 @@ import "view"
 /// in their bones; none online to add it on, back to where it was opened from, at the moment it is made. `src`: what
 /// its core is of (settings_core's), what another station's choice asks that station's flow of before it opens.
 pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let all_online = fn() -> Option[Array[codec::Json]] {
-    match settings::stations_of(core, here()).value {
-      Some(codec::Json::Array(list)) => Some(collections::arr_filter(list, fn(s) { settings::flag(Some(s), "online") }))
-      _ => Option::None
+  let all_online = fn() -> Option[Array[core_bus::TypedStationRow]] {
+    match settings::stations_rows_of(core, here()) {
+      Some(list) => Some(collections::arr_filter(list.to_array(), fn(s) { s.online }))
+      None => Option::None
     }
   }
-  let online = fn() -> Option[Array[codec::Json]] {
+  let online = fn() -> Option[Array[core_bus::TypedStationRow]] {
     match all_online() {
-      Some(list) => Some(collections::arr_filter(list, fn(s) { !settings::station_console_only(Some(s)) }))
+      Some(list) => Some(collections::arr_filter(list, fn(s) { !settings::station_row_console_only(s) }))
       Option::None => Option::None
     }
   }
@@ -55,15 +55,15 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
       Some(all) => {
         if address != "" {
           for let mut i = 0; i < all.length(); i = i + 1 {
-            if settings::text(Some(all[i]), "station") == address {
-              return if settings::station_console_only(Some(all[i])) { "~console" } else { address }
+            if all[i].station == address {
+              return if settings::station_row_console_only(all[i]) { "~console" } else { address }
             }
           }
         }
         match online() {
           Some(list) =>
           match collections::arr_get(list, 0) {
-            Some(s) => settings::text(Some(s), "station")
+            Some(s) => s.station
             Option::None => if all.length() > 0 { "~console" } else { "~" }
           }
           Option::None => ""
@@ -110,7 +110,7 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
 /// another draft), the step the core is at; a plan's sign-in started as its step comes (let go as it goes, unless it
 /// made its profile), its profile come: on to its page, in this page's place. Back goes to the step before (the
 /// providers), the system's back too; from the providers, to where it was opened from.
-fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[codec::Json]], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : Option[sf::TipLayer]) -> Unit {
+fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[core_bus::TypedStationRow]], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : Option[sf::TipLayer]) -> Unit {
   let start = collections::ordered_map_get_mapkey(add_profile_start, station)
   // (opened on Google's tools of its Google AI Ultra alone (`ultra`, an account's menu): those alone, back out from them)
   let mut ultra_alone = false
@@ -286,7 +286,7 @@ pub fn open_new_profile(src : sfbase::Source, core : settings::Core, here : sett
 /// it (sfbase's open_answered, press_wait: no page on its bones, no title, hint or providers coming in after it). The
 /// choice shows the station pressed from the press's frame; back to this one where the wait is given up (this page
 /// left, another pressed), that draft let go with it.
-fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[codec::Json]]) -> Unit {
+fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[core_bus::TypedStationRow]]) -> Unit {
   let list = fn() { online().unwrap_or([]) }
   // (the station pressed whose page is waited for, "" none; and what waits for it)
   let pressed : signals::Signal[String] = signals::signal("")
@@ -294,15 +294,15 @@ fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase
   b.box(fn(r) {
     sf::style_node(r, fn() { ap_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
     sf::field_node(r, fn() { sf::t("web-pages.addProfile.station") }, fn(f) {
-      sf::page_choice_node(f, fn() { collections::arr_map(list(), fn(s) { settings::text(Some(s), "name") }) }, fn() {
+      sf::page_choice_node(f, fn() { collections::arr_map(list(), fn(s) { s.name }) }, fn() {
         let at = match pressed.get() {
           "" => station
           p => p
         }
-        collections::arr_search_by(list(), fn(s) { settings::text(Some(s), "station") == at }).unwrap_or(0)
+        collections::arr_search_by(list(), fn(s) { s.station == at }).unwrap_or(0)
       }, fn(i) {
         guard collections::arr_get(signals::untracked(list), i) is Some(s) else { return }
-        let other = settings::text(Some(s), "station")
+        let other = s.station
         guard other != pressed.untracked() else { return }
         // (the one pressed before: waited for no more)
         match waiting.v {
@@ -753,10 +753,10 @@ fn machine_offers_node(b : view::View, core : settings::Core, station : String, 
 /// the only one; else that it is offline), an online one's own logins not used yet under it (machine_offers_node: one
 /// signed in again as its vendor's plan on the add page).
 pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  let stations = fn() {
-    match settings::stations_of(core, here()).value {
-      Some(codec::Json::Array(list)) => list
-      _ => []
+  let stations = fn() -> Array[core_bus::TypedStationRow] {
+    match settings::stations_rows_of(core, here()) {
+      Some(list) => list.to_array()
+      None => []
     }
   }
   let profiles = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
@@ -764,19 +764,19 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
     profile_first_scene_node(b, fn(a) {
       a.box(fn(l) {
         sf::style_node(l, fn() { pf_first_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
-        l.show(fn() { settings::stations_of(core, here()).value is Some(codec::Json::Array(xs)) && xs.is_empty() }, fn(p) {
+        l.show(fn() { match settings::stations_rows_of(core, here()) { Some(xs) => xs.length() == 0; None => false } }, fn(p) {
           station_needed_node(p, core, here)
         }, loc="src/sfpages/new_profile.pion@stillfail")
-        l.each(stations, fn(st) { settings::text(Some(st), "station") }, fn(row, st) {
-          let address = signals::untracked(fn() { settings::text(Some(st.get()), "station") })
-          let sv = fn() { Some(st.get()) }
-          let online = fn() { settings::flag(sv(), "online") }
-          let console_only = fn() { settings::station_console_only(sv()) }
+        l.each(stations, fn(st) { st.station }, fn(row, st) {
+          let address = signals::untracked(fn() { st.get().station })
+          let online = fn() { st.get().online }
+          let console_only = fn() { settings::station_row_console_only(st.get()) }
           sf::style_node(row, fn() { pf_first_station() }, loc="src/sfpages/new_profile.pion@stillfail")
           row.box(fn(line) {
             sf::style_node(line, fn() { pf_first_row() }, loc="src/sfpages/new_profile.pion@stillfail")
             sf::state_dot_node(line, fn() { if online() { "online" } else { "offline" } }, loc="src/sfpages/new_profile.pion@stillfail")
-            sf::words_node(line, fn() { settings::text(sv(), "name") }, fn() { pf_first_name }, loc="src/sfpages/new_profile.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/new_profile.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+            let w = sf::words_node(line, fn() { st.get().name }, fn() { pf_first_name }, loc="src/sfpages/new_profile.pion@stillfail")
+            w.grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
             line.pick(fn() { if !online() { 0 } else if console_only() { 1 } else if stations().length() == 1 { 2 } else { 3 } }, fn(e, at) {
               match at {
                 0 => sf::words_node(e, fn() { sf::t("web-pages.settings.profiles.offlineAdd") }, fn() { pf_first_offline }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
@@ -792,7 +792,7 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
           row.show(fn() { online() && !console_only() }, fn(m) {
             // (its logins offered, as the profiles' list the place holds says them)
             let logins = signals::computed(fn(_) { collections::opt_map(collections::arr_iter(profile_offers(settings::items(profiles(), "machineLogins"))).find_first(fn(o) { o.0 == address }), fn(o) { o.2.take_imm() }) }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_profile.pion@stillfail")
-            machine_offers_node(m, core, address, fn() { settings::text(sv(), "name") }, fn() { logins.get() }, fn(rt) {
+            machine_offers_node(m, core, address, fn() { st.get().name }, fn() { logins.get() }, fn(rt) {
               // the machine's login signed in again as its vendor's plan, on the add page
               add_profile_start.set(address, [("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))])
               (core.push)(.NewProfile(address))

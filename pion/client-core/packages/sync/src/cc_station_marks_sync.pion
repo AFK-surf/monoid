@@ -20,6 +20,7 @@ fn ClientCore::sync_viewer_marks_from_payload(
 ) -> Unit {
   let prefix = station + ":"
   let marks = self.viewer_marks
+  self.sync_confirmed_null_sigs_from_events(station, scoped_threads)
   let before : Map[Int64, (Option[Int], Bool, Bool, Bool, Option[Int])] = Map::new()
   let pins : Map[String, Option[Int64]] = Map::new()
   let order : Array[ViewerMarkTarget] = []
@@ -45,21 +46,48 @@ fn ClientCore::sync_viewer_marks_from_payload(
     if !pins.contains(id) { pins.set(id, views::viewer_pin_of(marks, station, id, "")) }
     order.push(ViewerMarkTarget::Pin(id))
   }
-  // A read in flight or parked stays over what the station said before it came.
+  // A read in flight, parked, or local-only 404 stays over what the station said before it came.
   let held_pref = station + "\u{01}"
   let asked_now : Map[String, Int64] = Map::new()
-  for hk in self.read_recovery.held_reads_i64.keys() {
-    match self.read_recovery.held_reads_i64.get(hk) { Some(h) => asked_now.set(hk, h); None => () }
+  match self.read_recovery.threads_by_station.get(station) {
+    Some(by_th) => {
+      let check_th = fn(tid : Int64) -> Unit {
+        let rk = rr_thread_key_i64(station, tid)
+        let mut best : Option[Int64] = self.read_recovery.held_reads.get(rk)
+        if self.read_recovery.parked.get(rk).is_some() {
+          if let Some(q) = self.read_recovery.queued_target.get(rk) {
+            if q > best.unwrap_or(-1L) { best = Some(q) }
+          }
+        }
+        if let Some(lo) = self.read_recovery.local_only_reads.get(rk) {
+          if lo > best.unwrap_or(-1L) { best = Some(lo) }
+        }
+        if let Some(held) = best { asked_now.set(rk, held) }
+      }
+      if is_whole {
+        for tid in by_th.keys() { check_th(tid) }
+      } else {
+        for tid in scoped_threads {
+          if by_th.contains(tid) { check_th(tid) }
+        }
+      }
+    }
+    None => ()
   }
   for hk in self.read_recovery.held_reads.keys() {
-    if !asked_now.contains(hk) {
-      match self.read_recovery.held_reads.get(hk) { Some(h) => asked_now.set(hk, h.to_int64()); None => () }
+    if hk.starts_with(held_pref) {
+      match self.read_recovery.held_reads.get(hk) {
+        Some(h) if h > asked_now.get(hk).unwrap_or(-1L) => asked_now.set(hk, h)
+        _ => ()
+      }
     }
   }
   for hk in self.read_recovery.parked.keys() {
-    match self.read_recovery.get_queued_i64(hk) {
-      Some(q) if q > asked_now.get(hk).unwrap_or(-1L) => asked_now.set(hk, q)
-      _ => ()
+    if hk.starts_with(held_pref) {
+      match self.read_recovery.get_queued_i64(hk) {
+        Some(q) if q > asked_now.get(hk).unwrap_or(-1L) => asked_now.set(hk, q)
+        _ => ()
+      }
     }
   }
   let overlays : Array[(Int64, Int64)] = []

@@ -128,23 +128,29 @@ test "opener_owed: a reader whose agent keeps no names is told again, three time
   a.close()
 }
 
-test "opener_owed: what a busy Codex or MAR read is not kept under the number it took it by, which its next process gives again" (w : World) {
+test "opener_owed: what a busy Codex or MAR read is not kept under the number it took it by, which its next process gives again, whatever the store takes of a message written with it" (w : World) {
   station_sys::set_world(w)
-  for runtime in ["codex", "mar"] {
+  for runtime in ["codex", "mar"] { for refused in [false, true] {
+    let at = runtime + (if refused { ", the message refused: " } else { ": " })
     let a = og_station(w, "st-a", runtime~)
     og_letters(a.db)
+    jno_must_run(a.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.0','p',1)", [])
+    jno_must_run(a.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'p','ember',1)", [])
+    dreg_insert_incoming(a.db, "p", false, 10, "a message", WID_AT)
     r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
     let run = Running::{ ..r2_make_run("cc", "p1", ["cc"]), steerable: true, opening: false, queue: steer_queue(runtime) }
     a.owner.active.set("p", run)
-    debug_assert(pt_deliver(w, a.db, a.owner, "p", [], [], WID_AT).is_ok() && wm_taken(run).contains("words of t1"), runtime + ": written")
-    for receipt in [BatchReceipt::Took("7"), if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through }] {
-      debug_assert(batch_receipt(a.db, a.owner, "p", "p1", run.queue.seq, receipt, WID_AT).is_ok(), runtime)
-    }
-    debug_assert(run.queue.written.length() == 0 && a.heard("p").length() == 0, runtime + ": read")
+    debug_assert(pt_deliver(w, a.db, a.owner, "p", [], [], WID_AT).is_ok(), at + "given")
+    let told = wm_taken(run)
+    debug_assert(told.contains("words of t1") && told.contains("a message"), at + "written: " + told)
+    debug_assert(batch_receipt(a.db, a.owner, "p", "p1", run.queue.seq, BatchReceipt::Took("7"), WID_AT).is_ok(), at + "taken")
+    if refused { jno_must_run(a.db, "CREATE TEMP TRIGGER no_read BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'disk full'); END", []) }
+    let noted = batch_receipt(a.db, a.owner, "p", "p1", run.queue.seq, if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through }, WID_AT)
+    debug_assert(noted.is_ok() == !refused && (run.queue.written.length() == 0) == !refused, at + "read")
     let given = ot_said(a.db, "SELECT turn||'/'||name AS said FROM opener_owed WHERE written=0")
-    debug_assert(given == "p1/", runtime + ": " + given)
+    debug_assert(given == "p1/", at + given)
     a.close()
-  }
+  } }
 }
 
 test "opener_owed: its reader's agent alone went, and it is told again only where that never had it" (w : World) {

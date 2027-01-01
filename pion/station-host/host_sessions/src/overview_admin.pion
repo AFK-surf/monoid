@@ -528,6 +528,7 @@ fn publish_overview(
     phase(PHASE_PUBLISH_FILES)
     refresh_connect_bots(owner, data, connects)
     spent.mark("bots")
+    sync_owner_compact_acp(Some(w), db, owner)
     let loaded = disk_json(w, data + "/config.json")
     let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let emails = ProfileEmails::new(match member_events { Some(me) => me.overviews.emails; None => Map::new() })

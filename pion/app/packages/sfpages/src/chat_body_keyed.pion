@@ -907,7 +907,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
             failed,
             last_said,
             opened_chats: first_j.notice_fold_kind == 2,
-            items: [],
+            items: [], last_notice_seq_i64: last_j.notice_last_seq_i64,
           }
           let loader = NoticeGroupLoader::{
             load_range: fn(start, end) {

@@ -22,7 +22,7 @@ fn parse_slack_stop_envelope(
   team_id : String,
   bind_runtime : String,
   bind_profile : String,
-  ack : Channel[Bool],
+  ack : Channel[InboundAck],
 ) -> Option[ConnectInboundEvent] {
   let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
   let ev = base_codec::json_get(payload, "event").unwrap_or(base_codec::json_null())
@@ -57,6 +57,7 @@ fn parse_slack_stop_envelope(
     files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],
@@ -68,12 +69,12 @@ fn parse_slack_stop_envelope(
 fn dispatch_slack_stop_and_wait(
   inbound : Channel[ConnectInboundEvent],
   ev : ConnectInboundEvent,
-  ack : Channel[Bool],
+  ack : Channel[InboundAck],
   timeout_ms : Int64,
 ) -> Bool {
   if !inbound.send(move ev) { return false }
   match ack.recv_timeout(timeout_ms) {
-    Ok(Some(true)) => true
+    Ok(Some(InboundAck::Taken)) | Ok(Some(InboundAck::Dropped)) => true
     _ => false
   }
 }

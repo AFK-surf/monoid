@@ -32,7 +32,7 @@ fn HlKeeper::routes(self : HlKeeper, station : String) -> Unit {
 }
 
 /// `text` is said in thread om_1 and goes to st1, whose that is.
-fn HlKeeper::says(self : HlKeeper, text : String, mention : Bool, ack : Option[Channel[Bool]]) -> PeerConnectRouteJob {
+fn HlKeeper::says(self : HlKeeper, text : String, mention : Bool, ack : Option[Channel[host_connects::InboundAck]]) -> PeerConnectRouteJob {
   let said = crr_event("om_1", "claude", mention~)
   let ev = host_connects::ConnectInboundEvent::{ ..said, connect_id: "feishu-1", message_ts: "om_late", text, ack, card_choices: [] }
   let entry = match local_connect_entry(self.dir, "feishu-1") { Some(c) => c; None => panic("its connect") }
@@ -139,7 +139,7 @@ test "handoff_late: a message on its way by the old route as its thread goes on 
     let engine = r2_test_engine(m.dir, owner.events)
     ho_happens(m.store.db, owner, "1 (")
     let k = hl_keeper("keeper")
-    let ack : Channel[Bool] = Channel::new(2)
+    let ack : Channel[host_connects::InboundAck] = Channel::new(2)
     let pool = WaitPool::new(1, 8, name="late")
     scope(w, fn(s : Scope) -> Unit {
       pool.start(w, s, None, with_forwards=true)
@@ -158,7 +158,7 @@ test "handoff_late: a message on its way by the old route as its thread goes on 
       debug_assert(to == "st2" && base_codec::json_stringify(again) == base_codec::json_stringify(said), "the same to where it is: " + to)
       debug_assert(ack.try_recv() is Err(_) && k.box.try_recv() is Err(_), "not taken yet, and what is said after it waits")
       second.tell(hl_answer(hl_hears(m.st2, m.there, "st2", "st9", again, 200002L)))
-      debug_assert(ack.recv() == Some(true), "taken")
+      debug_assert(ack.recv() == Some(host_connects::InboundAck::Taken), "taken")
       debug_assert(thread_route_finish(thread_route_key("feishu-1", "oc_1", "om_1")).length() == 0, "its turn")
       pool.stop()
     })
@@ -272,12 +272,12 @@ test "handoff_late: a message that its thread went on before goes after it, wher
   ] {
     let (at, answers, hears, comes, then) = row
     if at == "unknown" { jno_must_run(k.store.db, "ALTER TABLE connect_threads RENAME TO away", []) } else { k.routes(at) }
-    let ack : Channel[Bool] = Channel::new(4)
+    let ack : Channel[host_connects::InboundAck] = Channel::new(4)
     let job = k.says("late", false, if hears { Some(ack) } else { None })
     let to = k.turn(w, job, answers)
     let told = !away_told_should_post(key, false)
     away_told_clear(key)
-    let came = match ack.try_recv() { Ok(Some(true)) => "taken"; Ok(Some(false)) => "comes again"; _ => "" }
+    let came = match ack.try_recv() { Ok(Some(host_connects::InboundAck::Taken)) => "taken"; Ok(Some(host_connects::InboundAck::Refused)) => "comes again"; _ => "" }
     let all = to.join(" ") + ": " + came + (if told { "told to say it again" } else { "" })
     let what = at + ", " + answers.join(", ")
     debug_assert(all == comes && ack.try_recv() is Err(_), what + ": " + all)

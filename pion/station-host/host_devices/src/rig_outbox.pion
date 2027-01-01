@@ -90,16 +90,19 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
 }
 
 fn rig_pair_key(ws : String, rig : String) -> String { ws + "\u{0000}" + rig }
-fn ensure_rig_outbox_schema(db : sql_db::Db) -> Unit {
+fn ensure_rig_outbox_schema(db : sql_db::Db) -> Result[Unit, String] {
   let ready = match db.has_schemas([
     ("table", "rig_outbox"),
     ("index", "rig_outbox_by_rig"),
   ]) {
     Ok(xs) => xs.length() == 2 && xs[0] && xs[1]
-    Err(_) => false
+    Err(e) => return Err(e.message)
   }
-  if ready { return }
-  let _ = db.exec(RIG_OUTBOX_DDL)
+  if ready { return Ok(()) }
+  match db.exec(RIG_OUTBOX_DDL) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
 }
 
 fn carry_backoff_ms(step : Int) -> Int64 {
@@ -113,7 +116,7 @@ fn carry_backoff_ms(step : Int) -> Int64 {
 }
 
 fn rig_outbox_rows_checked(db : sql_db::Db, ws : String, rig : String) -> Result[Array[(Int64, String, String)], String] {
-  ensure_rig_outbox_schema(db)
+  ensure_rig_outbox_schema(db)?
   let out : Array[(Int64, String, String)] = []
   match db.each_row(
     "SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n ASC",
@@ -140,7 +143,7 @@ fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String
 }
 
 fn rig_outbox_hydrate_carry(db : sql_db::Db, outbox : RigOutboxState, now_ms : Int64, peers : Option[Mutex[Map[String, Bool]]] = None) -> Unit {
-  ensure_rig_outbox_schema(db)
+  if ensure_rig_outbox_schema(db).is_err() { return }
   let _ = db.each_row(
     "SELECT DISTINCT ws, rig FROM rig_outbox",
     [],

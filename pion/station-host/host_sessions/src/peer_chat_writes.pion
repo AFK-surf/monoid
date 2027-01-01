@@ -120,6 +120,15 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let copy = if wants_preset { prop(ask,"presetCopy") } else { base_codec::json_null() }
     if !(copy is Null) && (field(copy,"name").trim() == "" || field(copy,"name").length() > 128) { return Err(reject("presetCopy: a preset needs a name")) }
     if wants_preset && copy is Null { return Err(reject("presetCopy: a preset needs a name")) }
+    if !(copy is Null) {
+      let here_labels : Option[base_codec::Json] = match cfg_res {
+        Ok(cfg) => Some(prop(host_upkeep::station_scheduling_of(cfg), "labels"))
+        Err(_) => None
+      }
+      if preset_station_refusal(copy, field(cloud, "station"), target_labels?=here_labels) is Some(why) {
+        return Err(reject(why))
+      }
+    }
     let model_copy = prop(copy,"model")
     let model = match optional(field(model_copy,"model")) { Some(v) => Some(v); None => optional(field(ask,"model")) }
     let infer_profile = if model_copy is Null { field(ask,"profile").trim() } else { "" }
@@ -262,6 +271,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     }
     set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="" || preset_accounts(model_copy).length()==1,method=="session.create.preset.tui")?
     keep_preset_accounts(db,child,model_copy)?
+    session_stations_write_in_tx(db,child,session_stations_asked(ask,if copy is Null { None } else { Some(copy) }))?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?

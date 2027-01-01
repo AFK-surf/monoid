@@ -169,7 +169,9 @@ rl.on("close", () => clearInterval(timer));
   const cardPost = calls.find((c) => c.url.endsWith("chat.postMessage") && c.form.get("text") === "Review choice?");
   assert.ok(cardPost?.ts);
   const cardBlocks = JSON.parse(cardPost.form.get("blocks")!);
-  const [pick, button] = cardBlocks.at(-1).elements;
+  const [acceptBtn, waitBtn] = cardBlocks.at(-1).elements;
+  assert.equal(acceptBtn.action_id, "sf_pick_0");
+  assert.equal(waitBtn.action_id, "sf_pick_1");
   const cardTs = cardPost.ts;
   const pendingCards = (data: string) => rows<{ n: number }>(data, "SELECT count(*) AS n FROM pending_cards p JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE e.ts=?", cardTs)[0]!.n;
   assert.equal(pendingCards(b.data), 1);
@@ -180,8 +182,8 @@ rl.on("close", () => clearInterval(timer));
       type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "CROUTE" },
       message: { ts: cardTs, thread_ts: root, text: "Review choice?", blocks: cardBlocks },
       container: { channel_id: "CROUTE", message_ts: cardTs, thread_ts: root },
-      state: { values: { b1: { sf_pick: { selected_option: pick.options[0] } } } },
-      actions: [{ action_id: "sf_answer", value: button.value, action_ts: "1750000002.000099" }],
+      state: { values: {} },
+      actions: [{ action_id: acceptBtn.action_id, value: acceptBtn.value, action_ts: "1750000002.000099" }],
     },
   }));
   const cardAction = await given("platform handled card click", () => calls.find((c) => c.url.endsWith("chat.postEphemeral") || c.url.endsWith("chat.update")), () => calls.map((c) => c.url).join(","));
@@ -325,7 +327,9 @@ rl.on("close", () => clearInterval(timer));
   const cardPost2 = calls.find((c) => c.url.endsWith("chat.postMessage") && c.form.get("text") === "Offline choice?");
   assert.ok(cardPost2?.ts, `post2Res=${JSON.stringify(post2Res)}`);
   const cardBlocks2 = JSON.parse(cardPost2.form.get("blocks")!);
-  const [pick2, button2] = cardBlocks2.at(-1).elements;
+  const [acceptBtn2, waitBtn2] = cardBlocks2.at(-1).elements;
+  assert.equal(acceptBtn2.action_id, "sf_pick_0");
+  assert.equal(waitBtn2.action_id, "sf_pick_1");
   const cardTs2 = cardPost2.ts;
   const pending2 = () => rows<{ n: number }>(b.data, "SELECT count(*) AS n FROM pending_cards p JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE e.ts=?", cardTs2)[0]!.n;
   assert.equal(pending2(), 1);
@@ -335,7 +339,7 @@ rl.on("close", () => clearInterval(timer));
   const beforeOfflineClick = calls.length;
   client.send(JSON.stringify({
     type: "interactive", envelope_id: "reply-card-offline",
-    payload: { type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "COFFLINE" }, message: { ts: cardTs2, thread_ts: root2, text: "Offline choice?", blocks: cardBlocks2 }, container: { channel_id: "COFFLINE", message_ts: cardTs2, thread_ts: root2 }, state: { values: { b1: { sf_pick: { selected_option: pick2.options[0] } } } }, actions: [{ action_id: "sf_answer", value: button2.value, action_ts: "1750000003.000099" }] },
+    payload: { type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "COFFLINE" }, message: { ts: cardTs2, thread_ts: root2, text: "Offline choice?", blocks: cardBlocks2 }, container: { channel_id: "COFFLINE", message_ts: cardTs2, thread_ts: root2 }, state: { values: {} }, actions: [{ action_id: acceptBtn2.action_id, value: acceptBtn2.value, action_ts: "1750000003.000099" }] },
   }));
   const offlineAction = await given("platform handled offline click", () => calls.slice(beforeOfflineClick).find((c) => c.url.endsWith("chat.postEphemeral") || c.url.endsWith("chat.update")), () => calls.slice(beforeOfflineClick).map((c) => c.url).join(","));
   assert.equal(offlineAction.url.endsWith("chat.update"), false);

@@ -1,3 +1,4 @@
+import "core_bus"
 import "codec"
 import "collections"
 import "dmath"
@@ -310,12 +311,11 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
 
 ///|
 test "not set up here: 密钥库未开启 only while no vault of theirs is on anywhere; one on on another device of theirs, the library with it under its name, no key here yet" {
-  let off = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("vaults", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))
+  let off = wb_vaults_view(false, [])
   if !(vault_first_keys("ws1", Some(off)) == Some(["off"])) { panic("assertion failed at vault_wbtest.mbt:298: expected true") }
-  let row = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("v1")), ("name", codec::Json::String("个人")), ("keyed", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
-  let elsewhere = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("vaults", codec::Json::Array([row]))]; collections::ordered_map_from_array(pairs) }))
+  let elsewhere = wb_vaults_view(false, [wb_vault_row("v1", "个人", false)])
   if !(vault_first_keys("ws1", Some(elsewhere)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:301: expected true") }
-  let unkeyed_ws = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("vw")), ("name", codec::Json::String("团队")), ("scope", codec::Json::String("workspace")), ("keyed", codec::Json::False)]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) }))
+  let unkeyed_ws = wb_vaults_view(true, [wb_vault_row("vw", "团队", false, vault_scope="workspace")])
   if !(ws_vault_keys("ws1", Some(unkeyed_ws)).contains("no-key/vw")) { panic("ws_vault_keys must surface no-key/vw for unkeyed workspace vault") }
   // (on the page: the vault under its name, 申请授权 there; never 密钥库未开启, nor 开启密钥库)
   for case in page_cases {
@@ -336,28 +336,17 @@ test "not set up here: 密钥库未开启 only while no vault of theirs is on an
 
 ///|
 test "after personal-lock replace on a fresh device (canRecoverReplaced): offers 24-word recovery entry without leaking unverified vault names" {
-  let replaced = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [
-    ("available", codec::Json::True),
-    ("canSign", codec::Json::True),
-    ("setUp", codec::Json::False),
-    ("canRecoverReplaced", codec::Json::True),
-    ("vaults", codec::Json::Array([])),
-  ]; collections::ordered_map_from_array(pairs) }))
+  let replaced = wb_vaults_view(false, [], can_recover_replaced=true)
   if !(vault_first_keys("ws1", Some(replaced)) == Some(["off"])) { panic("assertion failed at vault_wbtest.mbt:331: expected true") }
-  let with_ws_vault = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [
-    ("available", codec::Json::True),
-    ("canSign", codec::Json::True),
-    ("setUp", codec::Json::True),
-    ("canRecoverReplaced", codec::Json::True),
-    ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("vw")), ("name", codec::Json::String("团队")), ("scope", codec::Json::String("workspace")), ("keyed", codec::Json::True)]; collections::ordered_map_from_array(entries) }))])),
-  ]; collections::ordered_map_from_array(pairs) }))
-  if !(vault_first_keys("ws1", Some(with_ws_vault)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:341: expected true") }
+  let with_ws_vault_v = wb_vaults_view(true, [wb_vault_row("vw", "团队", true, vault_scope="workspace")], can_recover_replaced=true)
+  let with_ws_vault = wb_vaults_json(true, [wb_vault_row_json("vw", "团队", true, vault_scope="workspace")], can_recover_replaced=true)
+  if !(vault_first_keys("ws1", Some(with_ws_vault_v)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:341: expected true") }
   let frame_rr = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
   let here_rr = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
   let t_ws_rr = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(with_ws_vault), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(with_ws_vault)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -369,18 +358,13 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
   if !(t_ws_rr.find("用恢复词找回") is Some(_)) { panic("vault_node with canRecoverReplaced and workspace vault must surface recover-replaced") }
   // Post-restart unfinished re-anchor state: personal vault is already keyed on new root, yet `canRecoverReplaced: true`
   // keeps a quiet `recover-replaced` entry row at the bottom of the library view so the user can finish migration.
-  let post_restart_resume = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [
-    ("available", codec::Json::True),
-    ("canSign", codec::Json::True),
-    ("setUp", codec::Json::True),
-    ("canRecoverReplaced", codec::Json::True),
-    ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("vp")), ("name", codec::Json::String("个人密钥库")), ("keyed", codec::Json::True)]; collections::ordered_map_from_array(entries) }))])),
-  ]; collections::ordered_map_from_array(pairs) }))
-  if !(vault_first_keys("ws1", Some(post_restart_resume)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:354: expected true") }
+  let post_restart_resume_v = wb_vaults_view(true, [wb_vault_row("vp", "个人密钥库", true)], can_recover_replaced=true)
+  let post_restart_resume = wb_vaults_json(true, [wb_vault_row_json("vp", "个人密钥库", true)], can_recover_replaced=true)
+  if !(vault_first_keys("ws1", Some(post_restart_resume_v)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:354: expected true") }
   let t_post_rr = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(post_restart_resume), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(post_restart_resume)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -736,7 +720,7 @@ test "vault no-key card displays thisDeviceCode and passes audit across widths a
   let t_ws = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-no-key-code", over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" {
-        sfbase::Topic::{ value: Some(ws_vaults), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(ws_vaults)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -773,7 +757,7 @@ test "workspace vault no-key card supports 1-click single target and multi-targe
     let t = setting_tester(settings::Route::WsVault, w, platform=platform, mode="settings-vault-no-key-code", h=h, over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         if name == "vaults" {
-          sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(vaults_json)), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -2140,7 +2124,7 @@ test "hasRecovery=true shows existing-recovery warning for both none (vault.crea
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("plain", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("thisDeviceText", codec::Json::String("林的 MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) })),),
+          value: Some(vwb_fill_vaults(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("plain", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("thisDeviceText", codec::Json::String("林的 MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) })),)),
           error: Option::None,
           version: 1,
         }
@@ -2181,7 +2165,7 @@ test "hasRecovery=true shows existing-recovery warning for both none (vault.crea
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("plain", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("hasRecovery", codec::Json::True), ("thisDeviceText", codec::Json::String("林的 MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) })),),
+          value: Some(vwb_fill_vaults(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("plain", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("hasRecovery", codec::Json::True), ("thisDeviceText", codec::Json::String("林的 MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) })),)),
           error: Option::None,
           version: 1,
         }
@@ -2410,7 +2394,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ ..read, value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("setupPending", settings::str("resume")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),), error: Option::None }
+        sfbase::Topic::{ ..read, value: Some(vwb_fill_vaults(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("setupPending", settings::str("resume")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),)), error: Option::None }
       } else {
         read
       }
@@ -2443,7 +2427,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
         if !confirmed.get() {
           fields.push(("setupPending", settings::str("confirm_recovery")))
         }
-        sfbase::Topic::{ ..read, value: Some(settings::obj(fields)), error: Option::None }
+        sfbase::Topic::{ ..read, value: Some(vwb_fill_vaults(settings::obj(fields))), error: Option::None }
       } else {
         read
       }
@@ -2482,7 +2466,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ ..read, value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::False), ("setupPending", settings::str("resume")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),), error: Option::None }
+        sfbase::Topic::{ ..read, value: Some(vwb_fill_vaults(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::False), ("setupPending", settings::str("resume")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),)), error: Option::None }
       } else {
         read
       }
@@ -2513,7 +2497,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
         if !replaced_confirmed.get() {
           fields.push(("setupPending", settings::str("confirm_recovery_unverified")))
         }
-        sfbase::Topic::{ ..read, value: Some(settings::obj(fields)), error: Option::None }
+        sfbase::Topic::{ ..read, value: Some(vwb_fill_vaults(settings::obj(fields))), error: Option::None }
       } else {
         read
       }
@@ -2554,7 +2538,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ ..read, value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::False), ("recoveryLost", codec::Json::True), ("setupPending", settings::str("confirm_recovery_unverified")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("个人密钥库")), ("keyed", codec::Json::True), ("mine", codec::Json::True), ("items", codec::Json::Number(0.0, Option::None))])])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),), error: Option::None }
+        sfbase::Topic::{ ..read, value: Some(vwb_fill_vaults(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::False), ("recoveryLost", codec::Json::True), ("setupPending", settings::str("confirm_recovery_unverified")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("个人密钥库")), ("keyed", codec::Json::True), ("mine", codec::Json::True), ("items", codec::Json::Number(0.0, Option::None))])])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),)), error: Option::None }
       } else {
         read
       }
@@ -2618,7 +2602,7 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
     let t = setting_tester(settings::Route::WsVault, w, platform=plat, over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-          sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(vaults_json)), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -2638,7 +2622,7 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
     let tp = setting_tester(settings::Route::Vault, w, platform=plat, over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-          sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(vaults_json)), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -2694,7 +2678,7 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
   let t_ws = setting_tester(settings::Route::WsVault, 390.0, platform=2, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(ws_only_json), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(ws_only_json)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3045,9 +3029,9 @@ test "personal vault cross-workspace aggregation: 0, 1, 2 personal vaults, targe
       } else if name == "vaults" {
         seen_0.push(req_ws)
         if req_ws == "ws2" {
-          sfbase::Topic::{ value: Some(empty_v([("setupPending", settings::str("confirm_recovery"))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("setupPending", settings::str("confirm_recovery"))]))), error: Option::None, version: 1 }
         } else {
-          sfbase::Topic::{ value: Some(empty_v([("setUp", codec::Json::False), ("hasRecovery", codec::Json::False)])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("setUp", codec::Json::False), ("hasRecovery", codec::Json::False)]))), error: Option::None, version: 1 }
         }
       } else {
         (base.topic_read)(name, params)
@@ -3069,11 +3053,11 @@ test "personal vault cross-workspace aggregation: 0, 1, 2 personal vaults, targe
     } else if name == "vaults" {
       seen_1.push(req_ws)
       if req_ws == "ws1" {
-        sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))])), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))]))), error: Option::None, version: 1 }
       } else if req_ws == "ws-u2" {
-        sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v-u2", "SECRET-U2-VAULT", true)]))])), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("vaults", codec::Json::Array([p_row("v-u2", "SECRET-U2-VAULT", true)]))]))), error: Option::None, version: 1 }
       } else {
-        sfbase::Topic::{ value: Some(empty_v([])), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([]))), error: Option::None, version: 1 }
       }
     } else if name == "vaultItems" {
       let vid = settings::text(Some(codec::Json::Object(params)), "vault")
@@ -3185,11 +3169,11 @@ test "personal vault cross-workspace aggregation: 0, 1, 2 personal vaults, targe
         sfbase::Topic::{ value: Some(multi_accounts), error: Option::None, version: 1 }
       } else if name == "vaults" {
         if req_ws == "ws1" {
-          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))]))), error: Option::None, version: 1 }
         } else if req_ws == "ws2" {
-          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v2", "林的库二", true)]))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("vaults", codec::Json::Array([p_row("v2", "林的库二", true)]))]))), error: Option::None, version: 1 }
         } else {
-          sfbase::Topic::{ value: Some(empty_v([])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([]))), error: Option::None, version: 1 }
         }
       } else {
         (base.topic_read)(name, params)
@@ -3217,11 +3201,11 @@ test "personal vault cross-workspace aggregation: 0, 1, 2 personal vaults, targe
         sfbase::Topic::{ value: Some(multi_accounts), error: Option::None, version: 1 }
       } else if name == "vaults" {
         if req_ws == "ws1" {
-          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))]))), error: Option::None, version: 1 }
         } else if req_ws == "ws2" {
-          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v2", "林的库二", true)]))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([("vaults", codec::Json::Array([p_row("v2", "林的库二", true)]))]))), error: Option::None, version: 1 }
         } else {
-          sfbase::Topic::{ value: Some(empty_v([])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_v([]))), error: Option::None, version: 1 }
         }
       } else if name == "vaultItems" {
         let vid = settings::text(Some(codec::Json::Object(params)), "vault")
@@ -3291,7 +3275,7 @@ test "ws-vault and ws-vault-items isolate shared vault from personal vault and l
   let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(mixed_v), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(mixed_v)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3308,7 +3292,7 @@ test "ws-vault and ws-vault-items isolate shared vault from personal vault and l
   let ti = setting_tester(settings::Route::WsVaultItems, 1100.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(mixed_v), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(mixed_v)), error: Option::None, version: 1 }
       } else if name == "vaultItems" {
         let vid = settings::text(Some(codec::Json::Object(params)), "vault")
         let it_name = if vid == "v-ws" { "Shared API Key" } else { "Personal Secret" }
@@ -3350,7 +3334,7 @@ test "ws-vault and ws-vault-items isolate shared vault from personal vault and l
   let te = setting_tester(settings::Route::WsVault, 1100.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(empty_ws_v), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(empty_ws_v)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3412,7 +3396,7 @@ test "vault_ask_node routes SetUp and NoKey to WsVault for shared targets and Va
     let base_src = sffixture::fixture("settings")
     let src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(vaults_json)), error: Option::None, version: 1 }
       } else {
         (base_src.topic_read)(name, params)
       }
@@ -3422,8 +3406,7 @@ test "vault_ask_node routes SetUp and NoKey to WsVault for shared targets and Va
       ..base_core,
       push: fn(r) { pushed.push(r) },
       open_vault_ask: fn(ask_ws, req, is_setup, save_shared) {
-        let v = (base_core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ask_ws))])).get().value
-        pushed.push(settings::vault_route_for_ask_value(v, req, is_setup, save_shared))
+        pushed.push(settings::vault_route_for_ask_value(settings::vaults_of(base_core, ask_ws), req, is_setup, save_shared))
       },
     }
     let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
@@ -3469,7 +3452,7 @@ test "Route::VaultItems honors read-only and orphaned gates when personal vaults
   let tro = setting_tester(.VaultItems, 390.0, platform=2, over=fn(base_src) {
     sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
       if name == "vaults" {
-        sfbase::Topic::{ value: Some(ro_vaults), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(ro_vaults)), error: Option::None, version: 1 }
       } else {
         (base_src.topic_read)(name, params)
       }
@@ -3496,7 +3479,7 @@ test "Route::VaultItems honors read-only and orphaned gates when personal vaults
   let tor = setting_tester(.VaultItems, 390.0, platform=2, over=fn(base_src) {
     sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(orphaned_vaults), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(orphaned_vaults)), error: Option::None, version: 1 }
       } else {
         (base_src.topic_read)(name, params)
       }
@@ -3553,9 +3536,9 @@ test "multi-ws decoupled gates keep usable personal vault alongside B off/orphan
         if name == "workspaces" {
           sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
         } else if name == "vaults" && req_ws == "ws1" {
-          sfbase::Topic::{ value: Some(v_a), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(v_a)), error: Option::None, version: 1 }
         } else if name == "vaults" && req_ws == "ws2" {
-          sfbase::Topic::{ value: Some(v_b), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(v_b)), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -3592,7 +3575,7 @@ test "multi-ws decoupled gates keep usable personal vault alongside B off/orphan
           if name == "workspaces" {
             sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
           } else if name == "vaults" && req_ws == "ws2" {
-            sfbase::Topic::{ value: Some(v_b), error: Option::None, version: 1 }
+            sfbase::Topic::{ value: Some(vwb_fill_vaults(v_b)), error: Option::None, version: 1 }
           } else {
             (base.topic_read)(name, params)
           }
@@ -3624,7 +3607,7 @@ test "Route::VaultItems hides + 添加 when no keyed or plain personal vault exi
   let t = setting_tester(.VaultItems, 390.0, platform=2, over=fn(base_src) {
     sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(unkeyed), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(unkeyed)), error: Option::None, version: 1 }
       } else {
         (base_src.topic_read)(name, params)
       }
@@ -3655,7 +3638,7 @@ test "WsVault shows pre-gate card when shared vault exists with !canSign, and sh
   let tg = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(gated_ws), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(gated_ws)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3680,7 +3663,7 @@ test "WsVault shows pre-gate card when shared vault exists with !canSign, and sh
   let to = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(open_ws), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(open_ws)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3722,7 +3705,7 @@ test "WsVault shows 前往授权 for a personal NoKey request and pushes Route::
   let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
-        sfbase::Topic::{ value: Some(mixed_v), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(mixed_v)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3732,8 +3715,7 @@ test "WsVault shows 前往授权 for a personal NoKey request and pushes Route::
       ..base_core,
       push: fn(r) { pushed.push(r) },
       open_vault_ask: fn(ask_ws, req, is_setup, save_shared) {
-        let v = (base_core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ask_ws))])).get().value
-        pushed.push(settings::vault_route_for_ask_value(v, req, is_setup, save_shared))
+        pushed.push(settings::vault_route_for_ask_value(settings::vaults_of(base_core, ask_ws), req, is_setup, save_shared))
       },
     }
     ws_vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
@@ -3782,11 +3764,11 @@ test "web read-only multi-ws Route::Vault lists personal vault names from both w
       if name == "workspaces" {
         sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
       } else if name == "vaults" && req_ws == "ws1" {
-        sfbase::Topic::{ value: Some(ro("v1", "林的库一")), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(ro("v1", "林的库一"))), error: Option::None, version: 1 }
       } else if name == "vaults" && req_ws == "ws2" {
-        sfbase::Topic::{ value: Some(ro("v2", "林的库二")), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(ro("v2", "林的库二"))), error: Option::None, version: 1 }
       } else if name == "vaultItems" {
-        sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([]))])), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(settings::obj([("items", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -3831,9 +3813,9 @@ test "org policy hiding vault in current ws keeps personal vault entry visible a
       } else if name == "vaults" {
         seen.push(req_ws)
         if req_ws == "ws-ok" {
-          sfbase::Topic::{ value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ok")), ("name", settings::str("个人库A")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(2.0, Option::None))])])), ("requests", codec::Json::Array([]))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ok")), ("name", settings::str("个人库A")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(2.0, Option::None))])])), ("requests", codec::Json::Array([]))]))), error: Option::None, version: 1 }
         } else {
-          sfbase::Topic::{ value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-org")), ("name", settings::str("ORG-HIDDEN-VAULT")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True)])])), ("requests", codec::Json::Array([]))])), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-org")), ("name", settings::str("ORG-HIDDEN-VAULT")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True)])])), ("requests", codec::Json::Array([]))]))), error: Option::None, version: 1 }
         }
       } else {
         (base.topic_read)(name, params)
@@ -3942,7 +3924,7 @@ test "vault_card_node waits for cold vaults read before routing SetUp and NoKey"
     let base_src = sffixture::fixture("settings")
     let src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
       if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws2" {
-        sfbase::Topic::{ value: vaults_sig.get(), error: Option::None, version: ver_sig.get() }
+        sfbase::Topic::{ value: match vaults_sig.get() { Some(j) => Some(vwb_fill_vaults(j)), None => None }, error: Option::None, version: ver_sig.get() }
       } else {
         (base_src.topic_read)(name, params)
       }
@@ -4025,9 +4007,9 @@ test "multi-ws simultaneous vault-locked deduplicates approve/reset cards and li
         if name == "workspaces" {
           sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
         } else if name == "vaults" && (req_ws == "ws1" || req_ws == "ws2") {
-          sfbase::Topic::{ value: Some(locked_new_device), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(locked_new_device)), error: Option::None, version: 1 }
         } else if name == "vaults" && req_ws == "ws3" {
-          sfbase::Topic::{ value: Some(usable_v), error: Option::None, version: 1 }
+          sfbase::Topic::{ value: Some(vwb_fill_vaults(usable_v)), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -4149,7 +4131,7 @@ test "ws_vault vault-locked reset dialog lists all account workspaces" {
       if name == "workspaces" {
         sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
       } else if name == "vaults" {
-        sfbase::Topic::{ value: Some(locked_v), error: Option::None, version: 1 }
+        sfbase::Topic::{ value: Some(vwb_fill_vaults(locked_v)), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
@@ -4209,4 +4191,169 @@ test "vault_grant_amend_params builds exact wire params for rq_d and pool grants
   if settings::text(Some(codec::Json::Object(pool_map)), "kind") != "pool" {
     panic("pool amendGrant kind must be pool")
   }
+}
+
+fn wb_vault_row(id : String, name : String, keyed : Bool, vault_scope? : String) -> core_bus::TypedVaultRow {
+  core_bus::TypedVaultRow::{
+    id, name, owner: "", owner_name: "", mine: false, vault_scope, manages: None,
+    members: core_bus::Rows::of([]), station: "", station_name: "", items: 0L, devices: 0L,
+    open: false, keyed, missing: 0L, recoverable: false, lasts: None, waits: None,
+    authorized_devices: None, pending_devices: None, join_requests: None, unjoined_count: None,
+    asked_to: None, ask_fallback: None,
+  }
+}
+
+fn wb_vaults_view(set_up : Bool, vaults : Array[core_bus::TypedVaultRow], can_recover_replaced? : Bool) -> core_bus::TypedVaultsView {
+  core_bus::TypedVaultsView::{
+    own_device_count: None, available: true, locked: false, can_sign: true, state_text: None, confirm_text: None,
+    set_up, vaults: core_bus::Rows::of(vaults), requests: core_bus::Rows::of([]), refused: core_bus::Rows::of([]),
+    plain: None, plain_left: None, status_text: "", status_bad: false, can_create_workspace: None,
+    has_recovery: None, available_workspace_vaults: None, this_device_code: None, this_device_text: None,
+    this_device_tofu_code: None, this_lock_code: None, security_notice_text: None, locked_reason: None,
+    tofu_candidate: None, setup_pending: None, recovery_lost: None, can_recover_replaced, state: None,
+    tombstone_only: None, old_device_recent: None, blocked_stations: None, legacy_stations: None,
+    archived_vault_count: None, reset_notice_text: None, can_revert_reset: None, latest_reset_gen: None,
+    latest_reset_from: None, latest_reset_to: None, latest_reset_at: None, latest_reset_at_text: None,
+    latest_reset_device_text: None, reset_step: None,
+  }
+}
+
+fn wb_vaults_json(set_up : Bool, vaults : Array[codec::Json], can_recover_replaced? : Bool) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", if set_up { codec::Json::True } else { codec::Json::False }),
+    ("vaults", codec::Json::Array(vaults)),
+    ("requests", codec::Json::Array([])),
+    ("refused", codec::Json::Array([])),
+  ]
+  if can_recover_replaced == Some(true) {
+    pairs.push(("canRecoverReplaced", codec::Json::True))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+fn wb_vault_row_json(id : String, name : String, keyed : Bool, vault_scope? : String) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("id", codec::Json::String(id)),
+    ("name", codec::Json::String(name)),
+    ("owner", codec::Json::String("")),
+    ("ownerName", codec::Json::String("")),
+    ("mine", codec::Json::False),
+    ("members", codec::Json::Array([])),
+    ("station", codec::Json::String("")),
+    ("stationName", codec::Json::String("")),
+    ("items", codec::Json::Number(0.0, None)),
+    ("devices", codec::Json::Number(0.0, None)),
+    ("open", codec::Json::False),
+    ("keyed", if keyed { codec::Json::True } else { codec::Json::False }),
+    ("missing", codec::Json::Number(0.0, None)),
+    ("recoverable", codec::Json::False),
+  ]
+  match vault_scope {
+    Some(sc) => pairs.push(("scope", codec::Json::String(sc)))
+    None => ()
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+fn vwb_def(m : collections::OrderedMap[String, codec::Json], k : String, v : codec::Json) -> Unit {
+  if !m.contains(k) { m.set(k, v) }
+}
+
+fn vwb_fill_vaults(j : codec::Json) -> codec::Json {
+  guard j is codec::Json::Object(o) else { return j }
+  vwb_def(o, "available", codec::Json::True)
+  vwb_def(o, "locked", codec::Json::False)
+  vwb_def(o, "canSign", codec::Json::True)
+  vwb_def(o, "setUp", codec::Json::True)
+  vwb_def(o, "vaults", codec::Json::Array([]))
+  vwb_def(o, "requests", codec::Json::Array([]))
+  vwb_def(o, "refused", codec::Json::Array([]))
+  if o.get("availableWorkspaceVaults") is Some(codec::Json::Array(ds)) {
+    for d in ds {
+      if d is codec::Json::Object(do_) {
+        vwb_def(do_, "id", codec::Json::String(""))
+        vwb_def(do_, "name", codec::Json::String(""))
+        vwb_def(do_, "ownerName", codec::Json::String(""))
+        vwb_def(do_, "memberCount", codec::Json::Number(0.0, Option::None))
+        vwb_def(do_, "requested", codec::Json::False)
+      }
+    }
+  }
+  if o.get("vaults") is Some(codec::Json::Array(vs)) {
+    for v in vs {
+      if v is codec::Json::Object(vo) {
+        vwb_def(vo, "id", codec::Json::String(""))
+        vwb_def(vo, "name", codec::Json::String(""))
+        vwb_def(vo, "owner", codec::Json::String(""))
+        vwb_def(vo, "ownerName", codec::Json::String(""))
+        vwb_def(vo, "mine", codec::Json::False)
+        vwb_def(vo, "members", codec::Json::Array([]))
+        if vo.get("members") is Some(codec::Json::Array(ms)) {
+          for m in ms {
+            if m is codec::Json::Object(mo) {
+              vwb_def(mo, "sub", codec::Json::String(""))
+              vwb_def(mo, "name", codec::Json::String(""))
+            }
+          }
+        }
+        if vo.get("joinRequests") is Some(codec::Json::Array(js)) {
+          for jr in js {
+            if jr is codec::Json::Object(jo) {
+              vwb_def(jo, "sub", codec::Json::String(""))
+              vwb_def(jo, "name", codec::Json::String(""))
+              vwb_def(jo, "device", codec::Json::String(""))
+              vwb_def(jo, "deviceText", codec::Json::String(""))
+              vwb_def(jo, "deviceCode", codec::Json::String(""))
+              vwb_def(jo, "box", codec::Json::String(""))
+              vwb_def(jo, "at", codec::Json::Number(0.0, Option::None))
+              vwb_def(jo, "atText", codec::Json::String(""))
+            }
+          }
+        }
+        for dk in ["authorizedDevices", "pendingDevices"] {
+          if vo.get(dk) is Some(codec::Json::Array(ds)) {
+            for dv in ds {
+              if dv is codec::Json::Object(dvo) {
+                vwb_def(dvo, "device", codec::Json::String(""))
+                vwb_def(dvo, "deviceText", codec::Json::String(""))
+                vwb_def(dvo, "deviceCode", codec::Json::String(""))
+                vwb_def(dvo, "ownerName", codec::Json::String(""))
+                vwb_def(dvo, "current", codec::Json::False)
+                vwb_def(dvo, "at", codec::Json::Number(0.0, Option::None))
+                vwb_def(dvo, "atText", codec::Json::String(""))
+              }
+            }
+          }
+        }
+        vwb_def(vo, "station", codec::Json::String(""))
+        vwb_def(vo, "stationName", codec::Json::String(""))
+        vwb_def(vo, "items", codec::Json::Number(0.0, Option::None))
+        vwb_def(vo, "devices", codec::Json::Number(0.0, Option::None))
+        vwb_def(vo, "open", codec::Json::False)
+        vwb_def(vo, "keyed", codec::Json::False)
+        vwb_def(vo, "missing", codec::Json::Number(0.0, Option::None))
+        vwb_def(vo, "recoverable", codec::Json::False)
+      }
+    }
+  }
+  if o.get("requests") is Some(codec::Json::Array(qs)) {
+    for q in qs {
+      if q is codec::Json::Object(qo) {
+        vwb_def(qo, "id", codec::Json::String(""))
+        vwb_def(qo, "vault", codec::Json::String(""))
+        vwb_def(qo, "vaultName", codec::Json::String(""))
+        vwb_def(qo, "item", codec::Json::String(""))
+        vwb_def(qo, "session", codec::Json::String(""))
+        vwb_def(qo, "chat", codec::Json::String(""))
+        vwb_def(qo, "mode", codec::Json::String(""))
+        vwb_def(qo, "reason", codec::Json::String(""))
+        vwb_def(qo, "hosts", codec::Json::Array([]))
+        vwb_def(qo, "at", codec::Json::Number(0.0, Option::None))
+      }
+    }
+  }
+  codec::Json::Object(o)
 }

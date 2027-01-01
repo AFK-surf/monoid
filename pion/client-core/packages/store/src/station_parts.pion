@@ -52,7 +52,7 @@ fn part_of(column : String, j : String) -> String {
     "    ELSE json_array() END)"
     "row" =>
     "CASE WHEN json_type(" + j + ") = 'object'\n" +
-    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\",\"scheduling\"]') AS k\n" +
+    "    THEN json((SELECT json_group_object(k.value, " + j + " -> ('$.' || k.value)) FROM json_each('[\"viewer\",\"counts\",\"disk\",\"drive\",\"autoChats\",\"features\",\"profileMode\",\"consoleManaged\",\"scheduling\",\"shareSelector\"]') AS k\n" +
     "      WHERE json_type(" + j + ", '$.' || k.value) IS NOT NULL AND (k.value IN ('viewer', 'counts') OR json_type(" + j + ", '$.' || k.value) <> 'null')))\n" +
     "    END"
     "chat" =>
@@ -653,25 +653,45 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
   }
 }
 
-/// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
-/// query: as much whatever else the overview holds.
-pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
+fn ultra_overview_project(jb : String, u : String) -> String {
+  "json_object('updates', CASE WHEN json_type(" + u + ") = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(" + u + ") AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
+  "'ultraRuntimes', CASE WHEN json_type(" + jb + ", '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(" + jb + ", '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END)"
+}
+
+/// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read from the
+/// materialized `station_model_head` row (maintained by SQLite triggers on `station` and `station_overview_field`),
+/// falling back to `station` (and staging backfill in `fills`) when the head row is absent, stale (missing `ultraRuntimes`), or unavailable.
+pub fn station_ultra_overview(db : sql::Sql, station : String, fills : Option[ModelRowFills] = None) -> base_codec::Json {
+  let mut head_err = false
+  if can_use_model_head(db) {
+    let head_q = "WITH head AS MATERIALIZED (SELECT CASE WHEN json_valid(json) AND json_type(json) = 'object' AND json_type(json, '$.ultraRuntimes') IS NOT NULL THEN jsonb(json) END AS jb FROM station_model_head WHERE address = ?1) SELECT " +
+    ultra_overview_project("head.jb", "head.jb -> '$.updates'") + " FROM head WHERE head.jb IS NOT NULL"
+    match row_typed(db, head_q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Ok(Some(text)) =>
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => return v
+        _ => ()
+      }
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Err(_) => head_err = true
+    }
+  }
+  let has_fields = has_overview_fields(db)
   let raw_head = "WITH raw AS MATERIALIZED (SELECT address, CASE WHEN json_valid(json) THEN jsonb(json) END AS jb FROM station WHERE address = ?1 AND kind = 'overview')"
-  let q = if has_overview_fields(db) {
+  let q = if has_fields {
     let at = " FROM station_overview_field WHERE address=raw.address AND field='updates'"
     let ov = "CASE WHEN json_type(raw.jb)='object' AND EXISTS(SELECT 1" + at + " AND (present=0 OR (present=1 AND json_valid(json)))) THEN (SELECT CASE WHEN present=1 THEN jsonb(json) ELSE jsonb_remove(raw.jb,'$.updates') -> '$.updates' END" + at + ") ELSE raw.jb -> '$.updates' END"
-    raw_head + ", upd AS MATERIALIZED (SELECT raw.jb, " + ov + " AS u FROM raw WHERE raw.jb IS NOT NULL) " +
-    "SELECT json_object('updates', CASE WHEN json_type(upd.u) = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(upd.u) AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
-    "'ultraRuntimes', CASE WHEN json_type(upd.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(upd.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM upd"
+    raw_head + ", upd AS MATERIALIZED (SELECT raw.jb, " + ov + " AS u FROM raw WHERE raw.jb IS NOT NULL) SELECT " + ultra_overview_project("upd.jb", "upd.u") + " FROM upd"
   } else {
-    raw_head + " SELECT json_object('updates', CASE WHEN json_type(raw.jb, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(raw.jb, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
-    "'ultraRuntimes', CASE WHEN json_type(raw.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(raw.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM raw WHERE raw.jb IS NOT NULL"
+    raw_head + " SELECT " + ultra_overview_project("raw.jb", "raw.jb -> '$.updates'") + " FROM raw WHERE raw.jb IS NOT NULL"
   }
   match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(Some(text)) =>
-    match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(v) => v
-      _ => base_codec::json_obj([])
+    sql::SqlResult::Ok(Some(text)) => {
+      if !head_err { model_head_stage(db, fills, station, text) }
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => v
+        _ => base_codec::json_obj([])
+      }
     }
     _ => base_codec::json_obj([])
   }

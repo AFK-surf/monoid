@@ -27,7 +27,7 @@ fn duo_chat(w : Double, h : Double, width : String, fold : String, bars? : Strin
     }
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=1, loc="src/sfapp/tabletop_wbtest.mbt:23:11-23:90@stillfail")
   t.post(hostapi::system_channel, if bars != "" {
     bars

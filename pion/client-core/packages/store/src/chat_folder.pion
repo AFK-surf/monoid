@@ -17,7 +17,7 @@ fn folder_groups_sql(tag : Bool, unread : Bool) -> String {
       " ORDER BY coalesce(k.created_at, 0) DESC, coalesce(k.thread, -1) DESC, k.id DESC, k.station ASC LIMIT ?8",
     )
   }
-  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (SELECT r.rowid " +
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key FROM json_each(?2) AS g CROSS JOIN chat AS c ON c.rowid IN (SELECT r.rowid " +
   "FROM chat_tag AS k INDEXED BY " + (if unread { "chat_tag_unread" } else { "chat_tag_window" }) +
   " CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id WHERE k.archived = 0" +
   (if unread { " AND k.unread = 1" } else { "" }) +

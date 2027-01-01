@@ -149,7 +149,7 @@ test "a new account makes station_kind_addr_confirmed at once, and the stations'
     let from = s.ran.length()
     let _ = sci_parts(db, ws)
     let stmts = sci_ran(s, from, "LEFT JOIN profile_row r")
-    sci_must(stmts.length() == 1 && stmts[0].contains("LEFT JOIN station_part b ON b.address=s.address"), ws + ": the brief joined: " + stmts.join(" ; "))
+    sci_must(stmts.length() == 1 && (stmts[0].contains("LEFT JOIN station_part b ON b.address=s.address") || stmts[0].contains("LEFT JOIN station_part b INDEXED BY station_part_brief ON b.address=s.address")), ws + ": the brief joined: " + stmts.join(" ; "))
     let params = [base_codec::json_str("k")]
     if ws != "" {
       params.push(base_codec::json_str(ws + "/"))

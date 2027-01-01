@@ -16,7 +16,7 @@ fn iki_open(widths : Array[Int]) -> (ClientCore, sqlite_shell::SqliteShell) {
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let q = j_str(args, "sql")
       if q == store::sql_chats_by_keys() || q == store::sql_chats_by_threads() || q == store::sql_chats_by_sessions() ||
-      q == views::sql_marks_kept_by_keys() || q == views::sql_marks_kept_by_threads() || q == views::sql_marks_kept_by_sessions() {
+      q == views::sql_marks_kept_by_keys() || q == views::sql_marks_kept_by_keys_state() || q == views::sql_marks_kept_by_threads() || q == views::sql_marks_kept_by_sessions() {
         let p = present::cj_arr(args, "params")
         match base_codec::json_parse(sql::col_text(p, 0)) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => widths.push(xs.length())

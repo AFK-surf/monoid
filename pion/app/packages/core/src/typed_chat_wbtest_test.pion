@@ -475,3 +475,198 @@ test "bus_json_to_codec_prev matches bus_json_to_codec on every valid UTF-8 pref
     panic("unexpectedly few UTF-8 prefixes checked: " + checked.to_string())
   }
 }
+
+///|
+test "typed chat preserves keyed list across shifted edits, equal refreshes, and fallback collisions" {
+  serve(fn(_) { }) |> ignore
+  tcw_on()
+  let sub = subscribe("chat", params=tcw_params())
+  let list = sub.typed_messages()
+  let m1 = tcw_msg(1, "one")
+  let m2 = tcw_msg(2, "two")
+  let m3 = tcw_msg(3, "three")
+  let m4 = tcw_msg(4, "four")
+  let m5 = tcw_msg(5, "five")
+  let m6 = tcw_msg(6, "six")
+  let m7 = tcw_msg(7, "seven")
+  let m8 = tcw_msg(8, "eight")
+  let m9 = tcw_msg(9, "nine")
+  let m10 = tcw_msg(10, "ten")
+  let o1 = tcw_msg(-1, "older1")
+  let o2 = tcw_msg(0, "older2")
+  let snap0 = tcw_view(tcw_chat([m1, m2, m3], "init"))
+  let p1 = snap0.messages.items[0]
+  let p2 = snap0.messages.items[1]
+  let p3 = snap0.messages.items[2]
+  let send_items = fn(items : Array[core_bus::TypedChatMessage], tag : String) {
+    let next = core_bus::TypedChatView::{ ..snap0, messages: core_bus::Rows::of(items) }
+    let wire = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id.to_int64(), core_bus::TypedView::Chat(next)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    if !receive_said(wire, None) { panic(tag) }
+  }
+  let assert_matches_fresh = fn(tag : String) {
+    let ref_list = TypedMessages::{ list: signals::keyed_list(same=fn(a, b) { physical_equal(a, b) }), keyed: [] }
+    ref_list.take(sub.value)
+    if list.peek_keys() != ref_list.list.peek_keys() {
+      panic(tag + " order mismatch: " + list.peek_keys().join(","))
+    }
+    for k in ref_list.list.peek_keys() {
+      guard list.peek(k) is Some(a) && ref_list.list.peek(k) is Some(b) && physical_equal(a, b) else {
+        panic(tag + " value mismatch at " + k)
+      }
+    }
+  }
+  let told : Array[String] = []
+  let r1 = signals::computed(fn(_) { told.push("[1,null]"); list.get("[1,null]") |> ignore; 0 })
+  let r2 = signals::computed(fn(_) { told.push("[2,null]"); list.get("[2,null]") |> ignore; 0 })
+  let r3 = signals::computed(fn(_) { told.push("[3,null]"); list.get("[3,null]") |> ignore; 0 })
+  let r_order = signals::computed(fn(_) { told.push("order"); list.keys().length() })
+  // 1. Initial load: confirm rows and peek_keys match.
+  send_items([p1, p2, p3], "init")
+  if list.peek_keys() != ["[1,null]", "[2,null]", "[3,null]"] {
+    panic("init keys mismatch: " + list.peek_keys().join(","))
+  }
+  assert_matches_fresh("init")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  told.clear()
+  let k0 = typed_keys_made.v
+  send_items([p1, p2, p3], "noop")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  if typed_keys_made.v != k0 || !told.is_empty() { panic("noop baseline failed") }
+  // 2a. 1edit + append (shift <= 4): only edited key and order wake; unchanged rows stay quiet.
+  let p2_said = core_bus::TypedChatMessage::{ ..p2, said: Some(true) }
+  let p4 = tcw_view(tcw_chat([m4], "m4")).messages.items[0]
+  told.clear()
+  let ka = typed_keys_made.v
+  send_items([p1, p2_said, p3, p4], "append_short_with_edit")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  if typed_keys_made.v - ka != 1 { panic("append_short_with_edit keys made: " + (typed_keys_made.v - ka).to_string()) }
+  if told.contains("[1,null]") || told.contains("[3,null]") || !told.contains("[2,null]") || !told.contains("order") {
+    panic("append_short_with_edit woke wrong readers: " + told.join(","))
+  }
+  if list.peek_keys() != ["[1,null]", "[2,null]", "[3,null]", "[4,null]"] { panic("append_short_with_edit keys") }
+  guard list.peek("[2,null]") is Some(got2) && physical_equal(got2, p2_said) else { panic("append_short_with_edit peek identity") }
+  // 2b. 1edit + append (shift > 4): put_many path keeps unchanged rows quiet and keys exact.
+  let p3_said = core_bus::TypedChatMessage::{ ..p3, said: Some(true) }
+  let tail5 = tcw_view(tcw_chat([m5, m6, m7, m8, m9], "tail5")).messages.items
+  told.clear()
+  let kb = typed_keys_made.v
+  send_items([p1, p2_said, p3_said, p4, tail5[0], tail5[1], tail5[2], tail5[3], tail5[4]], "append_long_with_edit")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  if typed_keys_made.v - kb != 5 { panic("append_long_with_edit keys made: " + (typed_keys_made.v - kb).to_string()) }
+  if told.contains("[1,null]") || told.contains("[2,null]") || !told.contains("[3,null]") || !told.contains("order") {
+    panic("append_long_with_edit woke wrong readers: " + told.join(","))
+  }
+  if list.peek_keys() != ["[1,null]", "[2,null]", "[3,null]", "[4,null]", "[5,null]", "[6,null]", "[7,null]", "[8,null]", "[9,null]"] {
+    panic("append_long_with_edit keys")
+  }
+  guard list.peek("[3,null]") is Some(got3) && physical_equal(got3, p3_said) else { panic("append_long_with_edit peek identity") }
+  // 3. 1edit + prepend (shift = 2): order and edited values match; unchanged rows stay quiet.
+  let p1_said = core_bus::TypedChatMessage::{ ..p1, said: Some(true) }
+  let po = tcw_view(tcw_chat([o1, o2], "o")).messages.items
+  told.clear()
+  let kc = typed_keys_made.v
+  send_items([po[0], po[1], p1_said, p2_said, p3_said, p4, tail5[0], tail5[1], tail5[2], tail5[3], tail5[4]], "prepend_with_edit")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  if typed_keys_made.v - kc != 2 { panic("prepend_with_edit keys made: " + (typed_keys_made.v - kc).to_string()) }
+  if told.contains("[2,null]") || told.contains("[3,null]") || !told.contains("[1,null]") || !told.contains("order") {
+    panic("prepend_with_edit woke wrong readers: " + told.join(","))
+  }
+  if list.peek_keys() != ["[-1,null]", "[0,null]", "[1,null]", "[2,null]", "[3,null]", "[4,null]", "[5,null]", "[6,null]", "[7,null]", "[8,null]", "[9,null]"] {
+    panic("prepend_with_edit keys")
+  }
+  guard list.peek("[1,null]") is Some(got1) && physical_equal(got1, p1_said) else { panic("prepend_with_edit peek identity") }
+  // 4. Full equal-value fresh-pointer refresh with append (shift = 1): no row woken, vals refreshed.
+  let fresh_c = tcw_view(tcw_chat([o1, o2, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10], "fresh")).messages.items
+  let eq_append : Array[core_bus::TypedChatMessage] = [
+    fresh_c[0],
+    fresh_c[1],
+    core_bus::TypedChatMessage::{ ..fresh_c[2], said: Some(true) },
+    core_bus::TypedChatMessage::{ ..fresh_c[3], said: Some(true) },
+    core_bus::TypedChatMessage::{ ..fresh_c[4], said: Some(true) },
+    fresh_c[5],
+    fresh_c[6],
+    fresh_c[7],
+    fresh_c[8],
+    fresh_c[9],
+    fresh_c[10],
+    fresh_c[11],
+  ]
+  let want_c1 = eq_append[2]
+  let want_c2 = eq_append[3]
+  let eq_same_base = eq_append.copy()
+  told.clear()
+  let kd = typed_keys_made.v
+  send_items(eq_append, "fresh_equal_append")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  if typed_keys_made.v - kd != 1 { panic("fresh_equal_append keys made: " + (typed_keys_made.v - kd).to_string()) }
+  if told.contains("[1,null]") || told.contains("[2,null]") || told.contains("[3,null]") || !told.contains("order") {
+    panic("fresh_equal_append woke unchanged rows: " + told.join(","))
+  }
+  guard list.peek("[1,null]") is Some(c1) && physical_equal(c1, want_c1) else { panic("fresh_equal_append peek 1") }
+  guard list.peek("[2,null]") is Some(c2) && physical_equal(c2, want_c2) else { panic("fresh_equal_append peek 2") }
+  // 6. shift == 0 equal-value fresh-pointer refresh: quiet on all readers, vals refreshed.
+  let fresh_eq0 = tcw_view(tcw_chat([o1, o2, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10], "fresh0")).messages.items
+  let eq0 : Array[core_bus::TypedChatMessage] = [
+    fresh_eq0[0],
+    fresh_eq0[1],
+    core_bus::TypedChatMessage::{ ..fresh_eq0[2], said: Some(true) },
+    core_bus::TypedChatMessage::{ ..fresh_eq0[3], said: Some(true) },
+    core_bus::TypedChatMessage::{ ..fresh_eq0[4], said: Some(true) },
+    fresh_eq0[5],
+    fresh_eq0[6],
+    fresh_eq0[7],
+    fresh_eq0[8],
+    fresh_eq0[9],
+    fresh_eq0[10],
+    fresh_eq0[11],
+  ]
+  let want_z1 = eq0[2]
+  let want_z3 = eq0[4]
+  told.clear()
+  send_items(eq0, "fresh_equal_shift0")
+  r1.get() |> ignore
+  r2.get() |> ignore
+  r3.get() |> ignore
+  r_order.get() |> ignore
+  if !told.is_empty() { panic("fresh_equal_shift0 woke readers: " + told.join(",")) }
+  guard list.peek("[1,null]") is Some(z1) && physical_equal(z1, want_z1) else { panic("fresh_equal_shift0 peek 1") }
+  guard list.peek("[3,null]") is Some(z3) && physical_equal(z3, want_z3) else { panic("fresh_equal_shift0 peek 3") }
+  // 5a. Added row colliding with an existing old key falls back safely to first-wins reset.
+  let dup_old = tcw_view(tcw_chat([tcw_msg(1, "dup-old")], "dup_old")).messages.items[0]
+  let with_old_dup = eq_same_base.copy()
+  with_old_dup.push(dup_old)
+  send_items(with_old_dup, "dup_with_old_fallback")
+  assert_matches_fresh("dup_with_old_fallback")
+  // 5b. Duplicate keys within the added segment (shift > 1) fall back safely to first-wins reset.
+  let dup_new = tcw_view(tcw_chat([tcw_msg(20, "first-20"), tcw_msg(20, "second-20")], "dup_new")).messages.items
+  let with_new_dup = eq_same_base.copy()
+  with_new_dup.push(dup_new[0])
+  with_new_dup.push(dup_new[1])
+  send_items(with_new_dup, "dup_in_added_fallback")
+  assert_matches_fresh("dup_in_added_fallback")
+  r1.dispose()
+  r2.dispose()
+  r3.dispose()
+  r_order.dispose()
+  tcw_off()
+  serve_end()
+  client.reset()
+}

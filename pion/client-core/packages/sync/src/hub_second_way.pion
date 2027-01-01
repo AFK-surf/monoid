@@ -255,3 +255,511 @@ fn Transport::second_way_k(
     })
   })
 }
+
+/// Which leg won the `/events` second-way race (Hub: first `status < 500` matching `way_answered`; P2P: first head).
+enum EventsWay {
+  None
+  Hub
+  P2p
+}
+
+/// Whether a P2P `/events` failure is an authoritative HTTP response (`status < 500`, e.g. `403`, `426`, `station_too_old`).
+fn p2p_authoritative_http_failure(ex : effect::Exit[Unit]) -> Bool {
+  let msg = match ex {
+    effect::Exit::Failed(effect::EffectError::Custom(s)) => s
+    _ => return false
+  }
+  let prefix = "events stream status "
+  if !msg.starts_with(prefix) { return false }
+  let mut code = 0
+  let mut digits = 0
+  for i in prefix.length()..<msg.length() {
+    let u = msg.code_unit_at(i)
+    if u >= 48 && u <= 57 {
+      code = code * 10 + (u - 48)
+      digits += 1
+      if code >= 500 { return false }
+    } else { break }
+  }
+  digits > 0 && code > 0 && code < 500
+}
+
+/// Shared state for one focused `/events` open racing Hub against a delayed P2P second way.
+struct EventsSecondWay {
+  mut winner : EventsWay
+  mut left : Bool
+  mut second_started : Bool
+  mut hub_done : Bool
+  mut p2p_done : Bool
+  mut hub_exit : Option[effect::Exit[Unit]]
+  mut p2p_exit : Option[effect::Exit[Unit]]
+  mut settled : Bool
+  mut returns : Bool
+  mut fallback_told : Bool
+  mut regain : Bool
+  mut hub_fiber : Option[effect::Fiber[Unit]]
+  mut p2p_fiber : Option[effect::Fiber[Unit]]
+  mut timer_fiber : Option[effect::Fiber[Unit]]
+  mut back : Option[effect::Deferred[Unit]]
+  mut back_fiber : Option[effect::Fiber[Unit]]
+  done : effect::Deferred[effect::Exit[Unit]]
+}
+
+fn EventsSecondWay::new() -> EventsSecondWay {
+  EventsSecondWay::{
+    winner: EventsWay::None,
+    left: false,
+    second_started: false,
+    hub_done: false,
+    p2p_done: false,
+    hub_exit: None,
+    p2p_exit: None,
+    settled: false,
+    returns: true,
+    fallback_told: false,
+    regain: false,
+    hub_fiber: None,
+    p2p_fiber: None,
+    timer_fiber: None,
+    back: None,
+    back_fiber: None,
+    done: effect::Deferred::new(),
+  }
+}
+
+fn EventsSecondWay::tell_fallback(self : EventsSecondWay, on_fallback : () -> Unit) -> Unit {
+  if !self.fallback_told {
+    self.fallback_told = true
+    on_fallback()
+  }
+}
+
+/// Register the racing/winning P2P stream in `fallen_back` once and arm Hub-return backoff when permitted.
+fn Transport::arm_events_back(
+  self : Transport,
+  ways : EventsSecondWay,
+  headers : Array[(String, String)],
+  regained : Int,
+  cred_unchanged : () -> Bool,
+) -> Unit {
+  if ways.back.is_some() { return }
+  let back : effect::Deferred[Unit] = effect::Deferred::new()
+  ways.back = Some(back)
+  self.fallen_back.push(back)
+  if ways.returns && self.active_hub_link().is_some() { self.arm_hub_return() }
+  ways.back_fiber = Some(self.pool.sh.rt.fork_quiet_named("events second way back", fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    back.wait_k(fn(bx : effect::Exit[Unit]) -> Unit {
+      ways.back_fiber = None
+      if bx is effect::Exit::Succeeded(_) && !ways.settled {
+        if ways.winner is EventsWay::P2p {
+          ways.finish(self, effect::Exit::Succeeded(()))
+        } else if ways.winner is EventsWay::None {
+          if !cred_unchanged() {
+            ways.finish(self, effect::Exit::Interrupted)
+          } else if self.events_regain(headers, regained) {
+            ways.regain = true
+            ways.finish(self, effect::Exit::Succeeded(()))
+          } else {
+            ways.back = None
+          }
+        }
+      }
+      bk(effect::Exit::Succeeded(()))
+    })
+  }))
+}
+
+fn EventsSecondWay::cancel_timer(self : EventsSecondWay) -> Unit {
+  match self.timer_fiber {
+    Some(f) => {
+      self.timer_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn EventsSecondWay::cancel_p2p(self : EventsSecondWay) -> Unit {
+  match self.p2p_fiber {
+    Some(f) => {
+      self.p2p_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn EventsSecondWay::cancel_hub(self : EventsSecondWay) -> Unit {
+  match self.hub_fiber {
+    Some(f) => {
+      self.hub_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn EventsSecondWay::finish(self : EventsSecondWay, transport : Transport, ex : effect::Exit[Unit]) -> Unit {
+  if self.settled {
+    return
+  }
+  self.settled = true
+  match self.back_fiber {
+    Some(f) => {
+      self.back_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+  match self.back {
+    Some(b) => {
+      self.back = None
+      transport.detach_fallen_back(b)
+    }
+    None => ()
+  }
+  self.cancel_timer()
+  self.cancel_hub()
+  self.cancel_p2p()
+  let _ = self.done.succeed(ex)
+}
+
+/// Whether an `/events` open may race a P2P second way after `SECOND_WAY_MS`.
+/// Enforces `sync/AGENTS.md`: only actively focused, awake, Hybrid (P2P-fallback-allowed) stations ever dial P2P.
+fn Transport::events_second_way(self : Transport, path : String, headers : Array[(String, String)]) -> Bool {
+  let mode = self.trust_mode()
+  hub_route(path) == "/events" &&
+  mode.may_use_hub() && mode.allow_p2p_fallback() &&
+  !self.trust.is_cross_workspace(self.workspace) &&
+  !self.pool.station_sleeping(self.workspace, self.station) &&
+  (self.station_focused)() &&
+  header_said(headers, HUB_BYPASS_HEADER).is_none() &&
+  header_said(headers, PASSIVE_HEADER).is_none()
+}
+
+/// Open a focused `/events` stream over Hub and, if no authoritative response head (`status < 500`) arrives within
+/// `SECOND_WAY_MS`, race one P2P `/events` open. The first authoritative answer wins and immediately cancels the
+/// loser; a P2P winner registers in `fallen_back` and arms `hub_return` so it hands back cleanly when Hub recovers.
+fn Transport::events_second_way_k(
+  self : Transport,
+  path : String,
+  headers : Array[(String, String)],
+  on_headers : (Array[(String, String)]) -> Unit,
+  on_piece : (Bytes) -> Unit,
+  on_live : () -> Unit,
+  on_fallback : () -> Unit,
+  regained : Int,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let rt = self.pool.sh.rt
+  let epoch = (self.trust.account_epoch)()
+  let cred0 = (self.trust.cred_epoch)()
+  let ways = EventsSecondWay::new()
+  let left_headed = [false]
+  let cred_unchanged = fn() -> Bool {
+    self.trust.still_valid(epoch) && (self.trust.cred_epoch)() == cred0
+  }
+  let may_cred = fn() -> Bool {
+    !ways.settled && cred_unchanged()
+  }
+  let may_live = fn() -> Bool {
+    !ways.settled && self.trust.still_valid(epoch)
+  }
+  let hub_may = fn() -> Bool {
+    if ways.winner is EventsWay::P2p {
+      false
+    } else if ways.winner is EventsWay::Hub {
+      may_live()
+    } else {
+      may_cred()
+    }
+  }
+  let hub_on_status = fn(status : Int, _too_old : Bool) -> Bool {
+    if !may_cred() {
+      ways.finish(self, effect::Exit::Interrupted)
+      return false
+    }
+    if ways.winner is EventsWay::P2p {
+      return false
+    }
+    if status > 0 && status < 500 {
+      ways.winner = EventsWay::Hub
+      ways.cancel_timer()
+      ways.cancel_p2p()
+      return true
+    }
+    false
+  }
+  let hub_on_headers = fn(hs : Array[(String, String)]) -> Unit {
+    if ways.left {
+      if !may_cred() {
+        ways.finish(self, effect::Exit::Interrupted)
+        return
+      }
+      self.said.hear(hs)
+      left_headed[0] = true
+      on_headers(hs)
+    } else if ways.winner is EventsWay::Hub && !ways.settled {
+      on_headers(hs)
+    }
+  }
+  let hub_on_piece = fn(piece : Bytes) -> Unit {
+    if ways.left {
+      if !may_live() {
+        ways.finish(self, effect::Exit::Interrupted)
+        return
+      }
+      on_piece(piece)
+    } else if ways.winner is EventsWay::Hub && !ways.settled {
+      on_piece(piece)
+    }
+  }
+  let hub_on_live = fn() -> Unit {
+    if ways.winner is EventsWay::Hub && !ways.settled {
+      on_live()
+    }
+  }
+  ways.hub_fiber = Some(rt.fork_quiet_named("events hub", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let fk_done = [false]
+    let end_hub_fiber = fn() -> Unit {
+      if !fk_done[0] {
+        fk_done[0] = true
+        fk(effect::Exit::Succeeded(()))
+      }
+    }
+    let hub_fallback = fn(sent : Array[(String, String)]) -> Unit {
+      if ways.settled || ways.winner is EventsWay::P2p {
+        ways.hub_fiber = None
+        end_hub_fiber()
+        return
+      }
+      if !may_cred() {
+        ways.hub_done = true
+        ways.hub_fiber = None
+        end_hub_fiber()
+        ways.finish(self, effect::Exit::Interrupted)
+        return
+      }
+      if ways.second_started {
+        ways.hub_done = true
+        ways.hub_fiber = None
+        ways.returns = header_said(sent, HUB_FALLBACK_HEADER) != Some("unsupported")
+        let code = header_said(sent, HUB_FALLBACK_HEADER).unwrap_or(HUB_TIMEOUT)
+        let ex = effect::Exit::Failed(hub_error(code))
+        ways.hub_exit = Some(ex)
+        end_hub_fiber()
+        if !ways.p2p_done && ways.winner is EventsWay::None {
+          ways.tell_fallback(on_fallback)
+          if !may_cred() {
+            ways.finish(self, effect::Exit::Interrupted)
+            return
+          }
+          if !ways.p2p_done && ways.winner is EventsWay::None {
+            self.arm_events_back(ways, headers, regained, cred_unchanged)
+          }
+        } else if ways.p2p_done {
+          ways.finish(self, ex)
+        }
+        return
+      }
+      if !self.trust_mode().allow_p2p_fallback() || self.pool.station_sleeping(self.workspace, self.station) {
+        ways.hub_done = true
+        ways.hub_fiber = None
+        end_hub_fiber()
+        let code = header_said(sent, HUB_FALLBACK_HEADER).unwrap_or(HUB_TIMEOUT)
+        ways.finish(self, effect::Exit::Failed(hub_error(code)))
+        return
+      }
+      ways.left = true
+      ways.cancel_timer()
+      self.note_mesh_path(sent)
+      if header_said(sent, HUB_FALLBACK_HEADER).is_some() {
+        ways.tell_fallback(on_fallback)
+        if !may_cred() {
+          ways.hub_done = true
+          ways.hub_fiber = None
+          end_hub_fiber()
+          ways.finish(self, effect::Exit::Interrupted)
+          return
+        }
+      }
+      self.fallback_events_k(
+        path,
+        headers,
+        sent,
+        hub_on_headers,
+        hub_on_piece,
+        fn() -> Unit { if may_cred() { on_live() } },
+        fn() -> Unit { if !ways.settled { on_fallback() } },
+        regained,
+        fn(fx : effect::Exit[Unit]) -> Unit {
+          ways.hub_done = true
+          ways.hub_fiber = None
+          end_hub_fiber()
+          ways.finish(self, if !left_headed[0] && !may_cred() { effect::Exit::Interrupted } else { fx })
+        },
+        may_regain=cred_unchanged,
+      )
+    }
+    self.events_k(
+      path,
+      headers,
+      hub_on_headers,
+      hub_on_piece,
+      hub_fallback,
+      hub_on_live,
+      fn(ex : effect::Exit[Unit]) -> Unit {
+        ways.hub_done = true
+        ways.hub_fiber = None
+        end_hub_fiber()
+        if !ways.settled && !ways.left && !(ways.winner is EventsWay::P2p) {
+          if ways.winner is EventsWay::Hub {
+            ways.finish(self, ex)
+          } else if ex is effect::Exit::Interrupted && !may_cred() {
+            ways.finish(self, effect::Exit::Interrupted)
+          } else {
+            ways.hub_exit = Some(ex)
+            if !ways.second_started || ways.p2p_done {
+              let out = match (ex, ways.p2p_exit) {
+                (effect::Exit::Succeeded(_), Some(pe)) => pe
+                _ => ex
+              }
+              ways.finish(self, out)
+            }
+          }
+        }
+      },
+      may=hub_may,
+      pinned_cred=Some(cred0),
+      on_status=hub_on_status,
+    )
+  }))
+  ways.timer_fiber = Some(rt.fork_quiet_named("events second way timer", fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: deadline for the Hub response head alone on a focused station's `/events` open.
+    effect::sleep_k(SECOND_WAY_MS, fn(tex : effect::Exit[Unit]) -> Unit {
+      ways.timer_fiber = None
+      if !(tex is effect::Exit::Succeeded(_)) || ways.settled || ways.left || ways.hub_done || !(ways.winner is EventsWay::None) {
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      if !may_cred() {
+        ways.finish(self, effect::Exit::Interrupted)
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      if !self.events_second_way(path, headers) {
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
+      ways.p2p_fiber = Some(rt.fork_quiet_named("events second way p2p", fn(pk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let pk_done = [false]
+        let end_p2p_fiber = fn() -> Unit {
+          if !pk_done[0] {
+            pk_done[0] = true
+            pk(effect::Exit::Succeeded(()))
+          }
+        }
+        if effect::is_interrupted() || ways.settled || ways.left || ways.hub_done || !(ways.winner is EventsWay::None) {
+          ways.p2p_fiber = None
+          end_p2p_fiber()
+          return
+        }
+        if !may_cred() {
+          ways.p2p_fiber = None
+          end_p2p_fiber()
+          ways.finish(self, effect::Exit::Interrupted)
+          return
+        }
+        if !self.events_second_way(path, headers) {
+          ways.p2p_fiber = None
+          end_p2p_fiber()
+          return
+        }
+        ways.second_started = true
+        let sent = without_wake(self.request_of("GET", path, headers, Bytes::new(0), true).headers_now())
+        (self.on_again)(sent, "hub_slow")
+        (self.mesh_events.open_k)(
+          path,
+          sent,
+          fn(hs : Array[(String, String)]) -> Unit {
+            if ways.settled || ways.p2p_done || ways.winner is EventsWay::Hub {
+              return
+            }
+            if !may_cred() {
+              ways.finish(self, effect::Exit::Interrupted)
+              return
+            }
+            if ways.winner is EventsWay::P2p {
+              return
+            }
+            ways.winner = EventsWay::P2p
+            ways.cancel_timer()
+            ways.cancel_hub()
+            self.arm_events_back(ways, headers, regained, cred_unchanged)
+            self.note_mesh_path(sent)
+            ways.tell_fallback(on_fallback)
+            if !may_cred() {
+              ways.finish(self, effect::Exit::Interrupted)
+              return
+            }
+            self.said.hear(hs)
+            on_headers(hs)
+          },
+          fn(piece : Bytes) -> Unit {
+            if ways.settled || !(ways.winner is EventsWay::P2p) {
+              return
+            }
+            if !may_live() {
+              ways.finish(self, effect::Exit::Interrupted)
+              return
+            }
+            on_piece(piece)
+          },
+          fn(px : effect::Exit[Unit]) -> Unit {
+            ways.p2p_done = true
+            ways.p2p_fiber = None
+            end_p2p_fiber()
+            if !ways.settled && !(ways.winner is EventsWay::Hub) {
+              if ways.winner is EventsWay::P2p {
+                ways.finish(self, px)
+              } else if !may_cred() {
+                ways.finish(self, effect::Exit::Interrupted)
+              } else if p2p_authoritative_http_failure(px) {
+                ways.winner = EventsWay::P2p
+                ways.finish(self, px)
+              } else {
+                ways.p2p_exit = Some(px)
+                if ways.hub_done {
+                  let out = match ways.hub_exit {
+                    Some(he) => he
+                    None => px
+                  }
+                  ways.finish(self, out)
+                }
+              }
+            }
+          },
+        )
+      }))
+      tk(effect::Exit::Succeeded(()))
+    })
+  }))
+  ways.done.wait_k(fn(ex : effect::Exit[effect::Exit[Unit]]) -> Unit {
+    let told = match ex {
+      effect::Exit::Succeeded(inner) => inner
+      effect::Exit::Failed(e) => effect::Exit::Failed(e)
+      effect::Exit::Interrupted => effect::Exit::Interrupted
+    }
+    let do_regain = ways.regain && told is effect::Exit::Succeeded(_)
+    ways.finish(self, told)
+    if do_regain {
+      if cred_unchanged() {
+        self.events_again_k(path, headers, on_headers, on_piece, on_live, on_fallback, regained + 1, k)
+      } else {
+        k(effect::Exit::Interrupted)
+      }
+    } else {
+      k(told)
+    }
+  })
+}

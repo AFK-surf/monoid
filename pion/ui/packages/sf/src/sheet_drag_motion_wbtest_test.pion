@@ -1108,7 +1108,7 @@ test "小屏 tall=0.62 hugs=true grows=true 含 panel_list_node 与 tucks 搜索
     let t = presenting_tester(phone, fn(_) {
       panel_nodes("可扩展列表", from=.Unanchored, tall=0.62, hugs=true, grows=true, fn(v, _) {
         list_ref.v = Some(panel_list_node(v, fn() { keys }, fn(b, k) {
-          if k == 0 {
+          if signals::untracked(k) == 0 {
             b.box(fn(sw) {
               sw.height(.Is(Some(40.0))).width(.Is(Some(240.0))) |> ignore
               words_node(sw, fn() { "搜索栏" }, fn() { paragraph }) |> ignore
@@ -1120,10 +1120,10 @@ test "小屏 tall=0.62 hugs=true grows=true 含 panel_list_node 与 tucks 搜索
           } else {
             b.box(fn(r) {
               r.height(.Is(Some(56.0))).width(.Is(Some(240.0))) |> ignore
-              words_node(r, fn() { "条目 \{k}" }, fn() { paragraph }) |> ignore
+              words_node(r, fn() { "条目 \{k()}" }, fn() { paragraph }) |> ignore
             }) |> ignore
           }
-        }, est=56.0))
+        }, shape=fn(k) { if k == 0 { 0 } else { 1 } }, reuses=fn(k) { k != 0 }, est=56.0))
       })
     }, comma=comma)
     open_it(t)
@@ -1186,7 +1186,7 @@ test "小屏 tall=0.62 hugs=true grows=true 含 panel_list_node 与 tucks 搜索
   let t_short = presenting_tester(phone, fn(_) {
     panel_nodes("短可扩展列表", from=.Unanchored, tall=0.62, hugs=true, grows=true, fn(v, _) {
       panel_list_node(v, fn() { short_keys }, fn(b, k) {
-        if k == 0 {
+        if signals::untracked(k) == 0 {
           b.box(fn(sw) {
             sw.height(.Is(Some(40.0))) |> ignore
             words_node(sw, fn() { "短搜索栏" }, fn() { paragraph }) |> ignore
@@ -1198,10 +1198,10 @@ test "小屏 tall=0.62 hugs=true grows=true 含 panel_list_node 与 tucks 搜索
         } else {
           b.box(fn(r) {
             r.height(.Is(Some(56.0))) |> ignore
-            words_node(r, fn() { "短条目 \{k}" }, fn() { paragraph }) |> ignore
+            words_node(r, fn() { "短条目 \{k()}" }, fn() { paragraph }) |> ignore
           }) |> ignore
         }
-      }, est=56.0) |> ignore
+      }, shape=fn(k) { if k == 0 { 0 } else { 1 } }, reuses=fn(k) { k != 0 }, est=56.0) |> ignore
     })
   })
   open_it(t_short)

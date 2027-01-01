@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Response as MFResponse } from "miniflare";
 import { harness } from "./harness.ts";
-import { catalog, checkModels, serveModels } from "../src/models.ts";
+import { catalog, catalogAliases, checkModels, serveModels } from "../src/models.ts";
 
 // GET /v1/models: models.dev's catalog as stations read it (src/models.ts).
 
@@ -436,4 +436,45 @@ test("serveModels does not deadlock when cache.put throws before reading the clo
   assert.ok(answer.headers.get("etag")?.startsWith('"'));
   const body = (await answer.json()) as { models?: Record<string, unknown> };
   assert.ok(body.models && Object.keys(body.models).length > 0);
+});
+
+test("catalogAliases maps unambiguous provider model IDs to canonical keys while excluding own models and conflicts", () => {
+  const canonical = {
+    "moonshotai/kimi-k3.2-flash": { name: "Kimi K3.2 Flash", limit: { context: 262_144, output: 262_144 } },
+    "moonshotai/kimi-k3.1-pro": { name: "Kimi K3.1 Pro", limit: { context: 1_048_576, output: 1_048_576 } },
+    "zhipuai/glm-5.3": { name: "GLM-5.3", limit: { context: 200_000 } },
+    "google/gemma-4-31b-it": { name: "Gemma 4 31B" },
+    "google/gemma-4-26b-a4b-it": { name: "Gemma 4 26B" },
+  };
+  const providers = {
+    "fireworks-ai": {
+      models: {
+        "accounts/fireworks/routers/kimi-k3p2-flash-flex": { canonical_model_id: "moonshotai/kimi-k3.2-flash" },
+        "accounts/fireworks/models/kimi-latest": { canonical_model_id: "moonshotai/kimi-k3.1-pro" },
+        "accounts/fireworks/models/kimi-k3.2-flash": { canonical_model_id: "moonshotai/kimi-k3.2-flash" },
+      },
+    },
+    "provider-a": {
+      models: {
+        "gemma4": { canonical_model_id: "google/gemma-4-31b-it" },
+        "us.moonshot.kimi-k3p2-flash-flex-20261201": { canonical_model_id: "moonshotai/kimi-k3.2-flash" },
+      },
+    },
+    "provider-b": {
+      models: {
+        "gemma4": { canonical_model_id: "google/gemma-4-26b-a4b-it" },
+      },
+    },
+    "abliteration-ai": {
+      models: {
+        "abliterated-model-large-v2": { canonical_model_id: "zhipuai/glm-5.3", cost: { input: 3, output: 5 } },
+        "abliterated-unpriced": { canonical_model_id: "zhipuai/glm-5.3" },
+      },
+    },
+  };
+  const models = catalog(canonical, providers);
+  assert.deepEqual(catalogAliases(canonical, providers, models), {
+    "kimi-k3p2-flash-flex": "kimi-k3.2-flash",
+    "kimi-latest": "kimi-k3.1-pro",
+  });
 });
