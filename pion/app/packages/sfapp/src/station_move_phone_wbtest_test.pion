@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone station move target stays readable at large system text sizes" {
+  let t = screen_in("settings-station-move", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=1.6)
+  let text = "Maple"
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains("「Maple") && (f.contains("cut short") || f.contains("cut off") || f.contains("cut to 0 characters"))
+  })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(text) is Option::None { panic("The full label should be present") }
+}
