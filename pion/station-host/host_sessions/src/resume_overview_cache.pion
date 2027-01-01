@@ -3,7 +3,7 @@ import "host_mesh"
 import "sql_db"
 
 // Short-lived shared overview cache for `GET /events` reconnect storms.
-// Any publish, non-`/events` member route, actor request, state change, pending
+// Any publish, mutating member route (non-GET/HEAD), actor request, state change, pending
 // status write, DB write (commit seq / total_changes), or TTL expiry invalidates
 // the cache immediately so stale overview bytes are never served.
 
@@ -35,6 +35,12 @@ fn ResumeOverviewCache::new() -> ResumeOverviewCache {
 
 fn ResumeOverviewCache::invalidate(self : ResumeOverviewCache) -> Unit {
   self.entry = None
+}
+
+fn ResumeOverviewCache::invalidate_for_method(self : ResumeOverviewCache, method : String) -> Unit {
+  if method != "GET" && method != "HEAD" {
+    self.invalidate()
+  }
 }
 
 // Covers every `Viewer` field read by `build_overview_json`, `build_overview_fields`,

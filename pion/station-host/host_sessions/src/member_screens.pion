@@ -33,10 +33,6 @@ struct MemberScreens {
   data : String
 }
 
-fn member_screen_sources(connects : host_connects::ConnectsHandle, db : sql_db::Db, viewer : host_mesh::Viewer) -> Result[Array[host_connects::BrowserScreenInfo],String] {
-  project_member_screens(connects,db,viewer,connects.agent_browser_screens()?)
-}
-
 enum SessionSigninProtection {
   ProtectAll
   ProtectTabs(Map[String, Bool])
@@ -137,13 +133,24 @@ fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::Can
     let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
     return self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),name)
   }
-  let db = match sql_db::Db::attach(self.data+"/stillfail.db") {
-    Ok(db) => db
-    Err(_) => return said(503,"the station's screen store did not answer")
+  let live = match self.connects.agent_browser_screens() {
+    Ok(v) => v
+    Err(e) => return said(503,e)
   }
-  let sources = member_screen_sources(self.connects,db,ask.viewer)
-  db.close()
-  let sources = match sources { Ok(shown) => shown; Err(e) => return said(503,e) }
+  let sources = if live.length() > 0 {
+    let db = match sql_db::Db::attach_brief(self.data+"/stillfail.db", wait_ms=5000) {
+      Ok(db) => db
+      Err(_) => return said(503,"the station's screen store did not answer")
+    }
+    let projected = project_member_screens(self.connects,db,ask.viewer,live)
+    db.close()
+    match projected { Ok(shown) => shown; Err(e) => return said(503,e) }
+  } else {
+    match self.connects.login_browser_screens(ask.viewer.workspace) {
+      Ok(shown) => shown.to_array()
+      Err(e) => return said(503,e)
+    }
+  }
   if self.path == "/screens" && ask.method == "GET" {
     let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
     // (a device is not missing from the first list read after a cold start: its first look is waited for, a little)

@@ -828,25 +828,6 @@ fn collect_historical_platform_users(
   out
 }
 
-fn backfill_platform_identities(
-  w : World,
-  db : sql_db::Db,
-  data : String,
-  owner : TurnOwner,
-  events : MemberEvents,
-  now_ms : Int64,
-  publish : () -> Unit,
-  filter_ws~ : Option[String] = None,
-  extra_live_emails~ : Array[String] = [],
-) -> Int {
-  let home_ws = home_workspace(w, data).unwrap_or("")
-  let skip = Some(fn(connect : String, user : String) -> Bool {
-    historical_user_actionable_skip(w, db, data, now_ms, connect, user)
-  })
-  let candidates = collect_historical_platform_users(w, db, data, home_ws, filter_ws=filter_ws, skip_user=skip)
-  bind_platform_users(w, db, data, owner, events, now_ms, publish, candidates.to_imm(), extra_live_emails~)
-}
-
 fn bind_platform_users(
   w : World,
   db : sql_db::Db,
