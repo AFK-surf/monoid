@@ -31,7 +31,7 @@ fn cue_count_row(r : Option[views::ListCountRow]) -> String {
     Some(c) => {
       let b = fn(v : Bool) -> String { if v { "1" } else { "0" } }
       c.ord.to_string() + "/" + (match c.pinned_at { Some(p) => p.to_string(); None => "-" }) + "/" + c.project.unwrap_or("-") + "/" +
-      (match c.thread { Some(t) => t.to_string(); None => "-" }) + "/" + c.session.unwrap_or("-") + "/" + b(c.unread) + b(c.mine) + b(c.hidden) +
+      (match c.thread { Some(t) => t.to_string(); None => "-" }) + "/" + c.session.unwrap_or("-") + "/" + b(c.unread) + b(c.unread_null) + b(c.mine) + b(c.hidden) +
       b(c.led) + b(c.watched) + b(c.run) + b(c.group_run) + b(c.waiting) + b(c.ask) + b(c.done) + b(c.alert) + b(c.active) + "/" +
       c.old_tags.unwrap_or("-") + "/" + c.latest.to_string()
     }

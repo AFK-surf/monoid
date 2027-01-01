@@ -64,5 +64,5 @@ pub fn ClientCore::keep_focus_group(self : ClientCore, topic : protocol::Topic, 
   self.local_outbox.made_here.length() > 0 || self.local_outbox.failed_chat_sends().length() > 0 ||
   self.local_outbox.going_firsts().length() > 0 { return false }
   let binding = match self.current_binding() { Some(b) => b; None => return false }
-  g.paging.take_visible(self.db, source, g.body, host.now_ms, binding.hits, g.place)
+  g.paging.take_visible(self.db, source, g.body, host.now_ms, binding.hits, g.place, self.viewer_marks)
 }
