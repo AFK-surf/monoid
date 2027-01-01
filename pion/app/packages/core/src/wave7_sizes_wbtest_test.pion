@@ -277,3 +277,95 @@ test "bus_int64_len and bus_num_len match decimal lengths including Int64 extrem
   typed_forget()
   view_marks.v = prev_marks
 }
+
+///|
+test "bus_frame_sized matches stringify byte length across all CoreFrameKind variants" {
+  typed_forget()
+  let prev_marks = view_marks.v
+  let op1 = base_codec::json_obj([
+    ("path", base_codec::json_arr([base_codec::json_str("title")])),
+    ("set", base_codec::json_str("hi")),
+  ])
+  let op2 = base_codec::json_obj([
+    ("path", base_codec::json_arr([base_codec::json_str("n")])),
+    ("set", base_codec::json_int(123)),
+  ])
+  let delta_ops = core_bus::from_base_all([op1, op2])
+  let cases : Array[(String, core_bus::CoreBusFrame)] = [
+    ("Typed plain", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(1L, core_bus::TypedView::LockLive(true)),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Typed gens", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(42L, core_bus::TypedView::LockLive(false)),
+      conn: Some(7L), auth_gen: Some(3), vault_gen: Some(11),
+    }),
+    ("Value obj", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Value(2L, core_bus::from_base(base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_str("ok"))]))),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Value gens", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Value(3L, core_bus::from_base(base_codec::json_int(-99))),
+      conn: Some(10L), auth_gen: Some(2), vault_gen: Option::None,
+    }),
+    ("Delta empty", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Delta(4L, core_bus::from_base_all([]), Option::None, false),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Delta from", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Delta(5L, delta_ops, Some(100L), false),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Delta kept", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Delta(6L, core_bus::from_base_all([]), Option::None, true),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Delta from+kept+gens", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Delta(7L, delta_ops, Some(4L), true),
+      conn: Some(7L), auth_gen: Some(2), vault_gen: Some(3),
+    }),
+    ("Waiting", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Waiting(8L),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Waiting gens", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Waiting(9L),
+      conn: Some(12L), auth_gen: Option::None, vault_gen: Some(5),
+    }),
+    ("Same", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Same(10L),
+      conn: Some(7L), auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Unsubscribed Some", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Unsubscribed(11L, Some("tok-abc")),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Unsubscribed None", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Unsubscribed(12L, Option::None),
+      conn: Option::None, auth_gen: Option::None, vault_gen: Option::None,
+    }),
+    ("Ok", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Ok(13L, core_bus::from_base(base_codec::json_arr([base_codec::json_int(1), base_codec::json_bool(true)]))),
+      conn: Some(8L), auth_gen: Some(4), vault_gen: Option::None,
+    }),
+    ("Err", core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Err(14L, core_bus::from_base(base_codec::json_obj([("code", base_codec::json_str("bad")), ("message", base_codec::json_str("nope"))]))),
+      conn: Some(9L), auth_gen: Some(1), vault_gen: Some(2),
+    }),
+  ]
+  for entry in cases {
+    let (label, frame) = entry
+    let (msg, sz) = bus_frame_sized(frame)
+    guard msg is codec::Json::Object(m) else { panic(label + ": not an object") }
+    let want_fields = bus_frame_fields(frame)
+    if m.length() != want_fields {
+      panic(label + ": fields \{m.length()} != \{want_fields}")
+    }
+    let want_sz = msg.stringify().length()
+    if sz != want_sz {
+      panic(label + ": size \{sz} != \{want_sz} for " + msg.stringify())
+    }
+  }
+  typed_forget()
+  view_marks.v = prev_marks
+}

@@ -11,7 +11,8 @@ pub struct KeyedSpec {
   pub fields : Array[(String, KeyedSpec)]
 }
 
-/// Keyed collection spec by topic name (matches `client/core-ts/src/collections.ts SPECS` 1:1).
+/// Keyed collection spec by topic name (starts from `client/core-ts/src/collections.ts SPECS`,
+/// extended with high-frequency untyped topic specs defined in `delta_specs.pion`).
 pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "chats" {
     let rows = spec_rows()

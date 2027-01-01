@@ -3553,7 +3553,7 @@ test "untyped topic keyed specs shrink list prepend/drop/reorder deltas and shar
   let sr_keyed = base_codec::json_stringify(base_codec::json_arr(sr_ops)).to_bytes().length()
   rv_must(sr_keyed < sr_unkeyed && json_equal(apply_keyed(sr0, sr_ops), sr1), "stationResources prepend smaller & round-trips")
 
-  // 3) pick: options[].model (26 items), accounts[].id, contexts[].id, combos[model,runtime,effort], makers[].id
+  // 3) pick: options[].model (26 items), accounts[].id, contexts[].id, combos[model,runtime,effort,fast,tui,agyFileInput,speed,context], makers[].id
   let pspec = spec_for_topic("pick")
   rv_must(pspec.is_some(), "pick spec registered")
   let mk_pick = fn(prepend_opt : Bool, edit_idx : Int) -> base_codec::Json {
@@ -3579,6 +3579,88 @@ test "untyped topic keyed specs shrink list prepend/drop/reorder deltas and shar
   let pk_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(pk0, pk1, None))).to_bytes().length()
   let pk_keyed = base_codec::json_stringify(base_codec::json_arr(pk_ops)).to_bytes().length()
   rv_must(pk_keyed * 4 < pk_unkeyed && json_equal(apply_keyed(pk0, pk_ops), pk1), "pick prepend smaller & round-trips")
+
+  // 3b) pick.combos distinguishing keys: same model+runtime+effort with different speed/context must not collide
+  // and must emit a compact keyed delta rather than falling back to replacing the whole combos array.
+  let mk_combo = fn(speed : String, context : Int, selected : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("model", base_codec::json_str("m-shared")),
+      ("runtime", base_codec::json_str("codex")),
+      ("effort", base_codec::json_str("high")),
+      ("fast", base_codec::json_bool(false)),
+      ("tui", base_codec::json_bool(false)),
+      ("agyFileInput", base_codec::json_bool(false)),
+      ("speed", base_codec::json_str(speed)),
+      ("context", base_codec::json_int(context)),
+      ("name", base_codec::json_str("Model Shared")),
+      ("text", base_codec::json_str(speed + " " + context.to_string())),
+      ("selected", base_codec::json_bool(selected)),
+    ])
+  }
+  let cb0 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo("standard", 200000, true),
+      mk_combo("fast", 1000000, false),
+    ])),
+  ])
+  let cb1 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo("standard", 200000, false),
+      mk_combo("fast", 1000000, true),
+    ])),
+  ])
+  let cb_ops = diff_keyed(cb0, cb1, pspec)
+  rv_must(cb_ops.length() == 2, "combos diff must emit 2 keyed patches (no collision): " + base_codec::json_stringify(base_codec::json_arr(cb_ops)))
+  for op in cb_ops {
+    rv_must(base_codec::json_get(op, "key").is_some() && base_codec::json_get(op, "patch").is_some(), "combos op must be keyed patch: " + base_codec::json_stringify(op))
+  }
+  rv_must(json_equal(apply_keyed(cb0, cb_ops), cb1), "combos keyed patch round-trips")
+  // Prepending a third combo with the same model+runtime+effort emits a smaller keyed put (no full-list unkeyed rewrite).
+  let cb_pre = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo("ultrafast", 500000, false),
+      mk_combo("standard", 200000, true),
+      mk_combo("fast", 1000000, false),
+    ])),
+  ])
+  let cb_pre_ops = diff_keyed(cb0, cb_pre, pspec)
+  let cb_pre_unkeyed = base_codec::json_stringify(base_codec::json_arr(diff_keyed(cb0, cb_pre, None))).to_bytes().length()
+  let cb_pre_keyed = base_codec::json_stringify(base_codec::json_arr(cb_pre_ops)).to_bytes().length()
+  rv_must(cb_pre_ops.length() == 1 && base_codec::json_get(cb_pre_ops[0], "key").is_some() && base_codec::json_get(cb_pre_ops[0], "put").is_some(), "combos prepend must stay keyed put: " + base_codec::json_stringify(base_codec::json_arr(cb_pre_ops)))
+  rv_must(cb_pre_keyed < cb_pre_unkeyed && json_equal(apply_keyed(cb0, cb_pre_ops), cb_pre), "combos prepend smaller & round-trips: keyed=" + cb_pre_keyed.to_string() + " unkeyed=" + cb_pre_unkeyed.to_string())
+  // Toggle fast/tui/agyFileInput while keeping model+runtime+effort+speed+context identical: must also stay keyed.
+  let mk_combo_flags = fn(fast : Bool, tui : Bool, agy_file : Bool, selected : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("model", base_codec::json_str("m-shared")),
+      ("runtime", base_codec::json_str("codex")),
+      ("effort", base_codec::json_str("high")),
+      ("fast", base_codec::json_bool(fast)),
+      ("tui", base_codec::json_bool(tui)),
+      ("agyFileInput", base_codec::json_bool(agy_file)),
+      ("speed", base_codec::json_str("standard")),
+      ("context", base_codec::json_int(200000)),
+      ("selected", base_codec::json_bool(selected)),
+    ])
+  }
+  let cf0 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo_flags(false, false, false, false),
+      mk_combo_flags(true, false, false, false),
+      mk_combo_flags(false, true, false, false),
+      mk_combo_flags(false, false, true, false),
+    ])),
+  ])
+  let cf1 = base_codec::json_obj([
+    ("combos", base_codec::json_arr([
+      mk_combo_flags(false, false, false, false),
+      mk_combo_flags(true, false, false, false),
+      mk_combo_flags(false, true, false, false),
+      mk_combo_flags(false, false, true, true),
+    ])),
+  ])
+  let cf_ops = diff_keyed(cf0, cf1, pspec)
+  rv_must(cf_ops.length() == 1 && base_codec::json_get(cf_ops[0], "key").is_some(), "combos flag variants must stay keyed (no collision): " + base_codec::json_stringify(base_codec::json_arr(cf_ops)))
+  rv_must(json_equal(apply_keyed(cf0, cf_ops), cf1), "combos flag variants round-trip")
 
   // 4) screens: screens[].id -> views[].id
   let scspec = spec_for_topic("screens")
