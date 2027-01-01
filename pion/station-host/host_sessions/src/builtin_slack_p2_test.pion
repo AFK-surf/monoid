@@ -1030,7 +1030,7 @@ test "builtin_slack_r5_stale_conn_late_taken_drops_ack_and_no_retry" (w : World)
   sldiff_ck(match gate.begin_inbound(1L, 1L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "conn 1 gen 1 dispatches fresh frame")
   let claimed = gate.take_raw_for_submit("env-stale-1")
   sldiff_ck(claimed.is_some(), "conn 1 gen 1 claims inflight frame")
-  sldiff_ck(match gate.on_wasm_ack(1L, "{\"envelope_id\":\"env-stale-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "ACK held while worker runs")
+  sldiff_ck(!gate.on_wasm_ack(1L, "{\"envelope_id\":\"env-stale-1\"}"), "Wasm never ACKs submitted events_api")
   // Connection 1 drops and reconnects as connection 2 gen 2.
   gate.close_conn(1L, 1L)
   gate.set_live_conn(2L, 2L)
@@ -1049,10 +1049,10 @@ test "builtin_slack_r5_stale_conn_late_taken_drops_ack_and_no_retry" (w : World)
   }
   // Old gen 1 resolving again must NOT touch conn 2 gen 2's entry!
   gate.resolve_inflight(1L, 1L, "env-ref-1", false)
-  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-ref-1\"}") { SlackWasmAckOutcome::Held => true; _ => false }, "conn 2 gen 2 ACK still held (unaffected by stale gen 1)")
+  sldiff_ck(!gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-ref-1\"}"), "conn 2 gen 2 submitted entry still protected from Wasm ACK and stale gen 1")
   // Also verify unsubmitted entry (ignored event) ACKs immediately.
   sldiff_ck(match gate.begin_inbound(2L, 2L, "env-dup-2", "{\"type\":\"events_api\",\"envelope_id\":\"env-dup-2\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "ignored eid dispatched")
-  sldiff_ck(match gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-dup-2\"}") { SlackWasmAckOutcome::AllowNow => true; _ => false }, "unsubmitted ignored envelope ACKs immediately")
+  sldiff_ck(gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-dup-2\"}"), "unsubmitted ignored envelope ACKs immediately")
 }
 
 test "builtin_slack_r5_64k_newlines_and_18_files_lossless_under_effect_policy" (w : World) {
@@ -1427,4 +1427,188 @@ test "builtin_slack_r6_close_conn_preserves_raw_frame_and_source_team_ext_shared
   }
   let restored = slack_restore_lossless_event(raw_cross, base_ev)
   sldiff_ck(restored.ext_shared, "source_team=T2 must mark ext_shared=true even when channel was cached internal")
+}
+
+test "builtin_slack_r7_host_only_ack_interleaving_and_seq_eviction" (w : World) {
+  station_sys::set_world(w)
+  let gate = SlackAckGate::new(-1)
+  gate.set_live_conn(1L, 1L)
+  // Exact R6 P1-1 interleaving: begin_inbound -> take_raw_for_submit -> resolve_inflight(false) BEFORE Wasm after_event.
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":1}") { SlackInboundGateAction::Dispatch => true; _ => false }, "initial dispatch")
+  sldiff_ck(gate.take_raw_for_submit("r7-race").is_some(), "worker claims frame")
+  gate.resolve_inflight(1L, 1L, "r7-race", false)
+  // Even if a stale Wasm frame ran, verify retry enters Dispatch (NOT AckDelivered / NOT DropDuplicateInflight).
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":2}") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after resolve_inflight(false) re-dispatches cleanly")
+  // Verify seq guard on 512-entry inflight eviction:
+  // Push r7-evict (seq=s1), remove & re-insert r7-evict (seq=s2 > s1), then push 511 more entries so s1 pops.
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-evict", "old") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert old seq")
+  gate.remove_inflight("r7-evict")
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-evict", "new") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert new seq")
+  for i in 0..<511 {
+    let _ = gate.begin_inbound(1L, 1L, "fill-" + i.to_string(), "f")
+  }
+  // Old (r7-evict, s1) was evicted without touching (r7-evict, s2).
+  match gate.take_raw_for_submit("r7-evict") {
+    Some((_, _, raw)) => sldiff_ck(raw == "new", "newer inflight entry survived stale seq eviction")
+    None => sldiff_ck(false, "stale seq eviction wrongly removed newer inflight entry")
+  }
+}
+
+test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) {
+  station_sys::set_world(w)
+  let gate = SlackAckGate::new(-1)
+  gate.set_live_conn(1L, 1L)
+  // 1. ConnectInbox 256-full drop must clear inflight so retry is Dispatched (not DropDuplicateInflight).
+  let full_inbox = host_plugins::ConnectInbox::new()
+  for i in 0..<256 {
+    sldiff_ck(full_inbox.try_frame(1L, "{\"type\":\"hello\",\"i\":" + i.to_string() + "}"), "fill inbox slot " + i.to_string())
+  }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-full", "{\"type\":\"events_api\",\"envelope_id\":\"r7-full\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "full-inbox frame enters gate")
+  let ok_q = full_inbox.try_frame(1L, "{\"type\":\"events_api\",\"envelope_id\":\"r7-full\"}")
+  sldiff_ck(!ok_q, "257th frame rejected by ConnectInbox::try_frame")
+  gate.remove_inflight_if(1L, 1L, "r7-full")
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-full", "{\"type\":\"events_api\",\"envelope_id\":\"r7-full\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after inbox-full drop dispatches cleanly")
+  // 2. effect_policy rejection before on_event invokes on_event_rejected and clears inflight.
+  let dir = sldiff_tmpdir("r7-pol-rej")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  let sent_ws : Mutex[Array[String]] = Mutex::new([])
+  let closes = AtomicInt::new(0)
+  let net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) }, send: fn(_a, _ms) { sldiff_mock_answer(200, "{\"ok\":true}") } }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-rej", "raw") { SlackInboundGateAction::Dispatch => true; _ => false }, "rejected frame enters gate")
+  let drv = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()),
+    SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-r7-rej",
+    on_event_rejected=Some(fn(ev, _c, _m) {
+      let eid = proto::jstr_or(ev, "envelopeId", "")
+      if eid != "" { gate.remove_inflight(eid) }
+    }),
+  )
+  // Empty attachment ref triggers effect_policy rejection before on_event.
+  let bad_ev = proto::obj([
+    ("type", proto::js("message")),
+    ("channel", proto::js("C1")),
+    ("externalUid", proto::js("U1")),
+    ("messageId", proto::js("1.1")),
+    ("envelopeId", proto::js("r7-rej")),
+    ("attachments", proto::Json::Arr([proto::obj([("id", proto::js("F1")), ("name", proto::js("a.bin")), ("ref", proto::js("")), ("size", proto::ji(1L))])])),
+  ])
+  match drv.perform_connect_event(1L, bad_ev) {
+    proto::AsyncResult::Failed(1L, "connect_event", _) => ()
+    other => sldiff_ck(false, "expected connect_event policy rejection")
+  }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-rej", "raw-retry") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after pre-on_event policy rejection dispatches cleanly")
+}
+
+test "builtin_slack_r7_slim_16_long_urls_and_notice_lossless" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("r7-slim16")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+  let acked : Channel[String] = Channel::new(1)
+  let url_sb = StringBuilder::new()
+  url_sb.write_string("https://files.slack.com/files-pri/T1/")
+  for _ in 0..<226 { url_sb.write_string("0123456789") }
+  let long_url = url_sb.to_string()
+  let nl_sb = StringBuilder::new()
+  for _ in 0..<480 { nl_sb.write_string("\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n") }
+  let f_sb = StringBuilder::new()
+  f_sb.write_string("[")
+  for fi in 0..<16 {
+    if fi > 0 { f_sb.write_string(",") }
+    f_sb.write_string("{\"id\":\"SL" + fi.to_string() + "\",\"name\":\"s" + fi.to_string() + ".png\",\"size\":10,\"url_private_download\":\"" + long_url + "\",\"thumb_720\":\"" + long_url + "\"}")
+  }
+  f_sb.write_string("]")
+  let raw_frame = "{\"type\":\"events_api\",\"envelope_id\":\"r7-slim16-env\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"120.1\",\"user\":\"U1\",\"text\":\"" + nl_sb.to_string() + "\",\"files\":" + f_sb.to_string() + "}}}"
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/link") && proto::ascii_lower(req).contains("upgrade: websocket") {
+            slp2_ws_accept(w, cfd, req)
+            slr3_ws_send_text(w, cfd, "{\"type\":\"hello\"}")
+            slr3_ws_send_text(w, cfd, raw_frame)
+            let wsr = Slp2WsReader::new(cfd)
+            match wsr.read_frame(w) {
+              Some((1, txt)) => { let _ = acked.send(txt) }
+              _ => ()
+            }
+            tcp_close(w, cfd)
+          } else if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+            tcp_close(w, cfd)
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=s16\"}")
+            tcp_close(w, cfd)
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+            tcp_close(w, cfd)
+          }
+        })
+      }
+    })
+    let inbox = host_plugins::ConnectInbox::new()
+    spawn(s, fn() -> Unit {
+      run_builtin_slack_driver(w, dir, sldiff_cfg("sl-r7-s16"), host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), wasm_imm.to_bytes(), None, None, inbound, inbox, stop, media_dir)
+    })
+    match inbound.recv_timeout(8000L) {
+      Ok(Some(ev)) => {
+        sldiff_ck(ev.text.length() == 48000, "48KB escaped newline body restored verbatim (got " + ev.text.length().to_string() + ")")
+        match base_codec::json_parse(ev.files_json) {
+          Ok(Arr(fs)) => {
+            sldiff_ck(fs.length() == 16, "all 16 files preserved")
+            for f in fs {
+              let u = match base_codec::json_get(f, "url") { Some(Str(v)) => v; _ => "" }
+              sldiff_ck(u == long_url, "real 2300B URL restored losslessly (got len=" + u.length().to_string() + ")")
+            }
+          }
+          _ => sldiff_ck(false, "files_json invalid")
+        }
+        match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+      }
+      _ => sldiff_ck(false, "timeout waiting for 16x2300B URL event (rejected by effect_policy?)")
+    }
+    match acked.recv_timeout(5000L) {
+      Ok(Some(txt)) => sldiff_ck(txt == "{\"envelope_id\":\"r7-slim16-env\"}", "ACK sent strictly by host after Taken")
+      _ => sldiff_ck(false, "timeout waiting for host ACK")
+    }
+    host_runtime::cancel(stop)
+    inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+  // Verify lossless >48KB notice restoration with trailing U+2063 for both own and bot notices.
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<500 { pad_sb.write_string("nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn") }
+  let big_notice = pad_sb.to_string() + "\u{2063}"
+  let raw_nt = "{\"type\":\"events_api\",\"envelope_id\":\"r7-nt-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"121.1\",\"user\":\"U_BOT\",\"text\":\"" + big_notice + "\"}}}"
+  for k in ["slack-own-notice", "slack-bot-notice"] {
+    let base_nt = host_connects::ConnectInboundEvent::{
+      kind: k, connect_id: "sl-nt", workspace: "ws1", surface: "slack:T1",
+      channel: "C1", thread_ts: "121.1", message_ts: "121.1", author: "U_BOT",
+      text: pad_sb.to_string().slice(0, 48000), attachments: None, is_mention: false,
+      bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "",
+      ack: None, files_json: "", quoted: "", from_bot: true, ext_shared: false,
+      open_thread_id: "", message_position: "", card_choices: [],
+    }
+    let out_nt = slack_restore_lossless_event(raw_nt, base_nt)
+    sldiff_ck(out_nt.text == big_notice, k + " restored full >48KB text including trailing U+2063 (got len=" + out_nt.text.length().to_string() + ")")
+  }
 }

@@ -682,6 +682,11 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         Some(_) => return sdk::done(proto::Json::Null)
         None => ()
       }
+      if is_host_ack_dedupe(ctx) {
+        // Host `SlackAckGate.resolve_inflight(true)` is the sole ACK authority for submitted
+        // `events_api` frames: never record `seen_envelopes` or send `ws_send(ack)` from Wasm.
+        return sdk::done(proto::Json::Null)
+      }
     }
     if eid != "" {
       if !is_host_ack_dedupe(ctx) {

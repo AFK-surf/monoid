@@ -192,6 +192,11 @@ pub fn ConnectInbox::frame(self : ConnectInbox, conn : Int64, text : String) -> 
   let _ = self.put(InboxItem::Frame(conn, text, false))
 }
 
+/// Enqueues a text WebSocket frame without blocking; returns `false` when the inbox is full or closed.
+pub fn ConnectInbox::try_frame(self : ConnectInbox, conn : Int64, text : String) -> Bool {
+  self.put(InboxItem::Frame(conn, text, false))
+}
+
 fn ConnectInbox::put_blocking_frame(self : ConnectInbox, conn : Int64, text : String, binary : Bool) -> Unit {
   while !self.put(InboxItem::Frame(conn, text, binary)) {
     if self.closed.load() != 0 || !self.room.wait() {

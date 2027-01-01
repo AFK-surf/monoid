@@ -510,7 +510,7 @@ pub fn sl_extract_attachments(ev : proto::Json) -> (Array[proto::Json], Bool) {
 
 fn sl_slim_bridge_atts(atts : Array[proto::Json], drop_thumb : Bool, strip_ref : Bool) -> Array[proto::Json] {
   let out : Array[proto::Json] = []
-  for a in atts {
+  for i, a in atts {
     match a {
       proto::Json::Obj(fs) => {
         let next : Array[(String, proto::Json)] = []
@@ -521,7 +521,7 @@ fn sl_slim_bridge_atts(atts : Array[proto::Json], drop_thumb : Bool, strip_ref :
           if strip_ref && kv.0 == "ref" {
             match kv.1 {
               proto::Json::Str(u) if u.length() > 128 && !u.starts_with("check_file_info:") && !u.starts_with("unheld:") => {
-                next.push(("ref", proto::js("")))
+                next.push(("ref", proto::js("raw:" + i.to_string())))
                 continue
               }
               _ => ()

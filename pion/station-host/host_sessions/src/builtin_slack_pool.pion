@@ -46,18 +46,9 @@ fn slack_ack_eid_of_payload(payload : String) -> String {
 struct SlackInflightEntry {
   conn : Int64
   gen : Int64
+  seq : Int64
   raw : String
   mut submitted : Bool
-  mut decided : Bool
-  mut allow : Bool
-  mut held : Option[String]
-}
-
-enum SlackWasmAckOutcome {
-  NotDeferred
-  Held
-  AllowNow
-  DropNow
 }
 
 pub enum SlackInboundGateAction {
@@ -69,28 +60,32 @@ pub enum SlackInboundGateAction {
 struct SlackAckGateState {
   mut live_conn : Int64
   mut live_gen : Int64
-  inflight_order : Array[String]
+  mut next_seq : Int64
+  inflight_order : Array[(String, Int64)]
   inflight : Map[String, SlackInflightEntry]
   delivered_order : Array[String]
   delivered_eids : Map[String, Bool]
 }
 
-/// Single-authority deferred Socket Mode ACK & `envelope_id` dedupe gate for the built-in
+/// Single-authority Socket Mode ACK & `envelope_id` dedupe gate for the built-in
 /// Slack plugin (`host_ack_dedupe: true`).
 ///
 /// Lifecycle:
 /// 1. WS reader calls `begin_inbound(conn, conn_gen, eid, raw)`:
 ///    - If `eid` is in `delivered_eids`: ACK immediately on the current live WS and skip Wasm.
-///    - If `eid` is in `inflight`: worker is still processing; drop duplicate without touching `held`/`raw`.
-///    - Otherwise record `inflight[eid] = (conn, conn_gen, raw)` and dispatch to Wasm.
+///    - If `eid` is in `inflight`: worker is still processing; drop duplicate without touching `raw`.
+///    - Otherwise record `inflight[eid] = (conn, conn_gen, seq, raw)` and dispatch to Wasm.
+///    If `inbox.try_frame` rejects (queue full / closed), reader calls `remove_inflight_if(conn, conn_gen, eid)`.
 /// 2. `close_conn(conn, conn_gen)` clears only `live_conn`/`live_gen` and keeps `inflight` entries so
 ///    queued frames still restore lossless >48 KB bodies and >16 attachments after a socket drop.
 /// 3. `on_event` claims the entry via `take_raw_for_submit(eid)` and submits to `SlackBuiltinPool`.
 ///    If the pool refuses, `remove_inflight(eid)` cleans up and `on_event` returns `Err("delivery_failed")`.
-/// 4. Ignored events (`ev_id == 0L`) hit `on_wasm_ack` while `!submitted`, removing `eid` and ACKing immediately.
+///    If `effect_policy` rejects before `on_event`, `on_event_rejected` calls `remove_inflight(eid)`.
+/// 4. Wasm never emits `ws_send(ack)` for submitted `events_api` (`ev_id > 0L`). Ignored events
+///    (`ev_id == 0L`) hit `on_wasm_ack` while `!submitted`, removing `eid` and ACKing immediately.
 /// 5. Worker calls `resolve_inflight(conn, gen, eid, allow)`:
 ///    - `Taken`/`Dropped` (`allow == true`): record `eid` in `delivered_eids`, remove from `inflight`,
-///      and send WS ACK only if `(conn, gen)` is still live.
+///      and send WS ACK directly from host iff `(conn, gen)` is still live.
 ///    - `Refused`/timeout (`allow == false`): remove from `inflight` only (never enters `delivered_eids`,
 ///      no ACK), so Slack retries re-enter Wasm cleanly.
 pub struct SlackAckGate {
@@ -104,6 +99,7 @@ pub fn SlackAckGate::new(wake : Int) -> SlackAckGate {
     st: Mutex::new(SlackAckGateState::{
       live_conn: 0L,
       live_gen: 0L,
+      next_seq: 1L,
       inflight_order: [],
       inflight: Map::new(),
       delivered_order: [],
@@ -156,18 +152,21 @@ pub fn SlackAckGate::begin_inbound(
       return SlackInboundGateAction::DropDuplicateInflight
     }
     if s.inflight_order.length() >= SLACK_BUILTIN_INFLIGHT_CAP {
-      let old = s.inflight_order.remove(0)
-      let _ = s.inflight.remove(old)
+      let (old_eid, old_seq) = s.inflight_order.remove(0)
+      match s.inflight.get(old_eid) {
+        Some(oe) if oe.seq == old_seq => { let _ = s.inflight.remove(old_eid) }
+        _ => ()
+      }
     }
-    s.inflight_order.push(eid)
+    let seq = s.next_seq
+    s.next_seq = seq + 1L
+    s.inflight_order.push((eid, seq))
     s.inflight.set(eid, SlackInflightEntry::{
       conn,
       gen,
+      seq,
       raw,
       submitted: false,
-      decided: false,
-      allow: false,
-      held: None,
     })
     SlackInboundGateAction::Dispatch
   })
@@ -191,37 +190,31 @@ pub fn SlackAckGate::remove_inflight(self : SlackAckGate, eid : String) -> Unit 
   self.st.with_lock(fn(s) { let _ = s.inflight.remove(eid) })
 }
 
-pub fn SlackAckGate::on_wasm_ack(self : SlackAckGate, conn : Int64, payload : String) -> SlackWasmAckOutcome {
-  let eid = slack_ack_eid_of_payload(payload)
-  if eid == "" { return SlackWasmAckOutcome::NotDeferred }
+pub fn SlackAckGate::remove_inflight_if(self : SlackAckGate, conn : Int64, gen : Int64, eid : String) -> Unit {
+  if eid == "" { return }
   self.st.with_lock(fn(s) {
     match s.inflight.get(eid) {
-      None => SlackWasmAckOutcome::NotDeferred
+      Some(e) if e.conn == conn && e.gen == gen => { let _ = s.inflight.remove(eid) }
+      _ => ()
+    }
+  })
+}
+
+/// Returns `true` if the Wasm `ws_send` payload may be written to `conn`.
+/// Submitted `events_api` ACKs belong solely to `resolve_inflight(true)` on the host.
+pub fn SlackAckGate::on_wasm_ack(self : SlackAckGate, conn : Int64, payload : String) -> Bool {
+  let eid = slack_ack_eid_of_payload(payload)
+  if eid == "" { return true }
+  self.st.with_lock(fn(s) {
+    match s.inflight.get(eid) {
+      None => true
       Some(e) => {
-        if e.conn != conn {
-          // Do not remove a newer connection's entry on a mismatched old ACK.
-          return SlackWasmAckOutcome::DropNow
+        if e.conn != conn || e.submitted {
+          return false
         }
-        if !e.submitted {
-          // Ignored event or `seen_envelopes` duplicate: ACK immediately.
-          let _ = s.inflight.remove(eid)
-          return if s.live_conn == e.conn && s.live_gen == e.gen {
-            SlackWasmAckOutcome::AllowNow
-          } else {
-            SlackWasmAckOutcome::DropNow
-          }
-        }
-        if e.decided {
-          let allow = e.allow && s.live_conn == e.conn && s.live_gen == e.gen
-          let _ = s.inflight.remove(eid)
-          return if allow {
-            SlackWasmAckOutcome::AllowNow
-          } else {
-            SlackWasmAckOutcome::DropNow
-          }
-        }
-        e.held = Some(payload)
-        SlackWasmAckOutcome::Held
+        // Ignored event (`ev_id == 0L`): remove from `inflight` and ACK only if still live.
+        let _ = s.inflight.remove(eid)
+        s.live_conn == e.conn && s.live_gen == e.gen
       }
     }
   })
@@ -247,20 +240,11 @@ pub fn SlackAckGate::resolve_inflight(
           return None
         }
         let live = s.live_conn == conn && s.live_gen == gen
-        match e.held {
-          Some(frame) => {
-            let _ = s.inflight.remove(eid)
-            if allow && live { Some((conn, frame)) } else { None }
-          }
-          None => {
-            if !live || !allow {
-              let _ = s.inflight.remove(eid)
-            } else {
-              e.decided = true
-              e.allow = allow
-            }
-            None
-          }
+        let _ = s.inflight.remove(eid)
+        if allow && live {
+          Some((conn, "{\"envelope_id\":" + base_codec::json_stringify(base_codec::json_str(eid)) + "}"))
+        } else {
+          None
         }
       }
     }
@@ -295,7 +279,7 @@ pub fn slack_restore_lossless_event(
   in_ev : host_connects::ConnectInboundEvent,
   fallback_team_id~ : String = "",
 ) -> host_connects::ConnectInboundEvent {
-  if raw == "" || (in_ev.kind != "slack" && in_ev.kind != "slack-edit") {
+  if raw == "" || (in_ev.kind != "slack" && in_ev.kind != "slack-edit" && in_ev.kind != "slack-own-notice" && in_ev.kind != "slack-bot-notice") {
     return in_ev
   }
   match slack_raw_event_obj(raw, in_ev.kind) {

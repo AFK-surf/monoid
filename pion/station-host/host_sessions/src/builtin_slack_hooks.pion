@@ -558,12 +558,7 @@ pub fn builtin_slack_live_wire(
     send: fn(conn, payload, binary) {
       if !binary {
         match ack_gate {
-          Some(g) =>
-          match g.on_wasm_ack(conn, payload) {
-            SlackWasmAckOutcome::Held => return Ok(())
-            SlackWasmAckOutcome::DropNow => return Ok(())
-            SlackWasmAckOutcome::AllowNow | SlackWasmAckOutcome::NotDeferred => ()
-          }
+          Some(g) => if !g.on_wasm_ack(conn, payload) { return Ok(()) }
           None => ()
         }
       }
@@ -636,6 +631,7 @@ fn slack_enqueue_host_frame(
 
 fn slack_read_live_link(
   w : World,
+  inbox : host_plugins::ConnectInbox,
   sink : host_plugins::LinkSink,
   conn : Int64,
   conn_gen : Int64,
@@ -705,6 +701,7 @@ fn slack_read_live_link(
               let _ = slack_enqueue_host_frame(w, iqueue, host_ctx.connect_id, txt)
             } else {
               let mut forward = true
+              let mut tracked_eid = ""
               match ack_gate {
                 Some(g) =>
                 if txt.contains("\"events_api\"") {
@@ -715,7 +712,7 @@ fn slack_read_live_link(
                         let eid = match base_codec::json_get(msg, "envelope_id") { Some(Str(s)) => s; _ => "" }
                         if eid != "" {
                           match g.begin_inbound(conn, conn_gen, eid, txt) {
-                            SlackInboundGateAction::Dispatch => ()
+                            SlackInboundGateAction::Dispatch => tracked_eid = eid
                             SlackInboundGateAction::AckDelivered => {
                               ack_ws(eid, None)
                               forward = false
@@ -733,7 +730,12 @@ fn slack_read_live_link(
                 None => ()
               }
               if forward {
-                (sink.frame)(conn, txt, false)
+                if !inbox.try_frame(conn, txt) {
+                  match ack_gate {
+                    Some(g) => if tracked_eid != "" { g.remove_inflight_if(conn, conn_gen, tracked_eid) }
+                    None => ()
+                  }
+                }
               }
             }
             host_plugins::LinkEvent::Binary(b) => (sink.frame)(conn, base_codec::base64_encode(b), true)
@@ -793,7 +795,7 @@ pub fn builtin_slack_with_live_readers(
         let (conn, h, wmu, first) = (link.conn, link.h, link.wmu, link.first)
         let conn_gen = next_gen.fetch_add(1).to_int64()
         spawn(ls, fn() -> Unit { host_upkeep::sessions_thread(ls, "connect:slack-reader", fn(_rs : Scope) -> Unit {
-          slack_read_live_link(w, inbox.connect_sink(), conn, conn_gen, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms, ack_gate)
+          slack_read_live_link(w, inbox, inbox.connect_sink(), conn, conn_gen, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms, ack_gate)
         }) })
       }
     }) })
