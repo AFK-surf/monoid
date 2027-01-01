@@ -180,6 +180,7 @@ fn tus_state(
     ev: core.events,
     delta,
     held: None,
+    watch: None,
     ext_writes: store::ThreadWrites::new(),
     prev_db: core.db,
     prev_guard: thread_guard_snap(core.db),
@@ -189,6 +190,11 @@ fn tus_state(
     finish: fn(ok : Bool, retry : Bool) -> Unit { results.push((ok, retry)) },
     finalize: fn() -> Unit { finalized[0] = true },
     cursor: None,
+    thread_bytes: 0L,
+    max_page_bytes: 0L,
+    deferred: false,
+    allow_defer: false,
+    on_defer: None,
   }
 }
 

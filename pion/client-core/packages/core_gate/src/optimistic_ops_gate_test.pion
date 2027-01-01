@@ -581,7 +581,7 @@ fn opt_run_chat_rename(path : String, label : String) -> Result[OptMetric, Strin
   Ok(m)
 }
 
-fn opt_run_project_ops(path : String, label : String, total_chats : Int) -> Result[OptMetric, String] {
+fn opt_run_project_ops(path : String, label : String, total_chats : Int) -> Result[(OptMetric, OptMetric), String] {
   let st_ids = ["s0", "s1"]
   let s0 = OptStation::new()
   let s1 = OptStation::new()
@@ -644,13 +644,16 @@ fn opt_run_project_ops(path : String, label : String, total_chats : Int) -> Resu
   opt_must(opt_err_code(wire.replies.get(21)) == "http_404", label + " rename 404 code")
   opt_must(opt_str(wire.current(1), "name") == "Alpha" && opt_project_item(wire.current(3), "Alpha").is_some(), label + " rename 404 rollback")
 
-  // 3) project.merge Alpha -> Beta + partial failure rollback
+  // 3) project.merge Alpha -> Beta + partial failure rollback (independent 1x/3x metric)
+  ps.reset_meter()
   let mrg = wire.call(core, 22, "project.merge", "{\"scope\":\"ws\",\"from\":\"Alpha\",\"to\":\"Beta\"}")
   opt_must(mrg.is_none(), label + " project.merge async")
   wire.drain(core)
+  let m_merge = opt_take_metric(ps)
   opt_must(opt_str(wire.current(1), "name") == "Beta" && opt_int(wire.current(1), "chatCount") == alpha_n + beta_n, label + " immediate merge detail")
   opt_must(opt_int(wire.current(2), "chatCount") == alpha_n + beta_n, label + " immediate merge target detail")
   opt_must(opt_int(wire.current(3), "total") == total_projects_before - 1 && opt_project_item(wire.current(3), "Alpha").is_none(), label + " immediate merge projects list")
+  opt_must(core.db.table_generation("chat") == chat_gen0 && core.db.table_generation("chat_counts") == counts_gen0, label + " zero chat writes during optimistic project.merge")
   let _ = core.rt.run_ready()
   let partial = "{\"action\":\"merge\",\"from\":\"Alpha\",\"to\":\"Beta\",\"local\":{\"updated\":1,\"skippedLocked\":0},\"infoError\":\"not saved\",\"rosterError\":\"unavailable\",\"peers\":[{\"station\":\"s1\",\"status\":\"error\",\"error\":\"interrupted\"}]}"
   opt_must(s0.answer_next("POST", "/projects/merge", 200, partial), label + " answer merge partial")
@@ -682,7 +685,7 @@ fn opt_run_project_ops(path : String, label : String, total_chats : Int) -> Resu
 
   core.stop()
   ps.close()
-  Ok(m)
+  Ok((m, m_merge))
 }
 
 fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String] {
@@ -711,9 +714,14 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   let (cnt1, ckcnt1, st1) = opt_count_messages_matching(wire.current(2), txt1, ck1)
   opt_must(cnt1 == 1 && ckcnt1 == 1, label + " immediate outbox count=" + cnt1.to_string() + " ck=" + ckcnt1.to_string() + " states=" + st1)
 
-  // Station confirms 200 AND SSE entry arrives with matching clientKey -> strictly 1 item (no ghost/dup).
+  // Station confirms 200 FIRST, before SSE arrives -> strictly 1 item in flight, then strictly 1 confirmed item after SSE.
   let _ = core.rt.run_ready()
   opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":11}"), label + " answer send 1 200")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt1_ack, ckcnt1_ack, st1_ack) = opt_count_messages_matching(wire.current(2), txt1, ck1)
+  opt_must(cnt1_ack == 1 && ckcnt1_ack == 1, label + " ACK-first before SSE count=" + cnt1_ack.to_string() + " ck=" + ckcnt1_ack.to_string() + " states=" + st1_ack)
   let _ = core.events.apply_sse_batch([
     wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":11,\"read\":11,\"unread\":0,\"entries\":[{\"n\":11,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt1 + "\",\"clientKey\":\"" + ck1 + "\",\"at\":1789999000000}]}" },
   ])
@@ -721,7 +729,33 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   wire.drain(core)
   wire.refresh(core, 2)
   let (cnt1_after, _, st1_after) = opt_count_messages_matching(wire.current(2), txt1, ck1)
-  opt_must(cnt1_after == 1, label + " dedup after SSE count=" + cnt1_after.to_string() + " states=" + st1_after)
+  opt_must(cnt1_after == 1 && !st1_after.contains("outbox:") && st1_after.contains("msg::11"), label + " ACK-first dedup after SSE count=" + cnt1_after.to_string() + " states=" + st1_after)
+
+  // 1b) SSE-first ordering: SSE entry arrives BEFORE HTTP 200 ACK -> strictly 1 item both before and after ACK.
+  let ck_sse = "opt-ck-sse-first"
+  let txt_sse = "sse first message"
+  let r_sse = wire.call(core, 34, "chat.send", "{\"station\":\"ws/s0\",\"thread\":7,\"text\":\"" + txt_sse + "\",\"clientKey\":\"" + ck_sse + "\"}")
+  opt_must(r_sse.is_some() && opt_err_code(r_sse) == "", label + " send sse-first accepted")
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt_sse_init, ck_sse_init, st_sse_init) = opt_count_messages_matching(wire.current(2), txt_sse, ck_sse)
+  opt_must(cnt_sse_init == 1 && ck_sse_init == 1, label + " SSE-first immediate outbox count=" + cnt_sse_init.to_string() + " ck=" + ck_sse_init.to_string() + " states=" + st_sse_init)
+  let _ = core.rt.run_ready()
+  opt_must(s0.unanswered("POST", "/threads/7/messages") == 1, label + " SSE-first HTTP ACK still pending")
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":12,\"read\":12,\"unread\":0,\"entries\":[{\"n\":12,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt_sse + "\",\"clientKey\":\"" + ck_sse + "\",\"at\":1789999000500}]}" },
+  ])
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt_sse_mid, _, st_sse_mid) = opt_count_messages_matching(wire.current(2), txt_sse, ck_sse)
+  opt_must(cnt_sse_mid == 1 && !st_sse_mid.contains("outbox:") && st_sse_mid.contains("msg::12"), label + " SSE-first before ACK count=" + cnt_sse_mid.to_string() + " states=" + st_sse_mid)
+  opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":12}"), label + " answer send sse-first 200")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt_sse_after, _, st_sse_after) = opt_count_messages_matching(wire.current(2), txt_sse, ck_sse)
+  opt_must(cnt_sse_after == 1 && !st_sse_after.contains("outbox:") && st_sse_after.contains("msg::12"), label + " SSE-first dedup after ACK count=" + cnt_sse_after.to_string() + " states=" + st_sse_after)
 
   // 2) 4xx failure retention + retry convergence -> strictly 1 item.
   let ck2 = "opt-ck-403"
@@ -738,9 +772,9 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   let rr2 = wire.call(core, 32, "chat.retry", "{\"station\":\"ws/s0\",\"thread\":7,\"id\":\"" + ck2 + "\"}")
   opt_must(rr2.is_some() && opt_err_code(rr2) == "", label + " retry accepted")
   let _ = core.rt.run_ready()
-  opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":12}"), label + " answer retry 200")
+  opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":13}"), label + " answer retry 200")
   let _ = core.events.apply_sse_batch([
-    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":12,\"read\":12,\"unread\":0,\"entries\":[{\"n\":12,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt2 + "\",\"clientKey\":\"" + ck2 + "\",\"at\":1789999001000}]}" },
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":13,\"read\":13,\"unread\":0,\"entries\":[{\"n\":13,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt2 + "\",\"clientKey\":\"" + ck2 + "\",\"at\":1789999001000}]}" },
   ])
   let _ = core.rt.run_ready()
   wire.drain(core)
@@ -769,9 +803,9 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   let _ = core_re.local_outbox.flush_station_offline(core_re.rt, "ws/s0")
   let _ = core_re.rt.run_ready()
   opt_must(s0_re.count("POST", "/threads/7/messages") == 1, label + " restarted offline send flushed exactly once, got " + s0_re.count("POST", "/threads/7/messages").to_string())
-  opt_must(s0_re.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":13}"), label + " answer restarted send")
+  opt_must(s0_re.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":14}"), label + " answer restarted send")
   let _ = core_re.events.apply_sse_batch([
-    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":13,\"read\":13,\"unread\":0,\"entries\":[{\"n\":13,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt3 + "\",\"clientKey\":\"" + ck3 + "\",\"at\":1789999002000}]}" },
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":14,\"read\":14,\"unread\":0,\"entries\":[{\"n\":14,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt3 + "\",\"clientKey\":\"" + ck3 + "\",\"at\":1789999002000}]}" },
   ])
   let _ = core_re.rt.run_ready()
   w_re.drain(core_re)
@@ -1034,11 +1068,14 @@ test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.re
   let p3 = dir + "/proj_3x.db"
   match opt_build_db(p1, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build proj 1x: " + e) } }
   match opt_build_db(p3, 900, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build proj 3x: " + e) } }
-  let mp1 = match opt_run_project_ops(p1, "project_1x", 300) { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let mp3 = match opt_run_project_ops(p3, "project_3x", 900) { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (mp1, mm1) = match opt_run_project_ops(p1, "project_1x", 300) { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (mp3, mm3) = match opt_run_project_ops(p3, "project_3x", 900) { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
   opt_log_metric("project.rename_1x", mp1)
   opt_log_metric("project.rename_3x", mp3)
   opt_check_o1(errs, "project.rename", mp1, mp3, 10L, 4L, 16384L, 64L, 0L, 0L)
+  opt_log_metric("project.merge_1x", mm1)
+  opt_log_metric("project.merge_3x", mm3)
+  opt_check_o1(errs, "project.merge", mm1, mm3, 10L, 4L, 16384L, 64L, 0L, 0L)
 
   let s1 = dir + "/send_1x.db"
   let s3 = dir + "/send_3x.db"
