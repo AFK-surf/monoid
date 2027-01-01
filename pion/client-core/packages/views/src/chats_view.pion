@@ -916,6 +916,7 @@ pub fn project_chats(
     }
   }
 
+  let caller_marks = marks
   let (marks0, total0, has_null_unread) = if unread_only {
     match merge_unread_null_cands(db, wq, store_filter, marks, cands, total) { sql::SqlResult::Ok(res) => res; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   } else { (marks, total, false) }
@@ -1455,8 +1456,12 @@ pub fn project_chats(
   list.made = if trusted && known.proved && made_ok && asks_ok && made_guard.is_current(db) {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)
     let eff_sm_guard = list_sm_guard_for(sm_guard, made_rows, force=has_null_unread)
-    let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(marks, station_addrs) } else { "" }
-    Some(ListMade::{ db, guard_: made_guard, sm_guard: eff_sm_guard, read_sig: eff_read_sig, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
+    if has_null_unread && eff_sm_guard.is_none() {
+      None
+    } else {
+      let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(caller_marks, station_addrs) } else { "" }
+      Some(ListMade::{ db, guard_: made_guard, sm_guard: eff_sm_guard, read_sig: eff_read_sig, marks: rows_marks(made_rows, caller_marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
+    }
   } else { None }
   list.known = Some(KnownRows::{ db, losses: known_losses, gen: if known.proved { row_gen } else { -1L }, rows: made_rows })
   list.moves = moves

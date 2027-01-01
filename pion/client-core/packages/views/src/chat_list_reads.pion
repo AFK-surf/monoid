@@ -691,6 +691,7 @@ pub struct ListCountRow {
   pub thread : Option[Int64]
   pub session : Option[String]
   pub unread : Bool
+  pub unread_null : Bool
   pub mine : Bool
   pub hidden : Bool
   pub led : Bool
@@ -911,12 +912,26 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
     d.old.is_some() == before.is_some() && d.next.is_some() == after.is_some() => d
     _ => {
       list.body = None
+      list.made = None
       list.clear_window()
       list.counts.remove(station)
       list.drop_groups(station)
       list.told.remove(dk)
       return
     }
+  }
+  let unread_unknown = f.unread && (
+    match delta.old { Some(c) => c.unread_null; None => false } ||
+    match delta.next { Some(c) => c.unread_null; None => false }
+  )
+  if unread_unknown {
+    list.body = None
+    list.made = None
+    list.clear_window()
+    list.counts.remove(station)
+    list.drop_groups(station)
+    list.told.remove(dk)
+    return
   }
   let was_apart = row_is_apart(delta.old, station, q, list.moved)
   let now_apart = row_is_apart(delta.next, station, q, list.moved)

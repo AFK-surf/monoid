@@ -296,3 +296,146 @@ test "r17: n=6144 take=25 unread=true with 6144 db_reads overrides stays O(25) v
   r9t_must(v2.more == Some(3046L), "R17 negative override must mask shared_mark to json.unread=false")
   c.stop()
 }
+
+test "w36a r2: unread_only=true with chat.unread IS NULL never reuses stale title or empty window across changing overlay" {
+  // 1) Keyed and unkeyed NULL-unread visible rows: cross-station rename overlay + UPDATE chat.json title A -> B.
+  for keyed in [false, true] {
+    let rt = effect::Runtime::new()
+    let c = clpt_open(rt, if keyed { "w36a-null-keyed" } else { "w36a-null-unkeyed" }, LwStation::new(rt))
+    let st0 = r12_st()
+    let st1 = "ws/s1"
+    let briefs = [
+      views::StationBrief::{ address: st0, id: LW_ST, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+      views::StationBrief::{ address: st1, id: "s1", name: "Oak", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    ]
+    let unread_part = if keyed { ",\"unread\":false" } else { "" }
+    let json_a = "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"title\":\"Title A\",\"lastActiveAt\":10,\"last\":{\"seq\":5}" + unread_part + "}"
+    let json_b = "{\"id\":\"x\",\"session\":\"x\",\"thread\":7,\"title\":\"Title B\",\"lastActiveAt\":10,\"last\":{\"seq\":5}" + unread_part + "}"
+    r11_seed_null_chat(c, "x", "7", json_a)
+    c.viewer_marks.set_read_i64_seq(st0, 7L, 1L, from_db=false)
+    let _ = pcb_ok(c.db.run("INSERT INTO changing (station, id, json) VALUES (?1, 1, ?2)", params=[
+      base_codec::json_str(st1),
+      base_codec::json_str("{\"kind\":\"rename\",\"id\":\"other\",\"session\":\"other\",\"thread\":99,\"title\":\"Other\"}"),
+    ]))
+    r12_flush(c.db)
+    let title_of = fn() -> String {
+      let v = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, c.rows_memo, c.viewer_marks, window_limit=25, unread_only=true))
+      for d in v.days.items {
+        for r in d.items.items {
+          if r.id == "x" { return r.title }
+        }
+      }
+      ""
+    }
+    r9t_must(title_of() == "Title A", "w36a initial Title A expected (keyed=" + keyed.to_string() + ")")
+    // Simulate cc_station_hooks.pion:495-504: UPDATE chat.json + count_commit(rows_complete=true) + row_told with unread_null=true.
+    let gen0 = c.db.table_generation("chat")
+    let _ = pcb_ok(c.db.run("UPDATE chat SET json = ?1 WHERE station = ?2 AND id = 'x'", params=[
+      base_codec::json_str(json_b),
+      base_codec::json_str(st0),
+    ]))
+    let gen1 = c.db.table_generation("chat")
+    let cols = views::ListCountRow::{
+      ord: 0.0, pinned_at: None, project: None, thread: Some(7L), session: Some("x"),
+      unread: false, unread_null: true, mine: true, hidden: false, led: false, watched: false,
+      run: false, group_run: false, waiting: false, old_tags: None, ask: false, done: false, alert: false, active: false, latest: 10L,
+    }
+    c.rows_memo.count_commit(Some((gen0, gen1)), rows_complete=true)
+    c.rows_memo.row_told(st0, "x", Some(nr_json(json_a)), Some(nr_json(json_b)), counts=Some(views::ListCountDelta::{ old: Some(cols), next: Some(cols) }))
+    let got = title_of()
+    r9t_must(got == "Title B", "w36a NULL-unread title edit must return Title B, got '" + got + "' (keyed=" + keyed.to_string() + ")")
+    c.stop()
+  }
+  // 2) Empty unread_only=true window + cross-station rename overlay -> new NULL-unread row enters list.
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "w36a-null-empty-enter", LwStation::new(rt))
+  let st0 = r12_st()
+  let st1 = "ws/s1"
+  let briefs = [
+    views::StationBrief::{ address: st0, id: LW_ST, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ address: st1, id: "s1", name: "Oak", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+  ]
+  let _ = pcb_ok(c.db.run("INSERT INTO changing (station, id, json) VALUES (?1, 1, ?2)", params=[
+    base_codec::json_str(st1),
+    base_codec::json_str("{\"kind\":\"rename\",\"id\":\"other\",\"session\":\"other\",\"thread\":99,\"title\":\"Other\"}"),
+  ]))
+  r12_flush(c.db)
+  let ids_of = fn() -> String {
+    let v = pcb_ok(views::project_chats(c.db, LW_WS, briefs, 0L, c.rows_memo, c.viewer_marks, window_limit=25, unread_only=true))
+    let out : Array[String] = []
+    for d in v.days.items { for r in d.items.items { out.push(r.id) } }
+    out.join(",")
+  }
+  r9t_must(ids_of() == "", "w36a empty unread window initially")
+  let gen0 = c.db.table_generation("chat")
+  let json_new = "{\"id\":\"y\",\"session\":\"y\",\"thread\":8,\"title\":\"New Null\",\"lastActiveAt\":20,\"last\":{\"seq\":5}}"
+  r11_seed_null_chat(c, "y", "8", json_new)
+  c.viewer_marks.set_read_i64_seq(st0, 8L, 1L, from_db=false)
+  let gen1 = c.db.table_generation("chat")
+  let cols_new = views::ListCountRow::{
+    ord: 0.0, pinned_at: None, project: None, thread: Some(8L), session: Some("y"),
+    unread: false, unread_null: true, mine: true, hidden: false, led: false, watched: false,
+    run: false, group_run: false, waiting: false, old_tags: None, ask: false, done: false, alert: false, active: false, latest: 20L,
+  }
+  c.rows_memo.count_commit(Some((gen0, gen1)), rows_complete=true)
+  c.rows_memo.row_told(st0, "y", None, Some(nr_json(json_new)), counts=Some(views::ListCountDelta::{ old: None, next: Some(cols_new) }))
+  let got_ids = ids_of()
+  r9t_must(got_ids == "y", "w36a new NULL-unread row must enter empty unread window, got '" + got_ids + "'")
+  c.stop()
+}
+
+test "w36a r2: GroupPaging::take_visible checks shared_mark DB and ViewerMarks read flips with changing overlay" {
+  let rt = effect::Runtime::new()
+  let c = clpt_open(rt, "w36a-take-visible-marks", LwStation::new(rt))
+  let st0 = r12_st()
+  let st1 = LW_WS + "/s1"
+  let now = 1_790_000_000_000L
+  c.attach_station_transport(st1, LwStation::new(rt).transport(), workspace=LW_WS)
+  let _ = store::upsert_workspace(c.db, LW_WS, "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"" + LW_ST + "\",\"online\":true},{\"id\":\"s1\",\"online\":true}]}", confirmed=Some(2000L))
+  r11_seed_null_chat(c, "a0", "10", "{\"id\":\"a0\",\"session\":\"a0\",\"thread\":10,\"title\":\"A0\",\"pinFolder\":\"alpha\",\"pinFolderAt\":1,\"mine\":true,\"lastActiveAt\":" + now.to_string() + ",\"last\":{\"seq\":5},\"agents\":[{\"key\":\"ag0\",\"process\":\"running\"}]}")
+  r11_seed_null_chat(c, "a1", "11", "{\"id\":\"a1\",\"session\":\"a1\",\"thread\":11,\"title\":\"A1\",\"pinFolder\":\"alpha\",\"pinFolderAt\":2,\"mine\":true,\"lastActiveAt\":" + (now - 1000L).to_string() + ",\"last\":{\"seq\":5},\"agents\":[{\"key\":\"ag1\",\"process\":\"running\"}]}")
+  let _ = pcb_ok(c.db.run("INSERT INTO shared_mark(station,kind,k,v) VALUES (?1,'read','10','1')", params=[base_codec::json_str(st0)]))
+  let _ = pcb_ok(c.db.run("INSERT INTO changing (station, id, json) VALUES (?1, 1, ?2)", params=[
+    base_codec::json_str(st1),
+    base_codec::json_str("{\"kind\":\"rename\",\"id\":\"other\",\"session\":\"other\",\"thread\":99,\"title\":\"Other\"}"),
+  ]))
+  let _ = c.handle_wire("{\"id\":1,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + LW_WS + "\",\"id\":\"alpha\",\"name\":\"alpha\"}}")
+  r12_flush(c.db)
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(LW_WS)), ("groupBy", base_codec::json_str("arc"))] }
+  let host = TopicHost::{ ..c.own_topic_host(), now_ms: now, is_online: Some(fn(_ : String) -> Bool { true }) }
+  let show = fn() -> core_bus::TypedChatsView {
+    match c.answer_chats_topic(1L, topic, host, for_sub=true) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => v
+      _ => panic("w36a expected Chats view")
+    }
+  }
+  let keep = fn(src : core_bus::TypedChatsView, key : String, th : Int, prev : Option[(String, String, Int)]) -> Bool {
+    let targets : Array[(String, Option[Int], Option[String])] = [(st0, Some(th), Some(key))]
+    match prev {
+      Some((pst, pkey, pth)) if pst != st0 || pkey != key => targets.push((pst, Some(pth), Some(pkey)))
+      _ => ()
+    }
+    c.begin_focus_bindings(targets)
+    for t in targets {
+      let _ = c.focus_target_thread(t)
+    }
+    let ok = c.keep_focus_group(topic, src, host)
+    c.end_focus_bindings()
+    ok
+  }
+  // Baseline positive: with cross-station rename changing row, keep_focus_group succeeds before read mark flip.
+  let v0 = show()
+  c.remember_focus_place(nr_json("{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"a0\",\"thread\":10}}"))
+  r9t_must(keep(v0, "a0", 10, None), "w36a baseline keep_focus_group must succeed before read-mark flip")
+  // 1) DB shared_mark update flips thread 10 unread -> read: take_visible MUST return false.
+  let _ = pcb_ok(c.db.run("UPDATE shared_mark SET v = '5' WHERE station = ?1 AND kind = 'read' AND k = '10'", params=[base_codec::json_str(st0)]))
+  r12_flush(c.db)
+  r9t_must(!keep(v0, "a0", 10, None), "w36a take_visible must reject after DB shared_mark update")
+  // 2) In-memory ViewerMarks update flips thread 10 read -> unread: take_visible MUST return false.
+  let v1 = show()
+  c.remember_focus_place(nr_json("{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"a1\",\"thread\":11}}"))
+  r9t_must(keep(v1, "a1", 11, Some((st0, "a0", 10))), "w36a re-armed keep_focus_group must succeed before ViewerMarks flip")
+  c.viewer_marks.set_read_i64_seq(st0, 10L, 1L, from_db=false)
+  r9t_must(!keep(v1, "a1", 11, Some((st0, "a0", 10))), "w36a take_visible must reject after in-memory ViewerMarks flip")
+  c.stop()
+}

@@ -159,7 +159,12 @@ fn ListReads::shared_mark_holds(self : ListReads, db : sql::Sql, marks : ViewerM
   match self.made {
     Some(m) => match m.sm_guard {
       Some(g) => physical_equal(m.db, db) && g.is_current(db) && m.read_sig == marks_read_sig(marks, stations)
-      None => true
+      None => {
+        for r in m.rows {
+          if r.3.is_none() && r.2.is_some() { return false }
+        }
+        true
+      }
     }
     None => true
   }
@@ -199,24 +204,10 @@ fn build_changing_state(changing_by_station : Map[String, Array[(store::Changing
       }
       let (_, is_valid) = apply_changing_row(empty_change_overlay(), j)
       if !is_valid { continue }
-      let mut has_key = false
-      match j_opt_str(j, "id") {
-        Some(cid) if cid.length() > 0 => { ids.set(cid, true); has_key = true }
-        _ => ()
-      }
-      match j_opt_str(j, "session") {
-        Some(sess) if sess.length() > 0 => { ids.set(sess, true); has_key = true }
-        _ => ()
-      }
-      match j_opt_str(j, "chat") {
-        Some(ch) if ch.length() > 0 && !ch.starts_with("thread:") => { ids.set(ch, true); has_key = true }
-        _ => ()
-      }
-      match j_opt_int64(j, "thread") {
-        Some(th) => { threads.set(th, true); has_key = true }
-        None => ()
-      }
-      if !has_key { unkeyed = true }
+      let (row_ids, row_th) = changing_row_keys(j)
+      for k in row_ids { ids.set(k, true) }
+      match row_th { Some(th) => threads.set(th, true); None => () }
+      if row_ids.length() == 0 && row_th.is_none() { unkeyed = true }
     }
     if ids.length() > 0 || threads.length() > 0 || unkeyed {
       by_station.set(station, StationChangingKeys::{ ids, threads, unkeyed })
@@ -254,14 +245,12 @@ fn changing_keys_allow_target(
   }
   // Correlate aliases (`id != session`) and `origin.thread` (consulted only when `raw.thread` is `None`).
   let mut need_thread_proof = thread.is_none() && ck.threads.length() > 0
-  let mut matched_any = false
   for r in rows {
     if r.0 != station { continue }
     let hit_id = match resolved_id { Some(rid) => rid.length() > 0 && r.1 == rid; None => false }
     let hit_sess = match session { Some(s) => s.length() > 0 && (r.4 == s || r.1 == s); None => false }
     let hit_th = match (thread, r.2) { (Some(t), Some(rt)) => t.to_int64() == rt; _ => false }
     if !hit_id && !hit_sess && !hit_th { continue }
-    matched_any = true
     if ck.ids.contains(r.1) || (r.4.length() > 0 && ck.ids.contains(r.4)) { return false }
     match r.2 {
       Some(rt) => {
@@ -271,8 +260,7 @@ fn changing_keys_allow_target(
       None => if ck.threads.length() > 0 { return false }
     }
   }
-  if need_thread_proof && !matched_any { return false }
-  true
+  !need_thread_proof
 }
 
 /// Allow `open_holds` to reuse a body with active non-restore `changing` rows only when `made.guard_` is current

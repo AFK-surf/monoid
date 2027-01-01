@@ -263,6 +263,23 @@ pub fn resolve_row_changing_overlay_in_order(
   (ov, matched)
 }
 
+fn changing_row_keys(j : base_codec::Json) -> (Array[String], Option[Int64]) {
+  let ids : Array[String] = []
+  match j_opt_str(j, "id") {
+    Some(cid) if cid.length() > 0 => ids.push(cid)
+    _ => ()
+  }
+  match j_opt_str(j, "session") {
+    Some(sess) if sess.length() > 0 => ids.push(sess)
+    _ => ()
+  }
+  match j_opt_str(j, "chat") {
+    Some(ch) if ch.length() > 0 && !ch.starts_with("thread:") => ids.push(ch)
+    _ => ()
+  }
+  (ids, j_opt_int64(j, "thread"))
+}
+
 fn collect_changing_overlays_parsed(
   items : Array[(store::ChangingRow, base_codec::Json)],
 ) -> (Map[String, ChatChangeOverlay], Map[Int64, ChatChangeOverlay]) {
@@ -274,37 +291,15 @@ fn collect_changing_overlays_parsed(
     if !is_valid {
       continue
     }
-    match j_opt_str(j, "id") {
-      Some(cid) => {
-        let cur = match by_id.get(cid) {
-          Some(x) => x
-          None => empty_change_overlay()
-        }
-        by_id.set(cid, apply_changing_row(cur, j).0)
+    let (row_ids, row_th) = changing_row_keys(j)
+    for k in row_ids {
+      let cur = match by_id.get(k) {
+        Some(x) => x
+        None => empty_change_overlay()
       }
-      None => ()
+      by_id.set(k, apply_changing_row(cur, j).0)
     }
-    match j_opt_str(j, "session") {
-      Some(sess) => {
-        let cur = match by_id.get(sess) {
-          Some(x) => x
-          None => empty_change_overlay()
-        }
-        by_id.set(sess, apply_changing_row(cur, j).0)
-      }
-      None => ()
-    }
-    match j_opt_str(j, "chat") {
-      Some(ch) if ch.length() > 0 && !ch.starts_with("thread:") => {
-        let cur = match by_id.get(ch) {
-          Some(x) => x
-          None => empty_change_overlay()
-        }
-        by_id.set(ch, apply_changing_row(cur, j).0)
-      }
-      _ => ()
-    }
-    match j_opt_int64(j, "thread") {
+    match row_th {
       Some(th) => {
         let cur = match by_thread.get(th) {
           Some(x) => x
