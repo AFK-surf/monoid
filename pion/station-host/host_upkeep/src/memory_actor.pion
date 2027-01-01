@@ -56,6 +56,9 @@ pub struct MemoryHandle {
 // The next workspace whose projects changed (None: the memory stopped).
 pub fn MemoryHandle::projects_told(self : MemoryHandle) -> Option[String] { self.projects.recv() }
 
+// Atomic `(pid, gen)` snapshot of the `--builder memory` helper child while running (pid 0 otherwise).
+pub fn MemoryHandle::child_snapshot(self : MemoryHandle) -> (Int, Int64) { self.ends.child_snapshot() }
+
 // An exchange with a station under way (`#level`).
 struct LevelRun {
   ws : String
