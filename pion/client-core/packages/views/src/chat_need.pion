@@ -15,8 +15,8 @@ struct ChatNeedState {
   asked : Option[Int64]
 }
 
-/// What an agent needs, said at the end of its chat while none is at work, and while another is where its post cannot say
-/// it: asked of the viewer (`need`), let go of by them (`dismissed`), or what the chat waits on another for (`wait`). What a
+/// What an agent needs, said at the end of its chat, but under its post while another is at work and this page has that:
+/// asked of the viewer (`need`), let go of by them (`dismissed`), or what the chat waits on another for (`wait`). What a
 /// card asks the viewer is said with the card, and what was sent since an agent's last turn answers it.
 fn chat_need_state(
   row : base_codec::Json,
@@ -62,23 +62,19 @@ fn chat_need_state(
   }
   let let_go = is_dismissed_card(need)
   let quiet = ChatNeedState::{ ..none_state, asked: if mine && (let_go || !answered(seq.to_int())) { Some(seq) } else { None } }
-  // (said under its post instead: not where that has a card, over by now, which says how it went and no more, nor, let go
-  // of, where the page does not reach it. The bell leads to one asked still)
-  let said_there = match post_at(messages, seq) {
-    Some(i) => !mine || messages[i].card is None
-    None => !mine || !let_go
-  }
+  if !blocked { return quiet }
+  // (a post whose card is over says how that went and no more)
+  let said_there = !mine || (post_at(messages, seq) is Some(i) && messages[i].card is None)
   for agent in shown_agents {
     if said_there && agent.at_work() { return quiet }
   }
+  let words = lr_ask_text(row, need, lang)
   if !mine {
-    if !blocked { return none_state }
-    return match waits_on_other(row, me, members, lr_ask_text(row, need, lang), lang) {
+    return match waits_on_other(row, me, members, words, lang) {
       Some(text) => ChatNeedState::{ ..none_state, state_lead: Some("wait"), state_text: Some(text), state_rest: Some(text) }
       None => none_state
     }
   }
-  let words = match lr_asker_need(agents, need) { Some(n) => n; None => return quiet }
   let text = if let_go {
     i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", words)])
   } else {

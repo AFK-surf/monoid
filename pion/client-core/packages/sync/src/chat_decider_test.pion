@@ -23,9 +23,9 @@ fn cd_login(who : String) -> String {
   "{\"type\":\"login\",\"assignee\":\"" + who + "\",\"options\":[]}"
 }
 
-/// A request of the station's own, which takes its answer from `who` alone.
+/// A request of the station's own, which takes its answer from `who` alone, and with "" from whoever may.
 fn cd_request(who : String) -> String {
-  "{\"type\":\"options\",\"assignee\":\"" + who + "\",\"options\":[],\"enroll\":{\"request\":\"e_1\",\"ws\":\"" + CH_WS + "\",\"name\":\"gpu-box\",\"mode\":\"tasks\",\"reason\":\"Build there\",\"person\":\"" + who + "\"}}"
+  "{\"type\":\"options\"," + (if who == "" { "" } else { "\"assignee\":\"" + who + "\"," }) + "\"options\":[],\"enroll\":{\"request\":\"e_1\",\"ws\":\"" + CH_WS + "\",\"name\":\"gpu-box\",\"mode\":\"tasks\",\"reason\":\"Build there\",\"person\":\"" + who + "\"}}"
 }
 
 /// The workspace's members: the viewer and Wu.
@@ -33,20 +33,24 @@ let CD_MEMBERS : String = "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\
 
 /// The page of a chat whose agent asks at its message 3, in words or with `card`, and has needed help since. `whose`: who
 /// made the chat and what leads it, as its station says; `decider`: who spoke last before an ask in words, as it says too;
-/// `let_go`: the viewer let go of it; `working`: another of its agents is at work; `after`: somebody wrote in the chat since;
-/// `beyond`: so much was written since that the page does not reach the post; `over`: its card is over, so it asks in words;
-/// `finished`: an agent before it finished, and said what; `beside`: one before it needs help too; `author`: whose the post
-/// is. Its row with what only its menu reads, where `row`.
+/// `let_go`: the viewer let go of it; `working`: another of its agents is at work; `again`: the one asking is at work again, its
+/// row not said anew yet; `after`: somebody wrote in the chat since;
+/// `beyond`: so much was written since that the page does not reach the post, but where it is the one they read the post on
+/// (`reading`), which does not reach the chat's end; `over`: its card is over, so it asks in words;
+/// `finished`: an agent before it finished, and said what; `beside`: what one before it needs too, "" where it does not say;
+/// `author`: whose the post is. Its row with what only its menu reads, where `row`.
 fn cd_page(
   whose : String,
   card : String = "",
   let_go : Bool = false,
   working : Bool = false,
+  again : Bool = false,
   after : Bool = false,
   beyond : Bool = false,
+  reading : Bool = false,
   over : Bool = false,
   finished : Bool = false,
-  beside : Bool = false,
+  beside : Option[String] = None,
   decider : String = "",
   author : String = "k1",
   row : Bool = false,
@@ -65,13 +69,13 @@ fn cd_page(
   let first = #|{"key":"k1","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","startedAt":2,"endedAt":3,"outcome":"completed","declared":"block","ending":"need_help","need":"Try the new list"}}
   let second = #|{"key":"k2","runtime":"claude","profile":"p2","process":"running","pending":0,"lastTurn":{"id":"t2","kind":"input","startedAt":2}}
   let done = #|{"key":"k0","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t0","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"final","ending":"all_done","need":"Sent the old list"}}
-  let other = #|{"key":"k3","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t3","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Pick a colour"}}
-  db.sessions.set(addr + ":k1", first)
+  let other = "{\"key\":\"k3\",\"runtime\":\"claude\",\"profile\":\"p1\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t3\",\"kind\":\"input\",\"startedAt\":1,\"endedAt\":2,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"" + beside.unwrap_or("") + "\"}}"
+  db.sessions.set(addr + ":k1", if again { second.replace("k2", "k1") } else { first })
   if working { db.sessions.set(addr + ":k2", second) }
   if finished { db.sessions.set(addr + ":k0", done) }
-  if beside { db.sessions.set(addr + ":k3", other) }
+  if beside is Some(_) { db.sessions.set(addr + ":k3", other) }
   let more = if whose == "" { "" } else { "," + whose }
-  db.threads.set(addr + ":7", "{\"id\":7,\"session\":\"k1\"" + more + ",\"sessions\":[" + (if finished { "{\"session\":\"k0\"}," } else { "" }) + (if beside { "{\"session\":\"k3\"}," } else { "" }) + "{\"session\":\"k1\"}" + (if working { ",{\"session\":\"k2\"}" } else { "" }) + "],\"title\":\"Example\",\"last\":" + (if beyond { (3 + CHAT_PAGE).to_string() } else if after { "4" } else { "3" }) + ",\"read\":0}")
+  db.threads.set(addr + ":7", "{\"id\":7,\"session\":\"k1\"" + more + ",\"sessions\":[" + (if finished { "{\"session\":\"k0\"}," } else { "" }) + (if beside is Some(_) { "{\"session\":\"k3\"}," } else { "" }) + "{\"session\":\"k1\"}" + (if working { ",{\"session\":\"k2\"}" } else { "" }) + "],\"title\":\"Example\",\"last\":" + (if beyond { (3 + CHAT_PAGE).to_string() } else if after { "4" } else { "3" }) + ",\"read\":0}")
   let message = "{\"kind\":\"message\",\"seq\":3,\"thread\":7,\"ts\":\"9.000003\",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"authorName\":\"Example\",\"text\":\"Is the new list right?\"" +
   (if card == "" { "" } else { ",\"card\":" + card }) + ",\"attachments\":[],\"quotes\":[],\"createdAt\":1}"
   db.put_entry_row(addr, 7, 3, message)
@@ -85,8 +89,9 @@ fn cd_page(
   }
   let mark = if let_go { ",\"dismissed\":true" } else { "" }
   let asked = if card == "" || over { ",\"need\":{\"seq\":3" + (if decider == "" { "" } else { ",\"decider\":\"" + decider + "\"" }) } else { ",\"card\":{\"seq\":3,\"card\":" + card }
-  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7" + more + ",\"agents\":[" + (if finished { done + "," } else { "" }) + (if beside { other + "," } else { "" }) + first + (if working { "," + second } else { "" }) + "]" +
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7" + more + ",\"agents\":[" + (if finished { done + "," } else { "" }) + (if beside is Some(_) { other + "," } else { "" }) + first + (if working { "," + second } else { "" }) + "]" +
     asked + mark + ",\"message\":" + message + ",\"before\":[]}}")
+  if reading { ch_start(core, 2, "chat.place", "{\"station\":\"" + addr + "\",\"thread\":7,\"seq\":3,\"offset\":0}") }
   ch_topic(core, 1, "{\"topic\":\"" + (if row { "chatRow\",\"session\":\"k1\"" } else { "chat\",\"thread\":7" }) + ",\"station\":\"" + addr + "\"}")
 }
 
@@ -170,6 +175,8 @@ test "chat decider: an ask is held back from nobody where no member here is know
     ("by a colleague known by their id alone, a card", cd_page(wu_by_id, card=CD_OPTIONS), wait + "待 Wu 决策, another"),
     ("a request of theirs", cd_page(CD_TELEGRAM, card=cd_request("Lin@Example.com")), card + "待你决策"),
     ("a request that names one who left", cd_page(CD_LIN, card=cd_request(kim)), "wait | 等 kim@example.com 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 kim@example.com 决策, another"),
+    ("a request that names nobody, in a colleague's chat", cd_page(CD_WU, card=cd_request("")), card + "待 Wu 决策"),
+    ("a request that names nobody, in their own", cd_page(CD_LIN, card=cd_request("")), card + "待你决策"),
     ("this device's own space, a request that names a colleague", cd_page("\"creator\":{\"id\":\"local\",\"name\":\"Lin\",\"via\":\"web\"}", card=cd_request(wu), viewer=("", "local")), wait + "待 Wu 决策, another"),
   ]
   let wrong : Array[String] = []
@@ -180,7 +187,7 @@ test "chat decider: an ask is held back from nobody where no member here is know
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }
 
-test "chat decider: what was let go of can be taken back while another agent works: at its post, or at the end of the chat where the page does not reach that" {
+test "chat decider: while another agent works an ask in words is let go of and taken back at its post, or at the end of the chat where the page does not reach that" {
   let cases : Array[(String, base_codec::Json, String)] = [
     ("let go of", cd_page(CD_LIN, let_go=true), "dismissed | 已忽略：Try the new list | end - | back 3 | bell - | mine - | post - | -"),
     ("let go of, another at work", cd_page(CD_LIN, let_go=true, working=true), "- | - | end - | back 3 | bell - | mine - | post let go | -"),
@@ -188,7 +195,10 @@ test "chat decider: what was let go of can be taken back while another agent wor
     ("a colleague's, another at work", cd_page(CD_WU, working=true), "- | - | end - | back - | bell - | mine false | post - | -"),
     ("a card let go of, another at work", cd_page(CD_LIN, card=CD_OPTIONS, let_go=true, working=true), "- | - | end - | back 3 | bell - | mine - | post let go | 待你决策"),
     ("let go of, another at work, its post beyond the page", cd_page(CD_LIN, let_go=true, working=true, beyond=true), "dismissed | 已忽略：Try the new list | end - | back 3 | bell - | mine - | post - | -"),
-    ("asked still, another at work, its post beyond the page", cd_page(CD_LIN, working=true, beyond=true), "- | - | end - | back 3 | bell true | mine true | post - | -"),
+    ("let go of, another at work, its post read", cd_page(CD_LIN, let_go=true, working=true, beyond=true, reading=true), "- | - | end - | back 3 | bell - | mine - | post let go | -"),
+    ("asked still, another at work, its post beyond the page", cd_page(CD_LIN, working=true, beyond=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -"),
+    ("asked still, another at work, its post read", cd_page(CD_LIN, working=true, beyond=true, reading=true), "- | - | end - | back 3 | bell true | mine true | post asked | -"),
+    ("asked still, its own agent at work again, its post beyond the page", cd_page(CD_LIN, again=true, beyond=true), "- | - | end - | back 3 | bell true | mine true | post - | -"),
     ("a colleague's, another at work, its post beyond the page", cd_page(CD_WU, working=true, beyond=true), "- | - | end - | back - | bell - | mine false | post - | -"),
   ]
   let wrong : Array[String] = []
@@ -203,6 +213,8 @@ test "chat decider: once its card is over, the ask in words is let go of and tak
   let cases : Array[(String, base_codec::Json, String)] = [
     ("asked still", cd_page(CD_LIN, card=CD_OPTIONS, over=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | 待你决策"),
     ("asked still, another at work", cd_page(CD_LIN, card=CD_OPTIONS, over=true, working=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | 待你决策"),
+    ("asked still, another at work, its post beyond the page", cd_page(CD_LIN, card=CD_OPTIONS, over=true, working=true, beyond=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -"),
+    ("asked still, another at work, its post read: the bell leads to the end of the chat", cd_page(CD_LIN, card=CD_OPTIONS, over=true, working=true, beyond=true, reading=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell true | mine true | post - | 待你决策"),
     ("let go of, another at work", cd_page(CD_LIN, card=CD_OPTIONS, over=true, let_go=true, working=true), "dismissed | 已忽略：Try the new list | end - | back 3 | bell - | mine - | post - | 待你决策"),
     ("a colleague's, another at work", cd_page(CD_WU, card=CD_OPTIONS, over=true, working=true), "- | - | end - | back - | bell - | mine false | post - | 待 Wu 决策, another"),
   ]
@@ -214,15 +226,23 @@ test "chat decider: once its card is over, the ask in words is let go of and tak
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }
 
-test "chat decider: what is asked is what the agent asking needs, never what another needs or finished" {
+test "chat decider: what is asked is what the agent asking needs, never what another needs or finished, else the post's own words" {
   let (need, wait) = ("need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -", "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | ")
+  let colour = Some("Pick a colour")
   let cases : Array[(String, base_codec::Json, String, String)] = [
     ("their own, another finished", cd_page(CD_LIN, finished=true), need, "Try the new list"),
     ("a colleague's, another finished", cd_page(CD_WU, finished=true), wait + "-", "Try the new list"),
-    ("their own, another needs help too", cd_page(CD_LIN, beside=true), need, "Try the new list"),
-    ("a colleague's card, another needs help too", cd_page(CD_LIN, card=cd_options("wu@example.com"), beside=true), wait + "待 Wu 决策, another", "Try the new list"),
+    ("their own, another needs help too", cd_page(CD_LIN, beside=colour), need, "Try the new list"),
+    ("a colleague's card, another needs help too", cd_page(CD_LIN, card=cd_options("wu@example.com"), beside=colour), wait + "待 Wu 决策, another", "Try the new list"),
+    ("a colleague's card of one that finished, another needs help", cd_page(CD_WU, card=CD_OPTIONS, finished=true, author="k0"), "wait | 等 Wu 处理：Is the new list right? | end - | back - | bell - | mine false | post - | 待 Wu 决策, another", "Is the new list right?"),
+    ("another wrote last, and works on", cd_page(CD_LIN, working=true, author="k2"), "- | - | end - | back 3 | bell - | mine true | post asked | -", "Try the new list"),
+    ("another wrote last, and works on, its post beyond the page", cd_page(CD_LIN, working=true, author="k2", beyond=true), need, "Try the new list"),
+    ("the same, let go of", cd_page(CD_LIN, working=true, author="k2", beyond=true, let_go=true), "dismissed | 已忽略：Try the new list | end - | back 3 | bell - | mine - | post - | -", "-"),
     ("a post of none of them, one needs help", cd_page(CD_LIN, author="k9"), need, "Try the new list"),
-    ("a card of none of them, two need help", cd_page(CD_LIN, card=CD_OPTIONS, beside=true, author="k9"), "need | 需要你处理：Pick a colour | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
+    ("a post of none of them, two need help", cd_page(CD_LIN, beside=colour, author="k9"), "need | 需要你处理：Is the new list right? | end 3 | back 3 | bell - | mine true | post - | -", "Is the new list right?"),
+    ("the same, let go of", cd_page(CD_LIN, beside=colour, author="k9", let_go=true), "dismissed | 已忽略：Is the new list right? | end - | back 3 | bell - | mine - | post - | -", "-"),
+    ("a card of none of them, two need help", cd_page(CD_LIN, card=CD_OPTIONS, beside=colour, author="k9"), "need | 需要你处理：Pick a colour | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
+    ("the same, one not saying what it needs", cd_page(CD_LIN, card=CD_OPTIONS, beside=Some(""), author="k9"), "need | 需要你处理 | end - | back 3 | bell - | mine true | post asked | 待你决策", "Is the new list right?"),
   ]
   let wrong : Array[String] = []
   for c in cases {

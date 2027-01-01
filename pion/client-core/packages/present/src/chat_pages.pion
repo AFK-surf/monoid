@@ -352,7 +352,7 @@ pub fn typed_job_shown(j : base_codec::Json, c : PresentClock) -> Option[core_bu
 
 /// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`), and whether that is another than the viewer
 /// (`views::is_another_decider`). `system`: it is the station's own (a sign-in, a device), which a person alone decides, in
-/// a chat that another one leads too, and whom it names alone, but a `login`, which anyone here may go through with.
+/// a chat that another one leads too; a `login` is one anyone here may go through with.
 fn label_assignee(assignee : Option[String], system : Bool, login : Bool, p : PagePeople, lang : String) -> (String, Bool) {
   if p.led && !system { return (i18n::tr(lang, "core-logic.decisions.assignee.lead"), false) }
   let trimmed = match assignee {
@@ -382,7 +382,7 @@ fn label_assignee(assignee : Option[String], system : Bool, login : Bool, p : Pa
         Some(n) => n
         None => match started { Some(n) => n; None => w }
       }
-      (i18n::tr(lang, "core-logic.decisions.assignee", args=[("name", name)]), views::is_another_decider(w, system && !login && trimmed is Some(_), p.viewer, fn() { p.members }))
+      (i18n::tr(lang, "core-logic.decisions.assignee", args=[("name", name)]), views::is_another_decider(w, request=system && !login, named=trimmed is Some(_), p.viewer, fn() { p.members }))
     }
     None => (i18n::tr(lang, "core-logic.decisions.assignee.none"), false)
   }
