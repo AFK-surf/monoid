@@ -1,0 +1,243 @@
+// Unjoined Slack channel thread target parsing, bot resolution, parent-thread lookup,
+// mode detection, and canonical Slack surface resolution for `chat_post`.
+
+import "base_codec"
+import "host_connects"
+import "sql_db"
+
+fn is_valid_slack_channel_id(ch : String) -> Bool {
+  let n = ch.length()
+  if n < 9 || n > 15 { return false }
+  if ch == "CHAT" || ch == "GROUP" || ch == "EMBER" || ch == "COMMA" { return false }
+  let c0 = ch.code_unit_at(0)
+  // Only public (`C...`) and private (`G...`) channels; DMs (`D...`) are refused.
+  if c0 != 67 && c0 != 71 { return false }
+  for i in 1..<n {
+    let c = ch.code_unit_at(i)
+    let is_upper = c >= 65 && c <= 90
+    let is_digit = c >= 48 && c <= 57
+    if !is_upper && !is_digit { return false }
+  }
+  true
+}
+
+fn is_valid_slack_thread_ts(ts : String) -> Bool {
+  let n = ts.length()
+  let dot = ts.index_of(".")
+  if dot <= 0 || n - dot - 1 != 6 { return false }
+  for i in 0..<n {
+    if i == dot { continue }
+    let c = ts.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn parse_slack_thread_target(raw_to : String) -> Option[(String, String)] {
+  let t = raw_to.trim()
+  let slash = t.index_of("/")
+  if slash <= 0 || slash + 1 >= t.length() { return None }
+  let ch = t.slice(0, slash)
+  let tts = t.slice(slash + 1, t.length())
+  if !is_valid_slack_channel_id(ch) || !is_valid_slack_thread_ts(tts) {
+    return None
+  }
+  Some((ch, tts))
+}
+
+// If `ts` is a sub-reply inside an already-known Slack thread in `channel`, return that parent thread's
+// root `thread_ts` so ownership checks cannot be bypassed by addressing a child reply's ts.
+fn resolve_slack_parent_thread_ts(db : sql_db::Db, channel : String, ts : String) -> String {
+  match db.first(
+    "SELECT 1 FROM threads WHERE surface LIKE 'slack:%' AND channel=?1 AND thread_ts=?2 LIMIT 1",
+    [base_codec::json_str(channel), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(_)) => return ts
+    _ => ()
+  }
+  match db.first(
+    "SELECT t.thread_ts FROM entries e JOIN threads t ON t.id=e.thread WHERE t.surface LIKE 'slack:%' AND t.channel=?1 AND e.ts=?2 ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(channel), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(r)) => {
+      let root = text_column(r, "thread_ts").trim()
+      if root != "" { return root }
+    }
+    _ => ()
+  }
+  ts
+}
+
+fn check_local_slack_thread_adopt_owner(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  channel : String,
+  thread_ts : String,
+) -> Result[Unit, String] {
+  let from_cloud = field(remote_connects_here(data), "station").trim()
+  let here = if from_cloud != "" { from_cloud } else { "self" }
+  let bots = workspace_slack_bots(data, want_ws, home_ws)
+  let same = fn(c : String) -> Bool { host_connects::slack_connects_same(bots, connect_id, c) }
+  let alias_ids : Array[String] = [connect_id]
+  for b in bots {
+    if b.id != "" && b.id != connect_id && same(b.id) {
+      alias_ids.push(b.id)
+    }
+  }
+  for cid in alias_ids {
+    match db.first(
+      "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+      [base_codec::json_str(cid), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+    ) {
+      Ok(Some(r)) => {
+        let st = text_column(r, "station").trim()
+        if st != "" && st != here && st != "self" {
+          return Err(channel + "/" + thread_ts + " is routed to another station: this session cannot write there")
+        }
+      }
+      _ => ()
+    }
+  }
+  check_thread_owner_ro(db, data, here, connect_id, here, channel, thread_ts)?
+  let owner_params = base_codec::json_obj([
+    ("channel", base_codec::json_str(channel)),
+    ("thread_ts", base_codec::json_str(thread_ts)),
+  ])
+  let _ = check_slack_write_owner(db, session, connect_id, "chat.postMessage", owner_params, same=same)?
+  Ok(())
+}
+
+fn is_single_session_connect(data : String, connect_id : String) -> Bool {
+  match remote_connect_of(data, connect_id) {
+    Some((_, desc)) => return field(desc, "mode") == "single-session"
+    None => ()
+  }
+  match local_connect_entry(data, connect_id) {
+    Some(c) => c.mode == "single-session"
+    None => false
+  }
+}
+
+fn slack_connect_in_ws(data : String, id : String, want_ws : String, home_ws : String) -> Bool {
+  if id == "" || id == "chat" || want_ws == "" { return false }
+  match remote_connect_of(data, id) {
+    Some((station, desc)) =>
+    if station != "" && field(desc, "workspace") == want_ws && field(desc, "kind") == "slack" {
+      return true
+    }
+    None => ()
+  }
+  match local_connect_entry(data, id) {
+    Some(c) => c.enabled && c.kind == "slack" && connect_effective_ws(c, home_ws_opt(home_ws)) == want_ws
+    None => false
+  }
+}
+
+fn resolve_slack_post_connect_id(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  session_connect : String,
+  session_profile : String,
+  session_runtime : String,
+  session_model : String,
+  want_ws : String,
+  home_ws : String,
+) -> Result[String, String] {
+  if slack_connect_in_ws(data, session_connect, want_ws, home_ws) {
+    return Ok(session_connect)
+  }
+  match db.all(
+    "SELECT m.connect FROM thread_sessions m INDEXED BY thread_sessions_session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface LIKE 'slack:%' ORDER BY m.thread DESC LIMIT 20",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        let c = text_column(r, "connect")
+        if c != "" && slack_connect_in_ws(data, c, want_ws, home_ws) {
+          return Ok(c)
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if want_ws == "" {
+    return Err("this station has no Slack bot in this chat's workspace")
+  }
+  let home_opt = home_ws_opt(home_ws)
+  let bots : Array[(String, String, String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for c in host_connects::read_connects_config_path(data) {
+    if c.enabled && c.kind == "slack" && connect_effective_ws(c, home_opt) == want_ws && !seen.contains(c.id) {
+      seen.set(c.id, true)
+      bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
+    }
+  }
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for kv in records {
+        let (local_key, rec) = kv
+        let station = field(rec, "station")
+        let desc = prop(rec, "described")
+        if station != "" && field(desc, "workspace") == want_ws && field(desc, "kind") == "slack" && !seen.contains(local_key) {
+          seen.set(local_key, true)
+          let bind = prop(desc, "bind")
+          bots.push((local_key, field(bind, "profile"), field(bind, "runtime"), field(bind, "model")))
+        }
+      }
+    }
+    _ => ()
+  }
+  if bots.length() == 0 {
+    return Err("this station has no Slack bot in this chat's workspace")
+  }
+  if bots.length() == 1 {
+    return Ok(bots[0].0)
+  }
+  if session_profile != "" {
+    let matched : Array[String] = []
+    for b in bots {
+      if b.1 == session_profile { matched.push(b.0) }
+    }
+    if matched.length() == 1 { return Ok(matched[0]) }
+  }
+  if session_runtime != "" && session_model != "" {
+    let matched : Array[String] = []
+    for b in bots {
+      if b.2 == session_runtime && b.3 == session_model { matched.push(b.0) }
+    }
+    if matched.length() == 1 { return Ok(matched[0]) }
+  }
+  if session_runtime != "" {
+    let matched : Array[String] = []
+    for b in bots {
+      if b.2 == session_runtime { matched.push(b.0) }
+    }
+    if matched.length() == 1 { return Ok(matched[0]) }
+  }
+  let ids : Array[String] = []
+  for b in bots { ids.push(b.0) }
+  ids.sort()
+  Err("this chat has no Slack bot of its own, and this workspace has several Slack bots (" + ids.join(", ") + ")")
+}
+
+fn resolve_slack_surface_off_actor(w : World, db : sql_db::Db, data : String, connect_id : String, want_ws : String, home_ws : String) -> String {
+  let from_db = match db.first(
+    "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.connect=?1 AND t.surface LIKE 'slack:%' ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(connect_id)],
+  ) {
+    Ok(Some(sr)) => text_column(sr, "surface")
+    _ => ""
+  }
+  if from_db != "" { return from_db }
+  let team = remote_slack_team(data, connect_id)
+  if team != "" { return "slack:" + team }
+  match host_connects::slack_auth_team_id(w, data, connect_id, want_ws, home_ws) {
+    Some(tid) => "slack:" + tid
+    None => "slack:" + connect_id
+  }
+}

@@ -44,7 +44,8 @@ fn connect_post_open(job : ConnectPostJob, staged_files : Array[String]) -> Opti
     "feishu"
   }
   let card = if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }
-  remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, card, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to, title=title, want_kind~, home_ws=job.home_ws)
+  let adopt_thread = job.is_slack && job.existing_tid == 0L
+  remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, card, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to, title=title, want_kind~, home_ws=job.home_ws, adopt_thread~)
 }
 
 fn posted_remotely(got : Result[RemotePostOut, String]) -> ThreadPosted {
@@ -551,8 +552,21 @@ fn post_to_own_connect(
     } else if job.is_telegram {
       telegram_post_job_message(w, job, staged_files)
     } else if job.is_slack {
-      match slack_post_with_files(w, job, staged_files, slack_ordered=slack_ordered) {
-        Ok(ts) => Ok(ts)
+      let canon_tts : Array[String] = []
+      match slack_post_with_files(w, job, staged_files, slack_ordered=slack_ordered, out_thread_ts=Some(canon_tts)) {
+        Ok(ts) => {
+          if job.existing_tid == 0L {
+            let real_tts = if canon_tts.length() > 0 && canon_tts[0] != "" {
+              canon_tts[0]
+            } else {
+              job.reply_ts_opt.unwrap_or("")
+            }
+            if real_tts != "" {
+              begun = Some(BegunThread::{ channel: job.channel, thread_ts: real_tts, joined: true })
+            }
+          }
+          Ok(ts)
+        }
         Err(e) if job.connect_id != "" && e.starts_with("no matching enabled ") => Err(format_missing_connect_user_error(job.connect_id, e))
         Err(e) => Err(e)
       }

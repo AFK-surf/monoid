@@ -99,7 +99,7 @@ test "R5 P1-01: unified bare instance connect identity, connect_put rejects plug
     local: "bot-1@st_b", kind: "plugin", held: false, channel: "room-1", thread_ts: "",
     thread: "{}", connect: "{\"id\":\"bot-1\",\"origin\":\"st_b\"}", card: "null", text: "hi",
     title: "", edit_ts: "", session: "s1", idempotency_key: "", root_dir: "", files: [], staged: [],
-    asked: AskedPost, before: false, begun: None,
+    asked: AskedPost, before: false, adopt_thread: false, begun: None,
   }
   match rp_base.next(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("messageId", base_codec::json_str("")), ("threadId", base_codec::json_str("srv-t1"))]))]), None))) {
     RemotePosted(Ok(p)) => r5_ck(p.ts == "" && p.thread_id == "srv-t1", "plugin empty messageId accepted with threadId")
