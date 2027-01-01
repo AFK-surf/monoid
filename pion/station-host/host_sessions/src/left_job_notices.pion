@@ -94,6 +94,11 @@ fn record_left_jobs_source_in_tx(t : sql_db::Db, session : String, station : Str
   Ok(())
 }
 
+fn session_has_left_jobs_source(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
+  if session == "" || !db.has_schema("table", "session_left_jobs_sources")? { return Ok(false) }
+  Ok(db.first("SELECT 1 FROM session_left_jobs_sources WHERE session = ?1 LIMIT 1", [base_codec::json_str(session)])?.is_some())
+}
+
 fn list_left_jobs_sources(db : sql_db::Db, session : String) -> Result[Array[(String, String)], sql_db::SqlError] {
   let out : Array[(String, String)] = []
   if session == "" || !db.has_schema("table", "session_left_jobs_sources")? { return Ok(out) }

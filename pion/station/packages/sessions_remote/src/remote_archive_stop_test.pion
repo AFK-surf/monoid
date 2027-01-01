@@ -1,0 +1,244 @@
+/// Deterministic tests for archive/idle close of non-terminal remote tasks (`queued`, `starting`, `restarting`, `stopping`).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn ras_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("remote_archive_stop_test failed: " + msg)
+  }
+}
+
+test "close_here_k stops queued and non-terminal remote tasks before removeTask and skips terminal ones" {
+  let states : Array[(String, Bool)] = [
+    ("queued", true),
+    ("starting", true),
+    ("restarting", true),
+    ("stopping", true),
+    ("running", true),
+    ("stopped", false),
+    ("exited", false),
+    ("failed", false),
+    ("unknown", false),
+    ("garbage", false),
+    ("", false),
+  ]
+  for entry in states {
+    let (job_state, should_stop) = entry
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let state = RemoteState::new_with_fmt(test_fmt_num)
+    state.root = "/data/remote"
+    let fs = MemFs::new("/")
+    let cur = PumpCursor::new()
+    let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+    let events : Array[String] = []
+    let base_dispatch = sessions_core::SessionDispatch::stub()
+    let dispatch = sessions_core::SessionDispatch::{
+      ..base_dispatch,
+      jobs_called_k: fn(method : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+        if method == "stop" {
+          events.push("stop:" + sessions_core::str_of(Some(args[0])).unwrap_or(""))
+          k(effect::Exit::Succeeded(base_codec::json_obj([("state", sessions_core::jstr("stopped"))])))
+        } else {
+          k(effect::Exit::Succeeded(base_codec::json_null()))
+        }
+      },
+    }
+    let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)
+
+    let h = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s1")]))
+    let room_dir = "/data/remote/sessions/" + h
+    let task_id = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s1"), sessions_core::jstr("k1")]))
+    let task_dir = "/data/remote/incoming/" + task_id
+    fs.add_file(room_dir + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s1\",\"seen\":1000}")
+    fs.add_file(task_dir + "/task.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s1\",\"key\":\"k1\",\"layout\":\"session\"}")
+
+    let rpc = fn(f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+      if f == "store.getJob" {
+        if job_state == "" {
+          Ok(base_codec::json_null())
+        } else {
+          Ok(base_codec::json_obj([("id", sessions_core::jstr("remote_" + task_id)), ("state", sessions_core::jstr(job_state))]))
+        }
+      } else if f == "node.removeTask" {
+        let p = sessions_core::str_of(Some(_args[0])).unwrap_or("")
+        events.push("remove:" + p)
+        fs.remove_path(p, true)
+        Ok(base_codec::json_null())
+      } else if f == "node.closeRoom" {
+        let rdir = sessions_core::str_of(Some(_args[0])).unwrap_or("")
+        fs.remove_path(rdir, true)
+        Ok(base_codec::json_obj([("room", sessions_core::jstr(rdir))]))
+      } else {
+        Ok(base_codec::json_null())
+      }
+    }
+
+    let closed = [false]
+    fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.close_here_k("ws", "peer-a", "s1", None, fn(ex : effect::Exit[Bool]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(v) => closed[0] = v
+          effect::Exit::Failed(e) => panic("close_here_k failed for " + job_state + ": " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("close_here_k interrupted for " + job_state)
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    rgs_pump_all(host, gen, mem, fs, cur, rpc)
+    ras_must(closed[0], "close_here_k returns true for state=" + job_state)
+    let stop_tag = "stop:remote_" + task_id
+    let rm_tag = "remove:" + task_dir
+    let stop_idx = events.index_of(stop_tag).unwrap_or(-1)
+    let rm_idx = events.index_of(rm_tag).unwrap_or(-1)
+    ras_must(rm_idx >= 0, "removeTask called for state=" + job_state)
+    if should_stop {
+      ras_must(stop_idx >= 0 && stop_idx < rm_idx, "stop must run before removeTask for state=" + job_state + ", got " + events.join(","))
+    } else {
+      ras_must(stop_idx < 0, "stop must NOT run for terminal state=" + job_state + ", got " + events.join(","))
+    }
+  }
+}
+
+test "close_here_k idle eviction treats queued and non-terminal remote tasks as busy" {
+  for job_state in ["queued", "starting", "restarting", "stopping", "running"] {
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let state = RemoteState::new_with_fmt(test_fmt_num)
+    state.root = "/data/remote"
+    let fs = MemFs::new("/")
+    let cur = PumpCursor::new()
+    let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+    let mutated = [false]
+    let base_dispatch = sessions_core::SessionDispatch::stub()
+    let dispatch = sessions_core::SessionDispatch::{
+      ..base_dispatch,
+      jobs_called_k: fn(method : String, _args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+        if method == "stop" { mutated[0] = true }
+        k(effect::Exit::Succeeded(base_codec::json_null()))
+      },
+    }
+    let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)
+
+    let now = 1_800_000_000_000.0
+    let old_seen = now - IDLE_MS - 60_000.0
+    let h = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s1")]))
+    let room_dir = "/data/remote/sessions/" + h
+    let task_id = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s1"), sessions_core::jstr("k1")]))
+    let task_dir = "/data/remote/incoming/" + task_id
+    fs.add_file(room_dir + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s1\",\"seen\":" + old_seen.to_int64().to_string() + "}")
+    fs.add_file(task_dir + "/task.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s1\",\"key\":\"k1\",\"layout\":\"session\"}")
+
+    let rpc = fn(f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+      if f == "store.getJob" {
+        Ok(base_codec::json_obj([("id", sessions_core::jstr("remote_" + task_id)), ("state", sessions_core::jstr(job_state))]))
+      } else if f == "node.seenAt" {
+        Ok(sessions_core::jnum(old_seen))
+      } else if f == "node.closeRoom" || f == "node.removeTask" {
+        mutated[0] = true
+        Ok(base_codec::json_null())
+      } else {
+        Ok(base_codec::json_null())
+      }
+    }
+
+    let evicted = [true]
+    fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.close_here_k("ws", "peer-a", "s1", Some(now), fn(ex : effect::Exit[Bool]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(v) => evicted[0] = v
+          effect::Exit::Failed(e) => panic("idle close_here_k failed for " + job_state + ": " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("idle close_here_k interrupted for " + job_state)
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    rgs_pump_all(host, gen, mem, fs, cur, rpc)
+    ras_must(!evicted[0], "idle close_here_k must NOT evict room with state=" + job_state)
+    ras_must(!mutated[0], "idle close_here_k must NOT stop or remove room with state=" + job_state)
+    ras_must(fs.files.contains(room_dir + "/session.json"), "session.json kept for state=" + job_state)
+  }
+}
+
+test "close_here_k treats store shape state=running with queued=true as active" {
+  for is_idle in [false, true] {
+    let mem = sessions_core::MemHostTransport::new()
+    let host = sessions_core::SessionHost::for_test(mem)
+    let gen = sessions_core::HubGen::new(host, 1)
+    let state = RemoteState::new_with_fmt(test_fmt_num)
+    state.root = "/data/remote"
+    let fs = MemFs::new("/")
+    let cur = PumpCursor::new()
+    let dirsync = make_fake_dirsync(Map::new(), Map::new(), [])
+    let events : Array[String] = []
+    let base_dispatch = sessions_core::SessionDispatch::stub()
+    let dispatch = sessions_core::SessionDispatch::{
+      ..base_dispatch,
+      jobs_called_k: fn(method : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+        if method == "stop" {
+          events.push("stop:" + sessions_core::str_of(Some(args[0])).unwrap_or(""))
+          k(effect::Exit::Succeeded(base_codec::json_obj([("state", sessions_core::jstr("stopped"))])))
+        } else {
+          k(effect::Exit::Succeeded(base_codec::json_null()))
+        }
+      },
+    }
+    let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)
+    let now = 1_800_000_000_000.0
+    let old_seen = now - IDLE_MS - 60_000.0
+    let h = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s-rq")]))
+    let room_dir = "/data/remote/sessions/" + h
+    let task_id = ctx.rhash(base_codec::json_arr([sessions_core::jstr("ws"), sessions_core::jstr("peer-a"), sessions_core::jstr("s-rq"), sessions_core::jstr("k1")]))
+    let task_dir = "/data/remote/incoming/" + task_id
+    fs.add_file(room_dir + "/session.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s-rq\",\"seen\":" + old_seen.to_int64().to_string() + "}")
+    fs.add_file(task_dir + "/task.json", "{\"workspace\":\"ws\",\"station\":\"peer-a\",\"session\":\"s-rq\",\"key\":\"k1\",\"layout\":\"session\"}")
+    let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+      if f == "store.getJob" {
+        Ok(base_codec::json_obj([
+          ("id", sessions_core::jstr("remote_" + task_id)),
+          ("state", sessions_core::jstr("running")),
+          ("queued", sessions_core::jbool(true)),
+        ]))
+      } else if f == "node.seenAt" {
+        Ok(sessions_core::jnum(old_seen))
+      } else if f == "node.removeTask" {
+        let p = sessions_core::str_of(Some(args[0])).unwrap_or("")
+        events.push("remove:" + p)
+        fs.remove_path(p, true)
+        Ok(base_codec::json_null())
+      } else if f == "node.closeRoom" {
+        let rdir = sessions_core::str_of(Some(args[0])).unwrap_or("")
+        fs.remove_path(rdir, true)
+        Ok(base_codec::json_obj([("room", sessions_core::jstr(rdir))]))
+      } else {
+        Ok(base_codec::json_null())
+      }
+    }
+    let result = [false]
+    let idle_arg = if is_idle { Some(now) } else { None }
+    fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.close_here_k("ws", "peer-a", "s-rq", idle_arg, fn(ex : effect::Exit[Bool]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(v) => result[0] = v
+          effect::Exit::Failed(e) => panic("close_here_k failed: " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("close_here_k interrupted")
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    rgs_pump_all(host, gen, mem, fs, cur, rpc)
+    if is_idle {
+      ras_must(!result[0], "idle close must NOT evict running+queued task")
+      ras_must(events.length() == 0, "idle close must NOT stop or remove running+queued task")
+    } else {
+      ras_must(result[0], "archive close succeeds for running+queued task")
+      let stop_idx = events.index_of("stop:remote_" + task_id).unwrap_or(-1)
+      let rm_idx = events.index_of("remove:" + task_dir).unwrap_or(-1)
+      ras_must(stop_idx >= 0 && rm_idx > stop_idx, "stop must precede removeTask for running+queued task, got " + events.join(","))
+    }
+  }
+}
