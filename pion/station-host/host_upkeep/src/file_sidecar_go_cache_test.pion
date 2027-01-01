@@ -114,6 +114,7 @@ test "file_sidecar go cache build, refresh prune, and explicit root exclusion" (
   }
   match file_search_try_sidecar(db_path, home, [home + "/go/pkg/mod"], ["goncache"], 10, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=Some(true)) {
     FileSidecarTry::Used(ps, _, _, _) => debug_assert(ps.contains(mygo + "/goncache_mygo.txt"), "mixed root query still hits sidecar")
+    FileSidecarTry::UsedWalked(_, _, _, _, _) => panic("unexpected UsedWalked for mixed root query")
     FileSidecarTry::FellBack(r) => panic("mixed root query must not fallback: " + r)
   }
 
@@ -379,6 +380,7 @@ test "file_sidecar v2 to v3 zero-downtime upgrade and watch budget bounds" (w : 
       debug_assert(ps.contains(work_dir + "/alias_ok.txt"), "mixed v2 query keeps real work file")
       debug_assert(!ps.contains(vendor_link + "/aliastok_mod.txt") && src_inc, "mixed v2 query excludes nested go cache alias filename hit")
     }
+    FileSidecarTry::UsedWalked(_, _, _, _, _) => panic("unexpected UsedWalked for v2 alias filename")
     FileSidecarTry::FellBack(r) => panic("mixed v2 alias filename fallback: " + r)
   }
   match file_search_try_sidecar(alias_db, "", [work_dir, vendor_link], ["aliastokbody"], 10, false, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop_prep, live_ready_override=Some(true)) {
@@ -386,6 +388,7 @@ test "file_sidecar v2 to v3 zero-downtime upgrade and watch budget bounds" (w : 
       debug_assert(ps.contains(work_dir + "/alias_ok.txt"), "mixed v2 content query keeps real work file")
       debug_assert(!ps.contains(vendor_link + "/aliastok_mod.txt") && src_inc, "mixed v2 content query excludes nested go cache alias hit")
     }
+    FileSidecarTry::UsedWalked(_, _, _, _, _) => panic("unexpected UsedWalked for v2 alias content")
     FileSidecarTry::FellBack(r) => panic("mixed v2 alias content fallback: " + r)
   }
   file_sidecar_unlink_db_family(alias_db)
