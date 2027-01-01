@@ -554,6 +554,22 @@ fn slack_is_host_routed_frame(raw : String) -> Bool {
   }
 }
 
+let SLACK_INTERACTIVE_QUEUE_CAP : Int = 32
+
+fn slack_enqueue_host_frame(
+  w : World,
+  iqueue : host_runtime::BoundedChan[String],
+  connect_id : String,
+  raw : String,
+) -> Bool {
+  if iqueue.try_send(raw) {
+    true
+  } else {
+    io_eprintln(w, "builtin slack " + connect_id + ": WARN interactive queue full (" + SLACK_INTERACTIVE_QUEUE_CAP.to_string() + "), dropped frame")
+    false
+  }
+}
+
 fn slack_read_live_link(
   w : World,
   sink : host_plugins::LinkSink,
@@ -569,7 +585,7 @@ fn slack_read_live_link(
 ) -> Unit {
   let conn_stop = host_runtime::CancelToken::new()
   let last_heard_ms : Mutex[SlackInt64Cell] = Mutex::new(SlackInt64Cell::{ inner: clock_monotonic_us() / 1000L })
-  let iqueue : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(32)
+  let iqueue : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(SLACK_INTERACTIVE_QUEUE_CAP)
   let ack_ws = fn(eid : String, payload : Option[base_codec::Json]) -> Unit {
     slack_ws_ack_frame(h, wmu, wake, eid, payload)
   }
@@ -616,9 +632,7 @@ fn slack_read_live_link(
           match ev {
             host_plugins::LinkEvent::Text(txt) =>
             if slack_is_host_routed_frame(txt) {
-              if !iqueue.try_send(txt) {
-                io_eprintln(w, "builtin slack " + host_ctx.connect_id + ": WARN interactive queue full (32), dropped frame")
-              }
+              let _ = slack_enqueue_host_frame(w, iqueue, host_ctx.connect_id, txt)
             } else {
               (sink.frame)(conn, txt, false)
             }

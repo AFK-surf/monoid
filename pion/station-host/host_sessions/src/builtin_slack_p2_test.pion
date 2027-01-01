@@ -638,3 +638,34 @@ test "builtin_slack_p2_auth_test_refreshes_bot_name_when_ws_unreachable" (w : Wo
     sldiff_set_env("STILLFAIL_SLACK_API", "")
   })
 }
+
+test "builtin_slack_p2_interactive_queue_full_is_bounded" (w : World) {
+  let q : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(SLACK_INTERACTIVE_QUEUE_CAP)
+  for i in 0..<SLACK_INTERACTIVE_QUEUE_CAP {
+    let frame = "{\"type\":\"slash_commands\",\"envelope_id\":\"q-" + i.to_string() + "\",\"payload\":{\"command\":\"/sf\"}}"
+    sldiff_ck(slack_is_host_routed_frame(frame), "frame " + i.to_string() + " is host-routed")
+    sldiff_ck(slack_enqueue_host_frame(w, q, "sl-qfull", frame), "enqueue within cap succeeds (" + i.to_string() + ")")
+  }
+  // Saturation boundary: 33rd and 34th frames must return false immediately without blocking or panicking.
+  let overflow = "{\"type\":\"slash_commands\",\"envelope_id\":\"q-overflow\",\"payload\":{\"command\":\"/sf\"}}"
+  sldiff_ck(!slack_enqueue_host_frame(w, q, "sl-qfull", overflow), "enqueue past cap drops without blocking")
+  sldiff_ck(!slack_enqueue_host_frame(w, q, "sl-qfull", overflow), "repeated enqueue past cap stays bounded")
+  // Drain one frame and verify capacity recovers cleanly in FIFO order.
+  match q.recv() {
+    Some(first) => sldiff_ck(first.contains("\"envelope_id\":\"q-0\""), "FIFO head preserved on overflow")
+    None => sldiff_ck(false, "expected queued frame q-0")
+  }
+  let recover = "{\"type\":\"slash_commands\",\"envelope_id\":\"q-recover\",\"payload\":{\"command\":\"/sf\"}}"
+  sldiff_ck(slack_enqueue_host_frame(w, q, "sl-qfull", recover), "enqueue succeeds again after draining one slot")
+  q.close()
+  let mut drained = 0
+  let mut saw_recover = false
+  while let Some(item) = q.recv() {
+    if item.contains("\"envelope_id\":\"q-overflow\"") { sldiff_ck(false, "overflow frame must not enter queue") }
+    if item.contains("\"envelope_id\":\"q-recover\"") { saw_recover = true }
+    drained = drained + 1
+  }
+  sldiff_ck(drained == SLACK_INTERACTIVE_QUEUE_CAP, "queue held exact bounded count (" + drained.to_string() + ")")
+  sldiff_ck(saw_recover, "recovery frame delivered after drain")
+  sldiff_ck(!slack_enqueue_host_frame(w, q, "sl-qfull", overflow), "enqueue after close returns false without panicking")
+}
