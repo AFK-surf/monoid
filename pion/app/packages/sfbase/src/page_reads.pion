@@ -407,6 +407,8 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
         }),
       }
     }
+    // (what the AI colleague's onboarding is decided by: whether the viewer may add a connect, and those there are)
+    Page::Place("onboarding") => route_reads(src, ws, .Connects(""))
     Page::Place(name) =>
     match settings::route_of(name) {
       Some(r) => route_reads(src, ws, r)

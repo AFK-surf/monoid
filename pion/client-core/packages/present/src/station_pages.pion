@@ -119,12 +119,12 @@ fn cp_at_of(v : base_codec::Json) -> Double {
 }
 
 /// Sessions by when they were last active, the latest first (a stable sort, as `Array.sort` is).
-fn cp_latest_first(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn cp_latest_first[T](xs : Array[T], at : (T) -> Double) -> Array[T] {
+  let out : Array[T] = []
   for x in xs {
     out.push(x)
     let mut i = out.length() - 1
-    while i > 0 && cp_at_of(out[i - 1]) < cp_at_of(x) {
+    while i > 0 && at(out[i - 1]) < at(x) {
       out[i] = out[i - 1]
       i -= 1
     }
@@ -173,29 +173,63 @@ pub fn connect_sessions(
     }
     None => ()
   }
-  connect_session_page(cp_latest_first(own_all), bound, running, shown)
+  connect_session_page(cp_latest_first(own_all, cp_at_of), bound, running, shown)
+}
+
+/// `c`: a session as the clients show it. `station`: where it runs, where its page's connect is on no one station.
+fn cp_session(c : base_codec::Json, station : Option[String]) -> core_bus::TypedConnectSession {
+  core_bus::TypedConnectSession::{
+    station,
+    key: cj_string(c, "key").unwrap_or(""),
+    title: cj_string(c, "title"),
+    title_text: cj_string(c, "titleText").unwrap_or(""),
+    status_text: cj_string(c, "statusText").unwrap_or(""),
+    status_lead: cj_string(c, "statusLead"),
+    status_rest: cj_string(c, "statusRest"),
+    tone: cj_string(c, "tone").unwrap_or(""),
+    time: core_bus::TypedConnectSessionTime::{ last_active_at: pc_part(cj_at(c, "time"), "lastActiveAt", fn(t) { core_bus::TypedConnectAgo::{ ago: cj_string(t, "ago").unwrap_or("") } }) },
+  }
 }
 
 pub fn connect_session_page(latest : Array[base_codec::Json], current : Option[base_codec::Json], running : Int, shown : (base_codec::Json) -> base_codec::Json) -> ConnectSessions {
-  let page = fn(s : base_codec::Json) -> core_bus::TypedConnectSession {
-    let c = shown(s)
-    core_bus::TypedConnectSession::{
-      key: cj_string(c, "key").unwrap_or(""),
-      title: cj_string(c, "title"),
-      title_text: cj_string(c, "titleText").unwrap_or(""),
-      status_text: cj_string(c, "statusText").unwrap_or(""),
-      status_lead: cj_string(c, "statusLead"),
-      status_rest: cj_string(c, "statusRest"),
-      tone: cj_string(c, "tone").unwrap_or(""),
-      time: core_bus::TypedConnectSessionTime::{ last_active_at: pc_part(cj_at(c, "time"), "lastActiveAt", fn(t) { core_bus::TypedConnectAgo::{ ago: cj_string(t, "ago").unwrap_or("") } }) },
-    }
-  }
+  let page = fn(s : base_codec::Json) -> core_bus::TypedConnectSession { cp_session(shown(s), None) }
   let own : Array[core_bus::TypedConnectSession] = []
   for s in latest {
     if own.length() == 12 { break }
     own.push(page(s))
   }
   ConnectSessions::{ own: core_bus::Rows::of(own), bound: match current { Some(s) => Some(page(s)); None => None }, running }
+}
+
+/// The chats of a connect that runs on several stations: the latest dozen of `rows` (each station's latest, with its
+/// address), and, where it keeps to one chat (`single`), that one: bound to it by one of the `ids` the stations know it
+/// by, else made for all it hears. A chat two stations list as it goes from one to the other is the later one's alone.
+pub fn connect_sessions_over(
+  rows : Array[(String, base_codec::Json)],
+  ids : Array[String],
+  single : Bool,
+  shown : (String, base_codec::Json) -> base_codec::Json,
+) -> (core_bus::Rows[core_bus::TypedConnectSession], Option[core_bus::TypedConnectSession]) {
+  let sorted = cp_latest_first(rows, fn(row : (String, base_codec::Json)) -> Double { cp_at_of(row.1) })
+  let page = fn(row : (String, base_codec::Json)) -> core_bus::TypedConnectSession { cp_session(shown(row.0, row.1), Some(row.0)) }
+  let own : Array[core_bus::TypedConnectSession] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut bound : Option[(String, base_codec::Json)] = None
+  let mut whole : Option[(String, base_codec::Json)] = None
+  for row in sorted {
+    let key = cj_string(row.1, "key").unwrap_or("")
+    if seen.contains(key) { continue }
+    seen.set(key, true)
+    if own.length() < 12 { own.push(page(row)) }
+    if bound.is_none() {
+      for x in ch_strings(cj_arr(row.1, "boundTo"), empty=true) {
+        if ids.contains(x) { bound = Some(row) }
+      }
+    }
+    if whole.is_none() && cj_string(row.1, "scope") == Some("all") { whole = Some(row) }
+  }
+  let one = if !single { None } else if bound.is_some() { bound } else { whole }
+  (core_bus::Rows::of(own), match one { Some(row) => Some(page(row)); None => None })
 }
 
 /// `connectCandidates`: the sessions a connect could deliver into instead, its runtime's, the latest first: each its
@@ -228,7 +262,7 @@ pub fn connect_candidates(
     }
   }
   let out : Array[core_bus::TypedConnectCandidate] = []
-  for s in cp_latest_first(of_runtime) {
+  for s in cp_latest_first(of_runtime, cp_at_of) {
     let others : Array[String] = []
     for x in cj_arr(s, "boundTo") {
       match x {

@@ -81,25 +81,57 @@ pub fn maint_connect_running(db : sql::Sql, b : Option[sql::Budget], n : Int) ->
   maint_counts(db, b, n, CountSource::ConnectRunning)
 }
 
-/// Use the full list until both independent tasks have committed.
-pub fn connect_page_rows(db : sql::Sql, st : String, id : String, current : Option[String]) -> Option[(Array[base_codec::Json], Option[base_codec::Json], Int)] {
-  if id == "" || !db.verified_tables.contains("session_connect_running") { return None }
+/// The latest dozen chats of connect `id` on `st`; None till one of their two orders is made.
+fn connect_latest(db : sql::Sql, st : String, id : String) -> Option[Array[base_codec::Json]] {
   let latest = if db.verified_tables.contains(SESSION_CONNECT_ACTIVE) {
     CONNECT_LATEST
   } else if db.verified_tables.contains("session_connect_active_row") {
     CONNECT_LATEST_ROW
   } else { return None }
   let own : Array[base_codec::Json] = []
-  let params = tr_params_typed(st, id)
   let vol = session_volatile_map(db)
-  match db.query_each(latest, params, fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(latest, tr_params_typed(st, id), fn(r : sql::SqlRow) -> Bool {
     match parsed_opt(session_volatile_in(vol, st, r.col_text(0), r.col_opt_text(1))) { Some(v) => own.push(v); None => () }
+    true
+  }) {
+    sql::SqlResult::Err(_) => None
+    _ => Some(own)
+  }
+}
+
+// (each written out whole: `core_gate perf` asks the plan of every statement it finds here)
+pub let CONNECT_HOSTS : String = "SELECT s.value, c.value FROM json_each(?) AS s CROSS JOIN json_each(?) AS c WHERE EXISTS (SELECT 1 FROM session INDEXED BY session_connect_active WHERE station = s.value AND " + CONNECT_LISTED + " AND " + CONNECT_OWNER + " = c.value)"
+pub let CONNECT_HOSTS_ROW : String = "SELECT s.value, c.value FROM json_each(?) AS s CROSS JOIN json_each(?) AS c WHERE EXISTS (SELECT 1 FROM session_connect_active_row AS a WHERE a.station = s.value AND a.connect_id = c.value)"
+
+/// The latest chats of a connect that runs on any of `stations`, known there by any of `ids`: each station's latest
+/// dozen, with its address. One statement finds the stations that have any, so another station costs one probe of the
+/// index. None till one of their two orders is made.
+pub fn connect_rows_over(db : sql::Sql, stations : Array[String], ids : Array[String]) -> Option[Array[(String, base_codec::Json)]] {
+  let hosts = if db.verified_tables.contains(SESSION_CONNECT_ACTIVE) {
+    CONNECT_HOSTS
+  } else if db.verified_tables.contains("session_connect_active_row") {
+    CONNECT_HOSTS_ROW
+  } else { return None }
+  let found : Array[(String, String)] = []
+  match db.query_each(hosts, [sql::SqlParam::Text(json_str_array(stations)), sql::SqlParam::Text(json_str_array(ids))], fn(r : sql::SqlRow) -> Bool {
+    found.push((r.col_text(0), r.col_text(1)))
     true
   }) {
     sql::SqlResult::Err(_) => return None
     _ => ()
   }
-  let running = match row_typed(db, "SELECT n FROM session_connect_running WHERE station = ? AND connect_id = ?", params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+  let out : Array[(String, base_codec::Json)] = []
+  for host in found {
+    for row in connect_latest(db, host.0, host.1)? { out.push((host.0, row)) }
+  }
+  Some(out)
+}
+
+/// Use the full list until both independent tasks have committed.
+pub fn connect_page_rows(db : sql::Sql, st : String, id : String, current : Option[String]) -> Option[(Array[base_codec::Json], Option[base_codec::Json], Int)] {
+  if id == "" || !db.verified_tables.contains("session_connect_running") { return None }
+  let own = connect_latest(db, st, id)?
+  let running = match row_typed(db, "SELECT n FROM session_connect_running WHERE station = ? AND connect_id = ?", tr_params_typed(st, id), fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Err(_) => return None
     sql::SqlResult::Ok(n) => n.unwrap_or(0)
   }

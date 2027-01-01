@@ -13,6 +13,7 @@ pub fn reset() -> Unit {
   pb_reports.clear()
   // (the files' pages: what they browse, keep, drag, preview and ask: files_browse.mbt)
   files_reset()
+  team_onboarding_forget()
   station_pick_reset()
   sched_reset()
   screen_fix_mode.v = ""

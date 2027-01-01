@@ -925,6 +925,16 @@ pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_cod
     }
     return base_codec::json_obj(fs)
   }
+  // the AI colleague's onboarding, of the workspace in view or the one named
+  if s.length() == 1 && s[0] == "onboarding" {
+    return base_codec::json_obj([("opens", base_codec::json_str("onboarding"))])
+  }
+  if s.length() == 3 && s[0] == "w" && s[2] == "onboarding" && s[1].length() > 0 {
+    return base_codec::json_obj([
+      ("opens", base_codec::json_str("onboarding")),
+      ("workspace", base_codec::json_str(s[1])),
+    ])
+  }
   if s.length() == 4 && s[0] == "w" && s[2] == "s" {
     return base_codec::json_obj([
       ("opens", base_codec::json_str("station")),

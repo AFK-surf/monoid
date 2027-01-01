@@ -222,7 +222,7 @@ pub fn connects_view(
         }
         for connect in cj_arr(o, "connects") {
           match cv_connect_shown(connect, me_email, member_index, mine, lang) {
-            Some(shown) => items.push(core_bus::TypedConnectRow::{ station: s.station, station_name: s.name, connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: None, offline: None })
+            Some(shown) => items.push(core_bus::TypedConnectRow::{ station: s.station, station_name: s.name, connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: None, offline: None, shared_app: None, last_oauth_state: None, turned_off: None })
             None => ()
           }
         }
