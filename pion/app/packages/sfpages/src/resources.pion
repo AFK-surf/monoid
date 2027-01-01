@@ -163,6 +163,7 @@ fn rs_spark_shapes(points : Array[Double], w : Double, ink : Int64) -> Array[pai
 struct RsLayout {
   widths : Array[Double]
   stacked : Bool
+  wrap_metrics : Bool
   share : Bool
 }
 
@@ -254,7 +255,9 @@ fn rs_layout_of(room : Double, head : Double, figure : Double, rows : Array[(Opt
     Some(k) if share => widths[k] = widths[k] + share_w
     _ => ()
   }
-  RsLayout::{ widths: widths, stacked: !beside, share: share }
+  // At large text sizes the figures may need the space reserved for the trailing action.
+  let wrap_metrics = room > 0.0 && figures - share_reserve + sp(.S8) > room
+  RsLayout::{ widths: widths, stacked: !beside, wrap_metrics: wrap_metrics, share: share }
 }
 
 ///|
