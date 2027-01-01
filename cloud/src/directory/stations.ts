@@ -888,7 +888,7 @@ export class DirectoryStations {
  * Records all existing registration IDs sharing each mobile device's `(token, kind, sandbox)` at target selection time,
  * so receipt-time `pushApps` updates every matching account row without polluting rows re-registered mid-flight.
  */
-export function attachTokenPeers(db: DirectoryDb, lists: PushRegistration[][]): void {
+export function attachTokenPeers(db: Pick<DirectoryDb, "rows">, lists: PushRegistration[][]): void {
   const mobile: Extract<PushRegistration, { kind: "fcm" | "apns" }>[] = [];
   const tokenSet = new Set<string>();
   for (const list of lists) {

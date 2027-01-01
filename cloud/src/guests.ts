@@ -1,7 +1,7 @@
 // One cloud answering as the other product too (the user, 2026-11-12: still.fail's accounts move into monoid's cloud,
 // in the company's Cloudflare account; both apps stay, each its own name). still.fail's hosts stay in still.fail's
 // account, where its API Worker forwards what reaches it (FORWARD_TO: `forward`), saying the origin it came to and
-// the client's address under FORWARD_SECRET. This cloud takes such a request as one made on that origin (`served`),
+// the client's address and location under FORWARD_SECRET. This cloud takes such a request as one made on that origin (`served`),
 // and answers it as that origin's product: its links on that origin and its test channel's, its name in what it says,
 // its Google client. GUESTS lists those origins; a forwarded origin not listed, or a wrong secret, is not taken.
 // Tokens and station signatures made on any of them are good on all (compat.ts publicOrigins), as one cloud's.
@@ -12,7 +12,23 @@ export type Guest = { origin: string; org?: string; beta?: string; google_client
 
 const FORWARDED_ORIGIN = "x-stillfail-forwarded-origin";
 const FORWARDED_FOR = "x-stillfail-forwarded-for";
+const FORWARDED_COUNTRY = "x-stillfail-forwarded-country";
+const FORWARDED_REGION = "x-stillfail-forwarded-region";
 const FORWARD_SECRET = "x-stillfail-forward-secret";
+const FORWARD_HEADERS = [FORWARDED_ORIGIN, FORWARDED_FOR, FORWARDED_COUNTRY, FORWARDED_REGION, FORWARD_SECRET];
+
+type RequestGeo = { country: string | null; regionCode: string | null };
+const geo = new WeakMap<Request, RequestGeo>();
+
+export function requestGeo(request: Request): RequestGeo {
+  const preserved = geo.get(request);
+  if (preserved) return preserved;
+  const cf = (request as { cf?: { country?: unknown; regionCode?: unknown } }).cf;
+  return {
+    country: typeof cf?.country === "string" ? cf.country : request.headers.get("cf-ipcountry"),
+    regionCode: typeof cf?.regionCode === "string" ? cf.regionCode : request.headers.get("cf-region-code"),
+  };
+}
 
 export function httpsOrigin(value: unknown): value is string {
   if (typeof value !== "string" || !value.startsWith("https://")) return false;
@@ -50,7 +66,7 @@ export function guestOrigins(env: Pick<Env, "GUESTS">): string[] {
  * moved cloud's relay Worker does not forward, and the Directory's state frames put stations on this cloud's relay:
  * devices asking on the guest's origin must be handed the same relay); another's, as it is.
  */
-export function asOrigin(env: Env, origin: string): Env {
+export function asOrigin<E extends Pick<Env, "GUESTS" | "PUBLIC_ORIGIN" | "PUBLIC_ORIGIN_ALIASES" | "CANONICAL_ORIGIN" | "RELAY_URL">>(env: E, origin: string): E {
   const guest = guestOf(env, origin);
   if (!guest) return env;
   const aliases = [env.PUBLIC_ORIGIN, ...(env.PUBLIC_ORIGIN_ALIASES ?? "").split(",")].map((o) => o.trim()).filter((o) => o && o !== guest.origin);
@@ -63,7 +79,7 @@ export function asOrigin(env: Env, origin: string): Env {
     RELAY_URL: env.RELAY_URL || env.PUBLIC_ORIGIN,
     ...(guest.google_client_id && guest.google_client_secret ? { GOOGLE_CLIENT_ID: guest.google_client_id, GOOGLE_CLIENT_SECRET: guest.google_client_secret } : {}),
   };
-  return Object.assign(Object.create(env) as Env, served);
+  return Object.assign(Object.create(env) as E, served);
 }
 
 /** Whether `a` and `b` are the same secret, in time that does not tell where they differ. */
@@ -91,23 +107,27 @@ export function reachedOrigin(request: Request): string {
  * The request as it was made: one forwarded by a guest's Worker (its secret right, its origin a guest's) on the
  * origin it came to, from the address it came from; any other as it is, the forwarding headers dropped.
  */
-export function served(request: Request, env: Env): Request {
+export function served(request: Request, env: Pick<Env, "FORWARD_SECRET" | "GUESTS">): Request {
+  if (!FORWARD_HEADERS.some((name) => request.headers.has(name))) return request;
   const said = request.headers.get(FORWARDED_ORIGIN);
-  if (said === null && request.headers.get(FORWARD_SECRET) === null && request.headers.get(FORWARDED_FOR) === null) return request;
   const secret = request.headers.get(FORWARD_SECRET) ?? "";
   const trusted = said !== null && !!env.FORWARD_SECRET && env.FORWARD_SECRET.length >= 32 && same(secret, env.FORWARD_SECRET) && guestOf(env, said) !== null;
   const url = new URL(request.url);
   const target = trusted ? new URL(`${said}${url.pathname}${url.search}`) : url;
   const headers = new Headers(request.headers);
   const from = headers.get(FORWARDED_FOR);
-  for (const name of [FORWARDED_ORIGIN, FORWARDED_FOR, FORWARD_SECRET]) headers.delete(name);
+  const forwardedGeo = { country: headers.get(FORWARDED_COUNTRY), regionCode: headers.get(FORWARDED_REGION) };
+  for (const name of FORWARD_HEADERS) headers.delete(name);
   if (trusted && from) headers.set("cf-connecting-ip", from);
-  return new Request(target, { method: request.method, headers, body: request.body, redirect: "manual" });
+  const result = new Request(target, { method: request.method, headers, body: request.body, redirect: "manual" });
+  // The receiving zone's geo describes the forwarding hop. A guest with no client geo stays unknown.
+  geo.set(result, trusted ? forwardedGeo : requestGeo(request));
+  return result;
 }
 
 /**
  * What a cloud forwards to the one it moved into (FORWARD_TO, under FORWARD_SECRET): the same request there, saying
- * the origin it came to and the client's address. A WebSocket's upgrade goes through as it is.
+ * the origin it came to and the client's address and location. A WebSocket's upgrade goes through as it is.
  */
 export function forward(request: Request, env: Pick<Env, "FORWARD_TO" | "FORWARD_SECRET">): Promise<Response> {
   const url = new URL(request.url);
@@ -117,5 +137,10 @@ export function forward(request: Request, env: Pick<Env, "FORWARD_TO" | "FORWARD
   const from = request.headers.get("cf-connecting-ip");
   if (from) headers.set(FORWARDED_FOR, from);
   else headers.delete(FORWARDED_FOR);
+  const { country, regionCode } = requestGeo(request);
+  if (country) headers.set(FORWARDED_COUNTRY, country);
+  else headers.delete(FORWARDED_COUNTRY);
+  if (regionCode) headers.set(FORWARDED_REGION, regionCode);
+  else headers.delete(FORWARDED_REGION);
   return fetch(new Request(`${env.FORWARD_TO!.replace(/\/+$/, "")}${url.pathname}${url.search}`, { method: request.method, headers, body: request.body, redirect: "manual" }));
 }

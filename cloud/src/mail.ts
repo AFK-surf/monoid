@@ -5,6 +5,9 @@ import { escape } from "./page";
 import { cloudProduct, tr, type Lang } from "./i18n.ts";
 import type { Env } from "./env";
 
+/** The bindings mail reads: any cloud's Env carrying them passes. */
+type MailEnv = Pick<Env, "EMAIL" | "EMAIL_FROM" | "PUBLIC_ORIGIN">;
+
 /** An address with the name shown beside it. */
 export type MailAddress = { email: string; name?: string };
 /** What the binding takes (the Workers API's EmailMessageBuilder, the part of it used here). */
@@ -15,11 +18,11 @@ export interface Mailer {
 }
 
 /** Whether signing in with an email is offered: there is a binding to send with and an address to send from. */
-export const mailConfigured = (env: Env) => Boolean(env.EMAIL && env.EMAIL_FROM);
+export const mailConfigured = (env: Pick<Env, "EMAIL" | "EMAIL_FROM">) => Boolean(env.EMAIL && env.EMAIL_FROM);
 
 /** Sends `code` to `to`, in `lang`; `device`, what is signing in when it is a device's sign-in (the name it gave), else "". */
 export async function sendCode(
-  env: Env,
+  env: MailEnv,
   lang: Lang,
   to: string,
   code: string,
@@ -67,7 +70,7 @@ export async function sendCode(
  * account of that email signed in before), or once they first sign in with it. A link to this cloud's app, no token:
  * the email itself is what lets them in. The product's name is the cloud's (`tr`, client/i18n/brand.ts).
  */
-export async function sendAdded(env: Env, lang: Lang, to: string, joined: boolean, inviter: string, workspace: string): Promise<void> {
+export async function sendAdded(env: MailEnv, lang: Lang, to: string, joined: boolean, inviter: string, workspace: string): Promise<void> {
   const args = { inviter, workspace, email: to };
   const lead = tr(lang, joined ? "cloud.mail.added.joined" : "cloud.mail.added.signIn", args);
   const open = tr(lang, "cloud.mail.added.open");

@@ -64,7 +64,7 @@ export type Attachment = { station: string; caps?: string; at: number; gen?: num
  * way back while nothing else depends on those objects. Told either way (an account's object keeps whether it is let
  * into the test channel in both). A test sets `where` to move them.
  */
-export const sockets = { where: (env: Env): "objects" | "primary" => (env.DIRECTORY_SOCKETS === "primary" ? "primary" : "objects") };
+export const sockets = { where: (env: Pick<Env, "DIRECTORY_SOCKETS">): "objects" | "primary" => (env.DIRECTORY_SOCKETS === "primary" ? "primary" : "objects") };
 
 /**
  * What an account's or a station's object is told (#deliver): frames to send on its sockets (events, revocations, what

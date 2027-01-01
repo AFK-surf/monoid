@@ -1,4 +1,4 @@
-import type { DirectoryDb } from "./db";
+import type { DirectorySql } from "./db";
 import type { OutboxKind, Row } from "./types";
 
 export type Target = { kind: OutboxKind; key: string; ids: number[] };
@@ -11,13 +11,13 @@ const byId = (n: number) => n === 1 ? "id = ?" : `id IN (${Array(n).fill("?").jo
  * No persistent target index: it would cost another write on both insertion and deletion of every delivery.
  */
 export class DirectoryOutbox {
-  readonly #db: DirectoryDb;
+  readonly #db: DirectorySql;
   readonly #targets = new Map<string, Target>();
   #through: number | undefined;
   #lastFlush: number | undefined;
   #fresh = new Map<Target, number>();
 
-  constructor(db: DirectoryDb) {
+  constructor(db: DirectorySql) {
     this.#db = db;
   }
 

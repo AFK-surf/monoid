@@ -139,3 +139,9 @@ export interface Env {
    * an email, and a sign-in goes straight to Google, as before there was another way. */
   EMAIL_FROM?: string;
 }
+
+/**
+ * Env without its Directory binding, for modules that never call the Directory: an Env whose DIRECTORY is another
+ * Directory class (one with more methods, so not this one's type) passes to them as it is.
+ */
+export type EnvBase = Omit<Env, "DIRECTORY">;

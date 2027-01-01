@@ -33,8 +33,17 @@
   - `monoid-enterprise` imports `cloud/src/install.ts`, `cloud/src/install-windows.ts`, `cloud/src/install-tui.ts`,
     `cloud/src/i18n.ts`, `cloud/src/release-names.ts`, `cloud/relay/limits.ts`, `cloud/relay/relay-metrics.ts`,
     `cloud/relay/relay.ts`, and `cloud/relay/relay-worker.ts` directly.
+  - It also imports these unchanged: `cloud/src/{classic,env,etag,experimental,here,html.d,lock,page,personal-lock,preview,previewSocket,privacy,probes,pushCode,pushProduct,relay-registry,relays,station-caps,station-due,types,wasm.d,webpush,ws-send}.ts`,
+    and it can drop its copies of `cloud/src/{afk,apns,auth,compat,fcm,google,guests,hsts,icons,liveActivity,mail,mesh-relay-events,mesh-relay-registry,models,noticeText,pairing,pictures,releases,rig-revoke,tui-feed-verify,web,web-assets}.ts`
+    and `cloud/src/directory/{indexes,locks,outbox,relays}.ts` to import them too.
   - Keep `L4ES_IMAGE_MANIFEST` exported from `cloud/src/install.ts` and `relayTokenOf` exported from
     `cloud/relay/relay-worker.ts`. Update `monoid-enterprise` callers before renaming either symbol or changing their paths.
+  - Its `Env` replaces `DIRECTORY` with a Directory of its own, and its Directory db and host are its own types. Functions
+    it calls take `EnvBase` (`src/env.ts`), a `Pick<Env, …>`, or a narrowed db/host type (`DirectorySql`, `LocksDb`/`LocksHost`,
+    `RelaysDb`/`RelaysHost`, `IndexesHost`), never `Env`, `DirectoryDb` or `DirectoryHost` as a whole. Downstream
+    behaviour plugs in through optional host members (`beforeLockChange`, `excludedCapStations`, `relaysChanged`, `holdIndexes`),
+    `indexesLeft`'s index list, `addWebRedirectPath` and `Pairing`'s protected `log`. Keep those names and signatures
+    generic and stable, and never name downstream products in them.
 - **Production deploys**:
   - Hosted `app.monoid.build` / `app.still.fail` API and Admin deploy exclusively via `.github/deploy-enterprise.sh`
     (which bridges into `AFK-surf/monoid-enterprise` with `L4ES_PLATFORM_JSON`, `REPLICA_R2_JSON`, `AFK_OIDC_PRIMARY`, etc.).
