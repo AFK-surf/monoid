@@ -74,6 +74,7 @@ pub struct ReadIndexBuilder {
   stop : host_runtime::CancelToken
   stop_word : Int64
   parent_stop : host_runtime::CancelToken
+  start_ready : Option[(AtomicInt, host_runtime::CancelToken)]
 }
 
 let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
@@ -204,6 +205,7 @@ pub fn ReadIndexBuilder::new(
   db_path : String,
   parent_stop : host_runtime::CancelToken,
   handover_open : Bool = true,
+  start_ready : Option[(AtomicInt, host_runtime::CancelToken)] = None,
 ) -> ReadIndexBuilder {
   let init : Map[String, Bool] = Map::new()
   let bg : Map[String, Bool] = Map::new()
@@ -235,6 +237,25 @@ pub fn ReadIndexBuilder::new(
     stop: host_runtime::CancelToken::new(),
     stop_word: unsafe { sql_db::stop_word_id(sql_db::stop_word()) },
     parent_stop: parent_stop,
+    start_ready: start_ready,
+  }
+}
+
+fn ReadIndexBuilder::wait_start_ready(self : ReadIndexBuilder) -> Bool {
+  match self.start_ready {
+    None => true
+    Some((ready, done)) => {
+      let stop_tok = host_runtime::CancelToken::any(self.stop, self.parent_stop)
+      if ready.load() == 1 {
+        return !host_runtime::cancelled(stop_tok)
+      }
+      if host_runtime::cancelled(stop_tok) || host_runtime::cancelled(done) {
+        return ready.load() == 1 && !host_runtime::cancelled(stop_tok)
+      }
+      let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+      let _ = never.recv_unless(host_runtime::CancelToken::any(stop_tok, done))
+      ready.load() == 1 && !host_runtime::cancelled(stop_tok)
+    }
   }
 }
 
@@ -319,8 +340,9 @@ pub fn ReadIndexBuilder::start_with_gate(
   db_path : String,
   parent_stop : host_runtime::CancelToken,
   handover_open : Bool,
+  start_ready : Option[(AtomicInt, host_runtime::CancelToken)] = None,
 ) -> ReadIndexBuilder {
-  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
+  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open, start_ready=start_ready)
   b.started.store(1)
   b.activate()
   // Intentionally do not lower OS priority: this thread holds `stillfail.db` write locks, so it uses off-lock cooperative yielding to avoid SQLITE_BUSY priority inversion.

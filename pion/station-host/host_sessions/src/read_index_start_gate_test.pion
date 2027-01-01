@@ -1,0 +1,88 @@
+// Zero-sleep deterministic unit tests for `ReadIndexBuilder::start_ready`.
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+test "read_index_start_gate: wait_start_ready respects None, ready, abort, and cancel" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir()
+  let parent = host_runtime::CancelToken::new()
+
+  let b_none = ReadIndexBuilder::new(base + "/rib-sg-none.db", parent, handover_open=false)
+  debug_assert(b_none.wait_start_ready(), "None start_ready proceeds immediately")
+
+  let r_ok = AtomicInt::new(1)
+  let d_ok = host_runtime::CancelToken::new()
+  host_runtime::cancel(d_ok)
+  let b_ok = ReadIndexBuilder::new(base + "/rib-sg-ok.db", parent, handover_open=false, start_ready=Some((r_ok, d_ok)))
+  debug_assert(b_ok.wait_start_ready(), "ready=1 proceeds")
+
+  let r_abort = AtomicInt::new(2)
+  let d_abort = host_runtime::CancelToken::new()
+  host_runtime::cancel(d_abort)
+  let b_abort = ReadIndexBuilder::new(base + "/rib-sg-abort.db", parent, handover_open=false, start_ready=Some((r_abort, d_abort)))
+  debug_assert(!b_abort.wait_start_ready(), "ready=2 aborts")
+
+  let r_cancel = AtomicInt::new(0)
+  let d_cancel = host_runtime::CancelToken::new()
+  let p_cancel = host_runtime::CancelToken::new()
+  let b_cancel = ReadIndexBuilder::new(base + "/rib-sg-cancel.db", p_cancel, handover_open=false, start_ready=Some((r_cancel, d_cancel)))
+  host_runtime::cancel(p_cancel)
+  debug_assert(!b_cancel.wait_start_ready(), "parent cancel aborts")
+}
+
+test "read_index_start_gate: release_handover before abort never creates or opens db" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-rib-sg-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let db_path = dir + "/stillfail.db"
+  let parent = host_runtime::CancelToken::new()
+  let ready = AtomicInt::new(0)
+  let done = host_runtime::CancelToken::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    let b = ReadIndexBuilder::start_with_gate(w, s, db_path, parent, false, start_ready=Some((ready, done)))
+    // Simulate actor `Serving` releasing handover before `presence_ready` settles.
+    b.release_handover()
+    b.enqueue_keys([KEY_JOB_ENDS])
+    debug_assert(station_sys::lstat_raw(db_path).is_none(), "db untouched while start_ready pending")
+    ready.store(2)
+    host_runtime::cancel(done)
+    b.stop()
+  })
+  debug_assert(station_sys::lstat_raw(db_path).is_none(), "db never created after abort")
+  debug_assert(active_read_index_builder().is_none(), "active slot cleared on abort")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "read_index_start_gate: worker waits for ready=1 then runs and stops cleanly" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-rib-sg-go-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let db_path = dir + "/stillfail.db"
+  let parent = host_runtime::CancelToken::new()
+  let ready = AtomicInt::new(0)
+  let done = host_runtime::CancelToken::new()
+  let waiter_tok = host_runtime::CancelToken::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    let b = ReadIndexBuilder::start_with_gate(w, s, db_path, parent, false, start_ready=Some((ready, done)))
+    let wch = match b.try_register_waiter(KEY_JOB_ENDS, waiter_tok) {
+      Some(ch) => ch
+      None => panic("expected waiter channel")
+    }
+    b.release_handover()
+    debug_assert(wch.try_recv() is Err(_), "waiter blocked before start_ready")
+    debug_assert(station_sys::lstat_raw(db_path).is_none(), "db untouched before start_ready")
+
+    ready.store(1)
+    host_runtime::cancel(done)
+    // Waiter completes (Err on empty uninitialized DB is fine — proves worker actually ran past gate).
+    debug_assert(match wch.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "worker ran after start_ready=1")
+    b.stop()
+  })
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}

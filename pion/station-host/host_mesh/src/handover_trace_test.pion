@@ -53,6 +53,9 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
     ("stillfail.presence_init_ms", base_codec::json_int64(2000L)),
     ("stillfail.cloud_store_ms", base_codec::json_int64(150L)),
     ("stillfail.hub_init_ms", base_codec::json_int64(9007199254740991L)),
+    ("stillfail.ways_ms", base_codec::json_int64(85L)),
+    ("stillfail.hub_change_ms", base_codec::json_int64(120L)),
+    ("stillfail.inbox_db_ms", base_codec::json_int64(60L)),
     // Invalid types, negatives, fractional, out-of-range, and PII fields:
     ("stillfail.email", base_codec::json_str("lin@example.com")),
     ("stillfail.path", base_codec::json_str("/Users/lin/secret")),
@@ -68,12 +71,15 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
     ("stillfail.counts_ready", base_codec::json_str("true")),
   ])
   let attrs = handover_trace_attrs(valid_and_invalid)
-  debug_assert(attrs.length() == 13, "expected exactly 13 allowlisted attrs, got " + attrs.length().to_string())
+  debug_assert(attrs.length() == 16, "expected exactly 16 allowlisted attrs, got " + attrs.length().to_string())
   let mut saw_handover = false
   let mut saw_fresh = false
   let mut saw_counts = false
   let mut saw_total = false
   let mut saw_hub = false
+  let mut saw_ways = false
+  let mut saw_hub_change = false
+  let mut saw_inbox_db = false
   for kv in attrs {
     match (kv.0, kv.1) {
       ("stillfail.handover", BoolAttr(b)) => { debug_assert(b, "first handover bool wins"); saw_handover = true }
@@ -89,10 +95,13 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
       ("stillfail.prewarm_ms", IntAttr(n)) => debug_assert(n == 400L, "prewarm_ms")
       ("stillfail.presence_init_ms", IntAttr(n)) => debug_assert(n == 2000L, "presence_init_ms")
       ("stillfail.cloud_store_ms", IntAttr(n)) => debug_assert(n == 150L, "cloud_store_ms")
+      ("stillfail.ways_ms", IntAttr(n)) => { debug_assert(n == 85L, "ways_ms"); saw_ways = true }
+      ("stillfail.hub_change_ms", IntAttr(n)) => { debug_assert(n == 120L, "hub_change_ms"); saw_hub_change = true }
+      ("stillfail.inbox_db_ms", IntAttr(n)) => { debug_assert(n == 60L, "inbox_db_ms"); saw_inbox_db = true }
       _ => debug_assert(false, "unexpected attribute kept: " + kv.0)
     }
   }
-  debug_assert(saw_handover && saw_fresh && saw_counts && saw_total && saw_hub, "all checked attrs present")
+  debug_assert(saw_handover && saw_fresh && saw_counts && saw_total && saw_hub && saw_ways && saw_hub_change && saw_inbox_db, "all checked attrs present")
 
   // Rejected invalid values must not survive even without a prior valid duplicate.
   let bad_only = base_codec::json_obj([
@@ -120,7 +129,7 @@ test "handover_trace: build_handover_trace_payload clamps negative deltas and se
     fresh_schema: false,
     counts_ready: true,
   }
-  let handover_raw = build_handover_trace_payload(handover_st, -5L, 700L, -2L, -99L)
+  let handover_raw = build_handover_trace_payload(handover_st, -5L, 700L, -2L, -99L, ways_ms=-7L, hub_change_ms=210L, inbox_db_ms=45L)
   let handover_j = match base_codec::json_parse(handover_raw) { Ok(j) => j; Err(_) => panic("valid handover json") }
   debug_assert(base_codec::json_get(handover_j, "name") is Some(Str("station.handover")), "name")
   debug_assert(base_codec::json_get(handover_j, "slowMs") is Some(Num(n, _)) && n == 1000.0, "handover slowMs=1000")
@@ -133,6 +142,9 @@ test "handover_trace: build_handover_trace_payload clamps negative deltas and se
   debug_assert(base_codec::json_get(ha, "stillfail.presence_init_ms") is Some(Num(n, _)) && n == 0.0, "presence_init_ms clamped")
   debug_assert(base_codec::json_get(ha, "stillfail.total_ms") is Some(Num(n, _)) && n == 0.0, "total_ms clamped")
   debug_assert(base_codec::json_get(ha, "stillfail.hub_init_ms") is Some(Num(n, _)) && n == 700.0, "hub_init_ms kept")
+  debug_assert(base_codec::json_get(ha, "stillfail.ways_ms") is Some(Num(n, _)) && n == 0.0, "ways_ms clamped")
+  debug_assert(base_codec::json_get(ha, "stillfail.hub_change_ms") is Some(Num(n, _)) && n == 210.0, "hub_change_ms kept")
+  debug_assert(base_codec::json_get(ha, "stillfail.inbox_db_ms") is Some(Num(n, _)) && n == 45.0, "inbox_db_ms kept")
   debug_assert(base_codec::json_get(ha, "stillfail.handover") is Some(Bool(true)), "handover=true")
   debug_assert(base_codec::json_get(ha, "stillfail.fresh_schema") is Some(Bool(false)), "fresh_schema=false")
   debug_assert(base_codec::json_get(ha, "stillfail.counts_ready") is Some(Bool(true)), "counts_ready=true")

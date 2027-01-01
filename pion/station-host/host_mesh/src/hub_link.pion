@@ -134,6 +134,7 @@ struct HubRuntime {
   mut sending_work_reply : Bool
   idle_ms : Int64
   clock_ms : Option[() -> Int64]
+  mut inbox_db_ms : Int64
 }
 
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
@@ -153,7 +154,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
-    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms,
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L,
   }
 }
 
@@ -206,6 +207,14 @@ fn hub_cursor_parse_for_station(text : String, station_id : String, require_stat
 }
 
 fn Plane::hub_load_durable_cursor(self : Plane) -> Bool {
+  let t0 = self.hub.now_ms(clock_monotonic_us() / 1000L)
+  let ok = self.hub_load_durable_cursor_inner()
+  let dt = self.hub.now_ms(clock_monotonic_us() / 1000L) - t0
+  if dt > 0L { self.hub.inbox_db_ms = self.hub.inbox_db_ms + dt }
+  ok
+}
+
+fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
   self.hub.cursor_station_id = self.client.key.id
   if !self.hub.inbox_store.is_active() {
     return true

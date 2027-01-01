@@ -1,0 +1,70 @@
+// Handover startup gating helpers for `host_main`:
+// - skips synchronous `prewarm_session_counts` during hot handover;
+// - fans out `presence`'s single `on_ready` signal to multiple background SQLite writers
+//   without leaking handles or deadlocking on abort/cancel.
+
+/// Runs the bounded synchronous `prewarm_session_counts` step only on cold start
+/// with an existing database schema; hot handovers defer counting until after `presence` is ready.
+fn should_sync_prewarm_counts(fresh_schema : Bool, handover : Bool) -> Bool {
+  !fresh_schema && !handover
+}
+
+/// Broadcast latch (0 = pending, 1 = ready, 2 = aborted) backed by `CancelToken`
+/// so any number of background writers can block without spinning or holding `on_ready`.
+struct PresenceReadyGate {
+  ready : AtomicInt
+  done_once : AtomicInt
+  done : host_runtime::CancelToken
+}
+
+fn PresenceReadyGate::new() -> PresenceReadyGate {
+  PresenceReadyGate::{
+    ready: AtomicInt::new(0),
+    done_once: AtomicInt::new(0),
+    done: host_runtime::CancelToken::new(),
+  }
+}
+
+/// Settles the gate at most once and wakes all waiting workers.
+fn PresenceReadyGate::settle(self : PresenceReadyGate, ok : Bool) -> Unit {
+  if self.done_once.fetch_add(1) == 0 {
+    self.ready.store(if ok { 1 } else { 2 })
+    host_runtime::cancel(self.done)
+  }
+}
+
+/// Waits until the gate settles or `stop` is cancelled. Returns `true` only if settled ready
+/// and `stop` is not cancelled.
+fn PresenceReadyGate::wait(self : PresenceReadyGate, stop : host_runtime::CancelToken) -> Bool {
+  if self.ready.load() == 1 {
+    return !host_runtime::cancelled(stop)
+  }
+  if host_runtime::cancelled(stop) || host_runtime::cancelled(self.done) {
+    return false
+  }
+  let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+  let _ = never.recv_unless(host_runtime::CancelToken::any(stop, self.done))
+  self.ready.load() == 1 && !host_runtime::cancelled(stop)
+}
+
+fn PresenceReadyGate::pair(self : PresenceReadyGate) -> (AtomicInt, host_runtime::CancelToken) {
+  (self.ready, self.done)
+}
+
+/// Bridges `run_presence`'s single `on_ready` notification to `wal_ckpt_start` and all
+/// `PresenceReadyGate` consumers. Always terminates once `on_ready` receives or closes.
+fn run_presence_ready_fanout(
+  on_ready : Channel[Bool],
+  token : host_runtime::CancelToken,
+  wal_ckpt_start : Channel[Bool],
+  gate : PresenceReadyGate,
+) -> Unit {
+  let ok = on_ready.recv() == Some(true) && !host_runtime::cancelled(token)
+  if ok {
+    let _ = wal_ckpt_start.send(true)
+    gate.settle(true)
+  } else {
+    wal_ckpt_start.close()
+    gate.settle(false)
+  }
+}
