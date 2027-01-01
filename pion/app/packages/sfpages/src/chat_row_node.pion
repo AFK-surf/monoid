@@ -163,7 +163,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       _ => false
     }
     match i.state_about {
-      Some(seq) if on_line && !i.unread && i.thread is Some(_) => sfbase::go_to(r, seq)
+      Some(seq) if on_line && row_line_kind(i) is Some(_) && !i.unread && i.thread is Some(_) => sfbase::go_to(r, seq)
       _ => ()
     }
     sfbase::open_page(sfbase::Page::Chat(r))
@@ -347,7 +347,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     // Indent the content once. Compact rows keep their mark column inside it.
     let kid = in_folder.unwrap_or(fn() { false })
     // Two-line rows draw both marks in the space before their words.
-    let mark_column = fn() { kid() || (top_pin is Some(pin) && pin()) }
+    let mark_column = row_part(fn() { kid() || (top_pin is Some(pin) && pin()) })
     let indent = match in_folder {
       Some(_) => Some(fn() {
         let (step, mark, gap) = row_content_columns(compact, finger, kid(), mark_column())
@@ -436,7 +436,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         // Under Comma look, every tone shares one static icon node: hide with laid_nowhere instead of tearing down.
         h.box(fn(m) {
           m.laid_nowhere(.By(fn() { tone() == "" || renaming() }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          sf::style_node(m, fn() { if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          sf::style_node(m, fn() { if tone() == "" || renaming() { ui::style() } else if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           chat_mark_in(m, tone, key=key, echoed~, touch_row=finger, task_icon=true)
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore
@@ -622,12 +622,13 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           if state() is Some(_) { Some(state_line_kind(text, state_lead, prefix)) } else { Option::None }
         }
         // Under Comma look, all 6 second-line kinds share one static icon + lead + rest layout (zero switch_by churn).
-        // Under legacy look, wait/watch keep their animated multi-part icons separate.
+        // Under legacy look, `last` stays on the zero-extra-node styled_words branch and wait/watch keep their animated icons.
         m.switch_by(fn() {
           if sf::comma_look() {
             Some("unified")
           } else {
             match line_kind() {
+              Option::None => Option::None
               Some("wait") => Some("wait")
               Some("watch") => Some("watch")
               _ => Some("unified")
@@ -687,15 +688,15 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
                   sf::quiet_state_ink(p.muted)
                 }
               }
-              state_at.v = Some(s)
               s.sets_together(fn() {
                 let k = sub()
                 let is_row = k == "decision" || k == "icon"
                 let gap = if k == "icon" { sf::theme().chat_list.head.base.gap.unwrap_or(.S0).px() } else { 0.0 }
                 let label = if k == "icon" { text() } else { "" }
-                (is_row, gap, label)
+                (k, is_row, gap, label)
               }, fn(st) {
-                let (is_row, gap, label) = st
+                let (k, is_row, gap, label) = st
+                state_at.v = if k == "last" { Option::None } else { Some(s) }
                 s
                 .row(.Is(is_row), loc="src/sfpages/chat_row_node.pion@stillfail")
                 .lines_up(.Is(if is_row { Some(.Middle) } else { Option::None }), loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -706,7 +707,6 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
               |> ignore
               // Icon slot (laid_nowhere for non-icon second lines).
               s.box(fn(slot) {
-                let icon_centred = fn() { mark_column() || sf::comma_look() }
                 slot.sets_together(fn() {
                   let hidden = sub() != "icon"
                   if hidden {
@@ -757,7 +757,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
                     other => other
                   }
                 }, loc="src/sfpages/chat_row_node.pion@stillfail")
-                .offset(.By(fn() { (if icon_centred() { 0.0 } else { -state_icon_out }, 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
+                .offset(.By(fn() { (if sub() != "icon" || sf::comma_look() || mark_column() { 0.0 } else { -state_icon_out }, 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail")
                 .shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail")
                 .points(.Is(false))
                 |> ignore
@@ -805,12 +805,20 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
                     _ => rest_of()
                   }
                   let sty = if k == "last" { t().chat_list.last } else { words_style() }
-                  (k == "icon" && txt == "", k == "decision", txt, ui::style_words(sty), ui::style_ink(sty), ui::style_tabular(sty))
+                  (k, k == "icon" && txt == "", txt, ui::style_words(sty), ui::style_ink(sty), ui::style_tabular(sty))
                 }, fn(st) {
-                  let (hidden, cuts, txt, look, ink, tab) = st
+                  let (k, hidden, txt, look, ink, tab) = st
+                  rw.laid_nowhere(.Is(hidden), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+                  if k == "decision" {
+                    rw.cuts(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+                  } else {
+                    // Clear any previous cut constraint first; cuts(false) resets shrink to 0.0, so restore shrink(1.0) for icon rows.
+                    rw.cuts(.Is(false), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+                    if k == "icon" {
+                      rw.shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+                    }
+                  }
                   rw
-                  .laid_nowhere(.Is(hidden), loc="src/sfpages/chat_row_node.pion@stillfail")
-                  .cuts(.Is(cuts), loc="src/sfpages/chat_row_node.pion@stillfail")
                   .words(.Is(txt), loc="src/sfpages/chat_row_node.pion@stillfail")
                   .words_look(.Is(look), loc="src/sfpages/chat_row_node.pion@stillfail")
                   .ink(.Is(ink), loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -825,7 +833,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
               state_at.v = Some(s)
               state_line_content(s, which, tips, text, state_lead, prefix, rest_of, alert_of, fill_w=false, out_mark=mark_column)
             }
-            Option::None => sf::styled_words(s, last_of, fn() { t().chat_list.last }) |> ignore
+            Option::None => {
+              state_at.v = Option::None
+              sf::styled_words(s, last_of, fn() { t().chat_list.last }) |> ignore
+            }
           }
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         // (its day and time while pointed at, held or its menu open; else, across the whole screen, who is in it)

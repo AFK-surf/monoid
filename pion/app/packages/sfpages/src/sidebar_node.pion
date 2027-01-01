@@ -1826,9 +1826,10 @@ fn home_row_shape(item : sfbase::ChatItem, lead : String) -> Int {
     return people
   }
   let kind = match row_line_kind(item) {
-    Some("wait") => 1
-    Some("watch") => 2
-    _ => 0
+    Option::None => 0
+    Some("wait") => 2
+    Some("watch") => 3
+    _ => 1
   }
   kind * 2 + people
 }

@@ -768,3 +768,85 @@ test "a Router's row says so after its title on the title's baseline, and its ti
     }
   }
 }
+
+///|
+test "narrow 248px chat_row_node keeps icon-row text shrinking clear of trailing hover time after switching from decision" {
+  let long_rest = "very-long-second-line-status-summary-that-must-shrink-and-ellipsize"
+  for comma in [false, true] {
+    sfbase::reset()
+    reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let base = sfbase::ChatItem::{
+      ..sample_chat(0),
+      title: "Narrow row",
+      ago: "5 minutes ago",
+      full: "5 minutes ago",
+      last: Option::None,
+    }
+    let decision = sfbase::ChatItem::{
+      ..base,
+      tone: "wait",
+      state_text: Some("待处理 · " + long_rest),
+      state_lead: "decision",
+      state_lead_text: "待处理",
+      state_rest: " · " + long_rest,
+    }
+    let icon_state = fn(lead : String, tone : String) {
+      sfbase::ChatItem::{
+        ..base,
+        tone: tone,
+        state_text: Some(long_rest),
+        state_lead: lead,
+        state_lead_text: "",
+        state_rest: long_rest,
+      }
+    }
+    let cur = signals::signal(decision)
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=248.0, h=200.0, platform=0, pointing=.Mouse, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:806:13-806:134@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest_test.pion:809:36-809:52@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:809:19-809:65@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      chat_row_node(root, sfbase::sample_source, tips, fn() { cur.get() }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    })
+    t.draw()
+    // Hover to reveal trailing timestamp.
+    let (rx, ry, rw, rh) = t.get(.Link, label="Narrow row").rect
+    t.move_to(rx + rw / 2.0, ry + rh / 2.0)
+    t.run_for(sf::dur_ms)
+    let cases : Array[(String, sfbase::ChatItem)] = if comma {
+      [("need", icon_state("need", "alert")), ("archive", icon_state("archive", "")), ("wait", icon_state("wait", "busy")), ("watch", icon_state("watch", "busy"))]
+    } else {
+      [("need", icon_state("need", "alert")), ("archive", icon_state("archive", ""))]
+    }
+    for pair in cases {
+      let (name, item) = pair
+      cur.set(item)
+      t.frame()
+      let time_hit = collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "5 minutes ago" && w.5 > 0.5 })
+      if time_hit is Option::None {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{name}: trailing time not visible on hover")
+      }
+      let time_x = collections::opt_unwrap(time_hit).1
+      let text_hit = collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.starts_with("very-long-") })
+      if text_hit is Option::None {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{name}: icon-row text collapsed or missing")
+      }
+      let run = collections::opt_unwrap(text_hit)
+      let width = run.x1 - run.x0
+      if width <= 0.5 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{name}: icon-row text collapsed to width \{dmath::format_double_shortest(width)}")
+      }
+      if run.x1 > time_x + 0.5 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{name}: icon-row text right edge \{dmath::format_double_shortest(run.x1)} crosses trailing time at \{dmath::format_double_shortest(time_x)}")
+      }
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}

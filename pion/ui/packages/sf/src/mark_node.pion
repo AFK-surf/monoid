@@ -294,8 +294,10 @@ pub fn station_mark_node(parent : view::View, emoji : () -> String, icon : () ->
               m.offset(.Is((0.0, dy)), loc="src/controls/mark_node.pion@ui") |> ignore
             }
           }
-        } else if prev != -1 && prev != 0 {
-          m.width(.Is(Option::None), loc="src/controls/mark_node.pion@ui").height(.Is(Option::None), loc="src/controls/mark_node.pion@ui") |> ignore
+        } else {
+          // Always write empty bounds so cold first-render empty state keeps its sets_together subscription
+          // and emoji -> empty never retains stale text line height.
+          m.width(.Is(Option::None), loc="src/controls/mark_node.pion@ui").height(.Is(Some(0.0)), loc="src/controls/mark_node.pion@ui") |> ignore
         }
       })
       |> ignore

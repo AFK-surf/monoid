@@ -81,7 +81,7 @@ fn recycle_with(item : sfbase::ChatItem, lead : String, lead_text : String, peop
 }
 
 ///|
-test "home_row_shape pools rows by faces alone under Comma look (2 pools) and separates animated wait/watch under legacy look (6 pools)" {
+test "home_row_shape pools rows by faces alone under Comma look (2 pools) and separates last and animated wait/watch under legacy look (8 pools)" {
   let none = recycle_test_item("c1", "A", "", "", "", "hello", "", false)
   let said = fn(tone : String, lead : String, lead_text : String, text : String, people : Int) {
     recycle_with(recycle_test_item("c2", "B", tone, text, "", "", "", false), lead, lead_text, people)
@@ -95,35 +95,43 @@ test "home_row_shape pools rows by faces alone under Comma look (2 pools) and se
     said("busy", "", "", "正在写测试", 0),
   ]
   let was_comma = sf::comma_look_now()
-  // Under Comma look, all 6 second-line kinds share 2 pools (no faces / with faces).
+  // Under Comma look, all 6 second-line kinds share 2 pools (no faces / with faces): verify every (kind × people) cell.
   sf::set_comma_look(true)
   let comma_shapes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  for it in kinds {
+  for ki, it in kinds {
     for people in [0, 2] {
+      let expected = if people > 0 { 1 } else { 0 }
       let code = home_row_shape(recycle_with(it, it.state_lead, it.state_lead_text, people), "agents")
-      if code < 0 || code >= 2 {
-        panic("Comma home_row_shape out of [0, 2): \{code}")
+      if code != expected {
+        sf::set_comma_look(was_comma)
+        panic("Comma home_row_shape mismatch for kind[\{ki}] people=\{people}: got \{code}, expected \{expected}")
       }
       comma_shapes.set(code, true)
     }
   }
   if comma_shapes.length() != 2 {
+    sf::set_comma_look(was_comma)
     panic("expected 2 distinct pools under Comma look, got \{comma_shapes.length()}")
   }
-  // Under legacy look, wait and watch stay separate from the unified static/plain/decision/last pool (3 * 2 = 6 pools).
+  // Under legacy look, last stays separate (zero extra nodes) and wait/watch keep animated icons (4 * 2 = 8 pools):
+  // verify every (kind × people) cell explicitly.
   sf::set_comma_look(false)
+  let expected_kind_bucket = [0, 1, 2, 3, 1, 1]
   let shapes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  for it in kinds {
+  for ki, it in kinds {
     for people in [0, 2] {
+      let expected = expected_kind_bucket[ki] * 2 + (if people > 0 { 1 } else { 0 })
       let code = home_row_shape(recycle_with(it, it.state_lead, it.state_lead_text, people), "agents")
-      if code < 0 || code >= 6 || code == 100 || code == 101 {
-        panic("legacy home_row_shape out of [0, 6): \{code}")
+      if code != expected {
+        sf::set_comma_look(was_comma)
+        panic("legacy home_row_shape mismatch for kind[\{ki}] people=\{people}: got \{code}, expected \{expected}")
       }
       shapes.set(code, true)
     }
   }
-  if shapes.length() != 6 {
-    panic("expected 6 distinct pools under legacy look, got \{shapes.length()}")
+  if shapes.length() != 8 {
+    sf::set_comma_look(was_comma)
+    panic("expected 8 distinct pools under legacy look, got \{shapes.length()}")
   }
   // (a decision whose words do not start with its lead word pools with plain words)
   if home_row_shape(said("need", "decision", "待处理", "请批准", 0), "agents") != home_row_shape(kinds[5], "agents") {
