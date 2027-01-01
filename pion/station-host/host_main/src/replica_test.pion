@@ -345,3 +345,47 @@ test "a stop says when it began before the sessions actor hears of it, whatever 
   tell_sessions_stop(began, stop, unsafe { sql_db::stop_word_id(word) })
   debug_assert(read() == at, "the first stands")
 }
+
+test "async exporter shutdown signals immediately and preserves the shared absolute deadline" {
+  let exporter = ExporterHandle::new(true)
+  let now = 1000000L
+  let dl = signal_exporter_stop(exporter, 200L, now)
+  debug_assert(exporter.stopping.load() == 1, "stopping flagged")
+  debug_assert(exporter.close_grace_ms.load() == 200, "grace stored")
+  debug_assert(dl == 1200000L, "deadline anchored at signal time")
+  debug_assert(!exporter.cmds.send(ExporterCmd::Trim(Channel::new(1))), "cmds closed immediately")
+
+  debug_assert(remaining_exporter_grace_ms(dl, 1000000L) == 200L, "full grace left")
+  debug_assert(remaining_exporter_grace_ms(dl, 1150000L) == 50L, "50ms left")
+  debug_assert(remaining_exporter_grace_ms(dl, 1150001L) == 50L, "rounds up partial ms")
+  debug_assert(remaining_exporter_grace_ms(dl, 1200000L) == 0L, "expired at deadline")
+  debug_assert(remaining_exporter_grace_ms(dl, 1500000L) == 0L, "expired past deadline")
+
+  // Already exited in parallel -> returns Ok immediately without killing.
+  let ended_ok : Channel[Result[Unit, String]] = Channel::new(1)
+  let _ = ended_ok.send(Ok(()))
+  let mut killed = 0
+  let res_ok = finish_exporter_shutdown(ended_ok, AtomicInt::new(77), true, dl, 1500000L, 5L, 3, fn(_) { killed += 1 }, fn(_) {})
+  debug_assert(res_ok == Ok(()) && killed == 0, "overlapped clean exit skips kill")
+
+  // Stuck past deadline -> kill fires and late reap reconciles cleanly.
+  let ended_late : Channel[Result[Unit, String]] = Channel::new(1)
+  let pid_late = AtomicInt::new(88)
+  let warnings : Array[String] = []
+  let res_late = finish_exporter_shutdown(
+    ended_late,
+    pid_late,
+    true,
+    dl,
+    1500000L,
+    5L,
+    3,
+    fn(p : Int) {
+      killed = p
+      pid_late.store(0)
+      let _ = ended_late.send(Err("replica exporter exited with an error"))
+    },
+    fn(msg : String) { warnings.push(msg) },
+  )
+  debug_assert(res_late == Ok(()) && killed == 88 && warnings.length() == 1, "overdue child killed and reaped")
+}

@@ -987,8 +987,17 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     let passwords = host_passwords::PasswordsService::new(data + "/stillfail.db", data, station_id, token)
-    control.attach_passwords(w, passwords)
     let vault_door = host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}
+    // Start TakeIn before attach_passwords/attach_vault so already-buffered `carried` payloads
+    // run on the background thread instead of blocking `setup_ms` on the main thread.
+    let handed = control.take_in
+    handed.begin()
+    spawn(owners, fn() -> Unit {
+      tracker.enter("take_in")
+      handed.run(fn(job : TakeInJob) -> Unit { take_in(w, vault_door, passwords, fn() -> Unit { host_sessions::request_recheck_system_cards() }, job) })
+      tracker.leave("take_in")
+    })
+    control.attach_passwords(w, passwords)
     control.attach_vault(w, vault_door, on_finish=fn() -> Unit {
       host_sessions::request_recheck_system_cards()
     })
@@ -1017,6 +1026,11 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       tracker.leave("sessions")
     })
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
+    let exporter_ended : Channel[Result[Unit, String]] = Channel::new(1)
+    let exporter_dl : Array[Int64] = [0L]
+    let exporter_argv_box : Mutex[Array[String]] = Mutex::new([])
+    let exporter_start : Channel[Bool] = Channel::new(1)
+    let exporter_started = AtomicInt::new(0)
     let ready_res = wait_session_ready(w, signals, session_ready, session_ready_tok)
     let t_sessions_ready_ms = clock_monotonic_us() / 1000L
     let sessions_ready_ms = if t_sessions_ready_ms > t_sessions_spawn_ms { t_sessions_ready_ms - t_sessions_spawn_ms } else { 0L }
@@ -1136,6 +1150,25 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       upkeep.start_patrol(w, owners, data, patrol, stop=Some(token))
       let health_monitor = HealthMonitor::new()
       spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor)); tracker.leave("memory_governor") })
+      let exp_pid = exporter.pid
+      let exp_stopping = exporter.stopping
+      let exp_close_grace_ms = exporter.close_grace_ms
+      let exp_cmds = exporter.cmds
+      spawn(owners, fn() -> Unit {
+        tracker.enter("exporter")
+        if exporter_start.recv() == Some(true) {
+          let argv = exporter_argv_box.with_lock(fn(xs) {
+            let out : Array[String] = []
+            for a in xs { out.push(a) }
+            xs.clear()
+            out
+          })
+          run_exporter_actor(w, move argv, exp_pid, exp_stopping, exp_close_grace_ms, exp_cmds, exporter_ended)
+        } else {
+          let _ = exporter_ended.send(Ok(()))
+        }
+        tracker.leave("exporter")
+      })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive,
         // bounded by shared absolute monotonic deadlines from `stop_at[0]` within `STOP_MOST_MS` (20 s).
@@ -1246,16 +1279,21 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
             if let Err(e) = write_local_door(dir, shown_port(tcp_local_port(w, api), control.shown_admin), local_token, own_id) { host_upkeep::station_log_warn(w, "station", "the app's local door is not told", [("error", base_codec::json_str(e))]) }
           }
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          let handed = control.take_in
-          handed.begin()
-          spawn(s, fn() -> Unit {
-            tracker.enter("take_in")
-            handed.run(fn(job : TakeInJob) -> Unit { take_in(w, vault_door, passwords, fn() -> Unit { host_sessions::request_recheck_system_cards() }, job) })
-            tracker.leave("take_in")
-          })
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began)) {
+          match exporter_argv(w, data, reader) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
-            Ok(_) => ()
+            Ok(argv) => {
+              exporter_argv_box.with_lock(fn(xs) {
+                xs.clear()
+                for a in argv { xs.push(a) }
+              })
+              exporter.enabled.store(1)
+              exporter_started.store(1)
+              let _ = exporter_start.send(true)
+              match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began),exporter_async_dl=Some(exporter_dl)) {
+                Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
+                Ok(_) => ()
+              }
+            }
           }
           // (each step from the copies' end to the agents' drain said too, so no part of the stop goes unseen)
           let mut step_at = host_upkeep::stop_step(w, "service loop", stop_at[1])
@@ -1347,10 +1385,36 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     main_spawner.close()
     if let Some(bg) = read_indexes_bg { bg.stop() }
     host_sessions::stop_usage_maintenance()
+    handed.end()
+    exporter_start.close()
+    if exporter_started.load() != 0 {
+      let exp_wait_began = clock_monotonic_us()
+      let exp_dl = if exporter_dl[0] > 0L { exporter_dl[0] } else { signal_exporter_stop(exporter, 200L, exp_wait_began) }
+      let exp_res = finish_exporter_shutdown(
+        exporter_ended,
+        exporter.pid,
+        host_runtime::cancelled(token),
+        exp_dl,
+        exp_wait_began,
+        200L,
+        25,
+        fn(p : Int) -> Unit {
+          let _ = station_sys::proc_kill(p, 9, true)
+          let _ = station_sys::proc_kill(p, 9, false)
+        },
+        fn(msg : String) -> Unit { io_eprintln(w, msg) },
+      )
+      if let Err(e) = exp_res {
+        host_upkeep::station_log_error(w, "station", "replica exporter stop failed", [("error", base_codec::json_str(e))])
+        failed.store(1)
+      }
+      let _ = host_upkeep::stop_step(w, "exporter", exp_wait_began)
+    }
     tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id)
     // (each of those a stop may leave was told above, or by `token`: the second they get begins here, loose.pion)
-    leavable.mark_shutdown(if stop_at[0] > 0L { stop_at[0] } else { clock_monotonic_us() })
-    loose_told.told()
+    let stop_began_us = if stop_at[0] > 0L { stop_at[0] } else { clock_monotonic_us() }
+    leavable.mark_shutdown(stop_began_us)
+    loose_told.told_at_us(stop_at[0])
   })
   // (the sessions actor and every other part stopped and joined; then the whole stop from its beginning)
   host_upkeep::flush_catalog_lock_stats()
