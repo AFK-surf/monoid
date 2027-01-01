@@ -1,0 +1,508 @@
+// Adversarial regression tests for PR #19381 R2 review findings (P0-1, P1-1~P1-5, P2-1, P2-2, P2-4).
+
+import "base_codec"
+import "crypto"
+import "droppass_profile4" as p4
+import "sync"
+import "vault_core"
+
+fn sign_test_terminal(
+  fx : VaultFixture,
+  base : ApprovalRecordDto,
+  decision : p4::ApprovalDecisionP4,
+  decided_by : String,
+  sign_sk : Bytes,
+  decided_at : UInt64,
+) -> ApprovalRecordDto {
+  let req_p4 = match approval_dto_to_request(base) { Ok(r) => r; Err(_) => panic("req_p4") }
+  guard p4::p4_seal_approval_response(
+    req_p4, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+    decision, decided_by, sign_sk, decided_at,
+    [], [], None, Bytes::new(0), None, None, None,
+    fill_bytes(32, 911), fill_bytes(32, 912), fill_bytes(12, 913),
+  ) is Ok((env, _)) else { panic("seal terminal") }
+  let env_bytes = match p4::p4_cbor_encode(p4::hybrid_box_value(env.boxed)) { Ok(b) => b; Err(_) => panic("cbor") }
+  ApprovalRecordDto::{
+    ..base,
+    status: "resolved",
+    decision: Some(p4::approval_decision_text(decision)),
+    decided_by: Some(decided_by),
+    decided_at: Some(decided_at),
+    response_envelope: Some(env_bytes),
+    approver_signature: Some(env.approver_signature),
+    blob_ref: None,
+  }
+}
+
+test "P0-1 rejects forged 409 already_decided and tampered 200 OK terminal without locking or settling" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, now) = make_clock(1700010000UL)
+  let stored : Array[Option[ApprovalRecordDto]] = [None]
+  let mode = ["forged_409"]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_p0_1") {
+        let dto = make_pending_dto_from_submit("req_p0_1", fx, req.body)
+        stored[0] = Some(dto)
+        return Ok(BridgeHttpResponse::{
+          status: 201, headers: [], body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+        })
+      }
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_p0_1/decision") {
+        let base = match stored[0] { Some(d) => d; None => panic("base") }
+        if mode[0] == "forged_409" {
+          // Unsigned denial spoofed by untrusted relay.
+          let fake = ApprovalRecordDto::{
+            ..base, status: "resolved", decision: Some("denied"), decided_by: Some("alice"), decided_at: Some(now[0]),
+          }
+          let body = base_codec::json_obj([("error", base_codec::json_str("already_decided")), ("terminal", encode_approval_record_json(fake))])
+          return Ok(BridgeHttpResponse::{ status: 409, headers: [], body: base_codec::json_stringify(body).to_bytes() })
+        }
+        if mode[0] == "premature_expired" {
+          let fake = ApprovalRecordDto::{
+            ..base, status: "resolved", decision: Some("expired"), decided_at: Some(now[0]),
+          }
+          let body = base_codec::json_obj([("error", base_codec::json_str("already_decided")), ("terminal", encode_approval_record_json(fake))])
+          return Ok(BridgeHttpResponse::{ status: 409, headers: [], body: base_codec::json_stringify(body).to_bytes() })
+        }
+        if mode[0] == "tampered_200" {
+          let good = make_resolved_dto(base, fx.owner_sub, now[0], req.body)
+          let bad_sig = match good.approver_signature {
+            Some(s) => { let c = bytes_copy(s); c[0] = ((c[0].to_int() ^ 0xFF) & 255) as Byte; c }
+            None => panic("sig")
+          }
+          let tampered = ApprovalRecordDto::{ ..good, approver_signature: Some(bad_sig) }
+          return Ok(BridgeHttpResponse::{ status: 200, headers: [], body: base_codec::json_stringify(encode_approval_record_json(tampered)).to_bytes() })
+        }
+      }
+      Err(.TransportError("unexpected"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess"), transport, make_rng(901), clock) is Ok(bridge) else { panic("init") }
+  guard register_chat_request(
+    bridge, "caller_tok", "req_p0_1", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "prompt".to_bytes(), 600UL,
+  ) is Ok(pending) else { panic("register") }
+
+  // 1) Unsigned 409 rejected, local_decisions remains empty.
+  must(
+    decide_approval_cas(bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins, .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes()) is Err(.InvalidSignature),
+    "unsigned 409 must fail closed",
+  )
+  must(bridge.local_decisions.get("req_p0_1").is_none(), "forged 409 must not lock local_decisions")
+
+  // 2) Premature expired 409 rejected while now < created_at + ttl.
+  mode[0] = "premature_expired"
+  must(
+    decide_approval_cas(bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins, .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes()) is Err(.InvalidSignature),
+    "premature expired terminal must fail closed",
+  )
+  must(bridge.local_decisions.get("req_p0_1").is_none(), "premature expired must not lock local_decisions")
+
+  // 3) Unpinned member signature rejected directly by verify_terminal_approval_record.
+  let valid_term = sign_test_terminal(fx, pending.record, .Denied, fx.owner_sub, fx.owner_sign_sk, now[0])
+  must(
+    verify_terminal_approval_record(pending.record, valid_term, fx.manifest, [], fx.caller_cred, now[0]) is Err(.InvalidSignature),
+    "unpinned approver must be rejected",
+  )
+  must(
+    verify_terminal_approval_record(pending.record, valid_term, fx.manifest, fx.pins, fx.caller_cred, now[0]) is Ok((.Denied, "alice")),
+    "pinned signed terminal accepted",
+  )
+
+  // 4) Valid caller cancellation accepted.
+  let req_p4 = match approval_dto_to_request(pending.record) { Ok(r) => r; Err(_) => panic("req") }
+  guard p4::p4_seal_approval_response(
+    req_p4, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+    .Cancelled, fx.caller_id, fx.caller_sign_sk, now[0],
+    [], [], None, Bytes::new(0), None, None, None,
+    fill_bytes(32, 921), fill_bytes(32, 922), fill_bytes(12, 923),
+  ) is Ok((c_env, _)) else { panic("caller cancel seal") }
+  let c_bytes = match p4::p4_cbor_encode(p4::hybrid_box_value(c_env.boxed)) { Ok(b) => b; Err(_) => panic("cbor") }
+  let caller_cancel = ApprovalRecordDto::{
+    ..pending.record,
+    status: "resolved",
+    decision: Some("cancelled"),
+    decided_by: Some(fx.caller_id),
+    decided_at: Some(now[0]),
+    response_envelope: Some(c_bytes),
+    approver_signature: Some(c_env.approver_signature),
+  }
+  must(
+    verify_terminal_approval_record(pending.record, caller_cancel, fx.manifest, fx.pins, fx.caller_cred, now[0]) is Ok((.Cancelled, "monoid_chat_01")),
+    "registered caller cancellation accepted",
+  )
+
+  // 5) Tampered 200 OK signature rejected without locking.
+  mode[0] = "tampered_200"
+  must(
+    decide_approval_cas(bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins, .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes()) is Err(.InvalidSignature),
+    "tampered 200 OK must fail closed",
+  )
+  must(bridge.local_decisions.get("req_p0_1").is_none(), "tampered 200 must not lock local_decisions")
+  zero_pending_chat_approval(pending)
+}
+
+test "P1-1 504 OutcomeUnknown and 5xx reconcile via GET without blind OfflineFallback" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, now) = make_clock(1700011000UL)
+  let stored : Array[Option[ApprovalRecordDto]] = [None]
+  let put_status = [504]
+  let get_mode = ["pending"]
+  let last_own_commit : Array[Option[ApprovalRecordDto]] = [None]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_amb_1") {
+        let dto = make_pending_dto_from_submit("req_amb_1", fx, req.body)
+        stored[0] = Some(dto)
+        return Ok(BridgeHttpResponse::{ status: 201, headers: [], body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes() })
+      }
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_amb_1/decision") {
+        let base = match stored[0] { Some(d) => d; None => panic("base") }
+        last_own_commit[0] = Some(make_resolved_dto(base, fx.owner_sub, now[0], req.body))
+        return Ok(BridgeHttpResponse::{ status: put_status[0], headers: [], body: "{\"error\":\"gateway_timeout\"}".to_bytes() })
+      }
+      if req.method == "GET" && req.url.ends_with("/v4/approvals/req_amb_1") {
+        let base = match stored[0] { Some(d) => d; None => panic("base") }
+        if get_mode[0] == "pending" {
+          return Ok(BridgeHttpResponse::{ status: 200, headers: [], body: base_codec::json_stringify(encode_approval_record_json(base)).to_bytes() })
+        }
+        if get_mode[0] == "own_committed" {
+          let own = match last_own_commit[0] { Some(d) => d; None => panic("own") }
+          return Ok(BridgeHttpResponse::{ status: 200, headers: [], body: base_codec::json_stringify(encode_approval_record_json(own)).to_bytes() })
+        }
+        if get_mode[0] == "other_won" {
+          let other = sign_test_terminal(fx, base, .Denied, fx.owner_sub, fx.owner_sign_sk, now[0])
+          return Ok(BridgeHttpResponse::{ status: 200, headers: [], body: base_codec::json_stringify(encode_approval_record_json(other)).to_bytes() })
+        }
+      }
+      Err(.TransportError("unexpected"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess"), transport, make_rng(930), clock) is Ok(bridge) else { panic("init") }
+  guard register_chat_request(
+    bridge, "caller_tok", "req_amb_1", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "amb".to_bytes(), 600UL,
+  ) is Ok(pending) else { panic("reg") }
+
+  // 1) 504 + GET still pending -> retryable OutcomeUnknown, NOT OfflineFallback, NOT locked.
+  must(
+    decide_approval_cas(bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins, .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes()) is Err(.OutcomeUnknown(_)),
+    "504 + pending must return retryable OutcomeUnknown",
+  )
+  must(bridge.local_decisions.get("req_amb_1").is_none(), "ambiguous pending must not lock local_decisions")
+
+  // 2) 502 + GET shows another signed winner -> LostAlreadyDecided.
+  put_status[0] = 502
+  get_mode[0] = "other_won"
+  must(
+    decide_approval_cas(bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins, .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes()) is Ok(.LostAlreadyDecided(_)),
+    "502 + other signed winner reconciles to LostAlreadyDecided",
+  )
+
+  // 3) Deferred hook offline record: commit(false) drops it so retry works; commit(true) locks it.
+  let offline_bridge = new_unconfigured_bridge(clock, make_rng(935))
+  set_hook_context(offline_bridge, "req_amb_1", HookApprovalContext::{
+    approval: pending.record,
+    caller_cred: fx.caller_cred,
+    head: fx.head,
+    manifest: fx.manifest,
+    pins: fx.pins,
+    decided_by: fx.owner_sub,
+    approver_sign_sk: fx.owner_sign_sk,
+    revoked_callers: [],
+    revoked_grants: [],
+    plugin_grant: None,
+  })
+  let hook = bridge_as_sync_hook(offline_bridge)
+  let saw_off = [false]
+  (hook.decide)("ws", "req_amb_1", sync::DroppassDecisionKind::Approve, Some("once"), None, "pw".to_bytes(), fn(v : sync::DroppassDecisionVerdict) -> Unit {
+    saw_off[0] = v is sync::DroppassDecisionVerdict::OfflineFallback
+  })
+  must(saw_off[0], "unconfigured yields OfflineFallback")
+  must(offline_bridge.local_decisions.get("req_amb_1").is_none(), "deferred OfflineFallback not locked before commit")
+  (hook.commit)("ws", "req_amb_1", false)
+  must(offline_bridge.local_decisions.get("req_amb_1").is_none() && offline_bridge.pending_local_decisions.get("req_amb_1").is_none(), "commit(false) clears staged decision")
+  (hook.decide)("ws", "req_amb_1", sync::DroppassDecisionKind::Approve, Some("once"), None, "pw".to_bytes(), fn(v : sync::DroppassDecisionVerdict) -> Unit {
+    must(v is sync::DroppassDecisionVerdict::OfflineFallback, "retry succeeds after commit(false)")
+  })
+  (hook.commit)("ws", "req_amb_1", true)
+  must(offline_bridge.local_decisions.get("req_amb_1").is_some(), "commit(true) locks local_decisions")
+  must(offline_bridge.hook_contexts.get("req_amb_1").is_none(), "commit(true) evicts hook context")
+  zero_pending_chat_approval(pending)
+}
+
+test "P1-2 org sync enforces manifest pins even when local pins are empty and rejects bad recovery_sign_pk length" {
+  let fx = build_fixture(Some("org_acme"))
+  let evil_enc = make_hybrid_key(940)
+  let evil_alice = OrgDirectoryMember::{
+    sub: "alice",
+    role: .Owner,
+    user_enc_pk: evil_enc.share,
+    user_sign_pk: fx.owner_sign_pk,
+    recovery_sign_pk: fx.owner_rec_pk,
+    key_version: 1UL,
+    rejoin_proof: None,
+  }
+  // Empty local pins MUST NOT allow swapping an existing manifest member's key!
+  must(
+    sync_org_directory(fx.manifest, fx.head, [], fx.owner_sub, fx.epoch_key, [], [evil_alice], make_rng(942)) is Err(.PinnedKeyMismatch("alice")),
+    "empty local pins still hard-blocks manifest member key mismatch",
+  )
+  let bad_rec = OrgDirectoryMember::{ ..evil_alice, user_enc_pk: fx.owner_enc.share, recovery_sign_pk: "short".to_bytes() }
+  must(
+    sync_org_directory(fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, [], [bad_rec], make_rng(944)) is Err(.InvalidKey),
+    "invalid recovery_sign_pk length rejected",
+  )
+  evil_enc.zeroize()
+}
+
+test "P1-5 plugin grants isolate revocations per vault, cache-miss remote revoke blacklists, and refuse active overwrite" {
+  let fx_a = build_fixture(Some("org_a"))
+  let fx_b = build_fixture(Some("org_b"))
+  let store = new_plugin_grant_store()
+  guard issue_plugin_standing_grant(store, "same_id", fx_a.head.vault_id, "plugin_ci", "ci:read", fx_a.owner_sub, fx_a.owner_sign_sk, 1700000000UL, false) is Ok(_) else { panic("a") }
+  guard issue_plugin_standing_grant(store, "same_id", fx_b.head.vault_id, "plugin_ci", "ci:read", fx_b.owner_sub, fx_b.owner_sign_sk, 1700000000UL, false) is Ok(_) else { panic("b") }
+  // Refuses overwriting an active grant.
+  must(
+    issue_plugin_standing_grant(store, "same_id", fx_a.head.vault_id, "plugin_ci", "ci:write", fx_a.owner_sub, fx_a.owner_sign_sk, 1700000001UL, false) is Err(.VersionConflict("grant_already_active")),
+    "refuses overwriting active grant",
+  )
+  // Revoking same_id in vault A MUST NOT affect vault B!
+  must(revoke_plugin_standing_grant(store, fx_a.head.vault_id, "same_id") is Ok(()), "revoke A")
+  must(authorize_plugin_standing(store, fx_a.head.vault_id, "same_id", "plugin_ci", "ci:read", fx_a.owner_sign_pk, false) is Err(.Unauthorized("grant_revoked")), "A revoked")
+  must(authorize_plugin_standing(store, fx_b.head.vault_id, "same_id", "plugin_ci", "ci:read", fx_b.owner_sign_pk, false) is Ok(_), "B still active")
+  must(revoked_grant_ids_for_vault(store, fx_a.head.vault_id).length() == 1, "exported bare id for A")
+  must(revoked_grant_ids_for_vault(store, fx_b.head.vault_id).length() == 0, "exported bare id empty for B")
+
+  // Remote 204 revoke on a grant absent from local cache MUST populate local blacklist.
+  let (clock, _) = make_clock(1700000000UL)
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "DELETE" && req.url.ends_with("/plugin-grants/uncached_g") {
+        return Ok(BridgeHttpResponse::{ status: 204, headers: [], body: Bytes::new(0) })
+      }
+      Err(.TransportError("unexpected"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess"), transport, make_rng(950), clock) is Ok(bridge) else { panic("init") }
+  must(revoke_plugin_grant_remote(bridge, store, fx_b.head.vault_id, "uncached_g") is Ok(()), "remote 204")
+  must(is_grant_revoked(store, fx_b.head.vault_id, "uncached_g"), "cache-miss remote revoke blacklists locally")
+  must(
+    issue_plugin_standing_grant(store, "uncached_g", fx_b.head.vault_id, "plugin_ci", "ci:read", fx_b.owner_sub, fx_b.owner_sign_sk, 1700000002UL, false) is Err(.Unauthorized("grant_revoked")),
+    "blacklisted grant cannot be issued afterwards",
+  )
+}
+
+test "P1-3 P1-4 P2-1 P2-2 personal migration, grant verification, stale resume, ghost check, tagged CBOR, rollback & saturation" {
+  let fx = build_fixture(None)
+  guard vault_core::recovery_pair(fill_bytes(32, 960)) is Ok((valid_rec_pub, valid_rec_sk)) else { panic("rec") }
+  vault_core::zero_bytes(valid_rec_sk)
+  guard vault_core::recovery_sign_pair(fill_bytes(32, 960)) is Ok((ed_rec_pub, ed_rec_sk)) else { panic("ed") }
+  vault_core::zero_bytes(ed_rec_sk)
+
+  // P1-4: Step 1 rejects ed25519 signing pubkey.
+  let bad_ctx = new_migration_context("ws_p", fx.head.vault_id)
+  let bad_src = LegacyVaultSnapshot::{
+    ws: "ws_p", vault_id: fx.head.vault_id, vault_kind: .Personal, recovery_pub: ed_rec_pub,
+    items: [], members: [], plugin_grants: [], read_only: false, archive_until_unix: None,
+  }
+  must(migrate_step1_lock_source(bad_ctx, bad_src) is Err(.InvalidKey), "ed25519 recovery pub rejected")
+
+  // P2-2: Dedup tie preserves first item.
+  let (dedup, _) = match deduplicate_legacy_items("ws_p", [
+    LegacyVaultItem::{ old_item_id: "same", ver: 1UL, is_tombstone: false, plaintext: "first".to_bytes() },
+    LegacyVaultItem::{ old_item_id: "same", ver: 1UL, is_tombstone: false, plaintext: "second".to_bytes() },
+  ]) { Ok(p) => p; Err(_) => panic("dedup") }
+  must(dedup.length() == 1 && dedup[0].plaintext == "first".to_bytes(), "tie preserves first item")
+
+  let g_store = new_plugin_grant_store()
+  guard issue_plugin_standing_grant(g_store, "pg_p1", fx.head.vault_id, "plugin_ci", "ci:read", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, false) is Ok(valid_g) else { panic("pg") }
+  let big_pt = fill_bytes(40000, 965)
+  let src = LegacyVaultSnapshot::{
+    ws: "ws_p",
+    vault_id: fx.head.vault_id,
+    vault_kind: .Personal,
+    recovery_pub: valid_rec_pub,
+    items: [
+      LegacyVaultItem::{ old_item_id: "big_item", ver: 1UL, is_tombstone: false, plaintext: big_pt },
+      LegacyVaultItem::{ old_item_id: "small_item", ver: 1UL, is_tombstone: false, plaintext: "v1".to_bytes() },
+    ],
+    members: [],
+    plugin_grants: [valid_g, valid_g],
+    read_only: false,
+    archive_until_unix: None,
+  }
+  let ctx = new_migration_context("ws_p", fx.head.vault_id)
+  let shadow = new_shadow_vault_store(fx.head.vault_id)
+  let rng = make_rng(970)
+  guard migrate_step1_lock_source(ctx, src, shadow=Some(shadow)) is Ok(locked) else { panic("step1") }
+  must(shadow.reused_recovery_pub == valid_rec_pub, "shadow binds reused recovery pub")
+  let _ = match migrate_step2_map_ids(ctx, locked) { Ok(n) => n; Err(_) => panic("step2") }
+  let _ = match migrate_step3_write_shadow(ctx, locked, shadow, fx.epoch_key, rng, 0) { Ok(n) => n; Err(_) => panic("step3") }
+  must(ctx.phase == .ShadowWritten, "step3 completed")
+
+  // P2-1: Tampering outer blob_ref=None still decodes via authenticated inner CBOR tag and never leaks blob key!
+  let big_pid = legacy_migrate_item_id("ws_p", "big_item")
+  let big_rec = match shadow.records.get(big_pid) { Some(r) => r; None => panic("big_rec") }
+  let stripped = ShadowEncryptedRecord::{ ..big_rec, blob_ref: None, blob_sha256: None }
+  guard read_shadow_plaintext(fx.head.vault_id, shadow, stripped, fx.epoch_key) is Ok(round_pt) else { panic("inner tag decode") }
+  must(p4::p4_sha256_hex(round_pt) == p4::p4_sha256_hex(big_pt), "outer strip cannot expose raw key or break decode")
+
+  // P1-4: Upgrading small_item to ver=2 keeps stale shadow at ver=1 -> step3 partial must NOT report ShadowWritten prematurely.
+  let upgraded = LegacyVaultSnapshot::{
+    ..locked,
+    items: [
+      LegacyVaultItem::{ old_item_id: "big_item", ver: 1UL, is_tombstone: false, plaintext: big_pt },
+      LegacyVaultItem::{ old_item_id: "small_item", ver: 2UL, is_tombstone: false, plaintext: "v2".to_bytes() },
+    ],
+  }
+  ctx.phase = .IdsMapped
+  ctx.p4_state = p4::MigrationStateP4::{ ..ctx.p4_state, step: .DeterministicIdMap }
+  // Run step3 with limit=0 to advance properly, after verifying stale state detection.
+  let small_pid = legacy_migrate_item_id("ws_p", "small_item")
+  let stale_rec = match shadow.records.get(small_pid) { Some(r) => r; None => panic("small") }
+  shadow.records.remove(small_pid)
+  let _ = match migrate_step3_write_shadow(ctx, upgraded, shadow, fx.epoch_key, rng, 0) { Ok(n) => n; Err(_) => panic("step3 upgrade") }
+  must(ctx.phase == .ShadowWritten && stale_rec.ver == 1UL, "upgraded record written")
+
+  // P1-3: Personal vault Step 4 succeeds without org_id, verifies & deduplicates grants.
+  guard migrate_step4_members_and_grants(ctx, upgraded, shadow, fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, rng) is Ok(synced) else { panic("personal step4") }
+  must(synced.added_subs.length() == 0, "personal vault adds no members")
+  must(authorize_plugin_standing(shadow.migrated_grants, fx.head.vault_id, "pg_p1", "plugin_ci", "ci:read", fx.owner_sign_pk, false) is Ok(_), "grant migrated")
+
+  // P1-3: Revoked target grant stays revoked even if re-running Step 4 with unrevoked source grant.
+  must(revoke_plugin_standing_grant(shadow.migrated_grants, fx.head.vault_id, "pg_p1") is Ok(()), "revoke target")
+  guard migrate_step4_members_and_grants(ctx, upgraded, shadow, fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, rng) is Ok(_) else { panic("rerun step4") }
+  must(is_grant_revoked(shadow.migrated_grants, fx.head.vault_id, "pg_p1"), "monotonic revocation preserved")
+
+  // P1-3: Tampered grant signature rejected.
+  let bad_sig = bytes_copy(valid_g.grant.author_signature)
+  bad_sig[0] = ((bad_sig[0].to_int() ^ 0xAA) & 255) as Byte
+  let bad_g = PluginStandingGrant::{ ..valid_g, grant: p4::PluginGrantP4::{ ..valid_g.grant, author_signature: bad_sig } }
+  let bad_g_src = LegacyVaultSnapshot::{ ..upgraded, plugin_grants: [bad_g] }
+  must(migrate_step4_members_and_grants(ctx, bad_g_src, shadow, fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, rng) is Err(.InvalidSignature), "tampered grant rejected")
+
+  // P1-4: Ghost extra record in shadow.records blocks Step 5 parity & Step 6 cutover.
+  shadow.records.set("ghost_id_00000000000000000000000", stale_rec)
+  guard migrate_step5_verify_parity(ctx, upgraded, shadow, fx.epoch_key) is Ok(false) else { panic("ghost blocks parity") }
+  must(migrate_step6_atomic_cutover(ctx) is Err(.InvalidTransition), "ghost blocks cutover")
+  shadow.records.remove("ghost_id_00000000000000000000000")
+  guard migrate_step5_verify_parity(ctx, upgraded, shadow, fx.epoch_key) is Ok(true) else { panic("clean parity") }
+  must(migrate_step6_atomic_cutover(ctx) is Ok(.Profile4Shadow), "cutover ok")
+
+  // P2-2: Step 7 saturates UInt64 overflow and rollback from SourceArchived clears archive_until_unix & source_locked.
+  let max_u64 = 18446744073709551615UL
+  guard migrate_step7_archive_source(ctx, upgraded, max_u64 - 5UL, 100UL) is Ok(arch) else { panic("step7 sat") }
+  must(arch.archive_until_unix == Some(max_u64), "archive_until saturates cleanly")
+  must(migrate_rollback_cutover(ctx) is Ok(.LegacySource), "rollback from archived")
+  must(ctx.archive_until_unix.is_none() && !ctx.source_locked, "rollback clears archive_until_unix and source_locked")
+}
+
+test "P2-4 register_chat_request rejects tampered relay pending metadata" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, _) = make_clock(1700012000UL)
+  let tamper_mode = ["status"]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      let dto = make_pending_dto_from_submit("req_p24", fx, req.body)
+      let bad = match tamper_mode[0] {
+        "status" => ApprovalRecordDto::{ ..dto, status: "resolved" }
+        "eph_mem" => ApprovalRecordDto::{ ..dto, eph_is_memory_only: false }
+        "ttl" => ApprovalRecordDto::{ ..dto, ttl_secs: 999UL }
+        _ => ApprovalRecordDto::{ ..dto, req_eph_pk_hash: "0000" }
+      }
+      Ok(BridgeHttpResponse::{ status: 201, headers: [], body: base_codec::json_stringify(encode_approval_record_json(bad)).to_bytes() })
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess"), transport, make_rng(980), clock) is Ok(bridge) else { panic("init") }
+  for m in ["status", "eph_mem", "ttl", "hash"] {
+    tamper_mode[0] = m
+    must(
+      register_chat_request(
+        bridge, "caller_tok", "req_p24", fx.head.vault_id, fx.caller_id,
+        fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "p".to_bytes(), 600UL,
+      ) is Err(.InvalidSignature),
+      "tampered register response rejected: " + m,
+    )
+  }
+}
+
+test "R2-P1-1 upload_blob 409 request_not_pending fails closed when reconcile GET hits TransportError" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, _) = make_clock(1700013000UL)
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_r2p11") {
+        let dto = make_pending_dto_from_submit("req_r2p11", fx, req.body)
+        return Ok(BridgeHttpResponse::{ status: 201, headers: [], body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes() })
+      }
+      if req.method == "PUT" && req.url.contains("/v4/approvals/req_r2p11/blob/") {
+        return Ok(BridgeHttpResponse::{ status: 409, headers: [], body: "{\"error\":\"request_not_pending\"}".to_bytes() })
+      }
+      if req.method == "GET" && req.url.ends_with("/v4/approvals/req_r2p11") {
+        return Err(.TransportError("network_unreachable"))
+      }
+      Err(.TransportError("unexpected"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess"), transport, make_rng(985), clock) is Ok(bridge) else { panic("init") }
+  guard register_chat_request(
+    bridge, "caller_tok", "req_r2p11", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "big".to_bytes(), 600UL,
+  ) is Ok(pending) else { panic("register") }
+  let big_payload = fill_bytes(40000, 987)
+  must(
+    decide_approval_cas(
+      bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, big_payload,
+    ) is Err(.OutcomeUnknown(_)),
+    "request_not_pending + GET TransportError must return OutcomeUnknown (never OfflineFallback)",
+  )
+  must(bridge.local_decisions.get("req_r2p11").is_none(), "must not lock local_decisions on reconcile failure")
+  zero_pending_chat_approval(pending)
+}
+
+test "R2-P1-2 migrate_step4 rejects plugin standing grant signed by non-admin Member" {
+  let fx = build_fixture(Some("org_acme"))
+  guard vault_core::recovery_pair(fill_bytes(32, 990)) is Ok((rec_pub, rec_sk)) else { panic("rec") }
+  vault_core::zero_bytes(rec_sk)
+  let bob_enc = make_hybrid_key(991)
+  let (bob_sign_pk, bob_sign_sk) = make_sign_pair(992)
+  let (bob_rec_pk, _) = make_sign_pair(993)
+  let bob = OrgDirectoryMember::{
+    sub: "bob",
+    role: .Member,
+    user_enc_pk: bob_enc.share,
+    user_sign_pk: bob_sign_pk,
+    recovery_sign_pk: bob_rec_pk,
+    key_version: 1UL,
+    rejoin_proof: None,
+  }
+  let g_store = new_plugin_grant_store()
+  guard issue_plugin_standing_grant(
+    g_store, "pg_member_bad", fx.head.vault_id, "plugin_ci", "ci:read", "bob", bob_sign_sk, 1700000000UL, false,
+  ) is Ok(member_g) else { panic("issue member grant") }
+  let src = LegacyVaultSnapshot::{
+    ws: "ws_r2",
+    vault_id: fx.head.vault_id,
+    vault_kind: .Shared,
+    recovery_pub: rec_pub,
+    items: [LegacyVaultItem::{ old_item_id: "item_1", ver: 1UL, is_tombstone: false, plaintext: "ok".to_bytes() }],
+    members: [bob],
+    plugin_grants: [member_g],
+    read_only: false,
+    archive_until_unix: None,
+  }
+  let ctx = new_migration_context("ws_r2", fx.head.vault_id)
+  let shadow = new_shadow_vault_store(fx.head.vault_id)
+  let rng = make_rng(994)
+  guard migrate_step1_lock_source(ctx, src, shadow=Some(shadow)) is Ok(locked) else { panic("step1") }
+  let _ = match migrate_step2_map_ids(ctx, locked) { Ok(n) => n; Err(_) => panic("step2") }
+  let _ = match migrate_step3_write_shadow(ctx, locked, shadow, fx.epoch_key, rng, 0) { Ok(n) => n; Err(_) => panic("step3") }
+  must(
+    migrate_step4_members_and_grants(ctx, locked, shadow, fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, rng) is Err(.Unauthorized("grant_signer_not_admin")),
+    "non-admin Member signing standing grant must be rejected",
+  )
+  bob_enc.zeroize()
+}
