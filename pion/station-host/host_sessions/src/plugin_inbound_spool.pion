@@ -642,14 +642,15 @@ fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane :
         return None
       }
       // Track fresh (`attempts == 0`) and retried/slow (`attempts > 0`) workers separately:
-      // cap slow workers at `PLUGIN_SPOOL_SLOW_LANE_CAP` (14), reserve the 2 overflow slots (16..18)
-      // strictly for fresh lanes, and alternate picks when below cap so continuous fresh traffic
-      // never starves due retries.
+      // cap slow workers at `PLUGIN_SPOOL_SLOW_LANE_CAP` (14), reserve the 2 overflow slots
+      // strictly for fresh lanes when slow lanes are at cap, and allow a due retry to claim a
+      // slot even when 16 fresh lanes are active so continuous 17-lane fresh traffic never starves it.
       let other_slow = if cur_is_slow { if st.active_slow > 0 { st.active_slow - 1 } else { 0 } } else { st.active_slow }
       let other_fresh = if cur_is_slow { st.active_fresh } else { if st.active_fresh > 0 { st.active_fresh - 1 } else { 0 } }
       let other_total = other_slow + other_fresh
-      let allow_slow = other_total < PLUGIN_SPOOL_MAX_ACTIVE_LANES && other_slow < PLUGIN_SPOOL_SLOW_LANE_CAP
-      let allow_fresh = other_total < PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW
+      let total_cap = PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW
+      let allow_slow = other_slow < PLUGIN_SPOOL_SLOW_LANE_CAP && other_total < total_cap
+      let allow_fresh = other_total < total_cap
       match spool_pick_lane(st, spool_clock_ms(), allow_fresh, allow_slow) {
         Some((lk, next_is_slow)) => {
           st.active_slow = other_slow + (if next_is_slow { 1 } else { 0 })
@@ -684,9 +685,9 @@ pub fn PluginInboundSpool::start(self : PluginInboundSpool, w : World, sc : Scop
         let (to_spawn, wait_ms) = spool.state.with_lock(fn(st) {
           if st.stopped { return ([], -2L) }
           let picked : Array[(String, Bool)] = []
-          while st.active_fresh + st.active_slow < PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW {
-            let total = st.active_fresh + st.active_slow
-            let allow_slow = total < PLUGIN_SPOOL_MAX_ACTIVE_LANES && st.active_slow < PLUGIN_SPOOL_SLOW_LANE_CAP
+          let total_cap = PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW
+          while st.active_fresh + st.active_slow < total_cap {
+            let allow_slow = st.active_slow < PLUGIN_SPOOL_SLOW_LANE_CAP
             match spool_pick_lane(st, now, true, allow_slow) {
               Some((lk, is_slow)) => {
                 if is_slow { st.active_slow = st.active_slow + 1 } else { st.active_fresh = st.active_fresh + 1 }

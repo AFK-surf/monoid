@@ -44,8 +44,9 @@ fn Asker::name(self : Asker) -> String { if self.viewer.name == "" { self.viewer
 fn Asker::tr(self : Asker, key : String, args : Array[(String,String)]) -> String { self.words.tr(key,args) }
 
 // A connect is of the workspace it was added in (none said: the home one); only that workspace's people see it.
+// The local station's owner admin door (`/admin-api/...`) manages connects across all workspaces held here.
 fn Asker::sees(self : Asker, c : base_codec::Json) -> Bool {
-  if self.home == "" { return true }
+  if self.home == "" || (self.viewer.sub == "local" && self.viewer.device == "local" && self.viewer.role == "owner") { return true }
   let ws = host_connects::connect_workspace(c)
   (if ws == "" { self.home } else { ws }) == self.viewer.workspace
 }
@@ -962,7 +963,7 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
         let ew = host_connects::connect_workspace(existing)
         if ew != "" { ew } else if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
       }
-      let skip_dup = if kind == "plugin" {
+      let skip_dup = if old_kind == "plugin" && kind == "plugin" {
         let (_, _, _, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(existing, asker.home, input)
         !next_enabled && !identity_changed
       } else {
@@ -1082,16 +1083,22 @@ fn plugin_edit_identity_and_enabled(c : base_codec::Json, home : String, input :
     Some(Bool(b)) => b
     _ => old_enabled
   }
-  let identity_changed = next_ws != old_ws || next_pid != old_pid || next_bid != old_bid
+  let old_kind = optional(field(c, "kind")).unwrap_or("slack")
+  let next_kind = optional(field(input, "kind")).unwrap_or(old_kind)
+  let identity_changed = next_kind != old_kind || next_ws != old_ws || next_pid != old_pid || next_bid != old_bid
   (next_ws, next_pid, next_bid, next_enabled, identity_changed)
 }
 
-// Validates the final `(workspace, pluginId, botId)` written by a plugin connect edit against
-// local config duplicates. Allows disabling a pre-existing historical duplicate without changing identity.
+// Validates the final `(workspace, pluginId, botId)` written by a plugin connect edit (including
+// edits converting another kind such as `slack` into `plugin`) against local config duplicates.
+// Allows disabling a pre-existing historical duplicate without changing kind or identity.
 fn check_plugin_edit_duplicate(cfg : Array[(String, base_codec::Json)], home : String, id : String, input : base_codec::Json) -> Result[Unit, Refusal] {
   let connects = connects_of(base_codec::json_obj(cfg))
   for c in connects {
-    if field(c, "id") != id || field(c, "kind") != "plugin" { continue }
+    if field(c, "id") != id { continue }
+    let old_kind = optional(field(c, "kind")).unwrap_or("slack")
+    let next_kind = optional(field(input, "kind")).unwrap_or(old_kind)
+    if next_kind != "plugin" { continue }
     let (next_ws, next_pid, next_bid, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(c, home, input)
     if !next_enabled && !identity_changed { continue }
     let cand = base_codec::json_obj([

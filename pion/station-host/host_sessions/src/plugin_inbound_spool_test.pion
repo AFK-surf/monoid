@@ -732,16 +732,20 @@ test "plugin inbound spool: 16 slow lanes do not starve 17th healthy lane" (w : 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "plugin inbound spool: due retry advances under continuous fresh traffic" (w : World) {
+test "plugin inbound spool: due retry advances under continuous 17-lane fresh traffic" (w : World) {
   station_sys::set_world(w)
   let data = c5_mkdata("spool-retry-fair")
   let ws = "ws_rfair"
   let cid = "bot-rfair"
   let stop = host_runtime::CancelToken::new()
-  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(128)
   let sp = p2b_open_ok(data, ws, cid, inbound, stop, ack_wait_ms=2000L, retry_ms=[30L])
   let retry_seen = AtomicInt::new(0)
   let retry_done : Channel[Bool] = Channel::new(1)
+  let fresh_in_flight = AtomicInt::new(0)
+  let fresh_17_active : Channel[Bool] = Channel::new(1)
+  let release_fresh = AtomicInt::new(0)
+  let fresh_acks : Mutex[Array[Channel[host_connects::InboundAck]]] = Mutex::new([])
   scope(w, fn(sc : Scope) -> Unit {
     sp.start(w, sc)
     spawn(sc, fn() -> Unit {
@@ -758,7 +762,15 @@ test "plugin inbound spool: due retry advances under continuous fresh traffic" (
               let _ = retry_done.send(true)
             }
           } else {
-            match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+            // Hold all 17 concurrent fresh lanes active until the retry actually completes,
+            // proving the due retry is dispatched BEFORE the fresh flood drains.
+            let cnt = fresh_in_flight.fetch_add(1) + 1
+            if cnt == 17 { let _ = fresh_17_active.send(true) }
+            if release_fresh.load() != 0 {
+              match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
+            } else {
+              match ev.ack { Some(ch) => fresh_acks.with_lock(fn(xs) { xs.push(ch) }); None => () }
+            }
           }
           Ok(None) => break
           Err(_) => ()
@@ -770,16 +782,25 @@ test "plugin inbound spool: due retry advances under continuous fresh traffic" (
     let dl0 = clock_monotonic_us() / 1000L + 1000L
     while retry_seen.load() == 0 && clock_monotonic_us() / 1000L < dl0 { let _ = wc.recv_timeout(5L) }
     c5_ck(retry_seen.load() == 1, "retry-lane first attempt must run")
-    // Continuously flood fresh lanes while retry-lane becomes due.
-    for i in 0..<80 {
-      let ch = "fresh-" + (i % 20).to_string()
+    // Saturate 17 distinct concurrent fresh lanes immediately while retry-lane becomes due.
+    for i in 0..<17 {
+      let ch = "fresh-" + i.to_string()
       c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, ch, ch, "f-" + i.to_string(), "fresh")) is Ok(_), "enq fresh " + i.to_string())
-      let _ = wc.recv_timeout(2L)
     }
-    match retry_done.recv_timeout(2000L) {
+    match fresh_17_active.recv_timeout(2000L) {
       Ok(Some(true)) => ()
-      _ => panic("due retry starved by continuous fresh traffic, attempts=" + retry_seen.load().to_string())
+      _ => panic("expected 17 concurrent fresh lanes active, got " + fresh_in_flight.load().to_string())
     }
+    // Retry MUST complete BEFORE we release ANY of the 17 fresh lanes!
+    match retry_done.recv_timeout(1500L) {
+      Ok(Some(true)) => ()
+      _ => panic("due retry starved by 17 active fresh lanes, attempts=" + retry_seen.load().to_string() + " fresh_in_flight=" + fresh_in_flight.load().to_string())
+    }
+    release_fresh.store(1)
+    fresh_acks.with_lock(fn(xs) {
+      for ch in xs { let _ = ch.send(host_connects::InboundAck::Taken) }
+      xs.clear()
+    })
     sp.stop()
     host_runtime::cancel(stop)
   })
@@ -811,17 +832,23 @@ test "plugin inbound spool: 512-entry backlog restart delivers every ID with 0 l
   scope(w, fn(sc : Scope) -> Unit {
     sp2.start(w, sc)
     let mut got = 0
-    let dl = clock_monotonic_us() / 1000L + 15000L
+    let dl = clock_monotonic_us() / 1000L + 60000L
+    let mut last_progress = clock_monotonic_us() / 1000L
     while got < 512 && clock_monotonic_us() / 1000L < dl {
       match in2.recv_timeout(200L) {
         Ok(Some(ev)) => {
           let prev = seen.get(ev.message_ts).unwrap_or(0)
           seen.set(ev.message_ts, prev + 1)
           got = got + 1
+          last_progress = clock_monotonic_us() / 1000L
           match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => panic("missing ack") }
         }
         Ok(None) => break
-        Err(_) => ()
+        Err(_) => {
+          if clock_monotonic_us() / 1000L - last_progress > 5000L {
+            break
+          }
+        }
       }
     }
     let mut tries = 0

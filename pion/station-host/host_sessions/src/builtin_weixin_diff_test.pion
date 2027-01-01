@@ -118,6 +118,9 @@ struct WxStandinState {
   poll_count : AtomicInt
   poll_gate : AtomicInt
   err_poll_count : AtomicInt
+  getconfig_count : AtomicInt
+  rebind_cfg_path : Mutex[Array[String]]
+  rebind_cfg_body : Mutex[Array[String]]
   send_count : AtomicInt
   fail_send_on : AtomicInt
   upload_count : AtomicInt
@@ -136,6 +139,9 @@ fn wxdiff_standin_new() -> WxStandinState {
     poll_count: AtomicInt::new(0),
     poll_gate: AtomicInt::new(0),
     err_poll_count: AtomicInt::new(0),
+    getconfig_count: AtomicInt::new(0),
+    rebind_cfg_path: Mutex::new([]),
+    rebind_cfg_body: Mutex::new([]),
     send_count: AtomicInt::new(0),
     fail_send_on: AtomicInt::new(0),
     upload_count: AtomicInt::new(0),
@@ -280,6 +286,13 @@ fn wxdiff_start_standin(w : World, s : Scope, st : WxStandinState, stop : host_r
           wxdiff_reply(w, cfd, 200, "{\"ret\":0}")
         }
       } else if path.starts_with("/ilink/bot/getconfig") {
+        let _ = st.getconfig_count.fetch_add(1)
+        let rpath = st.rebind_cfg_path.with_lock(fn(xs) { if xs.length() > 0 { xs[0] } else { "" } })
+        let rbody = st.rebind_cfg_body.with_lock(fn(xs) { if xs.length() > 0 { xs[0] } else { "" } })
+        if rpath != "" && rbody != "" {
+          let _ = station_sys::write_file_atomic(rpath, rbody.to_bytes(), mode=384)
+          st.rebind_cfg_path.with_lock(fn(xs) { xs.clear() })
+        }
         wxdiff_reply(w, cfd, 200, "{\"ret\":0,\"typing_ticket\":\"tkt-42\"}")
       } else if path.starts_with("/ilink/bot/sendtyping") {
         st.typing_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
@@ -2356,16 +2369,31 @@ test "builtin_weixin: single markdown filter preserves nested fences and rebind 
     let sends_after_retry = standin.sent_bodies.with_lock(fn(xs) { xs.length() })
     wxdiff_ck(sends_after_retry == sends_before_retry + 1, "retry must send exactly 1 chunk (chunk 2 only)")
 
+    // 2c) P1-2: both chunks succeed with `\n\n` separator -> delivered_text_body preserves `\n\n`.
+    let out_both = weixin_plugin_post_outcome(cid, "user@im.wechat", partial_body, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(out_both.ok && out_both.delivered_text_body == partial_body, "both chunks delivered must preserve double newline")
+
     // 3) Stale binding thread skips typing and returns true (no typing sent, no native fallback).
     let stale_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-OLD")
     wxdiff_ck(stale_handled, "stale binding must still return true to block native fallback")
     let typing_n = standin.typing_bodies.with_lock(fn(xs) { xs.length() })
     wxdiff_ck(typing_n == 0, "stale binding must not emit sendtyping, got " + typing_n.to_string())
 
-    // 4) P2-5: during A -> B rebind window (disk config already points at bot-B / bind-2 while running
-    //    driver still holds bot-A / bind-1), typing must be suppressed even if thread_ts matches bind-2.
+    // 4) P2-5 + P2-2: rebind occurring AFTER `getconfig` returns (while the old driver is about to send
+    //    `sendtyping`) MUST be blocked by the async outbound guard so 0 `sendtyping` calls leave the host.
     let rebind_body = "{\"connects\":[{\"id\":\"" + cid + "\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"token\":\"wx-secret-token-B\",\"botId\":\"bot-B@im.wechat\",\"userId\":\"user@im.wechat\",\"bindingId\":\"bind-2\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
-    wxdiff_ck(station_sys::write_file_atomic(data + "/config.json", rebind_body.to_bytes(), mode=384), "write rebound config")
+    standin.rebind_cfg_path.with_lock(fn(xs) { xs.clear(); xs.push(data + "/config.json") })
+    standin.rebind_cfg_body.with_lock(fn(xs) { xs.clear(); xs.push(rebind_body) })
+    let mid_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(mid_handled, "mid-typing rebind must still return true")
+    let gdl = clock_monotonic_us() / 1000L + 3000L
+    while standin.getconfig_count.load() == 0 && clock_monotonic_us() / 1000L < gdl { let _ = wc.recv_timeout(20L) }
+    wxdiff_ck(standin.getconfig_count.load() >= 1, "expected getconfig to fire before rebind")
+    let _ = wc.recv_timeout(150L)
+    let typing_n_mid = standin.typing_bodies.with_lock(fn(xs) { xs.length() })
+    wxdiff_ck(typing_n_mid == 0, "rebind after getconfig must block sendtyping, got " + typing_n_mid.to_string())
+
+    // Also verify direct typing check fails closed once disk config points at bot-B / bind-2.
     let rebind_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-2")
     wxdiff_ck(rebind_handled, "rebind window typing must return true to suppress native fallback")
     let typing_n2 = standin.typing_bodies.with_lock(fn(xs) { xs.length() })

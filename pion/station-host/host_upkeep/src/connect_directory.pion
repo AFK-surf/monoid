@@ -213,19 +213,30 @@ pub fn directory_merge(_w : World, data : String, claims : Array[base_codec::Jso
   r
 }
 
+fn same_plugin_identity_for_id(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let fp_a = jstr(a, "fingerprint")
+  let fp_b = jstr(b, "fingerprint")
+  fp_a != "" && fp_a == fp_b
+}
+
 fn claim_backfills_plugin_id(incoming : base_codec::Json, existing : base_codec::Json) -> Bool {
   !jtrue(incoming, "removed") &&
   !jtrue(existing, "removed") &&
   jstr(incoming, "kind") == "plugin" &&
   jstr(existing, "kind") == "plugin" &&
   jstr(existing, "pluginId") == "" &&
-  jstr(incoming, "pluginId") != ""
+  jstr(incoming, "pluginId") != "" &&
+  same_plugin_identity_for_id(incoming, existing)
 }
 
-// Preserves `pluginId` from `prev` when a live winning plugin claim omitted it (e.g. relayed by an older station
-// that drops unknown fields while preserving the unchanged `claimHash`).
+// Preserves `pluginId` from `prev` only when a live winning plugin claim omitted it AND keeps
+// the exact same non-empty `fingerprint` (so a missed delete + rebuild as another plugin never inherits it).
 fn preserve_claim_plugin_id(incoming : base_codec::Json, prev : base_codec::Json) -> base_codec::Json {
-  if jtrue(prev, "removed") || jstr(incoming, "kind") != "plugin" || jstr(prev, "kind") != "plugin" || jstr(incoming, "pluginId") != "" {
+  if jtrue(prev, "removed") ||
+  jstr(incoming, "kind") != "plugin" ||
+  jstr(prev, "kind") != "plugin" ||
+  jstr(incoming, "pluginId") != "" ||
+  !same_plugin_identity_for_id(incoming, prev) {
     return incoming
   }
   let pid = jstr(prev, "pluginId")
@@ -730,7 +741,7 @@ pub fn directory_refresh(
     Some(_b) => {
       for c in claims_kept(data) {
         let known = jget(c,"known")
-        if jstr(c,"workspace") != home || jstr(known,"origin") == "plugin" { continue }
+        if jstr(known,"origin") == "plugin" { continue }
         let id = if jstr(known,"origin") == here { jstr(known,"id") } else { jstr(known,"id") + "@" + jstr(known,"origin") }
         if jstr(c,"holder") != here || jtrue(c,"removed") || ids.contains(id) || is_moving(id) { continue }
         claims.push(with_holder(c,here,epoch_of(c,"epoch") + 1L,true))
