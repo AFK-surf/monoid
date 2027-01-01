@@ -1405,21 +1405,27 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
   let (fb, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("extbravo"))]), SCC_NOW + 60000L, "t2b ext caught")
   debug_assert(fb == 1, "t2b external write invalidated and rebuilt")
 
-  // (c) ext_token == None upgrades to Some((fk, eg)) on same-conn same-dv recheck, then conn_b reuses past +20_000ms.
+  // (c) File-backed DB refuses to publish ext_token == None while still returning Ready;
+  //     after barrier ends, first tokenized fill publishes and both same-conn and conn_b hit with 0 full scans.
   readops_chats::clear_search_chats_cache()
   sql_db::clear_file_stamp_cache()
   let _ = db.external_write_token()
   scc_with_in_flight_commit(w, path, "no-such-t2c", fn() -> Unit {
     let (fc0, _, _) = scc_oracle_check(db, args, SCC_NOW + 80000L, "t2c fill none")
     debug_assert(fc0 == 1, "t2c cold fill with ext_token None")
+    debug_assert(readops_chats::search_chats_kept_files() == 0, "t2c file-backed DB must not publish ext_token None")
   })
+  let fills_before_tok = readops_chats::search_chats_cache_counts().1
+  // First tokenized reader after the barrier fills and publishes once.
+  let (fc1, _, _) = scc_oracle_check(db, args, SCC_NOW + 100000L, "t2c first tokenized fill")
+  debug_assert(fc1 == 1 && readops_chats::search_chats_cache_counts().1 == fills_before_tok + 1, "t2c first tokenized fill published once")
+  debug_assert(readops_chats::search_chats_kept_files() == 1, "t2c tokenized entry kept")
+  // Same connection and different connection conn_b past 15s both reuse with 0 full scans.
   let fills_c = readops_chats::search_chats_cache_counts().1
-  // Same connection, same dv, past 15s -> upgrades ext_token to Some((fk, eg)) with 0 full scans.
-  let (fc1, _, _) = scc_oracle_check(db, args, SCC_NOW + 100000L, "t2c upgrade")
-  debug_assert(fc1 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c upgrade 0 full scans")
-  // Different connection conn_b past another 15s -> inherits upgraded token, 0 full scans!
-  let (fc2, _, _) = scc_oracle_check(conn_b, args, SCC_NOW + 120000L, "t2c conn_b reuse")
-  debug_assert(fc2 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c conn_b reused upgraded token with 0 full scans")
+  let (fc2, _, _) = scc_oracle_check(db, args, SCC_NOW + 120000L, "t2c same-conn reuse")
+  debug_assert(fc2 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c same-conn reused token with 0 full scans")
+  let (fc3, _, _) = scc_oracle_check(conn_b, args, SCC_NOW + 140000L, "t2c conn_b reuse")
+  debug_assert(fc3 == 0 && readops_chats::search_chats_cache_counts().1 == fills_c, "t2c conn_b reused token with 0 full scans")
 
   conn_b.close()
   writer.close()
@@ -1439,32 +1445,31 @@ test "search_chats_cache: T3 cur > oring and cur > pring incremental refresh pre
   // --- T3a: cur > oring ---
   sql_db::clear_file_stamp_cache()
   let _ = db.external_write_token()
-  scc_with_in_flight_commit(w, path, "no-such-t3a", fn() -> Unit {
-    let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW, "t3a warm")
-    debug_assert(f0 == 1, "t3a warm fill")
-  })
-  // Thread A (101) written on db itself (r1 = oring) so db.data_version() stays equal to f.dv.
+  let (f0_a, _, _) = scc_oracle_check(db, args, SCC_NOW, "t3a warm")
+  debug_assert(f0_a == 1, "t3a warm fill")
+  // Thread A (101) written on db itself (r1 = oring) with tokenized entry.
   scc_ok(db.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_R1' WHERE id = 101", [], 101L), "t3a r1")
   let fired_a = AtomicInt::new(0)
   let full_a = AtomicInt::new(0)
   let ref_a = AtomicInt::new(0)
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") { let _ = full_a.fetch_add(1) }
-    else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") { let _ = ref_a.fetch_add(1) }
-  }))
-  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
-    if sql == "PRAGMA data_version" && fired_a.fetch_add(1) == 0 {
-      // Thread B (105) written by writer2 after cache_snap (r1) was captured and snapshot pinned (r2 = cur > oring).
-      scc_ok(writer2.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_B_R2' WHERE id = 105", [], 105L), "t3a r2")
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      let _ = full_a.fetch_add(1)
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") {
+      let _ = ref_a.fetch_add(1)
+      if fired_a.fetch_add(1) == 0 {
+        // Fires after cache_snap (r1) passed search_corpus_gens_stand and scan_corpus_threads pinned r1:
+        // writer2 commits thread B (105) advancing cur > oring before refresh publishes.
+        scc_ok(writer2.run_outflow_thread("UPDATE threads SET title = 'Deploy T3A_B_R2' WHERE id = 105", [], 105L), "t3a r2")
+      }
     }
   }))
   let body_a1 = match readops_chats::search_chat_list_at(db, args, SCC_NOW + 20000L) {
     Ok(v) => sql_db::stringify_json(v)
     Err(e) => panic(readops_core::read_error_message(e))
   }
-  db.set_timing_hook(None)
   db.set_query_observer(None)
-  debug_assert(fired_a.load() == 1, "t3a hook fired")
+  debug_assert(fired_a.load() == 1, "t3a hook fired=" + fired_a.load().to_string())
   debug_assert(full_a.load() == 0 && ref_a.load() == 1, "t3a incremental: full=" + full_a.load().to_string() + " ref=" + ref_a.load().to_string())
   debug_assert(body_a1.contains("T3A_R1"), "t3a saw A new value")
   debug_assert(body_a1.contains("Orphan HomeNull") && !body_a1.contains("T3A_B_R2"), "t3a strictly kept B old value at r1 snapshot")
@@ -1476,21 +1481,20 @@ test "search_chats_cache: T3 cur > oring and cur > pring incremental refresh pre
   readops_chats::clear_search_chats_cache()
   sql_db::clear_file_stamp_cache()
   let _ = db.external_write_token()
-  scc_with_in_flight_commit(w, path, "no-such-t3b", fn() -> Unit {
-    let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW + 30000L, "t3b warm")
-    debug_assert(f0 == 1, "t3b warm fill")
-  })
+  let (f0_b, _, _) = scc_oracle_check(db, args, SCC_NOW + 30000L, "t3b warm")
+  debug_assert(f0_b == 1, "t3b warm fill")
   scc_ok(db.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 101", [], 101L), "t3b r1")
   let fired_b = AtomicInt::new(0)
   let full_b = AtomicInt::new(0)
   let ref_b = AtomicInt::new(0)
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") { let _ = full_b.fetch_add(1) }
-    else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") { let _ = ref_b.fetch_add(1) }
-  }))
-  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
-    if sql == "PRAGMA data_version" && fired_b.fetch_add(1) == 0 {
-      scc_ok(writer2.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 105", [], 105L), "t3b r2")
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      let _ = full_b.fetch_add(1)
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") {
+      let _ = ref_b.fetch_add(1)
+      if fired_b.fetch_add(1) == 0 {
+        scc_ok(writer2.run_projects_live_thread("UPDATE threads SET project = 'proj-t3b' WHERE id = 105", [], 105L), "t3b r2")
+      }
     }
   }))
   let proj_args = scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("proj-t3b"))])
@@ -1498,7 +1502,6 @@ test "search_chats_cache: T3 cur > oring and cur > pring incremental refresh pre
     Ok(v) => sql_db::stringify_json(v)
     Err(e) => panic(readops_core::read_error_message(e))
   }
-  db.set_timing_hook(None)
   db.set_query_observer(None)
   debug_assert(fired_b.load() == 1, "t3b hook fired")
   debug_assert(full_b.load() == 0 && ref_b.load() == 1, "t3b incremental: full=" + full_b.load().to_string() + " ref=" + ref_b.load().to_string())
@@ -1511,20 +1514,20 @@ test "search_chats_cache: T3 cur > oring and cur > pring incremental refresh pre
   lw_rm(dir)
 }
 
-// T4: A slow cold rebuild on conn_B completing after conn_A incrementally upgraded the cache
-// must never overwrite the newer entry in SEARCH_CORPUS_KEPT.
+// T4: A slow full rebuild on conn_B completing after conn_A incrementally refreshed the live cache
+// at a newer generation must never overwrite the newer entry in SEARCH_CORPUS_KEPT.
 test "search_chats_cache: T4 slow older rebuild never overwrites newer kept corpus" (w : World) {
   station_sys::set_world(w)
   sql_db::clear_file_stamp_cache()
   let (path, conn_a) = scc_db(w, "scc-t4")
   let dir = path.slice(0, path.length() - "/stillfail.db".length())
-  let args = scc_args([("query", base_codec::json_str("deploy"))])
-  // Warm f0 on conn_a with ext_token == None so conn_b takes rebuild path while conn_a can still refresh.
+  let live_args = scc_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))])
+  // Warm tokenized live-tier f0 on conn_a, then advance 101 once so conn_b (need_archived=true)
+  // takes the full rebuild slot (`path`) while conn_a (archived=false) takes `path + "#refresh"`.
   let _ = conn_a.external_write_token()
-  scc_with_in_flight_commit(w, path, "no-such-t4", fn() -> Unit {
-    let (f0, _, _) = scc_oracle_check(conn_a, args, SCC_NOW, "t4 warm")
-    debug_assert(f0 == 1, "t4 warm fill")
-  })
+  let (f0, _, _) = scc_oracle_check(conn_a, live_args, SCC_NOW, "t4 warm live")
+  debug_assert(f0 == 1, "t4 warm live fill")
+  scc_ok(conn_a.run_outflow_thread("UPDATE threads SET title = 'Deploy T4_MID' WHERE id = 101", [], 101L), "t4 mid write")
   let entered : Channel[Bool] = Channel::new(1)
   let release : Channel[Bool] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
@@ -1537,20 +1540,20 @@ test "search_chats_cache: T4 slow older rebuild never overwrites newer kept corp
           debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release conn_b")
         }
       }))
-      // conn_b != conn_a on ext_token == None at +20_000ms -> enters search_corpus_rebuild with older snapshot.
-      let r = readops_chats::search_chat_list_at(conn_b, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 20000L)
+      // need_archived=true over dirty live-tier cache enters full rebuild on slot `path` at T4_MID.
+      let r = readops_chats::search_chat_list_at(conn_b, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 1L)
       debug_assert(r.is_ok(), "conn_b rebuild ok")
       conn_b.close()
     })
     debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "conn_b entered rebuild")
-    // While conn_b is paused on the old snapshot, conn_a advances thread 101 and upgrades cache to Some((fk, eg)) at newer gen.
+    // While conn_b is paused on the older T4_MID snapshot, conn_a advances 101 again and refreshes live tier incrementally.
     scc_ok(conn_a.run_outflow_thread("UPDATE threads SET title = 'Deploy T4_NEWER' WHERE id = 101", [], 101L), "t4 newer write")
-    let (fa, ra, _) = scc_oracle_check(conn_a, args, SCC_NOW + 20000L, "t4 conn_a upgrade")
-    debug_assert(fa == 0 && ra == 1, "t4 conn_a upgraded without full scan")
+    let (fa, ra, _) = scc_oracle_check(conn_a, live_args, SCC_NOW + 2L, "t4 conn_a incremental refresh")
+    debug_assert(fa == 0 && ra == 1, "t4 conn_a refreshed without full scan: full=" + fa.to_string() + " ref=" + ra.to_string())
     let _ = release.send(true)
   })
-  // Follow-up query must hit conn_a's newer entry directly with 0 full scans and 0 refreshes.
-  let (ff, rf, _) = scc_oracle_check(conn_a, scc_args([("query", base_codec::json_str("t4_newer"))]), SCC_NOW + 20001L, "t4 kept newer")
+  // Follow-up live query must hit conn_a's newer T4_NEWER entry directly with 0 full scans and 0 refreshes.
+  let (ff, rf, _) = scc_oracle_check(conn_a, scc_args([("query", base_codec::json_str("t4_newer")), ("archived", base_codec::json_bool(false))]), SCC_NOW + 3L, "t4 kept newer")
   debug_assert(ff == 0 && rf == 0, "t4 newer entry preserved: full=" + ff.to_string() + " ref=" + rf.to_string())
   conn_a.close()
   lw_rm(dir)
