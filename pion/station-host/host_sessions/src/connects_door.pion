@@ -262,8 +262,8 @@ fn ConnectsDoor::hub_enable_route(self : ConnectsDoor, w : World, method : Strin
 }
 
 fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json, home : String) -> Bool {
-  let old_kind = optional(field(entry,"kind")).unwrap_or("slack").trim()
-  let next_kind = optional(field(patch,"kind")).unwrap_or(old_kind).trim()
+  let old_kind = effective_connect_kind(entry, "slack")
+  let next_kind = effective_connect_kind(patch, old_kind)
   if old_kind == "plugin" || next_kind == "plugin" {
     if self.plane.is_none() { return false }
     let (_, _, _, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(entry, home, patch)

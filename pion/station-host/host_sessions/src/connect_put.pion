@@ -1053,6 +1053,11 @@ fn check_connect_edit(cfg : Array[(String,base_codec::Json)], id : String, expec
   Ok(())
 }
 
+fn effective_connect_kind(j : base_codec::Json, fallback : String) -> String {
+  let k = field(j, "kind").trim()
+  if k != "" { k } else { fallback }
+}
+
 fn plugin_edit_identity_and_enabled(c : base_codec::Json, home : String, input : base_codec::Json) -> (String, String, String, Bool, Bool) {
   let cur_p = prop(c, "plugin")
   let patch_p = prop(input, "plugin")
@@ -1091,8 +1096,8 @@ fn plugin_edit_identity_and_enabled(c : base_codec::Json, home : String, input :
     Some(Bool(b)) => b
     _ => old_enabled
   }
-  let old_kind = optional(field(c, "kind")).unwrap_or("slack").trim()
-  let next_kind = optional(field(input, "kind")).unwrap_or(old_kind).trim()
+  let old_kind = effective_connect_kind(c, "slack")
+  let next_kind = effective_connect_kind(input, old_kind)
   let identity_changed = next_kind != old_kind || next_ws != old_ws || next_pid != old_pid || next_bid != old_bid
   (next_ws, next_pid, next_bid, next_enabled, identity_changed)
 }
@@ -1104,8 +1109,8 @@ fn check_plugin_edit_duplicate(cfg : Array[(String, base_codec::Json)], home : S
   let connects = connects_of(base_codec::json_obj(cfg))
   for c in connects {
     if field(c, "id") != id { continue }
-    let old_kind = optional(field(c, "kind")).unwrap_or("slack").trim()
-    let next_kind = optional(field(input, "kind")).unwrap_or(old_kind).trim()
+    let old_kind = effective_connect_kind(c, "slack")
+    let next_kind = effective_connect_kind(input, old_kind)
     if next_kind != "plugin" { continue }
     let (next_ws, next_pid, next_bid, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(c, home, input)
     if !next_enabled && !identity_changed { continue }

@@ -593,6 +593,12 @@ test "P1-3: admin_put_connect rejects duplicate plugin bot with 409 and allows p
   )
   debug_assert(pad_kind_rep.status == 409 && pad_kind_rep.body.contains("b-same"), "padded kind plugin with cleared workspace must return 409, got " + pad_kind_rep.status.to_string() + " " + pad_kind_rep.body)
 
+  // 6) R6: whitespace-only `kind: "   "` with cleared `workspace: ""` must fall back to existing `old_kind` ("plugin") and return 409.
+  let ws_kind_rep = admin_put_connect(
+    w, db, data, "p-w2", "{\"workspace\":\"\",\"kind\":\"   \"}", None, owner, admin_box, events_box,
+  )
+  debug_assert(ws_kind_rep.status == 409 && ws_kind_rep.body.contains("b-same"), "whitespace-only kind with cleared workspace must return 409, got " + ws_kind_rep.status.to_string() + " " + ws_kind_rep.body)
+
   db.close()
   lw_rm(data)
 }
