@@ -19,6 +19,9 @@ pub let ENTRY_PERSON_FILL_KEY : String = "entry_person_fill"
 let ENTRY_PERSON_TABLE : String = "CREATE TABLE IF NOT EXISTS entry_person_row (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at, author, from_bot, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
 let ENTRY_PERSON_COLS : String = "json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot')"
 let ENTRY_PERSON_PRED : String = "json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
+let ENTRY_PERSON_PUT_BODY : String = ("DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_person_row (station, thread, n, at, author, from_bot) SELECT new.station, new.thread, new.n, " + ENTRY_PERSON_COLS + " WHERE " + ENTRY_PERSON_PRED + "; END").replace("(json,", "(new.json,")
+let ENTRY_PERSON_PUT : String = "CREATE TRIGGER entry_person_put AFTER INSERT ON entry BEGIN " + ENTRY_PERSON_PUT_BODY
+let ENTRY_PERSON_SET : String = "CREATE TRIGGER entry_person_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; " + ENTRY_PERSON_PUT_BODY
 let ENTRY_PERSON_DROP : String = "CREATE TRIGGER entry_person_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; END"
 
 /// Outline rows for `people_outline`: single B-tree range scan on `entry_person_row`, zero `NotFound` / `DeferredSeek`.
@@ -26,8 +29,7 @@ pub let ENTRY_PERSON_ROWS : String = "SELECT n, at, author, from_bot FROM entry_
 
 /// The table and its three triggers, by name, as `sqlite_master` keeps them (`IF NOT EXISTS` aside).
 pub fn entry_person_defs() -> Array[(String, String)] {
-  let body = ("DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_person_row (station, thread, n, at, author, from_bot) SELECT new.station, new.thread, new.n, " + ENTRY_PERSON_COLS + " WHERE " + ENTRY_PERSON_PRED + "; END").replace("(json,", "(new.json,")
-  [("entry_person_row", ENTRY_PERSON_TABLE), ("entry_person_put", "CREATE TRIGGER entry_person_put AFTER INSERT ON entry BEGIN " + body), ("entry_person_set", "CREATE TRIGGER entry_person_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; " + body), ("entry_person_drop", ENTRY_PERSON_DROP)]
+  [("entry_person_row", ENTRY_PERSON_TABLE), ("entry_person_put", ENTRY_PERSON_PUT), ("entry_person_set", ENTRY_PERSON_SET), ("entry_person_drop", ENTRY_PERSON_DROP)]
 }
 
 fn entry_person_spec() -> EntryCompanionSpec {

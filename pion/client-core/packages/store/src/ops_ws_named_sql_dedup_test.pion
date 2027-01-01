@@ -1,0 +1,163 @@
+// Byte-identity regression tests for deduplicated SQL builders in `ops`, `ws_records`, `chat_named`, and `entry_person`.
+
+fn ows_eq(label : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("ops_ws_named_sql_dedup_test: " + label + " mismatch:\n  got:  " + got + "\n  want: " + want)
+  }
+}
+
+test "ops SQLite JSON fragments and unread/rollback/station-doc SQL stay byte-identical" {
+  let set_unread = "unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END"
+  let legacy_tail = ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END, json = json_remove(json, '$.unread')"
+  let plus_unread = "(+unread != 0 OR (+unread IS NULL AND json_valid(json) AND (json_type(json, '$.unread') IS 'true')))"
+  let active_where = " WHERE station = ?2 AND archived = 0 AND thread = ?3 AND thread IS NOT NULL"
+  let last_seq_covered = "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') <= ?1)"
+  let rb_tone = ", tone = CASE WHEN tone IS NULL THEN ?1 ELSE tone END, json = CASE WHEN "
+  let rb_where = " = 1 THEN json_set(json, '$.unread', json('true')) ELSE json END WHERE station = ?2 AND archived = 0 AND id = ?3 AND thread = ?5 AND unread = 0 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND "
+  ows_eq(
+    "sql_chat_set_unread",
+    sql_chat_set_unread(),
+    "UPDATE chat SET " + set_unread + active_where + " AND +unread != 0 AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND " + last_seq_covered + ") ELSE 0 END",
+  )
+  ows_eq(
+    "sql_chat_set_unread_legacy_json",
+    sql_chat_set_unread_legacy_json(),
+    "UPDATE chat SET " + set_unread + legacy_tail + active_where + " AND " + plus_unread + " AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NOT NULL AND " + last_seq_covered + ") ELSE 0 END",
+  )
+  ows_eq(
+    "sql_chat_materialize_unread_null",
+    sql_chat_materialize_unread_null(),
+    "UPDATE chat SET unread = CASE WHEN json_valid(json) THEN (CASE WHEN CAST(json_extract(json, '$.last.seq') AS INTEGER) > ?1 THEN 1 ELSE 0 END) ELSE unread END" + active_where + " AND unread IS NULL AND CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS NULL AND json_type(json, '$.last.seq') = 'integer' AND typeof(json_extract(json, '$.last.seq')) = 'integer') ELSE 0 END",
+  )
+  ows_eq(
+    "sql_chat_rows_read_asked",
+    sql_chat_rows_read_asked(),
+    "SELECT id, tone, CASE WHEN json_valid(json) AND typeof(json_extract(json, '$.last.seq')) IN ('integer', 'real') AND json_extract(json, '$.last.seq') > 0 THEN json_extract(json, '$.last.seq') ELSE NULL END, CAST(ord AS INTEGER), unread FROM chat" + active_where + " AND " + plus_unread + " AND CASE WHEN json_valid(json) THEN " + last_seq_covered + " ELSE 0 END",
+  )
+  ows_eq(
+    "sql_chat_stale_unread_ids",
+    sql_chat_stale_unread_ids(),
+    "SELECT id FROM chat" + active_where + " AND " + plus_unread + " AND CASE WHEN json_valid(json) THEN " + last_seq_covered + " ELSE 0 END",
+  )
+  ows_eq(
+    "sql_chat_row_unread_again",
+    sql_chat_row_unread_again(),
+    "UPDATE chat SET unread = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?9, 1) END" + rb_tone + "?10" + rb_where + "((?6 IS NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0) AND ?4 <= COALESCE(?8, 0) AND (?7 IS NULL OR CAST(ord AS INTEGER) = ?7)) OR (?6 IS NOT NULL AND json_extract(json, '$.last.seq') = ?6 AND ?6 > ?4))) ELSE 0 END",
+  )
+  ows_eq(
+    "sql_chat_row_unread_again_legacy",
+    sql_chat_row_unread_again_legacy(),
+    "UPDATE chat SET unread = CASE WHEN ?7 = 1 THEN NULL ELSE COALESCE(?6, 1) END" + rb_tone + "?7" + rb_where + "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0 OR json_extract(json, '$.last.seq') > ?4)) ELSE 0 END",
+  )
+  ows_eq(
+    "SQL_STATION_DOCS_FROM",
+    SQL_STATION_DOCS_FROM,
+    " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')",
+  )
+  ows_eq(
+    "SQL_STATION_DOCS_PLAIN",
+    SQL_STATION_DOCS_PLAIN,
+    "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')",
+  )
+}
+
+test "ws_records stamps and visibles SQL stay byte-identical" {
+  ows_eq(
+    "WS_RECORD_STAMPS",
+    WS_RECORD_STAMPS,
+    "SELECT r.kind, r.scope, r.owner, r.id, r.updated_at, r.updated_by FROM json_each(?2) AS k CROSS JOIN ws_record AS r ON r.ws = ?1 AND r.kind = json_extract(k.value, '$[0]') AND r.scope = json_extract(k.value, '$[1]') AND r.owner = json_extract(k.value, '$[2]') AND r.id = json_extract(k.value, '$[3]')",
+  )
+  ows_eq(
+    "WS_RECORD_VISIBLES",
+    WS_RECORD_VISIBLES,
+    "SELECT r.kind, r.scope, r.owner, r.id, r.rank, r.body, r.deleted_at FROM json_each(?2) AS k CROSS JOIN ws_record AS r ON r.ws = ?1 AND r.kind = json_extract(k.value, '$[0]') AND r.scope = json_extract(k.value, '$[1]') AND r.owner = json_extract(k.value, '$[2]') AND r.id = json_extract(k.value, '$[3]')",
+  )
+}
+
+test "chat_named deduplicated SQL statements stay byte-identical" {
+  ows_eq(
+    "sql_chat_job_listed_many",
+    sql_chat_job_listed_many(),
+    "SELECT c.station, c.id, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 0) AND c.id = json_extract(k.value, '$[1]')",
+  )
+  ows_eq(
+    "sql_chat_job_fallback_many",
+    sql_chat_job_fallback_many(),
+    "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (1, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session",
+  )
+  ows_eq(
+    "sql_chat_records_many",
+    sql_chat_records_many(),
+    "SELECT c.station, c.archived, c.id, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = json_extract(k.value, '$[1]') AND c.id = json_extract(k.value, '$[2]')",
+  )
+  ows_eq(
+    "sql_chat_opened_named_put",
+    sql_chat_opened_named_put(),
+    "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), 1, json_extract(j.value,'$[2]'), json_extract(j.value,'$[3]'), json_extract(j.value,'$[4]'), json_extract(j.value,'$[5]'), json_extract(j.value,'$[6]'), json_extract(j.value,'$[7]'), json_extract(j.value,'$[8]') FROM json_each(?1) AS j WHERE EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived = json_extract(j.value,'$[2]') AND id = json_extract(j.value,'$[3]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END WHERE chat_opened_named.found IS NOT 1 OR chat_opened_named.archived IS NOT excluded.archived OR chat_opened_named.id IS NOT excluded.id OR chat_opened_named.title IS NOT excluded.title OR chat_opened_named.thread IS NOT excluded.thread OR chat_opened_named.archived_mark IS NOT excluded.archived_mark OR chat_opened_named.mine IS NOT excluded.mine OR chat_opened_named.json IS NOT (CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END)",
+  )
+  ows_eq(
+    "sql_chat_opened_named_put_none",
+    sql_chat_opened_named_put_none(),
+    "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT json_extract(j.value,'$[0]'), json_extract(j.value,'$[1]'), 0, 0, '', NULL, NULL, 0, 0, NULL FROM json_each(?1) AS j WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND archived IN (0, 1) AND id = json_extract(j.value,'$[1]')) AND NOT EXISTS (SELECT 1 FROM chat WHERE station = json_extract(j.value,'$[0]') AND session = json_extract(j.value,'$[1]')) ON CONFLICT (station, req_id) DO UPDATE SET found = 0, archived = 0, id = '', title = NULL, thread = NULL, archived_mark = 0, mine = 0, json = NULL WHERE chat_opened_named.found IS NOT 0 OR chat_opened_named.archived IS NOT 0 OR chat_opened_named.id IS NOT '' OR chat_opened_named.title IS NOT NULL OR chat_opened_named.thread IS NOT NULL OR chat_opened_named.archived_mark IS NOT 0 OR chat_opened_named.mine IS NOT 0 OR chat_opened_named.json IS NOT NULL",
+  )
+  ows_eq(
+    "sql_chat_running_of",
+    sql_chat_running_of(),
+    "SELECT c.station, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(k.value, '$[1]') AND c.state = 'run'",
+  )
+  ows_eq(
+    "sql_chat_agent_many",
+    sql_chat_agent_many(),
+    "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id",
+  )
+  ows_eq(
+    "SQL_CHAT_LINEAGE_ONE",
+    SQL_CHAT_LINEAGE_ONE,
+    "SELECT id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END FROM chat WHERE station=?1 AND archived IN (0,1) AND id=?2 UNION ALL SELECT id, archived, ord, title, thread, archived_mark, mine, CASE WHEN json_valid(json) THEN json_object('id',json_extract(json,'$.id'),'session',json_extract(json,'$.session'),'opener',json_extract(json,'$.opener')) END FROM chat WHERE station=?1 AND session=?2 AND id<>?2",
+  )
+}
+
+test "entry_person_defs returns fresh arrays backed by hoisted immutable constants" {
+  let a = entry_person_defs()
+  let b = entry_person_defs()
+  if a.length() != 4 || b.length() != 4 {
+    panic("ops_ws_named_sql_dedup_test: entry_person_defs len mismatch")
+  }
+  ows_eq("entry_person_row", a[0].1, "CREATE TABLE IF NOT EXISTS entry_person_row (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at, author, from_bot, PRIMARY KEY (station, thread, n)) WITHOUT ROWID")
+  ows_eq("entry_person_put", a[1].1, "CREATE TRIGGER entry_person_put AFTER INSERT ON entry BEGIN DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_person_row (station, thread, n, at, author, from_bot) SELECT new.station, new.thread, new.n, json_extract(new.json, '$.at'), json_extract(new.json, '$.author'), json_extract(new.json, '$.fromBot') WHERE json_extract(new.json, '$.kind') = 'message' AND json_extract(new.json, '$.authorKind') = 'person'; END")
+  ows_eq("entry_person_set", a[2].1, "CREATE TRIGGER entry_person_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_person_row WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_person_row (station, thread, n, at, author, from_bot) SELECT new.station, new.thread, new.n, json_extract(new.json, '$.at'), json_extract(new.json, '$.author'), json_extract(new.json, '$.fromBot') WHERE json_extract(new.json, '$.kind') = 'message' AND json_extract(new.json, '$.authorKind') = 'person'; END")
+  ows_eq("entry_person_drop", a[3].1, "CREATE TRIGGER entry_person_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_person_row WHERE station = old.station AND thread = old.thread AND n = old.n; END")
+  ows_eq("entry_person_put eq", a[1].1, b[1].1)
+  ows_eq("entry_person_set eq", a[2].1, b[2].1)
+  // Mutating the returned array must not affect subsequent calls.
+  a.push(("extra", ""))
+  if entry_person_defs().length() != 4 {
+    panic("ops_ws_named_sql_dedup_test: entry_person_defs aliased caller array")
+  }
+}
+
+test "ws_record_kinds_row preserves incomplete=true and target_rev=0 for non-standard masks" {
+  let row4 = [base_codec::json_str("k"), base_codec::json_int(7), base_codec::json_int(0), base_codec::json_int(99)]
+  let r9 = ws_record_kinds_row(row4, 9)
+  if r9.0 != "k" || r9.1 != 0L || !r9.2 || r9.3 != 0L {
+    panic("ops_ws_named_sql_dedup_test: mask=9 must return (k, 0, true, 0)")
+  }
+  let r11 = ws_record_kinds_row(row4, 11)
+  if r11.0 != "k" || r11.1 != 7L || !r11.2 || r11.3 != 0L {
+    panic("ops_ws_named_sql_dedup_test: mask=11 must return (k, 7, true, 0)")
+  }
+  let r13 = ws_record_kinds_row(row4, 13)
+  if r13.0 != "k" || r13.1 != 0L || !r13.2 || r13.3 != 0L {
+    panic("ops_ws_named_sql_dedup_test: mask=13 must return (k, 0, true, 0)")
+  }
+  let r15 = ws_record_kinds_row(row4, 15)
+  if r15.0 != "k" || r15.1 != 7L || r15.2 || r15.3 != 99L {
+    panic("ops_ws_named_sql_dedup_test: mask=15 must decode all 4 columns")
+  }
+  // Offset form (as used by `ws_record_kinds_list_ws_with_mask`) with short 2-col row on mask=11 must not read col 2/3.
+  let short_row = [base_codec::json_str("st"), base_codec::json_str("k"), base_codec::json_int(5)]
+  let rs11 = ws_record_kinds_row(short_row, 11, offset=1)
+  if rs11.0 != "k" || rs11.1 != 5L || !rs11.2 || rs11.3 != 0L {
+    panic("ops_ws_named_sql_dedup_test: short row mask=11 offset=1 must return (k, 5, true, 0)")
+  }
+}
