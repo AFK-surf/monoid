@@ -694,3 +694,66 @@ test "zstd_unpack_local_with enforces guards, empty input, whole flag, and alway
   }
   restore()
 }
+
+test "zstd_unpack_local_with prefix mode forwards chunk, checks len>=need_bytes, degrades full-frame, and closes handle" (w : World) {
+  let prev_world = world()
+  let prev_draining = TAKING.with_lock(fn(t : Taking) -> Bool { t.draining })
+  let restore = fn() -> Unit {
+    WORLD.set(prev_world)
+    TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = prev_draining })
+  }
+  let opens = [0]
+  let closes = [0]
+  let last_json = [""]
+  let resp_json = ["{\"whole\":false,\"more\":true}"]
+  let resp_len = [10]
+  let fail_push = [false]
+  let fake_open = fn(_ep : Epoch) -> Result[Int64, String] {
+    opens[0] = opens[0] + 1
+    Ok(91L)
+  }
+  let fake_push = fn(_ep : Epoch, json : String, _raw : Bytes) -> Result[(String, Bytes), String] {
+    last_json[0] = json
+    if fail_push[0] { return Err("prefix push err") }
+    Ok((resp_json[0], Bytes::new(resp_len[0])))
+  }
+  let fake_close = fn(_ep : Epoch, id : Int64) -> Unit {
+    if id != 91L { restore(); panic("unexpected handle id on prefix close") }
+    closes[0] = closes[0] + 1
+  }
+  set_world(w)
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = false })
+  let sample = Bytes::new(4)
+  // Prefix mode: whole==false && len >= need_bytes succeeds and forwards chunk.
+  match zstd_unpack_local_with(sample, 100L, fake_open, fake_push, fake_close, need_bytes=10L) {
+    Some(Ok(out)) if out.length() == 10 && last_json[0] == "{\"id\":91,\"most\":100,\"chunk\":10}" && opens[0] == 1 && closes[0] == 1 => ()
+    _ => { restore(); panic("prefix mode must forward chunk and accept whole==false when len>=need_bytes") }
+  }
+  // Prefix mode: len < need_bytes fails even if whole==true.
+  resp_json[0] = "{\"whole\":true}"
+  resp_len[0] = 9
+  match zstd_unpack_local_with(sample, 100L, fake_open, fake_push, fake_close, need_bytes=10L) {
+    Some(Err(e)) if e == "truncated zstd frame" && opens[0] == 2 && closes[0] == 2 => ()
+    _ => { restore(); panic("prefix mode must reject len<need_bytes even when whole==true") }
+  }
+  // need_bytes <= 0 degrades to full frame (no chunk, whole checked).
+  resp_json[0] = "{\"whole\":true}"
+  resp_len[0] = 4
+  match zstd_unpack_local_with(sample, 100L, fake_open, fake_push, fake_close, need_bytes=0L) {
+    Some(Ok(_)) if last_json[0] == "{\"id\":91,\"most\":100}" && opens[0] == 3 && closes[0] == 3 => ()
+    _ => { restore(); panic("need_bytes<=0 must omit chunk and use full-frame mode") }
+  }
+  // need_bytes >= max_bytes degrades to full frame (no chunk, whole checked).
+  resp_json[0] = "{\"whole\":false}"
+  match zstd_unpack_local_with(sample, 100L, fake_open, fake_push, fake_close, need_bytes=100L) {
+    Some(Err(e)) if e == "truncated zstd frame" && last_json[0] == "{\"id\":91,\"most\":100}" && opens[0] == 4 && closes[0] == 4 => ()
+    _ => { restore(); panic("need_bytes>=max_bytes must omit chunk and enforce whole==true") }
+  }
+  // Error still closes handle.
+  fail_push[0] = true
+  match zstd_unpack_local_with(sample, 100L, fake_open, fake_push, fake_close, need_bytes=10L) {
+    Some(Err(e)) if e == "prefix push err" && opens[0] == 5 && closes[0] == 5 => ()
+    _ => { restore(); panic("prefix mode must close handle on push error") }
+  }
+  restore()
+}

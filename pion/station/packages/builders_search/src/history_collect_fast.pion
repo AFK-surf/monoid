@@ -1396,7 +1396,7 @@ fn try_count_line_entries_fast_with(
     fast_count_claude(fj, stack)
   } else if runtime == "mar" {
     fast_count_mar(fj, stack)
-  } else if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" || runtime == "acp" {
+  } else if is_cursor_like_runtime(runtime) {
     fast_count_cursor(fj, stack, check_edge_us)
   } else if runtime == "pi" {
     fast_count_pi(fj, stack)
@@ -1418,4 +1418,247 @@ pub fn try_count_line_entries_fast(
 ) -> Option[Int] {
   let stack : Array[Int] = []
   try_count_line_entries_fast_with(runtime, text, start, end, state, stack, true, true, true, true, true)
+}
+
+/// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test over `hay[start..end)`.
+fn bytes_contains_ascii_ci_bmh(hay : Bytes, start : Int, end : Int, pat : AsciiCiPattern) -> Bool {
+  let m = pat.len
+  if m == 0 {
+    return true
+  }
+  let s = if start < 0 { 0 } else { start }
+  let e = if end > hay.length() { hay.length() } else { end }
+  if m > e - s {
+    return false
+  }
+  let last_byte = pat.last_byte
+  if m == 1 {
+    for i in s..<e {
+      let c = hay[i].to_int() & 0xFF
+      if (if c >= 0x41 && c <= 0x5A { c + 32 } else { c }) == last_byte {
+        return true
+      }
+    }
+    return false
+  }
+  let last_idx = pat.last_idx
+  let first_byte = pat.first_byte
+  let needle = pat.needle
+  let shift = pat.shift
+  let limit = e - m
+  let mut pos = s
+  while pos <= limit {
+    let c = hay[pos + last_idx].to_int() & 0xFF
+    let lc = if c >= 0x41 && c <= 0x5A { c + 32 } else { c }
+    if lc == last_byte {
+      let fc = hay[pos].to_int() & 0xFF
+      let lfc = if fc >= 0x41 && fc <= 0x5A { fc + 32 } else { fc }
+      if lfc == first_byte {
+        let mut j = last_idx - 1
+        let mut matched = true
+        while j >= 1 {
+          let hc = hay[pos + j].to_int() & 0xFF
+          let lhc = if hc >= 0x41 && hc <= 0x5A { hc + 32 } else { hc }
+          if lhc != (needle[j].to_int() & 0xFF) {
+            matched = false
+            break
+          }
+          j = j - 1
+        }
+        if matched {
+          return true
+        }
+      }
+    }
+    pos = pos + shift[c]
+  }
+  false
+}
+
+/// 128-bit lowercase ASCII character-presence mask `(lo, hi)` for `pat.needle`.
+fn pat_ascii_masks(pat : AsciiCiPattern) -> (Int64, Int64) {
+  let mut lo = 0L
+  let mut hi = 0L
+  let nb = pat.needle
+  for i in 0..<pat.len {
+    let c = nb[i].to_int() & 0xFF
+    if c < 64 {
+      lo = lo | (1L << c)
+    } else if c < 128 {
+      hi = hi | (1L << (c - 64))
+    }
+  }
+  (lo, hi)
+}
+
+fn hex4_val_bytes(buf : Bytes, pos : Int, end : Int) -> Int {
+  if pos + 4 > end {
+    return -1
+  }
+  let h0 = hex_digit_val(buf[pos].to_int() & 0xFF)
+  let h1 = hex_digit_val(buf[pos + 1].to_int() & 0xFF)
+  let h2 = hex_digit_val(buf[pos + 2].to_int() & 0xFF)
+  let h3 = hex_digit_val(buf[pos + 3].to_int() & 0xFF)
+  if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+    return -1
+  }
+  (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+}
+
+fn mask_has(lo_mask : Int64, hi_mask : Int64, c : Int) -> Bool {
+  if c < 64 { (lo_mask & (1L << c)) != 0L } else { (hi_mask & (1L << (c - 64))) != 0L }
+}
+
+/// Like `is_safe_u_cp`, also allowing single-layer `\u00XX` when the decoded ASCII char
+/// (folded to lowercase) is absent from the query word's 128-bit mask `(lo_mask, hi_mask)`.
+fn is_safe_u_cp_masked(
+  cp : Int,
+  check_kelvin : Bool,
+  check_dotted_i : Bool,
+  has_non_ascii : Bool,
+  lo_mask : Int64,
+  hi_mask : Int64,
+) -> Bool {
+  if cp == 0x5C {
+    return false
+  }
+  if cp <= 0x20 || cp == 0x7F {
+    return cp != 0x08 && cp != 0x09 && cp != 0x0A && cp != 0x0C && cp != 0x0D
+  }
+  if cp < 0x80 {
+    return !mask_has(lo_mask, hi_mask, ascii_lower_byte(cp))
+  }
+  if has_non_ascii {
+    return false
+  }
+  !(check_kelvin && cp == 0x212A) && !(check_dotted_i && cp == 0x0130)
+}
+
+/// True when raw JSON bytes `buf[start..end)` cannot decode to a match for `pat` on runtime `rt`.
+fn bytes_range_safe_without_word(
+  buf : Bytes,
+  start : Int,
+  end : Int,
+  rt : String,
+  pat : AsciiCiPattern,
+  flags : Int,
+  lo_mask : Int64,
+  hi_mask : Int64,
+) -> Bool {
+  if (flags & 4) != 0 && (is_cursor_like_runtime(rt) || rt == "grok") {
+    return false
+  }
+  if bytes_contains_ascii_ci_bmh(buf, start, end, pat) {
+    return false
+  }
+  let use_read_state = runtime_uses_read_state(rt)
+  let check_kelvin = (flags & 1) != 0
+  let check_dotted_i = (flags & 2) != 0
+  let has_non_ascii = (flags & 8) != 0
+  let check_slash = (flags & 16) != 0
+  let mut i = start
+  while i < end {
+    let b = buf[i].to_int() & 0xFF
+    if b == 0x5C {
+      let mut bs_end = i
+      while bs_end < end && (buf[bs_end].to_int() & 0xFF) == 0x5C {
+        bs_end = bs_end + 1
+      }
+      if bs_end >= end {
+        return false
+      }
+      let bs_count = bs_end - i
+      let e = buf[bs_end].to_int() & 0xFF
+      if check_slash && e == 0x2F {
+        return false
+      }
+      if (bs_count & 1) == 0 {
+        if e == 0x75 {
+          return false
+        }
+        // Guard Codex `exec` second-layer JS string unescape (`\\x` drops `\` except `n t r b f`; `v`/`0` become control bytes).
+        if (bs_count & 3) == 2 && use_read_state {
+          if e == 0x76 || e == 0x30 {
+            return false
+          }
+          if e >= 0x80 {
+            if has_non_ascii {
+              return false
+            }
+          } else if !(e == 0x6E || e == 0x74 || e == 0x72 || e == 0x62 || e == 0x66) && mask_has(lo_mask, hi_mask, ascii_lower_byte(e)) {
+            return false
+          }
+        }
+        i = bs_end
+      } else if e == 0x75 {
+        if bs_count > 1 {
+          return false
+        }
+        let cp = hex4_val_bytes(buf, bs_end + 1, end)
+        if cp < 0 || !is_safe_u_cp_masked(cp, check_kelvin, check_dotted_i, has_non_ascii, lo_mask, hi_mask) {
+          return false
+        }
+        i = bs_end + 5
+      } else if e == 0x22 || e == 0x2F || e == 0x62 || e == 0x66 || e == 0x6E || e == 0x72 || e == 0x74 {
+        i = bs_end + 1
+      } else {
+        return false
+      }
+    } else if check_kelvin && b == 0xE2 && i + 2 < end && (buf[i + 1].to_int() & 0xFF) == 0x84 && (buf[i + 2].to_int() & 0xFF) == 0xAA {
+      return false
+    } else if check_dotted_i && b == 0xC4 && i + 1 < end && (buf[i + 1].to_int() & 0xFF) == 0xB0 {
+      return false
+    } else {
+      i = i + 1
+    }
+  }
+  true
+}
+
+/// Lossless block/line-level raw-byte prefilter: returns `true` only when every non-empty line
+/// in `buf[start..end)` is provably missing at least one eligible query word after decoding.
+fn can_skip_block_raw_bytes(
+  buf : Bytes,
+  start : Int,
+  end : Int,
+  rt : String,
+  pats : Array[AsciiCiPattern],
+  flags : Array[Int],
+  lo_masks : Array[Int64],
+  hi_masks : Array[Int64],
+) -> Bool {
+  let n_pats = pats.length()
+  if n_pats == 0 {
+    return false
+  }
+  for wi in 0..<n_pats {
+    if bytes_range_safe_without_word(buf, start, end, rt, pats[wi], flags[wi], lo_masks[wi], hi_masks[wi]) {
+      return true
+    }
+  }
+  if n_pats == 1 {
+    return false
+  }
+  let mut ls = start
+  while ls < end {
+    let mut lf = ls
+    while lf < end && (buf[lf].to_int() & 0xFF) != 0x0A {
+      lf = lf + 1
+    }
+    let le = if lf > ls && (buf[lf - 1].to_int() & 0xFF) == 0x0D { lf - 1 } else { lf }
+    if le > ls {
+      let mut line_safe = false
+      for wi in 0..<n_pats {
+        if bytes_range_safe_without_word(buf, ls, le, rt, pats[wi], flags[wi], lo_masks[wi], hi_masks[wi]) {
+          line_safe = true
+          break
+        }
+      }
+      if !line_safe {
+        return false
+      }
+    }
+    ls = lf + 1
+  }
+  true
 }

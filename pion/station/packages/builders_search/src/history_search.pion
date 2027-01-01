@@ -1792,6 +1792,16 @@ pub fn hist_step_prod(
           deadline_ms : Int64,
           _cancelled : Bool,
         ) -> HistorySidecarCollectResult {
+          let unpack_prefix = if zstd_unpack.is_some() {
+            Some(fn(raw : Bytes, max_bytes : Int64, need_bytes : Int64) -> Result[Bytes, String] {
+              match host_shim::zstd_unpack_prefix_local(raw, max_bytes, need_bytes) {
+                Some(res) => res
+                None => Err("zstd_unpack_unavailable")
+              }
+            })
+          } else {
+            None
+          }
           reader.collect_session_with_fallback(
             w,
             paths,
@@ -1799,6 +1809,7 @@ pub fn hist_step_prod(
             room,
             fb_file,
             zstd_unpack=zstd_unpack,
+            zstd_unpack_prefix=unpack_prefix,
             precomputed_lookup=Some(hits),
             trust_append_only=true,
             wall_ms=wall_val,

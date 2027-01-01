@@ -236,6 +236,7 @@ fn zstd_unpack_local_with(
   open : (Epoch) -> Result[Int64, String],
   push : (Epoch, String, Bytes) -> Result[(String, Bytes), String],
   close : (Epoch, Int64) -> Unit,
+  need_bytes~ : Int64 = 0L,
 ) -> Option[Result[Bytes, String]] {
   if world().is_none() || max_bytes <= 0L {
     return None
@@ -248,21 +249,31 @@ fn zstd_unpack_local_with(
     settle_local(epoch)
     return Some(Err("empty zstd input"))
   }
+  let prefix_mode = need_bytes > 0L && need_bytes < max_bytes
   let res = match open(epoch) {
     Err(e) => Err(e)
     Ok(id) => {
-      let out = match push(epoch, "{\"id\":" + id.to_string() + ",\"most\":" + max_bytes.to_string() + "}", input) {
+      let json = if prefix_mode {
+        "{\"id\":" + id.to_string() + ",\"most\":" + max_bytes.to_string() + ",\"chunk\":" + need_bytes.to_string() + "}"
+      } else {
+        "{\"id\":" + id.to_string() + ",\"most\":" + max_bytes.to_string() + "}"
+      }
+      let out = match push(epoch, json, input) {
         Err(e) => Err(e)
-        Ok((json, bytes)) => {
-          let whole = match base_codec::json_parse(json) {
-            base_codec::JsonParseResult::Ok(j) =>
-            match base_codec::json_get(j, "whole") {
-              Some(base_codec::Json::Bool(b)) => b
-              _ => false
+        Ok((resp_json, bytes)) => {
+          if prefix_mode {
+            if bytes.length().to_int64() >= need_bytes { Ok(bytes) } else { Err("truncated zstd frame") }
+          } else {
+            let whole = match base_codec::json_parse(resp_json) {
+              base_codec::JsonParseResult::Ok(j) =>
+              match base_codec::json_get(j, "whole") {
+                Some(base_codec::Json::Bool(b)) => b
+                _ => false
+              }
+              base_codec::JsonParseResult::Err(_) => false
             }
-            base_codec::JsonParseResult::Err(_) => false
+            if whole { Ok(bytes) } else { Err("truncated zstd frame") }
           }
-          if whole { Ok(bytes) } else { Err("truncated zstd frame") }
         }
       }
       close(epoch, id)
@@ -273,9 +284,7 @@ fn zstd_unpack_local_with(
   Some(res)
 }
 
-/// Unpack zstd bytes in-process via a pooled streaming decoder under the current epoch gate, capped at `max_bytes`.
-/// Returns `None` when `world()` is unset, `max_bytes <= 0`, or the shell epoch is draining.
-pub fn zstd_unpack_local(input : Bytes, max_bytes : Int64) -> Option[Result[Bytes, String]] {
+fn zstd_unpack_local_call(input : Bytes, max_bytes : Int64, need_bytes : Int64) -> Option[Result[Bytes, String]] {
   zstd_unpack_local_with(
     input,
     max_bytes,
@@ -287,7 +296,21 @@ pub fn zstd_unpack_local(input : Bytes, max_bytes : Int64) -> Option[Result[Byte
     fn(epoch : Epoch, id : Int64) -> Unit {
       let _ = zstd_call(epoch, "zstd.close", "{\"id\":" + id.to_string() + "}", None)
     },
+    need_bytes=need_bytes,
   )
+}
+
+/// Unpack zstd bytes in-process via a pooled streaming decoder under the current epoch gate, capped at `max_bytes`.
+/// Returns `None` when `world()` is unset, `max_bytes <= 0`, or the shell epoch is draining.
+pub fn zstd_unpack_local(input : Bytes, max_bytes : Int64) -> Option[Result[Bytes, String]] {
+  zstd_unpack_local_call(input, max_bytes, 0L)
+}
+
+/// Unpack at least `need_bytes` of a zstd frame in-process (stopping early when `0 < need_bytes < max_bytes`).
+/// Delegates to full-frame unpacking when `need_bytes <= 0` or `need_bytes >= max_bytes`.
+pub fn zstd_unpack_prefix_local(input : Bytes, max_bytes : Int64, need_bytes : Int64) -> Option[Result[Bytes, String]] {
+  let eff_need = if need_bytes > 0L && need_bytes < max_bytes { need_bytes } else { 0L }
+  zstd_unpack_local_call(input, max_bytes, eff_need)
 }
 
 fn id_in(json : String) -> Result[Int64, String] {
