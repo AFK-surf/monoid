@@ -244,8 +244,7 @@ fn ClientCore::drop_search_held(self : ClientCore, key : String) -> Unit {
   match self.station_searches.held.get(key) {
     Some(h) => {
       let ser = h.trace_serial
-      let had_flight = h.flight.is_some()
-      let traced = h.trace_allowed && had_flight
+      let traced = h.trace_allowed
       h.trace_metas.clear()
       h.trace_serial = 0L
       h.trace_allowed = false
@@ -573,6 +572,7 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
 
 /// Drop dependency results once the last parent view is gone.
 fn ClientCore::search_prune(self : ClientCore) -> Unit {
+  self.search_trace_prune()
   for key in self.station_searches.local.keys() {
     if !self.topic_held_now(key) {
       self.station_searches.local.remove(key)
@@ -583,7 +583,6 @@ fn ClientCore::search_prune(self : ClientCore) -> Unit {
       self.drop_search_held(key)
     }
   }
-  self.search_trace_prune()
 }
 
 fn ClientCore::search_matches_station(self : ClientCore, t : protocol::Topic, station : String) -> Bool {

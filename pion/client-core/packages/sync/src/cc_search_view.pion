@@ -422,7 +422,7 @@ fn ClientCore::merge_search(
   let query_key = if tracing { protocol::topic_key(topic) } else { "" }
   let search_ws = if tracing { self.search_scope(topic) } else { "" }
   let station_sel = if tracing { topic_text(topic, "station") } else { "" }
-  let query_len = if tracing { present::js_trim(topic_text(topic, "query")).length() } else { 0 }
+  let query_len = if tracing { views::utf16_len(present::js_trim(topic_text(topic, "query"))) } else { 0 }
   let word_count = if tracing { words.length() } else { 0 }
   let split_lanes = kind.is_none() && page.offset == 0
   let mut online = false
@@ -495,7 +495,7 @@ fn ClientCore::merge_search(
               if h.flight.is_none() {
                 search_trace_meta_push(h.trace_metas, meta)
               } else {
-                self.search_trace_attach_inflight(meta, key, h.asking, brief.address, source_kind)
+                self.search_trace_attach_inflight(meta, key, h.asking)
               }
               None => ()
             }
