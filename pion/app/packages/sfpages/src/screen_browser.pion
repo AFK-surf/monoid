@@ -84,10 +84,14 @@ enum TabAct {
 ///|
 /// Tab action `act` done (in a press's handler): `close` closes the viewer where its last tab closes.
 fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Unit {
+  let keep_until_gone = match u.at {
+    Some(at) => at.until_gone
+    Option::None => false
+  }
   match act {
     // (at once, whether its station answered in this run or this is what it said last: the core asks it before it
     // shows any of the tab)
-    .Show(id, title) => if id != s.screen { switch_screen_to(s, u, id, title, false) }
+    .Show(id, title) => if id != s.screen { switch_screen_to(s, u, id, title, keep_until_gone) }
     .Close(id) => close_tab(s, u, id, browser_tabs_of(s).1, close)
     .Add => new_tab_from(s, u)
   }
@@ -108,21 +112,9 @@ fn unlisted_tab_closable(s : ScreenSess, sc : Option[codec::Json], id : String) 
 }
 
 ///|
-/// Whether `id` on `s.station` is an active sign-in flow tab tracked by the client (`signin_screen_protect`):
-/// closing the viewer must only end watching it and never destroy the underlying station Chrome tab via `screen.close`
-/// (even across tab switches `A -> B -> A` or against older stations that still advertise `closable`), without affecting
-/// ordinary `until_gone` child popups.
-fn signin_viewer_keeps_tab(s : ScreenSess, id : String) -> Bool {
-  signin_screen_protected(s.station, id)
-}
-
-///|
 /// Whether tab `id` is closed by its ×, by the station's `screens` value `sc` and its browser tabs `listed`: the one rule
 /// view_tabs draws the × by and close_tab closes by, so a × shown always closes.
 fn tab_closable(s : ScreenSess, sc : Option[codec::Json], listed : Array[codec::Json], id : String) -> Bool {
-  if signin_viewer_keeps_tab(s, id) {
-    return false
-  }
   match collections::arr_iter(listed).find_first(fn(t) { settings::text(Some(t), "id") == id }) {
     Some(item) => listed_tab_closable(item)
     None => unlisted_tab_closable(s, sc, id)
@@ -157,12 +149,12 @@ fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
         note: settings::text(Some(item), "site"),
         current: current,
         press: .Show(id, title),
-        close: if said && !signin_viewer_keeps_tab(s, id) && listed_tab_closable(item) { Some(.Close(id)) } else { Option::None },
+        close: if said && listed_tab_closable(item) { Some(.Close(id)) } else { Option::None },
       }
     })
     if !collections::arr_iter(tabs).any(fn(t) { t.current }) {
       let title = settings::opt_text(s.state, "title").unwrap_or("")
-      let closable = said && !signin_viewer_keeps_tab(s, s.screen) && unlisted_tab_closable(s, sc, s.screen)
+      let closable = said && unlisted_tab_closable(s, sc, s.screen)
       tabs.push(ViewTab::{
         key: s.screen,
         words: tab_words(title),
@@ -800,7 +792,11 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json
     close()
   } else {
     let next = rest[if at >= 0 && at < rest.length() { at } else { rest.length() - 1 }]
-    switch_screen_to(s, u, settings::text(Some(next), "id"), settings::text(Some(next), "title"), false)
+    let keep_until_gone = match u.at {
+      Some(at) => at.until_gone
+      Option::None => false
+    }
+    switch_screen_to(s, u, settings::text(Some(next), "id"), settings::text(Some(next), "title"), keep_until_gone)
   }
   (s.src.call)("screen.close", codec::Json::Object(p), fn(res) {
     match res {
@@ -825,23 +821,16 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
 /// tab of the station's browser: what they do here, at their key-down; true where `code` is one of them (its keys not sent to the page).
 fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : Bool) -> Bool {
   let is_browser_tab = s.open_now() && (s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser")
-  // Intercept ⌘W / Ctrl+W on live browser tabs before `browser_shown(s)` so long OAuth/SAML URLs (>2048 UTF-16 units,
-  // where the station omits `address`) never fall through into `screen_keys_in` and forward KeyW into remote Chrome.
+  // Intercept ⌘W / Ctrl+W on live browser tabs before `browser_shown(s)` so non-closable tabs (including active sign-in
+  // tabs with >2048-char OAuth/SAML URLs where the station omits `address`) never fall through into `screen_keys_in` and
+  // forward KeyW into remote Chrome.
   if is_browser_tab && code == "KeyW" && (mods & (mod_meta | mod_ctrl)) != 0 && (mods & mod_alt) == 0 {
-    if signin_viewer_keeps_tab(s, s.screen) {
+    let (sc, listed) = browser_tabs_of(s)
+    if !tab_closable(s, sc, listed, s.screen) {
       if down {
-        browser_key_do(s, u, "CloseView")
+        browser_key_do(s, u, if u.at is Some(at) && at.until_gone { "CloseView" } else { "Ignore" })
       }
       return true
-    }
-    if !browser_shown(s) {
-      let (sc, listed) = browser_tabs_of(s)
-      if !tab_closable(s, sc, listed, s.screen) {
-        if down {
-          browser_key_do(s, u, if u.at is Some(at) && at.until_gone { "CloseView" } else { "Ignore" })
-        }
-        return true
-      }
     }
   }
   guard browser_shown(s) else { return false }

@@ -98,77 +98,6 @@ struct SignInRun {
 /// Each card's code field.
 // moved to 00_init_order.pion: signin_code
 
-// monoid-process-global: active sign-in `(station, screen)` keys shared between chat sign-in cards and screen viewer windows, cleared by signin_reset
-let signin_protected_screens : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-// monoid-process-global: maps active sign-in ask id to its `screen_key(station, screen)` so ending one card never unprotects another card's tab, cleared by signin_reset
-let signin_active_screens_by_ask : collections::OrderedMap[String, String] = collections::ordered_map_new()
-
-fn signin_tab_done(ask : core_bus::TypedSignInAsk) -> Bool {
-  match ask.status.unwrap_or("") {
-    "done" | "denied" | "withdrawn" | "expired" | "ended" | "cancelled" => true
-    _ => false
-  }
-}
-
-fn signin_screen_still_active(key : String) -> Bool {
-  collections::ordered_map_values_iter(signin_active_screens_by_ask).any(fn(k) { k == key })
-}
-
-///|
-/// Marks `(station, screen)` as an active sign-in tab so screen viewers never expose tab close (`×` / `screen.close`)
-/// or forward `Cmd+W` / `Ctrl+W` into remote Chrome for it, even across tab switches (`A -> B -> A`) or long OAuth URLs.
-fn signin_screen_protect(station : String, screen : String, ask_id? : String) -> Unit {
-  if station == "" || screen == "" {
-    return
-  }
-  let key = screen_key(station, screen)
-  let id = ask_id.unwrap_or("")
-  if id != "" {
-    match collections::ordered_map_get_mapkey(signin_active_screens_by_ask, id) {
-      Some(prev) if prev != key => {
-        signin_active_screens_by_ask.set(id, key)
-        if !signin_screen_still_active(prev) {
-          signin_protected_screens.remove(prev, loc="src/sfpages/signin_card.pion@stillfail")
-        }
-      }
-      _ => signin_active_screens_by_ask.set(id, key)
-    }
-  }
-  signin_protected_screens.put(key, true)
-}
-
-///|
-/// Releases sign-in tab protection for `ask_id` and/or `(station, screen)` once no other active sign-in card holds it.
-fn signin_screen_unprotect(station : String, screen : String, ask_id? : String) -> Unit {
-  let id = ask_id.unwrap_or("")
-  let mut key = if station != "" && screen != "" { screen_key(station, screen) } else { "" }
-  if id != "" {
-    match collections::ordered_map_get_mapkey(signin_active_screens_by_ask, id) {
-      Some(prev) => {
-        signin_active_screens_by_ask.remove(id)
-        if key == "" {
-          key = prev
-        } else if prev != key && !signin_screen_still_active(prev) {
-          signin_protected_screens.remove(prev, loc="src/sfpages/signin_card.pion@stillfail")
-        }
-      }
-      Option::None => ()
-    }
-  }
-  if key != "" && !signin_screen_still_active(key) {
-    signin_protected_screens.remove(key, loc="src/sfpages/signin_card.pion@stillfail")
-  }
-}
-
-///|
-/// Whether `(station, screen)` is currently tracked as an active sign-in tab.
-fn signin_screen_protected(station : String, screen : String) -> Bool {
-  if station == "" || screen == "" {
-    return false
-  }
-  signin_protected_screens.get(screen_key(station, screen)) == Some(true)
-}
-
 ///|
 fn signin_reset() -> Unit {
   for r in signals::untracked(fn() { signin_runs.values().collect() }) {
@@ -192,8 +121,6 @@ fn signin_reset() -> Unit {
   signin_menu.v = ""
   signin_saving.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_code.clear()
-  signin_active_screens_by_ask.clear()
-  signin_protected_screens.clear(loc="src/sfpages/signin_card.pion@stillfail")
   hostapi::op_list_cache_reset()
 }
 
@@ -1190,13 +1117,12 @@ fn signin_send(core : settings::Core, station : String, ask : core_bus::TypedSig
 /// The person signs in on the tab's screen themselves (`done` false: the screen opened), or says they did.
 fn signin_self(core : settings::Core, station : String, ask : core_bus::TypedSignInAsk, done : Bool) -> Unit {
   if !done {
-    signin_screen_protect(station, ask.screen, ask_id=ask.id)
     (core.open_screen)(station, ask.screen)
   }
   (core.call)("signin.self", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(ask.id)), ("done", (if done { codec::Json::True } else { codec::Json::False }))])), fn(r) {
     match r {
       Err(e) => (core.say)(sf::t("android-misc.signin.failed", args=[("why", settings::error_text(e))]))
-      Ok(_) => if done { signin_screen_unprotect(station, ask.screen, ask_id=ask.id) }
+      Ok(_) => ()
     }
   })
 }
@@ -1213,7 +1139,7 @@ fn signin_deny(core : settings::Core, station : String, ask : core_bus::TypedSig
   signin_steps.put(ask.id, "denying")
   (core.call)("signin.deny", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(ask.id))])), fn(r) {
     match r {
-      Ok(_) => signin_screen_unprotect(station, ask.screen, ask_id=ask.id)
+      Ok(_) => ()
       Err(e) => {
         signin_steps.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
         (core.say)(

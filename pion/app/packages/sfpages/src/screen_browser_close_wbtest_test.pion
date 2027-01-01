@@ -137,8 +137,38 @@ test "a listed tab's × follows the station's closable and opening" {
 
 ///|
 test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A tab switches, and leaves normal until_gone popups closable" {
-  // 1. Long OAuth/SAML URL (>2048 UTF-16 units) where the station omits `address` (`browser_shown == false`):
-  //    both ⌘W (Apple) and Ctrl+W (non-Apple) with keydown+keyup close only the viewer with 0 screen.close and 0 KeyW.
+  // Station-side single source of truth: active sign-in tab `browser:tab-1` has `closable: false`,
+  // while sibling user tabs (`u_mail`, `u_gh`) remain `closable: true`.
+  let signin_screens = codec::Json::Object(collections::ordered_map_from_array([
+    ("browser", codec::Json::True),
+    ("control", codec::Json::True),
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::True),
+    ("outdated", codec::Json::False),
+    ("screens", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("browser:tab-1")),
+        ("kind", codec::Json::String("browser")),
+        ("openedBy", codec::Json::String("chat:s1")),
+        ("closable", codec::Json::False),
+        ("title", codec::Json::String("Sign in · Example")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("browser:u_mail")),
+        ("kind", codec::Json::String("browser")),
+        ("userTab", codec::Json::True),
+        ("closable", codec::Json::True),
+        ("title", codec::Json::String("收件箱 - Proton Mail")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("browser:u_gh")),
+        ("kind", codec::Json::String("browser")),
+        ("userTab", codec::Json::True),
+        ("closable", codec::Json::True),
+        ("title", codec::Json::String("GitHub")),
+      ])),
+    ])),
+  ]))
   let long_oauth_state = fn() {
     collections::ordered_map_from_array([
       ("kind", codec::Json::String("browser")),
@@ -147,15 +177,17 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
       ("title", codec::Json::String("OAuth Sign in")),
     ])
   }
+
+  // 1. Long OAuth/SAML URL (>2048 UTF-16 units) where the station omits `address` (`browser_shown == false`):
+  //    both ⌘W (Apple) and Ctrl+W (non-Apple) with keydown+keyup close only the viewer with 0 screen.close and 0 KeyW.
   for pair in [(0, mod_meta), (1, mod_ctrl)] {
     let (platform, mods) = pair
-    let r = screen_rig(w=1280.0, h=800.0, platform=platform, until_gone=true, screen="browser:tab-1", screens=browser_screens())
-    signin_screen_protect("ws-1/st-1", "browser:tab-1", ask_id="ask-oauth")
+    let r = screen_rig(w=1280.0, h=800.0, platform=platform, until_gone=true, screen="browser:tab-1", screens=signin_screens)
     r.state("live", more=long_oauth_state())
     r.config()
     r.frame(1000.0)
     if browser_shown(r.sess()) { panic("expected browser_shown=false when address is omitted for long OAuth URL") }
-    // Verify keydown + keyup through the live key pipeline when viewer teardown is deferred (e.g. async close):
+    // Verify keydown + keyup through the live key pipeline when viewer teardown is deferred:
     // leave_page fires once on keydown, keyup is also consumed, 0 screen.close, 0 KeyW forwarded.
     let u = r.ui()
     let real_leave = u.leave_page
@@ -182,11 +214,10 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
     screen_done(r.t)
   }
 
-  // 2. Sign-in tab A -> sibling tab B -> back to A (with old station advertising closable: true on all tabs):
-  //    A never shows × and refuses close_tab while on A, while viewing B, and after switching back B -> A (where
-  //    switch_screen_to drops until_gone to false); ⌘W back on A still closes only the viewer without forwarding KeyW.
-  let r_sw = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
-  signin_screen_protect("ws-1/st-1", "browser:tab-1", ask_id="ask-switch")
+  // 2. Sign-in tab A -> sibling tab B -> back to A:
+  //    A never shows × and refuses close_tab while on A, while viewing B, and after switching back B -> A;
+  //    `tab_do` preserves `until_gone` so ⌘W back on A still closes only the viewer without forwarding KeyW.
+  let r_sw = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=signin_screens)
   r_sw.state("live", more=unlisted_state(false, false, "Sign in · Example"))
   r_sw.config()
   r_sw.frame(1000.0)
@@ -217,7 +248,7 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
   tab_do(sess_b, screen_ui(screen_key("ws-1/st-1", "browser:u_mail")), .Close("browser:tab-1"), fn() { panic("must not close A from B") })
   if !r_sw.told("screen.close").is_empty() { panic("closing sign-in tab A from tab B must be refused") }
 
-  // Switch B -> A (`switch_screen_to` constructs ScreenAt with `until_gone: false`)
+  // Switch B -> A (preserves viewer `until_gone: true`)
   tab_do(sess_b, screen_ui(screen_key("ws-1/st-1", "browser:u_mail")), .Show("browser:tab-1", "Sign in · Example"), fn() { })
   r_sw.t.run_for(ui::move_most_ms)
   let sess_a2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
@@ -227,7 +258,7 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
   sess_a2.said.set(sess_a2.said.untracked() + 1)
   r_sw.t.run_for(ui::move_most_ms)
   match collections::arr_iter(view_tabs(sess_a2).0).find_first(fn(t) { t.key == "browser:tab-1" }) {
-    Some(tab_a2) => if !(tab_a2.close is Option::None) { panic("sign-in tab A must stay protected after switching B -> A") }
+    Some(tab_a2) => if !(tab_a2.close is Option::None) { panic("sign-in tab A must stay non-closable after switching B -> A") }
     None => panic("expected tab A after B -> A")
   }
   let before_sw = r_sw.inputs().length()
@@ -243,8 +274,8 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
   }
   screen_done(r_sw.t)
 
-  // 3. Ordinary non-sign-in child popup opened with `until_gone: true` (not registered as a sign-in tab):
-  //    keeps its × button and closes normally when station marks it closable: true.
+  // 3. Ordinary non-sign-in child popup opened with `until_gone: true` where station marks it closable: true:
+  //    keeps its × button and closes normally.
   let r_pop = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
   r_pop.state("live", more=unlisted_state(false, false, "Child Popup"))
   r_pop.config()
@@ -256,41 +287,7 @@ test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A t
   if close_btns_pop.length() != 3 { panic("ordinary until_gone popup must draw its own × button: found \{close_btns_pop.length()}") }
   screen_done(r_pop.t)
 
-  // 4. Station marks active sign-in tab closable: false (even without client-side sign-in card mounted):
-  //    Ctrl+W on until_gone closes only the viewer; ⌘W on non-until_gone ignores KeyW without forwarding.
-  let signin_screens = codec::Json::Object(collections::ordered_map_from_array([
-    ("browser", codec::Json::True),
-    ("control", codec::Json::True),
-    ("known", codec::Json::True),
-    ("confirmed", codec::Json::True),
-    ("outdated", codec::Json::False),
-    ("screens", codec::Json::Array([
-      codec::Json::Object(collections::ordered_map_from_array([
-        ("id", codec::Json::String("browser:tab-1")),
-        ("kind", codec::Json::String("browser")),
-        ("openedBy", codec::Json::String("chat:s1")),
-        ("closable", codec::Json::False),
-        ("title", codec::Json::String("Sign in · Example")),
-      ])),
-    ])),
-  ]))
-  let r2 = screen_rig(w=1280.0, h=800.0, platform=1, until_gone=true, screen="browser:tab-1", screens=signin_screens)
-  r2.state("live", more=long_oauth_state())
-  r2.config()
-  r2.frame(1000.0)
-  let before2 = r2.inputs().length()
-  r2.key_in(true, "w", "KeyW", mod_ctrl)
-  r2.t.run_for(ui::move_most_ms)
-  if !r2.told("screen.close").is_empty() { panic("Ctrl+W on station-protected long-URL sign-in viewer must never send screen.close") }
-  let sent2 = collections::array_slice_clamp(r2.inputs(), before2, r2.inputs().length())
-  if collections::arr_iter(sent2).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
-    panic("Ctrl+W on station-protected long-URL sign-in viewer must never forward KeyW into remote Chrome")
-  }
-  if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
-    panic("Ctrl+W on station-protected long-URL sign-in viewer must close the viewer itself")
-  }
-  screen_done(r2.t)
-
+  // 4. Non-closable browser tab opened normally (`until_gone: false`) ignores ⌘W without forwarding KeyW or closing viewer.
   let r3 = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=false, screen="browser:tab-1", screens=signin_screens)
   r3.state("live", more=unlisted_state(false, false, "Sign in · Example"))
   r3.config()

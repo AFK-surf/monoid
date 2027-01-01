@@ -67,27 +67,6 @@ fn signin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
     }
   }
   let title = fn() { sf::t("android-misc.signin.title", args=[("site", ask().site)]) }
-  if core is Some(_) {
-    // Track the sign-in's `(station, screen)` on the outer ask node so terminal transitions (`done`, `denied`,
-    // `expired`, `ended`) release protection immediately even as `signin_card_node` unmounts into the outcome line,
-    // while navigating away from the chat preserves protection while the screen viewer stays open.
-    v.reacts(fn() {
-      let a = ask()
-      (a.id, a.screen, !signin_tab_done(a))
-    }, fn(cur) {
-      signals::untracked(fn() {
-        let (aid, sc, active) = cur
-        if aid == "" {
-          return
-        }
-        if active && sc != "" {
-          signin_screen_protect(here.station, sc, ask_id=aid)
-        } else if !active {
-          signin_screen_unprotect(here.station, sc, ask_id=aid)
-        }
-      })
-    })
-  }
   // (ended, the card fades where it stands as its room gives way to how it went, as a rig's: ask_in_place_node; what
   // it asked held as it was while it was answered, nothing of it answered again once it has ended)
   ask_in_place_node(v, fn() { signin_over(ask()) }, ask, fn(_) { ask_card_wide(sf::ask_card_room_most).then(ask_card_under_head()) }, fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) }, fn(p) {
@@ -446,11 +425,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       signin_send(core, station, now(), "", "", code)
     }
   }
-  let screen = fn() {
-    let a = now()
-    signin_screen_protect(station, a.screen, ask_id=a.id)
-    (core.open_screen)(station, a.screen)
-  }
+  let screen = fn() { (core.open_screen)(station, now().screen) }
   v.box(fn(f) {
     sf::style_node(f, fn() { signin_foot_room() }, loc="src/sfpages/message_signin_node.pion@stillfail")
     f.show(fn() { says() != "" }, fn(s) {
