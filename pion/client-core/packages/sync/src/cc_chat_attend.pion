@@ -1268,7 +1268,7 @@ fn ClientCore::call_chat_older_wide_i64(self : ClientCore, id : Int64, st : Stri
               let wk = rr_thread_key_i64(st, th64)
               let (cur_r, cur_a) = self.read_recovery.wide_chat_windows.get(wk).unwrap_or((CHAT_PAGE, None))
               self.read_recovery.wide_chat_windows.set(wk, (cur_r + limit, cur_a))
-              self.note_older_pending(st, th64, "skip_wide_thread")
+              if count > 0 { self.note_older_pending(st, th64, "skip_wide_thread") }
               self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th64.to_string(), "chat_window"))
               self.reply_later(page_more(id, count >= limit))
             }

@@ -99,7 +99,7 @@ export const TOPICS = {
   // (`stations`: "auto", the workspace's allowlist, or bare station ids comma-separated; none, the connect's own), so
   // a new one (`id` "") is offered what its route runs.
   connectCandidates: { scope: S, station: S, id: S, runtime: ["string", "skip"], stations: ["string", "skip"] },
-  chat: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"], openedSummary: ["bool", "skipFalse"] },
+  chat: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], chatId: ["string", "skip"], compact: ["bool", "skipFalse"], openedSummary: ["bool", "skipFalse"] },
   history: { station: S, key: S },
   agentCard: { station: S, key: S },
   stationNet: { station: S },

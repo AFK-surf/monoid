@@ -254,7 +254,9 @@ pub fn chat_ident(topic : protocol::Topic) -> String {
     Some(s) => s
     None => topic.param_str("key").unwrap_or("")
   }
-  topic_text(topic, "station") + "\u{1}" + th + "\u{1}" + sess
+  let cid = topic.param_nonempty_str("chatId").unwrap_or("")
+  let base = topic_text(topic, "station") + "\u{1}" + th + "\u{1}" + sess
+  if cid.length() > 0 { base + "\u{1}c:" + cid } else { base }
 }
 
 /// The transcripts the chats shown read what was said in Slack of (`$slack-said`, `#sources`' `live`), each once.

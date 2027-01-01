@@ -597,25 +597,29 @@ test "protocol: a new chat's session topics are parsed as said, its `new:<client
   }
 }
 
-test "protocol: chat topic keeps optional chatId on the wire" {
-  let raw_with = match base_codec::json_parse("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":\"b1\",\"compact\":true}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => panic(e)
-  }
-  match parse_topic(raw_with) {
-    Some(t) => {
-      protocol_must(t.param_str("chatId") == Some("b1"), "chatId preserved on wire")
-      protocol_must(t.param_str("session") == Some("s1"), "session preserved on wire")
-      protocol_must(t.param_bool("compact") == Some(true), "compact preserved on wire")
+test "protocol: chat topic keeps optional chatId on the wire with skip semantics" {
+  let parse_ok = fn(s : String) -> Topic {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => match parse_topic(j) {
+        Some(t) => t
+        None => panic("chat failed to parse: " + s)
+      }
+      base_codec::JsonParseResult::Err(e) => panic(e)
     }
-    None => panic("chat with chatId failed to parse")
   }
-  let raw_without = match base_codec::json_parse("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\"}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => panic(e)
-  }
-  match parse_topic(raw_without) {
-    Some(t) => protocol_must(t.param_str("chatId").is_none(), "absent chatId stays None")
-    None => panic("chat without chatId failed to parse")
-  }
+  let t_with = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":\"b1\",\"compact\":true}")
+  protocol_must(t_with.param_str("chatId") == Some("b1"), "chatId preserved on wire")
+  protocol_must(t_with.param_str("session") == Some("s1"), "session preserved on wire")
+  protocol_must(t_with.param_bool("compact") == Some(true), "compact preserved on wire")
+  protocol_must(base_codec::json_stringify(t_with.to_json()).contains("\"chatId\":\"b1\""), "to_json serializes chatId")
+  protocol_must(topic_key(t_with).contains("\"chatId\":\"b1\""), "topic_key includes chatId")
+
+  let t_absent = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\"}")
+  let t_null = parse_ok("{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"s1\",\"chatId\":null}")
+  protocol_must(t_absent.param_str("chatId").is_none(), "absent chatId stays None")
+  protocol_must(t_null.param_str("chatId").is_none(), "null chatId stays None")
+  protocol_must(!base_codec::json_stringify(t_absent.to_json()).contains("chatId"), "absent chatId omitted from to_json")
+  protocol_must(!base_codec::json_stringify(t_null.to_json()).contains("chatId"), "null chatId omitted from to_json")
+  protocol_must(topic_key(t_absent) == topic_key(t_null), "absent and explicit null chatId share identical topic_key")
+  protocol_must(topic_key(t_with) != topic_key(t_absent), "chatId changes topic_key")
 }

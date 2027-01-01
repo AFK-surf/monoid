@@ -305,6 +305,7 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
   if let Some((wst, wth)) = prev_wide {
     if !self.has_open_chat_sub_for_thread_i64(wst, wth) {
       self.read_recovery.wide_chat_windows.remove(rr_thread_key_i64(wst, wth))
+      self.clear_older_pending(wst, wth)
       self.close_chat_open_slot_i64(wst, wth)
     }
   }
@@ -326,6 +327,7 @@ pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit
               self.chat_windows.remove(snap.station + ":t:" + th.to_string())
             }
             self.chat_page_let_go(snap.station, th)
+            self.clear_older_pending(snap.station, th.to_int64())
             self.close_chat_open_slot(snap.station, th)
           }
         }
