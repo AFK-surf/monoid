@@ -231,6 +231,28 @@ test "file_sidecar store P1-2 & P2-2: stepped is_cut preserves name hits, <=64 p
     builders_search::FileSidecarLookup::Fallback(r) => panic("probe cap fallback: " + r)
   }
 
+  // Exact 400 multi-word name+body candidates, all failing verify_content -> 0 hits, left=true, cut=true.
+  let db_400 = base + "/exact400.db"
+  let d400 = fss_open_new(db_400)
+  let r400 = match builders_search::file_sidecar_upsert_dir(d400, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  let b400 : Array[builders_search::FileSidecarFileInput] = []
+  for i in 0..<400 {
+    let nm = "exactword_" + i.to_string() + ".txt"
+    b400.push(fss_input(r400, home + "/" + nm, nm, 500L + i.to_int64(), Some("tailcheck body".to_bytes()), 1))
+    if b400.length() >= 200 { fss_commit(d400, b400, db_400); b400.clear() }
+  }
+  fss_commit(d400, b400, db_400)
+  fss_ready(d400, home, false)
+  d400.close()
+  let mut p400 = 0
+  let v400 = fn(_p : String, _lw : Array[String]) -> Bool { p400 = p400 + 1; false }
+  match builders_search::query_file_sidecar(db_400, ["exactword", "tailcheck"], [home], true, fn() -> Bool { false }, v400, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      debug_assert(p400 == 400 && ps.length() == 0 && left && cut, "exact 400 failing probes -> 0 hits, left=true, cut=true")
+    }
+    builders_search::FileSidecarLookup::Fallback(r) => panic("exact400 fallback: " + r)
+  }
+
   // P1-2: stepped `is_cut` sweep from k=1..end on full-name hits.
   let db_sw = base + "/stepped.db"
   let dsw = fss_open_new(db_sw)

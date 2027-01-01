@@ -213,23 +213,6 @@ fn file_sidecar_path_under_any(path : String, roots : Array[String]) -> Bool {
   false
 }
 
-pub fn file_sidecar_roots_exact_cover(indexed_raw : String, req_roots : Array[String]) -> Bool {
-  let req = file_sidecar_normalize_roots(req_roots)
-  if req.length() == 0 {
-    return false
-  }
-  let indexed = file_sidecar_normalize_roots(indexed_raw.split("\n"))
-  if indexed.length() == 0 {
-    return false
-  }
-  for r in req {
-    if !indexed.contains(r) {
-      return false
-    }
-  }
-  true
-}
-
 pub fn file_sidecar_query_grams_eligible(words : Array[String]) -> Bool {
   for w in words {
     if lower_for_grams(w).length() >= FILE_SIDECAR_MIN_WORD_BYTES {
@@ -486,7 +469,7 @@ pub fn file_sidecar_load_dirs(db : sql_db::Db) -> Result[Array[FileSidecarDirRow
   match db.each_row_args("SELECT dir_id, path, mtime_ns, depth FROM dirs ORDER BY dir_id", [], fn(cur : sql_db::RowCursor) -> Unit {
     out.push(FileSidecarDirRow::{
       dir_id: cur.raw_i64(0),
-      path: cur.str(1),
+      path: cur.raw_str(1),
       mtime_ns: cur.raw_i64(2),
       depth: cur.raw_i64(3).to_int(),
     })
@@ -508,7 +491,7 @@ pub fn file_sidecar_load_pending_dirs(
     fn(cur : sql_db::RowCursor) -> Unit {
       out.push(FileSidecarDirRow::{
         dir_id: cur.raw_i64(0),
-        path: cur.str(1),
+        path: cur.raw_str(1),
         mtime_ns: cur.raw_i64(2),
         depth: cur.raw_i64(3).to_int(),
       })
@@ -528,7 +511,7 @@ pub fn file_sidecar_load_dir_files(db : sql_db::Db, dir_id : Int64) -> Result[Ar
       out.push(FileSidecarFileMeta::{
         file_id: cur.raw_i64(0),
         dir_id: cur.raw_i64(1),
-        path: cur.str(2),
+        path: cur.raw_str(2),
         size: cur.raw_i64(3),
         mtime_ns: cur.raw_i64(4),
         has_content: cur.raw_i64(5).to_int(),
@@ -537,13 +520,6 @@ pub fn file_sidecar_load_dir_files(db : sql_db::Db, dir_id : Int64) -> Result[Ar
     },
   ) {
     Ok(_) => Ok(out)
-    Err(e) => Err(e.message)
-  }
-}
-
-pub fn file_sidecar_mark_dir_pending(db : sql_db::Db, dir_id : Int64) -> Result[Unit, String] {
-  match db.run_args("UPDATE dirs SET mtime_ns = 0 WHERE dir_id = ?1", [fs_i64(dir_id)]) {
-    Ok(_) => Ok(())
     Err(e) => Err(e.message)
   }
 }
@@ -568,7 +544,7 @@ pub fn file_sidecar_load_dirs_by_paths(db : sql_db::Db, paths : Array[String]) -
     match db.each_row_args(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
       out.push(FileSidecarDirRow::{
         dir_id: cur.raw_i64(0),
-        path: cur.str(1),
+        path: cur.raw_str(1),
         mtime_ns: cur.raw_i64(2),
         depth: cur.raw_i64(3).to_int(),
       })

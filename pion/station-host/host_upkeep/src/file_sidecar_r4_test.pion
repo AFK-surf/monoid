@@ -1,0 +1,362 @@
+// Deterministic Linux regression tests for PR23B R4:
+// - P0-A: unshare root outside home purges stale rows & clears overflow; deleted external root clears
+//   overflow; colon filenames (probe=0) keep name index with mtime_ns=-1 and no pending spin.
+// - P1-A: capped fallback clears `ws.capped` directly so newly freed watch slots rescan edited dirs.
+// - P1-B: non-UTF-8 (GBK) directory names round-trip raw bytes through `RowCursor::raw_str`.
+// - P1-C: remote/FUSE roots skip index/watch and fall back to walk; open-for-append log files
+//   refresh via the bounded 30 s `recent_dirs` sweep while the fd stays open.
+
+import "builders_search"
+import "fs"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+extern "C" fn fs_r4_open(path : Ptr, flags : Int, mode : Int) -> Int = "open"
+extern "C" fn fs_r4_write(fd : Int, buf : Ptr, n : Int) -> Int = "write"
+extern "C" fn fs_r4_close(fd : Int) -> Int = "close"
+
+// Linux O_WRONLY | O_APPEND = 1 | 1024 = 1025.
+let FS_R4_O_WRONLY_APPEND : Int = 1025
+
+test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B GBK dir" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "r4p0a")
+  let data = root + "/data"
+  let home = root + "/home"
+  let ext = root + "/ext_share"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home)
+  let _ = station_sys::mkdir_p(ext)
+  let _ = station_sys::write_file_atomic(home + "/h.txt", "homeonlyseed\n".to_bytes())
+  let _ = station_sys::write_file_atomic(ext + "/a.txt", "extsharesecret\n".to_bytes())
+  // P0-A #3: filename containing ':' (read_file_if_le refuses, probe returns 0) keeps name index with mtime_ns=-1.
+  let colon_file = home + "/a:notes.txt"
+  let _ = station_sys::write_file_atomic(colon_file, "colonbody\n".to_bytes())
+  fst_write_cfg(data, [home, ext])
+
+  // P1-B: GBK non-UTF-8 directory name (0xC4 0xE3 0xBA 0xC3) containing a searchable file.
+  let gbk_b = Bytes::new(4)
+  gbk_b[0] = 0xC4 as Byte
+  gbk_b[1] = 0xE3 as Byte
+  gbk_b[2] = 0xBA as Byte
+  gbk_b[3] = 0xC3 as Byte
+  let gbk_dir = home + "/" + gbk_b.to_string()
+  let _ = station_sys::mkdir_p(gbk_dir)
+  let gbk_file = gbk_dir + "/gbk.txt"
+  let _ = station_sys::write_file_atomic(gbk_file, "gbknonutf8needle\n".to_bytes())
+
+  let clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home),
+        now_ms_fn=fn() { clk.with_lock(fn(c) { c.now_ms }) },
+      )
+      let _ = done.send(true)
+    })
+    let ready = fst_wait_until(stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+    })
+    debug_assert(ready, "P0-A worker starts healthy with home + ext_share + GBK dir + colon file")
+
+    // Verify P1-B GBK directory content is searchable end-to-end and refresh keeps it intact.
+    let db_g1 = builders_search::file_sidecar_active_path(data).unwrap_or("")
+    match builders_search::query_file_sidecar(db_g1, ["gbknonutf8needle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10) {
+      builders_search::FileSidecarLookup::Hits(ps, _, cut) => {
+        debug_assert(!cut && ps.contains(gbk_file), "P1-B GBK dir file searchable end-to-end")
+      }
+      builders_search::FileSidecarLookup::Fallback(r) => panic("P1-B unexpected fallback: " + r)
+    }
+    let rf_gbk = file_sidecar_refresh_dirs(w, db_g1, [home, ext], [data], stop, fn() { false }, only_paths=Some([gbk_dir]))
+    debug_assert(match rf_gbk { Ok((st, _, _, _)) => !st.has_pending && st.files_deleted == 0; Err(_) => false }, "P1-B GBK dir refresh keeps row with zero pending")
+
+    // Verify P0-A #3 colon filename keeps name row, has_content=0, mtime_ns=-1, and no pending spin.
+    let cdb = match builders_search::open_file_sidecar_reader(db_g1) { Ok(d) => d; Err(e) => panic(e) }
+    let mut colon_hc = -9
+    let mut colon_mns = 0L
+    let _ = cdb.each_row_args("SELECT has_content, mtime_ns FROM files WHERE path = ?1", [sql_db::SqlArg::Str(colon_file)], fn(cur : sql_db::RowCursor) {
+      colon_hc = cur.raw_i64(0).to_int()
+      colon_mns = cur.raw_i64(1)
+    })
+    cdb.close()
+    debug_assert(colon_hc == 0 && colon_mns == -1L, "P0-A #3 colon file records has_content=0 and mtime_ns=-1")
+
+    // P0-A #1: unshare ext_share, then modify ext_share/a.txt -> rebuild purges old rows & overflow stays false.
+    let gen_before = file_sidecar_active_gen(data)
+    fst_write_cfg(data, [home])
+    let _ = station_sys::write_file_atomic(ext + "/a.txt", "extsharechanged\n".to_bytes())
+    let rebuilt = fst_wait_until(stop, 120, 40L, fn() {
+      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+    })
+    debug_assert(rebuilt, "P0-A #1 unshare rebuilds and clears watch_overflow")
+    let db_g2 = builders_search::file_sidecar_active_path(data).unwrap_or("")
+    let rdb = match builders_search::open_file_sidecar_reader(db_g2) { Ok(d) => d; Err(e) => panic(e) }
+    let mut stale_cnt = 0L
+    let _ = rdb.each_row_args("SELECT COUNT(*) FROM files WHERE path LIKE ?1", [sql_db::SqlArg::Str(ext + "%")], fn(cur : sql_db::RowCursor) {
+      stale_cnt = cur.raw_i64(0)
+    })
+    rdb.close()
+    debug_assert(stale_cnt == 0L, "P0-A #1 unshared ext_share records purged from DB")
+
+    // P0-A #2: re-add ext_share, wait ready, delete ext_share -> observe overflow=true, then advance clock past 30s and wait for recovery.
+    let gen_re = file_sidecar_active_gen(data)
+    fst_write_cfg(data, [home, ext])
+    let _ = fst_wait_until(stop, 120, 40L, fn() {
+      file_sidecar_active_gen(data) > gen_re && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+    })
+    let _ = station_sys::unlink(ext + "/a.txt")
+    let _ = fs::remove_dir(w, ext)
+    let _ = station_sys::write_file_atomic(home + "/after_del_ext.txt", "afterdelextword\n".to_bytes())
+    let saw_ov = fst_wait_until(stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+    })
+    debug_assert(saw_ov, "P0-A #2 deleting external shared dir first sets watch_overflow=true")
+    clk.with_lock(fn(c) { c.now_ms = 45000L })
+    let _ = station_sys::write_file_atomic(home + "/kick_del_ext.txt", "kickdelext\n".to_bytes())
+    let ok_after_del = fst_wait_until(stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+    })
+    debug_assert(ok_after_del, "P0-A #2 deleting external shared dir recovers watch_overflow=false after 30s")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "r4p1")
+  let data = root + "/data"
+  let home = root + "/home"
+  let rem = root + "/remote_mnt"
+  let d_w = home + "/d_w"
+  let deep = d_w + "/deep"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/d_a")
+  let _ = station_sys::mkdir_p(deep)
+  let _ = station_sys::mkdir_p(rem)
+  let _ = station_sys::write_file_atomic(home + "/seed.txt", "p1workerlocal\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/d_a/a.txt", "da\n".to_bytes())
+  let _ = station_sys::write_file_atomic(d_w + "/w.txt", "dw\n".to_bytes())
+  let _ = station_sys::write_file_atomic(deep + "/notes.txt", "deepoldword\n".to_bytes())
+  let _ = station_sys::write_file_atomic(rem + "/r.txt", "remotefileword\n".to_bytes())
+  fst_write_cfg(data, [home, rem])
+
+  let is_rem = fn(p : String) -> Bool { p == rem || p.starts_with(rem + "/") }
+  // Pre-build gen 1 so worker startup runs `sync_diff` with `ORDER BY depth, dir_id`,
+  // deterministically watching `data`, `home`, `d_a`, `d_w` (4 slots) and leaving `d_w/deep` unwatched.
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home, rem], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false, is_remote=is_rem)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+
+  let clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home),
+        max_watches_override=4,
+        now_ms_fn=fn() { clk.with_lock(fn(c) { c.now_ms }) },
+        is_remote=is_rem,
+      )
+      let _ = done.send(true)
+    })
+    let ready = fst_wait_until(stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+    })
+    debug_assert(ready, "P1-A/P1-C capped worker ready")
+
+    // P1-C: remote root skipped by index/refresh; query covering remote falls back to walk.
+    let db_p = builders_search::file_sidecar_active_path(data).unwrap_or("")
+    let try_rem = file_search_try_sidecar(db_p, home, [rem], ["remotefileword"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop, live_ready_override=Some(true), is_remote=is_rem)
+    debug_assert(match try_rem { FileSidecarTry::FellBack("remote_fs") => true; _ => false }, "P1-C remote root falls back to walk")
+    let try_loc = file_search_try_sidecar(db_p, home, [], ["p1workerlocal"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop, live_ready_override=Some(true), is_remote=is_rem)
+    debug_assert(match try_loc { FileSidecarTry::Used(ps, _, _) => ps.contains(home + "/seed.txt"); _ => false }, "P1-C local root still served by sidecar")
+    let rf_rem = file_sidecar_refresh_dirs(w, db_p, [home, rem], [data], stop, fn() { false }, only_paths=Some([]), is_remote=is_rem)
+    debug_assert(match rf_rem { Ok((_, _, _, root_changed)) => !root_changed; Err(_) => false }, "P1-C remote root never triggers root_changed rebuild loop")
+
+    // P1-A (R4b-7): edit unwatched `d_w/deep/notes.txt` in place (separate parent `d_w`),
+    // delete watched `d_a` to free the 4th watch slot, advance clock 30s -> fallback catches it!
+    debug_assert(fst_write_inplace(deep + "/notes.txt", "deepfreednewword\n"), "edit unwatched d_w/deep/notes.txt")
+    let _ = station_sys::unlink(home + "/d_a/a.txt")
+    let _ = fs::remove_dir(w, home + "/d_a")
+    let _ = fst_wait_until(stop, 80, 25L, fn() {
+      let db_c = match builders_search::open_file_sidecar_reader(db_p) { Ok(d) => d; Err(_) => return false }
+      let mut cnt = 1L
+      let _ = db_c.each_row_args("SELECT COUNT(*) FROM dirs WHERE path = ?1", [sql_db::SqlArg::Str(home + "/d_a")], fn(cur : sql_db::RowCursor) { cnt = cur.raw_i64(0) })
+      db_c.close()
+      cnt == 0L
+    })
+    clk.with_lock(fn(c) { c.now_ms = 35000L })
+    let _ = station_sys::write_file_atomic(home + "/kick_cap.txt", "kc\n".to_bytes())
+    let found_deep = fst_wait_until(stop, 120, 40L, fn() {
+      match builders_search::query_file_sidecar(db_p, ["deepfreednewword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(deep + "/notes.txt")
+        _ => false
+      }
+    })
+    debug_assert(found_deep, "P1-A freed watch slot rescans edited d_w/deep on 30s fallback")
+
+    // P1-C: open-for-append log refreshes via bounded 30 s `recent_dirs` sweep while fd stays open.
+    let log_dir = d_w
+    let log_path = log_dir + "/app.log"
+    let _ = station_sys::write_file_atomic(log_path, "loginitseed\n".to_bytes())
+    let _ = fst_wait_until(stop, 100, 40L, fn() {
+      match builders_search::query_file_sidecar(db_p, ["loginitseed"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(log_path)
+        _ => false
+      }
+    })
+    let fd = unsafe { fs_r4_open(log_path.as_cstr(), FS_R4_O_WRONLY_APPEND, 0) }
+    let _ = log_path.length()
+    debug_assert(fd >= 0, "open log fd for append")
+    let msg = "openappendneedle\n".to_bytes()
+    let wn = unsafe { fs_r4_write(fd, bytes_data_ptr(msg), msg.length()) }
+    let _ = msg.length()
+    debug_assert(wn == msg.length(), "append to open log fd")
+    clk.with_lock(fn(c) { c.now_ms = 70000L })
+    let _ = station_sys::write_file_atomic(home + "/kick_recent.txt", "k\n".to_bytes())
+    let found_log = fst_wait_until(stop, 120, 40L, fn() {
+      match builders_search::query_file_sidecar(db_p, ["openappendneedle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(log_path)
+        _ => false
+      }
+    })
+    let _ = unsafe { fs_r4_close(fd) }
+    debug_assert(found_log, "P1-C open-for-append log indexed while fd remained open")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar R4b stuck pending preserves watch_overflow until reconcile_full completes" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "r4b")
+  let data = root + "/data"
+  let home = root + "/home"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home)
+  let _ = station_sys::write_file_atomic(home + "/seed.txt", "r4bseedword\n".to_bytes())
+  fst_write_cfg(data, [home])
+
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let wdb = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
+  // Insert a permanently stuck pending dir outside configured roots (deterministic even as root).
+  let _ = builders_search::file_sidecar_upsert_dir(wdb, root + "/orphan_stuck", 0L, 1)
+  wdb.close()
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+
+  let st : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let open_fn = fn(p : String, wf : Int, cf : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+    if st.with_lock(fn(c) { c.fail }) && p.contains("files-v1-") {
+      return Err(sql_db::SqlError::{ code: 5, message: "database is locked" })
+    }
+    if p.contains("files-v1-1.db") { st.with_lock(fn(c) { c.calls = c.calls + 1 }) }
+    if cf { sql_db::Db::create_isolated(p, wf) } else { sql_db::Db::attach_isolated(p, wf) }
+  }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home),
+        now_ms_fn=fn() { st.with_lock(fn(c) { c.now_ms }) },
+        open_db=Some(open_fn),
+      )
+      let _ = done.send(true)
+    })
+    // Wait for try 1 (initial reconcile) -> watch_overflow=true.
+    let t1 = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && st.with_lock(fn(c) { c.calls >= 3 }) })
+    debug_assert(t1 && GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b initial stuck pending sets watch_overflow=true")
+
+    // Try 2 (at 10s, <30s elapsed) -> still overflow.
+    st.with_lock(fn(c) { c.now_ms = 10000L })
+    let _ = station_sys::write_file_atomic(home + "/t2.txt", "t2\n".to_bytes())
+    let _ = fst_wait_until(stop, 80, 25L, fn() { st.with_lock(fn(c) { c.calls >= 4 }) })
+    stop.wait_ms(60L)
+    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b try 2 keeps watch_overflow=true before 30s")
+
+    // Try 3 (at 35s, >=3 tries && >=30s) -> watch_overflow drops to false.
+    st.with_lock(fn(c) { c.now_ms = 35000L })
+    let _ = station_sys::write_file_atomic(home + "/t3.txt", "t3\n".to_bytes())
+    let cleared_stuck = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    debug_assert(cleared_stuck, "R4b stuck pending clears watch_overflow after >=3 tries and >=30s")
+
+    // Scenario A: trigger refresh error -> reconcile_full=true, watch_overflow=true.
+    st.with_lock(fn(c) { c.fail = true })
+    let _ = station_sys::write_file_atomic(home + "/e1.txt", "e1\n".to_bytes())
+    let ov_err = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    debug_assert(ov_err, "R4b refresh error sets watch_overflow=true")
+
+    // Restore DB while keeping clock BEFORE next_reconcile_try_ms, then trigger event-driven refresh (`clear_reconcile=false`).
+    st.with_lock(fn(c) { c.fail = false })
+    let calls_before_ev = st.with_lock(fn(c) { c.calls })
+    let _ = station_sys::write_file_atomic(home + "/e2.txt", "e2word\n".to_bytes())
+    let ev_ran = fst_wait_until(stop, 80, 25L, fn() { st.with_lock(fn(c) { c.calls > calls_before_ev }) })
+    debug_assert(ev_ran, "R4b event-driven refresh ran while reconcile_full still pending")
+    stop.wait_ms(80L)
+    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b Scenario A: event refresh must NOT clear watch_overflow before reconcile_full finishes")
+
+    // Scenario B + R4b-3: t1 (5s) -> t2 (10s) -> t3 event (20s) + t3 recent 30s sweep (40s) -> e1 lock error (80s, next=35s+80s=115s).
+    // Without R4b-3, e2 event refresh pushes next to 35s+160s=195s (and e3 further); at 120s full reconcile must run and clear overflow.
+    st.with_lock(fn(c) { c.now_ms = 120000L })
+    let _ = station_sys::write_file_atomic(home + "/e3.txt", "e3word\n".to_bytes())
+    let cleared_full = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    debug_assert(cleared_full, "R4b Scenario B + R4b-3: full reconcile not starved and clears watch_overflow")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar R4b-1 empty flush resets batch dir counter on 200 unchanged dirs" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "r4b1")
+  let data = root + "/data"
+  let home = root + "/home"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home)
+  for i in 0..<200 {
+    let _ = station_sys::mkdir_p(home + "/u" + i.to_string())
+  }
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop = host_runtime::CancelToken::new()
+  match file_sidecar_build_once(w, db_path, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false) {
+    Ok(bs) => debug_assert(bs.dirs_scanned == 201, "R4b-1 built 201 dirs")
+    Err(e) => panic("R4b-1 build failed: " + e)
+  }
+  let db_nest = builders_search::file_sidecar_gen_path(data, 2L)
+  match file_sidecar_build_once(w, db_nest, [home, home + "/u0"], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false) {
+    Ok(bs) => debug_assert(bs.dirs_scanned == 201, "R5b nested root scanned once (got " + bs.dirs_scanned.to_string() + ")")
+    Err(e) => panic("R5b nested root build failed: " + e)
+  }
+  let cb_cell : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: false })
+  let active_cb = fn() -> Bool {
+    cb_cell.with_lock(fn(c) { c.calls = c.calls + 1 })
+    false
+  }
+  match file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, active_cb, check_file_meta=true) {
+    Ok((rs, _, _, _)) => {
+      let calls = cb_cell.with_lock(fn(c) { c.calls })
+      debug_assert(rs.dirs_rescanned >= 201, "R4b-1 rescanned all 201 dirs")
+      debug_assert(calls <= 4, "R4b-1 expected active_search calls <= 4 on 200 unchanged dirs, got " + calls.to_string())
+    }
+    Err(e) => panic("R4b-1 refresh failed: " + e)
+  }
+  fst_rm_tree(w, root)
+}

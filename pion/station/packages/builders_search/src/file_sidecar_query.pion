@@ -3,16 +3,16 @@
 // Design invariants:
 // - Two read snapshots on one `sql_db::Db` reader connection (closed on every exit path):
 //   - Snapshot 1 validates `meta`/`dirs` coverage, builds the bounded shared-subdirectory `scoped`
-//     fast path (`WHERE path >= r+'/' AND path < r+'0' LIMIT 20001`), and gathers full-name hits
-//     plus multi-word "first word in name, rest in content" hits into `name_cands`.
+//     fast path (`WHERE path >= r+'/' AND path < r+'0' LIMIT min(rem_total, 20000) + 1`), and gathers
+//     full-name hits plus multi-word "first word in name, rest in content" hits into `name_cands`.
 //   - Post-Snapshot-1 ranks `name_cands` by `(depth, -mtime_ns, path)` and runs `listable` /
 //     `verify_content` strictly outside SQLite. Reaching `probes >= 400` skips later `needs_verify`
 //     entries while continuing to emit full-name hits; timeouts switch to draining remaining
 //     full-name hits (no content reads, at most 64 post-timeout `listable` calls) instead of
 //     dropping already-collected name results.
-//   - Snapshot 2 opens only when `!timed_out && out_paths.length() < limit + 1` to gather pure body
-//     candidates and remaining `has_content = 2` overflow rows, closes `db` immediately, and then
-//     ranks and verifies `body_cands` outside SQLite.
+//   - Snapshot 2 opens only when `!timed_out && out_paths.length() < limit + 1 && probes < 400` to
+//     gather pure body candidates and remaining `has_content = 2` overflow rows, closes `db`
+//     immediately, and then ranks and verifies `body_cands` outside SQLite.
 // - Global chunk scans (`fs_scan_chunks_head_and_tail`) walk `0..max_chunk` upward up to 4,096 rows
 //   and, if capped, walk `max_chunk` downward to `head_done_end` up to 4,096 rows, skipping the
 //   tail pass when the head pass completes cleanly. Within each chunk, `fs_visit_chunk_ids` queries
@@ -23,7 +23,8 @@
 
 import "sql_db"
 
-let FILE_SIDECAR_SCOPED_MAX_ROWS : Int = 20000
+let FILE_SIDECAR_SCOPED_PER_DIR_MAX_ROWS : Int = 20000
+let FILE_SIDECAR_SCOPED_TOTAL_MAX_ROWS : Int = 100000
 
 struct FsCand {
   depth : Int
@@ -176,7 +177,7 @@ fn fs_visit_chunk_ids(
       bargs,
       fn(cur : sql_db::RowCursor) -> Unit {
         seen = seen + 1
-        on_row(cur.str(0), cur.str(1), cur.raw_i64(2), cur.raw_i64(3) != 0L)
+        on_row(cur.raw_str(0), cur.str(1), cur.raw_i64(2), cur.raw_i64(3) != 0L)
       },
     ) {
       Ok(_) => ()
@@ -345,6 +346,7 @@ pub fn query_file_sidecar(
   limit~ : Int = FILE_SIDECAR_NAME_CAP,
   listable~ : (String) -> Bool = fn(_p : String) -> Bool { true },
   watch_overflow~ : Bool = false,
+  watch_capped~ : Bool = false,
   wait_ms~ : Int = FILE_SIDECAR_QUERY_WAIT_MS,
   open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
 ) -> FileSidecarLookup {
@@ -450,18 +452,19 @@ pub fn query_file_sidecar(
       if r == "/" || covers_all || is_cut() {
         global_roots.push(r)
       } else {
-        let rem_budget = FILE_SIDECAR_SCOPED_MAX_ROWS - scoped_files.length()
-        if rem_budget <= 0 {
+        let rem_total = FILE_SIDECAR_SCOPED_TOTAL_MAX_ROWS - scoped_files.length()
+        let per_lim = if rem_total < FILE_SIDECAR_SCOPED_PER_DIR_MAX_ROWS { rem_total } else { FILE_SIDECAR_SCOPED_PER_DIR_MAX_ROWS }
+        if per_lim <= 0 {
           global_roots.push(r)
         } else {
           let local_rows : Array[FsScopedRow] = []
           match db.each_row_args(
             "SELECT file_id, path, name_lower, mtime_ns, is_dir, has_content FROM files WHERE path >= ?1 AND path < ?2 LIMIT ?3",
-            [fs_str(r + "/"), fs_str(r + "0"), fs_i64((rem_budget + 1).to_int64())],
+            [fs_str(r + "/"), fs_str(r + "0"), fs_i64((per_lim + 1).to_int64())],
             fn(cur : sql_db::RowCursor) -> Unit {
               local_rows.push(FsScopedRow::{
                 file_id: cur.raw_i64(0),
-                path: cur.str(1),
+                path: cur.raw_str(1),
                 name_lower: cur.str(2),
                 mtime_ns: cur.raw_i64(3),
                 is_dir: cur.raw_i64(4) != 0L,
@@ -472,7 +475,7 @@ pub fn query_file_sidecar(
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
-          if local_rows.length() > rem_budget {
+          if local_rows.length() > per_lim {
             global_roots.push(r)
           } else {
             for sr in local_rows {
@@ -533,7 +536,7 @@ pub fn query_file_sidecar(
       }
     }
 
-    // Global path (only when at least one requested root is an indexed top-level root or exceeded 20,000 rows).
+    // Global path (only when `covers_all` is true, or a root is `/`, or a scoped subdir exceeded its budget).
     if global_roots.length() > 0 && !is_cut() {
       let mut prefix_capped = false
       if lower_for_grams(w0).length() >= FILE_SIDECAR_MIN_WORD_BYTES {
@@ -561,7 +564,7 @@ pub fn query_file_sidecar(
           match db.each_row_args(psql, pargs, fn(cur : sql_db::RowCursor) -> Unit {
             page_rows = page_rows + 1
             let fid = cur.raw_i64(0)
-            let p = cur.str(1)
+            let p = cur.raw_str(1)
             let nl = cur.str(2)
             let mns = cur.raw_i64(3)
             last_fid = fid
@@ -656,7 +659,7 @@ pub fn query_file_sidecar(
           [fs_i64(FILE_SIDECAR_OVERFLOW_LIMIT.to_int64())],
           fn(cur : sql_db::RowCursor) -> Unit {
             ov_rows = ov_rows + 1
-            let pth = cur.str(0)
+            let pth = cur.raw_str(0)
             let nl = cur.str(1)
             let mns = cur.raw_i64(2)
             let is_dir = cur.raw_i64(3) != 0L
@@ -782,7 +785,7 @@ pub fn query_file_sidecar(
             [fs_i64(FILE_SIDECAR_OVERFLOW_LIMIT.to_int64())],
             fn(cur : sql_db::RowCursor) -> Unit {
               ov_rows = ov_rows + 1
-              let pth = cur.str(0)
+              let pth = cur.raw_str(0)
               let mns = cur.raw_i64(1)
               let is_dir = cur.raw_i64(2) != 0L
               if !is_dir && !seen_name.contains(pth) && !seen_body.contains(pth) && fs_path_strictly_under_any(pth, global_roots) {
@@ -859,7 +862,7 @@ pub fn query_file_sidecar(
   }
   let source_incomplete = meta_capped || watch_overflow || name_scan_capped || content_cands_capped || overflow_rows_capped || content_verify_capped
   let cut = timed_out || (source_incomplete && out_paths.length() < hit_target)
-  if cut || source_incomplete {
+  if cut || source_incomplete || watch_capped {
     left = true
   }
   FileSidecarLookup::Hits(out_paths, left, cut)

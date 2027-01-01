@@ -1,0 +1,728 @@
+// Linux-only cooperative background worker and query bridge for the disk-persistent file search
+// trigram sidecar (`builders_search::file_sidecar`).
+//
+// Invariants:
+// - Enabled only when `station_sys::os_name() == "linux"` (or `os_override`) and
+//   `STILLFAIL_FILE_SIDECAR != "0"`. Never alters macOS Spotlight or Mac traversal.
+// - Runs at thread-level low priority via `host_shim::set_thread_background_io()`.
+// - Single-fd multi-wd inotify watcher (`file_sidecar_watch.pion`) registered via
+//   `host_runtime::Reactor`; calls `ws.ensure(dir)` before every `read_dir_kinds`. Fallback timer
+//   (30s) activates strictly when `ws.capped` is true (documented in `host_runtime/AGENTS.md`).
+// - Generation pointer (`files-current` -> `files-v1-<gen>.db`) swaps atomically via
+//   `station_sys::write_file_atomic` only after build + ready commit + close.
+// - Incremental cross-directory batching & pending cursor drain live in `file_sidecar_refresh.pion`.
+
+import "builders_search"
+import "fs"
+import "host_runtime"
+import "host_shim"
+import "jscase"
+import "sql_db"
+import "station_ops"
+import "station_sys"
+
+let FILE_SIDECAR_SLICE_FILES : Int = 256
+let FILE_SIDECAR_SLICE_DIRS : Int = 64
+let FILE_SIDECAR_SLICE_BYTES : Int64 = 4L * 1024L * 1024L
+let FILE_SIDECAR_MAX_DEPTH : Int = 16
+let FILE_SIDECAR_YIELD_MS : Int = 25
+let FILE_SIDECAR_ACTIVE_YIELD_MS : Int = 150
+let FILE_SIDECAR_DEBOUNCE_MS : Int = 200
+let FILE_SIDECAR_CAPPED_FALLBACK_MS : Int = 30000
+let FILE_SIDECAR_RECENT_CAP : Int = 64
+let FILE_SIDECAR_RECENT_MAX_QUIET : Int = 20
+let FILE_SIDECAR_STUCK_MIN_TRIES : Int = 3
+let FILE_SIDECAR_STUCK_MIN_MS : Int64 = 30000L
+let FILE_SIDECAR_RETRY_BASE_MS : Int64 = 5000L
+let FILE_SIDECAR_RETRY_MAX_MS : Int64 = 600000L
+let FILE_SIDECAR_DELETE_REBUILD_MIN : Int64 = 100L
+let FILE_SIDECAR_EV_READ : Int = 1
+
+pub struct FileSidecarBuildStats {
+  pub dirs_scanned : Int
+  pub files_indexed : Int
+  pub bytes_read : Int64
+  pub files_capped : Bool
+  pub content_capped : Bool
+  pub aborted : Bool
+  pub skipped_low_disk : Bool
+}
+
+pub struct FileSidecarRefreshStats {
+  pub dirs_checked : Int
+  pub dirs_rescanned : Int
+  pub files_updated : Int
+  pub files_deleted : Int
+  pub bytes_read : Int64
+  pub needs_rebuild : Bool
+  pub early_stop : Bool
+  pub has_pending : Bool
+  pub pending_count : Int
+  pub pending_first_id : Int64
+  pub pending_first_path : String
+  pub aborted : Bool
+}
+
+struct FileSidecarBuildQueueItem {
+  dir : String
+  real : String
+  depth : Int
+  root_dev : Int64
+}
+
+fn file_sidecar_env_enabled() -> Bool {
+  station_sys::env_get("STILLFAIL_FILE_SIDECAR").unwrap_or("") != "0"
+}
+
+fn file_sidecar_low_disk(path : String) -> Bool {
+  match station_ops::disk_free(path) {
+    Some(free) => free < builders_search::FILE_SIDECAR_MIN_FREE_BYTES
+    None => false
+  }
+}
+
+fn file_sidecar_db_is_transient_err(msg : String) -> Bool {
+  builders_search::file_sidecar_is_nomem(msg) || msg.contains("locked") || msg.contains("busy")
+}
+
+/// Cold-build a fresh generation at `db_path`, ensuring watches before each `read_dir_kinds`,
+/// deduplicating dirs strictly by display path (keeping symlink alias roots), and recording
+/// `(dev, ino)` for every entered root.
+pub fn file_sidecar_build_once(
+  w : World,
+  db_path : String,
+  roots : Array[String],
+  protect : Array[String],
+  stop : host_runtime::CancelToken,
+  active_search : () -> Bool,
+  ws~ : Option[FileSidecarWatchSet] = None,
+  root_ids_out~ : Option[Map[String, (Int64, Int64)]] = None,
+  max_files~ : Int = builders_search::FILE_SIDECAR_MAX_FILES,
+  max_db_bytes~ : Int64 = builders_search::FILE_SIDECAR_MAX_DB_BYTES,
+  yield_on_slice~ : Bool = true,
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+  check_disk~ : Bool = true,
+  is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
+) -> Result[FileSidecarBuildStats, String] {
+  if host_runtime::cancelled(stop) {
+    return Ok(FileSidecarBuildStats::{ dirs_scanned: 0, files_indexed: 0, bytes_read: 0L, files_capped: false, content_capped: false, aborted: true, skipped_low_disk: false })
+  }
+  let dir_parent = file_search_dirname(db_path)
+  if !station_sys::mkdir_p(dir_parent) { return Err("mkdir_failed") }
+  if check_disk && file_sidecar_low_disk(dir_parent) {
+    return Ok(FileSidecarBuildStats::{ dirs_scanned: 0, files_indexed: 0, bytes_read: 0L, files_capped: false, content_capped: false, aborted: false, skipped_low_disk: true })
+  }
+  let db = builders_search::open_file_sidecar_writer(db_path, open_db~)?
+  let cfg_roots = builders_search::file_sidecar_normalize_roots(roots)
+  let pairs = file_sidecar_resolve_root_pairs(w, cfg_roots, skip_remote=true, is_remote~)
+  let stack : Array[FileSidecarBuildQueueItem] = []
+  let entered_roots : Array[String] = []
+  for rp in pairs {
+    if file_sidecar_is_protected(rp.orig, rp.real, protect) { continue }
+    if entered_roots.contains(rp.orig) { continue }
+    entered_roots.push(rp.orig)
+    match root_ids_out { Some(m) => m.set(rp.orig, (rp.dev, rp.ino)); None => () }
+    stack.push(FileSidecarBuildQueueItem::{ dir: rp.orig, real: rp.real, depth: 0, root_dev: rp.dev })
+  }
+  let mut dirs_scanned = 0
+  let mut files_indexed = 0
+  let mut bytes_read = 0L
+  let mut files_capped = false
+  let mut content_capped = false
+  let mut batch_upserts : Array[builders_search::FileSidecarFileInput] = []
+  let mut batch_bytes = 0L
+  let mut batch_dirs = 0
+  let mut pending_update_dirs : Array[(Int64, Int64)] = []
+  let flush = fn() -> Result[Unit, String] {
+    if batch_upserts.length() == 0 && pending_update_dirs.length() == 0 {
+      batch_bytes = 0L
+      batch_dirs = 0
+      return Ok(())
+    }
+    let (fc, cc) = builders_search::file_sidecar_commit_slice(
+      db, batch_upserts, [], [],
+      max_files~, max_db_bytes~, db_path=db_path, update_dirs=pending_update_dirs,
+    )?
+    if fc { files_capped = true }
+    if cc { content_capped = true }
+    batch_upserts = []
+    pending_update_dirs = []
+    batch_bytes = 0L
+    batch_dirs = 0
+    Ok(())
+  }
+  while stack.length() > 0 && !files_capped {
+    if host_runtime::cancelled(stop) {
+      db.close()
+      host_shim::malloc_trim()
+      return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
+    }
+    let item = match stack.pop() { Some(it) => it; None => break }
+    if item.depth > FILE_SIDECAR_MAX_DEPTH { continue }
+    let dir_meta = match fs::lstat(w, item.real) {
+      Ok(m) if m.kind is fs::FileKind::Dir => m
+      _ => continue
+    }
+    let dir_mtime = file_sidecar_mtime_ns(dir_meta)
+    let dir_id = match builders_search::file_sidecar_upsert_dir(db, item.dir, 0L, item.depth) {
+      Ok(id) => id
+      Err(e) => { db.close(); return Err(e) }
+    }
+    // Ensure inotify watch BEFORE listing directory so concurrent writes cannot slip through.
+    let mut watch_skip = false
+    match ws {
+      Some(wset) => match wset.ensure(item.dir) {
+        EnsureWatch::Missing => watch_skip = true
+        _ => ()
+      }
+      None => ()
+    }
+    if watch_skip { continue }
+    let entries = match station_sys::read_dir_kinds(item.real) {
+      Some(xs) => xs
+      None => {
+        let rc = file_sidecar_probe_dir_errno(item.real)
+        if rc == FILE_SIDECAR_ERR_EACCES || rc == FILE_SIDECAR_ERR_EPERM {
+          pending_update_dirs.push((dir_id, dir_mtime))
+          dirs_scanned = dirs_scanned + 1
+          batch_dirs = batch_dirs + 1
+        }
+        continue
+      }
+    }
+    dirs_scanned = dirs_scanned + 1
+    batch_dirs = batch_dirs + 1
+    let mut dir_incomplete = false
+    let dh_opt = station_sys::open_dir_nofollow(item.real)
+    for pair in entries {
+      if host_runtime::cancelled(stop) {
+        match dh_opt { Some(d) => d.close(); None => () }
+        db.close()
+        return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
+      }
+      let entry = pair.0
+      if file_sidecar_skip_entry(entry, false) { continue }
+      let full_path = if item.dir == "/" { "/" + entry } else { item.dir + "/" + entry }
+      let full_real = if item.real == "/" { "/" + entry } else { item.real + "/" + entry }
+      if file_sidecar_is_protected(full_path, full_real, protect) { continue }
+      let m = match fs::lstat(w, full_real) { Ok(st) => st; Err(_) => continue }
+      if m.kind is fs::FileKind::Dir {
+        batch_upserts.push(file_sidecar_make_dir_input(dir_id, full_path, entry, m))
+        files_indexed = files_indexed + 1
+        if !file_sidecar_skip_entry(entry, true) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH && !entered_roots.contains(full_path) {
+          stack.push(FileSidecarBuildQueueItem::{ dir: full_path, real: full_real, depth: item.depth + 1, root_dev: item.root_dev })
+        }
+      } else if m.kind is fs::FileKind::File {
+        let (inp, rlen, terr) = match dh_opt {
+          Some(dh) => file_sidecar_read_file_entry(dh, item.real, dir_id, full_path, entry, m, content_capped)
+          None => {
+            let (ng, _, _) = builders_search::file_sidecar_extract_split_grams(jscase::lower(entry), None)
+            (builders_search::FileSidecarFileInput::{ dir_id, path: full_path, name_lower: jscase::lower(entry), size: m.size, mtime_ns: file_sidecar_mtime_ns(m), has_content: 0, is_dir: false, name_grams: ng, content_grams: [] }, 0L, true)
+          }
+        }
+        if terr {
+          dir_incomplete = true
+        } else {
+          batch_upserts.push(inp)
+          files_indexed = files_indexed + 1
+          bytes_read = bytes_read + rlen
+          batch_bytes = batch_bytes + rlen
+        }
+      }
+      if batch_upserts.length() >= FILE_SIDECAR_SLICE_FILES || batch_bytes >= FILE_SIDECAR_SLICE_BYTES {
+        match flush() {
+          Ok(_) => ()
+          Err(e) => { match dh_opt { Some(d) => d.close(); None => () }; db.close(); return Err(e) }
+        }
+        if yield_on_slice && file_sidecar_yield(stop, active_search) {
+          match dh_opt { Some(d) => d.close(); None => () }
+          db.close()
+          return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
+        }
+        if files_capped { break }
+      }
+    }
+    match dh_opt { Some(d) => d.close(); None => () }
+    if !dir_incomplete && !files_capped {
+      pending_update_dirs.push((dir_id, dir_mtime))
+    }
+    if batch_dirs >= FILE_SIDECAR_SLICE_DIRS || batch_upserts.length() >= FILE_SIDECAR_SLICE_FILES || batch_bytes >= FILE_SIDECAR_SLICE_BYTES {
+      match flush() { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
+      if yield_on_slice && file_sidecar_yield(stop, active_search) {
+        db.close()
+        return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
+      }
+    }
+  }
+  match flush() { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
+  let capped = files_capped || content_capped
+  match builders_search::file_sidecar_set_ready(db, entered_roots, cfg_roots, capped) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  db.close()
+  host_shim::malloc_trim()
+  Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: false, skipped_low_disk: false })
+}
+
+/// Long-running Linux worker: single-fd inotify watch + event-driven batched refresh + atomic
+/// generation pointer swap.
+pub fn run_file_sidecar_worker(
+  w : World,
+  data : String,
+  stop : host_runtime::CancelToken,
+  active_search~ : () -> Bool = fn() { GLOBAL_FILE_SEARCH.has_active_search() },
+  os_override~ : Option[String] = None,
+  home_override~ : Option[String] = None,
+  max_watches_override~ : Int = 0,
+  now_ms_fn~ : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
+  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
+  env_enabled_override~ : Option[Bool] = None,
+  is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
+) -> Unit {
+  let os = os_override.unwrap_or(station_sys::os_name())
+  if os != "linux" { return }
+  if !env_enabled_override.unwrap_or(file_sidecar_env_enabled()) {
+    file_sidecar_cleanup_all(data)
+    GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+    return
+  }
+  let _ = host_shim::set_thread_background_io()
+  let ws = match file_sidecar_open_ws_retry(w, stop, max_watches_override) {
+    Some(s) => s
+    None => return
+  }
+  let r = match file_sidecar_open_reactor_retry(w, stop) {
+    Some(rx) => rx
+    None => { ws.close(); return }
+  }
+  if !r.add(w, ws.fd, 1, FILE_SIDECAR_EV_READ) { r.close(w); ws.close(); return }
+  let wake_fd = unsafe { hu_file_watch_wake_open() }
+  if wake_fd >= 0 {
+    let _ = r.add(w, wake_fd, 2, FILE_SIDECAR_EV_READ)
+    GLOBAL_FILE_SIDECAR_LIVE.attach_wake(wake_fd)
+  }
+  let mut cur_gen = file_sidecar_active_gen(data)
+  let mut prev_gen = 0L
+  file_sidecar_cleanup_old_gens(data, cur_gen, 0L)
+  let root_ids : Map[String, (Int64, Int64)] = Map::new()
+  let recent_dirs : Map[String, Int] = Map::new()
+  let mut cfg_loaded = false
+  let mut cfg_roots : Array[String] = []
+  let mut protect : Array[String] = []
+  let mut cfg_dirty_next = true
+  let mut cfg_retry_ms = 0L
+  let mut probe_needed = cur_gen > 0L
+  let mut known_dir_count = 0
+  let mut rebuild_pending = cur_gen == 0L
+  let mut rebuild_is_compact = false
+  let mut next_rebuild_try_ms = 0L
+  let mut retry_ms = 0L
+  let mut needs_reconcile = cur_gen > 0L
+  let mut reconcile_full = cur_gen > 0L
+  let mut pending_only = false
+  let mut next_reconcile_try_ms = 0L
+  let mut reconcile_retry_ms = 0L
+  let mut stuck_pending_id = 0L
+  let mut stuck_pending_count = 0
+  let mut stuck_pending_tries = 0
+  let mut stuck_pending_since_ms = 0L
+  let mut pending_log_done = false
+  let mut last_capped_reconcile_ms = now_ms_fn()
+  let mut last_capped_log_ms = 0L
+  let mut last_capped_log_state = false
+  let mut last_recent_check_ms = now_ms_fn()
+  GLOBAL_FILE_SIDECAR_LIVE.set(cur_gen > 0L, true)
+
+  let arm_rebuild = fn(compact : Bool) -> Unit {
+    if !rebuild_pending {
+      rebuild_pending = true
+      rebuild_is_compact = compact
+      next_rebuild_try_ms = 0L
+    } else if !compact {
+      rebuild_is_compact = false
+    }
+  }
+  let on_refresh_err = fn(tag : String, e : String) -> Unit {
+    io_eprintln(w, "file_sidecar: " + tag + " error: " + e)
+    needs_reconcile = true
+    reconcile_full = true
+    pending_only = false
+    reconcile_retry_ms = file_sidecar_backoff_next(reconcile_retry_ms)
+    next_reconcile_try_ms = now_ms_fn() + reconcile_retry_ms
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=ws.capped)
+    if !file_sidecar_db_is_transient_err(e) && !rebuild_pending {
+      rebuild_pending = true
+      rebuild_is_compact = false
+      retry_ms = file_sidecar_backoff_next(retry_ms)
+      next_rebuild_try_ms = now_ms_fn() + retry_ms
+    }
+  }
+  let apply_refresh_ok = fn(rs : FileSidecarRefreshStats, added : Array[String], removed : Array[String], root_changed : Bool, clear_reconcile : Bool) -> Bool {
+    for p in removed { ws.rm_dir_prefix(p); let _ = recent_dirs.remove(p) }
+    for p in added { let _ = ws.ensure(p) }
+    if prev_gen > 0L { file_sidecar_cleanup_old_gens(data, cur_gen, 0L); prev_gen = 0L }
+    if rs.needs_rebuild || root_changed {
+      if clear_reconcile && !rs.early_stop {
+        needs_reconcile = false
+        reconcile_full = false
+        pending_only = false
+        reconcile_retry_ms = 0L
+        next_reconcile_try_ms = 0L
+        last_capped_reconcile_ms = now_ms_fn()
+      } else if rs.early_stop {
+        needs_reconcile = true
+        reconcile_full = true
+        pending_only = false
+        if next_reconcile_try_ms <= now_ms_fn() {
+          reconcile_retry_ms = file_sidecar_backoff_next(reconcile_retry_ms)
+          next_reconcile_try_ms = now_ms_fn() + reconcile_retry_ms
+        }
+      }
+      let compact_only = rs.needs_rebuild && !root_changed
+      arm_rebuild(compact_only)
+      GLOBAL_FILE_SIDECAR_LIVE.set(true, !rebuild_is_compact || reconcile_full, watch_capped=ws.capped)
+      return true
+    }
+    if !rs.aborted {
+      if rs.has_pending {
+        let now_p = now_ms_fn()
+        if rs.pending_first_id == stuck_pending_id && rs.pending_count == stuck_pending_count {
+          stuck_pending_tries = stuck_pending_tries + 1
+        } else {
+          stuck_pending_id = rs.pending_first_id
+          stuck_pending_count = rs.pending_count
+          stuck_pending_tries = 1
+          stuck_pending_since_ms = now_p
+          pending_log_done = false
+        }
+        let pending_ov = !(stuck_pending_tries >= FILE_SIDECAR_STUCK_MIN_TRIES && now_p - stuck_pending_since_ms >= FILE_SIDECAR_STUCK_MIN_MS)
+        if !pending_ov && !pending_log_done {
+          io_eprintln(w, "file_sidecar: pending stuck count=" + rs.pending_count.to_string() + " first=" + rs.pending_first_path)
+          pending_log_done = true
+        }
+        if clear_reconcile {
+          reconcile_full = false
+          pending_only = true
+          reconcile_retry_ms = file_sidecar_backoff_next(reconcile_retry_ms)
+          next_reconcile_try_ms = now_p + reconcile_retry_ms
+        } else if !reconcile_full {
+          pending_only = true
+          reconcile_retry_ms = file_sidecar_backoff_next(reconcile_retry_ms)
+          next_reconcile_try_ms = now_p + reconcile_retry_ms
+        }
+        needs_reconcile = true
+        GLOBAL_FILE_SIDECAR_LIVE.set(true, pending_ov || reconcile_full || (rebuild_pending && !rebuild_is_compact), watch_capped=ws.capped)
+      } else {
+        stuck_pending_id = 0L
+        stuck_pending_count = 0
+        stuck_pending_tries = 0
+        stuck_pending_since_ms = 0L
+        pending_log_done = false
+        if clear_reconcile {
+          needs_reconcile = false
+          reconcile_full = false
+          pending_only = false
+          reconcile_retry_ms = 0L
+          next_reconcile_try_ms = 0L
+          last_capped_reconcile_ms = now_ms_fn()
+          GLOBAL_FILE_SIDECAR_LIVE.set(true, rebuild_pending && !rebuild_is_compact, watch_capped=ws.capped)
+        } else if !needs_reconcile {
+          reconcile_retry_ms = 0L
+          next_reconcile_try_ms = 0L
+          GLOBAL_FILE_SIDECAR_LIVE.set(true, rebuild_pending && !rebuild_is_compact, watch_capped=ws.capped)
+        } else if reconcile_retry_ms > 0L {
+          reconcile_retry_ms = 0L
+          next_reconcile_try_ms = 0L
+        }
+      }
+    }
+    false
+  }
+
+  let reload_cfg = fn() -> Bool {
+    match file_sidecar_cfg_roots_checked(data, home_override~) {
+      Some((new_roots, new_protect)) => {
+        let changed = !cfg_loaded || !file_sidecar_str_arr_eq(cfg_roots, new_roots) || !file_sidecar_str_arr_eq(protect, new_protect)
+        let was_loaded = cfg_loaded
+        let old_roots = cfg_roots
+        cfg_roots = new_roots
+        protect = new_protect
+        cfg_loaded = true
+        cfg_retry_ms = 0L
+        if changed && was_loaded {
+          for old_r in old_roots {
+            if !file_sidecar_root_covered(old_r, new_roots) { ws.rm_dir_prefix(old_r) }
+          }
+          probe_needed = cur_gen > 0L
+          needs_reconcile = cur_gen > 0L
+          reconcile_full = cur_gen > 0L
+          pending_only = false
+          next_reconcile_try_ms = 0L
+          return true
+        }
+        false
+      }
+      None => {
+        if !cfg_loaded { io_eprintln(w, "file_sidecar: config.json unreadable, retrying") }
+        false
+      }
+    }
+  }
+
+  while !host_runtime::cancelled(stop) {
+    if ws.data_wd < 0 { let _ = ws.ensure(data, is_data=true) }
+    if cfg_dirty_next {
+      cfg_dirty_next = false
+      let _ = reload_cfg()
+    }
+    if !cfg_loaded || cfg_roots.length() == 0 {
+      if cfg_loaded {
+        GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+        ws.sync_diff([], data)
+        needs_reconcile = true
+        reconcile_full = true
+        let _ = r.wait(w, -1)
+      } else {
+        cfg_retry_ms = file_sidecar_backoff_next(cfg_retry_ms)
+        stop.wait_ms(cfg_retry_ms)
+        cfg_dirty_next = true
+      }
+      if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
+      let (_d, cfg_d, _ov, fatal) = ws.drain()
+      if fatal { break }
+      if cfg_d { cfg_dirty_next = true }
+      continue
+    }
+    let cur_path = if cur_gen > 0L { builders_search::file_sidecar_gen_path(data, cur_gen) } else { "" }
+    if probe_needed && cur_gen > 0L {
+      probe_needed = false
+      let (pr, dcnt) = file_sidecar_probe_active(cur_path, cfg_roots, open_db~)
+      known_dir_count = dcnt
+      if pr { arm_rebuild(false) }
+    }
+    if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false) }
+    if rebuild_pending && now_ms_fn() >= next_rebuild_try_ms {
+      let compact_mode = rebuild_is_compact && cur_gen > 0L
+      let next_gen = file_sidecar_next_gen(data)
+      let next_path = builders_search::file_sidecar_gen_path(data, next_gen)
+      let mut built_ok = false
+      if compact_mode && file_sidecar_low_disk(builders_search::file_sidecar_dir(data)) {
+        retry_ms = file_sidecar_backoff_next(retry_ms)
+        next_rebuild_try_ms = now_ms_fn() + retry_ms
+        GLOBAL_FILE_SIDECAR_LIVE.set(true, reconcile_full, watch_capped=ws.capped)
+      } else {
+        // R4b-4: mark overflow right as the real build starts (never during low-disk compaction wait).
+        GLOBAL_FILE_SIDECAR_LIVE.set(cur_gen > 0L, true, watch_capped=ws.capped)
+        file_sidecar_unlink_db_family(next_path)
+        let next_root_ids : Map[String, (Int64, Int64)] = Map::new()
+        let t0 = now_ms_fn()
+        match file_sidecar_build_once(w, next_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids_out=Some(next_root_ids), open_db~, is_remote~) {
+          Ok(bs) if !bs.aborted && !bs.skipped_low_disk => {
+            let ptr = builders_search::file_sidecar_current_pointer(data)
+            let ptr_val = builders_search::file_sidecar_gen_name(next_gen) + "\n"
+            if station_sys::write_file_atomic(ptr, ptr_val.to_bytes()) {
+              prev_gen = cur_gen
+              cur_gen = next_gen
+              root_ids.clear()
+              for k in next_root_ids.keys() { root_ids.set(k, next_root_ids[k]) }
+              file_sidecar_cleanup_old_gens(data, cur_gen, prev_gen)
+              let _ = GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested()
+              rebuild_pending = false
+              rebuild_is_compact = false
+              next_rebuild_try_ms = 0L
+              retry_ms = 0L
+              needs_reconcile = true
+              reconcile_full = false
+              pending_only = false
+              next_reconcile_try_ms = 0L
+              reconcile_retry_ms = 0L
+              known_dir_count = bs.dirs_scanned
+              built_ok = true
+              io_eprintln(w, "file_sidecar: built gen=" + cur_gen.to_string() + " dirs=" + bs.dirs_scanned.to_string() + " files=" + bs.files_indexed.to_string() + " ms=" + (now_ms_fn() - t0).to_string() + " watches=" + ws.count().to_string() + " capped=" + (bs.files_capped || bs.content_capped || ws.capped).to_string())
+            } else {
+              file_sidecar_unlink_db_family(next_path)
+              rebuild_pending = true
+              retry_ms = file_sidecar_backoff_next(retry_ms)
+              next_rebuild_try_ms = now_ms_fn() + retry_ms
+            }
+          }
+          Ok(bs) => {
+            file_sidecar_unlink_db_family(next_path)
+            if bs.aborted { break }
+            rebuild_pending = true
+            retry_ms = file_sidecar_backoff_next(retry_ms)
+            next_rebuild_try_ms = now_ms_fn() + retry_ms
+          }
+          Err(e) => {
+            file_sidecar_unlink_db_family(next_path)
+            io_eprintln(w, "file_sidecar: build error: " + e)
+            rebuild_pending = true
+            retry_ms = file_sidecar_backoff_next(retry_ms)
+            next_rebuild_try_ms = now_ms_fn() + retry_ms
+          }
+        }
+      }
+      if built_ok { continue }
+      if compact_mode {
+        GLOBAL_FILE_SIDECAR_LIVE.set(true, reconcile_full, watch_capped=ws.capped)
+      }
+      if cur_gen == 0L {
+        GLOBAL_FILE_SIDECAR_LIVE.set(false, true)
+        stop.wait_ms(retry_ms)
+        if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
+        let (_d0, cfg_d0, _o0, f0) = ws.drain()
+        if f0 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+        if cfg_d0 { cfg_dirty_next = true }
+        continue
+      }
+    }
+    if needs_reconcile && cur_gen > 0L && now_ms_fn() >= next_reconcile_try_ms {
+      GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=ws.capped)
+      let active_path = builders_search::file_sidecar_gen_path(data, cur_gen)
+      let mut do_full = reconcile_full
+      let mut init_dirty : Option[Array[String]] = None
+      if pending_only && !do_full {
+        init_dirty = Some([])
+      } else if do_full {
+        known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~)
+        host_shim::malloc_trim()
+      } else {
+        let (post_dirty, post_cfg, post_ov, post_fatal) = ws.drain()
+        if post_fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+        if post_cfg { cfg_dirty_next = true }
+        if post_cfg || post_ov {
+          do_full = true
+          known_dir_count = file_sidecar_sync_watches_from_db(ws, active_path, data, open_db~)
+          host_shim::malloc_trim()
+        } else {
+          init_dirty = Some(post_dirty)
+        }
+      }
+      let rec_res = if do_full {
+        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, open_db~, is_remote~)
+      } else {
+        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=init_dirty, ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~)
+      }
+      match rec_res {
+        Ok((rs, added, removed, root_changed)) => {
+          io_eprintln(w, "file_sidecar: reconcile dirs=" + known_dir_count.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string())
+          if apply_refresh_ok(rs, added, removed, root_changed, true) { continue }
+        }
+        Err(e) => on_refresh_err("reconcile", e)
+      }
+    }
+    if GLOBAL_FILE_SIDECAR_LIVE.has_rebuild_requested() { continue }
+    let now_wait = now_ms_fn()
+    let mut wait_ms = -1
+    if rebuild_pending {
+      let rem = next_rebuild_try_ms - now_wait
+      let r0 = if rem <= 0L { 0 } else if rem > 600000L { 600000 } else { rem.to_int() }
+      wait_ms = r0
+    }
+    if needs_reconcile {
+      let rem = next_reconcile_try_ms - now_wait
+      let r0 = if rem <= 0L { 0 } else if rem > 600000L { 600000 } else { rem.to_int() }
+      if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
+    }
+    if ws.capped {
+      let rem = last_capped_reconcile_ms + FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() - now_wait
+      let r0 = if rem <= 0L { 0 } else if rem > FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() { FILE_SIDECAR_CAPPED_FALLBACK_MS } else { rem.to_int() }
+      if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
+    }
+    if recent_dirs.length() > 0 {
+      let rem = last_recent_check_ms + FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() - now_wait
+      let r0 = if rem <= 0L { 0 } else if rem > FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() { FILE_SIDECAR_CAPPED_FALLBACK_MS } else { rem.to_int() }
+      if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
+    }
+    let _ = r.wait(w, wait_ms)
+    if wake_fd >= 0 { unsafe { hu_file_watch_wake_drain(wake_fd) } }
+    if host_runtime::cancelled(stop) { break }
+    if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false); continue }
+    let (d1, c1, o1, f1) = ws.drain()
+    if f1 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+    let now_wake = now_ms_fn()
+    let has_rebuild_due = rebuild_pending && now_wake >= next_rebuild_try_ms
+    let has_reconcile_due = needs_reconcile && now_wake >= next_reconcile_try_ms
+    let has_capped_due = ws.capped && now_wake - last_capped_reconcile_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
+    let has_recent_due = recent_dirs.length() > 0 && now_wake - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
+    if d1.length() == 0 && !c1 && !o1 && !has_rebuild_due && !has_reconcile_due && !has_capped_due && !has_recent_due {
+      continue
+    }
+    let mut dirty = d1
+    let mut cfg_dirty = c1
+    let mut q_ov = o1
+    if d1.length() > 0 || c1 || o1 {
+      stop.wait_ms(FILE_SIDECAR_DEBOUNCE_MS.to_int64())
+      if host_runtime::cancelled(stop) { break }
+      if GLOBAL_FILE_SIDECAR_LIVE.take_rebuild_requested() { arm_rebuild(false) }
+      let (d2, c2, o2, f2) = ws.drain()
+      if f2 { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+      for p in d2 { dirty.push(p) }
+      dirty = file_sidecar_dedup_paths(dirty)
+      if c2 { cfg_dirty = true }
+      if o2 { q_ov = true }
+    }
+    if cfg_dirty && reload_cfg() { continue }
+    if q_ov {
+      needs_reconcile = true
+      reconcile_full = true
+      pending_only = false
+      next_reconcile_try_ms = 0L
+      continue
+    }
+    let active_path = builders_search::file_sidecar_gen_path(data, cur_gen)
+    if dirty.length() > 0 && cur_gen > 0L {
+      file_sidecar_track_recent(recent_dirs, dirty)
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(dirty), ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~) {
+        Ok((rs, added, removed, root_changed)) => {
+          if apply_refresh_ok(rs, added, removed, root_changed, false) { continue }
+        }
+        Err(e) => on_refresh_err("refresh", e)
+      }
+    }
+    let now_after = now_ms_fn()
+    if ws.capped && cur_gen > 0L && now_after - last_capped_reconcile_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
+      // P2-B: stamp BEFORE attempt; P1-A: clear `ws.capped` directly so scan ensures & rescans newly freed slots.
+      last_capped_reconcile_ms = now_after
+      ws.capped = false
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=false, check_unwatched_meta=true, open_db~, is_remote~) {
+        Ok((rs, added, removed, root_changed)) => {
+          if ws.capped != last_capped_log_state || now_after - last_capped_log_ms >= 600000L {
+            last_capped_log_state = ws.capped
+            last_capped_log_ms = now_after
+            io_eprintln(w, "file_sidecar: capped_fallback dirs=" + rs.dirs_checked.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string())
+          }
+          if apply_refresh_ok(rs, added, removed, root_changed, false) { continue }
+        }
+        Err(e) => on_refresh_err("capped fallback", e)
+      }
+    }
+    if recent_dirs.length() > 0 && cur_gen > 0L && now_after - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
+      last_recent_check_ms = now_after
+      let rpaths : Array[String] = []
+      for k in recent_dirs.keys() { rpaths.push(k) }
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(rpaths), ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, open_db~, is_remote~) {
+        Ok((rs, added, removed, root_changed)) => {
+          if rs.files_updated > 0 || rs.files_deleted > 0 {
+            for k in rpaths { if recent_dirs.contains(k) { recent_dirs.set(k, 0) } }
+          } else {
+            for k in rpaths {
+              if recent_dirs.contains(k) {
+                let n = recent_dirs[k] + 1
+                if n >= FILE_SIDECAR_RECENT_MAX_QUIET { let _ = recent_dirs.remove(k) } else { recent_dirs.set(k, n) }
+              }
+            }
+          }
+          if apply_refresh_ok(rs, added, removed, root_changed, false) { continue }
+        }
+        Err(e) => on_refresh_err("recent refresh", e)
+      }
+    }
+  }
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+  GLOBAL_FILE_SIDECAR_LIVE.detach_wake()
+  r.close(w)
+  ws.close()
+  if wake_fd >= 0 { unsafe { hu_file_watch_close(wake_fd) } }
+}

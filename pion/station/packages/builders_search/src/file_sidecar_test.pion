@@ -7,11 +7,6 @@ test "file_sidecar: root normalization, exact coverage, gram eligibility, and co
   let enc = file_sidecar_encode_roots(["/home/lin/work/", "/home/lin/docs"])
   expect_bs(enc == "/home/lin/docs\n/home/lin/work", "newline encoded")
 
-  expect_bs(file_sidecar_roots_exact_cover(enc, ["/home/lin/docs"]), "exact match covered")
-  expect_bs(!file_sidecar_roots_exact_cover(enc, ["/home/lin/work/sub"]), "subdir requires dirs row check, not string prefix")
-  expect_bs(!file_sidecar_roots_exact_cover(enc, ["/home/lin/docs", "/other"]), "uncovered second root fails")
-  expect_bs(!file_sidecar_roots_exact_cover(enc, []), "empty req fails")
-
   expect_bs(!file_sidecar_query_grams_eligible(["a", "ab"]), "all short words ineligible")
   expect_bs(file_sidecar_query_grams_eligible(["ab", "xyz"]), "mixed with 3-byte word eligible")
   expect_bs(file_sidecar_query_grams_eligible(["中"]), "single 3-byte CJK char eligible")

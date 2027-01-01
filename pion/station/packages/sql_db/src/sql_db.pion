@@ -3800,6 +3800,15 @@ pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
   if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT { decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }) } else { "" }
 }
 
+/// Reads a TEXT column verbatim without lossy UTF-8 replacement (for raw POSIX paths).
+pub fn RowCursor::raw_str(self : RowCursor, index : Int) -> String {
+  if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT {
+    (unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }).to_string()
+  } else {
+    ""
+  }
+}
+
 pub fn RowCursor::opt_str(self : RowCursor, index : Int) -> Option[String] {
   if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT {
     Some(decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }))

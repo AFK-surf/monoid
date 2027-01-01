@@ -329,7 +329,7 @@ test "file search stats: spotMs and spotDeadlineHit for Linux walk, Spotlight ok
   debug_assert(walk_stats.spot_ms == 0L && !walk_stats.spot_deadline_hit, "Linux walk must report spot_ms=0 and spot_deadline_hit=false")
   let walk_fields = search_summary_fields("member", false, "file", ["spotneedle"], clock_monotonic_us(), 0L, "miss", false, false, 1, file_stats=Some(walk_stats))
   let walk_fs = match shs_field(walk_fields, "fileStats") { Some(v) => v; None => panic("missing fileStats") }
-  match walk_fs { Obj(kvs) => debug_assert(kvs.length() == 10, "walk fileStats must have 10 keys"); _ => panic("walk fileStats not obj") }
+  match walk_fs { Obj(kvs) => debug_assert(kvs.length() == 12, "walk fileStats must have 12 keys"); _ => panic("walk fileStats not obj") }
   debug_assert(ms_num_of(walk_fs, "spotMs") == 0L && base_codec::json_get(walk_fs, "spotDeadlineHit") is Some(Bool(false)) && base_codec::json_get(walk_fs, "hitVisitCap") is Some(Bool(false)) && base_codec::json_get(walk_fs, "cut") is Some(Bool(false)), "walk fileStats JSON")
 
   // 2) Preflight Spotlight mock ok: spotMs uses spot_only_ms, spotDeadlineHit=false, complete=true
