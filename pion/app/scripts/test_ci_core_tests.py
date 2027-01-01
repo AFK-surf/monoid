@@ -198,19 +198,43 @@ class CoreTestsTest(unittest.TestCase):
 
     def test_stopped_while_starting_leaves_no_process(self):
         driver = (
-            "import os, pathlib, signal, subprocess, sys, threading, time\n"
+            "import faulthandler, os, pathlib, signal, subprocess, sys, threading, time\n"
+            "faulthandler.register(signal.SIGUSR1, all_threads=True)\n"
             "sys.path.insert(0, sys.argv[1])\n"
             "import ci_core_tests\n"
             "how, stage = int(sys.argv[2]), sys.argv[3]\n"
             "pid_files = [pathlib.Path(sys.argv[4]), pathlib.Path(sys.argv[5])]\n"
             "fired = pathlib.Path(sys.argv[6])\n"
+            "trace_fd = os.open(sys.argv[7], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)\n"
+            "t0 = time.monotonic()\n"
+            "def mark(msg):\n"
+            "    os.write(trace_fd, f'{time.monotonic() - t0:.3f}s {msg}\\n'.encode())\n"
+            "orig_signal = signal.signal\n"
+            "def wrap_signal(sig, handler):\n"
+            "    if sig in (signal.SIGTERM, signal.SIGINT) and callable(handler):\n"
+            "        def logged(s, f):\n"
+            "            mark(f'stopped({s})')\n"
+            "            return handler(s, f)\n"
+            "        return orig_signal(sig, logged)\n"
+            "    return orig_signal(sig, handler)\n"
+            "signal.signal = wrap_signal\n"
+            "orig_stop = ci_core_tests._stop\n"
+            "def stop(runs):\n"
+            "    mark(f'_stop.enter runs={len(runs)}')\n"
+            "    orig_stop(runs)\n"
+            "    mark('_stop.exit')\n"
+            "ci_core_tests._stop = stop\n"
             "def fire():\n"
+            "    mark('fire.enter')\n"
             "    deadline = time.monotonic() + 15\n"
             "    while not all(f.exists() and len(f.read_text().split()) == 2 for f in pid_files):\n"
-            "        assert time.monotonic() < deadline\n"
+            "        assert time.monotonic() < deadline, (\n"
+            "            f'fire deadline: rest={pid_files[0].exists()} last={pid_files[1].exists()}')\n"
             "        time.sleep(0.01)\n"
+            "    mark('fire.pids_ready')\n"
             "    fired.touch()\n"
             "    os.kill(os.getpid(), how)\n"
+            "    mark('fire.after_kill')\n"
             "orig_popen = subprocess.Popen\n"
             "def popen(*args, **kwargs):\n"
             "    p = orig_popen(*args, **kwargs)\n"
@@ -231,18 +255,26 @@ class CoreTestsTest(unittest.TestCase):
             "    global in_last\n"
             "    was = in_last\n"
             "    in_last = '--package' in command\n"
+            "    mark(f'run.enter last={in_last} nice={nice}')\n"
             "    try:\n"
             "        orig_init(self, command, env, nice=nice)\n"
             "    finally:\n"
+            "        mark(f'run.exit last={in_last}')\n"
             "        in_last = was\n"
             "subprocess.Popen = popen\n"
             "threading.Thread.start = start\n"
             "ci_core_tests.Run.__init__ = init\n"
-            "raise SystemExit(ci_core_tests.main(['ws']))\n"
+            "mark('main.enter')\n"
+            "rc = ci_core_tests.main(['ws'])\n"
+            "mark(f'main.exit({rc})')\n"
+            "raise SystemExit(rc)\n"
         )
         # (inherit SIG_IGN for SIGINT, matching CI's background shell)
         def ignore_sigint():
             signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        def decode(data):
+            return data.decode(errors="replace") if isinstance(data, bytes) else (data or "")
 
         for stage in ("inside_popen", "after_first_pump"):
             for how in (signal.SIGTERM, signal.SIGINT):
@@ -250,23 +282,70 @@ class CoreTestsTest(unittest.TestCase):
                     (self.dir / "plan.json").write_text(json.dumps({"rest": {"hang": True}, "last": {"hang": True}}))
                     files = [self.dir / "rest.pids", self.dir / "last.pids"]
                     fired = self.dir / "fired"
-                    for p in (*files, fired):
+                    trace = self.dir / "trace"
+                    for p in (*files, fired, trace):
                         p.unlink(missing_ok=True)
                     proc = subprocess.Popen(
                         [sys.executable, "-B", "-c", driver, str(HERE), str(int(how)), stage,
-                         str(files[0]), str(files[1]), str(fired)],
+                         str(files[0]), str(files[1]), str(fired), str(trace)],
                         text=True, env={**os.environ, "PIONC": str(self.pionc)},
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=ignore_sigint,
                     )
                     try:
-                        _, err = proc.communicate(timeout=10)
-                        self.assertTrue(fired.exists(), err)
-                        self.assertEqual(proc.returncode, 128 + how, err)
+                        timeout_msg = None
+                        try:
+                            # (matches test_stopped_it_leaves_no_process; fire() waits up to 15 s before stopping)
+                            _, err = proc.communicate(timeout=30)
+                        except subprocess.TimeoutExpired as exc:
+                            try:
+                                if proc.poll() is None:
+                                    proc.send_signal(signal.SIGUSR1)
+                                    time.sleep(0.2)
+                            except ProcessLookupError:
+                                pass
+                            ps_pids = [str(proc.pid)]
+                            pid_info = {}
+                            for f in files:
+                                text = f.read_text().strip() if f.exists() else "<missing>"
+                                pid_info[f.name] = text
+                                ps_pids.extend(p for p in text.split() if p.isdigit())
+                            ps = subprocess.run(
+                                ["ps", "-o", "pid,ppid,pgid,sid,stat,ni,comm", "-p", ",".join(ps_pids)],
+                                capture_output=True, text=True,
+                            )
+                            for f in files:
+                                if f.exists():
+                                    for p in f.read_text().split():
+                                        try:
+                                            os.kill(int(p), signal.SIGKILL)
+                                        except (ProcessLookupError, ValueError):
+                                            pass
+                            if proc.poll() is None:
+                                try:
+                                    os.kill(proc.pid, signal.SIGKILL)
+                                except ProcessLookupError:
+                                    pass
+                            try:
+                                out2, err2 = proc.communicate(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                out2, err2 = "", ""
+                            timeout_msg = (
+                                f"timed out: fired={fired.exists()} pids={pid_info}\n"
+                                f"trace:\n{trace.read_text() if trace.exists() else '<missing>'}\n"
+                                f"ps:\n{ps.stdout}{ps.stderr}\n"
+                                f"stdout:\n{decode(exc.stdout)}{decode(out2)}\n"
+                                f"stderr:\n{decode(exc.stderr)}{decode(err2)}"
+                            )
+                        if timeout_msg is not None:
+                            self.fail(timeout_msg)
+                        diag = f"trace:\n{trace.read_text() if trace.exists() else '<missing>'}\nstderr:\n{err}"
+                        self.assertTrue(fired.exists(), diag)
+                        self.assertEqual(proc.returncode, 128 + how, diag)
                         deadline = time.monotonic() + 10
                         for pid in [int(p) for f in files for p in f.read_text().split()]:
                             while Path(f"/proc/{pid}/stat").exists() and \
                                     Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
-                                self.assertLess(time.monotonic(), deadline, pid)
+                                self.assertLess(time.monotonic(), deadline, f"pid={pid}\n{diag}")
                                 time.sleep(0.01)
                     finally:
                         for f in files:
@@ -278,6 +357,7 @@ class CoreTestsTest(unittest.TestCase):
                                         pass
                                 f.unlink()
                         fired.unlink(missing_ok=True)
+                        trace.unlink(missing_ok=True)
                         if proc.poll() is None:
                             try:
                                 os.kill(proc.pid, signal.SIGKILL)
