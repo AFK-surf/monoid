@@ -1,0 +1,42 @@
+// Offloads inbound `rig.*` Peer RPCs (`rig.describe`, `rig.grant`, `rig.revoke`, etc.) onto `WaitPool`
+// so a slow or blocked `DevicesActor` never stalls the `sessions` actor in `SUB_REMOTING_DRAIN`.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+
+struct RigPeerRpcJob {
+  svc : host_devices::DevicesService
+  plane : Option[host_mesh::PlaneInbox]
+  req : host_mesh::PeerRequest
+}
+
+fn RigPeerRpcJob::run(self : RigPeerRpcJob) -> Unit {
+  let req = self.req
+  match self.svc.handle_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
+    Ok(raw) => {
+      let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      let is_desc = req.method() == "rig.describe"
+      let load = if is_desc { match self.plane { Some(p) => p.host_load_said(); None => None } } else { None }
+      let software = if is_desc { match self.plane { Some(p) => p.host_software_said(); None => None } } else { None }
+      let network = if is_desc { match self.plane { Some(p) => p.host_network_said(); None => None } } else { None }
+      req.answer(Ok(host_mesh::PeerAnswer::of(rig_described_with_load(parsed, load, software=software, network=network), None)))
+    }
+    Err(e) => req.answer(Err(e))
+  }
+}
+
+fn handle_rig_rpc_request(
+  devices : Option[host_devices::DevicesService],
+  plane : Option[host_mesh::PlaneInbox],
+  req : host_mesh::PeerRequest,
+  waits : WaitPool,
+) -> Unit {
+  let svc = match devices {
+    Some(d) => d
+    None => { req.answer(Err("rig devices service unavailable")); return }
+  }
+  let job = RigPeerRpcJob::{ svc: svc.clone(), plane: plane, req: req }
+  if !waits.submit(Job::RigPeerRpc(job)) {
+    req.answer(Err(if waits.stopped.load() != 0 { "station stopping" } else { "station busy" }))
+  }
+}

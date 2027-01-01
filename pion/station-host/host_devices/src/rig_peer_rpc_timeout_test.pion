@@ -1,0 +1,123 @@
+// Zero-sleep deterministic unit tests for bounded timeouts on `DevicesService::handle_rig_peer_rpc`
+// and `DevicesService::check_rig_session_access` (timeout -> DEVICES_ACTOR_BUSY_ERR, full mailbox ->
+// immediate DEVICES_ACTOR_BUSY_ERR, closed mailbox/reply -> "devices actor stopped", normal reply pass-through).
+import "host_runtime"
+import "station_ops"
+
+fn rig_rpc_test_service(cap : Int) -> (DevicesService, host_runtime::Mailbox[DeviceCommand]) {
+  let opened : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(cap)
+  let mailbox = match opened { Ok(m) => m; Err(e) => panic(e) }
+  let svc = DevicesService::{
+    mailbox: mailbox,
+    token: host_runtime::CancelToken::new(),
+    whole_streams: Mutex::new(Map::new()),
+    product: station_ops::stillfail_product(),
+    rig_unsent: host_runtime::RigUnsent::new(),
+    rig_outbox_peers: Mutex::new(Map::new()),
+  }
+  (svc, mailbox)
+}
+
+test "handle_rig_peer_rpc and check_rig_session_access time out with DEVICES_ACTOR_BUSY_ERR on stuck mailbox" {
+  let (svc, mailbox) = rig_rpc_test_service(4)
+  let r1 = svc.handle_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.describe\"}", timeout_ms=20L)
+  debug_assert(r1 == Err(DEVICES_ACTOR_BUSY_ERR), "handle_rig_peer_rpc must return DEVICES_ACTOR_BUSY_ERR on timeout")
+  let r2 = svc.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=20L)
+  debug_assert(r2 == Err(DEVICES_ACTOR_BUSY_ERR), "check_rig_session_access must return DEVICES_ACTOR_BUSY_ERR on timeout")
+  match mailbox.receive() {
+    Some(DeviceCommand::HandleRigPeerRpc("ws-1", "peer-1", _, false, _)) => ()
+    _ => panic("expected queued HandleRigPeerRpc")
+  }
+  match mailbox.receive() {
+    Some(DeviceCommand::CheckRigSessionAccess("ws-1", "rig-1", "peer-1", "sess-1", false, 0L, false, _)) => ()
+    _ => panic("expected queued CheckRigSessionAccess")
+  }
+  mailbox.stop()
+}
+
+test "handle_rig_peer_rpc and check_rig_session_access return DEVICES_ACTOR_BUSY_ERR immediately when mailbox is full" {
+  let (svc, mailbox) = rig_rpc_test_service(1)
+  debug_assert(mailbox.try_send(DeviceCommand::RigHeard("ws-1", "rig-1", "")), "fill single slot")
+  let r1 = svc.handle_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.describe\"}", timeout_ms=5000L)
+  debug_assert(r1 == Err(DEVICES_ACTOR_BUSY_ERR), "full mailbox must fail immediately with DEVICES_ACTOR_BUSY_ERR for handle_rig_peer_rpc")
+  let r2 = svc.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=5000L)
+  debug_assert(r2 == Err(DEVICES_ACTOR_BUSY_ERR), "full mailbox must fail immediately with DEVICES_ACTOR_BUSY_ERR for check_rig_session_access")
+  mailbox.stop()
+}
+
+test "handle_rig_peer_rpc and check_rig_session_access report stopped on closed mailbox and closed reply channel" (w : World) {
+  let (svc_closed, closed_mb) = rig_rpc_test_service(4)
+  closed_mb.stop()
+  debug_assert(
+    svc_closed.handle_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.describe\"}", timeout_ms=200L) == Err("devices actor stopped"),
+    "stopped mailbox must return devices actor stopped for handle_rig_peer_rpc",
+  )
+  debug_assert(
+    svc_closed.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=200L) == Err("devices actor stopped"),
+    "stopped mailbox must return devices actor stopped for check_rig_session_access",
+  )
+
+  let (svc, mailbox) = rig_rpc_test_service(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match mailbox.recv_timeout(2000L) {
+        Ok(Some(DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply))) => reply.close()
+        _ => panic("expected HandleRigPeerRpc")
+      }
+      match mailbox.recv_timeout(2000L) {
+        Ok(Some(DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, _, _, reply))) => reply.close()
+        _ => panic("expected CheckRigSessionAccess")
+      }
+    })
+    debug_assert(
+      svc.handle_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.describe\"}", timeout_ms=2000L) == Err("devices actor stopped"),
+      "dropped reply must return devices actor stopped for handle_rig_peer_rpc",
+    )
+    debug_assert(
+      svc.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=2000L) == Err("devices actor stopped"),
+      "dropped reply must return devices actor stopped for check_rig_session_access",
+    )
+  })
+  mailbox.stop()
+}
+
+test "handle_rig_peer_rpc and check_rig_session_access pass through Ok and Err replies" (w : World) {
+  let (svc, mailbox) = rig_rpc_test_service(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match mailbox.recv_timeout(2000L) {
+        Ok(Some(DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply))) => { let _ = reply.send(Ok("{\"boot\":\"b1\"}")) }
+        _ => panic("expected HandleRigPeerRpc Ok")
+      }
+      match mailbox.recv_timeout(2000L) {
+        Ok(Some(DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply))) => { let _ = reply.send(Err("refused rpc")) }
+        _ => panic("expected HandleRigPeerRpc Err")
+      }
+      match mailbox.recv_timeout(2000L) {
+        Ok(Some(DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, _, _, reply))) => { let _ = reply.send(Ok(())) }
+        _ => panic("expected CheckRigSessionAccess Ok")
+      }
+      match mailbox.recv_timeout(2000L) {
+        Ok(Some(DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, _, _, reply))) => { let _ = reply.send(Err("grant revoked")) }
+        _ => panic("expected CheckRigSessionAccess Err")
+      }
+    })
+    debug_assert(
+      svc.handle_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.describe\"}", timeout_ms=2000L) == Ok("{\"boot\":\"b1\"}"),
+      "pass through handle_rig_peer_rpc Ok",
+    )
+    debug_assert(
+      svc.handle_rig_peer_rpc("ws-1", "peer-1", "{\"method\":\"rig.describe\"}", timeout_ms=2000L) == Err("refused rpc"),
+      "pass through handle_rig_peer_rpc Err",
+    )
+    debug_assert(
+      svc.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=2000L) == Ok(()),
+      "pass through check_rig_session_access Ok",
+    )
+    debug_assert(
+      svc.check_rig_session_access("ws-1", "rig-1", "peer-1", "sess-1", false, timeout_ms=2000L) == Err("grant revoked"),
+      "pass through check_rig_session_access Err",
+    )
+  })
+  mailbox.stop()
+}

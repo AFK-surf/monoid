@@ -1,0 +1,166 @@
+// Zero-sleep unit tests for `Job::RigPeerRpc` WaitPool offload and `DEVICES_ACTOR_BUSY_ERR` semantics:
+// - `handle_rig_rpc_request` returns immediately without blocking the caller, handles full/stopped pools,
+//   `devices == None`, `refuse_wait_job`, and `job_kind == "RigPeerRpc"`;
+// - async `rig.describe` completes only after the worker gate channel releases and attaches host metadata;
+// - `check_rig_peer_gate_with` fails closed on `DEVICES_ACTOR_BUSY_ERR`;
+// - `reconcile_rig_jobs` with `rig_running_grant_allows` keeps running jobs on `DEVICES_ACTOR_BUSY_ERR`
+//   and stops them on real permission denial.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+test "handle_rig_rpc_request offloads to WaitPool, rejects busy/stopping/missing, and refuse_wait_job answers stopping" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("rig-peer-rpc-job")
+  let db_path = root + "/stillfail.db"
+  ucp_open(db_path).close()
+  let plane = host_mesh::PlaneInbox::new()
+  let body = "{\"method\":\"rig.describe\"}"
+  let make_req = fn() -> host_mesh::PeerRequest {
+    host_mesh::PeerRequest::local("ws1", "peer-b", body, plane)
+  }
+
+  let empty_waits = WaitPool::new(1, 1)
+  handle_rig_rpc_request(None, Some(plane), make_req(), empty_waits)
+  debug_assert(
+    plane.recv_next(0L) is Ok(Some(Answered(_, Err("rig devices service unavailable"), _))),
+    "missing devices answers immediately",
+  )
+
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws1", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let waits = WaitPool::new(1, 1)
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
+    debug_assert(waits.held.load() == 1, "queued on WaitPool without blocking caller")
+    debug_assert(plane.recv_next(0L) is Err(_), "no reply sent before worker runs")
+
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
+    debug_assert(
+      plane.recv_next(0L) is Ok(Some(Answered(_, Err("station busy"), _))),
+      "full WaitPool answers station busy",
+    )
+
+    waits.stop()
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
+    debug_assert(
+      plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))),
+      "stopped WaitPool answers station stopping",
+    )
+
+    match waits.queue.try_recv() {
+      Ok(Some(Job::RigPeerRpc(job))) => {
+        debug_assert(job_kind(Job::RigPeerRpc(job)) == "RigPeerRpc", "job_kind reports RigPeerRpc")
+        refuse_wait_job(Job::RigPeerRpc(job))
+      }
+      _ => panic("expected queued RigPeerRpc job")
+    }
+    debug_assert(
+      plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))),
+      "refuse_wait_job answers station stopping",
+    )
+    svc.stop()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "handle_rig_rpc_request completes rig.describe asynchronously after caller returns and attaches host metadata" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("rig-peer-rpc-async")
+  let db_path = root + "/stillfail.db"
+  ucp_open(db_path).close()
+  ds_write(
+    root + "/mesh/cloud.json",
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"workspace\":\"ws1\",\"access\":\"oneway\",\"org\":{\"managed\":true,\"mode\":\"compute\",\"workspaces\":[\"ws1\"]}}",
+  )
+  let plane = host_mesh::PlaneInbox::new()
+  let _ = plane.set_host_software(base_codec::json_obj([("id", base_codec::json_str("station")), ("version", base_codec::json_str("1.0.0"))]))
+  let _ = plane.set_host_network(base_codec::json_obj([("dht", base_codec::json_bool(false)), ("dhtDefault", base_codec::json_bool(false)), ("dhtEnvOff", base_codec::json_bool(false))]))
+  let gate : Channel[Result[String, (Int, String)]] = Channel::new(1)
+  let answers : Channel[(Int, String)] = Channel::new(1)
+  let _ = answers.send((200, "{}"))
+
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws1", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let waits = WaitPool::new(1, 2, name="waits")
+    waits.start(w, s, None, devices=Some(svc.clone()))
+    debug_assert(
+      waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate, paths: ["/nonexistent/rig-rpc-gate"].to_imm(), to: ClearAnswer::Chan(answers) })),
+      "hold single worker behind gate channel",
+    )
+    let req = host_mesh::PeerRequest::local("ws1", "peer-b", "{\"method\":\"rig.describe\"}", plane)
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), req, waits)
+    debug_assert(plane.recv_next(0L) is Err(_), "handle_rig_rpc_request returned before worker replied")
+
+    let _ = gate.send(Ok("{}"))
+    let _ = answers.recv()
+    match plane.recv_next(5000L) {
+      Ok(Some(Answered(_, Ok(ans), _))) => {
+        debug_assert(ans.result.contains("\"managed\":\"org\""), "rig.describe body present: " + ans.result)
+        debug_assert(ans.result.contains("\"software\":{\"id\":\"station\",\"version\":\"1.0.0\"}"), "software attached: " + ans.result)
+        debug_assert(ans.result.contains("\"network\":{\"dht\":false,\"dhtDefault\":false,\"dhtEnvOff\":false}"), "network attached: " + ans.result)
+      }
+      Ok(Some(Answered(_, Err(e), _))) => panic("unexpected rig.describe error: " + e)
+      _ => panic("timed out waiting for async rig.describe reply")
+    }
+    waits.stop()
+    svc.stop()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "check_rig_peer_gate fails closed on DEVICES_ACTOR_BUSY_ERR while reconcile_rig_jobs keeps running jobs" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("rig-busy-semantics")
+  ds_write(
+    dir + "/mesh/cloud.json",
+    "{\"workspace\":\"w\",\"station\":\"here\",\"rig\":{\"owner\":\"owner\",\"person\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+  )
+  let req = base_codec::json_obj([("method", base_codec::json_str("task.run")), ("session", base_codec::json_str("s1"))])
+  let gate_res = check_rig_peer_gate_with(dir, "w", "peer", req, false, fn(_sid, _ws, _peer, _session, _rev) {
+    Err(host_devices::DEVICES_ACTOR_BUSY_ERR)
+  })
+  debug_assert(gate_res == Err(host_devices::DEVICES_ACTOR_BUSY_ERR), "inbound gate must fail closed with devices actor busy")
+
+  let jobs = activity_test_jobs(dir)
+  for id in ["job-busy", "job-revoked", "job-ok"] {
+    let session = "remote:w:peer:" + id
+    debug_assert(
+      jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), session, state: station_jobs::JobState::Running }),
+      "register " + id,
+    )
+  }
+  let stops : Array[String] = []
+  reconcile_rig_jobs(jobs, fn(_ws, _peer, session) {
+    let res : Result[Unit, String] = if session == "job-busy" {
+      Err(host_devices::DEVICES_ACTOR_BUSY_ERR)
+    } else if session == "job-revoked" {
+      Err("grant revoked")
+    } else {
+      Ok(())
+    }
+    rig_running_grant_allows(res)
+  }, fn(id) { stops.push(id) })
+  debug_assert(stops == ["job-revoked"], "only real denial stops running job; busy timeout keeps job running: " + stops.join(","))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
