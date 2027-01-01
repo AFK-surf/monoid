@@ -1094,7 +1094,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     filters_cache=Some(self.rows_memo.archive_filters), mine_only=made_of.mine_only, own=self.archive_shown.kept, query=q, limit=lim, window_topic=protocol::topic_key(topic),
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
-    archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
+    archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.shown_reading(); None => false } },
     may_read=fn(st) { self.archive_rows_confirmed(st) && self.archive_listed(st) },
     hits_of=fn(st) { match hits.get(st) { Some(h) => h; None => Some(Map::new()) } },
     excerpt_of=archive_excerpt,
