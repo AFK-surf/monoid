@@ -711,29 +711,13 @@ fn Plane::lock_role(self : Plane, viewer : Viewer, named : String, secs : Int64)
 
 // `hello`: the credential line that brought the member, with what it brings of their own lock.
 // `kept`: told whether a person's own lock it brought was kept anew.
-fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64, recheck_cache~ : Option[RecheckCache] = None) -> Result[String,(String,String)] {
+fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
   let ws = if viewer.home { None } else { Some(viewer.workspace) }
   let locked = match store.locked(secs.to_double(),ws=ws) {
     Some(l) => l
     // (a lock named to pin and not here yet: nobody is let in by the control plane's word meanwhile; a joined
     // workspace's is no membership until then, station_cloud `left_out`)
-    None => {
-      let pending = match recheck_cache {
-        Some(rc) => {
-          let ws_key = match ws { None => "\u{0}home"; Some(w) => "w:" + w }
-          match rc.pending_cache.get(ws_key) {
-            Some(v) => v
-            None => {
-              let v = pending_named(store, ws)
-              rc.pending_cache.set(ws_key, v)
-              v
-            }
-          }
-        }
-        None => pending_named(store, ws)
-      }
-      if pending { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
-    }
+    None => if pending_named(store, ws) { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
   }
   if locked.waiting { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) }
   let state = match locked.state { Some(s) => s; None => return Err(("this station's workspace lock is broken; run `stillfail lock reset` on it","lock_unconfirmed")) }
@@ -741,12 +725,12 @@ fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : Stri
     // (not a device of the workspace's lock: one of the person's own lock, where the workspace binds them by one,
     // serve.ts `inLockBringing`, `stillIn`)
     Err(Refused(why)) | Err(Refusal(why)) => if state.persons.contains(viewer.sub) {
-      match personal_role(store,state,viewer,named,hello,kept,secs,cache=recheck_cache) { Ok(r) => Ok(r); Err(_) => Err((why,"lock_unconfirmed")) }
+      match personal_role(store,state,viewer,named,hello,kept,secs) { Ok(r) => Ok(r); Err(_) => Err((why,"lock_unconfirmed")) }
     } else { Err((why,"lock_unconfirmed")) }
     Ok((device,role)) => {
       // (a member bound to a lock of their own goes by it on an app device: member_person.pion)
       if device.kind == "app" && state.persons.contains(viewer.sub) && device.by != Some("chain") {
-        return personal_role(store,state,viewer,named,hello,kept,secs,cache=recheck_cache)
+        return personal_role(store,state,viewer,named,hello,kept,secs)
       }
       if device.id.length() > 0 { kept.lock_id = Some(device.id) }
       Ok(if rank(role) < rank(named) { role } else { named })
@@ -758,7 +742,7 @@ fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : Stri
 // does not read as one, counts as one (nobody let in by the control plane's word until it is told apart).
 fn pending_named(store : station_cloud::CloudStore, ws : Option[String]) -> Bool {
   let path = match ws { None => station_cloud::pending_lock_path(store.data,sep=store.sep); Some(w) => station_cloud::joined_pending_path(store.data,w,sep=store.sep) }
-  match (store.fs.read_text)(path) {
+  match store.read_text_cached(path) {
     Ok(None) => false
     Ok(Some(_)) => true
     Err(_) => true
@@ -823,17 +807,13 @@ fn Plane::member_gone(
   self : Plane,
   door : Door,
   secs : Int64,
-  recheck_cache~ : Option[RecheckCache] = None,
 ) -> mesh_door::StreamGuardVerdict {
   let viewer = match door.viewer { Some(v) => v; None => return mesh_door::StreamGuardVerdict::Close(3,"credential_refused") }
   let store = self.client.store
   let membership = if store.removed() || store.rig_in(viewer.workspace).is_some() {
     None
   } else {
-    match recheck_cache {
-      Some(rc) => rc.membership_of(viewer.workspace)
-      None => store.membership(viewer.workspace,secs.to_double())
-    }
+    store.membership(viewer.workspace,secs.to_double())
   }
   let m = match membership { Some(m) if !m.is_restricted() => m; _ => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
   let viewer = match recheck_management(viewer, store) {
@@ -848,7 +828,7 @@ fn Plane::member_gone(
   // chats any more, nor goes by the home's lock)
   let viewer = Viewer::{..viewer,home:store.home() == Some(viewer.workspace)}
   let kept = person_kept(self.members.quarantined)
-  match lock_role_in(self.client.store,viewer,door.named,None,kept,secs,recheck_cache=recheck_cache) {
+  match lock_role_in(self.client.store,viewer,door.named,None,kept,secs) {
     Ok(role) => { self.set_member_viewer(door, Viewer::{..viewer,role:role}); door.lock_id = kept.lock_id; mesh_door::StreamGuardVerdict::Allow }
     Err(_) => mesh_door::StreamGuardVerdict::Close(3,"lock_unconfirmed")
   }
