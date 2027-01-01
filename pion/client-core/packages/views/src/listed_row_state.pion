@@ -354,17 +354,32 @@ fn waits_on_other(row : base_codec::Json, me : base_codec::Json, members : () ->
   }
 }
 
-/// `decisions.ts` `askOf(row, d, me).text`: explicit `card.title`, else what the agent asking says it needs (never the last
-/// words of another, as what that one finished), else the ask summary.
+/// What the agent that asks `d` says it needs, of a chat's `agents`: the one whose message it is, never the words of
+/// another. Where none of them wrote it (it came from another station), the only one that needs a person.
+fn lr_asker_need(agents : Array[session_state::RawSession], d : base_codec::Json) -> Option[String] {
+  let author = lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "author").unwrap_or("")
+  let mut here = false
+  for a in agents { if a.key() == author { here = true } }
+  let mut need : Option[String] = None
+  for a in agents {
+    if (here && a.key() != author) || session_state::shown_status(a) != "block" { continue }
+    if need is Some(_) { return None }
+    need = lr_non_empty(lr_turn(a.as_json(), "need"))
+  }
+  need
+}
+
+/// `decisions.ts` `askOf(row, d, me).text`: explicit `card.title`, else what the agent asking says it needs, else the ask
+/// summary.
 fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> String {
   let card_obj = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
   if let Some(t) = card_explicit_title(card_obj) {
     return t
   }
-  for a in session_state::raw_sessions_of_row(row) {
-    if session_state::shown_status(a) == "block" && lr_non_empty(lr_turn(a.as_json(), "need")) is Some(n) { return n }
+  match lr_asker_need(session_state::raw_sessions_of_row(row), d) {
+    Some(n) => n
+    None => card_ask_summary(card_obj, lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
   }
-  card_ask_summary(card_obj, lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
 }
 
 /// `chat-stage.ts` `lineForViewer`: where it asks a colleague, 等 X 处理：… in place of what asks the viewer.

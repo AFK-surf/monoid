@@ -604,7 +604,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
                 sf::style_node(a, fn() { vault_actions_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 a.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
                 settings::vault_actions_node(a, core, fn() { settings::workspace_of(here.station) }, vault, fn() {
-                  mine_to_node(here, open_m().card)
+                  mine_to_node(open_m().card)
                 })
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               Option::None => ()

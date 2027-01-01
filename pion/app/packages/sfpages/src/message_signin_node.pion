@@ -122,7 +122,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
   let body = fn(k : view::View) {
     // (a copy of it, with no core, says what its message holds alone)
     let step = fn() { if core is Some(_) { signin_steps.get(ask().id).unwrap_or("") } else { "" } }
-    let answers = fn() { core is Some(_) && mine_to_node(here, card()) }
+    let answers = fn() { core is Some(_) && mine_to_node(card()) }
     let who = fn() { collections::opt_bind(card(), fn(c) { c.assignee_text }).unwrap_or("") }
     let can_cancel = fn() { answers() && ask().status.unwrap_or("") != "done" }
     let top_cancel = fn() { can_cancel() && (!comma || ask().status.unwrap_or("") == "left") }

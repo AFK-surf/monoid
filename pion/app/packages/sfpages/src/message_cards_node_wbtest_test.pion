@@ -663,6 +663,23 @@ test "a phone's request in place of its post's words, made once as nodes: waitin
 }
 
 ///|
+test "a request is the viewer's to answer as the core says whom it waits on, in this device's own space too, where the page names no viewer" {
+  let alone = sfbase::ChatView::{ ..card_view(), me: "" }
+  let another = card_phone("", theirs=true)
+  // (one that names no one is anyone's here, in a chat a colleague began too)
+  let unnamed = sfbase::Message::{ ..another, card: collections::opt_map(another.card, fn(c) { sfbase::Card::{ ..c, assignee: "" } }) }
+  for c in [("theirs", card_phone(""), true), ("a colleague's", another, false), ("one that names no one", unnamed, true)] {
+    let (name, m, offered) = c
+    rows_reset()
+    let t = card_new(760.0, card_phone_src("chat-phone"), fn() { m }, body=Some(fn(b, here, core) { message_card_node(b, MessageNodeHere::{ ..here, view: fn() { alone } }, core, fn() { m }) }))
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "允许") != offered || (t.query(.Button, label="拒绝") is Some(_)) != offered { panic(name + ": 允许 and 拒绝, or neither") }
+    if card_has(t, "等 陈 决定") == offered { panic(name + ": whom it waits on, where that is another") }
+  }
+  rows_reset()
+}
+
+///|
 test "a phone's request allowed: adb.decide for its station and request, for the length chosen at its card's foot; refused, with none; this device not approved, 去批准这台设备 in 允许's place asks nothing" {
   sf::presenters_reset()
   let calls : Array[(String, codec::Json)] = []
