@@ -1,0 +1,73 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+
+// `computer` on a simulator holds its view open until the Helper says the input is done (computer_pixels_run_pipe's
+// `settle`, `DesktopFrames::settle`): said done, the screen stays certain; not said in time or the view gone first, it
+// is uncertain and said so; an older Helper that cannot say leaves a screenshot-less input uncertain, said so.
+
+fn cf_settle(answer : Result[Option[Bool], String], calls : AtomicInt, entered_then : AtomicInt, pipe : ComputerPipe) -> Option[() -> Result[Option[Bool], String]] {
+  Some(fn() -> Result[Option[Bool], String] {
+    let _ = calls.fetch_add(1)
+    entered_then.store((pipe.entered)())
+    answer
+  })
+}
+
+test "computer on a simulator: an input is answered done only once the Helper said so; unsaid or unsayable, the screen is uncertain and said to be" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "simulator:CF-FENCE"
+  let title = fn() -> String { "" }
+  let click = cr_no_shot([("x", base_codec::json_num(10.0)), ("y", base_codec::json_num(10.0))])
+  let run = fn(session : String, args : base_codec::Json, answer : Result[Option[Bool], String]) -> (Result[(String, Option[host_connects::DesktopPicture], String), String], Int, Int) {
+    let entered = AtomicInt::new(0)
+    let pipe = cr_pipe(AtomicInt::new(0), entered, AtomicInt::new(0))
+    let calls = AtomicInt::new(0)
+    let entered_then = AtomicInt::new(-1)
+    let res = computer_pixels_run_pipe(w, stop, Some(views), cv, session, screen, "click", args, pipe, title, title, settle=cf_settle(answer, calls, entered_then, pipe))
+    (res, calls.load(), entered_then.load())
+  }
+
+  // Said done: answered as before, certain, asked once after both the press and the lift.
+  let (done, calls, at) = run("s1", click, Ok(Some(true)))
+  match done {
+    Ok((said, None, _)) => debug_assert(!said.contains("Not confirmed") && !said.contains("However"), "done: " + said)
+    _ => debug_assert(false, "a confirmed click without a screenshot answers no picture")
+  }
+  debug_assert(calls == 1 && at == 2, "settled once, after press and lift: " + calls.to_string() + " " + at.to_string())
+  debug_assert(!cr_uncertain(cv, "s1", screen), "confirmed: certain")
+
+  // Not said in time, or the view gone first: an error, uncertain, a blind retry refused.
+  let (cut, _, _) = run("s2", click, Err("the simulator did not say it had done the input within 5000 ms"))
+  match cut {
+    Err(e) => debug_assert(e.contains("did not confirm it had done this input (the simulator did not say") && e.contains("take a screenshot"), "unconfirmed: " + e)
+    Ok(_) => debug_assert(false, "an input not said done is an error")
+  }
+  debug_assert(cr_uncertain(cv, "s2", screen), "unconfirmed: uncertain")
+  let (retry, retry_calls, _) = run("s2", click, Ok(Some(true)))
+  debug_assert(retry is Err(_) && retry_calls == 0, "a blind retry is refused before anything is sent")
+
+  // An older Helper without a screenshot: answered, said not confirmed, uncertain.
+  let (old, _, _) = run("s3", click, Ok(Some(false)))
+  match old {
+    Ok((said, None, _)) => debug_assert(said.contains("Not confirmed") && said.contains("too old") && said.contains("take a screenshot"), "old Helper: " + said)
+    _ => debug_assert(false, "an old Helper's input is answered, not refused")
+  }
+  debug_assert(cr_uncertain(cv, "s3", screen), "old Helper, no screenshot: uncertain")
+
+  // An older Helper with the screenshot: the picture shows what happened, so the screen stays certain.
+  let shot = base_codec::json_obj([("x", base_codec::json_num(10.0)), ("y", base_codec::json_num(10.0)), ("wait", base_codec::json_num(0.0))])
+  match run("s4", shot, Ok(Some(false))).0 {
+    Ok((_, Some(_), _)) => ()
+    _ => debug_assert(false, "an old Helper's click with a screenshot answers its picture")
+  }
+  debug_assert(!cr_uncertain(cv, "s4", screen), "old Helper, screenshot taken: certain")
+  // A view with nothing behind its write (a desktop's, a browser's): as before.
+  match run("s5", click, Ok(None)).0 {
+    Ok((said, None, _)) => debug_assert(!said.contains("Not confirmed"), "nothing to settle: " + said)
+    _ => debug_assert(false, "a desktop click answers")
+  }
+  debug_assert(!cr_uncertain(cv, "s5", screen), "nothing to settle: certain")
+}

@@ -404,20 +404,26 @@ actor SimulatorButtonCoordinator {
 
 /// Runs a simulator view's ops sequentially while keeping release (`hid`, `down: false`) draining
 /// separate from cancellable non-release ops (e.g. a stalled `paste`) during teardown.
+/// A `{op: "fence", id}` is said back through `fenced` as the queue reaches it, every op before it done (a wheel's
+/// burst and a turn go on behind their op); never once the queue has stopped, when what was before it may not have been.
 final class SimulatorOpQueue: @unchecked Sendable {
+  /// The longest fence id said back: a client names its fences, and nothing longer is needed for that.
+  static let fenceIDMax = 128
   private let lock = NSLock()
   private var stopped = false
   private var continuation: AsyncStream<[String: Any]>.Continuation?
   private var consumerTask: Task<Void, Never>?
   private var activeOp: Task<Void, Never>?
+  private var fenced: @Sendable (String) -> Void = { _ in }
 
-  func start(perform: @escaping @Sendable ([String: Any]) async -> Void) {
+  func start(perform: @escaping @Sendable ([String: Any]) async -> Void, fenced: @escaping @Sendable (String) -> Void = { _ in }) {
     let (stream, cont) = AsyncStream<[String: Any]>.makeStream()
     let accepted: Bool = {
       lock.lock()
       defer { lock.unlock() }
       if stopped { return false }
       continuation = cont
+      self.fenced = fenced
       consumerTask = Task {
         for await op in stream {
           await self.run(op, perform: perform)
@@ -508,7 +514,22 @@ final class SimulatorOpQueue: @unchecked Sendable {
     }
   }
 
+  /// The id a fence op is said back by; nil for a fence whose id is missing, empty or too long (dropped unsaid).
+  static func fenceID(_ op: [String: Any]) -> String? {
+    guard let id = op["id"] as? String, !id.isEmpty, id.utf8.count <= fenceIDMax else { return nil }
+    return id
+  }
+
   private func run(_ op: [String: Any], perform: @escaping @Sendable ([String: Any]) async -> Void) async {
+    if op["op"] as? String == "fence" {
+      let say: (@Sendable (String) -> Void)? = {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped ? nil : fenced
+      }()
+      if let id = Self.fenceID(op), let say { say(id) }
+      return
+    }
     if Self.isReleaseOp(op) {
       await perform(op)
       return

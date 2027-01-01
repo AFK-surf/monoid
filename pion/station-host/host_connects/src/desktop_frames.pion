@@ -64,6 +64,9 @@ pub struct DesktopFrames {
   lasting : Option[DesktopLasting]
   /// Keys a simulator write cut short pressed and could not let go (their lifts failed too), in the order pressed.
   unreleased : Array[Int]
+  /// A simulator view whose Helper says back fences (its info's `fence`), and how many were sent (simulator_fence.pion).
+  mut fence_ok : Bool
+  mut fences : Int
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -216,6 +219,7 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   }
   self.made.heard(doc,self.codec)
   if let Some(regions) = station_common::json_bool_field(doc,"regions") { self.viewport.regions = regions }
+  if let Some(fence) = station_common::json_bool_field(doc,"fence") { self.fence_ok = fence }
   if self.wire is Helper { self.viewport.update_windows(doc) }
   match self.wire {
     LinuxPortal if kind == "ready" && !self.started => {
@@ -530,7 +534,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None,unreleased:[]}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None,unreleased:[],fence_ok:false,fences:0}
 }
 
 /// The longest side of an agent's screenshot (`computer`), whichever screen it is of: a desktop's and a simulator's alike,

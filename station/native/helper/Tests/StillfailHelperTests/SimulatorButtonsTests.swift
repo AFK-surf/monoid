@@ -1127,3 +1127,82 @@ func sharedSingleXPCConnectionDeliversMultiViewButtonsInExactFIFOOrder() async {
   }
   #expect(heldKeys.isEmpty)
 }
+
+@Test
+func opQueueFenceIsSaidBackInOrderOnlyOnceEveryOpBeforeItIsDone() async {
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let pasteStarted = Signal()
+  let pasteGo = Signal()
+  let lastSaid = Signal()
+  queue.start(perform: { op in
+    switch op["op"] as? String {
+    case "paste":
+      pasteStarted.fire()
+      await pasteGo.wait()
+      trace.append("paste")
+    case "key":
+      trace.append("key-\(op["type"] as? String ?? "")")
+    default:
+      break
+    }
+  }, fenced: { id in
+    trace.append("fenced-\(id)")
+    if id == "b" { lastSaid.fire() }
+  })
+  queue.yield(["op": "key", "type": "down", "usage": 4])
+  queue.yield(["op": "paste", "text": "hello"])
+  queue.yield(["op": "fence", "id": "a"])
+  queue.yield(["op": "key", "type": "up", "usage": 4])
+  // (a fence with no id, an empty one or one too long is dropped unsaid, the ops after it run on)
+  queue.yield(["op": "fence"])
+  queue.yield(["op": "fence", "id": ""])
+  queue.yield(["op": "fence", "id": String(repeating: "x", count: SimulatorOpQueue.fenceIDMax + 1)])
+  queue.yield(["op": "fence", "id": "b"])
+  await pasteStarted.wait()
+  // The paste under way holds the fence behind it: nothing said yet.
+  #expect(trace.values == ["key-down"])
+  pasteGo.fire()
+  await lastSaid.wait()
+  #expect(trace.values == ["key-down", "paste", "fenced-a", "key-up", "fenced-b"])
+  await queue.stop()?.value
+}
+
+@Test
+func opQueueFenceIsNeverSaidOnceTheQueueHasStopped() async {
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let pasteStarted = Signal()
+  let pasteCancelled = Signal()
+  queue.start(perform: { op in
+    guard op["op"] as? String == "paste" else { return }
+    pasteStarted.fire()
+    do {
+      try await withTaskCancellationHandler {
+        try await Task.sleep(for: .seconds(30))
+      } onCancel: {
+        pasteCancelled.fire()
+      }
+    } catch {}
+    trace.append("paste-ended")
+  }, fenced: { id in trace.append("fenced-\(id)") })
+  queue.yield(["op": "paste", "text": "hello"])
+  queue.yield(["op": "fence", "id": "behind-paste"])
+  await pasteStarted.wait()
+  // The connection ends (EOF: SimulatorView.stop): the paste is cut short, so its fence is not said.
+  let consumer = queue.stop()
+  await pasteCancelled.wait()
+  await consumer?.value
+  queue.yield(["op": "fence", "id": "after-stop"])
+  #expect(trace.values == ["paste-ended"])
+}
+
+@Test
+func fenceIDsAreBoundedNonEmptyStrings() {
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": "f1"]) == "f1")
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": String(repeating: "x", count: SimulatorOpQueue.fenceIDMax)]) != nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": String(repeating: "x", count: SimulatorOpQueue.fenceIDMax + 1)]) == nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": ""]) == nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": 7]) == nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence"]) == nil)
+}

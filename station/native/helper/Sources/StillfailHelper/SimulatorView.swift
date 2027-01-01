@@ -11,8 +11,10 @@
 //                       button ordered per simulator UDID), {op:"paste", text} (the device's pasteboard set,
 //                       then ⌘V);
 //                       {op:"pose", name} (an iPhone Duo's hinge: "closed", "book", "open"), {op:"rotate"} (the device
-//                       turned a quarter; its picture follows what its UI does);
+//                       turned a quarter; its picture follows what its UI does), {op:"fence", id} (said back as
+//                       event {fenced: id} once every op before it is done: SimulatorOpQueue);
 //                       x, y 0..1 of the device's screen, edge 0 none, 2 top, 3 bottom (a system gesture)
+//   out  1 info      JSON  as ScreenView's, with `fence: true` (a client sends a fence only to a view that says it)
 // The rest is as ScreenView's; clipboard, reveal and the cursor are not had.
 import CoreMedia
 import CoreVideo
@@ -156,9 +158,18 @@ final class SimulatorView: ScreenView {
       }
     }
     started.wait()
-    opQueue.start { [self] op in
+    opQueue.start(perform: { [self] op in
       await self.perform(op)
-    }
+    }, fenced: { [channel] id in
+      channel.sendJSON(4, ["fenced": id])
+    })
+  }
+
+  /// ScreenView's, and that it says back fences.
+  override func info(_ width: Int, _ height: Int) -> [String: Any] {
+    var said = super.info(width, height)
+    said["fence"] = true
+    return said
   }
 
   /// `work` on behind the view until it ends or the view stops (nothing started once it has).
