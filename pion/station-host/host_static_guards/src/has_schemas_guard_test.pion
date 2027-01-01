@@ -244,7 +244,7 @@ fn hs_guard_body_has_ddl(rhs : String) -> Bool {
   hs_guard_has_ddl_text(rhs)
 }
 
-// Finds the end (exclusive) of the top-level `fn` / `pub fn` enclosing `pos`.
+// Finds the end (exclusive) of the top-level `fn` / `fn[` / `pub fn` / `pub fn[` enclosing `pos`.
 fn hs_guard_enclosing_fn_end(text : String, pos : Int) -> Int {
   let n = text.length()
   let mut line_start = pos
@@ -252,7 +252,7 @@ fn hs_guard_enclosing_fn_end(text : String, pos : Int) -> Int {
     let mut cur = line_start
     while cur > 0 && (text.code_unit_at(cur - 1) & 0xFF) != 10 { cur -= 1 }
     let line = text.slice(cur, n)
-    if line.starts_with("fn ") || line.starts_with("pub fn ") {
+    if line.starts_with("fn ") || line.starts_with("fn[") || line.starts_with("pub fn ") || line.starts_with("pub fn[") {
       let open_brace = hs_guard_find_byte(text, cur, 123)
       if open_brace >= 0 {
         let close_brace = hs_guard_match_brace(text, open_brace)
@@ -289,7 +289,7 @@ fn hs_guard_let_binding_name(before : String) -> String {
   if before_eq == "" || before_eq.starts_with(":") { name } else { "" }
 }
 
-// Finds `match <var_name> {` in `text[start..limit]` outside strings and comments.
+// Finds `match <var_name> {` in `text[start..limit]` outside strings and comments, ignoring member accesses `.var`.
 fn hs_guard_find_match_on_var(text : String, start : Int, limit : Int, var_name : String) -> Int {
   let kw = "match"
   let mut i = start
@@ -306,9 +306,10 @@ fn hs_guard_find_match_on_var(text : String, start : Int, limit : Int, var_name 
       if prev_ok && j < limit && hs_guard_is_ws(text.code_unit_at(j) & 0xFF) {
         while j < limit && hs_guard_is_ws(text.code_unit_at(j) & 0xFF) { j += 1 }
         if j + var_name.length() <= limit && text.slice(j, j + var_name.length()) == var_name {
+          let prev_char = if j == 0 { 0 } else { text.code_unit_at(j - 1) & 0xFF }
           let mut k = j + var_name.length()
           let after_ok = k >= limit || !hs_guard_is_ident_char(text.code_unit_at(k) & 0xFF)
-          if after_ok {
+          if prev_char != 46 && after_ok {
             while k < limit && hs_guard_is_ws(text.code_unit_at(k) & 0xFF) { k += 1 }
             if k < limit && (text.code_unit_at(k) & 0xFF) == 123 { return k }
           }
@@ -320,7 +321,7 @@ fn hs_guard_find_match_on_var(text : String, start : Int, limit : Int, var_name 
   -1
 }
 
-// Returns the index of `{` if `before`/`text[close_paren+1..fn_end]` is directly `match <scrutinee> { ... }`,
+// Returns the index of `{` if `before`/`text[close_paren+1..fn_end]` is directly `match (<scrutinee>) { ... }`,
 // ensuring the call is not merely inside an outer `match` arm and `{`/`}` stay within `fn_end`.
 fn hs_guard_is_match_scrutinee(before : String, text : String, close_paren : Int, fn_end : Int) -> Int {
   let n = before.length()
@@ -341,6 +342,7 @@ fn hs_guard_is_match_scrutinee(before : String, text : String, close_paren : Int
     i += 1
   }
   if last_match < 0 { return -1 }
+  let mut extra_parens = 0
   let mut j = last_match + 5
   while j < n {
     let c = before.code_unit_at(j) & 0xFF
@@ -349,8 +351,12 @@ fn hs_guard_is_match_scrutinee(before : String, text : String, close_paren : Int
       j = hs_guard_skip_line_comment(before, j)
       continue
     }
-    if c == 123 || c == 125 || c == 59 || c == 44 { return -1 }
-    if c == 61 && j + 1 < n && (before.code_unit_at(j + 1) & 0xFF) == 62 { return -1 }
+    if c == 40 { extra_parens += 1 }
+    else if c == 41 {
+      extra_parens -= 1
+      if extra_parens < 0 { return -1 }
+    } else if c == 123 || c == 125 || c == 59 || c == 44 { return -1 }
+    else if c == 61 && j + 1 < n && (before.code_unit_at(j + 1) & 0xFF) == 62 { return -1 }
     j += 1
   }
   let mut k = close_paren + 1
@@ -361,7 +367,12 @@ fn hs_guard_is_match_scrutinee(before : String, text : String, close_paren : Int
       k = hs_guard_skip_line_comment(text, k)
       continue
     }
-    if c == 123 {
+    if c == 41 && extra_parens > 0 {
+      extra_parens -= 1
+      k += 1
+      continue
+    }
+    if c == 123 && extra_parens == 0 {
       let close_brace = hs_guard_match_brace(text, k)
       if close_brace >= 0 && close_brace < fn_end { return k }
     }
@@ -370,8 +381,28 @@ fn hs_guard_is_match_scrutinee(before : String, text : String, close_paren : Int
   -1
 }
 
-// Finds `<var_name>.unwrap_or(false)` or `<var_name> is Ok(true)` in `text[start..limit]`.
-fn hs_guard_find_var_swallow(text : String, start : Int, limit : Int, var_name : String) -> String {
+// Finds the closing `}` of the `if` body starting after `start` (must stay strictly before `fn_end`).
+fn hs_guard_find_if_body_close(text : String, start : Int, fn_end : Int) -> Int {
+  let mut i = start
+  while i < fn_end {
+    let c = text.code_unit_at(i) & 0xFF
+    if c == 34 { i = hs_guard_skip_string(text, i); continue }
+    if c == 47 && i + 1 < fn_end && (text.code_unit_at(i + 1) & 0xFF) == 47 {
+      i = hs_guard_skip_line_comment(text, i)
+      continue
+    }
+    if c == 123 {
+      let close_brace = hs_guard_match_brace(text, i)
+      return if close_brace >= 0 && close_brace < fn_end { close_brace } else { -1 }
+    }
+    if c == 125 || c == 59 { return -1 }
+    i += 1
+  }
+  -1
+}
+
+// Finds swallowing uses of local variable `var_name` in `text[start..limit]`, ignoring member accesses `.var`.
+fn hs_guard_find_var_swallow(text : String, start : Int, limit : Int, var_name : String, is_plural : Bool) -> String {
   let vlen = var_name.length()
   let mut i = start
   while i < limit {
@@ -382,7 +413,8 @@ fn hs_guard_find_var_swallow(text : String, start : Int, limit : Int, var_name :
       continue
     }
     if i + vlen <= limit && text.slice(i, i + vlen) == var_name {
-      let prev_ok = i == 0 || !hs_guard_is_ident_char(text.code_unit_at(i - 1) & 0xFF)
+      let prev_char = if i == 0 { 0 } else { text.code_unit_at(i - 1) & 0xFF }
+      let prev_ok = i == 0 || (!hs_guard_is_ident_char(prev_char) && prev_char != 46)
       let after_idx = i + vlen
       let after_ok = after_idx >= limit || !hs_guard_is_ident_char(text.code_unit_at(after_idx) & 0xFF)
       if prev_ok && after_ok {
@@ -390,8 +422,13 @@ fn hs_guard_find_var_swallow(text : String, start : Int, limit : Int, var_name :
         while k < limit && hs_guard_is_ws(text.code_unit_at(k) & 0xFF) { k += 1 }
         let rest_end = if k + 32 < limit { k + 32 } else { limit }
         let rest = text.slice(k, rest_end)
-        if rest.starts_with(".unwrap_or(false)") { return var_name + ".unwrap_or(false)" }
-        if rest.starts_with("is Ok(true)") { return var_name + " is Ok(true)" }
+        if is_plural {
+          if rest.starts_with(".unwrap_or") { return var_name + ".unwrap_or" }
+          if rest.starts_with("is Ok(") { return var_name + " is Ok(" }
+        } else {
+          if rest.starts_with(".unwrap_or(false)") { return var_name + ".unwrap_or(false)" }
+          if rest.starts_with("is Ok(true)") { return var_name + " is Ok(true)" }
+        }
       }
     }
     i += 1
@@ -416,28 +453,89 @@ fn hs_guard_has_negated_if(before : String) -> Bool {
   tail == "" || tail == "(" || hs_guard_is_ident_char(tail.code_unit_at(0) & 0xFF) || tail.ends_with(".")
 }
 
-fn hs_guard_check_match_arms(rel : String, kind : String, body : String, found : Array[String]) -> Unit {
-  let arms = hs_guard_top_arms(body)
-  let mut saw_unconditional_err = false
-  for arm in arms {
-    let pat = arm.0
-    let rhs = arm.1
-    if hs_guard_is_err_pat(pat) {
-      if hs_guard_is_unconditional_err_pat(pat) { saw_unconditional_err = true }
-      if !hs_guard_body_exits(rhs) || hs_guard_body_has_ddl(rhs) {
-        found.push(rel + ": `match " + kind + "` Err arm does not fail closed (" + pat + " => " + rhs + ")")
+// Splits a match arm pattern into `(head, has_guard)` at the first top-level `if` keyword.
+fn hs_guard_split_pat_guard(pat : String) -> (String, Bool) {
+  let n = pat.length()
+  let mut brace_depth = 0
+  let mut paren_depth = 0
+  let mut bracket_depth = 0
+  let mut i = 0
+  while i < n {
+    let c = pat.code_unit_at(i) & 0xFF
+    if c == 34 { i = hs_guard_skip_string(pat, i); continue }
+    if c == 123 { brace_depth += 1 }
+    else if c == 125 { if brace_depth > 0 { brace_depth -= 1 } }
+    else if c == 40 { paren_depth += 1 }
+    else if c == 41 { if paren_depth > 0 { paren_depth -= 1 } }
+    else if c == 91 { bracket_depth += 1 }
+    else if c == 93 { if bracket_depth > 0 { bracket_depth -= 1 } }
+    else if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && i + 2 < n && pat.slice(i, i + 2) == "if" {
+      let prev_ok = i == 0 || !hs_guard_is_ident_char(pat.code_unit_at(i - 1) & 0xFF)
+      let next_c = pat.code_unit_at(i + 2) & 0xFF
+      let after_ok = hs_guard_is_ws(next_c) || next_c == 40
+      if prev_ok && after_ok {
+        return (pat.slice(0, i).trim(), true)
       }
     }
+    i += 1
   }
-  if !saw_unconditional_err {
-    for arm in arms {
-      let pat = arm.0
-      let rhs = arm.1
-      if hs_guard_is_wild_pat(pat) {
-        if !hs_guard_body_exits(rhs) || hs_guard_body_has_ddl(rhs) {
-          found.push(rel + ": `match " + kind + "` wildcard arm swallows Err without returning (" + pat + " => " + rhs + ")")
+  (pat.trim(), false)
+}
+
+// Splits a pattern head on top-level `|` (outside strings, braces, parens, and brackets).
+fn hs_guard_split_top_alts(pat_head : String) -> Array[String] {
+  let alts : Array[String] = []
+  let n = pat_head.length()
+  let mut start = 0
+  let mut brace_depth = 0
+  let mut paren_depth = 0
+  let mut bracket_depth = 0
+  let mut i = 0
+  while i < n {
+    let c = pat_head.code_unit_at(i) & 0xFF
+    if c == 34 { i = hs_guard_skip_string(pat_head, i); continue }
+    if c == 123 { brace_depth += 1 }
+    else if c == 125 { if brace_depth > 0 { brace_depth -= 1 } }
+    else if c == 40 { paren_depth += 1 }
+    else if c == 41 { if paren_depth > 0 { paren_depth -= 1 } }
+    else if c == 91 { bracket_depth += 1 }
+    else if c == 93 { if bracket_depth > 0 { bracket_depth -= 1 } }
+    else if c == 124 && brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 {
+      let alt = pat_head.slice(start, i).trim()
+      if alt != "" { alts.push(alt) }
+      start = i + 1
+    }
+    i += 1
+  }
+  if start < n {
+    let alt = pat_head.slice(start, n).trim()
+    if alt != "" { alts.push(alt) }
+  }
+  alts
+}
+
+// Single-pass source-order evaluation of match arms, expanding top-level `|` patterns.
+fn hs_guard_check_match_arms(rel : String, kind : String, body : String, found : Array[String]) -> Unit {
+  for arm in hs_guard_top_arms(body) {
+    let pat = arm.0
+    let rhs = arm.1
+    let (pat_head, has_guard) = hs_guard_split_pat_guard(pat)
+    let alts = hs_guard_split_top_alts(pat_head)
+    let mut matches_err = false
+    let mut unconditional_cover = false
+    for alt in alts {
+      if hs_guard_is_err_pat(alt) || hs_guard_is_wild_pat(alt) {
+        matches_err = true
+        if !has_guard && (hs_guard_is_unconditional_err_pat(alt) || alt == "_") {
+          unconditional_cover = true
         }
       }
+    }
+    if matches_err {
+      if !hs_guard_body_exits(rhs) || hs_guard_body_has_ddl(rhs) {
+        found.push(rel + ": `match " + kind + "` Err/wildcard arm does not fail closed (" + pat + " => " + rhs + ")")
+      }
+      if unconditional_cover { break }
     }
   }
 }
@@ -489,6 +587,11 @@ fn hs_guard_check_plural(rel : String, text : String, found : Array[String]) -> 
     }
     let bound = hs_guard_let_binding_name(before)
     if bound != "" {
+      let swallow = hs_guard_find_var_swallow(text, close_paren + 1, fn_end, bound, true)
+      if swallow != "" {
+        found.push(rel + ": `" + swallow + "` swallows has_schemas Err")
+        continue
+      }
       let match_brace = hs_guard_find_match_on_var(text, close_paren + 1, fn_end, bound)
       if match_brace >= 0 && match_brace < fn_end {
         let close_brace = hs_guard_match_brace(text, match_brace)
@@ -552,13 +655,20 @@ fn hs_guard_check_singular(rel : String, text : String, found : Array[String]) -
       found.push(rel + ": `if has_schema(...) is Ok(true)` swallows Err before DDL")
       continue
     }
+    if after_trim.starts_with("is Ok(false)") && before.contains("if ") {
+      let if_close = hs_guard_find_if_body_close(text, close_paren + 1, fn_end)
+      if if_close >= 0 && if_close + 1 <= fn_end && hs_guard_has_ddl_text(text.slice(if_close + 1, fn_end)) {
+        found.push(rel + ": `if has_schema(...) is Ok(false)` skips return and falls into DDL")
+      }
+      continue
+    }
     if hs_guard_has_negated_if(before) {
       found.push(rel + ": `if !has_schema(...)` swallows Err before DDL")
       continue
     }
     let bound = hs_guard_let_binding_name(before)
     if bound != "" {
-      let swallow = hs_guard_find_var_swallow(text, close_paren + 1, fn_end, bound)
+      let swallow = hs_guard_find_var_swallow(text, close_paren + 1, fn_end, bound, false)
       if swallow != "" {
         found.push(rel + ": `" + swallow + "` swallows Err before DDL")
         continue
@@ -662,8 +772,8 @@ test "has_schemas guard parser catches bypass forms and accepts fail-closed code
   let _ = hs_guard_check_file("s10a.pion", "fn f(db : sql_db::Db, b : Bool) -> Bool {\n  match b { true => db.has_schema(\"table\", \"t\").unwrap_or(false); false => false }\n}\nfn g() -> Unit {}\n", f10a)
   debug_assert(f10a.length() == 0, "expected outer match arm singular read-only call to pass without panic, got:\n" + f10a.join("\n"))
   let f10b : Array[String] = []
-  let _ = hs_guard_check_file("s10b.pion", "fn f(db : sql_db::Db, b : Bool) -> Result[Bool, SqlError] {\n  match b { true => Ok(db.has_schemas([(\"table\", \"t\")])?[0]); false => Ok(false) }\n}\nfn g() -> Unit {}\n", f10b)
-  debug_assert(f10b.length() == 0, "expected outer match arm plural `?` call to pass without panic, got:\n" + f10b.join("\n"))
+  let _ = hs_guard_check_file("s10b.pion", "fn f(db : sql_db::Db, b : Bool) -> Result[Bool, SqlError] {\n  match b { true => match db.has_schemas([(\"table\", \"t\")]) { Ok(xs) => Ok(xs[0]); Err(e) => return Err(e) }; false => Ok(false) }\n}\nfn g() -> Unit {}\n", f10b)
+  debug_assert(f10b.length() == 0, "expected outer match arm plural non-`?` match to pass without panic, got:\n" + f10b.join("\n"))
 
   // 11. P1-2: comma-separated arms, guarded `Err` before wildcard, and conditional `return`.
   let f11a : Array[String] = []
@@ -676,19 +786,42 @@ test "has_schemas guard parser catches bypass forms and accepts fail-closed code
   let _ = hs_guard_check_file("s11c.pion", "fn f(db : Db, retry : Bool) -> Result[Unit, SqlError] {\n  match db.has_schemas([(\"table\", \"t\")]) { Ok(xs) => { let _ = xs }; Err(e) => { if retry { return Err(e) } } }\n  Ok(())\n}\n", f11c)
   debug_assert(f11c.length() == 1, "expected conditional return in Err arm to be caught, got " + f11c.length().to_string())
 
-  // 12. P2-1: unrelated `!ready && ...`, unrelated later `.unwrap_or`, and bound singular `x.unwrap_or(false)` / `x is Ok(true)`.
-  let f12a : Array[String] = []
-  let _ = hs_guard_check_file("s12a.pion", "fn f(db : Db, ready : Bool) -> Result[Unit, SqlError] {\n  if !ready && db.has_schema(\"table\", \"t\") is Ok(false) { return Ok(()) }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f12a)
-  debug_assert(f12a.length() == 0, "expected unrelated `!ready &&` not to be flagged as `!has_schema`, got:\n" + f12a.join("\n"))
+  // 12. P2-1/R2: `is Ok(false)` DDL inside `if` (safe) vs after `if` (caught), unrelated later `.unwrap_or`, bound singular swallows.
+  let f12a_ok : Array[String] = []
+  let _ = hs_guard_check_file("s12a_ok.pion", "fn f(db : Db, ready : Bool) -> Unit {\n  if !ready && db.has_schema(\"table\", \"t\") is Ok(false) { let _ = db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\") }\n}\n", f12a_ok)
+  debug_assert(f12a_ok.length() == 0, "expected `is Ok(false)` with DDL only inside `if` (and unrelated `!ready &&`) to pass, got:\n" + f12a_ok.join("\n"))
+  let f12a_bad : Array[String] = []
+  let _ = hs_guard_check_file("s12a_bad.pion", "fn f(db : Db, ready : Bool) -> Result[Unit, SqlError] {\n  if !ready && db.has_schema(\"table\", \"t\") is Ok(false) { return Ok(()) }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f12a_bad)
+  debug_assert(f12a_bad.length() == 1, "expected `is Ok(false)` with DDL after `if` to be caught, got " + f12a_bad.length().to_string())
   let f12b : Array[String] = []
-  let _ = hs_guard_check_file("s12b.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  let _ = db.has_schemas([(\"table\", \"t\")])?\n  let x = other().unwrap_or(false)\n  let _ = x\n  Ok(())\n}\n", f12b)
-  debug_assert(f12b.length() == 0, "expected unrelated `.unwrap_or` not to be flagged, got:\n" + f12b.join("\n"))
+  let _ = hs_guard_check_file("s12b.pion", "fn f(db : Db) -> Result[Bool, SqlError] {\n  match db.has_schemas([(\"table\", \"t\")]) { Ok(_) => Ok(other().unwrap_or(false)); Err(e) => return Err(e) }\n}\n", f12b)
+  debug_assert(f12b.length() == 0, "expected unrelated `.unwrap_or` in non-`?` match arm not to be flagged, got:\n" + f12b.join("\n"))
   let f12c : Array[String] = []
   let _ = hs_guard_check_file("s12c.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  let x = db.has_schema(\"table\", \"t\")\n  if x.unwrap_or(false) { return Ok(()) }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f12c)
   debug_assert(f12c.length() == 1, "expected bound `x.unwrap_or(false)` before DDL to be caught, got " + f12c.length().to_string())
   let f12d : Array[String] = []
   let _ = hs_guard_check_file("s12d.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  let x = db.has_schema(\"table\", \"t\")\n  if x is Ok(true) { return Ok(()) }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f12d)
   debug_assert(f12d.length() == 1, "expected bound `x is Ok(true)` before DDL to be caught, got " + f12d.length().to_string())
+
+  // 13. R2: parenthesized `match (...)`, plural variable `unwrap_or`, member access `.r`, source-order `_ if`, `|` alternation, and generic `fn[T]`.
+  let f13a : Array[String] = []
+  let _ = hs_guard_check_file("s13a.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  match (db.has_schema(\"table\", \"t\")) { Ok(true) => return Ok(()); Ok(false) => (); Err(_) => () }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f13a)
+  debug_assert(f13a.length() == 1, "expected parenthesized `match (db.has_schema(...))` Err => () before DDL to be caught, got " + f13a.length().to_string())
+  let f13b : Array[String] = []
+  let _ = hs_guard_check_file("s13b.pion", "fn f(db : Db) -> Unit {\n  let xs = db.has_schemas([(\"table\", \"t\")])\n  if !xs.unwrap_or([false])[0] { let _ = db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\") }\n}\n", f13b)
+  debug_assert(f13b.length() == 1, "expected bound plural `xs.unwrap_or(...)` to be caught, got " + f13b.length().to_string())
+  let f13c : Array[String] = []
+  let _ = hs_guard_check_file("s13c.pion", "fn f(db : Db, opts : Opts) -> Result[Unit, SqlError] {\n  let r = db.has_schema(\"table\", \"t\")\n  if opts.r.unwrap_or(false) { return Ok(()) }\n  let _ = r?\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f13c)
+  debug_assert(f13c.length() == 0, "expected member access `opts.r.unwrap_or(false)` not to be flagged as local `r`, got:\n" + f13c.join("\n"))
+  let f13d : Array[String] = []
+  let _ = hs_guard_check_file("s13d.pion", "fn f(db : Db, retry : Bool) -> Result[Unit, SqlError] {\n  match db.has_schema(\"table\", \"t\") { Ok(true) => return Ok(()); _ if retry => (); Err(e) => return Err(e) }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f13d)
+  debug_assert(f13d.length() == 1, "expected `_ if retry => ()` before unconditional Err arm to be caught, got " + f13d.length().to_string())
+  let f13e : Array[String] = []
+  let _ = hs_guard_check_file("s13e.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  match db.has_schema(\"table\", \"t\") { Ok(true) => return Ok(()); Ok(false) | Err(_) => () }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f13e)
+  debug_assert(f13e.length() == 1, "expected `Ok(false) | Err(_) => ()` before DDL to be caught, got " + f13e.length().to_string())
+  let f13f : Array[String] = []
+  let _ = hs_guard_check_file("s13f.pion", "fn[T] f(db : Db, _x : T) -> Bool {\n  db.has_schema(\"table\", \"t\").unwrap_or(false)\n}\nfn g(db : Db) -> Result[Unit, SqlError] {\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f13f)
+  debug_assert(f13f.length() == 0, "expected generic `fn[T]` boundary to stop before `g`'s DDL, got:\n" + f13f.join("\n"))
 }
 
 test "station-host never swallows has_schemas Err into DDL" (w : World) {
