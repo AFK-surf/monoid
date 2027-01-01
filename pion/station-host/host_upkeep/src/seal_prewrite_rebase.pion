@@ -112,11 +112,28 @@ fn seal_rebase_can_run(
   stager : SealStagedPass,
   carry : SealCarry,
 ) -> Bool {
+  let cur_mod = catalog_mod_seq(t, ws, origin)
   !carry.swept &&
   catalog_sweep_seq(t, ws, origin) == plan.sweep_seq &&
   stager.broken_priors.length() == 0 &&
   !stager.saw_unverified_conflict &&
-  (stager.prewrite_aborted || catalog_mod_seq(t, ws, origin) != stager.snapshot_mod_seq)
+  (stager.prewrite_aborted || cur_mod != plan.mod_seq || cur_mod != stager.snapshot_mod_seq)
+}
+
+fn seal_rebase_needs_run(
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  plan : SealPlan,
+  stager : SealStagedPass,
+) -> Bool {
+  let cur_mod = catalog_mod_seq(t, ws, origin)
+  stager.prewrite_aborted || cur_mod != plan.mod_seq || cur_mod != stager.snapshot_mod_seq
+}
+
+fn seal_rebase_release_inputs(plan_cat : Catalog, snap_cat : Catalog) -> Unit {
+  snap_cat.release_caches()
+  plan_cat.release_caches()
 }
 
 fn seal_rebase_prewrite_loop(
@@ -131,28 +148,33 @@ fn seal_rebase_prewrite_loop(
   last_cat : Array[Option[Catalog]],
   max_rebases : Int = SEAL_MAX_PREWRITE_REBASES,
 ) -> Result[SealRebaseOutcome, String] {
-  if arch.is_stopping() { return Err("Archive cancelled") }
   let origin = arch.cfg.origin
   let init_sweep_seq = plan.sweep_seq
   let init_sweep_retire_seq = catalog_sweep_retire_seq(t, ws, origin)
-  if carry.swept || catalog_sweep_seq(t, ws, origin) != init_sweep_seq {
-    return Ok(SealRebaseOutcome::SealRebaseFallback(0))
+  let mut cur_plan = plan
+  let release_cur = fn() -> Unit { seal_rebase_release_inputs(cur_plan.cat, stager.cat_snapshot) }
+  let release_all = fn(fresh : Catalog) -> Unit {
+    fresh.release_caches()
+    release_cur()
   }
-  if stager.broken_priors.length() > 0 || stager.saw_unverified_conflict {
+  if arch.is_stopping() {
+    release_cur()
+    return Err("Archive cancelled")
+  }
+  if carry.swept || catalog_sweep_seq(t, ws, origin) != init_sweep_seq ||
+  stager.broken_priors.length() > 0 || stager.saw_unverified_conflict {
+    release_cur()
     return Ok(SealRebaseOutcome::SealRebaseFallback(0))
   }
   if max_rebases <= 0 {
+    release_cur()
     return Ok(SealRebaseOutcome::SealRebaseExhausted(0))
   }
   let try_only = match wait_ms { Some(ms) => ms <= 0L; None => false }
   let accum_leaves : Map[String, PrewrittenLeaf] = Map::new()
   let prev_set_union : Map[String, Bool] = Map::new()
-  let mut cur_plan = plan
+  let mut gc_busy_retries = 0
   let mut round = 0
-  let release_pair = fn(a : Catalog, b : Catalog) -> Unit {
-    a.release_caches()
-    b.release_caches()
-  }
   while round < max_rebases {
     round += 1
     seal_rebase_merge_leaves(accum_leaves, stager.prewritten_leaves)
@@ -160,13 +182,14 @@ fn seal_rebase_prewrite_loop(
     stager.prewritten_root = None
     stager.prepared = None
     for path in cur_plan.cat.previous { prev_set_union.set(path, true) }
+    for path in stager.cat_snapshot.previous { prev_set_union.set(path, true) }
     if arch.is_stopping() {
-      cur_plan.cat.release_caches()
+      release_cur()
       return Err("Archive cancelled")
     }
     if carry.swept || catalog_sweep_seq(t, ws, origin) != init_sweep_seq ||
     catalog_sweep_retire_seq(t, ws, origin) != init_sweep_retire_seq {
-      cur_plan.cat.release_caches()
+      release_cur()
       return Ok(SealRebaseOutcome::SealRebaseFallback(round))
     }
     // Fail closed if any staged conversation changed, was evicted, or started deleting.
@@ -174,13 +197,10 @@ fn seal_rebase_prewrite_loop(
       let c = item.conv
       let cur = match station_store::cloud_conversation(db, c.anchor) {
         Ok(v) => v
-        Err(e) => {
-          cur_plan.cat.release_caches()
-          return Err(e.message)
-        }
+        Err(e) => { release_cur(); return Err(e.message) }
       }
       if cloud_is_deleting(c.anchor) || cur.blocked.is_some() || cur.evicted || !ca_same_state(c, cur) {
-        cur_plan.cat.release_caches()
+        release_cur()
         return Ok(SealRebaseOutcome::SealRebaseFallback(round))
       }
     }
@@ -194,54 +214,66 @@ fn seal_rebase_prewrite_loop(
       try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_rebase", claim_op="seal_batch_claim",
       max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=LIVE_INVENTORY_LOADED_LIMIT,
       stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
-      retries_exhausted_err="S3 catalog changed repeatedly during seal",
+      retries_exhausted_err=catalog_busy,
       leaf_cache_root=cloud_leaf_cache_root(arch.cfg.data),
     )
     let (fresh, fresh_mod_seq, fresh_sweep_seq) = match open_res {
       Ok((f, ms, ss, _)) => (f, ms, ss)
-      Err(e) => {
-        cur_plan.cat.release_caches()
-        return Err(e)
-      }
+      Err(e) => { release_cur(); return Err(e) }
     }
     if fresh.replayed || fresh_sweep_seq != init_sweep_seq ||
     catalog_sweep_retire_seq(t, ws, origin) != init_sweep_retire_seq {
-      release_pair(fresh, cur_plan.cat)
+      release_all(fresh)
       return Ok(SealRebaseOutcome::SealRebaseFallback(round))
     }
     if !arch.is_stopping() {
-      match fresh.drain_unconfirmed_previous_unlocked() {
-        Ok(()) => ()
-        Err(e) if e == s3_error_text(station_replica::S3ErrorKind::HttpError(412, "stale fence")) &&
-        catalog_mod_seq(t, ws, origin) != fresh_mod_seq => {
+      match fresh.drain_unconfirmed_previous_classified() {
+        Ok(CatalogDrainOutcome::Drained) => ()
+        Ok(CatalogDrainOutcome::StalePin) => {
           fresh.release_caches()
+          if arch.is_stopping() { release_cur(); return Err("Archive cancelled") }
           continue
         }
-        Err(e) => {
-          release_pair(fresh, cur_plan.cat)
-          return Err(e)
+        Ok(CatalogDrainOutcome::GcBusy(msg)) => {
+          fresh.release_caches()
+          if arch.is_stopping() { release_cur(); return Err("Archive cancelled") }
+          gc_busy_retries += 1
+          if gc_busy_retries > LIVE_MAX_GC_BUSY_RETRIES || round == max_rebases {
+            release_cur()
+            return Err(msg)
+          }
+          continue
         }
+        Err(e) => { release_all(fresh); return Err(e) }
       }
     }
     for path in fresh.previous { prev_set_union.set(path, true) }
     let now_ms = fresh.client.catalog_time()
     if !seal_staged_paths_fresh(stager, prev_set_union, now_ms, fresh_sweep_seq) {
-      release_pair(fresh, cur_plan.cat)
+      release_all(fresh)
       return Ok(SealRebaseOutcome::SealRebaseFallback(round))
     }
-    // Verify staged immutable objects still exist unlocked (1 batch LIST per prefix, 0 leaf GETs/HEADs).
-    match seal_verify_staged_unlocked(stager, carry, false, now_ms, force_check=true) {
+    // Only check sweep/age/verify_paths via batch LIST (0 ListObjectsV2 on normal rebase).
+    match seal_verify_staged_unlocked(stager, carry, false, now_ms) {
       Ok(true) => ()
-      Ok(false) => {
-        release_pair(fresh, cur_plan.cat)
-        return Ok(SealRebaseOutcome::SealRebaseFallback(round))
-      }
-      Err(e) => {
-        release_pair(fresh, cur_plan.cat)
-        return Err(e)
+      Ok(false) => { release_all(fresh); return Ok(SealRebaseOutcome::SealRebaseFallback(round)) }
+      Err(e) => { release_all(fresh); return Err(e) }
+    }
+    // Targeted HEAD check on staged bundles (0-3 per batch) without listing /objects/cas/.
+    for b in stager.bundles {
+      match seal_exists_sink(stager.sink, stager.client, b.path) {
+        Ok(true) => ()
+        Ok(false) => {
+          let _ = carry.bundles.remove(b.path)
+          release_all(fresh)
+          return Ok(SealRebaseOutcome::SealRebaseFallback(round))
+        }
+        Err(e) => { release_all(fresh); return Err(e) }
       }
     }
     fresh.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+    fresh.seed_unchanged_leaves(stager.cat_snapshot)
+    fresh.seed_packs(stager.cat_snapshot)
     fresh.seed_unchanged_leaves(cur_plan.cat)
     fresh.seed_packs(cur_plan.cat)
     fresh.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
@@ -250,25 +282,18 @@ fn seal_rebase_prewrite_loop(
       fresh.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
       match vr {
         Ok(true) => ()
-        Ok(false) => {
-          release_pair(fresh, cur_plan.cat)
-          return Ok(SealRebaseOutcome::SealRebaseFallback(round))
-        }
+        Ok(false) => { release_all(fresh); return Ok(SealRebaseOutcome::SealRebaseFallback(round)) }
         Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) &&
         catalog_mod_seq(t, ws, origin) != fresh_mod_seq => {
           fresh.release_caches()
           continue
         }
-        Err(e) => {
-          release_pair(fresh, cur_plan.cat)
-          return Err(e)
-        }
+        Err(e) => { release_all(fresh); return Err(e) }
       }
     }
-    cur_plan.cat.release_caches()
+    release_cur()
     seal_rebase_prune_reuse(accum_leaves, fresh.pages, fresh.page_parents, prev_set_union, fresh.retired, now_ms)
-    let next_plan = SealPlan::{ cat: fresh, mod_seq: fresh_mod_seq, sweep_seq: fresh_sweep_seq }
-    cur_plan = next_plan
+    cur_plan = SealPlan::{ cat: fresh, mod_seq: fresh_mod_seq, sweep_seq: fresh_sweep_seq }
     stager.cat_snapshot = fresh
     stager.snapshot_mod_seq = fresh_mod_seq
     last_cat[0] = Some(fresh)
@@ -279,19 +304,21 @@ fn seal_rebase_prewrite_loop(
         if stager.broken_priors.length() > 0 || stager.saw_unverified_conflict ||
         carry.swept || catalog_sweep_seq(t, ws, origin) != init_sweep_seq ||
         catalog_sweep_retire_seq(t, ws, origin) != init_sweep_retire_seq {
+          release_cur()
           return Ok(SealRebaseOutcome::SealRebaseFallback(round))
         }
         if !stager.prewrite_aborted && catalog_mod_seq(t, ws, origin) == fresh_mod_seq {
           return Ok(SealRebaseOutcome::SealRebaseConverged(cur_plan, round))
         }
       }
-      Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
+      Err(e) if prewrite_is_cancel(arch, e) => { release_cur(); return Err(e) }
       Err(e) if e == SEAL_RETRY_SENTINEL => continue
       Err(e) => {
-        if catalog_mod_seq(t, ws, origin) == fresh_mod_seq { return Err(e) }
+        if catalog_mod_seq(t, ws, origin) == fresh_mod_seq { release_cur(); return Err(e) }
         stager.prewrite_aborted = true
       }
     }
   }
+  release_cur()
   Ok(SealRebaseOutcome::SealRebaseExhausted(round))
 }

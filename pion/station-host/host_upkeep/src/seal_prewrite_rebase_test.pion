@@ -96,8 +96,12 @@ test "seal_prewrite_rebase: off-lock rebase reuses unchanged leaves, bounds load
   let mut r1_puts = 0
   let mut r2_puts = 0
   let mut in_rebase = false
+  let mut rebase_lists = 0
   let cloud = sbu_custom_cloud(rig, fn(method, url, hdrs, body) {
     let key = sbu_key_from_url("kept", url)
+    if !in_side && in_rebase && url.contains("list-type=2") {
+      rebase_lists += 1
+    }
     if !in_side && catalog_write_locks_held() > 0 {
       if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != last_root_id {
         locked_leaf_gets += 1
@@ -169,6 +173,7 @@ test "seal_prewrite_rebase: off-lock rebase reuses unchanged leaves, bounds load
   }
   debug_assert(reused_count >= 1, "expected >=1 unchanged prewritten leaf reused across rebase")
   debug_assert(r2_puts >= 1, "expected rebase to write updated leaf/root")
+  debug_assert(rebase_lists == 0, "normal rebase must issue 0 ListObjectsV2 calls, got " + rebase_lists.to_string())
 
   // Commit under write lock: 0 remote leaf GETs and 0 locked /idx/ PUTs.
   let stats_cat : Array[Option[Catalog]] = [None]
@@ -318,6 +323,140 @@ test "seal_prewrite_rebase: continuous contention exhausts retries with catalog_
   debug_assert(locked_leaf_gets == 0 && locked_idx_puts == 0,
     "expected 0 locked leaf GETs and 0 locked /idx/ PUTs, got leaf=" + locked_leaf_gets.to_string() + " put=" + locked_idx_puts.to_string())
   spr_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "spr busy")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_prewrite_rebase: Phase 1B snapshot refresh triggers off-lock rebase with 0 locked idx IO and zero orphans" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let base_send = rig.bucket.send("kept")
+  let mut rotated = false
+  let mut in_side = false
+  let mut in_stage = false
+  let mut saw_refresh = false
+  let mut locked_leaf_gets = 0
+  let mut locked_idx_puts = 0
+  let mut last_root_id = ""
+  let all_pw_puts : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, hdrs, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && catalog_write_locks_held() > 0 {
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != last_root_id {
+        locked_leaf_gets += 1
+      }
+      if method == "PUT" && w8b_is_idx_enc(key) {
+        locked_idx_puts += 1
+      }
+    }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      all_pw_puts.push(key)
+    }
+    if in_stage && !in_side && !rotated && catalog_write_locks_held() == 0 && method == "GET" && key.contains("/idx/") {
+      // Rotate catalog on the first Phase 1B leaf read so seal_refresh_snapshot advances snapshot_mod_seq
+      // past plan.mod_seq; no further writes occur after Phase 1B ends.
+      rotated = true
+      in_side = true
+      let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+        let _ = w8d_mutate_buckets(side, ["B0", "B1"], "spr-refresh", rig.now_ref[0])
+        last_root_id = match side.state { Some(st) => st.root.unwrap_or(""); None => "" }
+        Ok(())
+      }, try_only=true, op="spr_refresh_mut")
+      in_side = false
+      debug_assert(r.is_ok(), "phase 1B rotation ok")
+      saw_refresh = true
+      return base_send(method, url, hdrs, body)
+    }
+    base_send(method, url, hdrs, body)
+  })
+  let cat0 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let cat_cold = Catalog::{ ..cat0, leaf_cache_root: "" }
+  cat_cold.loaded.clear()
+  if let Some(rl) = cat_cold.round_leaves { rl.blobs.clear() }
+  let plan0 = SealPlan::{ cat: cat_cold, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [Some(cat_cold)]
+  in_stage = true
+  let stager = live_ok(seal_run_stage(cloud, plan0, rig.db, t, "ws", anchors, carry, None, last_cat))
+  in_stage = false
+  debug_assert(rotated && saw_refresh, "phase 1B rotation fired")
+  debug_assert(stager.snapshot_mod_seq != plan0.mod_seq,
+    "expected seal_refresh_snapshot to advance snapshot_mod_seq past plan.mod_seq")
+  debug_assert(seal_rebase_needs_run(t, "ws", CA_ORIGIN, plan0, stager),
+    "seal_rebase_needs_run must detect snapshot_mod_seq drift from plan.mod_seq")
+  let rebased_plan = match live_ok(seal_rebase_prewrite_loop(cloud, rig.db, t, "ws", plan0, stager, carry, None, last_cat)) {
+    SealRebaseOutcome::SealRebaseConverged(p, used) => {
+      debug_assert(used == 1, "expected 1 rebase round, got " + used.to_string())
+      p
+    }
+    _ => panic("expected SealRebaseConverged after Phase 1B snapshot refresh")
+  }
+  let res = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", rebased_plan, stager, carry, allow_contended_retry=true)
+  }, op="spr_refresh_commit"))
+  let unused = match res {
+    SealCommitOutcome::SealCommitted(rs, _, u) => { debug_assert(rs.length() == 12, "committed 12"); u }
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry after refresh rebase")
+  }
+  debug_assert(locked_leaf_gets == 0 && locked_idx_puts == 0,
+    "expected 0 locked leaf GETs and 0 locked /idx/ PUTs, got leaf=" + locked_leaf_gets.to_string() + " put=" + locked_idx_puts.to_string())
+  let _ = seal_delete_paths_best_effort(cloud, rig.db, t, "ws", last_cat[0], unused)
+  spr_assert_no_orphan_idx(live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)), rig.bucket.objects, all_pw_puts, "spr refresh rebase")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_prewrite_rebase: contended round_swept with empty cas/bundle/chat yields catalog_busy with 0 locked idx PUTs" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let _ = anchors
+  let base_send = rig.bucket.send("kept")
+  let mut locked_idx_puts = 0
+  let mut locked_leaf_gets = 0
+  let mut root_id = ""
+  let cloud = sbu_custom_cloud(rig, fn(method, url, hdrs, body) {
+    let key = sbu_key_from_url("kept", url)
+    if catalog_write_locks_held() > 0 {
+      if method == "PUT" && w8b_is_idx_enc(key) { locked_idx_puts += 1 }
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != root_id { locked_leaf_gets += 1 }
+    }
+    base_send(method, url, hdrs, body)
+  })
+  let cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  root_id = match cat.state { Some(st) => st.root.unwrap_or(""); None => "" }
+  let plan = SealPlan::{ cat: cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let stager = live_ok(SealStagedPass::new(plan, rig.db, t, "ws", CA_ORIGIN, None, [Some(cat)]))
+  let carry = SealCarry::new()
+  // Empty cas_order/bundles/chats (all objects already reused) with >=3 prewritten dirty a:/m: leaves.
+  let dummy_leaf = fn(bp : String) -> PrewrittenLeaf {
+    PrewrittenLeaf::{
+      base_page_id: cat.pages.get(bp), rows_count: 1, rows_digest: "d",
+      edits_count: 1, edits_digest: "e", children: [(bp, "p-" + bp)],
+      paths: [cat.base + "/idx/dummy-" + bp + ".enc"], uploaded_at_ms: cat.client.catalog_time(),
+    }
+  }
+  stager.prewritten_leaves.set("B0", dummy_leaf("B0"))
+  stager.prewritten_leaves.set("B1", dummy_leaf("B1"))
+  stager.prewritten_leaves.set("B2", dummy_leaf("B2"))
+  // Advance both mod_seq (contended) and sweep_seq (round_swept).
+  catalog_note_mod(t, "ws", CA_ORIGIN)
+  catalog_note_sweep(t, "ws", CA_ORIGIN)
+  let out = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", plan, stager, carry, allow_contended_retry=false)
+  }, op="spr_contended_swept_busy")
+  match out {
+    Err(e) => debug_assert(e == catalog_busy, "expected catalog_busy on contended round_swept, got " + e)
+    Ok(_) => panic("contended round_swept with >=3 filtered leaves must yield catalog_busy")
+  }
+  debug_assert(locked_idx_puts == 0 && locked_leaf_gets == 0,
+    "expected 0 locked /idx/ PUTs and 0 locked leaf GETs, got put=" + locked_idx_puts.to_string() + " leaf=" + locked_leaf_gets.to_string())
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig.db.close()
   ca_cleanup(rig.root)

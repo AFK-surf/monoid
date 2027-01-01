@@ -442,12 +442,15 @@ fn seal_commit_pass(
     plan.cat.release_caches()
     cat.release_caches()
   }
-  if contended && (stager.prewrite_aborted || catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
+  let now_ms = cat.client.catalog_time()
+  let filtered_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept)
+  if contended && (stager.prewrite_aborted ||
+    catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN ||
+    stager.prewritten_leaves.length() - filtered_prewritten.length() >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
     release_all()
     return if allow_contended_retry { Ok(SealCommitOutcome::SealRetry) } else { Err(catalog_busy) }
   }
   let lock_guard = allow_contended_retry || contended
-  let now_ms = cat.client.catalog_time()
   let adopted_paths : Map[String, Bool] = Map::new()
   let prepared_hit = seal_try_apply_prepared(cat, stager, contended, swept, round_swept, now_ms, adopted_paths)?
   if prepared_hit.is_none() {
@@ -533,7 +536,7 @@ fn seal_commit_pass(
   let (valid_prewritten, valid_pw_root, valid_pw_empty, skip_flush) = match prepared_hit {
     Some((pw, pr, pe)) => (pw, pr, Some(pe), true)
     None => (
-      catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept),
+      filtered_prewritten,
       catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=round_swept),
       None,
       false,
@@ -696,7 +699,7 @@ fn CloudArchive::seal_batch_taking(
     // Inner rebase + Phase 2 short-lock commit loop (reuses valid staged objects and prewritten leaves).
     let mut cur_plan = plan
     while !finished {
-      if stager.prewrite_aborted || catalog_mod_seq(t, ws, self.cfg.origin) != stager.snapshot_mod_seq {
+      if seal_rebase_needs_run(t, ws, self.cfg.origin, cur_plan, stager) {
         match seal_rebase_prewrite_loop(self, db, t, ws, cur_plan, stager, carry, wait_ms, last_cat,
           max_rebases=SEAL_MAX_PREWRITE_REBASES - rebases_used) {
           Ok(SealRebaseOutcome::SealRebaseConverged(next_plan, used)) => {

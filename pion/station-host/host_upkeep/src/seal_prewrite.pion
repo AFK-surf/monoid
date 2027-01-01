@@ -349,13 +349,12 @@ fn seal_verify_staged_unlocked(
   carry : SealCarry,
   round_swept : Bool,
   now_ms : Int64,
-  force_check : Bool = false,
 ) -> Result[Bool, String] {
   let check_start_ms = stager.client.catalog_time()
   let check_sweep_seq = catalog_sweep_seq(stager.t, stager.ws, stager.origin)
   let sweep_changed = carry.swept || round_swept
   let need_check = fn(path : String, uploaded_at_ms : Int64) -> Bool {
-    force_check || sweep_changed || carry.verify_paths.contains(path) ||
+    sweep_changed || carry.verify_paths.contains(path) ||
     now_ms < uploaded_at_ms || now_ms - uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS
   }
   let cas_need : Array[SealStagedCas] = []
