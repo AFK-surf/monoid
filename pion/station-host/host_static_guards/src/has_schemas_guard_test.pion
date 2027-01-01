@@ -125,14 +125,16 @@ fn hs_guard_enclosing_fn_bounds(text : String, pos : Int) -> (Int, Int) {
     if line.starts_with("fn ") || line.starts_with("fn[") || line.starts_with("pub fn ") || line.starts_with("pub fn[") {
       let first_brace = hs_guard_find_byte(text, cur, 123)
       let open_param = hs_guard_find_byte(text, cur, 40)
-      let search_from = if open_param >= 0 && (first_brace < 0 || open_param < first_brace) {
+      let mut search_from = cur
+      if open_param >= 0 && (first_brace < 0 || open_param < first_brace) {
         let close_param = hs_guard_match_paren(text, open_param)
-        if close_param >= 0 { close_param + 1 } else { cur }
-      } else {
-        cur
+        if close_param >= 0 {
+          if pos > open_param && pos < close_param { return (open_param + 1, close_param) }
+          search_from = close_param + 1
+        }
       }
       let open_brace = hs_guard_find_byte(text, search_from, 123)
-      if open_brace >= 0 {
+      if open_brace >= 0 && open_brace < pos {
         let close_brace = hs_guard_match_brace(text, open_brace)
         if close_brace >= pos { return (open_brace + 1, close_brace) }
       }
@@ -280,15 +282,17 @@ fn hs_guard_top_arms(body : String) -> Array[(String, String)] {
     } else if has_cur {
       cur_body.write_string(" ")
       cur_body.write_string(seg)
+    } else {
+      arms.push((seg, ""))
     }
   }
   if has_cur { arms.push((cur_pat, cur_body.to_string())) }
   arms
 }
 
-fn hs_guard_is_ok_pat(alt : String) -> Bool {
-  let p = alt.trim()
-  p == "Ok" || p.starts_with("Ok(")
+fn hs_guard_is_ok_pat(pat_head : String) -> Bool {
+  let p = pat_head.trim()
+  p == "Ok" || (p.starts_with("Ok(") && hs_guard_match_paren(p, 2) == p.length() - 1)
 }
 
 fn hs_guard_is_pure_ident(s : String) -> Bool {
@@ -383,18 +387,20 @@ fn hs_guard_split_pat_guard(pat : String) -> (String, Bool) {
   (pat.trim(), false)
 }
 
-// Splits a pattern head on top-level `|` (outside strings, braces, parens, and brackets).
-fn hs_guard_split_top_alts(pat_head : String) -> Array[String] {
-  let alts : Array[String] = []
-  let n = pat_head.length()
-  let mut start = 0
+// True when `body` contains a single top-level `|` (excluding `||`) outside strings, comments, braces, parens, and brackets.
+fn hs_guard_has_top_pipe(body : String) -> Bool {
+  let n = body.length()
   let mut brace_depth = 0
   let mut paren_depth = 0
   let mut bracket_depth = 0
   let mut i = 0
   while i < n {
-    let c = pat_head.code_unit_at(i) & 0xFF
-    if c == 34 { i = hs_guard_skip_string(pat_head, i); continue }
+    let c = body.code_unit_at(i) & 0xFF
+    if c == 34 { i = hs_guard_skip_string(body, i); continue }
+    if c == 47 && i + 1 < n && (body.code_unit_at(i + 1) & 0xFF) == 47 {
+      i = hs_guard_skip_line_comment(body, i)
+      continue
+    }
     if c == 123 { brace_depth += 1 }
     else if c == 125 { if brace_depth > 0 { brace_depth -= 1 } }
     else if c == 40 { paren_depth += 1 }
@@ -402,48 +408,35 @@ fn hs_guard_split_top_alts(pat_head : String) -> Array[String] {
     else if c == 91 { bracket_depth += 1 }
     else if c == 93 { if bracket_depth > 0 { bracket_depth -= 1 } }
     else if c == 124 && brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 {
-      let alt = pat_head.slice(start, i).trim()
-      if alt != "" { alts.push(alt) }
-      start = i + 1
+      let prev_pipe = i > 0 && (body.code_unit_at(i - 1) & 0xFF) == 124
+      let next_pipe = i + 1 < n && (body.code_unit_at(i + 1) & 0xFF) == 124
+      if !prev_pipe && !next_pipe { return true }
     }
     i += 1
   }
-  if start < n {
-    let alt = pat_head.slice(start, n).trim()
-    if alt != "" { alts.push(alt) }
-  }
-  alts
+  false
 }
 
-// Single-pass source-order positive-allowlist evaluation of match arms, expanding top-level `|` patterns.
-// Only arms where every alternative is strictly `Ok` / `Ok(...)` may continue without failing closed.
+// Single-pass source-order positive-allowlist evaluation of single-pattern match arms.
+// Multi-alternative `|` patterns are rejected outright; only strict `Ok` / `Ok(...)` arms
+// may continue without failing closed.
 fn hs_guard_check_match_arms(rel : String, kind : String, body : String, found : Array[String]) -> Unit {
+  if hs_guard_has_top_pipe(body) {
+    found.push(rel + ": `match " + kind + "` multi-alternative '|' arm is not allowlisted")
+    return
+  }
   let mut covered_err = false
   for arm in hs_guard_top_arms(body) {
     let pat = arm.0
     let rhs = arm.1
     let (pat_head, has_guard) = hs_guard_split_pat_guard(pat)
-    let alts = hs_guard_split_top_alts(pat_head)
-    let mut all_ok = alts.length() > 0
-    for alt in alts {
-      if !hs_guard_is_ok_pat(alt) { all_ok = false; break }
-    }
-    if all_ok { continue }
+    if hs_guard_is_ok_pat(pat_head) { continue }
     if !hs_guard_body_exits(rhs) || hs_guard_has_ddl_text(rhs) {
       found.push(rel + ": `match " + kind + "` non-Ok arm does not fail closed (" + pat + " => " + rhs + ")")
     }
-    if !has_guard {
-      let mut unconditional_cover = false
-      for alt in alts {
-        if hs_guard_is_unconditional_err_pat(alt) || alt == "_" || hs_guard_is_pure_ident(alt) {
-          unconditional_cover = true
-          break
-        }
-      }
-      if unconditional_cover {
-        covered_err = true
-        break
-      }
+    if !has_guard && (hs_guard_is_unconditional_err_pat(pat_head) || pat_head == "_" || hs_guard_is_pure_ident(pat_head)) {
+      covered_err = true
+      break
     }
   }
   if !covered_err {
@@ -650,6 +643,17 @@ test "has_schemas guard allowlist rejects non-allowlisted forms and accepts fail
   let f15d : Array[String] = []
   let _ = hs_guard_check_file("s15d.pion", "fn f(db : Db, cb : () -> Unit = fn() {}) -> Bool {\n  db.has_schema(\"table\", \"t\").unwrap_or(false)\n}\nfn g(db : Db) -> Result[Unit, SqlError] {\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f15d)
   debug_assert(f15d.length() == 0, "expected default closure `fn() {}` in params not to break fn bounds, got:\n" + f15d.join("\n"))
+
+  // 16. Multiline `|` patterns rejected outright; safe direct match inside parameter default closure accepted.
+  let f16a : Array[String] = []
+  let _ = hs_guard_check_file("s16a.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  match db.has_schema(\"table\", \"t\") {\n    Err(_)\n    | Ok(false) => ()\n    Ok(true) => return Ok(())\n    _ => return Ok(())\n  }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f16a)
+  debug_assert(f16a.length() == 1, "expected leading-pipe multiline `Err(_)\\n| Ok(false) => ()` to be caught, got " + f16a.length().to_string())
+  let f16b : Array[String] = []
+  let _ = hs_guard_check_file("s16b.pion", "fn f(db : Db) -> Result[Unit, SqlError] {\n  match db.has_schema(\"table\", \"t\") {\n    Err(_) |\n    Ok(false) => ()\n    Ok(true) => return Ok(())\n    _ => return Ok(())\n  }\n  db.exec(\"CREATE TABLE IF NOT EXISTS t (id INTEGER)\")\n}\n", f16b)
+  debug_assert(f16b.length() == 1, "expected trailing-pipe multiline `Err(_) |\\nOk(false) => ()` to be caught, got " + f16b.length().to_string())
+  let f16c : Array[String] = []
+  let _ = hs_guard_check_file("s16c.pion", "fn f(cb : (Db) -> Result[Bool, SqlError] = fn(d : Db) -> Result[Bool, SqlError] { match d.has_schemas([(\"table\", \"t\")]) { Ok(xs) => Ok(xs[0]); Err(e) => return Err(e) } }) -> Unit {\n  let _ = cb\n}\n", f16c)
+  debug_assert(f16c.length() == 0, "expected safe direct match inside parameter default closure to pass, got:\n" + f16c.join("\n"))
 }
 
 test "station-host never swallows has_schemas Err into DDL" (w : World) {
