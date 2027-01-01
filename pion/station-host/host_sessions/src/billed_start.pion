@@ -30,11 +30,11 @@ fn told_billed_switch(w_opt : Option[World], db : sql_db::Db, cfg : base_codec::
 let LEFT_SUBSCRIPTION : String = "leftSubscription"
 
 // `ask`, which hands a chat of account `left` to another station for `reason`, with what that one is to know of its account
-// there: that only a subscription will do (`subscriptionOnly`), else `LEFT_SUBSCRIPTION`, where that is so.
+// there: that only a subscription will do (`subscriptionOnly`), else `LEFT_SUBSCRIPTION`, where that is so, or is not known.
 fn handoff_billing_said(ask : base_codec::Json, data : String, reason : String, subscription_only : Bool, left : String) -> base_codec::Json {
   if subscription_only { return with_key(ask, "subscriptionOnly", base_codec::json_bool(true)) }
   let by_person = reason == "manual" || reason == "model_change"
-  if by_person || left == "" || is_billed(base_codec::json_obj(read_config_fields_local(data)), left) { return ask }
+  if by_person || left == "" || (config_strict(data) is Some(cfg) && is_billed(cfg, left)) { return ask }
   with_key(ask, LEFT_SUBSCRIPTION, base_codec::json_bool(true))
 }
 
