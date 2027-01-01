@@ -19,6 +19,7 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "plugin_registry" as reg
 import "sql_db"
@@ -161,7 +162,9 @@ fn take_local(
   w : World,
   data : String,
   plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
   store : station_cloud::CloudStore,
+  snap : RosterSnapshot,
   cache : BlobCache,
   box : SyncBox,
   ws : String,
@@ -175,7 +178,10 @@ fn take_local(
     }
     Local::Install(text, blobs, expected, a) => {
       let full_now = fn() -> Result[Unit, String] {
-        if is_full_here(store_of(w, data), ws) { Ok(()) } else { Err("this station is no longer a full station of " + ws) }
+        match fetch_rosters(plane, stop) {
+          None => Err("the station mesh is unavailable")
+          Some(s) => if s.is_full(ws) { Ok(()) } else { Err("this station is no longer a full station of " + ws) }
+        }
       }
       match install_here(data, ws, text, blobs, expected, policy_now(w, data, ws), full_now, cache) {
         Ok(r) => {
@@ -184,13 +190,13 @@ fn take_local(
             ("epoch", base_codec::json_int64(r.epoch)),
             ("registrySha256", base_codec::json_str(reg::registry_sha256(r))),
           ])
-          offer_on(w, plane, store, box, ws, "a member's install", r)
+          offer_on(w, plane, snap, box, ws, "a member's install", r)
         }
         Err((status, why)) => tell_error(a, status, why)
       }
     }
     Local::Asks(_) | Local::AskManifest(_, _) | Local::Module(_, _, _, _) | Local::InstallAsk(_, _, _, _) | Local::Reject(_, _) =>
-    take_ask(w, data, plane, store, cache, box, ws, l)
+    take_ask(w, data, plane, stop, store, snap, cache, box, ws, l)
     Local::Clear(id, a) => {
       match lift_quarantine(data, ws, id) {
         Ok(_) => {
@@ -212,7 +218,7 @@ fn tell_refusal(a : host_mesh::MemberAsk, r : AskRefusal) -> Unit {
 }
 
 /// A `Local` about the workspace's pending asks (`asks.pion`), answered from the station's database opened for it.
-fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : station_cloud::CloudStore, cache : BlobCache, box : SyncBox, ws : String, l : Local) -> Unit {
+fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, store : station_cloud::CloudStore, snap : RosterSnapshot, cache : BlobCache, box : SyncBox, ws : String, l : Local) -> Unit {
   let now = host_shim::wall_ms()
   let a = match ask_of(l) {
     Some(a) => a
@@ -247,7 +253,10 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
     }
     (Local::InstallAsk(text, id, expected, _), Some(db)) => {
       let full_now = fn() -> Result[Unit, String] {
-        if is_full_here(store_of(w, data), ws) { Ok(()) } else { Err("this station is no longer a full station of " + ws) }
+        match fetch_rosters(plane, stop) {
+          None => Err("the station mesh is unavailable")
+          Some(s) => if s.is_full(ws) { Ok(()) } else { Err("this station is no longer a full station of " + ws) }
+        }
       }
       match install_ask_here(db, data, ws, text, id, expected, by, policy_now(w, data, ws), full_now, cache, now, told=told) {
         Ok(done) => {
@@ -260,7 +269,7 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
             ("ask", base_codec::json_str(id)),
             ("askClosed", base_codec::json_bool(done.closed)),
           ])
-          offer_on(w, plane, store, box, ws, "a member's install", r)
+          offer_on(w, plane, snap, box, ws, "a member's install", r)
         }
         Err(r) => tell_refusal(a, r)
       }

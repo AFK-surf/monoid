@@ -1,7 +1,10 @@
 // The syncing thread's steps under failure: safe mode changing while modules come, transfers cut short, the
 // registry not written, and the mailbox under a flood of offers.
 
+import "base_codec"
 import "crypto"
+import "host_mesh"
+import "host_runtime"
 import "plugin_registry" as reg
 import "station_sys"
 
@@ -507,4 +510,141 @@ test "mailbox: not on the mesh yet stays quiet with normal backoff; unsupported 
   ck(!other_quiet && !other_long, "ordinary failure is neither quiet nor long backoff")
   ck(err_box.failed("ws_err", "st3", now, other_quiet, other_long), "ordinary failure is said once")
   ck(err_box.next_wait(now) == RETRY_FIRST_MS, "ordinary failure starts at RETRY_FIRST_MS")
+}
+
+test "syncing: run_sync reads Plane in-memory roster even when cloud.json on disk still lists only self" (w : World) {
+  station_sys::set_world(w)
+  let a = temp_data("mem-a")
+  let b = temp_data("mem-b")
+  let peer_a = "st_mem_a"
+  let me = "st_mem_b"
+  // Source station A has an unlocked epoch-1 plugin registry on disk.
+  let wasm = plugin_module("vn", 64)
+  let sha = crypto::sha256_hex(wasm)
+  let card = must(reg::build_approval_request(WS, vn_manifest(sha, "0.1.0"), wasm), "card")
+  let entry = reg::entry_of_request(card, "sub_lin", None)
+  must(write_blob(a, WS, sha, wasm), "blob a")
+  let ra = must(reg::install_entry(reg::empty_registry(WS), entry), "install a")
+  must(save_registry(a, ra), "save a")
+
+  // Station B's cloud.json on disk is stale: only self, zero peers.
+  ck(fs_mkdir_p(w, b + "/mesh"), "mkdir mesh")
+  let stale_cloud = "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + me + "\",\"workspace\":\"" + WS + "\",\"workspace_name\":\"T\",\"name\":\"b\",\"relay_urls\":[],\"peers\":[{\"id\":\"" + me + "\",\"name\":\"b\",\"ips\":[]}],\"revocations\":[]}"
+  ck(station_sys::write_file_atomic(b + "/mesh/cloud.json", stale_cloud.to_bytes(), mode=384), "stale cloud.json")
+
+  let plane = host_mesh::PlaneInbox::new()
+  plane.listening.store(1)
+  let box = SyncBox::new()
+  let signals = SignalStore::new()
+  let stop = host_runtime::CancelToken::new()
+  let saw_head = AtomicInt::new(0)
+  let synced : Channel[Bool] = Channel::new(1)
+
+  box.rosters()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let disk_ask = ask_disk(a)
+      let roster_json = base_codec::json_obj([
+        ("station", base_codec::json_str(me)),
+        ("current", base_codec::json_bool(true)),
+        ("workspaces", base_codec::json_arr([
+          base_codec::json_obj([
+            ("workspace", base_codec::json_str(WS)),
+            ("stations", base_codec::json_arr([base_codec::json_str(peer_a)])),
+          ]),
+        ])),
+      ])
+      while !host_runtime::cancelled(stop) {
+        match plane.input.recv_timeout(20L) {
+          Ok(Some(host_mesh::PlaneMessage::Rosters(to))) => to.tell(Ok(host_mesh::PeerAnswer::of(roster_json, None)))
+          Ok(Some(host_mesh::PlaneMessage::Ask(_, peer, rq, body, _, to))) => {
+            if peer == peer_a && rq.contains("plugin.registry.head") {
+              let _ = saw_head.fetch_add(1)
+            }
+            let body_bytes = match body {
+              Some(x) => Some(x.to_bytes())
+              None => None
+            }
+            match disk_ask(rq, body_bytes) {
+              Ok((ans_text, ans_body)) =>
+              match base_codec::json_parse(ans_text) {
+                Ok(j) => {
+                  to.tell(Ok(host_mesh::PeerAnswer::of(j, ans_body)))
+                  if rq.contains("plugin.blob.get") {
+                    let _ = synced.try_send(true)
+                  }
+                }
+                Err(e) => to.tell(Err(e))
+              }
+              Err(e) => to.tell(Err(e))
+            }
+          }
+          Ok(Some(_)) => ()
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      run_sync(w, b, plane, box, signals, stop)
+    })
+    let done : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut ok = false
+      for _ in 0..<200 {
+        if host_runtime::cancelled(stop) {
+          break
+        }
+        match load_registry(b, WS) {
+          Ok(rb) if rb.epoch == 1L && read_blob(b, WS, sha).is_some() => {
+            ok = true
+            break
+          }
+          _ => {
+            let _ = synced.recv_timeout(25L)
+          }
+        }
+      }
+      let _ = done.send(ok)
+    })
+    let ok = done.recv_timeout(5000L) is Ok(Some(true))
+    host_runtime::cancel(stop)
+    box.close()
+    ck(saw_head.load() >= 1, "requested plugin.registry.head from in-memory peer despite stale cloud.json")
+    ck(ok, "synced epoch-1 registry and module from peer A despite stale cloud.json")
+  })
+  remove_tree(a)
+  remove_tree(b)
+}
+
+test "syncing: stopped or timed-out plane fails closed without calling forget_workspace" (w : World) {
+  station_sys::set_world(w)
+  let d = temp_data("stop-plane")
+  let box = SyncBox::new()
+  let _ = box.failed(WS, "st_keep", 1000L, false, false)
+  let stop = host_runtime::CancelToken::new()
+
+  // 1. Timed-out plane (no responder): fetch_rosters_steps returns None promptly.
+  let idle_plane = host_mesh::PlaneInbox::new()
+  ck(fetch_rosters_steps(idle_plane, stop, 2, 5L) is None, "timeout returns None")
+
+  // 2. Stopped plane (input closed): fetch_rosters returns None, admitted_now fails closed,
+  //    run_job refuses pending local ask with 503 and preserves retry/said state.
+  let stopped_plane = host_mesh::PlaneInbox::new()
+  stopped_plane.input.close()
+  ck(fetch_rosters(stopped_plane, stop) is None, "closed plane returns None")
+  ck(admitted_now(stopped_plane, stop, WS, "st_keep")() is Err(_), "admitted_now fails closed")
+
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "sub_lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: WS, device: "d1", home: true, lock_base: None, lock_proof: None }
+  let reply_plane = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/plugins", "{}", "", 1L, reply_plane)
+  let job = Job::{ ws: WS, offer: None, all: true, due: [], prune: false, locals: [Local::Read(ask)] }
+  run_job(w, d, stopped_plane, stop, box, BlobCache::new(), job)
+  ck(box.next_wait(0L) >= 0L, "retry state preserved when plane stopped")
+  ck(box.worked(WS, "st_keep"), "said failure state preserved (forget_workspace was not called)")
+  match reply_plane.input.try_recv() {
+    Ok(Some(Told(_, status, _, _))) => ck(status == 503, "pending local ask answered 503 when plane stopped")
+    _ => panic("expected 503 reply for pending local ask")
+  }
+  remove_tree(d)
 }
