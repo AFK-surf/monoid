@@ -1,0 +1,166 @@
+import "base_codec"
+import "host_runtime"
+
+// A simulator view is closed only once its Helper said it has done what it was sent (`DesktopFrames::settle`,
+// SimulatorView.swift's fence): an older Helper is sent no fence, and a fence not said back is an error, never a done.
+
+let SF_TEXT : String = "{\"t\":\"text\",\"text\":\"hi\"}"
+
+fn sf_opts() -> DesktopVideoOptions {
+  desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+}
+
+/// The id of the last fence op on `wire`, "" where none.
+fn sf_fence_id(wire : String) -> String {
+  let parts = wire.split("\"op\":\"fence\",\"id\":\"")
+  if parts.length() < 2 { return "" }
+  let rest = parts[parts.length() - 1]
+  let end = rest.split("\"")
+  // (an id cut short by a read that ended inside it is none yet)
+  if end.length() < 2 { return "" }
+  end[0]
+}
+
+fn sf_event(doc : String) -> Bytes { screen_packet(4, doc).to_bytes() }
+
+test "simulator fence: only a simulator view whose Helper says fences is sent one; it is done once its own id comes back" {
+  let sent : Array[String] = []
+  let replies : Array[Bytes] = []
+  let read = fn(_ : Int) -> Result[Option[Bytes], String] {
+    if replies.length() == 0 { return Ok(None) }
+    Ok(Some(replies.remove(0)))
+  }
+  let write = fn(raw : String) -> Result[Unit, String] {
+    sent.push(raw)
+    let id = sf_fence_id(raw)
+    if id != "" {
+      // What comes before its own: a picture asked before, another fence's, a pointer's event.
+      replies.push(screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x00jpeg").to_bytes())
+      replies.push(sf_event("{\"fenced\":\"fence-0\"}"))
+      replies.push(sf_event("{\"pointerLock\":false}"))
+      replies.push(sf_event("{\"fenced\":\"" + id + "\"}"))
+    }
+    Ok(())
+  }
+  let stop = host_runtime::CancelToken::new()
+  // Not a simulator: nothing waits behind the write, nothing is sent.
+  let mac = desktop_pipe(stop, Helper, sf_opts(), "jpeg", read, write)
+  debug_assert(mac.settle() is Ok(None) && sent.length() == 0, "a desktop view has nothing to settle")
+  // A Helper from before fences (its info says none): not sent one, said as not known.
+  let old = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", read, write)
+  debug_assert(old.metadata("{\"width\":64,\"height\":64,\"regions\":true}".to_bytes()).is_ok(), "old info")
+  debug_assert(old.settle() is Ok(Some(false)), "an old Helper cannot say")
+  debug_assert(sent.length() == 0, "no fence sent to an old Helper")
+  // A Helper that says fences: its own id is the one waited for.
+  let sim = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", read, write)
+  debug_assert(sim.metadata("{\"width\":64,\"height\":64,\"regions\":true,\"fence\":true}".to_bytes()).is_ok(), "new info")
+  debug_assert(sim.input_count(base_codec::json_null(), base_codec::json_null(), csi_json(SF_TEXT)) is Ok(_), "typed")
+  let typed = sent.length()
+  sim.asked = true
+  debug_assert(sim.settle() is Ok(Some(true)), "said back")
+  debug_assert(sent.length() == typed + 1 && sf_fence_id(sent[typed]) == "fence-1", "one fence, after the keys")
+  debug_assert(replies.length() == 0, "read up to its own id")
+  debug_assert(!sim.asked, "the picture asked before was dropped, asked again next")
+  debug_assert(sim.settle() is Ok(Some(true)) && sf_fence_id(sent[sent.length() - 1]) == "fence-2", "each fence its own id")
+}
+
+test "simulator fence: one not said back in time, or a view that ends first, is an error" {
+  let stop = host_runtime::CancelToken::new()
+  let eof = AtomicInt::new(0)
+  let read = fn(_ : Int) -> Result[Option[Bytes], String] { if eof.load() != 0 { Ok(Some(Bytes::new(0))) } else { Ok(None) } }
+  let write = fn(_ : String) -> Result[Unit, String] { Ok(()) }
+  let sim = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", read, write)
+  sim.fence_ok = true
+  match sim.settle(wait_ms=1) {
+    Err(e) => debug_assert(e.contains("did not say it had done the input"), "time out: " + e)
+    Ok(_) => debug_assert(false, "nothing said back is no done")
+  }
+  eof.store(1)
+  match sim.settle(wait_ms=1) {
+    Err(e) => debug_assert(e == HELPER_CLOSED, "ended: " + e)
+    Ok(_) => debug_assert(false, "an ended view is no done")
+  }
+  // The Helper says the fence back with the failure of an op before it: an error, said as it said it.
+  let failed_reply : Array[Bytes] = []
+  let said_failed = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", fn(_ : Int) -> Result[Option[Bytes], String] {
+    if failed_reply.length() == 0 { return Ok(None) }
+    Ok(Some(failed_reply.remove(0)))
+  }, fn(raw : String) -> Result[Unit, String] {
+    let id = sf_fence_id(raw)
+    if id != "" { failed_reply.push(sf_event("{\"fenced\":\"" + id + "\",\"error\":\"the simulator did not take the pasted text\"}")) }
+    Ok(())
+  })
+  said_failed.fence_ok = true
+  match said_failed.settle() {
+    Err(e) => debug_assert(e == "the simulator did not take the pasted text", "the op's failure: " + e)
+    Ok(_) => debug_assert(false, "a fence said back with a failure is no done")
+  }
+  let failing = desktop_pipe(stop, Simulator(SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }), sf_opts(), "jpeg", read, fn(_ : String) -> Result[Unit, String] { Err("socket closed") })
+  failing.fence_ok = true
+  debug_assert(failing.settle() is Err(_), "a fence that cannot be written is an error")
+}
+
+/// Runs `use` on a simulator view over a socket pair whose Helper end is read on a thread of its own as it is written
+/// (a socket pair's buffer may be a few KiB, as on macOS): it says a fence back (`answer`) or closes its end as it
+/// reads one. Answers the view's result and all that was written to the Helper.
+fn sf_over_socket(w : World, answer : Bool, use : (DesktopFrames) -> Result[Option[Bool], String]) -> (Result[Option[Bool], String], String) {
+  let (srv, peer) = match host_runtime::socketpair(nonblock=true) { Ok(pair) => pair; Err(e) => panic(e) }
+  let _ = tcp_set_nonblock(w, peer, false)
+  let wire : Channel[String] = Channel::new(1)
+  let mut res : Result[Option[Bool], String] = Ok(None)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let sb = StringBuilder::new()
+      let mut answered = 0
+      let mut open = true
+      while open {
+        let got = tcp_read(w, peer, 65536)
+        if got == "" { break }
+        sb.write_string(got)
+        let id = sf_fence_id(sb.to_string())
+        if id != "" && answered == 0 {
+          answered = 1
+          if answer { let _ = tcp_write(w, peer, screen_packet(4, "{\"fenced\":\"" + id + "\"}")) } else { open = false }
+        }
+      }
+      tcp_close(w, peer)
+      let _ = wire.send(sb.to_string())
+    })
+    res = with_helper_socket_frames(w, host_runtime::CancelToken::new(), srv, sf_opts(), "jpeg", true, use)
+  })
+  (res, wire.recv().unwrap_or(""))
+}
+
+test "simulator fence over a socket: the view is held open until the Helper says the keys are done; one that closes first is not done" (w : World) {
+  let typed = fn(df : DesktopFrames) -> Result[Option[Bool], String] {
+    df.metadata("{\"width\":64,\"height\":64,\"fence\":true}".to_bytes())?
+    let _ = df.input_count(base_codec::json_null(), base_codec::json_null(), csi_json(SF_TEXT))?
+    df.settle()
+  }
+  let (done, wire) = sf_over_socket(w, true, typed)
+  debug_assert(done is Ok(Some(true)), "said back over the socket")
+  let parts = wire.split("\"op\":\"fence\"")
+  debug_assert(parts.length() == 2 && parts[0].split("\"op\":\"key\"").length() == 5 && !parts[1].contains("\"op\":\"key\""), "the fence follows every key: " + wire)
+
+  let (cut, _) = sf_over_socket(w, false, typed)
+  match cut {
+    Err(e) => debug_assert(e == HELPER_CLOSED, "closed first: " + e)
+    Ok(_) => debug_assert(false, "a Helper gone before it said the fence back is no done")
+  }
+
+  // A Helper from before fences: the keys go, no fence, nothing waited for.
+  let (old, old_wire) = sf_over_socket(w, false, fn(df : DesktopFrames) -> Result[Option[Bool], String] {
+    let _ = df.input_count(base_codec::json_null(), base_codec::json_null(), csi_json(SF_TEXT))?
+    df.settle()
+  })
+  debug_assert(old is Ok(Some(false)), "an old Helper cannot say")
+  debug_assert(!old_wire.contains("\"op\":\"fence\"") && old_wire.contains("\"op\":\"key\""), "keys sent, no fence: " + old_wire)
+}
+
+test "simulator fence: only an agent's simulator view asks the Helper to drop what follows a failed op; a person's does not" {
+  let agent = base_codec::json_obj(simulator_view_fields(agent_picture_options(), "jpeg", "tok", "UDID-SF", agent=true))
+  debug_assert(base_codec::json_get(agent, "fences") is Some(Bool(true)), "an agent's view fences: " + base_codec::json_stringify(agent))
+  let person = base_codec::json_obj(simulator_view_fields(sf_opts(), "jpeg", "tok", "UDID-SF"))
+  debug_assert(base_codec::json_get(person, "fences") is None, "a person's view does not")
+  debug_assert(sf_fence_id("{\"op\":\"fence\",\"id\":\"fence-1") == "", "a half-read id is none yet")
+}

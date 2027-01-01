@@ -11,8 +11,13 @@
 //                       button ordered per simulator UDID), {op:"paste", text} (the device's pasteboard set,
 //                       then ⌘V);
 //                       {op:"pose", name} (an iPhone Duo's hinge: "closed", "book", "open"), {op:"rotate"} (the device
-//                       turned a quarter; its picture follows what its UI does);
+//                       turned a quarter; its picture follows what its UI does), {op:"fence", id} (said back as
+//                       event {fenced: id, error?} once every op before it is done, `error` the first that failed
+//                       since the last fence: SimulatorOpQueue);
 //                       x, y 0..1 of the device's screen, edge 0 none, 2 top, 3 bottom (a system gesture)
+//   out  1 info      JSON  as ScreenView's, with `fence: true` (a client sends a fence only to a view that says it)
+// A view opened with `fences: true` (an agent's) drops what follows a failed op until the next fence, and pastes only
+// while no other view has taken the simulator since (SimulatorInputTurns.swift).
 // The rest is as ScreenView's; clipboard, reveal and the cursor are not had.
 import CoreMedia
 import CoreVideo
@@ -52,6 +57,13 @@ final class SimulatorView: ScreenView {
   private let buttonReleased = Once()
   /// The ops posted, one after another (release draining separated from cancellable non-release ops).
   private let opQueue = SimulatorOpQueue()
+  /// The simulator's input turns its views share, this view's wheel bursts, and whether its client fences its input (an
+  /// agent's: `fences` in its options), which guards its pastes against a person taking over (SimulatorInputTurns.swift).
+  private let turns: SimulatorInputTurns
+  private let scrolls = SimulatorScrolls()
+  private let fences: Bool
+  /// An agent's view's batch (`fences`): its steps against the other views'.
+  private let batch: SimulatorBatch?
   /// The bounds and the part of the device's screen as the capture reads them (on its own queue), and the part the
   /// latest picture shows (nil: the whole).
   let scaling = NSLock()
@@ -77,6 +89,9 @@ final class SimulatorView: ScreenView {
     self.buttonCoordinator = acquired.coordinator
     self.buttonInjector = acquired.injector
     self.buttonViewID = acquired.viewID
+    self.turns = SimulatorInputTurns.acquire(udid: udid)
+    self.fences = options["fences"] as? Bool ?? false
+    self.batch = fences ? SimulatorBatch(turns: turns) : nil
     super.init(channel: channel, options: options)
     limits = (maxWidth, maxHeight)
   }
@@ -89,6 +104,7 @@ final class SimulatorView: ScreenView {
 
   private func releaseButtonHub() -> SharedSimulatorButtonInjector? {
     if buttonReleased.take() {
+      SimulatorInputTurns.release(udid: udid)
       buttonCoordinator.unregisterOpenView(viewID: buttonViewID)
       return SimulatorButtonHub.shared.release(udid: udid)
     }
@@ -156,9 +172,24 @@ final class SimulatorView: ScreenView {
       }
     }
     started.wait()
-    opQueue.start { [self] op in
+    opQueue.dropsAfterFailure = fences
+    opQueue.start(perform: { [self] op in
       await self.perform(op)
-    }
+    }, fenced: { [channel, batch] id, failed in
+      batch?.reset()
+      var said: [String: Any] = ["fenced": id]
+      if let failed { said["error"] = failed }
+      channel.sendJSON(4, said)
+    }, beforeFence: { [scrolls] in
+      await scrolls.drain()
+    })
+  }
+
+  /// ScreenView's, and that it says back fences.
+  override func info(_ width: Int, _ height: Int) -> [String: Any] {
+    var said = super.info(width, height)
+    said["fence"] = true
+    return said
   }
 
   /// `work` on behind the view until it ends or the view stops (nothing started once it has).
@@ -201,7 +232,9 @@ final class SimulatorView: ScreenView {
         sendRelease: { [buttonInjector] page, usage, down in
           await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
         },
-        close: { [capture, injector] in
+        close: { [capture, injector, scrolls] in
+          // (a wheel's finger lifted before the injector goes: a closed one never lifts it)
+          await scrolls.drain(cancel: true)
           await capture.stop()
           await injector.close()
         },
@@ -368,10 +401,20 @@ final class SimulatorView: ScreenView {
   }
 
   func perform(_ op: [String: Any]) async {
+    let name = op["op"] as? String
+    // (a wheel's bursts end before anything else is done: SimulatorScrolls; the next burst does not wait for them)
+    if name != "scroll" { await scrolls.drain() }
+    // Each step counted against the other views' (SimulatorInputTurns.swift): an agent's refused once another view took
+    // the simulator in its batch (a paste looks for itself), a person's never.
+    if let batch {
+      if name != "paste", !(await batch.step(release: SimulatorOpQueue.isReleaseOp(op), queue: opQueue)) { return }
+    } else {
+      await turns.step()
+    }
     let (width, height) = queue.sync { screen }
     let turn = turnNow()
     let unit = { (key: String) in min(1, max(0, (op[key] as? NSNumber)?.doubleValue ?? 0)) }
-    switch op["op"] as? String {
+    switch name {
     case "touch":
       guard let type = op["type"] as? String, ["begin", "move", "end"].contains(type) else { return }
       // (an edge is the framebuffer's; a picture turned has its gestures by the device's own buttons)
@@ -385,7 +428,7 @@ final class SimulatorView: ScreenView {
       let (ux, uy) = Self.unturned(0.5 + dx, 0.5 + dy, turn)
       let (sx, sy) = (ux - 0.5, uy - 0.5)
       // A wheel's burst is one drag the injector ends once it stops: not waited for, or each event would hold the next.
-      Task { await injector.sendScroll(dx: sx, dy: sy, anchorX: x, anchorY: y, screenWidth: width, screenHeight: height) }
+      scrolls.run { [injector] in await injector.sendScroll(dx: sx, dy: sy, anchorX: x, anchorY: y, screenWidth: width, screenHeight: height) }
     case "key":
       guard let type = op["type"] as? String, ["down", "up"].contains(type), let usage = (op["usage"] as? NSNumber)?.uint32Value, usage > 0, usage < 0x100 else { return }
       await injector.sendKey(type: type, usage: usage)
@@ -445,12 +488,19 @@ final class SimulatorView: ScreenView {
       }
     case "paste":
       guard let text = op["text"] as? String, !text.isEmpty else { return }
-      guard await pasteboard(text) else { return }
       // ⌘V: the left GUI key held round V.
-      await injector.sendKey(type: "down", usage: 0xE3)
-      await injector.sendKey(type: "down", usage: 0x19)
-      await injector.sendKey(type: "up", usage: 0x19)
-      await injector.sendKey(type: "up", usage: 0xE3)
+      let command: @Sendable () async -> Void = { [injector] in
+        await injector.sendKey(type: "down", usage: 0xE3)
+        await injector.sendKey(type: "down", usage: 0x19)
+        await injector.sendKey(type: "up", usage: 0x19)
+        await injector.sendKey(type: "up", usage: 0xE3)
+      }
+      if let batch { return await batch.paste(queue: opQueue, copy: { await self.pasteboard(text) }, command: command) }
+      guard await pasteboard(text) else {
+        if !Task.isCancelled { opQueue.fail("the simulator did not take the pasted text") }
+        return
+      }
+      await command()
     default:
       return
     }

@@ -1127,3 +1127,279 @@ func sharedSingleXPCConnectionDeliversMultiViewButtonsInExactFIFOOrder() async {
   }
   #expect(heldKeys.isEmpty)
 }
+
+
+@Test
+func opQueueFenceIsSaidBackInOrderOnlyOnceEveryOpBeforeItIsDone() async {
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let pasteStarted = Signal()
+  let pasteGo = Signal()
+  let lastSaid = Signal()
+  queue.start(perform: { op in
+    switch op["op"] as? String {
+    case "paste":
+      pasteStarted.fire()
+      await pasteGo.wait()
+      trace.append("paste")
+    case "key":
+      trace.append("key-\(op["type"] as? String ?? "")")
+    default:
+      break
+    }
+  }, fenced: { id, failed in
+    trace.append("fenced-\(id)\(failed.map { ":" + $0 } ?? "")")
+    if id == "b" { lastSaid.fire() }
+  })
+  queue.yield(["op": "key", "type": "down", "usage": 4])
+  queue.yield(["op": "paste", "text": "hello"])
+  queue.yield(["op": "fence", "id": "a"])
+  queue.yield(["op": "key", "type": "up", "usage": 4])
+  // (a fence with no id, an empty one or one too long is dropped unsaid, the ops after it run on)
+  queue.yield(["op": "fence"])
+  queue.yield(["op": "fence", "id": ""])
+  queue.yield(["op": "fence", "id": String(repeating: "x", count: SimulatorOpQueue.fenceIDMax + 1)])
+  queue.yield(["op": "fence", "id": "b"])
+  await pasteStarted.wait()
+  // The paste under way holds the fence behind it: nothing said yet.
+  #expect(trace.values == ["key-down"])
+  pasteGo.fire()
+  await lastSaid.wait()
+  #expect(trace.values == ["key-down", "paste", "fenced-a", "key-up", "fenced-b"])
+  await queue.stop()?.value
+}
+
+@Test
+func opQueueFenceIsNeverSaidOnceTheQueueHasStopped() async {
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let pasteStarted = Signal()
+  let pasteCancelled = Signal()
+  queue.start(perform: { op in
+    guard op["op"] as? String == "paste" else { return }
+    pasteStarted.fire()
+    await withTaskCancellationHandler {
+      await pasteCancelled.wait()
+    } onCancel: {
+      pasteCancelled.fire()
+    }
+    trace.append("paste-ended")
+  }, fenced: { id, _ in trace.append("fenced-\(id)") })
+  queue.yield(["op": "paste", "text": "hello"])
+  queue.yield(["op": "fence", "id": "behind-paste"])
+  await pasteStarted.wait()
+  // The connection ends (EOF: SimulatorView.stop): the paste is cut short, so its fence is not said.
+  let consumer = queue.stop()
+  await pasteCancelled.wait()
+  await consumer?.value
+  queue.yield(["op": "fence", "id": "after-stop"])
+  #expect(trace.values == ["paste-ended"])
+}
+
+@Test
+func fenceIDsAreBoundedNonEmptyStrings() {
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": "f1"]) == "f1")
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": String(repeating: "x", count: SimulatorOpQueue.fenceIDMax)]) != nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": String(repeating: "x", count: SimulatorOpQueue.fenceIDMax + 1)]) == nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": ""]) == nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence", "id": 7]) == nil)
+  #expect(SimulatorOpQueue.fenceID(["op": "fence"]) == nil)
+}
+
+@Test
+func aFenceWaitsForAWheelBurstUnderWayAndTheNextBurstDoesNot() async {
+  let queue = SimulatorOpQueue()
+  let scrolls = SimulatorScrolls()
+  let trace = StringLog()
+  let burstGo = Signal()
+  let fenceWaits = Signal()
+  let said = Signal()
+  queue.start(perform: { op in
+    guard op["op"] as? String == "scroll" else { return }
+    let n = op["n"] as? Int ?? 0
+    trace.append("scroll-\(n)")
+    // (as the injector's drag: it ends a moment after the wheel stops, not waited for by the op)
+    scrolls.run {
+      await burstGo.wait()
+      trace.append("lift-\(n)")
+    }
+  }, fenced: { id, _ in
+    trace.append("fenced-\(id)")
+    said.fire()
+  }, beforeFence: {
+    fenceWaits.fire()
+    await scrolls.drain()
+  })
+  queue.yield(["op": "scroll", "n": 1])
+  queue.yield(["op": "scroll", "n": 2])
+  queue.yield(["op": "fence", "id": "f"])
+  await fenceWaits.wait()
+  // Both bursts were taken at once; the fence waits for their lifts.
+  #expect(trace.values == ["scroll-1", "scroll-2"])
+  burstGo.fire()
+  await said.wait()
+  let got = trace.values
+  #expect(got.count == 5 && got.last == "fenced-f" && Set(got[2..<4]) == ["lift-1", "lift-2"])
+  await queue.stop()?.value
+}
+
+@Test
+func aViewsEndLiftsAWheelsFingerBeforeItClosesTheInjector() async {
+  let hub = SimulatorButtonHub()
+  let udid = "TEST-\(UUID().uuidString)"
+  let r = hub.acquire(udid: udid)
+  let queue = SimulatorOpQueue()
+  let scrolls = SimulatorScrolls()
+  let trace = StringLog()
+  let burstStarted = Signal()
+  let lifted = Signal()
+  queue.start(perform: { _ in })
+  scrolls.run {
+    burstStarted.fire()
+    // (the injector's idle wait: told to end at once, it lifts the finger then)
+    await withTaskCancellationHandler {
+      await lifted.wait()
+    } onCancel: {
+      lifted.fire()
+    }
+    trace.append("lift")
+  }
+  await burstStarted.wait()
+  await queue.shutdown(
+    coordinator: r.coordinator,
+    viewID: r.viewID,
+    sendRelease: { _, _, _ in },
+    close: {
+      await scrolls.drain(cancel: true)
+      trace.append("close")
+    },
+    releaseHub: { _ = hub.release(udid: udid) }
+  )
+  #expect(trace.values == ["lift", "close"])
+}
+
+@Test
+func aFailedPasteIsSaidWithTheNextFenceAndWhatFollowsItIsDroppedUntilThen() async {
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let said = Signal()
+  queue.dropsAfterFailure = true
+  queue.start(perform: { op in
+    let name = op["op"] as? String ?? ""
+    let type = op["type"] as? String ?? ""
+    trace.append(type.isEmpty ? name : "\(name)-\(type)")
+    // (pbcopy failed: no ⌘V)
+    if name == "paste", op["text"] as? String == "bad" { queue.fail("the simulator did not take the pasted text") }
+  }, fenced: { id, failed in
+    trace.append("fenced-\(id)\(failed.map { ":" + $0 } ?? "")")
+    if id == "2" { said.fire() }
+  })
+  queue.yield(["op": "key", "type": "down", "usage": 225])
+  queue.yield(["op": "paste", "text": "bad"])
+  // Dropped: the rest of the batch; the lift still goes.
+  queue.yield(["op": "paste", "text": "next piece"])
+  queue.yield(["op": "key", "type": "down", "usage": 4])
+  queue.yield(["op": "key", "type": "up", "usage": 225])
+  queue.yield(["op": "fence", "id": "1"])
+  // The next batch runs, and its fence says no failure.
+  queue.yield(["op": "key", "type": "down", "usage": 5])
+  queue.yield(["op": "fence", "id": "2"])
+  await said.wait()
+  #expect(trace.values == [
+    "key-down", "paste", "key-up", "fenced-1:the simulator did not take the pasted text", "key-down", "fenced-2",
+  ])
+  await queue.stop()?.value
+}
+
+@Test
+func aPersonTakingOverDuringAnAgentsSlowPasteIsNotHeldBackAndTheAgentsCommandVIsNotSent() async {
+  let udid = "TEST-\(UUID().uuidString)"
+  let turns = SimulatorInputTurns.acquire(udid: udid)
+  defer { SimulatorInputTurns.release(udid: udid) }
+  let batch = SimulatorBatch(turns: turns)
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let copying = Signal()
+  let copied = Signal()
+  let said = Signal()
+  queue.dropsAfterFailure = true
+  queue.start(perform: { op in
+    if op["op"] as? String == "paste" {
+      // (`simctl pbcopy`, seconds, outside every turn)
+      await batch.paste(queue: queue, copy: {
+        copying.fire()
+        await copied.wait()
+        return true
+      }, command: { trace.append("command-v") })
+      return
+    }
+    guard await batch.step(release: SimulatorOpQueue.isReleaseOp(op), queue: queue) else { return }
+    trace.append("key-\(op["type"] as? String ?? "")-\(op["usage"] as? Int ?? 0)")
+  }, fenced: { id, failed in
+    batch.reset()
+    trace.append("fenced-\(id)\(failed.map { ":" + $0 } ?? "")")
+    said.fire()
+  })
+  queue.yield(["op": "key", "type": "down", "usage": 4])
+  queue.yield(["op": "paste", "text": "hello"])
+  queue.yield(["op": "key", "type": "down", "usage": 5])
+  queue.yield(["op": "key", "type": "up", "usage": 4])
+  queue.yield(["op": "fence", "id": "f"])
+  await copying.wait()
+  // The person's click from another view goes at once, with the agent's pbcopy still under way.
+  await turns.step()
+  trace.append("person")
+  copied.fire()
+  await said.wait()
+  // No ⌘V; the key after it dropped, the lift of the one before sent.
+  #expect(trace.values == ["key-down-4", "person", "key-up-4", "fenced-f:\(SimulatorBatch.takenOver)"])
+  await queue.stop()?.value
+}
+
+@Test
+func aPersonsSecondClickBetweenAnAgentsPastePiecesStopsTheRestAndANewBatchGoesAgain() async {
+  let udid = "TEST-\(UUID().uuidString)"
+  let turns = SimulatorInputTurns.acquire(udid: udid)
+  defer { SimulatorInputTurns.release(udid: udid) }
+  // The person's view clicked before the agent's opened: the same view clicking again must still count.
+  await turns.step()
+  let batch = SimulatorBatch(turns: turns)
+  let queue = SimulatorOpQueue()
+  let trace = StringLog()
+  let firstDone = Signal()
+  let secondGo = Signal()
+  let firstSaid = Signal()
+  let secondSaid = Signal()
+  queue.dropsAfterFailure = true
+  queue.start(perform: { op in
+    let text = op["text"] as? String ?? ""
+    if text == "second" {
+      firstDone.fire()
+      await secondGo.wait()
+    }
+    await batch.paste(queue: queue, copy: {
+      trace.append("pbcopy-\(text)")
+      return true
+    }, command: { trace.append("command-v-\(text)") })
+  }, fenced: { id, failed in
+    batch.reset()
+    trace.append("fenced-\(id)\(failed.map { ":" + $0 } ?? "")")
+    (id == "f" ? firstSaid : secondSaid).fire()
+  })
+  queue.yield(["op": "paste", "text": "first"])
+  queue.yield(["op": "paste", "text": "second"])
+  queue.yield(["op": "fence", "id": "f"])
+  await firstDone.wait()
+  await turns.step()
+  trace.append("person")
+  secondGo.fire()
+  await firstSaid.wait()
+  // The second piece is neither copied nor pasted; the fence says why.
+  #expect(trace.values == ["pbcopy-first", "command-v-first", "person", "fenced-f:\(SimulatorBatch.takenOver)"])
+  // The next batch begins from the steps given now.
+  queue.yield(["op": "paste", "text": "third"])
+  queue.yield(["op": "fence", "id": "g"])
+  await secondSaid.wait()
+  #expect(Array(trace.values.suffix(3)) == ["pbcopy-third", "command-v-third", "fenced-g"])
+  await queue.stop()?.value
+}

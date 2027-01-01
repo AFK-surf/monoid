@@ -91,6 +91,7 @@ fn computer_pixels_run_pipe(
   get_url : () -> String,
   expected_epoch : Int = -1,
   waited : Int = -1,
+  settle : Option[() -> Result[Option[Bool],String]] = None,
 ) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
   let operating = action != "wait" && action != "screenshot"
   let sample_human_gen = fn() -> Int {
@@ -226,13 +227,30 @@ fn computer_pixels_run_pipe(
     }
   }
   if operating {
-    if base_codec::json_get(args,"screenshot") is Some(Bool(false)) {
+    let no_shot = base_codec::json_get(args,"screenshot") is Some(Bool(false))
+    // A simulator does what it was sent behind the write, and drops what it had not done once the view closes: the
+    // view stays open until it says it is done (`DesktopFrames::settle`), and the screenshot waits for that too.
+    // (an action that reached nothing, a touch screen's bare move, did nothing: nothing to wait for or doubt)
+    let acted = reached.load() > 0
+    let settled = match settle { Some(settle) if acted => settle(); _ => Ok(None) }
+    match settled {
+      Err(e) => {
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        return Err(said + " However, " + screen + " did not confirm it had done this input (" + e + "), so it may be done only in part or not yet: do not blindly retry this action; take a screenshot to check the screen first.")
+      }
+      Ok(Some(false)) if no_shot => {
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        return Ok((said + " Not confirmed: this Mac's Helper is too old to say when " + screen + " has done the input, so it may still be under way; take a screenshot to check the screen before your next input on it.",None,get_title()))
+      }
+      _ => ()
+    }
+    if no_shot {
       return Ok((said,None,get_title()))
     }
     match desktop_delay(w,stop,tree_number(args,"wait").unwrap_or(500.0)) {
       Ok(_) => ()
       Err(e) => {
-        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        if acted { computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch) }
         return Err(said + " However, taking the follow-up screenshot on " + screen + " failed (" + e + "): do not blindly retry this action; take a screenshot to check the screen first.")
       }
     }
@@ -242,7 +260,7 @@ fn computer_pixels_run_pipe(
     Ok(f) => f
     Err(e) => {
       if operating {
-        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        if reached.load() > 0 { computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch) }
         return Err(said + " However, taking the follow-up screenshot on " + screen + " failed (" + e + "): do not blindly retry this action; take a screenshot to check the screen first.")
       }
       return Err(e)
@@ -273,14 +291,14 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
       return Err("Accessibility is not granted on this Mac. Your input was not sent. Ask for it with the `permissions` tool (request control).")
     }
   }
-  let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String, get_url : () -> String) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
-    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch,waited=waited)
+  let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String, get_url : () -> String, settle : Option[() -> Result[Option[Bool],String]]) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch,waited=waited,settle=settle)
   }
   let mut start_view_id = initial_view_id
   let mut start_gen = initial_gen
   let do_desktop = fn(pipe : host_connects::DesktopFrames) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
     let title = if self.screen == "desktop" { station_sys::hostname() } else { "" }
-    do_pipe(computer_pipe_desktop(w,pipe,self.views,self.screen,start_gen,start_view_id),fn() -> String { title },fn() -> String { "" })
+    do_pipe(computer_pipe_desktop(w,pipe,self.views,self.screen,start_gen,start_view_id),fn() -> String { title },fn() -> String { "" },Some(fn() -> Result[Option[Bool],String] { pipe.settle() }))
   }
   if self.screen.starts_with("browser:") {
     let connects = match self.connects {
@@ -318,7 +336,7 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
             Ok((vid,gen)) => {
               start_view_id = vid
               start_gen = gen
-              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title() },fn() -> String { browser.url() })
+              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title() },fn() -> String { browser.url() },None)
               self.computer_views.checkin_browser(self.session,self.screen,browser,clock_now_ms(w),drop=!browser.reusable())
               ran
             }
@@ -344,12 +362,12 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
               if !self.computer_views.attach_browser_in_use(self.session,self.screen,browser) {
                 Err("the browser screen has ended")
               } else {
-                let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title() },fn() -> String { browser.url() })
+                let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title() },fn() -> String { browser.url() },None)
                 self.computer_views.checkin_browser(self.session,self.screen,browser,clock_now_ms(w),drop=!browser.reusable())
                 ran
               }
             } else {
-              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title() },fn() -> String { browser.url() })
+              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title() },fn() -> String { browser.url() },None)
               browser.close()
               ran
             }
