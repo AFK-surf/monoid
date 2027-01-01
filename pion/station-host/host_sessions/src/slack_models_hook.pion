@@ -766,28 +766,25 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
         }
         if !skip {
           let skey = "slack-work:\n" + cur.local + "\n" + cur.ch + "\n" + cur.tts
-          if host_connects::slack_plugin_enabled() && builtin_slack_working(cur.local, cur.ch, cur.tts, mts.unwrap_or(""), status_text) {
-            ()
-          } else {
-            // (an app manifest upgraded on this thread: `slack_upgrade_here`)
-            stands_set(
-              cur.stands,
-              skey,
-              host_connects::slack_call_working(
-                w,
-                cur.data,
-                cur.local,
-                cur.workspace,
-                home_str,
-                cur.ch,
-                cur.tts,
-                mts,
-                status_text,
-                stands_get(cur.stands, skey),
-                on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
-              ),
-            )
-          }
+          // Use the native status/typing path so `not_authorized` auto-upgrade and per-session `eyes` tracking stay intact.
+          // (an app manifest upgraded on this thread: `slack_upgrade_here`)
+          stands_set(
+            cur.stands,
+            skey,
+            host_connects::slack_call_working(
+              w,
+              cur.data,
+              cur.local,
+              cur.workspace,
+              home_str,
+              cur.ch,
+              cur.tts,
+              mts,
+              status_text,
+              stands_get(cur.stands, skey),
+              on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
+            ),
+          )
         }
       }
       StandsAt(kind, words) => {

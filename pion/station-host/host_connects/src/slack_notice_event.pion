@@ -200,36 +200,13 @@ fn classify_slack_talk_event(
   // 3. Normal person or other app's non-notice bot talk message (including DM `channel_type == "im"`).
   let author = if ev_user != "" { ev_user } else { ev_bot }
   if author == "" { return None }
-  let ch_ext_shared =
-  j_bool(payload, "is_ext_shared_channel", false) ||
-  j_bool(ev, "is_ext_shared_channel", false) ||
-  j_bool(ev, "is_ext_shared", false) ||
-  j_bool(ev, "is_shared", false) ||
-  j_bool(ev, "is_org_shared", false) ||
-  j_bool(ev, "is_pending_ext_shared", false) ||
-  j_bool(ev, "ext_shared", false) ||
-  j_bool(ev, "extShared", false)
-  if ch_ext_shared {
-    slack_note_ext_shared_channel(cfg.id, ch)
-  }
-  let ev_user_team = j_str(ev, "user_team")
-  let ev_source_team = j_str(ev, "source_team")
-  let ev_msg_team = j_str(ev, "team")
-  let cross_team = tid != "" && (
-    (ev_user_team != "" && ev_user_team != tid) ||
-    (ev_source_team != "" && ev_source_team != tid) ||
-    (ev_msg_team != "" && ev_msg_team != tid)
-  )
-  if cross_team {
-    slack_note_ext_shared_message(cfg.id, ch, ts)
-  }
+  let ext_shared = slack_classify_ext_shared(cfg.id, tid, payload, ev, ch, ts)
   let ev_files = slack_message_files(ev)
   let files_json = if ev_files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(ev_files)) } else { "" }
   let is_dm = j_str(ev, "channel_type") == "im"
   let is_at = etype == "app_mention" || is_dm || (bot_uid != "" && ev_text.contains("<@" + bot_uid + ">"))
   let ev_model = base_codec::json_get(ev, "model").unwrap_or(base_codec::json_null())
   let from_bot = subtype == "bot_message" || ev_bot != "" || ev_user == "USLACKBOT" || (match base_codec::json_get(ev, "bot_profile") { Some(base_codec::Json::Obj(_)) => true; _ => false })
-  let ext_shared = ch_ext_shared || cross_team || slack_is_ext_shared(cfg.id, ch, message_ts=ts)
   Some(ConnectInboundEvent::{
     kind: "slack",
     connect_id: cfg.id,
@@ -255,6 +232,43 @@ fn classify_slack_talk_event(
     message_position: "",
     card_choices: [],
   })
+}
+
+/// Classifies whether an inbound Slack `events_api` message is externally shared
+/// (matching native `station/src/slack/surface.ts`), updating the shared channel/message
+/// caches when any external-shared flag or cross-team signal is present.
+pub fn slack_classify_ext_shared(
+  connect_id : String,
+  team_id : String,
+  payload : base_codec::Json,
+  ev : base_codec::Json,
+  channel : String,
+  message_ts : String,
+) -> Bool {
+  let ch_ext_shared =
+  j_bool(payload, "is_ext_shared_channel", false) ||
+  j_bool(ev, "is_ext_shared_channel", false) ||
+  j_bool(ev, "is_ext_shared", false) ||
+  j_bool(ev, "is_shared", false) ||
+  j_bool(ev, "is_org_shared", false) ||
+  j_bool(ev, "is_pending_ext_shared", false) ||
+  j_bool(ev, "ext_shared", false) ||
+  j_bool(ev, "extShared", false)
+  if ch_ext_shared && connect_id != "" && channel != "" {
+    slack_note_ext_shared_channel(connect_id, channel)
+  }
+  let ev_user_team = j_str(ev, "user_team")
+  let ev_source_team = j_str(ev, "source_team")
+  let ev_msg_team = j_str(ev, "team")
+  let cross_team = team_id != "" && (
+    (ev_user_team != "" && ev_user_team != team_id) ||
+    (ev_source_team != "" && ev_source_team != team_id) ||
+    (ev_msg_team != "" && ev_msg_team != team_id)
+  )
+  if cross_team && connect_id != "" && channel != "" && message_ts != "" {
+    slack_note_ext_shared_message(connect_id, channel, message_ts)
+  }
+  ch_ext_shared || cross_team || slack_is_ext_shared(connect_id, channel, message_ts=message_ts)
 }
 
 /// Core Slack `conversations.replies` notice scanner parameterized by `post_form`.

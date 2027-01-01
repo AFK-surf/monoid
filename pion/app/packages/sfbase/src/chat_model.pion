@@ -180,6 +180,14 @@ pub fn card_has_context(c : Card) -> Bool {
 }
 
 ///|
+/// Whether words sent to the chat answer post `m`: its card waits still, and asks a question. A request (a sign-in, a vault's item, a
+/// phone, …) is answered on its card alone, as the core has it (views' is_shown_system_card).
+fn card_takes_words(m : Message) -> Bool {
+  guard m.card is Some(c) && m.decision is Some(d) && !d.resolved else { return false }
+  !(c.kind == "login" || c.vault != "" || c.ask is Some(_) || c.password is Some(_) || c.signin is Some(_) || c.phone is Some(_) || c.rig is Some(_) || c.plugin is Some(_) || c.enroll is Some(_) || c.folder_organize is Some(_))
+}
+
+///|
 fn opt_s(v : Option[codec::Json], k : String) -> Option[String] {
   match settings::text(v, k) { "" => None; s => Some(s) }
 }

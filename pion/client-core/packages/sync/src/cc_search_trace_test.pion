@@ -723,3 +723,164 @@ test "search trace: retry (again=true), consent=false, explicit header, and unkn
   ch_must(sp_named(core.take_client_spans(), "search.query").length() == 0, "consent=false request not retroactively adopted")
   core.stop()
 }
+
+test "search trace: search_prune cancels mid-typing query after partial ok or error reply" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = sqt_core(rt, st1, st2)
+
+  // Case A: st1 answered 200 ok while st2 is still pending -> switching query emits cancelled (not partial).
+  sqt_sub(core, 1, "abandonok", extra=",\"kind\":\"chat\"")
+  sqt_pump(core, rt)
+  rt.advance(150)
+  sqt_pump(core, rt)
+  let p_ok = "/search?q=abandonok&kinds=chat&limit=50"
+  st1.answer("GET", p_ok, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"c1\",\"thread\":1,\"title\":\"hit\"}]}]}")
+  sqt_pump(core, rt)
+  ch_must(sp_named(core.take_client_spans(), "search.query").length() == 0, "trace stays live while st2 pending")
+  sqt_unsub(core, 1)
+  sqt_sub(core, 2, "nextquery", extra=",\"kind\":\"chat\"")
+  sqt_pump(core, rt)
+  let q_ok = sp_named(core.take_client_spans(), "search.query")
+  ch_must(q_ok.length() == 1, "abandoned ok query emits one span")
+  ch_must(j_str(span_attrs(q_ok[0]), "search.outcome") == "cancelled", "partial ok abandoned via search_prune is cancelled")
+  ch_must(sqt_status_code(q_ok[0]) != Some(2.0), "cancelled span does not set error status")
+  rt.advance(150)
+  sqt_pump(core, rt)
+  let p_next = "/search?q=nextquery&kinds=chat&limit=50"
+  st1.answer("GET", p_next, 200, "{\"groups\":[]}")
+  st2.answer("GET", p_next, 200, "{\"groups\":[]}")
+  sqt_pump(core, rt)
+  let q_next = sp_named(core.take_client_spans(), "search.query")
+  ch_must(q_next.length() == 1 && j_str(span_attrs(q_next[0]), "search.outcome") == "ok", "replacement query finishes ok")
+  sqt_unsub(core, 2)
+  sqt_pump(core, rt)
+
+  // Case B: st1 answered 500 error while st2 is still pending -> abandoning emits cancelled (not error).
+  sqt_sub(core, 3, "abandonerr", extra=",\"kind\":\"chat\"")
+  sqt_pump(core, rt)
+  rt.advance(150)
+  sqt_pump(core, rt)
+  st1.answer("GET", "/search?q=abandonerr&kinds=chat&limit=50", 500, "{\"error\":\"boom\"}")
+  sqt_pump(core, rt)
+  sqt_unsub(core, 3)
+  sqt_pump(core, rt)
+  let q_err = sp_named(core.take_client_spans(), "search.query")
+  ch_must(q_err.length() == 1, "abandoned err query emits one span")
+  ch_must(j_str(span_attrs(q_err[0]), "search.outcome") == "cancelled", "partial err abandoned via search_prune is cancelled")
+  ch_must(sqt_status_code(q_err[0]) != Some(2.0), "cancelled span after 500 does not set error status")
+  core.stop()
+}
+
+test "search trace: attaching to shared in-flight request never invents a trace without traceparent" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = sqt_core(rt, st1, st2, consent=Some(false))
+
+  // Case A: request sent while telemetry disabled -> re-enable -> new reader reuses in-flight request -> 0 traces.
+  sqt_sub(core, 1, "offshare", extra=",\"kind\":\"chat\"")
+  sqt_pump(core, rt)
+  rt.advance(150)
+  sqt_pump(core, rt)
+  let p_off = "/search?q=offshare&kinds=chat&limit=50"
+  let mut off_key = ""
+  let mut off_ser = 0L
+  for k in core.station_searches.held.keys() {
+    match core.station_searches.held.get(k) {
+      Some(h) if h.station == ch_st("st1") && topic_text(h.topic, "q") == "offshare" => {
+        off_key = k
+        off_ser = h.asking
+      }
+      _ => ()
+    }
+  }
+  ch_must(off_key != "" && off_ser != 0L, "found in-flight offshare request")
+  let _ = ch_ok(core, 910, "client.reports", "{\"on\":true}")
+  sqt_sub(core, 2, "offshare", extra=",\"kind\":\"chat\",\"archived\":false")
+  let fake_meta = SearchTraceMeta::{
+    remote_key: sqt_remote_key(core, CH_WS, "offshare", Some("chat"), 50),
+    reader_key: "search:late-reader",
+    query_len: 8,
+    word_count: 1,
+    split_lanes: false,
+  }
+  core.search_trace_attach_inflight(fake_meta, off_key, off_ser)
+  ch_must(
+    core.client_reports.search_traces.is_empty() && core.client_reports.search_target_traces.is_empty(),
+    "telemetry-off in-flight request creates no trace on late attach",
+  )
+  st1.answer("GET", p_off, 200, "{\"groups\":[]}")
+  st2.answer("GET", p_off, 200, "{\"groups\":[]}")
+  sqt_pump(core, rt)
+  ch_must(sp_named(core.take_client_spans(), "search.query").length() == 0, "no span emitted for telemetry-off shared request")
+  sqt_unsub(core, 1)
+  sqt_unsub(core, 2)
+  sqt_pump(core, rt)
+
+  // Case B: single-station cross-remote_key late attach on traced file lane creates no fake second trace.
+  let raw1 = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw1), base_codec::json_int64(1000L)])
+  sqt_sub(core, 3, "crossattach", extra=",\"project\":\"p\"")
+  sqt_pump(core, rt)
+  rt.advance(150)
+  sqt_pump(core, rt)
+  let p_fast = "/search?q=crossattach&kinds=chat%2Cmessage%2Cjob&limit=50"
+  let p_file = "/search?q=crossattach&kinds=file&limit=50"
+  let tp_file = sp_parent(st1, "GET", p_file)
+  let rk_b = sqt_remote_key(core, CH_WS, "crossattach", Some("file"), 50)
+  ch_must(core.client_reports.search_traces.length() == 1 && core.client_reports.search_traces.get(rk_b).is_none(), "only reader A trace exists before B attaches")
+  sqt_sub(core, 4, "crossattach", extra=",\"kind\":\"file\"")
+  sqt_pump(core, rt)
+  ch_must(
+    core.client_reports.search_traces.length() == 1 && core.client_reports.search_traces.get(rk_b).is_none(),
+    "cross-remote_key attach does not invent a fake trace for reader B",
+  )
+  // Same-remote_key reader joining in-flight request keeps reader A's trace alive when reader 3 leaves.
+  sqt_sub(core, 5, "crossattach", extra=",\"project\":\"p\",\"archived\":false")
+  sqt_pump(core, rt)
+  sqt_unsub(core, 3)
+  sqt_pump(core, rt)
+  ch_must(sp_named(core.take_client_spans(), "search.query").length() == 0, "same remote_key late reader keeps trace A live")
+  st1.answer("GET", p_fast, 200, "{\"groups\":[]}")
+  st1.answer("GET", p_file, 200, "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f1\",\"title\":\"c.md\",\"path\":\"/c.md\",\"at\":300}]}]}")
+  sqt_pump(core, rt)
+  let sp = core.take_client_spans()
+  let q = sp_named(sp, "search.query")
+  ch_must(q.length() == 1 && j_str(span_attrs(q[0]), "search.outcome") == "ok", "only reader A trace completes ok")
+  sqt_assert_http_linked(sp, q[0], tp_file)
+  sqt_unsub(core, 4)
+  sqt_unsub(core, 5)
+  core.stop()
+}
+
+test "search trace: query_len counts UTF-16 code units for CJK and emoji" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = sqt_core(rt, st1, st2)
+
+  // Trimmed query "搜索 😀" is 2 CJK BMP units + 1 space + 2 UTF-16 surrogate units = 5 (vs 11 UTF-8 bytes).
+  sqt_sub(core, 1, " 搜索 😀 ", extra=",\"kind\":\"chat\"")
+  sqt_pump(core, rt)
+  rt.advance(150)
+  sqt_pump(core, rt)
+  let mut req_path = ""
+  for entry in st1.asked {
+    if entry.0 == "GET" && entry.1.starts_with("/search?") {
+      req_path = entry.1
+    }
+  }
+  ch_must(req_path != "", "dispatched UTF-16 /search request")
+  st1.answer("GET", req_path, 200, "{\"groups\":[]}")
+  st2.answer("GET", req_path, 200, "{\"groups\":[]}")
+  sqt_pump(core, rt)
+  let spans = core.take_client_spans()
+  sqt_private(spans, "搜索")
+  sqt_private(spans, "😀")
+  let q = sp_named(spans, "search.query")
+  ch_must(q.length() == 1, "one search.query span for CJK+emoji query")
+  ch_must(sqt_attr_num(span_attrs(q[0]), "search.query_len") == Some(5.0), "query_len uses UTF-16 code units (5, not 11 UTF-8 bytes)")
+  core.stop()
+}

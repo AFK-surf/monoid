@@ -317,10 +317,8 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
       Some(reason) => sh_log(Some(w), "share: pool.json is corrupted; failing closed on pool egress until valid pool config is pushed: " + reason)
       None => ()
     }
-    sharing.publish_pool_egress()
     sharing.seed_initial_rosters()
     sharing.pool_reach()
-    sharing.pool_said_role()
     // (before any claim or this station's own turns: what the process before had granted counts from the start)
     sharing.load_slots(sh_now(Some(w)))
     sharing.load_lent_active(sh_now(Some(w)))

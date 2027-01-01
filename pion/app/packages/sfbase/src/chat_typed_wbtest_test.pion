@@ -429,6 +429,56 @@ test "what a running chat's tick, its card and its last read of messages handed 
 }
 
 ///|
+/// Each kind of card an agent posts, and whether words sent to the chat answer it (the rest are answered on the card alone).
+fn ct_waiting_cards() -> Array[(String, Bool)] {
+  [
+    ("{\"type\":\"options\",\"options\":[{\"label\":\"A\"}]}", true),
+    ("{\"type\":\"text\"}", true),
+    ("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q\",\"options\":[{\"label\":\"A\"}]}]}", true),
+    ("{\"type\":\"login\",\"login\":\"l1\"}", false),
+    ("{\"type\":\"options\",\"vault\":\"v1\"}", false),
+    ("{\"type\":\"vault\",\"vaultAsk\":{\"name\":\"v\",\"reason\":\"\",\"mode\":\"ask\",\"hosts\":[]}}", false),
+    ("{\"type\":\"password\",\"passwordAsk\":{\"request\":\"r\",\"reason\":\"\",\"mode\":\"secret\"}}", false),
+    ("{\"type\":\"signin\",\"signinAsk\":{\"id\":\"r\",\"site\":\"example.com\",\"reason\":\"\",\"screen\":\"s\"}}", false),
+    ("{\"type\":\"phone\",\"phoneAsk\":{\"request\":\"r\",\"reason\":\"\"}}", false),
+    ("{\"type\":\"rig\",\"rigAsk\":{\"request\":\"r\",\"rig\":\"g\",\"name\":\"n\",\"owner\":\"\",\"reason\":\"\",\"timeoutKind\":\"\",\"timeoutSeconds\":0,\"session\":\"\",\"chat\":\"\",\"title\":\"\",\"by\":\"\"}}", false),
+    ("{\"type\":\"plugin\",\"pluginAsk\":{\"request\":\"r\",\"ws\":\"w\",\"kind\":\"k\",\"pluginId\":\"p\",\"version\":\"1\",\"name\":\"n\",\"wasmSize\":0}}", false),
+    ("{\"type\":\"enroll\",\"enrollAsk\":{\"request\":\"r\",\"ws\":\"w\",\"name\":\"n\",\"mode\":\"m\",\"reason\":\"\"}}", false),
+    ("{\"type\":\"folders\",\"folderOrganizeAsk\":{\"request\":\"r\",\"ws\":\"w\",\"reason\":\"\",\"createCount\":0,\"updateCount\":0,\"deleteCount\":0,\"moveCount\":0}}", false),
+  ]
+}
+
+///|
+test "words on their way answer the chat's last card at once where it asks a question, by key and whole; a request (a sign-in, a vault's item, a phone, …) waits on as the core has it, asked or let go of" {
+  let r = ChatRef::{ station: "ws1/st1", session: "typed-asks", title: "", station_name: "", chat_id: "" }
+  let rk = r.station + "\u{1}" + r.session
+  let out = Outgoing::{ id: "l1", text: "hi", words: None, attachments: [], quotes: [], state: "sending", error: "", joined: false, followed: false, seq: -1.0, time: None, waits: "", progress: None, uploads: [], created_at: 0.0, refused: false, held: false, unsure: false }
+  local_sending.set(rk, [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 9.0 }])
+  let answered = fn(m : Message) { !m.asked && m.decision is Some(d) && d.resolved }
+  for c in ct_waiting_cards() {
+    for waits in ["\"asked\":true,\"decision\":{\"resolved\":false}", "\"decision\":{\"resolved\":false,\"dismissed\":true}"] {
+      let (card, by_words) = c
+      let post = "{\"seq\":5,\"authorKind\":\"agent\",\"text\":\"pick\"," + waits + ",\"card\":" + card + "}"
+      let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+      typed_list.put("[5,null]", ct_msg(post))
+      let v = chat_view_made(ct_norm_chat(op_json("{\"askBack\":5,\"messages\":[" + post + "]}")))
+      ct_must(v.messages.length() == 1 && v.messages[0].card is Some(_) && !answered(v.messages[0]) && v.ask_back == Some(5.0), "the fixture waits: " + post)
+      let (head, card_said) = chat_sent_here(r, v, chat_messages_typed_of(signals::keyed_list(), typed_list))
+      let (whole, _) = sent_here_view(r, v, chat_entries(v).0)
+      if by_words {
+        ct_must(card_said is Some((_, m)) && answered(m) && head.ask_back is None, "not answered at once, by key: " + post)
+        ct_must(answered(whole.messages[0]) && whole.ask_back is None, "not answered at once, whole: " + post)
+      } else {
+        ct_must(card_said is None && head.ask_back == Some(5.0), "a request answered by words, by key: " + post)
+        ct_must(physical_equal(whole, v), "a request answered by words, whole: " + post)
+      }
+    }
+  }
+  local_sending.remove(rk)
+  sent_here_made.remove(rk)
+}
+
+///|
 test "ChatMessages::get reuses unchanged md block pointers on streaming updates including newblock append" {
   let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
   let ms = chat_messages_typed_of(signals::keyed_list(), typed_list)
