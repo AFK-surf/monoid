@@ -31,11 +31,11 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
       release_staged_media(media_dir, handles)
       let _ = reply.send(res)
     }
-    InboxItem::PostV2Owned(req, media_dir, handles, resume, slot) => {
+    InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot) => {
       if !slot.begin() {
         release_staged_media(media_dir, handles)
       } else {
-        let res = self.post_v2(req, bg=bg, resume=resume)
+        let res = self.post_v2(req, bg=bg, resume=resume, markdown_filtered~)
         release_staged_media(media_dir, handles)
         slot.deliver(res)
       }
@@ -293,7 +293,11 @@ pub fn PluginTools::connect_verify(
   }
   match self.kept(ws, id, e.wasm_sha256, run.go(wasm, proto::obj([("locale", proto::js(locale))]))) {
     Ran::Trapped(why) => Err("the plugin failed: " + why)
-    Ran::Answered(proto::InvokeResult::Done(j)) => Ok(j)
+    Ran::Answered(proto::InvokeResult::Done(j)) =>
+    match proto::check_connect_verify_result(j) {
+      Ok(_) => Ok(j)
+      Err(why) => Err(why)
+    }
     Ran::Answered(proto::InvokeResult::Err(code, msg)) => Err(code + ": " + msg)
     Ran::Answered(proto::InvokeResult::Pending(_, _)) => Err("the plugin did not answer")
   }

@@ -21,7 +21,7 @@ pub enum InboxItem {
   // (v1alpha2 connect outbound operations and non-blocking async completions)
   PostV2(ConnectPostReq, Channel[Result[ConnectPostResult, String]])
   PostV2WithMedia(ConnectPostReq, Channel[Result[ConnectPostResult, String]], String, ImmArray[String])
-  PostV2Owned(ConnectPostReq, String, ImmArray[String], Option[(Int, Int, String)], PostSlot)
+  PostV2Owned(ConnectPostReq, String, ImmArray[String], Option[(Int, Int, String)], Bool, PostSlot)
   Edit(String, String, String, String, Channel[Result[Unit, String]])
   Delete(String, String, String, Channel[Result[Unit, String]])
   Typing(ConnectTypingReq, Channel[Result[Unit, String]])
@@ -367,12 +367,13 @@ pub fn post_v2_owned(
   handles : ImmArray[String],
   timeout_ms : Int64,
   resume~ : Option[(Int, Int, String)] = None,
+  markdown_filtered~ : Bool = false,
   stop~ : Option[host_runtime::CancelToken] = None,
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[ConnectPostResult, String] {
   let slot = PostSlot::new()
-  if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, slot)) {
+  if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot)) {
     release_staged_media(media_dir, handles)
     return Err("the plugin's connect is not running here")
   }
@@ -456,7 +457,7 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
       let _ = reply.send(Err("the plugin's connect stopped"))
       release_staged_media(media_dir, handles)
     }
-    InboxItem::PostV2Owned(_, media_dir, handles, _, slot) => {
+    InboxItem::PostV2Owned(_, media_dir, handles, _, _, slot) => {
       release_staged_media(media_dir, handles)
       slot.deliver(Err("the plugin's connect stopped"))
     }

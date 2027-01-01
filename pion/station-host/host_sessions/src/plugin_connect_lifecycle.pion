@@ -469,7 +469,9 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
         if !newer_alive {
           cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id)
           if p.remove_spool {
-            plugin_inbound_spool_remove(p.data, p.ws, plugin_connect_id(p.plugin_id, p.instance_id))
+            if let Err(e) = plugin_inbound_spool_remove(p.data, p.ws, plugin_connect_id(p.plugin_id, p.instance_id)) {
+              host_runtime::log_out("plugins: " + e + "\n")
+            }
           } else {
             host_runtime::log_out("plugins: keeping inbound spool for yielded instance " + p.instance_id + "\n")
           }
@@ -584,7 +586,9 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
   if !newer_alive {
     cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id)
     if plan.remove_spool {
-      plugin_inbound_spool_remove(plan.data, plan.ws, plugin_connect_id(plan.plugin_id, plan.instance_id))
+      if let Err(e) = plugin_inbound_spool_remove(plan.data, plan.ws, plugin_connect_id(plan.plugin_id, plan.instance_id)) {
+        io_eprintln(w, "plugins: " + e)
+      }
     } else {
       io_eprintln(w, "plugins: keeping inbound spool for yielded instance " + plan.instance_id)
     }

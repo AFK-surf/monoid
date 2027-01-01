@@ -141,8 +141,14 @@ fn directory_merge_one_now(data : String, claim : base_codec::Json) -> Result[(B
     return Ok((true,None))
   }
   let prev = kept[idx]
-  if compare_claims(claim,prev) > 0 {
-    kept[idx] = claim
+  let cmp = compare_claims(claim,prev)
+  if cmp > 0 {
+    kept[idx] = preserve_claim_plugin_id(claim, prev)
+    write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
+    return Ok((true,Some(prev)))
+  }
+  if cmp == 0 && claim_backfills_plugin_id(claim, prev) {
+    kept[idx] = preserve_claim_plugin_id(prev, claim)
     write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
     return Ok((true,Some(prev)))
   }
@@ -207,6 +213,46 @@ pub fn directory_merge(_w : World, data : String, claims : Array[base_codec::Jso
   r
 }
 
+fn same_plugin_identity_for_id(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let fp_a = jstr(a, "fingerprint")
+  let fp_b = jstr(b, "fingerprint")
+  fp_a != "" && fp_a == fp_b
+}
+
+fn claim_backfills_plugin_id(incoming : base_codec::Json, existing : base_codec::Json) -> Bool {
+  !jtrue(incoming, "removed") &&
+  !jtrue(existing, "removed") &&
+  jstr(incoming, "kind") == "plugin" &&
+  jstr(existing, "kind") == "plugin" &&
+  jstr(existing, "pluginId") == "" &&
+  jstr(incoming, "pluginId") != "" &&
+  same_plugin_identity_for_id(incoming, existing)
+}
+
+// Preserves `pluginId` from `prev` only when a live winning plugin claim omitted it AND keeps
+// the exact same non-empty `fingerprint` (so a missed delete + rebuild as another plugin never inherits it).
+fn preserve_claim_plugin_id(incoming : base_codec::Json, prev : base_codec::Json) -> base_codec::Json {
+  if jtrue(prev, "removed") ||
+  jstr(incoming, "kind") != "plugin" ||
+  jstr(prev, "kind") != "plugin" ||
+  jstr(incoming, "pluginId") != "" ||
+  !same_plugin_identity_for_id(incoming, prev) {
+    return incoming
+  }
+  let pid = jstr(prev, "pluginId")
+  if pid == "" {
+    return incoming
+  }
+  match incoming {
+    Obj(fs) => {
+      let next = fs.copy()
+      base_codec::json_obj_set(next, "pluginId", base_codec::json_str(pid))
+      base_codec::json_obj(next)
+    }
+    _ => incoming
+  }
+}
+
 fn directory_merge_now(data : String, claims : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
   let kept = claims_kept(data)
   // (each connect's place in the file by its key: one look a claim)
@@ -217,7 +263,18 @@ fn directory_merge_now(data : String, claims : Array[base_codec::Json]) -> Resul
     let k = claim_key(c)
     match at_of.get(k) {
       None => { at_of.set(k,kept.length()); kept.push(c); won.push(c) }
-      Some(at) => if compare_claims(c,kept[at]) > 0 { kept[at] = c; won.push(c) }
+      Some(at) => {
+        let cmp = compare_claims(c,kept[at])
+        if cmp > 0 {
+          let kept_c = preserve_claim_plugin_id(c, kept[at])
+          kept[at] = kept_c
+          won.push(kept_c)
+        } else if cmp == 0 && claim_backfills_plugin_id(c, kept[at]) {
+          let kept_c = preserve_claim_plugin_id(kept[at], c)
+          kept[at] = kept_c
+          won.push(kept_c)
+        }
+      }
     }
   }
   if won.length() > 0 { write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")? }
@@ -308,6 +365,7 @@ pub fn connect_hub_hijack_reason(
   hub_active_fps~ : Array[String] = [],
   hub_active_ids~ : Array[String] = [],
   allow_readd_removed~ : Bool = true,
+  allow_readd_bump~ : Bool = false,
 ) -> Option[String] {
   let id = jstr(e, "id")
   if id == "" { return None }
@@ -339,12 +397,14 @@ pub fn connect_hub_hijack_reason(
       if holder == "hub" {
         return Some("connects-directory.json records connector as Hub-hosted (epoch " + had_epoch.to_string() + ")")
       }
-      if holder != "" && here != "" && holder != here && term <= had_epoch {
-        return Some("connects-directory.json records connector as " + (if removed { "removed by " } else { "held by " }) + short_id(holder) + " (epoch " + had_epoch.to_string() + ")")
+      if !removed && holder != "" && here != "" && holder != here && term <= had_epoch {
+        return Some("connects-directory.json records connector as held by " + short_id(holder) + " (epoch " + had_epoch.to_string() + ")")
       }
       if removed {
         // External hot-reload or stale-epoch backup re-injecting a removed/retired connector must not bump epoch.
-        if !allow_readd_removed || (term > 0L && term <= had_epoch) || (origin != "" && here != "" && origin != here) {
+        // Origin station API re-add (`allow_readd_removed=true`, `term==0` or `term > had_epoch`) is allowed even
+        // if another station held and deleted the connector after a move (A->B move, delete on B, re-add on A).
+        if !allow_readd_removed || (!allow_readd_bump && ((term > 0L && term <= had_epoch) || (origin != "" && here != "" && origin != here))) {
           return Some("connects-directory.json marks connector removed at epoch " + had_epoch.to_string())
         }
       }
@@ -637,24 +697,39 @@ pub fn directory_refresh(
   let claims : Array[base_codec::Json] = []
   let epochs : Map[String,Int64] = Map::new()
   let yields : Array[(String,base_codec::Json)] = []
+  let prior_claims = claims_kept(data)
   let ids : Array[String] = []
+  let ws_ids : Array[String] = []
   for e in entries {
     let id = jstr(e,"id")
     if id == "" { continue }
     ids.push(id)
     let ws = connect_ws(e,home)
+    if ws != "" { ws_ids.push(ws + "\u{0}" + id) }
     if ws == "" || is_moving(id) { continue }
     let known = known_of(id,here)
     let (cid,origin) = (jstr(known,"id"),jstr(known,"origin"))
     let term = epoch_of(e,"epoch")
-    let added = match before { Some(b) => !b.contains(id); None => false }
     let claim = fn(epoch : Int64) -> Unit {
       claims.push(claim_of_entry(e,cid,origin,ws,here,epoch))
       // (none said is the first term: one first claimed in it keeps its entry as it was)
       if epoch != (if term > 0L { term } else { 1L }) { epochs.set(id,epoch) }
     }
     let had_opt = directory_get(w,data,ws,cid,origin)
-    match connect_hub_hijack_reason(data, here, ws, e, had_opt, added, hub_active_fps~, hub_active_ids~, allow_readd_removed~) {
+    let moved_from_other_ws = here != "" && {
+      let mut found_other = false
+      for pc in prior_claims {
+        let pk = jget(pc,"known")
+        if jstr(pk,"origin") == origin && jstr(pk,"id") == cid && jstr(pc,"workspace") != ws && jstr(pc,"holder") == here && !jtrue(pc,"removed") {
+          found_other = true
+          break
+        }
+      }
+      found_other
+    }
+    let ws_readd = allow_readd_removed && moved_from_other_ws && match had_opt { Some(h) => jtrue(h,"removed"); None => false }
+    let added = match before { Some(b) => !b.contains(id) || ws_readd; None => false }
+    match connect_hub_hijack_reason(data, here, ws, e, had_opt, added, hub_active_fps~, hub_active_ids~, allow_readd_removed~, allow_readd_bump=ws_readd) {
       Some(why) => {
         io_eprintln(w, "connects: WARN skipping local directory claim for " + id + " (ws=" + ws + "): " + why)
         continue
@@ -676,13 +751,16 @@ pub fn directory_refresh(
       }
     }
   }
-  // (one held here gone from config.json, neither moved nor yielded: deleted by a person, said so in a new term)
+  // (one held here gone from config.json, neither moved nor yielded: deleted by a person, said so in a new term;
+  // do not require presence in `before`, or a connect moved here and deleted before restart stays stuck in 409)
   match before {
-    Some(b) => {
+    Some(_b) => {
       for c in claims_kept(data) {
         let known = jget(c,"known")
+        if jstr(known,"origin") == "plugin" { continue }
         let id = if jstr(known,"origin") == here { jstr(known,"id") } else { jstr(known,"id") + "@" + jstr(known,"origin") }
-        if jstr(c,"holder") != here || jtrue(c,"removed") || ids.contains(id) || !b.contains(id) || is_moving(id) { continue }
+        let ws_key = jstr(c,"workspace") + "\u{0}" + id
+        if jstr(c,"holder") != here || jtrue(c,"removed") || ws_ids.contains(ws_key) || is_moving(id) { continue }
         claims.push(with_holder(c,here,epoch_of(c,"epoch") + 1L,true))
       }
     }

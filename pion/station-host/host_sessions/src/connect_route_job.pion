@@ -369,16 +369,23 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
   let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
   let mut refused = false
   let mut refused_reason = ""
-  // (an answer, whatever it says of `delivered`, is the station having it: workspace.ts `forward` reads none)
-  let ok = match rep.result {
-    Ok(_) => true
+  // Preserve `delivered: false` from remote online stations on `plugin-card` events so stale cards
+  // return `InboundAck::Dropped` instead of showing a checkmark; older stations omit `delivered` (default `true`).
+  let (ok, delivered) = match rep.result {
+    Ok(ans) => {
+      let deliv = match base_codec::json_get(ans.json(), "delivered") {
+        Some(Bool(false)) => false
+        _ => true
+      }
+      (true, deliv)
+    }
     Err(e) => {
       if dest != station_mesh::HUB_PEER {
         io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
         refused_reason = refused_reason_of(e)
         refused = self.unconfirmed && connect_refused_outright(rep)
       }
-      false
+      (false, false)
     }
   }
   if refused {
@@ -388,7 +395,10 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
     PeerConnectRouteJob::{ ..self, existing_target: "", unconfirmed: false, dropping: true }.fresh(w, forwards, cache)
     return
   }
-  if !ok && self.kind == "plugin" {
+  if ok && !delivered && self.kind == "plugin" && self.ev.kind == "plugin-card" {
+    away_told_clear(akey)
+    self.told(true, false, dropped=true)
+  } else if !ok && self.kind == "plugin" {
     // Release driver ack before plane RPC (`station_display_name`) so sync 2.5s cards never time out.
     self.told(true, false, dropped=(self.ev.kind == "plugin-card"))
     let words = host_upkeep::config_lang(w, self.data)

@@ -487,6 +487,13 @@ pub fn apply_connect_config_patch(
       continue
     }
     if base_codec::json_get(item,"hubTransfer").is_some() { return Err("Finish or cancel this connector's Hub move first") }
+    match base_codec::json_get(patch, "kind") {
+      Some(Str(k)) if k.trim() != "" => {
+        let old_k = { let s = j_str(item, "kind").trim(); if s == "" { "slack" } else { s } }
+        if k.trim() != old_k { return Err("kind cannot be changed on an existing connect") }
+      }
+      _ => ()
+    }
     found = true
     let fs = match item { Obj(pairs) => pairs; _ => [] }
     match base_codec::json_get(patch, "enabled") {

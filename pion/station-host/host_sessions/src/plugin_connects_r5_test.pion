@@ -481,6 +481,8 @@ test "R5 P2-05: end-to-end POST /connects/plugin/verify covers ok:true, ok:false
     ("ok", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"b1\",\"botName\":\"Bot One\",\"team\":\"T1\",\"detail\":\"\"}}", true, "b1"),
     ("bad", "{\"status\":\"done\",\"data\":{\"ok\":false,\"detail\":\"invalid token\"}}", false, ""),
     ("miss", "{\"status\":\"done\",\"data\":{\"botId\":\"b1\"}}", false, ""),
+    ("bad_bot_id", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":42}}", false, ""),
+    ("bad_non_obj", "{\"status\":\"done\",\"data\":\"ok\"}", false, ""),
   ]
   for c in cases {
     let (tag, resp, want_ok, want_bot) = c
@@ -505,6 +507,10 @@ test "R5 P2-05: end-to-end POST /connects/plugin/verify covers ok:true, ok:false
           r5_ck(field(j, "botId") == want_bot, tag + " botId mismatch: " + body_s)
         } else if tag == "miss" {
           r5_ck(field(j, "detail").contains("missing boolean ok"), tag + " expected fail-closed detail: " + body_s)
+        } else if tag == "bad_bot_id" {
+          r5_ck(field(j, "botId") == "" && field(j, "code") == "verify_failed" && field(j, "detail").contains("botId"), tag + " must reject numeric botId: " + body_s)
+        } else if tag == "bad_non_obj" {
+          r5_ck(field(j, "code") == "verify_failed" && field(j, "detail").contains("must be an object"), tag + " must reject non-object verify payload: " + body_s)
         }
       }
       Err(r) => panic(tag + " unexpected refusal: " + r.status.to_string() + " " + r.words)

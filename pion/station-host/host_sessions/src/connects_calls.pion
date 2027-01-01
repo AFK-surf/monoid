@@ -190,7 +190,10 @@ fn connect_policy_enforced(data : String, ws : String) -> Bool {
 fn check_connect_enable(w : World, job : MemberConnects, asker : Asker, id : String, patch : base_codec::Json) -> Result[Answered,Refusal] {
   let proposed_cfg = read_config_obj(w,job.data)
   check_connect_edit(proposed_cfg,id,job.call.hub_enable)?
-  let ws = optional(asker.viewer.workspace).unwrap_or(asker.home)
+  let ws = match base_codec::json_parse(job.call.hub_enable) {
+    Ok(prev) => optional(host_connects::connect_workspace(prev)).unwrap_or(optional(asker.viewer.workspace).unwrap_or(asker.home))
+    Err(_) => optional(asker.viewer.workspace).unwrap_or(asker.home)
+  }
   let enforced = connect_policy_enforced(job.data,ws)
   patch_connect(proposed_cfg,asker,id,patch,job.call.local,here=sched_here(job.data).0,enforced~)?
   let proposed = connects_of(base_codec::json_obj(proposed_cfg))
@@ -198,7 +201,14 @@ fn check_connect_enable(w : World, job : MemberConnects, asker : Asker, id : Str
   let next = match hub_move_entry(proposed,id) { Some(c) => c; None => return Err(refusal(404,"Connector not found")) }
   let kind = optional(field(next,"kind")).unwrap_or("slack")
   let ws = optional(host_connects::connect_workspace(next)).unwrap_or(asker.home)
-  hub_check_duplicate(job,ws,connect_entry_print(id,kind,prop(next,kind)))?
+  let own = prop(next,kind)
+  if kind == "plugin" {
+    let held = held_by(job.plane,ws,kind,own,entry_id=id)
+    if held != "" {
+      return Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",held)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(held))]))
+    }
+  }
+  hub_check_duplicate(job,ws,connect_entry_print(id,kind,own))?
   Ok(route_answer(base_codec::json_obj([]),"*",false))
 }
 

@@ -60,8 +60,14 @@ fn local_of(known : base_codec::Json, here : String) -> String {
   if origin == here { id } else { id + "@" + origin }
 }
 
-// The workspace connect entry `c` is of (config.json's `workspace`; none: the home one).
-fn connect_ws(c : base_codec::Json, home : String) -> String { if jstr(c,"workspace") != "" { jstr(c,"workspace") } else { home } }
+// The workspace connect entry `c` is of (`workspace.trim()`, else legacy `ws.trim()`, else `home`),
+// matching `host_connects::connect_workspace`.
+fn connect_ws(c : base_codec::Json, home : String) -> String {
+  let raw_ws = jstr(c,"workspace").trim()
+  if raw_ws != "" { return raw_ws }
+  let old_ws = jstr(c,"ws").trim()
+  if old_ws != "" { old_ws } else { home }
+}
 
 fn connect_entries(w : World, data : String) -> Result[Array[base_codec::Json],String] {
   match jget(read_json(w,data + "/config.json")?,"connects") { Arr(a) => Ok(a); _ => Ok([]) }
