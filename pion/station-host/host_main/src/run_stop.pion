@@ -40,8 +40,13 @@ fn let_go_run(hold : RunHold, pid : Int64, control : Launcher, close : (Int) -> 
   }
 }
 
-// The stop's last steps in their order: run/ let go, then the logs flushed.
-fn stop_run(hold : RunHold, pid : Int64, control : Launcher, close : (Int) -> Unit, flush_logs : () -> Unit) -> Unit {
+// The stop's last steps in their order: local FS writes fenced before run/ is let go (lock kept on timeout so the
+// next station never takes over under an in-flight write), then the logs flushed.
+fn stop_run(hold : RunHold, pid : Int64, control : Launcher, close : (Int) -> Unit, flush_logs : () -> Unit, fence_fs~ : () -> Bool = fn() -> Bool { true }) -> Bool {
+  if !fence_fs() {
+    return false
+  }
   let_go_run(hold,pid,control,close)
   flush_logs()
+  true
 }
