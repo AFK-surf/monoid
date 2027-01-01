@@ -25,7 +25,12 @@ fn ssr_part_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
 /// The statements since `from` that read a slot alone (a part held kept slim).
 fn ssr_slot_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   let mut n = 0
-  for i in from..<sh.ran.length() { if sh.ran[i].starts_with("SELECT (SELECT CASE WHEN json_valid(sp.json)") { n += 1 } }
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("SELECT sp.json, typeof(sp.json) FROM station_profile sp") || q.starts_with("SELECT (SELECT CASE WHEN json_valid(sp.json)") {
+      n += 1
+    }
+  }
   n
 }
 
@@ -131,7 +136,9 @@ test "station profile slim read: one profile read by station_profile_pid, the pa
     ssr_must(same, id)
     ssr_must(ssr_part_reads(sh, from) == 0 && ssr_slot_reads(sh, from) == 1, id + ": of its slot alone")
   }
-  let slot = ssr_ran(sh, at, fn(s : String) -> Bool { s.starts_with("SELECT (SELECT CASE WHEN json_valid(sp.json)") })
+  let slot = ssr_ran(sh, at, fn(s : String) -> Bool {
+    s.starts_with("SELECT sp.json, typeof(sp.json) FROM station_profile sp") || s.starts_with("SELECT (SELECT CASE WHEN json_valid(sp.json)")
+  })
   for id in ["p-30", "p-missing"] { ssr_plan_ok(db, slot, [base_codec::json_str("ws/a"), base_codec::json_str(id)], "a slot's read of " + id) }
   let held = sh.ran.length()
   let _ = ssr_text(db, "ws/a", "p-30")

@@ -1,0 +1,1066 @@
+// Permanent Wave 35 Lane B real 4 KiB WAL gate (`mmap=0`, zero raw test DDL):
+//   1. `579e50bbb5e51f1c`: `store/src/open.pion` `drawn_chat_words_i64` fuses effective trimmed `card.context`
+//      and valid `card.questions[].context` into `preload_chat_markdown_i64`, eliminating the redundant
+//      second `sql_md_many` query in `chat:make`.
+//   2. `b1b35bb42620e96b`: `store/src/station_parts_slim.pion` + `station_parts.pion` use `slim_profile_raw_of`
+//      (`typeof(sp.json)` header guard + zero-alloc `slim_profile_json_minified_valid`) with SQLite fallback
+//      for non-TEXT, U+FFFD (possible invalid UTF-8), malformed, >512-deep, or unminified rows, preserving
+//      `SqlResult::Err` without caching `""`.
+//   3. `MdStore` `read_guard`: invalidates positive and negative `self.read` entries on external `md_kept`
+//      writes, `ROLLBACK`, and `ROLLBACK TO`.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+fn w35_chat_md_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
+}
+
+fn w35_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w35_gate: " + msg) }
+}
+
+fn w35_ok_wire(res : Result[(String, Int64), String], what : String) -> String {
+  match res {
+    Ok((out, _)) => out
+    Err(e) => panic("w35_gate: " + what + " failed: " + e)
+  }
+}
+
+fn w35_find_seq(j : base_codec::Json, want_seq : Int) -> Option[base_codec::Json] {
+  match j {
+    base_codec::Json::Obj(_) => {
+      match base_codec::json_get(j, "seq") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() == want_seq => return Some(j)
+        _ => ()
+      }
+      match j {
+        base_codec::Json::Obj(fs) => {
+          for pair in fs {
+            if w35_find_seq(pair.1, want_seq) is Some(found) { return Some(found) }
+          }
+        }
+        _ => ()
+      }
+      None
+    }
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        if w35_find_seq(x, want_seq) is Some(found) { return Some(found) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn w35_md_text(idx : Int, big : Bool) -> String {
+  let head = "## Finding " + idx.to_string() + "\n\nCheck `store/src/md.pion` and [ref](https://example.com/" + idx.to_string() + ").\n\n"
+  let body = if big {
+    "- Item A: " + perf_repeat_char("a", 240) + "\n- Item B: " + perf_repeat_char("b", 240) + "\n\n```sh\necho " + idx.to_string() + " " + perf_repeat_char("c", 180) + "\n```\n"
+  } else {
+    "Short summary line " + idx.to_string() + " with **bold** and `code`.\n"
+  }
+  head + body
+}
+
+fn w35_profile_json(i : Int, payload_len : Int, used_pct : Int) -> base_codec::Json {
+  let models : Array[base_codec::Json] = []
+  for m in 0..<8 {
+    models.push(base_codec::json_obj([
+      ("id", base_codec::json_str("model-" + i.to_string() + "-" + m.to_string())),
+      ("name", base_codec::json_str("Model " + m.to_string() + " " + perf_repeat_char("m", 40))),
+      ("enabled", base_codec::json_bool(true)),
+    ]))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str("p-" + i.to_string())),
+    ("runtime", base_codec::json_str("claude")),
+    ("name", base_codec::json_str("Acct " + i.to_string())),
+    ("email", base_codec::json_str("acct" + i.to_string() + "@example.com")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("enabled", base_codec::json_bool(true)),
+    ("usedPercent", base_codec::json_int(used_pct)),
+    ("models", base_codec::json_arr(models)),
+    ("note", base_codec::json_str(perf_repeat_char("p", payload_len))),
+  ])
+}
+
+fn w35_older_key_of(key : String, reading : Int) -> String {
+  let dot = key.index_of(".")
+  w35_must(dot > 0, "invalid md key: " + key)
+  reading.to_string() + key.slice(dot, key.length())
+}
+
+fn w35_build_db(path : String, older_readings : Array[Int], profile_payload_len : Int, with_cards : Bool) -> Result[Unit, String] {
+  let ws = "ws"
+  let primary = "ws/s0"
+  let (tp, core) = cp_open_traced(path, ws, primary, [(ws, ["s0"])])?
+  let ps = tp.ps
+  let db = core.db
+  let base_ts = 1_789_900_000_000L
+  let th = 1001
+  let sess = "w35-chat"
+  let profs : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    profs.push(w35_profile_json(i, profile_payload_len, 10 + i))
+  }
+  let ov = base_codec::json_obj([
+    ("id", base_codec::json_str("s0")),
+    ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)),
+    ("features", base_codec::json_obj([("terminal", base_codec::json_bool(true)), ("projects", base_codec::json_bool(true))])),
+    ("profiles", base_codec::json_arr(profs)),
+    ("slackUsers", base_codec::json_arr([])),
+  ])
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }])
+  let total_entries = 220
+  let threads : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_int(th)), ("last", base_codec::json_int(total_entries)),
+      ("read", base_codec::json_int(total_entries)), ("unread", base_codec::json_int(0)),
+    ]),
+  ]
+  let chats : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str(sess)), ("ord", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(th)), ("session", base_codec::json_str(sess)),
+      ("title", base_codec::json_str("W35 Chat")),
+      ("lastActiveAt", base_codec::json_int64(base_ts + 500_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+      ("agents", base_codec::json_arr([base_codec::json_obj([
+        ("key", base_codec::json_str("ag-1")), ("name", base_codec::json_str("Claude")),
+        ("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("p-5")),
+        ("process", base_codec::json_str("warm")),
+      ])])),
+    ]),
+  ]
+  let _ = core.events.put_threads_listed(threads)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))]))
+
+  let _ = store::ensure_md_kept(db)
+  let md = core.md_store_for(primary)
+  let entries : Array[base_codec::Json] = []
+  for n in 1..<(total_entries + 1) {
+    let is_agent = (n % 2) == 0
+    let text = if is_agent { w35_md_text(n, (n % 4) == 0) } else { "User message " + n.to_string() }
+    let fs : Array[(String, base_codec::Json)] = [
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str(if is_agent { "agent" } else { "person" })),
+      ("author", base_codec::json_str(if is_agent { "ag-1" } else { "lin@example.com" })),
+      ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+      ("text", base_codec::json_str(text)),
+    ]
+    if with_cards && is_agent && (n == total_entries - 2 || n == 110) {
+      let ctx = "## Card Context " + n.to_string() + "\n\nPlease verify `card_context` preload path " + perf_repeat_char("k", 200)
+      fs.push(("card", base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("title", base_codec::json_str("Pick " + n.to_string())),
+        ("context", base_codec::json_str(ctx)),
+        ("options", base_codec::json_arr([
+          base_codec::json_obj([("label", base_codec::json_str("Yes"))]),
+          base_codec::json_obj([("label", base_codec::json_str("No"))]),
+        ])),
+      ])))
+      let ck = store::md_key(ctx)
+      let ct = views::parse_md_ast(ctx)
+      md.put_prepared(ck, base_codec::json_stringify(ct), "t:" + th.to_string(), base_ts)
+    }
+    entries.push(base_codec::json_obj(fs))
+    if is_agent && n <= total_entries - 6 {
+      let k = store::md_key(text)
+      let tree = views::parse_md_ast(text)
+      md.put_prepared(k, base_codec::json_stringify(tree), "t:" + th.to_string(), base_ts)
+    } else if is_agent && older_readings.length() > 0 {
+      // Seed real matching older-version keys with per-version `href` marker (and truncated tree on last msg).
+      let cur_k = store::md_key(text)
+      for ri in 0..<older_readings.length() {
+        let ver = older_readings[ri]
+        let ok = w35_older_key_of(cur_k, ver)
+        let old_tree = base_codec::json_stringify(views::parse_md_ast(text + "\n\n[old](https://example.com/old-v" + ver.to_string() + "-" + n.to_string() + ")"))
+        let body = if n == total_entries && ri == 0 { "[[\"p\"," } else { old_tree }
+        md.put_prepared(ok, body, "t:" + th.to_string(), base_ts)
+      }
+    }
+  }
+  let filler_body = base_codec::json_stringify(views::parse_md_ast(w35_md_text(9999, true)))
+  for f in 0..<400 {
+    let fk = store::md_key("filler markdown entry " + f.to_string() + " " + perf_repeat_char("f", 200))
+    md.put_prepared(fk, filler_body, "t:999", base_ts)
+  }
+  match md.flush_turn() {
+    sql::SqlResult::Ok(true) => ()
+    sql::SqlResult::Ok(false) => { core.stop(); ps.close(); return Err("md.flush_turn returned false") }
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("md.flush_turn: " + e.to_string()) }
+  }
+  let md_cnt = match db.all("SELECT count(*) FROM md_kept") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    _ => -1
+  }
+  w35_must(md_cnt >= 500, "expected >=500 md_kept rows, got " + md_cnt.to_string())
+  let ev = wire::Event::{
+    id: Some("w35.seed"),
+    name: "thread",
+    data: base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_int(th)), ("last", base_codec::json_int(total_entries)),
+      ("entries", base_codec::json_arr(entries)),
+    ])),
+  }
+  let _ = core.events.apply_sse_batch([ev])
+  rt_flush_all(db)?
+  let _ = db.flush_soon()
+  let _ = ps.checkpoint_truncate()?
+  core.stop()
+  ps.close()
+  Ok(())
+}
+
+struct W35Stats {
+  sql_n : Int
+  md_many : Int
+  md_steps : Int64
+  md_ops : Int64
+  md_kb : Int64
+  slim_n : Int
+  slim_steps : Int64
+  slim_ops : Int64
+  slim_kb : Int64
+}
+
+fn w35_collect(label : String, tp : TracePhys, wall_us : Int64) -> W35Stats {
+  let mut md_many = 0
+  let mut md_steps = 0L
+  let mut md_ops = 0L
+  let mut md_kb = 0L
+  let mut slim_n = 0
+  let mut slim_steps = 0L
+  let mut slim_ops = 0L
+  let mut slim_kb = 0L
+  let md_sql_prefix = "SELECT m.key, m.used, m.json FROM json_each"
+  for e in tp.logs {
+    if e.sql.starts_with(md_sql_prefix) {
+      md_many += 1
+      md_steps += e.steps
+      md_ops += e.read_ops
+      md_kb += e.read_bytes / 1024L
+    } else if e.sql.contains("station_profile") {
+      slim_n += 1
+      slim_steps += e.steps
+      slim_ops += e.read_ops
+      slim_kb += e.read_bytes / 1024L
+    }
+  }
+  w35_chat_md_say(
+    "W35|" + label +
+    "|wall_us=" + wall_us.to_string() +
+    "|sql_n=" + tp.logs.length().to_string() +
+    "|md_many=" + md_many.to_string() +
+    "|md_steps=" + md_steps.to_string() +
+    "|md_ops=" + md_ops.to_string() +
+    "|md_kb=" + md_kb.to_string() +
+    "|slim_n=" + slim_n.to_string() +
+    "|slim_steps=" + slim_steps.to_string() +
+    "|slim_ops=" + slim_ops.to_string() +
+    "|slim_kb=" + slim_kb.to_string(),
+  )
+  W35Stats::{ sql_n: tp.logs.length(), md_many, md_steps, md_ops, md_kb, slim_n, slim_steps, slim_ops, slim_kb }
+}
+
+test "w35_chat_open_md_and_slim_profile_gate_4k_wal" {
+  let dir = phys_test_dir()
+  for case in [("steady", [], 1, 1), ("old1", [16], 2, 1), ("old4", [16, 15, 14, 13], 2, 1)] {
+    let label = case.0
+    let older = case.1
+    let want_sub_many = case.2
+    let want_around_many = case.3
+    let p = dir + "/w35_" + label + ".db"
+    match w35_build_db(p, older, 8000, true) {
+      Ok(_) => ()
+      Err(e) => { phys_test_gone(dir); panic("build " + label + ": " + e) }
+    }
+    let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open " + label + ": " + e) }
+    }
+    tp.logs.clear()
+    tp.enabled = true
+    let t0 = store::md_now_us()
+    let sub_out = w35_ok_wire(rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":1001,\"rows\":30}}", "sub chat"), label + " sub chat")
+    let dt0 = store::md_now_us() - t0
+    tp.enabled = false
+    w35_must(sub_out.contains("\"contextMd\":"), label + ":sub_chat missing rendered contextMd")
+    w35_must(sub_out.contains("\"seq\":218"), label + ":sub_chat missing card message 218")
+    w35_must(sub_out.contains("\"seq\":220"), label + ":sub_chat missing tail message 220")
+    if older.length() > 0 {
+      let stale_n = [0]
+      let stale_old_keys : Array[String] = []
+      let md_chk = store::MdStore::new(core.db, "ws/s0", on_stale=Some(fn(_st : String, _th : Int, _t : String, _nk : String, ok : String) -> Unit {
+        stale_n[0] += 1
+        stale_old_keys.push(ok)
+      }))
+      let (t216, prov216) = views::md_of_kept(md_chk, w35_md_text(216, true), 1001, 1_789_900_000_000L)
+      let t216_s = base_codec::json_stringify(t216)
+      let (t220, prov220) = views::md_of_kept(md_chk, w35_md_text(220, true), 1001, 1_789_900_000_000L)
+      let newest_ver = older[0].to_string()
+      w35_must(sub_out.contains("old-v" + newest_ver + "-216") && sub_out.contains("old-v" + newest_ver + "-218"), label + ":sub_chat must render newest old v" + newest_ver + " tree")
+      for ov in older {
+        w35_must(!sub_out.contains("old-v" + ov.to_string() + "-220"), label + ":sub_chat truncated v" + ov.to_string() + " tree on 220 must not leak")
+      }
+      w35_must(sub_out.contains("Finding 220"), label + ":sub_chat missing Finding 220")
+      w35_must(prov216 && t216_s.contains("old-v" + newest_ver + "-216") && stale_n[0] == 1, label + ": md_of_kept 216 must use old-v" + newest_ver + " and fire on_stale once")
+      w35_must(stale_old_keys.length() == 1 && stale_old_keys[0].starts_with(newest_ver + "."), label + ": on_stale must report newest old key version " + newest_ver)
+      let want_220 = base_codec::json_stringify(views::parse_md_ast(w35_md_text(220, true)))
+      w35_must(!prov220 && base_codec::json_stringify(t220) == want_220 && stale_n[0] == 1, label + ": truncated v16 220 must fall back to exact fresh AST without counting provisional")
+    }
+    let s_sub = w35_collect(label + ":sub_chat", tp, dt0)
+    w35_must(s_sub.md_many == want_sub_many, label + ":sub_chat md_many=" + s_sub.md_many.to_string() + " want=" + want_sub_many.to_string())
+
+    tp.logs.clear()
+    tp.enabled = true
+    let t1 = store::md_now_us()
+    let around_ack = w35_ok_wire(rt_wire_must(core, "{\"id\":2,\"call\":\"chat.around\",\"params\":{\"station\":\"ws/s0\",\"thread\":1001,\"seq\":110}}", "around"), label + " around")
+    let _ = core.rt.run_ready()
+    let around_out = w35_ok_wire(rt_wire_must(core, "{\"id\":11,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":1001,\"rows\":30}}", "sub chat after around"), label + " sub after around")
+    let dt1 = store::md_now_us() - t1
+    tp.enabled = false
+    w35_must(around_ack.contains("\"seq\":110"), label + ":around ack missing seq 110")
+    w35_must(around_out.contains("\"seq\":110") && around_out.contains("\"contextMd\":"), label + ":around view missing seq 110 or contextMd")
+    let s_ar = w35_collect(label + ":around", tp, dt1)
+    w35_must(s_ar.md_many == want_around_many, label + ":around md_many=" + s_ar.md_many.to_string() + " want=" + want_around_many.to_string())
+
+    tp.logs.clear()
+    tp.enabled = true
+    let t2 = store::md_now_us()
+    let older_ack = w35_ok_wire(rt_wire_must(core, "{\"id\":3,\"call\":\"chat.older\",\"params\":{\"station\":\"ws/s0\",\"thread\":1001,\"rows\":30}}", "older"), label + " older")
+    let _ = core.rt.run_ready()
+    let older_out = w35_ok_wire(rt_wire_must(core, "{\"id\":12,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":1001,\"rows\":30}}", "sub chat after older"), label + " sub after older")
+    let dt2 = store::md_now_us() - t2
+    tp.enabled = false
+    w35_must(older_ack.contains("\"more\":true"), label + ":older ack expected more=true: " + older_ack)
+    w35_must(older_out.contains("\"seq\":30"), label + ":older view missing older message seq 30")
+    let s_ol = w35_collect(label + ":older", tp, dt2)
+    w35_must(s_ol.md_many == 1, label + ":older expected md_many=1, got " + s_ol.md_many.to_string())
+
+    core.stop()
+    tp.ps.close()
+  }
+
+  let p_prof = dir + "/w35_prof.db"
+  match w35_build_db(p_prof, [], 8000, false) {
+    Ok(_) => ()
+    Err(e) => { phys_test_gone(dir); panic("build prof: " + e) }
+  }
+  let (tp_p, core_p) = match cp_open_traced(p_prof, "ws", "ws/s0", [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open prof: " + e) }
+  }
+  let db = core_p.db
+  tp_p.logs.clear()
+  tp_p.enabled = true
+  let mut slim_steps_first = 0L
+  let mut slim_steps_rest = 0L
+  let tp0 = store::md_now_us()
+  for i in 0..<20 {
+    let before_n = tp_p.logs.length()
+    match store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-" + i.to_string())) {
+      sql::SqlResult::Ok((Some(t), true)) => w35_must(t.contains("\"p-" + i.to_string() + "\""), "profile p-" + i.to_string())
+      _ => panic("w35_gate: missing profile p-" + i.to_string())
+    }
+    let mut step_sum = 0L
+    for j in before_n..<tp_p.logs.length() {
+      if tp_p.logs[j].sql.contains("station_profile") { step_sum += tp_p.logs[j].steps }
+    }
+    if i == 0 { slim_steps_first = step_sum } else { slim_steps_rest += step_sum }
+  }
+  let dtp0 = store::md_now_us() - tp0
+  tp_p.enabled = false
+  w35_chat_md_say("W35|prof:cold_split|first_steps=" + slim_steps_first.to_string() + "|rest19_steps=" + slim_steps_rest.to_string())
+  let s_prof = w35_collect("prof:cold20", tp_p, dtp0)
+  w35_must(s_prof.sql_n == 20, "prof:cold20 expected 0 fallback queries, got sql_n=" + s_prof.sql_n.to_string())
+  w35_must(s_prof.slim_ops <= 278L, "prof:cold20 slim_ops regressed: " + s_prof.slim_ops.to_string())
+  // Split CI/local hard assertions: local 184+475=659, CI ARM64 SQLite 3.54.1 185+475=660 (baseline 906, R1 806).
+  w35_must(slim_steps_first <= 190L, "prof:cold_split first_steps regressed: " + slim_steps_first.to_string())
+  w35_must(slim_steps_rest <= 475L, "prof:cold_split rest19_steps regressed: " + slim_steps_rest.to_string())
+  w35_must(s_prof.slim_steps <= 665L, "prof:cold20 slim_steps regressed: " + s_prof.slim_steps.to_string())
+
+  // Real cross-profile `overview-patch` using `profilesPatch.set`; verify `p-0` changed 10 -> 99 via raw SQL
+  // so `p-1` and `p-21` caches are not warmed before measurement.
+  let patch_p0 = w35_profile_json(0, 8000, 99)
+  let patch_res = core_p.events.apply_sse_batch([wire::Event::{
+    id: Some("w35.patch"),
+    name: "overview-patch",
+    data: base_codec::json_stringify(base_codec::json_obj([
+      ("profilesPatch", base_codec::json_obj([
+        ("set", base_codec::json_arr([patch_p0])),
+      ])),
+    ])),
+  }])
+  let _ = patch_res
+  let p0_pct = match db.all("SELECT json_extract(json, '$.usedPercent') FROM station_profile WHERE address = 'ws/s0' AND pid = 'p-0'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    _ => -1
+  }
+  w35_must(p0_pct == 99, "overview-patch must update p-0 usedPercent from 10 to 99, got " + p0_pct.to_string())
+
+  tp_p.logs.clear()
+  tp_p.enabled = true
+  let tp1 = store::md_now_us()
+  let r_p1 = store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-1"))
+  let dtp1 = store::md_now_us() - tp1
+  tp_p.enabled = false
+  match r_p1 {
+    sql::SqlResult::Ok((Some(t), true)) => w35_must(t.contains("\"id\":\"p-1\"") && t.contains("\"usedPercent\":11"), "p-1 content mismatch")
+    _ => panic("w35_gate: p-1 read failed after p-0 patch")
+  }
+  let s_p1 = w35_collect("prof:after_patch1_p0_read_p1", tp_p, dtp1)
+  // First profilesPatch after cold open has PART_PROFILES_CLEAN empty so `profiles_changed=None` invalidates p-1 (1 SQL, 0 overflow ops).
+  w35_must(s_p1.sql_n == 1 && s_p1.slim_ops == 0L, "first patch p-1 expected 1 warm-page SQL, got sql_n=" + s_p1.sql_n.to_string())
+
+  tp_p.logs.clear()
+  tp_p.enabled = true
+  let tp2 = store::md_now_us()
+  let r_p21 = store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-21"))
+  let dtp2 = store::md_now_us() - tp2
+  tp_p.enabled = false
+  match r_p21 {
+    sql::SqlResult::Ok((Some(t), true)) => w35_must(t.contains("\"id\":\"p-21\"") && t.contains("\"usedPercent\":31"), "p-21 content mismatch")
+    _ => panic("w35_gate: p-21 read failed after p-0 patch")
+  }
+  let s_p21 = w35_collect("prof:after_patch1_p0_read_p21", tp_p, dtp2)
+  w35_must(s_p21.sql_n == 1 && s_p21.slim_ops <= 12L && s_p21.slim_steps <= 25L, "p-21 regressed after p-0 patch: sql_n=" + s_p21.sql_n.to_string() + " steps=" + s_p21.slim_steps.to_string())
+
+  // Second profilesPatch of p-0 (now PART_PROFILES_CLEAN is armed): p-1 stays cached (0 SQL).
+  let patch_p0_2 = w35_profile_json(0, 8000, 98)
+  let _ = core_p.events.apply_sse_batch([wire::Event::{
+    id: Some("w35.patch2"),
+    name: "overview-patch",
+    data: base_codec::json_stringify(base_codec::json_obj([
+      ("profilesPatch", base_codec::json_obj([
+        ("set", base_codec::json_arr([patch_p0_2])),
+      ])),
+    ])),
+  }])
+  let p0_pct2 = match db.all("SELECT json_extract(json, '$.usedPercent') FROM station_profile WHERE address = 'ws/s0' AND pid = 'p-0'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    _ => -1
+  }
+  w35_must(p0_pct2 == 98, "second overview-patch must update p-0 to 98, got " + p0_pct2.to_string())
+  tp_p.logs.clear()
+  tp_p.enabled = true
+  let tp3 = store::md_now_us()
+  let r_p1_2 = store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-1"))
+  let dtp3 = store::md_now_us() - tp3
+  tp_p.enabled = false
+  match r_p1_2 {
+    sql::SqlResult::Ok((Some(t), true)) => w35_must(t.contains("\"id\":\"p-1\"") && t.contains("\"usedPercent\":11"), "p-1 content mismatch on patch2")
+    _ => panic("w35_gate: p-1 read failed after patch2")
+  }
+  let s_p1_2 = w35_collect("prof:after_patch2_p0_read_p1", tp_p, dtp3)
+  w35_must(s_p1_2.sql_n == 0, "second patch p-1 should hit cache (0 SQL), got sql_n=" + s_p1_2.sql_n.to_string())
+
+  core_p.stop()
+  tp_p.ps.close()
+  phys_test_gone(dir)
+}
+
+test "w35_slim_profile_raw_parity_edge_cases_4k_wal" {
+  let dir = phys_test_dir()
+  let p = dir + "/w35_edges.db"
+  let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open edges: " + e) }
+  }
+  let db = core.db
+  let profs = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p-utf8")),
+      ("name", base_codec::json_str("上海 账户 \"quoted\" \\ \u{0041}")),
+      ("num", base_codec::json_num(-12.5)),
+      ("ok", base_codec::json_bool(true)),
+      ("none", base_codec::json_null()),
+    ]),
+    base_codec::json_obj([("id", base_codec::json_str("p-bad"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-empty"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-ws"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-deep"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-ctrl"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-blob"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-num"))]),
+    base_codec::json_obj([("id", base_codec::json_str("p-badutf8"))]),
+  ]
+  let ov = base_codec::json_obj([
+    ("id", base_codec::json_str("s0")),
+    ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr(profs)),
+  ])
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }])
+  let deep = "{\"id\":\"p-deep\",\"d\":" + perf_repeat_char("[", 513) + "1" + perf_repeat_char("]", 513) + "}"
+  for u in [
+    ("p-bad", "UPDATE station_profile SET json = '{' WHERE address = 'ws/s0' AND pid = 'p-bad'", []),
+    ("p-empty", "UPDATE station_profile SET json = '' WHERE address = 'ws/s0' AND pid = 'p-empty'", []),
+    ("p-ws", "UPDATE station_profile SET json = '{ \"id\": \"p-ws\", \"name\": \"Space\" }' WHERE address = 'ws/s0' AND pid = 'p-ws'", []),
+    ("p-deep", "UPDATE station_profile SET json = ? WHERE address = 'ws/s0' AND pid = 'p-deep'", [base_codec::json_str(deep)]),
+    ("p-ctrl", "UPDATE station_profile SET json = '{\"id\":\"p-ctrl\",\"n\":\"a\nb\"}' WHERE address = 'ws/s0' AND pid = 'p-ctrl'", []),
+    ("p-blob", "UPDATE station_profile SET json = CAST('{\"id\":\"p-blob\"}' AS BLOB) WHERE address = 'ws/s0' AND pid = 'p-blob'", []),
+    // `station_profile.json` is TEXT NOT NULL; numeric 12345 is stored as text "12345" by SQLite affinity (not non-TEXT).
+    ("p-num", "UPDATE station_profile SET json = 12345 WHERE address = 'ws/s0' AND pid = 'p-num'", []),
+    // Raw invalid UTF-8 byte sequence (0xFF) inside a JSON string in TEXT column.
+    ("p-badutf8", "UPDATE station_profile SET json = CAST(X'7B226964223A22702D62616475746638222C226E223A22FF227D' AS TEXT) WHERE address = 'ws/s0' AND pid = 'p-badutf8'", []),
+  ] {
+    match db.run(u.1, params=u.2) {
+      sql::SqlResult::Ok(1) => ()
+      sql::SqlResult::Ok(n) => panic(u.0 + " UPDATE affected " + n.to_string() + " rows, want 1")
+      sql::SqlResult::Err(e) => panic(u.0 + " UPDATE failed: " + e.to_string())
+    }
+  }
+  match db.all("SELECT typeof(json), typeof((SELECT json FROM station_profile WHERE address='ws/s0' AND pid='p-num')), (SELECT hex(json) FROM station_profile WHERE address='ws/s0' AND pid='p-badutf8') FROM station_profile WHERE address='ws/s0' AND pid='p-blob'") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+      w35_must(sql::col_text(rs[0], 0) == "blob", "p-blob typeof must be blob, got " + sql::col_text(rs[0], 0))
+      w35_must(sql::col_text(rs[0], 1) == "text", "p-num TEXT affinity typeof must be text, got " + sql::col_text(rs[0], 1))
+      w35_must(sql::col_text(rs[0], 2) == "7B226964223A22702D62616475746638222C226E223A22FF227D", "p-badutf8 hex mismatch: " + sql::col_text(rs[0], 2))
+    }
+    _ => panic("failed to verify edge row storage types/hex")
+  }
+
+  // Valid minified UTF-8 + escapes + numbers: 0 SQLite fallback (1 query).
+  tp.logs.clear()
+  tp.enabled = true
+  let r_utf8 = store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-utf8"))
+  tp.enabled = false
+  w35_must(tp.logs.length() == 1, "p-utf8 should avoid SQLite fallback, got sql_n=" + tp.logs.length().to_string())
+  match r_utf8 {
+    sql::SqlResult::Ok((Some(t), true)) => w35_must(t.contains("上海 账户"), "p-utf8 content lost: " + t)
+    _ => panic("p-utf8 read failed")
+  }
+  // Compare every edge row byte-for-byte against original SQLite `CASE WHEN json_valid(sp.json) THEN json(sp.json) END`.
+  for eid in ["p-bad", "p-empty", "p-ctrl", "p-ws", "p-deep", "p-blob", "p-num", "p-badutf8"] {
+    let want = match db.all("SELECT CASE WHEN json_valid(sp.json) THEN json(sp.json) END FROM station_profile sp WHERE sp.address = 'ws/s0' AND sp.pid = ?", params=[base_codec::json_str(eid)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+      _ => panic("old SQL failed for " + eid)
+    }
+    match store::station_part_source(db, "ws/s0", "profiles", profile=Some(eid)) {
+      sql::SqlResult::Ok((Some(got), true)) => w35_must(got == want, eid + " mismatch: got=" + got + " want=" + want)
+      _ => panic(eid + " read failed")
+    }
+  }
+  core.stop()
+  tp.ps.close()
+  phys_test_gone(dir)
+}
+
+test "w35_slim_profile_fallback_err_not_cached_4k_wal" {
+  let dir = phys_test_dir()
+  let p = dir + "/w35_fb_err.db"
+  let ps = match PhysSql::open(p) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let fail_fallback = [true]
+  let rt = effect::Runtime::new_at(None, 1_790_000_000_000L)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_fallback[0] && op == "sql.all" && j_s(args, "sql").contains("json_valid(sp.json)") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected fallback SQL error" })
+      }
+      ps.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(sh, "fb-err", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => { ps.close(); phys_test_gone(dir); panic(e.to_string()) }
+  }
+  let core = sync::ClientCore::new("ws", "ws/s0", rt, db, noop_transport(), fn() -> Unit {})
+  let ov = base_codec::json_obj([
+    ("id", base_codec::json_str("s0")),
+    ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-0"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-1"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-2"))]),
+    ])),
+  ])
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }])
+  let _ = db.run("UPDATE station_profile SET json = '{ \"id\": \"p-0\", \"name\": \"Cold\" }' WHERE address = 'ws/s0' AND pid = 'p-0'")
+  let _ = db.run("UPDATE station_profile SET json = '{ \"id\": \"p-2\", \"name\": \"Warm\" }' WHERE address = 'ws/s0' AND pid = 'p-2'")
+
+  // 1. Cold slim path (`slim_profile_part_sql`): injected fallback error must return Err and never cache "".
+  fail_fallback[0] = true
+  match store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-0")) {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(v) => panic("cold fallback error was swallowed: " + v.0.unwrap_or("none"))
+  }
+  fail_fallback[0] = false
+  match store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-0")) {
+    sql::SqlResult::Ok((Some(t), true)) => w35_must(t == "{\"id\":\"p-0\",\"name\":\"Cold\"}", "cold recovery mismatch: " + t)
+    _ => panic("cold recovery failed")
+  }
+  // 2. Known-slim fast path (`slim_profile_one`): `part_slim_known` is now populated by p-0.
+  fail_fallback[0] = true
+  match store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-2")) {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(v) => panic("warm slim fallback error was swallowed: " + v.0.unwrap_or("none"))
+  }
+  fail_fallback[0] = false
+  match store::station_part_source(db, "ws/s0", "profiles", profile=Some("p-2")) {
+    sql::SqlResult::Ok((Some(t), true)) => w35_must(t == "{\"id\":\"p-2\",\"name\":\"Warm\"}", "warm slim recovery mismatch: " + t)
+    _ => panic("warm slim recovery failed")
+  }
+  core.stop()
+  ps.close()
+  phys_test_gone(dir)
+}
+
+test "w35_card_context_edit_delete_trim_invalid_and_questions_preload_4k_wal" {
+  let dir = phys_test_dir()
+  let p = dir + "/w35_cards.db"
+  let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open cards: " + e) }
+  }
+  let db = core.db
+  let base_ts = 1_789_900_000_000L
+  let th = 2002
+  let _ = store::ensure_md_kept(db)
+  let _ = core.events.put_threads_listed([base_codec::json_obj([
+    ("id", base_codec::json_int(th)), ("last", base_codec::json_int(9)),
+    ("read", base_codec::json_int(9)), ("unread", base_codec::json_int(0)),
+  ])])
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("c-cards")), ("ord", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(th)), ("session", base_codec::json_str("c-cards")),
+    ("title", base_codec::json_str("Cards")), ("lastActiveAt", base_codec::json_int64(base_ts)),
+    ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ("agents", base_codec::json_arr([])),
+  ])]))]))
+  let qctx = "## Question Context\n\nPick **one** carefully."
+  let draft_ctx = "Draft card context to skip"
+  let edited_ctx = "Edited card context to keep"
+  let deleted_ctx = "Deleted card context to skip"
+  let invalid_qctx = "Invalid question context to skip"
+  let login_ctx = "Login card context to skip"
+  let install_ctx = "Hidden install card context to skip"
+  let md = core.md_store_for("ws/s0")
+  for txt in [qctx, draft_ctx, edited_ctx, deleted_ctx, invalid_qctx, login_ctx, install_ctx] {
+    md.put_prepared(store::md_key(txt), base_codec::json_stringify(views::parse_md_ast(txt)), "t:" + th.to_string(), base_ts)
+  }
+  let _ = md.flush_turn()
+  let entries = [
+    base_codec::json_obj([
+      ("n", base_codec::json_int(1)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+      ("text", base_codec::json_str("draft msg")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("context", base_codec::json_str(draft_ctx))])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(2)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)),
+      ("text", base_codec::json_str("draft msg")),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("context", base_codec::json_str("  " + edited_ctx + "  ")),
+        ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("OK"))])])),
+      ])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(3)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+      ("text", base_codec::json_str("deleted msg")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("context", base_codec::json_str(deleted_ctx))])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(4)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("delete")), ("target", base_codec::json_int(3)),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(5)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+      ("text", base_codec::json_str("questions msg")),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("questions")),
+        ("questions", base_codec::json_arr([
+          base_codec::json_obj([
+            ("question", base_codec::json_str("Q1")),
+            ("context", base_codec::json_str("  " + qctx + "  ")),
+            ("options", base_codec::json_arr([
+              base_codec::json_obj([("label", base_codec::json_str("A"))]),
+              base_codec::json_obj([("label", base_codec::json_str("B"))]),
+            ])),
+          ]),
+        ])),
+      ])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(6)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+      ("text", base_codec::json_str("invalid questions msg")),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("questions")),
+        ("questions", base_codec::json_arr([
+          base_codec::json_obj([
+            ("question", base_codec::json_str("Bad")),
+            ("context", base_codec::json_str(invalid_qctx)),
+            ("options", base_codec::json_arr([])),
+          ]),
+        ])),
+      ])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(7)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+      ("text", base_codec::json_str("login card msg")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("login")), ("context", base_codec::json_str(login_ctx))])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(8)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("system")),
+      ("text", base_codec::json_str("install msg")),
+      ("install", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("context", base_codec::json_str(install_ctx))])),
+    ]),
+    base_codec::json_obj([
+      ("n", base_codec::json_int(9)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+      ("text", base_codec::json_str("ws context msg")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("context", base_codec::json_str("   \t\n  "))])),
+    ]),
+  ]
+  let _ = core.events.apply_sse_batch([wire::Event::{
+    id: Some("w35.cards"),
+    name: "thread",
+    data: base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_int(th)), ("last", base_codec::json_int(9)),
+      ("entries", base_codec::json_arr(entries)),
+    ])),
+  }])
+  let _ = core.db.flush_soon()
+  let _ = tp.ps.checkpoint_truncate()
+  core.stop()
+  tp.ps.close()
+
+  let (tp2, core2) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen cards: " + e) }
+  }
+  let md2 = core2.md_store_for("ws/s0")
+  let raw_res = store::read_chat_entries(md2, th, base_ts, rows=30)
+  let raw = match raw_res { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let es : Array[store::Entry] = []
+  for pair in raw { es.push(store::Entry::of_json(pair.0, pair.1)) }
+  let md3 = store::MdStore::new(core2.db, "ws/s0")
+  let keys = store::preload_chat_markdown(md3, es, raw)
+  w35_must(keys.contains(store::md_key(edited_ctx)), "trimmed edited card context must be preloaded")
+  w35_must(keys.contains(store::md_key(qctx)), "trimmed valid questions[].context must be preloaded")
+  w35_must(!keys.contains(store::md_key(draft_ctx)), "replaced draft card context must be skipped")
+  w35_must(!keys.contains(store::md_key(deleted_ctx)), "deleted card context must be skipped")
+  w35_must(!keys.contains(store::md_key(invalid_qctx)), "invalid questions[].context must be skipped")
+  w35_must(!keys.contains(store::md_key(login_ctx)), "login card context must be skipped")
+  w35_must(!keys.contains(store::md_key(install_ctx)), "hidden install system card context must be skipped")
+  w35_must(!keys.contains(store::md_key("   \t\n  ")), "whitespace-only context must be skipped")
+
+  // End-to-end subscribe:chat on fresh reopened core: `open.pion` skips `system` notice cards; when `views`
+  // renders the thread, `agent` decision card contexts fuse in Stage 1 (`Q1` contextMd asserted explicitly).
+  let (tp3, core3) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { core2.stop(); tp2.ps.close(); phys_test_gone(dir); panic("reopen cards e2e: " + e) }
+  }
+  tp3.logs.clear()
+  tp3.enabled = true
+  let t0 = store::md_now_us()
+  let out = w35_ok_wire(rt_wire_must(core3, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":2002,\"rows\":30}}", "sub cards"), "cards sub chat")
+  let dt = store::md_now_us() - t0
+  tp3.enabled = false
+  w35_must(out.contains("Edited card context to keep"), "rendered edited card context missing")
+  let parsed_out = match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("cards subscribe JSON parse failed: " + e)
+  }
+  let q_msg = match w35_find_seq(parsed_out, 5) {
+    Some(m) => m
+    None => panic("cards subscribe missing seq 5 (Q1)")
+  }
+  let q_card = match base_codec::json_get(q_msg, "card") { Some(c) => c; None => panic("seq 5 missing card") }
+  let q_arr = match base_codec::json_get(q_card, "questions") { Some(base_codec::Json::Arr(a)) if a.length() == 1 => a; _ => panic("seq 5 missing questions[0]") }
+  let q_ctx_md = match base_codec::json_get(q_arr[0], "contextMd") {
+    Some(base_codec::Json::Arr(nodes)) if nodes.length() > 0 => base_codec::Json::Arr(nodes)
+    _ => panic("seq 5 questions[0].contextMd missing or empty")
+  }
+  w35_must(base_codec::json_stringify(q_ctx_md) == base_codec::json_stringify(views::parse_md_ast(qctx)), "seq 5 questions[0].contextMd AST mismatch")
+  let st = w35_collect("cards:sub_chat", tp3, dt)
+  w35_must(st.md_many == 2, "cards:sub_chat with unhidden install notice card expected sql_md_many=2 (open skips system card, views draws it on demand), got " + st.md_many.to_string())
+
+  core3.stop()
+  tp3.ps.close()
+  core2.stop()
+  tp2.ps.close()
+  phys_test_gone(dir)
+}
+
+test "w35_md_store_read_guard_rollback_savepoint_and_external_write_4k_wal" {
+  let dir = phys_test_dir()
+  let p = dir + "/w35_md_guard.db"
+  let (tp, core) = match cp_open_traced(p, "ws", "ws/s0", [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open md guard: " + e) }
+  }
+  let db = core.db
+  let _ = store::ensure_md_kept(db)
+  let base_ts = 1_789_900_000_000L
+  let x = "Card markdown text for rollback check"
+  let k17 = store::md_key(x)
+  let k16 = w35_older_key_of(k17, 16)
+  let old_json = "[[\"p\",[\"old16\"]]]"
+  let tmp_json = "[[\"p\",[\"temp17\"]]]"
+  let _ = db.run("INSERT INTO md_kept(station, key, of, size, used, json) VALUES ('ws/s0', ?, 't:1', ?, ?, ?)", params=[
+    base_codec::json_str(k16), base_codec::json_int(old_json.length()), base_codec::json_int64(base_ts), base_codec::json_str(old_json),
+  ])
+
+  let stale_calls = [0]
+  let md = store::MdStore::new(db, "ws/s0", on_stale=Some(fn(_st : String, _th : Int, _text : String, _new_k : String, _old_k : String) -> Unit {
+    stale_calls[0] += 1
+  }))
+
+  // 1. SAVEPOINT temp v17 -> preload card -> ROLLBACK TO -> first draw MUST see v16 and call on_stale.
+  let _ = db.exec("SAVEPOINT w35_sp")
+  let _ = db.run("INSERT INTO md_kept(station, key, of, size, used, json) VALUES ('ws/s0', ?, 't:1', ?, ?, ?)", params=[
+    base_codec::json_str(k17), base_codec::json_int(tmp_json.length()), base_codec::json_int64(base_ts), base_codec::json_str(tmp_json),
+  ])
+  let entries = [store::Entry::of_json(1, base_codec::json_obj([
+    ("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+    ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("context", base_codec::json_str(x))])),
+  ]))]
+  let raw = [(1, base_codec::json_obj([
+    ("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")),
+    ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("context", base_codec::json_str(x))])),
+  ]))]
+  let _ = store::preload_chat_markdown(md, entries, raw)
+  w35_must(md.get(k17, base_ts) == Some(tmp_json), "inside savepoint should see temp v17")
+  let _ = db.exec("ROLLBACK TO w35_sp")
+  let _ = db.exec("RELEASE w35_sp")
+  let (_, provisional) = views::md_of_kept(md, x, 1, base_ts)
+  w35_must(provisional && stale_calls[0] == 1, "after ROLLBACK TO must drop temp v17, use v16, and invoke on_stale")
+
+  // 2. Negative cache invalidated by external INSERT into md_kept.
+  let y = "Initially missing markdown"
+  let ky = store::md_key(y)
+  w35_must(md.get(ky, base_ts).is_none(), "missing row cached negatively")
+  let ext_json = "[[\"p\",[\"ext17\"]]]"
+  let _ = db.run("INSERT INTO md_kept(station, key, of, size, used, json) VALUES ('ws/s0', ?, 't:2', ?, ?, ?)", params=[
+    base_codec::json_str(ky), base_codec::json_int(ext_json.length()), base_codec::json_int64(base_ts), base_codec::json_str(ext_json),
+  ])
+  w35_must(md.get(ky, base_ts) == Some(ext_json), "external INSERT must invalidate negative cache")
+
+  // 3. Raw ROLLBACK invalidates positive cache.
+  let _ = db.exec("BEGIN")
+  let z = "Rolled back positive row"
+  let kz = store::md_key(z)
+  let _ = db.run("INSERT INTO md_kept(station, key, of, size, used, json) VALUES ('ws/s0', ?, 't:3', ?, ?, ?)", params=[
+    base_codec::json_str(kz), base_codec::json_int(ext_json.length()), base_codec::json_int64(base_ts), base_codec::json_str(ext_json),
+  ])
+  w35_must(md.get(kz, base_ts) == Some(ext_json), "inside tx sees inserted row")
+  let _ = db.exec("ROLLBACK")
+  w35_must(md.get(kz, base_ts).is_none(), "raw ROLLBACK must invalidate positive cache")
+
+  // 4. `pending_replaces` decoupled from `self.read`: fresh `MdStore` (guard unsettled) -> put(k17, replaces=k16)
+  //    -> has(k16)/get(k16)/preload([k16]) must stay absent without reading disk -> flush_turn(allow_evict=false)
+  //    -> both SQLite and md.get(k16) must be absent.
+  let rep_text = "Pending replace older row"
+  let rk17 = store::md_key(rep_text)
+  let rk16 = w35_older_key_of(rk17, 16)
+  let rk18 = w35_older_key_of(rk17, 18)
+  let _ = db.run("INSERT INTO md_kept(station, key, of, size, used, json) VALUES ('ws/s0', ?, 't:4', ?, ?, ?)", params=[
+    base_codec::json_str(rk16), base_codec::json_int(old_json.length()), base_codec::json_int64(base_ts), base_codec::json_str(old_json),
+  ])
+  let md_rep = store::MdStore::new(db, "ws/s0")
+  md_rep.put_prepared(rk17, tmp_json, "t:4", base_ts, replaces=Some(rk16))
+  w35_must(!md_rep.has(rk16), "pending_replaces must hide committed rk16 on unsettled guard")
+  w35_must(md_rep.get(rk16, base_ts).is_none(), "get(rk16) must stay None while replace is pending")
+  md_rep.preload([rk16], older=false)
+  w35_must(!md_rep.has(rk16), "preload([rk16]) must not resurrect pending replaced key")
+  match md_rep.flush_turn(allow_evict=false) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("md_rep.flush_turn failed")
+  }
+  let rk16_cnt = match db.all("SELECT count(*) FROM md_kept WHERE station='ws/s0' AND key=?", params=[base_codec::json_str(rk16)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    _ => -1
+  }
+  w35_must(rk16_cnt == 0 && md_rep.get(rk16, base_ts).is_none(), "after flush_turn, rk16 must be gone from SQLite and cache")
+
+  // 4b. Settled guard -> put(rk18, replaces=rk17) -> external write -> get(rk17) stays None -> flush deletes rk17.
+  md_rep.put_prepared(rk18, ext_json, "t:4", base_ts, replaces=Some(rk17))
+  let _ = db.run("INSERT INTO md_kept(station, key, of, size, used, json) VALUES ('ws/s0', 'ext-other', 't:4', ?, ?, ?)", params=[
+    base_codec::json_int(ext_json.length()), base_codec::json_int64(base_ts), base_codec::json_str(ext_json),
+  ])
+  w35_must(md_rep.get(rk17, base_ts).is_none(), "external write must not clear pending_replaces for rk17")
+  match md_rep.flush_turn(allow_evict=false) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("md_rep second flush_turn failed")
+  }
+  let rk17_cnt = match db.all("SELECT count(*) FROM md_kept WHERE station='ws/s0' AND key=?", params=[base_codec::json_str(rk17)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+    _ => -1
+  }
+  w35_must(rk17_cnt == 0 && md_rep.get(rk17, base_ts).is_none(), "after second flush_turn, rk17 must be gone from SQLite and cache")
+
+  // 4c. Failed flush allowing DELETE while rejecting INSERT rolls back atomically (0 raw test DDL).
+  let rk19 = w35_older_key_of(rk17, 19)
+  let p_err = dir + "/w35_md_rep_err.db"
+  let ps_err = match PhysSql::open(p_err) { Ok(v) => v; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }
+  let fail_insert = [false]
+  let fail_station_a = [false]
+  let rt_err = effect::Runtime::new_at(None, 1_790_000_000_000L)
+  let sh_err = shell::Shell::stood_in(
+    rt_err,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let sql_txt = j_s(args, "sql")
+      if fail_insert[0] && (op == "sql.run" || op == "sql.exec") && sql_txt.contains("INSERT") && sql_txt.contains("md_kept") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected md_kept INSERT error" })
+      }
+      if fail_station_a[0] && (op == "sql.run" || op == "sql.exec") && sql_txt.contains("INSERT") && sql_txt.contains("md_kept") && base_codec::json_stringify(args).contains("\"ws/a\"") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected station A INSERT error" })
+      }
+      ps_err.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_err = match store::open_account_db(sh_err, "md-rep-err", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => { ps_err.close(); core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e.to_string()) }
+  }
+  let _ = store::ensure_md_kept(db_err)
+  let md_err = store::MdStore::new(db_err, "ws/s0")
+  md_err.put_prepared(rk18, ext_json, "t:4", base_ts)
+  match md_err.flush_turn(allow_evict=false) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("md_err seed flush_turn failed")
+  }
+  md_err.put_prepared(rk19, ext_json, "t:4", base_ts, replaces=Some(rk18))
+  fail_insert[0] = true
+  let fail_res = md_err.flush_turn(allow_evict=false)
+  fail_insert[0] = false
+  w35_must(match fail_res { sql::SqlResult::Err(_) => true; _ => false }, "injected INSERT flush_turn must fail")
+  let rk18_cnt = match db_err.all("SELECT count(*) FROM md_kept WHERE station='ws/s0' AND key=?", params=[base_codec::json_str(rk18)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0); _ => -1
+  }
+  let rk19_cnt = match db_err.all("SELECT count(*) FROM md_kept WHERE station='ws/s0' AND key=?", params=[base_codec::json_str(rk19)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0); _ => -1
+  }
+  w35_must(rk18_cnt == 1 && rk19_cnt == 0, "DELETE+failed INSERT must roll back: rk18=1 rk19=0")
+  w35_must(md_err.get(rk18, base_ts) == Some(ext_json) && md_err.get(rk19, base_ts).is_none(), "after failed INSERT rollback, rk18 readable and rk19 absent")
+
+  // 4d. Chained/overwrite replaces derived from `self.puts`:
+  //     (i) x->a, y->x, x->b leaves `a` readable after flush;
+  //     (ii) put(rk_cur, replaces=rk_old) then put(rk_cur, replaces=None) leaves `rk_old` readable and triggers on_stale when cold-drawn.
+  let ka_s = store::md_key("chain-a")
+  let kb_s = store::md_key("chain-b")
+  let kx_s = store::md_key("chain-x")
+  let ky_s = store::md_key("chain-y")
+  md_err.put_prepared(ka_s, old_json, "t:5", base_ts)
+  md_err.put_prepared(kb_s, tmp_json, "t:5", base_ts)
+  match md_err.flush_turn(allow_evict=false) { sql::SqlResult::Ok(true) => (); _ => panic("chain seed flush failed") }
+  md_err.put_prepared(kx_s, ext_json, "t:5", base_ts, replaces=Some(ka_s))
+  md_err.put_prepared(ky_s, ext_json, "t:5", base_ts, replaces=Some(kx_s))
+  md_err.put_prepared(kx_s, ext_json, "t:5", base_ts, replaces=Some(kb_s))
+  w35_must(md_err.has(ka_s), "chain overwrite must unhide ka_s immediately")
+  match md_err.flush_turn(allow_evict=false) { sql::SqlResult::Ok(true) => (); _ => panic("chain flush failed") }
+  w35_must(md_err.get(ka_s, base_ts) == Some(old_json), "ka_s must remain in SQLite and readable after chain overwrite flush")
+
+  let ow_text = "Overwrite clear replaces text"
+  let ow_cur = store::md_key(ow_text)
+  let ow_old = w35_older_key_of(ow_cur, 16)
+  md_err.put_prepared(ow_old, old_json, "t:6", base_ts)
+  match md_err.flush_turn(allow_evict=false) { sql::SqlResult::Ok(true) => (); _ => panic("ow_old seed flush failed") }
+  md_err.put_prepared(ow_cur, tmp_json, "t:6", base_ts, replaces=Some(ow_old))
+  w35_must(!md_err.has(ow_old), "pending replace hides ow_old")
+  md_err.put_prepared(ow_cur, tmp_json, "t:6", base_ts, replaces=None)
+  w35_must(md_err.has(ow_old), "clearing replaces on same key unhides ow_old")
+  match md_err.flush_turn(allow_evict=false) { sql::SqlResult::Ok(true) => (); _ => panic("ow_cur flush failed") }
+  w35_must(md_err.get(ow_old, base_ts) == Some(old_json), "ow_old survives flush after replaces=None overwrite")
+  let _ = db_err.run("DELETE FROM md_kept WHERE station='ws/s0' AND key=?", params=[base_codec::json_str(ow_cur)])
+  let ow_stale = [0]
+  let md_ow = store::MdStore::new(db_err, "ws/s0", on_stale=Some(fn(_st : String, _th : Int, _t : String, _nk : String, ok : String) -> Unit {
+    if ok == ow_old { ow_stale[0] += 1 }
+  }))
+  let (_, ow_prov) = views::md_of_kept(md_ow, ow_text, 6, base_ts)
+  w35_must(ow_prov && ow_stale[0] == 1, "cold draw after ow_old survived must fire on_stale with ow_old")
+
+  // 4e. Multi-station `flush_stations(["ws/a", "ws/b"])` failing on A preserves B's pending put and pending replace masking.
+  let err_stores = store::MdStores::new(db_err, "ws/a")
+  let ea = err_stores.for_station("ws/a")
+  let eb = err_stores.for_station("ws/b")
+  let eka = store::md_key("err-multi-a")
+  let ekb = store::md_key("err-multi-b")
+  let ekb_old = w35_older_key_of(ekb, 16)
+  eb.put_prepared(ekb_old, old_json, "t:7", base_ts)
+  match eb.flush_turn(allow_evict=false) { sql::SqlResult::Ok(true) => (); _ => panic("eb seed flush failed") }
+  ea.put_prepared(eka, ext_json, "t:7", base_ts)
+  eb.put_prepared(ekb, tmp_json, "t:7", base_ts, replaces=Some(ekb_old))
+  fail_station_a[0] = true
+  let mf_res = err_stores.flush_stations(["ws/a", "ws/b"], allow_evict=false)
+  fail_station_a[0] = false
+  w35_must(match mf_res { sql::SqlResult::Err(_) => true; _ => false }, "station A failure must fail flush_stations")
+  w35_must(eb.has(ekb) && eb.get(ekb, base_ts) == Some(tmp_json), "station B pending put must stay intact when A fails")
+  w35_must(!eb.has(ekb_old) && eb.get(ekb_old, base_ts).is_none(), "station B pending replace must keep ekb_old hidden when A fails")
+  ps_err.close()
+
+  // 4f. `any_pending_replaces` monotonic latch lifecycle regression (520 plain puts without `replaces`;
+  //     checks latch state transitions rather than benchmarking full render latency).
+  let md_cold520 = store::MdStore::new(db, "ws/c520")
+  let miss_keys : Array[String] = []
+  for i in 0..<520 {
+    let ck = store::md_key("cold520-item-" + i.to_string())
+    md_cold520.put_prepared(ck, old_json, "t:520", base_ts)
+    if i < 64 { miss_keys.push(store::md_key("cold520-miss-" + i.to_string())) }
+  }
+  w35_must(!md_cold520.pending_replaces_active(), "520 plain puts must keep pending_replaces_active=false")
+  md_cold520.preload(miss_keys, older=false)
+  for mk in miss_keys {
+    w35_must(!md_cold520.has(mk) && md_cold520.get(mk, base_ts).is_none(), "miss key stays absent")
+  }
+  w35_must(!md_cold520.pending_replaces_active(), "after 520 plain puts and misses latch must remain false")
+  let rep_520_old = store::md_key("cold520-old-rep")
+  let rep_520_new = store::md_key("cold520-new-rep")
+  md_cold520.put_prepared(rep_520_new, tmp_json, "t:520", base_ts, replaces=Some(rep_520_old))
+  w35_must(md_cold520.pending_replaces_active(), "replaces=Some(r!=key) must arm latch")
+  match md_cold520.flush_turn(allow_evict=false) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("md_cold520 flush_turn failed")
+  }
+  w35_must(!md_cold520.pending_replaces_active(), "flush_turn emptying puts must reset latch to false")
+
+  // 5. Multi-station `flush_stations(["ws/a", "ws/b"], allow_evict=false)` keeps station B hot (0 SQL).
+  let stores = store::MdStores::new(db, "ws/a")
+  let sa = stores.for_station("ws/a")
+  let sb = stores.for_station("ws/b")
+  let ka = store::md_key("Station A multi-flush markdown")
+  let kb = store::md_key("Station B multi-flush markdown")
+  sa.put_prepared(ka, old_json, "t:10", base_ts)
+  sb.put_prepared(kb, ext_json, "t:20", base_ts)
+  let _ = sb.get(kb, base_ts)
+  match stores.flush_stations(["ws/a", "ws/b"], allow_evict=false) {
+    sql::SqlResult::Ok(true) => ()
+    _ => panic("flush_stations A+B failed")
+  }
+  tp.logs.clear()
+  tp.enabled = true
+  let got_b = sb.get(kb, base_ts)
+  tp.enabled = false
+  w35_must(got_b == Some(ext_json), "station B read after multi-station flush mismatch")
+  w35_must(tp.logs.length() == 0, "station B.get(kb) after flush_stations must hit cache with 0 SQL, got " + tp.logs.length().to_string())
+
+  core.stop()
+  tp.ps.close()
+  phys_test_gone(dir)
+}

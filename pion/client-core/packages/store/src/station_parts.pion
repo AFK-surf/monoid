@@ -482,11 +482,12 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   match (held, profile) {
     (Some((cache_key, part_gen, stamp)), Some(id)) if slim_one && part_slim_known(db, station).is_some() =>
     match slim_profile_one(db, station, id) {
-      Some(t) => {
+      sql::SqlResult::Ok(Some(t)) => {
         station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + "1" + t))
         return sql::SqlResult::Ok((Some(t), true))
       }
-      None => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => ()
     }
     _ => ()
   }
@@ -499,6 +500,7 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     }
     _ => params
   }
+  let slim_hit = [false]
   match row_typed(db, kept, kept_params, fn(r : sql::SqlRow) -> (Bool, Option[String]) {
     if !slim { return (r.col_int(0) == 1, if column == "origin" { r.col_opt_text(1) } else { Some(r.col_text(1)) }) }
     match (column, profile) {
@@ -507,6 +509,7 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
         let ok = r.col_opt_int64(2) == Some(1L)
         // (held kept slim where this handle holds what it reads: its next profile read of its slot alone)
         match (ok, held, r.col_opt_int64(4)) { (true, Some(_), Some(n)) => part_slim_keep(db, station, n); _ => () }
+        if ok { slim_hit[0] = true }
         (ok, Some(r.col_text(3)))
       }
       ("profiles", None) => match r.col_opt_text(2) { Some(map) => (true, Some(map)); None => (r.col_int(0) == 1, Some(r.col_text(1))) }
@@ -518,6 +521,13 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     }
   }) {
     sql::SqlResult::Ok(Some((true, text))) => {
+      let text = match (slim_hit[0], profile, text) {
+        (true, Some(id), Some(raw)) => match slim_profile_text_checked(db, station, id, raw) {
+          sql::SqlResult::Ok(checked) => Some(checked)
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        _ => text
+      }
       match held {
         Some((cache_key, part_gen, stamp)) => {
           let encoded = match text {

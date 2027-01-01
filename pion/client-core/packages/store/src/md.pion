@@ -492,8 +492,10 @@ pub struct MdStore {
   pub mut db : sql::Sql
   pub mut station : String
   read : Map[String, Option[Kept]]
+  read_guard : DbGuard
   puts : Map[String, MdPut]
   mut put_order : Array[String]
+  mut any_pending_replaces : Bool
   touches : Map[String, Int64]
   mut touch_order : Array[String]
   opened_at : Map[String, Int64]
@@ -540,7 +542,7 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
-  if self.losses != self.db.soon_rollback_count() || self.budget.evicted.contains(self.station) { return false }
+  if !self.read_guard.is_current(self.db) || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
     None => false
@@ -583,8 +585,10 @@ pub fn MdStore::new(
     db: db,
     station: station,
     read: Map::new(),
+    read_guard: DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true),
     puts: Map::new(),
     put_order: [],
+    any_pending_replaces: false,
     touches: Map::new(),
     touch_order: [],
     opened_at: Map::new(),
@@ -719,7 +723,7 @@ pub fn MdStores::flush_stations_with_budget(
   let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
     for i in 0..<pending_stores.length() {
-      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx) {
+      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx, already_drained=true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(w) => if w { wrote = true }
       }
@@ -864,10 +868,10 @@ pub fn MdStore::evicting(self : MdStore) -> Bool {
 
 /// Apply any cross-station LRU evictions recorded for `self.station` on the shared `MdBudget`.
 fn MdStore::drain_evicted(self : MdStore) -> Unit {
+  let _ = self.sync_read_guard()
   let losses = self.db.soon_rollback_count()
   if self.losses != losses {
     self.losses = losses
-    self.read.clear()
     self.older_readings = None
     self.budget.size = None
     self.budget.evicting = false
@@ -882,25 +886,6 @@ fn MdStore::drain_evicted(self : MdStore) -> Unit {
     }
     None => ()
   }
-}
-
-/// Clear all in-memory read caches and pending write queues (`drop_workspace` / DB switch).
-pub fn MdStore::clear(self : MdStore) -> Unit {
-  self.read.clear()
-  self.puts.clear()
-  self.put_order.clear()
-  self.touches.clear()
-  self.touch_order.clear()
-  self.opened_at.clear()
-  self.uses.clear()
-  self.use_order.clear()
-  self.key_memo.clear()
-  self.older_readings = None
-  self.older_readings_gen = -1L
-  self.budget.size = None
-  self.budget.evicting = false
-  self.budget.evicted.remove(self.station)
-  self.asked_later = false
 }
 
 /// Switch backing SQLite handle atomically, discarding any caches from the previous database.
@@ -991,10 +976,15 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
 /// Preload trees for `keys` in a single chunked statement (and one more for older readings if any miss).
 pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = true) -> Unit {
   self.drain_evicted()
+  let replacing = self.pending_replaces_set()
   let rest : Array[String] = []
   let missed : Array[String] = []
   for k in keys {
     if self.puts.contains(k) { continue }
+    if replacing is Some(rs) && rs.contains(k) {
+      if older { missed.push(k) }
+      continue
+    }
     match self.read.get(k) {
       None => rest.push(k)
       Some(None) => if older { missed.push(k) }
@@ -1022,7 +1012,10 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
       None => older_md_keys(k)
     }
     for o in cand {
-      if !self.puts.contains(o) && !self.read.contains(o) { olders.push(o) }
+      if !self.puts.contains(o) && !self.read.contains(o) {
+        let rep = match replacing { Some(rs) => rs.contains(o); None => false }
+        if !rep { olders.push(o) }
+      }
     }
   }
   if olders.length() == 0 {
@@ -1043,6 +1036,9 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
   match self.read.get(key) {
     Some(found) => found.is_some()
     None => {
+      if self.is_pending_replace(key) {
+        return false
+      }
       let found = self.kept_one(key)
       self.read.set(key, found)
       found.is_some()
@@ -1056,11 +1052,14 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
 /// none here again (`#mdKept = false`).
 pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bool] {
   self.drain_evicted()
+  let replacing = self.pending_replaces_set()
   let out : Map[String, Bool] = Map::new()
   let rest : Array[String] = []
   for k in keys {
     if self.puts.get(k).is_some() {
       out.set(k, true)
+    } else if replacing is Some(rs) && rs.contains(k) {
+      ()
     } else {
       match self.read.get(k) {
         Some(found) => if found.is_some() { out.set(k, true) }
@@ -1156,9 +1155,11 @@ pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
 /// What this store's own flush wrote leaves the older readings known (`older_readings_present`): its puts were noted
 /// as they were put, and what it let go of leaves none unknown.
 fn MdStore::own_flush_known(self : MdStore, gen_before : Int64) -> Unit {
+  let gen_after = self.db.table_generation("md_kept")
   if self.older_readings.is_some() && self.older_readings_gen == gen_before {
-    self.older_readings_gen = self.db.table_generation("md_kept")
+    self.older_readings_gen = gen_after
   }
+  let _ = self.read_guard.carry(self.db, 0, gen_before, gen_after)
 }
 
 pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {
@@ -1196,6 +1197,9 @@ fn MdStore::get_raw(self : MdStore, key : String, now : Int64) -> Option[String]
   let found = match self.read.get(key) {
     Some(f) => f
     None => {
+      if self.is_pending_replace(key) {
+        return None
+      }
       let f = self.kept_one(key)
       self.read.set(key, f)
       f
@@ -1275,8 +1279,9 @@ fn MdStore::flush_owned(
   page_limit : Int,
   byte_limit : Int,
   allow_evict : Bool = true,
+  already_drained : Bool = false,
 ) -> sql::SqlResult[Bool] {
-  self.drain_evicted()
+  if !already_drained { self.drain_evicted() }
   self.asked_later = false
   let do_evict = allow_evict && self.budget.evicting
   if !self.pending() && !do_evict {
@@ -1326,9 +1331,15 @@ fn MdStore::flush_owned(
   for i in 0..<self.put_order.length() {
     self.puts.remove(self.put_order[i])
   }
+  for pv in puts {
+    if pv.replaces is Some(r) && !put_keys.contains(r) {
+      self.read.remove(r)
+    }
+  }
   self.use_order = []
   self.touch_order = []
   self.put_order = []
+  if self.puts.length() == 0 { self.any_pending_replaces = false }
 
   for i in 0..<uses.length() {
     let u = uses[i]
