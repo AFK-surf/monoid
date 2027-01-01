@@ -415,6 +415,23 @@ pub fn ClientCore::notices_clear_account(self : ClientCore) -> Unit {
   self.notices.rows_held.clear()
   self.notices.account_gen += 1L
   self.notices.ws_gen.clear()
+  for win in self.notices.windows.keys() {
+    match self.notices.windows.get(win) {
+      Some(f) => {
+        f.chat = None
+        f.chat_id = None
+        f.chat_end = false
+        f.chat_end_seq = None
+        f.chat_seen = None
+        f.chat_ws = None
+        f.thread = None
+        f.open_ws = None
+        f.open_seq = 0L
+        f.open_epoch = -1L
+      }
+      None => ()
+    }
+  }
   self.notices_timer_let_go()
 }
 

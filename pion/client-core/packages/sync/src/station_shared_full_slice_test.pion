@@ -57,7 +57,7 @@ fn fsl_seed(ev : StationEvents, c : FslCase) -> Unit {
 
 /// Confirmations heard (`on_chat_client_key`), and the one chat whose confirmation moves another chat row.
 fn fsl_hook(ev : StationEvents, heard : Array[String], moves : String) -> Unit {
-  ev.on_chat_client_key = fn(b : sql::Burst, cid : String, _ck : String, _s : String, _t : Int) -> sql::SqlResult[Unit] {
+  ev.on_chat_client_key = fn(b : sql::Burst, cid : String, _ck : String, _s : String, _t : Int64) -> sql::SqlResult[Unit] {
     heard.push(cid)
     if cid != moves { return sql::SqlResult::Ok(()) }
     match b.run_typed("UPDATE chat SET title = title WHERE station = ? AND id = 'sh-0'", params=[sql::SqlParam::Text(ev.station)]) {

@@ -818,6 +818,7 @@ fn ClientCore::resolve_focus_window_pending(self : ClientCore, st : String, sess
   let canon_st = canonical_station(ws, eff_raw_st)
   let use_st = if canon_st.length() > 0 { canon_st } else { eff_raw_st }
   match self.resolve_made_pending_session(eff_raw_st, sess) {
+    Some((_, mth)) if mth > 0 => return Some((use_st, "thread:" + mth.to_string()))
     Some((made_sess, _)) if made_sess.length() > 0 && !made_sess.starts_with("new:") =>
     return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, made_sess)))
     _ => ()
@@ -828,14 +829,16 @@ fn ClientCore::resolve_focus_window_pending(self : ClientCore, st : String, sess
     _ => ()
   }
   for row in self.local_outbox.made_here.get(eff_raw_st).unwrap_or([]) {
-    if row.2 == sess && row.1.length() > 0 && !row.1.starts_with("new:") {
-      return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, row.1)))
+    if row.2 == sess {
+      if row.0 > 0 { return Some((use_st, "thread:" + row.0.to_string())) }
+      if row.1.length() > 0 && !row.1.starts_with("new:") { return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, row.1))) }
     }
   }
   if use_st != eff_raw_st {
     for row in self.local_outbox.made_here.get(use_st).unwrap_or([]) {
-      if row.2 == sess && row.1.length() > 0 && !row.1.starts_with("new:") {
-        return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, row.1)))
+      if row.2 == sess {
+        if row.0 > 0 { return Some((use_st, "thread:" + row.0.to_string())) }
+        if row.1.length() > 0 && !row.1.starts_with("new:") { return Some((use_st, self.upgrade_to_formal_session(eff_raw_st, row.1))) }
       }
     }
   }
@@ -930,14 +933,6 @@ fn ClientCore::effective_open_chat_for_ws(self : ClientCore, ws : String, prefs_
   }
 }
 
-fn ClientCore::prefs_open_for_ws(self : ClientCore, ws : String) -> Option[(String, String)] {
-  let prefs = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => j
-    sql::SqlResult::Err(_) => base_codec::Json::Null
-  }
-  chats_collapsed_of(prefs, ws).1
-}
-
 fn ClientCore::sync_pending_open_ws(self : ClientCore, workspaces : Array[String], skip_notify : Array[String], keep_last_group_ws : Option[String]) -> Unit {
   let check : Array[String] = []
   let add = fn(ws : String) {
@@ -953,14 +948,10 @@ fn ClientCore::sync_pending_open_ws(self : ClientCore, workspaces : Array[String
     }
   }
   for ws in check {
-    let prefs_open = self.prefs_open_for_ws(ws)
-    let now_ov : Option[Option[(String, String)]] = match self.window_open_choice_for_ws(ws) {
-      Some(choice) if choice != prefs_open => Some(choice)
-      _ => None
-    }
-    let prev_ov = self.chats_windows.window_open_shown.get(ws)
-    if now_ov == prev_ov { continue }
-    match now_ov {
+    let now_choice = self.window_open_choice_for_ws(ws)
+    let prev_choice = self.chats_windows.window_open_shown.get(ws)
+    if now_choice == prev_choice { continue }
+    match now_choice {
       Some(choice) => self.chats_windows.window_open_shown.set(ws, choice)
       None => self.chats_windows.window_open_shown.remove(ws)
     }

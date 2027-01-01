@@ -948,7 +948,7 @@ pub fn LocalOutbox::reconcile_pending_chat_in_burst(
   client_key : String,
   station : Option[String] = None,
   session : String = "",
-  thread : Int = 0,
+  thread : Int64 = 0L,
 ) -> sql::SqlResult[Unit] {
   self.stage_pending_reconcile_in_burst(b, resolve_station(self.station, station), chat_id, client_key, session=session, thread=thread)
 }

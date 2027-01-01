@@ -156,6 +156,7 @@ fn pending_ready_for_station(
   pends : Array[store::PendingRow],
   seen_client_keys : Map[String, Bool],
   seen_rows : Map[String, Bool],
+  seen_threads : Map[String, Bool],
 ) -> sql::SqlResult[Array[(store::PendingRow, base_codec::Json, Option[(String, Int)])]] {
   let cands : Array[(store::PendingRow, base_codec::Json, Option[(String, Int)])] = []
   if pends.length() == 0 { return sql::SqlResult::Ok(cands) }
@@ -169,7 +170,16 @@ fn pending_ready_for_station(
     let made = pending_made_of(pj)
     if pending_unshown(pj, made) { continue }
     match made {
-      Some((ms, _)) => if seen_rows.get(memo_key(station, ms)).is_some() || chat_record_for_session_any(db, station, ms).is_some() { continue }
+      Some((ms, mth)) =>
+      if mth > 0 {
+        let th_hit = seen_threads.get(memo_key(station, mth.to_string())).is_some() || match store::get_chat_by_thread_any(db, station, mth) {
+          sql::SqlResult::Ok(Some(_)) => true
+          _ => false
+        }
+        if th_hit { continue }
+      } else if seen_rows.get(memo_key(station, ms)).is_some() || chat_record_for_session_any(db, station, ms).is_some() {
+        continue
+      }
       None => ()
     }
     let ck = memo_key(station, pr.key)

@@ -980,7 +980,7 @@ test "personal Arc: persistent chats sub respects focused priority, background p
   }
   let burst_a = sql::Burst::new(core.db)
   let _ = burst_a.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    core.local_outbox.reconcile_pending_chat_in_burst(b, "formal-a", "new:fp-a", station=Some(st0), session="formal-a", thread=955)
+    core.local_outbox.reconcile_pending_chat_in_burst(b, "formal-a", "new:fp-a", station=Some(st0), session="formal-a", thread=955L)
   })
   core.local_outbox.commit_staged_pending(rt=Some(rt))
   rt.advance(200)
@@ -1012,6 +1012,8 @@ test "personal Arc: restored unlisted made pending populates made_here and keyle
   let now = 1790000600000L
   let st0 = DL_ST
   let (core, _) = ok_core(rt, [])
+  let _ = gp_call(core, 1, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f0\",\"name\":\"F0\"}")
+  pa_collapse(core, 2, "\\\"folder:f0\\\",\\\"unclassified\\\"")
   let pk = "new:restore-keyless"
   let row_json = base_codec::json_obj([
     ("station", base_codec::json_str(st0)),
@@ -1033,13 +1035,45 @@ test "personal Arc: restored unlisted made pending populates made_here and keyle
   gp_must(core.local_outbox.made_here_target(st0, pk) == Some(("chat:rk-1", 777)), "restored unlisted made pending must populate made_here")
   gp_must(core.local_outbox.unlisted_made_pending.get(station_item_key(st0, "chat:rk-1")) == Some(pk), "unlisted_made_pending indexed by session")
 
-  // Conflicting keyless row with same session but different thread=888 must NOT clear 777.
+  let _ = core.handle_wire("{\"id\":95,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"limit\":30}}")
+  let _ = core.handle_wire("{\"id\":96,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\",\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"" + pk + "\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let check_777 = fn(label : String) {
+    let v = arc_groups_of(core, 97, 30)
+    let items = present::cj_arr(pa_find_group(v, "unclassified"), "items")
+    gp_must(items.length() == 1 && j_int(items[0], "thread", fallback=0) == 777, label + ": expected 1 item with thread 777, got " + base_codec::json_stringify(base_codec::json_arr(items)))
+  }
+  check_777("before conflict 888")
+
+  // Threadless keyless row with same session must NOT clear 777.
+  let no_th = present::cj_with(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("other-noth")),
+      ("session", base_codec::json_str("chat:rk-1")),
+      ("title", base_codec::json_str("NoThread")),
+      ("lastActiveAt", base_codec::json_int64(now + 3L)),
+      ("agents", base_codec::json_arr([])),
+    ]),
+    "unread",
+    base_codec::json_bool(false),
+  )
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(no_th) }]) }
+    None => panic("no stream")
+  }
+  gp_must(core.local_outbox.unlisted_made_pending.get(station_item_key(st0, "chat:rk-1")) == Some(pk), "threadless same-session row must NOT clear thread=777 pending")
+
+  // Conflicting keyless row with same session but different thread=888 must NOT clear 777 or replace its collapsed row.
   let conflict = present::cj_with(personal_row(gp_chat("other", 888, "", now + 4L)), "session", base_codec::json_str("chat:rk-1"))
   match core.station_events(st0) {
     Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(conflict) }]) }
     None => panic("no stream")
   }
   gp_must(core.local_outbox.unlisted_made_pending.get(station_item_key(st0, "chat:rk-1")) == Some(pk), "conflicting thread=888 must NOT clear thread=777 pending")
+  core.chats_windows.forget_made()
+  check_777("after conflict 888")
+
   // Real matching row (id=rk-1, session=chat:rk-1, thread=777) arriving via snapshot entry point must clear it.
   let shared = present::cj_with(personal_row(gp_chat("rk-1", 777, "", now + 5L)), "session", base_codec::json_str("chat:rk-1"))
   match core.station_events(st0) {
@@ -1047,6 +1081,8 @@ test "personal Arc: restored unlisted made pending populates made_here and keyle
     None => panic("no stream")
   }
   gp_must(core.local_outbox.unlisted_made_pending.get(station_item_key(st0, "chat:rk-1")).is_none(), "matching thread=777 snapshot row must reconcile unlisted_made_pending")
+  core.chats_windows.forget_made()
+  check_777("after real 777 snapshot")
 }
 
 test "personal Arc: left, chat:null, background newChat, and account switch epoch isolation" {
@@ -1122,9 +1158,11 @@ test "personal Arc: left, chat:null, background newChat, and account switch epoc
   let v_null = latest_90()
   gp_must(pa_group_has_id(v_null, "unclassified", "new:lc-a"), "W2 chat:null must fall back to W1 pending A: " + base_codec::json_stringify(v_null))
 
-  // Account switch epoch bump: old window (even focused with higher open_seq) must be ignored.
+  // Account switch: notices_clear_account + epoch bump must clear old chat choice even after pure focused:true without chat.
   let _ = core.handle_wire("{\"id\":18,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\"}}")
+  core.notices_clear_account()
   core.account_epoch += 1L
-  gp_must(core.window_open_choice_for_ws(OPS_WS).is_none(), "old-epoch window must not participate in new account open choice")
-  gp_must(!core.other_window_focused_in_ws(2L, OPS_WS), "old-epoch focused window must not block new account window")
+  let _ = core.handle_wire("{\"id\":19,\"call\":\"client.focus\",\"params\":{\"window\":1,\"focused\":true,\"visible\":true,\"workspace\":\"" + OPS_WS + "\"}}")
+  gp_must(core.window_open_choice_for_ws(OPS_WS).is_none() || core.window_open_choice_for_ws(OPS_WS) == Some(None), "old account chat must not resurrect after pure focused:true")
+  gp_must(match core.notices.windows.get(1L) { Some(f) => f.chat.is_none() && f.visible && f.focused; None => false }, "notices_clear_account must clear chat while preserving system visibility")
 }

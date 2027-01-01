@@ -671,7 +671,7 @@ test "sidebar hover: same session on two plain formal IDs never steals slot" {
 test "sidebar hover: global Pass 2a formal id runs before session fallback so B is not stolen by A" {
   fresh_app()
   let k = "held/pass2a-global-id"
-  let row_a = sfbase::ChatItem::{ ..held_new_item("ws/s1", "a", ""), session: "s1" }
+  let row_a = sfbase::ChatItem::{ ..held_new_item("ws/s1", "s1", "new:k-a"), session: "s1" }
   let row_b_old = sfbase::ChatItem::{ ..held_new_item("ws/s1", "b", "new:k"), session: "s1" }
   let d0 = [sfbase::ChatDay::{
     ..held_group("one", ["a"]),

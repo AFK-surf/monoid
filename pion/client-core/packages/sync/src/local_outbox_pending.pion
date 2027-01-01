@@ -176,27 +176,21 @@ fn LocalOutbox::read_thread_outbox_items_in_burst(
   }
 }
 
-fn LocalOutbox::stage_pending_reconcile_in_burst(
-  self : LocalOutbox,
-  b : sql::Burst,
-  st : String,
-  chat_id : String,
-  client_key : String,
-  session : String = "",
-  thread : Int = 0,
-) -> sql::SqlResult[Unit] {
+fn LocalOutbox::stage_pending_reconcile_in_burst(self : LocalOutbox, b : sql::Burst, st : String, chat_id : String, client_key : String, session : String = "", thread : Int64 = 0L) -> sql::SqlResult[Unit] {
   let (eff_client_key, op, mark_listed) = if client_key.length() == 0 {
     if self.unlisted_made_pending.length() == 0 { return sql::SqlResult::Ok(()) }
-    let ck = match self.unlisted_made_pending.get(station_item_key(st, chat_id)) {
-      Some(k) => k
+    let (ck, by_sess) = match self.unlisted_made_pending.get(station_item_key(st, chat_id)) {
+      Some(k) => (k, false)
       None => match if session.length() > 0 && session != chat_id { self.unlisted_made_pending.get(station_item_key(st, session)) } else { None } {
-        Some(k) => k
+        Some(k) => (k, true)
         None => return sql::SqlResult::Ok(())
       }
     }
     match self.pending_of(ck) {
       Some(o) if o.station == st && !o.listed => match o.made {
-        Some((_, mth)) if mth > 0 && thread > 0 && thread != mth => return sql::SqlResult::Ok(())
+        Some((_, mth)) if by_sess => if mth > 0 && thread == mth.to_int64() { (ck, o, true) } else { return sql::SqlResult::Ok(()) }
+        Some((_, mth)) if mth > 0 && thread > 0L && thread != mth.to_int64() => return sql::SqlResult::Ok(())
+        None if by_sess => return sql::SqlResult::Ok(())
         _ => (ck, o, true)
       }
       _ => return sql::SqlResult::Ok(())
