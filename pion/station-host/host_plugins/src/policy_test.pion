@@ -214,4 +214,18 @@ test "policy: missing or corrupt cloud.json fails closed to Locked([])" (w : Wor
     reg::SafeModePolicy::Open => panic("corrupt cloud.json must not be treated as open")
   }
   remove_tree(corrupt_dir)
+
+  let no_ws_dir = temp_data("policy-no-ws")
+  ck(station_sys::mkdir_p(no_ws_dir + "/mesh"), "mesh dir")
+  let me = rep("a", 64)
+  let no_ws_cloud = "{\"origin\":\"https://still.fail\",\"station\":\"" + me + "\",\"workspace_name\":\"Home\",\"name\":\"here\",\"relay_urls\":[],\"peers\":[],\"revocations\":[]}"
+  ck(station_sys::write_file_atomic(no_ws_dir + "/mesh/cloud.json", no_ws_cloud.to_bytes(), mode=384), "no-workspace cloud.json")
+  ck(station_sys::write_file_atomic(station_cloud::pending_lock_path(no_ws_dir), "{}".to_bytes(), mode=384), "pending lock")
+  let no_ws_store = station_cloud::CloudStore::open(no_ws_dir, test_cloud_fs())
+  ck(no_ws_store.state.is_some() && no_ws_store.home().is_none(), "parseable cloud.json without workspace yields state Some and home None")
+  match policy_of(no_ws_store, WS, 1800000000.0) {
+    reg::SafeModePolicy::Locked(keys) => ck(keys.length() == 0, "missing workspace with pending lock approves nothing")
+    reg::SafeModePolicy::Open => panic("missing workspace with pending lock must not be treated as open")
+  }
+  remove_tree(no_ws_dir)
 }
