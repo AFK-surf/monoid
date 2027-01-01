@@ -1654,3 +1654,176 @@ test "R3 edge cases: hidden input delivers, 90ms debounce flushes before input, 
     }
   }
 }
+
+///|
+struct TermSpy { views : Array[(String, String, Int, Int, Bool)], cancels : Array[(String, Int)], cbs : Array[(String, Int, (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit)], next_id : signals::Ref[Int] }
+fn TermSpy::new() -> TermSpy { TermSpy::{ views: [], cancels: [], cbs: [], next_id: signals::ref_new(0) } }
+fn term_jint(p : codec::Json, k : String) -> Int { match settings::field(Some(p), k) { Some(codec::Json::Number(v, _)) => v.to_int(); _ => 0 } }
+fn term_obj(xs : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(xs)) }
+fn term_st(id : String, phase : String, c : Int, r : Int, types : Bool, cwd : String) -> codec::Json { term_obj([("terminal", codec::Json::String(id)), ("state", term_obj([("id", codec::Json::String(id)), ("phase", codec::Json::String(phase)), ("cols", codec::Json::Number(c.to_double(), Option::None)), ("rows", codec::Json::Number(r.to_double(), Option::None)), ("may", codec::Json::True), ("types", if types { codec::Json::True } else { codec::Json::False }), ("cwd", codec::Json::String(cwd))]))]) }
+fn term_stale() -> Result[codec::Json, codec::Json] { Err(term_obj([("code", codec::Json::String("auth_stale"))])) }
+fn term_out(s : String) -> (codec::Json, Option[Bytes]) { (term_obj([("out", codec::Json::True)]), Some(utf16::encode_utf8(s))) }
+fn TermSpy::src(self : TermSpy, tag : String, shell~ : Bool = false) -> sfbase::Source {
+  let base = sfbase::made_source()
+  let terms = sfbase::Topic::{ value: Some(term_obj([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([]))])), error: Option::None, version: 1 }
+  let raw = sfbase::Source::{ ..base, topic_read: fn(n, p) { if n == "terminals" { terms } else { (base.topic_read)(n, p) } }, call: fn(_, _, d) { d(Ok(term_obj([]))) }, cancel: fn(id) { self.cancels.push((tag, id)) }, stream: fn(n, p, _, ov, d) {
+    if n != "terminal.view" { return 0 }
+    self.next_id.v += 1; let sid = self.next_id.v
+    self.views.push((tag, settings::text(Some(p), "terminal"), term_jint(p, "cols"), term_jint(p, "rows"), settings::flag(Some(p), "control")))
+    self.cbs.push((tag, sid, ov, d)); sid
+  } }
+  if shell { sfbase::shell_answers(raw) } else { raw }
+}
+fn term_mount(p : view::View, src : sfbase::Source, tid : String, watch : Bool, w : Double, h : Double) -> Unit {
+  p.width(.Is(Some(w)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(h)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  terminal_pane_node(p, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: tid, watch, cwd: "/p" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { w }, height=fn() { h }, in_tab=true, keep_open=fn() { true })
+}
+fn term_reset() -> Unit { sf::presenters_reset(); sfbase::reset(); terminal_sessions.clear() }
+fn term_end(t : ui::Tester, spy : TermSpy) -> Unit { spy.cbs.clear(); t.dispose(); terminal_sessions.clear() }
+fn term_sess(tid : String) -> TermSess { collections::opt_unwrap(collections::ordered_map_get_mapkey(terminal_sessions, term_sess_key("ws1/st1", tid))) }
+
+///|
+test "reused TermSess auth_stale survives shell_answers window close and close() cancels stream_src" {
+  term_reset(); let spy = TermSpy::new(); let (src1, src2) = (spy.src("src1", shell=true), spy.src("src2", shell=true))
+  let show_main = signals::signal(false)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, tree=fn(root) { root.show(at_once=true, fn() { show_main.get() }, fn(p) { term_mount(p, src2, "term-real-1", true, 900.0, 700.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, w=1000.0, h=800.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.set_window_opens(true); t.set_windows_in_process(true); t.set_window_beside_size(1, 500.0, 600.0)
+  let w1_resolved : signals::Ref[Int] = signals::ref_new(0)
+  ui::set_window_tree(fn(_, _) { fn(r) { r.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore; terminal_pane_node(r, src1, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-auth-1", watch: true, cwd: "/p" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 600.0 }, in_tab=true, keep_open=fn() { true }, on_resolved=fn(_, _) { w1_resolved.v += 1 }) } })
+  if !sfbase::open_window(.Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-auth-1", watch: true, cwd: "/p" })) { panic("open wid1") }
+  let wid1 = t.windows_beside()[0].0
+  t.in_window(wid1, fn() { t.draw() }); t.run_for(ui::move_most_ms)
+  let (cw, _, _) = ui::terminal_grid_metrics(terminal_size)
+  let (m2c, m2r) = terminal_cells(900.0, 700.0, 0.0, cell=cw, head=terminal_tab_bar_h, foot=0.0, line_h=terminal_line)
+  let (s1_id, s1_val, s1_done) = (spy.cbs[0].1, spy.cbs[0].2, spy.cbs[0].3)
+  s1_val(term_st("term-real-1", "live", 40, 20, false, "/p"), Option::None); t.run_for(ui::move_most_ms)
+  show_main.set(true); t.run_for(ui::move_most_ms)
+  match t.query(.Button, label=sf::t("web-pages.screen.control")) { Some(n) => t.tap(n.rect.0 + n.rect.2 / 2.0, n.rect.1 + n.rect.3 / 2.0); Option::None => panic("take btn missing") }
+  t.run_for(ui::move_most_ms); t.close_window_beside(wid1); t.run_for(ui::move_most_ms); s1_done(term_stale()); t.run_for(ui::move_most_ms)
+  let v2 = if spy.views.length() >= 2 { Some(spy.views[1]) } else { None }
+  let c1_any = collections::arr_any(spy.cancels, fn(c) { c.1 == s1_id })
+  term_end(t, spy); ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  if w1_resolved.v != 1 || v2 != Some(("src2", "term-real-1", m2c, m2r, true)) || c1_any { panic("shell_answers handoff failed: res=\{w1_resolved.v} v2=\{v2.is_some()} c1_any=\{c1_any}") }
+  // Cross-Source TermSess::close() cancels stream_src (src1), not active mount's src2; same-window new#1 still resolves.
+  term_reset(); let sp2 = TermSpy::new(); let (a1, a2) = (sp2.src("src1"), sp2.src("src2"))
+  let (s_b, s_n, n_res) = (signals::signal(false), signals::signal(true), signals::ref_new(0))
+  let tc = ui::Tester::new(fn(_) { () }, tree=fn(r) {
+    term_mount(r, a1, "term-close", false, 500.0, 500.0)
+    r.show(at_once=true, fn() { s_b.get() }, fn(p) { term_mount(p, a2, "term-close", false, 700.0, 500.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    r.show(at_once=true, fn() { s_n.get() }, fn(p) { terminal_pane_node(p, a1, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "new#1", watch: false, cwd: "/p" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, width=fn() { 500.0 }, height=fn() { 400.0 }, in_tab=true, keep_open=fn() { true }, on_resolved=fn(_, _) { n_res.v += 1 }) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=800.0, h=600.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  tc.run_for(ui::move_most_ms); s_b.set(true); tc.run_for(ui::move_most_ms)
+  let close_sid = sp2.cbs[0].1; term_sess("term-close").close()
+  let cc1 = collections::arr_filter(sp2.cancels, fn(c) { c.0 == "src1" && c.1 == close_sid }).length()
+  let cc2 = collections::arr_filter(sp2.cancels, fn(c) { c.0 == "src2" && c.1 == close_sid }).length()
+  s_n.set(false); tc.frame(); sp2.cbs[1].2(term_st("term-new-real", "live", 40, 20, true, "/p"), Option::None)
+  term_end(tc, sp2)
+  if cc1 != 1 || cc2 != 0 || n_res.v != 1 { panic("close/resolve failed: src1=\{cc1} src2=\{cc2} n_res=\{n_res.v}") }
+}
+
+///|
+test "TermSess stream_gen guards stale callbacks and eviction, caps auth_stale retries, and recovers sync fail" {
+  term_reset(); let spy = TermSpy::new(); let (src1, src2) = (spy.src("src1"), spy.src("src2"))
+  let (s1, s2) = (signals::signal(true), signals::signal(false))
+  let race : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, tree=fn(r) {
+    sf::action_box_node(r, fn() { "race" }, fn(_) { (race.v)() }, fn(b) { b.width(.Is(Some(20.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    r.show(at_once=true, fn() { s1.get() }, fn(p) { term_mount(p, src1, "term-gen", false, 600.0, 500.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    r.show(at_once=true, fn() { s2.get() }, fn(p) { term_mount(p, src2, "term-gen", false, 800.0, 600.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=900.0, h=700.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let (s1_val, s1_done) = (spy.cbs[0].2, spy.cbs[0].3)
+  sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-gen", watch: false, cwd: "" })) |> ignore
+  s2.set(true); t.run_for(ui::move_most_ms); s1.set(false); t.frame()
+  race.v = fn() { s1_val(term_st("term-gen", "ended", 60, 20, true, "/p"), Option::None); s1_done(term_stale()) }
+  t.tap(10.0, 10.0); t.run_for(ui::move_most_ms); race.v = fn() { }
+  let kept_tab = sfbase::remote_space_has_terminal("ws1/st1", "term-gen"); sfbase::remote_space_close_all()
+  if spy.views.length() != 2 || !kept_tab { term_end(t, spy); panic("eviction guard/reopen: views=\{spy.views.length()} kept=\{kept_tab}") }
+  let (s2_id, s2_val, s2_done) = (spy.cbs[1].1, spy.cbs[1].2, spy.cbs[1].3)
+  s2_val(term_st("term-gen", "live", 80, 24, true, "/fresh"), Option::None)
+  let o2 = term_out("FRESH"); s2_val(o2.0, o2.1); t.frame()
+  s1_done(term_stale()); s1_val(term_st("term-gen", "ended", 40, 10, false, "/stale"), Option::None)
+  let o1 = term_out("STALE"); s1_val(o1.0, o1.1); t.run_for(ui::move_most_ms)
+  let sess = term_sess("term-gen"); let vt_txt = match sess.kept.v { Some(vt) => vt.text(); Option::None => "" }
+  let s2_cancelled = collections::arr_any(spy.cancels, fn(c) { c.1 == s2_id })
+  if spy.views.length() != 2 || s2_cancelled || settings::text(sess.state.untracked(), "phase") != "live" || vt_txt.contains("STALE") || !vt_txt.contains("FRESH") { term_end(t, spy); panic("stale guard failed") }
+  // Retry cap: "live" resets counter, then 2 consecutive auth_stale reopen and 3rd stops.
+  s2_done(term_stale()); t.run_for(ui::move_most_ms)
+  spy.cbs[2].2(term_st("term-gen", "live", 80, 24, true, "/p"), Option::None)
+  spy.cbs[2].3(term_stale()); t.run_for(ui::move_most_ms)
+  spy.cbs[3].3(term_stale()); t.run_for(ui::move_most_ms)
+  spy.cbs[4].3(term_stale()); t.run_for(ui::move_most_ms)
+  let capped_views = spy.views.length(); term_end(t, spy)
+  if capped_views != 5 { panic("auth_stale cap expected 5 total views, got \{capped_views}") }
+  // Ended stream completing with Ok keeps call_ref/VT/phase on keep_open remount without reopening.
+  term_reset(); let sp_ok = TermSpy::new(); let ok_src = sp_ok.src("s"); let sm_ok = signals::signal(true)
+  let t_ok = ui::Tester::new(fn(_) { () }, tree=fn(r) { r.show(at_once=true, fn() { sm_ok.get() }, fn(p) { term_mount(p, ok_src, "term-ok", false, 600.0, 500.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, w=800.0, h=600.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t_ok.run_for(ui::move_most_ms); let orig_ok = term_sess("term-ok")
+  sp_ok.cbs[0].2(term_st("term-ok", "ended", 60, 20, false, "/p"), Option::None)
+  let oe = term_out("BYE"); sp_ok.cbs[0].2(oe.0, oe.1); sp_ok.cbs[0].3(Ok(term_obj([]))); sm_ok.set(false); t_ok.frame(); sm_ok.set(true); t_ok.run_for(ui::move_most_ms)
+  let same_ok = physical_equal(orig_ok, term_sess("term-ok")) && settings::text(orig_ok.state.untracked(), "phase") == "ended" && (match orig_ok.kept.v { Some(vt) => vt.text().contains("BYE"); Option::None => false })
+  let ok_views = sp_ok.views.length(); term_end(t_ok, sp_ok)
+  if ok_views != 1 || !same_ok { panic("ended Ok remount failed: views=\{ok_views} same=\{same_ok}") }
+  // Sync auth_stale does not loop; remount closes old VT (no leak) and opens fresh stream.
+  term_reset(); let mut sync_n = 0; let base = sfbase::made_source()
+  let sync_src = sfbase::Source::{ ..base, stream: fn(n, _, _, _, d) { if n == "terminal.view" { sync_n += 1; d(term_stale()); sync_n } else { 0 } } }
+  let sm = signals::signal(true)
+  let ts = ui::Tester::new(fn(_) { () }, tree=fn(r) { r.show(at_once=true, fn() { sm.get() }, fn(p) { term_mount(p, sync_src, "term-sync", false, 600.0, 500.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, w=800.0, h=600.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  ts.run_for(ui::move_most_ms); let ss = term_sess("term-sync")
+  let stuck = ss.call_ref.v is Some(_) || ss.reopen_wanted
+  sm.set(false); ts.frame(); sm.set(true); ts.run_for(ui::move_most_ms)
+  let closed_old_vt = ss.kept.v is Option::None; ts.dispose(); terminal_sessions.clear()
+  if sync_n != 2 || stuck || !closed_old_vt { panic("sync auth_stale recovery failed: n=\{sync_n} stuck=\{stuck} closed=\{closed_old_vt}") }
+}
+
+///|
+test "TermSess defers auth_stale while parked or unmounted and hands off when higher hidden mount parks" {
+  term_reset(); let spy = TermSpy::new(); let src = spy.src("s"); let shown = signals::signal(["a"])
+  let t1 = ui::Tester::new(fn(_) { () }, tree=fn(r) { r.each(fn() { shown.get() }, fn(k) { k }, at_once=true, keeps=fn() { ["a", "b"] }, fn(p, ks) { if signals::untracked(fn() { ks.get() }) == "a" { term_mount(p, src, "term-park", false, 600.0, 500.0) } else { p.width(.Is(Some(600.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore } }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, w=800.0, h=600.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t1.run_for(ui::move_most_ms); shown.set(["b"]); t1.run_for(ui::move_most_ms)
+  spy.cbs[0].3(term_stale()); t1.run_for(ui::move_most_ms); let parked_n = spy.views.length()
+  shown.set(["a"]); t1.run_for(ui::move_most_ms); let woken_n = spy.views.length(); term_end(t1, spy)
+  if parked_n != 1 || woken_n != 2 { panic("parked/wake mismatch: \{parked_n}/\{woken_n}") }
+  term_reset(); let sp2 = TermSpy::new(); let src2 = sp2.src("s"); let sm = signals::signal(true)
+  let t2 = ui::Tester::new(fn(_) { () }, tree=fn(r) { r.show(at_once=true, fn() { sm.get() }, fn(p) { term_mount(p, src2, "term-gap", false, 600.0, 500.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, w=800.0, h=600.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t2.run_for(ui::move_most_ms); sm.set(false); t2.frame()
+  sp2.cbs[0].3(term_stale()); t2.run_for(ui::move_most_ms); let gap_n = sp2.views.length()
+  sm.set(true); t2.run_for(ui::move_most_ms); let rem_n = sp2.views.length(); term_end(t2, sp2)
+  if gap_n != 1 || rem_n != 2 { panic("gap/remount mismatch: \{gap_n}/\{rem_n}") }
+  term_reset(); let sp3 = TermSpy::new(); let src3 = sp3.src("s"); let tabs = signals::signal(["a", "b"])
+  let t3 = ui::Tester::new(fn(_) { () }, tree=fn(r) { r.each(fn() { tabs.get() }, fn(k) { k }, at_once=true, keeps=fn() { ["a", "b"] }, fn(p, _) { term_mount(p, src3, "term-hid-park", false, 500.0, 300.0) }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore }, w=800.0, h=600.0, platform=0, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t3.run_for(ui::move_most_ms); t3.set_window_state(0, false, false); t3.run_for(ui::move_most_ms)
+  term_sess("term-hid-park").reopen_wanted = true; tabs.set(["a"]); t3.run_for(ui::move_most_ms)
+  let hid_n = sp3.views.length(); term_end(t3, sp3)
+  if hid_n != 2 { panic("parking higher hidden mount failed handoff: views=\{hid_n}") }
+}
+
+///|
+test "workspace switching away blocks mouse, touch, keyboard, 90ms resize, and defers auth_stale" {
+  let ws = codec::Json::Array([term_obj([("account", term_obj([("sub", codec::Json::String("u1")), ("email", codec::Json::String("a@b.c")), ("name", codec::Json::String("A")), ("picture", codec::Json::String(""))])), ("workspaces", codec::Json::Array([term_obj([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W1")), ("role", codec::Json::String("member"))]), term_obj([("id", codec::Json::String("ws2")), ("name", codec::Json::String("W2")), ("role", codec::Json::String("member"))])])), ("ownedWorkspaces", codec::Json::Array([])), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True), ("ownPicture", codec::Json::False), ("beta", codec::Json::False)])])
+  let wt = sfbase::Topic::{ value: Some(ws), error: Option::None, version: 1 }
+  let pt = sfbase::Topic::{ value: Some(term_obj([("workspace", codec::Json::String("ws1"))])), error: Option::None, version: 1 }
+  for touch in [false, true] {
+    term_reset(); let evs : Array[String] = []; let cbs : Array[(codec::Json, Option[Bytes]) -> Unit] = []; let dones : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let base = sfbase::made_source()
+    let src = sfbase::Source::{ ..base, topic_read: fn(n, p) { if n == "workspaces" { wt } else if n == "prefs" { pt } else { (base.topic_read)(n, p) } }, call: fn(n, _, d) { if n == "terminal.resize" || n == "terminal.input" { evs.push(n) }; d(Ok(term_obj([]))) }, stream: fn(n, p, _, ov, d) { if n == "terminal.view" { evs.push("view"); cbs.push(ov); dones.push(d); ov(term_st("term-sw", "live", term_jint(p, "cols"), term_jint(p, "rows"), true, "/p"), Option::None); cbs.length() } else { 0 } } }
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore; sf::set_words(sfbase::fill) }, tree=fn(r) { sfbase::workspace_switch_node(r, src, fn(_, _, _) { false }); term_mount(r, src, "term-sw", false, 800.0, 600.0) }, w=800.0, h=600.0, platform=if touch { 1 } else { 0 }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms); let o = term_out("\u{1b}[?1000h\u{1b}[?1006h"); cbs[0](o.0, o.1); t.frame()
+    let sess = term_sess("term-sw")
+    // Desktop tests non-steal against another mount (99); touch keeps the real active mount to verify 90ms resize cancellation.
+    if !touch { sess.input_wid = Some(99); sess.active_mount.set(99) }
+    let before = evs.length()
+    if touch { t.set_ime_inset(220.0); t.resize(800.0, 380.0); t.run_for(20.0) }
+    sfbase::switch_workspace_to(src, "ws2"); t.frame()
+    t.wheel(200.0, 200.0, -40.0); t.right_click(200.0, 200.0); t.press_at(200.0, 200.0); t.release(200.0, 200.0); t.type_text("x")
+    dones[0](term_stale()); t.run_for(120.0)
+    let during = evs.length() - before; let stolen = !touch && (sess.active_mount.untracked() == 1 || sess.input_wid == Some(0)); let catching = t.key_catching()
+    sfbase::switch_workspace_to(src, "ws1"); t.run_for(ui::move_most_ms)
+    let reopened = collections::arr_filter(evs, fn(x) { x == "view" }).length()
+    if reopened == 2 { let o2 = term_out("\u{1b}[?1000h\u{1b}[?1006h"); cbs[1](o2.0, o2.1); t.frame() }
+    let after_ok = evs.length(); t.press_at(200.0, 200.0); t.release(200.0, 200.0); t.run_for(ui::move_most_ms)
+    let resumed = collections::arr_any(collections::array_slice_clamp(evs, after_ok, evs.length()), fn(x) { x == "terminal.input" })
+    cbs.clear(); dones.clear(); t.dispose(); terminal_sessions.clear()
+    if during != 0 || stolen || catching || reopened != 2 || !resumed { panic("switch guard touch=\{touch}: during=\{during} stolen=\{stolen} catch=\{catching} reopen=\{reopened} resumed=\{resumed}") }
+  }
+}
