@@ -434,8 +434,8 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   }
   guard at >= 0 else { return (v, list) }
   let m = v.messages[at]
-  // (answered already, or a person's words after it in the chat: the core's word stands)
-  guard m.decision is Some(d) && !d.resolved else { return (v, list) }
+  // (answered already, or by no words, or a person's words after it in the chat: the core's word stands)
+  guard card_takes_words(m) else { return (v, list) }
   // (there as they were sent: a card come since, their agent's answer to them, is not what they answer; the frame the
   // core has them, its view read before their row is taken over, would have said that one answered for a frame)
   guard collections::arr_iter(sending).any(fn(l) { m.seq <= l.newest }) else { return (v, list) }
