@@ -181,10 +181,12 @@ fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] =
 }
 
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
-fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
+fn Plane::members_changed(self : Plane, secs : Int64, refresh_rescue~ : Bool = true) -> Unit {
   for authority in self.members.authority { authority.notify() }
   self.hub_recheck(secs)
-  self.rescue_trust_changed(clock_monotonic_us() / 1000L)
+  if refresh_rescue {
+    self.rescue_trust_changed(clock_monotonic_us() / 1000L)
+  }
   let snap = RecheckCache::new(self.client.store, self.client.key.id, secs)
   if self.members.doors.length() > 0 {
     for conn in self.members.doors.keys() {

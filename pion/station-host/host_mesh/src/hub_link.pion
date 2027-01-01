@@ -368,7 +368,7 @@ fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec:
   self.serial
 }
 
-fn Plane::flush_hub_sync_marks_and_ways(self : Plane) -> Unit {
+fn Plane::flush_hub_sync_marks_and_ways(self : Plane, refresh_rescue~ : Bool = true) -> Unit {
   let h = self.hub
   if h.sync_marks_dirty {
     h.sync_marks_dirty = false
@@ -399,12 +399,12 @@ fn Plane::flush_hub_sync_marks_and_ways(self : Plane) -> Unit {
     self.sync_ways_look(now, secs)
     self.tell_ways_cloud(secs)
     self.sync_bound_relays(secs)
-    self.rescue_trust_changed(now)
+    if refresh_rescue { self.rescue_trust_changed(now) }
   }
 }
 
-fn Plane::flush_hub_sync_dirty(self : Plane) -> Unit {
-  self.flush_hub_sync_marks_and_ways()
+fn Plane::flush_hub_sync_dirty(self : Plane, refresh_rescue~ : Bool = true) -> Unit {
+  self.flush_hub_sync_marks_and_ways(refresh_rescue=refresh_rescue)
   let h = self.hub
   if h.sync_carried_dirty || h.sync_notify_memory.length() > 0 {
     let carried_dirty = h.sync_carried_dirty
@@ -421,12 +421,14 @@ fn Plane::flush_hub_sync_dirty(self : Plane) -> Unit {
   }
 }
 
-fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
-  self.flush_hub_sync_dirty()
+fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : Bool = true, refresh_rescue~ : Bool = true) -> Unit {
+  self.flush_hub_sync_dirty(refresh_rescue=refresh_rescue)
   self.mark_marks_sync_dirty()
   // (a peer back on the roster is asked at once; the records' backoffs stand)
   self.hub.records.dirty = true
-  self.hub_recheck(secs)
+  if recheck_hub {
+    self.hub_recheck(secs)
+  }
   let h = self.hub
   if h.sleep_committed { return }
   let cfg = match (h.fs.read_text)(h.config_path) { Ok(Some(raw)) => decoded(raw); _ => base_codec::json_null() }
@@ -902,6 +904,7 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
     h.reading = 0L
     if self.inbox.presence_retired() {
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
+      self.flush_if_presence_dirty(now, secs)
       return "hub:read"
     }
     let kind = match station_http::decode_ws_next_done(d) {
@@ -910,7 +913,10 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
         let k = hub_input_kind(inp)
         match inp {
           Refused(_, _) | Dropped(_) => ()
-          _ => if k != "hub:sync" { self.flush_hub_sync_dirty() }
+          _ => if k != "hub:sync" {
+            self.flush_if_presence_dirty(now, secs)
+            self.flush_hub_sync_dirty()
+          }
         }
         self.hub_input(inp, now, secs)
         k
@@ -920,14 +926,29 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
         let k = hub_input_kind(inp)
         match inp {
           Refused(_, _) | Dropped(_) => ()
-          _ => if k != "hub:sync" { self.flush_hub_sync_dirty() }
+          _ => if k != "hub:sync" {
+            self.flush_if_presence_dirty(now, secs)
+            self.flush_hub_sync_dirty()
+          }
         }
         self.hub_input(inp, now, secs)
         k
       }
-      Ok(Closed(_, why)) => { self.hub_disconnect(now, secs, why); "hub:read" }
-      Err(e) => { self.hub_disconnect(now, secs, e.message); "hub:read" }
-      _ => { self.flush_hub_sync_dirty(); "hub:read" }
+      Ok(Closed(_, why)) => {
+        self.hub_disconnect(now, secs, why)
+        self.flush_if_presence_dirty(now, secs)
+        "hub:read"
+      }
+      Err(e) => {
+        self.hub_disconnect(now, secs, e.message)
+        self.flush_if_presence_dirty(now, secs)
+        "hub:read"
+      }
+      _ => {
+        self.flush_if_presence_dirty(now, secs)
+        self.flush_hub_sync_dirty()
+        "hub:read"
+      }
     }
     match h.handle { Some(id) => h.reading = self.call("ws.next", socket_arg(id)); None => () }
     return kind
