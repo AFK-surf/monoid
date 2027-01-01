@@ -16,7 +16,9 @@ struct ComputerPixelsJob {
   action : String
   args : String
   stop : host_runtime::CancelToken
-  operating : Mutex[Array[Int]]
+  /// Each screen's own lock (by its canonical id): one screen's actions one at a time, whichever session asks, and
+  /// never one screen's wait for another's.
+  operating : KeyedLocks
   views : Option[host_connects::ScreenViews]
   computer_views : ComputerViews
   name : String
@@ -25,18 +27,35 @@ struct ComputerPixelsJob {
   done : host_http::Pending
 }
 
+/// The one id `computer` knows a screen by, for its locks, views and routing: `simulator:<UDID>`, `browser:<target>`
+/// and `android:<serial>` with their colon however it was written (`%3A`); an account's sign-in page, which agents
+/// never drive, and anything else are left as given.
+fn canonical_computer_screen_id(raw : String) -> String {
+  if let Some(id) = host_connects::simulator_screen_id(raw) { return id }
+  if host_connects::valid_browser_agent_screen_id(raw) { return host_connects::agent_browser_screen_id(raw).unwrap_or(raw) }
+  host_connects::android_screen_id(raw).unwrap_or(raw)
+}
+
+/// Why `computer` takes no action on `screen` (its canonical id), if it cannot: none given, an Android screen (listed
+/// by `screen`, watched and driven by people, not yet by `computer`), or no such screen here.
+fn computer_screen_refusal(screen : String) -> Option[String] {
+  if screen == "" { return Some("screen is required: the id of one of this station's screens; the `screen` tool lists them.") }
+  if screen == "desktop" || host_connects::simulator_screen_id(screen).is_some() || host_connects::valid_browser_agent_screen_id(screen) { return None }
+  if let Some(android) = host_connects::android_screen_id(screen) {
+    return Some(android+" is an Android screen: the `screen` tool lists it and people can watch and drive it in the app, but `computer` cannot take its screenshots or send it input yet, so nothing was sent. Use adb on this station for it (`adb devices` lists it), or ask a person to drive it.")
+  }
+  Some("no screen "+screen+" on this station; the `screen` tool lists its screens")
+}
+
 fn Remoting::computer_pixels(self : Remoting, pool : WaitPool, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], session : String, name : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
   let raw = field(args,"action").trim()
   let act = if raw == "" { "screenshot" } else { raw }
   let raw_screen = field(args,"screen").trim()
-  let screen = host_connects::simulator_screen_id(raw_screen).unwrap_or(raw_screen)
+  let screen = canonical_computer_screen_id(raw_screen)
   if !["screenshot","click","move","drag","scroll","type","key","wait"].contains(act) {
     return Some(text_result("unknown action "+act+": screenshot, tree, click, move, drag, scroll, type, set, key, wait",true))
   }
-  if screen == "" { return Some(text_result("screen is required: the id of one of this station's screens; the `screen` tool lists them.",true)) }
-  if screen != "desktop" && host_connects::simulator_screen_id(screen).is_none() && !host_connects::valid_browser_agent_screen_id(screen) {
-    return Some(text_result("no screen "+screen+" on this station; the `screen` tool lists its screens",true))
-  }
+  if let Some(refused) = computer_screen_refusal(screen) { return Some(text_result(refused,true)) }
   let call_epoch = self.computer_views.session_epoch(session)
   let work = ComputerPixelsJob::{
     helper:self.desktop_helper,connects,data:owner.data,assets:self.assets,session,screen,action:act,args:base_codec::json_stringify(args),stop:owner.stop,
@@ -71,6 +90,7 @@ fn computer_pixels_run_pipe(
   get_title : () -> String,
   get_url : () -> String,
   expected_epoch : Int = -1,
+  waited : Int = -1,
 ) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
   let operating = action != "wait" && action != "screenshot"
   let sample_human_gen = fn() -> Int {
@@ -151,24 +171,35 @@ fn computer_pixels_run_pipe(
       }
     }
   }
+  // `reached`: events that reached the device's transport, got through or not; `sent`: those of them that got through.
+  // An event refused before it was sent, or one the screen takes nothing for, is neither: an action that reached
+  // nothing did nothing and may be asked again as it is, and one that reached anything may have done part of itself.
+  let reached = AtomicInt::new(0)
   let sent = AtomicInt::new(0)
   let pipe = ComputerPipe::{
     picture: raw_pipe.picture,
     input: fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json, hold_tag : String, release_tag : String, release : Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String] {
+      let before = (raw_pipe.entered)()
       let r = (raw_pipe.input)(mac, linux, portal, hold_tag, release_tag, release)
-      if r.is_ok() { let _ = sent.fetch_add(1) }
+      if (raw_pipe.entered)() != before {
+        let _ = reached.fetch_add(1)
+        if r.is_ok() { let _ = sent.fetch_add(1) }
+      }
       r
     },
     release_holds: raw_pipe.release_holds,
+    entered: raw_pipe.entered,
   }
   let said_res = match action {
     "click" | "move" | "scroll" => desktop_click(pipe,first,action,args)
     "drag" => desktop_drag(pipe,first,args)
-    "type" => desktop_type(pipe,args)
+    "type" => desktop_type(pipe,args,simulator=screen.starts_with("simulator:"))
     "key" => desktop_key(pipe,args)
-    "wait" => match desktop_delay(w,stop,tree_number(args,"ms").unwrap_or(1000.0)) {
-      Ok(ms) => Ok("Waited "+ms.to_string()+" ms.")
-      Err(e) => Err(e)
+    "wait" => if waited >= 0 { Ok("Waited "+waited.to_string()+" ms.") } else {
+      match desktop_delay(w,stop,tree_number(args,"ms").unwrap_or(1000.0)) {
+        Ok(ms) => Ok("Waited "+ms.to_string()+" ms.")
+        Err(e) => Err(e)
+      }
     }
     _ => Err("unknown action "+action)
   }
@@ -183,9 +214,12 @@ fn computer_pixels_run_pipe(
       if had_holds {
         computer_views.mark_screen_uncertain(screen)
       }
-      let n = sent.load()
-      if n > 0 {
+      if reached.load() > 0 {
         computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        let n = sent.load()
+        if n == 0 {
+          return Err("Input on " + screen + " was interrupted while sending its first event (" + e + "), which may have reached the screen in part: take a screenshot to check the screen before retrying.")
+        }
         return Err("Input on " + screen + " was interrupted after sending " + n.to_string() + " event(s) (" + e + "): take a screenshot to check the screen before retrying.")
       }
       return Err(e)
@@ -229,7 +263,7 @@ fn ComputerPixelsJob::check_uncertain(self : ComputerPixelsJob, operating : Bool
   Ok(())
 }
 
-fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec::Json, initial_view_id : String = "", initial_gen : Int = -1) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec::Json, initial_view_id : String = "", initial_gen : Int = -1, waited : Int = -1) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
   let action = self.action
   let operating = action != "wait" && action != "screenshot"
   self.check_uncertain(operating)?
@@ -240,7 +274,7 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
     }
   }
   let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String, get_url : () -> String) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
-    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch)
+    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch,waited=waited)
   }
   let mut start_view_id = initial_view_id
   let mut start_gen = initial_gen
@@ -371,26 +405,40 @@ fn computer_other_viewers(views : Option[host_connects::ScreenViews], screen : S
   if others.length() == 0 { "" } else { "\nAlso on this screen: " + others.join(", ") + "." }
 }
 
+/// The action under its screen's lock, taken and given back here alone: whatever the action answers, the lock is let go
+/// before the answer is, so no way out of it keeps the screen from the next.
+fn ComputerPixelsJob::locked(self : ComputerPixelsJob, act : () -> Result[(String,Option[host_connects::DesktopPicture],String),String]) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+  self.operating.acquire(self.screen)
+  let acted = act()
+  self.operating.release(self.screen)
+  acted
+}
+
 fn ComputerPixelsJob::run(self : ComputerPixelsJob, w : World) -> Unit {
   let args = match base_codec::json_parse(self.args) { Ok(args) => args; Err(_) => base_codec::json_null() }
-  let acted = self.operating.with_lock(fn(_) {
-    let acting = self.action != "wait" && self.action != "screenshot"
-    let acted = match self.check_uncertain(acting) {
-      Err(e) => Err(e)
-      Ok(_) => if self.screen.starts_with("browser:") {
-        self.act(w,args)
-      } else {
-        match self.views {
-          Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
-            Err(e) => Err(e)
-            Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+  let acting = self.action != "wait" && self.action != "screenshot"
+  // A wait sends nothing: it waits before it takes its screen's lock (which its screenshot takes), so it holds back
+  // neither that screen's input nor any other screen.
+  let waited = if self.action == "wait" { desktop_delay(w,self.stop,tree_number(args,"ms").unwrap_or(1000.0)) } else { Ok(-1) }
+  let acted = match waited {
+    Err(e) => Err(e)
+    Ok(waited) => self.locked(fn() {
+      match self.check_uncertain(acting) {
+        Err(e) => Err(e)
+        Ok(_) => if self.screen.starts_with("browser:") {
+          self.act(w,args,waited=waited)
+        } else {
+          match self.views {
+            Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
+              Err(e) => Err(e)
+              Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen,waited=waited)
+            }
+            None => self.act(w,args,waited=waited)
           }
-          None => self.act(w,args)
         }
       }
-    }
-    acted
-  })
+    })
+  }
   let result = match acted {
     Ok((said,Some(frame),raw_title)) => {
       let dims = frame.width.to_string()+"×"+frame.height.to_string()

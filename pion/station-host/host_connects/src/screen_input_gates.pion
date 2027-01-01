@@ -1,0 +1,46 @@
+// A screen's input gate for the agent steps and releases that use it: each holds it (`active_ops`) from taking it to
+// the end, so a view leaving meanwhile never drops a gate a step may yet hold keys in (screen_input.pion's
+// `sim_button_gate_acquire` / `sim_button_gate_release` as for the simulator's buttons). Lock order: `views`, then
+// `input_gates`; a gate's own `lock` is given up before `release_input_gate`.
+
+/// `input_gate`, held by one more step until `release_input_gate`: taken and counted in one hold of `views`.
+fn ScreenViews::acquire_input_gate(self : ScreenViews, screen : String, create : Bool) -> Option[ScreenInputGate] {
+  self.views.with_lock(fn(_) {
+    let found = self.input_gate_locked(screen, create)
+    if let Some(g) = found { let _ = g.active_ops.fetch_add(1) }
+    found
+  })
+}
+
+/// Ends a step's hold of `gate`; the last one out drops it as a view's leaving would, when no view is open on it.
+fn ScreenViews::release_input_gate(self : ScreenViews, screen : String, gate : ScreenInputGate) -> Unit {
+  if gate.active_ops.fetch_add(-1) == 1 {
+    self.views.with_lock(fn(views) {
+      let mut still_open = false
+      for vid in views.keys() {
+        let v = views[vid]
+        if v.screen == screen && v.view.ended.load() == 0 { still_open = true; break }
+      }
+      self.drop_input_gate_locked(screen, still_open)
+    })
+  }
+}
+
+/// Must be called while holding `self.views` so gate removal is atomic with view join/leave.
+/// Advances `input_epoch` on eviction so any recreated gate gets a strictly greater generation (no ABA).
+/// Retains the gate while unconfirmed held inputs remain so the next live connection can release them, and while an
+/// agent step or release runs on it (`active_ops`).
+fn ScreenViews::drop_input_gate_locked(self : ScreenViews, screen : String, still_open : Bool) -> Unit {
+  if screen == "" || still_open { return }
+  let mut kept = false
+  self.input_gates.with_lock(fn(gates) {
+    match gates.get(screen) {
+      Some(g) => {
+        // (an agent step or release still running on it keeps it: it may yet hold what that step left down)
+        if g.active_ops.load() > 0 || (g.forgotten.load() == 0 && g.held.with_lock(fn(h) { h.length() > 0 })) { kept = true } else { let _ = gates.remove(screen) }
+      }
+      None => ()
+    }
+  })
+  if !kept { let _ = self.next_epoch_locked() }
+}
