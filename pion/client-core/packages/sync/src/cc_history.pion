@@ -106,6 +106,8 @@ pub struct HistoryLink {
   mut uncached_waiters : Bool
   // Response bytes received on `!idle` history reads in the current sweep (reset on `history_catching_from`/`history_start`).
   mut first_batch_bytes : Int64
+  // Deferred paged `/threads` continuation waiting for `catching` to close (cleared on take, reconnect, drop, or stop).
+  mut deferred_threads : Option[() -> Unit]
 }
 
 fn HistoryLink::new() -> HistoryLink {
@@ -138,6 +140,7 @@ fn HistoryLink::new() -> HistoryLink {
     rest_cursor: [None],
     uncached_waiters: false,
     first_batch_bytes: 0L,
+    deferred_threads: None,
   }
 }
 
@@ -290,14 +293,12 @@ pub fn ClientCore::history_syncing(self : ClientCore, stations : Array[String]) 
 }
 
 fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
-  for pair in self.refresh_chats_headers() {
-    self.emit_sub_out(pair.0, pair.1)
-  }
-  self.outbox.tell(CoreEvent::OverlayApplied(if station == "" { self.station } else { station }, "", "history_catching"))
-  // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`, and its
-  // own first round said, `#roundOver`)
+  let target = if station == "" { self.station } else { station }
+  for pair in self.refresh_chats_headers() { self.emit_sub_out(pair.0, pair.1) }
+  self.outbox.tell(CoreEvent::OverlayApplied(target, "", "history_catching"))
   self.links_moved()
-  self.first_round_over(if station == "" { self.station } else { station })
+  self.first_round_over(target)
+  match self.history.links.get(target) { Some(link) => history_take_deferred_threads(link); None => () }
 }
 
 /// `#catchingFrom`: the station's stream opened after the device was away from it: what changed meanwhile is being
@@ -305,6 +306,7 @@ fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
 fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : Bool, cause : String = "other") -> Unit {
   self.client_reports.first_round_begins(st, resumed, cause=cause)
   let link = self.history_link(st)
+  history_clear_deferred_threads(link)
   link.first_batch_bytes = 0L
   link.catching_epoch += 1
   link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new() })
@@ -609,6 +611,7 @@ fn ClientCore::history_rest(self : ClientCore, st : String, sweep : Int) -> Unit
   if link.sweep != sweep { return }
   link.first_done = sweep
   self.history_lull(st)
+  history_take_deferred_threads(link)
   if self.history_in_view(st) { self.history_idle_on(st) }
 }
 

@@ -10,7 +10,26 @@ fn thread_guard_snap(db : sql::Sql, require_trusted~ : Bool = false) -> store::D
   g
 }
 
+fn history_take_deferred_threads(link : HistoryLink) -> Unit {
+  if link.catching.is_some() { return }
+  match link.deferred_threads {
+    Some(cb) => { link.deferred_threads = None; cb() }
+    None => ()
+  }
+}
+
+fn history_clear_deferred_threads(link : HistoryLink) -> Unit {
+  if link.deferred_threads.is_some() {
+    link.deferred_threads = None
+    match link.thread_watch {
+      Some(w) => { w.release(); link.thread_watch = None }
+      None => ()
+    }
+  }
+}
+
 fn HistoryLink::clear_thread_list(self : HistoryLink) -> Unit {
+  self.deferred_threads = None
   match self.thread_watch { Some(w) => w.release(); None => () }
   self.thread_watch = None
   self.thread_held = None
@@ -187,7 +206,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   let on_defer = fn() -> Unit {
     if current() && !round_released[0] {
       round_released[0] = true
-      listed(true)
+      if attempt == 0 { listed(true) }
     }
   }
   self.ask_thread_list(
@@ -200,7 +219,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     connected,
     finish,
     complete_retry_with_digests=Some(retry_with_digests),
-    allow_defer=attempt == 0 && heard_epoch.is_some(),
+    allow_defer=heard_epoch.is_some(),
     on_defer=Some(on_defer),
   )
 }
@@ -423,6 +442,7 @@ fn ClientCore::ask_thread_list(
           thread_bytes: prior_bytes + req_bytes[0],
           max_page_bytes: if body.is_none() { req_bytes[0] } else { 0L },
           deferred: false,
+          deferred_added: false,
           allow_defer,
           on_defer,
         }
@@ -463,25 +483,28 @@ fn ClientCore::thread_list_changed(self : ClientCore, st : String) -> Unit {
 /// First-round (`station.first_round`) budget for paged `GET /threads?archived=0&page=` responses:
 /// real telemetry (`0.1.20452`) showed non-thread first-round traffic at ~0.47 MB (`overview` 0.28 MB,
 /// `other` 0.10 MB, `shared` 70 KB, `sessions` 22.6 KB) and 5 paged `/threads` replies at 1.42 MB
-/// (~285 KB/page), pushing total to 1.90 MB. Cap first-round threads at 512 KiB while leaving
-/// 512 KiB headroom inside 1 MiB for the rest of the round; once reached, keep applied pages visible
-/// and hand off the remaining cursor to `priority_idle()` continuation after catching ends.
+/// (~285 KB/page), pushing total to 1.90 MB. Defer the next page once received thread pages hit
+/// 256 KiB, total open first-round bytes (across all kinds) hit 512 KiB, or total + max(max_page_bytes,
+/// 256 KiB) would exceed 1 MiB. Keep applied pages visible and hand off the remaining cursor via
+/// `HistoryLink.deferred_threads` until `catching` closes, then continue at `priority_idle()`.
 /// `unlist`, `list('threads')`, `heard_list_read` and `ThreadHeld` wait for the final page so no
 /// unreached thread is ever unlisted or dropped.
-pub let FIRST_ROUND_THREADS_BUDGET_BYTES : Int64 = 524288L
+pub let FIRST_ROUND_THREADS_BUDGET_BYTES : Int64 = 262144L
 pub let FIRST_ROUND_THREADS_RESERVE_BYTES : Int64 = 524288L
 pub let FIRST_ROUND_TOTAL_BUDGET_BYTES : Int64 = 1048576L
 
 fn thread_first_round_should_defer(
   threads_bytes : Int64,
   max_page_bytes : Int64,
+  round_total_bytes : Int64,
   first_batch_bytes : Int64,
 ) -> Bool {
-  let budget = FIRST_ROUND_TOTAL_BUDGET_BYTES - FIRST_ROUND_THREADS_RESERVE_BYTES
-  let next_est = if max_page_bytes > 0L { max_page_bytes } else { 0L }
-  threads_bytes >= budget ||
-  threads_bytes + next_est > budget ||
-  threads_bytes + first_batch_bytes >= FIRST_ROUND_TOTAL_BUDGET_BYTES
+  let est_next = if max_page_bytes > FIRST_ROUND_THREADS_BUDGET_BYTES { max_page_bytes } else { FIRST_ROUND_THREADS_BUDGET_BYTES }
+  let fallback_total = threads_bytes + first_batch_bytes
+  let total = if round_total_bytes > fallback_total { round_total_bytes } else { fallback_total }
+  threads_bytes >= FIRST_ROUND_THREADS_BUDGET_BYTES ||
+  total >= FIRST_ROUND_THREADS_RESERVE_BYTES ||
+  total + est_next > FIRST_ROUND_TOTAL_BUDGET_BYTES
 }
 
 struct ThreadWholeApply {
@@ -507,6 +530,8 @@ struct ThreadWholeApply {
   mut max_page_bytes : Int64
   // True once the first-round budget paused paging and handed the remaining cursor to `priority_idle()`.
   mut deferred : Bool
+  // True if any deferred page changed rows so final settle refreshes history for newly discovered unread threads.
+  mut deferred_added : Bool
   allow_defer : Bool
   on_defer : Option[() -> Unit]
 }
@@ -638,11 +663,13 @@ fn ClientCore::should_defer_thread_page(self : ClientCore, s : ThreadWholeApply)
   if link.catching.is_none() {
     return false
   }
-  thread_first_round_should_defer(s.thread_bytes, s.max_page_bytes, link.first_batch_bytes)
+  let round_total_bytes = self.client_reports.first_round_total_bytes(s.st)
+  thread_first_round_should_defer(s.thread_bytes, s.max_page_bytes, round_total_bytes, link.first_batch_bytes)
 }
 
 fn ClientCore::release_thread_page_buffer(self : ClientCore, s : ThreadWholeApply) -> Unit {
   if s.delta.changed {
+    if s.deferred { s.deferred_added = true }
     s.delta.changed = false
     self.thread_list_changed(s.st)
   }
@@ -656,8 +683,9 @@ fn ClientCore::release_thread_page_buffer(self : ClientCore, s : ThreadWholeAppl
 
 /// Pause paged `/threads` at the first-round byte budget: publish applied rows immediately,
 /// release `listed(true)` so history catching can finish (without paying `heard_list_read`,
-/// without unlisting, and without marking `list('threads')`), then resume the remaining cursor
-/// at `priority_idle()` once the lane goes idle and `catching` closes.
+/// without unlisting, and without marking `list('threads')`), then store the continuation in
+/// `HistoryLink.deferred_threads` to resume at `priority_idle()` as soon as `catching` closes
+/// (via `history_lull`, `history_rest`, `history_tally_end`, or `history_caught_up`).
 fn ClientCore::defer_thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit {
   s.deferred = true
   self.client_reports.first_round_threads_deferred(s.st)
@@ -671,46 +699,18 @@ fn ClientCore::defer_thread_page_next(self : ClientCore, s : ThreadWholeApply) -
     return
   }
   if self.release_deferred_if_replaced(s) { return }
-  let still_catching = match self.history.links.get(s.st) {
-    Some(l) => l.catching.is_some()
-    None => false
-  }
-  if !still_catching {
-    self.thread_page_next_idle(s)
-    return
-  }
-  match self.station_sync(s.st) {
-    Some(sy) => self.install_thread_defer_idle(s, sy)
-    None => self.thread_page_next_idle(s)
-  }
-}
-
-/// Wait for `sy.lane` to drain and `history_lull` to end `catching` before issuing deferred page `k+1`,
-/// so `on_idle` is never blocked by our own idle task sitting in `sy.lane.waiting`.
-fn ClientCore::install_thread_defer_idle(self : ClientCore, s : ThreadWholeApply, sy : SyncScheduler) -> Unit {
-  let restore = fn() -> Unit {
-    sy.lane.on_idle(fn() -> Unit { self.history_lull(s.st) })
-  }
-  sy.lane.on_idle(fn() -> Unit {
-    self.history_lull(s.st)
+  let resume = fn() -> Unit {
     if !(s.valid)() || !(s.writable)() {
-      restore()
       if !self.release_deferred_if_replaced(s) { (s.finish)(false, false) }
       return
     }
-    if self.release_deferred_if_replaced(s) {
-      restore()
-      return
-    }
-    let still_catching = match self.history.links.get(s.st) {
-      Some(l) => l.catching.is_some()
-      None => false
-    }
-    if !still_catching {
-      restore()
-      self.thread_page_next_idle(s)
-    }
-  })
+    if self.release_deferred_if_replaced(s) { return }
+    self.thread_page_next_idle(s)
+  }
+  match self.history.links.get(s.st) {
+    Some(link) if link.catching.is_some() => link.deferred_threads = Some(resume)
+    _ => self.thread_page_next_idle(s)
+  }
 }
 
 fn ClientCore::thread_page_next_idle(self : ClientCore, s : ThreadWholeApply) -> Unit {
@@ -729,7 +729,12 @@ fn ClientCore::thread_page_next_idle(self : ClientCore, s : ThreadWholeApply) ->
       fk(effect::Exit::Succeeded(()))
       return
     }
-    sy.lane.run_k(key, effect::priority_idle(), fn(_p : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.lane.run_k(key, effect::priority_idle(), fn(preempt : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if preempt.is_preempted() {
+        tk(effect::Exit::Succeeded(()))
+        self.thread_page_next_idle(s)
+        return
+      }
       let released : Array[Bool] = [false]
       let release = fn() -> Unit {
         if !released[0] {
@@ -803,6 +808,9 @@ fn ClientCore::thread_page_send(self : ClientCore, s : ThreadWholeApply, on_rele
 
 /// Drop any earlier-slice `fresh` row that an external concurrent write later modified, then publish.
 fn ClientCore::settle_thread_whole(self : ClientCore, s : ThreadWholeApply) -> Unit {
+  if self.release_deferred_if_replaced(s) {
+    return
+  }
   if s.ext_writes.rows.length() > 0 || s.ext_writes.water.length() > 0 {
     let filtered : Array[base_codec::Json] = []
     for row in s.delta.fresh {
@@ -816,7 +824,13 @@ fn ClientCore::settle_thread_whole(self : ClientCore, s : ThreadWholeApply) -> U
     s.delta.fresh.clear()
     for row in filtered { s.delta.fresh.push(row) }
   }
+  let need_catchup = s.deferred && (s.deferred_added || s.delta.changed)
   (s.finalize)()
+  // Re-sweep priority/unread history for threads newly discovered in deferred pages 2..N
+  // without reopening `station.first_round`.
+  if need_catchup {
+    self.history_start(s.st)
+  }
 }
 
 /// Unlist `s.delta.unlist_left[at..]` a `THREAD_UNLIST_SLICE` a turn, each slice under the same checks as a row
@@ -831,6 +845,10 @@ fn ClientCore::unlist_thread_k(
 ) -> Unit {
   if !(s.valid)() || !(s.writable)() {
     (s.finish)(false, false)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  if self.release_deferred_if_replaced(s) {
     done(effect::Exit::Succeeded(()))
     return
   }

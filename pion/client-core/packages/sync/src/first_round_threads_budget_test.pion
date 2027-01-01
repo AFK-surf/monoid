@@ -1,0 +1,854 @@
+// Deterministic tests for paged `GET /threads?archived=0&page=` first-round byte budget,
+// `HistoryLink.deferred_threads` handoff (across `history_lull`, `history_rest`, `history_tally_end`),
+// post-continuation unread history catch-up, superseded watch guards, and non-fake-green parity.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+/// Build one ~285 KiB paged `/threads?archived=0&page=` response containing `count` threads descending from `top_id`.
+fn frtb_thread_page_285k(
+  top_id : Int,
+  count : Int,
+  next : Option[Int],
+  unread_id : Int = -1,
+) -> (Bytes, Array[base_codec::Json]) {
+  let rows : Array[base_codec::Json] = []
+  let target_row_bytes = 291840 / count
+  let pad_len = if target_row_bytes > 220 { target_row_bytes - 220 } else { 64 }
+  let pad = frb_pad(pad_len)
+  for i in 0..<count {
+    let id = top_id - i
+    let is_unread = if unread_id >= 0 { id == unread_id } else { true }
+    let read_n = if is_unread { 0 } else { 1 }
+    let unread_n = if is_unread { 1 } else { 0 }
+    let row = nr_json(
+      "{\"id\":" + id.to_string() +
+      ",\"sessions\":[{\"session\":\"th-s-" + id.to_string() + "\"}]" +
+      ",\"surface\":\"chat\",\"last\":1,\"read\":" + read_n.to_string() + ",\"unread\":" + unread_n.to_string() +
+      ",\"lastMessage\":{\"text\":\"" + pad + "\"}}",
+    )
+    rows.push(row)
+  }
+  let next_json = match next {
+    Some(n) => base_codec::json_str(n.to_string())
+    None => base_codec::json_null()
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("rows", base_codec::json_arr(rows)),
+    ("next", next_json),
+  ])).to_bytes()
+  (body, rows)
+}
+
+fn frtb_seed_stale_thread(db : sql::Sql, st : String, id : Int) -> Unit {
+  mt_run(
+    db,
+    "INSERT INTO thread(station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, 1, 0, 1, 1, 1, 'chat', 'stale-s', '{\"id\":" + id.to_string() + ",\"surface\":\"chat\"}')",
+    params=[base_codec::json_str(st), base_codec::json_int(id)],
+  )
+}
+
+fn frtb_thread_listed(db : sql::Sql, st : String, id : Int) -> Int {
+  let rows = pcb_ok(db.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(id)]))
+  if rows.length() == 1 { sql::col_int(rows[0], 0) } else { -1 }
+}
+
+fn frtb_thread_last(db : sql::Sql, st : String, id : Int) -> Int {
+  let rows = pcb_ok(db.all("SELECT last FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(id)]))
+  if rows.length() == 1 { sql::col_int(rows[0], 0) } else { -1 }
+}
+
+fn frtb_threads_marked(db : sql::Sql, st : String) -> Bool {
+  pcb_ok(db.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(st)])).length() == 1
+}
+
+fn frtb_oracle_rows(db : sql::Sql, st : String) -> Array[String] {
+  let pieces : Array[String] = []
+  for q in [
+    "SELECT id, listed, last, read, unread, json FROM thread WHERE station=? ORDER BY id",
+    "SELECT thread, session FROM thread_member WHERE station=? ORDER BY thread, session",
+    // Compare all entries of listed threads: while pages 2..5 are deferred, an unreached stale row (9000) is
+    // indistinguishable from a real unread thread on page 2..5 and may be speculatively prefetched before page 5 unlists it.
+    // All `thread` rows (including 9000 with listed=0) and all `entry` rows of listed threads must match the oracle 100%.
+    "SELECT thread, n, json FROM entry WHERE station=? AND thread IN (SELECT id FROM thread WHERE station=? AND listed=1) ORDER BY thread, n",
+    "SELECT list FROM list WHERE station=? AND list != 'sessions' ORDER BY list",
+  ] {
+    let params = if q.contains("listed=1") {
+      [base_codec::json_str(st), base_codec::json_str(st)]
+    } else {
+      [base_codec::json_str(st)]
+    }
+    for row in pcb_ok(db.all(q, params=params)) {
+      pieces.push(base_codec::json_stringify(base_codec::json_arr(row)))
+    }
+  }
+  pieces
+}
+
+fn frtb_oracle_hash(db : sql::Sql, st : String) -> String {
+  crypto::sha256_hex(frtb_oracle_rows(db, st).join("\n").to_bytes())
+}
+
+fn frtb_pump_idle(rt : effect::Runtime, ticks : Int = 12) -> Unit {
+  for _ in 0..<ticks {
+    rt.advance(0)
+    let _ = rt.run_ready()
+  }
+}
+
+fn frtb_open_round_core(rt : effect::Runtime, name : String) -> (ClientCore, sqlite_shell::SqliteShell, sql::Sql) {
+  let (core, sh, db) = frb_open_core(rt, name)
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  core.chat_sub_targets.set(1L, (DL_ST, None))
+  (core, sh, db)
+}
+
+fn frtb_make_five_pages(unread_id : Int = -1) -> (Array[Bytes], Array[base_codec::Json]) {
+  let pages : Array[Bytes] = []
+  let all_rows : Array[base_codec::Json] = []
+  for p in 0..<5 {
+    let top_id = 50 - p * 10
+    let next = if p < 4 { Some(top_id - 9) } else { None }
+    let (body, rows) = frtb_thread_page_285k(top_id, 10, next, unread_id=unread_id)
+    pages.push(body)
+    for row in rows { all_rows.push(row) }
+  }
+  (pages, all_rows)
+}
+
+fn frtb_page_index_from_path(path : String) -> Int {
+  if path == "/threads?archived=0&page=" { return 0 }
+  if path == "/threads?archived=0&page=41" { return 1 }
+  if path == "/threads?archived=0&page=31" { return 2 }
+  if path == "/threads?archived=0&page=21" { return 3 }
+  if path == "/threads?archived=0&page=11" { return 4 }
+  -1
+}
+
+/// Record non-thread first-round traffic matching `0.1.20452` telemetry (~473 KB).
+fn frtb_record_non_thread_round_traffic(core : ClientCore, st : String) -> Int64 {
+  let ov = 286720L
+  let other = 102400L
+  let shared = 71680L
+  let sessions = 23142L
+  core.client_reports.first_round_replied(st, "/overview", 200, ov, 0L)
+  core.client_reports.first_round_replied(st, "/screens", 200, other, 0L)
+  core.client_reports.first_round_replied(st, "/chats?shared=1", 200, shared, 0L)
+  core.client_reports.first_round_replied(st, "/sessions", 200, sessions, 0L)
+  ov + other + shared + sessions
+}
+
+fn frtb_threads_owed(core : ClientCore, epoch : Int) -> Bool {
+  match core.events.heard_readings.get(epoch) {
+    Some(left) => left.contains("threads")
+    None => false
+  }
+}
+
+fn frtb_thread_entries_reply(path : String) -> Bytes {
+  if path.starts_with("/threads/") {
+    let id = path.split("/")[2]
+    return ("{\"last\":1,\"entries\":[{\"thread\":" + id + ",\"n\":1,\"text\":\"entry-" + id + "\"}]}").to_bytes()
+  }
+  "{\"last\":1,\"entries\":[]}".to_bytes()
+}
+
+fn frtb_batch_reply(body : Bytes) -> (String, Bytes) {
+  let j = match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("frtb_batch_reply: bad json")
+  }
+  let sb = StringBuilder::new()
+  for item in shared_items(j, "gets") {
+    match item {
+      base_codec::Json::Str(p) => {
+        let line = "{\"status\":200,\"body\":" + bytes_to_str(frtb_thread_entries_reply(p)) + "}\n"
+        sb.write_string(line)
+      }
+      _ => panic("frtb_batch_reply: expected string path")
+    }
+  }
+  ("application/x-ndjson", sb.to_string().to_bytes())
+}
+
+fn frtb_run_whole_oracle(name : String, all_rows : Array[base_codec::Json]) -> (Array[String], String) {
+  let ref_rt = effect::Runtime::new()
+  let (ref_core, ref_sh, ref_db) = frtb_open_round_core(ref_rt, name)
+  frtb_seed_stale_thread(ref_db, DL_ST, 9000)
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "GET" && p == "/threads?archived=0&page=" {
+        let body = base_codec::json_stringify(base_codec::json_arr(all_rows)).to_bytes()
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  ref_core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  ref_core.events.set_state(ConnectionState::Connected)
+  ref_core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = ref_core.events.heard_reading()
+  ref_core.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(ref_rt, 12)
+  let _ = pcb_ok(ref_db.flush_soon())
+  frb_must(frtb_thread_listed(ref_db, DL_ST, 9000) == 0 && frtb_threads_marked(ref_db, DL_ST), "oracle loaded whole list")
+  let rows = frtb_oracle_rows(ref_db, DL_ST)
+  let hash = crypto::sha256_hex(rows.join("\n").to_bytes())
+  ref_core.stop()
+  ref_sh.dispose()
+  (rows, hash)
+}
+
+fn frtb_assert_oracle_eq(label : String, ref_rows : Array[String], ref_hash : String, db : sql::Sql) -> Unit {
+  let got_rows = frtb_oracle_rows(db, DL_ST)
+  let got_hash = crypto::sha256_hex(got_rows.join("\n").to_bytes())
+  if got_hash != ref_hash {
+    let mut diff = "len=" + ref_rows.length().to_string() + " vs " + got_rows.length().to_string()
+    let min_n = if ref_rows.length() < got_rows.length() { ref_rows.length() } else { got_rows.length() }
+    for i in 0..<min_n {
+      if ref_rows[i] != got_rows[i] {
+        diff = diff + " @" + i.to_string() + " ref=" + ref_rows[i] + " got=" + got_rows[i]
+        break
+      }
+    }
+    panic("first_round_threads_budget_test: " + label + " oracle mismatch: " + diff)
+  }
+}
+
+test "first_round_threads_budget: 5x285KB paged threads defer after page 1, keep total <= 1MB, zero premature unlist, 100% thread+entry parity" {
+  let (pages, all_rows) = frtb_make_five_pages()
+  let (oracle_rows, oracle_hash) = frtb_run_whole_oracle("frtb-5p-ref", all_rows)
+
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-5p-budget")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let page_reqs : Array[String] = []
+  let held_later : Array[(Int, (effect::Exit[HttpReply]) -> Unit)] = []
+  let hold_page_2 = [true]
+  let saw_p2_after_catching = [false]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        page_reqs.push(p)
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "unexpected thread page path: " + p)
+        if idx >= 1 {
+          saw_p2_after_catching[0] = core.history_link(DL_ST).catching.is_none()
+          if hold_page_2[0] {
+            held_later.push((idx, k))
+            return
+          }
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  let epoch = core.events.heard_epoch()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  let non_thread_bytes = frtb_record_non_thread_round_traffic(core, DL_ST)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+
+  let spans = first_round_spans(core)
+  frb_must(spans.length() == 1, "first round must close after page 1 deferral, got " + spans.length().to_string())
+  let a = spans[0]
+  let round_threads_bytes = match present::hw_num(a, "stillfail.round.threads.bytes") {
+    Some(v) => v
+    None => panic("missing stillfail.round.threads.bytes")
+  }
+  let round_total_bytes = match present::hw_num(a, "stillfail.round.bytes") {
+    Some(v) => v
+    None => panic("missing stillfail.round.bytes")
+  }
+  let round_page_reqs = match present::hw_num(a, "stillfail.round.threads.page_requests") {
+    Some(v) => v
+    None => panic("missing stillfail.round.threads.page_requests")
+  }
+  frb_must(round_page_reqs == 1.0 && present::hw_is(a, "stillfail.round.threads.deferred", true), "expected 1 page request and deferred=true")
+  frb_must(round_threads_bytes == pages[0].length().to_double(), "exact page 1 bytes: got " + round_threads_bytes.to_string() + " want " + pages[0].length().to_string())
+  frb_must(round_total_bytes >= non_thread_bytes.to_double() + pages[0].length().to_double() && round_total_bytes <= FIRST_ROUND_TOTAL_BUDGET_BYTES.to_double(), "exact total within 1 MiB: " + round_total_bytes.to_string())
+  frb_must(saw_p2_after_catching[0], "page 2 must only be dispatched after link.catching is None")
+  frb_must(frtb_thread_listed(db, DL_ST, 50) == 1 && frtb_thread_listed(db, DL_ST, 41) == 1, "page 1 rows visible immediately")
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 1 && !frtb_threads_marked(db, DL_ST), "zero premature unlist before last page")
+  frb_must(core.history_link(DL_ST).thread_held.is_none(), "ThreadHeld not built before last page")
+  frb_must(held_later.length() == 1, "page 2 queued in idle continuation")
+  frb_must(frtb_threads_owed(core, epoch), "station reading cursor must stay unpaid for threads until last page")
+
+  hold_page_2[0] = false
+  let first_held = held_later[0]
+  held_later.clear()
+  (first_held.1)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[first_held.0] }))
+  frtb_pump_idle(rt, 16)
+  let _ = pcb_ok(db.flush_soon())
+  frb_must(page_reqs.length() == 5, "all 5 pages fetched, got " + page_reqs.length().to_string())
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 0 && frtb_threads_marked(db, DL_ST), "stale thread unlisted and list marked")
+  frb_must(core.history_link(DL_ST).thread_held.is_some(), "ThreadHeld built after final page")
+  frb_must(!frtb_threads_owed(core, epoch), "threads reading paid after final page")
+  frtb_assert_oracle_eq("5x285KB", oracle_rows, oracle_hash, db)
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: legacy whole-list station (>512KiB) remains compatible in 1 GET" {
+  let (_, all_rows) = frtb_make_five_pages()
+  let whole_bytes = base_codec::json_stringify(base_codec::json_arr(all_rows)).to_bytes()
+  frb_must(whole_bytes.length().to_int64() > 524288L, "whole payload exceeds 512 KiB")
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-legacy-whole")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let thread_gets = [0]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/threads") {
+        thread_gets[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: whole_bytes }))
+        return
+      }
+      if p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt, 8)
+  let _ = pcb_ok(db.flush_soon())
+  frb_must(thread_gets[0] == 1, "legacy whole list must issue exactly 1 thread GET, got " + thread_gets[0].to_string())
+  frb_must(frtb_thread_listed(db, DL_ST, 50) == 1 && frtb_thread_listed(db, DL_ST, 1) == 1, "all 50 threads listed")
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 0 && frtb_threads_marked(db, DL_ST), "stale thread unlisted and list marked")
+  let spans = first_round_spans(core)
+  frb_must(spans.length() == 1 && base_codec::json_get(spans[0], "stillfail.round.threads.deferred").is_none(), "not deferred")
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: /changed/threads fallback to 5x285KB paged /threads records fallback and defers cleanly" {
+  let (pages, all_rows) = frtb_make_five_pages()
+  let (oracle_rows, oracle_hash) = frtb_run_whole_oracle("frtb-fb-ref", all_rows)
+
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-fb-budget")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let held_p2 : Array[(Int, (effect::Exit[HttpReply]) -> Unit)] = []
+  let hold = [true]
+  let saw_changed = [false]
+  let phase = [0]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "POST" && p == "/changed/threads?archived=0" {
+        saw_changed[0] = true
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        if phase[0] == 0 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[{\"id\":9000,\"surface\":\"chat\",\"last\":1,\"read\":0,\"unread\":1}]".to_bytes() }))
+          return
+        }
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "unexpected fallback page path: " + p)
+        if idx >= 1 && hold[0] {
+          frb_must(core.history_link(DL_ST).catching.is_none(), "fallback page 2 only after catching closes")
+          held_p2.push((idx, k))
+          return
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt, 6)
+  let _ = first_round_spans(core)
+  frb_must(core.history_link(DL_ST).thread_held.is_some(), "phase 0 populated real ThreadHeld")
+  let _ = pcb_ok(db.run("DELETE FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(DL_ST)]))
+  phase[0] = 1
+  let _ = core.events.heard_reading()
+  let ep1 = core.events.heard_epoch()
+  core.history_stream_opened(DL_ST, cause="event_missed")
+  let _ = frtb_record_non_thread_round_traffic(core, DL_ST)
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+
+  frb_must(saw_changed[0], "started with /changed/threads")
+  let spans = first_round_spans(core)
+  frb_must(spans.length() == 1, "first round closed after fallback page 1")
+  let a = spans[0]
+  frb_must(present::hw_is(a, "stillfail.round.threads.fallback", true), "fallback=true recorded")
+  frb_must(present::hw_is(a, "stillfail.round.threads.deferred", true), "deferred=true recorded")
+  frb_must(present::hw_num(a, "stillfail.round.threads.changed_requests") == Some(1.0), "changed_requests=1")
+  frb_must(present::hw_num(a, "stillfail.round.threads.page_requests") == Some(1.0), "page_requests=1")
+  let total_b = match present::hw_num(a, "stillfail.round.bytes") {
+    Some(v) => v
+    None => panic("missing fallback stillfail.round.bytes")
+  }
+  frb_must(total_b <= FIRST_ROUND_TOTAL_BUDGET_BYTES.to_double(), "fallback round total <= 1 MiB, got " + total_b.to_string())
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 1 && !frtb_threads_marked(db, DL_ST), "no premature unlist during fallback deferral")
+  frb_must(frtb_threads_owed(core, ep1), "threads unpaid during fallback deferral")
+
+  hold[0] = false
+  let first_held = held_p2[0]
+  held_p2.clear()
+  (first_held.1)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[first_held.0] }))
+  frtb_pump_idle(rt, 16)
+  let _ = pcb_ok(db.flush_soon())
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 0 && frtb_threads_marked(db, DL_ST), "fallback continuation completed")
+  frb_must(!frtb_threads_owed(core, ep1), "threads paid after fallback final page")
+  frtb_assert_oracle_eq("fallback", oracle_rows, oracle_hash, db)
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: mid-continuation page 3 failure unlists nothing and retries from page 1 to full parity" {
+  let (pages, all_rows) = frtb_make_five_pages()
+  let (oracle_rows, oracle_hash) = frtb_run_whole_oracle("frtb-retry-ref", all_rows)
+
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-retry-budget")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let fail_once = [true]
+  let page_reqs : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        page_reqs.push(p)
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "unexpected retry page path: " + p)
+        if idx == 2 && fail_once[0] {
+          fail_once[0] = false
+          k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{\"error\":\"transient\"}".to_bytes() }))
+          return
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  let epoch = core.events.heard_epoch()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt, 12)
+  frb_must(page_reqs.length() == 3, "attempt 0 stopped at page 3, got " + page_reqs.length().to_string())
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 1 && !frtb_threads_marked(db, DL_ST), "failure at page 3 unlists nothing")
+  frb_must(core.history_link(DL_ST).thread_held.is_none(), "no ThreadHeld on failed continuation")
+  frb_must(core.events.heard_readings.get(epoch).is_some(), "cursor stays unpaid after page 3 failure")
+
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  frtb_pump_idle(rt, 16)
+  let _ = pcb_ok(db.flush_soon())
+  frb_must(page_reqs.length() == 8 && page_reqs[3] == "/threads?archived=0&page=", "retried from page 1: " + page_reqs.join("|"))
+  frb_must(!frtb_threads_owed(core, epoch), "threads paid after retry succeeds")
+  frtb_assert_oracle_eq("retry", oracle_rows, oracle_hash, db)
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: interleaved SSE via apply_sse_batch during idle continuation never rolls back or unlists" {
+  let (pages, _) = frtb_make_five_pages()
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-sse-budget")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let held : Array[(Int, (effect::Exit[HttpReply]) -> Unit)] = []
+  let hold = [true]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "unexpected sse page path: " + p)
+        if idx >= 1 && hold[0] { held.push((idx, k)); return }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  let _ = rt.run_ready()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  frb_must(held.length() == 1, "page 2 waiting in idle continuation")
+
+  // Interleave real SSE thread events between page 1 and page 2..5 (set viewer email so `thread_after` updates `last`).
+  core.events.viewer_email = "lin@example.com"
+  let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{},\"pins\":{},\"hidden\":[],\"muted\":[],\"selves\":[\"lin@example.com\"]}"), true)
+  let _ = pcb_ok(core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":45,\"entries\":[{\"n\":2,\"thread\":45,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"other@example.com\",\"text\":\"live-45\",\"at\":1000}]}" },
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":25,\"entries\":[{\"n\":2,\"thread\":25,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"other@example.com\",\"text\":\"live-25\",\"at\":1001}]}" },
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7777,\"entries\":[{\"n\":1,\"thread\":7777,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"other@example.com\",\"text\":\"live-7777\",\"at\":1002}]}" },
+  ]))
+
+  hold[0] = false
+  let first_held = held[0]
+  held.clear()
+  (first_held.1)(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[first_held.0] }))
+  frtb_pump_idle(rt, 16)
+  let _ = pcb_ok(db.flush_soon())
+  frb_must(frtb_thread_last(db, DL_ST, 45) == 2 && frtb_thread_listed(db, DL_ST, 45) == 1, "page 1 SSE row preserved: last=" + frtb_thread_last(db, DL_ST, 45).to_string())
+  frb_must(frb_entry_count(db, DL_ST, 25) >= 1 && frtb_thread_listed(db, DL_ST, 25) == 1, "page 3 SSE entry preserved and listed")
+  frb_must(frb_entry_count(db, DL_ST, 7777) == 1, "new SSE thread entry preserved")
+  frb_must(frtb_thread_listed(db, DL_ST, 9000) == 0 && frtb_threads_marked(db, DL_ST), "stale thread 9000 unlisted")
+  match core.history_link(DL_ST).thread_held {
+    Some(h) => frb_must(!h.sums.contains(45) && h.partial, "no stale digest for SSE-modified thread 45")
+    None => ()
+  }
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: background ws + batch 404 (history_rest) and late sessions (history_tally_end) both resume pages 2..5" {
+  // Case A: background workspace + /batch 404 closes catching via history_rest without lane on_idle.
+  let (pages, all_rows) = frtb_make_five_pages()
+  let (oracle_rows, oracle_hash) = frtb_run_whole_oracle("frtb-p11-ref", all_rows)
+  let rt_a = effect::Runtime::new()
+  let (core_a, sh_a, db_a) = frtb_open_round_core(rt_a, "frtb-p11-bg")
+  frtb_seed_stale_thread(db_a, DL_ST, 9000)
+  let reqs_a : Array[String] = []
+  let tr_a = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        reqs_a.push(p)
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "bg unexpected page: " + p)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core_a.attach_station_transport(DL_ST, tr_a, workspace=OPS_WS)
+  core_a.events.set_state(ConnectionState::Connected)
+  core_a.note_station_link(DL_ST, ConnectionState::Connected)
+  core_a.history_focus(base_codec::json_obj([("workspace", base_codec::json_str("other-ws"))]))
+  let _ = core_a.events.heard_reading()
+  core_a.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt_a, 16)
+  let _ = pcb_ok(db_a.flush_soon())
+  frb_must(reqs_a.length() == 5, "bg + batch 404 must finish all 5 pages, got " + reqs_a.length().to_string())
+  frb_must(frtb_thread_listed(db_a, DL_ST, 9000) == 0 && frtb_threads_marked(db_a, DL_ST), "bg + batch 404 settled")
+  frtb_assert_oracle_eq("bg-batch-404", oracle_rows, oracle_hash, db_a)
+  core_a.stop()
+  sh_a.dispose()
+
+  // Case B: sessions finishes late while lane is idle (!history_link_busy -> history_tally_end).
+  let rt_b = effect::Runtime::new()
+  let (core_b, sh_b, db_b) = frtb_open_round_core(rt_b, "frtb-p11-late-sess")
+  frtb_seed_stale_thread(db_b, DL_ST, 9000)
+  let sess_k : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let reqs_b : Array[String] = []
+  let tr_b = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        sess_k.push(k)
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        reqs_b.push(p)
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "late-sess unexpected page: " + p)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core_b.attach_station_transport(DL_ST, tr_b, workspace=OPS_WS)
+  core_b.events.set_state(ConnectionState::Connected)
+  core_b.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core_b.events.heard_reading()
+  core_b.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt_b, 4)
+  frb_must(reqs_b.length() == 1 && core_b.history_link(DL_ST).deferred_threads.is_some(), "page 1 deferred waiting for late sessions")
+  let sk = sess_k[0]
+  sess_k.clear()
+  sk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+  frtb_pump_idle(rt_b, 16)
+  let _ = pcb_ok(db_b.flush_soon())
+  frb_must(reqs_b.length() == 5, "late sessions resumed all 5 pages, got " + reqs_b.length().to_string())
+  frb_must(frtb_thread_listed(db_b, DL_ST, 9000) == 0 && frtb_threads_marked(db_b, DL_ST), "late sessions settled")
+  frtb_assert_oracle_eq("late-sessions", oracle_rows, oracle_hash, db_b)
+  core_b.stop()
+  sh_b.dispose()
+}
+
+test "first_round_threads_budget: disconnect/reconnect/stop clears deferred_threads and releases watch" {
+  let (pages, _) = frtb_make_five_pages()
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-p11-clear")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" { return }
+      if m == "GET" && p == "/threads?archived=0&page=" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[0] }))
+        return
+      }
+      panic("should never dispatch page 2 after reconnect clear: " + p)
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt, 4)
+  let link = core.history_link(DL_ST)
+  frb_must(link.deferred_threads.is_some() && link.thread_watch.is_some(), "deferred slot and watch active")
+  core.history_catching_from(DL_ST, false, cause="event_missed")
+  frb_must(link.deferred_threads.is_none() && link.thread_watch.is_none(), "reconnect clears deferred_threads and releases watch")
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: page 2 unread thread id=40 gets entries fetched after final page without reopening first_round" {
+  // Only id=40 (on page 2!) is unread=1, last=1; all other 49 threads are already read.
+  let (pages, all_rows) = frtb_make_five_pages(unread_id=40)
+  let (oracle_rows, oracle_hash) = frtb_run_whole_oracle("frtb-p12-ref", all_rows)
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-p12-unread")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+        return
+      }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "p12 unexpected page: " + p)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  frtb_pump_idle(rt, 20)
+  let _ = pcb_ok(db.flush_soon())
+  let spans = first_round_spans(core)
+  frb_must(spans.length() == 1, "post-final-page catchup must not reopen station.first_round, got " + spans.length().to_string())
+  frb_must(frb_entry_count(db, DL_ST, 40) == 1, "page 2 unread thread id=40 must have its entry fetched")
+  frtb_assert_oracle_eq("p12-page2-unread", oracle_rows, oracle_hash, db)
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: replaced watch aborts unlist_thread_k and settle_thread_whole without unlisting or calling finish" {
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-p13-watch")
+  let link = core.history_link(DL_ST)
+  for id in 9001..=9004 { frtb_seed_stale_thread(db, DL_ST, id) }
+  let old_w = store::watch_thread_list(db, DL_ST)
+  let new_w = store::watch_thread_list(db, DL_ST)
+  link.thread_watch = new_w
+  let finishes = [0]
+  let finalizes = [0]
+  let delta = ThreadChanges::new()
+  delta.unlist_left.push(9001)
+  delta.unlist_left.push(9002)
+  let s = ThreadWholeApply::{
+    st: DL_ST,
+    ev: core.events,
+    delta,
+    held: None,
+    watch: old_w,
+    ext_writes: store::ThreadWrites::new(),
+    prev_db: db,
+    prev_guard: thread_guard_snap(db),
+    cut: -1L,
+    valid: fn() -> Bool { true },
+    writable: fn() -> Bool { true },
+    finish: fn(_ok : Bool, _retry : Bool) -> Unit { finishes[0] += 1 },
+    finalize: fn() -> Unit { finalizes[0] += 1 },
+    cursor: None,
+    thread_bytes: 0L,
+    max_page_bytes: 0L,
+    deferred: true,
+    deferred_added: false,
+    allow_defer: true,
+    on_defer: None,
+  }
+  core.unlist_thread_k(s, 0, fn(_ : effect::Exit[Unit]) -> Unit {})
+  core.settle_thread_whole(s)
+  frb_must(finishes[0] == 0 && finalizes[0] == 0, "replaced watch must never call finish or finalize")
+  frb_must(frtb_thread_listed(db, DL_ST, 9001) == 1 && frtb_thread_listed(db, DL_ST, 9002) == 1, "replaced watch must unlist nothing")
+  frb_must(!frtb_threads_marked(db, DL_ST), "replaced watch must not mark list('threads')")
+  core.stop()
+  sh.dispose()
+}
+
+test "first_round_threads_budget: attempt>=1 retry still defers under total budget and dropped changed_threads emits no stray fallback" {
+  // P2: dropped /changed/threads with 0 thread replies emits no fallback attribute.
+  let r = FirstRound::new(false)
+  r.note_threads_fallback()
+  let a = base_codec::json_obj(r.attrs(false))
+  frb_must(base_codec::json_get(a, "stillfail.round.threads.fallback").is_none(), "no fallback attr when 0 thread replies received")
+
+  // P1-4: attempt 0 fails 503 while sessions is pending; attempt 1 sees >512 KiB non-thread bytes and still defers after page 1.
+  let (pages, _) = frtb_make_five_pages()
+  let rt = effect::Runtime::new()
+  let (core, sh, db) = frtb_open_round_core(rt, "frtb-p14-retry-budget")
+  frtb_seed_stale_thread(db, DL_ST, 9000)
+  let first_503 = [true]
+  let sess_k : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let reqs : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p == "/batch" {
+        let (ct, body) = frtb_batch_reply(b)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", ct)], body }))
+        return
+      }
+      if m == "GET" && p == "/sessions" { sess_k.push(k); return }
+      if m == "GET" && p.starts_with("/threads?archived=0&page=") {
+        reqs.push(p)
+        let idx = frtb_page_index_from_path(p)
+        frb_must(idx >= 0, "p14 unexpected page: " + p)
+        if idx == 0 && first_503[0] {
+          first_503[0] = false
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+          return
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: pages[idx] }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: frtb_thread_entries_reply(p) }))
+    },
+    stream_k: fn(_, _, _, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  core.attach_station_transport(DL_ST, tr, workspace=OPS_WS)
+  core.events.set_state(ConnectionState::Connected)
+  core.note_station_link(DL_ST, ConnectionState::Connected)
+  let _ = core.events.heard_reading()
+  core.history_stream_opened(DL_ST, cause="no_since")
+  let _ = frtb_record_non_thread_round_traffic(core, DL_ST)
+  let _ = rt.run_ready()
+  frb_must(reqs.length() == 1, "attempt 0 hit 503")
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  frb_must(reqs.length() == 2 && core.history_link(DL_ST).deferred_threads.is_some(), "attempt 1 must still defer under open first_round budget, reqs=" + reqs.join("|"))
+  let sk = sess_k[0]
+  sess_k.clear()
+  sk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+  frtb_pump_idle(rt, 16)
+  let _ = pcb_ok(db.flush_soon())
+  frb_must(reqs.length() == 6 && frtb_thread_listed(db, DL_ST, 9000) == 0 && frtb_threads_marked(db, DL_ST), "attempt 1 continuation finished all 5 pages")
+  core.stop()
+  sh.dispose()
+}
