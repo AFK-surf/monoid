@@ -713,7 +713,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
     raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (fin_g, fin_hit, _) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
   debug_assert(fin_hit && fin_g.is_none(), "finish_preflight must propagate rank_deadline_hit when already past deadline")
@@ -1009,7 +1009,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
       raw_paths: ImmArray::from_array([r1, r2]), left, cut, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
     }
   }
   let has_complete_key = fn(key : String) -> Bool {
@@ -1395,7 +1395,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
     raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (cg, chit, _) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
   let pre_cut_inc = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) {

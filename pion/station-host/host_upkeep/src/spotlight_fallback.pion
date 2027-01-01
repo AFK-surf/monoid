@@ -619,6 +619,17 @@ struct FileSearchWalkOutcome {
 /// On macOS Spotlight fallback, skips TCC-protected dirs, scans app roots at depth 1 for writers
 /// (never short-circuiting `home` on app-dir `read_err`), and delegates directory walking to the
 /// handle-based zero-`real()` `walk_verified_roots_nofollow`.
+fn file_search_dedup_roots(home : String, pinned : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let push_root = fn(raw : String) -> Unit {
+    let s = file_search_clean_root(raw)
+    if s != "" && !out.contains(s) { out.push(s) }
+  }
+  push_root(home)
+  for r in pinned { push_root(r) }
+  out
+}
+
 fn file_search_walk_fallback(
   home : String,
   protect : Array[String],
@@ -636,7 +647,7 @@ fn file_search_walk_fallback(
   listable_verified~ : Option[(String, String) -> Bool] = None,
 ) -> FileSearchWalkOutcome {
   if !mode.darwin_spot_fallback {
-    let tops = if writer { [home] } else { pinned }
+    let tops = if writer { file_search_dedup_roots(home, pinned) } else { file_search_dedup_roots("", pinned) }
     let walked = walk_files(
       tops, words, protect, 1000, walk_left(), now_fn, eff_tok,
       enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },

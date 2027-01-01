@@ -115,7 +115,11 @@ struct FileSearchPreflight {
   pub spot_timed_out : Bool
   pub used_spot : Bool
   pub sidecar_used : Bool
+  pub sidecar_source_incomplete : Bool
   pub sidecar_fallback : String
+  pub cap_start : Bool
+  pub cap_gen_start : Int
+  pub live_override : Bool
 }
 
 fn file_search_run_spot_one(
@@ -504,7 +508,7 @@ fn file_search_preflight_with(
       raw_paths: ImmArray::from_array([]), left: false, cut: false, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
     }
   }
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
@@ -536,7 +540,7 @@ fn file_search_preflight_with(
       raw_paths: ImmArray::from_array([]), left: false, cut: hit_deadline, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
     }
   }
   let done_cached = fn(cached : Option[String], cached_incomplete : Bool) -> FileSearchPreflight {
@@ -550,7 +554,7 @@ fn file_search_preflight_with(
       raw_paths: ImmArray::from_array([]), left: cached_incomplete, cut: cached_incomplete, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: cached_incomplete, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: cached_incomplete, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
     }
   }
   if home == "" && pinned.length() == 0 {
@@ -559,7 +563,9 @@ fn file_search_preflight_with(
   }
   let req_seq = state.next_found_seq()
   let t_now = now_fn()
-  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq)
+  let live_override = file_sidecar_live_ready.is_some()
+  let (cap_start, cap_gen_start) = if live_override { (false, 0) } else { GLOBAL_FILE_SIDECAR_LIVE.cap_snapshot() }
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq, watch_capped=cap_start, cap_gen=cap_gen_start)
   if cache_hit {
     let _ = helper_gate.send(None)
     let (cached_text, cached_incomplete) = match kept_opt {
@@ -609,6 +615,7 @@ fn file_search_preflight_with(
   let mut spot_only_ms = 0L
   let mut spot_timed_out = false
   let mut sidecar_used = false
+  let mut sidecar_source_incomplete = false
   let mut sidecar_fallback = ""
   let eff_spot_deps = file_search_effective_spot_deps(spot_deps, raw_home_env)
   let mode = file_search_resolve_spot_mode(
@@ -678,9 +685,10 @@ fn file_search_preflight_with(
       FileSidecarTry::FellBack("")
     }
     match sidecar_res {
-      FileSidecarTry::Used(sp, sl, sc) => {
+      FileSidecarTry::Used(sp, sl, sc, s_inc) => {
         searched = true
         sidecar_used = true
+        sidecar_source_incomplete = s_inc
         left = sl
         if sc { cut = true }
         for p in sp { raw_paths.push(p) }
@@ -718,7 +726,7 @@ fn file_search_preflight_with(
     raw_paths: ImmArray::from_array(raw_paths), left, cut, read_err: walk_read_err,
     darwin_spot_fallback: mode.darwin_spot_fallback, verified_hits: ImmArray::from_array(verified_hits),
     visited, max_depth, read_bytes, hit_visit_cap, content_skipped,
-    spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline, spot_timed_out, used_spot: use_spot, sidecar_used, sidecar_fallback,
+    spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline, spot_timed_out, used_spot: use_spot, sidecar_used, sidecar_source_incomplete, sidecar_fallback, cap_start, cap_gen_start, live_override,
   }
 }
 
@@ -783,11 +791,15 @@ fn file_search_finish_preflight(
   state.end_typing(pre.turn_id)
   let final_cancelled = combined_cancelled || is_cancelled_fn()
   let rank_deadline_hit = !final_cancelled && (rank_deadline_hit || past_deadline)
-  let incomplete = final_cancelled || rank_deadline_hit || pre.cut || pre.read_err || helper_left || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified
+  let final_hits = file_search_group_hit_count(res)
+  let sidecar_empty_left = pre.sidecar_used && pre.left && final_hits == 0
+  let sidecar_partial_uncached = pre.sidecar_used && pre.left && final_hits < pre.limit
+  let sidecar_overflow_cut = pre.sidecar_used && final_hits < pre.limit && pre.sidecar_source_incomplete
+  let cut = pre.cut || helper_left || sidecar_empty_left || sidecar_overflow_cut
+  let incomplete = final_cancelled || rank_deadline_hit || cut || pre.read_err || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified || sidecar_empty_left
   let final_res = if final_cancelled { None } else { res }
   if pre.searched && !final_cancelled && !content_skip_unverified {
-    let result_json = match final_res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
-    file_search_store_cache(state, pre.key, pre.t_now, result_json, incomplete, verified_canons=verified_canons, req_seq=pre.req_seq)
+    file_search_finish_cache(state, pre.key, pre.t_now, pre.req_seq, final_res, incomplete, final_hits, pre.limit, pre.cap_start, pre.cap_gen_start, pre.live_override, sidecar_empty_left || sidecar_partial_uncached, verified_canons=verified_canons)
   }
   let stats = FileSearchStats::{
     visited: pre.visited,
@@ -799,7 +811,7 @@ fn file_search_finish_preflight(
     spot_ms: if pre.used_spot { pre.spot_only_ms } else { 0L },
     spot_deadline_hit: pre.used_spot && pre.spot_timed_out,
     hit_visit_cap: pre.hit_visit_cap,
-    cut: pre.cut || helper_left,
+    cut,
     sidecar_used: pre.sidecar_used,
     sidecar_fallback: pre.sidecar_fallback,
   }
