@@ -295,6 +295,12 @@ int64_t host_pid_rss(int pid) {
 #endif
 }
 
+int64_t host_pid_win_start_and_mem(int pid, int64_t *out_start_ms) {
+  (void)pid;
+  if (out_start_ms) *out_start_ms = -1;
+  return -1;
+}
+
 // This process's threads on macOS; 0 on Linux, whose trend reads Threads from /proc/self/status.
 int32_t host_thread_count(void) {
 #ifdef __APPLE__
@@ -775,6 +781,30 @@ int64_t host_pid_rss(int pid) {
   int64_t rss = K32GetProcessMemoryInfo(p, &pmc, sizeof pmc) ? (int64_t)pmc.WorkingSetSize : 0;
   if (p != GetCurrentProcess()) CloseHandle(p);
   return rss;
+}
+
+int64_t host_pid_win_start_and_mem(int pid, int64_t *out_start_ms) {
+  if (out_start_ms) *out_start_ms = -1;
+  if (pid <= 0 || !out_start_ms) return -1;
+  HANDLE p = (DWORD)pid == GetCurrentProcessId() ? GetCurrentProcess()
+                                                  : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!p) return -1;
+  FILETIME create_t, exit_t, kernel_t, user_t;
+  PROCESS_MEMORY_COUNTERS_EX pmc;
+  memset(&pmc, 0, sizeof pmc);
+  pmc.cb = sizeof pmc;
+  BOOL times_ok = GetProcessTimes(p, &create_t, &exit_t, &kernel_t, &user_t);
+  BOOL mem_ok = K32GetProcessMemoryInfo(p, (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc);
+  if (p != GetCurrentProcess()) CloseHandle(p);
+  if (!times_ok || !mem_ok) return -1;
+  ULARGE_INTEGER u;
+  u.LowPart = create_t.dwLowDateTime;
+  u.HighPart = create_t.dwHighDateTime;
+  if (u.QuadPart < 116444736000000000ULL) return -1;
+  uint64_t bytes = pmc.PrivateUsage ? (uint64_t)pmc.PrivateUsage : (uint64_t)pmc.WorkingSetSize;
+  if (bytes > (uint64_t)INT64_MAX) return -1;
+  *out_start_ms = (int64_t)((u.QuadPart - 116444736000000000ULL) / 10000ULL);
+  return (int64_t)bytes;
 }
 
 // This process's threads, as the process snapshot counts them; 0 where it cannot be taken.

@@ -1,8 +1,12 @@
 // Unit tests for periodic lightweight self-memory trim and allocator tuning wiring.
 
+import "host_runtime"
+import "host_sessions"
 import "host_shim"
 import "host_upkeep"
+import "json"
 import "os"
+import "proc"
 import "sql_db"
 import "sqlite_ffi"
 import "station_common"
@@ -624,4 +628,147 @@ test "trim_exporter_idle asks every open SQLite connection to release clean page
   writer.close()
   for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + end) }
   let _ = station_sys::rmdir(dir)
+}
+
+test "memory helper child resolution handles snapshots, fallback, and single-handle binding" {
+  let mib = host_upkeep::SELF_MEM_MIB
+  let gib = host_upkeep::SELF_MEM_GIB
+  debug_assert(collect_helper_child_pids([0, 10, -3, 20, 10, 0, 20]) == [10, 20], "dedup preserving order")
+  debug_assert(stable_helper_child_pids(10, 10, (20, 1L), (0, 2L)) == [10], "closed memory dropped")
+  debug_assert(stable_helper_child_pids(10, 10, (20, 1L), (20, 2L)) == [10], "same-PID restart dropped")
+  debug_assert(stable_helper_child_pids(10, 10, (10, 3L), (10, 3L)) == [10], "identical PID deduplicated")
+
+  let table = [
+    host_upkeep::MemProcEntry::{ pid: 1, ppid: 0, pgid: 1, bytes: 200L * mib, command: "station" },
+    host_upkeep::MemProcEntry::{ pid: 10, ppid: 1, pgid: 10, bytes: 100L * mib, command: "exporter" },
+    host_upkeep::MemProcEntry::{ pid: 11, ppid: 10, pgid: 10, bytes: 25L * mib, command: "exp-kid" },
+    host_upkeep::MemProcEntry::{ pid: 20, ppid: 1, pgid: 20, bytes: 40L * mib, command: "memory" },
+    host_upkeep::MemProcEntry::{ pid: 21, ppid: 20, pgid: 20, bytes: 15L * mib, command: "mem-kid" },
+    host_upkeep::MemProcEntry::{ pid: 30, ppid: 1, pgid: 30, bytes: 500L * mib, command: "other" },
+  ]
+  let no_rss = fn(_ : Int) -> Int64 { 0L }
+  let r_both = resolve_helper_children(Some(table), 10, 10, (20, 1L), (20, 1L), 1, 0L, None, no_rss)
+  debug_assert(r_both.bytes == 180L * mib && r_both.count == 2, "both trees counted once each")
+  let r_mem_restart = resolve_helper_children(Some(table), 10, 10, (20, 1L), (20, 2L), 1, 0L, None, no_rss)
+  debug_assert(r_mem_restart.bytes == 125L * mib && r_mem_restart.count == 1, "same-PID restarted memory excluded")
+  let r_exp_gone = resolve_helper_children(Some(table), 10, 0, (20, 1L), (20, 1L), 1, 0L, None, no_rss)
+  debug_assert(r_exp_gone.bytes == 55L * mib && r_exp_gone.count == 1, "closed exporter excluded")
+
+  // Windows single-handle bytes override stale 9 GiB table entry for PID 21.
+  let win_table = [
+    host_upkeep::MemProcEntry::{ pid: 1, ppid: 0, pgid: 1, bytes: 200L * mib, command: "station" },
+    host_upkeep::MemProcEntry::{ pid: 20, ppid: 1, pgid: 20, bytes: 40L * mib, command: "memory" },
+    host_upkeep::MemProcEntry::{ pid: 21, ppid: 20, pgid: 21, bytes: 9L * gib, command: "stale" },
+  ]
+  let win_inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+    match pid {
+      1 => Some((1000L, 200L * mib))
+      20 => Some((5000L, 40L * mib))
+      21 => Some((5200L, 5L * mib))
+      _ => None
+    }
+  }
+  let r_win = resolve_helper_children(Some(win_table), 0, 0, (20, 1L), (20, 1L), 1, 6000L, Some(win_inst), no_rss)
+  debug_assert(r_win.bytes == 45L * mib && r_win.count == 1, "handle bytes bound atomically, ignoring stale 9 GiB")
+  for repl_start in [6000L, 6001L] {
+    let win_inst_bound = fn(pid : Int) -> Option[(Int64, Int64)] {
+      match pid {
+        1 => Some((1000L, 200L * mib))
+        20 => Some((5000L, 40L * mib))
+        21 => Some((repl_start, 9L * gib))
+        _ => None
+      }
+    }
+    let r_bound = resolve_helper_children(Some(win_table), 0, 0, (20, 1L), (20, 1L), 1, 6000L, Some(win_inst_bound), no_rss)
+    debug_assert(r_bound.bytes == 40L * mib && r_bound.count == 1, "at/after sampled_at_ms rejected")
+  }
+
+  // table == None fallback: deduplicates, excludes unstable and dead (rss == 0) PIDs.
+  let seen : Array[Int] = []
+  let read_rss = fn(pid : Int) -> Int64 {
+    seen.push(pid)
+    match pid { 10 => 100L * mib; 20 => 40L * mib; _ => 0L }
+  }
+  let fb_both = resolve_helper_children(None, 10, 10, (20, 1L), (20, 1L), 1, 0L, None, read_rss)
+  debug_assert(fb_both.bytes == 140L * mib && fb_both.count == 2 && seen == [10, 20], "fallback dual alive")
+  seen.clear()
+  let fb_dup = resolve_helper_children(None, 10, 10, (10, 1L), (10, 1L), 1, 0L, None, read_rss)
+  debug_assert(fb_dup.bytes == 100L * mib && fb_dup.count == 1 && seen == [10], "fallback dup once")
+  seen.clear()
+  let fb_dead = resolve_helper_children(None, 10, 10, (99, 1L), (99, 1L), 1, 0L, None, read_rss)
+  debug_assert(fb_dead.bytes == 100L * mib && fb_dead.count == 1, "fallback dead excluded from count")
+  seen.clear()
+  let fb_closed = resolve_helper_children(None, 10, 10, (20, 1L), (0, 2L), 1, 0L, None, read_rss)
+  debug_assert(fb_closed.bytes == 100L * mib && fb_closed.count == 1 && seen == [10], "fallback closed memory dropped")
+}
+
+test "sample_self_memory_once and trim_exporter_idle include memory helper child pid" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let spawn_idle = fn() -> proc::Child {
+    match proc::child_spawn(w, ["sh", "-c", "read _"], proc::spawn_options()) {
+      Ok(c) => c
+      Err(e) => panic("spawn helper: " + e.to_string())
+    }
+  }
+  let exp_child = spawn_idle()
+  let mem_child = spawn_idle()
+  let exp_pid = proc::child_pid(exp_child)
+  let mem_pid = proc::child_pid(mem_child)
+  let dir = station_sys::tmpdir() + "/sf-mem-helpers-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let token = host_runtime::CancelToken::new()
+  let pressure = host_upkeep::MemoryWatch::new()
+  let updates = host_upkeep::UpdatesDoor::new()
+  let mb_res : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(4)
+  let sessions = match mb_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let total = 64L * host_upkeep::SELF_MEM_GIB
+  let governor = host_upkeep::SelfMemoryGovernor::new(host_upkeep::SelfMemoryConfig::defaults(clock_now_ms(w)), total)
+  let mem_snap = fn() -> (Int, Int64) { (mem_pid, 1L) }
+
+  let exporter = ExporterHandle::new(false)
+  let (_, none_bytes, _) = sample_self_memory_once(w, dir, token, exporter, pressure, sessions, -1, governor, updates)
+  exporter.pid.store(exp_pid)
+  let (_, exp_bytes, _) = sample_self_memory_once(w, dir, token, exporter, pressure, sessions, -1, governor, updates)
+  exporter.pid.store(0)
+  let (_, mem_bytes, _) = sample_self_memory_once(w, dir, token, exporter, pressure, sessions, -1, governor, updates, memory_snap=mem_snap)
+  exporter.pid.store(exp_pid)
+  let (whole_both, both_bytes, _) = sample_self_memory_once(w, dir, token, exporter, pressure, sessions, -1, governor, updates, memory_snap=mem_snap)
+  let (rel_disabled, progs_disabled) = trim_exporter_idle(w, exporter, memory_snap=mem_snap)
+
+  let enabled = ExporterHandle::new(true)
+  enabled.pid.store(exp_pid)
+  let mut rel_dup = -1L
+  let mut progs_dup : Array[json::JsonValue] = []
+  let cmds = enabled.cmds
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match cmds.recv() {
+        Some(ExporterCmd::Trim(reply)) => { let _ = reply.send(2) }
+        _ => ()
+      }
+    })
+    let (r, p) = trim_exporter_idle(w, enabled, memory_snap=fn() -> (Int, Int64) { (exp_pid, 1L) })
+    rel_dup = r
+    progs_dup = p
+  })
+
+  sessions.release(w)
+  updates.stop()
+  let _ = station_sys::rmdir(dir)
+  for c in [exp_child, mem_child] {
+    proc::child_close_stdin(w, c)
+    let _ = proc::child_wait(w, c)
+    proc::child_close(w, c)
+  }
+
+  debug_assert(exp_pid > 0 && mem_pid > 0 && exp_pid != mem_pid, "two distinct live helper children")
+  debug_assert(none_bytes == 0L, "zero helper pids yields 0 children bytes")
+  debug_assert(exp_bytes > 0L, "exporter child counted")
+  debug_assert(mem_bytes > 0L, "memory child counted")
+  debug_assert(both_bytes > 0L && whole_both >= both_bytes, "both helpers counted and included in whole")
+  debug_assert(rel_disabled == 0L, "disabled exporter releases 0")
+  debug_assert(progs_disabled.length() == 1 && json::as_int(progs_disabled[0]) == Some(mem_pid.to_int64()), "disabled exporter still reports active memory helper pid")
+  debug_assert(rel_dup == 2L, "released comes from exporter trim")
+  debug_assert(progs_dup.length() == 1 && json::as_int(progs_dup[0]) == Some(exp_pid.to_int64()), "duplicate helper pid appears once in programs")
 }

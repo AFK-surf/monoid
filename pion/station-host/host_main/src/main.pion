@@ -1209,7 +1209,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       }
       upkeep.start_patrol(w, owners, data, patrol, stop=Some(token))
       let health_monitor = HealthMonitor::new()
-      spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor)); tracker.leave("memory_governor") })
+      spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates, monitor=Some(health_monitor), memory_snap=fn() -> (Int, Int64) { memory.child_snapshot() }); tracker.leave("memory_governor") })
       let exp_pid = exporter.pid
       let exp_stopping = exporter.stopping
       let exp_close_grace_ms = exporter.close_grace_ms
@@ -1279,7 +1279,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
               if parts {
                 register_memory_parts(w,routes,data,memory)
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
-                register_memory(w,routes,exporter,upkeep.memory,data + "/run")
+                register_memory(w,routes,exporter,upkeep.memory,data + "/run",memory_snap=fn() -> (Int, Int64) { memory.child_snapshot() })
               }
             }
             if i == 1 {

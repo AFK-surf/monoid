@@ -635,3 +635,97 @@ test "memory stop: look_all_on and bring_on stop before requesting subsequent pe
   debug_assert(sent.length() == 1 && st.levels.runs.length() == 1, "bring_on must return early when stop is already set")
   world.close()
 }
+
+test "memory stop: child pid tracks MemoryStop began/ending, MemoryHandle, and MemoryProgram lifecycle" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("mem-stop-pid")
+  let _ = station_sys::mkdir_p(dir)
+
+  // 1. Direct MemoryStop began -> real child pid -> ending -> 0, and MemoryHandle::child_snapshot reflects ends.
+  let direct_stop = MemoryStop::new()
+  let h = MemoryHandle::{
+    input: Channel::new(0),
+    peers: host_mesh::PeerQueue::new(),
+    answers: host_mesh::ReplyQueue::new(),
+    latch: host_mesh::RosterLatch::new(),
+    hub_mem: host_mesh::HubMemoryLatch::new(),
+    stop: direct_stop.token,
+    ends: direct_stop,
+    projects: Channel::new(0),
+  }
+  let init_pid = direct_stop.pid()
+  let init_snap = direct_stop.child_snapshot()
+  let h_init_snap = h.child_snapshot()
+  let mut direct_pid = 0
+  let mut direct_began_pid = 0
+  let mut s1 = (0, 0L)
+  let mut h_s1 = (0, 0L)
+  let mut direct_end_pid = -1
+  let mut s2 = (0, 0L)
+  let mut h_s2 = (0, 0L)
+  let spawned = proc::child_spawn(w, ["sh", "-c", "read _"], proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true })
+  let mut direct_spawn_ok = false
+  match spawned {
+    Ok(direct_child) => {
+      direct_spawn_ok = true
+      direct_pid = proc::child_pid(direct_child)
+      direct_stop.began(direct_child)
+      direct_began_pid = direct_stop.pid()
+      s1 = direct_stop.child_snapshot()
+      h_s1 = h.child_snapshot()
+      direct_stop.ending()
+      direct_end_pid = direct_stop.pid()
+      s2 = direct_stop.child_snapshot()
+      h_s2 = h.child_snapshot()
+      proc::child_close_stdin(w, direct_child)
+      let _ = proc::child_wait(w, direct_child)
+      proc::child_close(w, direct_child)
+    }
+    Err(_) => ()
+  }
+
+  // 2. Unbuilt program path fails before spawn and keeps pid at 0 and generation unchanged.
+  let prog_stop = MemoryStop::new()
+  let missing = MemoryProgram::new(dir + "/missing-program", dir + "/shell", stop=prog_stop)
+  let missing_err = missing.ask(w, "hash", []).is_err()
+  let missing_snap = prog_stop.child_snapshot()
+
+  // 3. MemoryProgram start publishes real child pid and monotonic gen; close() clears pid and bumps gen before reaping.
+  let program = dir + "/program"
+  let script = "#!/bin/sh\nread a\necho '{\"id\":1,\"pid\":'$$'}'\nread b\n"
+  let prog_wrote = station_sys::write_file_mode(program, script.to_bytes(), mode=493)
+  let prog = MemoryProgram::new(program, dir + "/shell", stop=prog_stop)
+  let mut pid = 0
+  let mut p1_pid = 0
+  let mut p1 = (0, 0L)
+  let mut p2_pid = -1
+  let mut p2 = (0, 0L)
+  let mut prog_none = false
+  let mut ask_ok = false
+  if prog_wrote {
+    match prog.ask(w, "hash", []) {
+      Ok(a) => {
+        ask_ok = true
+        pid = match base_codec::json_get(a, "pid") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+        p1_pid = prog_stop.pid()
+        p1 = prog_stop.child_snapshot()
+      }
+      Err(_) => ()
+    }
+    prog.close(w)
+    p2_pid = prog_stop.pid()
+    p2 = prog_stop.child_snapshot()
+    prog_none = prog.child.is_none()
+  }
+
+  let _ = remove_tree_under_root(parent, dir)
+
+  debug_assert(init_pid == 0 && init_snap == (0, 0L) && h_init_snap == (0, 0L), "initial snapshot is (0, 0)")
+  debug_assert(direct_spawn_ok && direct_pid > 0, "spawned direct child has positive pid")
+  debug_assert(direct_began_pid == direct_pid && s1.0 == direct_pid && s1.1 > 0L && h_s1 == s1, "began bumps generation atomically with pid")
+  debug_assert(direct_end_pid == 0 && s2.0 == 0 && s2.1 > s1.1 && h_s2 == s2, "ending clears pid and bumps generation")
+  debug_assert(missing_err && missing_snap == (0, 0L), "failed start keeps snapshot at (0, 0)")
+  debug_assert(prog_wrote && ask_ok && pid > 0 && p1_pid == pid && p1.0 == pid && p1.1 > 0L, "started program publishes real pid and gen")
+  debug_assert(p2_pid == 0 && p2.0 == 0 && p2.1 > p1.1 && prog_none, "close clears pid and bumps gen")
+}
