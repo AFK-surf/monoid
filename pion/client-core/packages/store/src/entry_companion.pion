@@ -37,8 +37,20 @@ fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[Str
   db.verified_tables.remove(spec.ready_key)
   db.verified_tables.remove(spec.fill_key)
   let changed : Array[(String, String)] = []
+  let mut needs_rebuild = false
   for pair in spec.defs {
-    if defs.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { changed.push(pair) }
+    match defs.get(pair.0) {
+      None => {
+        changed.push(pair)
+        needs_rebuild = true
+      }
+      Some(actual) => {
+        if actual != pair.1.replace(" IF NOT EXISTS", "") {
+          changed.push(pair)
+          if pair.0 == spec.table { needs_rebuild = true }
+        }
+      }
+    }
   }
   let has_seen = match spec.legacy {
     EntryLegacyIndex::Retire(seen, _) => db.verified_tables.contains(seen)
@@ -50,6 +62,25 @@ fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[Str
     return sql::SqlResult::Ok(())
   }
   if !writable { return sql::SqlResult::Ok(()) }
+  // When every object in `spec.defs` already exists and the table DDL itself matches, only trigger text drifted:
+  // replace the drifted triggers in place without dropping the table, clearing `ready_key`, or resetting the fill cursor.
+  if spec.rebuild_all && !needs_rebuild {
+    let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for pair in changed {
+        if entry_companion_drop_if_present(b, defs, spec.table, pair.0) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        if b.exec(pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(())
+    })
+    return match res {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        if !pending { db.verified_tables.set(spec.ready_key, true) }
+        if pending || has_seen { db.verified_tables.set(spec.fill_key, true) }
+        sql::SqlResult::Ok(())
+      }
+    }
+  }
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let to_apply = if spec.rebuild_all { spec.defs } else { changed }
     if spec.rebuild_all {

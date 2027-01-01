@@ -55,9 +55,10 @@ fn entry_media_spec() -> EntryCompanionSpec {
 }
 
 /// `entry_media` as an open finds it (`defs`: what `sqlite_master` keeps of its names; `pending`: its `meta` cursor
-/// stands): read of where whole, its fill taken up where pending; where anything differs, the table and its triggers
-/// made again empty, whole at once where `entry` is empty, else filled from the first row (never on open); a handle that
-/// may not write leaves it as it is, read past.
+/// stands): read of where whole, its fill taken up where pending; when every object exists and only trigger text
+/// differs, replaces the drifted triggers in place without dropping the table, clearing `ENTRY_MEDIA_READY`, or resetting
+/// the fill cursor; only missing objects or table DDL changes rebuild empty (whole at once where `entry` is empty, else
+/// filled from the first row, never on open); a handle that may not write leaves it as it is, read past.
 fn entry_media_open(db : sql::Sql, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
   entry_companion_open(db, entry_media_spec(), defs, pending, writable)
 }
