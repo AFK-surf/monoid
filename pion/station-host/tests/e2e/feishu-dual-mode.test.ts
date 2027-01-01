@@ -62,6 +62,9 @@ while IFS= read -r line; do
   fin='"kind":"all_done","done":"replied turn '"$n"'"'
   if [ -n "$to" ]; then
     case "$line" in
+      *om_live*|*"said once it was back"*) printf '%s\n' "$sid-$n" > "$FAKE_OUT/asked-live" ;;
+    esac
+    case "$line" in
       *FETCH_SLOW*)
         fetch_file "file_v3_slow"
         post '"text":"slow done",'"$fin" "" ;;
@@ -120,6 +123,8 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   let holdToken = false;
   let hangStarted = false;
   let hangResolved = false;
+  let hangAfterAskedLive = false;
+  let outDir = "";
   const hangReleases: (() => void)[] = [];
   const releaseHangs = () => {
     holdToken = false;
@@ -134,6 +139,9 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     const no = refuse !== null && refuse();
     if (no && holdToken) {
       hangStarted = true;
+      if (outDir !== "" && existsSync(join(outDir, "asked-live"))) {
+        hangAfterAskedLive = true;
+      }
       await new Promise<void>((r) => {
         hangReleases.push(r);
       });
@@ -147,6 +155,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   });
   feishu.answer("GET /open-apis/im/v1/chats", () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } }));
   const { st, out, env } = makeStation(mode, feishu.base);
+  outDir = out;
   const peers = [{ id: st.id, name: "mac" }];
   const p = await plane(() => ({ workspace: "w1", workspace_name: "Team", name: "mac", peers }));
   cloudJson(st.data, { origin: p.origin, id: st.id, name: "mac", peers });
@@ -244,6 +253,8 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     assert.ok(ackLive !== null, `${mode}/${kase}: om_live acked`);
     if (kase === "gaphang") {
       assert.ok(ackLive < 3000, `${mode}/${kase}: om_live blocked by hanging token refresh (${ackLive}ms >= 3000ms)`);
+      assert.ok((await waitForTrue("fake claude asked-live", () => existsSync(join(out, "asked-live")), s.err, 15_000)) !== null, `${mode}/${kase}: fake claude must emit asked-live`);
+      assert.ok((await waitForTrue("reply token request held", () => hangAfterAskedLive, s.err, 15_000)) !== null, `${mode}/${kase}: reply token request must actually be held`);
       const o = live_("om_other", "oc_other", 61, "another group meanwhile");
       const ackOther = await acked(o, 25_000);
       assert.ok(ackOther !== null && ackOther < 3000, `${mode}/${kase}: oc_other blocked by hanging token refresh (${ackOther}ms >= 3000ms)`);

@@ -22,6 +22,7 @@ pub struct AsyncHttpAsk {
 /// Send-safe background long-poll batch dispatched by `ConnectDriver::run`.
 pub struct AsyncHttpJob {
   pub generation : Int64
+  pub rpc_id : Int64
   pub state : String
   pub inbox : ConnectInbox
   pub stop : host_runtime::CancelToken
@@ -67,7 +68,7 @@ pub fn finish_async_http_job(job : AsyncHttpJob, replies : Array[proto::AsyncRes
     }
     ri = ri + 1
   }
-  job.inbox.async_done(job.generation, job.state, encode_async_results(results), added_given, count=job.requests.length())
+  job.inbox.async_done(job.generation, job.state, encode_async_results(results), added_given, count=job.requests.length(), rpc_id=job.rpc_id)
 }
 
 /// Runs a prepared `AsyncHttpAsk` over `shell_send` using only `Send`-safe data (no closures or `self`).

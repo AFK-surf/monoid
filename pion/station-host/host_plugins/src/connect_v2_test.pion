@@ -1237,7 +1237,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   let done_items = two_in.waiting()
   ck(done_items.length() == 1, "finish_async_http_job posted AsyncDone to inbox")
   match done_items[0] {
-    InboxItem::AsyncDone(_, _, _, _, cnt) => ck(cnt == 2, "finish_async_http_job passed count=2")
+    InboxItem::AsyncDone(_, _, _, _, cnt, _) => ck(cnt == 2, "finish_async_http_job passed count=2")
     _ => panic("expected AsyncDone item")
   }
   d_two.take(done_items[0])
@@ -1678,4 +1678,288 @@ test "connect v2: verify/post/media contract validation and reaction unsupported
     _ => panic("reaction must return Failed(unsupported_event)")
   }
   ck(delivered == 0, "reaction must never reach on_event")
+}
+
+// 13. Non-blocking outbound RPC queue in `run_loop`: inbound WS frames/timers/AsyncDone never block,
+//     FIFO single-active serialization, abandoned queued PostV2Owned skips send and frees media once,
+//     multi-hop steps/deadline/stopped_auth preservation, abort on drain/stopped_auth/trap, and media_hook bypass guard.
+test "connect v2 (13): non-blocking outbound RPC FIFO queue, abort safety, budget/steps/stopped_auth, media_hook guard" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let http_pend = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/send\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":15000}],\"state\":\"s1\"}"
+  let timer_ev = "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"connected\"}}],\"state\":\"s1\"}"
+  let ws_ev = "{\"status\":\"pending\",\"effects\":[{\"id\":3,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"c1\",\"externalUid\":\"u1\",\"messageId\":\"m-ws\",\"text\":\"live-ws\"}}],\"state\":\"s1\"}"
+  let post_done = "{\"status\":\"done\",\"data\":{\"messageId\":\"out-@@\",\"threadId\":\"th-1\"}}"
+  let dl_done = "{\"status\":\"done\",\"data\":{\"mediaHandle\":\"h-ok\",\"size\":5,\"contentType\":\"image/png\"}}"
+
+  // (a) Outbound post_v2 / edit / delete / card_v2 / media_download park on AsyncHttpJob while ws_frame, timer,
+  //     and inbound AsyncDone run immediately; a second concurrent outbound RPC waits in FIFO queue.
+  let wasm_a = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_WS_FRAME, ws_ev),
+    (proto::OP_CONNECT_TIMER, timer_ev),
+    (proto::OP_CONNECT_POST, http_pend),
+    (proto::OP_CONNECT_EDIT, http_pend),
+    (proto::OP_CONNECT_DELETE, http_pend),
+    (proto::OP_CONNECT_CARD, http_pend),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_pend),
+    (proto::OP_ASYNC_COMPLETE, post_done),
+  ])
+  let sha_a = crypto::sha256_hex(wasm_a)
+  let m_a = cv2_parse_manifest(cv2_manifest_json(sha_a, connect_caps="[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"cards.close\",\"attachments_in\",\"attachments_out\",\"typing\",\"edit\",\"delete\"]"))
+  let ch_a : Channel[AsyncHttpJob] = Channel::new(8)
+  let in_a = ConnectInbox::new()
+  let clock_a = TestClock::{ now: 1000L }
+  let seen_msgs : Array[String] = []
+  let seen_status : Array[String] = []
+  let d_a = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-nb-a"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    m_a,
+    sha_a,
+    wasm_a,
+    FakeWire::new().wire(),
+    cv2_env(ok_net, clock_a, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "message" { seen_msgs.push(proto::jstr_or(ev.payload, "text", "")) }
+      if ev.event_type == "status" { seen_status.push(proto::jstr_or(ev.payload, "state", "")) }
+      Ok(())
+    }),
+    async_transport=Some(ch_a),
+  )
+  d_a.async_inbox = Some(in_a)
+  ck(d_a.start() is Ok(_) && d_a.conns().length() == 1, "nb-a started with ws conn")
+  let conn_id = d_a.conns()[0]
+
+  let r_post1 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let r_post2 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let r_edit : Channel[Result[Unit, String]] = Channel::new(1)
+  let r_del : Channel[Result[Unit, String]] = Channel::new(1)
+  let r_card : Channel[Result[Unit, String]] = Channel::new(1)
+  d_a.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "1", card: "", attachments: [].to_imm() }, r_post1), None)
+  ck(d_a.active_outbound.is_some() && d_a.inflight_async == 1, "post1 parked non-blockingly")
+  d_a.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "2", card: "", attachments: [].to_imm() }, r_post2), None)
+  d_a.take_with_bg(InboxItem::Edit("c1", "m1", "new", "", r_edit), None)
+  d_a.take_with_bg(InboxItem::Delete("c1", "m1", "", r_del), None)
+  d_a.take_with_bg(InboxItem::CardV2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "", body_text: "", body_v2: false }, r_card), None)
+  ck(d_a.outbound_queue.length() == 4, "subsequent outbound RPCs queued FIFO")
+  let j1 = match ch_a.try_recv() { Ok(Some(j)) => j; _ => panic("expected job1") }
+  ck(j1.rpc_id > 0L, "job1 has positive rpc_id")
+  ck(ch_a.try_recv() is Err(_), "second outbound job NOT dispatched before first completes")
+
+  // Inbound WS frame and timer fire immediately while post1 is parked!
+  d_a.take_with_bg(InboxItem::Frame(conn_id, "{\"ok\":true}", false), None)
+  ck(seen_msgs == ["live-ws"], "inbound ws_frame processed while outbound RPC parked")
+  let _ = d_a.perform(proto::Effect::SetTimer(9L, 100L))
+  clock_a.now = 1100L
+  d_a.fire_due()
+  ck(seen_status == ["connected"], "inbound timer fired while outbound RPC parked")
+  // Inbound AsyncDone (rpc_id == 0) decrements only its own inflight slot and does NOT affect active_outbound.
+  d_a.inflight_async = d_a.inflight_async + 1
+  d_a.take_with_bg(InboxItem::AsyncDone(d_a.generation, "s-in", "[]", [].to_imm(), 1, 0L), None)
+  ck(d_a.active_outbound.is_some() && d_a.inflight_async == 1, "inbound AsyncDone did not disturb active_outbound")
+
+  // Complete FIFO chain: post1 -> post2 -> edit -> delete -> card_v2.
+  let mut cur_job = j1
+  let mut prev_rpc = j1.rpc_id
+  finish_async_http_job(cur_job, [proto::AsyncResult::HttpResponse(cur_job.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_a.waiting() { d_a.take_with_bg(item, None) }
+  ck(r_post1.try_recv() is Ok(Some(Ok(_))), "post1 completed")
+
+  for step_idx in 0..<4 {
+    cur_job = match ch_a.try_recv() { Ok(Some(j)) => j; _ => panic("expected queued job " + step_idx.to_string()) }
+    ck(cur_job.rpc_id > prev_rpc, "rpc_id strictly increases in FIFO order")
+    prev_rpc = cur_job.rpc_id
+    finish_async_http_job(cur_job, [proto::AsyncResult::HttpResponse(cur_job.requests[0].id, 200, [], "{}")], [].to_imm())
+    for item in in_a.waiting() { d_a.take_with_bg(item, None) }
+  }
+  ck(r_post2.try_recv() is Ok(Some(Ok(_))), "post2 completed")
+  ck(r_edit.try_recv() is Ok(Some(Ok(()))), "edit completed")
+  ck(r_del.try_recv() is Ok(Some(Ok(()))), "delete completed")
+  ck(r_card.try_recv() is Ok(Some(Ok(()))), "card_v2 completed")
+  ck(d_a.active_outbound.is_none() && d_a.outbound_queue.length() == 0 && d_a.inflight_async == 0, "queue fully drained")
+
+  // media_download parks non-blockingly too.
+  let wasm_dl = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_pend),
+    (proto::OP_ASYNC_COMPLETE, dl_done),
+  ])
+  let sha_dl = crypto::sha256_hex(wasm_dl)
+  let m_dl = cv2_parse_manifest(cv2_manifest_json(sha_dl, connect_caps="[\"attachments_in\"]"))
+  let ch_dl : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_dl = ConnectInbox::new()
+  let d_dl = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-dl"), SyncBox::new()), WS, CV2_ID, m_dl, sha_dl, wasm_dl, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_dl))
+  d_dl.async_inbox = Some(in_dl)
+  ck(d_dl.start() is Ok(_), "dl driver started")
+  let r_dl : Channel[Result[ConnectMediaResult, String]] = Channel::new(1)
+  d_dl.take_with_bg(InboxItem::MediaDownload("{\"id\":\"f1\"}", "1024", r_dl), None)
+  let j_dl = match ch_dl.try_recv() { Ok(Some(j)) => j; _ => panic("expected media_download job") }
+  ck(j_dl.rpc_id > 0L, "media_download parked with rpc_id")
+  finish_async_http_job(j_dl, [proto::AsyncResult::HttpResponse(j_dl.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_dl.waiting() { d_dl.take_with_bg(item, None) }
+  ck(r_dl.try_recv() is Ok(Some(Ok(mr))) && mr.media_handle == "h-ok", "media_download completed")
+
+  // (b) PostV2Owned abandoned while queued in outbound_queue skips send and frees staged media strictly once.
+  let mdir = temp_data("cv2-nb-abandoned")
+  let handle = "abandoned-media-01"
+  ck(station_sys::write_file_atomic(mdir + "/" + handle, "bytes".to_bytes(), mode=384), "staged media file")
+  let ch_b : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_b = ConnectInbox::new()
+  let d_b = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-b"), SyncBox::new()), WS, CV2_ID, m_a, sha_a, wasm_a, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_b))
+  d_b.async_inbox = Some(in_b)
+  ck(d_b.start() is Ok(_), "nb-b started")
+  let r_first : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_b.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "first", card: "", attachments: [].to_imm() }, r_first), None)
+  let j_first = match ch_b.try_recv() { Ok(Some(j)) => j; _ => panic("expected first job") }
+  let ab_slot = PostSlot::new()
+  d_b.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "ghost", card: "", attachments: [].to_imm() }, mdir, [handle].to_imm(), None, false, ab_slot), None)
+  ck(ab_slot.recv_timeout(0L) is Err(_), "abandoned slot returned timeout while queued")
+  ck(station_sys::read_file_strict_capped(mdir + "/" + handle, 64L) is Ok(_), "media still present until driver pops abandoned item")
+  finish_async_http_job(j_first, [proto::AsyncResult::HttpResponse(j_first.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_b.waiting() { d_b.take_with_bg(item, None) }
+  ck(ch_b.try_recv() is Err(_), "abandoned queued PostV2Owned skipped sending")
+  ck(station_sys::read_file_strict_capped(mdir + "/" + handle, 64L) is Err(_), "abandoned queued PostV2Owned released staged media")
+
+  // (c) Multi-hop outbound continuation preserves max_async_steps, deadline clamping, and stopped_auth error.
+  let step_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/1\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/2\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s2\"}"),
+  ])
+  let step_sha = crypto::sha256_hex(step_wasm)
+  let m_step_base = cv2_parse_manifest(cv2_manifest_json(step_sha))
+  let m_step1 = proto::Manifest::{ ..m_step_base, limits: proto::Limits::{ ..m_step_base.limits, max_async_steps: 1L } }
+  let ch_s1 : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_s1 = ConnectInbox::new()
+  let d_s1 = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-s1"), SyncBox::new()), WS, CV2_ID, m_step1, step_sha, step_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_s1))
+  d_s1.async_inbox = Some(in_s1)
+  ck(d_s1.start() is Ok(_), "s1 started")
+  let r_s1 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_s1.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }, r_s1), None)
+  let j_s1 = match ch_s1.try_recv() { Ok(Some(j)) => j; _ => panic("expected s1 hop1 job") }
+  ck(j_s1.requests[0].timeout_ms == CONNECT_OP_MS, "hop1 timeout clamped to CONNECT_OP_MS")
+  finish_async_http_job(j_s1, [proto::AsyncResult::HttpResponse(j_s1.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_s1.waiting() { d_s1.take_with_bg(item, None) }
+  match r_s1.try_recv() {
+    Ok(Some(Err(e))) => ck(e.contains("max_async_steps"), "expected max_async_steps, got: " + e)
+    _ => panic("expected max_async_steps error")
+  }
+
+  let m_step4 = proto::Manifest::{ ..m_step_base, limits: proto::Limits::{ ..m_step_base.limits, max_async_steps: 4L } }
+  let ch_s4 : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_s4 = ConnectInbox::new()
+  let clk_s4 = TestClock::{ now: 1000L }
+  let d_s4 = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-s4"), SyncBox::new()), WS, CV2_ID, m_step4, step_sha, step_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_s4, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_s4))
+  d_s4.async_inbox = Some(in_s4)
+  ck(d_s4.start() is Ok(_), "s4 started")
+  let r_s4 : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_s4.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }, r_s4), None)
+  let j_s4_1 = match ch_s4.try_recv() { Ok(Some(j)) => j; _ => panic("expected s4 hop1") }
+  clk_s4.now = 1000L + CONNECT_OP_MS - 3000L
+  finish_async_http_job(j_s4_1, [proto::AsyncResult::HttpResponse(j_s4_1.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_s4.waiting() { d_s4.take_with_bg(item, None) }
+  let j_s4_2 = match ch_s4.try_recv() { Ok(Some(j)) => j; _ => panic("expected s4 hop2") }
+  ck(j_s4_2.requests[0].timeout_ms == 3000L, "hop2 timeout clamped to remaining deadline: " + j_s4_2.requests[0].timeout_ms.to_string())
+
+  let sa_ev = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"stopped_auth\",\"detail\":\"bad token\"}}"
+  let sa_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, http_pend),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"pending\",\"effects\":[" + sa_ev + "],\"state\":\"s2\"}"),
+  ])
+  let sa_sha = crypto::sha256_hex(sa_wasm)
+  let m_sa = cv2_parse_manifest(cv2_manifest_json(sa_sha))
+  let ch_sa : Channel[AsyncHttpJob] = Channel::new(4)
+  let in_sa = ConnectInbox::new()
+  let d_sa = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-sa"), SyncBox::new()), WS, CV2_ID, m_sa, sa_sha, sa_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_sa))
+  d_sa.async_inbox = Some(in_sa)
+  ck(d_sa.start() is Ok(_), "sa started")
+  let r_sa : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_sa.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }, r_sa), None)
+  let j_sa = match ch_sa.try_recv() { Ok(Some(j)) => j; _ => panic("expected sa hop1") }
+  finish_async_http_job(j_sa, [proto::AsyncResult::HttpResponse(j_sa.requests[0].id, 200, [], "{}")], [].to_imm())
+  for item in in_sa.waiting() { d_sa.take_with_bg(item, None) }
+  match r_sa.try_recv() {
+    Ok(Some(Err(e))) => ck(e.contains("auth_stopped"), "expected auth_stopped, got: " + e)
+    _ => panic("expected auth_stopped error on outbound continuation")
+  }
+
+  // (d) drain() and trap abort both active_outbound and outbound_queue cleanly (zero PostSlot deadlock, media freed).
+  let mdir_d = temp_data("cv2-nb-abort")
+  ck(station_sys::write_file_atomic(mdir_d + "/m-act", "a".to_bytes(), mode=384), "staged m-act")
+  ck(station_sys::write_file_atomic(mdir_d + "/m-q", "b".to_bytes(), mode=384), "staged m-q")
+  let ch_d : Channel[AsyncHttpJob] = Channel::new(4)
+  let d_d = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-d"), SyncBox::new()), WS, CV2_ID, m_a, sha_a, wasm_a, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_d))
+  d_d.async_inbox = Some(ConnectInbox::new())
+  ck(d_d.start() is Ok(_), "d_d started")
+  let s_act = PostSlot::new()
+  let s_q = PostSlot::new()
+  d_d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "a", card: "", attachments: [].to_imm() }, mdir_d, ["m-act"].to_imm(), None, false, s_act), None)
+  d_d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "q", card: "", attachments: [].to_imm() }, mdir_d, ["m-q"].to_imm(), None, false, s_q), None)
+  d_d.drain()
+  ck(s_act.recv_timeout(0L) is Err(e1) && e1.contains("stopped"), "drain aborted active_outbound")
+  ck(s_q.recv_timeout(0L) is Err(e2) && e2.contains("stopped"), "drain aborted outbound_queue")
+  ck(station_sys::read_file_strict_capped(mdir_d + "/m-act", 16L) is Err(_) && station_sys::read_file_strict_capped(mdir_d + "/m-q", 16L) is Err(_), "drain released all staged media")
+
+  let trap_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, http_pend),
+  ], trap_on_op=proto::OP_CONNECT_TIMER)
+  let trap_sha = crypto::sha256_hex(trap_wasm)
+  let m_trap = cv2_parse_manifest(cv2_manifest_json(trap_sha))
+  let ch_tr : Channel[AsyncHttpJob] = Channel::new(4)
+  let clk_tr = TestClock::{ now: 1000L }
+  let d_tr = ConnectDriver::new(PluginTools::new(temp_data("cv2-nb-trap"), SyncBox::new()), WS, CV2_ID, m_trap, trap_sha, trap_wasm, FakeWire::new().wire(), cv2_env(ok_net, clk_tr, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch_tr))
+  d_tr.async_inbox = Some(ConnectInbox::new())
+  ck(d_tr.start() is Ok(_), "d_tr started")
+  let t_act = PostSlot::new()
+  let t_q = PostSlot::new()
+  d_tr.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "ta", card: "", attachments: [].to_imm() }, mdir_d, [].to_imm(), None, false, t_act), None)
+  d_tr.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "tq", card: "", attachments: [].to_imm() }, mdir_d, [].to_imm(), None, false, t_q), None)
+  let _ = d_tr.perform(proto::Effect::SetTimer(9L, 100L))
+  clk_tr.now = 1100L
+  d_tr.fire_due()
+  ck(t_act.recv_timeout(0L) is Err(te1) && te1.contains("restarting"), "trap aborted active_outbound")
+  ck(t_q.recv_timeout(0L) is Err(te2) && te2.contains("restarting"), "trap aborted outbound_queue")
+
+  // (e) media_hook.is_some() keeps `bodyFile` / `stage_media` synchronous (never bypassed to async_transport).
+  let mh_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/dl\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":15000,\"responseMode\":\"stage_media\"}],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"mh-1\"}}"),
+  ])
+  let mh_sha = crypto::sha256_hex(mh_wasm)
+  let m_mh = cv2_parse_manifest(cv2_manifest_json(mh_sha, connect_caps="[\"attachments_in\",\"attachments_out\"]"))
+  let ch_mh : Channel[AsyncHttpJob] = Channel::new(4)
+  let mut mh_calls = 0
+  let d_mh = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-nb-mh"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    m_mh,
+    mh_sha,
+    mh_wasm,
+    FakeWire::new().wire(),
+    cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    media=Some(disk_media_hooks(temp_data("cv2-nb-mh-dir"))),
+    async_transport=Some(ch_mh),
+    media_hook=Some(fn(id, _req, _dl, _max_b, _stop) {
+      mh_calls = mh_calls + 1
+      Some(proto::AsyncResult::MediaStaged(id, 200, [], "mh-handle", 4L, "aa", "image/png"))
+    }),
+  )
+  d_mh.async_inbox = Some(ConnectInbox::new())
+  ck(d_mh.start() is Ok(_), "mh started")
+  let r_mh : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  d_mh.take_with_bg(InboxItem::PostV2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "mh", card: "", attachments: [].to_imm() }, r_mh), None)
+  ck(mh_calls == 1 && ch_mh.try_recv() is Err(_), "media_hook intercepted stage_media without bypassing to async_transport")
+  ck(r_mh.try_recv() is Ok(Some(Ok(r))) && r.message_id == "mh-1", "media_hook post completed synchronously")
 }

@@ -132,6 +132,10 @@ pub struct ConnectDriver {
   mut async_stop : host_runtime::CancelToken
   mut async_inbox : Option[ConnectInbox]
   mut in_drain : Bool
+  // (single-active FIFO outbound RPC queue for non-blocking `v1alpha2`/`v1.0` outbound ops in `run_loop`)
+  mut next_rpc_id : Int64
+  mut active_outbound : Option[PendingOutbound]
+  outbound_queue : Array[InboxItem]
   async_transport : Option[Channel[AsyncHttpJob]]
   async_wake : Int
   ca_pem : String
@@ -189,6 +193,9 @@ pub fn ConnectDriver::new(
     async_stop: host_runtime::CancelToken::new(),
     async_inbox: None,
     in_drain: false,
+    next_rpc_id: 0L,
+    active_outbound: None,
+    outbound_queue: [],
     async_transport,
     async_wake,
     ca_pem,
@@ -315,11 +322,21 @@ fn ConnectDriver::trim_given(self : ConnectDriver) -> Unit {
   }
 }
 
-// Every socket closed, every timer dropped, in-flight long-polls cancelled and invalidated.
+// Every socket closed, every timer dropped, in-flight long-polls cancelled and invalidated, outbound RPCs aborted.
 fn ConnectDriver::let_go(self : ConnectDriver) -> Unit {
   self.generation = self.generation + 1L
   host_runtime::cancel(self.async_stop)
   self.inflight_async = 0
+  let abort_why = if self.auth_stopped {
+    self.stopped_err()
+  } else if self.quarantined {
+    "the plugin is quarantined here"
+  } else if self.in_drain {
+    "the plugin's connect stopped"
+  } else {
+    "the plugin's connect is restarting"
+  }
+  self.abort_all_outbound(abort_why)
   self.timers.clear()
   for c in self.conns.copy() {
     (self.wire.close)(c)

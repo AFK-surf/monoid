@@ -1,0 +1,417 @@
+// Non-blocking outbound RPC queue and async continuation state machine for `connect v1alpha2`/`v1.0` drivers.
+// Keeps at most one outbound RPC in flight (`active_outbound`) with FIFO queueing (`outbound_queue`) so plugins'
+// single-slot outbound state (`POST`/`OP`/`UP`/`ED`/`TYP`/`ST.post`) stays strictly serialized while inbound WS frames,
+// timers, and `AsyncDone` completions proceed without blocking.
+
+import "plugin_proto" as proto
+
+enum V2DriveOutcome {
+  Done(Result[proto::Json, String])
+  Parked
+}
+
+enum OutboundReply {
+  PostV2(Channel[Result[ConnectPostResult, String]], String)
+  PostV2WithMedia(Channel[Result[ConnectPostResult, String]], String, String, ImmArray[String])
+  PostV2Owned(PostSlot, String, String, ImmArray[String])
+  Unit(Channel[Result[Unit, String]])
+  MediaDownload(Channel[Result[ConnectMediaResult, String]], Int64)
+  MediaDownloadOwned(MediaDownloadSlot, Int64)
+}
+
+struct PendingOutbound {
+  rpc_id : Int64
+  generation : Int64
+  op : Int
+  deadline : Int64
+  budget_ms : Int64
+  steps : Int64
+  max_media_bytes : Int64
+  reply : OutboundReply
+}
+
+fn is_outbound_v2_item(it : InboxItem) -> Bool {
+  match it {
+    InboxItem::PostV2(_, _)
+    | InboxItem::PostV2WithMedia(_, _, _, _)
+    | InboxItem::PostV2Owned(_, _, _, _, _, _)
+    | InboxItem::Edit(_, _, _, _, _)
+    | InboxItem::Delete(_, _, _, _)
+    | InboxItem::Typing(_, _)
+    | InboxItem::CardV2(_, _)
+    | InboxItem::MediaDownload(_, _, _)
+    | InboxItem::MediaDownloadOwned(_, _, _) => true
+    _ => false
+  }
+}
+
+fn reply_outbound_err(reply : OutboundReply, err : String) -> Unit {
+  match reply {
+    OutboundReply::PostV2(ch, _) => {
+      let _ = ch.send(Err(err))
+    }
+    OutboundReply::PostV2WithMedia(ch, _, media_dir, handles) => {
+      release_staged_media(media_dir, handles)
+      let _ = ch.send(Err(err))
+    }
+    OutboundReply::PostV2Owned(slot, _, media_dir, handles) => {
+      release_staged_media(media_dir, handles)
+      slot.deliver(Err(err))
+    }
+    OutboundReply::Unit(ch) => {
+      let _ = ch.send(Err(err))
+    }
+    OutboundReply::MediaDownload(ch, _) => {
+      let _ = ch.send(Err(err))
+    }
+    OutboundReply::MediaDownloadOwned(slot, _) => {
+      slot.deliver(Err(err))
+    }
+  }
+}
+
+fn reply_outbound_inbox_err(it : InboxItem, err : String) -> Unit {
+  match it {
+    InboxItem::PostV2(_, ch) => {
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::PostV2WithMedia(_, ch, media_dir, handles) => {
+      release_staged_media(media_dir, handles)
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::PostV2Owned(_, media_dir, handles, _, _, slot) => {
+      release_staged_media(media_dir, handles)
+      slot.deliver(Err(err))
+    }
+    InboxItem::Edit(_, _, _, _, ch) => {
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::Delete(_, _, _, ch) => {
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::Typing(_, ch) => {
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::CardV2(_, ch) => {
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::MediaDownload(_, _, ch) => {
+      let _ = ch.send(Err(err))
+    }
+    InboxItem::MediaDownloadOwned(_, _, slot) => {
+      slot.deliver(Err(err))
+    }
+    _ => ()
+  }
+}
+
+fn post_result_of_json(j : proto::Json, fallback_tid : String) -> Result[ConnectPostResult, String] {
+  let (message_id, out_tid) = proto::check_connect_post_result(j)?
+  Ok(ConnectPostResult::{
+    message_id,
+    thread_id: if out_tid != "" { out_tid } else { fallback_tid },
+  })
+}
+
+fn media_result_of_json(j : proto::Json, max_bytes : Int64) -> Result[ConnectMediaResult, String] {
+  let (media_handle, size, sha256, content_type) = proto::check_connect_media_result(j, max_bytes)?
+  Ok(ConnectMediaResult::{
+    media_handle,
+    size,
+    sha256,
+    content_type,
+  })
+}
+
+fn complete_outbound_reply(reply : OutboundReply, res : Result[proto::Json, String]) -> Unit {
+  match reply {
+    OutboundReply::PostV2(ch, fb_tid) => {
+      let out = match res {
+        Ok(j) => post_result_of_json(j, fb_tid)
+        Err(e) => Err(e)
+      }
+      let _ = ch.send(out)
+    }
+    OutboundReply::PostV2WithMedia(ch, fb_tid, media_dir, handles) => {
+      let out = match res {
+        Ok(j) => post_result_of_json(j, fb_tid)
+        Err(e) => Err(e)
+      }
+      release_staged_media(media_dir, handles)
+      let _ = ch.send(out)
+    }
+    OutboundReply::PostV2Owned(slot, fb_tid, media_dir, handles) => {
+      let out = match res {
+        Ok(j) => post_result_of_json(j, fb_tid)
+        Err(e) => Err(e)
+      }
+      release_staged_media(media_dir, handles)
+      slot.deliver(out)
+    }
+    OutboundReply::Unit(ch) => {
+      let out = match res {
+        Ok(_) => Ok(())
+        Err(e) => Err(e)
+      }
+      let _ = ch.send(out)
+    }
+    OutboundReply::MediaDownload(ch, max_bytes) => {
+      let out = match res {
+        Ok(j) => media_result_of_json(j, max_bytes)
+        Err(e) => Err(e)
+      }
+      let _ = ch.send(out)
+    }
+    OutboundReply::MediaDownloadOwned(slot, max_bytes) => {
+      let out = match res {
+        Ok(j) => media_result_of_json(j, max_bytes)
+        Err(e) => Err(e)
+      }
+      slot.deliver(out)
+    }
+  }
+}
+
+fn ConnectDriver::next_outbound_rpc_id(self : ConnectDriver) -> Int64 {
+  self.next_rpc_id = self.next_rpc_id + 1L
+  if self.next_rpc_id <= 0L {
+    self.next_rpc_id = 1L
+  }
+  self.next_rpc_id
+}
+
+/// Immediately fails the active outbound RPC and every queued outbound item, releasing staged media.
+/// Prevents `PostSlot::recv_timeout` deadlocks on stop/drain/quarantine/auth_stopped/trap.
+fn ConnectDriver::abort_all_outbound(self : ConnectDriver, reason : String) -> Unit {
+  match self.active_outbound {
+    Some(pending) => {
+      self.active_outbound = None
+      reply_outbound_err(pending.reply, reason)
+    }
+    None => ()
+  }
+  if self.outbound_queue.length() > 0 {
+    let left = self.outbound_queue.copy()
+    self.outbound_queue.clear()
+    for it in left {
+      reply_outbound_inbox_err(it, reason)
+    }
+  }
+}
+
+fn ConnectDriver::enqueue_or_start_outbound(self : ConnectDriver, it : InboxItem, bg : Option[Scope]) -> Unit {
+  if self.active_outbound.is_some() {
+    if self.outbound_queue.length() >= INBOX_MOST {
+      reply_outbound_inbox_err(it, "the plugin's outbound queue is full")
+      return
+    }
+    self.outbound_queue.push(it)
+    return
+  }
+  if self.start_outbound_item(it, bg) {
+    self.pump_outbound_queue(bg)
+  }
+}
+
+fn ConnectDriver::pump_outbound_queue(self : ConnectDriver, bg : Option[Scope]) -> Unit {
+  while self.active_outbound.is_none() && self.outbound_queue.length() > 0 {
+    let next = self.outbound_queue[0]
+    self.outbound_queue.remove(0)
+    if !self.start_outbound_item(next, bg) {
+      return
+    }
+  }
+}
+
+fn ConnectDriver::start_outbound_item(self : ConnectDriver, it : InboxItem, bg : Option[Scope]) -> Bool {
+  let (op, built, budget_ms, max_media_bytes, reply) = match it {
+    InboxItem::PostV2(req, ch) => {
+      let b = self.build_post_v2_req(req, None, false)
+      let ms = if req.attachments.length() > 0 { self.media_op_ms } else { CONNECT_OP_MS }
+      (proto::OP_CONNECT_POST, b, ms, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::PostV2(ch, req.thread_id))
+    }
+    InboxItem::PostV2WithMedia(req, ch, media_dir, handles) => {
+      let b = self.build_post_v2_req(req, None, false)
+      let ms = if req.attachments.length() > 0 { self.media_op_ms } else { CONNECT_OP_MS }
+      (proto::OP_CONNECT_POST, b, ms, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::PostV2WithMedia(ch, req.thread_id, media_dir, handles))
+    }
+    InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot) => {
+      // Only claim ownership when actually starting execution; abandoned queued sends skip sending cleanly.
+      if !slot.begin() {
+        release_staged_media(media_dir, handles)
+        return true
+      }
+      let b = self.build_post_v2_req(req, resume, markdown_filtered)
+      let ms = if req.attachments.length() > 0 { self.media_op_ms } else { CONNECT_OP_MS }
+      (proto::OP_CONNECT_POST, b, ms, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::PostV2Owned(slot, req.thread_id, media_dir, handles))
+    }
+    InboxItem::Edit(channel, message_id, text, thread_id, ch) =>
+    (proto::OP_CONNECT_EDIT, self.build_edit_req(channel, message_id, text, thread_id), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::Delete(channel, message_id, thread_id, ch) =>
+    (proto::OP_CONNECT_DELETE, self.build_delete_req(channel, message_id, thread_id), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::Typing(req, ch) =>
+    (proto::OP_CONNECT_TYPING, self.build_typing_req(req.channel, req.thread_id, req.message_id, req.status), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::CardV2(req, ch) =>
+    (proto::OP_CONNECT_CARD, self.build_card_v2_req(req), CONNECT_OP_MS, MAX_CONNECT_MEDIA_BYTES.to_int64(), OutboundReply::Unit(ch))
+    InboxItem::MediaDownload(file_json, max_bytes_text, ch) =>
+    match self.build_media_download_req(file_json, max_bytes_text) {
+      Ok((req_j, max_b)) => (proto::OP_CONNECT_MEDIA_DOWNLOAD, Ok(req_j), self.media_op_ms, max_b, OutboundReply::MediaDownload(ch, max_b))
+      Err(e) => {
+        let _ = ch.send(Err(e))
+        return true
+      }
+    }
+    InboxItem::MediaDownloadOwned(file_json, max_bytes_text, slot) =>
+    match self.build_media_download_req(file_json, max_bytes_text) {
+      Ok((req_j, max_b)) => (proto::OP_CONNECT_MEDIA_DOWNLOAD, Ok(req_j), self.media_op_ms, max_b, OutboundReply::MediaDownloadOwned(slot, max_b))
+      Err(e) => {
+        slot.deliver(Err(e))
+        return true
+      }
+    }
+    _ => return true
+  }
+  let req_j = match built {
+    Ok(j) => j
+    Err(e) => {
+      reply_outbound_err(reply, e)
+      return true
+    }
+  }
+  let now = self.now()
+  let pending = PendingOutbound::{
+    rpc_id: self.next_outbound_rpc_id(),
+    generation: self.generation,
+    op,
+    deadline: now + budget_ms,
+    budget_ms,
+    steps: 0L,
+    max_media_bytes,
+    reply,
+  }
+  match self.op_v2_outbound(pending, req_j, bg) {
+    V2DriveOutcome::Parked => false
+    V2DriveOutcome::Done(res) => {
+      complete_outbound_reply(pending.reply, res)
+      true
+    }
+  }
+}
+
+fn ConnectDriver::op_v2_outbound(self : ConnectDriver, pending : PendingOutbound, req : proto::Json, bg : Option[Scope]) -> V2DriveOutcome {
+  if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+    self.quarantine()
+  }
+  if self.quarantined {
+    return V2DriveOutcome::Done(Err("the plugin is quarantined here"))
+  }
+  if self.auth_stopped {
+    return V2DriveOutcome::Done(Err(self.stopped_err()))
+  }
+  if self.inst.is_none() {
+    return V2DriveOutcome::Done(Err("the plugin's connect is restarting"))
+  }
+  self.emitted = 0
+  self.trim_given()
+  let inst = match self.ensure_instance() {
+    Ok(i) => i
+    Err(r) => return V2DriveOutcome::Done(self.finish_op_ran(r))
+  }
+  let run = Run::{ ..self.make_run(pending.op, pending.budget_ms, max_media_bytes=pending.max_media_bytes), deadline: pending.deadline }
+  let full_req = match req {
+    proto::Json::Obj(fs) => {
+      let all = fs.copy()
+      all.push(("nowMs", proto::ji(run.env.now_ms)))
+      all.push(("config", run.config))
+      match proto::op_wire(pending.op) {
+        Some(w) if w.request.contains("hostApi") => {
+          for f in handshake(self.m, pending.op) {
+            all.push(f)
+          }
+        }
+        _ => ()
+      }
+      run.with_conns(proto::Json::Obj(all))
+    }
+    j => j
+  }
+  self.tools.hear(pending.op, full_req)
+  let answer = match run.invoke(inst, "monoid_plugin_invoke", [pending.op.to_int64()], full_req) {
+    Ok(a) => a
+    Err(r) => return V2DriveOutcome::Done(self.finish_op_ran(r))
+  }
+  self.drive_v2_loop_inner(inst, run, answer, bg, true, start_steps=0L, outbound=Some(pending))
+}
+
+fn ConnectDriver::handle_outbound_async_done(self : ConnectDriver, gen : Int64, rpc_id : Int64, state : String, results_json : String, added_given : ImmArray[String], count : Int, bg : Option[Scope]) -> Unit {
+  if gen != self.generation || !self.started || self.quarantined || self.auth_stopped {
+    return
+  }
+  let dec = if count > 0 { count } else { 1 }
+  self.inflight_async = if self.inflight_async >= dec { self.inflight_async - dec } else { 0 }
+  let pending = match self.active_outbound {
+    Some(p) if p.rpc_id == rpc_id && p.generation == gen => p
+    _ => return
+  }
+  // Clear before resuming so any trap in continuation returns its real error to this caller while `let_go()` drains queued items.
+  self.active_outbound = None
+  for v in added_given {
+    if !self.given.contains(v) {
+      self.given.push(v)
+    }
+  }
+  self.trim_given()
+  if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+    self.quarantine()
+    reply_outbound_err(pending.reply, "the plugin is quarantined here")
+    self.maybe_down()
+    return
+  }
+  if self.inst.is_none() {
+    reply_outbound_err(pending.reply, "the plugin's connect is restarting")
+    self.maybe_down()
+    return
+  }
+  self.emitted = 0
+  let inst = match self.ensure_instance() {
+    Ok(i) => i
+    Err(r) => {
+      complete_outbound_reply(pending.reply, self.finish_op_ran(r))
+      if self.active_outbound.is_none() {
+        self.pump_outbound_queue(bg)
+      }
+      self.maybe_down()
+      return
+    }
+  }
+  let results = decode_async_results(results_json)
+  let (withheld, _) = proto::withhold_secret_echoes(self.given, results)
+  let run = Run::{ ..self.make_run(pending.op, pending.budget_ms, max_media_bytes=pending.max_media_bytes), deadline: pending.deadline }
+  let next = match proto::async_request_json(state, withheld, run.env.now_ms) {
+    proto::Json::Obj(fs) => {
+      fs.push(("config", run.config))
+      proto::Json::Obj(fs)
+    }
+    j => j
+  }
+  self.tools.hear(proto::OP_ASYNC_COMPLETE, next)
+  let answer = match run.invoke(inst, "monoid_plugin_invoke", [proto::OP_ASYNC_COMPLETE.to_int64()], next) {
+    Ok(a) => a
+    Err(r) => {
+      complete_outbound_reply(pending.reply, self.finish_op_ran(r))
+      if self.active_outbound.is_none() {
+        self.pump_outbound_queue(bg)
+      }
+      self.maybe_down()
+      return
+    }
+  }
+  match self.drive_v2_loop_inner(inst, run, answer, bg, true, start_steps=pending.steps + 1L, outbound=Some(pending)) {
+    V2DriveOutcome::Parked => ()
+    V2DriveOutcome::Done(res) => complete_outbound_reply(pending.reply, res)
+  }
+  if self.active_outbound.is_none() {
+    self.pump_outbound_queue(bg)
+  }
+  self.maybe_down()
+}
