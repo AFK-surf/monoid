@@ -70,16 +70,6 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     None => ()
   }
   if j_bool(params, "closed") {
-    for win in self.notices.windows.keys() {
-      match self.notices.windows.get(win) {
-        Some(f) => match f.chat {
-          Some(ch) if ch.session.unwrap_or("").starts_with("new:") =>
-          match self.focus_window_ws(f) { Some(ws) => touch_ws(ws); None => () }
-          _ => ()
-        }
-        None => ()
-      }
-    }
     self.sync_pending_open_ws(touched, [], None)
     return
   }
@@ -102,7 +92,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     _ => None
   }
   let clear = proto_str(params, "newChat").unwrap_or("")
-  let may_clear = clear.length() > 0 && self.can_read_workspace(clear)
+  let may_clear = clear.length() > 0 && self.can_read_workspace(clear) && !self.other_window_focused_in_ws(window, clear)
   if may_clear { touch_ws(clear) }
   match opened {
     Some((ws, _, _)) => touch_ws(ws)

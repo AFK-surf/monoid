@@ -643,3 +643,50 @@ test "sidebar hover: dual-formal cross-station new: clientKey does not steal arc
     panic("expected [x@ws/s1] with A archived and B held back, got " + held_ids(got).join(","))
   }
 }
+
+///|
+test "sidebar hover: same session on two plain formal IDs never steals slot" {
+  fresh_app()
+  let k = "held/plain-formal-same-sess"
+  let row_a = sfbase::ChatItem::{ ..held_new_item("ws/s1", "a", ""), session: "s1" }
+  let d0 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 2,
+    items: [row_a, held_new_item("ws/s1", "x", "")],
+  }]
+  ignore(sfbase::held_order(k, d0, false))
+  let row_b = sfbase::ChatItem::{ ..held_new_item("ws/s1", "b", ""), session: "s1" }
+  let d1 = [sfbase::ChatDay::{
+    ..held_group("one", ["b"]),
+    chat_count: 2,
+    items: [row_b, held_new_item("ws/s1", "x", "")],
+  }]
+  let got = sfbase::held_order(k, d1, true, hover=true)
+  if held_ids(got) != ["x"] {
+    panic("expected [x] with archived A removed and new B held back, got " + held_ids(got).join(","))
+  }
+}
+
+///|
+test "sidebar hover: global Pass 2a formal id runs before session fallback so B is not stolen by A" {
+  fresh_app()
+  let k = "held/pass2a-global-id"
+  let row_a = sfbase::ChatItem::{ ..held_new_item("ws/s1", "a", ""), session: "s1" }
+  let row_b_old = sfbase::ChatItem::{ ..held_new_item("ws/s1", "b", "new:k"), session: "s1" }
+  let d0 = [sfbase::ChatDay::{
+    ..held_group("one", ["a"]),
+    chat_count: 3,
+    items: [row_a, held_new_item("ws/s1", "x", ""), row_b_old],
+  }]
+  ignore(sfbase::held_order(k, d0, false))
+  let row_b_new = sfbase::ChatItem::{ ..held_new_item("ws/s1", "b", ""), session: "s1" }
+  let d1 = [sfbase::ChatDay::{
+    ..held_group("one", ["x"]),
+    chat_count: 2,
+    items: [held_new_item("ws/s1", "x", ""), row_b_new],
+  }]
+  let got = sfbase::held_order(k, d1, true, hover=true)
+  if held_ids(got) != ["x", "b"] {
+    panic("expected [x, b] with A archived and B kept in place, got " + held_ids(got).join(","))
+  }
+}

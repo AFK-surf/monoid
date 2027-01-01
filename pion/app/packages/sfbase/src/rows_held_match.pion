@@ -1,8 +1,9 @@
 import "collections"
 
 ///|
-/// Build a 3-pass 1-to-1 match table from eligible shown rows to fresh rows in `days`:
-/// 1) exact `row_name`, 2) same-station formal `id` then unique formal `session` (before cross-station `new:`),
+/// Build a multi-pass 1-to-1 match table from eligible shown rows to fresh rows in `days`:
+/// 1) exact `row_name`, 2a) same-station formal `id` (all rows first),
+/// 2b) made-pending placeholder rows (`client_key` `new:` and `id == session`) by unique `fresh_sess` + matching thread,
 /// 3) unambiguous cross-station `new:` `client_key` where neither side is duplicated and at least one side is pending.
 /// Returns `(fresh_claimed, matched_fresh)`.
 fn held_match_rows(
@@ -50,22 +51,36 @@ fn held_match_rows(
       Option::None => ()
     }
   }
+  let same_thread = fn(a : ChatItem, b : ChatItem) -> Bool {
+    match (a.thread_i64, b.thread_i64) {
+      (Some(ta), Some(tb)) if ta > 0L && tb > 0L => ta == tb
+      _ => true
+    }
+  }
+  // Pass 1: exact row_name.
   for item in eligible {
     let rk = row_name(item)
     take(rk, collections::ordered_map_get_mapkey(fresh, rk))
   }
+  // Pass 2a: global same-station formal id before any session fallback.
+  for item in eligible {
+    if item.id != "" && !item.id.starts_with("new:") {
+      take(row_name(item), collections::ordered_map_get_mapkey(fresh_id, item.station + "/" + item.id))
+    }
+  }
+  // Pass 2b: made-pending placeholder (`ck = new:*` and `id == session`) by unique formal session + thread guard.
   for item in eligible {
     let rk = row_name(item)
-    if item.id != "" && !item.id.starts_with("new:") {
-      take(rk, collections::ordered_map_get_mapkey(fresh_id, item.station + "/" + item.id))
-    }
-    if !collections::ordered_map_contains_mapkey(matched_fresh, rk) && item.session != "" && !item.session.starts_with("new:") {
+    if !collections::ordered_map_contains_mapkey(matched_fresh, rk) && item.client_key.starts_with("new:") && item.session != "" && !item.session.starts_with("new:") && item.id == item.session {
       let sk = item.station + "/" + item.session
       if !collections::ordered_map_contains_mapkey(fresh_sess_dup, sk) {
-        take(rk, collections::ordered_map_get_mapkey(fresh_sess, sk))
+        if collections::ordered_map_get_mapkey(fresh_sess, sk) is Some(now) && same_thread(item, now) {
+          take(rk, Some(now))
+        }
       }
     }
   }
+  // Pass 3: unambiguous cross-station new: client_key with at least one pending side.
   let is_formal = fn(x : ChatItem) -> Bool { x.id != "" && !x.id.starts_with("new:") }
   let shown_ck_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let shown_ck_dup : collections::OrderedMap[String, Bool] = collections::ordered_map_new()

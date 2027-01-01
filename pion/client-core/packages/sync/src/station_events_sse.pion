@@ -1477,19 +1477,7 @@ fn StationEvents::apply_shared_row(
         sql::SqlResult::Ok(_) => ()
       }
       changed_chats.push(cid)
-      let cb = self.on_chat_client_key
-      let ck = j_opt_str(payload, "clientKey").unwrap_or("")
-      match cb(b, cid, ck) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-      if ck == "" {
-        if let Some(sess) = j_opt_str(payload, "session") {
-          if sess.length() > 0 && sess != cid {
-            if let sql::SqlResult::Err(e) = cb(b, sess, "") { return sql::SqlResult::Err(e) }
-          }
-        }
-      }
+      if self.reconcile_chat_row(b, cid, payload) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       return sql::SqlResult::Ok(1)
     }
   }

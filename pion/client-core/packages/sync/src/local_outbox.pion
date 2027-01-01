@@ -947,8 +947,10 @@ pub fn LocalOutbox::reconcile_pending_chat_in_burst(
   chat_id : String,
   client_key : String,
   station : Option[String] = None,
+  session : String = "",
+  thread : Int = 0,
 ) -> sql::SqlResult[Unit] {
-  self.stage_pending_reconcile_in_burst(b, resolve_station(self.station, station), chat_id, client_key)
+  self.stage_pending_reconcile_in_burst(b, resolve_station(self.station, station), chat_id, client_key, session=session, thread=thread)
 }
 
 /// What a write the person is told was kept refuses where the account's database is a newer core's, held read-only

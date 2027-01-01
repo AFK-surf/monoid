@@ -33,6 +33,8 @@ pub struct FocusWindow {
   mut station : Option[String]
   /// Monotonic sequence of the window's latest real focus/chat-switch/newChat event.
   mut open_seq : Int64
+  /// Account epoch owning the window's current open choice (keeps old account windows isolated).
+  mut open_epoch : Int64
   /// Workspace this window's open view belongs to (`chat` station's workspace, else `newChat` workspace).
   mut open_ws : Option[String]
 }
@@ -52,6 +54,7 @@ fn FocusWindow::new() -> FocusWindow {
     workspace: None,
     station: None,
     open_seq: 0L,
+    open_epoch: -1L,
     open_ws: None,
   }
 }
@@ -477,6 +480,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
   if explicit_focused || now_chat_ident != was_chat_ident || new_chat_ws.length() > 0 {
     self.chats_windows.focus_open_seq += 1L
     f.open_seq = self.chats_windows.focus_open_seq
+    f.open_epoch = self.account_epoch
   }
   self.focus_windows_summed()
   if f.visible == was_visible && same_attend_chat(was_chat, f.chat) {

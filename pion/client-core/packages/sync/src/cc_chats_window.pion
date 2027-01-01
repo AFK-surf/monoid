@@ -67,8 +67,8 @@ struct ChatsWindows {
   mut top_named : Option[ArcTopNamed]
   /// Monotonic sequence counter for `FocusWindow::open_seq`.
   mut focus_open_seq : Int64
-  /// Workspaces whose grouped open chat is currently overridden by a live `new:` chat.
-  pending_open_shown : Map[String, (String, String)]
+  /// Workspaces whose winning window open choice currently differs from `prefs.openChat`.
+  window_open_shown : Map[String, Option[(String, String)]]
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
@@ -79,7 +79,7 @@ fn ChatsWindows::new() -> ChatsWindows {
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
     folder_docs: Map::new(), folder_docs_now: store::DbKeyedCache::new(["moved"], max_entries=FOLDER_DOCS_KEPT), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], filed_whole: false, top_named: None,
     focus_open_seq: 0L,
-    pending_open_shown: Map::new(),
+    window_open_shown: Map::new(),
   }
 }
 
@@ -92,7 +92,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.made.clear()
   self.turns.clear()
   self.focus_open_seq = 0L
-  self.pending_open_shown.clear()
+  self.window_open_shown.clear()
   self.filed_whole = false
   self.forget_made()
 }
@@ -799,7 +799,7 @@ fn ClientCore::cc_drop_workspace(self : ClientCore, ws : String, stations : Arra
   for k in kept {
     self.chat_cc.push(k)
   }
-  self.chats_windows.pending_open_shown.remove(ws)
+  self.chats_windows.window_open_shown.remove(ws)
   for key in self.chats_windows.scopes.keys() {
     if self.chats_windows.scopes.get(key) == Some(ws) {
       self.chats_windows.forget(key)
@@ -862,44 +862,45 @@ fn ClientCore::focus_window_ws(self : ClientCore, f : FocusWindow) -> Option[Str
 
 fn ClientCore::other_window_focused_in_ws(self : ClientCore, window : Int64, ws : String) -> Bool {
   match self.notices.windows.get(window) {
-    Some(cur) if cur.focused => return false
+    Some(cur) if cur.focused && cur.open_epoch == self.account_epoch => return false
     _ => ()
   }
   for win in self.notices.windows.keys() {
     if win == window { continue }
     match self.notices.windows.get(win) {
-      Some(other) if other.focused && self.focus_window_ws(other) == Some(ws) => return true
+      Some(other) if other.open_epoch == self.account_epoch && other.focused && self.focus_window_ws(other) == Some(ws) => return true
       _ => ()
     }
   }
   false
 }
 
-fn ClientCore::pending_open_override_for_ws(self : ClientCore, ws : String) -> Option[(String, String)] {
+/// Winning window's effective open chat for `ws` (current account epoch only):
+/// `None` = no participating window; `Some(None)` = winning window cleared to `newChat`;
+/// `Some(Some((canon_st, eff_key)))` = winning window's live `new:` or formal chat.
+fn ClientCore::window_open_choice_for_ws(self : ClientCore, ws : String) -> Option[Option[(String, String)]] {
   if self.notices.windows.length() == 0 { return None }
-  let mut has_live_pending = false
   let mut has_winner = false
   let mut best_focused = false
   let mut best_seq = -1L
-  let mut best_override : Option[(String, String)] = None
+  let mut best_choice : Option[(String, String)] = None
   for win in self.notices.windows.keys() {
     let f = match self.notices.windows.get(win) {
-      Some(f) => f
-      None => continue
+      Some(f) if f.open_epoch == self.account_epoch => f
+      _ => continue
     }
     let cand : Option[Option[(String, String)]] = match f.chat {
       Some(ch) => {
         let sess = ch.session.unwrap_or("")
         if sess.starts_with("new:") {
           match self.resolve_focus_window_pending(ch.station, sess, ws) {
-            Some(ov) => {
-              has_live_pending = true
-              Some(Some(ov))
-            }
+            Some(ov) => Some(Some(ov))
             None => None
           }
-        } else if self.can_read_station(ch.station) && self.membership.station_workspace(ch.station, fallback_ws=self.workspace) == ws {
-          Some(None)
+        } else if sess.length() > 0 && self.can_read_station(ch.station) && self.membership.station_workspace(ch.station, fallback_ws=self.workspace) == ws {
+          let canon_st = canonical_station(ws, ch.station)
+          let use_st = if canon_st.length() > 0 { canon_st } else { ch.station }
+          Some(Some((use_st, sess)))
         } else {
           None
         }
@@ -907,44 +908,61 @@ fn ClientCore::pending_open_override_for_ws(self : ClientCore, ws : String) -> O
       None => if f.open_ws == Some(ws) { Some(None) } else { None }
     }
     match cand {
-      Some(ov) => {
+      Some(choice) => {
         let beats = !has_winner || (f.focused && !best_focused) || (f.focused == best_focused && f.open_seq > best_seq)
         if beats {
           has_winner = true
           best_focused = f.focused
           best_seq = f.open_seq
-          best_override = ov
+          best_choice = choice
         }
       }
       None => ()
     }
   }
-  if !has_live_pending { return None }
-  best_override
+  if has_winner { Some(best_choice) } else { None }
 }
 
 fn ClientCore::effective_open_chat_for_ws(self : ClientCore, ws : String, prefs_open : Option[(String, String)]) -> Option[(String, String)] {
-  match self.pending_open_override_for_ws(ws) {
-    Some(p) => Some(p)
+  match self.window_open_choice_for_ws(ws) {
+    Some(choice) => choice
     None => prefs_open
   }
 }
 
+fn ClientCore::prefs_open_for_ws(self : ClientCore, ws : String) -> Option[(String, String)] {
+  let prefs = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(_) => base_codec::Json::Null
+  }
+  chats_collapsed_of(prefs, ws).1
+}
+
 fn ClientCore::sync_pending_open_ws(self : ClientCore, workspaces : Array[String], skip_notify : Array[String], keep_last_group_ws : Option[String]) -> Unit {
   let check : Array[String] = []
-  for ws in workspaces {
+  let add = fn(ws : String) {
     if ws.length() > 0 && !check.contains(ws) { check.push(ws) }
   }
-  for ws in self.chats_windows.pending_open_shown.keys() {
-    if ws.length() > 0 && !check.contains(ws) { check.push(ws) }
+  for ws in workspaces { add(ws) }
+  for ws in self.chats_windows.window_open_shown.keys() { add(ws) }
+  for win in self.notices.windows.keys() {
+    match self.notices.windows.get(win) {
+      Some(f) if f.open_epoch == self.account_epoch =>
+      match self.focus_window_ws(f) { Some(ws) => add(ws); None => () }
+      _ => ()
+    }
   }
   for ws in check {
-    let now_ov = self.pending_open_override_for_ws(ws)
-    let prev_ov = self.chats_windows.pending_open_shown.get(ws)
+    let prefs_open = self.prefs_open_for_ws(ws)
+    let now_ov : Option[Option[(String, String)]] = match self.window_open_choice_for_ws(ws) {
+      Some(choice) if choice != prefs_open => Some(choice)
+      _ => None
+    }
+    let prev_ov = self.chats_windows.window_open_shown.get(ws)
     if now_ov == prev_ov { continue }
     match now_ov {
-      Some(p) => self.chats_windows.pending_open_shown.set(ws, p)
-      None => self.chats_windows.pending_open_shown.remove(ws)
+      Some(choice) => self.chats_windows.window_open_shown.set(ws, choice)
+      None => self.chats_windows.window_open_shown.remove(ws)
     }
     match self.chats_windows.last_group {
       Some(g) if g.ws == ws && keep_last_group_ws != Some(ws) => self.chats_windows.last_group = None
