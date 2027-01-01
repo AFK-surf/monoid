@@ -20,13 +20,10 @@ fn letter_read_at(db : sql_db::Db, agents : Array[String], now : Int64) -> Resul
   Ok(first)
 }
 
-/// What that answer says of such a letter first: none reads it before long (open_choice.pion).
-let OUT_OF_QUOTA : String = " Its agent is out of quota"
-
 /// What `session_send` answers of the letter that chat `to` was given, its agent out of quota where `read_at` says when it may read it.
 fn letter_sent(to : String, read_at : Option[Int64]) -> String {
   "Sent to " + to + "." + (match read_at {
-    Some(at) => OUT_OF_QUOTA + (if at > 0L { " and is not expected to read this before " + js_json::format_iso_ms(at) } else { ", and it is not known when it reads this" }) + ". Do not wait for its answer: go on without it, or have another chat do it and tell this one that it is taken, for it still reads this letter once it is back."
+    Some(at) => " Its agent is out of quota" + (if at > 0L { " and is not expected to read this before " + js_json::format_iso_ms(at) } else { ", and it is not known when it reads this" }) + ". Do not wait for its answer: go on without it, or have another chat do it and tell this one that it is taken, for it still reads this letter once it is back."
     None => ""
   })
 }

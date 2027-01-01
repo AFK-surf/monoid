@@ -37,11 +37,14 @@ fn HubTestRig::chooses(self : HubTestRig, tid : String, label : String) -> Unit 
   rig_assert(st == 200, label + ": " + st.to_string() + " " + body)
 }
 
-/// The agent of `t` writes to chat `to`, then says that it waits for its answer: what that is answered.
-fn HubTestRig::writes_and_waits(self : HubTestRig, t : FakeTurn, to : String) -> (String, String) {
-  let sent = self.mcp(t.credential, "session_send", base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("please test it"))]))
-  let waits = self.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("its answer")), ("seconds", base_codec::json_int(3600))]))
-  (sent.body, waits.body)
+/// The agent of `t` gives chat `to` work to do.
+fn HubTestRig::gives_work(self : HubTestRig, t : FakeTurn, to : String) -> Unit {
+  let _ = self.mcp_ok(t.credential, "session_send", base_codec::json_obj([("to", base_codec::json_str(to)), ("text", base_codec::json_str("please test it"))]))
+}
+
+/// The agent of `t` says that it waits for work that it gave: what that is answered.
+fn HubTestRig::waits_for_it(self : HubTestRig, t : FakeTurn) -> String {
+  self.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("its answer")), ("seconds", base_codec::json_int(3600))])).body
 }
 
 /// The agent of `t` says that it needs their choice: what that is answered.
@@ -57,9 +60,9 @@ fn HubTestRig::says_nothing(self : HubTestRig, t : FakeTurn) -> Unit {
 }
 
 /// A choice that sends no message reaches the agent that goes on without it: in the turn it is at work in, and in a turn of its own
-/// where it waits for work it began, a wait that stands with its card up. One for a letter that was refused does not. A later turn
-/// that would stop on that card, and says no more as it is told to go on, is asked once more and then stands by it, though one in
-/// between was told of its tools alone.
+/// where it waits for work that it gave, a wait that stands with its card up as it is said again. A later turn that would stop on
+/// that card, and says no more as it is told to go on, is asked once more and then stands by it, though one in between was told of
+/// its tools alone.
 fn suite_card_chosen_going_on(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = HubTestRig::start(w, s)
@@ -78,11 +81,13 @@ fn suite_card_chosen_going_on(w : World) -> Unit {
     t1.mark_written()
     t1.mark_read()
     rig.puts_up_card(t1, tid, "stop there")
-    let (sent, waits) = rig.writes_and_waits(t1, other)
-    rig_assert(sent.contains("Sent to") && waits.contains("Recorded state waiting"), "its work goes on: " + sent + waits)
+    rig.gives_work(t1, other)
     let theirs = rig.wait_turn()
     rig_assert(theirs.key == other, "the letter's: " + theirs.key)
     theirs.mark_written()
+    // (only its agent knows that this work goes on: it is told as any other, and says so again)
+    rig_assert(rig.waits_for_it(t1).contains("not recorded: your card asks"), "told to go on, or to say so again")
+    rig_assert(rig.waits_for_it(t1).contains("Recorded state waiting"), "its work goes on")
     t1.complete()
     rig.wait_idle(key)
     rig.chooses(tid, "stop there")
@@ -91,13 +96,13 @@ fn suite_card_chosen_going_on(w : World) -> Unit {
     rig_assert(!t2.prompt.contains("Chosen: leave it"), "each once: " + t2.prompt)
     t2.mark_written()
     rig.puts_up_card(t2, tid, "leave it")
-    let (refused, told) = rig.writes_and_waits(t2, "chat:nobody")
-    rig_assert(refused.contains("\"isError\":true") && told.contains("not recorded: your card asks"), "nothing goes on: " + refused + told)
+    rig_assert(rig.waits_for_it(t2).contains("not recorded: your card asks"), "a wait of the turn before says nothing of this one")
     rig_assert(rig.needs_their_choice(t2).contains("not recorded: your card asks"), "told of each state")
     rig.ends_on_its_card(t2)
     rig.wait_idle(key)
     rig.advance_ms(3000L)
-    let _ = rig.writes_and_waits(theirs, key)
+    rig.gives_work(theirs, key)
+    rig_assert(rig.waits_for_it(theirs).contains("Recorded state waiting"), "one with no card up waits as before")
     let t3 = rig.wait_turn()
     rig_assert(t3.key == key && t3.prompt.contains("please test it"), "the letter: " + t3.prompt)
     t3.mark_written()
@@ -130,13 +135,14 @@ fn suite_card_chosen_live(w : World) -> Unit {
     rig_assert(rig.send_message(tid, "which one?").status == 200, "said")
     let t1 = rig.wait_turn()
     t1.mark_written()
-    let _ = rig.mcp_ok(t1.credential, "chat_post", base_codec::json_obj([
+    let posted = rig.mcp_ok(t1.credential, "chat_post", base_codec::json_obj([
       ("to", base_codec::json_str(rig.thread_addr(tid))),
       ("text", base_codec::json_str("Deploy now?")),
       ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("yes")), ("action", base_codec::json_str("close"))]), base_codec::json_obj([("label", base_codec::json_str("no")), ("action", base_codec::json_str("close"))])]))])),
       ("kind", base_codec::json_str("need_human")),
       ("need", base_codec::json_str("pick yes or no")),
-    ]))
+    ])).body
+    rig_assert(posted.contains("state was not recorded: your card asks"), "told to go on first: " + posted)
     rig.ends_on_its_card(t1)
     rig.wait_idle(key)
     let db = rig.db()

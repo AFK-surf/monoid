@@ -107,7 +107,6 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
       }
     }
   }
-  turn_works(db,run)
   if drop_early_wait(db,key,run.turn) { row.set("declared",base_codec::json_null()) }
   if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return None }
   // (one its monoid.link room alone woke says nothing of its chat: link_rooms.pion)
@@ -115,8 +114,8 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
   let most = max_nudges(w,owner.data)
   // A turn that ended with no state on a card it posted (or the turns it is asked after did), still waiting: end it
   // need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289), but for one that stops nothing,
-  // of which its agent is told first (open_choice.pion). One whose tool told it so, and that said nothing since, is asked too,
-  // of a card from a turn before as well: that it ends says nothing of what it lacks.
+  // of which its agent is told first (open_choice.pion). One whose tool told it so, and that said nothing since, is asked
+  // too, of a card from a turn before as well: that it ends says nothing of what it lacks.
   let mut choice : Option[OpenChoice] = None
   if text_column(row,"declared") == "" {
     let (asked,since) = match owner.nudging.get(key) { Some(n) if !matches_null(n.since) => (n.count,n.since); _ => (0,sql_db::row_val(row,"started_at")) }
