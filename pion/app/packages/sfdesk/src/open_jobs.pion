@@ -654,8 +654,8 @@ fn open_jobs_alone_node(v : view::View, src : sfbase::Source, w : sfbase::Worksp
   }
   let chips = fn() { collections::arr_filter(states(), fn(k) { k != "idle" }).join("|") }
   let barred = fn() { states().length() >= 2 }
-  // (the filter panels' radio chips (sfpages'), out to the panel's own padding, their corners concentric with its, a
-  // hairline under them across the panel as over its foot)
+  // (a quiet, borderless horizontal radio tab row above the list with concentric corners, a hairline under it across
+  // the panel with `panel_pad` below it)
   v.show(barred, fn(bar) {
     sf::style_node(bar, fn() { open_jobs_kinds() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     bar.pick(chips, fn(p, ks) {
@@ -742,13 +742,14 @@ fn open_jobs_kinds_bar_node(parent : view::View, said : () -> String, items : Ar
           if sf::comma_look() {
             if item.chosen() || item.hovered() { p.text } else { p.muted }
           } else {
+            let base = if item.hovered() { p.text } else { p.muted }
             let k = chosen_w.shown(tab)
             if k <= 0.0 {
-              if item.hovered() { p.text } else { p.muted }
+              base
             } else if k >= 1.0 {
               p.accent_text
             } else {
-              sf::mix(p.accent_text, k, p.muted)
+              sf::mix(p.accent_text, k, base)
             }
           }
         }), loc="src/sfdesk/open_jobs.pion@stillfail")
@@ -831,33 +832,39 @@ fn open_chat_head_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
     }
   }
   parent.box(fn(o) {
-    // (concentric with the panel, as tall as twice its corner at least: first in the list, its top corners in the
-    // panel's; the link `b` and the end `e` are siblings inside `o` so the hover ground spans the full row while
-    // `全部停止` never gets clipped to a 32pt ancestor press target in room audits)
-    sf::style_node(o, fn() { open_chat_head_row() }, loc="src/sfdesk/open_jobs.pion@stillfail")
+    // (`b` fills the full row so hit area, padding, passive host/state text, focus ring, and Arrow cursor all cover the
+    // whole row; only the pressable `全部停止` action overlays at the right edge as a sibling inside `o`, keeping its
+    // bounds strictly inside the row and free of `room:` clipping by a 32pt ancestor press target)
+    sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.min_height(.By(fn() { Some(open_chat_head_h()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-    if !signals::untracked(alone) {
-      sf::hover_ground_node(o, lit=Some(fn() { sf::lit_in_node(o) }))
-    }
     let line = fn() { sf::node_line(o, ui::tree_theme().text_size(.Ui)) }
+    let has_stop = fn() { ready() && sfpages::job_chat_stops_all(chat()) }
+    let shows_stop = fn() { has_stop() && (ui::pointing() is .Finger || sf::lit_in_node(o) || o.focus_within()) }
     let end = fn() -> OpenChatEnd {
-      if !ready() || !sfpages::job_chat_stops_all(chat()) {
+      if !shows_stop() {
         .Said
       } else if ui::pointing() is .Finger {
         .Both
-      } else if sf::lit_in_node(o) || o.focus_within() {
-        .StopAll
       } else {
-        .Said
+        .StopAll
       }
     }
+    let act_w = signals::signal(0.0)
+    let stop_w = fn() {
+      let m = act_w.get()
+      if m > 0.5 { m } else { sf::node_words_w(sf::t("web-main.jobs.stopAll"), ui::tree_theme().text_size(.Meta).0) + ui::Space::S1_5.px() }
+    }
     o.box(fn(b) {
-      b.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail").min_height(.By(fn() { Some(open_chat_head_h()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      // (concentric with the panel, as tall as twice its corner at least: first in the list, its top corners in the
+      // panel's)
+      sf::style_node(b, fn() { open_chat_head_row() }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      b.min_height(.By(fn() { Some(open_chat_head_h()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       // (a chat's head a link to it, by the keyboard too; the jobs of no chat's a heading, taking nothing)
       if !signals::untracked(alone) {
         b.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/sfdesk/open_jobs.pion@stillfail").on_press(go) |> ignore
         let on_it = fn(d : view::Drag) { b.finger_target(d.wx, d.wy) }
         b.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { go() } }, drag=fn(d) { if d.kind == view::DragIs::Up && ui::pointing() is .Mouse && on_it(d) { go() } }) |> ignore
+        sf::hover_ground_node(b, lit=Some(fn() { sf::lit_in_node(o) || b.focus_shown() || b.press_shown() }))
       }
       b.says(.By(fn() { Some(view::said(if alone() { .Heading } else { .Link }, label=chat().title)) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       // (its mark in the marks' column, as tall as its title's line)
@@ -872,50 +879,67 @@ fn open_chat_head_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       .min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
       .allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/open_jobs.pion@stillfail")
-    |> ignore
-    o.box(fn(e) {
-      sf::style_node(e, fn() { open_job_end_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-      e.height(.By(fn() { Some(line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-      e.pick(fn() {
-        match end() {
-          .Said => 0
-          .StopAll => 1
-          .Both => 2
-        }
-      }, fn(p, which) {
-        p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        if which == 0 || which == 2 {
-          // (where it runs, cut before what it is doing is; for the jobs of no chat how many)
-          p.show(fn() { !alone() && chat().host != "" }, fn(h) {
-            h.shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail").max_width(.Is(Some(open_chat_host_most)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            sf::words_node(h, fn() { chat().host }, fn() { open_chat_host }, loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-          }, loc="src/sfdesk/open_jobs.pion@stillfail")
-          p.show(fn() { sfpages::job_chat_state_said(chat().state).0 != "" }, fn(st) {
-            st.shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            sf::words_node(st, fn() { sfpages::job_chat_state_said(chat().state).0 }, fn() { open_chat_state }, loc="src/sfdesk/open_jobs.pion@stillfail")
-            .ink(.By(fn() { let pal = sf::theme().p; if sfpages::job_chat_state_said(chat().state).1 { pal.green_ink } else { pal.muted } }), loc="src/sfdesk/open_jobs.pion@stillfail")
+      b.box(fn(e) {
+        sf::style_node(e, fn() { open_job_end_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        e.height(.By(fn() { Some(line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+        e.pick(fn() {
+          match end() {
+            .Said => 0
+            .StopAll => 1
+            .Both => 2
+          }
+        }, fn(p, which) {
+          p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+          if which == 0 || which == 2 {
+            // (where it runs, cut before what it is doing is; for the jobs of no chat how many)
+            p.show(fn() { !alone() && chat().host != "" }, fn(h) {
+              h.shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail").max_width(.Is(Some(open_chat_host_most)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+              sf::words_node(h, fn() { chat().host }, fn() { open_chat_host }, loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+            }, loc="src/sfdesk/open_jobs.pion@stillfail")
+            p.show(fn() { sfpages::job_chat_state_said(chat().state).0 != "" }, fn(st) {
+              st.shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+              sf::words_node(st, fn() { sfpages::job_chat_state_said(chat().state).0 }, fn() { open_chat_state }, loc="src/sfdesk/open_jobs.pion@stillfail")
+              .ink(.By(fn() { let pal = sf::theme().p; if sfpages::job_chat_state_said(chat().state).1 { pal.green_ink } else { pal.muted } }), loc="src/sfdesk/open_jobs.pion@stillfail")
+              |> ignore
+            }, loc="src/sfdesk/open_jobs.pion@stillfail")
+            p.show(alone, fn(n) {
+              n.shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+              sf::words_node(n, fn() { chat().jobs.length().to_string() }, fn() { open_jobs_count_words }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+            }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          }
+          if which == 1 || which == 2 {
+            // (reserve exact width for the overlaid `全部停止` button so title/host/state never sit underneath it)
+            p.box(fn(sp) {
+              sp.width(.By(fn() { Some(stop_w()) }), loc="src/sfdesk/open_jobs.pion@stillfail").height(.Is(Some(1.0)), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+            }, loc="src/sfdesk/open_jobs.pion@stillfail")
             |> ignore
-          }, loc="src/sfdesk/open_jobs.pion@stillfail")
-          p.show(alone, fn(n) {
-            n.shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            sf::words_node(n, fn() { chat().jobs.length().to_string() }, fn() { open_jobs_count_words }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-          }, loc="src/sfdesk/open_jobs.pion@stillfail")
-        }
-        if which == 1 || which == 2 {
-          // (全部停止, a press of its own in the head's end: quiet, red under the hand, its word's end where the end's was)
-          sf::action_box_node(p, fn() { sf::t("web-main.jobs.stopAllOf", args=[("title", chat().title)]) }, fn(_) { stop_all() }, fn(k) {
-            sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-            // (pressed in the head's whole height without protruding into adjacent rows; its words on the title's line)
-            let over = fn() { sf::dmax(0.0, open_chat_head_h() / 2.0 - line() / 2.0) }
-            k.height(.By(fn() { Some(line() + 2.0 * over()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail").margin(.By(fn() { (0.0, -over(), -ui::Space::S1_5.px(), -over()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            sf::words_node(k, fn() { sf::t("web-main.jobs.stopAll") }, fn() { if sf::lit_node(k) { open_job_stop_lit } else { open_job_stop_words } }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-          }, loc="src/sfdesk/open_jobs.pion@stillfail")
-          |> ignore
-        }
+          }
+        }, loc="src/sfdesk/open_jobs.pion@stillfail")
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      |> ignore
     }, loc="src/sfdesk/open_jobs.pion@stillfail")
     |> ignore
+    // (全部停止 overlaid as a later-drawn sibling of `b` inside `o`, right-aligned on the head's middle, never
+    // protruding past `o`'s top/bottom edges)
+    o.show(shows_stop, fn(act) {
+      act
+      .over(.Is(true), edges=(Option::None, Some(0.0), Some(ui::Space::S3.px()), Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
+      .row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail")
+      |> ignore
+      act.on_layout(fn(_, _, w, _) {
+        let next = sf::dmax(0.0, w)
+        if (next - act_w.untracked()).abs() > 0.5 {
+          act_w.set(next)
+        }
+      }) |> ignore
+      sf::action_box_node(act, fn() { sf::t("web-main.jobs.stopAllOf", args=[("title", chat().title)]) }, fn(_) { stop_all() }, fn(k) {
+        sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        k.height(.By(fn() { Some(open_chat_head_h()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail").margin(.Is((0.0, 0.0, -ui::Space::S1_5.px(), 0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+        sf::words_node(k, fn() { sf::t("web-main.jobs.stopAll") }, fn() { if sf::lit_node(k) { open_job_stop_lit } else { open_job_stop_words } }, loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/open_jobs.pion@stillfail")
   }, loc="src/sfdesk/open_jobs.pion@stillfail")
   |> ignore
 }
@@ -959,91 +983,117 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
     }
   }
   parent.box(fn(o) {
+    // (`b` fills the entire row so padding, passive age text, full-width second line, focus ring, and Arrow cursor all
+    // belong to the row link; only the pressable trailing stop/schedule controls overlay on the first line's right edge
+    // as a sibling inside `o`, staying strictly inside the row and free of `room:` clipping by a 30pt ancestor)
     sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
-    o.box(fn(row_box) {
-      let go = fn() { if signals::untracked(leads) { open_job_go(src, signals::untracked(job), close) } }
-      sf::style_node(row_box, fn() { open_chat_row().then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
-      row_box.padding(.Is((ui::Space::S3.px(), open_job_py_alone, ui::Space::S3.px(), open_job_py_alone)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-      sf::hover_ground_node(row_box, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
-      let name_line = fn() { sf::node_line(row_box, ui::tree_theme().text_size(.Ui)) }
-      let end = fn() -> OpenJobEnd {
-        if ui::pointing() is .Finger {
-          if sfpages::job_kind_of(job_opt()) == "schedule" { .Stop } else { .Both }
-        } else if stopping() || failed() is Some(_) || sfpages::job_schedule_busy(src, job_opt()) || sf::lit_in_node(o) || o.focus_within() {
-          .Stop
-        } else {
-          .Age
-        }
+    let name_line = fn() { sf::node_line(o, ui::tree_theme().text_size(.Ui)) }
+    let end = fn() -> OpenJobEnd {
+      if ui::pointing() is .Finger {
+        if sfpages::job_kind_of(job_opt()) == "schedule" { .Stop } else { .Both }
+      } else if stopping() || failed() is Some(_) || sfpages::job_schedule_busy(src, job_opt()) || sf::lit_in_node(o) || o.focus_within() {
+        .Stop
+      } else {
+        .Age
       }
-      // (the link `b` and the trailing `e` are siblings inside `row_box` so hover ground covers the full row while
-      // `停止` stays inside the row's bounds and is never clipped to a compact 30pt ancestor press target)
-      row_box.box(fn(b) {
-        b.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        b.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/sfdesk/open_jobs.pion@stillfail").on_press(go) |> ignore
-        let on_it = fn(d : view::Drag) { b.finger_target(d.wx, d.wy) }
-        b.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { go() } }, drag=fn(d) { if d.kind == view::DragIs::Up && ui::pointing() is .Mouse && on_it(d) { go() } }) |> ignore
-        b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=sfpages::job_said_as(job_opt(), queued=queued()))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        b.box(fn(m) {
-          sf::style_node(m, fn() { open_job_mark_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-          m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-          sf::state_dot_node(m, size=open_job_dot_alone, breathes=true, fn() { sfpages::job_dot_of(job_opt(), queued=queued()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
-        }, loc="src/sfdesk/open_jobs.pion@stillfail")
-        |> ignore
-        b.box(fn(words) {
-          sf::style_node(words, fn() { open_job_text() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-          words.box(fn(line) {
-            sf::style_node(line, fn() { open_job_line() }, loc="src/sfdesk/open_jobs.pion@stillfail")
-            line.box(fn(nm) {
-              sf::style_node(nm, fn() { open_job_name_alone() }, loc="src/sfdesk/open_jobs.pion@stillfail")
-              nm.min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-              sf::words_node(nm, fn() { job().name }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
-              .shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
-              .allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
-              |> ignore
-              sfpages::job_marks_node(nm, job_opt, queued=queued)
-            }, loc="src/sfdesk/open_jobs.pion@stillfail")
-            |> ignore
-          }, loc="src/sfdesk/open_jobs.pion@stillfail")
-          |> ignore
-          if signals::untracked(alone) {
-            sfpages::job_source_node(words, job_opt)
-          } else {
-            sfpages::job_child_line_node(words, job_opt, host, show_cadence=false)
-          }
-        }, loc="src/sfdesk/open_jobs.pion@stillfail")
-        |> ignore
+    }
+    let shows_stop = fn() { !(end() is .Age) }
+    let act_w = signals::signal(0.0)
+    let stop_w = fn() {
+      let m = act_w.get()
+      if m > 0.5 { m } else { sf::node_words_w(word(), ui::tree_theme().text_size(.Meta).0) + ui::Space::S1_5.px() }
+    }
+    o.box(fn(b) {
+      let go = fn() { if signals::untracked(leads) { open_job_go(src, signals::untracked(job), close) } }
+      b.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/sfdesk/open_jobs.pion@stillfail").on_press(go) |> ignore
+      let on_it = fn(d : view::Drag) { b.finger_target(d.wx, d.wy) }
+      b.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { go() } }, drag=fn(d) { if d.kind == view::DragIs::Up && ui::pointing() is .Mouse && on_it(d) { go() } }) |> ignore
+      sf::style_node(b, fn() { open_chat_row().then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      b.padding(.Is((ui::Space::S3.px(), open_job_py_alone, ui::Space::S3.px(), open_job_py_alone)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=sfpages::job_said_as(job_opt(), queued=queued()))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      sf::hover_ground_node(b, lit=Some(fn() { leads() && (sf::lit_in_node(o) || b.focus_shown() || b.press_shown()) }))
+      b.box(fn(m) {
+        sf::style_node(m, fn() { open_job_mark_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+        sf::state_dot_node(m, size=open_job_dot_alone, breathes=true, fn() { sfpages::job_dot_of(job_opt(), queued=queued()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
-      row_box.box(fn(e) {
-        sf::style_node(e, fn() { open_job_end_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-        e.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        e.pick(fn() {
-          match end() {
-            .Age => 0
-            .Stop => 1
-            .Both => 2
-          }
-        }, fn(p, which) {
-          if which == 0 || which == 2 {
-            sf::words_node(p, age, fn() { open_job_age }, loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-          }
-          if which == 1 || which == 2 {
-            p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            sfpages::job_schedule_actions_node(p, src, job_opt)
-            sf::action_box_node(p, fn() { open_job_stop_label(job()) }, fn(_) { open_job_stop_now(src, w, signals::untracked(job), every=true) }, busy=stopping, fn(k) {
-              sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-              let over = open_job_py_alone
-              k.height(.By(fn() { Some(name_line() + 2.0 * over) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail").margin(.By(fn() { (0.0, -over, -ui::Space::S1_5.px(), -over) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-              sfpages::words_doing_node(k, word, fn() { if sf::lit_node(k) && !stopping() { open_job_stop_lit } else { open_job_stop_words } }, stopping, failed)
-            }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      b.box(fn(words) {
+        sf::style_node(words, fn() { open_job_text() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        words.box(fn(line) {
+          sf::style_node(line, fn() { open_job_line() }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          line.box(fn(nm) {
+            sf::style_node(nm, fn() { open_job_name_alone() }, loc="src/sfdesk/open_jobs.pion@stillfail")
+            nm.min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+            sf::words_node(nm, fn() { job().name }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
+            .allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
             |> ignore
-          }
+            sfpages::job_marks_node(nm, job_opt, queued=queued)
+          }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          |> ignore
+          line.box(fn(e) {
+            sf::style_node(e, fn() { open_job_end_alone() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+            e.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+            e.pick(fn() {
+              match end() {
+                .Age => 0
+                .Stop => 1
+                .Both => 2
+              }
+            }, fn(p, which) {
+              if which == 2 {
+                p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+              }
+              if which == 0 || which == 2 {
+                sf::words_node(p, age, fn() { open_job_age }, loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+              }
+              if which == 1 || which == 2 {
+                // (reserve exact width for the overlaid action buttons so name/marks/age never sit underneath them)
+                p.box(fn(sp) {
+                  sp.width(.By(fn() { Some(stop_w()) }), loc="src/sfdesk/open_jobs.pion@stillfail").height(.Is(Some(1.0)), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+                }, loc="src/sfdesk/open_jobs.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          |> ignore
         }, loc="src/sfdesk/open_jobs.pion@stillfail")
+        |> ignore
+        if signals::untracked(alone) {
+          sfpages::job_source_node(words, job_opt)
+        } else {
+          sfpages::job_child_line_node(words, job_opt, host, show_cadence=false)
+        }
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/open_jobs.pion@stillfail")
     |> ignore
+    // (stop and schedule actions overlaid on the first line's right edge as a later-drawn sibling inside `o`, staying
+    // strictly inside the row's top/first-line band so adjacent rows never overlap)
+    o.show(shows_stop, fn(act) {
+      act
+      .over(.Is(true), edges=(Option::None, Some(0.0), Some(ui::Space::S3.px()), Option::None), loc="src/sfdesk/open_jobs.pion@stillfail")
+      .row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
+      .height(.By(fn() { Some(name_line() + 2.0 * open_job_py_alone) }), loc="src/sfdesk/open_jobs.pion@stillfail")
+      .gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail")
+      |> ignore
+      act.on_layout(fn(_, _, w, _) {
+        let next = sf::dmax(0.0, w)
+        if (next - act_w.untracked()).abs() > 0.5 {
+          act_w.set(next)
+        }
+      }) |> ignore
+      sfpages::job_schedule_actions_node(act, src, job_opt)
+      sf::action_box_node(act, fn() { open_job_stop_label(job()) }, fn(_) { open_job_stop_now(src, w, signals::untracked(job), every=true) }, busy=stopping, fn(k) {
+        sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
+        k.height(.By(fn() { Some(name_line() + 2.0 * open_job_py_alone) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail").margin(.Is((0.0, 0.0, -ui::Space::S1_5.px(), 0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+        sfpages::words_doing_node(k, word, fn() { if sf::lit_node(k) && !stopping() { open_job_stop_lit } else { open_job_stop_words } }, stopping, failed)
+      }, loc="src/sfdesk/open_jobs.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/open_jobs.pion@stillfail")
   }, loc="src/sfdesk/open_jobs.pion@stillfail")
   |> ignore
 }
