@@ -487,6 +487,15 @@ fn password_ask_none() -> core_bus::TypedPasswordAsk {
 }
 
 ///|
+/// What a password's ask `a` is for, by name: the item found for it, else what was looked for, else where it goes.
+fn password_asked_name(a : core_bus::TypedPasswordAsk) -> String {
+  match a.matched_item {
+    Some(mi) if mi.name != "" => mi.name
+    _ => if a.matched_name.unwrap_or("") != "" { a.matched_name.unwrap_or("") } else if a.query.unwrap_or("") != "" { a.query.unwrap_or("") } else { a.uri.unwrap_or("") }
+  }
+}
+
+///|
 fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask_of = fn(m : sfbase::Message) {
     match m.card {
@@ -546,22 +555,15 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
             Option::None => Option::None
           }
       })
-      Option::None => ()
+      Option::None => settings::password_ask_words_node(r, fn() { password_asked_name(ask()) }, fn() { ask().reason }, fn() { ask().how_text.unwrap_or("") }, fn() { ask().command.unwrap_or("") })
     }
   }, fn(p) {
     // (decided: what was asked read again from its line, as a vault item's is)
-    let asked_name = fn() {
-      let a = ask()
-      match a.matched_item {
-        Some(mi) if mi.name != "" => mi.name
-        _ => if a.matched_name.unwrap_or("") != "" { a.matched_name.unwrap_or("") } else if a.query.unwrap_or("") != "" { a.query.unwrap_or("") } else { a.uri.unwrap_or("") }
-      }
-    }
     settings::password_outcome_node(p, fn() { ask().status.unwrap_or("") }, fn() { ask().matched_name.unwrap_or("") }, fn() { ask().provider.unwrap_or("") }, fn() {
       let a = ask()
       (a.grant_scope.unwrap_or(""), a.approved_timeout_kind.unwrap_or(""), a.approved_timeout_seconds.unwrap_or(0L).to_int())
     }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
-      card_history_node(from, fn(b) { settings::password_ask_details_node(b, asked_name, fn() { ask().reason }, fn() { ask().how_text.unwrap_or("") }, fn() { ask().command.unwrap_or("") }) })
+      card_history_node(from, fn(b) { settings::password_ask_details_node(b, fn() { password_asked_name(ask()) }, fn() { ask().reason }, fn() { ask().how_text.unwrap_or("") }, fn() { ask().command.unwrap_or("") }) })
     }))
   })
 }

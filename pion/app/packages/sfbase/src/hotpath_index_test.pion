@@ -12,9 +12,10 @@ fn parse_json_ok(s : String) -> codec::Json {
 }
 
 ///|
-/// What is on its way from here before the core has it, each of chat `v`'s outbox's rows as if so.
-fn hotpath_still(v : ChatView) -> Array[LocalSent] {
-  collections::arr_map(v.outbox, fn(o) { LocalSent::{ row: o, before: collections::ordered_map_new(), newest: 1000.0 } })
+/// What is on its way from here before the core has it, each of chat `v`'s outbox's rows as if so, sent as `newest` was
+/// the chat's last.
+fn hotpath_still(v : ChatView, newest~ : Double = 1000.0) -> Array[LocalSent] {
+  collections::arr_map(v.outbox, fn(o) { LocalSent::{ row: o, before: collections::ordered_map_new(), newest: newest } })
 }
 
 ///|
@@ -63,6 +64,17 @@ test "F84 answered_at: whose cards what is on its way from here answers, of many
   ] {
     let got = set_going(case.0, msgs)
     if !(got == case.1) { panic("set going " + got + " for " + case.1) }
+  }
+  // (the chat's last word a card, whatever it says of itself: what comes under it sets its agent going, as the core has it;
+  // not one come since, its agent's next word)
+  let words = [quoting("sending", [])]
+  for more in ["", ",\"asked\":true,\"decision\":{\"resolved\":false}", ",\"decision\":{\"resolved\":false,\"dismissed\":true}"] {
+    msgs.pop() |> ignore
+    card(207, "last", "a3", more)
+    let got = set_going(words, msgs)
+    if !(got == "a3 queued") { panic("set going " + got + " under the card " + more) }
+    let v = of(words, msgs)
+    if !(answered_at(v, hotpath_still(v, newest=206.0)) == []) { panic("set going by what was sent before the card " + more) }
   }
   // (one held back whose card is the chat's last word is set going by nothing either)
   card(208, "held-last", "a6", ",\"decision\":{\"resolved\":true,\"dismissed\":false}")

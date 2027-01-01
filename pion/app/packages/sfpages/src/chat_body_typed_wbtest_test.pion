@@ -471,8 +471,8 @@ test "a chat handed typed with words on their way and an outbox reads none of it
   tbt_must(sfbase::chat_messages_read.v - r0 <= 8, "rows read: " + (sfbase::chat_messages_read.v - r0).to_string())
   w.stop()
   keyed.rest_unwatched()
-  // (its last that is no system line has a card: that one alone read whole, for who answers what is on its way from here;
-  // of its own outbox the core says it)
+  // (its last that is no system line has a card: whose it is its list says, so not even that one is read whole for who is
+  // set going by what is on its way from here; of its own outbox the core says it)
   for in_outbox in [false, true] {
     let carded = tbt_outbox_chat(119, true)
     let ms2 = typed_messages_of(carded)
@@ -484,7 +484,7 @@ test "a chat handed typed with words on their way and an outbox reads none of it
     let w2 = signals::watch(fn() { })
     w2.read(fn() { keyed2.read().keys |> ignore })
     let read = sfbase::chat_messages_read.v - r1
-    tbt_must(sfbase::chat_typed_decoded.v == d1 && read == (if in_outbox { 0 } else { 1 }), "the card alone read: " + read.to_string())
+    tbt_must(sfbase::chat_typed_decoded.v == d1 && read == 0, "its last card read for its keys: " + read.to_string())
     w2.stop()
     keyed2.rest_unwatched()
   }

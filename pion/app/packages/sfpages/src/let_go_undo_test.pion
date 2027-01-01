@@ -36,10 +36,20 @@ fn lgu_offers(t : ui::Tester, label : String) -> Bool {
 }
 
 ///|
+/// What a request is for, where it says so (all but a plugin's do).
+let lgu_why : String = "发版要用"
+
+///|
+/// A post's card that asks for `ask`, over as its `status` says ("" where it waits).
+fn lgu_card(ask : String, status~ : String = "") -> String {
+  "{\"type\":\"options\",\"" + ask + "\":{\"name\":\"gh\",\"query\":\"gh\",\"request\":\"r1\",\"reason\":\"" + lgu_why + "\"" + (if status == "" { "" } else { ",\"status\":\"" + status + "\"" }) + "}}"
+}
+
+///|
 /// The cards in place of their post's words, each asked, or let go of.
 fn lgu_requests() -> Array[(String, (Bool) -> sfbase::Message)] {
   let of_ask = fn(ask : String) -> (Bool) -> sfbase::Message {
-    let card = "{\"type\":\"options\",\"" + ask + "\":{\"name\":\"gh\",\"request\":\"r1\"}}"
+    let card = lgu_card(ask)
     fn(gone) { if gone { bluedot_post(card, false, decision="{\"dismissed\":true}") } else { bluedot_post(card, true) } }
   }
   [
@@ -49,6 +59,8 @@ fn lgu_requests() -> Array[(String, (Bool) -> sfbase::Message)] {
     ("rig", of_ask("rigAsk")),
     ("password", of_ask("passwordAsk")),
     ("plugin", fn(gone) { dec_plugin_msg("", !gone, gone) }),
+    ("station", of_ask("enrollAsk")),
+    ("folders", of_ask("folderOrganizeAsk")),
   ]
 }
 
@@ -60,6 +72,12 @@ fn lgu_post(src : sfbase::Source, m : () -> sfbase::Message, comma : Bool, view 
     agent_said_node(f, src, MessageNodeHere::{ ..here, picture }, fn() { "m:ts8" }, fn() { row_side(390.0) }, fn() { 0.0 }, m) |> ignore
     sf::words_node(f, fn() { lgu_below }, fn() { settled_line }, loc="src/sfpages/let_go_undo_test.pion@stillfail") |> ignore
   })
+}
+
+///|
+/// The made-up chat as a picture of it is drawn.
+fn lgu_picture() -> MessagePicture {
+  MessagePicture::{ taking: true, file: fn(at, _key, _a, draw) { draw(at) }, viz: fn(at, _key, _a, draw) { draw(at) } }
 }
 
 ///|
@@ -459,7 +477,7 @@ test "忽略 where it cannot be taken back (an older station): what was picked i
 }
 
 ///|
-test "a card in place of its post's words (a vault item's, a phone's, a sign-in's, a rig's, a password's, a plugin's) let go of: 已忽略 and 撤销 under it as long as it can be asked again, on an older station nothing" {
+test "a card in place of its post's words (a vault item's, a phone's, a sign-in's, a rig's, a password's, a plugin's, a new station's, folders') let go of: 已忽略 and 撤销 under it as long as it can be asked again, on an older station nothing" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(true)
   for comma in [true, false] { for card in lgu_requests() { for undo in [true, false] {
@@ -507,14 +525,13 @@ test "a card in place of its post's words (a vault item's, a phone's, a sign-in'
 test "a picture of the chat asks nobody: under a card in place of its post's words, or a post that asks with no card, neither words, a key nor room; let go of, 已忽略 alone" {
   let feature = sfbase::plugins_feature.get()
   sfbase::plugins_feature.set(true)
-  let picture = MessagePicture::{ taking: true, file: fn(at, _key, _a, draw) { draw(at) }, viz: fn(at, _key, _a, draw) { draw(at) } }
   for comma in [true, false] {
     let look = if comma { "Comma's look, " } else { "the old look, " }
     let drawn = fn(m : sfbase::Message) -> (ui::Tester, Double) {
       sf::presenters_reset()
       rows_reset()
       decision_reply_reset()
-      let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m }, comma, dec_still(back=m.seq), picture=picture)
+      let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m }, comma, dec_still(back=m.seq), picture=lgu_picture())
       (t, lgu_room(t))
     }
     let asks = collections::arr_map(lgu_requests(), fn(card) { (card.0, (card.1)(false)) })
@@ -534,6 +551,76 @@ test "a picture of the chat asks nobody: under a card in place of its post's wor
     if lgu_says(drawn(dec_plugin_msg("", true, false)).0) { panic(look + "plugins off: it asks in a picture") }
     sfbase::plugins_feature.set(true)
   }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "a request in a picture of the chat, waiting: all it asks, as far from its card's top and foot as from its sides, where no answer is under it" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  for comma in [true, false] { for card in lgu_requests() {
+    let at = (if comma { "Comma's look, " } else { "the old look, " }) + card.0
+    // (the old look's words are card_pad from its card's sides, and nearer its top and its foot)
+    let (side, foot) = if comma { (16.0, 16.0) } else { (24.0, 18.0) }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let m = (card.1)(false)
+    let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m }, comma, dec_still(back=m.seq), picture=lgu_picture())
+    // (what is under the card begins where it ends)
+    let ends = lgu_room(t)
+    let words = collections::arr_filter(t.words(), fn(i) { i.0 != lgu_below })
+    let mut first = 390.0
+    let mut last = 0.0
+    for i in words {
+      if i.1 < first { first = i.1 }
+      if i.2 + i.4 > last { last = i.2 + i.4 }
+    }
+    if first != row_side(390.0) + side { panic(at + ": its words begin \{first - row_side(390.0)} in") }
+    if ends - last != foot { panic(at + ": its words end \{ends - last} over its foot") }
+    // (Comma's: its card the tallest ground where its post begins, its name's words as far under that one's top, their line
+    // taller than they are: by 2 over a title's, by 4 over a password's, larger)
+    if comma {
+      let mut card_at = (0.0, 0.0)
+      for r in t.drawn_rects() {
+        if r.0 == row_side(390.0) && r.3 > card_at.1 { card_at = (r.1, r.3) }
+      }
+      let mut name = ends
+      for i in words {
+        if i.1 == first && i.2 < name { name = i.2 }
+      }
+      let over = if card.0 == "password" { 4.0 } else { 2.0 }
+      if name + over - card_at.0 != side { panic(at + ": its name \{name - card_at.0} under its top") }
+    }
+    let why = if card.0 == "plugin" { "Issue 同步" } else { lgu_why }
+    if t.find(why) is Option::None || card.0 == "password" && t.find("gh") is Option::None { panic(at + ": not all it asks") }
+  } }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "a request over, in a picture of the chat: how it went, and nothing there to read it again by" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  for comma in [true, false] { for ask in ["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "enrollAsk", "folderOrganizeAsk", "pluginAsk"] { for picture in [Option::None, Some(lgu_picture())] {
+    let at = (if comma { "Comma's look, " } else { "the old look, " }) + ask
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let m = if ask == "pluginAsk" { dec_plugin_msg("expired", false, false) } else { bluedot_post(lgu_card(ask, status="expired"), false) }
+    let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m }, comma, dec_still(back=m.seq), picture?=picture)
+    lgu_room(t) |> ignore
+    if t.words().length() != 2 { panic(at + ": how it went is not said") }
+    // (the one of no name: the agent over its post)
+    let keys = collections::arr_filter(t.all(.Button), fn(b) { b.label != "" }).length()
+    if keys != (if picture is Some(_) { 0 } else { 1 }) { panic(at + ": \{keys} to press") }
+  } } }
   sfbase::plugins_feature.set(feature)
   sf::set_comma_look(false)
   rows_reset()
