@@ -10114,7 +10114,7 @@ let zh_packed : String =
 "不支持分享\u{1e}" +
 "所在 station 不支持分享\u{1e}" +
 "追加\u{1e}" +
-"在现有基础上增减\u{1e}" +
+"按现有增减\u{1e}" +
 "只对有自定义名单的账号生效\u{1e}" +
 "应用到 {n} 个账号\u{1e}" +
 "{n} 个账号\u{1e}" +
@@ -10430,7 +10430,7 @@ let zh_packed : String =
 "条件，如 env in prod,dev 或 !gpu\u{1e}" +
 "条件\u{1e}" +
 "标签写成 键=值，键和值里不能有空格\u{1e}" +
-"添加标签，如 gpu=a100\u{1e}" +
+"自定义标签条件，如 gpu=a100\u{1e}" +
 "匹配 {n} 台 station：{stations}\u{1f}匹配 1 台 station：{stations}\u{1e}" +
 "更多条件\u{1e}" +
 "当前没有 station 匹配这些标签\u{1e}" +
@@ -22176,7 +22176,7 @@ let en_packed : String =
 "Can't be shared\u{1e}" +
 "Its station can't share\u{1e}" +
 "Add\u{1e}" +
-"Add to or remove from current lists\u{1e}" +
+"Adjust\u{1e}" +
 "Only applies to accounts with a custom list\u{1e}" +
 "Apply to {n}\u{1e}" +
 "{n} accounts\u{1e}" +
@@ -22466,7 +22466,7 @@ let en_packed : String =
 "This station\u{1e}" +
 "Let chats on this station use this shared account\u{1e}" +
 "Disabled on its host station. Re-enable it on {station}.\u{1e}" +
-"Not in Safe Mode · cannot share to protected stations\u{1e}" +
+"Not in Safe Mode, cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Only the stations you pick\u{1e}" +
@@ -22492,14 +22492,14 @@ let en_packed : String =
 "Condition, e.g. env in prod,dev or !gpu\u{1e}" +
 "Conditions\u{1e}" +
 "Write a label as key=value, without spaces\u{1e}" +
-"Add a label, e.g. gpu=a100\u{1e}" +
+"Custom label rule, e.g. gpu=a100\u{1e}" +
 "Matches {n} stations: {stations}\u{1f}Matches 1 station: {stations}\u{1e}" +
 "More conditions\u{1e}" +
 "No station matches these labels yet\u{1e}" +
 "Update this station to share by labels\u{1e}" +
-"Protected · cannot receive shares from unprotected host\u{1e}" +
-"Unprotected · cannot receive shares\u{1e}" +
-"Outdated & unprotected · update first\u{1e}" +
+"Protected, cannot receive shares from an unprotected station\u{1e}" +
+"Unprotected, cannot receive shares\u{1e}" +
+"Outdated and unprotected. Update it first.\u{1e}" +
 "{stations} protected · cannot receive shares from this unprotected station\u{1e}" +
 "Choose which stations can use this account\u{1e}" +
 "{stations} unprotected · cannot receive shares\u{1e}" +

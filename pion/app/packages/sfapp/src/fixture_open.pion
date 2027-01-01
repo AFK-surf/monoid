@@ -593,16 +593,19 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   // (批量管理's 开启分享 for two accounts on this station: unshared, following the whitelist; -shared: both shared to
   // a custom list of stations, nothing chosen yet and 在现有基础上增减 among the ways; -claude: a Claude subscription's
   // first share, its risk said; profiles-batch-move: its 迁移到… for them and a machine login it skips;
-  // profile-share-one: one shared account's 可用的 station, to some stations, with 停止分享; -adjust: -shared with
-  // 在现有基础上增减 chosen, its stations open under it; profile-share-labels: one shared by its stations' labels, a
-  // condition among them (更多条件 open); -none: by a label no station carries; -old: one that followed the whitelist on
-  // a station lending by no selector)
+  // profile-share-one: one shared account's 可用的 station, to some stations, with 停止分享;
+  // profile-share-host-unprotected: host station unprotected while a ticked target is protected;
+  // profile-share-target-unprotected: protected host with an unprotected protectable target and an outdated target;
+  // -adjust: -shared with 在现有基础上增减 chosen, its stations open under it; profile-share-labels: one shared by its
+  // stations' labels (更多条件 collapsed by default); -none: by a label no station carries; -old: one that
+  // followed the whitelist on a station lending by no selector)
   let share_labels = mode == "profile-share-labels" || mode == "profile-share-labels-none" || mode == "profile-share-labels-old"
-  if mode == "profiles-batch-share" || mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profiles-batch-share-claude" || mode == "profiles-batch-move" || mode == "profile-share-one" || share_labels {
+  let share_safe_mode = mode == "profile-share-host-unprotected" || mode == "profile-share-target-unprotected" || mode == "profile-share-all-target-unprotected"
+  if mode == "profiles-batch-share" || mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profiles-batch-share-claude" || mode == "profiles-batch-move" || mode == "profile-share-one" || share_safe_mode || share_labels {
     sf::set_words(sfbase::fill)
     settings::fixture_page("settings-profiles-sum-a") |> ignore
     let ws : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
-    let shared = mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profile-share-one"
+    let shared = mode == "profiles-batch-share-shared" || mode == "profiles-batch-share-adjust" || mode == "profile-share-one" || share_safe_mode
     let claude = mode == "profiles-batch-share-claude"
     let row = fn(id : String, name : String) {
       sfpages::ProfileRow::{
@@ -634,11 +637,31 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
       sfpages::move_profiles_many(core, [rows[0], rows[1], machine], stations, signals::signal(false), fn(_) { })
     } else if mode == "profile-share-one" {
       sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Some(["st1", "st2"]), sel_ok=true, stop=true)
+    } else if mode == "profile-share-host-unprotected" {
+      let st_list = [
+        sfpages::ShareStation::{ id: "st1", station: "ws1/st1", name: "MacMini-Lab", online: true, joined: true, accept_auto_chats: true, console_only: false, unprotected: true, too_old: false, can_protect: true, labels: [], egress_group: "" },
+        sfpages::ShareStation::{ id: "st2", station: "ws1/st2", name: "MacBookPro-Work", online: true, joined: true, accept_auto_chats: true, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [], egress_group: "" },
+      ]
+      sfpages::pick_stations(core, "ws1/st1", "p1", st_list, "st1", Some(["st1", "st2"]), sel_ok=true, stop=true)
+    } else if mode == "profile-share-target-unprotected" {
+      let st_list = [
+        sfpages::ShareStation::{ id: "st1", station: "ws1/st1", name: "MacBookPro-Work", online: true, joined: true, accept_auto_chats: true, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [], egress_group: "" },
+        sfpages::ShareStation::{ id: "st2", station: "ws1/st2", name: "MacMini-Lab", online: true, joined: true, accept_auto_chats: true, console_only: false, unprotected: true, too_old: false, can_protect: true, labels: [], egress_group: "" },
+        sfpages::ShareStation::{ id: "st3", station: "ws1/st3", name: "Legacy-Box", online: true, joined: true, accept_auto_chats: false, console_only: false, unprotected: true, too_old: true, can_protect: false, labels: [], egress_group: "" },
+      ]
+      sfpages::pick_stations(core, "ws1/st1", "p1", st_list, "st1", Some(["st1", "st2"]), sel_ok=true, stop=true)
+    } else if mode == "profile-share-all-target-unprotected" {
+      let st_list = [
+        sfpages::ShareStation::{ id: "st1", station: "ws1/st1", name: "MacBookPro-Work", online: true, joined: true, accept_auto_chats: true, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: [], egress_group: "" },
+        sfpages::ShareStation::{ id: "st2", station: "ws1/st2", name: "MacMini-Lab", online: true, joined: true, accept_auto_chats: true, console_only: false, unprotected: true, too_old: false, can_protect: true, labels: [], egress_group: "" },
+        sfpages::ShareStation::{ id: "st3", station: "ws1/st3", name: "Legacy-Box", online: true, joined: true, accept_auto_chats: false, console_only: false, unprotected: true, too_old: true, can_protect: false, labels: [], egress_group: "" },
+      ]
+      sfpages::pick_stations(core, "ws1/st1", "p1", st_list, "st1", Option::None, sel_ok=true, stop=true)
     } else if share_labels {
       let sel = if mode == "profile-share-labels-none" {
         settings::obj([("matchLabels", settings::obj([("zone", settings::str("eu"))]))])
       } else {
-        settings::obj([("matchLabels", settings::obj([("gpu", settings::str("a100"))])), ("matchExpressions", codec::Json::Array([settings::obj([("key", settings::str("env")), ("operator", settings::str("In")), ("values", codec::Json::Array([settings::str("lab"), settings::str("prod")]))])]))])
+        settings::obj([("matchLabels", settings::obj([("gpu", settings::str("a100"))]))])
       }
       if mode == "profile-share-labels-old" {
         sfpages::pick_stations(core, "ws1/st1", "p1", stations, "st1", Option::None, follow=true, sel_ok=false, stop=true)
