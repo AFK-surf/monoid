@@ -1,5 +1,7 @@
 import "base_codec"
+import "crypto"
 import "host_mesh"
+import "host_shim"
 import "host_upkeep"
 import "readops_core"
 import "sql_db"
@@ -73,6 +75,45 @@ fn read_profile_account(emails : Option[ProfileEmails], path : String, read : (S
     match station_drivers::codex_account_identity_of(doc) {
       Some(id) => station_drivers::codex_account_mark(id)
       None => ""
+    }
+  })
+}
+
+// Only the station's saved Kimi login supplies this display hint. The claims never authorize a request.
+// Provider separates China from Global. The region, device and other optional fields can change on renewal.
+// Errors here go to the station log. Use fixed reasons only, never a claim, path or account mark.
+fn kimi_account_mark(doc : base_codec::Json, provider : String, workspace : String) -> Result[String, String] {
+  let origin = if provider == "kimi-code-global" { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
+  let saved = kimi_strip_slash(field(doc, "authBase").trim())
+  if saved != "" && saved != origin { return Err("unexpected auth origin") }
+  let token = field(doc, "access")
+  let parts = token.split(".")
+  if parts.length() != 3 || parts[0] == "" || parts[2] == "" { return Err("malformed access token") }
+  let claims = host_upkeep::jwt_claims_json(token)
+  if !(claims is Obj(_)) { return Err("malformed access claims") }
+  if field(claims, "iss") != "kimi-auth" { return Err("unexpected issuer") }
+  if field(claims, "client_id") != KIMI_CLIENT_ID { return Err("unexpected client") }
+  let user = field(claims, "user_id")
+  if user.trim() == "" { return Err("missing user_id") }
+  let subject = field(claims, "sub")
+  if subject != "" && subject != user { return Err("inconsistent subject") }
+  let device = field(claims, "device_id")
+  if device != "" && device != field(doc, "deviceId") { return Err("inconsistent device") }
+  let identity = strs_json([provider, workspace, user])
+  Ok(crypto::sha256_hex(base_codec::json_stringify(identity).to_bytes()).slice(0, 32))
+}
+
+fn read_kimi_account(emails : Option[ProfileEmails], path : String, provider : String, workspace : String, read : (String) -> Result[base_codec::Json, String]) -> base_codec::Json {
+  if workspace == "" { return base_codec::json_null() }
+  let key = base_codec::json_stringify(strs_json([provider, workspace, path]))
+  read_profile_said(emails, key, path, read, fn(doc) {
+    match kimi_account_mark(doc, provider, workspace) {
+      Ok(mark) => mark
+      Err(reason) => {
+        // A cached rejection stays quiet until the file changes.
+        if let Some(w) = host_shim::world() { io_eprintln(w, "profiles: cannot group Kimi Code login: " + reason) }
+        ""
+      }
     }
   })
 }

@@ -110,3 +110,65 @@ test "FB-170: one account signed in twice on a station, or a station saying no a
   for it in items { if j_str(it, "key") == "sub:codex:lin@example.com" { old = true } }
   fb170_must(old, "a station from before keyed by its address", items)
 }
+
+test "Kimi device logins in the kept profile list match only by provider and account" {
+  let login = fn(provider : String, account : String) -> String {
+    "{\"id\":\"ki\",\"name\":\"Kimi Code\",\"runtime\":\"claude\",\"access\":{\"kind\":\"env\",\"login\":true,\"provider\":\"" + provider + "\"},\"account\":\"" + account + "\"}"
+  }
+  let fake = Batch3FakeDb::new()
+  let same = login("kimi-code", "abc")
+  fb170_station(fake, "a", [same])
+  fb170_station(fake, "b", [same])
+  fb170_station(fake, "c", [login("kimi-code", "def")])
+  fb170_station(fake, "d", [login("kimi-code-global", "abc")])
+  fb170_station(fake, "e", [login("kimi-code", "")])
+  fb170_station(fake, "f", [login("kimi-code", "")])
+  let items = fb170_items(fake, "kimi-logins", true)
+  let keys : Array[String] = []
+  for item in items {
+    let key = j_str(item, "key")
+    keys.push(key)
+    if key == "login:kimi-code:account:abc" {
+      fb170_must(fb170_members(item) == "ws-1/a/ki,ws-1/b/ki", "two independent logins", items)
+    }
+  }
+  keys.sort()
+  fb170_must(keys.join(" ") == "login:kimi-code-global:account:abc login:kimi-code:account:abc login:kimi-code:account:def ws-1/e/ki ws-1/f/ki", "Kimi accounts", items)
+}
+
+test "Kimi device logins in the overview flag the account only when all its stations are offline" {
+  let login = "{\"id\":\"ki\",\"name\":\"Kimi Code\",\"runtime\":\"claude\",\"access\":{\"kind\":\"env\",\"login\":true,\"provider\":\"kimi-code\"},\"account\":\"abc\"}"
+  for up in ["a", "b", ""] {
+    let fake = Batch3FakeDb::new()
+    fb170_station(fake, "a", [login])
+    fb170_station(fake, "b", [login])
+    let db = match sql::Sql::open(fake.shell, "kimi-offline-" + up) {
+      sql::SqlResult::Ok(d) => d
+      _ => panic("open failed")
+    }
+    let online = fn(st : String) -> Option[Bool] { Some(st == "ws-1/" + up) }
+    let items = match profiles_overview_items(db, "ws-1", fn(_) { false }, online_at=Some(online)) {
+      sql::SqlResult::Ok(v) => v
+      _ => panic("overview failed")
+    }
+    fb170_must(items.length() == 1 && j_arr(items[0], "members").length() == 2, "both devices", items)
+    fb170_must(j_bool(items[0], "look") == (up == "") && j_bool(items[0], "usable") == (up != ""), "availability", items)
+  }
+}
+
+test "Kimi device logins distinguish a red check from an account problem on another online station" {
+  let entry = fn(extra : String) -> String {
+    "{\"id\":\"ki\",\"name\":\"Kimi Code\",\"runtime\":\"claude\",\"access\":{\"kind\":\"env\",\"login\":true,\"provider\":\"kimi-code\"},\"account\":\"abc\"," + extra + "}"
+  }
+  let healthy = entry("\"checkTone\":\"green\"")
+  for trouble in [false, true] {
+    let other = entry("\"checkTone\":\"red\",\"checkText\":\"check failed\"" + if trouble { ",\"trouble\":{\"title\":\"sign in\"}" } else { "" })
+    for first in [true, false] {
+      let fake = Batch3FakeDb::new()
+      fb170_station(fake, "a", [if first { healthy } else { other }])
+      fb170_station(fake, "b", [if first { other } else { healthy }])
+      let items = fb170_items(fake, "kimi-check-" + first.to_string() + trouble.to_string(), true)
+      fb170_must(items.length() == 1 && j_bool(items[0], "look") == trouble, "mixed health", items)
+    }
+  }
+}

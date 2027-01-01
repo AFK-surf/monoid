@@ -239,12 +239,16 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
 
 fn str_or_null(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
 
-// One profile as the overview says it (accounts/index.ts `profilesView`).
-pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None, lang~ : String = "") -> base_codec::Json {
-  let eff_ws = match viewer_ws {
+fn profile_view_workspace(viewer_ws : Option[String], joined : Option[String], home : Option[String]) -> String {
+  match viewer_ws {
     Some(v) if v != "" => v
     _ => match joined { Some(v) if v != "" => v; _ => home.unwrap_or("") }
   }
+}
+
+// One profile as the overview says it (accounts/index.ts `profilesView`).
+pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None, lang~ : String = "") -> base_codec::Json {
+  let eff_ws = profile_view_workspace(viewer_ws, joined, home)
   let org_no_claude_artifacts = ws_no_claude_artifacts(cloud_of(data), eff_ws)
   profile_view_with(
     data, p, check, quota, share, connects, joined, home,
@@ -395,6 +399,12 @@ fn profile_view_with(
   if subscription && runtime == "codex" {
     match read_profile_account(emails, dir + "/auth.json", read_json_fn) {
       Str(mark) if mark != "" => out.push(("account",base_codec::json_str(mark)))
+      _ => ()
+    }
+  } else if kimi_signed_in_profile(p) {
+    let workspace = profile_view_workspace(viewer_ws, joined, home)
+    match read_kimi_account(emails, dir + "/" + KIMI_FILE, field(access, "provider"), workspace, read_json_fn) {
+      Str(mark) => out.push(("account", base_codec::json_str(mark)))
       _ => ()
     }
   }

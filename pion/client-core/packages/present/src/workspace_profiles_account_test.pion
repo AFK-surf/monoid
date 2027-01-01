@@ -61,3 +61,62 @@ test "workspace profiles: one subscription lent between a station marking its ac
   let share = account_share_of([wprs_json(host("")), wprs_json(copy("aaaa"))])
   wpac_must(account_key(wprs_json(copy("aaaa")), "w/s2", Some(share)), "sub:codex:lin@example.com", "an account's page keys the copy as its host")
 }
+
+fn wpac_kimi(provider : String, account : String) -> String {
+  let mark = if account == "" { "" } else { ",\"account\":\"" + account + "\"" }
+  "{\"id\":\"ki\",\"name\":\"Kimi Code\",\"runtime\":\"claude\",\"email\":null,\"enabled\":true,\"checkTone\":\"green\",\"shareable\":false," +
+  "\"access\":{\"kind\":\"env\",\"provider\":\"" + provider + "\",\"login\":true}," +
+  "\"quota\":{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":70}]}" + mark + "}"
+}
+
+test "workspace profiles: Kimi device logins share one allowance and keep each station's availability" {
+  let raw = wpac_kimi("kimi-code", "abc")
+  let p = wprs_json(raw)
+  let other = base_codec::json_stringify(cj_at(profile_kept(p, "zh"), "listed"))
+  let key = account_key(p, "w/a", None)
+  wpac_must(key, "login:kimi-code:account:abc", "account detail key")
+  for online in [true, false] {
+    let stations = [wprs_station("a", "One", online, raw), wprs_station("b", "Two", true, other)]
+    let items = cj_arr(workspace_profiles(stations, "zh", ""), "items")
+    if items.length() != 1 { panic("expected one Kimi subscription") }
+    let item = items[0]
+    let members = cj_arr(item, "members")
+    wpac_must(wp_str(cj_at(item, "key")), key, "the list and details agree")
+    if !cj_true(item, "usable") || cj_true(item, "look") || !cj_true(item, "several") || cj_true(item, "shared") ||
+    members.length() != 2 || cj_arr(cj_at(cj_at(item, "profile"), "quota"), "windows").length() != 1 {
+      panic("expected one usable account with two independent logins")
+    }
+    let a = if wp_str(cj_at(members[0], "station")) == "w/a" { members[0] } else { members[1] }
+    if wp_str(cj_at(a, "stationName")) != "One" || cj_true(a, "online") != online || cj_true(a, "usable") != online {
+      panic("missing station status in account details")
+    }
+    if !online && wp_str(cj_at(item, "station")) != "w/b" { panic("the row should open the online login") }
+  }
+}
+
+test "workspace profiles: Kimi accounts with identical names and allowances stay apart without a matching mark" {
+  let local = wpac_kimi("kimi-code", "")
+  let stations = [
+    wprs_station("a", "One", true, wpac_kimi("kimi-code", "abc")),
+    wprs_station("b", "Two", true, wpac_kimi("kimi-code", "def")),
+    wprs_station("c", "Three", true, wpac_kimi("kimi-code-global", "abc")),
+    wprs_station("d", "Four", false, local), wprs_station("e", "Five", true, local),
+  ]
+  wpac_must(wpac_keys(stations), "login:kimi-code-global:account:abc login:kimi-code:account:abc login:kimi-code:account:def w/d/ki w/e/ki", "Kimi users, regions and unmarked stations")
+}
+
+test "workspace profiles: Kimi keeps an online member's trouble visible but a check alone needs no attention" {
+  let healthy = wprs_json(wpac_kimi("kimi-code", "abc"))
+  let red = cj_with(cj_with(healthy, "checkTone", base_codec::json_str("red")), "checkText", base_codec::json_str("check failed"))
+  for trouble in [false, true] {
+    let other = if trouble { cj_with(red, "trouble", wprs_json("{\"title\":\"sign in\"}")) } else { red }
+    for first in [true, false] {
+      let stations = [
+        wprs_station("a", "One", true, base_codec::json_stringify(if first { healthy } else { other })),
+        wprs_station("b", "Two", true, base_codec::json_stringify(if first { other } else { healthy })),
+      ]
+      let items = cj_arr(workspace_profiles(stations, "zh", ""), "items")
+      if items.length() != 1 || cj_true(items[0], "look") != trouble { panic("unexpected Kimi attention state") }
+    }
+  }
+}
