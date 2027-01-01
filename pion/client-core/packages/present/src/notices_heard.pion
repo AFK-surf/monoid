@@ -290,9 +290,10 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
       }
     }
     let next = notice_seen_of(row)
+    let asks_last = nh_asks_last(next)
     if next.state == Some("run") {
       next.pending = match old {
-        Some(o) => o.pending || next.seq > o.seq
+        Some(o) => !asks_last && (o.pending || next.seq > o.seq)
         None => false
       }
     }
@@ -348,13 +349,15 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
     }
     // Mention-only alerts: only for muted or non-participating chats when the monotonic mention watermark
     // strictly advances past both the viewer's read watermark and the last notified mention seq.
-    // Participating unmuted chats stay solely on the normal path (preserving `run` deferral and preventing duplicates).
+    // Participating unmuted chats stay solely on the normal path (preserving `run` deferral and preventing duplicates),
+    // but for one whose last message asks somebody else: that path tells them nothing of it.
     if mseq > next.mentioned_seq {
       let already_read = mseq <= rseq
       if already_read {
         next.mentioned_seq = mseq
-      } else if !fired_normal && (muted || !mine_row) && !views::is_led_subchat(row) {
+      } else if !fired_normal && (muted || !mine_row || asks_last && !nh_connected(row)) && !views::is_led_subchat(row) {
         next.mentioned_seq = mseq
+        let into = if muted || !mine_row { mention_only } else { normal }
         if next.seq == mseq {
           let by = nh_last_by(row, me, env.slack_users, env.members, env.lang)
           let (by_name, mine) = match by {
@@ -373,13 +376,13 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
               text = i18n::tr(env.lang, "core-misc.notice.file")
             }
             let body = notice_body("message", by_name, text, env.lang)
-            mention_only.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
+            into.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
           }
         } else {
           // `last` is not the mentioning message; do not impersonate another message's preview or author.
           let text = i18n::tr(env.lang, "core-misc.notice.mentioned")
           let body = notice_body("message", "", text, env.lang)
-          mention_only.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
+          into.push(nh_add(heard, station, row, "message", body, Some(mseq), env))
         }
       }
     }
@@ -475,6 +478,22 @@ fn nh_need_seq(row : base_codec::Json, let_go~ : Bool = false) -> Option[Double]
   match base_codec::json_get(need, "seq") {
     Some(base_codec::Json::Num(n, _)) => Some(n)
     _ => None
+  }
+}
+
+/// Whether the last message of a row, `seen` as it stands, is the one it asks with: its card's, or its agent's need's,
+/// let go of or not.
+fn nh_asks_last(seen : NoticeSeen) -> Bool {
+  let last = Some(seen.seq.to_double())
+  seen.decision == Some(seen.seq) || seen.told == last || seen.let_go == last
+}
+
+/// Whether a chat is a connect's thread (Slack, Feishu, Comma), told in its platform as it goes: here only what waits on
+/// its person or went wrong for them (notices.ts `connected`).
+fn nh_connected(row : base_codec::Json) -> Bool {
+  match base_codec::json_get(row, "connect") {
+    None | Some(base_codec::Json::Null) => false
+    _ => true
   }
 }
 
@@ -678,12 +697,6 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let connected = match base_codec::json_get(row, "connect") {
-    None | Some(base_codec::Json::Null) => false
-    _ => true
-  }
-  // (a chat of a connect's thread (Slack, Feishu, Comma) is told in its platform as it goes: here only what waits on
-  // its person or went wrong for them, notices.ts `connected`)
   let watching = !mine_row && session_state::has_active_watch(session_state::raw_sessions_of_row(row))
   // (a chat an agent leads tells its leader, not its people: decisions.led)
   if views::is_led_subchat(row) {
@@ -734,10 +747,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     }
   }
   match card {
-    Some(c) => if now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
-      if !asks_me {
-        return None
-      }
+    Some(c) => if asks_me && now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
       let text = match base_codec::json_get(c, "message") {
         Some(m) => match nh_str(base_codec::json_get(m, "text")) { Some(t) => t; None => "" }
         None => ""
@@ -767,10 +777,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   // Blocked on what it asks that waits for them and was not told yet: not on an ask told before (woken by a job between,
   // it ends blocked on it again) or let go of and asked again, nor on one answered since or let go of (nothing waits for
   // them).
-  if now.state == Some("block") && card.is_none() && now.told.is_some() && now.told != then.told && now.told != then.let_go {
-    if !asks_me {
-      return None
-    }
+  if asks_me && now.state == Some("block") && card.is_none() && now.told.is_some() && now.told != then.told && now.told != then.let_go {
     // (of those that need help, what the one that asks it says where that is known: `views::row_asker`)
     let agents = session_state::raw_sessions_of_row(row)
     let asker = match views::asked_of_row(row) { Some(d) => views::row_asker(row, d, agents); None => None }
@@ -808,12 +815,12 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     let rest = if first.length() >= "⚠️".length() { first.slice("⚠️".length(), first.length()) } else { "" }
     return Some(("failed", notice_body("failed", "", nh_js_trim(rest), lang)))
   }
-  if connected || !mine_row {
+  if nh_connected(row) || !mine_row {
     return None
   }
-  // (what an admin alone may answer is no news to any other member, neither as it comes nor as the turn ends on it: only
-  // what is said after it is)
-  if decider is None && !asks_me && now.decision == Some(now.seq) {
+  // (what it asks is told above, once, to whom it asks alone: the message it asks with is told to nobody as a message
+  // too, unlike notices.ts, and what is said after it to everyone as any is)
+  if nh_asks_last(now) {
     return None
   }
   let unread = match base_codec::json_get(row, "unread") {
