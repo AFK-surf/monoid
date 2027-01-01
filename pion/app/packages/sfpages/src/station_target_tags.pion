@@ -551,7 +551,12 @@ fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line?
     slot.box(fn(cb) {
       let side = signals::untracked(fn() { sf::theme().rows.check })
       cb.reacts(on, at_start=false, fn(v) {
-        active_w.go_ms(cb, if v { 1.0 } else { 0.0 }, sf::dur_ms)
+        let to = if v { 1.0 } else { 0.0 }
+        if view::answering_now() {
+          active_w.put(to, loc="src/sfpages/station_picker_node.pion@stillfail")
+        } else {
+          active_w.go_ms(cb, to, sf::dur_ms)
+        }
       })
       cb
       .width(.By(fn() { Some(sf::theme().rows.check) }), loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -568,9 +573,10 @@ fn sp_neutral_check_mark_node(parent : view::View, on : () -> Bool, single_line?
         (1.0, sf::mix_seen(p.line_strong, active_w.shown(cb), p.line))
       }), loc="src/sfpages/station_picker_node.pion@stillfail")
       |> ignore
-      cb.show(at_once=true, on, fn(k) {
+      cb.box(fn(k) {
+        k.laid_nowhere(.By(fn() { !on() }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
         sf::icon_node(k, "check", side - 4.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/station_picker_node.pion@stillfail")
+      }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
 }

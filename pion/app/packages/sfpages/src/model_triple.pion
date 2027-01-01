@@ -2078,7 +2078,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     |> ignore
   }
   let model_row = fn(r : view::View, id : String, show_picked : () -> Bool, active : () -> Bool) {
-    triple_model_row_node(first=true, r, src, station, of, contents, v, fn() { model_of(id) }, id, current, names_w, saved, close, tips, show_picked=show_picked, active=active)
+    triple_model_row_node(first=true, r, src, station, of, contents, v, fn() { model_of(id) }, fn() { id }, current, names_w, saved, close, tips, show_picked=show_picked, active=active)
     brought(r, "model/" + id)
   }
   // a level's models (all that match what is typed), scrolling by themselves, under their series' names where those
@@ -2130,12 +2130,22 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       let id = utf16::exact_view(k, start=6)
       if settings::text(settings::field(model_of(id), "spent"), "text") != "" { Some(model_h(true)) } else { Option::None }
     }
-    let room = sf::panel_list_node(parent, fn() { keys_c.get() }, fn(r, k) {
+    let room = sf::panel_list_node(parent, fn() { keys_c.get() }, shape=fn(k) {
       if k.starts_with("series/") {
-        triple_column_head_node(r, utf16::exact_view(k, start=7))
+        0
       } else if k.starts_with("model/") {
         let id = utf16::exact_view(k, start=6)
-        triple_model_row_node(r, src, station, of, contents, v, fn() { model_of(id) }, id, current, names_w, saved, close, tips, show_picked=fn() { true }, active=fn() { active_is(id) })
+        if signals::untracked(fn() { triple_is_acp_only(model_of(id)) }) { 1 } else { 2 }
+      } else {
+        3
+      }
+    }, fn(r, k_fn) {
+      let k0 = signals::untracked(k_fn)
+      if k0.starts_with("series/") {
+        triple_column_head_node(r, fn() { utf16::exact_view(k_fn(), start=7) })
+      } else if k0.starts_with("model/") {
+        let id = fn() { utf16::exact_view(k_fn(), start=6) }
+        triple_model_row_node(r, src, station, of, contents, v, fn() { model_of(id()) }, id, current, names_w, saved, close, tips, show_picked=fn() { true }, active=fn() { active_is(id()) })
       } else {
         r.box(fn(e) {
           sf::style_node(e, fn() { triple_empty() }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2430,7 +2440,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               apart()
             }
             if k.starts_with("head/") {
-              triple_column_head_node(r, sf::t("android-chat.new.frequent"))
+              triple_column_head_node(r, fn() { sf::t("android-chat.new.frequent") })
             } else if k.starts_with("none/") {
               r.box(fn(e) {
                 sf::style_node(e, fn() { triple_empty() }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -4074,7 +4084,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if sheet {
-        triple_column_head_node(mc, sf::t("android-chat.new.model"))
+        triple_column_head_node(mc, fn() { sf::t("android-chat.new.model") })
       } else {
         triple_option_node(mc, fn() { h_sidekick }, fn() { false }, fn(row) {
           sf::icon_node(row, "chevron-left", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -4150,7 +4160,7 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
       if sheet {
-        triple_column_head_node(col, h_effort)
+        triple_column_head_node(col, fn() { h_effort })
       } else {
         col.box(fn(b) {
           sf::style_node(b, fn() { triple_param_head_box() }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -4310,7 +4320,7 @@ fn triple_sheet_name() -> ui::Style {
 /// column in a popover. The star is a separate action (`pick.like`).
 /// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
 /// what was set by hand in the panel since it opened, where it takes it.
-fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id : String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool, first? : Bool) -> Unit {
+fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id_fn : () -> String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool, first? : Bool) -> Unit {
   // (`first`: in the first list, where a star not lit is offered on the row picked and under the hand alone)
   let first = match first { Some(x) => x, None => false }
   // (`plain`: a sheet's first list, to pick in alone: starred, a mark after its name; starred or not from its menu, held)
@@ -4318,7 +4328,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
   let show_picked = match show_picked { Some(x) => x, None => fn() { true } }
   let active = match active { Some(x) => x, None => fn() { false } }
 
-  let is_current = fn() { current(id) }
+  let is_current = fn() { current(id_fn()) }
   let picked = fn() { is_current() && show_picked() }
   let name = fn() { settings::text(o(), "name") }
   let runs = fn() {
@@ -4351,6 +4361,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
   let liked = fn() { settings::flag(o(), "liked") }
   // pressed: picked
   let go = fn() {
+    let id = signals::untracked(id_fn)
     let option = signals::untracked(o)
     if !settings::flag(option, "unrunnable") && settings::text(option, "availability") != "borrowable" && pick_double(r, contents, "model:" + id) {
       confirm_pick(src, station, of, contents, saved, close, allow_unchanged=true)
@@ -4690,10 +4701,10 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
 
 ///|
 /// A column's head (runPicker h4) in node `parent`: 4 over it, 6 under, as far in as the rows' words.
-fn triple_column_head_node(parent : view::View, words : String) -> Unit {
+fn triple_column_head_node(parent : view::View, words : () -> String) -> Unit {
   parent.box(fn(h) {
     sf::style_node(h, fn() { triple_head_box() }, loc="src/sfpages/model_triple.pion@stillfail")
-    sf::words_node(h, fn() { words }, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    sf::words_node(h, words, fn() { triple_head }, loc="src/sfpages/model_triple.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
   |> ignore
 }

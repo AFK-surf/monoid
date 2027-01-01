@@ -139,10 +139,12 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
       // neither (the old one's end, drawing nothing)
       let picked_w = motion::NodeWay::new(if signals::untracked(chosen) { 1.0 } else { 0.0 })
       r.reacts(chosen, at_start=false, fn(on) {
-        if on {
-          picked_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choice_row_node.pion@ui")
-        } else {
+        if !on {
           picked_w.put(0.0, loc="src/controls/choice_row_node.pion@ui")
+        } else if view::answering_now() {
+          picked_w.put(1.0, loc="src/controls/choice_row_node.pion@ui")
+        } else {
+          picked_w.go_from(r, 0.0, 1.0, motion::snappy_damped, loc="src/controls/choice_row_node.pion@ui")
         }
       })
       let ended = fn() { trail is Some(_) || chosen() }

@@ -128,9 +128,15 @@ pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool
       b.margin(.Is((inset, 0.0, 0.0, 0.0)), loc="src/controls/check_row_node.pion@ui") |> ignore
     }
     let active_w = motion::NodeWay::new(if signals::untracked(active) { 1.0 } else { 0.0 })
-    b.reacts(active, at_start=false, fn(now) { active_w.go_ms(b, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_row_node.pion@ui") })
+    b.reacts(active, at_start=false, fn(now) {
+      let to = if now { 1.0 } else { 0.0 }
+      if view::answering_now() { active_w.put(to, loc="src/controls/check_row_node.pion@ui") } else { active_w.go_ms(b, to, dur_ms, loc="src/controls/check_row_node.pion@ui") }
+    })
     let mixed_w = motion::NodeWay::new(if signals::untracked(mixed) { 1.0 } else { 0.0 })
-    b.reacts(mixed, at_start=false, fn(now) { mixed_w.go_ms(b, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_row_node.pion@ui") })
+    b.reacts(mixed, at_start=false, fn(now) {
+      let to = if now { 1.0 } else { 0.0 }
+      if view::answering_now() { mixed_w.put(to, loc="src/controls/check_row_node.pion@ui") } else { mixed_w.go_ms(b, to, dur_ms, loc="src/controls/check_row_node.pion@ui") }
+    })
     b
     .width(.By(fn() { Some(side()) }), loc="src/controls/check_row_node.pion@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/check_row_node.pion@ui")

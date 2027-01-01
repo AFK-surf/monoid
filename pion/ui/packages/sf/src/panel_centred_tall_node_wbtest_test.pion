@@ -16,7 +16,7 @@ fn tall_dialog_stood(h : Double) -> Array[String] {
   let n = 40
   let open = fn(_from : Anchor) {
     panel_nodes("很长的单子", from=.Unanchored, tall=0.86, foot=fn(v, _) { button_node(v, fn() { "完成" }, fn() { }, tone=Tone::Primary, loc="src/controls/panel_centred_tall_node_wbtest.mbt:18:23-18:77@ui") |> ignore }, fn(v, _) {
-      panel_list_node(v, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i) { link_row_node(b, fn() { "第 \{i} 行" }, fn() { }, note=fn() { "说明" }, loc="src/controls/panel_centred_tall_node_wbtest.mbt:23:22-23:90@ui") }, est=60.0, fills=true, loc="src/controls/panel_centred_tall_node_wbtest.mbt:20:9-26:10@ui")
+      panel_list_node(v, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i) { link_row_node(b, fn() { "第 \{i()} 行" }, fn() { }, note=fn() { "说明" }, loc="src/controls/panel_centred_tall_node_wbtest.mbt:23:22-23:90@ui") }, est=60.0, fills=true, loc="src/controls/panel_centred_tall_node_wbtest.mbt:20:9-26:10@ui")
       |> ignore
     })
   }
@@ -93,7 +93,7 @@ test "a dialog in the middle of the window a share of it tall, holding nodes: it
 test "a tall dialog's panel_list_node scrollbar hugs the dialog's right edge within scroll_bar_inset" {
   let open = fn(_from : Anchor) {
     panel_nodes("很长的单子", from=.Unanchored, tall=0.86, foot=fn(v, _) { button_node(v, fn() { "完成" }, fn() { }, tone=Tone::Primary, loc="src/controls/panel_centred_tall_node_wbtest.mbt:113:23-113:77@ui") |> ignore }, fn(v, _) {
-      panel_list_node(v, fn() { collections::arr_makei(40, fn(i) { i }) }, fn(b, i) { link_row_node(b, fn() { "第 \{i} 行" }, fn() { }, note=fn() { "说明" }, loc="src/controls/panel_centred_tall_node_wbtest.mbt:118:22-118:90@ui") }, est=60.0, fills=true, loc="src/controls/panel_centred_tall_node_wbtest.mbt:115:9-121:10@ui")
+      panel_list_node(v, fn() { collections::arr_makei(40, fn(i) { i }) }, fn(b, i) { link_row_node(b, fn() { "第 \{i()} 行" }, fn() { }, note=fn() { "说明" }, loc="src/controls/panel_centred_tall_node_wbtest.mbt:118:22-118:90@ui") }, est=60.0, fills=true, loc="src/controls/panel_centred_tall_node_wbtest.mbt:115:9-121:10@ui")
       |> ignore
     })
   }

@@ -971,19 +971,21 @@ fn sd_open_account_picker(
               let (_, top, _, foot) = heading_pad(key)
               Some(top + sf::node_sp_line(list_box, comma_tokens::type_mini.size, comma_tokens::type_mini.line) + foot + sd_picker_row_gap)
             },
+            shape=fn(key) { if key.starts_with("w:") { 0 } else { 1 } },
             gap=sd_picker_row_gap,
             most=fn() { sd_picker_list_h },
             place=place,
             at_once=true,
-            fn(row_host : view::View, key : String) -> Unit {
-              if key.starts_with("w:") {
-                let ws = key.slice(2, key.length()).to_string()
+            fn(row_host : view::View, key_fn : () -> String) -> Unit {
+              if signals::untracked(key_fn).starts_with("w:") {
+                let ws = fn() { let k = key_fn(); k.slice(2, k.length()).to_string() }
                 // (in by its rows' own padding, so its name stands over theirs)
                 row_host.box(fn(h : view::View) -> Unit {
-                  h.padding(.By(fn() { heading_pad(key) }), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                  h.padding(.By(fn() { heading_pad(key_fn()) }), loc="src/sfpages/skydive.pion@stillfail") |> ignore
                   sd_words(h, fn() {
+                    let w = ws()
                     for e in filtered_c.get() {
-                      if !e.is_standalone && settings::workspace_of(e.station) == ws {
+                      if !e.is_standalone && settings::workspace_of(e.station) == w {
                         return e.workspace_name
                       }
                     }
@@ -995,7 +997,7 @@ fn sd_open_account_picker(
                 return
               }
               let entry = fn() -> Option[SdPickerEntry] {
-                entry_by_key_c.get().get(key)
+                entry_by_key_c.get().get(key_fn())
               }
               let is_sel = fn() -> Bool {
                 match entry() {
@@ -1003,7 +1005,7 @@ fn sd_open_account_picker(
                   Option::None => false
                 }
               }
-              let is_hi = fn() -> Bool { is_lit(key) }
+              let is_hi = fn() -> Bool { is_lit(key_fn()) }
               row_host.box(fn(r : view::View) -> Unit {
                 r
                 .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")

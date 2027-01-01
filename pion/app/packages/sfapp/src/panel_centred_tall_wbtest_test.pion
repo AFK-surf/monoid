@@ -15,7 +15,7 @@ import "view"
 fn tall_list_body(rows : signals::Signal[Int]) -> (view::View, () -> Unit) -> Unit {
   fn(v, _close) {
     sf::panel_list_node(v, fn() { collections::arr_makei(rows.get(), fn(i) { i }) }, fn(b, i) {
-      sf::words_node(b, fn() { "第\{i}行" }, fn() { sf::paragraph }, loc="src/sfapp/panel_centred_tall_wbtest.mbt:11:7-11:67@stillfail") |> ignore
+      sf::words_node(b, fn() { "第\{i()}行" }, fn() { sf::paragraph }, loc="src/sfapp/panel_centred_tall_wbtest.mbt:11:7-11:67@stillfail") |> ignore
     }, est=40.0, loc="src/sfapp/panel_centred_tall_wbtest.mbt:10:5-12:17@stillfail")
     |> ignore
   }

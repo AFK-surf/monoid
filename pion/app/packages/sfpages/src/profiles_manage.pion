@@ -1104,11 +1104,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
                       dt.group_header(fn(k) { k.starts_with("g/") }, fn(g, k_fn) {
                         group_header(g, k_fn)
                       })
-                      dt.virtual_rows(fn() { table_items.keys() }, fn(tr, k) {
-                        pm_wide_table_row(tr, core, choose, cols.1, cols.2, cols.0, table_items, group_quotas, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
-                      }, est=48.0, reused=fn(_) { Some(0) }, make_reused=fn(tr, _, key) {
+                      dt.virtual_rows(fn() { table_items.keys() }, fn(tr, key) {
                         pm_wide_table_row(tr, core, choose, cols.1, cols.2, cols.0, table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
-                      }, end_room=dock_end_room, loc="src/sfpages/profiles_manage.pion@stillfail")
+                      }, est=48.0, end_room=dock_end_room, loc="src/sfpages/profiles_manage.pion@stillfail")
                     }, loc="src/sfpages/profiles_manage.pion@stillfail")
                     // Keep the resize target inside the viewport even while the filter bar unwraps.
                     .max_height(.By(fn() { room.height() }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore

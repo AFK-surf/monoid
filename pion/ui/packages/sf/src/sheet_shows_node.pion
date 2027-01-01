@@ -408,16 +408,52 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       by_key.set(x.key, x)
     }
   }
-  let make_row = fn(cell : view::View, k : String) {
+  let make_row = fn(cell : view::View, key_now : () -> String) {
+    let x_now = fn() {
+      match collections::ordered_map_get_mapkey(by_key, key_now()) {
+        Some(x) => x
+        Option::None => choices[0]
+      }
+    }
+    let init = signals::untracked(x_now)
+    let has_note = init.needs_tick != "" || init.note != ""
+    let has_val = init.value != ""
+    let has_mark = init.marked(tick) is Some(_)
+    sheet_row_node(
+      cell,
+      fn() { x_now().label },
+      fn() { key_now() == chosen },
+      fn() { go(signals::untracked(key_now)) },
+      note_by?=if has_note { Some(fn() { let x = x_now(); if x.needs_tick != "" { x.noted(tick) } else { x.note } }) } else { Option::None },
+      value_by?=if has_val { Some(fn() { x_now().value }) } else { Option::None },
+      icon=fn() { x_now().icon },
+      mark?=if has_mark {
+        Some(fn(b, size) {
+          b.switch_by(fn() { choice_mark_key(x_now().marked(tick)) }, contents=true, fn(slot, _) {
+            match signals::untracked(fn() { x_now().marked(tick) }) {
+              Some(m) => choice_mark_node(slot, m, size, loc="src/controls/sheet_shows_node.pion@ui")
+              Option::None => ()
+            }
+          })
+        })
+      } else { Option::None },
+      disabled=fn() { x_now().off(tick) },
+      loc="src/controls/sheet_shows_node.pion@ui",
+    )
+  }
+  let row_shape = fn(k : String) -> Int {
     match collections::ordered_map_get_mapkey(by_key, k) {
       Some(x) =>
-      sheet_row_node(cell, fn() { x.label }, fn() { x.key == chosen }, fn() { go(x.key) }, note=x.note, note_by?=if x.needs_tick != "" { Some(fn() { x.noted(tick) }) } else { Option::None }, value=x.value, icon=fn() { x.icon }, mark?=collections::opt_map(x.marked(tick), fn(m) { fn(b, size) { choice_mark_node(b, m, size, loc="src/controls/sheet_shows_node.pion@ui") } }), disabled=fn() { x.off(tick) }, loc="src/controls/sheet_shows_node.pion@ui")
-      Option::None => ()
+      (if x.needs_tick != "" || x.note != "" { 1 } else { 0 }) |
+      (if x.value != "" { 2 } else { 0 }) |
+      (if x.marked(tick) is Some(_) { 4 } else { 0 }) |
+      (if x.icon != "" { 8 } else { 0 })
+      Option::None => 0
     }
   }
   let rows = fn(b : view::View) {
     b.each(found_keys, fn(k) { k }, at_once=true, fn(cell, k) {
-      make_row(cell, k.untracked())
+      make_row(cell, fn() { k.get() })
     }, loc="src/controls/sheet_shows_node.pion@ui")
   }
   col.box(made_for=loc, fn(all) {
@@ -469,7 +505,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
             }
           })
         }
-        l.scrolls_window(list, found_keys, make_row, est=row_est(), est_by=row_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false })
+        l.scrolls_reused(list, found_keys, make_row, shape=row_shape, est=row_est(), est_by=row_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false })
         .clips(.By(fn() { list.goes() }), loc="src/controls/sheet_shows_node.pion@ui")
         .bounds_input(.By(fn() { list.goes() }), loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
@@ -525,10 +561,11 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 /// column, flush with the sheet's sides (panel_row_in_node): its ground takes its shape from the sheet's, square (the
 /// corner rule's "one across its container").
 
-fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, note_by? : () -> String, value? : String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
+fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, note_by? : () -> String, value? : String, value_by? : () -> String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, boxed~ : Bool = false, loc~ : String = "") -> Unit {
   let noted = note_by is Some(_) || note.unwrap_or("") != ""
   let note = match (note_by, note) { (Some(f), _) => f, (_, Some(v)) => fn() { v }, _ => fn() { "" } }
-  let value = match value { Some(v) => v, None => "" }
+  let valued = value_by is Some(_) || value.unwrap_or("") != ""
+  let value = match (value_by, value) { (Some(f), _) => f, (_, Some(v)) => fn() { v }, _ => fn() { "" } }
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let danger = match danger { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -548,7 +585,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
   }
   let leads = fn() { choice_mark() is Some(_) || mark is Some(_) || icon() != "" }
   // (read out by all its words, its value and what it is with them, as a long pick's row is: pick_row_node)
-  let said = fn() { collections::arr_filter([label(), value, note()], fn(s) { s != "" }).join(" ") }
+  let said = fn() { collections::arr_filter([label(), value(), note()], fn(s) { s != "" }).join(" ") }
   headless::choice(made_for=loc, parent, .Button, said, on, fn(_) { press() }, disabled=disabled, fn(r, ch) {
     style_node(r, fn() { sheet_row_across().then(panel_row_in_node(r)) }, loc="src/controls/sheet_shows_node.pion@ui")
     r
@@ -597,8 +634,8 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
       }, loc="src/controls/sheet_shows_node.pion@ui")
       |> ignore
       // (what it is at now, a word or two, at its end)
-      if value != "" {
-        words_node(at, fn() { value }, fn() { pick_value }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+      if valued {
+        words_node(at, value, fn() { pick_value }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
       }
       at.show(fn() { on() && !boxed }, at_once=true, fn(k) {
         k.lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore

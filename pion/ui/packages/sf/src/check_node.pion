@@ -51,12 +51,21 @@ fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
   }
   headless::toggle(made_for=loc, parent, .Checkbox, label, on, turn, disabled=disabled, fn(b, _) {
     let checked_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-    b.reacts(on, at_start=false, fn(now) { checked_w.go_ms(b, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_node.pion@ui") })
+    b.reacts(on, at_start=false, fn(now) {
+      let to = if now { 1.0 } else { 0.0 }
+      if view::answering_now() { checked_w.put(to, loc="src/controls/check_node.pion@ui") } else { checked_w.go_ms(b, to, dur_ms, loc="src/controls/check_node.pion@ui") }
+    })
     let hover = fn() { !on() && b.pointed() && !disabled() }
     let hover_w = motion::NodeWay::new(if signals::untracked(hover) { 1.0 } else { 0.0 })
-    b.reacts(hover, at_start=false, fn(lit) { hover_w.go_ms(b, if lit { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_node.pion@ui") })
+    b.reacts(hover, at_start=false, fn(lit) {
+      let to = if lit { 1.0 } else { 0.0 }
+      if view::answering_now() { hover_w.put(to, loc="src/controls/check_node.pion@ui") } else { hover_w.go_ms(b, to, dur_ms, loc="src/controls/check_node.pion@ui") }
+    })
     let off_w = motion::NodeWay::new(if signals::untracked(disabled) { check_disabled_alpha } else { 1.0 })
-    b.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(b, if off { check_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/check_node.pion@ui") })
+    b.reacts(disabled, at_start=false, fn(off) {
+      let to = if off { check_disabled_alpha } else { 1.0 }
+      if view::answering_now() { off_w.put(to, loc="src/controls/check_node.pion@ui") } else { off_w.go_ms(b, to, dur_ms, loc="src/controls/check_node.pion@ui") }
+    })
     b
     .width(.By(fn() { Some(side()) }), loc="src/controls/check_node.pion@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/check_node.pion@ui")
@@ -115,7 +124,9 @@ fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
 fn check_tick_node(b : view::View, on : () -> Bool, side : () -> Double, ink : () -> Int64) -> Unit {
   let tick = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
   b.reacts(on, at_start=false, fn(now) {
-    if now {
+    if view::answering_now() {
+      tick.put(if now { 1.0 } else { 0.0 }, loc="src/controls/check_node.pion@ui")
+    } else if now {
       tick.go_from(b, 0.0, 1.0, check_tick_in, loc="src/controls/check_node.pion@ui")
     } else {
       tick.go_ms(b, 0.0, 110.0, loc="src/controls/check_node.pion@ui")

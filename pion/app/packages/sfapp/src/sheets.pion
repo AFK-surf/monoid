@@ -1548,7 +1548,7 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
                 has_jobs: None, has_services: None, service_alarm: None, background_count: None,
                 alarm: None, services_note: "", jobs_note: "", all_text: "",
               }
-              jobs_row_node(b, src, r, row, fn() { Some(sample_view) }, fn() { }, scope_=scope_)
+              jobs_row_node(b, src, r, fn() { row }, fn() { Some(sample_view) }, fn() { }, scope_=scope_)
             }, loc="src/sfapp/sheets.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1564,7 +1564,11 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
     }
     let rows = signals::computed(fn(_) { jobs_rows(jobs_of(), scope_, view=view()) }, loc="src/sfapp/sheets.pion@stillfail")
     // (its rows on the panel's words' line, as tall as they come to up to the panel's share, scrolling in it past that)
-    sf::panel_list_node(p, fn() { rows.get() }, fn(b, row) { jobs_row_node(b, src, r, row, view, close, scope_=scope_) }, est=jobs_row_est, loc="src/sfapp/sheets.pion@stillfail")
+    sf::panel_list_node(p, fn() { rows.get() }, fn(b, row) {
+      jobs_row_node(b, src, r, row, view, close, scope_=scope_)
+    }, shape=fn(row) {
+      match row { .JobsNone => 0, .JobsHead(_) => 1, .JobsOne(_, _) => 2 }
+    }, reuses=fn(row) { row is .JobsOne(_, _) }, est=jobs_row_est, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     // (its last card at a dialog's foot, as far from it as from its sides)
     p.show(at_once=true, fn() { !(collections::arr_get(rows.get(), 0) is Option::Some(JobsNone)) }, fn(f) {
@@ -1585,10 +1589,10 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
 ///|
 /// Row `row` of the chat's services and jobs (jobs_node's) in `b`, the core's `chatJobs` as `view` has it now; a job's
 /// row pressed leads where it does (job_press), `close` closing the panel first.
-fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row : JobsRow, view : () -> Option[core_bus::TypedChatJobsView], close : () -> Unit, scope_? : JobsScope) -> Unit {
+fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row_fn : () -> JobsRow, view : () -> Option[core_bus::TypedChatJobsView], close : () -> Unit, scope_? : JobsScope) -> Unit {
   let scope_ = match scope_ { Some(v) => v, None => JobsScope::All }
 
-  match row {
+  match signals::untracked(row_fn) {
     .JobsNone =>
     b.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(jobs_none()) }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1608,12 +1612,14 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
       |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
-    .JobsOne(service, id) => {
+    .JobsOne(_, _) => {
       let group = fn() -> Array[core_bus::TypedJob] {
+        let service = match row_fn() { .JobsOne(s, _) => s, _ => "" }
         let all = collections::opt_map_or(view(), [], fn(v) { v.jobs.items.to_array() })
         collections::arr_filter(all, fn(j) { sfpages::job_group(Some(j)) == service })
       }
       let job_now = signals::computed(fn(_) -> Option[core_bus::TypedJob] {
+        let id = match row_fn() { .JobsOne(_, i) => i, _ => "" }
         let g = group()
         for i in 0..<g.length() {
           if g[i].id == id { return Some(g[i]) }
@@ -1622,6 +1628,7 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
       }, loc="src/sfapp/sheets.pion@stillfail")
       let job = fn() { job_now.get() }
       let piece_now = signals::computed(fn(_) {
+        let id = match row_fn() { .JobsOne(_, i) => i, _ => "" }
         let g = group()
         for i in 0..<g.length() {
           if g[i].id == id { return sf::card_piece_of(i, g.length()) }
@@ -2099,18 +2106,20 @@ fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatR
   |> ignore
   sf::panel_list_node(v, fn() { keys.get() }, fn(b, key) {
     let item_now = signals::computed(fn(_) {
+      let cur_k = key()
       let items = gpus.get().items.items
       for i in 0..<items.length() {
-        if colab_gpu_key(items[i]) == key {
+        if colab_gpu_key(items[i]) == cur_k {
           return Some(items[i])
         }
       }
       None
     }, loc="src/sfapp/sheets.pion@stillfail")
     let piece_now = signals::computed(fn(_) {
+      let cur_k = key()
       let items = gpus.get().items.items
       for i in 0..<items.length() {
-        if colab_gpu_key(items[i]) == key {
+        if colab_gpu_key(items[i]) == cur_k {
           return sf::card_piece_of(i, items.length())
         }
       }
@@ -2278,7 +2287,25 @@ fn subchats_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
     now: src.now,
     close,
   }
-  sf::panel_list_node(v, fn() { rows.get() }, fn(b, row) { subchats_sheet_row_node(b, row, sheet) }, est=subchats_row_est, loc="src/sfapp/sheets.pion@stillfail")
+  sf::panel_list_node(v, fn() { rows.get() }, fn(b, row_fn) {
+    subchats_sheet_row_node(b, row_fn, sheet)
+  }, shape=fn(row) {
+    match row {
+      .SubchatsSearch => 0
+      .SubchatsEmpty => 1
+      .SubchatsSearchEmpty => 2
+      .SubchatsSearchHit(_) => 3
+      .SubchatsMore => 4
+      .SubchatsDoneHead => 5
+      .SubchatsArchivedHead => 6
+      .SubchatsOne(_, _) => 7
+    }
+  }, reuses=fn(row) {
+    match row {
+      .SubchatsSearchHit(_) | .SubchatsOne(_, _) => true
+      _ => false
+    }
+  }, est=subchats_row_est, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
   // (the last card's foot concentric with the sheet's: every row but the empty state's on a card)
   v.show(at_once=true, fn() {
@@ -2388,9 +2415,9 @@ fn subchats_sheet_more_node(b : view::View, sheet : SubchatsSheet) -> Unit {
 }
 
 ///|
-fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : SubchatsSheet) -> Unit {
+fn subchats_sheet_row_node(b : view::View, row_fn : () -> SubchatSheetRow, sheet : SubchatsSheet) -> Unit {
   let subchats = sheet.subchats
-  match row {
+  match signals::untracked(row_fn) {
     .SubchatsSearch =>
     b.box(fn(sw) {
       sf::style_node(sw, fn() { subchats_sheet_search_wrap() }, loc="src/sfapp/sheets.pion@stillfail")
@@ -2429,8 +2456,9 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
       |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
-    .SubchatsSearchHit(key) => {
+    .SubchatsSearchHit(_) => {
       let entry_now = signals::computed(fn(_) {
+        let key = match row_fn() { .SubchatsSearchHit(k) => k, _ => "" }
         collections::ordered_map_get_mapkey(sheet.hit_map.get(), key)
       }, loc="src/sfapp/sheets.pion@stillfail")
       sf::card_piece_node(b, fn() {
@@ -2480,10 +2508,11 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
         (false, false) => sf::CardWhole
       }
     }, fn() { sheet.archived_group.open.get() })
-    .SubchatsOne(group_kind, key) => {
+    .SubchatsOne(_, _) => {
       // (the card it is on: what the sheet leads with, the press at its foot one more piece of it where it shows; or
       // an open folding group's)
       let group = fn() -> (Array[sfbase::OpenedChat], Int) {
+        let group_kind = match row_fn() { .SubchatsOne(gk, _) => gk, _ => 0 }
         match group_kind {
           0 => {
             let (lead, past) = sfpages::subchats_lead(subchats(), (sheet.more_now)())
@@ -2496,6 +2525,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
       // (a folding group's rows the rest of its head's card: that head its top, or, 已归档 sharing 已完成's card, the
       // two heads)
       let headed = fn() {
+        let group_kind = match row_fn() { .SubchatsOne(gk, _) => gk, _ => 0 }
         match group_kind {
           0 => 0
           1 => 1
@@ -2503,6 +2533,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
         }
       }
       let item_now = signals::computed(fn(_) {
+        let key = match row_fn() { .SubchatsOne(_, k) => k, _ => "" }
         let g = group().0
         for i in 0..<g.length() {
           if subchat_sheet_key(g[i]) == key {
@@ -2512,6 +2543,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
         None
       }, loc="src/sfapp/sheets.pion@stillfail")
       let piece_now = signals::computed(fn(_) {
+        let key = match row_fn() { .SubchatsOne(_, k) => k, _ => "" }
         let (g, foot) = group()
         let h = headed()
         for i in 0..<g.length() {

@@ -120,6 +120,16 @@ pub fn glyph_mark_node(parent : view::View, name : String, size : Double, tint :
 }
 
 ///|
+/// Like `glyph_mark_node`, reading the glyph name reactively so recycled list/grid rows swap glyphs with zero extra nodes.
+pub fn glyph_mark_by_node(parent : view::View, name : () -> String, size : Double, tint : () -> Int64, loc~ : String = "") -> Unit {
+  let glyph = fn() {
+    let n = name()
+    if glyph_known(n) { Some((n, "")) } else { Option::None }
+  }
+  parent.box(made_for=loc, fn(g) { glyph_drawn_node(g, glyph, size, tint) }, loc="src/controls/mark_node.pion@ui") |> ignore
+}
+
+///|
 /// A station's or a workspace's mark (station_mark's, as a node) in `parent`, `size` across: its `icon` first, a glyph
 /// (glyph:<name>, glyph:<name>:<colour>, in that colour, else `tint`) or a picture put up (its address: its bytes the
 /// core's, asked for on `stint` as the page's time on top is, a GIF among them moving; or a data URL), covering its

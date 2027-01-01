@@ -227,9 +227,19 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         jump: Option::None,
         picture: Option::None,
       }
-      sf::panel_list_node(b, keys, fn(row, k) {
-        match k {
-          .LettersChat(ck) => letters_chat_node(row, fn() { chat_of(ck) }, fn() { letters_opened.set(key, ck) }, panel=true)
+      sf::panel_list_node(b, keys, reuses=fn(k) { k is .LettersChat(_) }, fn(row, key_now) {
+        match signals::untracked(key_now) {
+          .LettersChat(_) => letters_chat_node(row, fn() {
+            match key_now() {
+              .LettersChat(ck) => chat_of(ck)
+              _ => None
+            }
+          }, fn() {
+            match signals::untracked(key_now) {
+              .LettersChat(ck) => letters_opened.set(key, ck)
+              _ => ()
+            }
+          }, panel=true)
           .LettersHead => letters_head_node(row, fn() { chat_of(at) }, tips, fn() { letters_opened.remove(key, loc="src/sfdesk/letters.pion@stillfail") }, panel=true)
           .LettersOne(i) =>
           match letter_of(i) {

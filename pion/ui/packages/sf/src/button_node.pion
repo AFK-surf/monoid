@@ -285,11 +285,25 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     let open = motion::NodeWay::new(if signals::untracked(marked) { 1.0 } else { 0.0 })
     // (its tick drawn by its stroke as it comes to be done; whole at once where it is done as it is made)
     let tick = motion::NodeWay::new(if signals::untracked(done) { 1.0 } else { 0.0 })
-    v.reacts(lit, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
-    v.reacts(busy, fn(on) { turning.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
-    v.reacts(marked, fn(on) { if icon == "" { open.go(v, if on { 1.0 } else { 0.0 }, button_reshape, loc="src/controls/button_node.pion@ui") } else { open.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") } })
-    v.reacts(done, fn(on) { if on { tick.go_from(v, 0.0, 1.0, button_tick_in, loc="src/controls/button_node.pion@ui") } else { tick.go_ms(v, 0.0, dur_ms, loc="src/controls/button_node.pion@ui") } })
-    v.reacts(off, fn(on) { offed.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
+    v.reacts(lit, fn(on) {
+      let to = if on { 1.0 } else { 0.0 }
+      if view::answering_now() { hand.put(to, loc="src/controls/button_node.pion@ui") } else { hand.go_ms(v, to, dur_ms, loc="src/controls/button_node.pion@ui") }
+    })
+    v.reacts(busy, fn(on) {
+      let to = if on { 1.0 } else { 0.0 }
+      if view::answering_now() { turning.put(to, loc="src/controls/button_node.pion@ui") } else { turning.go_ms(v, to, dur_ms, loc="src/controls/button_node.pion@ui") }
+    })
+    v.reacts(marked, fn(on) {
+      let to = if on { 1.0 } else { 0.0 }
+      if view::answering_now() { open.put(to, loc="src/controls/button_node.pion@ui") } else if icon == "" { open.go(v, to, button_reshape, loc="src/controls/button_node.pion@ui") } else { open.go_ms(v, to, dur_ms, loc="src/controls/button_node.pion@ui") }
+    })
+    v.reacts(done, fn(on) {
+      if view::answering_now() { tick.put(if on { 1.0 } else { 0.0 }, loc="src/controls/button_node.pion@ui") } else if on { tick.go_from(v, 0.0, 1.0, button_tick_in, loc="src/controls/button_node.pion@ui") } else { tick.go_ms(v, 0.0, dur_ms, loc="src/controls/button_node.pion@ui") }
+    })
+    v.reacts(off, fn(on) {
+      let to = if on { 1.0 } else { 0.0 }
+      if view::answering_now() { offed.put(to, loc="src/controls/button_node.pion@ui") } else { offed.go_ms(v, to, dur_ms, loc="src/controls/button_node.pion@ui") }
+    })
     // (pressed while it cannot be (not at work: a press then is on its way already), shaken where it is drawn: told
     // from a press that missed it, refused_shake)
     refused_shake(v, off, loc="src/controls/button_node.pion@ui")
