@@ -14,7 +14,7 @@
 //
 // `turns.posted` says by thread which call was the last one there that its agent posted with, and says so of the whole turn only where
 // it is `begun` and `over` too: this station began and ended it. A station from before notes none of the three. (`names`:
-// name_untitled.pion. `refused<n>`: cap_choice.pion.)
+// name_untitled.pion. `offers`, `refused`, of a pause: cap_choice.pion.)
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -116,6 +116,12 @@ fn turn_marked_in_tx(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit,
 fn turn_says_in_tx(t : sql_db::Db, turn : String, what : String) -> Result[Unit, sql_db::SqlError] {
   if !t.has_column("turns", "posted")? { station_store::ensure_turn_seq_columns(t)? }
   posted_says(t, turn, what, 0L)
+}
+
+/// Whether `turn` says `what` of itself.
+fn turn_says(db : sql_db::Db, turn : String, what : String) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_column("turns", "posted")? { return Ok(false) }
+  Ok(db.first("SELECT 1 FROM turns WHERE id=?1 AND json_type(posted,?2) IS NOT NULL", [base_codec::json_str(turn), base_codec::json_str("$." + what)])? is Some(_))
 }
 
 fn posted_says(t : sql_db::Db, turn : String, what : String, n : Int64) -> Result[Unit, sql_db::SqlError] {

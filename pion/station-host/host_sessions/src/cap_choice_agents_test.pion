@@ -1,16 +1,17 @@
 // Two agents that wait for a slot in one chat, each with a switch of its own to offer: what a person asked of one, and what it was
-// answered, is that one's alone (cap_choice.pion), also in a station that has started since.
+// answered, is that one's alone (cap_choice.pion), also in a station that has started since, and on another that the chat went to.
 import "base_codec"
 import "sql_db"
 import "station_store"
 import "station_sys"
 
 /// cap_example's chat, which may go on to cc2, with a second agent, `other`, which may go on to cc3: both wait for cc, with a
-/// switch offered, `chat` by entry 2 and `other` by entry 3. Then every account is taken.
-fn cap_two_waiting(w : World) -> (station_store::Store, TurnOwner) {
+/// switch offered, `chat` by entry 2 and `other` by entry 3. Then every account is taken. `first`: done to the store before.
+fn cap_two_waiting(w : World, first~ : String = "") -> (station_store::Store, TurnOwner) {
   station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
+  if first != "" { debug_assert(db.exec(first).is_ok(), first) }
   let path = owner.data + "/config.json"
   let one = "{\"id\":\"cc2\",\"name\":\"B\""
   let cfg = cr_file_text(path)
@@ -70,6 +71,24 @@ fn cap_two_says(db : sql_db::Db, key : String) -> String {
   text_column(ma_row(db, "SELECT posted FROM turns WHERE detail='other: session_cap' AND session_key='\{key}'"), "posted")
 }
 
+/// The chat and both who wait in it, on another station: its thread is the second one there.
+fn cap_two_moved(from : sql_db::Db, data : String) -> station_store::Store {
+  let there = match station_store::Store::open(data + "/there.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(there.db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','D','90.1','before',1)").is_ok(), "a chat of its own")
+  let mut state = station_store::HandoverImportState::new("st-a", "/a", "/b", "coming:W1", here_station=Some("st-b"))
+  for table in ["sessions", "threads", "thread_sessions", "entries", "turns", "runtime_sessions", "deliveries"] {
+    let of_thread = table == "threads" || table == "thread_sessions" || table == "entries"
+    for key in (if of_thread { ["1"] } else { ["chat", "other"] }) {
+      let rows = match station_store::chat_page(from, table, if of_thread { base_codec::json_int(1) } else { base_codec::json_str(key) }, keys=["chat", "other"]) { Ok(r) => r; Err(e) => panic(table + " " + e.message) }
+      debug_assert(rows.length() > 0, table + " of " + key)
+      state = match station_store::import_rows_tx(there.db, state, table, rows) { Ok(r) => r.1; Err(e) => panic(table + " " + e.message) }
+    }
+  }
+  debug_assert(there.db.exec("UPDATE sessions SET ws='W1' WHERE ws='coming:W1'").is_ok(), "here now")
+  debug_assert(int_column(ma_row(there.db, "SELECT about_thread FROM turns WHERE session_key='chat' AND detail='other: session_cap'"), "about_thread") == 2L, "its number there")
+  there
+}
+
 /// As many station notices there since as are looked back over.
 fn cap_two_later(db : sql_db::Db) -> Unit {
   debug_assert(db.exec(
@@ -79,20 +98,26 @@ fn cap_two_later(db : sql_db::Db) -> Unit {
 }
 
 test "cap choice: of two agents that wait in one chat, only one whose switch was asked and refused is moved after a restart" (w : World) {
-  for later in [false, true] {
+  for how in ["", "long ago", "elsewhere", "long ago, elsewhere"] {
     for c in [("", "waits waits"), ("chat", "cc2 waits"), ("other", "waits cc3"), ("chat other", "cc2 cc3"), ("other chat", "cc2 cc3")] {
       let (asked, goes) = c
-      let on = "asked '" + asked + "'" + (if later { ", long ago: " } else { ": " })
+      let on = "asked '" + asked + "' " + how + ": "
       let (store, owner) = cap_two_waiting(w)
       let db = store.db
       let keys = if asked == "" { [] } else { asked.split(" ") }
+      for key in ["chat", "other"] { debug_assert(cap_two_says(db, key) == "{\"offers\":0}", on + "says " + cap_two_says(db, key)) }
       for i in 0..<keys.length() {
         cap_two_refused(w, db, owner, keys[i], 120L + i.to_int64())
         // (each is answered, the second too, which the first one's answer stands right before)
         debug_assert(cap_two_told(db) == i.to_int64() + 1L, on + "told so")
-        debug_assert(cap_two_says(db, keys[i]) == "{\"refused" + (4 + i).to_string() + "\":0}", on + "says " + cap_two_says(db, keys[i]))
+        debug_assert(cap_two_says(db, keys[i]) == "{\"offers\":0,\"refused\":0}", on + "says " + cap_two_says(db, keys[i]))
       }
-      if later { cap_two_later(db) }
+      if how.contains("long ago") { cap_two_later(db) }
+      // (what a turn says that holds on its station alone stays there)
+      debug_assert(db.exec("UPDATE turns SET posted='{\"begun\":0,\"1\":4,\"over\":0}' WHERE id='first'").is_ok(), "a turn of its agent")
+      let other = if how.contains("elsewhere") { Some(cap_two_moved(db, owner.data)) } else { None }
+      let db = match other { Some(there) => there.db; None => db }
+      if other is Some(_) { debug_assert(text_column(ma_row(db, "SELECT posted FROM turns WHERE id='first'"), "posted") == "", on + "its turns") }
       let after = cap_two_restarted(w, db, owner)
       let said = cap_two_go_on(w, db, after)
       debug_assert(said == goes, on + said)
@@ -101,40 +126,40 @@ test "cap choice: of two agents that wait in one chat, only one whose switch was
       for key in ["chat", "other"] {
         if let Some(waits) = after.failover.cap_queue.get(key) { debug_assert(waits.offered && waits.switch_wanted is None, on + key + " is offered it still") }
       }
+      if let Some(there) = other { there.close() }
       cap_close(store, owner)
     }
   }
 }
 
-test "cap choice: a refusal that no pause says was its own goes for each that waits in its chat, as a station from before takes it" (w : World) {
-  // (asked: whose switch that station refused; then: whose this one refuses after)
-  for c in [("chat", "", "cc2 cc3"), ("other", "", "cc2 cc3"), ("chat", "other", "cc2 cc3"), ("other", "other", "cc2 cc3")] {
-    let (asked, then, goes) = c
-    let on = "asked " + asked + ", then '" + then + "': "
+test "cap choice: a refusal goes for each that waited in its chat under a station from before, as it went there" (w : World) {
+  // (before: who waited there; asked: whose switch is refused, by that station where it waited there; then: whose is refused here after)
+  for c in [("chat other", "chat", "", "cc2 cc3"), ("chat other", "other", "", "cc2 cc3"), ("chat other", "chat", "other", "cc2 cc3"), ("chat other", "other", "other", "cc2 cc3"), ("chat", "chat", "", "cc2 waits"), ("chat", "other", "", "cc2 cc3")] {
+    let (before, asked, then, goes) = c
+    let on = before + " from before, asked " + asked + ", then '" + then + "': "
     let (store, owner) = cap_two_waiting(w)
     let db = store.db
     cap_two_refused(w, db, owner, asked, 120L)
-    debug_assert(db.exec("UPDATE turns SET posted=NULL").is_ok(), "from before")
+    for key in before.split(" ") { debug_assert(db.exec("UPDATE turns SET posted=NULL WHERE session_key='\{key}'").is_ok(), "from before") }
     // (it stands as it did there with every start, and nothing is kept of what was made of it)
     let upgraded = cap_two_restarted(w, db, cap_two_restarted(w, db, owner))
-    for key in ["chat", "other"] { debug_assert(cap_two_says(db, key) == "", on + key + " says nothing") }
+    for key in before.split(" ") { debug_assert(cap_two_says(db, key) == "", on + key + " says nothing") }
     if then != "" {
       cap_two_refused(w, db, upgraded, then, 135L)
-      debug_assert(cap_two_told(db) == 1L && cap_two_says(db, then) == "", on + "that was told last")
+      debug_assert(cap_two_told(db) == 1L && cap_two_says(db, then) == "{\"refused\":0}", on + "that was told last")
     }
     let said = cap_two_go_on(w, db, cap_two_restarted(w, db, upgraded))
     debug_assert(said == goes, on + said)
     cap_close(store, owner)
-    // (nor longer than there)
-    let (store, owner) = cap_two_waiting(w)
-    cap_two_refused(w, store.db, owner, asked, 120L)
-    debug_assert(store.db.exec("UPDATE turns SET posted=NULL").is_ok(), "from before")
-    let upgraded = cap_two_restarted(w, store.db, owner)
-    cap_two_later(store.db)
-    let said = cap_two_go_on(w, store.db, cap_two_restarted(w, store.db, upgraded))
-    debug_assert(said == "waits waits", on + "long ago: " + said)
-    cap_close(store, owner)
   }
+  // (nor longer than there)
+  let (store, owner) = cap_two_waiting(w)
+  cap_two_refused(w, store.db, owner, "chat", 120L)
+  debug_assert(store.db.exec("UPDATE turns SET posted=NULL").is_ok(), "from before")
+  cap_two_later(store.db)
+  let said = cap_two_go_on(w, store.db, cap_two_restarted(w, store.db, owner))
+  debug_assert(said == "waits waits", "long ago: " + said)
+  cap_close(store, owner)
 }
 
 test "cap choice: a refusal that the store does not take is told, and kept, with the next look" (w : World) {
@@ -148,13 +173,16 @@ test "cap choice: a refusal that the store does not take is told, and kept, with
   cap_close(store, owner)
 }
 
-test "cap choice: two agents wait, and one is refused, in a store that has no room yet for what a turn says of itself" (w : World) {
-  let (store, first) = cap_two_waiting(w)
-  let db = store.db
-  debug_assert(db.exec("ALTER TABLE turns DROP COLUMN posted").is_ok(), "a store from before")
-  let owner = cap_two_restarted(w, db, first)
-  for key in ["chat", "other"] { debug_assert(owner.failover.cap_queue.get(key) is Some(waits) && waits.offered, key + " is offered it") }
-  cap_two_refused(w, db, owner, "other", 135L)
-  debug_assert(cap_two_go_on(w, db, cap_two_restarted(w, db, owner)) == "waits cc3", "kept")
-  cap_close(store, first)
+test "cap choice: two agents wait, and one is refused, in a store that had no room yet for what a turn says of itself" (w : World) {
+  let without = "ALTER TABLE turns DROP COLUMN posted"
+  let (store, owner) = cap_two_waiting(w, first=without)
+  cap_two_refused(w, store.db, owner, "other", 120L)
+  debug_assert(cap_two_go_on(w, store.db, cap_two_restarted(w, store.db, owner)) == "waits cc3", "kept")
+  cap_close(store, owner)
+  // (nor is there any where both waited, and one was refused, under a station from before)
+  let (store, owner) = cap_two_waiting(w)
+  cap_two_refused(w, store.db, owner, "other", 120L)
+  debug_assert(store.db.exec(without).is_ok(), "a store from before")
+  debug_assert(cap_two_go_on(w, store.db, cap_two_restarted(w, store.db, owner)) == "cc2 cc3", "as it went there")
+  cap_close(store, owner)
 }

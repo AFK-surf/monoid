@@ -1716,6 +1716,16 @@ fn import_let_be_row(
   Ok(1)
 }
 
+// What goes with a turn of what it says of itself there (`turns.posted`): what a pause says of the switch it offers. The rest is that
+// station's: threads by their numbers there, and that it began and ended the turn.
+fn pause_words(said : String) -> Option[String] {
+  let kept : Array[(String, base_codec::Json)] = []
+  if base_codec::json_parse(said) is Ok(base_codec::Json::Obj(words)) {
+    for word in words { if word.0 == PAUSE_OFFERS || word.0 == PAUSE_REFUSED { kept.push(word) } }
+  }
+  if kept.length() > 0 { Some(base_codec::json_stringify(base_codec::Json::Obj(kept))) } else { None }
+}
+
 fn import_other_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -1749,8 +1759,7 @@ fn import_other_row(
       cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
     }
     let copy = copy_known_columns(cols, r)
-    // (it names threads by their numbers there)
-    let _ = copy.remove("posted")
+    match pause_words(row_str(copy, "posted", "")) { Some(words) => copy.set("posted", base_codec::json_str(words)); None => { let _ = copy.remove("posted") } }
     if let Some(rt) = row_i64_opt(r, "thread") {
       let tidx = find_mapped_thread_idx(next, rt)
       copy.set("thread", if tidx < 0 { base_codec::json_null() } else { sql_db::int64_to_json(next.threads[tidx].local_id) })
