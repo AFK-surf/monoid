@@ -441,7 +441,7 @@ test "all rollback and savepoint rollback entry points bump any_table_gen and ge
         in_tx[0] = false
         return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
       }
-      if op == "sql.exec" && sql.contains("SELECT * FROM missing") {
+      if op == "sql.exec" && (sql.contains("SELECT * FROM missing") || sql.contains("SELECT 'oops")) {
         apply_stmt_tx(sql, false)
         return shell::AskResult::Err(shell::ShellError::{ message: "no such table: missing" })
       }
@@ -673,16 +673,12 @@ test "all rollback and savepoint rollback entry points bump any_table_gen and ge
   }, false)
   if owner_is_active(db.tx_owner) { panic("auto-rolling-back run ROLLBACK TO failure must clear tx_owner to Idle") }
   fail_sp_auto_rb[0] = false
-  // Failed multi-statement exec that executed ROLLBACK before failing: >= 1, clears tx_owner/occupied, invalidates watches.
+  // Failed multi-statement exec that executed ROLLBACK before failing: exact +1, clears tx_owner/occupied, invalidates watches.
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
-  let ma0 = db.table_generation("alpha")
-  let mw0 = db.write_generation()
-  let _ = db.watch_table("alpha", "reader", false)
-  db.occupied = Some(8192L)
-  match db.exec("ROLLBACK; SELECT * FROM missing") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
-  if owner_is_active(db.tx_owner) || db.table_generation("alpha") <= ma0 || db.write_generation() <= mw0 || db.occupied.is_some() || db.watched_since("alpha", "reader", ma0).is_some() {
-    panic("failed exec(ROLLBACK; SELECT * FROM missing) must clear tx_owner/occupied and invalidate generations/watches")
-  }
+  expect_rb_bump("failed bare db.exec ROLLBACK; SELECT * FROM missing", fn() -> Unit {
+    match db.exec("ROLLBACK; SELECT * FROM missing") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("expected err") }
+  }, false)
+  if owner_is_active(db.tx_owner) { panic("failed exec(ROLLBACK; SELECT * FROM missing) must clear tx_owner to Idle") }
 
   // Direct note_tx_sql calls also invalidate on ROLLBACK / ROLLBACK TO (both Bare and Managed).
   db.tx_owner = TxOwner::Bare(42L)
@@ -1005,6 +1001,145 @@ test "R3 regressions: first-stmt multi-stmt safety, interrupted rollback, budget
   let _ = unwrap_sql(ndb.exec("ROLLBACK"))
   ndb.close()
   register_native_driver(None)
+}
+
+test "R5 regressions: within_step single preempt bump before on_failure, leading-semi exec rollback, and ROLLBACK+bad tail +1" {
+  let in_tx = [false]
+  let step_preempted = [false]
+  let preempt_msg = shell::ASK_PREEMPTED + "{\"reason\":\"steps\"}"
+  let mode = [""]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let sql = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(31))])) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx[0])) }
+      if op == "sql.begin" {
+        in_tx[0] = true
+        step_preempted[0] = false
+        return shell::AskResult::Ok(base_codec::json_bool(true))
+      }
+      if op == "sql.end" {
+        in_tx[0] = false
+        if step_preempted[0] {
+          step_preempted[0] = false
+          return shell::AskResult::Ok(base_codec::json_obj([("preempted", base_codec::json_obj([("reason", base_codec::json_str("steps"))]))]))
+        }
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if mode[0] == "preempt_same" && sql.contains("ROLLBACK TO sp") {
+        step_preempted[0] = true
+        return shell::AskResult::Err(shell::ShellError::{ message: preempt_msg })
+      }
+      if mode[0] == "missing_sp" {
+        return shell::AskResult::Err(shell::ShellError::{ message: "no such savepoint: missing_sp" })
+      }
+      if op == "sql.exec" && (sql.contains("SELECT * FROM missing") || sql.contains("SELECT 'oops")) {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "syntax error" })
+      }
+      if op == "sql.exec" && sql.contains("OR ROLLBACK") {
+        in_tx[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+      }
+      if op == "sql.exec" || op == "sql.run" {
+        let first_only = op != "sql.exec"
+        let n = sql.length()
+        let mut pos = 0
+        while pos < n {
+          let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+          if s < 0 { break }
+          if e == s { pos = next; continue }
+          match classify_span(sql, s, e) {
+            StmtKind::TxBegin | StmtKind::Savepoint => in_tx[0] = true
+            StmtKind::TxCommit | StmtKind::TxRollback => in_tx[0] = false
+            _ => ()
+          }
+          if first_only { break }
+          pos = next
+        }
+      }
+      if op == "sql.run" { return shell::AskResult::Ok(base_codec::json_int(0)) }
+      shell::AskResult::Ok(base_codec::json_bool(true))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_sql(Sql::open(sh, "r5_reg"))
+  let b = budget(steps=Some(10000L))
+
+  // P0: within_step first ASK_PREEMPTED bumps +1 BEFORE on_failure, identical replay bumps +0, step exit bumps +0.
+  let seen_on_fail = [0]
+  let fail_ok = [false]
+  let ga_step = [0L]
+  let gw_step = [0L]
+  let res = db.within_step(b, fn(wdb : Sql) -> SqlResult[Unit] {
+    let _ = unwrap_sql(wdb.run("UPDATE t SET v='v1'"))
+    ga_step[0] = wdb.table_generation("alpha")
+    gw_step[0] = wdb.write_generation()
+    wdb.occupied = Some(3072L)
+    wdb.observe_errors(fn(_msg : String) -> Unit {
+      seen_on_fail[0] += 1
+      if seen_on_fail[0] == 1 {
+        fail_ok[0] = wdb.table_generation("alpha") == ga_step[0] + 1L &&
+        wdb.write_generation() == gw_step[0] + 1L &&
+        wdb.occupied.is_none() &&
+        (wdb.tx_owner is TxOwner::Within(_))
+      }
+    })
+    mode[0] = "preempt_same"
+    let _ = wdb.run("ROLLBACK TO sp")
+    let after1_a = wdb.table_generation("alpha")
+    let after1_w = wdb.write_generation()
+    let _ = wdb.run("ROLLBACK TO sp")
+    if wdb.table_generation("alpha") != after1_a || wdb.write_generation() != after1_w {
+      panic("P0: replayed identical ASK_PREEMPTED must bump +0")
+    }
+    mode[0] = ""
+    SqlResult::Ok(())
+  })
+  db.observe_errors(fn(_msg : String) -> Unit {})
+  match res { Within::Out(_) => (); _ => panic("P0: expected Within::Out") }
+  if seen_on_fail[0] != 2 || !fail_ok[0] || db.table_generation("alpha") != ga_step[0] + 1L || db.write_generation() != gw_step[0] + 1L || owner_is_active(db.tx_owner) || db.within_step_preempted {
+    panic("P0: within_step must bump exactly +1 on first ASK_PREEMPTED before on_failure and reset flag on exit")
+  }
+
+  // P1 #1: exec("; ROLLBACK TO missing_sp") keeps +0, occupied, and exact Bare owner.
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let orig_bare = db.tx_owner
+  let pa = db.table_generation("alpha")
+  let pw = db.write_generation()
+  db.occupied = Some(4096L)
+  mode[0] = "missing_sp"
+  match db.exec("; ROLLBACK TO missing_sp") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("P1 #1: expected err") }
+  mode[0] = ""
+  if db.table_generation("alpha") != pa || db.write_generation() != pw || db.occupied != Some(4096L) || !owner_same(db.tx_owner, orig_bare) {
+    panic("P1 #1: exec('; ROLLBACK TO missing_sp') must bump +0 and keep occupied and exact Bare owner")
+  }
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+
+  // P1 #2: exec("ROLLBACK; SELECT * FROM missing") and exec("ROLLBACK; SELECT 'oops") bump exact +1; quoted INSERT OR ROLLBACK keeps +2.
+  for bad_rb in ["ROLLBACK; SELECT * FROM missing", "ROLLBACK; SELECT 'oops"] {
+    let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+    let ra = db.table_generation("alpha")
+    let rw = db.write_generation()
+    db.occupied = Some(2048L)
+    match db.exec(bad_rb) { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("P1 #2: expected err for " + bad_rb) }
+    if owner_is_active(db.tx_owner) || db.table_generation("alpha") != ra + 1L || db.write_generation() != rw + 1L || db.occupied.is_some() {
+      panic("P1 #2: " + bad_rb + " must bump exact +1, clear occupied, and reset tx_owner")
+    }
+  }
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let qa = db.table_generation("alpha")
+  let qw = db.write_generation()
+  match db.exec("INSERT OR ROLLBACK INTO \"other\"(k) VALUES(NULL); ROLLBACK") { SqlResult::Err(_) => (); SqlResult::Ok(_) => panic("P1 #2: expected err") }
+  if owner_is_active(db.tx_owner) || db.table_generation("alpha") != qa + 2L || db.write_generation() != qw + 2L {
+    panic("P1 #2: quoted INSERT OR ROLLBACK; ROLLBACK must remain +2")
+  }
+  db.close()
 }
 
 test "R4 regressions: leading empty statements, on_failure sees rollback bump, no-op rollback +0, and Within::Out owner safety" {

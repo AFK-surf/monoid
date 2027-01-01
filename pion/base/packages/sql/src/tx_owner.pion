@@ -219,10 +219,27 @@ fn sql_scan_stmt_at(sql : String, pos : Int, n : Int) -> (Int, Int, Int) {
   if trig == 3 { (-2, 0, n) } else { (start, stmt_end, i) }
 }
 
+/// Return the single valid non-empty statement span `(start, end)`, `(-1, -1)` if empty, or `(-2, -1)` on lexical error/multi-statement.
+fn sql_only_stmt_raw(sql : String) -> (Int, Int) {
+  let n = sql.length()
+  let mut pos = 0
+  let mut found = (-1, -1)
+  while pos < n {
+    let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+    if s == -2 { return (-2, -1) }
+    if s == -1 { break }
+    if e > s {
+      if found.0 >= 0 { return (-2, -1) }
+      found = (s, e)
+    }
+    pos = next
+  }
+  found
+}
 /// Return the single valid statement span `(start, end)`, or `(-1, -1)` on empty/error/multi-statement SQL.
 fn sql_only_stmt(sql : String) -> (Int, Int) {
-  let n = sql.length(); let (s, e, next) = sql_scan_stmt_at(sql, 0, n)
-  if s < 0 || (next < n && sql_scan_stmt_at(sql, next, n).0 != -1) { (-1, -1) } else { (s, e) }
+  let (s, e) = sql_only_stmt_raw(sql)
+  if s >= 0 { (s, e) } else { (-1, -1) }
 }
 /// Bitmask over valid statements: 1=first Begin/Savepoint, 2=any tx control, 4=any Commit/Release, 8=any owner change; -1=error, 0=empty.
 fn sql_multi_flags(sql : String) -> Int {
@@ -312,9 +329,9 @@ fn classify_stmt(sql : String) -> StmtKind {
   !sql.contains("'") && !sql.contains("\"") && !sql.contains("`") && !sql.contains("[") {
     return StmtKind::ReadOnly
   }
-  let (st0, en0, next0) = sql_scan_stmt_at(sql, 0, n)
-  if st0 == -2 { return StmtKind::MultiStmt }; if st0 == -1 { return StmtKind::ReadOnly }
-  if next0 < n && sql_scan_stmt_at(sql, next0, n).0 != -1 { return StmtKind::MultiStmt }
+  let (st0, en0) = sql_only_stmt_raw(sql)
+  if st0 == -2 { return StmtKind::MultiStmt }
+  if st0 == -1 { return StmtKind::ReadOnly }
   classify_span(sql, st0, en0)
 }
 

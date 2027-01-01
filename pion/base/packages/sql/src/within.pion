@@ -44,12 +44,16 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 }
 
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
+  let already_bumped = preempted_step && self.within_step_preempted
+  self.within_step_preempted = false
   self.tx_owner = TxOwner::Idle
   self.savepoint_owners.clear()
   self.host_sp_stack.clear()
   self.savepoint_undo.clear()
-  self.generation += 1L
-  self.any_table_gen += 1L
+  if !already_bumped {
+    self.generation += 1L
+    self.any_table_gen += 1L
+  }
   self.occupied = None
   self.row_caches.clear()
   self.row_sets.clear()
@@ -58,9 +62,9 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   if preempted_step { self.end_preempted_step() } else { self.watches.clear() }
 }
 
-fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit {
+fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool, known_kind : Option[StmtKind] = None) -> Unit {
   let in_tx = owner_is_active(self.tx_owner) || self.sp_depth() > 0
-  let may_have_started = allow_multi && (classify_stmt(sql) is StmtKind::MultiStmt)
+  let may_have_started = allow_multi && ((match known_kind { Some(k) => k; None => classify_stmt(sql) }) is StmtKind::MultiStmt)
   if !self.closed && (in_tx || may_have_started) {
     let rolled_back = self.probe_tx_open() is SqlResult::Ok(Some(false))
     if rolled_back && !self.closed {
@@ -145,15 +149,18 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       match w {
         Within::Out(_) =>
         if self.tx_owner is TxOwner::Within(_) {
-          ()
+          if !self.closed && !self.within_step_preempted {
+            self.within_step_preempted = true
+            self.note_rollback()
+          }
         } else if is_rollback_kind(exec_kind) {
-          self.note_within_error(exec_sql, false)
+          self.note_within_error(exec_sql, false, known_kind=Some(exec_kind))
           if !self.closed && self.any_table_gen == pre_any && !e.message.contains("already preempted") { self.note_rollback() }
         }
         Within::Refused(_) => ()
         _ => {
           if !settle_bare || multi_ctrl || (exec_kind is StmtKind::Release) || (exec_kind is StmtKind::TxRollback) {
-            self.note_within_error(exec_sql, true)
+            self.note_within_error(exec_sql, true, known_kind=Some(exec_kind))
           }
           if !self.closed && is_rollback_kind(exec_kind) && self.any_table_gen == pre_any && !rollback_did_not_run(e.message) {
             self.note_rollback()
@@ -283,9 +290,12 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       match w {
         Within::Out(_) =>
         if self.tx_owner is TxOwner::Within(_) {
-          ()
+          if !self.closed && !self.within_step_preempted {
+            self.within_step_preempted = true
+            self.note_rollback()
+          }
         } else if is_rb_kind {
-          self.note_within_error(exec_sql, false)
+          self.note_within_error(exec_sql, false, known_kind=Some(exec_kind))
           if !self.closed && self.any_table_gen == pre_any && !e.message.contains("already preempted") { self.note_rollback() }
         } else if !settle_bare {
           self.rolled_back()
@@ -293,7 +303,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
         Within::Refused(_) => ()
         _ => {
           if !settle_bare || multi_ctrl || (exec_kind is StmtKind::Release) || (exec_kind is StmtKind::TxRollback) {
-            self.note_within_error(exec_sql, true)
+            self.note_within_error(exec_sql, true, known_kind=Some(exec_kind))
           }
           if !self.closed && is_rb_kind && self.any_table_gen == pre_any && !rollback_did_not_run(e.message) {
             self.note_rollback()
@@ -348,11 +358,13 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   }
   let gen = self.enter_tx(fn(g : Int64) -> TxOwner { TxOwner::Within(g) })
   self.tx_ro_epoch = ro_before
+  self.within_step_preempted = false
   let owner = TxOwner::Within(gen)
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
   if !owner_same(self.tx_owner, owner) {
+    self.within_step_preempted = false
     // Original step transaction was already ended (e.g. auto-rollback).
     // Close the driver's step flag (`commit=false`) only if no replacement owner took over; never touch a replacement owner.
     if self.tx_owner is TxOwner::Idle && !self.driver_closed {
@@ -385,6 +397,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
       }
       None =>
       if commit {
+        self.within_step_preempted = false
         if owner_same(self.tx_owner, owner) {
           self.tx_owner = TxOwner::Idle
           self.savepoint_owners.clear()
