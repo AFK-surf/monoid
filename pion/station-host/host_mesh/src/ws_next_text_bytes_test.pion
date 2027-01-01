@@ -1,0 +1,119 @@
+// Unit tests verifying `host_mesh` opts into `ws.next` `textBytes: true`
+// and decodes raw UTF-8 `bytes` identically to legacy `{"text": ...}`.
+
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+test "ws_next_arg carries id and textBytes true" {
+  let got = base_codec::json_stringify(base_codec::json_obj(ws_next_arg(42)))
+  debug_assert(got == "{\"id\":42,\"textBytes\":true}", "unexpected ws_next_arg: " + got)
+}
+
+test "hub_completed_kind handles state.sync.ok identically for textBytes and legacy text" (w : World) {
+  station_sys::set_world(w)
+  let ws_text = fn(s : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(s))]))
+  }
+  let advance_hub_to_welcome = fn(p : Plane) -> Unit {
+    p.hub.reading = -490L
+    let kc = p.hub_completed_kind(
+      host_shim::ShellDone::{ id: -490L, error: "", json: "{\"textBytes\":true}", bytes: Some("{\"type\":\"challenge\",\"nonce\":\"n1\"}".to_bytes()) },
+      1000L,
+      100L,
+    )
+    debug_assert(kc == "hub:challenge", "challenge via textBytes: " + kc)
+    p.hub.reading = -491L
+    let kw = p.hub_completed_kind(
+      host_shim::ShellDone::{ id: -491L, error: "", json: "{\"textBytes\":true}", bytes: Some("{\"type\":\"welcome\",\"protocol\":1,\"hubId\":\"h1\",\"station\":\"s1\",\"epoch\":2,\"caps\":[\"streams-v1\"]}".to_bytes()) },
+      1000L,
+      100L,
+    )
+    debug_assert(kw == "hub:welcome", "welcome via textBytes: " + kw)
+  }
+  let sync_raw = "{\"type\":\"state.sync.ok\",\"id\":\"sy1\",\"workspace\":\"w1\",\"headSeq\":0,\"items\":[]}"
+  let ctrl_cases = [
+    (sync_raw, "hub:sync"),
+    ("{\"type\":\"state.event\",\"workspace\":\"w1\",\"kind\":\"ways\",\"key\":\"record\",\"seq\":3,\"from\":\"b\"}", "hub:event"),
+    ("{\"type\":\"pong\",\"id\":\"p1\"}", "hub:read"),
+  ]
+  for i in 0..<ctrl_cases.length() {
+    let (raw, want) = ctrl_cases[i]
+    let p_bytes = stream_test_plane(spool_scratch("ws-tb-hub-b-" + i.to_string()), "", false)
+    let p_legacy = stream_test_plane(spool_scratch("ws-tb-hub-l-" + i.to_string()), "", false)
+    advance_hub_to_welcome(p_bytes)
+    advance_hub_to_welcome(p_legacy)
+    let cid = -500L - i.to_int64()
+    p_bytes.hub.reading = cid
+    p_legacy.hub.reading = cid
+    let got_bytes = p_bytes.hub_completed_kind(
+      host_shim::ShellDone::{ id: cid, error: "", json: "{\"textBytes\":true}", bytes: Some(raw.to_bytes()) },
+      1000L,
+      100L,
+    )
+    let got_legacy = p_legacy.hub_completed_kind(
+      host_shim::ShellDone::{ id: cid, error: "", json: ws_text(raw), bytes: None },
+      1000L,
+      100L,
+    )
+    debug_assert(got_bytes == want, "textBytes " + raw + " -> " + got_bytes + " != " + want)
+    debug_assert(got_bytes == got_legacy, "mismatch for " + raw + ": " + got_bytes + " != " + got_legacy)
+  }
+
+  // Verify rich escaped UTF-8 text payload decodes cleanly and matches legacy text.
+  let p_rich = stream_test_plane(spool_scratch("ws-tb-hub-rich"), "", false)
+  let p_rich_legacy = stream_test_plane(spool_scratch("ws-tb-hub-rich-l"), "", false)
+  advance_hub_to_welcome(p_rich)
+  advance_hub_to_welcome(p_rich_legacy)
+  let rich_sync = "{\"type\":\"state.sync.ok\",\"id\":\"sy2\",\"workspace\":\"w1\",\"headSeq\":1,\"items\":[{\"kind\":\"memory\",\"key\":\"a\\\"b\\\\c\",\"seq\":1,\"from\":\"s1\",\"value\":\"中文 🚀\\nline2\"}]}"
+  p_rich.hub.reading = -520L
+  p_rich_legacy.hub.reading = -520L
+  let got_rich = p_rich.hub_completed_kind(
+    host_shim::ShellDone::{ id: -520L, error: "", json: "{\"textBytes\":true}", bytes: Some(rich_sync.to_bytes()) },
+    1000L,
+    100L,
+  )
+  let got_rich_legacy = p_rich_legacy.hub_completed_kind(
+    host_shim::ShellDone::{ id: -520L, error: "", json: ws_text(rich_sync), bytes: None },
+    1000L,
+    100L,
+  )
+  debug_assert(got_rich == "hub:sync", "rich textBytes state.sync.ok -> " + got_rich)
+  debug_assert(got_rich == got_rich_legacy, "rich mismatch: " + got_rich + " != " + got_rich_legacy)
+}
+
+test "presence completed_kind handles textBytes identically to legacy text" (w : World) {
+  station_sys::set_world(w)
+  let ws_text = fn(s : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(s))]))
+  }
+  let cases = [
+    ("pong", "presence:pong"),
+    ("{\"type\":\"state\"}", "presence:state"),
+    ("{\"type\":\"ping\"}", "presence:frame"),
+  ]
+  for i in 0..<cases.length() {
+    let (raw, want) = cases[i]
+    let p_bytes = stream_test_plane(spool_scratch("ws-tb-pres-b-" + i.to_string()), "", false)
+    let p_legacy = stream_test_plane(spool_scratch("ws-tb-pres-l-" + i.to_string()), "", false)
+    p_bytes.client.ws_handle = Some(77)
+    p_legacy.client.ws_handle = Some(77)
+    let cid = -600L - i.to_int64()
+    p_bytes.reading = cid
+    p_legacy.reading = cid
+    let got_bytes = p_bytes.completed_kind(
+      Some(w),
+      host_shim::ShellDone::{ id: cid, error: "", json: "{\"textBytes\":true}", bytes: Some(raw.to_bytes()) },
+      1000L,
+      100L,
+    )
+    let got_legacy = p_legacy.completed_kind(
+      Some(w),
+      host_shim::ShellDone::{ id: cid, error: "", json: ws_text(raw), bytes: None },
+      1000L,
+      100L,
+    )
+    debug_assert(got_bytes == want, "presence textBytes " + raw + " -> " + got_bytes + " != " + want)
+    debug_assert(got_bytes == got_legacy, "presence mismatch for " + raw + ": " + got_bytes + " != " + got_legacy)
+  }
+}
