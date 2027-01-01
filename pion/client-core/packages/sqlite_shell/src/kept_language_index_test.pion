@@ -352,3 +352,57 @@ test "kept_for_language invalidates across ROLLBACK, rollback_soon, and language
   kli_must(kli_texts(db4, "SELECT count(*) FROM chat_row")[0] == "0", "re-sweep after SAVEPOINT rollback deletes restored en row")
   s.dispose()
 }
+
+test "kept_for_language coalesces cold 4-table probe into one SELECT and skips clean tables" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "kli-coalesce")
+  kli_run(db, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c1', 'pion/3/en/old', '{}', '{}')")
+  kli_run(db, "INSERT INTO profile_row (address, key, rows) VALUES ('ws/a', 'pion/1/zh/ok', '[]')")
+  kli_run(db, "INSERT INTO profile_item (address, ord, key, digest, row) VALUES ('ws/a', 0, 'pion/1/zh/ok', 'd', '{}')")
+  kli_run(db, "INSERT INTO station_fit (address, shapes, readable) VALUES ('ws/a', 'pion/old', 1)")
+  let from = s.ran.length()
+  store::kept_for_language(db, "zh")
+  let mut probes = 0
+  let mut probe_idx = -1
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("SELECT ") && (q.contains("chat_row") || q.contains("profile_row") || q.contains("profile_item") || q.contains("station_fit")) {
+      probes = probes + 1
+      probe_idx = i
+    }
+  }
+  kli_must(probes == 1, "expected 1 coalesced SELECT probe for 4 tables, got " + probes.to_string())
+  kli_must(kli_ran(s, from, "DELETE FROM chat_row WHERE") == 1, "dirty chat_row deleted once")
+  kli_must(kli_ran(s, from, "DELETE FROM station_fit WHERE") == 1, "dirty station_fit deleted once")
+  kli_must(kli_ran(s, from, "DELETE FROM profile_row WHERE") == 0, "clean profile_row untouched")
+  kli_must(kli_ran(s, from, "DELETE FROM profile_item WHERE") == 0, "clean profile_item untouched")
+  kli_must(kli_texts(db, "SELECT count(*) FROM chat_row")[0] == "0", "chat_row cleared")
+  kli_must(kli_texts(db, "SELECT count(*) FROM station_fit")[0] == "0", "station_fit cleared")
+  kli_must(kli_texts(db, "SELECT count(*) FROM profile_row")[0] == "1", "profile_row preserved")
+  kli_must(kli_texts(db, "SELECT count(*) FROM profile_item")[0] == "1", "profile_item preserved")
+  let vkeys = db.verified_tables.keys()
+  for tbl in store::KEPT_LANGUAGE_TABLES {
+    let mut marked = false
+    for vk in vkeys {
+      if vk.starts_with("kept language/" + tbl + "/") && vk.ends_with("/zh") { marked = true }
+    }
+    kli_must(marked, "verified_tables marked for " + tbl)
+  }
+  let after = s.ran.length()
+  store::kept_for_language(db, "zh")
+  kli_must(s.ran.length() == after, "second kept_for_language emits 0 SQL")
+  let mut plan = ""
+  match db.all("EXPLAIN QUERY PLAN " + s.ran[probe_idx], params=s.ran_params[probe_idx]) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows { plan = plan + "\n" + sql::col_text(r, 3) }
+    }
+    sql::SqlResult::Err(e) => panic("kept language index: EQP: " + e.message)
+  }
+  for idx_name in ["chat_row_key", "profile_row_key", "profile_item_key"] {
+    kli_must(plan.contains("USING COVERING INDEX " + idx_name), "EQP must use " + idx_name + ": " + plan)
+  }
+  for tbl in ["chat_row", "profile_row", "profile_item"] {
+    kli_must(!plan.contains("SCAN " + tbl), "EQP must not SCAN " + tbl + ": " + plan)
+  }
+  s.dispose()
+}
