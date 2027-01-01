@@ -1,0 +1,72 @@
+# Check AFK-surf/agent-runtime for a newer mar release every 6 hours (or on manual dispatch)
+# and open/update a PR bumping MAR_VERSION and its 5 platform SHA-256 digests in scripts/native.ts.
+name: bump-mar
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Specific mar release tag (e.g. v0.1.27); leave empty for latest"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    if: github.repository_owner == 'AFK-surf'
+    concurrency:
+      group: bump-mar
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.PION_TOKEN || github.token }}
+          sparse-checkout: |
+            scripts/native.ts
+            scripts/bump-mar.py
+      - name: Check latest mar release
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            python3 scripts/bump-mar.py --version "$INPUT_VERSION" --github-output "$GITHUB_OUTPUT"
+          else
+            python3 scripts/bump-mar.py --github-output "$GITHUB_OUTPUT"
+          fi
+      - name: Open or update bump PR
+        if: steps.bump.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PION_TOKEN || github.token }}
+          OLD_VER: ${{ steps.bump.outputs.old_version }}
+          NEW_VER: ${{ steps.bump.outputs.new_version }}
+        run: |
+          branch="bump/mar-v${NEW_VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add scripts/native.ts
+          git commit -m "chore(station): bump bundled mar to v${NEW_VER}" \
+            -m "Updates bundled Monoid Agent Runtime (mar) from v${OLD_VER} to v${NEW_VER} with verified release SHA-256 digests." \
+            -m "Changelog: 改进：内置 Monoid Agent Runtime（MAR）升至 v${NEW_VER}" \
+            -m "Changelog-parts: station"
+          git push --force-with-lease origin "$branch"
+          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$existing" ]; then
+            body="$(printf 'Automated bump of bundled `mar` (`AFK-surf/agent-runtime`) from `v%s` to `v%s`.\n\nRelease: https://github.com/AFK-surf/agent-runtime/releases/tag/v%s\n\nChangelog: 改进：内置 Monoid Agent Runtime（MAR）升至 v%s\nChangelog-parts: station\n' "$OLD_VER" "$NEW_VER" "$NEW_VER" "$NEW_VER")"
+            pr_url="$(gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore(station): bump bundled mar to v${NEW_VER}" \
+              --body "$body")"
+            gh pr merge "$pr_url" --auto --squash || true
+          fi
