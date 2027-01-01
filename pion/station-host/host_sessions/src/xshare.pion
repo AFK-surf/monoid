@@ -20,6 +20,9 @@ import "station_sys"
 // What could not be told is told again after this, then twice as long each time up to RETRY_MAX (index.ts).
 let XSHARE_RETRY_MS : Int64 = 60000L
 let XSHARE_RETRY_MAX_MS : Int64 = 1800000L
+// Local transport saturation (`PEER_TRANSPORT_BUSY`) retries quickly with bounded exponential backoff (1s -> 15s).
+let XSHARE_BUSY_RETRY_MS : Int64 = 1000L
+let XSHARE_BUSY_RETRY_MAX_MS : Int64 = 15000L
 
 pub enum XshareMsg {
   XPeer(host_mesh::PeerRequest)
@@ -163,6 +166,7 @@ struct XTrust {
   mut left : Int
   mut host : Option[Host]
   mut unavailable : Bool
+  mut busy : Bool
   then : XThen
 }
 
@@ -185,6 +189,9 @@ struct XShares {
   mut pending : Bool
   mut retry_at : Int64
   mut retry_ms : Int64
+  mut busy_pending : Bool
+  mut busy_retry_at : Int64
+  mut busy_retry_ms : Int64
   // Hosts asked what they share this run; how often each said something changed (a list asked before is not taken).
   listed : Map[String, Bool]
   heard : Map[String, Int]
@@ -241,6 +248,7 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
         let x = XShares::{
           w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: world,
           asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
+          busy_pending: false, busy_retry_at: -1L, busy_retry_ms: XSHARE_BUSY_RETRY_MS,
           listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: h.listed, dirty: true,
           reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: jobs,
         }
@@ -285,7 +293,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
   while true {
     let now = self.now()
     let mut wait = -1L
-    for at in [self.retry_at, self.lapse_at] { if at >= 0L { let left = if at > now { at - now } else { 0L }; if wait < 0L || left < wait { wait = left } } }
+    for at in [self.retry_at, self.busy_retry_at, self.lapse_at] { if at >= 0L { let left = if at > now { at - now } else { 0L }; if wait < 0L || left < wait { wait = left } } }
     let got = host_runtime::recv_rest_idle(
       wait,
       fn() -> Option[XshareMsg] { h.input.recv() },
@@ -307,7 +315,10 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Ok(Some(XAddress(station, request, done))) => { let _ = done.send(self.address(station, request)) }
     }
     let at = self.now()
-    if self.retry_at >= 0L && self.retry_at <= at { self.retry_at = -1L; self.reconcile() }
+    let mut due_retry = false
+    if self.retry_at >= 0L && self.retry_at <= at { self.retry_at = -1L; due_retry = true }
+    if self.busy_retry_at >= 0L && self.busy_retry_at <= at { self.busy_retry_at = -1L; due_retry = true }
+    if due_retry { self.reconcile() }
     if self.lapse_at >= 0L && self.lapse_at <= at { self.lapse_at = -1L; self.lapse_later(); self.reconcile() }
     self.sync_reach_if_needed()
     if self.dirty { self.list_borrowed() }
@@ -626,10 +637,14 @@ fn XShares::ask_trust(self : XShares, station : String, as_ws : String, from : S
   if peers.length() == 0 { self.trusted(then, None, false); return }
   self.next += 1L
   let id = self.next
-  self.trusts.set(id, XTrust::{ as_ws: as_ws, station: station, from: from, left: peers.length(), host: None, unavailable: false, then: then })
+  self.trusts.set(id, XTrust::{ as_ws: as_ws, station: station, from: from, left: peers.length(), host: None, unavailable: false, busy: false, then: then })
   let fields = [("method", base_codec::json_str("xshare.trusts")), ("station", base_codec::json_str(station)), ("workspace", base_codec::json_str(as_ws))]
   if from != "" { fields.push(("from", base_codec::json_str(from))) }
   for p in peers { self.ask(p, as_ws, base_codec::json_obj(fields), XTrusts(id)) }
+}
+
+fn xs_reply_busy(r : host_mesh::PeerReply) -> Bool {
+  !r.stopped && !r.stopping && (match r.result { Err(e) => e == host_mesh::PEER_TRANSPORT_BUSY; Ok(_) => false })
 }
 
 fn XShares::trust_heard(self : XShares, id : Int64, r : host_mesh::PeerReply) -> Unit {
@@ -648,18 +663,22 @@ fn XShares::trust_heard(self : XShares, id : Int64, r : host_mesh::PeerReply) ->
       }
     }
     // (any error, a transport's or the mesh's, is no explicit refusal: only `{trusted: false}` declines for good)
-    Err(_) => t.unavailable = true
+    Err(e) => {
+      let busy = xs_reply_busy(r)
+      self.log("xshare: xshare.trusts for " + t.as_ws + "/" + t.station + " failed: " + e)
+      if busy { t.busy = true } else { t.unavailable = true }
+    }
   }
   if t.left > 0 && t.host.is_none() { return }
   let _ = self.trusts.remove(id)
   match t.host {
     Some(h) if !self.world.allows(h.workspace) || !self.world.allows(t.as_ws) => self.trusted(t.then, None, false)
-    _ => self.trusted(t.then, t.host, t.unavailable)
+    _ => self.trusted(t.then, t.host, t.unavailable, busy=t.busy)
   }
 }
 
-// A vouch come to `host` (None: none vouched; `unavailable`: one could not say, asked again later).
-fn XShares::trusted(self : XShares, then : XThen, host : Option[Host], unavailable : Bool) -> Unit {
+// A vouch come to `host` (None: none vouched; `unavailable`: one could not say, asked again later; `busy`: local transport saturation).
+fn XShares::trusted(self : XShares, then : XThen, host : Option[Host], unavailable : Bool, busy~ : Bool = false) -> Unit {
   match then {
     XListAfter(key, as_ws, station, workspace) => {
       match host {
@@ -668,7 +687,10 @@ fn XShares::trusted(self : XShares, then : XThen, host : Option[Host], unavailab
           self.state.hosts.set(as_ws + "/" + station + "/" + h.workspace, Host::{ workspace: h.workspace, name: h.name, station_name: h.station_name, as_ws: as_ws })
           self.save()
         }
-        None => if unavailable { self.pending = true }
+        None => {
+          if unavailable { self.pending = true }
+          if busy { self.busy_pending = true }
+        }
       }
       if self.state.host_of(station, as_ws, Some(workspace), self.home()).is_some() { self.list_host(key, as_ws, station, workspace) }
       // (the vouch this round waited for: xshare_reconcile.pion `ask_hosts`)
@@ -694,7 +716,12 @@ fn XShares::answered(self : XShares, a : XAsk, r : host_mesh::PeerReply) -> Unit
             }
             self.save()
           }
-          Err(_) => self.pending = true
+          Err(e) => {
+            let busy = xs_reply_busy(r)
+            let op = if stale != "" { "gone(stale:" + stale + ")" } else if version.is_none() { "gone" } else { "update" }
+            self.log("xshare: xshare.changed(" + op + ") for " + chat + " to " + key + " failed: " + e)
+            if busy { self.busy_pending = true } else { self.pending = true }
+          }
         }
         None => ()
       }
@@ -708,8 +735,13 @@ fn XShares::answered(self : XShares, a : XAsk, r : host_mesh::PeerReply) -> Unit
             self.took(host, workspace, as_ws, got.json())
           }
         }
-        Err(_) if r.unreached => self.pending = true
-        Err(_) => {
+        Err(e) if r.unreached || xs_reply_busy(r) => {
+          let busy = xs_reply_busy(r)
+          self.log("xshare: xshare.list to " + key + " failed: " + e)
+          if busy { self.busy_pending = true } else { self.pending = true }
+        }
+        Err(e) => {
+          self.log("xshare: xshare.list to " + key + " refused: " + e)
           if self.heard.get(key).unwrap_or(0) != mark { self.again = true } else {
             // (it shares nothing with this workspace any more)
             self.listed.set(key, true)
@@ -722,8 +754,12 @@ fn XShares::answered(self : XShares, a : XAsk, r : host_mesh::PeerReply) -> Unit
     }
     XRoster(key, hash) => match r.result {
       Ok(_) => { self.state.roster.set(key, hash); self.save() }
-      Err(_) if r.unreached => self.pending = true
-      Err(_) => ()
+      Err(e) if r.unreached || xs_reply_busy(r) => {
+        let busy = xs_reply_busy(r)
+        self.log("xshare: xshare.roster to " + key + " failed: " + e)
+        if busy { self.busy_pending = true } else { self.pending = true }
+      }
+      Err(e) => self.log("xshare: xshare.roster to " + key + " refused: " + e)
     }
   }
   let round_ask = match a { XTell(_, _, _, _) | XList(_, _) | XRoster(_, _) => true; _ => false }

@@ -136,7 +136,7 @@ test("xshare live multi-station: multi-workspace host, untrusted rejection, gues
   const env = (name: string) => ({ PATH: binOf(`${name}-reply`), FAKE_OUT: out, FAKE_STATION: name, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const [sa, sb, sc]: Launched[] = [await launch(a.data, a.app, env("a")), await launch(b.data, b.app, env("b")), await launch(c.data, c.app, env("c"))];
   let sd: Launched | null = null;
-  const detail = () => `A ${sa.err()}\nB ${sb.err()}\nC ${sc.err()}\nD ${sd ? sd.err() : "(not started)"}`;
+  const detail = () => `A(${a.id.slice(0, 12)}) ${sa.err()}\nB(${b.id.slice(0, 12)}) ${sb.err()}\nC(${c.id.slice(0, 12)}) ${sc.err()}\nD(${d.id.slice(0, 12)}) ${sd ? sd.err() : "(not started)"}`;
 
   try {
     for (const [s, pp] of [[sa, pa], [sb, pb], [sc, pc]] as const) pp.ips = [`127.0.0.1:${await given("mesh listening", () => s.meshPort(), detail)}`];
