@@ -2341,3 +2341,60 @@ fn an_update_ends_an_older_release_s_fallback_to_node() {
         assert!(station.wait().success());
     }
 }
+
+#[test]
+fn breaker_keeps_pion_prev_when_its_version_probe_times_out_and_does_not_poison_cache() {
+    let mut station = Station::new("prev-probe-timeout");
+    let kept = station.data.join("run/pion-last-good");
+    let count_file = station.data.join("prev-probe-count");
+    let first_marker = station.data.join("prev-probe-first");
+    write_exec_script(
+        &kept.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo x >> '{0}'\n  if [ ! -f '{1}' ]; then\n    : > '{1}'\n    exec tail -f /dev/null\n  fi\n  printf '%s\\n' 'stillfail-station-pion 0.0.9 roles:whole commands:'\n  exit 0\nfi\nexec '{2}' '{3}' \"$@\"\n",
+            count_file.display(),
+            first_marker.display(),
+            node(),
+            station.app.join("station/main.js").display()
+        ),
+    );
+    std::fs::write(kept.join("meta.json"), r#"{"version":"0.0.9","stamp":"1:2:3","savedAtMs":1}"#).unwrap();
+    install_pion_station(&station, "0.1.0", true);
+    station.start("backoff=10,backoff_max=20");
+    served_by(&station, "pion-prev");
+    let record = breaker_record(&station).unwrap();
+    assert_eq!(record["fallbackEngine"], "pion-prev", "{record}");
+    assert_eq!(record["fallbackPionVersion"], "0.0.9", "{record}");
+    let probes = std::fs::read_to_string(&count_file).unwrap_or_default().lines().count();
+    assert!(probes >= 2, "timeout must not leave a 30s empty negative cache entry: probes={probes}");
+    assert!(station.launcher_log().contains("using saved pion-prev 0.0.9 from meta.json after --version timed out"), "{}", station.launcher_log());
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+#[test]
+fn corrupted_or_mismatched_pion_prev_is_still_rejected() {
+    for (name, probe_body) in [
+        ("prev-exit-fail", "exit 1"),
+        ("prev-wrong-ver", "printf '%s\\n' 'stillfail-station-pion 0.0.8 roles:whole commands:'\nexit 0"),
+    ] {
+        let mut station = Station::new(name);
+        let kept = station.data.join("run/pion-last-good");
+        write_exec_script(
+            &kept.join("station/stillfail-station-pion"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  {probe_body}\nfi\nexec '{}' '{}' \"$@\"\n",
+                node(),
+                station.app.join("station/main.js").display()
+            ),
+        );
+        std::fs::write(kept.join("meta.json"), r#"{"version":"0.0.9","stamp":"1:2:3","savedAtMs":1}"#).unwrap();
+        install_pion_station(&station, "0.1.0", true);
+        station.start("backoff=10,backoff_max=20");
+        events_with(&station, "engine_circuit_breaker_tripped");
+        let record = breaker_record(&station).unwrap();
+        assert_eq!(record["fallbackEngine"], "none", "{name}: {record}");
+        station.signal(libc::SIGTERM);
+        assert!(station.wait().success());
+    }
+}
