@@ -704,10 +704,11 @@ fn stop_archived_session_db_jobs(
       None => {
         match jobs.stop(id, now, true) {
           Ok(stopped_j) => settle_stopped_archived_job(db, jobs, stopped_j, archived, now, stopped_ids)?
-          Err(_) => {
+          Err(e) if e.starts_with("unknown job:") => {
             let _ = settle_db_only_job_stop(db, jobs, id, archived, now, clear_watch=false, allow_retry=false)?
             stopped_ids.set(id, true)
           }
+          Err(e) => return Err(reject(e))
         }
       }
     }

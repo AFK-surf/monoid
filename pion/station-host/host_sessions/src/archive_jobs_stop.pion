@@ -62,14 +62,9 @@ fn delete_job_process_row(t : sql_db::Db, cur : Map[String, base_codec::Json], i
   Ok(())
 }
 
-fn has_conflicting_active_mem_job(
-  jobs : station_jobs::JobManager,
-  id : String,
-  cur_token : String,
-  cur_ran_at : Option[Int64],
-) -> Bool {
+fn has_active_mem_job(jobs : station_jobs::JobManager, id : String) -> Bool {
   match jobs.get(id) {
-    Some(mem_j) => station_jobs::job_state_is_up(mem_j.state) && (mem_j.token != cur_token || mem_j.ran_at != cur_ran_at)
+    Some(mem_j) => station_jobs::job_state_is_up(mem_j.state) || mem_j.state is station_jobs::JobState::Stopping
     None => false
   }
 }
@@ -98,7 +93,7 @@ fn try_persist_local_immediate_stop_strict(
     let cur_state = text_column(cur, "state")
     let cur_token = text_column(cur, "token")
     let cur_ran_at = opt_i64_col(cur, "ran_at")
-    if cur_token != j.token || cur_ran_at != j.ran_at || has_conflicting_active_mem_job(jobs, j.id, cur_token, cur_ran_at) {
+    if cur_token != j.token || cur_ran_at != j.ran_at || has_active_mem_job(jobs, j.id) {
       return Ok(ImmediateStopOutcome::Conflict)
     }
     if cur_state == "stopped" {
@@ -163,7 +158,7 @@ fn settle_db_only_job_stop(
       }
       return Ok(DbOnlyStopOutcome::AlreadySettled)
     }
-    if has_conflicting_active_mem_job(jobs, id, cur_token, cur_ran_at) {
+    if has_active_mem_job(jobs, id) {
       return Ok(DbOnlyStopOutcome::ActiveConflict)
     }
     delete_job_process_row(t, cur, id)?

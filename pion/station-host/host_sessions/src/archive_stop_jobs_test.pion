@@ -116,6 +116,19 @@ test "stop_archived_session_jobs persists Queued, dead-handle, DB-stale, and DB-
     _ => panic("missing conflict row")
   }
 
+  // 6) Same token/ran_at in both DB and active in-memory instance, called with stale stopped_j ->
+  //    MUST refuse instead of overwriting the live tok-new instance to 'stopped'.
+  let s_new = asj_make_record(d, "j-asj-same-tok-live", "chat:asj", "tok-new", station_jobs::JobState::Running, Some(3000L))
+  let s_old = asj_make_record(d, "j-asj-same-tok-live", "chat:asj", "tok-old", station_jobs::JobState::Stopped, Some(1000L))
+  asj_must(station_store::insert_job(db, saved_job(s_new)).is_ok(), "insert live tok-new db row")
+  asj_must(jobs.load_from_store(s_new), "load live tok-new memory record")
+  let same_tok_res = settle_stopped_archived_job(db, jobs, s_old, "chat:asj", 6100L, stopped_ids)
+  asj_must(same_tok_res.is_err(), "stale stopped_j must not overwrite active same-token DB+memory instance")
+  match db.first("SELECT state, token FROM jobs WHERE id = 'j-asj-same-tok-live'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && text_column(row, "token") == "tok-new", "same-token live row must stay running with tok-new")
+    _ => panic("missing same-token live row")
+  }
+
   asj_clear_job_hooks(jobs)
   db.close()
 }
