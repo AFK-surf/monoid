@@ -6,6 +6,7 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 
 ///|
@@ -366,4 +367,75 @@ test "browser forward closes a drive picture when the parent breadcrumb took its
   t.tap_text("设计稿")
   nav_rested(t)
   if nav.top() != .Drive(child) { panic("the parent did not accept the tap") }
+}
+
+///|
+test "browser Back restores the folder reopened from the Files rail" {
+  new_run()
+  let base = sffixture::fixture("chat")
+  // One saved tab. As in the core, arriving at a folder changes what Files opens next.
+  let path = signals::ref_new("设计稿")
+  let revision = signals::signal(1)
+  let tabs = fn() {
+    let pane = settings::obj([("station", settings::str("ws1/st1")), ("root", settings::str(sffixture::fix_docs)), ("path", settings::str(path.v))])
+    let tab = settings::obj([("id", settings::str("t")), ("panes", codec::Json::Array([pane])), ("front", codec::Json::number(0.0))])
+    settings::obj([("tabs", codec::Json::Array([tab])), ("current", settings::str("t")), ("front", pane)])
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      if name == "filesTabs" {
+        return sfbase::Topic::{ value: Some(tabs()), error: None, version: revision.get() }
+      }
+      if name == "driveBrowse" {
+        let at = settings::text(Some(codec::Json::Object(params)), "path")
+        let rows = sffixture::fix_folder(sffixture::fix_docs, at)
+        let names = collections::arr_map(rows, fn(e) { settings::str(e.name) })
+        let data = settings::obj([("folders", settings::obj([(at, codec::Json::Array(names))]))])
+        return sfbase::Topic::{ value: Some(data), error: None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      if name == "files.tabs" && settings::text(Some(params), "act") == "arrive" {
+        let next = settings::text(settings::field(Some(params), "pane"), "path")
+        if path.v != next {
+          path.v = next
+          revision.set(revision.untracked() + 1)
+        }
+        done(Ok(tabs()))
+      } else if name == "drive.browse" {
+        done(Ok(settings::obj([])))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=4)
+  let settle = fn() { t.run_for(ui::move_most_ms); nav_rested(t) }
+  let parent = fn() { path.v == "设计稿" && t.find("配色说明.md") is Some(_) && t.find("说明.txt") is None }
+  let child = fn() { path.v == "设计稿/旧版" && t.find("说明.txt") is Some(_) && t.find("配色说明.md") is None }
+  settle()
+  t.click(.Button, label="文件")
+  settle()
+  t.click(.Radio, label="列表")
+  settle()
+  if sfbase::app.nav.top() != .Files || !parent() { panic("Files did not reopen the saved folder") }
+  let (n, _, _) = sfbase::web_place_said()
+  let (x, y) = collections::opt_unwrap(t.find("旧版"))
+  t.tap(x, y)
+  t.tap(x, y)
+  settle()
+  if !child() || sfbase::web_place_said() != (n + 1, "/", false) { panic("expected one entry for the child") }
+  let start = web_places(t).length()
+  t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"\"}")
+  settle()
+  if !parent() || sfbase::web_place_said() != (n, "/", false) { panic("Back did not restore the parent folder") }
+  t.post(sfbase::web_page_channel, "{\"go\":1,\"link\":\"\"}")
+  settle()
+  if !child() || sfbase::web_place_said() != (n + 1, "/", false) { panic("Forward did not restore the child folder") }
+  let places = web_places(t)
+  for k in start..<places.length() {
+    if places[k].0 != "replace" { panic("the app moved the browser again") }
+  }
 }

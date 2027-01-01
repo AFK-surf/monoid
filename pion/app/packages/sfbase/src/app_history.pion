@@ -147,7 +147,7 @@ fn spot_here() -> Spot {
 /// it leaves from kept, an entry for back once the act has gone somewhere else (history_note: as a browser's entry is
 /// made once its navigation commits, what forward had forgotten then). Once for the act, the first of its steps; an act
 /// that leaves the app where it was (a page opened again) adds none.
-pub fn history_push() -> Unit {
+pub fn history_push(folder? : DriveAt) -> Unit {
   if history_acting.v || history_now.v is Option::None {
     // (an act before the app was first anywhere leaves from nowhere, so it is noted as no act: one the page's own
     // entry led is where the app starts, said in place as any start is, web_history.pion)
@@ -157,7 +157,12 @@ pub fn history_push() -> Unit {
     return
   }
   history_acting.v = true
-  history_from.v = Some(spot_here())
+  let from = spot_here()
+  // Files alone follows the front tab. Save the folder it shows before that tab follows the next one.
+  history_from.v = match folder {
+    Some(at) if from.pages == [.Files] => Some(Spot::{ ws: from.ws, pages: [.Files, .Drive(at)] })
+    _ => Some(from)
+  }
 }
 
 ///|
