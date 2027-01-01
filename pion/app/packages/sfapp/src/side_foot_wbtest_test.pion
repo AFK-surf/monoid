@@ -1551,3 +1551,122 @@ test "wide: full-row hit areas, full-row semantics, passive host/state/age taps,
   if sfdesk::wide.jobs_open.get() { panic("tapping passive age area in touch mode did not open job") }
   sf::set_comma_look(false)
 }
+
+///|
+test "wide: 1.3x font scale with a very long chat title keeps title, state, and 全部停止 separate under hover and touch" {
+  let part = "超长会话标题用于验证在 1.3 倍字体下不会挤压全部停止占位或与状态文字重叠"
+  let long_title = part + part + part + part
+  let titled = fn(id : String) {
+    match foot_chat_job(id, "ws1/st1", "WillowStationName", "c-long", true) {
+      codec::Json::Object(m) => {
+        let o = m.copy()
+        o.set("chat", codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("c-long")),
+          ("station", codec::Json::String("ws1/st1")),
+          ("title", codec::Json::String(long_title)),
+          ("archived", codec::Json::True),
+        ])))
+        codec::Json::Object(o)
+      }
+      j => j
+    }
+  }
+  let view_json = foot_long_of([titled("job-1"), titled("job-2")], [])
+  let t = foot_jobs_tester(view_json, true, false, comma=true, every_now=signals::signal(Some(view_json)))
+  t.set_font_scale(1.3)
+  let (_, pop) = foot_jobs_opened(t)
+  let head_sem = collections::opt_unwrap(t.query(.Link, label=long_title))
+  let overlap = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) {
+    a.0 < b.0 + b.2 - 0.5 && b.0 < a.0 + a.2 - 0.5 && a.1 < b.1 + b.3 - 0.5 && b.1 < a.1 + a.3 - 0.5
+  }
+  let title_rect_in = fn(tt : ui::Tester, row_r : (Double, Double, Double, Double)) {
+    match collections::arr_iter(tt.words()).find_first(fn(w) { w.0.starts_with("超长会话标题") && w.2 >= row_r.1 && w.2 < row_r.1 + row_r.3 }) {
+      Some(w) => (w.1, w.2, w.3, w.4)
+      _ => panic("missing long chat title word")
+    }
+  }
+  // Mouse hover (.StopAll): title never overlaps 全部停止 button.
+  t.move_to(head_sem.rect.0 + 24.0, head_sem.rect.1 + head_sem.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let tr_hover = title_rect_in(t, head_sem.rect)
+  let stop_btn = collections::opt_unwrap(t.query(.Button, label="停止「" + long_title + "」的全部运行项"))
+  if overlap(tr_hover, stop_btn.rect) {
+    panic("1.3x hover long title overlaps 全部停止: title=\{dmath::format_double_shortest(tr_hover.0 + tr_hover.2)} stop=\{dmath::format_double_shortest(stop_btn.rect.0)}")
+  }
+  // Touch mode (.Both): title, state label, and 全部停止 stay pairwise disjoint.
+  ui::set_pointing(Some(.Finger))
+  t.run_for(ui::move_most_ms)
+  let head_touch = collections::opt_unwrap(t.query(.Link, label=long_title))
+  let tr_touch = title_rect_in(t, head_touch.rect)
+  let state_r = collections::opt_unwrap(foot_pop_rect(t, pop, "已归档"))
+  let stop_touch = collections::opt_unwrap(t.query(.Button, label="停止「" + long_title + "」的全部运行项"))
+  if overlap(tr_touch, state_r) || overlap(state_r, stop_touch.rect) || overlap(tr_touch, stop_touch.rect) {
+    panic("1.3x touch long title/state/全部停止 overlap: title=\{dmath::format_double_shortest(tr_touch.0)}..\{dmath::format_double_shortest(tr_touch.0 + tr_touch.2)} state=\{dmath::format_double_shortest(state_r.0)}..\{dmath::format_double_shortest(state_r.0 + state_r.2)} stop=\{dmath::format_double_shortest(stop_touch.rect.0)}..\{dmath::format_double_shortest(stop_touch.rect.0 + stop_touch.rect.2)}")
+  }
+  ui::set_pointing(Option::None)
+  t.set_font_scale(1.0)
+  sf::set_comma_look(false)
+}
+
+///|
+test "wide: two-line job row subtitle right end never triggers stop or schedule actions under mouse and touch" {
+  let no_action = fn(asked : Array[String], label : String) {
+    for a in asked {
+      if a.starts_with("job.stop ") || a.starts_with("job.pause ") || a.starts_with("job.resume ") || a.starts_with("job.trigger ") {
+        panic(label + " triggered action: " + asked.join("|"))
+      }
+    }
+  }
+  // 1. Regular two-line job row (全量回归测试) under mouse hover and touch (.Finger).
+  for finger in [false, true] {
+    let mode = if finger { "touch" } else { "mouse" }
+    ui::set_pointing(if finger { Some(.Finger) } else { Option::None })
+    let asked : Array[String] = []
+    let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~)
+    let (_, pop) = foot_jobs_opened(t)
+    let row = collections::opt_unwrap(side_row_at(t, "全量回归测试", pop.x + pop.w))
+    if !finger {
+      t.move_to(row.0 + 24.0, row.1 + 12.0)
+      t.run_for(ui::move_most_ms)
+    }
+    if t.query(.Button, label="停止「全量回归测试」") is Option::None {
+      panic(mode + ": stop button not shown on two-line job row")
+    }
+    let sub = collections::opt_unwrap(foot_pop_rect(t, pop, "已通过 142/160 用例"))
+    let tap_x = row.0 + row.2 - 16.0
+    let tap_y = sub.1 + sub.3 / 2.0
+    t.tap(tap_x, tap_y)
+    t.run_for(ui::move_most_ms)
+    no_action(asked, mode + " two-line subtitle right end")
+    if sfdesk::wide.jobs_open.get() { panic(mode + ": tapping two-line subtitle right end did not navigate") }
+  }
+  // 2. Two-line schedule job row (导出明细 / 检查构建 with next/output line) under mouse hover and touch (.Finger).
+  for finger in [false, true] {
+    let mode = if finger { "touch" } else { "mouse" }
+    ui::set_pointing(if finger { Some(.Finger) } else { Option::None })
+    let asked : Array[String] = []
+    let every : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~, every_now=every)
+    every.set(Some(sffixture::unified_jobs(true)))
+    t.run_for(ui::move_most_ms)
+    let (_, pop) = foot_jobs_opened(t)
+    let row = collections::opt_unwrap(side_row_at(t, "检查构建", pop.x + pop.w))
+    if !finger {
+      t.move_to(row.0 + 24.0, row.1 + 12.0)
+      t.run_for(ui::move_most_ms)
+    }
+    if t.query(.Button, label="暂停") is Option::None || t.query(.Button, label="停止「检查构建」") is Option::None {
+      panic(mode + ": schedule keys not shown on two-line schedule row")
+    }
+    let (rx, ry, rw, rh) = row
+    // Tap the right end of the second line (subtitle band) below the first-line controls.
+    if rh > 38.0 {
+      t.tap(rx + rw - 16.0, ry + rh - 10.0)
+      t.run_for(ui::move_most_ms)
+      no_action(asked, mode + " schedule subtitle right end")
+      if sfdesk::wide.jobs_open.get() { panic(mode + ": tapping schedule subtitle right end did not navigate") }
+    }
+  }
+  ui::set_pointing(Option::None)
+  sf::set_comma_look(false)
+}
