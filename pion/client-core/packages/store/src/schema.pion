@@ -15,21 +15,26 @@ pub fn migrations() -> Array[String] {
   ACCOUNT_MIGRATIONS_BASE.copy()
 }
 
-fn account_migrations(whole : Bool) -> Array[String] {
-  if whole { ACCOUNT_MIGRATIONS_WHOLE } else { ACCOUNT_MIGRATIONS_BASE }
+fn account_migrations(whole : Bool, defer_chat_indexes : Bool = false) -> Array[String] {
+  if whole { ACCOUNT_MIGRATIONS_WHOLE } else if defer_chat_indexes { ACCOUNT_MIGRATIONS_DEFER_CHAT } else { ACCOUNT_MIGRATIONS_BASE }
 }
 
 let ACCOUNT_MIGRATIONS_BASE : Array[String] = build_account_migrations(false)
+let ACCOUNT_MIGRATIONS_DEFER_CHAT : Array[String] = build_account_migrations(false, defer_chat_indexes=true)
 let ACCOUNT_MIGRATIONS_WHOLE : Array[String] = build_account_migrations(true)
 
 let CHAT_RECENT_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"
 let CHAT_CLIENT_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"
 let CHAT_MARKS_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"
 
+pub fn chat_recent_index_ddl() -> String { CHAT_RECENT_INDEX }
+pub fn chat_client_index_ddl() -> String { CHAT_CLIENT_INDEX }
+pub fn chat_marks_index_ddl() -> String { CHAT_MARKS_INDEX }
+
 // On account open, create new tables with the columns that the same open adds to older tables.
 // SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
 // need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
-fn build_account_migrations(whole : Bool) -> Array[String] {
+fn build_account_migrations(whole : Bool, defer_chat_indexes : Bool = false) -> Array[String] {
   [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n" +
     "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
@@ -52,9 +57,9 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
     (if whole {
-      CHAT_RECENT_INDEX + ";\n" +
-      CHAT_CLIENT_INDEX + ";\n" +
-      CHAT_MARKS_INDEX + ";\n"
+      CHAT_RECENT_INDEX + ";\n"
+    } else if defer_chat_indexes {
+      ""
     } else {
       "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n"
     }) +
@@ -62,7 +67,11 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;\n" +
     "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session);\n" +
     "CREATE INDEX IF NOT EXISTS chat_running ON chat (station) WHERE running = 1;\n" +
-    (if whole { "" } else { "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n" }) +
+    (if defer_chat_indexes {
+      ""
+    } else {
+      "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n"
+    }) +
     "CREATE INDEX IF NOT EXISTS chat_desk ON chat (station) WHERE archived = 0 AND desk = 1;\n" +
     "CREATE TABLE IF NOT EXISTS session (\n" +
     "  station TEXT NOT NULL, key TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n" +
@@ -915,13 +924,13 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
   migrate_from(db, found)
 }
 
-fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlResult[Bool] {
+fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false, defer_chat_indexes : Bool = false) -> sql::SqlResult[Bool] {
   let mut version = found
   let target = schema_version()
   if version > target {
     return sql::SqlResult::Ok(false)
   }
-  let migs = if version < target { account_migrations(whole) } else { [] }
+  let migs = if version < target { account_migrations(whole, defer_chat_indexes) } else { [] }
   while version < target {
     let sql_step = migs[version]
     let next_v = version + 1
@@ -1008,9 +1017,10 @@ pub fn open_account_db(
   } else { false }
   let create = empty_schema && !rebuilding
   let whole = empty_schema || found >= schema_version()
+  let defer_chat_indexes = found == 0 && !empty_schema
   let result = if create {
     db.initialize(fn() -> sql::SqlResult[AccountDbHandle] {
-      let h = match open_account_schema(db, name, found, slack_read, true, true) {
+      let h = match open_account_schema(db, name, found, slack_read, true, true, false) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(h) => h
       }
@@ -1020,7 +1030,7 @@ pub fn open_account_db(
       sql::SqlResult::Ok(h)
     })
   } else {
-    open_account_schema(db, name, found, slack_read, false, whole)
+    open_account_schema(db, name, found, slack_read, false, whole, defer_chat_indexes)
   }
   if result is sql::SqlResult::Err(_) { db.close() }
   result
@@ -1040,8 +1050,8 @@ let RO_INDEX_CANONICAL_SPEC : Map[String, String] = build_ro_index_canonical_spe
   (STATION_PART_BRIEF_NAME, STATION_PART_BRIEF),
 ])
 
-fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool, whole : Bool) -> sql::SqlResult[AccountDbHandle] {
-  let writable = match migrate_from(db, found, whole) {
+fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool, whole : Bool, defer_chat_indexes : Bool = false) -> sql::SqlResult[AccountDbHandle] {
+  let writable = match migrate_from(db, found, whole, defer_chat_indexes) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(w) => w
   }

@@ -825,9 +825,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.set_read_only(false)
     }
   }
-  match ensure_runtime_chat_indexes_on_open(db, station_triggers, read_only=legacy_ro || was_ro) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+  if station_triggers.get("chat_recent") != Some("match") {
+    match ensure_chat_index_on_open(db, "chat_recent", CHAT_RECENT_INDEX, read_only=legacy_ro || was_ro) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
   let _ = counted_open(db, station_triggers, true, whole, fill, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
   let _ = tag_counts_open(db, station_triggers, true)
@@ -1058,61 +1060,124 @@ fn sql_park_table_for_drain(table : String, was_table : String, create_ddl : Str
   "ALTER TABLE " + table + " RENAME TO " + was_table + ";\n" + create_ddl
 }
 
-fn ensure_runtime_chat_indexes_on_open(
+/// Ensure one canonical `chat` index (`chat_recent`, `chat_client`, `chat_marks`) during open:
+/// - Read-only handles and populated `main.chat` tables perform zero write locks and zero DDL, queueing
+///   `name` into `db.indexes_later` (or `chat.index:<name>` in `db.tasks_later` when `keep_if_populated`).
+/// - Empty `main.chat` tables acquire `BEGIN IMMEDIATE` (`b.begin()`) first, then recheck `main.chat`
+///   emptiness and `main.sqlite_master` ownership/DDL under the write lock before atomically replacing
+///   outdated `chat`-owned indexes (using their actual quoted name) and retiring any `retire` index on `chat`.
+/// - On transient write errors (e.g. `SQLITE_FULL`), rolls back cleanly and defers unless `fail_hard=true`.
+pub fn ensure_chat_index_on_open(
   db : sql::Sql,
-  station_triggers : Map[String, String],
-  read_only~ : Bool,
-) -> sql::SqlResult[Unit] {
-  let specs : Array[(String, String)] = [
-    ("chat_recent", CHAT_RECENT_INDEX),
-    ("chat_client", CHAT_CLIENT_INDEX),
-    ("chat_marks", CHAT_MARKS_INDEX),
-  ]
-  let missing : Array[(String, String)] = []
-  for spec in specs {
-    if station_triggers.get(spec.0) == Some("match") {
-      if spec.0 == "chat_client" || spec.0 == "chat_marks" {
-        db.verified_tables.set(spec.0, true)
-      }
+  name : String,
+  stmt : String,
+  read_only~ : Bool = false,
+  retire~ : Option[String] = None,
+  fail_hard~ : Bool = false,
+  keep_if_populated~ : Bool = false,
+) -> sql::SqlResult[Bool] {
+  let name_lower = ascii_lower_preserve(name)
+  let retire_lower = match retire {
+    Some(r) => ascii_lower_preserve(r)
+    None => ""
+  }
+  let defer_later = fn(foreign : Bool) -> Unit {
+    if !foreign && keep_if_populated {
+      db.tasks_later.set(CHAT_INDEX_TASK + name_lower, true)
     } else {
-      missing.push(spec)
+      db.indexes_later.set(name_lower, true)
     }
   }
-  if missing.length() == 0 {
-    return sql::SqlResult::Ok(())
+  if read_only || db.is_read_only() || !table_is_empty(db, "SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1") {
+    defer_later(false)
+    return sql::SqlResult::Ok(false)
   }
-  if read_only || !table_is_empty(db, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1") {
-    for spec in missing {
-      db.indexes_later.set(spec.0, true)
+  let params = if retire_lower != "" {
+    [base_codec::json_str(name_lower), base_codec::json_str(retire_lower)]
+  } else {
+    [base_codec::json_str(name_lower)]
+  }
+  let owner_sql = "SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index' AND lower(name) IN (" + sql_marks(params.length()) + ")"
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
-    return sql::SqlResult::Ok(())
-  }
-  for spec in missing {
-    let mut built = false
-    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      match replace_chat_index_checked(db, fn(q : String) -> sql::SqlResult[Unit] { b.exec(q) }, spec.0, spec.1) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(ok) => {
-          built = ok
-          sql::SqlResult::Ok(())
+    match b.all("SELECT 1 FROM main.chat WHERE station >= '' LIMIT 1") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(0) }
+    }
+    let mut actual_name = ""
+    let mut actual_tbl = ""
+    let mut actual_ddl = ""
+    let mut retire_actual = ""
+    match b.all(owner_sql, params~) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for row in rows {
+          let found = sql::col_text(row, 0)
+          let found_lower = ascii_lower_preserve(found)
+          let tbl_lower = ascii_lower_preserve(sql::col_text(row, 1))
+          if found_lower == name_lower {
+            actual_name = found
+            actual_tbl = tbl_lower
+            actual_ddl = sql::col_text(row, 2)
+          } else if retire_lower != "" && found_lower == retire_lower && tbl_lower == "chat" {
+            retire_actual = found
+          }
         }
       }
-    }) {
-      sql::SqlResult::Err(e) =>
-      if is_transient_cache_upgrade_err(e.message) {
-        db.indexes_later.set(spec.0, true)
-      } else {
-        return sql::SqlResult::Err(e)
+    }
+    if actual_name != "" && actual_tbl != "chat" {
+      return sql::SqlResult::Ok(2)
+    }
+    if actual_name != "" && ro_index_ddl_compatible(name_lower, actual_ddl) {
+      if retire_actual != "" {
+        match b.exec("DROP INDEX main." + quote_sql_ident(retire_actual)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
       }
-      sql::SqlResult::Ok(_) =>
-      if built {
-        chat_index_built(db, spec.0)
-      } else {
-        db.indexes_later.set(spec.0, true)
+      return sql::SqlResult::Ok(1)
+    }
+    if actual_name != "" {
+      match b.exec("DROP INDEX main." + quote_sql_ident(actual_name)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
     }
+    match b.exec(qualify_main_create_index(stmt)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if retire_actual != "" {
+      match b.exec("DROP INDEX main." + quote_sql_ident(retire_actual)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    sql::SqlResult::Ok(1)
+  }) {
+    sql::SqlResult::Err(e) =>
+    if !fail_hard && is_transient_cache_upgrade_err(e.message) {
+      defer_later(false)
+      sql::SqlResult::Ok(false)
+    } else {
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(1) => {
+      chat_index_built(db, name_lower)
+      sql::SqlResult::Ok(true)
+    }
+    sql::SqlResult::Ok(2) => {
+      defer_later(true)
+      sql::SqlResult::Ok(false)
+    }
+    sql::SqlResult::Ok(_) => {
+      defer_later(false)
+      sql::SqlResult::Ok(false)
+    }
   }
-  sql::SqlResult::Ok(())
 }
 
 fn table_is_empty(db : sql::Sql, q : String) -> Bool {
