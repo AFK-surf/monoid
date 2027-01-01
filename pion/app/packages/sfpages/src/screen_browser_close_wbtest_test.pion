@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sfbase"
+import "signals"
 import "ui"
 
 // A browser tab's × and ⌘W (screen_browser.pion's tab_closable) on the screen rig's fake core (screen_wbtest): the tab
@@ -135,33 +136,128 @@ test "a listed tab's × follows the station's closable and opening" {
 }
 
 ///|
-test "sign-in card browser screen (until_gone agent tab) never shows ×, never sends screen.close, and ⌘W/Ctrl+W closes only the viewer without forwarding KeyW" {
-  // 1. Even if an older station still marks the agent tab closable: true, opening it via sign-in card (until_gone: true,
-  //    neither userTab nor openUrl) hides ×, rejects tab_closable, and ⌘W closes only the viewer without screen.close or
-  //    forwarding KeyW to remote Chrome.
-  let r = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
-  r.state("live", more=unlisted_state(false, false, "Sign in · Example"))
-  r.config()
-  r.frame(1000.0)
-  if !(shown_tab(r).close is Option::None) { panic("sign-in agent tab must never offer ×") }
-  // `browser_screens()` has 2 other user tabs (`u_mail`, `u_gh`) plus `tab-1`; only the 2 user tabs may draw ×.
-  let close_btns = collections::arr_filter(r.t.semantics(), fn(n) { !n.hidden && n.label == tr("web-pages.screen.closeTab") })
-  if close_btns.length() != 2 { panic("sign-in agent tab must not draw its own × button: found \{close_btns.length()}") }
-  let before_inputs = r.inputs().length()
-  r.key_in(true, "w", "KeyW", mod_meta)
-  r.t.run_for(ui::move_most_ms)
-  if !r.told("screen.close").is_empty() { panic("⌘W on sign-in viewer must never send screen.close") }
-  let sent = collections::array_slice_clamp(r.inputs(), before_inputs, r.inputs().length())
-  if collections::arr_iter(sent).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
-    panic("⌘W on sign-in viewer must never forward KeyW into remote Chrome")
+test "sign-in card browser screen protects tab across long OAuth URLs, A->B->A tab switches, and leaves normal until_gone popups closable" {
+  // 1. Long OAuth/SAML URL (>2048 UTF-16 units) where the station omits `address` (`browser_shown == false`):
+  //    both ⌘W (Apple) and Ctrl+W (non-Apple) with keydown+keyup close only the viewer with 0 screen.close and 0 KeyW.
+  let long_oauth_state = fn() {
+    collections::ordered_map_from_array([
+      ("kind", codec::Json::String("browser")),
+      ("userTab", codec::Json::False),
+      ("openUrl", codec::Json::False),
+      ("title", codec::Json::String("OAuth Sign in")),
+    ])
+  }
+  for pair in [(0, mod_meta), (1, mod_ctrl)] {
+    let (platform, mods) = pair
+    let r = screen_rig(w=1280.0, h=800.0, platform=platform, until_gone=true, screen="browser:tab-1", screens=browser_screens())
+    signin_screen_protect("ws-1/st-1", "browser:tab-1", ask_id="ask-oauth")
+    r.state("live", more=long_oauth_state())
+    r.config()
+    r.frame(1000.0)
+    if browser_shown(r.sess()) { panic("expected browser_shown=false when address is omitted for long OAuth URL") }
+    // Verify keydown + keyup through the live key pipeline when viewer teardown is deferred (e.g. async close):
+    // leave_page fires once on keydown, keyup is also consumed, 0 screen.close, 0 KeyW forwarded.
+    let u = r.ui()
+    let real_leave = u.leave_page
+    let left_count = signals::ref_new(0)
+    u.leave_page = fn() { left_count.v = left_count.v + 1 }
+    let before = r.inputs().length()
+    r.key_in(true, "w", "KeyW", mods)
+    r.key_in(false, "w", "KeyW", mods)
+    r.t.run_for(ui::move_most_ms)
+    if left_count.v != 1 { panic("expected ⌘W/Ctrl+W keydown+keyup to invoke leave_page once, got \{left_count.v}") }
+    if !r.told("screen.close").is_empty() { panic("⌘W/Ctrl+W on long-URL sign-in viewer must never send screen.close") }
+    let sent = collections::array_slice_clamp(r.inputs(), before, r.inputs().length())
+    if collections::arr_iter(sent).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+      panic("⌘W/Ctrl+W on long-URL sign-in viewer must never forward KeyW (keydown or keyup) into remote Chrome")
+    }
+    // Now run the real leave_page via keydown and verify the viewer page closes.
+    u.leave_page = real_leave
+    r.key_in(true, "w", "KeyW", mods)
+    r.t.run_for(ui::move_most_ms)
+    if !r.told("screen.close").is_empty() { panic("⌘W/Ctrl+W on long-URL sign-in viewer must never send screen.close") }
+    if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+      panic("⌘W/Ctrl+W on long-URL sign-in viewer must close the viewer itself")
+    }
+    screen_done(r.t)
+  }
+
+  // 2. Sign-in tab A -> sibling tab B -> back to A (with old station advertising closable: true on all tabs):
+  //    A never shows × and refuses close_tab while on A, while viewing B, and after switching back B -> A (where
+  //    switch_screen_to drops until_gone to false); ⌘W back on A still closes only the viewer without forwarding KeyW.
+  let r_sw = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
+  signin_screen_protect("ws-1/st-1", "browser:tab-1", ask_id="ask-switch")
+  r_sw.state("live", more=unlisted_state(false, false, "Sign in · Example"))
+  r_sw.config()
+  r_sw.frame(1000.0)
+  if !(shown_tab(r_sw).close is Option::None) { panic("sign-in tab A must never offer × while current") }
+  let close_btns_a = collections::arr_filter(r_sw.t.semantics(), fn(n) { !n.hidden && n.label == tr("web-pages.screen.closeTab") })
+  if close_btns_a.length() != 2 { panic("sign-in tab A must not draw ×; only the 2 normal tabs may: found \{close_btns_a.length()}") }
+  tab_do(r_sw.sess(), screen_ui(screen_key("ws-1/st-1", "browser:tab-1")), .Close("browser:tab-1"), fn() { panic("must not close A") })
+  if !r_sw.told("screen.close").is_empty() { panic("close_tab on sign-in tab A must be refused") }
+
+  // Switch A -> B (ordinary user tab `browser:u_mail`)
+  tab_do(r_sw.sess(), screen_ui(screen_key("ws-1/st-1", "browser:tab-1")), .Show("browser:u_mail", "收件箱 - Proton Mail"), fn() { })
+  r_sw.t.run_for(ui::move_most_ms)
+  let sess_b = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:u_mail")))
+  let st_b = unlisted_state(true, true, "收件箱 - Proton Mail")
+  st_b.set("phase", codec::Json::String("live"))
+  sess_b.state = Some(codec::Json::Object(st_b))
+  sess_b.said.set(sess_b.said.untracked() + 1)
+  r_sw.t.run_for(ui::move_most_ms)
+  let tabs_on_b = view_tabs(sess_b).0
+  match collections::arr_iter(tabs_on_b).find_first(fn(t) { t.key == "browser:tab-1" }) {
+    Some(tab_a) => if !(tab_a.close is Option::None) { panic("sign-in tab A must keep close=None even while viewing tab B") }
+    None => panic("expected tab A listed while viewing tab B")
+  }
+  match collections::arr_iter(tabs_on_b).find_first(fn(t) { t.key == "browser:u_mail" }) {
+    Some(tab_b) => if !closes_by(tab_b, "browser:u_mail") { panic("normal tab B must remain closable while current") }
+    None => panic("expected tab B listed while viewing tab B")
+  }
+  tab_do(sess_b, screen_ui(screen_key("ws-1/st-1", "browser:u_mail")), .Close("browser:tab-1"), fn() { panic("must not close A from B") })
+  if !r_sw.told("screen.close").is_empty() { panic("closing sign-in tab A from tab B must be refused") }
+
+  // Switch B -> A (`switch_screen_to` constructs ScreenAt with `until_gone: false`)
+  tab_do(sess_b, screen_ui(screen_key("ws-1/st-1", "browser:u_mail")), .Show("browser:tab-1", "Sign in · Example"), fn() { })
+  r_sw.t.run_for(ui::move_most_ms)
+  let sess_a2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  let st_a2 = unlisted_state(false, false, "Sign in · Example")
+  st_a2.set("phase", codec::Json::String("live"))
+  sess_a2.state = Some(codec::Json::Object(st_a2))
+  sess_a2.said.set(sess_a2.said.untracked() + 1)
+  r_sw.t.run_for(ui::move_most_ms)
+  match collections::arr_iter(view_tabs(sess_a2).0).find_first(fn(t) { t.key == "browser:tab-1" }) {
+    Some(tab_a2) => if !(tab_a2.close is Option::None) { panic("sign-in tab A must stay protected after switching B -> A") }
+    None => panic("expected tab A after B -> A")
+  }
+  let before_sw = r_sw.inputs().length()
+  r_sw.key_in(true, "w", "KeyW", mod_meta)
+  r_sw.t.run_for(ui::move_most_ms)
+  if !r_sw.told("screen.close").is_empty() { panic("⌘W after B -> A on sign-in tab A must never send screen.close") }
+  let sent_sw = collections::array_slice_clamp(r_sw.inputs(), before_sw, r_sw.inputs().length())
+  if collections::arr_iter(sent_sw).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
+    panic("⌘W after B -> A on sign-in tab A must never forward KeyW into remote Chrome")
   }
   if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
-    panic("⌘W on sign-in viewer must close the viewer itself")
+    panic("⌘W after B -> A on sign-in tab A must still close only the viewer")
   }
-  screen_done(r.t)
+  screen_done(r_sw.t)
 
-  // 2. Station marks active sign-in tab closable: false; Ctrl+W on non-Apple desktop closes only the viewer without
-  //    screen.close or forwarding KeyW to remote Chrome.
+  // 3. Ordinary non-sign-in child popup opened with `until_gone: true` (not registered as a sign-in tab):
+  //    keeps its × button and closes normally when station marks it closable: true.
+  let r_pop = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=true, screen="browser:tab-1", screens=browser_screens())
+  r_pop.state("live", more=unlisted_state(false, false, "Child Popup"))
+  r_pop.config()
+  r_pop.frame(1000.0)
+  if !closes_by(shown_tab(r_pop), "browser:tab-1") {
+    panic("ordinary non-sign-in until_gone child popup must keep its × button")
+  }
+  let close_btns_pop = collections::arr_filter(r_pop.t.semantics(), fn(n) { !n.hidden && n.label == tr("web-pages.screen.closeTab") })
+  if close_btns_pop.length() != 3 { panic("ordinary until_gone popup must draw its own × button: found \{close_btns_pop.length()}") }
+  screen_done(r_pop.t)
+
+  // 4. Station marks active sign-in tab closable: false (even without client-side sign-in card mounted):
+  //    Ctrl+W on until_gone closes only the viewer; ⌘W on non-until_gone ignores KeyW without forwarding.
   let signin_screens = codec::Json::Object(collections::ordered_map_from_array([
     ("browser", codec::Json::True),
     ("control", codec::Json::True),
@@ -179,23 +275,22 @@ test "sign-in card browser screen (until_gone agent tab) never shows ×, never s
     ])),
   ]))
   let r2 = screen_rig(w=1280.0, h=800.0, platform=1, until_gone=true, screen="browser:tab-1", screens=signin_screens)
-  r2.state("live", more=unlisted_state(false, false, "Sign in · Example"))
+  r2.state("live", more=long_oauth_state())
   r2.config()
   r2.frame(1000.0)
   let before2 = r2.inputs().length()
   r2.key_in(true, "w", "KeyW", mod_ctrl)
   r2.t.run_for(ui::move_most_ms)
-  if !r2.told("screen.close").is_empty() { panic("Ctrl+W on sign-in viewer must never send screen.close") }
+  if !r2.told("screen.close").is_empty() { panic("Ctrl+W on station-protected long-URL sign-in viewer must never send screen.close") }
   let sent2 = collections::array_slice_clamp(r2.inputs(), before2, r2.inputs().length())
   if collections::arr_iter(sent2).any(fn(ev) { settings::text(Some(ev), "code") == "KeyW" }) {
-    panic("Ctrl+W on sign-in viewer must never forward KeyW into remote Chrome")
+    panic("Ctrl+W on station-protected long-URL sign-in viewer must never forward KeyW into remote Chrome")
   }
   if sfbase::app.nav.top() is sfbase::Page::Screen(_) {
-    panic("Ctrl+W on sign-in viewer must close the viewer itself")
+    panic("Ctrl+W on station-protected long-URL sign-in viewer must close the viewer itself")
   }
   screen_done(r2.t)
 
-  // 3. Non-closable browser tab opened normally (until_gone: false) ignores ⌘W without forwarding KeyW to remote Chrome.
   let r3 = screen_rig(w=1280.0, h=800.0, platform=0, until_gone=false, screen="browser:tab-1", screens=signin_screens)
   r3.state("live", more=unlisted_state(false, false, "Sign in · Example"))
   r3.config()

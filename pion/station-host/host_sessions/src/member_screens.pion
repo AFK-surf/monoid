@@ -37,41 +37,56 @@ fn member_screen_sources(connects : host_connects::ConnectsHandle, db : sql_db::
   project_member_screens(connects,db,viewer,connects.agent_browser_screens()?)
 }
 
-fn session_active_signin_tabs(db : sql_db::Db, session : String) -> Map[String, Bool] {
+enum SessionSigninProtection {
+  ProtectAll
+  ProtectTabs(Map[String, Bool])
+}
+
+fn session_active_signin_tabs(db : sql_db::Db, session : String) -> SessionSigninProtection {
   let out : Map[String, Bool] = Map::new()
   let rows = match db.all(
     "SELECT body FROM signin_asks WHERE session=?1 AND status IN ('pending','filling','code','person','left')",
     [base_codec::json_str(session)],
   ) {
     Ok(rows) => rows
-    Err(_) => return out
+    // Fail closed for tab closing on DB error so active sign-in tabs cannot be destroyed while the list stays readable.
+    Err(_) => return ProtectAll
   }
   for row in rows {
-    if let Ok(doc) = base_codec::json_parse(text_column(row, "body")) {
-      let tab = signin_strip_browser_prefix(field(doc, "tab"))
-      if tab != "" {
-        out.set("browser:" + tab, true)
+    match base_codec::json_parse(text_column(row, "body")) {
+      Ok(doc) => {
+        let tab = signin_strip_browser_prefix(field(doc, "tab"))
+        if tab != "" {
+          out.set("browser:" + tab, true)
+        } else {
+          return ProtectAll
+        }
       }
+      Err(_) => return ProtectAll
     }
   }
-  out
+  ProtectTabs(out)
 }
 
 fn project_agent_browser_screens(db : sql_db::Db, viewer : host_mesh::Viewer, live : ImmArray[host_connects::BrowserScreenInfo]) -> Array[host_connects::BrowserScreenInfo] {
   let sources : Array[host_connects::BrowserScreenInfo] = []
-  let protected_by_session : Map[String, Map[String, Bool]] = Map::new()
+  let protected_by_session : Map[String, SessionSigninProtection] = Map::new()
   for screen in live {
     if let Some(ws) = browser_screen_session(db,screen.owner) {
       if sees_ws(viewer,ws) {
         let protected = match protected_by_session.get(screen.owner) {
-          Some(tabs) => tabs
+          Some(p) => p
           None => {
-            let tabs = session_active_signin_tabs(db, screen.owner)
-            protected_by_session.set(screen.owner, tabs)
-            tabs
+            let p = session_active_signin_tabs(db, screen.owner)
+            protected_by_session.set(screen.owner, p)
+            p
           }
         }
-        let shown = if screen.closable && protected.contains(screen.id) {
+        let is_protected = match protected {
+          ProtectAll => true
+          ProtectTabs(tabs) => tabs.contains(screen.id)
+        }
+        let shown = if screen.closable && is_protected {
           host_connects::BrowserScreenInfo::{
             id: screen.id,
             owner: screen.owner,

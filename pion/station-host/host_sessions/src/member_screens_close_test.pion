@@ -71,5 +71,24 @@ test "project_agent_browser_screens protects active sign-in tabs from screen.clo
     let shown = project_agent_browser_screens(db, viewer, live)
     debug_assert(shown.length() == 2 && shown[1].closable, "completed sign-in tab becomes closable again in status " + terminal)
   }
+
+  // Fail closed when an active signin_asks row has corrupt JSON or missing tab id: list stays readable, closable=false.
+  for bad_body in ["{not-json", "{\"id\":\"g_signin_1\"}"] {
+    let _ = db.run(
+      "UPDATE signin_asks SET status='person', body=?1 WHERE id='g_signin_1'",
+      [base_codec::json_str(bad_body)],
+    )
+    let shown = project_agent_browser_screens(db, viewer, live)
+    debug_assert(shown.length() == 2, "list remains readable on corrupt active signin_asks body")
+    debug_assert(!shown[0].closable && !shown[1].closable, "corrupt active signin_asks body must fail closed to closable=false")
+    debug_assert(member_screen_verb_route(shown[1].closable, shown[1].owner, "POST", 4, "close") == "", "POST /close must be refused on fail-closed corrupt row")
+  }
+
+  // Fail closed on DB query error (e.g. missing/unreadable signin_asks table): list stays readable, closable=false.
+  if db.exec("DROP TABLE signin_asks").is_err() { panic("drop signin_asks") }
+  let shown_err = project_agent_browser_screens(db, viewer, live)
+  debug_assert(shown_err.length() == 2, "list remains readable when signin_asks query fails")
+  debug_assert(!shown_err[0].closable && !shown_err[1].closable, "DB error on signin_asks query must fail closed to closable=false")
+  debug_assert(member_screen_verb_route(shown_err[0].closable, shown_err[0].owner, "POST", 4, "close") == "", "POST /close must be refused on fail-closed DB error")
   db.close()
 }
