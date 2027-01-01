@@ -1,0 +1,108 @@
+import "base_codec"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// A handover can carry the session with its connector alias but no binding.
+fn single_connect_session(t : sql_db::Db, connect : String, home : String, ws : String) -> Result[Option[String], sql_db::SqlError] {
+  let args = [base_codec::json_str(connect), base_codec::json_str(home), base_codec::json_str(ws)]
+  if let Some(row) = t.first("SELECT b.session_key FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1", args)? {
+    return Ok(Some(text_column(row, "session_key")))
+  }
+  match t.first("SELECT key FROM sessions WHERE connect=?1 AND COALESCE(ws,?2)=?3 AND scope='all' ORDER BY created_at LIMIT 1", args)? {
+    Some(row) => Ok(Some(text_column(row, "key")))
+    None => Ok(None)
+  }
+}
+
+let PATROL_GATE : String = "colleague/patrol-gate.sh"
+let PATROL_NAME : String = "2h 业务群跟进巡检" // non-ui: existing job name specified by the Hub
+
+// False leaves the event unacknowledged for the normal setup delivery below.
+// Apply all schedule changes with the Hub receipt, then tell the live scheduler.
+fn router_patrol(
+  db : sql_db::Db, jobs : station_jobs::JobManager, local : String, home : String, ws : String,
+  enable : Bool, now : Int64, inbox : Option[station_store::HubInboxScope],
+  relay : Option[station_store::HubRelayDedupKey], dup : Array[Bool],
+) -> Result[Bool, String] {
+  let stopped : Array[(String, Bool)] = []
+  let mut started = ""
+  let result = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    stopped.clear()
+    started = ""
+    dup.clear()
+    if hub_inbox_check_dup_tx(t, inbox, now, relay_key=relay)? {
+      dup.push(true)
+      return Ok(true)
+    }
+    let session = single_connect_session(t, local, home, ws)?.unwrap_or("")
+    if session == "" && enable { return Ok(false) }
+    if session != "" && t.first(
+      "SELECT 1 FROM bindings WHERE session_key=?1 AND connect<>?2 UNION ALL SELECT 1 FROM sessions s WHERE s.key=?1 AND s.connect IS NOT NULL AND s.connect<>'' AND s.connect<>?2 AND s.scope='all' AND COALESCE(s.ws,?3)=?4 AND NOT EXISTS (SELECT 1 FROM bindings b JOIN sessions sb ON sb.key=b.session_key WHERE b.connect=s.connect AND COALESCE(sb.ws,?3)=?4 AND b.session_key<>?1) LIMIT 1",
+      [base_codec::json_str(session), base_codec::json_str(local), base_codec::json_str(home), base_codec::json_str(ws)],
+    )?.is_some() {
+      return Ok(false)
+    }
+    // The receiving station owns the schedule after handover. A retry here cannot change it.
+    if session != "" && session_handoff_blocks_job_start_checked(t, None, session)?.is_none() {
+      let key = base_codec::json_str(session)
+      let cwd = if enable {
+        match t.first("SELECT workspace FROM sessions WHERE key=?1 AND archived_at IS NULL", [key])? {
+          Some(r) => text_column(r, "workspace")
+          None => return Ok(false)
+        }
+      } else { "" }
+      let rows = t.all(
+        "SELECT id,state FROM jobs WHERE session_key=?1 AND kind='schedule' AND state IN ('running','paused') AND (name=?3 OR trim(command) IN ('sh ' || ?2, '/bin/sh ' || ?2, '/usr/bin/sh ' || ?2, 'bash ' || ?2, '/bin/bash ' || ?2, '/usr/bin/env sh ' || ?2, '/usr/bin/env bash ' || ?2))",
+        [key, base_codec::json_str(PATROL_GATE), base_codec::json_str(PATROL_NAME)],
+      )?
+      let mut active = false
+      for row in rows {
+        if text_column(row, "state") == "running" { active = true }
+      }
+      if !enable || !active {
+        // Leave the schedule untouched when the setup letter must resolve a limit or missing script.
+        if enable && (chat_jobs_full(t, session)? || cwd == "" ||
+          !station_sys::stat_raw(cwd + "/" + PATROL_GATE).unwrap_or("").starts_with("file|")) { return Ok(false) }
+        for row in rows {
+          let id = text_column(row, "id")
+          if job_runs::schedule_stop_in_tx(t, id, now)? { stopped.push((id, text_column(row, "state") == "running")) }
+        }
+        if enable {
+          let w = match host_shim::world() { Some(w) => w; None => return Err(reject("the station is stopping")) }
+          let spec = match job_runs::parse_schedule(w, "every 2h", "Asia/Shanghai", "command", now) {
+            Ok(s) => s
+            Err(e) => return Err(reject(e))
+          }
+          let next = match job_runs::next_run_after(w, spec, now) { Some(n) => n; None => return Err(reject("no next patrol")) }
+          let row = match schedule_record(jobs, "", session, PATROL_NAME, "sh " + PATROL_GATE, cwd, now) {
+            Ok(r) => r
+            Err(e) => return Err(reject(e))
+          }
+          station_store::insert_job(t, row)?
+          let _ = job_runs::schedule_set_in_tx(t, row.id, job_runs::schedule_json(spec), "", Some(next))?
+          started = row.id
+        }
+      }
+    }
+    if inbox.is_some() || relay.is_some() {
+      hub_inbox_commit_tx(t, inbox, now, relay_key=relay)?
+      dup.push(false)
+    }
+    Ok(true)
+  })
+  match result {
+    Err(e) => Err(e.message)
+    Ok(handled) => {
+      for pair in stopped {
+        jobs.end_once(pair.0, now)
+        note_job_committed(jobs, pair.0, prev_running=Some(pair.1))
+      }
+      if started != "" { note_job_committed(jobs, started, prev_running=Some(false)) }
+      Ok(handled)
+    }
+  }
+}
