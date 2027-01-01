@@ -82,11 +82,92 @@ fn pk_missing(lang : String, field : String) -> protocol::CoreError {
 
 fn ClientCore::call_picker(self : ClientCore, id : Int64, name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
   let r = match name {
-    "chat.find.go" => self.picker_find_go(params)
-    "chat.relayView" => self.picker_relay_view(params)
-    "chat.relayMentions" => self.picker_relay_mentions(params)
-    "search.history" => self.picker_history(params)
-    "commands.find" => self.picker_commands(params)
+    "chat.find.go" => {
+      let p = match read_params(self.lang, params, [
+        param("hits", ParamKind::Values, ParamMode::Default),
+        param("at", ParamKind::Value, ParamMode::Opt),
+        param("by", ParamKind::Value, ParamMode::Req),
+        param("from", ParamKind::F64, ParamMode::Opt),
+        param("to", ParamKind::F64, ParamMode::Opt),
+        param("drawn", ParamKind::Value, ParamMode::Opt),
+      ]) { Ok(v) => v; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      let by = match p.get("by") {
+        Some(base_codec::Json::Num(n, _)) => if n == -1.0 { -1 } else if n == 0.0 { 0 } else if n == 1.0 { 1 } else { return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "by"))) }
+        _ => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "by")))
+      }
+      let hits : Array[views::FindHit] = []
+      match p.get("hits") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for h in xs {
+            match h { base_codec::Json::Obj(_) => (); _ => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "hits"))) }
+            let seq = match pk_num_of(base_codec::json_get(h, "seq")) { Some(n) => n; None => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "hits"))) }
+            let count = match pk_num_of(base_codec::json_get(h, "count")) { Some(n) => n; None => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "hits"))) }
+            hits.push(views::FindHit::{ seq, count })
+          }
+        }
+        _ => ()
+      }
+      let at = match p.get("at") {
+        Some(base_codec::Json::Null) | None => None
+        Some(base_codec::Json::Obj(fs)) => {
+          let a = base_codec::Json::Obj(fs)
+          let seq = match pk_num_of(base_codec::json_get(a, "seq")) { Some(n) => n; None => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "at"))) }
+          let k = match pk_num_of(base_codec::json_get(a, "k")) { Some(n) => n; None => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "at"))) }
+          Some(views::FindAt::{ seq, k })
+        }
+        _ => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "at")))
+      }
+      let drawn : Array[(String, Double)] = []
+      match p.get("drawn") {
+        Some(base_codec::Json::Null) | None => ()
+        Some(base_codec::Json::Obj(fs)) => {
+          for f in present::js_fields(fs) {
+            match f.1 {
+              base_codec::Json::Num(n, _) => drawn.push((f.0, n))
+              _ => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "drawn")))
+            }
+          }
+        }
+        _ => return Some(protocol::CoreEvent::Err(id, pk_bad(self.lang, "drawn")))
+      }
+      Ok(views::find_go(hits, at, by, pk_num_of(p.get("from")), pk_num_of(p.get("to")), drawn))
+    }
+    "chat.relayView" => {
+      let p = match read_params(self.lang, params, [
+        param("connects", ParamKind::Values, ParamMode::Default),
+        param("query", ParamKind::Str, ParamMode::Default),
+        param("all", ParamKind::Bool, ParamMode::Opt),
+        param("bot", ParamKind::Str, ParamMode::Opt),
+        param("place", ParamKind::Str, ParamMode::Opt),
+      ]) { Ok(v) => v; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      let connects = views::read_connects(match p.get("connects") { Some(c) => c; None => base_codec::json_arr([]) })
+      Ok(views::relay_view(connects, param_str(p, "query"), param_bool(p, "all"), param_opt_str(p, "bot"), param_opt_str(p, "place"), self.lang))
+    }
+    "chat.relayMentions" => {
+      let p = match read_params(self.lang, params, [param("people", ParamKind::Values, ParamMode::Default), param("note", ParamKind::Str, ParamMode::Default)]) {
+        Ok(v) => v; Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+      }
+      Ok(views::mention_view(views::read_people(match p.get("people") { Some(c) => c; None => base_codec::json_arr([]) }), param_str(p, "note")))
+    }
+    "search.history" => {
+      let p = match read_params(self.lang, params, [
+        param("scope", ParamKind::Str, ParamMode::Req),
+        param("query", ParamKind::Str, ParamMode::Opt),
+        param("remove", ParamKind::Str, ParamMode::Opt),
+        param("clear", ParamKind::Bool, ParamMode::Default),
+      ]) { Ok(v) => v; Err(e) => return Some(protocol::CoreEvent::Err(id, e)) }
+      match self.refs_search_history_put(param_str(p, "scope"), param_opt_str(p, "query"), param_opt_str(p, "remove"), param_bool(p, "clear")) {
+        Ok(queries) => Ok(base_codec::json_obj([("queries", search_queries_json(queries))]))
+        Err(e) => Err(e)
+      }
+    }
+    "commands.find" => {
+      let p = match read_params(self.lang, params, [param("query", ParamKind::Str, ParamMode::Default), param("offered", ParamKind::Values, ParamMode::Default)]) {
+        Ok(v) => v; Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+      }
+      let offered = match p.get("offered") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      Ok(views::commands_find(param_str(p, "query"), offered, self.lang))
+    }
     "reader.book" => return self.call_reader_book(id, params, bytes)
     "reader.text" => return self.call_reader_text(id, params)
     "reader.search" => self.reader_search_of(params)
@@ -162,90 +243,6 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
-}
-
-/// `chat.find.go {hits, at?, by, from?, to?, drawn?}`.
-fn ClientCore::picker_find_go(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
-  let p = read_params(self.lang, params, [
-    param("hits", ParamKind::Values, ParamMode::Default),
-    param("at", ParamKind::Value, ParamMode::Opt),
-    param("by", ParamKind::Value, ParamMode::Req),
-    param("from", ParamKind::F64, ParamMode::Opt),
-    param("to", ParamKind::F64, ParamMode::Opt),
-    param("drawn", ParamKind::Value, ParamMode::Opt),
-  ])?
-  let by = match p.get("by") {
-    Some(base_codec::Json::Num(n, _)) => if n == -1.0 { -1 } else if n == 0.0 { 0 } else if n == 1.0 { 1 } else { return Err(pk_bad(self.lang, "by")) }
-    _ => return Err(pk_bad(self.lang, "by"))
-  }
-  let hits : Array[views::FindHit] = []
-  match p.get("hits") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for h in xs {
-        match h {
-          base_codec::Json::Obj(_) => ()
-          _ => return Err(pk_bad(self.lang, "hits"))
-        }
-        let seq = match pk_num_of(base_codec::json_get(h, "seq")) { Some(n) => n; None => return Err(pk_bad(self.lang, "hits")) }
-        let count = match pk_num_of(base_codec::json_get(h, "count")) { Some(n) => n; None => return Err(pk_bad(self.lang, "hits")) }
-        hits.push(views::FindHit::{ seq, count })
-      }
-    }
-    _ => ()
-  }
-  let at = match p.get("at") {
-    Some(base_codec::Json::Null) | None => None
-    Some(base_codec::Json::Obj(fs)) => {
-      let a = base_codec::Json::Obj(fs)
-      let seq = match pk_num_of(base_codec::json_get(a, "seq")) { Some(n) => n; None => return Err(pk_bad(self.lang, "at")) }
-      let k = match pk_num_of(base_codec::json_get(a, "k")) { Some(n) => n; None => return Err(pk_bad(self.lang, "at")) }
-      Some(views::FindAt::{ seq, k })
-    }
-    _ => return Err(pk_bad(self.lang, "at"))
-  }
-  let drawn : Array[(String, Double)] = []
-  match p.get("drawn") {
-    Some(base_codec::Json::Null) | None => ()
-    Some(base_codec::Json::Obj(fs)) => {
-      for f in present::js_fields(fs) {
-        match f.1 {
-          base_codec::Json::Num(n, _) => drawn.push((f.0, n))
-          _ => return Err(pk_bad(self.lang, "drawn"))
-        }
-      }
-    }
-    _ => return Err(pk_bad(self.lang, "drawn"))
-  }
-  Ok(views::find_go(hits, at, by, pk_num_of(p.get("from")), pk_num_of(p.get("to")), drawn))
-}
-
-/// `chat.relayView {connects, query, all?, bot?, place?}`.
-fn ClientCore::picker_relay_view(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
-  let p = read_params(self.lang, params, [
-    param("connects", ParamKind::Values, ParamMode::Default),
-    param("query", ParamKind::Str, ParamMode::Default),
-    param("all", ParamKind::Bool, ParamMode::Opt),
-    param("bot", ParamKind::Str, ParamMode::Opt),
-    param("place", ParamKind::Str, ParamMode::Opt),
-  ])?
-  let connects = views::read_connects(match p.get("connects") { Some(c) => c; None => base_codec::json_arr([]) })
-  Ok(views::relay_view(connects, param_str(p, "query"), param_bool(p, "all"), param_opt_str(p, "bot"), param_opt_str(p, "place"), self.lang))
-}
-
-/// `chat.relayMentions {people, note}`.
-fn ClientCore::picker_relay_mentions(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
-  let p = read_params(self.lang, params, [param("people", ParamKind::Values, ParamMode::Default), param("note", ParamKind::Str, ParamMode::Default)])?
-  Ok(views::mention_view(views::read_people(match p.get("people") { Some(c) => c; None => base_codec::json_arr([]) }), param_str(p, "note")))
-}
-
-/// `commands.find {query, offered}`.
-fn ClientCore::picker_commands(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
-  let p = read_params(self.lang, params, [param("query", ParamKind::Str, ParamMode::Default), param("offered", ParamKind::Values, ParamMode::Default)])?
-  let offered = match p.get("offered") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
-  Ok(views::commands_find(param_str(p, "query"), offered, self.lang))
 }
 
 // ── chat.tabs.* ──
@@ -854,15 +851,4 @@ fn ClientCore::bring_page(
     _ => ()
   }
   None
-}
-
-fn ClientCore::picker_history(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
-  let p = read_params(self.lang, params, [
-    param("scope", ParamKind::Str, ParamMode::Req),
-    param("query", ParamKind::Str, ParamMode::Opt),
-    param("remove", ParamKind::Str, ParamMode::Opt),
-    param("clear", ParamKind::Bool, ParamMode::Default),
-  ])?
-  let queries = self.refs_search_history_put(param_str(p, "scope"), param_opt_str(p, "query"), param_opt_str(p, "remove"), param_bool(p, "clear"))?
-  Ok(base_codec::json_obj([("queries", search_queries_json(queries))]))
 }
