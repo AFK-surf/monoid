@@ -1,0 +1,124 @@
+import "host_runtime"
+import "station_sys"
+
+fn fb304_catalog(w : World, dir : String, after_eof : String, setup~ : String = "") -> Unit {
+  let script = setup + "read -r init\necho '{\"id\":1,\"result\":{}}'\n" +
+  "read -r initialized\nread -r list\n" +
+  "echo '{\"id\":2,\"result\":{\"data\":[{\"id\":\"test-model\"}]}}'\n" +
+  "if read -r extra; then exit 1; fi\n" + after_eof
+  match codex_app_server_model_list(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", script], Map::new(), dir) {
+    Ok(cat) => debug_assert(cat.models == ["test-model"], "final model page")
+    Err(e) => panic(codex_call_err_text(e))
+  }
+}
+
+test "fb304: catalog closes stdin and lets the server finish" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("catalog-eof")
+  fb304_catalog(w, dir, "echo done > finished\nexit 0")
+  let marker = ds_read(dir + "/finished")
+  ds_rm_rf(dir)
+  debug_assert(marker == Some("done\n"), "server must see EOF before teardown")
+}
+
+test "fb304: catalog survives a server that holds stdout open after EOF" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("catalog-stuck")
+  // Nobody opens the other end. Only the process-tree cleanup can end this child.
+  fb304_catalog(w, dir, "echo eof > ready\nread -r line < held", setup="mkfifo held || exit 1\n")
+  let marker = ds_read(dir + "/ready")
+  ds_rm_rf(dir)
+  debug_assert(marker == Some("eof\n"), "server reached its blocking read")
+}
+
+test "fb304: a refused or malformed page still lets the server close its files" (w : World) {
+  station_sys::set_world(w)
+  for pair in [
+    ("{\"id\":2,\"error\":{\"message\":\"refused\"}}", "refused"),
+    ("{\"id\":2,\"result\":{}}", "model/list omitted data"),
+  ] {
+    let (reply, expected) = pair
+    let dir = ds_tmp("catalog-error")
+    let script = "read -r init\necho '{\"id\":1,\"result\":{}}'\n" +
+    "read -r initialized\nread -r list\necho '" + reply + "'\n" +
+    "if read -r extra; then exit 1; fi\necho done > finished"
+    let result = codex_app_server_model_list(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", script], Map::new(), dir)
+    let marker = ds_read(dir + "/finished")
+    ds_rm_rf(dir)
+    match result {
+      Err(e) => debug_assert(codex_call_err_text(e) == expected, "keep the original error")
+      Ok(_) => panic("accepted an invalid model list")
+    }
+    debug_assert(marker == Some("done\n"), "the server saw EOF on error")
+  }
+}
+
+fn fb304_detail(message : String, prefix : String) -> Unit {
+  debug_assert(message.starts_with(prefix + ": ") && message.contains("(os error "), prefix + " needs the OS error")
+}
+
+test "fb304: failed trial move removes only the trial directory and reports the OS error" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("profile-trial")
+  let trial = dir + "/homes/new-test"
+  ds_write(trial + "/state.db-wal", "trial")
+  ds_write(trial + ".ready/keep", "existing")
+  let result = settle_trial_home(trial, "new-test")
+  debug_assert(!fs_exists(w, trial) && ds_read(trial + ".ready/keep") == Some("existing"), "remove only trial")
+  ds_rm_rf(dir)
+  match result {
+    Err(e) => fb304_detail(e, "cannot place profile directory homes/new-test")
+    Ok(_) => panic("replaced an existing ready directory")
+  }
+}
+
+test "fb304: failed final placement leaves cleanup to the caller outside the config lock" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("profile-place")
+  let trial = dir + "/homes/new-test"
+  ds_write(trial + "/state.db-wal", "trial")
+  let ready = match settle_trial_home(trial, "new-test") { Ok(path) => path; Err(e) => panic(e) }
+  debug_assert(ready == trial + ".ready" && !fs_exists(w, trial), "staged before config update")
+  ds_write(dir + "/homes/custom-4/keep", "existing")
+  let result = place_profile_home(ready, dir, "homes/custom-4")
+  debug_assert(ds_read(ready + "/state.db-wal") == Some("trial") && ds_read(dir + "/homes/custom-4/keep") == Some("existing"), "leave both directories intact")
+  ds_rm_rf(dir)
+  match result {
+    Err(e) => fb304_detail(e, "cannot place profile directory homes/custom-4")
+    Ok(_) => panic("replaced a populated directory")
+  }
+}
+
+test "fb304: missing token home keeps the OS error" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("profile-token")
+  let result = nac_door(dir).made(w, dir + "/missing")
+  ds_rm_rf(dir)
+  match result {
+    Err(e) => fb304_detail(e, "cannot keep the new profile's home")
+    Ok(_) => panic("accepted a missing home")
+  }
+}
+
+test "fb304: failed interactive login move keeps the refusal key and OS error" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("profile-interactive")
+  let result = move_login_home(dir + "/missing", dir + "/dest")
+  ds_rm_rf(dir)
+  match result {
+    Err((key, e)) => {
+      debug_assert(key == "station.login.homeFailed", "login error key")
+      fb304_detail(e, "cannot move login home")
+    }
+    Ok(_) => panic("accepted a missing home")
+  }
+}
+
+test "fb304: login settlement keeps the OS error" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("profile-login")
+  let login = pdn_make_login("login", "codex", dir + "/missing")
+  open_profile_logins(dir).settle_done(w, login)
+  ds_rm_rf(dir)
+  fb304_detail(login.create_error.unwrap_or(""), "cannot move login home")
+}
