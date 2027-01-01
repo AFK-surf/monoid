@@ -40,7 +40,7 @@ fn ofo_check(core : ClientCore, i : Int) -> Unit {
   let all = pcb_ok(store::get_station_docs_many(db, [(OR_ST, "overview")]))
   let many = match all.get(store::station_doc_key(OR_ST, "overview")) { Some(r) => r.json; None => panic("missing overview") }
   let docs = [ocs_overview_json(db), pcb_ok(store::list_stations(db))[0].json, pcb_ok(store::list_workspace_station_docs(db, "ws"))[0].json, many]
-  let model = occ_json(pcb_ok(store::get_station_model_overview(db, OR_ST)).unwrap_or("{}"))
+  let model = match pcb_ok(store::get_station_model_overview(db, OR_ST)) { Some((t, _, _)) => occ_json(t); None => occ_json("{}") }
   let pc = occ_json(pcb_ok(store::pc_station_overview_slice(db, OR_ST)).unwrap_or("{}"))
   let ultra = store::station_ultra_overview(db, OR_ST)
   let chat = occ_json(pcb_ok(store::station_part_source(db, OR_ST, "chat")).0.unwrap_or("{}"))
