@@ -138,9 +138,11 @@ test "obs_prc1: prefs.set emits sub-steps and allowlists top-level key names wit
   let seen = prc1_attach_steps(core)
   let _ = dl_call(core, 1, "prefs.set", "{\"language\":\"zh\",\"appearance\":\"dark\"}")
   for step in [
+    "prefs:db_read",
     "prefs:patch",
     "prefs:commit_hook",
     "prefs:db_put",
+    "prefs:row_lang",
     "prefs:push_prefs",
     "prefs:refresh_chat",
   ] {
