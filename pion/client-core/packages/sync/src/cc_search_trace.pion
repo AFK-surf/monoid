@@ -33,7 +33,6 @@ struct SearchQueryTrace {
   stations : Map[String, Bool]
   targets : Map[String, SearchTraceTarget]
   mut pending_count : Int
-  mut settled_count : Int
   cancelled_keys : Map[String, Bool]
   mut first_reply_ms : Option[Int64]
   mut first_hit_ms : Option[Int64]
@@ -213,7 +212,7 @@ fn ClientCore::search_trace_register(self : ClientCore, meta : SearchTraceMeta, 
         remote_key: meta.remote_key, epoch: self.account_epoch, span,
         query_len: meta.query_len, word_count: meta.word_count, split_lanes: meta.split_lanes,
         readers, stations: Map::new(), targets: Map::new(),
-        pending_count: 0, settled_count: 0, cancelled_keys: Map::new(),
+        pending_count: 0, cancelled_keys: Map::new(),
         first_reply_ms: None, first_hit_ms: None,
       }
       r.search_traces.set(meta.remote_key, t)
@@ -252,11 +251,17 @@ fn ClientCore::search_trace_begin_ask(self : ClientCore, metas : Array[SearchTra
   bound
 }
 
-/// Attach a later reader to an already in-flight traced initial (`!again`) request without rewriting headers.
-fn ClientCore::search_trace_attach_inflight(self : ClientCore, meta : SearchTraceMeta, key : String, serial : Int64, station : String, source_kind : Option[String]) -> Unit {
+/// Attach a later reader only to an already-live trace owning this in-flight initial (`!again`) request.
+fn ClientCore::search_trace_attach_inflight(self : ClientCore, meta : SearchTraceMeta, key : String, serial : Int64) -> Unit {
   if !self.search_trace_enabled() || serial == 0L { return }
-  if self.client_reports.search_target_traces.get(search_target_key(key, serial)).is_none() { return }
-  let _ = self.search_trace_register(meta, key, serial, station, source_kind)
+  let owners = match self.client_reports.search_target_traces.get(search_target_key(key, serial)) {
+    Some(list) => list
+    None => return
+  }
+  if !owners.contains(meta.remote_key) { return }
+  if self.search_trace_live(meta.remote_key) is Some(cur) {
+    cur.readers.set(meta.reader_key, true)
+  }
 }
 
 /// Cycle-free header resolver checked right before `request_k` runs; looks up `search_target_traces[(key, serial)]`.
@@ -310,7 +315,6 @@ fn ClientCore::search_trace_reply(self : ClientCore, key : String, serial : Int6
       target.reply_hits = 0
     }
     trace.pending_count -= 1
-    trace.settled_count += 1
     if trace.pending_count <= 0 { r.finish_search_trace(rk, self.account_epoch) }
   }
 }
@@ -349,7 +353,7 @@ fn ClientCore::search_trace_drop_stations(self : ClientCore, owns : (String) -> 
   }
 }
 
-fn ClientCore::cancel_search_traces(self : ClientCore, _outcome : String) -> Unit {
+fn ClientCore::cancel_search_traces(self : ClientCore) -> Unit {
   let r = self.client_reports
   for rk in r.search_traces.keys() { r.finish_search_trace(rk, self.account_epoch, cancelled=true) }
   r.search_target_traces.clear()
