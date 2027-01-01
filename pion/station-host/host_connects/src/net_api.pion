@@ -1018,6 +1018,7 @@ pub fn slack_post_message(
   thread_ts : String,
   text : String,
   blocks : Option[base_codec::Json] = None,
+  out_thread_ts~ : Option[Array[String]] = None,
 ) -> Result[String, String] {
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
@@ -1060,6 +1061,16 @@ pub fn slack_post_message(
       }
       let ts = j_str(j, "ts")
       if ts == "" { return Err("Slack post returned no ts") }
+      match out_thread_ts {
+        Some(out) => {
+          let msg_tts = match base_codec::json_get(j, "message") {
+            Some(m) => j_str(m, "thread_ts").trim()
+            None => ""
+          }
+          if msg_tts != "" { out.push(msg_tts) }
+        }
+        None => ()
+      }
       Ok(ts)
     }
     Err(_) => Err("invalid Slack response")

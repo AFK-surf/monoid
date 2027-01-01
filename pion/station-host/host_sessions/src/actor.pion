@@ -2277,6 +2277,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     if jr.status == 200 { remoting.pump_left_job_notices(clock_now_ms(w)) }
                     jr
                   }
+                  JobActivity(auth,query) => job_activity(db,auth,query)
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => said_refusal(409,err.text()) }

@@ -54,6 +54,7 @@ pub enum Command {
   Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
+  JobActivity(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
@@ -626,6 +627,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
+  }))
+  routes.add("GET","/jobs/activity",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    let query = req.query
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobActivity(auth,query), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")

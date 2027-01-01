@@ -283,7 +283,7 @@ fn chat_post_decl() -> ToolDecl {
     "Post a Markdown message to a conversation (see Formatting). kind ends the turn; card asks people to choose or type (skill stillfail-chats). With only to and title, renames without posting or ending.",
     s_obj(
       [
-        ("to", s_str("CHANNEL/THREAD_TS, or Feishu chat_id (oc_…), open_id (ou_…) or email.")),
+        ("to", s_str("CHANNEL/THREAD_TS (or unjoined Slack C…/G…/ts), Feishu oc_/ou_/email.")),
         ("send", s_str("Held post id to send as written (give only to, send and turn state).")),
         ("withdraw", s_str("Message ts of your card to withdraw once resolved/obsolete (with to alone: nothing sent, turn continues).")),
         ("text", s_str("Message body. With a card: what it asks and facts needed to answer alone.")),

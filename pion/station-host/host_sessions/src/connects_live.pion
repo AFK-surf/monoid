@@ -1733,12 +1733,17 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
     Err(e) => Err(e.message)
     Ok(wdb) => {
+      let slack_surface = if job.is_slack && job.existing_tid == 0L {
+        resolve_slack_surface_off_actor(w, wdb, job.data, job.connect_id, job.want_ws, job.home_ws)
+      } else {
+        ""
+      }
       let letter_rows : Array[base_codec::Json] = []
       let superseded_cards : Array[PluginCardAnswer] = []
       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         letter_rows.clear()
         superseded_cards.clear()
-        let out = connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)?
+        let out = connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position, slack_surface~)?
         if job.is_plugin && posted.thread_id != "" && out.tid > 0L {
           let _ = station_store::merge_thread_links_in_tx(t, out.tid, base_codec::json_stringify(base_codec::json_obj([("pluginThreadId", base_codec::json_str(posted.thread_id))])))?
         }
@@ -1931,9 +1936,13 @@ fn try_post_connect_async(
     Err(_) => None
   } }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
-  if existing.is_none() && new_feishu.is_none() { return None }
+  let new_slack = if existing.is_none() && new_feishu.is_none() { parse_slack_thread_target(to) } else { None }
+  if existing.is_none() && new_feishu.is_none() && new_slack.is_none() { return None }
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(db, owner.comma_bridge, session, row, field(args, "withdraw"), on_rows~, home_ws=home_ws))); _ => () }
+  if existing.is_none() && field(args, "withdraw").trim() != "" {
+    return Some(Some(text_result("cannot withdraw a card in an unjoined conversation", true)))
+  }
 
   let text = field(args, "text")
   let kind = field(args, "kind")
@@ -1960,6 +1969,9 @@ fn try_post_connect_async(
   }
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
+  }
+  if new_slack.is_some() && about.is_some() {
+    return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when posting to an unjoined Slack thread)", true)))
   }
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
@@ -2016,12 +2028,26 @@ fn try_post_connect_async(
       }
       (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), resolved_cid, ch, Some(eff_tts), tid_n)
     }
-    None => {
-      let resolved_cid = match resolve_feishu_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
-        Ok(c) => c
-        Err(e) => return Some(Some(text_result(e, true)))
+    None => match new_slack {
+      Some((ch, tts)) => {
+        let resolved_cid = match resolve_slack_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
+          Ok(c) => c
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        let effective_tts = resolve_slack_parent_thread_ts(db, ch, tts)
+        match check_local_slack_thread_adopt_owner(db, owner.data, session, resolved_cid, want_ws, home_ws, ch, effective_tts) {
+          Ok(_) => ()
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        (true, false, false, false, false, resolved_cid, ch, Some(effective_tts), 0L)
       }
-      (false, false, false, false, false, resolved_cid, new_feishu.unwrap_or(""), None, 0L)
+      None => {
+        let resolved_cid = match resolve_feishu_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
+          Ok(c) => c
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        (false, false, false, false, false, resolved_cid, new_feishu.unwrap_or(""), None, 0L)
+      }
     }
   }
   let raw_quotes_arg = prop(args, "quotes")
@@ -2069,6 +2095,9 @@ fn try_post_connect_async(
   }
   let files_imm = files_arr.to_imm()
   let edit_ts_opt = optional(field(args, "edit").trim())
+  if existing_tid == 0L && edit_ts_opt.is_some() {
+    return Some(Some(text_result("cannot edit a message in an unjoined conversation", true)))
+  }
   let can_fold_opening = existing_tid > 0L && card_raw.is_none() && quotes_raw.is_none() && files_arr.length() == 0 && explicit_reply_to.is_none() && edit_ts_opt.is_none()
   let job = ConnectPostJob::{
     stop: stop,

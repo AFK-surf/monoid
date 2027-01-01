@@ -154,6 +154,7 @@ fn Plane::hub_described(self : Plane, workspace : String) -> base_codec::Json {
     match value {
       Obj(fields) => {
         base_codec::json_obj_set(fields, "connectors", base_codec::json_bool(true))
+        base_codec::json_obj_set(fields, "ambientTriage", base_codec::json_bool(true))
         for key in ["models", "namedModels"] {
           base_codec::json_obj_set(fields, key, base_codec::json_get(catalog, key).unwrap_or(base_codec::json_arr([])))
         }

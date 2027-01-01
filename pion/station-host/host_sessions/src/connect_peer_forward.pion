@@ -1032,6 +1032,7 @@ fn slack_call_post(
   files : Array[(String, String, Int64)],
   card_opt : Option[base_codec::Json],
   partial_route_err~ : Bool = false,
+  out_thread_ts~ : Option[Array[String]] = None,
 ) -> Result[(String, String, String, String), String] {
   // Phase 1 (Node slack/surface.ts:465-470): upload all attachments BEFORE posting text so
   // any upload refusal fails cleanly without sending duplicate chat.postMessage text.
@@ -1064,7 +1065,7 @@ fn slack_call_post(
         for i in 0..<(parts.length() - 1) {
           let reply_at = if thread_ts != "" { thread_ts } else { first }
           sent_any = true
-          let ts = match host_connects::slack_post_message(w, data, local, workspace, home_str, channel, reply_at, parts[i]) {
+          let ts = match host_connects::slack_post_message(w, data, local, workspace, home_str, channel, reply_at, parts[i], out_thread_ts~) {
             Ok(t) => t
             Err(e) => return Err(wrap_err(e))
           }
@@ -1085,6 +1086,7 @@ fn slack_call_post(
         reply_at,
         if asking == "" { "…" } else { asking },
         blocks=Some(base_codec::json_arr(blocks)),
+        out_thread_ts~,
       ) {
         Ok(t) => t
         Err(e) => return Err(wrap_err(e))
@@ -1112,6 +1114,7 @@ fn slack_call_post(
           reply_at,
           p,
           blocks=Some(base_codec::json_arr(blocks)),
+          out_thread_ts~,
         ) {
           Ok(t) => t
           Err(e) => return Err(wrap_err(e))
