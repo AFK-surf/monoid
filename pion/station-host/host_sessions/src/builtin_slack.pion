@@ -456,35 +456,33 @@ pub fn run_builtin_slack_driver(
   let cfg_id = cfg.id
   let oc_bg = match on_change { Some(oc) => oc; None => host_runtime::BoundedChan::new(1) }
   scope(w, fn(ps : Scope) -> Unit {
-    spawn(ps, fn() -> Unit {
-      host_upkeep::sessions_thread(ps, "connect:slack-bg", fn(bg_s : Scope) -> Unit {
-        while let Some(task) = post_ack_q.recv() {
-          if host_runtime::cancelled(stop) { return }
-          match task {
-            SlackBgTask::Identity(tid, tname, buid, auser) => {
-              if tid != "" {
-                host_connects::sync_slack_identity(w, stop, data, cfg_id, api_base, bot_token, tid, tname, buid, auser, oc_bg)
-              }
-              if data != "" {
-                host_connects::slack_on_connect_opened(w, bg_s, data, cfg_id, buid, stop)
-              }
+    spawn(ps, fn() -> Unit { host_upkeep::sessions_thread(ps, "connect:slack-bg", fn(bg_s : Scope) -> Unit {
+      while let Some(task) = post_ack_q.recv() {
+        if host_runtime::cancelled(stop) { return }
+        match task {
+          SlackBgTask::Identity(tid, tname, buid, auser) => {
+            if tid != "" {
+              host_connects::sync_slack_identity(w, stop, data, cfg_id, api_base, bot_token, tid, tname, buid, auser, oc_bg)
             }
-            SlackBgTask::PostAck(eff_team, author, channel, person) => {
-              let place = if eff_team != "" { eff_team } else { cfg_id }
-              match person {
-                Some((pname, pemail, ppic, pnow)) if data != "" => {
-                  let _ = host_connects::slack_persist_learned_person(BUILTIN_SLACK_PEOPLE, data, place, author, pname, pemail, ppic, pnow)
-                }
-                _ => ()
+            if data != "" {
+              host_connects::slack_on_connect_opened(w, bg_s, data, cfg_id, buid, stop)
+            }
+          }
+          SlackBgTask::PostAck(eff_team, author, channel, person) => {
+            let place = if eff_team != "" { eff_team } else { cfg_id }
+            match person {
+              Some((pname, pemail, ppic, pnow)) if data != "" => {
+                let _ = host_connects::slack_persist_learned_person(BUILTIN_SLACK_PEOPLE, data, place, author, pname, pemail, ppic, pnow)
               }
-              if channel != "" {
-                host_connects::slack_learn_channel(w, stop, BUILTIN_SLACK_PEOPLE, api_base, bot_token, cfg_id, channel, data=data, team_id=eff_team)
-              }
+              _ => ()
+            }
+            if channel != "" {
+              host_connects::slack_learn_channel(w, stop, BUILTIN_SLACK_PEOPLE, api_base, bot_token, cfg_id, channel, data=data, team_id=eff_team)
             }
           }
         }
-      })
-    })
+      }
+    }) })
     match wire_override {
       Some(wire) => drive_with(wire)
       None => builtin_slack_with_live_readers(

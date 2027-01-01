@@ -517,42 +517,38 @@ fn slack_read_live_link(
     slack_ws_ack_frame(h, wmu, wake, eid, payload)
   }
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      host_upkeep::sessions_thread(s, "connect:slack-keepalive", fn(_ks : Scope) -> Unit {
-        let live = host_connects::SlackSocketLiveness::new(clock_monotonic_us() / 1000L, ping_ms=ping_ms, stale_ms=stale_ms)
-        while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
-          let now = clock_monotonic_us() / 1000L
-          let heard = last_heard_ms.with_lock(fn(c) { c.inner })
-          live.on_heard(heard)
-          match live.step(now) {
-            host_connects::SlackLivenessAction::StaleDisconnect => {
-              host_native::sock_close(h)
-              return
-            }
-            host_connects::SlackLivenessAction::SendPing => {
-              match slack_ws_write_locked(h, wmu, slack_masked_ctrl_frame(9), wake, 5000) {
-                Ok(()) => ()
-                Err(_) => {
-                  host_native::sock_close(h)
-                  return
-                }
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-keepalive", fn(_ks : Scope) -> Unit {
+      let live = host_connects::SlackSocketLiveness::new(clock_monotonic_us() / 1000L, ping_ms=ping_ms, stale_ms=stale_ms)
+      while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
+        let now = clock_monotonic_us() / 1000L
+        let heard = last_heard_ms.with_lock(fn(c) { c.inner })
+        live.on_heard(heard)
+        match live.step(now) {
+          host_connects::SlackLivenessAction::StaleDisconnect => {
+            host_native::sock_close(h)
+            return
+          }
+          host_connects::SlackLivenessAction::SendPing => {
+            match slack_ws_write_locked(h, wmu, slack_masked_ctrl_frame(9), wake, 5000) {
+              Ok(()) => ()
+              Err(_) => {
+                host_native::sock_close(h)
+                return
               }
             }
-            host_connects::SlackLivenessAction::Wait(ms) => {
-              builtin_connect_sleep_cancellable(conn_stop, stop, ms.to_int64())
-            }
+          }
+          host_connects::SlackLivenessAction::Wait(ms) => {
+            builtin_connect_sleep_cancellable(conn_stop, stop, ms.to_int64())
           }
         }
-      })
-    })
-    spawn(s, fn() -> Unit {
-      host_upkeep::sessions_thread(s, "connect:slack-interactive", fn(_is : Scope) -> Unit {
-        while let Some(raw) = iqueue.recv() {
-          if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { return }
-          slack_dispatch_host_frame(w, stop, host_ctx, raw, ack_ws)
-        }
-      })
-    })
+      }
+    }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-interactive", fn(_is : Scope) -> Unit {
+      while let Some(raw) = iqueue.recv() {
+        if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { return }
+        slack_dispatch_host_frame(w, stop, host_ctx, raw, ack_ws)
+      }
+    }) })
     let r = host_plugins::LinkReader::new()
     let mut chunk = first.to_bytes()
     while true {
@@ -616,18 +612,14 @@ pub fn builtin_slack_with_live_readers(
 ) -> Unit {
   let opened : host_runtime::BoundedChan[SlackOpenedLiveLink] = host_runtime::BoundedChan::new(16)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      host_upkeep::sessions_thread(s, "connect:slack-links", fn(ls : Scope) -> Unit {
-        while let Some(link) = opened.recv() {
-          let (conn, h, wmu, first) = (link.conn, link.h, link.wmu, link.first)
-          spawn(ls, fn() -> Unit {
-            host_upkeep::sessions_thread(ls, "connect:slack-reader", fn(_rs : Scope) -> Unit {
-              slack_read_live_link(w, inbox.connect_sink(), conn, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms)
-            })
-          })
-        }
-      })
-    })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:slack-links", fn(ls : Scope) -> Unit {
+      while let Some(link) = opened.recv() {
+        let (conn, h, wmu, first) = (link.conn, link.h, link.wmu, link.first)
+        spawn(ls, fn() -> Unit { host_upkeep::sessions_thread(ls, "connect:slack-reader", fn(_rs : Scope) -> Unit {
+          slack_read_live_link(w, inbox.connect_sink(), conn, h, wmu, wake, first, stop, host_ctx, ping_ms, stale_ms)
+        }) })
+      }
+    }) })
     let hand = fn(conn : Int64, h : Int64, wmu : Mutex[Bool], first : String) -> Unit {
       if !opened.try_send(SlackOpenedLiveLink::{ conn, h, wmu, first }) {
         host_native::sock_close(h)
