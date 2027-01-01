@@ -53,8 +53,12 @@ fn entry_companion_trigger_compat(spec : EntryCompanionSpec, name : String, actu
 }
 
 fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], table : String, name : String) -> sql::SqlResult[Unit] {
-  if !defs.contains(name) { return sql::SqlResult::Ok(()) }
-  let stmt = if name == table { "DROP TABLE " } else { "DROP TRIGGER " }
+  let stmt = match defs.get(name) {
+    None => return sql::SqlResult::Ok(())
+    Some("view") if name == table => "DROP VIEW IF EXISTS "
+    Some("index") if name == table => "DROP INDEX IF EXISTS "
+    Some(_) => if name == table { "DROP TABLE " } else { "DROP TRIGGER " }
+  }
   if b.exec(stmt + name) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   sql::SqlResult::Ok(())
 }

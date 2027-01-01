@@ -133,8 +133,9 @@ pub fn thread_surface_gen_written(db : sql::Sql, before_gen : Int64, station : S
 }
 
 /// Update `CACHE_ELSEWHERE_THREAD` in place for known `(id, surface)` rows written since `before_gen`.
-/// Respects `ELSEWHERE_THREAD_CACHE_MAX`, only bumps `THREAD_SURFACE_GEN` for rows whose surface changed
-/// or was unknown, and registers `on_savepoint_rollback` to remove touched keys when inside a savepoint.
+/// Respects `ELSEWHERE_THREAD_CACHE_MAX`, bumps `THREAD_SURFACE_GEN` for every written row (shared by
+/// both `surface` readers and `thread.json.letters` readers in `cc_chats_window`), and registers
+/// `on_savepoint_rollback` to remove touched keys when inside a savepoint.
 pub fn thread_surface_gen_updated(
   db : sql::Sql,
   before_gen : Int64,
@@ -151,28 +152,14 @@ pub fn thread_surface_gen_updated(
   if db.is_closed() || db.is_read_only() || !row_cache_trusted(db) { return }
   let now = elsewhere_thread_read(db).0
   if (if exact_step { now != before_gen + 1L } else { now <= before_gen }) { return }
-  let (map, had_map) = match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
+  let (map, _) = match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
     Some((cached_gen, m)) if cached_gen == before_gen => (m, true)
     _ => (Map::new(), false)
   }
-  let changed_threads : Array[Int] = []
   let mut add = 0
   for entry in surfaces {
-    let (id, surface) = entry
-    let key = open_reads_key(station, id.to_string())
-    if !had_map {
-      changed_threads.push(id)
-      add += 1
-      continue
-    }
-    match map.get(key) {
-      None => {
-        changed_threads.push(id)
-        add += 1
-      }
-      Some((Some(_), prev_s)) => if surface != Some(prev_s) { changed_threads.push(id) }
-      Some((None, _)) => if surface.is_some() { changed_threads.push(id) }
-    }
+    let key = open_reads_key(station, entry.0.to_string())
+    if map.get(key).is_none() { add += 1 }
   }
   if map.length() + add > ELSEWHERE_THREAD_CACHE_MAX { map.clear() }
   let tag = row_cache_batch_tag(db)
@@ -197,23 +184,7 @@ pub fn thread_surface_gen_updated(
       }
     })
   }
-  if changed_threads.length() == 0 {
-    keyed_gen_preserve_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~)
-  } else if keyed_gen_step_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~) is Some((cur, tmap)) {
-    let changed_keys : Array[String] = []
-    for th in changed_threads {
-      let tk = answer_thread_key(station, th)
-      if in_sp { changed_keys.push(tk) }
-      row_cache_bounded_set(tmap, tk, (Some(cur), ""))
-    }
-    if in_sp && changed_keys.length() > 0 {
-      let min_tgen = cur
-      db.on_savepoint_rollback(fn() -> Unit {
-        match db.row_caches.get(THREAD_SURFACE_GEN) {
-          Some((g, m)) if g >= min_tgen => { for k in changed_keys { m.remove(k) } }
-          _ => ()
-        }
-      })
-    }
+  if keyed_gen_step_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~) is Some((cur, tmap)) {
+    for entry in surfaces { row_cache_bounded_set(tmap, answer_thread_key(station, entry.0), (Some(cur), "")) }
   }
 }

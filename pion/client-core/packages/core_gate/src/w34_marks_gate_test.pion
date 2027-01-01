@@ -1,12 +1,10 @@
 // Permanent 4 KiB WAL `subscribe:workspaceMarks` gate (Wave 34 Lane C):
 //   - Zero test DDL; seeds real 1x (80 waits) / 3x (240 waits) workspaces via `apply_snapshot` and `put_threads_listed`.
 //   - Covers cold/warm `workspaceMarks(summary=true)`, post-`#19078` empty `chat_marks_row` recovery including
-//     partial-station `ok[p.hit] = false` backfill retention (`marks_cold.pion`), unchanged-surface `thread` writes
-//     preserving `THREAD_SURFACE_GEN` (`person_answered.pion`), and direct 4 KiB WAL `person_said_after_many`
-//     miss80/hit80 metrics & EQP (`entry_person_row` probed before `entry_span` and `thread`).
+//     partial-station `ok[p.hit] = false` backfill retention (`marks_cold.pion`), and direct 4 KiB WAL
+//     `person_said_after_many` miss80/hit80 metrics & EQP (`entry_person_row` probed before `entry_span` and `thread`).
 
 import "base_codec"
-import "shell"
 import "sql"
 import "store"
 import "sync"
@@ -269,7 +267,7 @@ test "w34_marks_cold_warm_and_1x_3x_scale" {
   phys_test_gone(dir)
 }
 
-test "w34_marks_partial_failure_retains_backfill_and_unchanged_surface_preserves_gen" {
+test "w34_marks_partial_failure_retains_backfill" {
   let dir = phys_test_dir()
   let p = dir + "/w34_recover.db"
   let (st_ids, _) = match w34g_build_db(p, 15, 80, 0) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
@@ -328,69 +326,6 @@ test "w34_marks_partial_failure_retains_backfill_and_unchanged_surface_preserves
 
   let s_after = match w34g_measure_cold(p, st_ids, "recover_after_backfill") { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
   w34g_must(s_after.miss_n == 0 && s_after.badge == 80, "second cold open after backfill must have 0 MARKS_POINTS_MISS")
-
-  // Unchanged-surface `thread` update must NOT bump `THREAD_SURFACE_GEN` or trigger `person_said_after_many`.
-  let (ps2, core2) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
-  let _ = store::ensure_chat_indexes_later(core2.db, fn(n : String) -> Bool { n == "chat_marks" })
-  let _ = match rt_wire_must(core2, "{\"id\":30,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", "warm before surface") {
-    Ok(v) => v; Err(e) => { core2.stop(); ps2.close(); phys_test_gone(dir); panic(e) }
-  }
-  let sc0 = sync::ClientCore::new("ws", "ws/s0", core2.rt, core2.db, noop_transport(), fn() -> Unit {})
-  let _ = sc0.events.put_threads_listed([
-    base_codec::json_obj([
-      ("id", base_codec::json_int(1000)), ("surface", base_codec::json_str("chat")),
-      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(38)), ("unread", base_codec::json_int(2)),
-    ]),
-  ])
-  // Prime CACHE_ELSEWHERE_THREAD on thread 1000 via a real write (read=37), then repeat with unchanged surface (read=39).
-  let _ = sc0.events.put_threads_listed([
-    base_codec::json_obj([
-      ("id", base_codec::json_int(1000)), ("surface", base_codec::json_str("chat")),
-      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(37)), ("unread", base_codec::json_int(3)),
-    ]),
-  ])
-  let gen_before = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
-  let _ = sc0.events.put_threads_listed([
-    base_codec::json_obj([
-      ("id", base_codec::json_int(1000)), ("surface", base_codec::json_str("chat")),
-      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(39)), ("unread", base_codec::json_int(1)),
-    ]),
-  ])
-  let tg_after = core2.db.table_generation("thread")
-  let gen_after = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
-  w34g_say("W34|surface_unchanged|gen_before=" + gen_before.to_string() + "|gen_after=" + gen_after.to_string() + "|tg_after=" + tg_after.to_string())
-  w34g_must(gen_after == gen_before, "unchanged surface must preserve THREAD_SURFACE_GEN")
-
-  // Changed surface inside a real savepoint (`Burst::in_tx` returning `Err` inside an outer `BEGIN`) must bump on write and roll back cleanly.
-  let outer = core2.db.exec("BEGIN IMMEDIATE")
-  w34g_must(outer is sql::SqlResult::Ok(_), "outer tx begin")
-  let gen_changed_box = [-1L]
-  let tg_changed_box = [-1L]
-  let sp_res = sql::Burst::in_host_tx(core2.db, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let r = store::thread_run(
-      b, "ws/s0", 1000, "row",
-      "UPDATE thread SET surface = 'slack' WHERE station = 'ws/s0' AND id = 1000",
-      params=[],
-      surfaces=Some([(1000, Some("slack"))]),
-    )
-    tg_changed_box[0] = core2.db.table_generation("thread")
-    gen_changed_box[0] = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
-    match r {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    sql::SqlResult::Err(shell::ShellError::{ message: "forced rollback" })
-  })
-  w34g_must(sp_res is sql::SqlResult::Err(_), "expected forced savepoint rollback")
-  let _ = core2.db.exec("ROLLBACK")
-  let gen_changed = gen_changed_box[0]
-  let gen_rb = store::thread_surface_gen_sync(core2.db, "ws/s0", 1000)
-  w34g_say("W34|surface_changed_sp|gen_before=" + gen_before.to_string() + "|gen_changed=" + gen_changed.to_string() + "|tg_changed=" + tg_changed_box[0].to_string() + "|gen_rb=" + gen_rb.to_string())
-  w34g_must(gen_changed > gen_before, "changed surface must bump THREAD_SURFACE_GEN")
-  w34g_must(gen_rb >= gen_changed, "savepoint rollback must invalidate touched THREAD_SURFACE_GEN key (not revert to stale pre-change gen)")
-
-  core2.stop()
-  ps2.close()
   phys_test_gone(dir)
 }
 

@@ -431,3 +431,52 @@ test "shadowing VIEW named like a companion trigger never fools open checks (rea
   rw.close()
   s.dispose()
 }
+
+test "wrong-host companion trigger and VIEW named like companion table are dropped and rebuilt on writable reopen" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  // (a) Wrong-host trigger: TRIGGER entry_person_drop ON letter
+  let name_trig = "ec-wrong-host-trigger"
+  let db1 = ec_open(s, name_trig)
+  ec_exec(db1, "DROP TRIGGER entry_person_drop")
+  ec_exec(db1, "CREATE TRIGGER entry_person_drop AFTER DELETE ON letter BEGIN SELECT 1; END")
+  db1.close()
+
+  let ro1 = match store::open_account_db(rdi_query_only_shell(s), name_trig) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("entry companion: ro open " + name_trig + ": " + e.message)
+  }
+  ec_must(!ro1.verified_tables.contains(store::ENTRY_PERSON_READY), "ro rejects wrong-host entry_person_drop trigger")
+  ro1.close()
+
+  let rw1 = ec_open(s, name_trig)
+  ec_must(ec_count(rw1, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entry' AND name = 'entry_person_drop'") == 1, "rw rebuilt entry_person_drop on entry")
+  ec_must(ec_count(rw1, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'letter' AND name = 'entry_person_drop'") == 0, "rw dropped wrong-host trigger on letter")
+  ec_exec(rw1, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"lin\",\"fromBot\":0}')")
+  ec_must(ec_count(rw1, "SELECT count(*) FROM entry_person_row WHERE station = 's' AND thread = 1 AND n = 1") == 1, "entry_person_row maintained after trigger rebuild")
+  ec_exec(rw1, "DELETE FROM entry WHERE station = 's' AND thread = 1 AND n = 1")
+  ec_must(ec_count(rw1, "SELECT count(*) FROM entry_person_row WHERE station = 's' AND thread = 1 AND n = 1") == 0, "rebuilt entry_person_drop deletes companion row")
+  rw1.close()
+
+  // (b) VIEW occupying companion table name: VIEW entry_person_row
+  let name_view = "ec-table-as-view"
+  let db2 = ec_open(s, name_view)
+  ec_exec(db2, "DROP TABLE entry_person_row")
+  ec_exec(db2, "CREATE VIEW entry_person_row AS SELECT 's' AS station, 1 AS thread, 1 AS n")
+  db2.close()
+
+  let ro2 = match store::open_account_db(rdi_query_only_shell(s), name_view) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("entry companion: ro open " + name_view + ": " + e.message)
+  }
+  ec_must(!ro2.verified_tables.contains(store::ENTRY_PERSON_READY), "ro rejects VIEW named entry_person_row")
+  ro2.close()
+
+  let rw2 = ec_open(s, name_view)
+  ec_must(ec_count(rw2, "SELECT count(*) FROM sqlite_master WHERE type = 'view' AND name = 'entry_person_row'") == 0, "rw dropped VIEW entry_person_row")
+  ec_must(ec_count(rw2, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'entry_person_row'") == 1, "rw recreated real table entry_person_row")
+  ec_must(rw2.verified_tables.contains(store::ENTRY_PERSON_READY), "empty log DB marks entry_person_row ready after replacing VIEW")
+  ec_exec(rw2, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 2, 7, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":20,\"author\":\"lin\",\"fromBot\":0}')")
+  ec_must(ec_count(rw2, "SELECT count(*) FROM entry_person_row WHERE station = 's' AND thread = 2 AND n = 7") == 1, "INSERT INTO entry maintains rebuilt entry_person_row table")
+  rw2.close()
+  s.dispose()
+}
