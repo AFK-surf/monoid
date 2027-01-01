@@ -2427,97 +2427,98 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       let untracked = self.note_file_write_sql(sql)
       self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked || multi)
       if multi || !is_non_shared_ddl(sql) {
-        let touches = match sql_write_target_table(sql) {
+        let target = sql_write_target_table(sql)
+        let touches = match target {
           Some(tbl) => opened_view_write_touches(tbl, sql)
           None => true
         }
         if touches { self.begin_opened_view_commit() }
-        let plive = match sql_write_target_table(sql) {
+        let plive = match target {
           Some(tbl) => projects_live_write_touches(tbl, sql)
           None => true
         }
         if plive { self.begin_projects_live_commit() }
-        let answers = match sql_write_target_table(sql) {
+        let answers = match target {
           Some(tbl) => answers_write_touches(tbl, sql)
           None => true
         }
         if answers { self.begin_answers_commit() }
-        let tproj = match sql_write_target_table(sql) {
+        let tproj = match target {
           Some(tbl) => thread_project_write_touches(tbl, sql)
           None => true
         }
         if tproj { self.begin_thread_project_commit() }
-        let rig_adds = match sql_write_target_table(sql) {
+        let rig_adds = match target {
           Some(tbl) => tbl == "rig_adds"
           None => true
         }
         if rig_adds { self.begin_rig_adds_commit() }
-        let identities = match sql_write_target_table(sql) {
+        let identities = match target {
           Some(tbl) => tbl == "identities"
           None => true
         }
         if identities { self.begin_identities_commit() }
-        let account_emails = match sql_write_target_table(sql) {
+        let account_emails = match target {
           Some(tbl) => tbl == "account_emails"
           None => true
         }
         if account_emails { self.begin_account_emails_commit() }
-        let chat_shares = match sql_write_target_table(sql) {
+        let chat_shares = match target {
           Some(tbl) => tbl == "chat_shares"
           None => true
         }
         if chat_shares { self.begin_chat_shares_commit() }
-        let session_paths = match sql_write_target_table(sql) {
+        let session_paths = match target {
           Some(tbl) => session_paths_write_touches(tbl, sql)
           None => true
         }
         if session_paths { self.begin_session_paths_commit() }
-        let sessions_conv = match sql_write_target_table(sql) {
+        let sessions_conv = match target {
           Some(tbl) => sessions_conv_write_touches(tbl, sql)
           None => true
         }
         if sessions_conv { self.begin_sessions_conv_commit() }
-        let profile_status = match sql_write_target_table(sql) {
+        let profile_status = match target {
           Some(tbl) => tbl == "profile_status"
           None => true
         }
         if profile_status { self.begin_profile_status_commit() }
-        let pending_cards = match sql_write_target_table(sql) {
+        let pending_cards = match target {
           Some(tbl) => pending_cards_write_touches(tbl, sql)
           None => true
         }
         if pending_cards { self.begin_pending_cards_commit() }
-        let search_threads = match sql_write_target_table(sql) {
+        let search_threads = match target {
           Some(tbl) => search_threads_write_touches(tbl, sql)
           None => true
         }
         if search_threads { self.begin_search_threads_commit() }
-        let search_jobs = match sql_write_target_table(sql) {
+        let search_jobs = match target {
           Some(tbl) => search_jobs_write_touches(tbl, sql)
           None => true
         }
         if search_jobs { self.begin_search_jobs_commit() }
-        let search_entries = match sql_write_target_table(sql) {
+        let search_entries = match target {
           Some(tbl) => search_entries_write_touches(tbl, sql)
           None => true
         }
         if search_entries { self.begin_search_entries_commit() }
-        let jobs_added = match sql_write_target_table(sql) {
+        let jobs_added = match target {
           Some(tbl) => jobs_added_write_touches(tbl, sql)
           None => true
         }
         if jobs_added { self.begin_jobs_added_commit() }
-        let outflow = match sql_write_target_table(sql) {
+        let outflow = match target {
           Some(tbl) => outflow_chats_write_touches(tbl, sql)
           None => true
         }
         if outflow { self.begin_outflow_commit() }
-        let hist = match sql_write_target_table(sql) {
+        let hist = match target {
           Some(tbl) => usage_15m_hist_touches(tbl, sql)
           None => true
         }
         if hist { self.begin_usage_15m_commit() }
-        let ranged = match sql_write_target_table(sql) {
+        let ranged = match target {
           Some(tbl) => usage_range_kinds(tbl, sql) != 0
           None => true
         }
