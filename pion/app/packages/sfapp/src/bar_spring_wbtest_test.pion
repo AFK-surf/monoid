@@ -466,20 +466,23 @@ test "bar: back-to-home notch return skips idle lens/menu/scale/tint/saturated-n
   let run = fn(arm_drag : Bool) -> (Int, Int, Int) {
     new_run()
     let t = tape_chat(2, 351.0, 805.0)
+    let period = 1000.0 / 120.0
+    t.set_frame_period(period)
+    // First return to Home and mount the bar in Liquid mode so bar_lens_on.v is freshly evaluated (not stale from
+    // any preceding Frosted/Solid test), then re-open the chat before measuring back-to-home.
+    let chat_page = sfbase::app.nav.top()
+    if !on_first_chat() {
+      panic("expected to start on chat page before Liquid warm-up")
+    }
     ui::set_glass_material(.Liquid)
     ui::set_glass_solid(Some(false))
     ui::set_glass_edge_blurs(true)
-    t.draw()
-    let period = 1000.0 / 120.0
-    t.set_frame_period(period)
+    t.back()
+    t.run_for(ui::move_most_ms * 2.0 + 400.0)
     if ui::glass_material() != ui::GlassMaterial::Liquid || !bar_lens_on.v {
       panic("expected Liquid glass material with bar_lens_on == true")
     }
     if arm_drag {
-      // Arm bar_mirror_armed directly through a real finger drag after returning to Home once, then re-open chat.
-      let chat_page = sfbase::app.nav.top()
-      t.back()
-      t.run_for(ui::move_most_ms * 2.0 + 400.0)
       let mut at = t.time()
       let w_bar = 351.0 - 2.0 * bar_inset_edge
       let n_items = bar_laid_now().items.length()
@@ -496,41 +499,59 @@ test "bar: back-to-home notch return skips idle lens/menu/scale/tint/saturated-n
       t.run_for(ui::move_most_ms * 2.0 + 400.0)
       collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_place("chats", kept=true) |> ignore })
       t.run_for(ui::move_most_ms * 2.0 + 400.0)
-      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(chat_page) })
-      t.run_for(ui::move_most_ms * 2.0 + 400.0)
       if !bar_mirror_armed.untracked() {
         panic("expected bar_mirror_armed to be true after drag in Liquid mode")
       }
+    }
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(chat_page) })
+    t.run_for(ui::move_most_ms * 2.0 + 400.0)
+    if !on_first_chat() {
+      panic("expected to be on chat page before measuring t.back()")
     }
     let tree = collections::opt_unwrap(ui::view_tree())
     let w0 = tree.work()
     let mut at = t.time()
     t.back()
+    let want_all_end = bar_all_until()
     let mut post_slide_max = 0
     for i in 0..<100 {
       at = at + period
       let b0 = tree.work().bindings_run
       t.frame_at(at)
+      if i == 0 {
+        // R3 P1 parity: restored moved_by deadlines keep tree.ways_end() aligned with bar_all_until().
+        let we = tree.ways_end()
+        if we < want_all_end - 0.01 {
+          panic("tree.ways_end() shortened ahead of bar_all_until(): ways_end=\{we} want=\{want_all_end}")
+        }
+      }
       let b = tree.work().bindings_run - b0
       if i >= 50 && i < 85 && b > post_slide_max {
         post_slide_max = b
       }
     }
+    let back_on_home = sfbase::app.nav.top() == sfbase::Page::Home && bar.k.to == 1.0 && match bar.told { Some(told) => told.shown, Option::None => false }
     let w1 = tree.work()
     ui::set_glass_solid(Option::None)
     ui::set_glass_material(.Liquid)
     sf::set_comma_look(false)
     ui::set_glass_edge_blurs(false)
     ui::run_let_go()
+    if !back_on_home {
+      panic("expected to settle back on Home with shown bar and bar.k.to == 1.0")
+    }
     (w1.bindings_run - w0.bindings_run, w1.same - w0.same, post_slide_max)
   }
   let (total0, same0, max0) = run(false)
   let (total1, same1, max1) = run(true)
   // Baseline on origin/main was ~4,336 total / ~2,777 same / 38 post-slide bindings/frame on Home.
-  if !(total0 <= 2200 && same0 <= 600 && max0 <= 25) {
+  // R3 restores all moved_by deadlines to bar_all_until() (exact ways_end() parity):
+  // - pre-drag Liquid: ~1,783 total / ~393 same (<= 28 on the i=84 settle wake)
+  // - post-drag Liquid (4 extra mirror slots mounted with bar_all_moved): ~2,221 total / ~468 same (<= 36 on i=84)
+  if !(total0 <= 2000 && same0 <= 500 && max0 <= 30) {
     panic("liquid pre-drag back-to-home bindings regressed: total=\{total0} same=\{same0} post_slide_max=\{max0}")
   }
-  if !(total1 <= 2200 && same1 <= 600 && max1 <= 25) {
+  if !(total1 <= 2400 && same1 <= 600 && max1 <= 38) {
     panic("liquid post-drag back-to-home bindings regressed: total=\{total1} same=\{same1} post_slide_max=\{max1}")
   }
 }
@@ -553,7 +574,7 @@ test "bar: Comma/Solid back-to-home notch return skips idle bindings" {
     platform=2,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/bar_spring_wbtest_test.pion:547@stillfail",
+    loc="src/sfapp/bar_spring_wbtest_test.pion:567@stillfail",
   )
   let period = 1000.0 / 120.0
   t.set_frame_period(period)
@@ -568,6 +589,11 @@ test "bar: Comma/Solid back-to-home notch return skips idle bindings" {
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   })
   t.run_for(ui::move_most_ms * 2.0 + 400.0)
+  if !on_first_chat() {
+    sf::set_comma_look(false)
+    ui::set_glass_material(.Liquid)
+    panic("expected to be on chat page before measuring t.back() in Comma/Solid test")
+  }
   let w0 = tree.work()
   let mut at = t.time()
   t.back()
@@ -585,13 +611,17 @@ test "bar: Comma/Solid back-to-home notch return skips idle bindings" {
   let total_s = w1.bindings_run - w0.bindings_run
   let same_s = w1.same - w0.same
   let lens_off = !bar_lens_on.v
+  let back_on_home = sfbase::app.nav.top() == sfbase::Page::Home && bar.k.to == 1.0 && match bar.told { Some(told) => told.shown, Option::None => false }
   sf::set_comma_look(false)
   ui::set_glass_material(.Liquid)
   ui::run_let_go()
+  if !back_on_home {
+    panic("expected Comma/Solid test to settle back on Home with shown bar and bar.k.to == 1.0")
+  }
   if !lens_off {
     panic("expected bar_lens_on == false in Comma/Solid mode")
   }
-  if !(total_s <= 2200 && same_s <= 600 && post_slide_max <= 25) {
+  if !(total_s <= 2200 && same_s <= 600 && post_slide_max <= 30) {
     panic("comma/solid back-to-home bindings regressed: total=\{total_s} same=\{same_s} post_slide_max=\{post_slide_max}")
   }
 }
@@ -611,21 +641,54 @@ test "bar: bar_k_sat_until bounds notch saturation cleanly and stays conservativ
   if !(end_alpha > t.time() && end_alpha < end_dx && end_dx < end_icon && end_icon < end_full) {
     panic("expected strictly ordered saturation bounds: alpha=\{end_alpha} dx=\{end_dx} icon=\{end_icon} full=\{end_full}")
   }
-  // Verify exact parity past each saturation bound on clean 0->1
-  let mut s = end_icon
-  while s <= end_full {
-    let k = bar.k_at(s)
-    if !(k >= 0.90) { panic("k dipped below 0.90 after icon saturation bound: \{k} at \{s}") }
-    if !(bar_disc_dx_at(s) == 0.0) { panic("disc dx non-zero after dx saturation bound") }
-    if !(bar_disc_look_at(s).0 == 1.0) { panic("disc alpha != 1 after alpha saturation bound") }
-    s = s + 12.0
+  // Check each positive-stroke saturation bound independently AND verify tightness (-0.1ms is still unsaturated).
+  if !(bar_disc_look_at(end_alpha - 0.1).0 < 1.0 && bar_disc_look_at(end_alpha).0 == 1.0) {
+    panic("end_alpha bound not tight: before=\{bar_disc_look_at(end_alpha - 0.1).0} at=\{bar_disc_look_at(end_alpha).0} end=\{end_alpha}")
   }
-  // P1-2 regression: mid-flight reversal (chats -> remote -> chats at 145ms) has non-zero v0,
-  // so bar_k_sat_until must return bar.k.end() conservatively instead of skipping unsaturated samples.
+  if !(bar_disc_dx_at(end_dx - 0.1) != 0.0 && bar_disc_dx_at(end_dx) == 0.0) {
+    panic("end_dx bound not tight: before=\{bar_disc_dx_at(end_dx - 0.1)} at=\{bar_disc_dx_at(end_dx)} end=\{end_dx}")
+  }
+  if !(bar.k_at(end_icon - 0.1) < 0.90 && bar.k_at(end_icon) >= 0.90) {
+    panic("end_icon bound not tight: before=\{bar.k_at(end_icon - 0.1)} at=\{bar.k_at(end_icon)} end=\{end_icon}")
+  }
+  let mut sa = end_alpha
+  while sa <= end_full {
+    if !(bar_disc_look_at(sa).0 == 1.0) { panic("disc alpha != 1 after end_alpha at \{sa}") }
+    sa = sa + 12.0
+  }
+  let mut sd = end_dx
+  while sd <= end_full {
+    if !(bar_disc_dx_at(sd) == 0.0) { panic("disc dx non-zero after end_dx at \{sd}") }
+    sd = sd + 12.0
+  }
+  let mut si = end_icon
+  while si <= end_full {
+    if !(bar.k_at(si) >= 0.90) { panic("k dipped below 0.90 after end_icon at \{si}") }
+    si = si + 12.0
+  }
+  // Verify closing-stroke saturation bounds (0.55, 0.05, 0.001) are tight and never stop early.
   t.run_for(ui::move_most_ms * 2.0 + 400.0)
   let tree = collections::opt_unwrap(ui::view_tree())
   tree.event(t.time(), fn() { sfbase::go_place("remote") |> ignore })
-  t.run_for(145.0)
+  let c_full = bar.k.end()
+  let c_icon = bar_k_sat_until(0.55, 0.90)
+  let c_disc = bar_k_sat_until(bar_disc_k_start, bar_disc_k_full)
+  let c_bond = bar_k_sat_until(0.001, (bar_laid_now().track + bar_bond_break_gap) / (bar_laid_now().track + act_gap))
+  if !(bar.k_at(c_icon - 0.1) > 0.55 && bar.k_at(c_icon) <= 0.55) {
+    panic("close icon bound not tight: before=\{bar.k_at(c_icon - 0.1)} at=\{bar.k_at(c_icon)}")
+  }
+  if !(bar.k_at(c_disc - 0.1) > bar_disc_k_start && bar.k_at(c_disc) <= bar_disc_k_start) {
+    panic("close disc bound not tight: before=\{bar.k_at(c_disc - 0.1)} at=\{bar.k_at(c_disc)}")
+  }
+  if !(bar.k_at(c_bond - 0.1) > 0.001 && bar.k_at(c_bond) <= 0.001) {
+    panic("close bond bound not tight: before=\{bar.k_at(c_bond - 0.1)} at=\{bar.k_at(c_bond)}")
+  }
+  if !(c_icon < c_disc && c_disc < c_bond && c_bond < c_full) {
+    panic("expected strictly ordered close bounds: icon=\{c_icon} disc=\{c_disc} bond=\{c_bond} full=\{c_full}")
+  }
+  // P1-2 / P2-2 regression: mid-flight reversal (chats -> remote -> chats at exact 145ms) has non-zero v0,
+  // so bar_k_sat_until must return bar.k.end() conservatively and the live disc node tracks the exact +13ms dip.
+  t.run_for_exact(145.0)
   let rev_t = t.time()
   tree.event(rev_t, fn() { sfbase::go_place("chats") |> ignore })
   t.draw()
@@ -636,12 +699,16 @@ test "bar: bar_k_sat_until bounds notch saturation cleanly and stays conservativ
   if !(rev_alpha_end == rev_end && rev_dx_end == rev_end && rev_icon_end == rev_end) {
     panic("mid-flight reversal must return bar.k.end() conservatively: end=\{rev_end} got=(\{rev_alpha_end}, \{rev_dx_end}, \{rev_icon_end})")
   }
-  // Sample +13ms after reversal where k briefly dips below 0.30/0.45 and confirm disc alpha tracks exact value.
-  let dip_t = rev_t + 13.0
-  let dip_k = bar.k_at(dip_t)
-  let want_alpha = if dip_k <= bar_disc_k_start { 0.0 } else { sf::dclamp((dip_k - bar_disc_k_start) / 0.15, 0.0, 1.0) }
-  if !(bar_disc_look_at(dip_t).0 == want_alpha) {
-    panic("disc alpha mismatch at +13ms reversal dip: k=\{dip_k} got=\{bar_disc_look_at(dip_t).0} want=\{want_alpha}")
+  // `t.draw()` advances the tester clock by one step; target exact `rev_t + 13.0` (`k ~= 0.199665`).
+  let rem = rev_t + 13.0 - t.time()
+  if rem > 0.0 {
+    t.run_for_exact(rem)
+  }
+  let dip_k = bar.k_at(t.time())
+  let want_alpha = bar_disc_look_at(t.time()).0
+  let disc_alpha = tree.alpha_own(collections::opt_unwrap(bar_action_anchor.v).id())
+  if !((disc_alpha - want_alpha).abs() <= 0.001 && disc_alpha < 1.0) {
+    panic("live disc alpha mismatch at exact +13ms reversal dip: rev_t=\{rev_t} set_at=\{bar.k.set_at} now=\{t.time()} dt=\{t.time() - bar.k.set_at} k=\{dip_k} got=\{disc_alpha} want=\{want_alpha}")
   }
   ui::run_let_go()
 }
