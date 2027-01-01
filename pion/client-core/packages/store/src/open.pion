@@ -352,10 +352,32 @@ fn edited_words(text : String, coded : Bool, steps : Array[base_codec::Json]) ->
   (words, code)
 }
 
+/// Push non-empty `card.context` and `card.questions[].context` strings from a message's effective card.
+fn push_card_context_words(out : Array[String], card : Option[base_codec::Json]) -> Unit {
+  guard card is Some(base_codec::Json::Obj(fields)) else { return }
+  match base_codec::json_obj_get(fields, "context") {
+    Some(base_codec::Json::Str(ctx)) if ctx != "" => out.push(ctx)
+    _ => ()
+  }
+  match base_codec::json_obj_get(fields, "questions") {
+    Some(base_codec::Json::Arr(qs)) => {
+      for q in qs {
+        match base_codec::json_get(q, "context") {
+          Some(base_codec::Json::Str(qctx)) if qctx != "" => out.push(qctx)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
 /// The words of the page's Markdown the chat view draws (`views` `project_chat`): each message shown (not a letter, not
 /// deleted in the page) as its edits in the page leave it, an agent's where it says something, still.fail's where no
-/// code says it (its pill's words read of its text). Nothing else of the page is drawn as Markdown: letters, tool rows,
-/// deletes, a person's words, the drafts an edit replaced, an edit whose message is not in the page.
+/// code says it (its pill's words read of its text), plus any effective decision card's `context` and
+/// `questions[].context` so `chat:make` does not issue a second `sql_md_many`. Nothing else of the page is drawn as
+/// Markdown: letters, tool rows, deletes, a person's words, the drafts an edit replaced, an edit whose message is not
+/// in the page.
 fn drawn_chat_words_i64(entries : Array[Entry], raw : Array[(Int64, base_codec::Json)]) -> Array[String] {
   let deleted : Map[Int64, Bool] = Map::new()
   let edits : Map[Int64, Array[base_codec::Json]] = Map::new()
@@ -379,10 +401,20 @@ fn drawn_chat_words_i64(entries : Array[Entry], raw : Array[(Int64, base_codec::
     let e = entries[i]
     let en = raw[i].0
     if !e.shown() || deleted.contains(en) { continue }
+    let steps_opt = edits.get(en)
+    let mut card = base_codec::json_get(raw[i].1, "card")
+    if steps_opt is Some(steps) {
+      for s in steps {
+        if base_codec::json_get(s, "card") is Some(base_codec::Json::Obj(c)) {
+          card = Some(base_codec::Json::Obj(c))
+        }
+      }
+    }
+    push_card_context_words(out, card)
     let agent = e.author_kind == "agent"
     if !agent && !is_system_author(e.author_kind) { continue }
     let coded = base_codec::json_get(raw[i].1, "noticeCode") is Some(base_codec::Json::Obj(_))
-    let (words, coded) = match edits.get(en) {
+    let (words, coded) = match steps_opt {
       Some(steps) => edited_words(e.text, coded, steps)
       None => (e.text, coded)
     }

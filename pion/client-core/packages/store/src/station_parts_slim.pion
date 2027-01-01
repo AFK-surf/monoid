@@ -90,6 +90,206 @@ fn slim_profile_of(address : String, pid : String = "?3") -> String {
   " AND sp.pid=" + pid + " AND sp.pid IS NOT NULL ORDER BY sp.ord LIMIT 1)"
 }
 
+/// Raw slot text for callers that validate in Pion via `slim_profile_text_checked`, avoiding SQLite's double
+/// overflow-page read and re-encode on `CASE WHEN json_valid(sp.json) THEN json(sp.json) END`.
+fn slim_profile_raw_of(address : String, pid : String = "?3") -> String {
+  "(SELECT sp.json FROM station_profile sp INDEXED BY station_profile_pid WHERE sp.address=" + address +
+  " AND sp.pid=" + pid + " AND sp.pid IS NOT NULL ORDER BY sp.ord LIMIT 1)"
+}
+
+struct SlimJsonCheck {
+  s : String
+  n : Int
+  mut pos : Int
+  mut depth : Int
+}
+
+fn SlimJsonCheck::at(self : SlimJsonCheck) -> Int {
+  if self.pos < self.n { self.s.code_unit_at(self.pos) } else { -1 }
+}
+
+fn SlimJsonCheck::word(self : SlimJsonCheck, w : String) -> Bool {
+  let k = w.length()
+  if self.pos + k > self.n { return false }
+  for i in 0..<k {
+    if self.s.code_unit_at(self.pos + i) != w.code_unit_at(i) { return false }
+  }
+  self.pos += k
+  true
+}
+
+fn SlimJsonCheck::is_hex(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn SlimJsonCheck::string(self : SlimJsonCheck) -> Bool {
+  let s = self.s
+  let n = self.n
+  let mut p = self.pos + 1
+  while p < n {
+    let c = s.code_unit_at(p)
+    p += 1
+    if c >= 32 && c < 128 && c != 34 && c != 92 {
+      while p < n {
+        let ch = s.code_unit_at(p)
+        if ch >= 32 && ch < 128 && ch != 34 && ch != 92 { p += 1 } else { break }
+      }
+      continue
+    }
+    if c == 34 {
+      self.pos = p
+      return true
+    }
+    if c == 92 {
+      if p >= n { return false }
+      let e = s.code_unit_at(p)
+      p += 1
+      if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+        continue
+      }
+      if e == 117 {
+        if p + 4 > n { return false }
+        for _ in 0..<4 {
+          if !SlimJsonCheck::is_hex(s.code_unit_at(p)) { return false }
+          p += 1
+        }
+        continue
+      }
+      return false
+    }
+    if c < 32 { return false }
+    // Validate non-ASCII UTF-8 bytes so malformed UTF-8 falls back to SQLite's check.
+    if c >= 0xC2 && c <= 0xDF {
+      if p + 1 > n || (s.code_unit_at(p) & 0xC0) != 0x80 { return false }
+      p += 1
+    } else if c >= 0xE0 && c <= 0xEF {
+      if p + 2 > n { return false }
+      let b1 = s.code_unit_at(p)
+      let b2 = s.code_unit_at(p + 1)
+      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return false }
+      if (c == 0xE0 && b1 < 0xA0) || (c == 0xED && b1 > 0x9F) { return false }
+      p += 2
+    } else if c >= 0xF0 && c <= 0xF4 {
+      if p + 3 > n { return false }
+      let b1 = s.code_unit_at(p)
+      let b2 = s.code_unit_at(p + 1)
+      let b3 = s.code_unit_at(p + 2)
+      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 { return false }
+      if (c == 0xF0 && b1 < 0x90) || (c == 0xF4 && b1 > 0x8F) { return false }
+      p += 3
+    } else {
+      return false
+    }
+  }
+  false
+}
+
+fn SlimJsonCheck::number(self : SlimJsonCheck) -> Bool {
+  let s = self.s
+  let n = self.n
+  let mut p = self.pos
+  if p < n && s.code_unit_at(p) == 45 { p += 1 }
+  if p >= n { return false }
+  let d = s.code_unit_at(p)
+  if d == 48 {
+    p += 1
+  } else if d >= 49 && d <= 57 {
+    p += 1
+    while p < n {
+      let ch = s.code_unit_at(p)
+      if ch >= 48 && ch <= 57 { p += 1 } else { break }
+    }
+  } else {
+    return false
+  }
+  if p < n && s.code_unit_at(p) == 46 {
+    p += 1
+    if p >= n { return false }
+    let f = s.code_unit_at(p)
+    if f < 48 || f > 57 { return false }
+    p += 1
+    while p < n {
+      let ch = s.code_unit_at(p)
+      if ch >= 48 && ch <= 57 { p += 1 } else { break }
+    }
+  }
+  if p < n {
+    let e = s.code_unit_at(p)
+    if e == 101 || e == 69 {
+      p += 1
+      if p < n && (s.code_unit_at(p) == 43 || s.code_unit_at(p) == 45) { p += 1 }
+      if p >= n { return false }
+      let f = s.code_unit_at(p)
+      if f < 48 || f > 57 { return false }
+      p += 1
+      while p < n {
+        let ch = s.code_unit_at(p)
+        if ch >= 48 && ch <= 57 { p += 1 } else { break }
+      }
+    }
+  }
+  self.pos = p
+  true
+}
+
+fn SlimJsonCheck::value(self : SlimJsonCheck) -> Bool {
+  let c = self.at()
+  if c == 34 { return self.string() }
+  if c == 123 {
+    self.depth += 1
+    if self.depth > 512 { return false }
+    self.pos += 1
+    if self.at() == 125 { self.pos += 1; self.depth -= 1; return true }
+    while true {
+      if self.at() != 34 || !self.string() { return false }
+      if self.at() != 58 { return false }
+      self.pos += 1
+      if !self.value() { return false }
+      let sep = self.at()
+      if sep == 44 { self.pos += 1; continue }
+      if sep == 125 { self.pos += 1; self.depth -= 1; return true }
+      return false
+    }
+  }
+  if c == 91 {
+    self.depth += 1
+    if self.depth > 512 { return false }
+    self.pos += 1
+    if self.at() == 93 { self.pos += 1; self.depth -= 1; return true }
+    while true {
+      if !self.value() { return false }
+      let sep = self.at()
+      if sep == 44 { self.pos += 1; continue }
+      if sep == 93 { self.pos += 1; self.depth -= 1; return true }
+      return false
+    }
+  }
+  if c == 116 { return self.word("true") }
+  if c == 102 { return self.word("false") }
+  if c == 110 { return self.word("null") }
+  if c == 45 || (c >= 48 && c <= 57) { return self.number() }
+  false
+}
+
+/// Zero-alloc check that `s` is minified valid RFC 8259 JSON (no whitespace outside strings, depth <= 512).
+/// Malformed JSON, >512-deep JSON, or unminified external writes return false so the caller falls back to SQLite.
+fn slim_profile_json_minified_valid(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 { return false }
+  let c = SlimJsonCheck::{ s, n, pos: 0, depth: 0 }
+  c.value() && c.pos == n
+}
+
+/// Validate raw `station_profile.json` outside any `query_each` callback.
+fn slim_profile_text_checked(db : sql::Sql, station : String, id : String, text : String) -> String {
+  if text.length() == 0 { return "" }
+  if slim_profile_json_minified_valid(text) { return text }
+  match row_typed(db, "SELECT " + slim_profile_of("?1", pid="?2"), [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(checked)) => checked
+    _ => ""
+  }
+}
+
 /// Profile `?3`'s part of station `?1`'s `station_part_profiles` (path `?2`): whether its `profiles` is kept whole, that
 /// profile of it, whether it is kept slim with its slots standing (`cold_slim_one`, none where it is kept whole or has
 /// no revision), that profile's slot where it is, and the count its `profiled` names. Each asked once: the part's
@@ -119,7 +319,7 @@ fn slim_profile_part_sql(profile_item_key_bound : Bool = false) -> String {
   let read = "SELECT profiles IS NOT NULL AS h, profiles -> ?2 AS v, profiles IS NULL AND profiles_rev IS NOT NULL AS c, CASE WHEN " +
   "profiles IS NULL AND profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim("station_part_profiles") +
   " THEN json_extract(station_part_profiles.profiled,'$.profiles') END END AS n FROM station_part_profiles WHERE address = ?1 LIMIT 1 OFFSET 0"
-  "SELECT h, v, ok, CASE WHEN ok THEN " + slim_profile_of("?1") + " END, n FROM (SELECT h, v, n, CASE WHEN c THEN coalesce(" + bounds +
+  "SELECT h, v, ok, CASE WHEN ok THEN " + slim_profile_raw_of("?1") + " END, n FROM (SELECT h, v, n, CASE WHEN c THEN coalesce(" + bounds +
   ",0) END AS ok FROM (" + read + ") LIMIT 1 OFFSET 0)"
 }
 
@@ -175,8 +375,8 @@ fn part_slim_forget(db : sql::Sql, address : String) -> Unit {
 /// Profile `id`'s slot of `address`'s part held kept slim (`part_slim_known`), as `slim_profile_part_sql` reads it
 /// (`""` where it has none or it is not JSON); none where it could not be read, for the part to be read again.
 fn slim_profile_one(db : sql::Sql, address : String, id : String) -> Option[String] {
-  match row_typed(db, "SELECT " + slim_profile_of("?1", pid="?2"), [sql::SqlParam::Text(address), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(Some(text)) => Some(text)
+  match row_typed(db, "SELECT " + slim_profile_raw_of("?1", pid="?2"), [sql::SqlParam::Text(address), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(text)) => Some(slim_profile_text_checked(db, address, id, text))
     _ => None
   }
 }
