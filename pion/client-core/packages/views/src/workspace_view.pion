@@ -96,6 +96,7 @@ fn project_workspace_summary_item(
     emoji: ws_opt_str(primary, detail, "emoji"),
     icon: ws_opt_str(primary, detail, "icon"),
     locked: ws_opt_bool(primary, detail, "locked"),
+    hub_invite_required: j_opt_bool(primary, "hub_invite_required"),
     org,
     ui_config,
     features: None,

@@ -331,6 +331,8 @@ test "cloud_op_rereads and cloud_op_lock_workspace follow afterWrite and rosterO
   let mine = fn(ws : String) -> String { if ws == "W" || ws == "N" { "u1" } else { "" } }
   let none = base_codec::json_obj([])
   let view_n = base_codec::json_obj([("id", base_codec::json_str("N")), ("members", base_codec::json_arr([]))])
+  let unlocked = cloud_op_rereads("u1", "POST", "/v1/workspaces/N/redeem", view_n, mine)
+  cc_calls_ops_must(unlocked.me && unlocked.took.is_some(), "redeeming updates the view and refreshes Hub routes")
   let made = cloud_op_rereads("u1", "POST", "/v1/workspaces", view_n, mine)
   cc_calls_ops_must(made.me && made.workspaces == ["N"] && made.took.is_none(), "made: /v1/me and its view read whole")
   let joined = cloud_op_rereads("u1", "POST", "/v1/invitations/I/accept", none, mine)
@@ -1191,4 +1193,22 @@ test "chats.archived: pages whose rows together pass the bound end too_long, ask
     effect::Exit::Failed(effect::EffectError::Custom(why)) => cc_calls_ops_must(why == TOO_LONG, "too_long: " + why)
     _ => cc_calls_ops_must(false, "expected too_long")
   }
+}
+
+test "cloud op: workspace.redeem forwards just the code, keeps it out of activity, and relays the cloud error" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  let asks : Array[String] = []
+  core.set_cloud_op_executor(fn(sub, method, path, body, after, _, done) {
+    cc_calls_ops_must(sub == "u-alice" && after, "redeeming waits for the account refresh")
+    cc_calls_ops_must(method == "POST" && path == "/v1/workspaces/" + OPS_WS + "/redeem", "workspace endpoint")
+    asks.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+    done(Err(cloud_error("zh", "https://app.example.com", "invite_code_expired")))
+  })
+  let _ = core.handle_wire("{\"id\":14,\"call\":\"workspace.redeem\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"code\":\"ABCD-EFGH-JKMN\"}}")
+  cc_calls_ops_must(asks == ["{\"code\":\"ABCD-EFGH-JKMN\"}"], "one request containing only the invite code")
+  cc_calls_ops_must(!is_doing_public_param("workspace.redeem", "code"), "code is private")
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 14)) == "invite_code_expired", "expired code passed through")
+  cc_calls_ops_must(st.seen.length() == 0 && core.local_outbox.pending_overlay_count() == 0, "never sent to stations or queued")
 }

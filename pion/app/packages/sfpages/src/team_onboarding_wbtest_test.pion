@@ -206,6 +206,8 @@ fn to_tester(
   on~ : ToWorld = to_world(),
   opened~ : Bool = true,
   web~ : Bool = false,
+  invite~ : signals::Signal[String] = signals::signal(""),
+  comma? : Bool,
 ) -> ui::Tester {
   sfbase::reset()
   reset()
@@ -220,6 +222,9 @@ fn to_tester(
     now: fn() { on.now.v },
     topic_read: fn(name, params) {
       let got = base.topic(name, params).get().snapshot()
+      if name == "workspaces" && invite.get() != "" {
+        return sfbase::Topic::{ ..got, value: Some(sffixture::invite_workspaces(invite.get())), error: None }
+      }
       if name == "connects" {
         on.reads.v += 1
         return sfbase::Topic::{
@@ -294,6 +299,7 @@ fn to_tester(
     team_onboarding_resume_node(root, src, fn() { true })
     sf::presented_nodes(root, loc="src/sfpages/team_onboarding_wbtest_test.pion:97")
   }, begun=fn() {
+    if comma is Some(on) { sf::set_comma_look(on) }
     // (not before: the tree of the tester before this one stands till then, and would open it too)
     if opened { sfbase::open_page(sfbase::onboarding_page) }
   }, w=w, h=h, platform=if web { 4 } else if w < 600.0 { 2 } else { 0 }, loc="src/sfpages/team_onboarding_wbtest_test.pion:91")
@@ -323,7 +329,7 @@ fn to_expect(t : ui::Tester, key : String, stage : String) -> Unit {
 
 /// The onboarding is not in view, nor on the stack.
 fn to_no_onboarding(t : ui::Tester, stage : String) -> Unit {
-  for key in ["title", "channelsTitle", "needAdminTitle"] {
+  for key in ["title", "channelsTitle", "needAdminTitle", "inviteTitle"] {
     if to_said(t, "web-main.onboarding." + key) {
       panic(stage + ": onboarding shown: " + cw_words(t))
     }
@@ -2106,4 +2112,145 @@ test "team onboarding: many channels are looked through by name, Enter picking t
   t.type_text("x")
   t.run_for(ui::move_most_ms)
   to_expect(t, "web-main.onboarding.searchNone", "none of that name")
+}
+
+test "team onboarding: invite code, retry by paste and wait for the workspace list" {
+  let gate = signals::signal("admin")
+  let calls : Array[(String, codec::Json)] = []
+  let codes : Array[String] = []
+  let t = to_tester(920.0, 720.0, signals::signal([]), calls, [], fn(name, params) {
+    if name != "workspace.redeem" { return None }
+    if settings::text(Some(params), "workspace") != "ws1" || settings::text(Some(params), "account") != "lin" { panic("wrong workspace or account") }
+    codes.push(settings::text(Some(params), "code"))
+    if codes.length() == 1 { return Some(Err(settings::obj([("code", settings::str("invite_code_used"))]))) }
+    Some(Ok(codec::Json::Null))
+  }, invite=gate)
+  to_expect(t, "web-main.onboarding.inviteTitle", "locked")
+  if !ui::field_has_focus() { panic("code not focused on desktop") }
+  t.type_text("AbCd-EFGH-JKLM")
+  t.frame()
+  if codes.length() != 0 { panic("empty or typed code submitted without Enter") }
+  t.key(ui::key_enter)
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteUsed", "used")
+  t.paste("abcd\u{00a0}–efgh—jk2n")
+  t.frame()
+  if codes != ["AbCd-EFGH-JKLM", "ABCD-EFGH-JK2N"] { panic("only the pasted code should be normalized") }
+  to_expect(t, "web-main.onboarding.inviteWorking", "waiting for the list")
+  gate.set("")
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteDone", "acknowledged")
+  t.run_for(to_settled_ms)
+  to_expect(t, "web-main.onboarding.title", "step one")
+  to_looked_at(t, "after invite")
+}
+
+test "team onboarding: a member can copy the page but cannot redeem, another admin unlocks it" {
+  let gate = signals::signal("member")
+  let t = to_tester(390.0, 844.0, signals::signal([]), [], [], fn(_, _) { None }, invite=gate)
+  to_expect(t, "web-main.onboarding.inviteAdmin", "member")
+  to_expect(t, "web-main.onboarding.inviteCopy", "member")
+  if to_said(t, "web-main.onboarding.inviteSubmit") { panic("member offered redemption") }
+  gate.set("owner")
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteTitle", "owner")
+  gate.set("")
+  t.run_for(to_settled_ms)
+  to_expect(t, "web-main.onboarding.title", "unlocked elsewhere")
+}
+
+test "team onboarding: a lost list refresh lets the same code retry and not now records no completion" {
+  let gate = signals::signal("owner")
+  let calls : Array[(String, codec::Json)] = []
+  let codes : Array[String] = []
+  let t = to_tester(920.0, 720.0, signals::signal([]), calls, [], fn(name, params) {
+    if name != "workspace.redeem" { return None }
+    codes.push(settings::text(Some(params), "code"))
+    Some(Ok(codec::Json::Null))
+  }, invite=gate)
+  t.paste("ABCD-EFGH-JKLM")
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteWorking", "waiting for workspace state")
+  t.run_for(500.0)
+  to_expect(t, "web-main.onboarding.inviteNetwork", "still no update")
+  to_press(t, sf::t("web-main.onboarding.inviteSubmit"))
+  if codes != ["ABCD-EFGH-JKLM", "ABCD-EFGH-JKLM"] { panic("retry lost the code") }
+  to_press(t, sf::t("web-main.onboarding.inviteLater"))
+  t.frame()
+  to_no_onboarding(t, "closed")
+  for call in calls {
+    if call.0 == "prefs.set" { panic("not now marked onboarding done") }
+  }
+}
+
+test "team onboarding: only a complete ASCII code may submit on paste" {
+  for text in ["一二三四五六七八九十甲乙", "xxxx-1234-567!", "ABCD-EFGH-JKL", "ABCD-EFGH-JKLMN", "abcd1234567ß"] {
+    if tob_pasted_invite(text) != None { panic("invalid paste accepted") }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let t = to_tester(920.0, 720.0, signals::signal([]), calls, [], fn(_, _) { None }, invite=signals::signal("owner"))
+  t.paste("一二三四五六七八九十甲乙")
+  t.frame()
+  for call in calls {
+    if call.0 == "workspace.redeem" { panic("sent unrelated clipboard content") }
+  }
+}
+
+test "team onboarding: check the invite and member pages in both skins" {
+  let saved = sf::comma_look_now()
+  for comma in [false, true] {
+    for width in [320.0, 920.0] {
+      let gate = signals::signal("member")
+      let on = to_world()
+      on.holds.v = ["workspace.redeem"]
+      let t = to_tester(width, 844.0, signals::signal([]), [], [], to_hub, on=on, invite=gate, comma=comma)
+      if sf::comma_look_now() != comma { panic("wrong look") }
+      to_expect(t, "web-main.onboarding.inviteCopy", "member")
+      to_looked_at(t, "member")
+      gate.set("admin")
+      t.run_for(to_settled_ms)
+      to_expect(t, "web-main.onboarding.inviteTitle", "locked")
+      to_looked_at(t, "locked")
+      t.tap_text("XXXX-XXXX-XXXX")
+      t.paste("abcd efgh-1234")
+      t.frame()
+      to_expect(t, "web-main.onboarding.inviteWorking", "redeeming")
+      to_looked_at(t, "redeeming")
+      (on.held[0].1)(to_refused("invite_code_used", "used"))
+      t.frame()
+      to_expect(t, "web-main.onboarding.inviteUsed", "used")
+      to_looked_at(t, "used")
+      to_press(t, sf::t("web-main.onboarding.inviteSubmit"))
+      gate.set("")
+      t.frame()
+      to_expect(t, "web-main.onboarding.inviteDone", "unlocked")
+      to_looked_at(t, "unlocked")
+    }
+  }
+  sf::set_comma_look(saved)
+}
+
+test "team onboarding: old redemption callbacks cannot clear a retry or hide a cloud error" {
+  let gate = signals::signal("admin")
+  let on = to_world()
+  on.holds.v = ["workspace.redeem"]
+  let t = to_tester(920.0, 720.0, signals::signal([]), [], [], to_hub, on=on, invite=gate)
+  t.paste("abcd1234efgh")
+  t.frame()
+  (on.held[0].1)(Ok(codec::Json::Null))
+  gate.set("member")
+  t.frame()
+  gate.set("owner")
+  t.frame()
+  t.paste("abcd1234efgh")
+  t.frame()
+  t.run_for(500.0)
+  to_expect(t, "web-main.onboarding.inviteWorking", "retry still pending")
+  (on.held[1].1)(to_refused("rate_limited", "Please slow down"))
+  t.frame()
+  if t.find("Please slow down").is_none() { panic("lost the cloud error") }
+  to_press(t, sf::t("web-main.onboarding.inviteSubmit"))
+  (on.held[2].1)(to_refused("host", "connection failed"))
+  t.frame()
+  to_expect(t, "web-main.onboarding.inviteNetwork", "transport failure")
 }

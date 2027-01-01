@@ -240,7 +240,10 @@ fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboar
           st.name_given.v = name
         }
         let now = fn() { team_onboarding_step(src, core, w, st) }
-        let on = TobPage::{ src, core, w, st, step: signals::signal(signals::untracked(now)) }
+        let on = TobPage::{
+          src, core, w, st, step: signals::signal(signals::untracked(now)),
+          page: v, invite: ui::Field::new(), redeeming: signals::signal(false), unlocked: signals::signal(false), invite_seq: signals::ref_new(0), invite_error: signals::signal(("", false)),
+        }
         on.follows(v, now)
         v.takes_back(fn() { on.close() }) |> ignore
         v.pick(fn() { v.window_w() < tob_wide_from }, at_once=true, fn(inner, near) {
@@ -596,11 +599,20 @@ fn team_onboarding_own(core : settings::Core, st : TeamOnboardingWs, ws : String
 
 /// The step of one who may not set the Hub's connects: there is none, an admin has to.
 let tob_barred : Int = -1
+let tob_invite : Int = -2
+let tob_invite_member : Int = -3
 
 ///|
 /// The step the onboarding of workspace `w`, `st` its state, is at: `0` nothing said yet, `1` its name and Slack, `2` its
 /// channels, tob_barred.
 fn team_onboarding_step(src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Int {
+  // Only the explicit cloud flag asks for a code. Keep older clouds on their ordinary path.
+  guard sfbase::workspace_row_of(src, w.id) is Some(row) else { return 0 }
+  if row.hub_invite_required == Some(true) {
+    st.last.v = 0
+    if src.read_only || (row.role != "owner" && row.role != "admin") { return tob_invite_member }
+    return tob_invite
+  }
   let step = if src.read_only { tob_barred } else { team_onboarding_step_now(core, w, st) }
   st.last.v = step
   step
@@ -712,11 +724,21 @@ struct TobPage {
   st : TeamOnboardingWs
   /// The step shown (a moment behind Slack's coming, so its tick is seen).
   step : signals::Signal[Int]
+  // The code never outlives this page or passes through workspace preferences.
+  page : view::View
+  invite : ui::Field
+  redeeming : signals::Signal[Bool]
+  unlocked : signals::Signal[Bool]
+  invite_seq : signals::Ref[Int]
+  invite_error : signals::Signal[(String, Bool)]
 }
 
 /// What the page's button does.
 #derive(Eq)
 enum TobAct {
+  Redeem
+  Redeeming
+  Unlocked
   /// Slack asked for in the browser.
   Connect
   /// Going on without waiting for it.
@@ -817,6 +839,9 @@ fn TobPage::cut_off(self : TobPage) -> Bool {
 
 fn TobPage::act(self : TobPage) -> TobAct {
   let st = self.st
+  if self.step.get() == tob_invite {
+    return if self.unlocked.get() { Unlocked } else if self.redeeming.get() { Redeeming } else { Redeem }
+  }
   match self.step.get() {
     1 =>
     match self.slack() {
@@ -848,6 +873,9 @@ fn TobPage::act(self : TobPage) -> TobAct {
 
 fn tob_act_words(act : TobAct) -> String {
   sf::t(match act {
+    Redeem => "web-main.onboarding.inviteSubmit"
+    Redeeming => "web-main.onboarding.inviteWorking"
+    Unlocked => "web-main.onboarding.inviteDone"
     TobAct::Connect => "web-main.onboarding.connectSlack"
     Later => "web-main.onboarding.later"
     Token => "web-main.onboarding.customBotAction"
@@ -860,9 +888,53 @@ fn tob_act_words(act : TobAct) -> String {
   })
 }
 
+/// Submit once. Only the workspace list can move the page forward, including when another admin redeemed.
+fn TobPage::redeem(self : TobPage) -> Unit {
+  if self.step.untracked() != tob_invite || self.redeeming.untracked() || self.unlocked.untracked() { return }
+  let code = signals::untracked(fn() { utf16::trim(self.invite.text(), chars=" \n\t\r") })
+  if code == "" { return }
+  self.invite_seq.v += 1
+  let seq = self.invite_seq.v
+  let pending = fn() { self.invite_seq.v == seq && self.step.untracked() == tob_invite && self.redeeming.untracked() }
+  self.invite_error.set(("", false))
+  self.redeeming.set(true)
+  (self.core.call)("workspace.redeem", settings::obj([
+    ("account", settings::str(self.here().sub)), ("workspace", settings::str(self.w.id)), ("code", settings::str(code)),
+  ]), fn(r) {
+    if !pending() { return }
+    if r is Ok(_) {
+      // The core has reread the list. Give the view one short turn to receive it before offering a retry.
+      ui::after(self.page, 400.0, fn() {
+        if !pending() { return }
+        self.redeeming.set(false)
+        self.invite_error.set((sf::t("web-main.onboarding.inviteNetwork"), false))
+      }, later=true) |> ignore
+    } else if r is Err(e) {
+      let error = match settings::text(Some(e), "code") {
+        "invite_code_invalid" => (sf::t("web-main.onboarding.inviteInvalid"), true)
+        "invite_code_used" => (sf::t("web-main.onboarding.inviteUsed"), true)
+        "invite_code_expired" => (sf::t("web-main.onboarding.inviteExpired"), true)
+        "host" | "network_error" | "offline" | "timeout" => (sf::t("web-main.onboarding.inviteNetwork"), false)
+        _ => (settings::error_text(e), false)
+      }
+      self.redeeming.set(false)
+      self.invite_error.set(error)
+      if ui::pointing() is .Mouse && error.1 {
+        signals::after_flush(fn() {
+          if self.invite_seq.v != seq || self.step.untracked() != tob_invite { return }
+          self.invite.focus()
+          self.invite.pick(0, utf16::len(self.invite.text()))
+        })
+      }
+    }
+  })
+}
+
 /// The page's button pressed.
 fn TobPage::press(self : TobPage) -> Unit {
   match signals::untracked(fn() { self.act() }) {
+    Redeem => self.redeem()
+    Redeeming | Unlocked => ()
     TobAct::Connect => self.connect()
     Later => self.close()
     Token => self.own_bot()
@@ -1158,6 +1230,11 @@ fn TobPage::join_refused(self : TobPage, e : codec::Json) -> Unit {
 /// What went wrong, or what to do next, said in a line under the button; "" none. Whether it is a fault.
 fn TobPage::note(self : TobPage) -> (String, Bool) {
   let st = self.st
+  if self.step.get() == tob_invite {
+    let error = self.invite_error.get().0
+    if error != "" { return (error, true) }
+    return (sf::t("web-main.onboarding.inviteHint", args=[("app", sf::product())]), false)
+  }
   match self.step.get() {
     1 =>
     if st.oauth_error.get() != "" && self.slack() != 2 {
@@ -1194,7 +1271,26 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
   v.reacts(now, fn(to) {
     let was = self.step.untracked()
     if to == 0 || to == was { return }
-    if was == 1 && to == 2 {
+    if to == tob_invite || to == tob_invite_member {
+      self.invite.set("")
+      self.invite_error.set(("", false))
+      self.redeeming.set(false)
+      self.unlocked.set(false)
+    }
+    if was == tob_invite && to > 0 {
+      let tick = self.redeeming.untracked() && !ui::reduced_motion()
+      self.invite_error.set(("", false))
+      self.unlocked.set(true)
+      self.redeeming.set(false)
+      let advance = fn() {
+        let next = signals::untracked(now)
+        if self.step.untracked() == tob_invite && next > 0 {
+          self.step.set(next)
+          if next == 1 && ui::pointing() is .Mouse { signals::after_flush(fn() { st.name_field.focus() }) }
+        }
+      }
+      if tick { ui::after(v, 400.0, advance, later=true) |> ignore } else { advance() }
+    } else if was == 1 && to == 2 {
       ui::after(v, tob_tick_ms, fn() {
         if self.step.untracked() == 1 && signals::untracked(now) == 2 { self.step.set(2) }
       }, later=true) |> ignore
@@ -1204,7 +1300,7 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
   }, at_start=false)
   // (what it would run on is read while Slack may be asked for, so a press has it)
   v.reacts(fn() { if self.step.get() == 1 { team_onboarding_runs(self.core, self.here()).0 } else { "" } }, fn(_) { })
-  v.reacts(fn() { team_onboarding_owed(self.core, st, self.w) }, fn(now) {
+  v.reacts(fn() { if self.step.get() > 0 { team_onboarding_owed(self.core, st, self.w) } else { ("", TobOwed::Nothing) } }, fn(now) {
     let (id, owed) = now
     if id == "" { return }
     st.told.set(id)
@@ -1212,6 +1308,7 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
   })
   // (one made or renamed here is so before the Hub's list says it; said, it stands as the list has it)
   v.reacts(fn() {
+    if self.step.get() <= 0 { return (false, false) }
     let (own, name) = (st.own_connect.get(), st.renamed.get())
     let there = collections::arr_filter(team_onboarding_connects(self.core, self.here()).slacks, fn(x) { x.id == own })
     (st.own_made.get() && there.length() > 0, name != "" && collections::arr_any(there, fn(x) { x.name == name }))
