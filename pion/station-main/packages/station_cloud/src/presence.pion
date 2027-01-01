@@ -736,6 +736,33 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     if !allowed { return plain_frame_res(out) }
     return ApplyFrameResult::{ ..plain_frame_res(out), desk_alert: Some(body) }
   }
+  if typ == "deliver" {
+    let allowed = provider_eq(store.provider(), Provider::Stillfail) && !store.removed() && store.managed_by_org() && store.org_mode() == "agent"
+    if allowed {
+      let mut found : Option[base_codec::Json] = None
+      match base_codec::json_get(body, "frame") {
+        Some(f) if station_common::json_str_field(f, "type") == Some("desk_alert") => { found = Some(f) }
+        _ => ()
+      }
+      if found.is_none() {
+        match base_codec::json_get(body, "frames") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for x in xs {
+              if station_common::json_str_field(x, "type") == Some("desk_alert") {
+                found = Some(x)
+                break
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      if found.is_some() {
+        return ApplyFrameResult::{ ..plain_frame_res(out), desk_alert: found }
+      }
+    }
+    return plain_frame_res(out)
+  }
   if typ == "org_rpc" {
     match base_codec::json_get(body, "id") {
       Some(base_codec::Json::Str(id)) if id.length() > 0 && id.length() <= 128 => {

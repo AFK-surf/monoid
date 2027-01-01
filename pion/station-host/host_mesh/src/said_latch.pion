@@ -3,13 +3,17 @@
 pub struct PlaneSaidBatch {
   pub release : Bool
   pub models : Option[Option[String]]
+  pub desk_alerts : Array[(String, String)]
 }
+
+let DESK_ALERT_LATCH_MAX : Int = 64
 
 // Coalescing, strictly non-blocking wakeup latch from the single Plane thread to the catalog/release watcher.
 // Single `Mutex[String]` atomically encodes `(release, has_models, has_etag, wake_queued, etag)` in one lock
 // (Send-safe in Pion) paired with a 1-slot wakeup channel, so `notify_*` never blocks and never loses an ETag.
 pub struct PlaneSaidLatch {
   state : Mutex[String]
+  desk_alerts : Mutex[Array[(String, String)]]
   wake : Channel[Bool]
 }
 
@@ -35,8 +39,28 @@ fn decode_latch(raw : String) -> (Bool, Bool, Bool, Bool, String) {
 pub fn PlaneSaidLatch::new() -> PlaneSaidLatch {
   PlaneSaidLatch::{
     state: Mutex::new("0000"),
+    desk_alerts: Mutex::new([]),
     wake: Channel::new(1),
   }
+}
+
+pub fn PlaneSaidLatch::notify_desk_alert(self : PlaneSaidLatch, target_chat : String, notice_text : String) -> Unit {
+  if target_chat == "" { return }
+  self.desk_alerts.with_lock(fn(xs) {
+    xs.push((target_chat, notice_text))
+    if xs.length() > DESK_ALERT_LATCH_MAX {
+      let drop = xs.length() - DESK_ALERT_LATCH_MAX
+      let kept : Array[(String, String)] = []
+      for i in drop..<xs.length() { kept.push(xs[i]) }
+      xs.clear()
+      for item in kept { xs.push(item) }
+    }
+  })
+  let (rel, has_m, has_et, wq, etag) = decode_latch(self.state.lock())
+  let should_ring = !wq
+  self.state.set(encode_latch(rel, has_m, has_et, true, etag))
+  self.state.unlock()
+  if should_ring { let _ = self.wake.send(true) }
 }
 
 pub fn PlaneSaidLatch::notify_release(self : PlaneSaidLatch) -> Unit {
@@ -67,7 +91,12 @@ pub fn PlaneSaidLatch::take(self : PlaneSaidLatch) -> PlaneSaidBatch {
   } else {
     None
   }
-  PlaneSaidBatch::{ release: rel, models: models }
+  let alerts : Array[(String, String)] = []
+  self.desk_alerts.with_lock(fn(xs) {
+    for item in xs { alerts.push(item) }
+    xs.clear()
+  })
+  PlaneSaidBatch::{ release: rel, models: models, desk_alerts: alerts }
 }
 
 pub fn PlaneSaidLatch::next(self : PlaneSaidLatch) -> Option[PlaneSaidBatch] {

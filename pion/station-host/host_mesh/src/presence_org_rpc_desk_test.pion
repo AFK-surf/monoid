@@ -91,9 +91,9 @@ test "desk_rpc_plan maps all 23 methods, encodes queries, rejects bad ids and no
     Call(m, p, b) => debug_assert(m == "GET" && p == "/metrics" && b is base_codec::Json::Null, "desk.metrics")
     _ => debug_assert(false, "desk.metrics")
   }
-  // 2c. desk.audit
+  // 2c. desk.audit (drops unsupported limit/after_seq query params)
   match desk_rpc_plan("desk.audit", Some(base_codec::json_obj([("session_id", base_codec::json_str("s_audit-1")), ("limit", base_codec::json_int(20)), ("after_seq", base_codec::json_int(5))]))) {
-    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions/s_audit-1/audit?limit=20&after_seq=5", "desk.audit: " + p)
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions/s_audit-1/audit", "desk.audit: " + p)
     _ => debug_assert(false, "desk.audit")
   }
   match desk_rpc_plan("desk.audit", Some(base_codec::json_obj([("session_id", base_codec::json_str("../bad"))]))) {
@@ -356,7 +356,7 @@ test "desk_forward_http end-to-end over real loopback server: auth, status, chun
   let captured : Channel[String] = Channel::new(4)
   scope(w, fn(sc : Scope) -> Unit {
     spawn(sc, fn() -> Unit {
-      for _ in 0..<14 {
+      for _ in 0..<15 {
         let conn = match host_native::sock_accept(listener, -1, 5000) {
           Ok(c) => c
           Err(_) => break
@@ -407,6 +407,11 @@ test "desk_forward_http end-to-end over real loopback server: auth, status, chun
           let pad : Array[String] = []
           for _ in 0..<70000 { pad.push("h") }
           let resp = "HTTP/1.1 200 OK\r\nX-Big: " + pad.join("") + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /metrics-wrap-limit ") {
+          // Raw Prometheus text is ~110 bytes (< 200), but escaped JSON wrapper with counters exceeds 200 bytes.
+          let body = "metric_alpha{label=\"v1\"} 1\nmetric_beta{label=\"v2\"} 2\nmetric_gamma{label=\"v3\"} 3\n"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
           let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
         } else if req_raw.starts_with("GET /metrics ") {
           let body = "# HELP desk_turn_errors_total Total turn errors\n# TYPE desk_turn_errors_total counter\ndesk_turn_errors_total 3\ndesk_requests_total{status=\"200\",path=\"/v1/sessions\"} 42 1700000000000\ndesk_bad_nan NaN\ndesk_bad_inf +Inf\ndesk_ratio 0.75\n"
@@ -526,7 +531,11 @@ test "desk_forward_http end-to-end over real loopback server: auth, status, chun
       Err(e) => debug_assert(false, "metrics JSON invalid: " + e)
     }
 
-    // 11c) /v1/sessions/s1/audit JSON passthrough
+    // 11c) /metrics final wrapped JSON byte limit returns 502 desk_response_too_large even when raw text fits
+    let (st_mw, body_mw) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/metrics-wrap-limit", "", max_response_bytes=200, prometheus_metrics=true)
+    debug_assert(st_mw == 502 && body_mw == "{\"error\":\"desk_response_too_large\"}", "metrics wrapped overflow -> 502, got: " + st_mw.to_string() + " " + body_mw)
+
+    // 11d) /v1/sessions/s1/audit JSON passthrough
     let (st_aud, body_aud) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/sessions/s1/audit", "")
     debug_assert(st_aud == 200 && body_aud.contains("\"events\""), "audit -> 200")
   })

@@ -854,6 +854,14 @@ fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   }
 }
 
+fn submit_desk_alert_notice(box : Option[host_runtime::Mailbox[Request]], target_chat : String, notice_text : String) -> Unit {
+  if target_chat == "" { return }
+  match box {
+    Some(b) => if b.try_send(Request::StationNotice(target_chat, notice_text)) { wake() }
+    None => ()
+  }
+}
+
 fn run_catalog_and_feed_watcher(
   w : World,
   data : String,
@@ -945,7 +953,7 @@ fn run_catalog_and_feed_watcher(
       Some(latch) => latch.wait_timeout(150L)
       None => {
         sleep_watch_ms(w, stop, 150)
-        host_mesh::PlaneSaidBatch::{ release: false, models: None }
+        host_mesh::PlaneSaidBatch::{ release: false, models: None, desk_alerts: [] }
       }
     }
     if host_runtime::cancelled(stop) { break }
@@ -958,6 +966,10 @@ fn run_catalog_and_feed_watcher(
     match batch.models {
       Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, stop, want_etag=etag_opt, on_new_models=Some(notify_new_models), on_repriced=Some(notify_repriced)) }
       None => ()
+    }
+    for alert in batch.desk_alerts {
+      let (target_chat, notice_text) = alert
+      submit_desk_alert_notice(box, target_chat, notice_text)
     }
     let now_ms = clock_monotonic_us() / 1000L
     if feedback_startup_due_ms >= 0L && now_ms >= feedback_startup_due_ms {

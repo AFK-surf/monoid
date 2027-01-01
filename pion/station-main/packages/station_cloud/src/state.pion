@@ -301,13 +301,14 @@ pub struct DeskWorkspaceAccess {
   pub access : String
 }
 
-pub fn CloudStore::desk_workspaces(self : CloudStore) -> Array[DeskWorkspaceAccess] {
+pub fn authorized_desk_workspaces(state : CloudState) -> Array[DeskWorkspaceAccess] {
   let out : Array[DeskWorkspaceAccess] = []
-  let s = match self.state { Some(v) => v; None => return out }
-  if !self.managed_by_org() || self.org_mode() != "agent" || self.removed() || s.workspace == "" {
-    return out
+  if state.removed_at.is_some() || state.workspace == "" { return out }
+  match state.org {
+    Some(o) if o.managed && o.mode == "agent" => ()
+    _ => return out
   }
-  for dw in s.desk_workspaces {
+  for dw in state.desk_workspaces {
     if dw.workspace == "" || dw.station == "" { continue }
     if dw.access != "read" && dw.access != "operate" { continue }
     out.push(dw)
