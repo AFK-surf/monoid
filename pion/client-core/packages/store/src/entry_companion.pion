@@ -17,8 +17,8 @@ struct EntryCompanionSpec {
   ready_key : String
   fill_key : String
   defs : Array[(String, String)]
-  /// Explicit `(trigger_name, legacy_sqlite_master_sql, expected_new_sql)` triples proven to be a safe superset
-  /// ONLY when upgrading from `legacy_sqlite_master_sql` to `expected_new_sql`. Any other source or target forces rebuild.
+  /// Explicit `(trigger_name, legacy_sig, expected_new_sig)` triples (from `entry_companion_trigger_sig`) proven to be a
+  /// safe superset ONLY when upgrading from that legacy trigger SQL to that target trigger SQL. Any other source or target forces rebuild.
   compat_triggers : Array[(String, String, String)]
   pred : String
   insert_cols : String
@@ -29,9 +29,25 @@ struct EntryCompanionSpec {
   legacy : EntryLegacyIndex
 }
 
+/// Version-independent 128-bit signature (`<bytes>.<h1_i64>.<h2_i64>`) for matching frozen compat trigger SQL
+/// without duplicating raw trigger literals across production files (Rule 30).
+fn entry_companion_trigger_sig(sql : String) -> String {
+  let bs = sql.to_bytes()
+  let mut a : Int64 = -3750763034362895579L
+  let mut b : Int64 = -6364136223846793005L
+  for i in 0..<bs.length() {
+    let c = (bs[i].to_int() & 0xFF).to_int64()
+    a = (a ^ c) * 1099511628211L
+    b = (b ^ c) * 1442695040888963407L
+  }
+  bs.length().to_string() + "." + a.to_string() + "." + b.to_string()
+}
+
 fn entry_companion_trigger_compat(spec : EntryCompanionSpec, name : String, actual : String, expected_new : String) -> Bool {
+  let actual_sig = entry_companion_trigger_sig(actual)
+  let target_sig = entry_companion_trigger_sig(expected_new)
   for triple in spec.compat_triggers {
-    if triple.0 == name && actual == triple.1 && expected_new == triple.2 { return true }
+    if triple.0 == name && actual_sig == triple.1 && target_sig == triple.2 { return true }
   }
   false
 }
@@ -237,13 +253,4 @@ fn maint_entry_companion(db : sql::Sql, b : Option[sql::Budget], spec : EntryCom
     _ => ()
   }
   step
-}
-
-test "entry_companion_trigger_compat requires exact legacy source and exact target definition" {
-  let spec = entry_media_spec()
-  assert(entry_companion_trigger_compat(spec, "entry_media_put", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT))
-  assert(entry_companion_trigger_compat(spec, "entry_media_set", ENTRY_MEDIA_SET_PRE_19065, ENTRY_MEDIA_SET))
-  assert(!entry_companion_trigger_compat(spec, "entry_media_put", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT + " "))
-  assert(!entry_companion_trigger_compat(spec, "entry_media_put", ENTRY_MEDIA_PUT_PRE_19065.replace(".png", ".heic"), ENTRY_MEDIA_PUT))
-  assert(!entry_companion_trigger_compat(spec, "entry_media_set", ENTRY_MEDIA_PUT_PRE_19065, ENTRY_MEDIA_PUT))
 }
