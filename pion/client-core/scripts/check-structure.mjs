@@ -469,7 +469,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 452;
+const R30_JSON_EXTRACT_TOTAL = 431;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -538,15 +538,14 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/sync/src/overview_fit_backfill.pion": 3,
   "packages/sync/src/station_marks_whole.pion": 3,
   "packages/sync/src/station_shared_row.pion": 2,
-  "packages/views/src/archive_view.pion": 20,
-  "packages/views/src/archive_window.pion": 4,
+  "packages/views/src/archive_view.pion": 3,
   "packages/views/src/chat_view_params.pion": 2,
   "packages/views/src/kept_chat_rows.pion": 3,
   "packages/views/src/kept_profiles_items.pion": 2,
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 284;
+const R30_JSON_TYPE_TOTAL = 257;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
@@ -581,8 +580,7 @@ const R30_JSON_TYPE_MOST = {
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 2,
   "packages/sync/src/cc_vault_lock.pion": 1,
   "packages/sync/src/station_marks_whole.pion": 6,
-  "packages/views/src/archive_view.pion": 25,
-  "packages/views/src/archive_window.pion": 6,
+  "packages/views/src/archive_view.pion": 4,
   "packages/views/src/filed_rows.pion": 1,
   "packages/views/src/kept_profiles_items.pion": 2,
 };
@@ -6122,8 +6120,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const r3Once = (t, a, b) => { assert(t.split(a).length === 2, "rule 29 r3 probe target missing: " + a); return t.replace(a, b); };
     const formerSplit = r3Once(formerBack, ", owned AS (SELECT value AS ws FROM json_each(?1))", '," +\n  " owned AS (SELECT value AS ws FROM json_each(?1))');
     assert(jsonEachBareJoinsOf(formerSplit).map((h) => h.line).join(",") === "97,97", "rule 29 r3: former_records split head must still report 97,97");
-    const archiveBad = r3Once(read("packages/views/src/archive_view.pion"), '(cols + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value', '(cols + "JOIN thread AS t ON t.station = c.station AND t.id = c.thread WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value');
-    assert(jsonEachBareJoinsOf(archiveBad).map((h) => h.line).join(",") === "1273", "rule 29 r3: archive_view:1273 bare JOIN after cols must report 1273");
+    const archiveBad = r3Once(read("packages/views/src/archive_view.pion"), '(from_keys + "WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value', '(from_keys + "JOIN thread AS t ON t.station = c.station AND t.id = c.thread WHERE c.station = ?1 AND c.archived = 1 AND c.id = k.value');
+    assert(jsonEachBareJoinsOf(archiveBad).map((h) => h.line).join(",") === "1254", "rule 29 r3: archive_view:1254 bare JOIN after from_keys must report 1254");
   }
   // Rule 30: drop-only SQLite `json_extract(` and `json_type(` per-file and total ratchets via `sqlChains`/`sqlSkipIdent`.
   {
