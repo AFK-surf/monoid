@@ -99,29 +99,54 @@ fn parse_rosters_snapshot(j : base_codec::Json) -> Option[RosterSnapshot] {
   Some(RosterSnapshot::{ workspaces, peers_by_ws })
 }
 
-/// Reads the plane's in-memory full-workspace roster snapshot (as `copies.pion` does), bounded by `max_steps * step_ms`
-/// and cancelled promptly on `stop`. Returns `None` when stopped, unavailable, timed out, or malformed.
+/// Reads the plane's in-memory full-workspace roster snapshot using non-blocking `try_rosters_to`, bounded by
+/// `max_steps * step_ms` and cancelled promptly on `stop` even when `plane.input` is full.
+/// Returns `None` when stopped, unavailable, timed out, or malformed.
 fn fetch_rosters_steps(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, max_steps : Int, step_ms : Int64) -> Option[RosterSnapshot] {
   if host_runtime::cancelled(stop) {
     return None
   }
   let queue = host_mesh::ReplyQueue::new(1)
-  if !plane.rosters_to(host_mesh::Reply::{ queue, token: 0L, wake: 0L }) {
-    return None
-  }
   let mut waited = 0
+  let mut sent = false
+  while !sent {
+    if host_runtime::cancelled(stop) || waited >= max_steps {
+      return None
+    }
+    if plane.try_rosters_to(host_mesh::Reply::{ queue, token: 0L, wake: 0L }) {
+      sent = true
+    } else {
+      // (drain the immediate Err from `try_rosters_to` so `queue` is empty before any retry)
+      match queue.try_recv() {
+        Ok(Some(r)) =>
+        match r.result {
+          Err(why) if why == "station mesh stopped" => return None
+          _ => ()
+        }
+        _ => ()
+      }
+      if stop.wait_ms(step_ms) {
+        return None
+      }
+      waited += 1
+    }
+  }
   while true {
     if host_runtime::cancelled(stop) || waited >= max_steps {
       return None
     }
-    match queue.recv_timeout(step_ms) {
-      Ok(Some(r)) =>
-      return match r.result {
-        Ok(a) => parse_rosters_snapshot(a.json())
-        Err(_) => None
+    match queue.recv_until(stop, step_ms) {
+      host_runtime::Waited::Got(r) => {
+        if host_runtime::cancelled(stop) {
+          return None
+        }
+        return match r.result {
+          Ok(a) => parse_rosters_snapshot(a.json())
+          Err(_) => None
+        }
       }
-      Ok(None) => return None
-      Err(_) => waited += 1
+      host_runtime::Waited::Closed | host_runtime::Waited::Stopped => return None
+      host_runtime::Waited::Late => waited += 1
     }
   }
   None
@@ -298,7 +323,7 @@ fn flush_traps_once(w : World, data : String, box : SyncBox, signals : SignalSto
   }
 }
 
-fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, signals : SignalStore, stop : host_runtime::CancelToken) -> Unit {
+fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, signals : SignalStore, stop : host_runtime::CancelToken, rosters_retry_ms~ : Int64 = RETRY_FIRST_MS) -> Unit {
   let cache = BlobCache::new()
   while !host_runtime::cancelled(stop) {
     // (off the mesh nothing but a `Local` is due: waited for until the plane tells the rosters changed, never spun)
@@ -309,7 +334,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
     while flush_traps_once(w, data, box, signals, host_shim::wall_ms()) {
     }
     let on_mesh = plane.on_mesh()
-    if on_mesh && box.take_rosters() {
+    if on_mesh && box.take_rosters(now_ms=host_shim::wall_ms()) {
       // (the rosters read from the plane's in-memory snapshot after the word was taken, never stale disk cloud.json)
       match fetch_rosters(plane, stop) {
         Some(snap) => {
@@ -318,7 +343,10 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
           box.notify_overview_dirty()
           box.mark_dirty(snap.workspaces)
         }
-        None => ()
+        None =>
+        if !host_runtime::cancelled(stop) {
+          box.rosters_retry(host_shim::wall_ms(), wait_ms=rosters_retry_ms)
+        }
       }
     }
     while !host_runtime::cancelled(stop) {
@@ -326,7 +354,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
         None => break
         Some(job) => {
           box.nudge()
-          run_job(w, data, plane, stop, box, cache, job)
+          run_job(w, data, plane, stop, box, cache, job, rosters_retry_ms~)
           // (a plugin removed, disabled or no longer approved lets its schedule signals go at once)
           settle_gates(w, data, signals, job.ws)
           box.release(job.ws)
@@ -336,7 +364,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
   }
 }
 
-fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, box : SyncBox, cache : BlobCache, job : Job) -> Unit {
+fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, box : SyncBox, cache : BlobCache, job : Job, rosters_retry_ms~ : Int64 = RETRY_FIRST_MS) -> Unit {
   let ws = job.ws
   if job.prune {
     // (the first claim of it in this process, with it held: what a sync cut short by a stop left behind)
@@ -345,7 +373,11 @@ fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_
   let snap = match fetch_rosters(plane, stop) {
     Some(s) => s
     None => {
-      // (stopping or unreachable plane: fail pending locals cleanly without forgetting workspace retry state)
+      // (stopping or unreachable plane: fail pending locals cleanly without forgetting workspace retry state;
+      // on a transient failure while not stopping, schedule a rosters retry so dirty/offer work is not dropped)
+      if !host_runtime::cancelled(stop) {
+        box.rosters_retry(host_shim::wall_ms(), wait_ms=rosters_retry_ms)
+      }
       for l in job.locals {
         refuse_local(l, 503, "the station mesh is unavailable; try again shortly")
       }

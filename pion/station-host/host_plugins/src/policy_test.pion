@@ -192,3 +192,26 @@ test "policy: a lock being taken up here (its pending file on disk) approves not
   }
   remove_tree(data)
 }
+
+test "policy: missing or corrupt cloud.json fails closed to Locked([])" (w : World) {
+  station_sys::set_world(w)
+  let missing_dir = temp_data("policy-missing")
+  let missing_store = station_cloud::CloudStore::open(missing_dir, test_cloud_fs())
+  ck(missing_store.state is None, "missing cloud.json yields state None")
+  match policy_of(missing_store, WS, 1800000000.0) {
+    reg::SafeModePolicy::Locked(keys) => ck(keys.length() == 0, "missing cloud.json approves nothing")
+    reg::SafeModePolicy::Open => panic("missing cloud.json must not be treated as open")
+  }
+  remove_tree(missing_dir)
+
+  let corrupt_dir = temp_data("policy-corrupt")
+  ck(station_sys::mkdir_p(corrupt_dir + "/mesh"), "mesh dir")
+  ck(station_sys::write_file_atomic(corrupt_dir + "/mesh/cloud.json", "{not json".to_bytes(), mode=384), "corrupt cloud.json")
+  let corrupt_store = station_cloud::CloudStore::open(corrupt_dir, test_cloud_fs())
+  ck(corrupt_store.state is None, "corrupt cloud.json yields state None")
+  match policy_of(corrupt_store, WS, 1800000000.0) {
+    reg::SafeModePolicy::Locked(keys) => ck(keys.length() == 0, "corrupt cloud.json approves nothing")
+    reg::SafeModePolicy::Open => panic("corrupt cloud.json must not be treated as open")
+  }
+  remove_tree(corrupt_dir)
+}

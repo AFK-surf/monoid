@@ -149,7 +149,9 @@ pub fn install_modules(
 /// copy was weighed (`plan_offer`'s `verify_registry`: "the registry ..."), 403; the disk here 500; else what was
 /// given 400.
 fn commit_status(why : String) -> Int {
-  if why.starts_with("safe mode changed") || why.starts_with("the stations' places changed") || why.starts_with("the registry") {
+  if why.contains("the station mesh is unavailable") {
+    503
+  } else if why.starts_with("safe mode changed") || why.starts_with("the stations' places changed") || why.starts_with("the registry") {
     403
   } else if why.contains("cannot be read") || why.contains("cannot write") || why.contains("cannot create") {
     500

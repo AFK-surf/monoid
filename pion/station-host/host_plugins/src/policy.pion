@@ -37,6 +37,10 @@ pub fn owner_keys(st : lock::LockState, now_secs : Double) -> Array[reg::OwnerKe
 }
 
 pub fn policy_of(store : station_cloud::CloudStore, ws : String, now_secs : Double) -> reg::SafeModePolicy {
+  // (missing or unreadable cloud.json: fail closed rather than treating an unknown workspace as open)
+  if store.state is None {
+    return reg::SafeModePolicy::Locked([])
+  }
   // (a joined workspace whose lock is not pinned here is left out of the memberships: its flag read where it is said)
   let mut said_locked = match store.membership(ws, now_secs) {
     Some(m) => m.locked
