@@ -100,6 +100,25 @@ test "readops_core card_compat: capability matrix, images, reply_hint, options/t
   if cc_str(json_val_or_null(login_proj, "card"), "type") != "login" {
     panic("login system card must never be degraded")
   }
+  // P2 #1: real station protocol system cards (signin/enroll with type: "options") are never degraded even when options unsupported.
+  let signin_card = match base_codec::json_parse("{\"type\":\"options\",\"signin\":{\"id\":\"req-1\",\"site\":\"example.com\"},\"options\":[{\"label\":\"Continue\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse signin_card")
+  }
+  let enroll_card = match base_codec::json_parse("{\"type\":\"options\",\"enroll\":{\"id\":\"enr-1\",\"station\":\"s1\"},\"options\":[{\"label\":\"Approve\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse enroll_card")
+  }
+  let signin_entry = base_codec::json_obj([("seq", base_codec::json_int(4)), ("text", base_codec::json_str("Sign in")), ("card", signin_card)])
+  let enroll_entry = base_codec::json_obj([("seq", base_codec::json_int(5)), ("text", base_codec::json_str("Enroll")), ("card", enroll_card)])
+  let signin_proj = project_entry_card(signin_entry, c_text_only)
+  let enroll_proj = project_entry_card(enroll_entry, c_text_only)
+  if base_codec::json_stringify(signin_proj) != base_codec::json_stringify(signin_entry) {
+    panic("signin system card must never be degraded: " + base_codec::json_stringify(signin_proj))
+  }
+  if base_codec::json_stringify(enroll_proj) != base_codec::json_stringify(enroll_entry) {
+    panic("enroll system card must never be degraded: " + base_codec::json_stringify(enroll_proj))
+  }
 
   // P1 #1: project_shared_row_cards before shared_slim_row + shared_scope isolation.
   let shared_row = base_codec::json_obj([

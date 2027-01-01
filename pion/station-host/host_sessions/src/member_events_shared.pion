@@ -57,6 +57,7 @@ struct ActiveQuestionsEntry {
   thread_id : Int64
   seq : Int64
   entries_json : String
+  shared_row_json : String
   card_json : base_codec::Json
 }
 
@@ -112,6 +113,7 @@ fn active_questions_for_rows(
       ("thread", sql_db::int64_to_json(tid)),
       ("seq", sql_db::int64_to_json(seq)),
       ("entries", base_codec::json_arr(entries)),
+      ("row", row),
       ("card", inner_card),
     ]))
   }
@@ -198,6 +200,7 @@ struct SharedEventsState {
   mut workload_due : Int64
   mut workload_pending : Bool
   active_questions : Map[String, ActiveQuestionsEntry]
+  mut needs_active_questions_hydrate : Bool
 }
 
 fn SharedEventsState::new() -> SharedEventsState {
@@ -237,6 +240,7 @@ fn SharedEventsState::new() -> SharedEventsState {
     workload_due: -1L,
     workload_pending: false,
     active_questions: Map::new(),
+    needs_active_questions_hydrate: false,
   }
 }
 
@@ -411,6 +415,57 @@ fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[Str
     _ => false
   }
   Some((map, current))
+}
+
+fn encode_handed_active_questions(active : Map[String, ActiveQuestionsEntry]) -> base_codec::Json {
+  let items : Array[base_codec::Json] = []
+  for id in active.keys() {
+    let e = match active.get(id) { Some(v) => v; None => continue }
+    let entries = match base_codec::json_parse(e.entries_json) { Ok(v) => v; Err(_) => continue }
+    let row = match base_codec::json_parse(e.shared_row_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
+    items.push(base_codec::json_obj([
+      ("id", base_codec::json_str(e.chat_id)),
+      ("ws", e.ws),
+      ("thread", sql_db::int64_to_json(e.thread_id)),
+      ("seq", sql_db::int64_to_json(e.seq)),
+      ("entries", entries),
+      ("row", row),
+      ("card", e.card_json),
+    ]))
+  }
+  base_codec::json_arr(items)
+}
+
+fn load_handed_active_questions(handed : base_codec::Json, active : Map[String, ActiveQuestionsEntry]) -> Bool {
+  match base_codec::json_get(handed, "activeQuestions") {
+    Some(base_codec::Json::Arr(items)) => {
+      active.clear()
+      for item in items {
+        let chat_id = field(item, "id")
+        let tid = match prop(item, "thread") { Num(n, _) => n.to_int64(); _ => 0L }
+        let seq = match prop(item, "seq") { Num(n, _) => n.to_int64(); _ => 0L }
+        let entries = prop(item, "entries")
+        if chat_id == "" || tid <= 0L || seq <= 0L || !(entries is Arr(_)) { continue }
+        let ws = match base_codec::json_get(item, "ws") {
+          Some(base_codec::Json::Str(w)) => base_codec::json_str(w)
+          _ => base_codec::json_null()
+        }
+        let row_val = prop(item, "row")
+        let shared_row_json = if is_obj(row_val) { base_codec::json_stringify(row_val) } else { "" }
+        active.set(chat_id, ActiveQuestionsEntry::{
+          chat_id,
+          ws,
+          thread_id: tid,
+          seq,
+          entries_json: base_codec::json_stringify(entries),
+          shared_row_json,
+          card_json: prop(item, "card"),
+        })
+      }
+      true
+    }
+    _ => false
+  }
 }
 
 fn load_handed_names(handed : base_codec::Json, names : Map[String, String]) -> Unit {
@@ -627,6 +682,8 @@ fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
   self.clear_shared_pending()
   self.cancel_shared_waiters()
   self.shared.flushed_gen = self.shared.dirty_gen
+  self.shared.active_questions.clear()
+  self.shared.needs_active_questions_hydrate = false
   self.reset_sessions()
   self.drain_pending_opens_503()
 }
@@ -874,12 +931,15 @@ fn apply_active_questions_from(state : SharedEventsState, read_json : base_codec
           Some(base_codec::Json::Str(w)) => base_codec::json_str(w)
           _ => base_codec::json_null()
         }
+        let row_val = prop(item, "row")
+        let shared_row_json = if is_obj(row_val) { base_codec::json_stringify(row_val) } else { "" }
         state.active_questions.set(chat_id, ActiveQuestionsEntry::{
           chat_id,
           ws,
           thread_id: tid,
           seq,
           entries_json: base_codec::json_stringify(entries),
+          shared_row_json,
           card_json: prop(item, "card"),
         })
       }
@@ -1061,6 +1121,9 @@ fn MemberEvents::shared_read_done_at_doc(
   self.shared.inflight_done = None
   self.shared.inflight_cancel = None
   if !done.ok {
+    if self.shared.needs_active_questions_hydrate {
+      self.drain_pending_opens_503()
+    }
     if !done.is_baseline && !self.shared.draining_handover && self.shared_listening() && is_transient_read_503(done.status, done.body) {
       self.handle_shared_transient_503(now_mono, done.status, done.body)
       return
@@ -1109,7 +1172,29 @@ fn MemberEvents::shared_read_done_at_doc(
       self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
     }
   } else {
+    let is_whole_diff = !(base_codec::json_get(read_json, "scope") is Some(base_codec::Json::Arr(_)))
     self.apply_shared_diff(read_json)
+    if self.shared.needs_active_questions_hydrate && is_whole_diff {
+      self.shared.needs_active_questions_hydrate = false
+      let waiting : Array[host_mesh::MemberAsk] = []
+      for ask in self.shared.pending_opens {
+        waiting.push(ask)
+      }
+      self.shared.pending_opens.clear()
+      for ask in waiting {
+        if self.open_ready_doc(ask, true, overview_doc_of, live_host=live_host) {
+          on_opened(ask.token())
+        }
+      }
+      let waiting_local : Array[PendingLocalOpen] = []
+      for loc in self.shared.pending_local_opens {
+        waiting_local.push(loc)
+      }
+      self.shared.pending_local_opens.clear()
+      for loc in waiting_local {
+        let _ = loc.ch.send(self.open_local(loc.query, loc.last_id, loc.out, had_shared=true))
+      }
+    }
     if done.dirty_gen > self.shared.flushed_gen { self.shared.flushed_gen = done.dirty_gen }
     self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
     self.flush_shared()

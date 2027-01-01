@@ -235,7 +235,7 @@ const SAID = [
     'let running = query_param(ask.path,"running") == Some("1")',
     'let profile_patch = query_param(ask.path, "profilePatch") == Some("1")',
     'let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))',
-    "let piece = if c.compat.full { frame } else { project_sse_piece(c.compat, frame) }",
+    "project_sse_piece(c.compat, frame)",
   ]],
   ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
     'pub let LANG_HEADER : String = "stillfail-lang"',

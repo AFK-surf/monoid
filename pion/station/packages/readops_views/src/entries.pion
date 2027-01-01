@@ -895,6 +895,8 @@ fn wrap_add_one(a : Int64) -> Int64 {
 fn revised_page(
   db : sql_db::Db,
   known : readops_core::Known,
+  ask : base_codec::Json,
+  args : base_codec::Json,
   thread : base_codec::Json,
   last : base_codec::Json,
   after : Int64,
@@ -921,7 +923,8 @@ fn revised_page(
   for row in rows {
     if !(readops_core::field(row, "n") is base_codec::Json::Null) { live.push(row) }
   }
-  let views = entry_views(db, known, thread, live, letters)?
+  let raw_views = entry_views(db, known, thread, live, letters)?
+  let views = if letters { raw_views } else { project_thread_entry_views(db, thread, ask, args, raw_views)? }
   let page = [("last", last), (log, base_codec::json_arr(views)), ("revisedThrough", through)]
   let missing = rows.length() - live.length()
   if missing > 0 { page.push(("revisedMissing", base_codec::json_int(missing))) }
@@ -974,7 +977,7 @@ pub fn thread_entries(
     Err(e) => return Err(e)
   }
   match p.revised_after {
-    Some(after) => return revised_page(db, known, thread, last, after, p.limit, false)
+    Some(after) => return revised_page(db, known, ask, args, thread, last, after, p.limit, false)
     None => ()
   }
   let between = "SELECT * FROM entries WHERE thread = ? AND n >= CAST(? AS INTEGER) AND n <= CAST(? AS INTEGER) ORDER BY n"
@@ -1157,7 +1160,7 @@ pub fn thread_letters(
     Err(e) => return Err(e)
   }
   match p.revised_after {
-    Some(after) => return revised_page(db, known, thread, last, after, p.limit, true)
+    Some(after) => return revised_page(db, known, ask, args, thread, last, after, p.limit, true)
     None => ()
   }
   let between = "SELECT * FROM letters WHERE thread = ? AND n >= CAST(? AS INTEGER) AND n <= CAST(? AS INTEGER) ORDER BY n"

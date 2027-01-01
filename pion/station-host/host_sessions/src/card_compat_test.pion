@@ -313,19 +313,39 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
   let old_compat = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}")
   let new_compat = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"en\"}")
 
-  // Legacy client gets id-less event: thread with degraded text card and resolved authorName.
-  let out_old = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n")
-  debug_assert(out_old.contains("event: thread\ndata: ") && !out_old.contains("\nid: "), "id-less thread refresh frame")
+  // Legacy client gets id-less event: thread + event: chat-shared with degraded text card and resolved authorName.
+  let (out_old, ov_old) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n")
+  debug_assert(ov_old.length() == 0, "single active card fits in opening frame")
+  debug_assert(out_old.contains("event: thread\ndata: ") && out_old.contains("event: chat-shared\ndata: ") && !out_old.contains("\nid: "), "id-less thread + chat-shared refresh frames")
   debug_assert(out_old.contains("\"type\":\"text\"") && out_old.contains("Proceed?"), "legacy SSE open heals to text card: " + out_old)
   debug_assert(out_old.contains("\"authorName\":\"Lin Example\""), "active_questions must pass names pairs so authorName resolves: " + out_old)
 
-  // Modern/upgraded client gets id-less event: thread with native questions card.
-  let out_new = ev.opening_active_questions(viewer_ws1, new_compat, "retry: 3000\n\n")
-  debug_assert(out_new.contains("\"type\":\"questions\""), "upgraded SSE open restores native questions card: " + out_new)
+  // Modern/upgraded client gets id-less event: thread + event: chat-shared with native questions card.
+  let (out_new, _) = ev.opening_active_questions(viewer_ws1, new_compat, "retry: 3000\n\n")
+  debug_assert(out_new.contains("event: thread\ndata: ") && out_new.contains("event: chat-shared\ndata: ") && out_new.contains("\"type\":\"questions\""), "upgraded SSE open restores native questions card: " + out_new)
 
   // Other workspace viewer gets zero extra frames.
-  let out_other = ev.opening_active_questions(viewer_ws2, old_compat, "retry: 3000\n\n")
-  debug_assert(out_other == "retry: 3000\n\n", "other workspace must not see ws1 active questions")
+  let (out_other, ov_other) = ev.opening_active_questions(viewer_ws2, old_compat, "retry: 3000\n\n")
+  debug_assert(out_other == "retry: 3000\n\n" && ov_other.length() == 0, "other workspace must not see ws1 active questions")
+
+  // P2 #3: overflow chunking over 20 active cards with small max_bytes delivers all cards without 16-card truncation.
+  for i in 2..<21 {
+    let cid = "c-extra-" + i.to_string()
+    ev.shared.active_questions.set(cid, ActiveQuestionsEntry::{
+      chat_id: cid,
+      ws: base_codec::json_str("ws1"),
+      thread_id: 1L,
+      seq: 10L,
+      entries_json: "[{\"seq\":10,\"kind\":\"message\",\"text\":\"Confirm\",\"card\":" + card_json + "}]",
+      shared_row_json: "{\"id\":\"" + cid + "\",\"thread\":1,\"ws\":\"ws1\",\"card\":{\"seq\":10,\"card\":" + card_json + ",\"message\":{\"text\":\"Confirm\"}}}",
+      card_json: rc_json(card_json),
+    })
+  }
+  let (chunk0, chunks_rest) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n", max_bytes=1200)
+  debug_assert(chunks_rest.length() >= 1, "20 active cards under 1200B budget must spill into overflow chunks")
+  let all_wire = chunk0 + chunks_rest.join("")
+  debug_assert(all_wire.contains("c-extra-20"), "overflow chunks must deliver past card 16 without truncation")
+  for i in 2..<21 { let _ = ev.shared.active_questions.remove("c-extra-" + i.to_string()) }
 
   // Once a person replies (settling the card), subsequent SharedOfJob clears active_questions.
   debug_assert(
@@ -343,5 +363,111 @@ test "card-compat P1 #2: active questions SSE open heals legacy clients, restore
   let done2 = match done_ch2.recv() { Some(d) => d; None => panic("expected SharedOfDone 2") }
   ev.shared_read_done(done2, fn(_) { None }, fn(_) { () })
   debug_assert(ev.shared.active_questions.length() == 0, "settled questions card must be evicted from active_questions")
-  debug_assert(ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n") == "retry: 3000\n\n", "no active questions emits zero bytes")
+  let (out_empty, ov_empty) = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n")
+  debug_assert(out_empty == "retry: 3000\n\n" && ov_empty.length() == 0, "no active questions emits zero bytes")
+}
+
+test "card-compat R3: handover hydration (legacy 0.1.20459 & new->new), DB-backed edit SSE/replay, and revisedAfter paging" (w : World) {
+  let f = app_fixture(w, "card-compat-r3")
+  debug_assert(station_store::install_card_post_index(f.db).is_ok(), "install_card_post_index")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Release\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Deploy now?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,10,'10.1','message','agent','s-1','Intro',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert questions entry 10",
+  )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,11,'11.1','edit','agent','s-1',10,'Edited intro',1001)",
+      [],
+    ).is_ok(),
+    "insert edit entry 11",
+  )
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let conn = ReadConn::of(f.db)
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}"
+  let old_compat = runtime_compat_from_headers(old_hdrs)
+
+  // 1. P2 #2: revisedAfter paging on standalone edit preserves formatted questions & options.
+  debug_assert(
+    f.db.run(
+      "INSERT INTO attachment_changes(thread,letter,n,rev) VALUES(1,0,11,5)",
+      [],
+    ).is_ok(),
+    "insert attachment_changes rev 5 for edit 11",
+  )
+  let rev_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/threads/1/entries", "revisedAfter=0", now) {
+    Some(r) => r
+    None => panic("expected revisedAfter reply")
+  }
+  debug_assert(rev_r.status == 200 && rev_r.body.contains("Edited intro") && rev_r.body.contains("Deploy now?") && rev_r.body.contains("- Yes"), "revisedAfter edit must preserve formatted questions: " + rev_r.body)
+
+  // 2. P1 #3: DB-backed edit projection works with empty active_questions on consecutive tell + replay after settlement.
+  let ev = open_member_events(f.dir, f.db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  debug_assert(ev.shared.active_questions.length() == 0, "active_questions starts empty")
+  let post_data = base_codec::json_obj([
+    ("id", sql_db::int64_to_json(1L)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(10)), ("kind", base_codec::json_str("message")), ("text", base_codec::json_str("Intro")), ("card", rc_json(card_json))])])),
+  ])
+  let edit_data = base_codec::json_obj([
+    ("id", sql_db::int64_to_json(1L)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(11)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(10)), ("text", base_codec::json_str("Edited intro"))])])),
+  ])
+  let to_ws1 = base_codec::json_obj([("sees", base_codec::json_obj([("ws", base_codec::json_str("ws1"))]))])
+  let before_id = ev.log.at()
+  ev.tell("thread", post_data, to_ws1, None)
+  ev.tell("thread", edit_data, to_ws1, None)
+  // Replay standalone edit frame after settlement with empty active_questions.
+  let (replayed, resumed) = ev.first_told_ready_doc(viewer, "en", Some(before_id), true, fn(_) { None }, headers=old_hdrs)
+  debug_assert(resumed && replayed.contains("Edited intro") && replayed.contains("Deploy now?"), "SSE replay of standalone edit must project from DB even with empty active_questions: " + replayed)
+  let edit_targets = ev.edit_target_cards_for_entries(1L, match prop(edit_data, "entries") { Arr(xs) => xs; _ => [] })
+  debug_assert(edit_targets.contains(10L), "live tell DB lookup finds target card 10 with empty active_questions")
+
+  // 3. P1 #1: Legacy 0.1.20459 run/events.json (rowVersion: 9, idle questions row, no activeQuestions) sets needs_active_questions_hydrate.
+  let legacy_events = base_codec::json_obj([
+    ("pid", base_codec::json_int(host_shim::pid())),
+    ("at", base_codec::json_int64(events_now())),
+    ("log", ev.log.kept_json()),
+    ("local_listened", base_codec::json_bool(false)),
+    ("shared", base_codec::json_obj([
+      ("until", base_codec::json_int64(events_now() + 60000L)),
+      ("rowVersion", base_codec::json_int(SHARED_ROW_VERSION)),
+      ("rows", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("c1"), base_codec::json_str("{\"id\":\"c1\",\"thread\":1,\"ws\":\"ws1\",\"card\":{\"seq\":10,\"card\":" + card_json + "}}")])])),
+    ])),
+  ])
+  let _ = station_sys::mkdir_p(f.dir + "/run")
+  debug_assert(station_sys::write_file_atomic(f.dir + "/run/events.json", base_codec::json_stringify(legacy_events).to_bytes(), sync=false), "write legacy events.json")
+  let ev_legacy = open_member_events(f.dir, f.db, Some(host_shim::pid().to_int64()))
+  debug_assert(ev_legacy.shared.told.is_some(), "legacy handover restores shared rows")
+  debug_assert(ev_legacy.shared.needs_active_questions_hydrate, "legacy handover without activeQuestions must trigger hydration")
+
+  // Hydrate via SharedOfJob (whole=true, is_baseline=false) -> clears needs_active_questions_hydrate and populates active_questions.
+  attach_test_lane(ev_legacy, pool, box)
+  let req_box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic(e) }
+  let done_ch : Channel[SharedOfDone] = Channel::new(4)
+  let hjob = SharedOfJob::{
+    dirty_gen: 1L, data: f.dir, db_path: f.dir + "/stillfail.db",
+    names: ImmArray::new(), sessions: ImmArray::new(), threads: ImmArray::new(),
+    whole: true, seq: 1L, is_baseline: false, box: req_box, reply: done_ch, cancel: host_runtime::CancelToken::new(),
+  }
+  ev_legacy.shared.seq = 1L
+  ev_legacy.shared.reading = true
+  hjob.execute(conn, now)
+  let hdone = match done_ch.recv() { Some(d) => d; None => panic("expected hydrate done") }
+  ev_legacy.shared_read_done(hdone, fn(_) { None }, fn(_) { () })
+  debug_assert(!ev_legacy.shared.needs_active_questions_hydrate && ev_legacy.shared.active_questions.length() == 1, "hydration must populate active_questions and clear flag")
+  let (healed_wire, _) = ev_legacy.opening_active_questions(viewer, old_compat, "retry: 3000\n\n")
+  debug_assert(healed_wire.contains("event: thread\ndata: ") && healed_wire.contains("event: chat-shared\ndata: ") && healed_wire.contains("\"type\":\"text\""), "hydrated handover emits both thread + chat-shared degraded frames: " + healed_wire)
+
+  // 4. New -> New clean hand_over preserves activeQuestions directly with needs_active_questions_hydrate == false.
+  ev_legacy.listened = events_now()
+  ev_legacy.hand_over()
+  let ev_new = open_member_events(f.dir, f.db, Some(host_shim::pid().to_int64()))
+  debug_assert(!ev_new.shared.needs_active_questions_hydrate && ev_new.shared.active_questions.length() == 1, "new->new handover must round-trip activeQuestions without re-hydration")
 }

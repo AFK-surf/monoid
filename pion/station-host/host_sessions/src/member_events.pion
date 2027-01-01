@@ -141,11 +141,22 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
   match host_http::EventLog::from_kept(screens_scoped_log(base_codec::json_get(handed,"log").unwrap_or(base_codec::json_null())),now) {
     Ok(log) => {
       ev.log = log
-      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" { ev.handed.set(k,v) } } }; _ => () }
+      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" && k != "activeQuestions" { ev.handed.set(k,v) } } }; _ => () }
       load_handed_names(handed, ev.shared.names)
       match load_handed_shared(handed, now) {
         Some((rows, current)) => {
           ev.shared.told = Some(rows)
+          let has_aq = load_handed_active_questions(handed, ev.shared.active_questions)
+          if !has_aq {
+            for id in rows.keys() {
+              if let Some(raw_row) = rows.get(id) {
+                if raw_row.contains("\"questions\"") {
+                  ev.shared.needs_active_questions_hydrate = true
+                  break
+                }
+              }
+            }
+          }
           if !current { ev.queue_shared_dirty([], [], true) }
         }
         None => ()
@@ -203,13 +214,14 @@ fn MemberEvents::agent_promoted(self : MemberEvents, token : Int64) -> Unit {
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
 fn MemberEvents::open_doc(self : MemberEvents, ask : host_mesh::MemberAsk, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
   if host_runtime::cancelled(ask.cancel) { return }
-  if self.shared.told.is_some() {
+  if self.shared.told.is_some() && !self.shared.needs_active_questions_hydrate {
     if self.open_ready_doc(ask, true, overview_doc_of, live_host=live_host) { on_opened(ask.token()) }
     return
   }
   self.shared.pending_opens.push(ask)
   if !self.shared.reading {
-    match self.submit_shared_job([], [], true, true) {
+    let is_baseline = self.shared.told.is_none()
+    match self.submit_shared_job([], [], true, is_baseline) {
       LaneAccepted => ()
       _ => {
         let _ = self.shared.pending_opens.pop()
@@ -261,7 +273,7 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
     omitted_live = true
     opening_wire = project_sse_piece(compat, fallback.to_string())
   }
-  opening_wire = self.opening_active_questions(ask.viewer, compat, opening_wire)
+  let (opening_wire, overflow_chunks) = self.opening_active_questions(ask.viewer, compat, opening_wire)
   let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   if running {
@@ -276,6 +288,9 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
   if !ask.try_stream(200,headers,opening_wire) {
     self.overview_disconnected(overview_key(ask.viewer, lang), events_now())
     return false
+  }
+  for chunk in overflow_chunks {
+    let _ = ask.try_more(chunk, false)
   }
   let tok = ask.token()
   self.register_member(tok, client)
@@ -517,52 +532,107 @@ fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
   self.tell_live(session, live_clear(session))
 }
 
-fn MemberEvents::active_question_targets_for_thread(self : MemberEvents, tid : Int64) -> Map[Int64, base_codec::Json] {
+fn MemberEvents::edit_target_cards_for_entries(self : MemberEvents, tid : Int64, entries : Array[base_codec::Json]) -> Map[Int64, base_codec::Json] {
   let out : Map[Int64, base_codec::Json] = Map::new()
-  if tid <= 0L || self.shared.active_questions.length() == 0 { return out }
-  for qid in self.shared.active_questions.keys() {
-    if let Some(aq) = self.shared.active_questions.get(qid) {
-      if aq.thread_id == tid { out.set(aq.seq, aq.card_json) }
+  if tid <= 0L || entries.length() == 0 { return out }
+  let on_frame_cards : Map[Int64, Bool] = Map::new()
+  for e in entries {
+    if !is_obj(e) || field(e, "kind") == "edit" { continue }
+    if is_obj(prop(e, "card")) {
+      let seq = match prop(e, "seq") { Num(n, _) => n.to_int64(); _ => match prop(e, "n") { Num(n, _) => n.to_int64(); _ => 0L } }
+      if seq > 0L { on_frame_cards.set(seq, true) }
+    }
+  }
+  for e in entries {
+    if !is_obj(e) || field(e, "kind") != "edit" || is_obj(prop(e, "card")) { continue }
+    if !(base_codec::json_get(e, "text") is Some(Str(_))) { continue }
+    let target = match prop(e, "target") { Num(n, _) => n.to_int64(); _ => 0L }
+    if target <= 0L || on_frame_cards.contains(target) || out.contains(target) { continue }
+    match self.db.first("SELECT card FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(target)]) {
+      Ok(Some(row)) => match row.get("card") {
+        Some(Str(raw)) if raw != "" => match base_codec::json_parse(raw) {
+          Ok(c) if is_obj(c) => out.set(target, c)
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
     }
   }
   out
 }
 
-fn sse_thread_id_of_frame(frame : String) -> Int64 {
+fn MemberEvents::edit_target_cards_for_frame(self : MemberEvents, frame : String) -> Map[Int64, base_codec::Json] {
+  if !frame.contains("\"kind\":\"edit\"") { return Map::new() }
   let marker = "\ndata: "
   let at = frame.index_of(marker)
-  if at < 0 { return 0L }
+  if at < 0 { return Map::new() }
   let rest = frame.slice(at + marker.length(), frame.length()) // cap: SSE data line suffix after "\ndata: "
   let nl = rest.index_of("\n")
   let payload = if nl >= 0 { rest.slice(0, nl) } else { rest } // cap: single SSE data line payload
   match base_codec::json_parse(payload) {
-    Ok(v) => match prop(v, "id") { Num(n, _) => n.to_int64(); _ => 0L }
-    Err(_) => 0L
+    Ok(v) => {
+      let tid = match prop(v, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+      match prop(v, "entries") {
+        Arr(entries) => self.edit_target_cards_for_entries(tid, entries)
+        _ => Map::new()
+      }
+    }
+    Err(_) => Map::new()
   }
 }
 
-// Appends id-less `event: thread` frames for active non-archived `questions` cards visible to `viewer`
-// so legacy clients heal previously cached blank cards in place and upgraded clients restore native cards.
-fn MemberEvents::opening_active_questions(self : MemberEvents, viewer : host_mesh::Viewer, compat : RuntimeCompat, opening_wire : String) -> String {
-  if self.shared.active_questions.length() == 0 { return opening_wire }
-  let mut bytes = opening_wire.to_bytes().length()
-  if bytes >= EVENTS_STREAM_FRAME_MAX { return opening_wire }
-  let sb = StringBuilder::new()
-  sb.write_string(opening_wire)
-  let mut count = 0
+// Appends id-less `event: thread` + `event: chat-shared` frames for every active non-archived `questions` card
+// visible to `viewer` so legacy clients heal cached blank cards and shared rows in place (and upgraded clients
+// restore native cards). Frames exceeding `max_bytes` overflow into `overflow_chunks` flushed via `try_more`.
+fn MemberEvents::opening_active_questions(
+  self : MemberEvents,
+  viewer : host_mesh::Viewer,
+  compat : RuntimeCompat,
+  opening_wire : String,
+  max_bytes~ : Int = EVENTS_STREAM_FRAME_MAX,
+) -> (String, Array[String]) {
+  if self.shared.active_questions.length() == 0 { return (opening_wire, []) }
+  let first = StringBuilder::new()
+  first.write_string(opening_wire)
+  let mut cur_bytes = opening_wire.to_bytes().length()
+  let overflow : Array[String] = []
+  let mut cur_chunk = StringBuilder::new()
+  let mut cur_chunk_bytes = 0
+  let mut in_overflow = false
+  let mut added = false
   for id in self.shared.active_questions.keys() {
-    if count >= 16 { break }
     let entry = match self.shared.active_questions.get(id) { Some(e) => e; None => continue }
-    if !sees_ws(viewer, entry.ws) { continue }
-    let raw_frame = "event: thread\ndata: {\"id\":" + entry.thread_id.to_string() + ",\"entries\":" + entry.entries_json + "}\n\n"
-    let piece = if compat.full { raw_frame } else { project_sse_piece(compat, raw_frame) }
-    let piece_bytes = piece.to_bytes().length()
-    if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX { break }
-    sb.write_string(piece)
-    bytes += piece_bytes
-    count += 1
+    if !self.sees_thread(viewer, entry.thread_id) || !sees_ws(viewer, entry.ws) { continue }
+    let raw_thread = "event: thread\ndata: {\"id\":" + entry.thread_id.to_string() + ",\"entries\":" + entry.entries_json + "}\n\n"
+    let thread_piece = if compat.full { raw_thread } else { project_sse_piece(compat, raw_thread) }
+    let shared_piece = if entry.shared_row_json != "" {
+      let mut sf = "event: chat-shared\ndata: " + entry.shared_row_json + "\n\n"
+      if compat.shared_slim { sf = slim_shared_frame(sf, None) }
+      if !compat.full { sf = project_sse_piece(compat, sf) }
+      sf
+    } else {
+      ""
+    }
+    let pair = thread_piece + shared_piece
+    let pair_bytes = pair.to_bytes().length()
+    added = true
+    if !in_overflow && cur_bytes + pair_bytes <= max_bytes {
+      first.write_string(pair)
+      cur_bytes += pair_bytes
+    } else {
+      in_overflow = true
+      if cur_chunk_bytes > 0 && cur_chunk_bytes + pair_bytes > max_bytes {
+        overflow.push(cur_chunk.to_string())
+        cur_chunk = StringBuilder::new()
+        cur_chunk_bytes = 0
+      }
+      cur_chunk.write_string(pair)
+      cur_chunk_bytes += pair_bytes
+    }
   }
-  if count == 0 { opening_wire } else { sb.to_string() }
+  if cur_chunk_bytes > 0 { overflow.push(cur_chunk.to_string()) }
+  if !added { (opening_wire, []) } else { (first.to_string(), overflow) }
 }
 
 // Nothing of session `key` in flight (`#live`'s `{type:"clear"}`, its `key` beside it).
@@ -586,8 +656,8 @@ fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::V
       if self.replays(viewer,lang,e) {
         let mut piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
         if !compat.full {
-          let edit_targets = if !compat.card.is_full() && self.shared.active_questions.length() > 0 && piece.contains("event: thread\n") && piece.contains("\"kind\":\"edit\"") {
-            self.active_question_targets_for_thread(sse_thread_id_of_frame(piece))
+          let edit_targets = if !compat.card.is_full() && piece.contains("event: thread\n") && piece.contains("\"kind\":\"edit\"") {
+            self.edit_target_cards_for_frame(piece)
           } else {
             Map::new()
           }
@@ -825,18 +895,23 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
   let same_members : Array[Int64] = []
   let compact_members : Array[Int64] = []
   let mut compact = ""
-  let edit_targets = if name == "thread" && self.shared.active_questions.length() > 0 && logged.text.contains("\"kind\":\"edit\"") {
-    let tid = match prop(data, "id") { Num(n, _) => n.to_int64(); _ => 0L }
-    self.active_question_targets_for_thread(tid)
-  } else {
-    Map::new()
-  }
+  let mut edit_targets_loaded = false
+  let mut edit_targets : Map[Int64, base_codec::Json] = Map::new()
+  let may_have_edit = name == "thread" && logged.text.contains("\"kind\":\"edit\"")
   for token in self.clients.keys() {
     let c = self.clients[token]
     if !self.reaches(c.ask.viewer,c.lang,to) { continue }
     let slim = name == "chat-shared" && c.compat.shared_slim
     if slim && compact == "" { compact = slim_shared_frame(logged.text, Some(data)) }
     let frame = if slim { compact } else { logged.text }
+    if may_have_edit && !c.compat.card.is_full() && !edit_targets_loaded {
+      edit_targets_loaded = true
+      let tid = match prop(data, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+      edit_targets = match prop(data, "entries") {
+        Arr(entries) => self.edit_target_cards_for_entries(tid, entries)
+        _ => Map::new()
+      }
+    }
     let piece = if c.compat.full {
       frame
     } else if edit_targets.length() > 0 && !c.compat.card.is_full() {
@@ -1125,7 +1200,7 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   // (a session's summary being read or waiting to be: its `session` not in the log yet, so none is written)
   let shared_reading = self.shared.reading
   // A second handover may precede the reader pool. Never stamp unchecked rows with the current version.
-  let shared_pending = self.shared.told.is_some() && self.shared_has_pending()
+  let shared_pending = self.shared.told.is_some() && (self.shared_has_pending() || self.shared.needs_active_questions_hydrate)
   let sessions_reading = self.shared.sessions.reading
   let sessions_pending = self.shared.sessions.pending_at.length()
   let dirty_shared = shared_reading || shared_pending || sessions_reading || sessions_pending > 0
@@ -1167,7 +1242,12 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   fields.push(("overviews",base_codec::json_arr([])))
   if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
   match self.shared.told {
-    Some(told) => fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))
+    Some(told) => {
+      fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))
+      if !self.shared.needs_active_questions_hydrate {
+        fields.push(("activeQuestions", encode_handed_active_questions(self.shared.active_questions)))
+      }
+    }
     None => ()
   }
   match encode_handed_names(self.shared.names) {
