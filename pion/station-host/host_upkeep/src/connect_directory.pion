@@ -141,8 +141,14 @@ fn directory_merge_one_now(data : String, claim : base_codec::Json) -> Result[(B
     return Ok((true,None))
   }
   let prev = kept[idx]
-  if compare_claims(claim,prev) > 0 {
+  let cmp = compare_claims(claim,prev)
+  if cmp > 0 {
     kept[idx] = preserve_claim_plugin_id(claim, prev)
+    write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
+    return Ok((true,Some(prev)))
+  }
+  if cmp == 0 && claim_backfills_plugin_id(claim, prev) {
+    kept[idx] = preserve_claim_plugin_id(prev, claim)
     write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
     return Ok((true,Some(prev)))
   }
@@ -207,13 +213,22 @@ pub fn directory_merge(_w : World, data : String, claims : Array[base_codec::Jso
   r
 }
 
-// Preserves `pluginId` from `prev` when a winning plugin claim omitted it (e.g. relayed by an older station
+fn claim_backfills_plugin_id(incoming : base_codec::Json, existing : base_codec::Json) -> Bool {
+  !jtrue(incoming, "removed") &&
+  !jtrue(existing, "removed") &&
+  jstr(incoming, "kind") == "plugin" &&
+  jstr(existing, "kind") == "plugin" &&
+  jstr(existing, "pluginId") == "" &&
+  jstr(incoming, "pluginId") != ""
+}
+
+// Preserves `pluginId` from `prev` when a live winning plugin claim omitted it (e.g. relayed by an older station
 // that drops unknown fields while preserving the unchanged `claimHash`).
 fn preserve_claim_plugin_id(incoming : base_codec::Json, prev : base_codec::Json) -> base_codec::Json {
-  if jstr(incoming, "kind") != "plugin" || jstr(incoming, "pluginId") != "" {
+  if jtrue(prev, "removed") || jstr(incoming, "kind") != "plugin" || jstr(prev, "kind") != "plugin" || jstr(incoming, "pluginId") != "" {
     return incoming
   }
-  let pid = if jstr(prev, "kind") == "plugin" { jstr(prev, "pluginId") } else { "" }
+  let pid = jstr(prev, "pluginId")
   if pid == "" {
     return incoming
   }
@@ -237,10 +252,17 @@ fn directory_merge_now(data : String, claims : Array[base_codec::Json]) -> Resul
     let k = claim_key(c)
     match at_of.get(k) {
       None => { at_of.set(k,kept.length()); kept.push(c); won.push(c) }
-      Some(at) => if compare_claims(c,kept[at]) > 0 {
-        let kept_c = preserve_claim_plugin_id(c, kept[at])
-        kept[at] = kept_c
-        won.push(kept_c)
+      Some(at) => {
+        let cmp = compare_claims(c,kept[at])
+        if cmp > 0 {
+          let kept_c = preserve_claim_plugin_id(c, kept[at])
+          kept[at] = kept_c
+          won.push(kept_c)
+        } else if cmp == 0 && claim_backfills_plugin_id(c, kept[at]) {
+          let kept_c = preserve_claim_plugin_id(kept[at], c)
+          kept[at] = kept_c
+          won.push(kept_c)
+        }
       }
     }
   }
@@ -708,6 +730,7 @@ pub fn directory_refresh(
     Some(_b) => {
       for c in claims_kept(data) {
         let known = jget(c,"known")
+        if jstr(c,"workspace") != home || jstr(known,"origin") == "plugin" { continue }
         let id = if jstr(known,"origin") == here { jstr(known,"id") } else { jstr(known,"id") + "@" + jstr(known,"origin") }
         if jstr(c,"holder") != here || jtrue(c,"removed") || ids.contains(id) || is_moving(id) { continue }
         claims.push(with_holder(c,here,epoch_of(c,"epoch") + 1L,true))

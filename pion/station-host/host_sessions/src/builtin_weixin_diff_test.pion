@@ -118,6 +118,8 @@ struct WxStandinState {
   poll_count : AtomicInt
   poll_gate : AtomicInt
   err_poll_count : AtomicInt
+  send_count : AtomicInt
+  fail_send_on : AtomicInt
   upload_count : AtomicInt
   fail_upload_after : AtomicInt
   slow_download_hits : AtomicInt
@@ -134,6 +136,8 @@ fn wxdiff_standin_new() -> WxStandinState {
     poll_count: AtomicInt::new(0),
     poll_gate: AtomicInt::new(0),
     err_poll_count: AtomicInt::new(0),
+    send_count: AtomicInt::new(0),
+    fail_send_on: AtomicInt::new(0),
     upload_count: AtomicInt::new(0),
     fail_upload_after: AtomicInt::new(0),
     slow_download_hits: AtomicInt::new(0),
@@ -267,8 +271,14 @@ fn wxdiff_start_standin(w : World, s : Scope, st : WxStandinState, stop : host_r
       } else if path.starts_with("/ilink/bot/sendmessage") {
         let low = proto::ascii_lower(head)
         wxdiff_ck(low.contains("authorization: bearer wx-secret-token-123"), "bearer injected")
-        st.sent_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
-        wxdiff_reply(w, cfd, 200, "{\"ret\":0}")
+        let sn = st.send_count.fetch_add(1) + 1
+        let fail_on = st.fail_send_on.load()
+        if fail_on > 0 && sn == fail_on {
+          wxdiff_reply(w, cfd, 500, "{\"ret\":500}")
+        } else {
+          st.sent_bodies.with_lock(fn(xs) { xs.push(body.to_string()) })
+          wxdiff_reply(w, cfd, 200, "{\"ret\":0}")
+        }
       } else if path.starts_with("/ilink/bot/getconfig") {
         wxdiff_reply(w, cfd, 200, "{\"ret\":0,\"typing_ticket\":\"tkt-42\"}")
       } else if path.starts_with("/ilink/bot/sendtyping") {
@@ -1392,7 +1402,7 @@ fn wxdiff_backlog_body(aes_key_b64~ : String = "MDEyMzQ1Njc4OWFiY2RlZg==") -> St
     sb.write_string(i.to_string())
     sb.write_string("\",\"from_user_id\":\"user@im.wechat\",\"to_user_id\":\"bot@im.wechat\",\"context_token\":\"ctx-im-")
     sb.write_string(i.to_string())
-    sb.write_string("\",\"item_list\":[{\"type\":2,\"image_item\":{\"hd_size\":4096,\"media\":{\"full_url\":\"https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=eqp-")
+    sb.write_string("\",\"item_list\":[{\"type\":2,\"image_item\":{\"hd_size\":4096,\"media\":{\"encrypt_query_param\":\"eqp-")
     sb.write_string(i.to_string())
     sb.write_string("\",\"aes_key\":\"")
     sb.write_string(aes_key_b64)
@@ -1591,7 +1601,8 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
         wxdiff_ck(xs[200 + i] == "img-" + i.to_string(), "media order mismatch at " + i.to_string() + ": " + xs[200 + i])
       }
     })
-    // Verify all 60 media attachments are genuinely fetched & decrypted via the stand-in CDN.
+    // Verify all 60 media attachments are genuinely fetched & decrypted via the stand-in CDN
+    // by feeding the plugin's actual emitted `weixin-cdn://` descriptor verbatim into the production hook.
     let refs = got_refs.with_lock(fn(xs) { xs.copy() })
     wxdiff_ck(refs.length() == 60, "expected 60 media refs")
     let dl_hooks = host_plugins::disk_media_hooks(media_dir)
@@ -1599,18 +1610,17 @@ test "builtin_weixin_backlog_200_text_and_60_media_fuel" (w : World) {
     let dl_stop = host_runtime::CancelToken::new()
     for i in 0..<60 {
       let eqp = "eqp-" + i.to_string()
-      wxdiff_ck(refs[i].starts_with("weixin-cdn://"), "expected weixin-cdn:// ref at img-" + i.to_string() + ": " + refs[i])
-      let decoded = match base_codec::base64_decode(refs[i].slice(13, refs[i].length())) {
+      let raw_ref = refs[i]
+      wxdiff_ck(raw_ref.starts_with("weixin-cdn://"), "expected weixin-cdn:// ref at img-" + i.to_string() + ": " + raw_ref)
+      let decoded = match base_codec::base64_decode(raw_ref.slice(13, raw_ref.length())) {
         Some(b) => b.to_string()
         None => ""
       }
       wxdiff_ck(decoded.contains(eqp), "decoded media ref missing " + eqp + ": " + decoded)
-      let r = station_connects::build_weixin_cdn_url(base + "/c2c/download?encrypted_query_param=" + eqp, eqp, "", key_hex)
-      wxdiff_ck(r != "", "empty media ref at img-" + i.to_string())
       let dl_req = proto::ConnectHttpReq::{
         method: "GET",
-        url: base + "/c2c/download",
-        headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: r }],
+        url: raw_ref,
+        headers: [proto::Header::{ name: "X-Weixin-Cdn-Descriptor", value: raw_ref }],
         body: "",
         secret_ref: "",
         body_encoding: proto::BODY_UTF8,
@@ -2301,41 +2311,69 @@ test "builtin_weixin: single markdown filter preserves nested fences and rebind 
     }
     BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { m.set(cid, run) })
     spawn(s, fn() -> Unit {
-      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, driver_stop, media_dir)
+      run_builtin_weixin_driver(w, data, wxdiff_cfg("ws-1", cid), tools, wasm_imm.to_bytes(), None, None, inbound, inbox, driver_stop, media_dir, run_gen=997L)
       let _ = done_driver.send(true)
     })
     let wc : Channel[Bool] = Channel::new(1)
     let dl = clock_monotonic_us() / 1000L + 5000L
     while standin.poll_count.load() == 0 && clock_monotonic_us() / 1000L < dl { let _ = wc.recv_timeout(20L) }
 
-    // 1) Fenced code block containing markdown heading & image stays intact when host passes raw body once
-    //    (4-backtick outer fence parsing belongs to connect_weixin.wasm in a separate Wasm PR).
-    let fenced = "```md\n##### kept\n![alt](https://example.com/a.png)\n```"
+    // 1) 4-backtick outer fence containing triple-backtick inner fence, heading, image, and stars
+    //    plus `***重点***` and `*中文*` outside fences: filtered ONCE on host with `markdownFiltered: true`.
+    let fenced = "````md\n```py\n##### kept\n![alt](https://example.com/a.png)\n***raw*** *原文*\n```\n````\n***重点*** 和 *中文*"
     let out1 = weixin_plugin_post_outcome(cid, "user@im.wechat", fenced, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
     wxdiff_ck(out1.error == "", "fenced markdown post ok: " + out1.error)
-    // Large >3800-char indented code block sent raw by host so wasm splits once & preserves indent on chunk 2.
-    let big_sb = StringBuilder::new()
-    big_sb.write_string("```py\n")
-    for i in 0..<220 {
-      big_sb.write_string("    line_")
-      big_sb.write_string(i.to_string())
-      big_sb.write_string(" = \"0123456789abcdef\"\n")
-    }
-    big_sb.write_string("```")
-    let big = big_sb.to_string()
-    let out2 = weixin_plugin_post_outcome(cid, "user@im.wechat", big, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
-    wxdiff_ck(out2.error == "", "big code block post ok: " + out2.error)
-    wxdiff_ck(out2.delivered_text_body == big, "host passed raw big code block once without pre-filtering/splitting")
 
-    // 2) Stale binding thread skips typing and returns true (no typing sent, no native fallback).
+    // 2) 57,001 continuous ASCII chars split into chunks on host -> delivers without hitting 16-async-step limit.
+    let ascii_sb = StringBuilder::new()
+    for i in 0..<57001 {
+      ascii_sb.write_byte((65 + (i % 26)) as Byte)
+    }
+    let ascii_57k = ascii_sb.to_string()
+    let out_57k = weixin_plugin_post_outcome(cid, "user@im.wechat", ascii_57k, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(out_57k.ok && out_57k.all_text_delivered, "57001 ASCII must deliver cleanly past 16-step cap: " + out_57k.error)
+    wxdiff_ck(out_57k.delivered_text_body == ascii_57k, "57001 ASCII body preserved")
+
+    // 2b) P1-6: 3801+ char message where chunk 1 succeeds and chunk 2 returns HTTP 500:
+    //     chunk 1 is recorded in `delivered_text_body`, `all_text_delivered == false`, and
+    //     retrying the unsent remainder delivers only chunk 2 without repeating chunk 1.
+    let c1_sb = StringBuilder::new()
+    for _ in 0..<2500 { c1_sb.write_string("P") }
+    let c1 = c1_sb.to_string()
+    let c2_sb = StringBuilder::new()
+    for _ in 0..<1301 { c2_sb.write_string("Q") }
+    let c2 = c2_sb.to_string()
+    let partial_body = c1 + "\n\n" + c2
+    let before_partial = standin.send_count.load()
+    standin.fail_send_on.store(before_partial + 2)
+    let out_part = weixin_plugin_post_outcome(cid, "user@im.wechat", partial_body, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(!out_part.ok && out_part.delivered_text && !out_part.all_text_delivered, "partial failure must report delivered_text=true, all_text_delivered=false")
+    wxdiff_ck(out_part.delivered_text_body == c1, "partial failure must record chunk 1 only, len=" + out_part.delivered_text_body.length().to_string())
+    standin.fail_send_on.store(0)
+    let sends_before_retry = standin.sent_bodies.with_lock(fn(xs) { xs.length() })
+    let out_retry = weixin_plugin_post_outcome(cid, "user@im.wechat", c2, [], [], data=data, cfg=Some(cfg), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(out_retry.ok && out_retry.all_text_delivered, "retry of chunk 2 ok: " + out_retry.error)
+    let sends_after_retry = standin.sent_bodies.with_lock(fn(xs) { xs.length() })
+    wxdiff_ck(sends_after_retry == sends_before_retry + 1, "retry must send exactly 1 chunk (chunk 2 only)")
+
+    // 3) Stale binding thread skips typing and returns true (no typing sent, no native fallback).
     let stale_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-OLD")
     wxdiff_ck(stale_handled, "stale binding must still return true to block native fallback")
     let typing_n = standin.typing_bodies.with_lock(fn(xs) { xs.length() })
     wxdiff_ck(typing_n == 0, "stale binding must not emit sendtyping, got " + typing_n.to_string())
 
+    // 4) P2-5: during A -> B rebind window (disk config already points at bot-B / bind-2 while running
+    //    driver still holds bot-A / bind-1), typing must be suppressed even if thread_ts matches bind-2.
+    let rebind_body = "{\"connects\":[{\"id\":\"" + cid + "\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"token\":\"wx-secret-token-B\",\"botId\":\"bot-B@im.wechat\",\"userId\":\"user@im.wechat\",\"bindingId\":\"bind-2\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+    wxdiff_ck(station_sys::write_file_atomic(data + "/config.json", rebind_body.to_bytes(), mode=384), "write rebound config")
+    let rebind_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-2")
+    wxdiff_ck(rebind_handled, "rebind window typing must return true to suppress native fallback")
+    let typing_n2 = standin.typing_bodies.with_lock(fn(xs) { xs.length() })
+    wxdiff_ck(typing_n2 == 0, "rebind window must not emit sendtyping to old account A, got " + typing_n2.to_string())
+
     let sent = standin.sent_bodies.with_lock(fn(xs) { xs.join("\n---\n") })
-    wxdiff_ck(sent.contains("##### kept") && sent.contains("![alt](https://example.com/a.png)"), "single markdown filter must preserve fenced code block contents: " + sent)
-    wxdiff_ck(sent.contains("    line_210 ="), "chunk 2 preserved 4-space indent: " + sent)
+    wxdiff_ck(sent.contains("##### kept") && sent.contains("![alt](https://example.com/a.png)") && sent.contains("***raw*** *原文*"), "single markdown filter must preserve 4-backtick fenced content: " + sent)
+    wxdiff_ck(sent.contains("重点 和 中文"), "outside-fence triple-star and CJK single-star unwrapped once: " + sent)
 
     BUILTIN_WX_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove(cid) })
     host_runtime::cancel(driver_stop)

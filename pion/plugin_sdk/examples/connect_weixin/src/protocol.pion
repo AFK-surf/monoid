@@ -815,34 +815,167 @@ fn wx_strip_inline_images(line : String) -> String {
   sb.to_string()
 }
 
+struct WxFenceInfo {
+  ch : Int
+  len : Int
+  rest : String
+}
+
+fn wx_parse_fence(line : String) -> Option[WxFenceInfo] {
+  let raw = line.to_bytes()
+  let n = raw.length()
+  let mut i = 0
+  let mut spaces = 0
+  while i < n && (raw[i].to_int() & 0xFF) == 32 && spaces < 4 {
+    i = i + 1
+    spaces = spaces + 1
+  }
+  if spaces > 3 || i >= n {
+    return None
+  }
+  let ch = raw[i].to_int() & 0xFF
+  if ch != 96 && ch != 126 {
+    return None
+  }
+  let mut len = 0
+  while i + len < n && (raw[i + len].to_int() & 0xFF) == ch {
+    len = len + 1
+  }
+  if len < 3 {
+    return None
+  }
+  let sb = StringBuilder::new()
+  let mut k = i + len
+  while k < n {
+    sb.write_byte(raw[k])
+    k = k + 1
+  }
+  Some(WxFenceInfo::{ ch, len, rest: sb.to_string() })
+}
+
+fn wx_has_cjk(s : String) -> Bool {
+  let raw = s.to_bytes()
+  let mut i = 0
+  while i + 2 < raw.length() {
+    let b0 = raw[i].to_int() & 0xFF
+    if (b0 & 0xF0) == 0xE0 {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      let b2 = raw[i + 2].to_int() & 0xFF
+      if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+        let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+        if cp >= 0x4E00 && cp <= 0x9FFF {
+          return true
+        }
+        i = i + 3
+        continue
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn wx_slice_bytes(raw : Bytes, start : Int, end : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = start
+  while i < end {
+    sb.write_byte(raw[i])
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn wx_unwrap_triple_and_cjk_stars(line : String) -> String {
+  // First unwrap `***...***` -> `...`.
+  let b3 = line.to_bytes()
+  let sb3 = StringBuilder::new()
+  let mut i = 0
+  while i < b3.length() {
+    if i + 2 < b3.length() &&
+    (b3[i].to_int() & 0xFF) == 42 &&
+    (b3[i + 1].to_int() & 0xFF) == 42 &&
+    (b3[i + 2].to_int() & 0xFF) == 42 {
+      let mut j = i + 3
+      let mut found = -1
+      while j + 2 < b3.length() {
+        if (b3[j].to_int() & 0xFF) == 42 {
+          if (b3[j + 1].to_int() & 0xFF) == 42 && (b3[j + 2].to_int() & 0xFF) == 42 && j > i + 3 {
+            found = j
+          }
+          break
+        }
+        j = j + 1
+      }
+      if found > 0 {
+        sb3.write_string(wx_slice_bytes(b3, i + 3, found))
+        i = found + 3
+        continue
+      }
+    }
+    sb3.write_byte(b3[i])
+    i = i + 1
+  }
+  // Then unwrap single `*...*` when inner starts non-space and contains CJK.
+  let b1 = sb3.to_string().to_bytes()
+  let sb1 = StringBuilder::new()
+  let mut k = 0
+  while k < b1.length() {
+    let c = b1[k].to_int() & 0xFF
+    let prev_star = k > 0 && (b1[k - 1].to_int() & 0xFF) == 42
+    let next_star = k + 1 < b1.length() && (b1[k + 1].to_int() & 0xFF) == 42
+    if c == 42 && !prev_star && !next_star && k + 1 < b1.length() {
+      let first_inner = b1[k + 1].to_int() & 0xFF
+      if first_inner != 32 && first_inner != 9 && first_inner != 42 {
+        let mut end = k + 1
+        while end < b1.length() && (b1[end].to_int() & 0xFF) != 42 {
+          end = end + 1
+        }
+        let end_double = end + 1 < b1.length() && (b1[end + 1].to_int() & 0xFF) == 42
+        if end < b1.length() && !end_double {
+          let inner = wx_slice_bytes(b1, k + 1, end)
+          if wx_has_cjk(inner) {
+            sb1.write_string(inner)
+            k = end + 1
+            continue
+          }
+        }
+      }
+    }
+    sb1.write_byte(b1[k])
+    k = k + 1
+  }
+  sb1.to_string()
+}
+
+/// Apply WeChat's plain-text substitutions only outside fenced code. Matches
+/// `station_connects::filter_weixin_markdown` including variable-length fences
+/// (``````, `~~~`) and `***...***` / `*中文*` emphasis unwrapping.
 pub fn wx_filter_markdown(text : String) -> String {
   let lines = text.split("\n")
   let out : Array[String] = []
-  let mut in_fence = false
+  let mut fence : Option[WxFenceInfo] = None
   for raw in lines {
-    let t = wx_trim(raw)
-    if t.starts_with("```") || t.starts_with("~~~") {
-      in_fence = !in_fence
-      out.push(raw)
-      continue
+    let marker = wx_parse_fence(wx_trim(raw))
+    match (fence, marker) {
+      (None, Some(f)) if f.ch != 96 || !f.rest.contains("`") => fence = marker
+      (Some(open), Some(f)) if f.ch == open.ch && f.len >= open.len && f.rest == "" => fence = None
+      (None, None) => {
+        let line = wx_unwrap_triple_and_cjk_stars(wx_strip_inline_images(wx_strip_h5_h6(raw)))
+        if line != "" || out.length() == 0 || out[out.length() - 1] != "" {
+          out.push(line)
+        }
+        continue
+      }
+      _ => ()
     }
-    if in_fence {
-      out.push(raw)
-      continue
-    }
-    let line = wx_strip_inline_images(wx_strip_h5_h6(raw))
-    if line != "" || out.length() == 0 || out[out.length() - 1] != "" {
-      out.push(line)
-    }
+    out.push(raw)
   }
   wx_trim(out.join("\n"))
 }
 
-/// Splits plain-text-filtered WeChat text into chunks within `WX_CHUNK_LIMIT` (3800 Unicode code points),
+/// Splits already-filtered WeChat text into chunks within `WX_CHUNK_LIMIT` (3800 Unicode code points),
 /// preferring paragraph (`\n\n`), then line (`\n`), then hard code-point boundary.
-/// Matches `station_connects::weixin_split_text` (`split_for_slack`).
-pub fn wx_split_text(text : String) -> Array[String] {
-  let filtered = wx_filter_markdown(text)
+pub fn wx_split_filtered_text(filtered : String) -> Array[String] {
   let n = filtered.length()
   let starts : Array[Int] = []
   let mut idx = 0
@@ -900,6 +1033,12 @@ pub fn wx_split_text(text : String) -> Array[String] {
     out.push(filtered.slice(slice_start, n))
   }
   out
+}
+
+/// Filters WeChat Markdown (variable-length fences + `***...***` / `*中文*`) and splits into chunks
+/// within `WX_CHUNK_LIMIT` (3800 Unicode code points). Matches `station_connects::weixin_split_text`.
+pub fn wx_split_text(text : String) -> Array[String] {
+  wx_split_filtered_text(wx_filter_markdown(text))
 }
 
 pub fn wx_format_card(message : String, card : proto::Json, multi_hint : String = "", rec_tag : String = "recommended", login_app : String = "Complete sign-in in the still.fail app.") -> String {

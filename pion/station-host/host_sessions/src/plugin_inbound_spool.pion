@@ -29,10 +29,13 @@
 
 import "base_codec"
 import "crypto"
+import "fs"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
+import "ioerr"
 import "station_sys"
 
 pub let PLUGIN_SPOOL_LANE_CAP : Int = 64
@@ -94,7 +97,9 @@ struct SpoolState {
   lane_order : Array[String]
   dedup_set : Map[String, Bool]
   mut next_seq : Int64
-  mut active_workers : Int
+  mut active_fresh : Int
+  mut active_slow : Int
+  mut pick_retry_next : Bool
   mut stopped : Bool
 }
 
@@ -324,12 +329,22 @@ pub fn plugin_inbound_spool_state(data : String, ws : String, connect_id : Strin
 }
 
 /// Removes `(ws, connect_id)`'s spool file when a connect is deleted.
-/// Treats `ENOENT` (`-2`) as success and returns `Err` on real I/O failures.
+/// Treats `ENOENT` (`NotFound`) as success and returns `Err` on `ENOTDIR`, `EACCES`, or other real I/O failures.
 pub fn plugin_inbound_spool_remove(data : String, ws : String, connect_id : String) -> Result[Unit, String] {
   if data == "" || ws == "" || connect_id == "" { return Ok(()) }
   let name = crypto::sha256_hex((ws + "\n" + connect_id).to_bytes()).slice(0, 32) + ".jsonl"
   let dir = spool_dir(data)
-  if station_sys::lstat_raw(dir).is_none() { return Ok(()) }
+  match host_shim::world() {
+    Some(w) => match fs::lstat(w, dir) {
+      Ok(m) => match m.kind {
+        fs::FileKind::Dir => ()
+        _ => return Err("plugin inbound spool dir is not a directory: " + dir)
+      }
+      Err(e) if e.kind is ioerr::ErrorKind::NotFound => return Ok(())
+      Err(e) => return Err("cannot stat plugin inbound spool dir " + dir + ": " + e.message)
+    }
+    None => ()
+  }
   match station_sys::unlink_under_nofollow(dir, name) {
     Ok(_) => Ok(())
     Err(-2) => Ok(())
@@ -369,7 +384,9 @@ pub fn PluginInboundSpool::open(
       lane_order: [],
       dedup_set: Map::new(),
       next_seq: 1L,
-      active_workers: 0,
+      active_fresh: 0,
+      active_slow: 0,
+      pick_retry_next: false,
       stopped: false,
     }),
     wake: host_mesh::RosterLatch::new(),
@@ -461,30 +478,56 @@ pub fn PluginInboundSpool::stop(self : PluginInboundSpool) -> Unit {
   self.wake.close()
 }
 
-fn spool_pick_ready_lane(st : SpoolState, now : Int64, allow_slow : Bool = true) -> Option[String] {
-  let mut picked : Option[String] = None
-  // First pass: always prefer fresh healthy lanes (`attempts == 0`) over backed-off slow lanes.
-  for lk in st.lane_order {
-    match st.lanes.get(lk) {
-      Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at <= now && lane.attempts == 0 => {
-        picked = Some(lk)
-        break
-      }
-      _ => ()
-    }
-  }
-  if picked.is_none() && allow_slow {
+fn spool_pick_lane(st : SpoolState, now : Int64, allow_fresh : Bool, allow_slow : Bool) -> Option[(String, Bool)] {
+  let mut picked_lk : Option[String] = None
+  let mut picked_slow = false
+  let pick_first = fn(want_slow : Bool) -> Option[String] {
     for lk in st.lane_order {
       match st.lanes.get(lk) {
         Some(lane) if !lane.running && lane.items.length() > 0 && lane.next_try_at <= now => {
-          picked = Some(lk)
-          break
+          let is_slow = lane.attempts > 0
+          if is_slow == want_slow {
+            return Some(lk)
+          }
         }
         _ => ()
       }
     }
+    None
   }
-  match picked {
+  if allow_fresh && allow_slow {
+    if st.pick_retry_next {
+      match pick_first(true) {
+        Some(lk) => { picked_lk = Some(lk); picked_slow = true }
+        None => match pick_first(false) {
+          Some(lk) => { picked_lk = Some(lk); picked_slow = false }
+          None => ()
+        }
+      }
+    } else {
+      match pick_first(false) {
+        Some(lk) => { picked_lk = Some(lk); picked_slow = false }
+        None => match pick_first(true) {
+          Some(lk) => { picked_lk = Some(lk); picked_slow = true }
+          None => ()
+        }
+      }
+    }
+    if picked_lk.is_some() {
+      st.pick_retry_next = !st.pick_retry_next
+    }
+  } else if allow_fresh {
+    match pick_first(false) {
+      Some(lk) => { picked_lk = Some(lk); picked_slow = false }
+      None => ()
+    }
+  } else if allow_slow {
+    match pick_first(true) {
+      Some(lk) => { picked_lk = Some(lk); picked_slow = true }
+      None => ()
+    }
+  }
+  match picked_lk {
     Some(lk) => {
       // Round-robin fairness: move claimed lane to the tail of `lane_order`.
       spool_remove_lane_order(st, lk)
@@ -493,7 +536,7 @@ fn spool_pick_ready_lane(st : SpoolState, now : Int64, allow_slow : Bool = true)
         Some(lane) => lane.running = true
         None => ()
       }
-      Some(lk)
+      Some((lk, picked_slow))
     }
     None => None
   }
@@ -519,8 +562,9 @@ fn spool_earliest_retry_ms(st : SpoolState, now : Int64) -> Int64 {
   }
 }
 
-fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane : String) -> Unit {
+fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane : String, initial_is_slow : Bool) -> Unit {
   let mut cur_lane = initial_lane
+  let mut cur_is_slow = initial_is_slow
   let combined_stop = host_runtime::CancelToken::any(self.own_stop, host_runtime::CancelToken::any(self.stop, self.global_stop))
   while !self.is_cancelled() {
     let head = self.state.with_lock(fn(st) {
@@ -542,7 +586,7 @@ fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane :
         }
       }
     }
-    let next_lane : Option[String] = self.state.with_lock(fn(st) {
+    let next_lane : Option[(String, Bool)] = self.state.with_lock(fn(st) {
       match (head, st.lanes.get(cur_lane)) {
         (Some(entry), Some(lane)) => {
           if settled {
@@ -590,27 +634,40 @@ fn PluginInboundSpool::run_lane_worker(self : PluginInboundSpool, initial_lane :
         _ => ()
       }
       if st.stopped || self.is_cancelled() {
-        st.active_workers = if st.active_workers > 0 { st.active_workers - 1 } else { 0 }
+        if cur_is_slow {
+          st.active_slow = if st.active_slow > 0 { st.active_slow - 1 } else { 0 }
+        } else {
+          st.active_fresh = if st.active_fresh > 0 { st.active_fresh - 1 } else { 0 }
+        }
         return None
       }
-      // Keep burst overflow workers strictly for fresh (`attempts == 0`) lanes; never let retried slow lanes exceed `PLUGIN_SPOOL_SLOW_LANE_CAP`.
-      let allow_slow = st.active_workers <= PLUGIN_SPOOL_SLOW_LANE_CAP
-      let can_continue = st.active_workers <= PLUGIN_SPOOL_MAX_ACTIVE_LANES
-      let next_opt = if can_continue {
-        spool_pick_ready_lane(st, spool_clock_ms(), allow_slow=allow_slow)
-      } else {
-        spool_pick_ready_lane(st, spool_clock_ms(), allow_slow=false)
-      }
-      match next_opt {
-        Some(lk) => Some(lk)
+      // Track fresh (`attempts == 0`) and retried/slow (`attempts > 0`) workers separately:
+      // cap slow workers at `PLUGIN_SPOOL_SLOW_LANE_CAP` (14), reserve the 2 overflow slots (16..18)
+      // strictly for fresh lanes, and alternate picks when below cap so continuous fresh traffic
+      // never starves due retries.
+      let other_slow = if cur_is_slow { if st.active_slow > 0 { st.active_slow - 1 } else { 0 } } else { st.active_slow }
+      let other_fresh = if cur_is_slow { st.active_fresh } else { if st.active_fresh > 0 { st.active_fresh - 1 } else { 0 } }
+      let other_total = other_slow + other_fresh
+      let allow_slow = other_total < PLUGIN_SPOOL_MAX_ACTIVE_LANES && other_slow < PLUGIN_SPOOL_SLOW_LANE_CAP
+      let allow_fresh = other_total < PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW
+      match spool_pick_lane(st, spool_clock_ms(), allow_fresh, allow_slow) {
+        Some((lk, next_is_slow)) => {
+          st.active_slow = other_slow + (if next_is_slow { 1 } else { 0 })
+          st.active_fresh = other_fresh + (if next_is_slow { 0 } else { 1 })
+          Some((lk, next_is_slow))
+        }
         None => {
-          st.active_workers = if st.active_workers > 0 { st.active_workers - 1 } else { 0 }
+          st.active_slow = other_slow
+          st.active_fresh = other_fresh
           None
         }
       }
     })
     match next_lane {
-      Some(lk) => cur_lane = lk
+      Some((lk, next_is_slow)) => {
+        cur_lane = lk
+        cur_is_slow = next_is_slow
+      }
       None => break
     }
   }
@@ -626,19 +683,14 @@ pub fn PluginInboundSpool::start(self : PluginInboundSpool, w : World, sc : Scop
         let now = spool_clock_ms()
         let (to_spawn, wait_ms) = spool.state.with_lock(fn(st) {
           if st.stopped { return ([], -2L) }
-          let picked : Array[String] = []
-          while st.active_workers < PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW {
-            let allow_slow = st.active_workers < PLUGIN_SPOOL_SLOW_LANE_CAP
-            let allow_any = st.active_workers < PLUGIN_SPOOL_MAX_ACTIVE_LANES
-            let next_opt = if allow_any {
-              spool_pick_ready_lane(st, now, allow_slow=allow_slow)
-            } else {
-              spool_pick_ready_lane(st, now, allow_slow=false)
-            }
-            match next_opt {
-              Some(lk) => {
-                st.active_workers = st.active_workers + 1
-                picked.push(lk)
+          let picked : Array[(String, Bool)] = []
+          while st.active_fresh + st.active_slow < PLUGIN_SPOOL_MAX_ACTIVE_LANES + PLUGIN_SPOOL_FAST_OVERFLOW {
+            let total = st.active_fresh + st.active_slow
+            let allow_slow = total < PLUGIN_SPOOL_MAX_ACTIVE_LANES && st.active_slow < PLUGIN_SPOOL_SLOW_LANE_CAP
+            match spool_pick_lane(st, now, true, allow_slow) {
+              Some((lk, is_slow)) => {
+                if is_slow { st.active_slow = st.active_slow + 1 } else { st.active_fresh = st.active_fresh + 1 }
+                picked.push((lk, is_slow))
               }
               None => break
             }
@@ -646,11 +698,11 @@ pub fn PluginInboundSpool::start(self : PluginInboundSpool, w : World, sc : Scop
           (picked, spool_earliest_retry_ms(st, now))
         })
         if wait_ms == -2L { break }
-        for lk in to_spawn {
+        for item in to_spawn {
           let sp = spool
-          let lane_id = lk
+          let (lane_id, is_slow) = item
           spawn(dsp_sc, fn() -> Unit { host_upkeep::sessions_thread(dsp_sc, "plugin_inbox_lane", fn(_ls : Scope) -> Unit {
-            sp.run_lane_worker(lane_id)
+            sp.run_lane_worker(lane_id, is_slow)
           }) })
         }
         if spool.is_cancelled() { break }

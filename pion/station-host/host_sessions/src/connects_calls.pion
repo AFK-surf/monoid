@@ -198,7 +198,14 @@ fn check_connect_enable(w : World, job : MemberConnects, asker : Asker, id : Str
   let next = match hub_move_entry(proposed,id) { Some(c) => c; None => return Err(refusal(404,"Connector not found")) }
   let kind = optional(field(next,"kind")).unwrap_or("slack")
   let ws = optional(host_connects::connect_workspace(next)).unwrap_or(asker.home)
-  hub_check_duplicate(job,ws,connect_entry_print(id,kind,prop(next,kind)))?
+  let own = prop(next,kind)
+  if kind == "plugin" {
+    let held = held_by(job.plane,ws,kind,own,entry_id=id)
+    if held != "" {
+      return Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",held)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(held))]))
+    }
+  }
+  hub_check_duplicate(job,ws,connect_entry_print(id,kind,own))?
   Ok(route_answer(base_codec::json_obj([]),"*",false))
 }
 

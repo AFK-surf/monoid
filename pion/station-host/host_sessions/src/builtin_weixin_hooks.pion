@@ -394,23 +394,26 @@ pub fn weixin_plugin_post_outcome(
   let need_text = body.trim() != "" || specs.length() == 0
   let mut all_text_delivered = !need_text
   if need_text {
-    // Pass the unfiltered body directly so `connect_weixin.wasm` (`wx_split_text`) filters
-    // Markdown exactly once and splits code blocks without corrupting nested fences or indentation.
-    if let Err(e) = recheck() {
-      return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
-    }
-    match builtin_wx_post(connect_id, to_user_id, body, None, [], data=data, cfg=cfg, thread_ts=thread_ts) {
-      Some(Ok((mid, _))) => {
-        last_id = mid
-        sent_chunks.push(body)
+    // Filter Markdown once on the host and split into <=3800-char chunks so each chunk is
+    // recorded individually for partial-delivery recovery and never hits the plugin's 16-async-step cap.
+    let chunks = station_connects::weixin_split_text(body)
+    for chunk in chunks {
+      if let Err(e) = recheck() {
+        return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
       }
-      Some(Err(e)) => {
-        let cause = match recheck() { Err(be) => be; Ok(_) => e }
-        return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
-      }
-      None => {
-        let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
-        return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+      match builtin_wx_post(connect_id, to_user_id, chunk, None, [], data=data, cfg=cfg, thread_ts=thread_ts, markdown_filtered=true) {
+        Some(Ok((mid, _))) => {
+          last_id = mid
+          sent_chunks.push(chunk)
+        }
+        Some(Err(e)) => {
+          let cause = match recheck() { Err(be) => be; Ok(_) => e }
+          return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+        }
+        None => {
+          let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
+          return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+        }
       }
     }
     all_text_delivered = true

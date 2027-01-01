@@ -437,6 +437,10 @@ fn plugin_v2_deliver_event(
         if host_runtime::cancelled(stop) || host_runtime::cancelled(global_stop) {
           return Err(("delivery_failed", "plugin connect stopping"))
         }
+        let left = until - plugin_claim_now()
+        if left <= 0L {
+          return Err(("delivery_failed", "timed out waiting for session persistence"))
+        }
         let asked = match asked_opt { Some(a) => a; None => break }
         match inbound.try_send(move asked) {
           Ok(true) => {
@@ -446,12 +450,12 @@ fn plugin_v2_deliver_event(
           // In Pion stdlib, `try_send` returns `Ok(false)` when closed and `Err(())` when full.
           Ok(false) => return Err(("delivery_failed", "sessions inbound queue closed"))
           Err(_) => {
-            let left = until - plugin_claim_now()
-            if left <= 0L {
+            let rem = until - plugin_claim_now()
+            if rem <= 0L {
               return Err(("delivery_failed", "timed out waiting for session persistence"))
             }
             asked_opt = Some(host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices })
-            let wait = if left > 10L { 10L } else { left }
+            let wait = if rem > 10L { 10L } else { rem }
             // timer: bounded retry sleep while waiting for room in a full inbound channel within `until`
             let _ = retry_ch.recv_timeout(wait)
           }

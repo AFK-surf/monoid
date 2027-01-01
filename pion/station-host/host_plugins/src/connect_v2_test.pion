@@ -1509,7 +1509,7 @@ test "connect v2: post_v2_owned generic errors, abandon-before-start, and wait-a
   let items = inbox.waiting()
   ck(items.length() == 1, "expected 1 queued item")
   match items[0] {
-    InboxItem::PostV2Owned(_, md, hs, _, slot) => {
+    InboxItem::PostV2Owned(_, md, hs, _, _, slot) => {
       ck(!slot.begin(), "timed-out queued item must be abandoned before start")
       release_staged_media(md, hs)
     }

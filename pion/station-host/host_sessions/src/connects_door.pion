@@ -260,8 +260,15 @@ fn ConnectsDoor::hub_enable_route(self : ConnectsDoor, w : World, method : Strin
 }
 
 fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json) -> Bool {
+  let kind = optional(field(entry,"kind")).unwrap_or("slack")
+  if kind == "plugin" {
+    if self.plane.is_none() { return false }
+    let home = optional(host_connects::connect_workspace(entry)).unwrap_or("")
+    let (_, _, _, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(entry, home, patch)
+    return next_enabled || identity_changed
+  }
   if !(prop(patch,"enabled") is Bool(true)) || !(prop(entry,"enabled") is Bool(false)) { return false }
-  if !["slack","feishu"].contains(optional(field(entry,"kind")).unwrap_or("slack")) { return false }
+  if !["slack","feishu"].contains(kind) { return false }
   match self.plane { Some(p) => p.has_hub_connectors(); None => false }
 }
 

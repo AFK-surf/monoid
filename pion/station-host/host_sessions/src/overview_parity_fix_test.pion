@@ -531,3 +531,49 @@ test "b2(F-18): GET /status enrolled requires non-empty workspace and absent rem
   db.close()
   lw_rm(data)
 }
+
+test "P1-3: admin_put_connect rejects duplicate plugin bot with 409 and allows pure disable" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "p1-3-admin-dup")
+  let db = b2_setup_db(data)
+  b2_write_json(
+    data + "/config.json",
+    "{\"workspace\":\"w1\",\"connects\":[" +
+    "{\"id\":\"p1\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-1\"}}," +
+    "{\"id\":\"p2\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-other\",\"secretRef\":\"sec-2\"}}" +
+    "]}",
+  )
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin_box = match admin_res { Ok(b) => b; Err(e) => panic(e) }
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let events_box = match events_res { Ok(b) => b; Err(e) => panic(e) }
+
+  // 1) Admin edit colliding on (workspace, pluginId, botId) returns HTTP 409 (not 400).
+  let dup_rep = admin_put_connect(
+    w, db, data, "p2", "{\"plugin\":{\"botId\":\"b-same\",\"secretRef\":\"sec-9\"}}", None, owner, admin_box, events_box,
+  )
+  debug_assert(dup_rep.status == 409 && dup_rep.body.contains("b-same"), "expected 409 on admin dup edit, got " + dup_rep.status.to_string() + " " + dup_rep.body)
+
+  // 2) Even with enabled:false, changing identity to collide with p1 is rejected with 409.
+  let dup_dis_rep = admin_put_connect(
+    w, db, data, "p2", "{\"enabled\":false,\"plugin\":{\"botId\":\"b-same\"}}", None, owner, admin_box, events_box,
+  )
+  debug_assert(dup_dis_rep.status == 409, "expected 409 when changing identity while disabling, got " + dup_dis_rep.status.to_string())
+
+  // 3) Pre-existing historical duplicate: pure disable without identity change MUST return 200.
+  b2_write_json(
+    data + "/config.json",
+    "{\"workspace\":\"w1\",\"connects\":[" +
+    "{\"id\":\"p1\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-1\"}}," +
+    "{\"id\":\"p2\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-2\"}}" +
+    "]}",
+  )
+  let dis_rep = admin_put_connect(
+    w, db, data, "p2", "{\"enabled\":false}", None, owner, admin_box, events_box,
+  )
+  debug_assert(dis_rep.status == 200, "pure disable of historical duplicate must return 200, got " + dis_rep.status.to_string() + " " + dis_rep.body)
+
+  db.close()
+  lw_rm(data)
+}
