@@ -36,6 +36,7 @@ struct FileSidecarLiveCell {
   mut ready : Bool
   mut watch_overflow : Bool
   mut watch_capped : Bool
+  mut watch_cap_gen : Int
   mut rebuild_requested : Bool
   mut wake_fd : Int
 }
@@ -45,14 +46,17 @@ pub struct FileSidecarLiveState {
 }
 
 pub fn FileSidecarLiveState::new() -> FileSidecarLiveState {
-  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, watch_overflow: false, watch_capped: false, rebuild_requested: false, wake_fd: -1 }) }
+  FileSidecarLiveState::{ cell: Mutex::new(FileSidecarLiveCell::{ ready: false, watch_overflow: false, watch_capped: false, watch_cap_gen: 0, rebuild_requested: false, wake_fd: -1 }) }
 }
 
 pub fn FileSidecarLiveState::set(self : FileSidecarLiveState, ready : Bool, watch_overflow : Bool, watch_capped~ : Bool = false) -> Unit {
   self.cell.with_lock(fn(c) {
     c.ready = ready
     c.watch_overflow = watch_overflow
-    c.watch_capped = watch_capped
+    if c.watch_capped != watch_capped {
+      c.watch_capped = watch_capped
+      c.watch_cap_gen = c.watch_cap_gen + 1
+    }
   })
 }
 
@@ -66,6 +70,14 @@ pub fn FileSidecarLiveState::has_watch_overflow(self : FileSidecarLiveState) -> 
 
 pub fn FileSidecarLiveState::has_watch_capped(self : FileSidecarLiveState) -> Bool {
   self.cell.with_lock(fn(c) { c.watch_capped })
+}
+
+pub fn FileSidecarLiveState::watch_cap_gen(self : FileSidecarLiveState) -> Int {
+  self.cell.with_lock(fn(c) { c.watch_cap_gen })
+}
+
+pub fn FileSidecarLiveState::cap_snapshot(self : FileSidecarLiveState) -> (Bool, Int) {
+  self.cell.with_lock(fn(c) { (c.watch_capped, c.watch_cap_gen) })
 }
 
 pub fn FileSidecarLiveState::attach_wake(self : FileSidecarLiveState, fd : Int) -> Unit {
@@ -84,6 +96,12 @@ pub fn FileSidecarLiveState::request_rebuild(self : FileSidecarLiveState) -> Uni
   self.cell.with_lock(fn(c) {
     c.rebuild_requested = true
     c.watch_overflow = true
+    if c.wake_fd >= 0 { unsafe { hu_file_watch_wake_signal(c.wake_fd) } }
+  })
+}
+
+pub fn FileSidecarLiveState::signal_wake(self : FileSidecarLiveState) -> Unit {
+  self.cell.with_lock(fn(c) {
     if c.wake_fd >= 0 { unsafe { hu_file_watch_wake_signal(c.wake_fd) } }
   })
 }

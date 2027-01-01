@@ -23,12 +23,14 @@ import "station_sys"
 
 let FILE_SIDECAR_SLICE_FILES : Int = 256
 let FILE_SIDECAR_SLICE_DIRS : Int = 64
+let FILE_SIDECAR_DIR_PAGE : Int = 256
 let FILE_SIDECAR_SLICE_BYTES : Int64 = 4L * 1024L * 1024L
 let FILE_SIDECAR_MAX_DEPTH : Int = 16
 let FILE_SIDECAR_YIELD_MS : Int = 25
 let FILE_SIDECAR_ACTIVE_YIELD_MS : Int = 150
 let FILE_SIDECAR_DEBOUNCE_MS : Int = 200
 let FILE_SIDECAR_CAPPED_FALLBACK_MS : Int = 30000
+let FILE_SIDECAR_CAPPED_BACKOFF_MAX_MS : Int64 = 600000L
 let FILE_SIDECAR_RECENT_CAP : Int = 64
 let FILE_SIDECAR_RECENT_MAX_QUIET : Int = 20
 let FILE_SIDECAR_STUCK_MIN_TRIES : Int = 3
@@ -68,6 +70,17 @@ struct FileSidecarBuildQueueItem {
   real : String
   depth : Int
   root_dev : Int64
+}
+
+fn file_sidecar_refresh_changed(rs : FileSidecarRefreshStats, added : Array[String], removed : Array[String]) -> Bool {
+  rs.files_updated > 0 || rs.files_deleted > 0 || added.length() > 0 || removed.length() > 0
+}
+
+fn file_sidecar_capped_backoff_next(cur_ms : Int64, capped : Bool, changed : Bool, incomplete : Bool) -> Int64 {
+  if incomplete { return cur_ms }
+  if !capped || changed { return FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() }
+  let next = cur_ms * 2L
+  if next > FILE_SIDECAR_CAPPED_BACKOFF_MAX_MS { FILE_SIDECAR_CAPPED_BACKOFF_MAX_MS } else { next }
 }
 
 fn file_sidecar_env_enabled() -> Bool {
@@ -158,7 +171,7 @@ pub fn file_sidecar_build_once(
       return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
     }
     let item = match stack.pop() { Some(it) => it; None => break }
-    if item.depth > FILE_SIDECAR_MAX_DEPTH { continue }
+    if item.depth >= FILE_SIDECAR_MAX_DEPTH { continue }
     let dir_meta = match fs::lstat(w, item.real) {
       Ok(m) if m.kind is fs::FileKind::Dir => m
       _ => continue
@@ -209,7 +222,7 @@ pub fn file_sidecar_build_once(
       if m.kind is fs::FileKind::Dir {
         batch_upserts.push(file_sidecar_make_dir_input(dir_id, full_path, entry, m))
         files_indexed = files_indexed + 1
-        if !file_sidecar_skip_entry(entry, true) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH && !entered_roots.contains(full_path) {
+        if !file_sidecar_skip_entry(entry, true) && m.dev.to_int64() == item.root_dev && item.depth < FILE_SIDECAR_MAX_DEPTH - 1 && !entered_roots.contains(full_path) {
           stack.push(FileSidecarBuildQueueItem::{ dir: full_path, real: full_real, depth: item.depth + 1, root_dev: item.root_dev })
         }
       } else if m.kind is fs::FileKind::File {
@@ -279,6 +292,7 @@ pub fn run_file_sidecar_worker(
   open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
   env_enabled_override~ : Option[Bool] = None,
   is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
+  on_pass_done~ : Option[(String, Bool, Int64) -> Unit] = None,
 ) -> Unit {
   let os = os_override.unwrap_or(station_sys::os_name())
   if os != "linux" { return }
@@ -329,6 +343,7 @@ pub fn run_file_sidecar_worker(
   let mut stuck_pending_since_ms = 0L
   let mut pending_log_done = false
   let mut last_capped_reconcile_ms = now_ms_fn()
+  let mut capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
   let mut last_capped_log_ms = 0L
   let mut last_capped_log_state = false
   let mut last_recent_check_ms = now_ms_fn()
@@ -370,6 +385,7 @@ pub fn run_file_sidecar_worker(
         reconcile_retry_ms = 0L
         next_reconcile_try_ms = 0L
         last_capped_reconcile_ms = now_ms_fn()
+        capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
       } else if rs.early_stop {
         needs_reconcile = true
         reconcile_full = true
@@ -426,6 +442,7 @@ pub fn run_file_sidecar_worker(
           reconcile_retry_ms = 0L
           next_reconcile_try_ms = 0L
           last_capped_reconcile_ms = now_ms_fn()
+          capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
           GLOBAL_FILE_SIDECAR_LIVE.set(true, rebuild_pending && !rebuild_is_compact, watch_capped=ws.capped)
         } else if !needs_reconcile {
           reconcile_retry_ms = 0L
@@ -537,6 +554,7 @@ pub fn run_file_sidecar_worker(
               pending_only = false
               next_reconcile_try_ms = 0L
               reconcile_retry_ms = 0L
+              capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
               known_dir_count = bs.dirs_scanned
               built_ok = true
               io_eprintln(w, "file_sidecar: built gen=" + cur_gen.to_string() + " dirs=" + bs.dirs_scanned.to_string() + " files=" + bs.files_indexed.to_string() + " ms=" + (now_ms_fn() - t0).to_string() + " watches=" + ws.count().to_string() + " capped=" + (bs.files_capped || bs.content_capped || ws.capped).to_string())
@@ -626,8 +644,8 @@ pub fn run_file_sidecar_worker(
       if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
     }
     if ws.capped {
-      let rem = last_capped_reconcile_ms + FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() - now_wait
-      let r0 = if rem <= 0L { 0 } else if rem > FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() { FILE_SIDECAR_CAPPED_FALLBACK_MS } else { rem.to_int() }
+      let rem = last_capped_reconcile_ms + capped_interval_ms - now_wait
+      let r0 = if rem <= 0L { 0 } else if rem > capped_interval_ms { capped_interval_ms.to_int() } else { rem.to_int() }
       if wait_ms < 0 || r0 < wait_ms { wait_ms = r0 }
     }
     if recent_dirs.length() > 0 {
@@ -644,9 +662,10 @@ pub fn run_file_sidecar_worker(
     let now_wake = now_ms_fn()
     let has_rebuild_due = rebuild_pending && now_wake >= next_rebuild_try_ms
     let has_reconcile_due = needs_reconcile && now_wake >= next_reconcile_try_ms
-    let has_capped_due = ws.capped && now_wake - last_capped_reconcile_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
+    let has_capped_due = ws.capped && now_wake - last_capped_reconcile_ms >= capped_interval_ms
     let has_recent_due = recent_dirs.length() > 0 && now_wake - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
     if d1.length() == 0 && !c1 && !o1 && !has_rebuild_due && !has_reconcile_due && !has_capped_due && !has_recent_due {
+      match on_pass_done { Some(f) => f("idle", false, now_wake); None => () }
       continue
     }
     let mut dirty = d1
@@ -672,30 +691,46 @@ pub fn run_file_sidecar_worker(
       continue
     }
     let active_path = builders_search::file_sidecar_gen_path(data, cur_gen)
+    let mut tick_changed = false
     if dirty.length() > 0 && cur_gen > 0L {
       file_sidecar_track_recent(recent_dirs, dirty)
       match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(dirty), ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~) {
         Ok((rs, added, removed, root_changed)) => {
-          if apply_refresh_ok(rs, added, removed, root_changed, false) { continue }
+          let chg = file_sidecar_refresh_changed(rs, added, removed)
+          if chg { tick_changed = true; capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() }
+          let cont = apply_refresh_ok(rs, added, removed, root_changed, false)
+          match on_pass_done { Some(f) => f("dirty", chg, now_wake); None => () }
+          if cont { continue }
         }
         Err(e) => on_refresh_err("refresh", e)
       }
     }
     let now_after = now_ms_fn()
-    if ws.capped && cur_gen > 0L && now_after - last_capped_reconcile_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
+    if ws.capped && cur_gen > 0L && now_after - last_capped_reconcile_ms >= capped_interval_ms {
       // P2-B: stamp BEFORE attempt; P1-A: clear `ws.capped` directly so scan ensures & rescans newly freed slots.
       last_capped_reconcile_ms = now_after
+      let was_capped = ws.capped
       ws.capped = false
       match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=false, check_unwatched_meta=true, open_db~, is_remote~) {
         Ok((rs, added, removed, root_changed)) => {
+          let inc = rs.aborted || rs.early_stop
+          if inc && was_capped { ws.capped = true }
+          let chg = file_sidecar_refresh_changed(rs, added, removed)
+          if chg { tick_changed = true }
+          capped_interval_ms = file_sidecar_capped_backoff_next(capped_interval_ms, ws.capped, tick_changed, inc)
           if ws.capped != last_capped_log_state || now_after - last_capped_log_ms >= 600000L {
             last_capped_log_state = ws.capped
             last_capped_log_ms = now_after
-            io_eprintln(w, "file_sidecar: capped_fallback dirs=" + rs.dirs_checked.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string())
+            io_eprintln(w, "file_sidecar: capped_fallback dirs=" + rs.dirs_checked.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string() + " next_ms=" + capped_interval_ms.to_string())
           }
-          if apply_refresh_ok(rs, added, removed, root_changed, false) { continue }
+          let cont = apply_refresh_ok(rs, added, removed, root_changed, false)
+          match on_pass_done { Some(f) => f("capped_fallback", chg, now_after); None => () }
+          if cont { continue }
         }
-        Err(e) => on_refresh_err("capped fallback", e)
+        Err(e) => {
+          if was_capped { ws.capped = true }
+          on_refresh_err("capped fallback", e)
+        }
       }
     }
     if recent_dirs.length() > 0 && cur_gen > 0L && now_after - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
@@ -704,7 +739,9 @@ pub fn run_file_sidecar_worker(
       for k in recent_dirs.keys() { rpaths.push(k) }
       match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=Some(rpaths), ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, open_db~, is_remote~) {
         Ok((rs, added, removed, root_changed)) => {
-          if rs.files_updated > 0 || rs.files_deleted > 0 {
+          let chg = file_sidecar_refresh_changed(rs, added, removed)
+          if chg {
+            capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
             for k in rpaths { if recent_dirs.contains(k) { recent_dirs.set(k, 0) } }
           } else {
             for k in rpaths {
@@ -714,7 +751,9 @@ pub fn run_file_sidecar_worker(
               }
             }
           }
-          if apply_refresh_ok(rs, added, removed, root_changed, false) { continue }
+          let cont = apply_refresh_ok(rs, added, removed, root_changed, false)
+          match on_pass_done { Some(f) => f("recent", chg, now_after); None => () }
+          if cont { continue }
         }
         Err(e) => on_refresh_err("recent refresh", e)
       }

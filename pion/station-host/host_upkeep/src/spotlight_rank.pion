@@ -364,6 +364,6 @@ fn file_search_preflight_aborted(
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
     spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us,
-    spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
   }
 }
