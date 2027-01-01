@@ -897,12 +897,63 @@ test "upgrade budget gate: concurrent repair before drop_bad keeps live edge tri
   let s_prep = SqliteShell::new(effect::Runtime::new())
   s_prep.keep_wal_file("uob-dbc-prep", path)
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-dbc-prep"), "prep").db
-  uob_ok(prep.exec("DROP TABLE chat_opened_edge;"), "drop edge leaving orphan edge triggers")
+  oru_downgrade_table(prep, false, false, true)
+  uob_ok(prep.exec(
+    "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES ('ws/s0', 'p-dbc', 'zh', 'monoid', 0, 's', '[]', '[]', '[]', '[]', '[]', 1);" +
+    "DROP TABLE chat_opened_edge;",
+  ), "seed non-empty legacy pack and drop edge leaving orphan edge triggers")
   prep.close()
   s_prep.dispose()
 
   let s_a = SqliteShell::new(effect::Runtime::new())
   s_a.keep_wal_file("uob-dbc-a", path)
+  let mut b_ran = false
+  let mut a_dropped_trig = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" {
+        if !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+          b_ran = true
+          let s_b = SqliteShell::new(effect::Runtime::new())
+          s_b.keep_wal_file("uob-dbc-b", path)
+          let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dbc-b"), "conn B repair").db
+          db_b.close()
+          s_b.dispose()
+        } else if str_arg(args, "sql").unwrap_or("").contains("DROP TRIGGER") {
+          a_dropped_trig = true
+        }
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-dbc-a"), "conn A open after B repair").db
+  uob_must(b_ran, "conn B repaired before A took lock")
+  uob_must(!a_dropped_trig, "conn A must NOT drop B's live edge triggers")
+  uob_must(db_a.tasks_later.contains("opened.layout"), "opened.layout queued for pack_was")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_pack_was") == 1, "B's pack_was row intact")
+  uob_ok(db_a.exec("INSERT INTO chat (station, id, archived, ord, title, json) VALUES ('ws/s0', 'sub-1', 0, 1, 'Sub 1', '{}')"), "seed chat row")
+  oru_check_edge_trigger_live(db_a)
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent repair of missing chat_opened_pack never parks edge alone" {
+  let dir = clb_mk_wal_dir("uob-missing-pack-conc")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-mpc-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mpc-prep"), "prep").db
+  uob_ok(prep.exec("DROP TABLE chat_opened_pack;"), "drop pack leaving empty edge and full triggers")
+  prep.close()
+  s_prep.dispose()
+
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-mpc-a", path)
   let mut b_ran = false
   let sh_a = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -911,8 +962,9 @@ test "upgrade budget gate: concurrent repair before drop_bad keeps live edge tri
       if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
         b_ran = true
         let s_b = SqliteShell::new(effect::Runtime::new())
-        s_b.keep_wal_file("uob-dbc-b", path)
-        let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dbc-b"), "conn B repair").db
+        s_b.keep_wal_file("uob-mpc-b", path)
+        let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-mpc-b"), "conn B repair").db
+        oru_seed_state(db_b)
         db_b.close()
         s_b.dispose()
       }
@@ -920,12 +972,81 @@ test "upgrade budget gate: concurrent repair before drop_bad keeps live edge tri
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let db_a = uob_ok(store::open_account_db(sh_a, "uob-dbc-a"), "conn A open after B repair").db
-  uob_must(b_ran, "conn B repaired before A took lock")
-  uob_ok(db_a.exec("INSERT INTO chat (station, id, archived, ord, title, json) VALUES ('ws/s0', 'sub-1', 0, 1, 'Sub 1', '{}')"), "seed chat row")
-  oru_check_edge_trigger_live(db_a)
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-mpc-a"), "conn A after B rebuilt pack").db
+  uob_must(b_ran, "conn B ran before A took lock")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_pack") >= 1, "B's pack rows intact")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_edge") >= 1, "B's edge rows intact")
+  uob_must(!oru_has_obj(db_a, "table", "chat_opened_edge_was"), "edge must NOT be parked alone")
   db_a.close()
   s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent repair of missing drop_key trigger keeps B live rows" {
+  let dir = clb_mk_wal_dir("uob-drop-key-conc")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-dkc-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-dkc-prep"), "prep").db
+  uob_ok(prep.exec("DROP TRIGGER chat_opened_named_drop_key;"), "drop drop_key trigger")
+  prep.close()
+  s_prep.dispose()
+
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-dkc-a", path)
+  let mut b_ran = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+        b_ran = true
+        let s_b = SqliteShell::new(effect::Runtime::new())
+        s_b.keep_wal_file("uob-dkc-b", path)
+        let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dkc-b"), "conn B repair").db
+        uob_ok(db_b.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('ws/b', 'live-1', 1, 0, 'c-b', 'B', 1, 0, 1, '{}')"), "seed B live-1")
+        db_b.close()
+        s_b.dispose()
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-dkc-a"), "conn A after B restored drop_key").db
+  uob_must(b_ran, "conn B ran before A took lock")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_named WHERE req_id = 'live-1'") == 1, "B's live-1 must stay in chat_opened_named")
+  uob_must(!oru_has_obj(db_a, "table", "chat_opened_named_was"), "must NOT create named_was")
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: uppercase view named CHAT_OPENED_NAMED_WAS blocks park without failing open" {
+  let dir = clb_mk_wal_dir("uob-was-view")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 3, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-wv-prep", path)
+  let prep = s_prep.open_beside("uob-wv-prep")
+  let p_db = match prep {
+    Ok(d) => d
+    Err(m) => panic("open_beside: " + m)
+  }
+  if p_db.exec("CREATE VIEW CHAT_OPENED_NAMED_WAS AS SELECT 1 AS v;") is Err(e) {
+    panic("create view: " + e.message)
+  }
+  let _ = p_db.close()
+  s_prep.dispose()
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-wv-open", path)
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-wv-open"), "open with uppercase *_was view").db
+  uob_must(oru_has_obj(db, "view", "CHAT_OPENED_NAMED_WAS"), "view untouched")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named") == 3, "legacy rows untouched")
+  uob_must(!db.tasks_later.contains("opened.layout"), "must NOT queue opened.layout for non-table *_was")
+  db.close()
+  s_open.dispose()
   clb_rm_wal(dir, path)
 }
 

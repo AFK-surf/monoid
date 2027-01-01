@@ -1138,7 +1138,10 @@ fn exec_retire_opened_tables(
     let snap = match b.all(OPENED_SNAP_SQL) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(r) => r }
     let live_tables : Map[String, String] = Map::new()
     let live_was : Map[String, Bool] = Map::new()
+    let live_non_table_was : Map[String, Bool] = Map::new()
+    let live_idx : Map[String, String] = Map::new()
     let lock_occupied : Map[String, Bool] = Map::new()
+    let live_trig_names : Map[String, Bool] = Map::new()
     let live_trigs : Map[String, String] = Map::new()
     let live_actual : Map[String, String] = Map::new()
     let live_trig_sql : Map[String, String] = Map::new()
@@ -1151,27 +1154,59 @@ fn exec_retire_opened_tables(
       if typ == "table" || typ == "view" || typ == "index" { lock_occupied.set(nm, true) }
       if typ == "table" {
         if nm.ends_with("_was") { live_was.set(nm, true) } else { live_tables.set(nm, def) }
+      } else if typ == "view" || typ == "index" {
+        if nm.ends_with("_was") { live_non_table_was.set(nm, true) }
+        if typ == "index" { live_idx.set(nm, tbl) }
       } else if typ == "trigger" {
+        live_trig_names.set(nm, true)
         live_trigs.set(nm, tbl)
         live_actual.set(nm, nm_raw)
         live_trig_sql.set(nm, def)
       }
     }
-    let has_any_was = if do_named {
-      live_was.contains("chat_opened_named_was") || live_was.contains("chat_opened_pack_was") || live_was.contains("chat_opened_edge_was")
-    } else {
-      live_was.contains("chat_opened_pack_was") || live_was.contains("chat_opened_edge_was")
+    let was_targets = if do_named { ["chat_opened_named_was", "chat_opened_pack_was", "chat_opened_edge_was"] } else { ["chat_opened_pack_was", "chat_opened_edge_was"] }
+    for w in was_targets {
+      if live_non_table_was.contains(w) { return sql::SqlResult::Ok(RetireOutcome::Changed) }
     }
-    if has_any_was { return sql::SqlResult::Ok(RetireOutcome::Deferred) }
+    for w in was_targets {
+      if live_was.contains(w) { return sql::SqlResult::Ok(RetireOutcome::Deferred) }
+    }
+    let listed : Map[String, Bool] = Map::new()
     for spec in tables {
+      listed.set(spec.0, true)
       if !live_tables.contains(spec.0) || live_tables.get(spec.0).unwrap_or("") != spec.2 {
         return sql::SqlResult::Ok(RetireOutcome::Changed)
       }
+    }
+    if (do_named && !listed.contains(CHAT_OPENED_NAMED) && live_tables.contains(CHAT_OPENED_NAMED)) ||
+    (do_pack && ((!listed.contains(CHAT_OPENED_PACK) && live_tables.contains(CHAT_OPENED_PACK)) || (!listed.contains("chat_opened_edge") && live_tables.contains("chat_opened_edge")))) {
+      return sql::SqlResult::Ok(RetireOutcome::Changed)
     }
     let moved_ok =
     moved_trigger_canonical(live_trigs, live_trig_sql, "chat_opened_pack_moved_ins") &&
     moved_trigger_canonical(live_trigs, live_trig_sql, "chat_opened_pack_moved_upd") &&
     moved_trigger_canonical(live_trigs, live_trig_sql, "chat_opened_pack_moved_del")
+    let named_ok = !do_named || (
+      live_tables.contains(CHAT_OPENED_NAMED) && !sql_has_without_rowid(live_tables.get(CHAT_OPENED_NAMED).unwrap_or("")) &&
+      has_index_on_table(live_idx, "chat_opened_named_id", CHAT_OPENED_NAMED) &&
+      trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_ins", "chat", "chat_opened_named_was") &&
+      trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_key", "chat", "chat_opened_named_was") &&
+      trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_del", "chat", "chat_opened_named_was") &&
+      (trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_upd", "chat", "chat_opened_named_was") ||
+        trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_named_drop_upd_v2", "chat", "chat_opened_named_was"))
+    )
+    let pack_ok = !do_pack || (
+      live_tables.contains(CHAT_OPENED_PACK) && !sql_has_without_rowid(live_tables.get(CHAT_OPENED_PACK).unwrap_or("")) &&
+      live_tables.contains("chat_opened_edge") &&
+      has_index_on_table(live_idx, "chat_opened_pack_at", CHAT_OPENED_PACK) &&
+      has_index_on_table(live_idx, "chat_opened_edge_parent", "chat_opened_edge") &&
+      has_index_on_table(live_idx, "chat_opened_edge_dirty", "chat_opened_edge") &&
+      trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_pack_edge_del", CHAT_OPENED_NAMED, "_was") &&
+      trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_pack_edge_ins", CHAT_OPENED_NAMED, "_was") &&
+      trigger_targets_live(live_trig_names, live_trigs, live_trig_sql, "chat_opened_pack_edge_upd", CHAT_OPENED_NAMED, "_was") &&
+      moved_ok
+    )
+    if named_ok && pack_ok { return sql::SqlResult::Ok(RetireOutcome::Changed) }
     let mut probe_parts : Array[String] = []
     for spec in tables { probe_parts.push("EXISTS(SELECT 1 FROM main." + spec.0 + " LIMIT 1)") }
     let mut drop_tables = ""
