@@ -58,4 +58,5 @@ fn trip(w : World, s : State, a : Child, reason : String, crashes : Array[String
   s.history = []
   s.failures = 0
   s.delay = s.times.backoff
+  clear_slow_streak(s)
 }

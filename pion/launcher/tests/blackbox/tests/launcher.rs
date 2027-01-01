@@ -2285,6 +2285,43 @@ fn a_pion_that_starts_too_late_gives_way_to_the_last_good_one_as_a_stalled_one_d
     assert!(station.wait().success());
 }
 
+// A second cold start after a ready timeout receives a doubled ready budget (2 * ready), so a station that becomes
+// ready between ready and 2 * ready takes over cleanly without tripping the breaker.
+#[test]
+fn a_pion_that_starts_slowly_gets_a_longer_ready_budget_on_retry() {
+    let mut station = Station::new("slow-start-backoff");
+    keep_last_good_pion(&station, "0.0.9");
+    let engines = station.data.join("pion-engines");
+    write_exec_script(
+        &station.app.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion 0.1.0 roles:whole commands:'\n  exit 0\nfi\nn=0\n[ -f '{0}' ] && while read -r _; do n=$((n + 1)); done < '{0}'\necho \"0.1.0 $$\" >> '{0}'\nif [ \"$n\" -eq 0 ]; then\n  exec tail -f /dev/null\nfi\nif [ \"$n\" -eq 1 ]; then\n  printf 'ready_after=2250\\n' > '{1}'\nelse\n  rm -f '{1}'\nfi\nexec '{2}' '{3}' \"$@\"\n",
+            engines.display(),
+            station.data.join("fake.conf").display(),
+            node(),
+            station.app.join("station/main.js").display()
+        ),
+    );
+    station.start("ready=1500,ready_max=4500,backoff=100,backoff_max=200,kill_grace=500");
+    let up = station.up();
+    assert_eq!(up["engine"], "pion", "{up}");
+    let events = station.file("launcher-events.jsonl").unwrap_or_default();
+    assert_eq!(events.matches("\"engine_stalled\"").count(), 1, "{events}");
+    assert!(events.contains("\"reason\":\"ready_timeout\""), "{events}");
+    assert!(!events.contains("engine_circuit_breaker_tripped"), "{events}");
+    assert!(!events.contains("node_crashed"), "{events}");
+    assert_eq!(breaker_record(&station), None);
+    let pions = pion_engines(&station);
+    assert_eq!(pions.len(), 2, "first timed out, second succeeded under 2*ready budget: {pions:?}");
+    let first = pions[0].1;
+    let second = pions[1].1;
+    assert!(!alive(first), "first slow child reaped: {first}");
+    assert!(station.said(second, "ready"), "second child reached ready: {}", station.launcher_log());
+    assert_eq!(answered_by(station.mcp()), second);
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
 // The wait outlives the launcher, `engine` says what holds and changes nothing, and once over a cold start runs Pion.
 #[test]
 fn the_wait_after_stalls_outlives_the_launcher_and_the_engine_command_only_reads_it() {

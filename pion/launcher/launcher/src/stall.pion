@@ -7,6 +7,7 @@ import "json"
 let stall_exit : Int = 75
 let stall_limit : Int = 5
 let stall_window_ms : Int64 = 1800000L
+let slow_total_cap_ms : Int64 = 895000L
 
 // How often stalls led to a fallback (`trips`: each doubles the wait) and how long Pion ran without one since
 // (`cleanMs`, the machine awake): kept across launchers, as the wait must not start over with each.
@@ -52,6 +53,51 @@ fn doubled(base : Int64, trips : Int, most : Int64) -> Int64 {
   earlier(wait, if most >= base { most } else { base })
 }
 
+// Single dynamic cap for plain cold starts: reserves remaining retries' worst-case kill grace, backoff_max,
+// and up to 3 `--version` probes (each with 1s teardown slack) under `slow_total_cap_ms` (< 15 min, < window / 2).
+// `3 * ready` limits only the initial wait `budget`, preserving phase-advance headroom up to `ready_cap`.
+fn cold_ready_for(s : State, e : Engine, started : Int64, next : Bool, heal_trial : Bool, trial : Bool) -> (Int64, Int64) {
+  let eff_ready_max = if s.times.ready_max >= s.times.ready { s.times.ready_max } else { s.times.ready }
+  if next || heal_trial || trial || !e.kind.starts_with("pion") || s.times.ready <= 0L {
+    return (s.times.ready, eff_ready_max)
+  }
+  let grace = if s.times.kill_grace > 0L { s.times.kill_grace } else { 0L }
+  let bmax = if s.times.backoff_max > 0L { s.times.backoff_max } else { 0L }
+  let probe = 3L * (version_probe_ms.to_int64() + 1000L)
+  let id = e.kind + ":" + e.version + ":" + e.key
+  if s.slow_streak > 0 && s.slow_identity == id && s.slow_since != never && started >= s.slow_since {
+    let rem = if s.slow_streak < stall_limit { (stall_limit - s.slow_streak).to_int64() } else { 1L }
+    let budget_left = (s.slow_since + slow_total_cap_ms) - started - rem * grace - (rem - 1L) * (s.times.ready + bmax + probe)
+    let cap = earlier(eff_ready_max, budget_left)
+    let ready_cap = if cap > s.times.ready { cap } else { s.times.ready }
+    let mul_cap = if s.times.ready > slow_total_cap_ms / 3L { slow_total_cap_ms } else { s.times.ready * 3L }
+    let init_cap = earlier(ready_cap, mul_cap)
+    let budget = if init_cap > s.times.ready { doubled(s.times.ready, s.slow_streak + 1, init_cap) } else { s.times.ready }
+    return (budget, ready_cap)
+  }
+  let budget_left = slow_total_cap_ms - stall_limit.to_int64() * grace - (stall_limit - 1).to_int64() * (s.times.ready + bmax + probe)
+  let cap = earlier(eff_ready_max, budget_left)
+  let ready_cap = if cap > s.times.ready { cap } else { s.times.ready }
+  (s.times.ready, ready_cap)
+}
+
+fn clear_slow_streak(s : State) -> Unit {
+  s.slow_identity = ""
+  s.slow_streak = 0
+  s.slow_since = never
+}
+
+fn note_cold_slow(s : State, a : Child) -> Unit {
+  let id = a.engine.kind + ":" + a.engine.version + ":" + a.engine.key
+  if s.slow_identity == id && s.slow_streak > 0 && s.slow_since != never && a.started >= s.slow_since {
+    s.slow_streak = s.slow_streak + 1
+  } else {
+    s.slow_identity = id
+    s.slow_streak = 1
+    s.slow_since = a.started
+  }
+}
+
 fn stall_wait(s : State) -> Int64 { doubled(s.times.stall_retry, s.stall_trips, s.times.stall_retry_max) }
 
 fn stall_record(v : json::JsonValue) -> Bool { str(v, "cause") == "stall" }
@@ -70,6 +116,40 @@ fn stall_due(v : json::JsonValue, wall : Int64) -> Bool {
   let at = wide(v, "retryAtMs")
   let wait = wide(v, "delayMs")
   stall_record(v) && at >= 0L && (wall >= at || at - wall > wait)
+}
+
+fn trip_for_stalls(w : World, s : State, a : Child, step : String, in_window : Bool) -> Unit {
+  load_stalls(w, s)
+  if a.engine.kind == "pion" || s.stall_trips == 0 { s.stall_trips = s.stall_trips + 1 }
+  s.stall_clean = 0L
+  save_stalls(s)
+  s.stalls = []
+  clear_slow_streak(s)
+  s.heal_retry_delay = doubled(s.times.heal_retry, s.stall_trips, heal_retry_cap(s))
+  s.healed_at = never
+  let wait = stall_wait(s)
+  let extra = ",\"cause\":\"stall\",\"stalls\":" + stall_limit.to_string() + ",\"step\":" + quote(step) + ",\"delayMs\":" + wait.to_string() + ",\"retryAtMs\":" + (clock_now_ms(w) + wait).to_string()
+  let reason = if in_window {
+    "station kept stalling: " + stall_limit.to_string() + " times within 30 minutes"
+  } else {
+    "station failed to become ready " + stall_limit.to_string() + " times in a row"
+  }
+  trip(w, s, a, reason, [], extra)
+}
+
+fn maybe_trip_deferred_slow(w : World, s : State, e : Engine, t : Int64) -> Bool {
+  if !e.kind.starts_with("pion") { return false }
+  let id = e.kind + ":" + e.version + ":" + e.key
+  if s.slow_identity != id || s.slow_streak < stall_limit { return false }
+  let mut count = 0
+  if s.stall_identity == id {
+    for at in s.stalls {
+      if t >= at && t - at <= stall_window_ms { count = count + 1 }
+    }
+  }
+  let synth = child(0, -1, e, t, t)
+  trip_for_stalls(w, s, synth, "starting", count >= stall_limit)
+  true
 }
 
 // One stall, at `t`; true once they led to a fallback.
@@ -93,17 +173,10 @@ fn stall(w : World, s : State, a : Child, t : Int64, step : String) -> Bool {
   if slow_start(a) { fields = fields + ",\"startMs\":" + (t - a.started).to_string() + ",\"reason\":" + quote(a.reason) }
   if step != "" { fields = fields + ",\"step\":" + quote(step) }
   event(w, s, "engine_stalled", fields)
-  // (one on its way takes over by itself; the next stall counts on)
-  if a.heal_trial || kept.length() < stall_limit || s.next.id > 1 { return false }
-  if a.engine.kind == "pion" || s.stall_trips == 0 { s.stall_trips = s.stall_trips + 1 }
-  s.stall_clean = 0L
-  save_stalls(s)
-  s.stalls = []
-  s.heal_retry_delay = doubled(s.times.heal_retry, s.stall_trips, heal_retry_cap(s))
-  s.healed_at = never
-  let wait = stall_wait(s)
-  let extra = ",\"cause\":\"stall\",\"stalls\":" + stall_limit.to_string() + ",\"step\":" + quote(step) + ",\"delayMs\":" + wait.to_string() + ",\"retryAtMs\":" + (clock_now_ms(w) + wait).to_string()
-  trip(w, s, a, "station kept stalling: " + stall_limit.to_string() + " times within 30 minutes", [], extra)
+  // (one on its way takes over by itself; the next stall counts on; 5 consecutive plain cold slow starts also trip)
+  let cold_streak_full = slow_start(a) && !a.trial && s.current.id == 0 && s.slow_identity == identity && s.slow_streak >= stall_limit
+  if a.heal_trial || (kept.length() < stall_limit && !cold_streak_full) || s.next.id > 1 { return false }
+  trip_for_stalls(w, s, a, step, kept.length() >= stall_limit)
   true
 }
 

@@ -3,6 +3,12 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
   s.stall_trial = false
   let e = station(w, s.c, "run")
   latch_stall(s)
+  if !next && !trial && !(e.kind == "pion" && stall_record(breaker(s.c.latch))) {
+    if maybe_trip_deferred_slow(w, s, e, unsafe { now() }) {
+      launch(w, s, false)
+      return
+    }
+  }
   if next && trial && e.kind != "pion" {
     postpone(w, s)
     retry_switch(s, unsafe { now() })
@@ -40,7 +46,9 @@ fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool
     info(label + " started (pid " + id.to_string() + ")")
   }
   let started = unsafe { now() }
-  let a = child(id, unsafe { peer() }, e, started, started + s.times.ready)
+  let (budget, ready_cap) = cold_ready_for(s, e, started, next, heal_trial, trial)
+  let a = child(id, unsafe { peer() }, e, started, started + budget)
+  a.ready_cap = ready_cap
   a.heal_trial = heal_trial
   a.trial = trial
   a.linked = s.front.id > 1
@@ -74,6 +82,9 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   let slow = slow_start(a)
   // (a trial that never served is no crash of the engine, nor a stall: what served before goes on)
   let tried = a.trial && !a.taken
+  if !next && !a.heal_trial && !a.trial {
+    if slow { note_cold_slow(s, a) } else { clear_slow_streak(s) }
+  }
   let stood = slow || !next && stalled_exit(a, status)
   let tripped_stall = stood && !tried && stall(w, s, a, t, stall_step(w, s, a))
   if !next && !stood && a.reason != "hung" {
@@ -450,6 +461,9 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     stall_identity : "",
     stall_trips : -1,
     stall_clean : 0L,
+    slow_identity : "",
+    slow_streak : 0,
+    slow_since : never,
     stall_at : -1L,
     stall_trial : false,
     seen : Clocks::{ wall : 0L, mono : 0L, up : 0L }

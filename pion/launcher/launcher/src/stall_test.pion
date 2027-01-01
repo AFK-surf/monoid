@@ -275,6 +275,7 @@ test "late starts between crashes never end the launcher itself" (w : World) {
   for i in 0..<4 { late(w, s, pion_child(101 + i, "pion", "2"), minutes(4 * i)) }
   s.failures = 4
   s.stalls = []
+  clear_slow_streak(s)
   late(w, s, pion_child(110, "pion", "2"), minutes(20))
   debug_assert(!s.stopping && s.c.latch == "", "started again")
   tidy(s)
@@ -298,4 +299,362 @@ test "Node's late start, and a Pion killed for another reason, count as before" 
   ended(w, s, early, 3L, 1)
   debug_assert(s.history.length() == 2 && s.stalls.length() == 0, "ended by itself before it was ready")
   tidy(s)
+}
+
+fn run_slow_rounds(
+  w : World,
+  s : State,
+  e : Engine,
+  saturate_delay : Bool,
+  full_kill_grace : Bool,
+  probe_delay_ms : Int64,
+  round0_offsets : Array[Int64],
+  retry_offsets : Array[Int64],
+  phases : Array[String]
+) -> (Array[Int64], Array[Int64], Int64, Int64) {
+  if saturate_delay { s.delay = s.times.backoff_max }
+  let budgets : Array[Int64] = []
+  let caps : Array[Int64] = []
+  let mut t = 0L
+  let mut first_stall = never
+  let mut last_stall = never
+  let mut round = 0
+  while round < stall_limit {
+    let started = t
+    let (budget, ready_cap) = cold_ready_for(s, e, started, false, false, false)
+    budgets.push(budget)
+    caps.push(ready_cap)
+    let a = child(201 + round, -1, e, started, started + budget)
+    a.ready_cap = ready_cap
+    s.current = a
+    let offsets = if round == 0 { round0_offsets } else { retry_offsets }
+    let mut j = 0
+    while j < offsets.length() && j < phases.length() {
+      let at = started + offsets[j]
+      if at < a.by {
+        let _ = advance_starting(s, a, at, phases[j])
+      }
+      j = j + 1
+    }
+    let kill_at = a.by
+    let end_at = kill_at + (if full_kill_grace { s.times.kill_grace } else { 0L })
+    if first_stall == never { first_stall = end_at }
+    last_stall = end_at
+    late(w, s, a, end_at)
+    t = (if s.restart != never && s.restart > end_at { s.restart } else { end_at }) + probe_delay_ms
+    round = round + 1
+  }
+  (budgets, caps, first_stall, last_stall)
+}
+
+fn stall_state_with_times(w : World, name : String, tm : Times) -> State {
+  let base = stall_state(w, name)
+  State::{ ..base, times : tm, delay : tm.backoff }
+}
+
+test "default cold-start backoff grants full 180s when idle and stays under 895s on worst cases" (w : World) {
+  let base = fixture().times
+  let e = Engine::{ program : "", kind : "pion", version : "2", key : "k2" }
+  // Normal default run reaches full 180s and finishes at 735s < 895s.
+  let s0 = stall_state_with_times(
+    w,
+    "slow-cap-default-normal",
+    Times::{ ..base, ready : 60000L, ready_max : 180000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let (b0, c0, t1_0, t5_0) = run_slow_rounds(w, s0, e, false, false, 0L, [], [], [])
+  debug_assert(b0[0] == 60000L && b0[1] == 120000L && b0[2] == 180000L && b0[3] == 180000L && b0[4] == 180000L, "default sequence reaches 180s")
+  debug_assert(c0[0] == 180000L && c0[4] == 180000L, "default caps remain 180s")
+  debug_assert(t5_0 == 735000L && t5_0 < slow_total_cap_ms && t5_0 - t1_0 <= stall_window_ms, "normal total 735s")
+  debug_assert(stall_record(breaker(s0.c.latch)) && s0.slow_streak == 0, "tripped and streak cleared")
+  tidy(s0)
+
+  // P1-1A: saturated backoff + round 0 phase at 50s + full kill_grace=10s.
+  let s1 = stall_state_with_times(
+    w,
+    "slow-cap-p1-1a",
+    Times::{ ..base, ready : 60000L, ready_max : 180000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let (_, _, t1_1, t5_1) = run_slow_rounds(w, s1, e, true, true, 0L, [50000L], [], ["lock"])
+  debug_assert(t5_1 <= slow_total_cap_ms && t5_1 < 900000L && t5_1 - t1_1 <= stall_window_ms, "P1-1A bounded under 15m")
+  debug_assert(stall_record(breaker(s1.c.latch)), "P1-1A tripped")
+  tidy(s1)
+
+  // P1-1B: saturated backoff + ready_max=960000 with 6 phases every 55s in round 0.
+  let s2 = stall_state_with_times(
+    w,
+    "slow-cap-p1-1b",
+    Times::{ ..base, ready : 60000L, ready_max : 960000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let (_, c2, t1_2, t5_2) = run_slow_rounds(
+    w,
+    s2,
+    e,
+    true,
+    true,
+    0L,
+    [55000L, 110000L, 165000L, 220000L, 275000L, 330000L],
+    [],
+    ["lock", "schema", "actors", "sessions_open", "sessions_recover", "sessions"]
+  )
+  debug_assert(c2[0] == 233000L, "round 0 capped by remaining 5-round reserve")
+  debug_assert(t5_2 <= slow_total_cap_ms && t5_2 < 900000L && t5_2 - t1_2 <= stall_window_ms, "P1-1B bounded under 15m")
+  debug_assert(stall_record(breaker(s2.c.latch)), "P1-1B tripped")
+  debug_assert(str(breaker(s2.c.latch), "reason") == "station kept stalling: 5 times within 30 minutes", "in-window reason kept")
+  tidy(s2)
+
+  // P1-1A: ready=75000, backoff=60000, backoff_max=60000, kill_grace=1000, plus 33s (3 * 11s) probe per retry.
+  let s3 = stall_state_with_times(
+    w,
+    "slow-cap-p1-1a-probe",
+    Times::{ ..base, ready : 75000L, ready_max : 180000L, backoff : 60000L, backoff_max : 60000L, kill_grace : 1000L }
+  )
+  let (_, _, t1_3, t5_3) = run_slow_rounds(w, s3, e, false, true, 33000L, [], [], [])
+  debug_assert(t5_3 <= slow_total_cap_ms && t5_3 < 900000L && t5_3 - t1_3 <= stall_window_ms, "P1-1A bounded with 3x11s probes")
+  debug_assert(stall_record(breaker(s3.c.latch)), "P1-1A tripped")
+  tidy(s3)
+
+  // P1-1D: ready=75000, backoff=20000, backoff_max=60000, kill_grace=10000, phases at 50/100/150s + full kill_grace.
+  let s4 = stall_state_with_times(
+    w,
+    "slow-cap-p1-1d",
+    Times::{ ..base, ready : 75000L, ready_max : 180000L, backoff : 20000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let (_, _, t1_4, t5_4) = run_slow_rounds(
+    w,
+    s4,
+    e,
+    false,
+    true,
+    0L,
+    [50000L, 100000L, 150000L],
+    [50000L, 100000L, 150000L],
+    ["lock", "schema", "actors"]
+  )
+  debug_assert(t5_4 <= slow_total_cap_ms && t5_4 < 900000L && t5_4 - t1_4 <= stall_window_ms, "P1-1D bounded under 15m")
+  debug_assert(stall_record(breaker(s4.c.latch)), "P1-1D tripped")
+  tidy(s4)
+
+  // P1-2 (sleep): sleeping 1200s during round 2 shifts slow_since along with started/by so round 3 keeps full 180s.
+  let s_sleep = stall_state_with_times(
+    w,
+    "slow-cap-sleep",
+    Times::{ ..base, ready : 60000L, ready_max : 180000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let r1 = child(260, -1, e, 0L, 60000L)
+  r1.ready_cap = 180000L
+  late(w, s_sleep, r1, 60000L)
+  let (b2_sl, c2_sl) = cold_ready_for(s_sleep, e, 61000L, false, false, false)
+  let r2 = child(261, -1, e, 61000L, 61000L + b2_sl)
+  r2.ready_cap = c2_sl
+  s_sleep.current = r2
+  put_off(s_sleep, 61000L, 1200000L)
+  debug_assert(s_sleep.slow_since == 1200000L && r2.started == 1261000L && r2.by == 1381000L, "sleep shifts slow_since with child")
+  late(w, s_sleep, r2, 1381000L)
+  let (b3_sl, c3_sl) = cold_ready_for(s_sleep, e, 1383000L, false, false, false)
+  debug_assert(c3_sl == 180000L, "round 3 keeps full 180s after sleep")
+  let r3 = child(262, -1, e, 1383000L, 1383000L + b3_sl)
+  r3.ready_cap = c3_sl
+  s_sleep.current = r3
+  debug_assert(advance_starting(s_sleep, r3, 1383000L + 45000L, "lock"), "lock advances after sleep")
+  ready(s_sleep, r3, 1383000L + 90000L, "2")
+  debug_assert(r3.ready == 1383000L + 90000L && s_sleep.slow_streak == 0, "ready at 90s succeeds")
+  tidy(s_sleep)
+
+  // 3x cap applies only to initial wait budget, preserving phase-advance headroom up to ready_cap.
+  let s_3x = stall_state_with_times(
+    w,
+    "slow-cap-3x-phase",
+    Times::{ ..base, ready : 30000L, ready_max : 180000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let p1 = child(270, -1, e, 0L, 30000L)
+  p1.ready_cap = 180000L
+  late(w, s_3x, p1, 30000L)
+  let (pb2, pc2) = cold_ready_for(s_3x, e, 31000L, false, false, false)
+  debug_assert(pb2 == 60000L && pc2 == 180000L, "3x limits init budget while ready_cap stays 180s")
+  let p2 = child(271, -1, e, 31000L, 31000L + pb2)
+  p2.ready_cap = pc2
+  s_3x.current = p2
+  debug_assert(advance_starting(s_3x, p2, 31000L + 20000L, "lock"), "20s")
+  debug_assert(advance_starting(s_3x, p2, 31000L + 40000L, "schema"), "40s")
+  debug_assert(advance_starting(s_3x, p2, 31000L + 60000L, "actors"), "60s")
+  debug_assert(advance_starting(s_3x, p2, 31000L + 80000L, "sessions_open"), "80s")
+  debug_assert(p2.by >= 31000L + 110000L, "extends past 3*ready=90s up to 110s")
+  ready(s_3x, p2, 31000L + 100000L, "2")
+  debug_assert(p2.ready == 31000L + 100000L && s_3x.slow_streak == 0, "100s ready succeeds")
+  tidy(s_3x)
+}
+
+test "stall exit 75 keeps full 180s phase budget and ultra-long ready still trips after 5 slow starts" (w : World) {
+  let base = fixture().times
+  let e = Engine::{ program : "", kind : "pion", version : "2", key : "k2" }
+  // P1-2: one serving stall_exit 75 does not shorten the next plain cold start's phase cap.
+  let s = stall_state_with_times(
+    w,
+    "slow-cap-p1-2",
+    Times::{ ..base, ready : 60000L, ready_max : 180000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let serving = pion_child(250, "pion", "2")
+  s.current = serving
+  ended(w, s, serving, 10000L, stall_exit)
+  debug_assert(s.stalls.length() == 1 && s.slow_streak == 0, "exit 75 counts stall without starting slow streak")
+  let started = 11000L
+  let (budget, ready_cap) = cold_ready_for(s, e, started, false, false, false)
+  debug_assert(budget == 60000L && ready_cap == 180000L, "full 180s preserved after exit 75")
+  let restart = child(251, -1, e, started, started + budget)
+  restart.ready_cap = ready_cap
+  s.current = restart
+  debug_assert(advance_starting(s, restart, started + 45000L, "lock"), "lock")
+  debug_assert(advance_starting(s, restart, started + 90000L, "schema"), "schema")
+  debug_assert(advance_starting(s, restart, started + 135000L, "actors") && restart.by == started + 180000L, "reaches 180s")
+  ready(s, restart, started + 150000L, "2")
+  debug_assert(restart.ready == started + 150000L && s.slow_streak == 0 && s.c.latch == "", "ready at 150s succeeds and clears streak")
+  tidy(s)
+
+  // P1-3 + P2-2: ready=450000, ready_max=960000 gives zero extra extension, trips on 5th consecutive slow start
+  // past the 30m window, and records the honest "in a row" reason.
+  let s_long = stall_state_with_times(
+    w,
+    "slow-cap-p1-3",
+    Times::{ ..base, ready : 450000L, ready_max : 960000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let (b_long, _, _, t5_long) = run_slow_rounds(w, s_long, e, false, false, 0L, [], [], [])
+  debug_assert(b_long[0] == 450000L && b_long[1] == 450000L && b_long[2] == 450000L && b_long[3] == 450000L && b_long[4] == 450000L, "no extension when room <= ready")
+  debug_assert(t5_long > stall_window_ms && stall_record(breaker(s_long.c.latch)) && s_long.slow_streak == 0, "5th slow start still trips past 30m window")
+  let long_reason = str(breaker(s_long.c.latch), "reason")
+  debug_assert(long_reason == "station failed to become ready 5 times in a row" && !long_reason.contains("within 30 minutes"), "honest cross-window reason")
+  tidy(s_long)
+}
+
+test "frozen child ready_cap isolates concurrent handover and non-plain modes and enforces 3x cap" (w : World) {
+  let base = fixture().times
+  let e = Engine::{ program : "", kind : "pion", version : "2", key : "k2" }
+  // P2-1: A times out once; A's retry freezes ready_cap on Child; concurrent next B cannot widen A's cap via stall_identity overwrite.
+  let s = stall_state_with_times(
+    w,
+    "slow-cap-p2-1",
+    Times::{ ..base, ready : 60000L, ready_max : 960000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let a1 = child(301, -1, e, 0L, 60000L)
+  a1.ready_cap = 960000L
+  late(w, s, a1, 70000L)
+  debug_assert(s.slow_streak == 1 && s.slow_since == 0L, "A slow streak started")
+  let (budget_a2, cap_a2) = cold_ready_for(s, e, 71000L, false, false, false)
+  let a2 = child(302, -1, e, 71000L, 71000L + budget_a2)
+  a2.ready_cap = cap_a2
+  s.current = a2
+  debug_assert(cap_a2 == 325000L && budget_a2 == 120000L, "A2 ready_cap=325s (no 3x truncation) and budget=120s")
+  let other = Engine::{ program : "", kind : "pion", version : "3", key : "k3" }
+  let (nb, nc) = cold_ready_for(s, other, 76000L, true, false, false)
+  debug_assert(nb == 60000L && nc == 960000L, "next keeps ready and ready_max")
+  let b = child(303, -1, other, 76000L, 76000L + nb)
+  b.ready_cap = nc
+  s.next = b
+  late_next_or_trial(w, s, b, 136000L)
+  debug_assert(s.stall_identity == "pion:3:k3" && s.slow_streak == 1, "next overwrote stall_identity without clearing A's slow_streak")
+  debug_assert(advance_starting(s, a2, 171000L, "schema"), "A2 advances")
+  debug_assert(a2.by == 231000L, "A2 advances normally")
+  debug_assert(advance_starting(s, a2, 220000L, "actors") && a2.by == 280000L, "A2 advances past 180s")
+  debug_assert(advance_starting(s, a2, 350000L, "sessions_open") && a2.by == 396000L, "A2 capped at frozen 71s+325s=396s")
+
+  // heal_trial and trial strictly preserve (ready, eff_ready_max).
+  let (hb, hc) = cold_ready_for(s, e, 71000L, false, true, false)
+  let (tb, tc) = cold_ready_for(s, e, 71000L, false, false, true)
+  debug_assert(hb == 60000L && hc == 960000L && tb == 60000L && tc == 960000L, "trials isolated")
+  tidy(s)
+
+  // Blackbox default ready_max=180000 with ready=1500 limits initial wait to 3*ready=4500 while preserving ready_cap.
+  let s_bb = stall_state_with_times(
+    w,
+    "slow-cap-bb-3x",
+    Times::{ ..base, ready : 1500L, ready_max : 180000L, backoff : 10L, backoff_max : 20L, kill_grace : 10000L }
+  )
+  let first = child(401, -1, e, 0L, 1500L)
+  first.ready_cap = 180000L
+  late(w, s_bb, first, 1500L)
+  let (bb2, bc2) = cold_ready_for(s_bb, e, 1510L, false, false, false)
+  debug_assert(bb2 == 3000L && bc2 == 180000L, "ready=1500 retry budget=3000 and ready_cap preserved")
+  tidy(s_bb)
+
+  // P1-3 (deferred trip): A hitting 5 consecutive slow starts while concurrent next B is alive does not trip;
+  // when B (different identity) later times out once, B does not borrow A's slow_streak;
+  // next launch selecting A immediately trips via maybe_trip_deferred_slow, while selecting C does not.
+  let s_iso = stall_state_with_times(
+    w,
+    "slow-cap-next-no-borrow",
+    Times::{ ..base, ready : 450000L, ready_max : 960000L, backoff : 1000L, backoff_max : 60000L, kill_grace : 10000L }
+  )
+  let b_next = child(501, -1, other, 100L, 450100L)
+  b_next.ready_cap = 960000L
+  s_iso.next = b_next
+  let mut r = 0
+  while r < stall_limit {
+    let ar = child(510 + r, -1, e, r.to_int64() * 450000L, (r + 1).to_int64() * 450000L)
+    ar.ready_cap = 450000L
+    late(w, s_iso, ar, (r + 1).to_int64() * 450000L)
+    debug_assert(s_iso.c.latch == "", "deferred while next B is alive")
+    r = r + 1
+  }
+  debug_assert(s_iso.slow_streak == stall_limit && s_iso.slow_identity == "pion:2:k2", "A streak kept at 5")
+  late_next_or_trial(w, s_iso, b_next, 2300000L)
+  debug_assert(s_iso.c.latch == "", "different-identity next B does not borrow A's slow_streak")
+  let third = Engine::{ program : "", kind : "pion", version : "4", key : "k4" }
+  debug_assert(!maybe_trip_deferred_slow(w, s_iso, third, 2301000L), "different version C not tripped")
+  debug_assert(maybe_trip_deferred_slow(w, s_iso, e, 2301000L), "selecting A fulfills deferred trip")
+  debug_assert(stall_record(breaker(s_iso.c.latch)) && s_iso.slow_streak == 0, "A tripped and streak cleared")
+  tidy(s_iso)
+
+  // P2-1 (direct spawn_engine): cold retry gets 3000ms budget and 4500ms ready_cap; next/heal_trial/trial get 1500ms.
+  if !win {
+    let true_bin = if fs_exists(w, "/usr/bin/true") { "/usr/bin/true" } else { "/bin/true" }
+    let mcp_fd = unsafe { bind_port(0) }
+    let admin_fd = unsafe { bind_port(0) }
+    debug_assert(mcp_fd >= 0 && admin_fd >= 0, "bind ephemeral test sockets")
+    let sp0 = stall_state_with_times(
+      w,
+      "slow-cap-spawn-engine",
+      Times::{ ..base, ready : 1500L, ready_max : 4500L, backoff : 100L, backoff_max : 200L, kill_grace : 500L }
+    )
+    let sp = State::{ ..sp0, ports : Ports::{ ..sp0.ports, mcp : mcp_fd, admin : admin_fd } }
+    let ep = Engine::{ program : true_bin, kind : "pion", version : "2", key : "k2" }
+    sp.slow_identity = "pion:2:k2"
+    sp.slow_streak = 1
+    sp.slow_since = unsafe { now() }
+    debug_assert(spawn_engine(w, sp, ep, false, false), "cold retry spawn")
+    debug_assert(sp.current.by - sp.current.started == 3000L && sp.current.ready_cap == 4500L, "cold retry budget=3000 cap=4500")
+    reap_test_child(sp.current)
+    sp.current = vacant()
+    debug_assert(spawn_engine(w, sp, ep, true, false), "next spawn")
+    debug_assert(sp.next.by - sp.next.started == 1500L && sp.next.ready_cap == 4500L, "next budget=1500")
+    reap_test_child(sp.next)
+    sp.next = vacant()
+    debug_assert(spawn_engine(w, sp, ep, false, true), "heal_trial spawn")
+    debug_assert(sp.current.by - sp.current.started == 1500L && sp.current.ready_cap == 4500L, "heal_trial budget=1500")
+    reap_test_child(sp.current)
+    sp.current = vacant()
+    sp.c.latch = "{\"trippedAtMs\":1,\"reason\":\"x\",\"pionVersion\":\"2\",\"cause\":\"stall\",\"retryAtMs\":1,\"delayMs\":1}\n"
+    debug_assert(spawn_engine(w, sp, ep, false, false), "trial spawn")
+    debug_assert(sp.current.by - sp.current.started == 1500L && sp.current.ready_cap == 4500L, "trial budget=1500")
+    reap_test_child(sp.current)
+    sp.current = vacant()
+    let _ = unsafe { close_fd(mcp_fd) }
+    let _ = unsafe { close_fd(admin_fd) }
+    tidy(sp)
+  }
+}
+
+fn reap_test_child(a : Child) -> Unit {
+  if a.fd > 2 {
+    let _ = unsafe { close_fd(a.fd) }
+    a.fd = -1
+  }
+  if a.id > 1 { let _ = unsafe { reap(a.id) } }
+}
+
+fn late_next_or_trial(w : World, s : State, b : Child, t : Int64) -> Unit {
+  b.taken = false
+  b.ready = never
+  b.killed = true
+  b.ending = true
+  b.reason = abandon_reason(b, "Pion not ready")
+  ended(w, s, b, t, 265)
 }

@@ -14,6 +14,7 @@ struct Child {
   mut mcp : Int
   mut admin : Int
   mut started : Int64
+  mut ready_cap : Int64
   mut start_phase : String
   mut start_rank : Int
   mut ready : Int64
@@ -45,6 +46,7 @@ fn child(id : Int, fd : Int, engine : Engine, started : Int64, by : Int64) -> Ch
     mcp : -1,
     admin : -1,
     started : started,
+    ready_cap : -1L,
     start_phase : "",
     start_rank : 0,
     ready : never,
@@ -124,6 +126,10 @@ struct State {
   mut stall_identity : String
   mut stall_trips : Int
   mut stall_clean : Int64
+  // Consecutive plain cold-start ready timeouts for one identity (reset on non-slow exit, ready, or trip).
+  mut slow_identity : String
+  mut slow_streak : Int
+  mut slow_since : Int64
   // When the release's Pion is tried again, by the wall clock; -1 where nothing is held for stalls.
   mut stall_at : Int64
   mut stall_trial : Bool
@@ -211,6 +217,7 @@ fn parent_ended(s : State, t : Int64) -> Unit {
 
 fn ready(s : State, a : Child, t : Int64, version : String) -> Unit {
   if a.ready != never || a.ending || s.stopping { return }
+  clear_slow_streak(s)
   s.relink = never
   s.relink_delay = s.times.backoff
   a.ready = t
@@ -311,6 +318,7 @@ fn later(at : Int64, since : Int64, slept : Int64) -> Int64 {
 fn put_off(s : State, since : Int64, slept : Int64) -> Unit {
   // (less is the clocks read one after the other, not a sleep)
   if slept < 1000L { return }
+  if s.slow_since != never { s.slow_since = s.slow_since + slept }
   for a in [s.current, s.next, s.retiring] {
     if a.id > 1 {
       if !a.killed { a.by = later(a.by, since, slept) }

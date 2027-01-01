@@ -54,7 +54,13 @@ fn advance_starting(s : State, a : Child, t : Int64, phase : String) -> Bool {
   if rank <= a.start_rank { return false }
   a.start_rank = rank
   a.start_phase = phase
-  let max_ms = if s.times.ready_max >= s.times.ready { s.times.ready_max } else { s.times.ready }
+  let max_ms = if a.ready_cap >= 0L {
+    a.ready_cap
+  } else if s.times.ready_max >= s.times.ready {
+    s.times.ready_max
+  } else {
+    s.times.ready
+  }
   let cap = a.started + max_ms
   let next_by = earlier(t + s.times.ready, cap)
   if next_by > a.by { a.by = next_by }
