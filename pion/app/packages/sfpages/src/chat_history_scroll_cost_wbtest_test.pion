@@ -156,7 +156,7 @@ fn hs_has_word(t : ui::Tester, needle : String) -> Bool {
 }
 
 ///|
-fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals::KeyedList[String, codec::Json], signals::Signal[codec::Json]) -> Unit, verify~ : (ui::Tester, signals::KeyedList[String, codec::Json]) -> Unit = fn(_, _) { () }) -> HsScenarioStat {
+fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals::KeyedList[String, codec::Json], signals::Signal[codec::Json]) -> Unit, verify_before~ : (ui::Tester) -> Unit = fn(_) { () }, verify~ : (ui::Tester, signals::KeyedList[String, codec::Json]) -> Unit = fn(_, _) { () }) -> HsScenarioStat {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
@@ -193,6 +193,7 @@ fn hs_keyed_run(name : String, msgs_init : Array[codec::Json], mutate : (signals
   }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
   t.set_frame_period(1000.0 / 120.0)
   t.run_for(ui::move_most_ms)
+  verify_before(t)
   let tree = collections::opt_unwrap(ui::view_tree())
   let w0 = tree.work()
   signals::start_batch()
@@ -389,13 +390,17 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
       c1_msgs.push(hs_message(seq))
     }
   }
+  let more_2 = sf::t("common.notices.more", args=[("n", "2")])
+  let more_3 = sf::t("common.notices.more", args=[("n", "3")])
   let c1 = hs_keyed_run("(c1) NoticeGroup key shift", c1_msgs, fn(list, _chat) {
     let before_len = list.keys().length()
     let n76 = hs_notice_msg(76, "tn76", "已开始当前任务")
     list.put(keyed_key(n76), n76, before=Some(keyed_key(hs_notice_msg(77, "t77", ""))))
     if list.keys().length() != before_len + 1 { panic("(c1) expected notice insert to grow list by 1") }
+  }, verify_before=fn(t) {
+    if !hs_has_word(t, more_2) || hs_has_word(t, more_3) { panic("(c1) expected folded notice count 2 before insert") }
   }, verify=fn(t, list) {
-    if list.keys().length() != 80 || !hs_has_word(t, "已完成当前任务") { panic("(c1) notice group state mismatch") }
+    if list.keys().length() != 80 || !hs_has_word(t, "已完成当前任务") || !hs_has_word(t, more_3) || hs_has_word(t, more_2) { panic("(c1) notice group state mismatch") }
   })
   // (c2) Same-key 5-slice agent message replaced by NoticeGroup head (before fix: made=218 let_go=218 struct=52)
   let c2_msgs = collections::arr_makei(80, fn(i) { hs_message(i + 1) })
@@ -405,8 +410,10 @@ test "80-message chat slice transitions avoid rebuilding dying slices and stale 
   let c2 = hs_keyed_run("(c2) 5-slice -> NoticeGroup key shift", c2_msgs, fn(list, _chat) {
     let n76 = hs_notice_msg(76, "t76", "已开始当前任务")
     list.put(keyed_key(n76), n76, before=Some(keyed_key(hs_notice_msg(77, "t77", ""))))
+  }, verify_before=fn(t) {
+    if !hs_has_word(t, more_2) || hs_has_word(t, more_3) { panic("(c2) expected folded notice count 2 before insert") }
   }, verify=fn(t, list) {
-    if list.keys().length() != 80 || hs_has_word(t, "第 76 条回答的小结") || !hs_has_word(t, "已完成当前任务") { panic("(c2) notice group replace mismatch") }
+    if list.keys().length() != 80 || hs_has_word(t, "第 76 条回答的小结") || !hs_has_word(t, "已完成当前任务") || !hs_has_word(t, more_3) || hs_has_word(t, more_2) { panic("(c2) notice group replace mismatch") }
   })
   let over : Array[String] = []
   if b1.made > 60 || b1.struct_n > 12 { over.push(b1.line) }

@@ -756,3 +756,61 @@ test "an 8-slice message switching to a plugin card keeps dying continuation sli
   t.dispose()
   sfbase::plugins_feature.set(before)
 }
+
+///|
+test "a joined 8-slice message toggling a plugin card keeps continuation piece discriminators stable and switches only the first slice" {
+  let before = sfbase::plugins_feature.untracked()
+  sfbase::reset()
+  reset()
+  sfbase::plugins_feature.set(false)
+  let name = "云杉续片卡"
+  let ask = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(name)), ("request", codec::Json::String("spruce-joined-8"))]))
+  let card = codec::Json::Object(collections::ordered_map_from_array([("pluginAsk", ask)]))
+  let msg = keyed_with(rpc_message(4, false), collections::ordered_map_from_array([("joined", codec::Json::True), ("card", card)]))
+  let row = ChatBodyRow::new(.Said(sfbase::message_of(msg)), .Apart)
+  let old_pieces = collections::opt_unwrap(row.pieces())
+  if old_pieces.length() != 8 { panic("expected 8 pieces, got \{old_pieces.length()}") }
+  let cont_before = collections::arr_makei(7, fn(i) { chat_body_made_as(row, Some(old_pieces[i + 1])) })
+  let first_before = chat_body_made_as(row, Some(old_pieces[0]))
+  if first_before.1 == -2 { panic("first slice must not be plugin card while plugins are off") }
+
+  // Toggle plugins on: first slice switches to (.KAgent, -2), old continuation pieces keep exact discriminators.
+  sfbase::plugins_feature.set(true)
+  let first_on = chat_body_made_as(row, Option::None)
+  if first_on != (.KAgent, -2) { panic("expected joined first slice to switch to (.KAgent, -2) when plugins on") }
+  for i in 0..<7 {
+    let got = chat_body_made_as(row, Some(old_pieces[i + 1]))
+    if got != cont_before[i] { panic("continuation piece \{i + 1} discriminator changed when plugins enabled") }
+  }
+
+  // Toggle plugins back off: first slice and continuation pieces match original discriminators.
+  sfbase::plugins_feature.set(false)
+  if chat_body_made_as(row, Some(old_pieces[0])) != first_before { panic("first slice discriminator did not restore") }
+  for i in 0..<7 {
+    if chat_body_made_as(row, Some(old_pieces[i + 1])) != cont_before[i] { panic("continuation piece \{i + 1} discriminator did not restore") }
+  }
+
+  // Also verify live open chat round-trip with joined=true 8-slice plugin card has no multi-slot rebuild.
+  let chat = sfbase::chat_view_made(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([msg]))])))
+  let t = body_new(src_of_reuse(), 390.0, 2400.0, 2, signals::signal(chat), signals::signal(sfbase::entries_of(chat)))
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let has = fn(s : String) { collections::arr_iter(t.words()).any(fn(w) { utf16::find(w.0, s) is Some(_) }) }
+  if !has("第 4 条完") || has(name) { panic("expected 8 slices visible before joined plugin switch") }
+  let w0 = tree.work()
+  sfbase::plugins_feature.set(true)
+  t.frame()
+  let w1 = tree.work()
+  t.run_for(ui::move_most_ms)
+  if !has(name) || has("第 4 条完") { panic("expected joined plugin card after enabling plugins") }
+  let made = w1.made - w0.made
+  let struct_n = w1.structure - w0.structure
+  if made > 140 || struct_n > 35 {
+    panic("joined 8-slice -> plugin card excess rebuild: made=\{made} struct=\{struct_n}")
+  }
+  sfbase::plugins_feature.set(false)
+  t.run_for(ui::move_most_ms)
+  if !has("第 4 条完") || has(name) { panic("expected joined 8 slices restored after disabling plugins") }
+  t.dispose()
+  sfbase::plugins_feature.set(before)
+}
