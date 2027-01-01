@@ -513,11 +513,12 @@ fn try_switch_missing_profile_locally(
   }
   match picked {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
-      let switched = if next_rt != rt {
+      if next_rt != rt {
         match switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id)) {
           Ok(1) => {
             row_switched(db, key, row, next_rt, next_p.id)
             told_session(owner, key)
+            told_billed_switch(w_opt, db, cfg, owner, key, row, rt, prof_id, now_ms)
             Some(row)
           }
           _ => None
@@ -527,15 +528,6 @@ fn try_switch_missing_profile_locally(
           Some((updated, _)) => Some(updated)
           None => None
         }
-      }
-      match switched {
-        Some(updated) => {
-          if station_drivers::billed_per_use(next_p) {
-            cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms)
-          }
-          Some(updated)
-        }
-        None => None
       }
     }
     _ => None

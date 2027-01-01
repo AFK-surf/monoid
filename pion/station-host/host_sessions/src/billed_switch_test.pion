@@ -1,0 +1,121 @@
+// A chat the station itself puts on an account billed per use (billed_start.pion): its workspace's managers hear of it,
+// whichever way it came there; nobody of one that was on such an account before, nor of one a person put there.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Accounts `ids`: subscriptions `a` and `b` and keys `or` and `or2` run Claude Code, key `cx` Codex.
+fn bsw_config(ids : Array[String]) -> base_codec::Json {
+  let out : Array[String] = []
+  for id in ids {
+    let runtime = if id == "cx" { "codex" } else { "claude" }
+    let access = if id == "a" || id == "b" { "{\"kind\":\"subscription\"}" } else { "{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-" + id + "\"}" }
+    out.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"runtimes\":[\"" + runtime + "\"],\"home\":\"homes/" + id + "\",\"models\":[\"opus\"],\"access\":" + access + "}")
+  }
+  match base_codec::json_parse("{\"profiles\":[" + out.join(",") + "]}") { Ok(j) => j; Err(e) => panic(e) }
+}
+
+// A station of workspace ws1 with accounts `ids`.
+fn bsw_station(tag : String, ids : Array[String]) -> (String, station_store::Store) {
+  let dir = hs_dir(tag)
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(bsw_config(ids)).to_bytes(), 384, false), "write config")
+  for rt in ["claude", "codex"] { test_install_fake_runtime(dir, rt) }
+  let store = hs_store(dir)
+  fo_set_status(store.db, "cx", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}")
+  (dir, store)
+}
+
+// Its sessions' owner (a new one: what was told is not told again for hours), and the accounts its managers heard of.
+fn bsw_owner(dir : String) -> (TurnOwner, Array[String]) {
+  let owner = hs_owner(dir)
+  let heard : Array[String] = []
+  owner.failover.tell_live = Some(fn(event : String, payload : base_codec::Json, to : base_codec::Json) -> Unit {
+    if event == "billed-fallback" && prop(to, "managers") is Bool(true) && field(to, "workspace") == "ws1" { heard.push(field(payload, "profile")) }
+  })
+  (owner, heard)
+}
+
+fn bsw_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] { ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'") }
+
+test "billed switch: an account the station takes for a chat is told of where it is billed per use and the one left is not" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = bsw_station("billed-switch", ["a", "b", "or", "or2", "cx"])
+  let db = store.db
+  for c in [("a", "or", "or"), ("a", "cx", "cx"), ("a", "b", ""), ("or", "or2", ""), ("or", "cx", ""), ("or", "a", "")] {
+    let (left, on, told) = c
+    let (owner, heard) = bsw_owner(dir)
+    let key = left + "-" + on
+    fo_seed_session(db, key, "claude", left, 0, "NULL", "opus")
+    debug_assert(commit_account_switch_tx(db, owner, key, left, on, 100L, next_runtime=if on == "cx" { Some("codex") } else { None }) is Some(_), key + " switched")
+    debug_assert(fo_session_profile(db, key) == on && heard.join(" ") == told, key + " heard: " + heard.join(" "))
+  }
+  // (a person's own choice, and a switch that no longer fits)
+  let (owner, heard) = bsw_owner(dir)
+  fo_seed_session(db, "chosen", "claude", "a", 0, "NULL", "opus")
+  debug_assert(commit_account_switch_tx_checked(db, owner, "chosen", "a", "or", 100L) is AccountSwitchCommit::SwitchCommitted(_, _), "chosen")
+  debug_assert(commit_account_switch_tx(db, owner, "chosen", "a", "or", 200L) is None && heard.length() == 0, "heard: " + heard.join(" "))
+  store.close()
+  jno_rm_dir(dir)
+}
+
+test "billed switch: a turn whose sign-in or whose subscription is over goes on with a key, its workspace's managers told once" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = bsw_station("billed-over", ["a", "or"])
+  let db = store.db
+  for key in ["ended", "rechecked", "limit"] {
+    let (owner, heard) = bsw_owner(dir)
+    let engine = r2_test_engine(dir, owner.events)
+    fo_seed_session(db, key, "claude", "a", 0, "NULL", "opus")
+    hs_turn(engine, db, key, "t-" + key, "a")
+    let run = r2_make_run("a", "t-" + key, ["a"])
+    let on_start = Some(fn(row : Map[String, base_codec::Json], turn : String, _prompt : String, tried : Array[String]) -> Result[Unit, String] {
+      owner.active.set(key, r2_make_run(text_column(row, "profile"), turn, tried))
+      Ok(())
+    })
+    let went = if key == "ended" {
+      auth_paid_fallback(None, None, engine, db, owner, key, run, ["a"], 200L, on_start)
+    } else if key == "rechecked" {
+      let wt = SuspendedAuthTurn::{ key, run, error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 100L }
+      settle_auth_recheck_failed_switch(None, None, engine, db, owner, wt, 300L, on_start)
+    } else {
+      // (a chat that stays on its station: no other one's subscription is asked for first)
+      spend_profile_commit(None, db, owner, key, "a", "usage limit reached", 200L, subscription_first=true).0 is Switched(_, _, _, _)
+    }
+    debug_assert(went && fo_session_profile(db, key) == "or" && heard == ["or"], key + " heard: " + heard.join(" "))
+    engine.close()
+  }
+  store.close()
+  jno_rm_dir(dir)
+}
+
+test "billed switch: a chat whose account is there no more goes to another runtime's key, its workspace's managers told" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = bsw_station("billed-gone", ["cx"])
+  let db = store.db
+  let (owner, heard) = bsw_owner(dir)
+  fo_seed_session(db, "gone", "claude", "a", 0, "NULL", "opus")
+  let on = match try_switch_missing_profile_locally(None, db, owner, bsw_row(db, "gone"), "gone", 100L) { Some(row) => text_column(row, "runtime") + "/" + text_column(row, "profile"); None => "" }
+  debug_assert(on == "codex/cx" && heard == ["cx"], "on " + on + ", heard: " + heard.join(" "))
+  store.close()
+  jno_rm_dir(dir)
+}
+
+test "billed switch: a chat back on a key among its own accounts: told where a subscription is among them, not where it is kept to keys" (w : World) {
+  station_sys::set_world(w)
+  let ids = ["a", "b", "or"]
+  let (dir, store) = bsw_station("billed-own", ids)
+  let db = store.db
+  fo_set_status(db, "b", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}],\"checkedAt\":100}")
+  for c in [(["b", "or"], "or"), (["or"], "")] {
+    let (kept, told) = c
+    let (owner, heard) = bsw_owner(dir)
+    let key = kept.join("-")
+    fo_seed_session(db, key, "claude", "a", 0, "'[\"" + kept.join("\",\"") + "\"]'", "opus")
+    let back = maybe_return_to_pool(None, db, owner, bsw_config(ids), Some("ws1"), 200L, bsw_row(db, key), key, "claude", "a", Some("opus"), kept, Some("ws1"))
+    debug_assert(back == Some("or") && heard.join(" ") == told, key + " on " + back.unwrap_or("") + ", heard: " + heard.join(" "))
+  }
+  store.close()
+  jno_rm_dir(dir)
+}

@@ -761,7 +761,7 @@ fn maybe_failover_before_turn_with_config(
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.release_slot(key)
           owner.claim_profile(key, next_p.id)
-          if station_drivers::billed_per_use(next_p) { cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms) }
+          told_billed_switch(w_opt, db, cfg, owner, key, row, rt, prof_id, now_ms)
           post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), next_rt, next_p.id, profile_label_in_cfg(cfg, next_p.id), now_ms)
           told_session(owner, key)
           (next_rt, next_p.id)
@@ -918,8 +918,7 @@ fn spend_profile_commit(
   subscription_first~ : Bool = false,
   // (false: the limit was marked already, by the pick that asked another station first)
   mark_spent~ : Bool = true,
-  // (the last resort once no station took it: a billed-per-use key is taken on another runtime too, and told as
-  // `maybe_failover_before_turn_with_config` tells it)
+  // (the last resort once no station took it: a billed-per-use key is taken on another runtime too)
   paid_fallback~ : Bool = false,
 ) -> (SpendOutcome, Option[(Map[String, base_codec::Json], Option[String])]) {
   let target = base_codec::json_str(key)
@@ -992,7 +991,6 @@ fn spend_profile_commit(
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {
           let to_label = profile_label_in_cfg(cfg, next.id)
-          if paid_fallback && station_drivers::billed_per_use(next) { cloud_notify_billed_fallback_for(w, db, cfg, owner, key, ws, runtime, failed_profile, runtime, next, now_ms) }
           let next_status = ProfileStatusSnapshot::load_one(db, next.id)
           let next_acc = next_status.resolve_account_key(next)
           let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc)
@@ -1012,7 +1010,6 @@ fn spend_profile_commit(
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {
                 let to_label = profile_label_in_cfg(cfg, next.id)
-                if paid_fallback && station_drivers::billed_per_use(next) { cloud_notify_billed_fallback_for(w, db, cfg, owner, key, ws, runtime, failed_profile, next_rt, next, now_ms) }
                 post_run_switch_notice(w, db, owner.data, key, runtime, failed_profile, from_label, next_rt, next.id, to_label, now_ms)
                 return (Switched(from_label, to_label, next_rt, next.id), Some((updated, afresh_note)))
               }
@@ -1086,6 +1083,8 @@ fn commit_account_switch_tx_checked(
   AccountSwitchCommit::SwitchCommitted(row, afresh_note)
 }
 
+// A switch the station makes by itself: the workspace's managers are told of one to an account billed per use
+// (billed_start.pion). A person's own choice is `commit_account_switch_tx_checked` alone.
 fn commit_account_switch_tx(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -1095,8 +1094,15 @@ fn commit_account_switch_tx(
   now_ms : Int64,
   next_runtime~ : Option[String] = None,
 ) -> Option[(Map[String, base_codec::Json], Option[String])] {
+  let left_runtime = session_runtime_of(db, key)
   match commit_account_switch_tx_checked(db, owner, key, from_profile, next, now_ms, next_runtime=next_runtime) {
-    AccountSwitchCommit::SwitchCommitted(row, afresh_note) => Some((row, afresh_note))
+    AccountSwitchCommit::SwitchCommitted(row, afresh_note) => {
+      match failover_disk_json(None, owner.data + "/config.json") {
+        Ok(cfg) => told_billed_switch(None, db, cfg, owner, key, row, left_runtime, from_profile, now_ms)
+        Err(_) => ()
+      }
+      Some((row, afresh_note))
+    }
     _ => None
   }
 }
