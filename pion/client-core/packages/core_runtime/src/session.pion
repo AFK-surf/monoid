@@ -42,6 +42,7 @@ struct RuntimeSub {
   mut chat_wire_msgs : Array[(core_bus::TypedChatMessage, base_codec::Json)]
   // cached message-free wire head fields for off-bus `chat` subscriptions (`chat_wire_json`, keyed by `typed_chat_head_same`)
   mut chat_wire_head : Option[(core_bus::TypedChatView, Array[(String, base_codec::Json)])]
+  mut wire_lazy : Bool
 }
 
 struct DesiredMeshStation {
@@ -482,6 +483,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
     sub.last_val = None
     sub.last_view = None
     sub.wire_from = None
+    sub.wire_lazy = false
     if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
     sub.kept_token = None
     sub.last_err = None

@@ -278,6 +278,15 @@ fn reuse_chat_msgs(prev : Option[core_bus::TypedChatView], now_view : core_bus::
   }
 }
 
+fn materialize_wire_chat(sub : RuntimeSub) -> Unit {
+  if sub.last_val.is_none() && sub.wire_lazy && sub.last_view is Some(core_bus::TypedView::Chat(pv)) {
+    let j = chat_wire_json(sub, pv)
+    sub.last_val = Some(j)
+    sub.source = Some(j)
+    sub.wire_lazy = false
+  }
+}
+
 /// Emit a `TypedChatView` for `sub`: native bus (`typed_sub` and bus on) sends `CoreFrameKind::Typed` with zero JSON;
 /// off-bus/wire hosts convert incrementally via `chat_wire_json` and emit `CoreEvent::Delta` via
 /// `emit_runtime_chat_patched_tracked` (or `runtime_first_of` initially). Returns `false` if native-to-wire fallback ran.
@@ -296,23 +305,13 @@ fn emit_runtime_chat_view(
   }
   let bus = core_bus::active_gen()
   if typed_sub(sub) && bus > 0 {
-    let same = changed && sub.last_val.is_none() && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false })
+    let same = changed && sub.last_val.is_none() && !sub.wire_lazy && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false })
     if same {
       sub.last_view = Some(core_bus::TypedView::Chat(now_view))
       return true
     }
     let now_view = if changed { reuse_chat_msgs(prev_view, now_view) } else { now_view }
-    if !changed {
-      note_runtime_sent(sess, sub, None)
-    } else {
-      if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
-      sub.kept_token = None
-      sub.last_val = None
-      sub.source = None
-      sub.chat_wire_msgs.clear()
-      sub.chat_wire_head = None
-      sub.walks = protocol::DiffWork::new()
-    }
+    note_runtime_sent(sess, sub, None)
     sub.last_view = Some(core_bus::TypedView::Chat(now_view))
     let g = sess.core.sub_wire_out_gen(sub.topic)
     if asked is Some((have, _)) &&
@@ -330,12 +329,28 @@ fn emit_runtime_chat_view(
     bus_send(bus, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub.id, core_bus::TypedView::Chat(now_view)), conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen }, None)
     return true
   }
-  let was_native = changed && sub.last_val.is_none() && prev_view.is_some()
-  if changed && !was_native && sub.last_val.is_some() && sub.source.is_some() && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false }) {
+  let was_native = changed && sub.last_val.is_none() && !sub.wire_lazy && prev_view.is_some()
+  if changed && !was_native && (sub.wire_lazy || (sub.last_val.is_some() && sub.source.is_some())) && (match prev_view { Some(pv) => core_bus::typed_chat_same(pv, now_view); None => false }) {
     sub.last_view = Some(core_bus::TypedView::Chat(now_view))
     return true
   }
   let now_view = if changed { reuse_chat_msgs(prev_view, now_view) } else { now_view }
+  let unasked = match asked { None | Some((None, None)) => true; _ => false }
+  if !changed && unasked && (bus <= 0 || !bus_id(sub.id)) && !sess.core.has_sub_event_sink() &&
+  now_view.inline_previews.is_none() && !sess.core.router.kept.has(sub.topic) {
+    if core_bus::chat_view_wire_text_opt(now_view) is Some(text) && !text.contains("\n") && !text.contains("\r") {
+      note_runtime_sent(sess, sub, None)
+      sub.last_view = Some(core_bus::TypedView::Chat(now_view))
+      sub.wire_lazy = true
+      if before_emit is Some(f) { f(false) }
+      let g = sess.core.sub_wire_out_gen(sub.topic)
+      let ag = match g.auth_gen { Some(a) => ",\"authGen\":" + a.to_string(); None => "" }
+      let vg = match g.vault_gen { Some(v) => ",\"vaultGen\":" + v.to_string(); None => "" }
+      emit_wire("{\"id\":" + sub.id.to_string() + ",\"value\":" + text + ",\"conn\":" + g.conn.to_string() + ag + vg + "}", payload=None, answers=false)
+      return true
+    }
+  }
+  if changed { materialize_wire_chat(sub) }
   let prev_val = sub.last_val
   let new_val = chat_wire_json(sub, now_view)
   sub.last_view = Some(core_bus::TypedView::Chat(now_view))
