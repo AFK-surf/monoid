@@ -61,11 +61,17 @@ fn cw_plugin_json(row : core_bus::TypedPluginRow, cc : core_bus::TypedPluginConn
 }
 
 ///|
+/// Whether workspace `workspace` allows plugin discovery and plugin connect flows.
+fn cw_plugins_allowed(workspace : String) -> Bool {
+  workspace != "" && sfbase::plugins_on(workspace) && sfbase::workspace_feature_allowed(workspace, "plugins")
+}
+
+///|
 /// Reads every page of `plugins` on `station_addr` in `workspace` (up to `PLUGINS_LAST_PAGE = 2`).
 /// Returns `(loaded, rows)` distinguishing loading (`false`) from confirmed empty/error (`true, []`).
 fn cw_station_plugins_pages(core : settings::Core, workspace : String, station_addr : String) -> (Bool, Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)]) {
   let out : Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)] = []
-  if workspace == "" || !sfbase::plugins_on(workspace) || !sfbase::workspace_feature_allowed(workspace, "plugins") {
+  if !cw_plugins_allowed(workspace) {
     return (true, out)
   }
   let bare = cd_station_id(station_addr)

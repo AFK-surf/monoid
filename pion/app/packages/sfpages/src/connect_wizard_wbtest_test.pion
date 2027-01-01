@@ -857,5 +857,166 @@ test "connect wizard: plugins off or hidden skips plugins topic, hides plugin pl
   hid_t.tap_text(sf::t("common.cancel"))
   hid_t.run_for(ui::move_most_ms)
 
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
+test "connect detail: disabling or hiding plugins during in-flight credential verify aborts connect.put and hides unconfigured note when keys undeclared" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_discord = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(1.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([
+        settings::obj([
+          ("id", settings::str("monoid.connect.discord")),
+          ("name", settings::str("Discord")),
+          ("version", settings::str("0.2.0")),
+          ("tier", settings::str("Tier2Networked")),
+          ("enabled", codec::Json::True),
+          ("state", settings::str("ready")),
+          ("views", codec::Json::Array([])),
+          ("connect", settings::obj([
+            ("kind", settings::str("discord")),
+            ("label", settings::str("Discord")),
+            ("summary", settings::str("Discord bridge")),
+            ("identityMode", settings::str("claimed")),
+            ("transports", codec::Json::Array([settings::str("ws")])),
+            ("capabilities", codec::Json::Array([settings::str("verify")])),
+            ("supportsVerify", codec::Json::True),
+            ("secrets", codec::Json::Array([settings::obj([("key", settings::str("bot_token")), ("label", settings::str("Discord bot token"))])])),
+          ])),
+        ]),
+      ])),
+    ])
+  }
+
+  // 1) In-flight verify aborted when plugins_feature flips false before verify resolves.
+  let held1 : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let calls1 : Array[(String, codec::Json)] = []
+  let t1 = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
+    sfbase::plugins_feature.set(true)
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+        sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+      } else { got }
+    }, call: fn(name, params, done) {
+      calls1.push((name, params))
+      if name == "connect.pluginVerify" {
+        held1.push(done)
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t1.tap_text(sf::t("web-pages.connect.plugin.replace"))
+  t1.run_for(ui::move_most_ms)
+  if t1.find("Discord bot token").is_none() { panic("expected replace credentials dialog: " + cw_words(t1)) }
+  t1.tap_text("Discord bot token")
+  t1.type_text("secret-token-value")
+  t1.run_for(ui::move_most_ms)
+  t1.tap_text(sf::t("web-pages.connect.plugin.verifySave"))
+  t1.run_for(16.0)
+  if held1.length() != 1 { panic("expected 1 held connect.pluginVerify call, got " + held1.length().to_string()) }
+  sfbase::plugins_feature.set(false)
+  t1.run_for(ui::move_most_ms)
+  if sf::presenting() { panic("replace dialog must close immediately when plugins turns off") }
+  (held1[0])(Ok(settings::obj([("ok", codec::Json::True), ("botId", settings::str("1099223344")), ("botName", settings::str("Helper Bot"))])))
+  t1.run_for(ui::move_most_ms)
+  if cw_calls(calls1, "connect.put").length() != 0 { panic("must not call connect.put after plugins turned off") }
+
+  // 2) Same-tick race: org hides plugins while verify is in flight, callback resolves before any frame tick.
+  let held2 : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let calls2 : Array[(String, codec::Json)] = []
+  let t2 = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
+    sfbase::plugins_feature.set(true)
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+        sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+      } else { got }
+    }, call: fn(name, params, done) {
+      calls2.push((name, params))
+      if name == "connect.pluginVerify" {
+        held2.push(done)
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t2.tap_text(sf::t("web-pages.connect.plugin.replace"))
+  t2.run_for(ui::move_most_ms)
+  t2.tap_text("Discord bot token")
+  t2.type_text("secret-token-value-2")
+  t2.run_for(ui::move_most_ms)
+  t2.tap_text(sf::t("web-pages.connect.plugin.verifySave"))
+  t2.run_for(16.0)
+  if held2.length() != 1 { panic("expected 1 held connect.pluginVerify call for org-hide race, got " + held2.length().to_string()) }
+  let hides = codec::parse_json("[{\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"ws1\",\"role\":\"owner\",\"ui_config\":{\"hidden\":[\"plugins\"]}}]}]").unwrap_or(codec::Json::Null)
+  sfbase::workspaces_of(Some(hides)) |> ignore
+  (held2[0])(Ok(settings::obj([("ok", codec::Json::True), ("botId", settings::str("1099223344")), ("botName", settings::str("Helper Bot"))])))
+  t2.run_for(ui::move_most_ms)
+  if cw_calls(calls2, "connect.put").length() != 0 { panic("must not call connect.put after org hides plugins on same tick") }
+  if sf::presenting() { panic("replace dialog must close on same-tick org-hide abort") }
+
+  // 3) P2-1: with plugins off and no stored secret / secretRef, undeclared secretKeys hides credentialsMissing.
+  let patch_detail = fn(orig : Option[codec::Json], keys : Option[Array[String]]) -> Option[codec::Json] {
+    match orig {
+      Some(codec::Json::Object(root)) =>
+      match root.get("connect") {
+        Some(codec::Json::Object(conn)) =>
+        match conn.get("plugin") {
+          Some(codec::Json::Object(pl)) => {
+            let pl2 = pl.copy()
+            pl2.set("hasSecrets", codec::Json::False)
+            pl2.remove("secretRef")
+            match keys {
+              Some(ks) => pl2.set("secretKeys", codec::Json::Array(collections::arr_map(ks, settings::str)))
+              Option::None => pl2.remove("secretKeys")
+            }
+            let conn2 = conn.copy()
+            conn2.set("plugin", codec::Json::Object(pl2))
+            let root2 = root.copy()
+            root2.set("connect", codec::Json::Object(conn2))
+            Some(codec::Json::Object(root2))
+          }
+          _ => orig
+        }
+        _ => orig
+      }
+      _ => orig
+    }
+  }
+  let check_off_note = fn(keys : Option[Array[String]], expect_missing : Bool, expect_no_secrets : Bool) {
+    let td = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
+      sfbase::plugins_feature.set(false)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let got = s.topic(name, params).get().snapshot()
+        if name == "connect" {
+          sfbase::Topic::{ ..got, value: patch_detail(got.value, keys) }
+        } else { got }
+      } }
+    })
+    let has_missing = td.find(sf::t("web-pages.connect.plugin.credentialsMissing")).is_some()
+    let has_no_secrets = td.find(sf::t("web-pages.connect.plugin.noSecrets")).is_some()
+    if has_missing != expect_missing { panic("credentialsMissing mismatch: " + cw_words(td)) }
+    if has_no_secrets != expect_no_secrets { panic("noSecrets mismatch: " + cw_words(td)) }
+  }
+  check_off_note(Option::None, false, false)
+  check_off_note(Some([]), false, true)
+  check_off_note(Some(["bot_token"]), true, false)
+
+  sfbase::reset()
   sfbase::plugins_feature.set(prev_plugins)
 }

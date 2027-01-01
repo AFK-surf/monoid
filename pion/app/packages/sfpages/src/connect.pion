@@ -860,19 +860,33 @@ fn cd_plugin_node(b : view::View, core : settings::Core, here : () -> settings::
       Option::None => false
     }
   }
-  let cred_note = fn() {
+  let cred_known = fn() -> Option[String] {
     if has_secrets() {
-      sf::t("web-pages.connect.plugin.credentialsSet")
+      return Some(sf::t("web-pages.connect.plugin.credentialsSet"))
+    }
+    if !cw_plugins_allowed(here().workspace) {
+      if info() is Some(p) && p.secret_ref.unwrap_or("") != "" {
+        return Some(sf::t("web-pages.connect.plugin.credentialsSet"))
+      }
+      match info() {
+        Some(p) =>
+        match p.secret_keys {
+          Some(ks) if ks.items.length() == 0 => Some(sf::t("web-pages.connect.plugin.noSecrets"))
+          Some(_) => Some(sf::t("web-pages.connect.plugin.credentialsMissing"))
+          Option::None => Option::None
+        }
+        Option::None => Option::None
+      }
     } else {
       let (loaded, cc_opt) = lookup()
       if !loaded {
-        sf::t("common.reading")
+        Some(sf::t("common.reading"))
       } else if cc_opt is Some(cc) && cc.secrets.items.length() == 0 {
-        sf::t("web-pages.connect.plugin.noSecrets")
+        Some(sf::t("web-pages.connect.plugin.noSecrets"))
       } else if info() is Some(p) && p.secret_ref.unwrap_or("") != "" {
-        sf::t("web-pages.connect.plugin.credentialsSet")
+        Some(sf::t("web-pages.connect.plugin.credentialsSet"))
       } else {
-        sf::t("web-pages.connect.plugin.credentialsMissing")
+        Some(sf::t("web-pages.connect.plugin.credentialsMissing"))
       }
     }
   }
@@ -882,14 +896,16 @@ fn cd_plugin_node(b : view::View, core : settings::Core, here : () -> settings::
       g.show(fn() { bot() != "" }, fn(r) {
         sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.bot") }, fn() { }, value=bot, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
-      g.pick(can_replace, fn(r, editable) {
-        if editable {
-          sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.credentials") }, fn() {
-            cd_plugin_secret_dialog(core, signals::untracked(here), station, signals::untracked(cv))
-          }, note=cred_note, value=fn() { sf::t("web-pages.connect.plugin.replace") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
-        } else {
-          sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.credentials") }, fn() { }, note=cred_note, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
-        }
+      g.show(fn() { can_replace() || cred_known() is Some(_) }, fn(gr) {
+        gr.pick(can_replace, fn(r, editable) {
+          if editable {
+            sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.credentials") }, fn() {
+              cd_plugin_secret_dialog(core, signals::untracked(here), station, signals::untracked(cv))
+            }, note=fn() { cred_known().unwrap_or("") }, value=fn() { sf::t("web-pages.connect.plugin.replace") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+          } else {
+            sf::link_row_node(r, fn() { sf::t("web-pages.connect.plugin.credentials") }, fn() { }, note=fn() { cred_known().unwrap_or("") }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+          }
+        }, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
     }, loc="src/sfpages/connect.pion@stillfail")
   }, loc="src/sfpages/connect.pion@stillfail")
@@ -920,7 +936,7 @@ fn cd_plugin_secret_fields(core : settings::Core, here : settings::Here, station
 /// verifies via `POST /connects/plugin/verify`, checks `botId` mismatch, cancels in-flight verifies on close/edit,
 /// preserves raw whitespace, and updates `botName`/`botId` on `PUT /connects/:id`.
 fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[core_bus::TypedConnect]) -> Unit {
-  guard cv is Some(c) && c.plugin is Some(info) else { return }
+  guard cv is Some(c) && c.plugin is Some(info) && cw_plugins_allowed(here.workspace) else { return }
   let id = c.id
   let plugin_id = info.plugin_id
   let old_bot_id = info.bot_id.unwrap_or("")
@@ -964,7 +980,13 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
     }
     settings::obj(pairs)
   }
-  open_dialog_nodes(sf::t("web-pages.connect.plugin.replace"), description=sf::t("web-pages.connect.plugin.replaceLead"), on_gone=cancel, fn(v, _) {
+  open_dialog_nodes(sf::t("web-pages.connect.plugin.replace"), description=sf::t("web-pages.connect.plugin.replaceLead"), on_gone=cancel, fn(v, shut) {
+    v.reacts(at_start=false, fn() { cw_plugins_allowed(here.workspace) }, fn(on) {
+      if !on && !closed.v {
+        cancel()
+        shut()
+      }
+    })
     if !loaded {
       sf::wait_line_node(v, fn() { sf::t("common.reading") }, loc="src/sfpages/connect.pion@stillfail") |> ignore
       return
@@ -992,6 +1014,11 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
     }, tone=.Ghost, loc="src/sfpages/connect.pion@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.connect.plugin.verifySave") }, fn() {
       if verifying.untracked() || closed.v { return }
+      if !cw_plugins_allowed(here.workspace) {
+        cancel()
+        shut()
+        return
+      }
       error.set("")
       verifying.set(true)
       req_seq.v += 1
@@ -1006,6 +1033,11 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
         ("secrets", secs),
       ]), fn(vr) {
         if closed.v || req_seq.v != my_seq {
+          return
+        }
+        if !cw_plugins_allowed(here.workspace) {
+          cancel()
+          shut()
           return
         }
         match vr {
@@ -1024,6 +1056,11 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
             if old_bot_id != "" && v_bot_id != "" && v_bot_id != old_bot_id {
               verifying.set(false)
               error.set(sf::t("web-pages.connect.plugin.verifyFailed"))
+              return
+            }
+            if !cw_plugins_allowed(here.workspace) {
+              cancel()
+              shut()
               return
             }
             let p_fields : Array[(String, codec::Json)] = [
@@ -1053,7 +1090,7 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
           }
         }
       })
-    }, tone=.Primary, busy=fn() { verifying.get() || settings::is_doing(core, ["connect.pluginVerify", "connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { !all_filled() }, in_turn=fn() { [sf::t("web-pages.connect.plugin.verifySave")] }, loc="src/sfpages/connect.pion@stillfail")
+    }, tone=.Primary, busy=fn() { verifying.get() || settings::is_doing(core, ["connect.pluginVerify", "connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { !all_filled() || !cw_plugins_allowed(here.workspace) }, in_turn=fn() { [sf::t("web-pages.connect.plugin.verifySave")] }, loc="src/sfpages/connect.pion@stillfail")
     |> ignore
   })
 }
