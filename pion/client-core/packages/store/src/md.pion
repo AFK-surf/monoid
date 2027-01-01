@@ -493,7 +493,6 @@ pub struct MdStore {
   pub mut station : String
   read : Map[String, Option[Kept]]
   read_guard : DbGuard
-  pending_replaces : Map[String, Bool]
   puts : Map[String, MdPut]
   mut put_order : Array[String]
   touches : Map[String, Int64]
@@ -542,7 +541,7 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
-  if self.pending_replaces.contains(k) { return !older }
+  if self.is_pending_replace(k) { return !older }
   if !self.read_guard.is_current(self.db) || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
@@ -587,7 +586,6 @@ pub fn MdStore::new(
     station: station,
     read: Map::new(),
     read_guard: DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true),
-    pending_replaces: Map::new(),
     puts: Map::new(),
     put_order: [],
     touches: Map::new(),
@@ -742,7 +740,6 @@ pub fn MdStores::flush_stations_with_budget(
       for i in 0..<pending_stores.length() {
         pending_stores[i].kept_there = kept_before[i]
         pending_stores[i].read.clear()
-        pending_stores[i].pending_replaces.clear()
       }
     }
     sql::SqlResult::Ok(_) => self.own_flush_known_all(gen_before)
@@ -978,11 +975,12 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
 /// Preload trees for `keys` in a single chunked statement (and one more for older readings if any miss).
 pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = true) -> Unit {
   self.drain_evicted()
+  let replacing = self.pending_replaces_set()
   let rest : Array[String] = []
   let missed : Array[String] = []
   for k in keys {
     if self.puts.contains(k) { continue }
-    if self.pending_replaces.contains(k) {
+    if replacing is Some(rs) && rs.contains(k) {
       if older { missed.push(k) }
       continue
     }
@@ -1013,7 +1011,10 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
       None => older_md_keys(k)
     }
     for o in cand {
-      if !self.puts.contains(o) && !self.pending_replaces.contains(o) && !self.read.contains(o) { olders.push(o) }
+      if !self.puts.contains(o) && !self.read.contains(o) {
+        let rep = match replacing { Some(rs) => rs.contains(o); None => false }
+        if !rep { olders.push(o) }
+      }
     }
   }
   if olders.length() == 0 {
@@ -1031,7 +1032,7 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
   if self.puts.get(key).is_some() {
     return true
   }
-  if self.pending_replaces.contains(key) {
+  if self.is_pending_replace(key) {
     return false
   }
   match self.read.get(key) {
@@ -1050,12 +1051,13 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
 /// none here again (`#mdKept = false`).
 pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bool] {
   self.drain_evicted()
+  let replacing = self.pending_replaces_set()
   let out : Map[String, Bool] = Map::new()
   let rest : Array[String] = []
   for k in keys {
     if self.puts.get(k).is_some() {
       out.set(k, true)
-    } else if self.pending_replaces.contains(k) {
+    } else if replacing is Some(rs) && rs.contains(k) {
       ()
     } else {
       match self.read.get(k) {
@@ -1191,7 +1193,7 @@ fn MdStore::get_raw(self : MdStore, key : String, now : Int64) -> Option[String]
     Some(p) => return Some(p.resolve_json())
     None => ()
   }
-  if self.pending_replaces.contains(key) {
+  if self.is_pending_replace(key) {
     return None
   }
   let found = match self.read.get(key) {
@@ -1329,9 +1331,8 @@ fn MdStore::flush_owned(
     self.puts.remove(self.put_order[i])
   }
   for pv in puts {
-    if pv.replaces is Some(r) {
-      self.pending_replaces.remove(r)
-      if !put_keys.contains(r) { self.read.remove(r) }
+    if pv.replaces is Some(r) && !put_keys.contains(r) {
+      self.read.remove(r)
     }
   }
   self.use_order = []
@@ -1471,7 +1472,6 @@ fn MdStore::flush_turn_with_budget(
     sql::SqlResult::Err(_) => {
       self.kept_there = kept_before
       self.read.clear()
-      self.pending_replaces.clear()
       self.budget.size = None
       self.budget.evicting = false
     }

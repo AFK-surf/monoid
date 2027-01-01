@@ -46,12 +46,10 @@ fn MdStore::queue_md(self : MdStore, p : MdPut) -> Unit {
     None => ()
   }
   self.touches.remove(key)
-  self.pending_replaces.remove(key)
   match p.replaces {
     Some(r) => if r != key {
       self.puts.remove(r)
       self.read.remove(r)
-      self.pending_replaces.set(r, true)
     }
     None => ()
   }
@@ -78,11 +76,46 @@ fn MdStore::sync_read_guard(self : MdStore) -> Bool {
   true
 }
 
+/// Whether `key` is scheduled for deletion by an active pending put in `self.puts` (single source of truth).
+fn MdStore::is_pending_replace(self : MdStore, key : String) -> Bool {
+  if self.puts.length() == 0 { return false }
+  for k in self.puts.keys() {
+    if k == key { continue }
+    match self.puts.get(k) {
+      Some(p) => if p.replaces == Some(key) { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+/// Build the set of keys currently superseded by active pending puts, or `None` when none apply (0 alloc).
+fn MdStore::pending_replaces_set(self : MdStore) -> Option[Map[String, Bool]] {
+  if self.puts.length() == 0 { return None }
+  let mut out : Option[Map[String, Bool]] = None
+  for k in self.puts.keys() {
+    match self.puts.get(k) {
+      Some(p) => match p.replaces {
+        Some(r) if r != p.key && !self.puts.contains(r) => match out {
+          Some(m) => m.set(r, true)
+          None => {
+            let m : Map[String, Bool] = Map::new()
+            m.set(r, true)
+            out = Some(m)
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  out
+}
+
 /// Clear all in-memory read caches and pending write queues (`drop_workspace` / DB switch).
 pub fn MdStore::clear(self : MdStore) -> Unit {
   self.read.clear()
   self.read_guard.clear()
-  self.pending_replaces.clear()
   self.puts.clear()
   self.put_order.clear()
   self.touches.clear()
