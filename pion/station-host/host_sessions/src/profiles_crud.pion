@@ -227,6 +227,22 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
           Err(_) => ()
         }
       }
+      if (applied_keys.contains("thirdPartyModels") || applied_keys.contains("access")) &&
+      (field(next_prof, "runtime") == "grok" || resolved_profile_runtimes(next_prof).contains("grok")) {
+        match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='grok' AND archived_at IS NULL", [base_codec::json_str(id)]) {
+          Ok(rows) => {
+            let left : Map[String, Bool] = Map::new()
+            for rid in owner.left.keys() { left.set(owner.left[rid].key, true) }
+            for row in rows {
+              let key = text_column(row, "key")
+              if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
+              evict_idle(owner, key)
+              if left.contains(key) { end_left_of(owner, key, stale=true) }
+            }
+          }
+          Err(_) => ()
+        }
+      }
       self.maybe_recheck_after_edit(db, id, applied_keys, next_prof)
       retire_withdrawn_profiles_from_disk(w, db, owner)
     }),

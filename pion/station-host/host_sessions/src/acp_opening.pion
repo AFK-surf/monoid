@@ -81,6 +81,9 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
     self.loading = self.session != ""
     return self.send(p.io,acp_ask("open",if self.loading { run.resume_method() } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
   }
+  if spec.runtime is Grok && !run.grok_allow_third_party && !grok_prompt_model_allowed(run, p.warm.current_model) {
+    return Err(GROK_THIRD_PARTY_ERR)
+  }
   self.stage = 4
   // (open now: its next turns are prompted on it at once, unless the station's tools are told elsewhere by then)
   p.session = self.session

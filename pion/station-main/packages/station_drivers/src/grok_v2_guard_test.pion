@@ -22,3 +22,12 @@ test "grok: billing groups preserve hosted provider prefixes" {
     grok_third_party_blocked(false, true, false, m) || grok_third_party_blocked(true, true, true, m) { panic(m) }
   }
 }
+
+test "grok: launch passes third-party permission even without Fast" {
+  let p = Profile::{ ..Profile::default("g", Some(RuntimeKind::Grok), ""), access_kind: AccessKind::Env }
+  let opts = OpenOptions::new("k", p, "/work", "http://127.0.0.1:1/mcp", "", "/home", fn(_ : String) -> Bool { false }, fn() -> String { "id" })
+  match build_grok_launch(opts) {
+    Ok(spec) => debug_assert(spec.setup_json == Some("{\"thirdPartyModels\":true}"), "non-subscription setup")
+    Err(e) => panic(e)
+  }
+}
