@@ -236,10 +236,20 @@ test "chats at work, a leader's children and the count stay on their index" {
   for n in [4, 31, 32, 120] {
     let names : Array[(String, String)] = []
     for i in 0..<n { names.push((if i % 2 == 0 { "ws/a" } else { "ws/b" }, "c" + i.to_string())) }
+    // Ready state: all direct ID hits resolve in 1 `chat_listed_id` query (no probe/scan).
+    let from_r = s.ran.length()
+    cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches ready")
+    let q_r = s.ran[s.ran.length() - 1]
+    cis_must(s.ran.length() - from_r == 1, "ready statements of " + n.to_string())
+    let plan_r = cis_plan(db, q_r, [base_codec::json_str("{\"ws/a\":[\"c0\"]}")])
+    cis_must(plan_r.contains("SEARCH c USING COVERING INDEX chat_listed_id (station=? AND id=?)") && !plan_r.contains("SCAN c"), plan_r)
+
+    // Deferred state: preserves legacy scan path for n >= 32.
+    db.verified_tables.remove("chat_listed_session")
     let from = s.ran.length()
-    cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches")
+    cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches deferred")
     let q = s.ran[s.ran.length() - 1]
-    cis_must(s.ran.length() - from == (if n < 32 { 1 } else { 2 }), "statements of " + n.to_string())
+    cis_must(s.ran.length() - from == (if n < 32 { 1 } else { 2 }), "deferred statements of " + n.to_string())
     let params = if n < 32 { [base_codec::json_str("{\"ws/a\":[\"c0\"]}")] } else { [base_codec::json_str("{\"ws/a\":[\"c0\"]}"), base_codec::json_str(CIS_STATIONS)] }
     let plan = cis_plan(db, q, params)
     if n < 32 {
@@ -247,7 +257,15 @@ test "chats at work, a leader's children and the count stay on their index" {
     } else {
       cis_must(plan.contains("SEARCH c USING COVERING INDEX chat_listed_id (station=?)") && !plan.contains("SCAN c"), plan)
     }
+    db.verified_tables.set("chat_listed_session", true)
   }
+  // Mixed batch (direct id + session alias): ready state uses `chat_listed_id` then `chat_listed_session`.
+  let mixed_names : Array[(String, String)] = []
+  for i in 0..<32 { mixed_names.push((if i % 2 == 0 { "ws/a" } else { "ws/b" }, if i % 4 == 0 { "s" + i.to_string() } else { "c" + i.to_string() })) }
+  let from_m = s.ran.length()
+  let got_m = match store::chat_listed_active_matches(db, mixed_names) { sql::SqlResult::Ok(a) => a; sql::SqlResult::Err(e) => panic(e.message) }
+  cis_must(got_m.length() == 32 && s.ran.length() - from_m == 2, "ready mixed 2-arm point")
+  cis_must(s.ran[from_m].contains("INDEXED BY chat_listed_id") && s.ran[from_m + 1].contains("INDEXED BY chat_listed_session"), "ready mixed arms")
   s.dispose()
 }
 

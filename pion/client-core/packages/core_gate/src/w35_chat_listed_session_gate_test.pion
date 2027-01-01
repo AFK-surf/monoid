@@ -56,22 +56,70 @@ fn w35l_plan(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> Str
   parts.join(" | ")
 }
 
+fn w35l_record_sql(ran : Array[String], op : String, args : base_codec::Json) -> Unit {
+  if !op.starts_with("sql.") { return }
+  match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(q)) => ran.push(q)
+    _ => ()
+  }
+  match base_codec::json_get(args, "script") {
+    Some(base_codec::Json::Str(q)) => ran.push(q)
+    _ => ()
+  }
+  match base_codec::json_get(args, "stmts") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(q) => ran.push(q)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
 fn w35l_open_existing(path : String, query_only~ : Bool = false) -> Result[(PhysSql, sql::Sql, Array[String], Int64), String] {
+  let t0 = clock_monotonic_us()
   let ps = PhysSql::open(path)?
   if query_only {
     let _ = ps.run_sql("PRAGMA query_only = 1", [])?
   }
   let rt = effect::Runtime::new()
-  let sh = make_phys_sqlite_shell(rt, ps)
   let ran : Array[String] = []
-  let t0 = clock_monotonic_us()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      w35l_record_sql(ran, op, args)
+      ps.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
   let handle = match store::open_account_db(sh, "real") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => { ps.close(); return Err("open_account_db: " + e.to_string()) }
   }
   let open_us = clock_monotonic_us() - t0
-  let _ = ran
   Ok((ps, handle.db, ran, open_us))
+}
+
+fn w35l_sql_upper(s : String) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    sb.write_byte(if c >= 97 && c <= 122 { (c - 32).to_byte() } else { b[i] })
+  }
+  sb.to_string()
+}
+
+fn w35l_count_sql(ran : Array[String], needle_upper : String) -> Int {
+  let mut n = 0
+  for q in ran {
+    if w35l_sql_upper(q).contains(needle_upper) { n += 1 }
+  }
+  n
 }
 
 fn w35l_build_corpus(
@@ -105,7 +153,7 @@ fn w35l_build_corpus(
     let si = i % stations_n
     let st = "ws/s" + si.to_string()
     let is_active = force_active_all || (i % 10 < 3)
-    // Active rows: 20% alias (`id != session`), 80% self-session (`id == session`).
+    // Active rows: `i % 10 < 3` (0, 1, 2) and alias `i % 5 == 0` -> 0 mod 10 = 1/3 (33.3%) of active rows.
     let is_alias = is_active && (i % 5 == 0)
     let is_led = i % 2 == 0
     let is_nonplain = is_active && (i % 17 == 0)
@@ -186,6 +234,7 @@ struct W35LMetric {
   steps : Int64
   us : Int64
   keys : String
+  hits : Int
 }
 
 fn w35l_summary_keys(m : Map[String, store::SummaryChild]) -> String {
@@ -195,13 +244,17 @@ fn w35l_summary_keys(m : Map[String, store::SummaryChild]) -> String {
   let parts : Array[String] = []
   for k in ks {
     match m.get(k) {
-      Some(c) => parts.push(k + "=>" + c.id + ":" + (if c.record.is_some() { "R" } else { "P" }))
+      Some(c) => {
+        let rec = match c.record { Some(r) => "R:" + r; None => "P" }
+        parts.push(k + "=>" + c.id + ":" + rec)
+      }
       None => ()
     }
   }
-  parts.join(",")
+  parts.join("\n")
 }
 
+// `chat_listed_active_matches` returns an unordered list of active `(station, target)` pairs; compare sorted set semantics.
 fn w35l_match_keys(arr : Array[(String, String)]) -> String {
   let parts : Array[String] = []
   for pair in arr { parts.push(pair.0 + "\u{1}" + pair.1) }
@@ -229,7 +282,7 @@ fn w35l_measure_summary(
   })
   let us = clock_monotonic_us() - t0
   w35l_must(err_box[0] == "", "chat_opened_summary_active err: " + err_box[0])
-  let keys = match res_box[0] { Some(m) => w35l_summary_keys(m); None => "" }
+  let (keys, hits) = match res_box[0] { Some(m) => (w35l_summary_keys(m), m.length()); None => ("", 0) }
   let ops = ps.read_ops()
   let bytes = ps.read_bytes()
   let steps = ps.take_vm_steps()
@@ -243,6 +296,7 @@ fn w35l_measure_summary(
     steps,
     us,
     keys,
+    hits,
   }
 }
 
@@ -265,7 +319,7 @@ fn w35l_measure_matches(
   })
   let us = clock_monotonic_us() - t0
   w35l_must(err_box[0] == "", "chat_listed_active_matches err: " + err_box[0])
-  let keys = match res_box[0] { Some(a) => w35l_match_keys(a); None => "" }
+  let (keys, hits) = match res_box[0] { Some(a) => (w35l_match_keys(a), a.length()); None => ("", 0) }
   let mut scans = 0
   let mut points = 0
   let mut probes = 0
@@ -284,6 +338,7 @@ fn w35l_measure_matches(
     steps: ps.take_vm_steps(),
     us,
     keys,
+    hits,
   }
 }
 
@@ -306,25 +361,56 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
     Err(e) => panic("build " + tag + ": " + e)
   }
 
-  // (1) Upgraded open missing `chat_listed_session`: zero sync CREATE INDEX, <= 50ms, deferred, ready=false.
-  let (ps0, db0, _, open_us) = match w35l_open_existing(path) {
+  // (1) Upgraded open missing `chat_listed_session`: ZERO BEGIN IMMEDIATE, ZERO CREATE TABLE,
+  //     ZERO CREATE INDEX, 0 dirty pages, <= 50ms total cold open, deferred, ready=false.
+  let (ps0, db0, ran_open, open_us) = match w35l_open_existing(path) {
     Ok(x) => x
     Err(e) => panic("open legacy " + tag + ": " + e)
   }
   w35l_must(w35l_int(db0, "PRAGMA page_size") == 4096, tag + ": page_size must be 4096")
   w35l_must(w35l_int(db0, "PRAGMA mmap_size") == 0, tag + ": mmap_size must be 0")
   w35l_must(open_us <= 50_000L, tag + ": upgrade open exceeded 50ms: " + open_us.to_string() + "us")
+  w35l_must(ran_open.length() > 0, tag + ": open SQL trace must be captured")
+  w35l_must(w35l_count_sql(ran_open, "BEGIN IMMEDIATE") == 0, tag + ": upgrade open must run 0 BEGIN IMMEDIATE")
+  w35l_must(w35l_count_sql(ran_open, "CREATE TABLE") == 0, tag + ": upgrade open must run 0 CREATE TABLE")
+  w35l_must(w35l_count_sql(ran_open, "CREATE INDEX") == 0, tag + ": upgrade open must run 0 CREATE INDEX")
+  w35l_must(ps0.dirty_pages() == 0L, tag + ": upgrade open must write 0 dirty pages")
   w35l_must(db0.indexes_later.contains("chat_listed_session"), tag + ": chat_listed_session must be deferred")
   w35l_must(!store::chat_listed_session_ready(db0), tag + ": chat_listed_session_ready must be false before build")
   w35l_must(w35l_int(db0, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='chat_listed_session'") == 0, tag + ": zero sync CREATE INDEX chat_listed_session on open")
   w35l_must(store::maint_chat_index_task("chat_listed_session") == "log.index:chat_listed_session", tag + ": non-forced log.index task family")
+
+  // Explicit corpus distribution locks (active = 30%, alias = 33.3% of active).
+  let total_n = w35l_int(db0, "SELECT count(*) FROM chat")
+  let active_n = w35l_int(db0, "SELECT count(*) FROM chat WHERE archived = 0")
+  let alias_n = w35l_int(db0, "SELECT count(*) FROM chat WHERE archived = 0 AND session IS NOT NULL AND id <> session")
+  w35l_must(total_n == total_chats, tag + ": total chats=" + total_n.to_string())
+  w35l_must(active_n == (total_chats * 3) / 10, tag + ": active chats=" + active_n.to_string())
+  w35l_must(alias_n == active_n / 3, tag + ": alias chats=" + alias_n.to_string() + " (33.3% of active)")
+
+  // Concurrent writer lock check: while another connection holds BEGIN IMMEDIATE, upgraded open succeeds lock-free.
+  let (ps_lock, db_lock, _, _) = match w35l_open_existing(path) { Ok(x) => x; Err(e) => panic("lock holder: " + e) }
+  match db_lock.exec("BEGIN IMMEDIATE") { Ok(_) => (); Err(e) => panic("lock BEGIN IMMEDIATE: " + e.to_string()) }
+  let (ps_c, db_c, ran_c, c_open_us) = match w35l_open_existing(path) {
+    Ok(x) => x
+    Err(e) => panic(tag + ": upgrade open blocked by concurrent writer: " + e)
+  }
+  w35l_must(c_open_us <= 50_000L && ps_c.dirty_pages() == 0L, tag + ": concurrent upgrade open must be fast & zero-dirty")
+  w35l_must(w35l_count_sql(ran_c, "BEGIN IMMEDIATE") == 0 && w35l_count_sql(ran_c, "CREATE ") == 0, tag + ": concurrent upgrade open ran 0 DDL/write-lock")
+  w35l_must(db_c.indexes_later.contains("chat_listed_session") && !store::chat_listed_session_ready(db_c), tag + ": concurrent open still defers")
+  db_c.close()
+  ps_c.close()
+  match db_lock.exec("ROLLBACK") { Ok(_) => (); Err(e) => panic(e.to_string()) }
+  db_lock.close()
+  ps_lock.close()
 
   let trace : Array[String] = []
   let before_sum = w35l_measure_summary(ps0, db0, mixed, trace)
   let before_dir = w35l_measure_summary(ps0, db0, direct, trace)
   let before_mat = w35l_measure_matches(ps0, db0, mixed, trace)
   w35l_must(before_sum.scan_sql > 0, tag + ": baseline mixed summary should trigger scan_sql > 0")
-  w35l_say("W35L|" + tag + "|upgrade_open_us=" + open_us.to_string() + "|before_sum_scan=" + before_sum.scan_sql.to_string())
+  w35l_must(before_sum.hits == 32 && before_mat.hits == 32 && before_dir.hits == 32, tag + ": exact 32 hits")
+  w35l_say("W35L|" + tag + "|corpus=total:" + total_n.to_string() + ",active:" + active_n.to_string() + ",alias:" + alias_n.to_string() + "|upgrade_open_us=" + open_us.to_string() + "|conc_open_us=" + c_open_us.to_string() + "|before_sum_scan=" + before_sum.scan_sql.to_string())
   w35l_say(w35l_fmt(tag + ".before.summary_mixed", before_sum))
   w35l_say(w35l_fmt(tag + ".before.summary_direct", before_dir))
   w35l_say(w35l_fmt(tag + ".before.matches_mixed", before_mat))
@@ -332,57 +418,81 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
   // Measure allocated B-tree pages before background build (checkpointed, excluding freelist reuse).
   let _ = match ps0.checkpoint_truncate() { Ok(_) => (); Err(e) => panic(e) }
   let used_before = w35l_int(db0, "PRAGMA page_count") - w35l_int(db0, "PRAGMA freelist_count")
+  let sv0 = w35l_int(db0, "PRAGMA schema_version")
 
-  // (2) Background non-blocking build via `maint_chat_index`.
+  // (2) Background non-blocking build via `maint_chat_index` (budgeted queue entry) + schema_version idempotency.
   let t_build0 = clock_monotonic_us()
-  let built = store::maint_chat_index(db0, None, "chat_listed_session")
+  let built = store::maint_chat_index(db0, Some(sql::budget(give_way=true)), "chat_listed_session")
   let build_us = clock_monotonic_us() - t_build0
   w35l_must(built is store::MaintStepped::More(false), tag + ": maint_chat_index must complete")
   w35l_must(store::chat_listed_session_ready(db0), tag + ": chat_listed_session_ready must be true after build")
   w35l_must(!db0.indexes_later.contains("chat_listed_session"), tag + ": indexes_later cleared after build")
+  let sv1 = w35l_int(db0, "PRAGMA schema_version")
+  w35l_must(sv1 > sv0, tag + ": schema_version must advance on build: " + sv0.to_string() + " -> " + sv1.to_string())
   let _ = match ps0.checkpoint_truncate() { Ok(_) => (); Err(e) => panic(e) }
   let used_after = w35l_int(db0, "PRAGMA page_count") - w35l_int(db0, "PRAGMA freelist_count")
   let idx_pages = used_after - used_before
   let idx_kb = idx_pages * 4
-  w35l_say("W35L|" + tag + "|build_us=" + build_us.to_string() + "|idx_pages=" + idx_pages.to_string() + "|idx_KB=" + idx_kb.to_string())
+  w35l_say("W35L|" + tag + "|build_us=" + build_us.to_string() + "|idx_pages=" + idx_pages.to_string() + "|idx_KB=" + idx_kb.to_string() + "|sv=" + sv0.to_string() + "->" + sv1.to_string())
 
-  // Idempotent repeat rebuild.
-  let built2 = store::maint_chat_index(db0, None, "chat_listed_session")
-  w35l_must(built2 is store::MaintStepped::More(false) && store::chat_listed_session_ready(db0), tag + ": idempotent rebuild")
+  // Idempotent repeat check via queue path (`chat_index_waits` + `ensure_chat_later_step`):
+  // schema_version unchanged and zero CREATE INDEX (calling `maint_chat_index` directly always replaces).
+  let ran_idem0 = ran_open.length()
+  w35l_must(!store::chat_index_waits(db0, "chat_listed_session"), tag + ": must no longer wait after build")
+  w35l_must(store::ensure_chat_later_step(db0, 0).is_none(), tag + ": ensure_chat_later_step must be no-op after build")
+  let sv2 = w35l_int(db0, "PRAGMA schema_version")
+  w35l_must(store::chat_listed_session_ready(db0), tag + ": remains ready after no-op queue pass")
+  w35l_must(sv2 == sv1, tag + ": idempotent queue pass must keep schema_version unchanged")
+  let ran_idem_slice : Array[String] = []
+  for i in ran_idem0..<ran_open.length() { ran_idem_slice.push(ran_open[i]) }
+  w35l_must(w35l_count_sql(ran_idem_slice, "CREATE INDEX") == 0, tag + ": idempotent queue pass must run 0 CREATE INDEX")
 
-  // After measurements on a cold connection.
+  // After measurements: summary and matches each on their own fresh cold connection.
   db0.close()
   ps0.close()
-  let (ps1, db1, _, _) = match w35l_open_existing(path) {
+  let (ps1, db1, ran_reopen, _) = match w35l_open_existing(path) {
     Ok(x) => x
     Err(e) => panic("reopen built " + tag + ": " + e)
   }
   w35l_must(store::chat_listed_session_ready(db1), tag + ": ready after reopen")
+  w35l_must(!store::chat_index_waits(db1, "chat_listed_session") && store::ensure_chat_later_step(db1, 0).is_none(), tag + ": reopen queue pass must be no-op")
+  let sv3 = w35l_int(db1, "PRAGMA schema_version")
+  w35l_must(sv3 == sv1, tag + ": reopen must keep schema_version unchanged")
+  w35l_must(w35l_count_sql(ran_reopen, "CREATE INDEX") == 0 && ps1.dirty_pages() == 0L, tag + ": reopen after build must run 0 CREATE INDEX and 0 dirty")
   let after_sum = w35l_measure_summary(ps1, db1, mixed, trace)
   let trace_sum = trace.copy()
   let after_dir = w35l_measure_summary(ps1, db1, direct, trace)
-  let after_mat = w35l_measure_matches(ps1, db1, mixed, trace)
+  db1.close()
+  ps1.close()
+
+  let (ps1m, db1m, _, _) = match w35l_open_existing(path) {
+    Ok(x) => x
+    Err(e) => panic("reopen matches " + tag + ": " + e)
+  }
+  let after_mat = w35l_measure_matches(ps1m, db1m, mixed, trace)
   let trace_mat = trace.copy()
   w35l_say(w35l_fmt(tag + ".after.summary_mixed", after_sum))
   w35l_say(w35l_fmt(tag + ".after.summary_direct", after_dir))
-  w35l_say(w35l_fmt(tag + ".after.matches_mixed", after_mat))
+  w35l_say(w35l_fmt(tag + ".after.matches_mixed_cold", after_mat))
 
   w35l_must(after_sum.scan_sql == 0 && after_sum.probe_sql == 0 && after_sum.point_sql == 2, tag + ": after summary mixed must be 0 scan, 0 probe, 2 point")
   w35l_must(after_dir.scan_sql == 0 && after_dir.probe_sql == 0 && after_dir.point_sql == 1, tag + ": after summary direct must be 0 scan, 0 probe, 1 point")
   w35l_must(after_mat.scan_sql == 0 && after_mat.probe_sql == 0 && after_mat.point_sql == 2, tag + ": after matches mixed must be 0 scan, 0 probe, 2 point")
-  w35l_must(after_sum.keys == before_sum.keys, tag + ": summary mixed exact parity")
-  w35l_must(after_dir.keys == before_dir.keys, tag + ": summary direct exact parity")
-  w35l_must(after_mat.keys == before_mat.keys, tag + ": matches mixed exact parity")
+  w35l_must(after_sum.keys == before_sum.keys, tag + ": summary mixed exact full-record parity")
+  w35l_must(after_dir.keys == before_dir.keys, tag + ": summary direct exact full-record parity")
+  w35l_must(after_mat.keys == before_mat.keys, tag + ": matches mixed exact set parity")
 
-  // EQP checks before and after ANALYZE.
+  // EQP & result checks before and after ANALYZE for ALL arms of BOTH summary and matches.
   let param_sum = sql::SqlParam::Text(store::grouped_station_keys_json(mixed))
-  let eqp0 = w35l_plan(db1, trace_sum[0], [param_sum])
-  let eqp1 = w35l_plan(db1, trace_sum[1], [param_sum])
-  let eqp_m1 = w35l_plan(db1, trace_mat[1], [param_sum])
-  w35l_must(eqp0.contains("SEARCH c USING INDEX chat_listed_id") && !eqp0.contains("SCAN c"), tag + " EQP arm0: " + eqp0)
-  w35l_must(eqp1.contains("SEARCH c USING INDEX chat_listed_session") && !eqp1.contains("SCAN c"), tag + " EQP arm1 summary: " + eqp1)
-  w35l_must((eqp_m1.contains("COVERING INDEX chat_listed_session") || eqp_m1.contains("USING INDEX chat_listed_session")) && !eqp_m1.contains("SCAN c"), tag + " EQP arm1 matches: " + eqp_m1)
-  match db1.all("EXPLAIN " + trace_mat[1], params=[base_codec::json_str(store::grouped_station_keys_json(mixed))]) {
+  let eqp0 = w35l_plan(db1m, trace_sum[0], [param_sum])
+  let eqp1 = w35l_plan(db1m, trace_sum[1], [param_sum])
+  let eqp_m0 = w35l_plan(db1m, trace_mat[0], [param_sum])
+  let eqp_m1 = w35l_plan(db1m, trace_mat[1], [param_sum])
+  w35l_must(eqp0.contains("SEARCH c USING INDEX chat_listed_id") && !eqp0.contains("SCAN c"), tag + " EQP sum arm0: " + eqp0)
+  w35l_must(eqp1.contains("SEARCH c USING INDEX chat_listed_session") && !eqp1.contains("SCAN c"), tag + " EQP sum arm1: " + eqp1)
+  w35l_must((eqp_m0.contains("COVERING INDEX chat_listed_id") || eqp_m0.contains("USING INDEX chat_listed_id")) && !eqp_m0.contains("SCAN c"), tag + " EQP matches arm0: " + eqp_m0)
+  w35l_must((eqp_m1.contains("COVERING INDEX chat_listed_session") || eqp_m1.contains("USING INDEX chat_listed_session")) && !eqp_m1.contains("SCAN c"), tag + " EQP matches arm1: " + eqp_m1)
+  match db1m.all("EXPLAIN " + trace_mat[1], params=[base_codec::json_str(store::grouped_station_keys_json(mixed))]) {
     sql::SqlResult::Ok(ops) => {
       for op in ops {
         let opcode = sql::col_text(op, 1)
@@ -393,19 +503,28 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
     }
     sql::SqlResult::Err(e) => panic("w35_chat_listed_session_gate EXPLAIN: " + e.to_string())
   }
-  match db1.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.to_string()) }
-  let eqp1_a = w35l_plan(db1, trace_sum[1], [param_sum])
-  w35l_must(eqp1_a.contains("SEARCH c USING INDEX chat_listed_session") && !eqp1_a.contains("SCAN c"), tag + " post-ANALYZE EQP arm1: " + eqp1_a)
+  match db1m.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.to_string()) }
+  let eqp0_a = w35l_plan(db1m, trace_sum[0], [param_sum])
+  let eqp1_a = w35l_plan(db1m, trace_sum[1], [param_sum])
+  let eqp_m0_a = w35l_plan(db1m, trace_mat[0], [param_sum])
+  let eqp_m1_a = w35l_plan(db1m, trace_mat[1], [param_sum])
+  w35l_must(eqp0_a.contains("SEARCH c USING INDEX chat_listed_id") && !eqp0_a.contains("SCAN c"), tag + " post-ANALYZE EQP sum arm0: " + eqp0_a)
+  w35l_must(eqp1_a.contains("SEARCH c USING INDEX chat_listed_session") && !eqp1_a.contains("SCAN c"), tag + " post-ANALYZE EQP sum arm1: " + eqp1_a)
+  w35l_must((eqp_m0_a.contains("COVERING INDEX chat_listed_id") || eqp_m0_a.contains("USING INDEX chat_listed_id")) && !eqp_m0_a.contains("SCAN c"), tag + " post-ANALYZE EQP matches arm0: " + eqp_m0_a)
+  w35l_must((eqp_m1_a.contains("COVERING INDEX chat_listed_session") || eqp_m1_a.contains("USING INDEX chat_listed_session")) && !eqp_m1_a.contains("SCAN c"), tag + " post-ANALYZE EQP matches arm1: " + eqp_m1_a)
+  let after_sum_a = w35l_measure_summary(ps1m, db1m, mixed, trace)
+  let after_mat_a = w35l_measure_matches(ps1m, db1m, mixed, trace)
+  w35l_must(after_sum_a.keys == before_sum.keys && after_mat_a.keys == before_mat.keys, tag + ": post-ANALYZE exact parity")
   w35l_say("W35L|" + tag + "|EQP_arm0=" + eqp0)
   w35l_say("W35L|" + tag + "|EQP_arm1_summary=" + eqp1)
   w35l_say("W35L|" + tag + "|EQP_arm1_matches=" + eqp_m1)
 
-  // Rollback isolation & external write visibility.
-  match db1.exec("BEGIN IMMEDIATE; INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/s0','rb-id','rb-alias','RB',99999,0,1.0,0,'{\"id\":\"rb-id\",\"session\":\"rb-alias\",\"opener\":{\"led\":true}}',NULL,1,8); ROLLBACK;") {
+  // Rollback isolation, external write visibility, and archive -> unarchive lifecycle.
+  match db1m.exec("BEGIN IMMEDIATE; INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/s0','rb-id','rb-alias','RB',99999,0,1.0,0,'{\"id\":\"rb-id\",\"session\":\"rb-alias\",\"opener\":{\"led\":true}}',NULL,1,8); ROLLBACK;") {
     Ok(_) => ()
     Err(e) => panic("rollback test: " + e.to_string())
   }
-  match store::chat_listed_active_matches(db1, [("ws/s0", "rb-alias")]) {
+  match store::chat_listed_active_matches(db1m, [("ws/s0", "rb-alias")]) {
     sql::SqlResult::Ok(a) => w35l_must(a.length() == 0, tag + ": rolled-back alias must not appear")
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
@@ -416,12 +535,36 @@ fn w35l_run_size(dir : String, tag : String, total_chats : Int) -> (W35LMetric, 
   }
   db_ext.close()
   ps_ext.close()
-  match store::chat_listed_active_matches(db1, [("ws/s0", "ext-alias")]) {
+  match store::chat_listed_active_matches(db1m, [("ws/s0", "ext-alias")]) {
     sql::SqlResult::Ok(a) => w35l_must(a.length() == 1, tag + ": external alias insert visible immediately")
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  db1.close()
-  ps1.close()
+  match db1m.exec("UPDATE chat SET archived = 1 WHERE station = 'ws/s0' AND id = 'ext-id'") {
+    Ok(_) => ()
+    Err(e) => panic("archive ext: " + e.to_string())
+  }
+  match store::chat_listed_active_matches(db1m, [("ws/s0", "ext-alias")]) {
+    sql::SqlResult::Ok(a) => w35l_must(a.length() == 0, tag + ": archived alias excluded from chat_listed_session")
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  match store::chat_opened_summary_active(db1m, [("ws/s0", "ext-alias")]) {
+    sql::SqlResult::Ok(m) => w35l_must(m.length() == 0, tag + ": archived alias excluded from summary")
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  match db1m.exec("UPDATE chat SET archived = 0 WHERE station = 'ws/s0' AND id = 'ext-id'") {
+    Ok(_) => ()
+    Err(e) => panic("unarchive ext: " + e.to_string())
+  }
+  match store::chat_listed_active_matches(db1m, [("ws/s0", "ext-alias")]) {
+    sql::SqlResult::Ok(a) => w35l_must(a.length() == 1, tag + ": unarchived alias visible again")
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  match store::chat_opened_summary_active(db1m, [("ws/s0", "ext-alias")]) {
+    sql::SqlResult::Ok(m) => w35l_must(m.length() == 1, tag + ": unarchived alias visible in summary")
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  db1m.close()
+  ps1m.close()
   (before_sum, after_sum, before_mat, after_mat, idx_pages, idx_kb)
 }
 
@@ -436,27 +579,31 @@ test "w35_chat_listed_session_gate: real 4 KiB WAL 300/900 upgrade, EQP, RO, rol
   w35l_must(a300.point_sql == a900.point_sql && m300.point_sql == m900.point_sql, "point_sql constant 1x->3x")
   w35l_must(a900.ops <= a300.ops + 6L, "summary 1x->3x ops O(1): " + a300.ops.to_string() + " -> " + a900.ops.to_string())
   w35l_must(m900.ops <= m300.ops + 4L, "matches 1x->3x ops O(1): " + m300.ops.to_string() + " -> " + m900.ops.to_string())
+  w35l_must(m900.steps * 10L <= m300.steps * 12L + 200L, "matches 1x->3x steps O(1): " + m300.steps.to_string() + " -> " + m900.steps.to_string())
   w35l_must(a900.steps * 10L <= a300.steps * 12L + 200L, "summary 1x->3x steps O(1): " + a300.steps.to_string() + " -> " + a900.steps.to_string())
+  w35l_must(m900.steps <= 800L, "cold matches_mixed steps ceiling: " + m900.steps.to_string())
   w35l_must(p900 <= 8, "900-chat chat_listed_session stays tiny (<= 32 KB), got pages=" + p900.to_string())
   w35l_say("W35L|LOCK|p300=" + p300.to_string() + "|p900=" + p900.to_string() + "|sum_steps=" + a300.steps.to_string() + "->" + a900.steps.to_string() + "|mat_steps=" + m300.steps.to_string() + "->" + m900.steps.to_string())
 
-  // Read-only open missing `chat_listed_session`: zero writes, ready=false, exact parity.
+  // Read-only open missing `chat_listed_session`: zero dirty pages across ENTIRE open + summary + matches (never reset meter).
   let ro_path = dir + "/acct-ro.db"
   let (ro_mixed, _) = match w35l_build_corpus(ro_path, 300, 3) { Ok(p) => p; Err(e) => panic(e) }
-  let (ps_ro, db_ro, _, _) = match w35l_open_existing(ro_path, query_only=true) { Ok(x) => x; Err(e) => panic(e) }
+  let (ps_ro, db_ro, ran_ro, _) = match w35l_open_existing(ro_path, query_only=true) { Ok(x) => x; Err(e) => panic(e) }
   w35l_must(db_ro.is_read_only(), "ro handle must be read-only")
   w35l_must(!store::chat_listed_session_ready(db_ro), "ro missing index must report ready=false")
-  let ro_trace : Array[String] = []
-  let ro_res = w35l_measure_summary(ps_ro, db_ro, ro_mixed, ro_trace)
-  let ro_mat = w35l_measure_matches(ps_ro, db_ro, ro_mixed, ro_trace)
-  w35l_must(ps_ro.dirty_pages() == 0L, "ro open/query must write 0 dirty pages")
-  w35l_must(ro_mat.keys == m300.keys, "ro matches exact parity with built 300-chat DB")
-  // On `query_only=1` handles `chat_summary_plain` is also unverified, so `led=0` plain rows return `None`
-  // (skipped) rather than `Some(raw_json)` (index miss); verify exact active `(key -> id)` set parity.
   let ro_sum = match store::chat_opened_summary_active(db_ro, ro_mixed) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(e) => panic("ro summary err: " + e.to_string())
   }
+  let ro_mat = match store::chat_listed_active_matches(db_ro, ro_mixed) {
+    sql::SqlResult::Ok(a) => a
+    sql::SqlResult::Err(e) => panic("ro matches err: " + e.to_string())
+  }
+  w35l_must(ps_ro.dirty_pages() == 0L, "ro open+summary+matches must write 0 cumulative dirty pages")
+  w35l_must(w35l_count_sql(ran_ro, "CREATE INDEX") == 0, "ro open must run 0 CREATE INDEX")
+  w35l_must(w35l_match_keys(ro_mat) == m300.keys, "ro matches exact set parity with built 300-chat DB")
+  // On `query_only=1` handles `chat_summary_plain` is also unverified, so `led=0` plain rows return `None`
+  // (skipped) rather than `Some(raw_json)` (index miss); verify exact active `(key -> id)` set parity.
   let ro_id_parts : Array[String] = []
   let ro_ks : Array[String] = []
   for k in ro_sum.keys() { ro_ks.push(k) }
@@ -468,12 +615,15 @@ test "w35_chat_listed_session_gate: real 4 KiB WAL 300/900 upgrade, EQP, RO, rol
     }
   }
   let a300_id_parts : Array[String] = []
-  for entry in a300.keys.split(",") {
+  for entry in a300.keys.split("\n") {
     if entry == "" { continue }
-    a300_id_parts.push(if entry.ends_with(":R") || entry.ends_with(":P") { entry.slice(0, entry.length() - 2) } else { entry })
+    let idx_p = entry.index_of(":P")
+    let idx_r = entry.index_of(":R:")
+    let cut = if idx_r >= 0 { idx_r } else if idx_p >= 0 { idx_p } else { entry.length() }
+    a300_id_parts.push(entry.slice(0, cut))
   }
   w35l_must(ro_id_parts.join(",") == a300_id_parts.join(","), "ro summary key->id exact parity: " + ro_id_parts.join(",") + " vs " + a300_id_parts.join(","))
-  w35l_must(ro_res.keys.length() > 0, "ro summary returned active rows")
+  w35l_must(ro_sum.length() == 32, "ro summary returned 32 active rows")
   db_ro.close()
   ps_ro.close()
 
@@ -487,14 +637,15 @@ test "w35_chat_listed_session_gate: real 4 KiB WAL 300/900 upgrade, EQP, RO, rol
   let (ps_e0, db_e0, _, _) = match w35l_open_existing(e_path) { Ok(x) => x; Err(e) => panic(e) }
   let e_trace : Array[String] = []
   let e_before = w35l_measure_summary(ps_e0, db_e0, e_targets, e_trace)
+  w35l_must(e_before.hits == 50, "edge 50x500 before hits=50")
   w35l_say(w35l_fmt("edge50x500.before.summary", e_before))
-  let _ = store::maint_chat_index(db_e0, None, "chat_listed_session")
+  let _ = store::maint_chat_index(db_e0, Some(sql::budget(give_way=true)), "chat_listed_session")
   db_e0.close()
   ps_e0.close()
   let (ps_e1, db_e1, _, _) = match w35l_open_existing(e_path) { Ok(x) => x; Err(e) => panic(e) }
   let e_after = w35l_measure_summary(ps_e1, db_e1, e_targets, e_trace)
   w35l_say(w35l_fmt("edge50x500.after.summary", e_after))
-  w35l_must(e_after.keys == e_before.keys, "edge 50x500 exact parity")
+  w35l_must(e_after.hits == 50 && e_after.keys == e_before.keys, "edge 50x500 exact full-record parity")
   w35l_must(e_after.scan_sql == 0 && e_after.probe_sql == 0, "edge 50x500 uses 2-arm point")
   db_e1.close()
   ps_e1.close()

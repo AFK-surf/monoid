@@ -543,6 +543,21 @@ fn ro_chat_session_legacy_ok(spec : String) -> Bool {
   is_ro_plain_col_list(spec.slice(prefix.length(), spec.length() - 1))
 }
 
+/// Whether every missing or outdated `chat_index_of_tag` index belongs to `chat`
+/// so a non-empty `later` open can enqueue them lock-free without touching `chat_agent`/`chat_tag`.
+fn chat_defer_only_on_chat(had : Map[String, String], outdated : Map[String, Bool]) -> Bool {
+  let mut saw_pending = false
+  for idx in chat_indexes() {
+    let (name, table, _) = idx
+    if !chat_index_of_tag(name) { continue }
+    if had.get(name).is_none() || outdated.contains(name) {
+      if table != "chat" { return false }
+      saw_pending = true
+    }
+  }
+  saw_pending
+}
+
 /// Strictly validate an index DDL from `main.sqlite_master` on read-only handles.
 /// Requires exact normalized match against `RO_INDEX_CANONICAL_SPEC`, except for explicit
 /// safe historical forms without extra `WHERE` filters or `COLLATE` overrides.

@@ -65,6 +65,8 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     "json_object('id', 'foreign-'||i, 'session', 's-'||i, 'title', 'foreign', 'thread', 7000+i) FROM r"
   ))
   cor_ok(reader.exec("COMMIT"))
+  // Exercise the legacy scan/probe fallback matrix while `chat_listed_session` is deferred, then also assert ready mode.
+  reader.verified_tables.remove("chat_listed_session")
   let check = fn(n : Int, scan : Bool, mixed : Bool) -> Unit {
     let group : Array[(String, String)] = []
     for i in 0..<n { group.push(if mixed && i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
@@ -125,6 +127,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   for i in 0..<500 { mixed_500.push(if i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
   mixed_500.push(targets[0])
   let cold_mixed = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  cold_mixed.verified_tables.remove("chat_listed_session")
   let cold_file = match sh.db_of(cold_mixed.id) { Some(d) => d; None => panic("missing cold mixed reader") }
   let cold_start = sh.ran.length()
   let cold_miss0 = cold_file.cache_misses()
@@ -150,6 +153,16 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     }
   }
   cold_mixed.close()
+  // Ready `chat_listed_session` on a fresh cold WAL connection: 2-arm point lookup with zero probe/scan.
+  let cold_ready = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let cold_ready_file = match sh.db_of(cold_ready.id) { Some(d) => d; None => panic("missing cold ready reader") }
+  let cr0 = sh.ran.length()
+  let crm0 = cold_ready_file.cache_misses()
+  let cr_rows = cor_ok(store::chat_opened_summary_active(cold_ready, mixed_500))
+  let cr_misses = cold_ready_file.cache_misses() - crm0
+  cor_must(sh.ran.length() - cr0 == 2 && sh.ran[cr0].contains("INDEXED BY chat_listed_id") && sh.ran[cr0 + 1].contains("INDEXED BY chat_listed_session") && !sh.ran[cr0].contains("MATERIALIZED"), "cold ready mixed 500 uses 2-arm point")
+  cor_must(cr_rows.length() == 5 && cr_misses > 0L && cr_misses <= 60L, "cold ready mixed 500 misses=" + cr_misses.to_string())
+  cold_ready.close()
   let odd = "quote\"\\\n\u{2}key"
   cor_chat(reader, "ws/b", odd, odd, 0, 0.0, "escaped", 8000)
   cor_chat(reader, "ws/b", "null-session", "unused", 0, 0.0, "no session", 8001)
@@ -305,8 +318,8 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   cor_must(ur_count(db, "SELECT count(*) FROM chat WHERE station='ws/a' AND archived=0") == 2049, "2049 active rows")
   db.close()
 
-  // Warm connection simulates deferred `chat_listed_session` (legacy scan fallback); cold connection uses
-  // `chat_listed_session` 2-arm point reads. Both must stay <= 60 page misses.
+  // Warm connection + third cold connection simulate deferred `chat_listed_session` (legacy scan fallback);
+  // cold connection uses `chat_listed_session` 2-arm point reads. All three must stay <= 60 page misses.
   let warm = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
   warm.verified_tables.remove("chat_listed_session")
   cor_must(ur_count(warm, "SELECT count(*) FROM chat INDEXED BY chat_listed_id WHERE station='ws/a' AND archived=0") == 2049, "warm listed index")
@@ -317,6 +330,17 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   let warm_misses = warm_file.cache_misses() - wm0
   let warm_main = sh.ran[sh.ran.length() - 1]
   warm.close()
+
+  let cold_fb = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  cold_fb.verified_tables.remove("chat_listed_session")
+  let cold_fb_file = match sh.db_of(cold_fb.id) { Some(d) => d; None => panic("missing cold fallback reader") }
+  let cf0 = sh.ran.length()
+  let cfm0 = cold_fb_file.cache_misses()
+  let cold_fb_rows = cor_ok(store::chat_opened_summary_active(cold_fb, targets))
+  let cold_fb_misses = cold_fb_file.cache_misses() - cfm0
+  let cold_fb_main = sh.ran[sh.ran.length() - 1]
+  let cold_fb_ran = sh.ran.length() - cf0
+  cold_fb.close()
 
   let cold = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
   let cold_file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold reader") }
@@ -331,7 +355,8 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   sh.dispose()
   let _ = unsafe { po_unlink(path.as_cstr()) }
   cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
-  cor_must(targets.length() == 600 && warm_rows.length() == 10 && cold_rows.length() == 10, "ten active chats")
+  cor_must(targets.length() == 600 && warm_rows.length() == 10 && cold_fb_rows.length() == 10 && cold_rows.length() == 10, "ten active chats")
   cor_must(sh.ran.length() - w0 >= 2 && warm_main.contains("INDEXED BY chat_listed_id") && warm_misses <= 60L, "warm scan misses=" + warm_misses.to_string() + " main=" + warm_main)
+  cor_must(cold_fb_ran == 2 && cold_fb_main.contains("INDEXED BY chat_listed_id") && cold_fb_misses <= 60L, "cold scan fallback misses=" + cold_fb_misses.to_string() + " main=" + cold_fb_main)
   cor_must(cold_ran == 2 && cold_arm0.contains("INDEXED BY chat_listed_id") && cold_main.contains("INDEXED BY chat_listed_session") && cold_misses <= 60L, "cold point misses=" + cold_misses.to_string() + " main=" + cold_main)
 }

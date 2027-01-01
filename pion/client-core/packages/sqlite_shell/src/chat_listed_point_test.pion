@@ -67,8 +67,8 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   let s2 = sh.ran.length()
   let r_mix = cor_ok(store::chat_opened_summary_active(db, mixed, stats=Some(st_mix)))
   cor_must(sh.ran.length() - s2 == 2 && st_mix.point_sql == 2, "mixed runs 2 SQLs")
-  cor_must(sh.ran[s2].contains("INDEXED BY chat_listed_id") && !sh.ran[s2].contains("chat_session"), "mixed arm1 uses chat_listed_id")
-  cor_must(sh.ran[s2 + 1].contains("INDEXED BY chat_session") && !sh.ran[s2 + 1].contains("chat_listed_id"), "mixed arm2 uses chat_session")
+  cor_must(sh.ran[s2].contains("INDEXED BY chat_listed_id") && !sh.ran[s2].contains("chat_session") && !sh.ran[s2].contains("chat_listed_session"), "mixed arm1 uses chat_listed_id")
+  cor_must(sh.ran[s2 + 1].contains("INDEXED BY chat_listed_session") && !sh.ran[s2 + 1].contains("chat_listed_id") && !sh.ran[s2 + 1].contains("chat_session"), "mixed arm2 uses chat_listed_session when ready")
   let arm2_arg = base_codec::json_stringify(sh.ran_params[s2 + 1][0])
   cor_must(!arm2_arg.contains("c-direct") && !arm2_arg.contains("both") && arm2_arg.contains("s-alias-req") && arm2_arg.contains("arch-x") && arm2_arg.contains("missing"), "arm2 skips arm1 hits: " + arm2_arg)
   cor_must(r_mix.length() == 5, "mixed hits=5: " + r_mix.length().to_string())
@@ -77,7 +77,17 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   cor_must(!r_mix.contains(store::listed_target_key("ws/a", "arch-only")) && !r_mix.contains(store::listed_target_key("ws/a", "missing")), "archived/missing excluded")
   cor_must(r_mix.get(store::listed_target_key("ws/b", "c-direct")) is Some(bd) && bd.id == "c-direct", "multi-station preserved")
 
-  // Matches API parity on mixed batch
+  // Deferred `chat_listed_session`: arm2 falls back to `chat_session` with identical results.
+  db.verified_tables.remove("chat_listed_session")
+  let s2d = sh.ran.length()
+  let r_mix_d = cor_ok(store::chat_opened_summary_active(db, mixed))
+  cor_must(sh.ran.length() - s2d == 2 && sh.ran[s2d].contains("INDEXED BY chat_listed_id") && sh.ran[s2d + 1].contains("INDEXED BY chat_session") && !sh.ran[s2d + 1].contains("chat_listed_id"), "deferred mixed arm2 uses chat_session")
+  cor_must(r_mix_d.length() == 5, "deferred mixed hits=5")
+
+  // Matches API parity on mixed batch (ready and deferred)
+  let m_mix_d = cor_ok(store::chat_listed_active_matches(db, mixed))
+  cor_must(m_mix_d.length() == 5 && m_mix_d.contains(("ws/a", "s-alias-req")) && m_mix_d.contains(("ws/a", "arch-x")) && !m_mix_d.contains(("ws/a", "arch-only")), "deferred matches mixed parity")
+  db.verified_tables.set("chat_listed_session", true)
   let m_mix = cor_ok(store::chat_listed_active_matches(db, mixed))
   cor_must(m_mix.length() == 5 && m_mix.contains(("ws/a", "s-alias-req")) && m_mix.contains(("ws/a", "arch-x")) && !m_mix.contains(("ws/a", "arch-only")), "matches mixed parity")
 
@@ -87,8 +97,9 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   let r_fb = cor_ok(store::chat_opened_summary_active(db, direct_only))
   cor_must(sh.ran.length() - s3 == 1 && sh.ran[s3].contains("INDEXED BY chat_named_id") && !sh.ran[s3].contains("chat_listed_id"), "deferred chat_listed_id falls back to chat_named_id: " + sh.ran[s3])
   cor_must(r_fb.length() == 3, "fallback parity")
-  // Legacy `!job_creator_ready` with `chat_listed_id` deferred strips both hints safely.
+  // Legacy `!job_creator_ready` with both `chat_listed_id` and `chat_listed_session` deferred strips both hints safely.
   db.verified_tables.remove("chat_creator")
+  db.verified_tables.remove("chat_listed_session")
   let s4 = sh.ran.length()
   let r_leg = cor_ok(store::chat_opened_summary_active(db, mixed))
   cor_must(sh.ran.length() - s4 == 2 && !sh.ran[s4].contains("INDEXED BY chat_named_id") && !sh.ran[s4].contains("INDEXED BY chat_listed_id") && !sh.ran[s4 + 1].contains("INDEXED BY chat_session") && r_leg.length() == 5, "legacy deferred strips hints safely")
@@ -97,16 +108,26 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   let s5 = sh.ran.length()
   let r_leg2 = cor_ok(store::chat_opened_summary_active(db, mixed))
   cor_must(sh.ran.length() - s5 == 2 && sh.ran[s5].contains("INDEXED BY chat_listed_id") && !sh.ran[s5 + 1].contains("INDEXED BY chat_session") && r_leg2.length() == 5, "legacy keeps chat_listed_id on arm1")
+  // With `chat_listed_session` ready and `!job_creator_ready`, arm2 keeps `chat_listed_session` (no creator col).
+  db.verified_tables.set("chat_listed_session", true)
+  let s5r = sh.ran.length()
+  let r_leg3 = cor_ok(store::chat_opened_summary_active(db, mixed))
+  cor_must(sh.ran.length() - s5r == 2 && sh.ran[s5r].contains("INDEXED BY chat_listed_id") && sh.ran[s5r + 1].contains("INDEXED BY chat_listed_session") && r_leg3.length() == 5, "legacy keeps chat_listed_session on arm2")
   db.verified_tables.set("chat_creator", true)
 
-  // 4. EQP after ANALYZE stays driven by json_each on both arms (no reversed join / SCAN c).
+  // 4. EQP after ANALYZE stays driven by json_each on both arms (no reversed join / SCAN c), ready and deferred.
   cor_ok(db.exec("ANALYZE"))
   let s6 = sh.ran.length()
   let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
   let p1 = clp_plan(db, sh.ran[s6], sh.ran_params[s6])
   let p2 = clp_plan(db, sh.ran[s6 + 1], sh.ran_params[s6 + 1])
   cor_must(p1.contains("SCAN s") && p1.contains("SCAN k") && p1.contains("SEARCH c USING INDEX chat_listed_id") && !p1.contains("SCAN c"), "arm1 ANALYZE EQP: " + p1)
-  cor_must(p2.contains("SCAN s") && p2.contains("SCAN k") && p2.contains("SEARCH c USING INDEX chat_session") && !p2.contains("SCAN c"), "arm2 ANALYZE EQP: " + p2)
+  cor_must(p2.contains("SCAN s") && p2.contains("SCAN k") && p2.contains("SEARCH c USING INDEX chat_listed_session") && !p2.contains("SCAN c"), "arm2 ready ANALYZE EQP: " + p2)
+  db.verified_tables.remove("chat_listed_session")
+  let s6d = sh.ran.length()
+  let _ = cor_ok(store::chat_opened_summary_active(db, mixed))
+  let p2d = clp_plan(db, sh.ran[s6d + 1], sh.ran_params[s6d + 1])
+  cor_must(p2d.contains("SCAN s") && p2d.contains("SCAN k") && p2d.contains("SEARCH c USING INDEX chat_session") && !p2d.contains("SCAN c"), "arm2 deferred ANALYZE EQP: " + p2d)
 
   db.close()
   sh.dispose()
