@@ -5,7 +5,7 @@ import "view"
 // The cards beside the AI colleague's onboarding (team_onboarding_page.pion): the colleague as it is met in Slack, where
 // all of its work is. First who it is and whether it is there yet. Then, as the second step has it: a channel it listens
 // in, where it answers what no one took in the thread of the message itself, or, looking for itself at nothing, whoever
-// calls it there; and under it the public channel it reports in, with what it sums up of them all. What these two say is
+// calls it there; and under it a sample brief summing up those channels. What these two say is
 // made up, and says so. None of it takes a press nor is read out: the column says what the step is.
 
 /// What the cards are told of the onboarding.
@@ -16,10 +16,6 @@ struct TobCard {
   slack : () -> Int
   /// The channels it is to be in, "#name" each; none while none is known.
   channels : () -> Array[String]
-  /// The public channel it reports in, "#name"; "" while none is picked.
-  report : () -> String
-  /// Who is let into that, by name; none where it was there before.
-  people : () -> Array[String]
   /// Whether it looks for itself at what is new.
   patrol : () -> Bool
 }
@@ -292,19 +288,11 @@ fn tob_mention_node(t : view::View, m : TobCard) -> Unit {
   |> ignore
 }
 
-// --- 2: the public channel it reports in --------------------------------------------------------------------------------
+// --- 2: an example brief -----------------------------------------------------------------------------------------------
 
 /// What it read of all the channels, summed up: a table, the whole of it to open, and what may be handed to it.
 fn tob_report_card(card : view::View, m : TobCard) -> Unit {
-  let name = fn() { let at = (m.report)(); if at == "" { sf::t("web-main.onboarding.report.label") } else { at } }
-  tob_card_head(card, name, fn(b) {
-    b.box(fn(people) {
-      people.row(.Is(true)).gap(.Is(4.0)).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))) |> ignore
-      tob_people_node(people, m)
-    }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
-    |> ignore
-    tob_sample(b)
-  })
+  tob_card_head(card, fn() { "#amu" }, tob_sample)
   card.box(fn(b) {
     b.padding(.Is((tob_card_pad, 14.0, tob_card_pad, 16.0))) |> ignore
     tob_message_node(b, m, Option::None, fn() { "14:30" }, fn(t) { tob_said_node(t, fn() { sf::t("web-main.onboarding.demo.brief") }) }, under=fn(t) {
@@ -314,22 +302,6 @@ fn tob_report_card(card : view::View, m : TobCard) -> Unit {
     })
   }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
   |> ignore
-}
-
-/// The faces seen at a channel's name, the others as a number.
-let tob_faces_most : Int = 3
-
-/// Who is let into the channel, by their faces.
-fn tob_people_node(b : view::View, m : TobCard) -> Unit {
-  let more = fn() { (m.people)().length() - tob_faces_most }
-  b.each(fn() {
-    let out : Array[(Int, String)] = []
-    for i, name in (m.people)() { if i < tob_faces_most { out.push((i, name)) } }
-    out
-  }, fn(x) { x.0 }, at_once=true, fn(at, x) { tob_person(at, fn() { x.get().1 }, 20.0) }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
-  b.show(fn() { more() > 0 }, at_once=true, fn(n) {
-    sf::words_node(n, fn() { "+" + more().to_string() }, fn() { tob_when_words }, loc="src/sfpages/team_onboarding_cards.pion@stillfail") |> ignore
-  }, loc="src/sfpages/team_onboarding_cards.pion@stillfail")
 }
 
 /// From this wide on, a window has room for the channels in the report's table.
