@@ -432,7 +432,7 @@ pub fn run_builtin_feishu_driver(
                 let pass_holds = cur_holds
                 cur_holds = []
                 let eff_bot_oid = if cfg_snap.feishu_bot_open_id != "" { cfg_snap.feishu_bot_open_id } else { bot_oid_box.with_lock(fn(s) { s }) }
-                match host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, eff_bot_oid, ppl, inbound, seen, reads, ct, pre_holds=pass_holds) {
+                match host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, eff_bot_oid, ppl, inbound, seen, reads, ct, pre_holds=pass_holds, out_bot_oid=Some(bot_oid_box)) {
                   Ok(_) => { done_or_stopped = true }
                   Err(e) => {
                     if host_connects::feishu_is_expired_error(e) && expired_retries < 3 {
@@ -498,8 +498,17 @@ pub fn builtin_fs_cold_topic_classify(
   cache_has_chat : Bool,
 ) -> Option[Bool] {
   if msg_thread_id != "" && !p2p && tok_now == "" && !cache_has_chat {
-    if host_connects::feishu_threads_topic_root(data, connect_id, msg_thread_id).is_some() ||
-    host_connects::feishu_threads_topic_root(data, connect_id, root_id).is_some() {
+    // Only non-self mappings (`topic_id -> root_id` where `root_id != topic_id`) prove a topic group.
+    // Flat-group `threads=true` writes self-mappings (`om_root -> om_root`) which must defer to `/chats`.
+    let has_topic_map = match host_connects::feishu_threads_topic_root(data, connect_id, msg_thread_id) {
+      Some(r) => r != msg_thread_id
+      None => false
+    }
+    let has_root_topic_map = match host_connects::feishu_threads_topic_root(data, connect_id, root_id) {
+      Some(r) => r != root_id
+      None => false
+    }
+    if has_topic_map || has_root_topic_map {
       return Some(true)
     }
   }

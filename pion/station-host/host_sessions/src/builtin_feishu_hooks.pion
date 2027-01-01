@@ -233,6 +233,21 @@ pub fn builtin_fs_run_async_http_job(
       Ok(u) => u.path
       Err(_) => ""
     }
+    // Reuse `bot_open_id` learned by catch-up so Wasm never issues a duplicate 3rd `bot/v3/info` call.
+    if path == "/open-apis/bot/v3/info" && req.method == "GET" {
+      let cached_oid = match bot_oid {
+        Some(b) => b.with_lock(fn(s) { s })
+        None => ""
+      }
+      if cached_oid != "" {
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_int(0)),
+          ("bot", base_codec::json_obj([("open_id", base_codec::json_str(cached_oid))])),
+        ]))
+        replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], body))
+        continue
+      }
+    }
     let eff_req = match override_origin {
       Some(orig) => host_plugins::AsyncHttpAsk::{ ..req, url: builtin_fs_rewrite_url(req.url, orig), ips: ["127.0.0.1"].to_imm(), proxy: "" }
       None => req

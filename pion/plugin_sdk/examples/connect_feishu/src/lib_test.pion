@@ -477,3 +477,89 @@ test "connect_feishu: R3 P1-1/P1-2/P1-3/P1-6 (bot_info hold, 140KB mention, bold
   ])
   ck(ST.bot_open_id == "" && ST.held_ims.length() == 0 && ST.bot_info_retry_ms > ctx.now_ms && !fs_dedup_has(ST.dedup, "ev_hold2"), "P1-1 failed bot_info throttles and leaves un-deduped")
 }
+
+test "connect_feishu: R4 P1-1 (held A+B emit id tracking) and P1-2 (post mention/md parity)" {
+  // R4 P1-1: Hold A then B during bot_info; A succeeds (Ack(1)), draining B emits ws_send_binary(1) + connect_event(2);
+  // returning [Ack(1), Failed(2, delivery_failed)] must ACK A only, NOT ACK/dedup B, and allow same-id replay of B.
+  let ctx = sdk::Ctx::{
+    now_ms: 20000L,
+    config: proto::obj([("appId", proto::js("cli_t"))]),
+    request: proto::obj([]),
+  }
+  ST.auth_stopped = false
+  ST.stopped = false
+  ST.ws_conn = 12L
+  ST.connected = true
+  ST.tenant_token = "tok_live"
+  ST.bot_open_id = ""
+  ST.bot_info_inflight = false
+  ST.bot_info_req_id = 0L
+  ST.bot_info_retry_ms = 0L
+  ST.held_ims = []
+  ST.pending_ack = None
+  ST.pending_ev_id = 0L
+  ST.dedup = []
+  let mk_grp_frame = fn(seq : Int64, eid : String, mid : String) -> String {
+    let j = "{\"header\":{\"event_id\":\"" + eid + "\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"" + mid + "\",\"chat_id\":\"oc_r4\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"content\":\"{\\\"text\\\":\\\"@_user_1 hi\\\"}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot_r4\"},\"name\":\"Bot\"}]}}}"
+    fs_encode(FsFrame::{
+      seq_id: seq, log_id: seq, service: 7, method: FS_DATA,
+      headers: [("type", "event"), ("message_id", eid)],
+      payload_encoding: "json", payload_type: "event", payload: j, log_id_new: "",
+    })
+  }
+  let frame_a = mk_grp_frame(40L, "ev_r4_a", "om_r4_a")
+  let frame_b = mk_grp_frame(41L, "ev_r4_b", "om_r4_b")
+  let _ = ws_frame(ctx, 12L, proto::b64_encode(frame_a), true)
+  let _ = ws_frame(ctx, 12L, proto::b64_encode(frame_b), true)
+  ck(ST.held_ims.length() == 2, "R4 P1-1 both A and B held")
+  let bi_req = ST.bot_info_req_id
+  let res_a = resume(ctx, "bot_info_ev", [
+    proto::AsyncResult::HttpResponse(bi_req, 200, [], "{\"code\":0,\"bot\":{\"open_id\":\"ou_bot_r4\"}}"),
+  ])
+  ck(match res_a { proto::InvokeResult::Pending(_, "ack_ev") => true; _ => false }, "R4 P1-1 emits A")
+  let ev_a_id = ST.pending_ev_id
+  ck(ev_a_id == 1L, "R4 P1-1 A emit id is 1L")
+  // A succeeds -> ack_ev queues ws_send_binary(A, id=1L) + connect_event(B, id=2L)
+  let res_b = resume(ctx, "ack_ev", [proto::AsyncResult::Ack(ev_a_id)])
+  ck(fs_dedup_has(ST.dedup, "ev_r4_a"), "R4 P1-1 A deduped after Ack(1)")
+  ck(match res_b { proto::InvokeResult::Pending(fx_b, "ack_ev") => fx_b.length() == 2; _ => false }, "R4 P1-1 B batch has 2 effects (ack A + emit B)")
+  ck(ST.pending_ev_id == 2L, "R4 P1-1 B emit id captured as 2L: " + ST.pending_ev_id.to_string())
+  // Return Ack(1) for A's WS ACK + Failed(2) for B's delivery!
+  let res_b_fail = resume(ctx, "ack_ev", [
+    proto::AsyncResult::Ack(1L),
+    proto::AsyncResult::Failed(2L, "delivery_failed", "topic pending"),
+  ])
+  ck(!fs_dedup_has(ST.dedup, "ev_r4_b"), "R4 P1-1 B NOT deduped when Failed(2)")
+  ck(match res_b_fail { proto::InvokeResult::Done(_) => true; _ => false }, "R4 P1-1 B NOT WS-ACKed on Failed(2)")
+  // Replaying B with the exact same event_id must emit again and dedup once Ack(1) arrives!
+  let res_b_replay = ws_frame(ctx, 12L, proto::b64_encode(frame_b), true)
+  ck(match res_b_replay { proto::InvokeResult::Pending(_, "ack_ev") => true; _ => false }, "R4 P1-1 same event_id B replayed and emitted")
+  let replay_ev_id = ST.pending_ev_id
+  let _ = resume(ctx, "ack_ev", [proto::AsyncResult::Ack(replay_ev_id)])
+  ck(fs_dedup_has(ST.dedup, "ev_r4_b"), "R4 P1-1 B deduped only after replay Ack")
+
+  // R4 P1-2: post mention boundary & md parity (matching native `station_connects/src/feishu.pion`).
+  let parse_post = fn(eid : String, content_json : String) -> proto::Json {
+    let env = match proto::parse_json(
+      "{\"header\":{\"event_id\":\"" + eid + "\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+      "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+      "\"message\":{\"message_id\":\"om_" + eid + "\",\"chat_id\":\"oc_p\",\"chat_type\":\"group\",\"message_type\":\"post\"," +
+      "\"content\":" + proto::json_text(proto::js(content_json)) + "," +
+      "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"},{\"key\":\"@_user_2\",\"id\":{\"open_id\":\"ou_friend_1\"},\"name\":\"Other\"}]}}}",
+    ) { Ok(j) => j; Err(e) => panic(e) }
+    match fs_parse_im_event(env, "ou_bot", "cli_1") { Some(v) => v; None => panic("missing " + eid) }
+  }
+  // 1. `@Bot新会话` (no whitespace between mention and text) -> fresh=false.
+  let adj_ev = parse_post("adj", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"},{\"tag\":\"text\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"}]]}")
+  ck(proto::jbool(proto::jget(adj_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "R4 P1-2 @Bot新会话 (no space) fresh=false")
+  // 2. `@Bot @Other\n新会话` -> fresh=true.
+  let both_ev = parse_post("both", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"},{\"tag\":\"text\",\"text\":\" \"},{\"tag\":\"at\",\"user_id\":\"@_user_2\",\"user_name\":\"Other\"}],[{\"tag\":\"text\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"}]]}")
+  ck(proto::jbool(proto::jget(both_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R4 P1-2 @Bot @Other\\n新会话 fresh=true")
+  // 3. `@Bot\nmd("新会话")` -> fresh=true.
+  let md_ev = parse_post("md", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}],[{\"tag\":\"md\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\"}]]}")
+  ck(proto::jbool(proto::jget(md_ev, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R4 P1-2 @Bot\\nmd(新会话) fresh=true")
+}

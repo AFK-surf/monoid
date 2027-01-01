@@ -556,14 +556,15 @@ pub fn fs_parse_im_event(
     if title != "" {
       has_non_text = true
       cmd_scan.bad = true
-      fresh_scan.bad = true
-      push_sb("**" + title + "**")
+      let t_md = "**" + title + "**"
+      fresh_scan.feed_str(t_md)
+      push_sb(t_md)
     }
     let paras = proto::jarr(body, "content")
     for pi in 0..<paras.length() {
       if title != "" || pi > 0 {
         cmd_scan.feed_ws()
-        fresh_scan.feed_ws()
+        fresh_scan.feed_ws_byte(10)
         push_sb("\n")
       }
       for el in proto::json_items(paras[pi]) {
@@ -572,7 +573,6 @@ pub fn fs_parse_im_event(
         if tag != "at" && tag != "text" {
           has_non_text = true
           cmd_scan.bad = true
-          fresh_scan.bad = true
         }
         if tag == "text" {
           let mut t = proto::jstr_or(el, "text", "")
@@ -580,13 +580,15 @@ pub fn fs_parse_im_event(
           if has_style(styles, "bold") { t = "**" + t + "**" }
           if has_style(styles, "italic") { t = "*" + t + "*" }
           if has_style(styles, "lineThrough") { t = "~~" + t + "~~" }
-          // Match native `station_connects/src/feishu.pion`: fresh checks styled text so `**新会话**` is not a command.
+          // Match native `station_connects/src/feishu.pion`: fresh checks styled rendered text.
           fresh_scan.feed_str(t)
           push_sb(t)
         } else if tag == "a" {
           let href = proto::jstr_or(el, "href", "")
           let t = proto::jstr_or(el, "text", "")
-          push_sb("[" + (if t != "" { t } else { href }) + "](" + href + ")")
+          let rendered = "[" + (if t != "" { t } else { href }) + "](" + href + ")"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
         } else if tag == "at" {
           let mut id = proto::jstr_or(el, "user_id", "")
           if id == "" { id = proto::jstr_or(el, "open_id", "") }
@@ -603,10 +605,20 @@ pub fn fs_parse_im_event(
           if id != "" && id == bot_open_id {
             addressed = true
             cmd_scan.feed_ws()
-            fresh_scan.feed_ws()
           } else {
             cmd_scan.bad = true
-            fresh_scan.bad = true
+          }
+          // Mirror native `strip_at_tokens(mention_text(...))` so:
+          // - `@Bot新会话` (no space) stays inside the `@`-token -> NOT fresh;
+          // - `@Bot @Other (<at id=ou_2></at>)\n新会话` strips both mentions -> fresh;
+          // - `<at id=ou_2></at>` alone is stripped without affecting adjacent tokens.
+          if id != "" && id != bot_open_id && id != "all" {
+            if uname != "" {
+              fresh_scan.feed_str("@" + uname)
+              fresh_scan.feed_ws_byte(32)
+            }
+          } else {
+            fresh_scan.feed_str("@" + (if uname != "" { uname } else { id }))
           }
           push_sb(mention_text(uname, id, bot_open_id))
         } else if tag == "img" {
@@ -626,13 +638,21 @@ pub fn fs_parse_im_event(
           let lang = fs_lower(proto::jstr_or(el, "language", ""))
           let mut code = proto::jstr_or(el, "text", "")
           if code.ends_with("\n") { code = code.slice(0, code.length() - 1) }
-          push_sb("\n```" + lang + "\n" + code + "\n```\n")
+          let rendered = "\n```" + lang + "\n" + code + "\n```\n"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
         } else if tag == "md" {
-          push_sb(proto::jstr_or(el, "text", ""))
+          let t = proto::jstr_or(el, "text", "")
+          fresh_scan.feed_str(t)
+          push_sb(t)
         } else if tag == "emotion" {
-          push_sb("[" + proto::jstr_or(el, "emoji_type", "") + "]")
+          let rendered = "[" + proto::jstr_or(el, "emoji_type", "") + "]"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
         } else if tag == "hr" {
-          push_sb("\n---\n")
+          let rendered = "\n---\n"
+          fresh_scan.feed_str(rendered)
+          push_sb(rendered)
         }
       }
     }
@@ -640,7 +660,6 @@ pub fn fs_parse_im_event(
     for list_key in ["files", "file_list"] {
       for fi in proto::jarr(content, list_key) {
         cmd_scan.bad = true
-        fresh_scan.bad = true
         let fk = proto::jstr_or(fi, "file_key", "")
         if fk == "" { files_missed = files_missed + 1; has_non_text = true; continue }
         if had_keys.contains(fk) { continue }

@@ -317,37 +317,79 @@ pub fn feishu_download_resource(
     return Err("Feishu connect missing app credentials")
   }
   let base = feishu_base_url(w, cfg.feishu_domain)
-  let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let url = base + "/open-apis/im/v1/messages/" + url_encode_form_part(mid) + "/resources/" + url_encode_form_part(key) + "?type=" + kind
-  let (st, resp, head) = match http_request_head_most_err(
-    "GET",
-    url,
-    [("Authorization", "Bearer " + tok)],
-    "",
-    CONNECT_DOWNLOAD_TIMEOUT_MS,
-    CONNECT_DOWNLOAD_MAX_BYTES,
-  ) {
-    Ok(r) => r
-    Err(e) => return Err("Feishu resource download failed: " + e)
-  }
-  if st < 200 || st >= 300 {
-    return Err("Feishu resource download returned HTTP " + st.to_string())
-  }
-  let ct = http::ascii_lower(http_header_value(head, "content-type"))
-  if ct.contains("application/json") || ct.contains("+json") {
-    match base_codec::json_parse(resp) {
-      Ok(j) => {
-        let code = match base_codec::json_get(j, "code") { Some(Num(n, _)) => n.to_int(); _ => -1 }
-        let msg = j_str(j, "msg")
-        if code != 0 {
-          return Err("Feishu resource error " + code.to_string() + (if msg != "" { ": " + msg } else { "" }))
-        }
-        return Err("Feishu resource download returned JSON error")
-      }
-      Err(_) => return Err("Feishu resource download returned JSON error")
+  feishu_download_resource_with(
+    fn() { feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret) },
+    fn(tok, timeout_ms) {
+      http_request_head_most_err(
+        "GET",
+        url,
+        [("Authorization", "Bearer " + tok)],
+        "",
+        timeout_ms,
+        CONNECT_DOWNLOAD_MAX_BYTES,
+      )
+    },
+  )
+}
+
+fn feishu_resource_expired_code(code : Int) -> Bool {
+  code == 99991663 || code == 99991661 || code == 99991668
+}
+
+/// Fetches a Feishu resource with at most 1 bounded token refresh + retry on HTTP 401
+/// or Feishu token-expiry business codes (`99991663`/`99991661`/`99991668`), sharing the
+/// `CONNECT_DOWNLOAD_TIMEOUT_MS` (120 s) budget.
+pub fn feishu_download_resource_with(
+  fetch_tok : () -> Result[String, String],
+  do_get : (String, Int) -> Result[(Int, String, String), String],
+) -> Result[String, String] {
+  let start_ms = clock_monotonic_us() / 1000L
+  let mut retried = false
+  while true {
+    let elapsed = (clock_monotonic_us() / 1000L - start_ms).to_int()
+    let left_ms = CONNECT_DOWNLOAD_TIMEOUT_MS - elapsed
+    if left_ms <= 0 {
+      return Err("Feishu resource download timed out")
     }
+    let tok = fetch_tok()?
+    let elapsed2 = (clock_monotonic_us() / 1000L - start_ms).to_int()
+    let get_ms = CONNECT_DOWNLOAD_TIMEOUT_MS - elapsed2
+    if get_ms <= 0 {
+      return Err("Feishu resource download timed out")
+    }
+    let (st, resp, head) = match do_get(tok, get_ms) {
+      Ok(r) => r
+      Err(e) => return Err("Feishu resource download failed: " + e)
+    }
+    if st < 200 || st >= 300 {
+      if st == 401 && !retried {
+        retried = true
+        continue
+      }
+      return Err("Feishu resource download returned HTTP " + st.to_string())
+    }
+    let ct = http::ascii_lower(http_header_value(head, "content-type"))
+    if ct.contains("application/json") || ct.contains("+json") {
+      match base_codec::json_parse(resp) {
+        Ok(j) => {
+          let code = match base_codec::json_get(j, "code") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+          let msg = j_str(j, "msg")
+          if feishu_resource_expired_code(code) && !retried {
+            retried = true
+            continue
+          }
+          if code != 0 {
+            return Err("Feishu resource error " + code.to_string() + (if msg != "" { ": " + msg } else { "" }))
+          }
+          return Err("Feishu resource download returned JSON error")
+        }
+        Err(_) => return Err("Feishu resource download returned JSON error")
+      }
+    }
+    return Ok(resp)
   }
-  Ok(resp)
+  Err("Feishu resource download failed")
 }
 
 /// Edits a Feishu message in place (`PUT /open-apis/im/v1/messages/:id`, Node `feishu/surface.ts:622-627`).

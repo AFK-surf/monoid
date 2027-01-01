@@ -34,6 +34,7 @@ struct FsRuntime {
   mut parts : Array[FsPartsEntry]
   mut dedup : Array[String]
   mut pending_ack : Option[FsFrame]
+  mut pending_ev_id : Int64
   mut pending_cack_id : String
   mut pending_dedup_id : String
   mut tok_req_id : Int64
@@ -62,6 +63,7 @@ let ST : FsRuntime = FsRuntime::{
   parts: [],
   dedup: [],
   pending_ack: None,
+  pending_ev_id: 0L,
   pending_cack_id: "",
   pending_dedup_id: "",
   tok_req_id: 0L,
@@ -342,6 +344,7 @@ fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
   ST.redial_due_ms = 0L
   ST.parts = []
   ST.pending_ack = None
+  ST.pending_ev_id = 0L
   ST.pending_cack_id = ""
   ST.pending_dedup_id = ""
   ST.tok_req_id = 0L
@@ -371,6 +374,7 @@ fn stop(_ctx : sdk::Ctx) -> proto::InvokeResult {
   }
   ST.connected = false
   ST.pending_ack = None
+  ST.pending_ev_id = 0L
   ST.bot_info_inflight = false
   ST.bot_info_req_id = 0L
   ST.held_ims = []
@@ -460,7 +464,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, payload : String, binary : Bool) -> pr
       ST.pending_ack = Some(frame)
       ST.pending_dedup_id = dedup_id
       let fx = sdk::effects()
-      let _ = fx.connect_event(mev)
+      ST.pending_ev_id = fx.connect_event(mev)
       fx.then("ack_ev")
     }
     None => {
@@ -714,6 +718,16 @@ fn parse_bot_open_id(results : Array[proto::AsyncResult], req_id : Int64) -> Str
   }
 }
 
+fn has_ack(results : Array[proto::AsyncResult], req_id : Int64) -> Bool {
+  for r in results {
+    match r {
+      proto::AsyncResult::Ack(i) if i == req_id => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 fn drain_held_im(fx : sdk::Effects) -> proto::InvokeResult {
   while ST.held_ims.length() > 0 {
     let item = ST.held_ims.remove(0)
@@ -728,7 +742,7 @@ fn drain_held_im(fx : sdk::Effects) -> proto::InvokeResult {
       Some(mev) => {
         ST.pending_ack = Some(frame)
         ST.pending_dedup_id = did
-        let _ = fx.connect_event(mev)
+        ST.pending_ev_id = fx.connect_event(mev)
         return fx.then("ack_ev")
       }
       None => {
@@ -892,7 +906,9 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
   }
   if state == "ack_ev" {
-    let ok = sdk::failure(results, 1L).is_none()
+    let ev_id = if ST.pending_ev_id > 0L { ST.pending_ev_id } else { 1L }
+    ST.pending_ev_id = 0L
+    let ok = sdk::failure(results, ev_id).is_none() && has_ack(results, ev_id)
     let frame = ST.pending_ack
     let did = ST.pending_dedup_id
     ST.pending_ack = None

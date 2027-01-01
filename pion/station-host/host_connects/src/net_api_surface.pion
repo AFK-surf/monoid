@@ -368,6 +368,10 @@ fn feishu_check_json_response(st : Int, resp : String, label : String) -> Result
   }
   if code != 0 {
     let msg = { let m = j_str(parsed, "msg"); if m != "" { m } else { "HTTP " + st.to_string() } }
+    // Preserve HTTP 401 status even when Feishu returns another numeric business code.
+    if st == 401 && code != 401 {
+      return Err(label + " failed (HTTP 401, code " + code.to_string() + "): " + msg)
+    }
     return Err(label + " failed (code " + code.to_string() + "): " + msg)
   }
   Ok(parsed)

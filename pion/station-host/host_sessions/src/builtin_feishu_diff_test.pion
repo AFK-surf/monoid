@@ -1289,13 +1289,64 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   // P1-4: cold-cache unseen group with thread_id returns None (pending token, never guesses flat/topic).
   let d_route = fsdiff_tmpdir("cold-route")
   fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_unknown", "omt_reply", "om_first", false, "", false).is_none(), "P1-4 cold unseen group stays pending")
-  // Once topic root is persisted (or cache warmed), both messages resolve to omt_reply.
+  // R4 P1-3: flat-group `threads=true` self-mapping (`om_root -> om_root`) must NOT prove topic group.
+  let _ = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_flat_th", "om_root", "", "", false, false, true, false, true, false)
+  fsdiff_ck(host_connects::feishu_threads_topic_root(d_route, "fs-r", "om_root") == Some("om_root"), "R4 P1-3 flat thread wrote self-mapping")
+  fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_flat_th", "omt_reply", "om_root", false, "", false).is_none(), "R4 P1-3 self-mapping stays pending (not topic=true)")
+  // Once real non-self topic mapping is persisted (`omt_reply -> om_first`), cold cache resolves to topic=true.
   let _ = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_first", "omt_reply", "om_first", false, true, false, false, true, false)
   fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_topic", "omt_reply", "om_first", false, "", false) == Some(true), "P1-4 persisted topic root resolves cold cache to topic=true")
   let t2 = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_second", "omt_reply", "om_first", false, true, false, false, true, false)
   fsdiff_ck(t2 == "omt_reply", "P1-4 second message routes to omt_reply: " + t2)
-  // P1-5: bare HTTP 401 from resource API counts as expired error for catch-up refresh.
+  // P1-5 + R4 P2-3: bare HTTP 401 and HTTP 401 with another numeric code count as expired errors; 403 does not.
   fsdiff_ck(host_connects::feishu_is_expired_error("Feishu messages failed (code 401): HTTP 401"), "P1-5 bare HTTP 401 recognized as expired")
+  fsdiff_ck(host_connects::feishu_is_expired_error("Feishu messages failed (HTTP 401, code 99991): expired"), "R4 P2-3 HTTP 401 with code 99991 recognized as expired")
+  fsdiff_ck(!host_connects::feishu_is_expired_error("Feishu messages failed (code 99991): permission"), "R4 P2-3 non-401 code 99991 not expired")
+  // R4 P1-4: resource download retries once on HTTP 401 and on business code 99991663, bounded to 2 attempts.
+  let t_calls1 = AtomicInt::new(0)
+  let g_calls1 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls1.fetch_add(1); Ok("tok-" + t_calls1.load().to_string()) },
+    fn(_tok, _ms) {
+      let n = g_calls1.fetch_add(1)
+      if n == 0 { Ok((401, "{\"code\":99991,\"msg\":\"expired\"}", "Content-Type: application/json\r\n")) }
+      else { Ok((200, "FILE_BYTES_401", "Content-Type: application/octet-stream\r\n")) }
+    },
+  ) {
+    Ok(b) => fsdiff_ck(b == "FILE_BYTES_401" && t_calls1.load() == 2 && g_calls1.load() == 2, "R4 P1-4 401 refreshed once and downloaded")
+    Err(e) => panic("R4 P1-4 401 expected Ok, got: " + e)
+  }
+  let t_calls2 = AtomicInt::new(0)
+  let g_calls2 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls2.fetch_add(1); Ok("tok-" + t_calls2.load().to_string()) },
+    fn(_tok, _ms) {
+      let n = g_calls2.fetch_add(1)
+      if n == 0 { Ok((200, "{\"code\":99991663,\"msg\":\"expired\"}", "Content-Type: application/json\r\n")) }
+      else { Ok((200, "FILE_BYTES_EXP", "Content-Type: application/octet-stream\r\n")) }
+    },
+  ) {
+    Ok(b) => fsdiff_ck(b == "FILE_BYTES_EXP" && t_calls2.load() == 2 && g_calls2.load() == 2, "R4 P1-4 99991663 refreshed once and downloaded")
+    Err(e) => panic("R4 P1-4 99991663 expected Ok, got: " + e)
+  }
+  let t_calls3 = AtomicInt::new(0)
+  let g_calls3 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls3.fetch_add(1); Ok("tok") },
+    fn(_tok, _ms) { let _ = g_calls3.fetch_add(1); Ok((401, "", "")) },
+  ) {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && t_calls3.load() == 2 && g_calls3.load() == 2, "R4 P1-4 persistent 401 capped at 1 retry: " + e)
+    Ok(_) => panic("R4 P1-4 persistent 401 expected Err")
+  }
+  let t_calls4 = AtomicInt::new(0)
+  let g_calls4 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls4.fetch_add(1); Ok("tok") },
+    fn(_tok, _ms) { let _ = g_calls4.fetch_add(1); Ok((200, "{\"code\":99991,\"msg\":\"denied\"}", "Content-Type: application/json\r\n")) },
+  ) {
+    Err(e) => fsdiff_ck(e.contains("99991") && t_calls4.load() == 1 && g_calls4.load() == 1, "R4 P1-4 non-expiry code not retried: " + e)
+    Ok(_) => panic("R4 P1-4 non-expiry expected Err")
+  }
   // P2-2: shared STILLFAIL_FEISHU_API loopback validator.
   fsdiff_ck(host_connects::feishu_api_override_url("http://127.0.0.1:8080/") == Some("http://127.0.0.1:8080"), "P2-2 loopback ipv4 accepted and trimmed")
   fsdiff_ck(host_connects::feishu_api_override_url("http://localhost:9000/") == Some("http://localhost:9000"), "P2-2 localhost accepted")
