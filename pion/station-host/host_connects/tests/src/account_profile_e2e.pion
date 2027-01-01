@@ -10,7 +10,7 @@ import "station_sys"
 // sign-in of the same home waits for the earlier one's end; a pool's sign-in is no member screen.
 fn account_fake_chrome(log_path : String) -> String {
   "#!/usr/bin/env python3\n" +
-  "import base64, hashlib, json, os, socket, struct, sys, threading, time\n" +
+  "import base64, hashlib, json, os, socket, struct, sys, threading, time, uuid\n" +
   "profile = ''\n" +
   "for a in sys.argv[1:]:\n" +
   "  if a.startswith('--user-data-dir='):\n" +
@@ -131,10 +131,9 @@ fn account_fake_chrome(log_path : String) -> String {
   "    try: conn.close()\n" +
   "    except Exception: pass\n" +
   "srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
-  "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n" +
   "srv.bind(('127.0.0.1', 0))\n" +
   "port = srv.getsockname()[1]\n" +
-  "ws_path = '/devtools/browser/01234567-89ab-cdef-0123-456789abcdef'\n" +
+  "ws_path = '/devtools/browser/' + str(uuid.uuid4())\n" +
   "ws_url = f'ws://127.0.0.1:{port}{ws_path}'\n" +
   "srv.listen(16)\n" +
   "os.makedirs(profile, exist_ok=True)\n" +
@@ -158,6 +157,10 @@ fn account_lines(w : World, data : String, home : String, method : String) -> In
     if line.contains(home + "/") && line.contains("\"method\": \"" + method + "\"") { n = n + 1 }
   }
   n
+}
+
+fn account_result_desc[T](res : Result[T, String]) -> String {
+  match res { Ok(_) => "Ok"; Err(e) => "Err(" + e + ")" }
 }
 
 fn account_count(log : String, needle : String) -> Int {
@@ -267,11 +270,12 @@ fn test_account_profile_e2e(w : World, base : String) -> Result[Unit, String] {
         // (the actor's next round ends it, as after any command)
         let _ = h.login_browser_screens("ws1")
       })
-      told.recv().unwrap_or(Err("no end told"))?
+      let slow_end = told.recv().unwrap_or(Err("no end told"))
       let log_now = fs_read(w, data + "/cdp_log.jsonl").unwrap_or("")
       let mut slow_exited = 0
       for line in log_now.split("\n") { if line.contains("homes/slowpoke") && line.contains("\"method\": \"exited\"") { slow_exited = slow_exited + 1 } }
-      if slow_exited != 1 { return Err("the end was told before the starting Chrome ended") }
+      if slow_exited != 1 { return Err("the end was told before the starting Chrome ended (exited=" + slow_exited.to_string() + ", end=" + account_result_desc(slow_end) + ", opened=" + account_result_desc(opened) + ")") }
+      if let Err(e) = slow_end { return Err(e + " (exited=" + slow_exited.to_string() + ", opened=" + account_result_desc(opened) + ")") }
       match opened { Ok(s) => return Err("a sign-in closed while it opened gave a page: " + s); Err(_) => () }
       // 9. A Chrome that fails before its passkeys were read: the account's file is never written over.
       let failing = data + "/homes/failing"
@@ -280,10 +284,13 @@ fn test_account_profile_e2e(w : World, base : String) -> Result[Unit, String] {
       if fs_write(w, failing + "/.stillfail-browser-profile/stillfail-passkeys.json", kept_keys).is_err() { return Err("write kept passkeys") }
       if fs_write(w, failing + "/.stillfail-browser-profile/failctx", "1").is_err() { return Err("write failctx") }
       let life_f = host_connects::LoginPageLife::new()
-      match h.open_login_page(account_ask("profile:failing", 1L, "ws1", failing, life_f, false)) { Ok(s) => return Err("a Chrome with no context gave a page: " + s); Err(_) => () }
+      let fail_opened = h.open_login_page(account_ask("profile:failing", 1L, "ws1", failing, life_f, false))
+      match fail_opened { Ok(s) => return Err("a Chrome with no context gave a page: " + s); Err(_) => () }
       let _ = h.login_browser_screens("ws1")
-      life_f.wait_browser_gone(20000L)?
-      if account_lines(w, data, "homes/failing", "exited") != 1 { return Err("the failed Chrome was not ended before its end was told") }
+      let fail_end = life_f.wait_browser_gone(20000L)
+      let fail_exited = account_lines(w, data, "homes/failing", "exited")
+      if fail_exited != 1 { return Err("the failed Chrome was not ended before its end was told (exited=" + fail_exited.to_string() + ", end=" + account_result_desc(fail_end) + ", opened=" + account_result_desc(fail_opened) + ")") }
+      if let Err(e) = fail_end { return Err(e + " (exited=" + fail_exited.to_string() + ", opened=" + account_result_desc(fail_opened) + ")") }
       match fs_read(w, failing + "/.stillfail-browser-profile/stillfail-passkeys.json") {
         Ok(now) => if now != kept_keys { return Err("the account's passkeys were written over: " + now) }
         Err(e) => return Err("kept passkeys: " + e)
@@ -328,12 +335,15 @@ fn test_account_profile_e2e(w : World, base : String) -> Result[Unit, String] {
           while account_lines(w, data, "homes/reopen", "started") < 3 && clock_monotonic_us() < until { let _ = sleep_ms(w, 10) }
           life_r.mark_closed(reopen)
           let end = life_r.wait_browser_gone(20000L)
-          let _ = told_r.send(if account_lines(w, data, "homes/reopen", "exited") == 3 { end } else { Err("told before the third Chrome ended") })
+          let got_exited = account_lines(w, data, "homes/reopen", "exited")
+          let _ = told_r.send(if got_exited == 3 { end } else { Err("told before the third Chrome ended (exited=" + got_exited.to_string() + ", end=" + account_result_desc(end) + ")") })
         })
         third = h.open_login_page(account_ask("profile:reopen", 1L, "ws1", reopen, life_r, false))
         let _ = h.login_browser_screens("ws1")
       })
-      told_r.recv().unwrap_or(Err("no end told"))?
+      if let Err(e) = told_r.recv().unwrap_or(Err("no end told")) {
+        return Err(e + " (third=" + account_result_desc(third) + ", exited=" + account_lines(w, data, "homes/reopen", "exited").to_string() + ")")
+      }
       match third { Ok(s) => return Err("a sign-in closed while it opened gave a page: " + s); Err(_) => () }
       Ok(())
     }
