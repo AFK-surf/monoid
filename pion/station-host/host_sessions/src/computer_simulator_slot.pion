@@ -1,0 +1,112 @@
+import "host_connects"
+
+// An agent's simulator view kept for its `(session, screen)` slot between `computer` calls (computer_views.pion): the
+// call checks it out (one owner), reads what the Helper said since without waiting (`settle`: a view owed no picture
+// and sending none is reused, any other is closed and a new one opened), runs the action through it, and checks it in
+// again only if the action ended well and the view is as a next call may take it. Whatever else ends the call (an
+// error, an interrupted input, a picture not had) closes the view, which makes the Helper let go of all it held, as a
+// call's own view did. The input gate and held-input releases are the screen registry's and run on every call as before
+// (`computer_pixels_gate`, `computer_pipe_desktop`): a kept view only spares opening one.
+
+/// Checks out the live simulator view kept for `(session, screen)`, for this call's I/O alone.
+fn ComputerViews::checkout_simulator(self : ComputerViews, session : String, screen : String, now_ms : Int64) -> Option[host_connects::SimulatorAgentView] {
+  let key = computer_view_key(session, screen)
+  let found = self.state.with_lock(fn(st) {
+    let _ = computer_views_sweep_locked(self.views, st, now_ms)
+    match st.slots.get(key) {
+      Some(slot) if !slot.in_use && !computer_slot_dead(slot, now_ms) => match slot.simulator {
+        Some(s) if s.alive() => {
+          slot.in_use = true
+          slot.expires_at = now_ms + COMPUTER_VIEW_IDLE_MS
+          Some(s)
+        }
+        _ => None
+      }
+      _ => None
+    }
+  })
+  self.close_doomed()
+  found
+}
+
+/// Keeps a view this call opened in its slot, in use; false (the view closed here) where the slot went meanwhile (the
+/// session archived, the station stopping) or is another call's.
+fn ComputerViews::attach_simulator_in_use(self : ComputerViews, session : String, screen : String, view : host_connects::SimulatorAgentView) -> Bool {
+  let key = computer_view_key(session, screen)
+  let attached = self.state.with_lock(fn(st) {
+    match st.slots.get(key) {
+      Some(slot) if !slot.closed && !slot.closing && !slot.in_use => {
+        if let Some(old) = slot.simulator { st.doomed.push(old) }
+        slot.simulator = Some(view)
+        slot.in_use = true
+        true
+      }
+      _ => false
+    }
+  })
+  self.close_doomed()
+  if !attached { view.close() }
+  attached
+}
+
+/// Gives back a checked-out view: kept for the next call unless `drop`, the view not reusable or the slot retired while
+/// it was out; otherwise closed here, off the lock.
+fn ComputerViews::checkin_simulator(
+  self : ComputerViews,
+  session : String,
+  screen : String,
+  view : host_connects::SimulatorAgentView,
+  now_ms : Int64,
+  drop : Bool = false,
+) -> Unit {
+  let key = computer_view_key(session, screen)
+  let keep = !drop && view.reusable()
+  let close_now = self.state.with_lock(fn(st) {
+    match st.slots.get(key) {
+      Some(slot) if slot.in_use && (match slot.simulator { Some(s) => s.id == view.id; None => false }) => {
+        slot.in_use = false
+        if keep && !slot.closed && !slot.closing {
+          slot.simulator = Some(view)
+          slot.expires_at = now_ms + COMPUTER_VIEW_IDLE_MS
+          false
+        } else {
+          slot.simulator = None
+          true
+        }
+      }
+      _ => true
+    }
+  })
+  if close_now { view.close() }
+}
+
+/// The simulator action through the slot's kept view, or a view opened for it and kept after; without a screen
+/// registry (no slot to keep it in) a view of its own as before.
+fn[T] computer_simulator_run(
+  w : World,
+  computer_views : ComputerViews,
+  session : String,
+  screen : String,
+  open : () -> Result[host_connects::SimulatorAgentView, String],
+  use : (host_connects::DesktopFrames) -> Result[T, String],
+) -> Result[T, String] {
+  let reused = match computer_views.checkout_simulator(session, screen, clock_now_ms(w)) {
+    Some(v) if v.settle(w) => Some(v)
+    Some(v) => {
+      computer_views.checkin_simulator(session, screen, v, clock_now_ms(w), drop=true)
+      None
+    }
+    None => None
+  }
+  let view = match reused {
+    Some(v) => v
+    None => {
+      let v = open()?
+      if !computer_views.attach_simulator_in_use(session, screen, v) { return Err("the session has been archived") }
+      v
+    }
+  }
+  let ran = view.with_frames(w, use)
+  computer_views.checkin_simulator(session, screen, view, clock_now_ms(w), drop=ran.is_err())
+  ran
+}

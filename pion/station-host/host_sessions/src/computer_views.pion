@@ -6,7 +6,9 @@
 // Exclusive ownership for `BrowserAgentSession`: when WaitPool checks out a browser connection
 // (`in_use = true`), actor-side archive/sweep/shutdown only marks `closing = true` and signals
 // `browser.abort()` (never freeing native handles while I/O is in flight). WaitPool closes and
-// frees the connection in `checkin_browser` once in-flight I/O completes.
+// frees the connection in `checkin_browser` once in-flight I/O completes. An agent's simulator view
+// (`SimulatorAgentView`) is held the same way (`checkout_simulator` / `checkin_simulator`), one owner at a time, and
+// closed off the lock (`close_doomed`).
 
 import "host_connects"
 
@@ -17,6 +19,7 @@ struct ComputerViewSlot {
   screen : String
   view : host_connects::ScreenView
   mut browser : Option[host_connects::BrowserAgentSession]
+  mut simulator : Option[host_connects::SimulatorAgentView]
   mut in_use : Bool
   mut closing : Bool
   mut expires_at : Int64
@@ -36,6 +39,8 @@ struct ComputerViewsState {
   epochs : Map[String, Int]
   observations : Map[String, PixelObservation]
   mut global_epoch : Int
+  /// Simulator views let go under the lock, closed after it (`ComputerViews::close_doomed`).
+  doomed : Array[host_connects::SimulatorAgentView]
 }
 
 struct ComputerViews {
@@ -52,6 +57,7 @@ fn ComputerViews::new(views : Option[host_connects::ScreenViews]) -> ComputerVie
       epochs: Map::new(),
       observations: Map::new(),
       global_epoch: 0,
+      doomed: [],
     }),
     opened_count: AtomicInt::new(0),
   }
@@ -76,17 +82,34 @@ fn computer_view_key(session : String, screen : String) -> String {
 
 fn computer_slot_dead(slot : ComputerViewSlot, now_ms : Int64) -> Bool {
   if slot.closed || slot.closing || slot.view.ended.load() != 0 || slot.expires_at <= now_ms { return true }
-  match slot.browser { Some(b) => !b.alive(); None => false }
+  let browser_dead = match slot.browser { Some(b) => !b.alive(); None => false }
+  let simulator_dead = match slot.simulator { Some(s) => !slot.in_use && !s.alive(); None => false }
+  browser_dead || simulator_dead
 }
 
-fn computer_slot_retire(views : Option[host_connects::ScreenViews], slot : ComputerViewSlot) -> Unit {
+fn computer_slot_retire(views : Option[host_connects::ScreenViews], slot : ComputerViewSlot, doomed : Array[host_connects::SimulatorAgentView]) -> Unit {
   slot.closed = true
   slot.closing = true
   if let Some(b) = slot.browser {
     slot.browser = None
     if slot.in_use { b.abort() } else { b.close() }
   }
+  if let Some(s) = slot.simulator {
+    slot.simulator = None
+    // (in use: its owner closes it as it checks it in)
+    if slot.in_use { s.abort() } else { doomed.push(s) }
+  }
   if let Some(v) = views { v.leave(slot.view.id) }
+}
+
+/// Closes the simulator views let go under the lock, off it.
+fn ComputerViews::close_doomed(self : ComputerViews) -> Unit {
+  let out = self.state.with_lock(fn(st) {
+    let out : Array[host_connects::SimulatorAgentView] = []
+    while st.doomed.pop() is Some(s) { out.push(s) }
+    out
+  })
+  for s in out { s.close() }
 }
 
 fn computer_views_sweep_locked(
@@ -110,7 +133,7 @@ fn computer_views_sweep_locked(
         Some(obs) if obs.uncertain => ()
         _ => { let _ = st.observations.remove(key) }
       }
-      computer_slot_retire(views, slot)
+      computer_slot_retire(views, slot, st.doomed)
       closed += 1
     }
   }
@@ -173,7 +196,7 @@ fn ComputerViews::acquire(
     None => return None
   }
   let key = computer_view_key(session, screen)
-  self.state.with_lock(fn(st) {
+  let got = self.state.with_lock(fn(st) {
     if expected_epoch >= 0 && computer_current_epoch_locked(st, session) != expected_epoch {
       None
     } else {
@@ -193,6 +216,7 @@ fn ComputerViews::acquire(
             screen,
             view,
             browser: None,
+            simulator: None,
             in_use: false,
             closing: false,
             expires_at: now_ms + COMPUTER_VIEW_IDLE_MS,
@@ -203,6 +227,8 @@ fn ComputerViews::acquire(
       }
     }
   })
+  self.close_doomed()
+  got
 }
 
 /// Checks out an existing live `BrowserAgentSession` for exclusive I/O ownership by WaitPool.
@@ -229,6 +255,7 @@ fn ComputerViews::checkout_browser(
       _ => None
     }
   })
+  self.close_doomed()
   found
 }
 
@@ -323,6 +350,7 @@ fn ComputerViews::sweep_idle(self : ComputerViews, now_ms : Int64) -> Int {
   let closed = self.state.with_lock(fn(st) {
     computer_views_sweep_locked(self.views, st, now_ms)
   })
+  self.close_doomed()
   closed
 }
 
@@ -340,7 +368,7 @@ fn ComputerViews::close_session(self : ComputerViews, session : String) -> Int {
     for key in drop {
       if let Some(slot) = slots.get(key) {
         let _ = slots.remove(key)
-        computer_slot_retire(self.views, slot)
+        computer_slot_retire(self.views, slot, st.doomed)
         closed += 1
       }
     }
@@ -354,6 +382,7 @@ fn ComputerViews::close_session(self : ComputerViews, session : String) -> Int {
     }
     closed
   })
+  self.close_doomed()
   closed
 }
 
@@ -365,13 +394,14 @@ fn ComputerViews::close_all(self : ComputerViews) -> Int {
     let mut closed = 0
     for key in slots.keys() {
       let slot = slots[key]
-      computer_slot_retire(self.views, slot)
+      computer_slot_retire(self.views, slot, st.doomed)
       closed += 1
     }
     slots.clear()
     st.observations.clear()
     closed
   })
+  self.close_doomed()
   closed
 }
 
@@ -386,5 +416,6 @@ fn ComputerViews::open_keys(self : ComputerViews, now_ms : Int64) -> Array[Strin
       out.push(slot.session + " " + slot.screen)
     }
   })
+  self.close_doomed()
   out
 }

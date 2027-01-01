@@ -1,0 +1,194 @@
+import "base_codec"
+import "host_runtime"
+import "net"
+import "station_common"
+
+// An agent's simulator view kept open between `computer` calls (host_sessions `ComputerViews`, 60 s unused at most),
+// so a call does not open the Helper's view and wait for its first picture again. One owner at a time: the wait pool
+// thread that checked it out does its I/O; anyone else only aborts it (`abort`), and its owner frees it (`close`). It
+// keeps only the socket and what the Helper said of the picture's size (sent once, before the first picture and as it
+// changes): each call reads and writes it through a `DesktopFrames` of its own, on its own thread, made anew from them.
+//
+// A reused view answers no picture from before its call: the Helper sends a picture only for an ask (message 1) and
+// one for each (ScreenView.swift `pump`), so a view whose last ask was answered (a call that ended with nothing asked,
+// half read or held) is owed none; `settle` reads what came since without waiting and refuses the view if a picture
+// is among it, the Helper ended it or refused, or a record is half sent. What `picture` answers next is then the one its
+// own ask brought, of the device's framebuffer as the Helper had it when it took that ask.
+
+/// What a view keeps from call to call: the picture's size, whether its Helper says fences back, and how many it was
+/// sent (so a fence's id is never one an earlier call's late answer bears).
+struct SimulatorAgentSize {
+  mut width : Int
+  mut height : Int
+  mut config : String
+  mut fence_ok : Bool
+  mut fences : Int
+}
+
+pub struct SimulatorAgentView {
+  /// Which view it is, one number a process.
+  pub id : Int
+  fd : Int
+  abort_token : host_runtime::CancelToken
+  stop : host_runtime::CancelToken
+  size : Mutex[SimulatorAgentSize]
+  // 0 while its socket is open; whoever moves it off 0 frees it.
+  closed : AtomicInt
+  // 1 once a call left it as no next call may take it (ended, asked, half read, a key left down).
+  spent : AtomicInt
+}
+
+let SIMULATOR_AGENT_VIEWS : AtomicInt = AtomicInt::new(0)
+
+/// A view over an open socket to the Helper (or a test's socket pair), owning `fd` from here on, whatever it answers.
+/// Its I/O stops with `stop` or `abort`. It waits for the Helper's first message (the view's info, or its refusal,
+/// which is its error), asking no picture.
+pub fn SimulatorAgentView::on_socket(w : World, stop : host_runtime::CancelToken, fd : Int, handshake : String = "") -> Result[SimulatorAgentView, String] {
+  let abort_token = host_runtime::CancelToken::new()
+  let view = SimulatorAgentView::{
+    id: SIMULATOR_AGENT_VIEWS.fetch_add(1) + 1,
+    fd,
+    abort_token,
+    stop: host_runtime::CancelToken::any(stop, abort_token),
+    size: Mutex::new(SimulatorAgentSize::{ width: 0, height: 0, config: "", fence_ok: false, fences: 0 }),
+    closed: AtomicInt::new(0),
+    spent: AtomicInt::new(0),
+  }
+  let opened = view.with_frames(w, fn(frames : DesktopFrames) -> Result[Unit, String] {
+    if handshake != "" { (frames.write)(handshake)? }
+    simulator_agent_info(frames)
+  })
+  if opened is Err(e) {
+    view.close()
+    return Err(e)
+  }
+  Ok(view)
+}
+
+/// The Helper's first message read: its refusal (`restart` with its pid, no capture) is the view's error.
+fn simulator_agent_info(frames : DesktopFrames) -> Result[Unit, String] {
+  let until = clock_monotonic_us() + 30000000L
+  while !host_runtime::cancelled(frames.stop) {
+    match frames.record(until)? {
+      None => return Err("the simulator did not answer in time")
+      Some((kind, data)) =>
+      if kind == 1 {
+        return frames.metadata(data)
+      } else if kind == 2 {
+        frames.config_record(data)?
+      } else if kind == 3 {
+        return Err("the simulator sent a picture nobody asked for")
+      }
+    }
+  }
+  Err("station stopping")
+}
+
+fn DesktopFrames::config_record(self : DesktopFrames, data : Bytes) -> Result[Unit, String] {
+  if data.length() < 8 || data.length() > 65536 { return Err("the desktop helper sent an invalid configuration") }
+  self.dimensions(screen_u32(data, 0).to_int(), screen_u32(data, 4).to_int(), data.slice(8, data.length()))
+}
+
+/// The view an agent's simulator call is answered through, opened as `with_simulator_pictures` opens one (a Helper
+/// said to be starting again is waited for and asked once more).
+pub fn SimulatorAgentView::open(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], device : SimulatorScreen) -> Result[SimulatorAgentView, String] {
+  let helper = match helper { Some(helper) => helper; None => return Err("still.fail Helper is not installed on this Mac") } // brand: told to the agent, as with_simulator_pictures says it
+  helper.ensure(w, stop)?
+  let options = agent_picture_options()
+  let codec = options.choose(["h265", "h264", "jpeg"])?
+  let handshake = base_codec::json_stringify(base_codec::json_obj(simulator_view_fields(options, codec, helper.token()?, device.udid, agent=true))) + "\n"
+  helper.asked_again(w, stop, 0L, fn() -> Result[SimulatorAgentView, String] {
+    let path = helper.socket()
+    let fd = unsafe { hc_helper_dial(path.as_cstr()) }
+    let _ = path.length()
+    if fd < 0 { return Err("cannot reach still.fail Helper for the screen") } // brand: told to the agent, as with_simulator_pictures says it
+    SimulatorAgentView::on_socket(w, stop, fd, handshake=handshake)
+  })
+}
+
+/// `use` given this call's frames over the view's socket; what the view keeps (the picture's size, whether a next call
+/// may take it) is taken back from them after.
+pub fn[T] SimulatorAgentView::with_frames(self : SimulatorAgentView, w : World, use : (DesktopFrames) -> Result[T, String]) -> Result[T, String] {
+  if !self.alive() { return Err("the simulator view has ended") }
+  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, self.stop)?
+  if !reactor.add(w, self.fd, 0, net::EV_READ) {
+    reactor.close(w)
+    self.spent.store(1)
+    return Err("cannot watch still.fail Helper's screen") // brand: told to the agent, as with_simulator_pictures says it
+  }
+  let fd = self.fd
+  let stop = self.stop
+  let write = fn(text : String) -> Result[Unit, String] { write_helper_screen(w, reactor, fd, stop, text) }
+  let read = fn(wait : Int) -> Result[Option[Bytes], String] { read_helper_screen(w, reactor, fd, wait) }
+  let input = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let frames = DesktopFrames::{ ..desktop_pipe(stop, Simulator(input), agent_picture_options(), "jpeg", read, write), source_fd: fd, nonblock_read: true }
+  let (width, height, config, fence_ok, fences) = self.size.with_lock(fn(s) { (s.width, s.height, s.config, s.fence_ok, s.fences) })
+  frames.width = width
+  frames.height = height
+  frames.config = config
+  frames.fence_ok = fence_ok
+  frames.fences = fences
+  let used = use(frames)
+  let (nw, nh, nc, nf, nn) = (frames.width, frames.height, frames.config, frames.fence_ok, frames.fences)
+  self.size.with_lock(fn(s) {
+    s.width = nw
+    s.height = nh
+    s.config = nc
+    s.fence_ok = nf
+    s.fences = nn
+  })
+  if frames.closed || frames.asked || frames.pending is Some(_) || frames.filled != 0 || frames.at != frames.buffer.length() || frames.unreleased.length() > 0 || input.held != 0 {
+    self.spent.store(1)
+  }
+  reactor.close(w)
+  used
+}
+
+pub fn SimulatorAgentView::alive(self : SimulatorAgentView) -> Bool {
+  self.closed.load() == 0 && !host_runtime::cancelled(self.stop)
+}
+
+/// Whether the next call may take this view as it is: open, and its last call left nothing asked, half read or held.
+pub fn SimulatorAgentView::reusable(self : SimulatorAgentView) -> Bool {
+  self.alive() && self.spent.load() == 0
+}
+
+/// What the Helper said since the view's last call, read without waiting; false (the view is not to be used) where it
+/// ended, refused, sent a picture nobody asked for, said a fence back late (an earlier call's input was not known done
+/// when it ended: DesktopFrames::settle) or left a record half sent.
+pub fn SimulatorAgentView::settle(self : SimulatorAgentView, w : World) -> Bool {
+  if !self.reusable() { return false }
+  let settled = self.with_frames(w, fn(frames : DesktopFrames) -> Result[Unit, String] {
+    let until = clock_monotonic_us() + 1000000L
+    while true {
+      match frames.record(until, nonblock=true)? {
+        None => break
+        Some((kind, data)) => {
+          if kind == 1 { frames.metadata(data)? }
+          if kind == 2 { frames.config_record(data)? }
+          if kind == 3 { return Err("a picture nobody asked for") }
+          if kind == 4 && data.length() <= 65536 {
+            if let Ok(doc) = desktop_meta(data) {
+              if station_common::json_str_field(doc, "fenced") is Some(_) { return Err("a fence said back late") }
+            }
+          }
+        }
+      }
+    }
+    Ok(())
+  })
+  if settled is Err(_) { self.spent.store(1) }
+  self.reusable()
+}
+
+/// Wakes any I/O under way and makes it fail at once, freeing nothing (its owner does, `close`).
+pub fn SimulatorAgentView::abort(self : SimulatorAgentView) -> Unit {
+  host_runtime::cancel(self.abort_token)
+}
+
+/// Closes the socket (the Helper ends the view and lets go of what it held); only its sole owner, with no I/O under way.
+pub fn SimulatorAgentView::close(self : SimulatorAgentView) -> Unit {
+  host_runtime::cancel(self.abort_token)
+  if self.closed.fetch_add(1) != 0 { return }
+  unsafe { hc_unix_close(self.fd) }
+}
