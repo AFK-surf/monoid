@@ -526,8 +526,8 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),
   // its ends where theirs are on a card (out in its foot corners). In Comma's look, on the card's paper, each field
-  // its own ground and hairline (the paper's own would leave it a shadow alone), its words where the card's begin and
-  // of their size
+  // its own ground and hairline (the paper's own would leave it a shadow alone), its frame where the card's words begin,
+  // its words of their size
   let solid_field = foot && !comma
   let field_in : Option[Double] = if comma { Some(vault_comma_field_in) } else { Option::None }
   let field_words : Option[ui::TextSize] = if comma { Some(.Ui) } else { Option::None }
@@ -535,9 +535,9 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   let field_high : Option[Double] = if comma { Some(sf::button_height()) } else { Option::None }
   // In Comma's look, the field and the answer under it one group (zone): on one line where the card has the room for
   // both, the field taking what the answer leaves (where to keep it, then 不保存 and 保存 after what is typed, as read);
-  // else the answer on a line of its own under the field, as close under it as the tray is in from the card's foot, so
-  // the two read as one apart from the words over them (vault_comma_zone_room). A field of more than one line (a
-  // login's account over its secret, a key) always over the answer.
+  // else the answer on a line of its own under the field, as close under it as they stand on one line, so the two read
+  // as one apart from the words over them (vault_comma_zone_room). A field of more than one line (a login's account over
+  // its secret, a key) always over the answer.
   let multi_line = fn() {
     match typing() {
       Some(ty) => ty.kind == "ssh_key" || asks_user()
@@ -1025,18 +1025,13 @@ fn vault_asked_notes_text(ask : Asked, request : String) -> String {
 ///|
 /// What is asked in `v` (vault_asked's, as nodes), as `ask()` says it now: its title, the agent's reason, the command
 /// (one line of it; `full_command`: all of it, a history's), how it is given, and only what is out of the ordinary.
-fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, request? : () -> String, dismiss? : (view::View) -> Unit, chosen? : () -> Option[(String, String, Bool)], comma_pad? : Bool) -> Unit {
+/// `foot`: whether its card has one under it (ask_head_pad).
+fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, request? : () -> String, dismiss? : (view::View) -> Unit, chosen? : () -> Option[(String, String, Bool)], foot~ : Bool = true) -> Unit {
   let request = match request { Some(x) => x, None => fn() { "" } }
-  let comma_pad = match comma_pad { Some(x) => x, None => false }
-
   v.box(fn(w) {
     sf::style_node(w, fn() { sf::ask_what }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     if !full_command {
-      // Top credential identity zone inside `vault_pass_card_node`: horizontal `card_pad` (24pt)
-      // matches `card_words=true` inside the concentric foot so every text line aligns to 24.0pt.
-      // In Comma's look, matches Comma's QuestionCard head padding (16pt top/sides, 12pt before foot).
-      let pad = if comma_pad { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }
-      w.padding(.Is(pad), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      w.padding(.Is(ask_head_pad(foot~)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }
     w.box(fn(head) {
       sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -1383,6 +1378,15 @@ fn vault_pass_card_node(parent : view::View, body : (view::View) -> Unit, comma_
 }
 
 ///|
+/// The room about what is asked at the head of an ask's glass card: Comma's look 16 in on every side, as its
+/// QuestionCard's head, else card_pad in from its sides, where a foot's words are too (`card_words`), and 18 from its
+/// top; 12 over its `foot`, as far from its end as from its top where it has none.
+pub fn ask_head_pad(foot~ : Bool = true) -> (Double, Double, Double, Double) {
+  let (side, top) = if sf::comma_look_now() { (16.0, 16.0) } else { (sf::card_pad_now(), 18.0) }
+  (side, top, side, if foot { 12.0 } else { top })
+}
+
+///|
 /// Unified-glass foot container: full-bleed 0.5pt hairline divider over the single continuous iOS 27
 /// Liquid Glass slab (no second background tint), keeping concentric bottom-corner padding
 /// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment. Every ask's glass card's (a vault's,
@@ -1445,7 +1449,7 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
   let comma = sf::comma_look_now()
   let top_deny = fn() { can_deny() && (!comma || answer() is .NotHere) }
   vault_pass_card_node(v, comma_card=comma, fn(k) {
-    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, top_deny, comma_pad=comma) }, chosen=fn() { vault_save_chosen(core, ws(), request(), ask().save_targets) }, comma_pad=comma)
+    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, top_deny, comma_pad=comma) }, chosen=fn() { vault_save_chosen(core, ws(), request(), ask().save_targets) })
     answered_in_place_node(k, fn() { collections::opt_map(ended(), fn(e) { (e.0 == "granted", vault_outcome_words(ask(), e.0, e.1)) }) }, fn(a) {
       ask_tray_node(a, words_in=comma, fn(tray) {
         vault_foot_node(tray, core, ws, request, fn() { Some(answer()) }, fn() { ask().writes() }, fn() { ask().typed_in() }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { ask().save_targets }, on_trust?=on_trust, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, shares=fn() { ask().mine }, shared=fn() { ask().mine && !ask().mine_ask }, save_shared=fn() { ask().save_shared }, comma=comma)
@@ -1458,8 +1462,7 @@ pub fn vault_card_node(v : view::View, core : Core, ws : () -> String, request :
 /// What is asked as its card alone in `v`, no answer at its foot (vault_ask_words', as nodes: where nothing is
 /// answered).
 pub fn vault_ask_words_node(v : view::View, ask : () -> Asked) -> Unit {
-  let comma = sf::comma_look_now()
-  vault_pass_card_node(v, comma_card=comma, fn(k) { vault_asked_node(k, ask, false, comma_pad=comma) })
+  vault_pass_card_node(v, comma_card=sf::comma_look_now(), fn(k) { vault_asked_node(k, ask, false, foot=false) })
 }
 
 ///|
@@ -1512,7 +1515,7 @@ pub fn vault_request_node(v : view::View, core : Core, ws : () -> String, reques
   let comma = sf::comma_look_now()
   let top_deny = fn() { can_deny() && (!comma || (match said() { Option::Some((NotHere, _, _)) => true, _ => false })) }
   vault_pass_card_node(v, comma_card=comma, fn(k) {
-    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, top_deny, comma_pad=comma) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) }, comma_pad=comma)
+    vault_asked_node(k, ask, false, request=request, dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, top_deny, comma_pad=comma) }, chosen=fn() { vault_save_chosen(core, ws(), request(), vault_save_targets(core, ws())) })
     ask_tray_node(k, words_in=comma, fn(tray) {
       vault_foot_node(tray, core, ws, request, fn() { collections::opt_map(said(), fn(s) { s.0 }) }, fn() { collections::opt_map(said(), fn(s) { s.1 }).unwrap_or(false) }, fn() { collections::opt_bind(said(), fn(s) { s.2 }) }, fn() { (ask().timeout_kind, ask().timeout_seconds) }, foot=true, describe=fn() { ask().describe }, remove=fn() { ask().remove }, browse=fn() { ask().browse }, targets=fn() { vault_save_targets(core, ws()) }, extra?=extra, extra_shown?=extra_shown, bitwarden_save=bw_save_meta, default_vault=fn() { ask().save_vault_name }, on_vault=true, on_ws_vault=on_ws_vault, on_set_up?=on_set_up, shares=fn() { ask().mine }, shared=fn() { ask().mine && !ask().mine_ask }, save_shared=fn() { ask().save_shared }, comma=comma)
     })

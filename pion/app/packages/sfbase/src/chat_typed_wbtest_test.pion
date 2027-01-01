@@ -449,19 +449,20 @@ fn ct_waiting_cards() -> Array[(String, Bool)] {
 }
 
 ///|
-test "words on their way answer the chat's last card at once where it asks a question, by key and whole; a request (a sign-in, a vault's item, a phone, …) waits on as the core has it, asked or let go of" {
+test "words on their way answer the chat's last card at once where it asks a question, by key and whole; a request (a sign-in, a vault's item, a phone, …) waits on as the core has it, asked or let go of; its agent at work at once either way" {
   let r = ChatRef::{ station: "ws1/st1", session: "typed-asks", title: "", station_name: "", chat_id: "" }
   let rk = r.station + "\u{1}" + r.session
   let out = Outgoing::{ id: "l1", text: "hi", words: None, attachments: [], quotes: [], state: "sending", error: "", joined: false, followed: false, seq: -1.0, time: None, waits: "", progress: None, uploads: [], created_at: 0.0, refused: false, held: false, unsure: false }
-  local_sending.set(rk, [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 9.0 }])
+  let still = [LocalSent::{ row: out, before: collections::ordered_map_new(), newest: 9.0 }]
+  local_sending.set(rk, still)
   let answered = fn(m : Message) { !m.asked && m.decision is Some(d) && d.resolved }
   for c in ct_waiting_cards() {
     for waits in ["\"asked\":true,\"decision\":{\"resolved\":false}", "\"decision\":{\"resolved\":false,\"dismissed\":true}"] {
       let (card, by_words) = c
-      let post = "{\"seq\":5,\"authorKind\":\"agent\",\"text\":\"pick\"," + waits + ",\"card\":" + card + "}"
+      let post = "{\"seq\":5,\"authorKind\":\"agent\",\"by\":{\"agent\":\"a1\",\"name\":\"A\"},\"text\":\"pick\"," + waits + ",\"card\":" + card + "}"
       let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
       typed_list.put("[5,null]", ct_msg(post))
-      let v = chat_view_made(ct_norm_chat(op_json("{\"askBack\":5,\"messages\":[" + post + "]}")))
+      let v = chat_view_made(ct_norm_chat(op_json("{\"askBack\":5,\"agents\":[{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"}],\"messages\":[" + post + "]}")))
       ct_must(v.messages.length() == 1 && v.messages[0].card is Some(_) && !answered(v.messages[0]) && v.ask_back == Some(5.0), "the fixture waits: " + post)
       let (head, card_said) = chat_sent_here(r, v, chat_messages_typed_of(signals::keyed_list(), typed_list))
       let (whole, _) = sent_here_view(r, v, chat_entries(v).0)
@@ -472,6 +473,7 @@ test "words on their way answer the chat's last card at once where it asks a que
         ct_must(card_said is None && head.ask_back == Some(5.0), "a request answered by words, by key: " + post)
         ct_must(physical_equal(whole, v), "a request answered by words, whole: " + post)
       }
+      ct_must(collections::arr_map(answered_at(whole, still), fn(a) { a.key + " " + a.status }) == ["a1 queued"], "its agent not at work at once: " + post)
     }
   }
   local_sending.remove(rk)

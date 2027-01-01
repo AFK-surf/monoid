@@ -342,13 +342,15 @@ pub fn answer_sets_going(a : Agent) -> Bool {
 }
 
 ///|
-/// The agents of `agents` whose card is answered by what is on its way from here before the core has it (`still`): at
-/// work from the frame it is sent, as the core says them once it has it, so the agent's line comes in with the answer,
+/// The agents of `agents` that what is on its way from here sets at work before the core has it (`still`): at work from
+/// the frame it is sent, as the core says them once it has it, so the agent's line comes in with the answer,
 /// the card folding and the answer coming on one way of the list, not a moment after it (the user, 2026-11-09:
 /// 「点选项时「处理中」立刻出来」). Of what the core has it alone says whom it sets at work, its outbox's too.
 /// `asks`: the agent whose latest card the message `ts` is, "" none (one asked again since waits for that one's answer);
-/// `last`: the agent whose card, answered, is the chat's last word, "" none: words sent under it answer it as a pick does.
-pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (String) -> String, last : () -> String) -> Array[Agent] {
+/// `last`: the agent whose card is the chat's last word, and that card's number. What is sent once it is there sets its
+/// agent at work whether it answers the card or not (a request is answered on its card alone), as the core has it; a
+/// card come since is the agent's next word.
+pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (String) -> String, last : () -> Option[(String, Double)]) -> Array[Agent] {
   let out : Array[Agent] = []
   let take = fn(by : String) {
     if by == "" || collections::arr_iter(out).any(fn(a) { a.key == by }) {
@@ -369,7 +371,9 @@ pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (Stri
         take(asks(ts))
       }
     }
-    take(last())
+    if last() is Some((by, seq)) && seq <= l.newest {
+      take(by)
+    }
   }
   out
 }
@@ -387,8 +391,8 @@ pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
     }
   }, fn() {
     match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
-      Some(m) => if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false)) { m.by.agent.unwrap_or("") } else { "" }
-      _ => ""
+      Some(m) if m.card is Some(_) => Some((m.by.agent.unwrap_or(""), m.seq))
+      _ => Option::None
     }
   })
 }

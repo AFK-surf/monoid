@@ -1795,14 +1795,12 @@ let vault_hero_body_room : (Double, Double, Double, Double) = (0.0, 6.0, 0.0, 0.
 let vault_hero_note_room : (Double, Double, Double, Double) = (0.0, 4.0, 0.0, 0.0)
 
 ///|
-/// In Comma's look, a field's words as far in its frame as the card's words are past its foot (16 for the head's
-/// padding, less the tray's 8): the placeholder on the words' rail.
+/// In Comma's look, how far a field's words are in from its frame, which begins and ends where the card's words do.
 let vault_comma_field_in : Double = 8.0
 
 ///|
 /// In Comma's look, how far apart a card's field and its answer are, along their line and from one line to the next:
-/// as far as the tray is in from the card's foot (sf::corner_inset), so the field, the answer and the card's foot keep
-/// one measure and read as one group.
+/// less than the card's own margin, so the two read as one group.
 let vault_comma_zone_gap : Double = 8.0
 
 ///|

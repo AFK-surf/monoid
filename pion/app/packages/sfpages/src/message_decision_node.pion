@@ -45,20 +45,10 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     Option::None if m.options is Option::None => if m.asked { .Alone } else { Asks::Nothing }
     // (a card in place of its words, answered on it (message_card_node): nothing under it but 忽略 while it is asked,
     // so one gone stale, from another station or with nothing left to press is never a way that ends)
-    Option::Some(pos) if (match pos.ask { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(p) if (match p.phone { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) =>
-    if (match at6.plugin { Some(a) => sfbase::plugins_on(a.ws), _ => false }) {
-      card_asks(m)
-    } else {
-      match at6.plugin {
-        Some(pa) if pa.status.unwrap_or("") == "" && !decision_settled(m) => .PluginOff
-        _ => card_asks(m)
-      }
-    }
+    Option::Some(_) if !(in_place_of(m) is InPlace::Words) => card_asks(m)
+    // (a plugin's with plugins off here: its post's words, and why there is no card while it waits)
+    Option::Some(at2) if at2.plugin is Some(_) =>
+    if collections::opt_bind(at2.plugin, fn(a) { a.status }).unwrap_or("") == "" && !decision_settled(m) { .PluginOff } else { card_asks(m) }
     Option::Some(atq) if atq.kind == "questions" && atq.vault == "" => .Questions
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
@@ -66,8 +56,8 @@ fn decision_asks(m : sfbase::Message) -> Asks {
 }
 
 ///|
-/// Under a post whose card is in place of its words (a vault item's, a phone's, a sign-in's, a rig's, a password's, a plugin ask's):
-/// 忽略 alone while it is asked (`asked`: the core's, gone once answered or let go), else nothing.
+/// Under a post whose card is in place of its words (in_place_of): 忽略 alone while it is asked (`asked`: the core's, gone
+/// once answered or let go), else nothing.
 fn card_asks(m : sfbase::Message) -> Asks {
   if m.asked && !decision_settled(m) { .Alone } else { Asks::Nothing }
 }
@@ -118,7 +108,6 @@ let let_go_waits_ms : Double = 3000.0
 /// other way meanwhile) is taken at its word let_go_waits_ms after the answer. What was answered before `v` was made is
 /// the view's to say.
 fn let_go_told(v : view::View, here : MessageNodeHere, seq : () -> Double, told : (Bool) -> Bool) -> Unit {
-  if here.picture is Some(_) { return }
   let over = fn() {
     signals::untracked(fn() {
       if decision_thread(here) is Some(thread) && let_go_last(here, seq()) is Some(s) && s.answered {
@@ -156,9 +145,10 @@ fn decision_let_go(here : MessageNodeHere, m : sfbase::Message) -> Bool {
 }
 
 ///|
-/// Whether the viewer is asked what post `m` asks, or asked it again here just now, nobody having answered it.
+/// Whether the viewer is asked what post `m` asks, or asked it again here just now, nobody having answered it. A picture of
+/// the chat asks nobody.
 fn decision_asked(here : MessageNodeHere, m : sfbase::Message) -> Bool {
-  !(m.decision is Some(d) && d.resolved) && (m.asked || let_go_here(here, m.seq) == Some(false))
+  here.picture is Option::None && !(m.decision is Some(d) && d.resolved) && (m.asked || let_go_here(here, m.seq) == Some(false))
 }
 
 ///|
@@ -169,14 +159,13 @@ fn asks_again(here : MessageNodeHere, seq : Double) -> Bool {
 
 ///|
 /// What post `m` asks under it as the viewer has it in the chat `here` is: as the post says (decision_asks), and of a card
-/// let go of the one line that stays while it can be asked again. Of what it asks with that line alone, a picture of the
-/// chat says nothing.
+/// let go of the one line that stays while it can be asked again; what it asks with that line alone, of the viewer alone.
 fn asks_here(here : MessageNodeHere, m : sfbase::Message) -> Asks {
   let stays = fn() {
     if decision_let_go(here, m) { asks_again(here, m.seq) } else { decision_asked(here, m) }
   }
   match decision_asks(m) {
-    Asks::Alone if here.picture is Some(_) => Asks::Nothing
+    Asks::Alone if !decision_asked(here, m) => Asks::Nothing
     Asks::Nothing if m.card is Some(_) && stays() => Asks::Alone
     asks => asks
   }
@@ -3161,13 +3150,12 @@ fn ask_dismiss_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
 ///|
 /// The line under post `m` where no card under it is answered: whom it waits for (`who`, 待你决策 where that is not said)
 /// and 忽略 beside it while the viewer is asked; let go of, that, and 撤销 beside it while it can be asked again. The old
-/// look says 忽略 alone (ask_dismiss_node). A picture of the chat asks nobody. `stands`: while it is here, not leaving,
-/// what it says held from then on.
+/// look says 忽略 alone (ask_dismiss_node). `stands`: while it is here, not leaving, what it says held from then on.
 fn ask_line_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, who : () -> String, stands~ : () -> Bool = fn() { true }) -> Unit {
   let loc = "src/sfpages/message_decision_node.pion@stillfail"
   let comma = sf::comma_look_now()
   let gone = v.memo(said_while(stands, fn() { decision_let_go(here, m()) }))
-  let asked = v.memo(said_while(stands, fn() { here.picture is Option::None && !decision_let_go(here, m()) && decision_asked(here, m()) }))
+  let asked = v.memo(said_while(stands, fn() { !decision_let_go(here, m()) && decision_asked(here, m()) }))
   if !comma { ask_dismiss_node(v, src, here, fn() { m().seq }, asked, false) }
   let said = said_while(stands, fn() {
     if gone() {
