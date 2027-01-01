@@ -163,6 +163,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "session.delete" || kind == "decision.dismiss" || kind == "decision.close" {
         if kind == "session.new" && code == "pending_gone" {
           s.watches.push((at, target))
+          let _ = self.clear_pending_open_matching(at, target)
         }
         t.chats = true
         t.all_dirty = true
@@ -326,7 +327,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
   } else if kind == "pending_queue" || kind == "upload" {
     if kind == "pending_queue" {
       if target.starts_with("new:") {
-        t.chats = true
+        t.outbox_chats = true
         t.all_dirty = true
       }
       s.watches.push((at, target))

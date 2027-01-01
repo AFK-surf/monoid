@@ -776,3 +776,133 @@ test "hovered format switch keeps folder_kids style until hover ends, clears onc
   sffixture::fx_projects_reset()
   if err != "" { panic(err) }
 }
+
+///|
+test "grouped sidebar: auto-station rebind keeps row visible and highlighted in collapsed folder" {
+  sfbase::reset()
+  reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fx_projects_on.v = true
+  let base = sffixture::fixture("projects-arc")
+  let st_a = rig_workspace.id + "/st-a"
+  let st_b = rig_workspace.id + "/st-b"
+  let pk = "new:rebind-1"
+  let make_chats = fn(station : String, id : String, session : String, ck : String, title : String, ver : Int) -> sfbase::Topic {
+    let item_pairs : Array[(String, codec::Json)] = [
+      ("station", codec::Json::String(station)),
+      ("id", codec::Json::String(id)),
+      ("session", codec::Json::String(session)),
+      ("title", codec::Json::String(title)),
+      ("ago", codec::Json::String("刚刚")),
+      ("last", codec::Json::String("hi")),
+    ]
+    if ck != "" { item_pairs.push(("clientKey", codec::Json::String(ck))) }
+    let grp_f = codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("folder:f0")),
+      ("label", codec::Json::String("F0")),
+      ("kind", codec::Json::String("folder")),
+      ("folder", codec::Json::String("f0")),
+      ("chatCount", codec::Json::Number(2.0, Option::None)),
+      ("collapsed", codec::Json::True),
+      ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(item_pairs))])),
+    ]))
+    let grp_u = codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String("unclassified")),
+      ("label", codec::Json::String("未分类")),
+      ("kind", codec::Json::String("unclassified")),
+      ("chatCount", codec::Json::Number(0.0, Option::None)),
+      ("items", codec::Json::Array([])),
+    ]))
+    let root = codec::Json::Object(collections::ordered_map_from_array([
+      ("grouped", codec::Json::True),
+      ("groups", codec::Json::Array([grp_f, grp_u])),
+    ]))
+    sfbase::Topic::{ value: Some(root), error: Option::None, version: ver }
+  }
+  let chats_sig : signals::Signal[sfbase::Topic] = signals::signal(make_chats(st_a, pk, pk, pk, "Rebind Pending", 1))
+  let head_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let row_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" { return chats_sig.get() }
+      if name == "chat" {
+        return sfbase::Topic::{ value: head_sig.get(), error: Option::None, version: 1 }
+      }
+      if name == "chatRow" {
+        return sfbase::Topic::{ value: row_sig.get(), error: Option::None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: st_a, session: pk, title: "Rebind Pending", station_name: "A", chat_id: "" }))
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 }, under: fn() { 0.0 }, foot: fn() { 0.0 }, ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] }, after: fn(_, _) { [] }, others: [], shown: fn() { 0 }, at: .Side, watched: fn() { true },
+    }
+    root.box(fn(col) {
+      col.grow(.Is(1.0), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(col, src, fn() { Some(rig_workspace) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  }, w=692.0, h=763.0, platform=0, scale=2.0, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  // Mark folder:f0 collapsed in prefs so group_is_collapsed returns true.
+  sfbase::set_group_collapsed(src, rig_workspace.id, "folder:f0", true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let has_row = fn(title : String) -> Bool {
+    t.find(title) is Some(_)
+  }
+  let cleanup = fn() {
+    sffixture::fx_projects_reset()
+    sfbase::app.nav.pop() |> ignore
+  }
+  if !has_row("Rebind Pending") {
+    cleanup()
+    panic("stage 1: pending row missing in collapsed folder")
+  }
+  // Stage 2: auto-station rebound to st_b while Page::Chat still holds st_a/new:rebind-1.
+  let head_b_pending = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String(pk)),
+    ("threadStation", codec::Json::String(st_b)),
+    ("title", codec::Json::String("Rebind B Pending")),
+    ("messages", codec::Json::Array([])),
+  ]))
+  signals::start_batch()
+  head_sig.set(Some(head_b_pending))
+  chats_sig.set(make_chats(st_b, pk, pk, pk, "Rebind B Pending", 2))
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let resolved_b = signals::untracked(fn() { resolved_open_chat(src) })
+  if !has_row("Rebind B Pending") || !(resolved_b is Some(rb) && rb.station == st_b && rb.session == pk) {
+    cleanup()
+    panic("stage 2: rebound row hidden or open_chat unresolved")
+  }
+  // Stage 3: formal chat lands on st_b without clientKey and with head.chat_id absent.
+  let head_b_made = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("chat:c-1")),
+    ("threadStation", codec::Json::String(st_b)),
+    ("title", codec::Json::String("Rebind B Made")),
+    ("messages", codec::Json::Array([])),
+  ]))
+  signals::start_batch()
+  head_sig.set(Some(head_b_made))
+  chats_sig.set(make_chats(st_b, "c-1", "chat:c-1", "", "Rebind B Made", 3))
+  signals::end_batch()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let resolved_made = signals::untracked(fn() { resolved_open_chat(src) })
+  if !has_row("Rebind B Made") || !(resolved_made is Some(rm) && rm.station == st_b && rm.session == "chat:c-1" && rm.chat_id == "") {
+    cleanup()
+    panic("stage 3: made row hidden or resolved_open_chat wrong")
+  }
+  cleanup()
+}

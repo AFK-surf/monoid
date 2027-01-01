@@ -501,3 +501,31 @@ test "sidebar hover: a made new chat losing clientKey keeps its row in place (gr
     panic("grouped list dropped chat:c-1 or lost day_breaks when client_key cleared")
   }
 }
+
+///|
+test "sidebar hover: archiving one row with a shared non-new clientKey does not steal the other station's row" {
+  fresh_app()
+  let k = "held/shared-non-new-ck"
+  let d0 = [sfbase::ChatDay::{
+    ..held_group("one", ["id-a"]),
+    chat_count: 3,
+    items: [
+      held_new_item("ws/s1", "id-a", "plain-k"),
+      held_new_item("ws/s1", "x", ""),
+      held_new_item("ws/s2", "id-b", "plain-k"),
+    ],
+  }]
+  ignore(sfbase::held_order(k, d0, false))
+  let d1 = [sfbase::ChatDay::{
+    ..held_group("one", ["x"]),
+    chat_count: 2,
+    items: [
+      held_new_item("ws/s1", "x", ""),
+      held_new_item("ws/s2", "id-b", "plain-k"),
+    ],
+  }]
+  let got = sfbase::held_order(k, d1, true, hover=true)
+  if held_ids(got) != ["x", "id-b"] || got[0].items[1].station != "ws/s2" {
+    panic("expected [x, id-b@ws/s2], got " + held_ids(got).join(","))
+  }
+}

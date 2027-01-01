@@ -65,8 +65,18 @@ struct ChatsWindows {
   known : Array[ListKnown]
   /// The Arc top's pins read last (`arc_top_named`'s): of which record and stations, their keys and its cache key.
   mut top_named : Option[ArcTopNamed]
-  /// Focused `new:` chat per workspace (memory only, never persisted to `prefs.openChat`).
-  pending_open_chat : Map[String, (String, String)]
+  /// Focused `new:` chat per window (memory only, never persisted to `prefs.openChat` until promoted).
+  pending_open_chat : Map[Int64, PendingOpenChat]
+  mut pending_open_seq : Int64
+}
+
+struct PendingOpenChat {
+  ws : String
+  window : Int64
+  station : String
+  key : String
+  orig_key : String
+  seq : Int64
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
@@ -77,6 +87,7 @@ fn ChatsWindows::new() -> ChatsWindows {
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
     folder_docs: Map::new(), folder_docs_now: store::DbKeyedCache::new(["moved"], max_entries=FOLDER_DOCS_KEPT), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], filed_whole: false, top_named: None,
     pending_open_chat: Map::new(),
+    pending_open_seq: 0L,
   }
 }
 
@@ -89,6 +100,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.made.clear()
   self.turns.clear()
   self.pending_open_chat.clear()
+  self.pending_open_seq = 0L
   self.filed_whole = false
   self.forget_made()
 }
@@ -264,7 +276,7 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
     sql::SqlResult::Err(_) => base_codec::Json::Null
   }
   let (collapsed, prefs_open) = chats_collapsed_of(prefs, ws)
-  let open = match self.chats_windows.pending_open_chat.get(ws) {
+  let open = match self.pending_open_chat_for_ws(ws) {
     Some(p) => Some(p)
     None => prefs_open
   }
@@ -798,7 +810,12 @@ fn ClientCore::cc_drop_workspace(self : ClientCore, ws : String, stations : Arra
   for k in kept {
     self.chat_cc.push(k)
   }
-  self.chats_windows.pending_open_chat.remove(ws)
+  for win in self.chats_windows.pending_open_chat.keys() {
+    match self.chats_windows.pending_open_chat.get(win) {
+      Some(e) if e.ws == ws => self.chats_windows.pending_open_chat.remove(win)
+      _ => ()
+    }
+  }
   for key in self.chats_windows.scopes.keys() {
     if self.chats_windows.scopes.get(key) == Some(ws) {
       self.chats_windows.forget(key)
@@ -806,17 +823,121 @@ fn ClientCore::cc_drop_workspace(self : ClientCore, ws : String, stations : Arra
   }
 }
 
+fn ClientCore::pending_open_chat_for_ws(self : ClientCore, ws : String) -> Option[(String, String)] {
+  let mut best : Option[PendingOpenChat] = None
+  for win in self.chats_windows.pending_open_chat.keys() {
+    match self.chats_windows.pending_open_chat.get(win) {
+      Some(e) if e.ws == ws => match best {
+        None => best = Some(e)
+        Some(prev) => if e.seq > prev.seq { best = Some(e) }
+      }
+      _ => ()
+    }
+  }
+  match best { Some(e) => Some((e.station, e.key)); None => None }
+}
+
+fn ClientCore::set_pending_open_chat(self : ClientCore, window : Int64, ws : String, station : String, key : String, orig_key : String) -> Option[String] {
+  let prev = self.chats_windows.pending_open_chat.get(window)
+  self.chats_windows.pending_open_seq += 1L
+  let seq = self.chats_windows.pending_open_seq
+  self.chats_windows.pending_open_chat.set(window, PendingOpenChat::{ ws, window, station, key, orig_key, seq })
+  match prev {
+    Some(e) if e.ws == ws && e.station == station && e.key == key && e.orig_key == orig_key => None
+    Some(e) if e.ws != ws => Some(e.ws)
+    _ => Some(ws)
+  }
+}
+
+fn ClientCore::clear_pending_open_window(self : ClientCore, window : Int64) -> Option[String] {
+  match self.chats_windows.pending_open_chat.get(window) {
+    Some(e) => {
+      self.chats_windows.pending_open_chat.remove(window)
+      Some(e.ws)
+    }
+    None => None
+  }
+}
+
+fn ClientCore::clear_pending_open_matching(self : ClientCore, station : String, key : String) -> Array[String] {
+  let alt_key = if key.starts_with("new:") { key } else { "new:" + key }
+  let changed : Array[String] = []
+  for win in self.chats_windows.pending_open_chat.keys() {
+    match self.chats_windows.pending_open_chat.get(win) {
+      Some(e) => {
+        let canon = canonical_station(e.ws, station)
+        let st_hit = e.station == station || (canon.length() > 0 && e.station == canon)
+        let key_hit = e.key == key || e.orig_key == key || e.key == alt_key || e.orig_key == alt_key
+        if st_hit && key_hit {
+          self.chats_windows.pending_open_chat.remove(win)
+          if !changed.contains(e.ws) { changed.push(e.ws) }
+        }
+      }
+      None => ()
+    }
+  }
+  if changed.length() > 0 { self.chats_windows.last_group = None }
+  changed
+}
+
+fn ClientCore::pending_open_promoted_for(self : ClientCore, station : String, orig_key : String, window : Int64) -> Option[(String, String, String)] {
+  match self.chats_windows.pending_open_chat.get(window) {
+    Some(e) if e.orig_key == orig_key && !e.key.starts_with("new:") => return Some((e.ws, e.station, e.key))
+    _ => ()
+  }
+  for win in self.chats_windows.pending_open_chat.keys() {
+    match self.chats_windows.pending_open_chat.get(win) {
+      Some(e) if e.orig_key == orig_key && !e.key.starts_with("new:") => {
+        let canon = canonical_station(e.ws, station)
+        if e.station == station || (canon.length() > 0 && e.station == canon) {
+          return Some((e.ws, e.station, e.key))
+        }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
+fn ClientCore::rebind_pending_open_chat(self : ClientCore, old_st : String, there : String, key : String) -> Unit {
+  let changed : Array[String] = []
+  for win in self.chats_windows.pending_open_chat.keys() {
+    match self.chats_windows.pending_open_chat.get(win) {
+      Some(e) if e.station == old_st && (e.key == key || e.orig_key == key) => {
+        let next_ws = self.membership.station_workspace(there, fallback_ws=e.ws)
+        let eff_there = canonical_station(next_ws, there)
+        self.chats_windows.pending_open_chat.set(win, PendingOpenChat::{ ..e, ws: next_ws, station: if eff_there.length() > 0 { eff_there } else { there } })
+        if !changed.contains(e.ws) { changed.push(e.ws) }
+        if !changed.contains(next_ws) { changed.push(next_ws) }
+      }
+      _ => ()
+    }
+  }
+  if changed.length() > 0 {
+    self.chats_windows.last_group = None
+    for ws in changed { self.chats_grouped_said_again(ws, open_only=true) }
+  }
+}
+
 /// Promote any focused `new:` chat entry in memory when its station creates it.
 fn ClientCore::promote_pending_open_chat(self : ClientCore, st : String, from_st : Option[String], want_sess : String, ckey : String, made_sess : String) -> Unit {
   if made_sess.length() == 0 { return }
   let changed : Array[String] = []
-  for ws in self.chats_windows.pending_open_chat.keys() {
-    match self.chats_windows.pending_open_chat.get(ws) {
-      Some((pst, pk)) if (pst == st || from_st == Some(pst)) && (pk == want_sess || pk == ckey) => {
-        self.chats_windows.pending_open_chat.set(ws, (st, made_sess))
-        changed.push(ws)
+  for win in self.chats_windows.pending_open_chat.keys() {
+    match self.chats_windows.pending_open_chat.get(win) {
+      Some(e) => {
+        let canon = canonical_station(e.ws, st)
+        let st_hit = e.station == st || (canon.length() > 0 && e.station == canon) || match from_st { Some(fs) => e.station == fs || e.station == canonical_station(e.ws, fs); None => false }
+        let key_hit = e.orig_key == want_sess || e.orig_key == ckey || e.key == want_sess || e.key == ckey
+        if st_hit && key_hit {
+          let next_ws = self.membership.station_workspace(st, fallback_ws=e.ws)
+          let next_st = canonical_station(next_ws, st)
+          self.chats_windows.pending_open_chat.set(win, PendingOpenChat::{ ..e, ws: next_ws, station: if next_st.length() > 0 { next_st } else { st }, key: made_sess })
+          if !changed.contains(e.ws) { changed.push(e.ws) }
+          if !changed.contains(next_ws) { changed.push(next_ws) }
+        }
       }
-      _ => ()
+      None => ()
     }
   }
   if changed.length() > 0 {

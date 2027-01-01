@@ -3,39 +3,141 @@ import "base_codec"
 import "sql"
 import "store"
 
+fn ClientCore::resolve_pending_focus_made(self : ClientCore, ws : String, eff_st : String, key : String, chat_json : base_codec::Json, window : Int64) -> Option[(String, String, String)] {
+  let id_param = proto_str(chat_json, "id").unwrap_or("")
+  if id_param.length() > 0 && !id_param.starts_with("new:") {
+    return Some((ws, eff_st, id_param))
+  }
+  match self.resolve_made_pending_session(eff_st, key) {
+    Some((made_id, _)) if made_id.length() > 0 && !made_id.starts_with("new:") => return Some((ws, eff_st, made_id))
+    _ => ()
+  }
+  match base_codec::json_get(chat_json, "thread") {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => {
+      let th = n.to_int64()
+      match store::get_chat_by_thread_i64(self.db, eff_st, th) {
+        sql::SqlResult::Ok(Some(rec)) if rec.id.length() > 0 && !rec.id.starts_with("new:") => return Some((ws, eff_st, rec.id))
+        _ => ()
+      }
+      for row in self.local_outbox.made_here.get(eff_st).unwrap_or([]) {
+        if row.0.to_int64() == th && row.1.length() > 0 && !row.1.starts_with("new:") {
+          return Some((ws, eff_st, row.1))
+        }
+      }
+    }
+    _ => ()
+  }
+  self.pending_open_promoted_for(eff_st, key, window)
+}
+
 fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
-  if j_bool(params, "closed") { return }
+  let window = focus_window_of(params)
+  if j_bool(params, "closed") {
+    match self.clear_pending_open_window(window) {
+      Some(ws) => {
+        self.chats_windows.last_group = None
+        self.chats_grouped_said_again(ws, open_only=true)
+      }
+      None => ()
+    }
+    return
+  }
+  let pending_changed : Array[String] = []
+  let push_changed = fn(ws : String) {
+    if !pending_changed.contains(ws) { pending_changed.push(ws) }
+  }
+  match base_codec::json_get(params, "left") {
+    Some(l) => match (nc_chat_of(l), self.chats_windows.pending_open_chat.get(window)) {
+      (Some(left), Some(e)) => {
+        let sess = left.session.unwrap_or("")
+        let eff_left_st = if sess.starts_with("new:") {
+          self.resolve_pending_station(left.station, sess).unwrap_or(left.station)
+        } else {
+          left.station
+        }
+        let canon = canonical_station(e.ws, eff_left_st)
+        let st_hit = e.station == eff_left_st || (canon.length() > 0 && e.station == canon)
+        let key_hit = sess.length() > 0 && (sess == e.key || sess == e.orig_key)
+        if st_hit && key_hit {
+          match self.clear_pending_open_window(window) {
+            Some(ws) => push_changed(ws)
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let chat_is_null = match base_codec::json_get(params, "chat") {
+    Some(base_codec::Json::Null) => true
+    _ => false
+  }
+  if chat_is_null {
+    match self.clear_pending_open_window(window) {
+      Some(ws) => push_changed(ws)
+      None => ()
+    }
+  }
   let chat = present_focus_place(params)
   let opened = match chat {
     Some((station, key)) if self.can_read_station(station) => {
-      let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-      Some((ws, canonical_station(ws, station), key))
+      if key.starts_with("new:") {
+        match self.resolve_pending_station(station, key) {
+          Some(eff_raw_st) if eff_raw_st.length() > 0 && self.can_read_station(eff_raw_st) => {
+            let ws = self.membership.station_workspace(eff_raw_st, fallback_ws=self.workspace)
+            Some((ws, canonical_station(ws, eff_raw_st), key))
+          }
+          _ => None
+        }
+      } else {
+        let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+        Some((ws, canonical_station(ws, station), key))
+      }
     }
     _ => None
   }
   let clear = proto_str(params, "newChat").unwrap_or("")
   let may_clear = clear.length() > 0 && self.can_read_workspace(clear)
-  if opened.is_none() && !may_clear { return }
-  let pending_changed : Array[String] = []
+  if opened.is_none() && !may_clear && pending_changed.length() == 0 { return }
   let mut persist_open : Option[(String, String, String)] = None
+  let chat_json = base_codec::json_get(params, "chat").unwrap_or(base_codec::Json::Null)
   match opened {
     Some((ws, station, key)) if station != "" => if key.starts_with("new:") {
-      if self.chats_windows.pending_open_chat.get(ws) != Some((station, key)) {
-        self.chats_windows.pending_open_chat.set(ws, (station, key))
-        pending_changed.push(ws)
+      match self.resolve_pending_focus_made(ws, station, key, chat_json, window) {
+        Some((mws, mst, formal)) => {
+          match self.clear_pending_open_window(window) {
+            Some(cws) => push_changed(cws)
+            None => ()
+          }
+          for cws in self.clear_pending_open_matching(mst, key) { push_changed(cws) }
+          persist_open = Some((mws, mst, formal))
+        }
+        None => match self.set_pending_open_chat(window, ws, station, key, key) {
+          Some(cws) => {
+            push_changed(cws)
+            push_changed(ws)
+          }
+          None => ()
+        }
       }
     } else {
-      if self.chats_windows.pending_open_chat.contains(ws) {
-        self.chats_windows.pending_open_chat.remove(ws)
-        pending_changed.push(ws)
+      match self.clear_pending_open_window(window) {
+        Some(cws) => push_changed(cws)
+        None => ()
       }
       persist_open = Some((ws, station, key))
     }
     _ => ()
   }
-  if may_clear && self.chats_windows.pending_open_chat.contains(clear) {
-    self.chats_windows.pending_open_chat.remove(clear)
-    if !pending_changed.contains(clear) { pending_changed.push(clear) }
+  if may_clear {
+    match self.chats_windows.pending_open_chat.get(window) {
+      Some(e) if e.ws == clear => match self.clear_pending_open_window(window) {
+        Some(cws) => push_changed(cws)
+        None => ()
+      }
+      _ => ()
+    }
   }
   if pending_changed.length() > 0 { self.chats_windows.last_group = None }
   if persist_open.is_none() && !may_clear {
