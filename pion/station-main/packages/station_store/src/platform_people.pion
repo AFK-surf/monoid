@@ -39,6 +39,22 @@ pub fn platform_users_of(email : String) -> Array[String] {
   users.to_array()
 }
 
+// The `(connect, user)` pairs platforms said have `email` (lower-cased), as many as are kept.
+pub fn platform_entries_of(email : String) -> Array[(String, String)] {
+  if email == "" { return [] }
+  let entries = PLATFORM_EMAILS.with_lock(fn(m : station_common::BoundedFifoMap[String]) -> ImmArray[(String, String)] {
+    let out : Array[(String, String)] = []
+    m.each(fn(k : String, e : String) -> Unit {
+      if e == email {
+        let sep = k.index_of("\u{0}")
+        out.push((k.slice(0, sep), k.slice(sep + 1, k.length())))
+      }
+    })
+    out.to_imm()
+  })
+  entries.to_array()
+}
+
 // What platform `connect` says of user `user` no longer includes an email (comma/surface.ts `learn`: a person a
 // Task's message names with none): none kept of them.
 pub fn platform_email_forget(connect : String, user : String) -> Unit {

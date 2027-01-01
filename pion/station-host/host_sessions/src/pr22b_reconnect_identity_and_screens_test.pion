@@ -1,0 +1,272 @@
+// Deterministic zero-sleep tests for PR-22B:
+// 1. Targeted viewer-only binding (`bind_known_platform_email_for_viewer`) without scanning unrelated history.
+// 2. `ResumeOverviewCache::invalidate_for_method` preserving cache across GET/HEAD while clearing on writes.
+// 3. `MemberScreens::read` skipping SQLite attach when no agent browser screens are active, and `attach_brief`
+//    + `project_member_screens` filtering by `sees_ws`.
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn pr22b_setup_identity_fixture(tag : String) -> (String, sql_db::Db, TurnOwner, MemberEvents, String) {
+  let dir = ai_make_dir("pr22b-" + tag)
+  let db = ai_open_db(dir)
+  let ws = "ws-pr22b"
+  ai_write_cloud_and_seen(
+    dir,
+    ws,
+    "[{\"workspace\":\"" + ws + "\",\"sub\":\"sub-alice\",\"email\":\"alice@pr22b.example.com\",\"role\":\"member\",\"last_seen\":1000}," +
+    "{\"workspace\":\"" + ws + "\",\"sub\":\"sub-bob\",\"email\":\"bob@pr22b.example.com\",\"role\":\"member\",\"last_seen\":1000}]",
+  )
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      ("{\"connects\":[{\"id\":\"p22b\",\"kind\":\"feishu\",\"workspace\":\"" + ws + "\"}]}").to_bytes(),
+      mode=384,
+    ),
+    "config.json",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES " +
+      "('p22b:alice','p22b','thread','claude','p','/w','" + ws + "','tok-a','slack:p22b:ou_pr22b_alice',100,200)," +
+      "('p22b:bob','p22b','thread','claude','p','/w','" + ws + "','tok-b','slack:p22b:ou_pr22b_bob',100,190);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES " +
+      "(1,'feishu:p22b','oc_a','om_a','slack:p22b:ou_pr22b_alice',100)," +
+      "(2,'feishu:p22b','oc_b','om_b','slack:p22b:ou_pr22b_bob',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES " +
+      "(1,'p22b:alice','p22b',100),(2,'p22b:bob','p22b',100);",
+    ).is_ok(),
+    "seed alice and bob",
+  )
+  for i in 0..<24 {
+    let tid = 10 + i
+    let uid = "ou_pr22b_hist_" + i.to_string()
+    let sk = "p22b:hist:" + i.to_string()
+    debug_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES " +
+        "('" + sk + "','p22b','thread','claude','p','/w','" + ws + "','tok-h-" + i.to_string() + "','slack:p22b:" + uid + "',100," + (100 + i).to_string() + ");" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_by,created_at) VALUES " +
+        "(" + tid.to_string() + ",'feishu:p22b','oc_h_" + i.to_string() + "','om_h_" + i.to_string() + "','slack:p22b:" + uid + "',100);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES " +
+        "(" + tid.to_string() + ",'" + sk + "','p22b',100);",
+      ).is_ok(),
+      "seed historical thread",
+    )
+  }
+  let owner = wt_test_owner(dir)
+  let events = open_member_events(dir, db, None)
+  (dir, db, owner, events, ws)
+}
+
+test "pr22b: bind_known_platform_email_for_viewer binds only current viewer and skips unrelated history" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, events, ws) = pr22b_setup_identity_fixture("targeted")
+  station_store::platform_emails_drop("p22b")
+  station_store::platform_email_put("p22b", "ou_pr22b_alice", "Alice@pr22b.example.com")
+  station_store::platform_email_put("p22b", "ou_pr22b_bob", "bob@pr22b.example.com")
+
+  let mut published = 0
+  let publish = fn() -> Unit { published = published + 1 }
+
+  let bound = bind_known_platform_email_for_viewer(
+    w,
+    db,
+    dir,
+    owner,
+    events,
+    5000L,
+    publish,
+    ws,
+    "Alice@pr22b.example.com",
+  )
+  debug_assert(bound == 1, "expected 1 bound email for alice, got " + bound.to_string())
+  debug_assert(published == 1, "expected exactly 1 publish call")
+  debug_assert(ai_identities_for(db, "alice@pr22b.example.com") == ["ou_pr22b_alice"], "alice bound immediately")
+  debug_assert(ai_identities_for(db, "bob@pr22b.example.com").length() == 0, "bob must not be bound")
+  debug_assert(ai_viewer_chat_mine(db, dir, "alice@pr22b.example.com", ws, "p22b:alice"), "alice sees her chat immediately")
+  debug_assert(!ai_viewer_chat_mine(db, dir, "bob@pr22b.example.com", ws, "p22b:bob"), "bob remains unbound")
+
+  // Repeat call is a no-op with 0 bindings and no publish.
+  let repeat = bind_known_platform_email_for_viewer(
+    w,
+    db,
+    dir,
+    owner,
+    events,
+    5001L,
+    publish,
+    ws,
+    "alice@pr22b.example.com",
+  )
+  debug_assert(repeat == 0 && published == 1, "repeat must bind 0 and skip publish")
+
+  // No starter-email lookup request was enqueued on the actor mailbox.
+  debug_assert(owner.box.receive() is None, "must not enqueue lookups for unrelated historical users")
+
+  // Refused / opted-out user returns 0 and does not publish.
+  debug_assert(identity_optout_add(dir, "bob@pr22b.example.com", "ou_pr22b_bob").is_ok(), "optout bob")
+  let bob_refused = bind_known_platform_email_for_viewer(
+    w,
+    db,
+    dir,
+    owner,
+    events,
+    5002L,
+    publish,
+    ws,
+    "bob@pr22b.example.com",
+  )
+  debug_assert(bob_refused == 0 && published == 1, "opted-out user returns 0 without publish")
+
+  // Non-member (workspace unknown to this station's cloud.json) returns 0 and does not publish.
+  let locked_dir = ai_make_dir("pr22b-not-member")
+  let locked_db = ai_open_db(locked_dir)
+  let locked_ws = "ws-pr22b-unjoined"
+  let locked_cloud = "{\"station\":\"st-test\",\"workspace\":\"ws-other\",\"workspace_name\":\"Other\",\"peers\":[],\"revocations\":[]}"
+  debug_assert(station_sys::write_file_atomic(locked_dir + "/mesh/cloud.json", locked_cloud.to_bytes(), mode=384), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(locked_dir + "/mesh/seen-devices.json", "[]".to_bytes(), mode=384), "empty seen")
+  station_store::platform_email_put("p22b", "ou_pr22b_out", "outsider@pr22b.example.com")
+  let locked_owner = wt_test_owner(locked_dir)
+  let locked_events = open_member_events(locked_dir, locked_db, None)
+  let mut locked_pub = 0
+  let locked_bound = bind_known_platform_email_for_viewer(
+    w,
+    locked_db,
+    locked_dir,
+    locked_owner,
+    locked_events,
+    5000L,
+    fn() -> Unit { locked_pub = locked_pub + 1 },
+    locked_ws,
+    "outsider@pr22b.example.com",
+  )
+  debug_assert(locked_bound == 0 && locked_pub == 0, "not_member returns 0 and skips publish")
+
+  station_store::platform_emails_drop("p22b")
+  locked_db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(locked_dir)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "pr22b: ResumeOverviewCache::invalidate_for_method keeps GET/HEAD and clears write methods" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, _) = ob_setup_fixture(w, "pr22b-resume-methods")
+  let viewers = roe_storm_viewers()
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let cache = ResumeOverviewCache::new()
+    let get_doc = fn(v : host_mesh::Viewer) -> Option[OverviewDoc] {
+      cache.get_or_build_doc(
+        db,
+        v,
+        10000L,
+        fn() -> Bool { false },
+        false,
+        fn() -> Unit { () },
+        fn() -> OverviewBatch {
+          let fresh_cfg = base_codec::json_obj(read_config_obj(w, data))
+          overview_batch(w, db, data, fresh_cfg, None, Map::new())
+        },
+        fn(batch : OverviewBatch, x : host_mesh::Viewer) -> Option[OverviewDoc] {
+          match build_overview_json(w, db, data, Some(x.workspace), Some(connects), owner, viewer=Some(x), batch=Some(batch)) {
+            Ready(ov) => Some(overview_doc(ov, batch.written))
+            NotReady | Err(_) => None
+          }
+        },
+      )
+    }
+
+    debug_assert(get_doc(viewers[0]).is_some(), "initial populate")
+    debug_assert(cache.batch_builds == 1 && cache.doc_hits == 0, "initial miss builds once")
+
+    cache.invalidate_for_method("GET")
+    debug_assert(cache.entry.is_some(), "GET preserves cache entry")
+    debug_assert(get_doc(viewers[0]).is_some(), "GET hit")
+    debug_assert(cache.batch_builds == 1 && cache.doc_hits == 1, "GET reused cached batch and doc")
+
+    cache.invalidate_for_method("HEAD")
+    debug_assert(cache.entry.is_some(), "HEAD preserves cache entry")
+    debug_assert(get_doc(viewers[0]).is_some(), "HEAD hit")
+    debug_assert(cache.batch_builds == 1 && cache.doc_hits == 2, "HEAD reused cached batch and doc")
+
+    for method in ["POST", "PUT", "DELETE"] {
+      cache.invalidate_for_method(method)
+      debug_assert(cache.entry.is_none(), method + " clears cache entry")
+      debug_assert(get_doc(viewers[0]).is_some(), method + " rebuilds")
+    }
+    debug_assert(cache.batch_builds == 4, "POST/PUT/DELETE each forced a rebuild")
+  })
+  debug_assert(ran.is_ok(), "with_connects succeeded")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "pr22b: MemberScreens::read skips DB attach when idle and attach_brief filters active screens by workspace" (w : World) {
+  station_sys::set_world(w)
+  let _ = unsafe { setenv("STILLFAIL_ADB".as_cstr(), "/nonexistent/adb".as_cstr(), 1) }
+  let empty_dir = station_sys::tmpdir() + "/sf-pr22b-screens-empty-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(empty_dir), "mkdir empty_dir")
+  let viewer_a = roe_viewer("sub-a", "alice@pr22b.example.com", "Alice", "member", "ws-a", false, "dev-a")
+  let viewer_b = roe_viewer("sub-b", "bob@pr22b.example.com", "Bob", "member", "ws-b", false, "dev-b")
+  let stop = host_runtime::CancelToken::new()
+
+  let ran = host_connects::with_connects(w, empty_dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let inbox = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::MemberAsk::new(viewer_a, "GET", "/screens", "{}", "", 1L, inbox)
+    let rep = MemberScreens::{ connects, ask, path: "/screens", data: empty_dir }.read(w, stop)
+    debug_assert(rep.status == 200, "GET /screens succeeds with no DB when idle: " + rep.status.to_string() + " " + rep.body)
+    debug_assert(!fs_exists(w, empty_dir + "/stillfail.db"), "stillfail.db must not be opened or created")
+
+    // With active agent browser screens, attach_brief + project_member_screens filters by sees_ws.
+    let db_dir = ai_make_dir("pr22b-screens-db")
+    let seed_db = ai_open_db(db_dir)
+    debug_assert(
+      seed_db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_by,created_at,last_active_at) VALUES " +
+        "('chat:a','chat','thread','claude','p','/w','ws-a','tok-sa','alice@pr22b.example.com',100,200)," +
+        "('chat:b','chat','thread','claude','p','/w','ws-b','tok-sb','bob@pr22b.example.com',100,200);",
+      ).is_ok(),
+      "seed screen sessions",
+    )
+    seed_db.close()
+
+    let live : ImmArray[host_connects::BrowserScreenInfo] = [
+      host_connects::BrowserScreenInfo::{ id: "browser:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", owner: "chat:a", title: "A", url: "https://a.example.com", farview: false, closable: true },
+      host_connects::BrowserScreenInfo::{ id: "browser:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", owner: "chat:b", title: "B", url: "https://b.example.com", farview: false, closable: true },
+    ]
+    let db_a = match sql_db::Db::attach_brief(db_dir + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => panic("attach_brief A: " + e.message)
+    }
+    let got_a = match project_member_screens(connects, db_a, viewer_a, live) {
+      Ok(xs) => xs
+      Err(e) => panic("project A: " + e)
+    }
+    db_a.close()
+    debug_assert(got_a.length() == 1 && got_a[0].owner == "chat:a", "viewer_a sees only ws-a screen")
+
+    let db_b = match sql_db::Db::attach_brief(db_dir + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => panic("attach_brief B: " + e.message)
+    }
+    let got_b = match project_member_screens(connects, db_b, viewer_b, live) {
+      Ok(xs) => xs
+      Err(e) => panic("project B: " + e)
+    }
+    db_b.close()
+    debug_assert(got_b.length() == 1 && got_b[0].owner == "chat:b", "viewer_b sees only ws-b screen")
+
+    sql_db::drop_brief(path=db_dir + "/stillfail.db")
+    let _ = (station_jobs::sys_fs().remove_dir_all)(db_dir)
+    host_runtime::cancel(stop)
+  }, stop=stop)
+  debug_assert(ran.is_ok(), "with_connects succeeded")
+  let _ = unsafe { unsetenv("STILLFAIL_ADB".as_cstr()) }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(empty_dir)
+}

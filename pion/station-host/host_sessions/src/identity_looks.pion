@@ -108,3 +108,61 @@ fn platform_email_unbound(db : sql_db::Db, data : String, email : String) -> Boo
   }
   false
 }
+
+/// Binds only the `(connect, user)` mappings already known in memory for `email` on the actor's
+/// hot path, without scanning historical threads or queueing lookups for unrelated users.
+fn bind_known_platform_email_for_viewer(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  events : MemberEvents,
+  now_ms : Int64,
+  publish : () -> Unit,
+  ws : String,
+  email : String,
+) -> Int {
+  let lower_email = station_common::ascii_lower(email.trim())
+  if ws == "" || lower_email == "" { return 0 }
+  let entries = station_store::platform_entries_of(lower_email)
+  if entries.length() == 0 { return 0 }
+  let mut namebook_changed = false
+  let bound_emails : Array[String] = []
+  let bound_seen : Map[String, Bool] = Map::new()
+  let note_bound = fn(em : String) -> Unit {
+    let low = station_common::ascii_lower(em)
+    if !bound_seen.contains(low) {
+      bound_seen.set(low, true)
+      bound_emails.push(em)
+    }
+  }
+  for entry in entries {
+    let (connect, user) = entry
+    if platform_user_bound(db, user, lower_email) || identity_refused(db, data, lower_email, user) {
+      continue
+    }
+    match auto_bind_platform_identity_silent(w, db, data, events, ws, user, email, now_ms, extra_live_emails=[email]) {
+      Some(bound_email) => {
+        note_bound(bound_email)
+        for pm in propagate_union_peers_silent(w, db, data, events, ws, user, bound_email, now_ms, connect_id=connect, extra_live_emails=[email]) {
+          note_bound(pm)
+        }
+        if remote_meta_ensure_namebook_for_email(owner.stop, data, ws, connect, user, bound_email, owner.box, now_ms) {
+          namebook_changed = true
+        }
+      }
+      None => ()
+    }
+  }
+  if bound_emails.length() > 0 {
+    publish()
+    events.queue_shared_dirty([], [], true)
+    for em in bound_emails {
+      tell_chats_changed(events, em)
+    }
+  }
+  if namebook_changed {
+    owner.comma_bridge.nudge_all()
+  }
+  bound_emails.length()
+}

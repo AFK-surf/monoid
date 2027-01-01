@@ -1628,19 +1628,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   identity_checked_viewers.set(vk, true)
                   // (one whose platform's email is known and not bound to them yet sees their chats in this very answer)
                   if platform_email_unbound(db, data, ask.viewer.email) {
-                    remoting.events.overviews.resume_cache.invalidate()
-                    let _ = backfill_platform_identities(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, filter_ws=Some(ask.viewer.workspace), extra_live_emails=[ask.viewer.email])
-                  } else {
-                    let v = ask.viewer
-                    identity_looks.ask(v.workspace, Some(MemberLooked::{ sub: v.sub, email: v.email, revoked_at: member_revoked_at(w, data, v.workspace, v.sub, owner.wall_ms(w)) }))
+                    if bind_known_platform_email_for_viewer(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, ask.viewer.workspace, ask.viewer.email) > 0 {
+                      remoting.events.overviews.resume_cache.invalidate()
+                    }
                   }
+                  let v = ask.viewer
+                  identity_looks.ask(v.workspace, Some(MemberLooked::{ sub: v.sub, email: v.email, revoked_at: member_revoked_at(w, data, v.workspace, v.sub, owner.wall_ms(w)) }))
                 }
               }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
                 remoting.open_member_events_doc(ask, overview_doc_for_resume)
                 continue
               }
-              remoting.events.overviews.resume_cache.invalidate()
+              remoting.events.overviews.resume_cache.invalidate_for_method(ask.method)
               // (who asks is remembered by name, as admin.ts `handle`: what chats show of people who wrote)
               if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
               // (what this connection runs serving a member's read, told by the meter: member_actor_meter.pion)

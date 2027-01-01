@@ -29,3 +29,18 @@ test "platform people: past the bound the oldest kept is let go first, a forgott
   platform_emails_drop("cpq")
   debug_assert(platform_email_get("cpq", "u1") == None && platform_email_get("cpq", "last") == None, "all let go")
 }
+
+test "platform people: platform_entries_of returns matching connect/user pairs" {
+  debug_assert(platform_entries_of("").length() == 0, "empty email yields no entries")
+  platform_email_put("cpe1", "U1", "Ada@Example.Test")
+  platform_email_put("cpe2", "U2", "ada@example.test")
+  platform_email_put("cpe2", "U3", "bob@example.test")
+  let ada = platform_entries_of("ada@example.test")
+  debug_assert(ada.length() == 2, "two entries for ada")
+  debug_assert(ada.contains(("cpe1", "U1")) && ada.contains(("cpe2", "U2")), "matching connect/user pairs")
+  debug_assert(platform_users_of("ada@example.test").length() == 2, "platform_users_of stays intact")
+  platform_emails_drop("cpe1")
+  let ada_after = platform_entries_of("ada@example.test")
+  debug_assert(ada_after.length() == 1 && ada_after[0] == ("cpe2", "U2"), "dropped connect removed")
+  platform_emails_drop("cpe2")
+}
