@@ -95,25 +95,6 @@ test "codex too old: a store that takes no new turn after the update ends the tu
   rig.close()
 }
 
-// (and the turn before cannot even be read as it is to end: nothing else would look at it again)
-test "codex too old: a turn that cannot be read after the update is ended once it can be, why it did in the thread" (w : World) {
-  station_sys::set_world(w)
-  let rig = cxu_rig("codex-update-unseen")
-  let db = rig.st.db
-  rig.end("t", 100L)
-  let ask = rig.asked()
-  jno_must_run(db, "CREATE TRIGGER no_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'no room for it'); END", [])
-  jno_must_run(db, "ALTER TABLE turns RENAME COLUMN need TO away", [])
-  rig.answer(ask, "{}", 200L)
-  debug_assert(cuw_running(rig) && cuw_outcome(rig) == "|" && rig.codes().length() == 0, "nothing of it written: " + cuw_outcome(rig) + " " + rig.codes().join(","))
-  jno_must_run(db, "ALTER TABLE turns RENAME COLUMN away TO need", [])
-  settle_owed_ends(None, rig.engine, db, rig.owner, 300L)
-  let rows = fo_notices(db, "s")
-  debug_assert(rows.length() == 1 && rows[0].0.contains("no room for it"), "its chat told once, why: " + rig.codes().join(","))
-  debug_assert(!cuw_running(rig) && cuw_outcome(rig).starts_with("failed|") && rig.engine.owed.by.length() == 0, "over, and not running: " + cuw_outcome(rig))
-  rig.close()
-}
-
 // Two chats asked, both answered, and the station begins to stop as the first goes on.
 test "codex too old: the station beginning to stop as the answers are taken leaves each turn not gone on with to the settling" (w : World) {
   station_sys::set_world(w)

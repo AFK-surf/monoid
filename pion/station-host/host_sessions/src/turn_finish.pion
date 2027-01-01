@@ -80,12 +80,9 @@ fn finish_compaction(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, 
 fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, quiet~ : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", lengths~ : Option[TranscriptLengthsGatherer] = None, said~ : Option[(String, station_store::EntryNotice)] = None, unread~ : Bool = false, owe~ : Bool = false, tells~ : Option[Option[String]] = None, rate_limit_meta~ : Option[RateLimitFailureMeta] = None) -> Result[Option[Map[String, base_codec::Json]], String] {
   e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
-  // (a failed turn that cannot even be read is owed its end too, its chat told why as that is written)
-  let mut unseen : Option[String] = None
   let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(None)
-    Err(err) if owe && error is Some(_) => { unseen = Some(err.message); Map::new() }
     Err(err) => return Err(err.message)
   }
   let mut unsaid : Option[(String, station_store::EntryNotice)] = None
@@ -111,7 +108,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
           _ => failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt, exited_exhausted=exited_exhausted, exit_words~)
         }
       }
-      if unseen is Some(_) || post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data) is Err(_) { unsaid = Some((text, coded)) }
+      if post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data) is Err(_) { unsaid = Some((text, coded)) }
     }
     None => match owner { Some(o) => { let _ = o.retries.take_exited_exhausted(key); o.retries.set_exit_words(key, turn, "") }; None => () }
   }
@@ -125,11 +122,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     (Some(own), Some((state, words))) if !keep_running => e.owed.tells(key, turn, state, own.unwrap_or(words), now_ms)
     _ => ()
   }
-  let ended = match unseen {
-    Some(why) => Err(why)
-    None => finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, status, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet) })
-  }
-  match ended {
+  match finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, status, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet) }) {
     Ok(_) => ()
     Err(why) => {
       if owe {

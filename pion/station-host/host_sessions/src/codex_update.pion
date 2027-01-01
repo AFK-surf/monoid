@@ -148,13 +148,13 @@ fn codex_updated(
     Ok(true) => ()
     // (the new turn failed, as its chat is told)
     Ok(false) => waited_turn_over(db, owner, wt.key)
+    // (the station began to stop just now: the settling's, as those whose answer was not looked at)
+    Err(why) if why == STATION_STOPPING => owner.failover.codex_updates.waiting.set(wt.key, (token, wt, slot))
     // (archived or gone to another station meanwhile: nobody is told)
     Err(why) if why == SESSION_NOT_HERE => {
       engine.end_or_owe(wt.key, wt.run.turn, "failed", base_codec::json_str(failed), now_ms)
       waited_turn_over(db, owner, wt.key)
     }
-    // (the station stops: the settling's, as those whose answer was not looked at)
-    Err(_) if owner.leaving() => owner.failover.codex_updates.waiting.set(wt.key, (token, wt, slot))
     Err(why) => waited_turn_failed(w_opt, s_opt, engine, db, owner, wt, why, TurnFailKind::Other, now_ms)
   }
 }
