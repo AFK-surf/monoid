@@ -206,6 +206,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     else { run.fx_named(kept.sid,false) }
   }
   let o = AcpOpening::{stage:0,waiting:acp_ask("init","initialize",base_codec::json_obj(init)),asks:[],sent:0,session:resume,loading:false,publish_id:false,retried:(spec.runtime is Acp && p.session == "" && input.resume != "" && resume == ""),prompt_id:"",written:false}
+  let mut pre_turn_pending = 0
   if prompt != "" { p.opening = true }
   if p.session == "" {
     o.send(p.io,o.waiting)?
@@ -220,6 +221,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.stage = 3
     o.session = p.session
     // (another model or thinking level asked since: set in the running process first, agy.ts/devin.ts/grok.ts `retune`)
+    if spec.runtime is Grok && p.pending_lines.length() > 0 {
+      pre_turn_pending = p.pending_lines.length()
+      grok_absorb_pending_options(p, o.session)
+    }
     let retune_asks = match acp_retune(run,p) {
       Ok(asks) => asks
       Err(e) => {
@@ -354,7 +359,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         None => ()
       }
     }
+    let mut pre_turn = 0
     let lines : Array[ScannedLine] = if p.pending_lines.length() > 0 {
+      pre_turn = pre_turn_pending
+      pre_turn_pending = 0
       let drained : Array[ScannedLine] = []
       for item in p.pending_lines { drained.push(item) }
       p.pending_lines.clear()
@@ -465,6 +473,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             None => ()
           }
         }
+        // The previous turn's options already informed retune. Only new updates can contradict its request.
+        if idx < pre_turn && spec.runtime is Grok && field(up,"sessionUpdate") == "config_option_update" { continue }
         run.updated(kept,params,o.session,o.prompt_id)
         if spec.runtime is Grok && field(up,"sessionUpdate") == "config_option_update" {
           p.warm.grok_options(run.options)
