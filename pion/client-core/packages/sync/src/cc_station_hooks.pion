@@ -77,6 +77,8 @@ fn ClientCore::wire_station_hooks(
         p.tail_changed = true
         p.has_wide_tail = true
         p.edits_past = None
+        p.older_raw = None
+        p.mark_older_pending_miss("miss_db_guard")
       }
       self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
       self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" && self.chat_topic_at(t, station) })
@@ -255,7 +257,8 @@ fn ClientCore::wire_station_hooks(
       for th in threads {
         self.history_caught_up(station, th, true)
         let key = chat_page_key(station, th)
-        if self.chat_pages.get(key).is_some() {
+        if let Some(pg) = self.chat_pages.get(key) {
+          self.flush_older_pending(pg, "miss_unsub")
           self.chat_pages.remove(key)
           self.outbox.tell(CoreEvent::OverlayApplied(station, th.to_string(), "chat_window"))
         }

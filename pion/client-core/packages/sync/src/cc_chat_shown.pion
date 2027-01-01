@@ -134,6 +134,7 @@ struct ChatProjection {
   mut page : Option[(ChatPage, String, Int)]
   raw_jobs : Map[String, Array[base_codec::Json]]
   mut thread_times : (Option[Int64], Option[Int64])
+  older_outcomes : Array[String]
 }
 
 // client/core-ts/src/inline-previews.ts: the page's placed files alone, by the immutable upload path.

@@ -937,7 +937,7 @@ test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on no
     core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected zero older fg steps after miss_no_frame cleared")
   }
 
-  // `chat.latest` jump invalidates a pending `miss_no_frame` mark without emitting a stale fg step.
+  // `chat.latest` jump invalidates a pending `miss_no_frame` -> converts to emitted fallback (`1 -> 1`, never dropped).
   core.chat_entry_changed(primary, 1001, 280)
   let _ = rt_wire_must(core, "{\"id\":13,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_before_jump")
   let _ = rt_wire_must(core, "{\"id\":14,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "jump_latest")
@@ -945,11 +945,407 @@ test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on no
   let f5 = fg_steps.length()
   let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
   let c9 = core.spent_counts()
-  if cp_count_delta(c8, c9, "chat.older.miss.no_frame") != 0L || older_steps_from(f5).length() != 0 {
-    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.latest jump to clear pending miss_no_frame")
+  let jmp_steps = older_steps_from(f5)
+  if cp_count_delta(c8, c9, "chat.older.miss.no_frame") != 1L || jmp_steps.length() != 1 || jmp_steps[0].0 != "miss_no_frame" {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected chat.latest jump to emit 1 fallback outcome (1->1), got count=" + cp_count_delta(c8, c9, "chat.older.miss.no_frame").to_string())
+  }
+
+  // Warm again, then issue 2 consecutive local `chat.older` prepends before 1 refresh -> strictly 2 -> 2!
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c10 = core.spent_counts()
+  let f6 = fg_steps.length()
+  let _ = rt_wire_must(core, "{\"id\":15,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_2a")
+  let _ = rt_wire_must(core, "{\"id\":16,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_2b")
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c11 = core.spent_counts()
+  let two_steps = older_steps_from(f6)
+  if cp_count_delta(c10, c11, "chat.older.hit") != 2L || two_steps.length() != 2 || two_steps[0].0 != "hit" || two_steps[1].0 != "hit" {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected 2 consecutive prepends to emit 2 hits (2->2), got count=" + cp_count_delta(c10, c11, "chat.older.hit").to_string())
+  }
+
+  // 1 prepend followed by `chat_entry_changed` before refresh -> strictly 1 -> 1 fallback (`miss_db_guard`)!
+  let c12 = core.spent_counts()
+  let f7 = fg_steps.length()
+  let _ = rt_wire_must(core, "{\"id\":17,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}", "older_before_inv")
+  core.chat_entry_changed(primary, 1001, 280)
+  let _ = core.answer_chat_topic(2L, sub_topic, core.own_topic_host())
+  let c13 = core.spent_counts()
+  let inv_steps = older_steps_from(f7)
+  if cp_count_delta(c12, c13, "chat.older.miss.db_guard") != 1L || inv_steps.length() != 1 || inv_steps[0].0 != "miss_db_guard" {
+    core.stop(); tp.ps.close(); phys_test_gone(dir); panic("expected prepend + chat_entry_changed to emit 1 miss_db_guard (1->1), got count=" + cp_count_delta(c12, c13, "chat.older.miss.db_guard").to_string())
   }
 
   core.stop()
   tp.ps.close()
+  phys_test_gone(dir)
+}
+
+fn cp_json_int_field(j : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, r)) => base_codec::parse_int64_str(r).unwrap_or(n.to_int64())
+    _ => -1L
+  }
+}
+
+fn cp_view_bounds(view_json : String) -> (Int64, Int64, Int) {
+  match base_codec::json_parse(view_json) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let f = cp_json_int_field(j, "firstEntry")
+      let l = cp_json_int_field(j, "lastEntry")
+      let vis = match base_codec::json_get(j, "messages") {
+        Some(base_codec::Json::Arr(xs)) => xs.length()
+        _ => -1
+      }
+      (f, l, vis)
+    }
+    _ => (-1L, -1L, -1)
+  }
+}
+
+test "gate: app {station, session} chat.older 1000 vs 3000 independent cold-control" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let primary = "ws/s0"
+  let inc_steps_by_n : Array[Int64] = []
+  let inc_bytes_by_n : Array[Int64] = []
+  for total in [1000, 3000] {
+    let path = dir + "/app_scale_" + total.to_string() + ".db"
+    match cp_build_scaling_db(path, "plain", total) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "build app scale " + total.to_string(), e)
+    }
+    // Warm run on its own isolated handle + core.
+    let (tp_w, core_w) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open warm app scale: " + e) }
+    }
+    let _ = rt_wire_must(core_w, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "w")
+    let _ = rt_wire_must(core_w, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"scale-chat\"},\"keyed\":true}", "s")
+    let sub_w = core_w.router.active_subs_snapshot()[0].1
+    let fg_w : Array[String] = []
+    core_w.set_on_fg_step(Some(fn(k : String, n : String, _f : Int64, _t : Int64) -> Unit { if k == "older" { fg_w.push(n) } }))
+    let _ = core_w.answer_chat_topic(2L, sub_w, core_w.own_topic_host())
+    tp_w.logs.clear(); tp_w.enabled = true; tp_w.phase = "rpc"
+    let t0 = store::md_now_us()
+    let _ = core_w.handle_wire("{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+    let t_rpc = store::md_now_us() - t0
+    tp_w.phase = "make"
+    let t1 = store::md_now_us()
+    let inc_ev = core_w.answer_chat_topic(2L, sub_w, core_w.own_topic_host())
+    let t_make = store::md_now_us() - t1
+    tp_w.enabled = false
+    let mut inc_make_q = 0; let mut inc_steps = 0L; let mut inc_ops = 0L; let mut inc_bytes = 0L
+    for e in tp_w.logs {
+      if e.phase == "make" { inc_make_q += 1; inc_steps += e.steps; inc_ops += e.read_ops; inc_bytes += e.read_bytes }
+    }
+    let inc_json = cp_view_json(inc_ev)
+    let hit_n = fg_w.length()
+    let hit_ok = hit_n == 1 && fg_w[0] == "hit"
+    fg_w.clear()
+    let _ = core_w.answer_chat_topic(2L, sub_w, core_w.own_topic_host())
+    let noise_n = fg_w.length()
+    core_w.stop(); tp_w.ps.close()
+
+    // Independent cold-control run on a brand-new handle + core (no shared mutated caches).
+    let (tp_c, core_c) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open cold app scale: " + e) }
+    }
+    let _ = rt_wire_must(core_c, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50}}", "w")
+    let _ = rt_wire_must(core_c, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"scale-chat\"},\"keyed\":true}", "s")
+    let sub_c = core_c.router.active_subs_snapshot()[0].1
+    let _ = core_c.handle_wire("{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001}}")
+    // Force truly cold target/overview/outbox/changing/first reads on the separate control core
+    // (unregistered sub id 99L misses OlderRawCache; cleared row/list caches avoid cross-step reuse).
+    core_c.db.row_caches.clear()
+    core_c.db.list_caches.clear()
+    tp_c.logs.clear(); tp_c.enabled = true; tp_c.phase = "cold"
+    let t2 = store::md_now_us()
+    let cold_ev = core_c.answer_chat_topic(99L, sub_c, core_c.own_topic_host())
+    let t_cold = store::md_now_us() - t2
+    tp_c.enabled = false
+    let mut cold_q = 0; let mut cold_steps = 0L; let mut cold_ops = 0L; let mut cold_bytes = 0L
+    for e in tp_c.logs { cold_q += 1; cold_steps += e.steps; cold_ops += e.read_ops; cold_bytes += e.read_bytes }
+    let cold_json = cp_view_json(cold_ev)
+    core_c.stop(); tp_c.ps.close()
+
+    if inc_json != cold_json { phys_test_gone(dir); panic("app scale parity mismatch N=" + total.to_string()) }
+    let (f_seq, l_seq, vis_n) = cp_view_bounds(inc_json)
+    if f_seq != (total - 149).to_int64() || l_seq != total.to_int64() || vis_n != 75 {
+      phys_test_gone(dir)
+      panic("app scale bounds unexpected N=" + total.to_string() + " first=" + f_seq.to_string() + " last=" + l_seq.to_string() + " vis=" + vis_n.to_string())
+    }
+    if !hit_ok || noise_n != 0 {
+      phys_test_gone(dir)
+      panic("app scale older telemetry mismatch N=" + total.to_string() + " hit_n=" + hit_n.to_string() + " noise_n=" + noise_n.to_string())
+    }
+    if inc_make_q > 1 || inc_make_q >= cold_q {
+      phys_test_gone(dir)
+      panic("app scale SQL gate failed N=" + total.to_string() + " inc_make_q=" + inc_make_q.to_string() + " cold_q=" + cold_q.to_string())
+    }
+    inc_steps_by_n.push(inc_steps)
+    inc_bytes_by_n.push(inc_bytes)
+    rt_say("APP_SCALE|N=" + total.to_string() + "|make_q=" + inc_make_q.to_string() + "|cold_q=" + cold_q.to_string() + "|steps=" + inc_steps.to_string() + "|cold_steps=" + cold_steps.to_string() + "|ops=" + inc_ops.to_string() + "|cold_ops=" + cold_ops.to_string() + "|B=" + inc_bytes.to_string() + "|cold_B=" + cold_bytes.to_string() + "|rpc_us=" + t_rpc.to_string() + "|make_us=" + t_make.to_string() + "|cold_us=" + t_cold.to_string() + "|first=" + f_seq.to_string() + "|last=" + l_seq.to_string() + "|vis=" + vis_n.to_string())
+  }
+  if inc_steps_by_n[1] * 100L > inc_steps_by_n[0] * 110L {
+    phys_test_gone(dir)
+    panic("app scale steps grew >10%: " + inc_steps_by_n[0].to_string() + " -> " + inc_steps_by_n[1].to_string())
+  }
+  if inc_bytes_by_n[1] * 100L > inc_bytes_by_n[0] * 110L {
+    phys_test_gone(dir)
+    panic("app scale bytes grew >10%: " + inc_bytes_by_n[0].to_string() + " -> " + inc_bytes_by_n[1].to_string())
+  }
+  phys_test_gone(dir)
+}
+
+test "regression: cross-page decision/approval order/ask_clear, tail-trim delete, and direct edits_past" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let primary = "ws/s0"
+  let base_ts = 1_789_900_000_000L
+
+  // Reg 1: 151 entries with cross-page option card decision.chosen, same-agent approval cards (91->90), ask_clear=true at #1..150.
+  let p1 = dir + "/reg1_decisions.db"
+  let (tp1, c1) = match cp_open_traced(p1, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open reg1: " + e) }
+  }
+  let _ = c1.events.apply_snapshot(base_codec::json_obj([("overview", base_codec::json_obj([
+    ("id", base_codec::json_str("s0")), ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)), ("slackUsers", base_codec::json_arr([])),
+  ]))]))
+  let _ = c1.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(1011)), ("last", base_codec::json_int(151)), ("read", base_codec::json_int(151)), ("unread", base_codec::json_int(0))])])
+  let _ = c1.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("r1-chat")), ("ord", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(1011)), ("session", base_codec::json_str("r1-chat")),
+    ("title", base_codec::json_str("Reg1")), ("lastActiveAt", base_codec::json_int64(base_ts + 200_000L)),
+    ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ("card", base_codec::json_obj([
+      ("seq", base_codec::json_int(90)),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("options", base_codec::json_arr([
+          base_codec::json_obj([("label", base_codec::json_str("Allow"))]),
+          base_codec::json_obj([("label", base_codec::json_str("Deny"))]),
+        ])),
+      ])),
+    ])),
+  ])]))]))
+  let e1 : Array[(Int, String)] = []
+  for n in 1..=151 {
+    let ts = base_ts + n.to_int64() * 1000L
+    let j = if n == 50 {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("ag-1")),
+        ("text", base_codec::json_str("pick one")), ("at", base_codec::json_int64(ts)),
+        ("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("a")), ("label", base_codec::json_str("Alpha"))]),
+          base_codec::json_obj([("id", base_codec::json_str("b")), ("label", base_codec::json_str("Beta"))]),
+        ]))])),
+      ])
+    } else if n == 151 {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
+        ("text", base_codec::json_str("Alpha")), ("at", base_codec::json_int64(ts)),
+        ("quotes", base_codec::json_arr([base_codec::json_obj([("ts", base_codec::json_str("50"))])])),
+      ])
+    } else if n == 90 || n == 91 {
+      let vault_fields : Array[(String, base_codec::Json)] = [
+        ("request", base_codec::json_str("r-" + n.to_string())),
+        ("name", base_codec::json_str("gh-" + n.to_string())),
+        ("reason", base_codec::json_str("deploy")),
+        ("mode", base_codec::json_str("proxy")),
+        ("hosts", base_codec::json_arr([base_codec::json_str("api.example.com")])),
+      ]
+      if n == 91 {
+        vault_fields.push(("outcome", base_codec::json_obj([("status", base_codec::json_str("granted"))])))
+      } else {
+        vault_fields.push(("mine", base_codec::json_bool(true)))
+      }
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("ag-1")),
+        ("text", base_codec::json_str("approve " + n.to_string())), ("at", base_codec::json_int64(ts)),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("options", base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Allow"))]),
+            base_codec::json_obj([("label", base_codec::json_str("Deny"))]),
+          ])),
+          ("vault", base_codec::json_obj(vault_fields)),
+        ])),
+      ])
+    } else {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1011)), ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("ag-1")),
+        ("text", base_codec::json_str("m " + n.to_string())), ("at", base_codec::json_int64(ts)),
+      ])
+    }
+    e1.push((n, base_codec::json_stringify(j)))
+  }
+  let _ = store::log_put(c1.db, "entry", primary, 1011, e1)
+  let _ = rt_flush_all(c1.db)
+  let _ = rt_wire_must(c1, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011,\"rows\":50}}", "w")
+  let _ = rt_wire_must(c1, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r1-chat\"},\"keyed\":true}", "s")
+  let sub1 = c1.router.active_subs_snapshot()[0].1
+  let _ = c1.answer_chat_topic(2L, sub1, c1.own_topic_host())
+  let _ = rt_wire_must(c1, "{\"id\":10,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o1")
+  let _ = c1.answer_chat_topic(2L, sub1, c1.own_topic_host())
+  let _ = rt_wire_must(c1, "{\"id\":11,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o2")
+  let inc1_151 = cp_view_json(c1.answer_chat_topic(2L, sub1, c1.own_topic_host()))
+  let _ = rt_wire_must(c1, "{\"id\":12,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o3")
+  let inc1 = cp_view_json(c1.answer_chat_topic(2L, sub1, c1.own_topic_host()))
+  c1.stop(); tp1.ps.close()
+  // Independent cold full render at #1..150 using real wire calls (no private field access).
+  let (tpf1, cf1) = match cp_open_traced(p1, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open reg1 cold: " + e) }
+  }
+  let _ = rt_wire_must(cf1, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011,\"rows\":150}}", "w150")
+  let _ = rt_wire_must(cf1, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r1-chat\"},\"keyed\":true}", "s")
+  let subf1 = cf1.router.active_subs_snapshot()[0].1
+  let _ = rt_wire_must(cf1, "{\"id\":3,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1011}}", "o_cold")
+  let ful1 = cp_view_json(cf1.answer_chat_topic(2L, subf1, cf1.own_topic_host()))
+  cf1.stop(); tpf1.ps.close()
+  if inc1 != ful1 { phys_test_gone(dir); panic("reg1 parity mismatch vs cold #1..150") }
+  let pos91 = inc1.index_of("approve 91")
+  let pos90 = inc1.index_of("approve 90")
+  if pos91 < 0 || pos90 < 0 || pos91 >= pos90 {
+    phys_test_gone(dir)
+    panic("reg1 expected approval card 91 before 90, got p91=" + pos91.to_string() + " p90=" + pos90.to_string())
+  }
+  if !inc1.contains("\"askClear\":true") {
+    let (fb1, lb1, _) = cp_view_bounds(inc1)
+    phys_test_gone(dir)
+    panic("reg1 expected askClear=true at #1..150, bounds=" + fb1.to_string() + ".." + lb1.to_string())
+  }
+  if !inc1_151.contains("\"chosen\":\"Alpha\"") {
+    phys_test_gone(dir)
+    panic("reg1 expected decision.chosen=Alpha at #2..151")
+  }
+
+  // Reg 3: 200 entries paged to #1..150 trimming #199 delete #100 -> exact match vs cold.
+  let p3 = dir + "/reg3_trim_del.db"
+  let (tp3, c3) = match cp_open_traced(p3, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open reg3: " + e) }
+  }
+  let _ = c3.events.apply_snapshot(base_codec::json_obj([("overview", base_codec::json_obj([
+    ("id", base_codec::json_str("s0")), ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)), ("slackUsers", base_codec::json_arr([])),
+  ]))]))
+  let _ = c3.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(1013)), ("last", base_codec::json_int(200)), ("read", base_codec::json_int(200)), ("unread", base_codec::json_int(0))])])
+  let _ = c3.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("r3-chat")), ("ord", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(1013)), ("session", base_codec::json_str("r3-chat")),
+    ("title", base_codec::json_str("Reg3")), ("lastActiveAt", base_codec::json_int64(base_ts + 250_000L)),
+    ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+  ])]))]))
+  let e3 : Array[(Int, String)] = []
+  for n in 1..=200 {
+    let ts = base_ts + n.to_int64() * 1000L
+    let j = if n == 199 {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1013)),
+        ("kind", base_codec::json_str("delete")), ("target", base_codec::json_int(100)), ("at", base_codec::json_int64(ts)),
+      ])
+    } else {
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1013)), ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
+        ("text", base_codec::json_str("r3 msg " + n.to_string())), ("at", base_codec::json_int64(ts)),
+      ])
+    }
+    e3.push((n, base_codec::json_stringify(j)))
+  }
+  let _ = store::log_put(c3.db, "entry", primary, 1013, e3)
+  let _ = rt_flush_all(c3.db)
+  let _ = rt_wire_must(c3, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1013,\"rows\":50}}", "w")
+  let _ = rt_wire_must(c3, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r3-chat\"},\"keyed\":true}", "s")
+  let sub3 = c3.router.active_subs_snapshot()[0].1
+  let _ = c3.answer_chat_topic(2L, sub3, c3.own_topic_host())
+  for k in 0..<3 {
+    let _ = rt_wire_must(c3, "{\"id\":" + (10 + k).to_string() + ",\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1013}}", "o")
+    let _ = c3.answer_chat_topic(2L, sub3, c3.own_topic_host())
+  }
+  let inc3 = cp_view_json(c3.answer_chat_topic(2L, sub3, c3.own_topic_host()))
+  let (f3, l3, _) = cp_view_bounds(inc3)
+  c3.stop(); tp3.ps.close()
+  let (tpf3, cf3) = match cp_open_traced(p3, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open reg3 cold: " + e) }
+  }
+  let _ = rt_wire_must(cf3, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1013,\"rows\":50}}", "w")
+  let _ = rt_wire_must(cf3, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r3-chat\"},\"keyed\":true}", "s")
+  let subf3 = cf3.router.active_subs_snapshot()[0].1
+  for k in 0..<3 {
+    let _ = rt_wire_must(cf3, "{\"id\":" + (10 + k).to_string() + ",\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1013}}", "o_cold")
+  }
+  let ful3 = cp_view_json(cf3.answer_chat_topic(2L, subf3, cf3.own_topic_host()))
+  cf3.stop(); tpf3.ps.close()
+  if f3 != 1L || l3 != 150L { phys_test_gone(dir); panic("reg3 expected bounds 1..150, got " + f3.to_string() + ".." + l3.to_string()) }
+  if inc3 != ful3 { phys_test_gone(dir); panic("reg3 tail-trim delete parity mismatch") }
+  if !inc3.contains("r3 msg 100") { phys_test_gone(dir); panic("reg3 expected trimmed #199 delete #100 to leave #100 visible") }
+
+  // Reg 4: direct core.db INSERT of #301 edit -> #200 (no chat_entry_changed) + unready entry_edit does NOT cache None.
+  let p4 = dir + "/reg4_direct_edit.db"
+  let (tp4, c4) = match cp_open_traced(p4, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open reg4: " + e) }
+  }
+  let _ = c4.events.apply_snapshot(base_codec::json_obj([("overview", base_codec::json_obj([
+    ("id", base_codec::json_str("s0")), ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)), ("slackUsers", base_codec::json_arr([])),
+  ]))]))
+  let _ = c4.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(1014)), ("last", base_codec::json_int(300)), ("read", base_codec::json_int(300)), ("unread", base_codec::json_int(0))])])
+  let _ = c4.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("r4-chat")), ("ord", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(1014)), ("session", base_codec::json_str("r4-chat")),
+    ("title", base_codec::json_str("Reg4")), ("lastActiveAt", base_codec::json_int64(base_ts + 350_000L)),
+    ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+  ])]))]))
+  let e4 : Array[(Int, String)] = []
+  for n in 1..=300 {
+    e4.push((n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1014)), ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("orig " + n.to_string())), ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+    ]))))
+  }
+  let _ = store::log_put(c4.db, "entry", primary, 1014, e4)
+  let _ = rt_flush_all(c4.db)
+  // Seed #301 edit -> #200 while entry_edit index is NOT ready; must NOT cache None!
+  let edit301 = base_codec::json_stringify(base_codec::json_obj([
+    ("n", base_codec::json_int(301)), ("thread", base_codec::json_int(1014)), ("kind", base_codec::json_str("edit")),
+    ("target", base_codec::json_int(200)), ("text", base_codec::json_str("EDITED_AFTER_INDEX_READY_301")), ("at", base_codec::json_int64(base_ts + 301_000L)),
+  ]))
+  let _ = c4.db.run("INSERT INTO entry(station, thread, n, json) VALUES(?1, 1014, 301, ?2)", params=[base_codec::json_str(primary), base_codec::json_str(edit301)])
+  let _ = rt_flush_all(c4.db)
+  c4.db.indexes_later.set("entry_edit", true)
+  let _ = rt_wire_must(c4, "{\"id\":1,\"call\":\"chat.around\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1014,\"seq\":200}}", "a")
+  let _ = rt_wire_must(c4, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"r4-chat\"},\"keyed\":true}", "s")
+  let sub4 = c4.router.active_subs_snapshot()[0].1
+  let v4_unready = cp_view_json(c4.answer_chat_topic(2L, sub4, c4.own_topic_host()))
+  if v4_unready.contains("EDITED_AFTER_INDEX_READY_301") { c4.stop(); tp4.ps.close(); phys_test_gone(dir); panic("reg4: unready index unexpectedly read edits_past") }
+  // Make index ready without touching entry or calling chat_entry_changed: must re-read and show #301!
+  let _ = store::maint_log_index(c4.db, None, "entry_edit")
+  c4.db.indexes_later.remove("entry_edit")
+  let v4_ready = cp_view_json(c4.answer_chat_topic(2L, sub4, c4.own_topic_host()))
+  if !v4_ready.contains("EDITED_AFTER_INDEX_READY_301") { c4.stop(); tp4.ps.close(); phys_test_gone(dir); panic("reg4: unready entry_edit wrongly cached None") }
+  // Now directly INSERT #302 edit -> #201 WITHOUT calling chat_entry_changed: DbGuard(['entry']) must invalidate edits_past!
+  let edit302 = base_codec::json_stringify(base_codec::json_obj([
+    ("n", base_codec::json_int(302)), ("thread", base_codec::json_int(1014)), ("kind", base_codec::json_str("edit")),
+    ("target", base_codec::json_int(201)), ("text", base_codec::json_str("DIRECT_EDIT_302")), ("at", base_codec::json_int64(base_ts + 302_000L)),
+  ]))
+  let _ = c4.db.run("INSERT INTO entry(station, thread, n, json) VALUES(?1, 1014, 302, ?2)", params=[base_codec::json_str(primary), base_codec::json_str(edit302)])
+  let _ = rt_flush_all(c4.db)
+  let v4 = cp_view_json(c4.answer_chat_topic(2L, sub4, c4.own_topic_host()))
+  c4.stop(); tp4.ps.close()
+  if !v4.contains("DIRECT_EDIT_302") { phys_test_gone(dir); panic("reg4: direct core.db insert #302 edit->#201 was missed by edits_past guard") }
+
   phys_test_gone(dir)
 }
