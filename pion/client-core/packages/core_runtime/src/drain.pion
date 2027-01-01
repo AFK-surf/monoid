@@ -1476,21 +1476,20 @@ fn chats_event_why(evs : Array[sync::CoreEvent]) -> String {
   if evs.length() > 0 { "overlay" } else { "event" }
 }
 
-// Only the current, single, visible reader can use its last projection.
-// Never elide another cause, a peer refresh or work that waited for a wake.
+// Only a single matching visible reader can reuse its last group projection.
 fn keep_group_on_focus(sess : RuntimeSession, pick : (protocol::Topic) -> Bool) -> Bool {
   if !sess.live_sync_enabled || sess.stopped || !is_primary_slot(sess) || slots_multi(sess) || !sess.core.attend_shown() ||
   sess.telemetry.steps.own_mark < 0L { return false }
   let q = sess.refreshes
   if q.own_from > 0 { return false }
-  for i in q.head..<q.waiting.length() {
-    if q.waiting[i].name == "chats" && !q.waiting[i].place_only { return false }
-  }
+  for i in q.head..<q.waiting.length() { if q.waiting[i].name == "chats" && !q.waiting[i].place_only { return false } }
   if q.epoch == sess.core.account_epoch && q.cloud_queued.contains("chats") { return false }
   let readers = sess.runtime_subs.named("chats")
-  if readers.length() != 1 || !read_lists_ready(sess, readers) { return false }
-  let sub = readers[0]
-  if !runtime_current(sess, sub) || !pick(sub.topic) || sub.asked.is_some() { return false }
+  let matched : Array[RuntimeSub] = []
+  for s in readers { if pick(s.topic) { matched.push(s) } }
+  if matched.length() != 1 || !read_lists_ready(sess, readers) { return false }
+  let sub = matched[0]
+  if !runtime_current(sess, sub) || sub.asked.is_some() { return false }
   match (match sub.last_view { Some(v) => Some(v); None => sub.wire_from }) {
     Some(core_bus::TypedView::Chats(source)) => sess.core.keep_focus_group(sub.topic, source, runtime_topic_host(sess))
     _ => false

@@ -244,6 +244,7 @@ fn ClientCore::focus_window_matches_chat(
   thread : Int64,
   session : Option[String],
   session_threads : Option[Map[String, Option[Int64]]] = None,
+  moved_cache : Option[Map[String, (String, Option[Int64], Option[String])]] = None,
 ) -> Bool {
   match f.chat {
     Some(c) => {
@@ -255,9 +256,25 @@ fn ClientCore::focus_window_matches_chat(
           match c.thread {
             Some(ct) if same_st && ct != thread => return false
             Some(ct) if same_st && ct == thread && (session.is_none() || c.session == session) => (c_canon_raw, c.thread, c.session)
-            _ => {
-              let (rs, rth, rse) = self.resolve_moved_chat_target_i64(c_canon_raw, c.thread, c.session)
-              (self.membership.canonicalize(rs, fallback_ws=self.workspace), rth, rse)
+            _ => match moved_cache {
+              Some(mc) => {
+                let th_k = match c.thread { Some(t) => "1" + t.to_string(); None => "0" }
+                let s_k = match c.session { Some(s) => "1" + s; None => "0" }
+                let mk = c_canon_raw + "\u{01}" + th_k + "\u{01}" + s_k
+                match mc.get(mk) {
+                  Some(hit) => hit
+                  None => {
+                    let (rs, rth, rse) = self.resolve_moved_chat_target_i64(c_canon_raw, c.thread, c.session)
+                    let res = (self.membership.canonicalize(rs, fallback_ws=self.workspace), rth, rse)
+                    mc.set(mk, res)
+                    res
+                  }
+                }
+              }
+              None => {
+                let (rs, rth, rse) = self.resolve_moved_chat_target_i64(c_canon_raw, c.thread, c.session)
+                (self.membership.canonicalize(rs, fallback_ws=self.workspace), rth, rse)
+              }
             }
           }
         }
@@ -321,12 +338,13 @@ pub fn ClientCore::focus_showing_chat_i64(
   thread : Int64,
   session : Option[String],
   session_threads : Option[Map[String, Option[Int64]]] = None,
+  moved_cache : Option[Map[String, (String, Option[Int64], Option[String])]] = None,
 ) -> (Bool, Bool) {
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
   let mut any_showing = false
   let mut any_visible = false
   for f in self.focus_windows_all() {
-    if self.focus_window_matches_chat(f, station, canon, thread, session, session_threads=session_threads) {
+    if self.focus_window_matches_chat(f, station, canon, thread, session, session_threads=session_threads, moved_cache=moved_cache) {
       any_showing = true
       if f.visible {
         any_visible = true
@@ -436,6 +454,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
     _ => false
   }
   let session_threads = self.focus_session_thread_map()
+  let moved_cache : Map[String, (String, Option[Int64], Option[String])] = Map::new()
   match base_codec::json_get(params, "chat") {
     Some(base_codec::Json::Null) | None => ()
     Some(c) => match nc_chat_of(c) {
@@ -479,7 +498,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
-        let (showing, visible) = self.focus_showing_chat_i64(slot.station, slot.thread, None, session_threads=Some(session_threads))
+        let (showing, visible) = self.focus_showing_chat_i64(slot.station, slot.thread, None, session_threads=Some(session_threads), moved_cache=Some(moved_cache))
         // Capture this before clearing the old visit. Only the runtime can check what it last sent.
         let prev_visit_top = slot.visit_top
         let patch_base = slot.view_rendered && !slot.view_had_future_unread && slot.live_seqs.length() == 0

@@ -469,8 +469,9 @@ fn same_attend_chat(a : Option[present::AttendChat], b : Option[present::AttendC
 
 /// Every window, in the order of their numbers.
 fn ClientCore::focus_windows_all(self : ClientCore) -> Array[FocusWindow] {
+  if self.notices.windows.length() == 0 { return [] }
   let ks = self.notices.windows.keys()
-  ks.sort()
+  if ks.length() > 1 { ks.sort() }
   let out : Array[FocusWindow] = []
   for k in ks {
     match self.notices.windows.get(k) {
