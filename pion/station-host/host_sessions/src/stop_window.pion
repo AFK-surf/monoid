@@ -110,6 +110,9 @@ fn leave_to_next(db : sql_db::Db, key : String, turn : String, unread : Bool) ->
   })
 }
 
+// Refused of a turn that is to go on in a chat that may not (`resumable_session`).
+let SESSION_NOT_HERE : String = "not here any more"
+
 // The chat `key` a turn cut off may go on in here: none where it was archived, handed over, is on its way or gone.
 fn resumable_session(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
   db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)", [base_codec::json_str(key)])

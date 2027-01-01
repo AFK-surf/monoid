@@ -292,6 +292,8 @@ fn tools_unreachable_switch(
 // Only a caller that resends run.prompt can carry its unwritten input in pending, as auth_reopened
 // does while run.opening. Tools retries send TOOLS_LOST with pending=None. Steers remain undelivered.
 // Whether it goes on: false, it began and failed, as its chat is told. Err: none began, and nobody is told.
+// `prev_failed`: what `prev_turn`, under way till now, failed with. That end, which tells nobody, is one write with the
+// new turn's beginning: where none begins it is under way still, and its caller's to end.
 fn start_tools_resume_turn(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -310,19 +312,22 @@ fn start_tools_resume_turn(
   tried~ : Array[String] = [],
   kind~ : String = "resume",
   prompt~ : String = user_line(station_drivers::TOOLS_LOST),
+  prev_failed~ : Option[String] = None,
 ) -> Result[Bool, String] {
   if owner.leaving() { return Err(STATION_STOPPING) }
   let k = base_codec::json_str(key)
   let srow = match resumable_session(db, key) {
     Ok(Some(r)) => r
-    Ok(None) => return Err("not here any more")
+    Ok(None) => return Err(SESSION_NOT_HERE)
     Err(err) => return Err(err.message)
   }
   let turn = match w_opt { Some(w) => new_id(w); None => "tools-retry-" + now_ms.to_string() + "-" + owner.failover.tools.restarts.get(key).unwrap_or(0).to_string() }
   if turn == "" { return Err("cannot allocate turn id") }
   if finish_prev { finish_with(w_opt, engine, db, key, prev_turn, None, now_ms, keep_running=true)? }
+  if let Some(why) = prev_failed { engine.owed.owe_quiet(key, prev_turn, "failed", base_codec::json_str(why), now_ms) }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", thread_val)])
   if let Err(err) = engine.start_turn_for(now_ms, turn, k, kind, by) {
+    if prev_failed is Some(_) { let _ = engine.owed.by.remove(key) }
     // (one that is tried again is at work till then)
     if finish_prev { let _ = engine.store("setRunning", [k, base_codec::json_bool(false)]) }
     return Err(err)

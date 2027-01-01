@@ -74,11 +74,11 @@ fn codex_updates_taken(
   w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
 ) -> Bool {
-  // (as the station stops nothing begins on the new one: what waits is the settling's, `settle_auth_recheck_for_handover`)
-  if owner.leaving() { return false }
   let updates = owner.failover.codex_updates
   let mut any = false
-  while true {
+  // (as the station stops nothing begins on the new one, whenever it begins to: what waits is the settling's,
+  // `settle_auth_recheck_for_handover`)
+  while !owner.leaving() {
     let (token, said) = match updates.replies.try_recv() {
       Ok(Some(r)) => (r.token, match r.result { Ok(a) => a.json(); Err(e) => base_codec::json_obj([("why", base_codec::json_str(e))]) })
       _ => break
@@ -91,7 +91,7 @@ fn codex_updates_taken(
       if prop(said, "why") is Str(_) {
         codex_update_failed(w_opt, s_opt, engine, db, owner, wt, field(said, "why"), prop(said, "code"), now_ms)
       } else {
-        codex_updated(w_opt, s_opt, engine, db, owner, wt, slot, now_ms, on_start)
+        codex_updated(w_opt, s_opt, engine, db, owner, token, wt, slot, now_ms, on_start)
       }
       break
     }
@@ -100,44 +100,61 @@ fn codex_updates_taken(
 }
 
 fn codex_update_failed(w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, wt : SuspendedAuthTurn, why : String, code : base_codec::Json, now_ms : Int64) -> Unit {
-  fail_unread(w_opt, db, owner, wt.key, wt.run)
   let word = "station.notice.codexUpdateFailed"
   let text = "⚠️ " + failover_words(w_opt, owner.data).tr(word, [("why", why)])
   let coded = station_ops::notice_code(word, args=[("why", station_ops::notice_reason_of(why, if code is Obj(_) { Some(code) } else { None }))], failed=true)
+  waited_turn_failed(w_opt, s_opt, engine, db, owner, wt, wt.error_msg, wt.fail_kind, now_ms, said=Some((text, station_store::EntryNotice::coded(coded))))
+}
+
+// The turn that waited ends as `error` says, its chat told that or, where it says it better, `said`.
+fn waited_turn_failed(
+  w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, wt : SuspendedAuthTurn, error : String, fail_kind : TurnFailKind, now_ms : Int64,
+  said~ : Option[(String, station_store::EntryNotice)] = None,
+) -> Unit {
+  fail_unread(w_opt, db, owner, wt.key, wt.run)
   let _ = finish_with(
-    w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,
+    w_opt, engine, db, wt.key, wt.run.turn, Some(error), now_ms, ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
-    said=Some((text, station_store::EntryNotice::coded(coded))),
+    data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, owner=Some(owner), owe=true, said~,
   )
-  surface_asked(db, owner, wt.key)
-  wake_turn_waiters(owner, wt.key)
+  waited_turn_over(db, owner, wt.key)
+}
+
+// (whoever waits for the chat's turn to end, a move, waits no more)
+fn waited_turn_over(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  surface_asked(db, owner, key)
+  wake_turn_waiters(owner, key)
 }
 
 // The app-server it ran on (`slot`: the turns assigned to it since forgot this one) is replaced first, so the turn begins
-// on the new one, its conversation resumed.
+// on the new one, its conversation resumed. The turn before is over with that one's beginning, or waits still.
 // One whose words were never given (still opening) is given them again; else it is told to go on.
 fn codex_updated(
-  w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, wt : SuspendedAuthTurn, slot : Int, now_ms : Int64,
+  w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, token : Int64, wt : SuspendedAuthTurn, slot : Int, now_ms : Int64,
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
 ) -> Unit {
   match owner.accounts.get(wt.run.profile) {
     Some(a) if a.slot == slot => owner.drain_codex(wt.run.profile, a)
     _ => ()
   }
-  engine.app.gen().counters.now = now_ms.to_double()
-  let _ = engine.end_turn(wt.run.turn, "failed", base_codec::json_str(failure_detail(wt.fail_kind, wt.error_msg, ran=true)), base_codec::json_null(), base_codec::json_null())
+  let failed = failure_detail(wt.fail_kind, wt.error_msg, ran=true)
   let resend = wt.run.opening && wt.run.prompt != ""
   let thread = if wt.run.thread_id > 0L { sql_db::int64_to_json(wt.run.thread_id) } else { base_codec::json_null() }
-  let went = start_tools_resume_turn(
+  match start_tools_resume_turn(
     w_opt, s_opt, engine, db, owner, wt.key, wt.run.turn, thread, wt.run.thread_id, wt.run.trigger_ts, now_ms, false,
     on_start~, pending=if resend { wt.run.pending } else { None }, kind=CODEX_RETRY,
-    prompt=if resend { wt.run.prompt } else { user_line(station_drivers::GO_ON_AFTER_CODEX_UPDATE) },
-  ) is Ok(true)
-  // (nothing begun: whoever waits for the chat's turn to end, a move, waits no more)
-  if !went {
-    let _ = engine.store("setRunning", [base_codec::json_str(wt.key), base_codec::json_bool(false)])
-    surface_asked(db, owner, wt.key)
-    wake_turn_waiters(owner, wt.key)
+    prompt=if resend { wt.run.prompt } else { user_line(station_drivers::GO_ON_AFTER_CODEX_UPDATE) }, prev_failed=Some(failed),
+  ) {
+    Ok(true) => ()
+    // (the new turn failed, as its chat is told)
+    Ok(false) => waited_turn_over(db, owner, wt.key)
+    // (the station began to stop just now: the settling's, as those whose answer was not looked at)
+    Err(why) if why == STATION_STOPPING => owner.failover.codex_updates.waiting.set(wt.key, (token, wt, slot))
+    // (archived or gone to another station meanwhile: nobody is told)
+    Err(why) if why == SESSION_NOT_HERE => {
+      engine.end_or_owe(wt.key, wt.run.turn, "failed", base_codec::json_str(failed), now_ms)
+      waited_turn_over(db, owner, wt.key)
+    }
+    Err(why) => waited_turn_failed(w_opt, s_opt, engine, db, owner, wt, why, TurnFailKind::Other, now_ms)
   }
 }

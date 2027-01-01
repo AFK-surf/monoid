@@ -441,6 +441,29 @@ test "what came right by itself is not in the chat: a restart gone through, a co
   ncc_same(shown.join(","), "1,8,9", "what is shown")
 }
 
+test "what came right by itself, as a station from before codes said it, is known by its words: still.fail's alone" {
+  let said = fn(n : Int, kind : String, text : String) -> (Int, String) {
+    (n, "{\"kind\":\"message\",\"authorKind\":\"" + kind + "\",\"author\":\"k\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + ",\"at\":" + n.to_string() + "}")
+  }
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for key in ["station.notice.codexUpdating", "station.notice.afreshCold", "station.notice.afreshRefused"] {
+      let words = i18n::tr(lang, key)
+      let rows = [
+        said(1, "ember", words), said(2, "station", words), said(3, "system", words), said(4, "stillfail", words),
+        // (the same words of a person and an agent, and more words than those)
+        said(5, "person", words), said(6, "agent", words), said(7, "station", words + "\n\n> " + words),
+      ]
+      let shown : Array[String] = []
+      for m in ncc_chat(rows, "zh") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+      ncc_same(shown.join(","), "5,6,7", key + " in " + lang)
+    }
+  }
+  // (the others from before codes are shown, and one of an account changed, whoever did it)
+  for text in ["Context cleared; the next message starts a new conversation", "Context started afresh; the next message reads back what it needs first", "Switched account: Work → Home"] {
+    ncc_must(ncc_chat([ncc_msg(1, text)], "en").length() == 1, "gone: " + text)
+  }
+}
+
 test "an account that somebody chose is said, by the one it is on now" {
   let chosen = ncc_msg(1, "Account: lin@example.com → kai@example.com", code="{\"key\":\"station.notice.accountChosen\",\"args\":{\"was\":\"lin@example.com\",\"now\":\"kai@example.com\"}}")
   for c in [("zh", "换到账号 kai@example.com"), ("en", "Switched to account kai@example.com")] { // non-ui: expected words

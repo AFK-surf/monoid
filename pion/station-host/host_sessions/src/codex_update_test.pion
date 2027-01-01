@@ -32,14 +32,14 @@ fn cxu_rig(tag : String) -> CxuRig {
   CxuRig::{ st, owner, engine, door, gen, starts: [] }
 }
 
-fn CxuRig::end(self : CxuRig, turn : String, at : Int64) -> Unit {
-  let _ = actor_handle_ended_with(None, None, self.engine, self.st.db, self.owner, "s", turn, Some(CXU_OLD), self.owner.data, at, at, on_start=self.on_start())
+fn CxuRig::end(self : CxuRig, turn : String, at : Int64, key~ : String = "s") -> Unit {
+  let _ = actor_handle_ended_with(None, None, self.engine, self.st.db, self.owner, key, turn, Some(CXU_OLD), self.owner.data, at, at, on_start=self.on_start())
 }
 
 fn CxuRig::on_start(self : CxuRig) -> Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] {
-  Some(fn(_row, turn, prompt, _tried) {
+  Some(fn(row, turn, prompt, _tried) {
     self.starts.push(turn + "|" + prompt + "|" + self.owner.accounts.contains("old").to_string())
-    self.owner.active.set("s", r2_make_run("old", turn, []))
+    self.owner.active.set(text_column(row, "key"), r2_make_run("old", turn, []))
     Ok(())
   })
 }
@@ -66,9 +66,9 @@ fn CxuRig::close(self : CxuRig) -> Unit {
   jno_rm_dir(self.owner.data)
 }
 
-fn CxuRig::codes(self : CxuRig) -> Array[String] {
+fn CxuRig::codes(self : CxuRig, key~ : String = "s") -> Array[String] {
   let out : Array[String] = []
-  for row in fo_notices(self.st.db, "s") {
+  for row in fo_notices(self.st.db, key) {
     match base_codec::json_parse(row.1) { Ok(j) => out.push(field(j, "key").replace("station.notice.", "")); Err(_) => out.push(row.0) }
   }
   out

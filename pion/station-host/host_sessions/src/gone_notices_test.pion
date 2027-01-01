@@ -6,6 +6,7 @@ import "readops_chats"
 import "readops_core"
 import "readops_views"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // What a notice was made to say (`edit_opening_in_tx`, as `stop_turn_back` does it on a restart): the code it was said
@@ -55,46 +56,67 @@ test "a restated notice is its chat's last words, and found by a search, by what
   }
 }
 
-test "a restated notice is counted unread by what it says now, in a chat asked alone or among many" (w : World) {
+/// How a store knows its chats' messages: by their index, or, from before that, by rows it makes of them in the background
+/// (`w6ls_install_legacy_said`): none made yet, all, those of before the notices were restated or were there, or all with
+/// the notices' rows changed since.
+let GNT_STORES : Array[String] = ["indexed", "none made", "all made", "made, restated since", "made, said since", "made, changed since"]
+
+test "a restated notice is counted unread by what it says now, in a chat asked alone or among many, in an older store too" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = lrm_tmp_dir("gone-notices-unread")
   js_must(station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false), "a config")
   js_must(host_native::acquire_shell(dir), "a shell")
-  let db = su_open_db(":memory:")
-  // (more than 32 chats are counted in one statement)
-  let threads : Array[Int64] = []
-  for i in 0..<36 {
-    let (was, since, _) = GNT_RESTATED[i % 6]
-    let of = "s" + i.to_string()
-    let thread = su_open_chat(db, of, "chat", "CHAT", of)
-    threads.push(thread)
-    su_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,notice) VALUES(?1,1,'1.1','message','station','station','nightly was',501,json_object('key',?2))", [sql_db::int64_to_json(thread), base_codec::json_str("station.notice." + was)])
-    for now in since { gnt_edit(db, thread, "1.1", now) }
-    su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,9,'message','agent',?2,'done',602)", [sql_db::int64_to_json(thread), base_codec::json_str(of)])
-    su_cc_ready(db, of)
-  }
-  let unread = fn(session : base_codec::Json, thread : Int64) -> Double {
-    match readops_views::thread_list_of(db, builders_core::ShellClient::new(), dir, "/", su_ask([("viewer", su_viewer("lin@example.com")), ("session", session)])) {
-      Ok(base_codec::Json::Arr(rows)) => {
-        for r in rows {
-          if readops_core::num(readops_core::json_val_or_null(r, "id")).to_int64() == thread { return readops_core::num(readops_core::json_val_or_null(r, "unread")) }
+  for store in GNT_STORES {
+    let db = su_open_db(":memory:")
+    let made = fn(at : String) {
+      if store != at { return () }
+      w6ls_install_legacy_said(db)
+      su_run(db, "DROP INDEX IF EXISTS entries_said", [])
+      js_must(station_store::install_said_state_index(db).is_ok(), store + ": what is kept of the last words")
+      if store != "none made" { w6ls_prepare_legacy_said(db) }
+    }
+    made("made, said since")
+    // (more than 32 chats are counted in one statement)
+    let threads : Array[Int64] = []
+    for i in 0..<36 {
+      let of = "s" + i.to_string()
+      threads.push(su_open_chat(db, of, "chat", "CHAT", of))
+      su_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,notice) VALUES(?1,1,'1.1','message','station','station','nightly was',501,json_object('key',?2))", [sql_db::int64_to_json(threads[i]), base_codec::json_str("station.notice." + GNT_RESTATED[i % 6].0)])
+    }
+    made("made, restated since")
+    for i in 0..<36 {
+      let of = "s" + i.to_string()
+      for now in GNT_RESTATED[i % 6].1 { gnt_edit(db, threads[i], "1.1", now) }
+      su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,9,'message','agent',?2,'done',602)", [sql_db::int64_to_json(threads[i]), base_codec::json_str(of)])
+      su_cc_ready(db, of)
+    }
+    made("none made")
+    made("all made")
+    made("made, changed since")
+    if store == "made, changed since" { su_run(db, "UPDATE entries SET author='stillfail' WHERE author_kind='station'", []) }
+    let unread = fn(session : base_codec::Json, thread : Int64) -> Double {
+      match readops_views::thread_list_of(db, builders_core::ShellClient::new(), dir, "/", su_ask([("viewer", su_viewer("lin@example.com")), ("session", session)])) {
+        Ok(base_codec::Json::Arr(rows)) => {
+          for r in rows {
+            if readops_core::num(readops_core::json_val_or_null(r, "id")).to_int64() == thread { return readops_core::num(readops_core::json_val_or_null(r, "unread")) }
+          }
+          panic(store + ": no such chat")
         }
-        panic("no such chat")
+        Ok(_) => panic(store + ": no list of chats")
+        Err(e) => panic(store + ": the chats are refused: " + readops_core::read_error_message(e))
       }
-      Ok(_) => panic("no list of chats")
-      Err(e) => panic("the chats are refused: " + readops_core::read_error_message(e))
     }
-  }
-  for i, row in GNT_RESTATED {
-    let (was, since, shown) = row
-    for asked in [("alone", base_codec::json_str("s" + i.to_string())), ("among many", base_codec::json_null())] {
-      let got = unread(asked.1, threads[i])
-      js_must(got == (if shown { 2.0 } else { 1.0 }), was + " -> " + since.join(" -> ") + " " + asked.0 + ": " + got.to_string())
+    for i, row in GNT_RESTATED {
+      let (was, since, shown) = row
+      for asked in [("alone", base_codec::json_str("s" + i.to_string())), ("among many", base_codec::json_null())] {
+        let got = unread(asked.1, threads[i])
+        js_must(got == (if shown { 2.0 } else { 1.0 }), store + ": " + was + " -> " + since.join(" -> ") + " " + asked.0 + ": " + got.to_string())
+      }
     }
+    db.close()
   }
   host_native::release_shell()
-  db.close()
 }
 
 test "a long chat's last words are looked for again as a notice in it is restated, not as an agent edits its own" {
