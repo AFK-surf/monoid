@@ -1246,11 +1246,15 @@ fn listed_scan_query(db : sql::Sql, index : String, scan_stations : Array[String
 }
 
 /// Point lookup of listed chats in two arms: arm 0 matches `id` via `chat_listed_id` (`chat_named_id` while deferred);
-/// arm 1 matches `session` aliases via `chat_session` for unmatched keys only.
+/// arm 1 matches `session` aliases via `chat_listed_session` (`chat_session` while deferred) for unmatched keys only.
 fn listed_point_stmt(db : sql::Sql, targets : Array[(String, String)], with_summary : Bool, by_session : Bool) -> (String, Array[sql::SqlParam]) {
   let tail = if with_summary { ", c.ord, " + summary_record_sql(db) } else { "" }
   let stmt = if by_session {
-    "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
+    if chat_listed_session_ready(db) {
+      "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_listed_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.session IS NOT NULL AND c.id <> c.session"
+    } else {
+      "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
+    }
   } else {
     let idx = if !db.indexes_later.contains("chat_listed_id") { "chat_listed_id" } else { "chat_named_id" }
     "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + idx + " WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value"
@@ -1265,6 +1269,9 @@ fn listed_unmatched_targets(targets : Array[(String, String)], done : (String) -
 }
 
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool, stats : Option[SummaryQueryStats] = None) -> sql::SqlResult[ListedQuerySpec] {
+  if chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_id") {
+    return sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, point: Some(unique) })
+  }
   let index = listed_scan_index(db)
   if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
     let per_station : Map[String, Array[(String, String)]] = Map::new()

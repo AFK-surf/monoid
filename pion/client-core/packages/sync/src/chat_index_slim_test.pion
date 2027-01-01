@@ -300,26 +300,33 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
   // Fewer than 32 are read by name as ever.
   let few_from = s.ran.length()
   cis_must(store::chat_listed_active_matches(up.db, [names[0], names[1]]) is sql::SqlResult::Ok(_) && !s.ran[few_from].contains("chat_listed"), "few by name")
-  // The older one dropped by `chat_at_work`'s step first: by name, naming neither.
+  // The older one dropped by `chat_at_work`'s step first: uses `chat_listed_session` once ready, `chat_session` while deferred.
   up.db.verified_tables.set("chat_counts", true)
   cis_must(store::maint_chat_index(up.db, None, "chat_at_work") is store::MaintStepped::More(false) && cis_sql(up.db, "chat_listed") == "" && cis_sql(up.db, "chat_listed_id") == "", "neither left")
+  let (none_ready_q, none_ready) = cis_children(up, s, names)
+  cis_must(none_ready_q.contains("INDEXED BY chat_listed_session") && !none_ready_q.contains("chat_listed WHERE"), none_ready_q)
+  up.db.verified_tables.remove("chat_listed_session")
   let (none_q, none) = cis_children(up, s, names)
   cis_must(none_q.contains("INDEXED BY chat_session") && !none_q.contains("chat_listed"), none_q)
-  // An open that finds neither reads so too.
+  // An open that finds neither reads so too while `chat_listed_session` is deferred, else `chat_listed_session`.
   up.db.close()
   let bare = cis_open(rt, s)
+  let (bare_ready_q, bare_ready_rows) = cis_children(bare, s, names)
+  cis_must(bare_ready_q.contains("INDEXED BY chat_listed_session") && !bare_ready_q.contains("chat_listed WHERE"), bare_ready_q)
+  bare.db.verified_tables.remove("chat_listed_session")
   let (bare_q, bare_rows) = cis_children(bare, s, names)
   cis_must(bare_q.contains("INDEXED BY chat_session") && !bare_q.contains("chat_listed"), bare_q)
   // Made: the new one, though an older app's stands beside it again.
+  bare.db.verified_tables.set("chat_listed_session", true)
   cis_must(store::maint_chat_index(bare.db, None, "chat_listed_id") is store::MaintStepped::More(false), "made")
   let (new_q, now) = cis_children(bare, s, names)
-  cis_must(new_q.contains("INDEXED BY chat_listed_id WHERE") && new_q.contains("c.session, c.ord,"), new_q)
+  cis_must(new_q.contains("INDEXED BY chat_listed_session") && new_q.contains("c.session, c.id, c.ord,"), new_q)
   mt_run(bare.db, cis_wide_of("chat_listed"))
   bare.db.close()
   let both = cis_open(rt, s)
   let (both_q, both_rows) = cis_children(both, s, names)
-  cis_must(both.db.verified_tables.contains("chat_listed") && both_q.contains("INDEXED BY chat_listed_id WHERE"), both_q)
-  for other in [none, bare_rows, now, both_rows] { cis_must(old == other, "alike: " + old + "\n---\n" + other) }
+  cis_must(both.db.verified_tables.contains("chat_listed") && both_q.contains("INDEXED BY chat_listed_session"), both_q)
+  for other in [none_ready, none, bare_ready_rows, bare_rows, now, both_rows] { cis_must(old == other, "alike: " + old + "\n---\n" + other) }
   let old_lines = old.split("\n")
   let row_lines = by_row.split("\n")
   cis_must(old_lines.length() == row_lines.length(), "by_row line count")

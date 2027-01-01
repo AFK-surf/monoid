@@ -22,6 +22,17 @@ fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
   db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
 }
 
+/// Narrow partial covering index for active session-alias lookups in `listed_point_stmt` arm 1.
+/// Excludes archived rows and self-session rows (`id = session`).
+pub fn chat_listed_session_ddl() -> String {
+  "CREATE INDEX IF NOT EXISTS chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"
+}
+
+/// Whether `chat_listed_session` is verified present on disk and not deferred in `indexes_later`.
+pub fn chat_listed_session_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("chat_listed_session") && !db.indexes_later.contains("chat_listed_session")
+}
+
 /// A child's record, or NULL where its summary needs none. With `chat_summary_plain` ready, skip `summary_plain(c.)`
 /// on index misses so SQLite never reads `c.made` (after `c.json`) through pager cache then re-reads `c.json` directly.
 fn summary_record_sql(db : sql::Sql) -> String {

@@ -314,7 +314,8 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   core.start()
   rgn_settle(h, sess)
 
-  // Build 32 led children (triggers listed_scan_probe_sql + scan) including 1 escaped-plain row (triggers plain_fb).
+  // Build 32 led children (triggers listed_scan_probe_sql + scan while `chat_listed_session` is deferred) including 1 escaped-plain row (triggers plain_fb).
+  db.verified_tables.remove("chat_listed_session")
   let sb = StringBuilder::new()
   sb.write_string("[")
   for i in 0..<32 {

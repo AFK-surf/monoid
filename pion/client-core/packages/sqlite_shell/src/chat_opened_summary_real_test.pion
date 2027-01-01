@@ -305,8 +305,10 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   cor_must(ur_count(db, "SELECT count(*) FROM chat WHERE station='ws/a' AND archived=0") == 2049, "2049 active rows")
   db.close()
 
-  // Warm listed index (matches the test above) and fully cold connection must both scan and stay <= 60 page misses.
+  // Warm connection simulates deferred `chat_listed_session` (legacy scan fallback); cold connection uses
+  // `chat_listed_session` 2-arm point reads. Both must stay <= 60 page misses.
   let warm = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
+  warm.verified_tables.remove("chat_listed_session")
   cor_must(ur_count(warm, "SELECT count(*) FROM chat INDEXED BY chat_listed_id WHERE station='ws/a' AND archived=0") == 2049, "warm listed index")
   let warm_file = match sh.db_of(warm.id) { Some(d) => d; None => panic("missing warm reader") }
   let w0 = sh.ran.length()
@@ -322,6 +324,7 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   let cm0 = cold_file.cache_misses()
   let cold_rows = cor_ok(store::chat_opened_summary_active(cold, targets))
   let cold_misses = cold_file.cache_misses() - cm0
+  let cold_arm0 = sh.ran[c0]
   let cold_main = sh.ran[sh.ran.length() - 1]
   let cold_ran = sh.ran.length() - c0
   cold.close()
@@ -330,5 +333,5 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
   cor_must(targets.length() == 600 && warm_rows.length() == 10 && cold_rows.length() == 10, "ten active chats")
   cor_must(sh.ran.length() - w0 >= 2 && warm_main.contains("INDEXED BY chat_listed_id") && warm_misses <= 60L, "warm scan misses=" + warm_misses.to_string() + " main=" + warm_main)
-  cor_must(cold_ran == 2 && cold_main.contains("INDEXED BY chat_listed_id") && cold_misses <= 60L, "cold scan misses=" + cold_misses.to_string() + " main=" + cold_main)
+  cor_must(cold_ran == 2 && cold_arm0.contains("INDEXED BY chat_listed_id") && cold_main.contains("INDEXED BY chat_listed_session") && cold_misses <= 60L, "cold point misses=" + cold_misses.to_string() + " main=" + cold_main)
 }

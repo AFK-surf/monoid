@@ -22,6 +22,8 @@ fn clb_open(name : String) -> (SqliteShell, sql::Sql) {
   let sh = SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account(name)
   let db = cor_ok(store::open_account_db(sh.sh, name)).db
+  // Exercise the legacy scan/probe fallback matrix (while `chat_listed_session` is still deferred on upgrade).
+  db.verified_tables.remove("chat_listed_session")
   (sh, db)
 }
 
@@ -636,6 +638,7 @@ test "listed bound: cross-station A+B isolation stays scan on A and flat across 
     db.close()
 
     let cold = cor_ok(store::open_account_db(sh.sh, "ab")).db
+    cold.verified_tables.remove("chat_listed_session")
     let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
     let _ = clb_meter_list(cold)
     let s0 = sh.ran.length()
@@ -856,6 +859,7 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
     db.close()
 
     let cold = cor_ok(store::open_account_db(sh.sh, "p11")).db
+    cold.verified_tables.remove("chat_listed_session")
     cor_must(cold.verified_tables.contains("chat_creator") && cold.verified_tables.contains("chat_counts") && cold.indexes_later.contains("chat_session") && !store::job_creator_ready(cold), "legacy chat_session deferred on reopen")
     let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing cold db") }
     let s0 = sh.ran.length()
@@ -900,6 +904,7 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
   clb_exec(db2, "COMMIT")
   db2.close()
   let old2 = cor_ok(store::open_account_db(sh2.sh, "p11b")).db
+  old2.verified_tables.remove("chat_listed_session")
   cor_must(!store::job_creator_ready(old2) && old2.indexes_later.contains("chat_session"), "p11b legacy deferred")
   let t_ab : Array[(String, String)] = []
   for i in 1..=32 { t_ab.push(("ws/a", "as-" + i.to_string())) }
@@ -944,6 +949,7 @@ test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86
       // mode 0 = summary hit, 1 = summary all-miss, 2 = matches (no summary) all-miss
       let asked = if mode == 0 { hit_q } else { miss_q }
       let cold = cor_ok(store::open_account_db(sh.sh, "bkt")).db
+      cold.verified_tables.remove("chat_listed_session")
       let s0 = sh.ran.length()
       let got_len = if mode == 2 {
         cor_ok(store::chat_listed_active_matches(cold, asked)).length()
@@ -1065,6 +1071,7 @@ test "listed bound: multi-station scan filters (station, name) pairs before summ
   targets.push(("ws/b", "bs-1"))
 
   let cold = cor_ok(store::open_account_db(sh.sh, "p13")).db
+  cold.verified_tables.remove("chat_listed_session")
   let file = match sh.db_of(cold.id) { Some(d) => d; None => panic("missing p13 db") }
   let s0 = sh.ran.length()
   let m0 = file.cache_misses()
