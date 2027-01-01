@@ -751,6 +751,7 @@ fn Plane::call(self : Plane,op : String,fields : Array[(String,base_codec::Json)
 }
 
 fn socket_arg(id : Int) -> Array[(String,base_codec::Json)] { [("id",base_codec::json_int(id))] }
+fn ws_next_arg(id : Int) -> Array[(String,base_codec::Json)] { [("id",base_codec::json_int(id)),("textBytes",base_codec::json_bool(true))] }
 
 fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,secs : Int64) -> Unit {
   self.flush_presence_frame_dirty(now, secs)
@@ -906,7 +907,7 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
           self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudOpened)
         }
         self.next=now+station_cloud::PING_MS
-        self.reading=self.call("ws.next",socket_arg(id))
+        self.reading=self.call("ws.next",ws_next_arg(id))
       }
     }
     return "presence:open"
@@ -1063,7 +1064,7 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
       }
       _ => ()
     }
-    self.reading=self.call("ws.next",socket_arg(id))
+    self.reading=self.call("ws.next",ws_next_arg(id))
     return read_kind
   }
   "presence:other"

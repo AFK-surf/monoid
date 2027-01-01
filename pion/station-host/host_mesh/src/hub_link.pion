@@ -858,7 +858,7 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
         h.drop_warn_at = -1L
         h.drop_suppressed = 0
         h.machine.connected(now)
-        h.reading = self.call("ws.next", socket_arg(id))
+        h.reading = self.call("ws.next", ws_next_arg(id))
       }
       Err(e) if !stale => self.hub_disconnect(now, secs, e.message)
       Err(_) => ()
@@ -960,7 +960,7 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
         "hub:read"
       }
     }
-    match h.handle { Some(id) => h.reading = self.call("ws.next", socket_arg(id)); None => () }
+    match h.handle { Some(id) => h.reading = self.call("ws.next", ws_next_arg(id)); None => () }
     return kind
   }
   if d.id != 0L && h.unpacking.contains(d.id) {

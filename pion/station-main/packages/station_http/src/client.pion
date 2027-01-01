@@ -293,6 +293,13 @@ pub fn decode_ws_next_done(
       if json_bool_field(said, "pong", false) {
         return Ok(WsClientEvent::Pong)
       }
+      if json_bool_field(said, "textBytes", false) {
+        let text = match bytes_opt {
+          Some(b) => b.to_string()
+          None => ""
+        }
+        return Ok(WsClientEvent::Text(text))
+      }
       match builders_core::json_get_last(said, "text") {
         Some(base_codec::Json::Str(t)) => Ok(WsClientEvent::Text(t))
         _ => Err(HttpClientError::new("unexpected ws.next payload"))
