@@ -399,7 +399,7 @@ pub fn weixin_plugin_post_outcome(
       if let Err(e) = recheck() {
         return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
       }
-      match builtin_wx_post(connect_id, to_user_id, chunk, None, []) {
+      match builtin_wx_post(connect_id, to_user_id, chunk, None, [], data=data, cfg=cfg, thread_ts=thread_ts) {
         Some(Ok((mid, _))) => {
           last_id = mid
           sent_chunks.push(chunk)
@@ -421,7 +421,7 @@ pub fn weixin_plugin_post_outcome(
     if let Err(e) = recheck() {
       return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, e)
     }
-    match builtin_wx_post(connect_id, to_user_id, "", None, [sp]) {
+    match builtin_wx_post(connect_id, to_user_id, "", None, [sp], data=data, cfg=cfg, thread_ts=thread_ts) {
       Some(Ok((mid, sizes))) => {
         last_id = mid
         let sz = if sizes.length() > 0 { sizes[0] } else { 0L }

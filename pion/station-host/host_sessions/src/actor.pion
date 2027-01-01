@@ -861,7 +861,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let start_connects = fn(s : Scope) -> Unit {
         let plugin_kinds_arr : Array[String] = []
         if host_connects::telegram_plugin_active(w) { plugin_kinds_arr.push("telegram") }
-        if host_connects::weixin_plugin_active() { plugin_kinds_arr.push("weixin") }
+        if host_connects::weixin_plugin_active_with_log(w) { plugin_kinds_arr.push("weixin") }
         if host_connects::slack_plugin_active() { plugin_kinds_arr.push("slack") }
         let plugin_kinds : ImmArray[String] = plugin_kinds_arr.to_imm()
         match connects {

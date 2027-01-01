@@ -1406,3 +1406,64 @@ test "connect v2: enforce_emit_rate_limit=false allows 30 single-user and 150 mu
   }
   ck(ok150 == 150, "unlim multi-user got " + ok150.to_string())
 }
+
+test "connect v2: post_v2_owned generic errors, abandon-before-start, and wait-after-start" (w : World) {
+  station_sys::set_world(w)
+  let dir = temp_data("post-owned")
+  let f1 = dir + "/stage-a.bin"
+  let f2 = dir + "/stage-b.bin"
+  ck(station_sys::write_file_atomic(f1, "alpha".to_bytes(), mode=384), "write stage-a")
+  ck(station_sys::write_file_atomic(f2, "beta".to_bytes(), mode=384), "write stage-b")
+  let req = ConnectPostReq::{ channel: "u1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }
+
+  // 1) Cancelled before driver calls begin(): returns generic stopped error (not Telegram text).
+  let s1 = PostSlot::new()
+  let tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(tok)
+  match s1.recv_timeout(200L, stop=Some(tok)) {
+    Err(e) => ck(e == "the plugin's connect stopped", "expected generic stopped msg, got: " + e)
+    Ok(_) => panic("expected cancelled error")
+  }
+  ck(!s1.begin(), "abandoned slot must refuse begin()")
+
+  // 2) Custom stopped_msg is honored.
+  let s1b = PostSlot::new()
+  match s1b.recv_timeout(200L, stop=Some(tok), stopped_msg="Weixin connect stopped") {
+    Err(e) => ck(e == "Weixin connect stopped", "expected custom stopped msg, got: " + e)
+    Ok(_) => panic("expected cancelled error")
+  }
+
+  // 3) Timeout before driver starts marks abandoned and returns generic timeout error.
+  let inbox = ConnectInbox::new()
+  match post_v2_owned(inbox, req, dir, ["stage-a.bin"].to_imm(), 30L) {
+    Err(e) => ck(e == "the plugin's connect did not answer in time", "expected generic timeout msg, got: " + e)
+    Ok(_) => panic("expected timeout error")
+  }
+  let items = inbox.waiting()
+  ck(items.length() == 1, "expected 1 queued item")
+  match items[0] {
+    InboxItem::PostV2Owned(_, md, hs, _, slot) => {
+      ck(!slot.begin(), "timed-out queued item must be abandoned before start")
+      release_staged_media(md, hs)
+    }
+    _ => panic("expected PostV2Owned item")
+  }
+  ck(station_sys::read_file_strict(f1) is Err(_), "staged file released on abandoned item")
+
+  // 4) Once begin() returned true, timeout waits for deliver() and returns the real result.
+  let s4 = PostSlot::new()
+  ck(s4.begin(), "begin succeeds")
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let wc : Channel[Bool] = Channel::new(1)
+      let _ = wc.recv_timeout(80L)
+      s4.deliver(Ok(ConnectPostResult::{ message_id: "mid-42", thread_id: "u1" }))
+    })
+    match s4.recv_timeout(20L) {
+      Ok(res) => ck(res.message_id == "mid-42", "expected real result after start")
+      Err(e) => panic("must wait after begin(), got: " + e)
+    }
+  })
+  inbox.close()
+  ck(station_sys::read_file_strict(f2) is Ok(_), "unrelated file untouched")
+}

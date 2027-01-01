@@ -101,3 +101,18 @@ pub fn weixin_plugin_active() -> Bool {
     Err(_) => false
   }
 }
+
+/// Like `weixin_plugin_active()`, logging once when falling back to the native worker.
+pub fn weixin_plugin_active_with_log(w : World) -> Bool {
+  if !weixin_plugin_enabled() {
+    io_eprintln(w, "weixin: built-in plugin mode disabled by STILLFAIL_WEIXIN_PLUGIN; falling back to native worker")
+    return false
+  }
+  match load_builtin_weixin_wasm() {
+    Ok(_) => true
+    Err(why) => {
+      io_eprintln(w, "weixin: built-in plugin mode disabled (" + why + "); falling back to native worker")
+      false
+    }
+  }
+}

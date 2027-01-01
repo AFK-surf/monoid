@@ -257,7 +257,7 @@ fn builtin_tg_post(
       }
     } else { ([], []) }
     let req = host_plugins::ConnectPostReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, reply_to, text, card: card_str, attachments: atts.to_imm() }
-    match host_plugins::post_v2_owned(inbox, req, run.media_dir, handles.to_imm(), wait_ms, resume=resume, stop=Some(stop)) {
+    match host_plugins::post_v2_owned(inbox, req, run.media_dir, handles.to_imm(), wait_ms, resume=resume, stop=Some(stop), stopped_msg="Telegram connect stopped; cannot send") {
       Ok(res) => return Ok(res.message_id)
       Err(e) => {
         if !waited {

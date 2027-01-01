@@ -316,7 +316,13 @@ pub fn PostSlot::deliver(self : PostSlot, res : Result[ConnectPostResult, String
   let _ = self.notify.try_send(())
 }
 
-pub fn PostSlot::recv_timeout(self : PostSlot, timeout_ms : Int64, stop~ : Option[host_runtime::CancelToken] = None) -> Result[ConnectPostResult, String] {
+pub fn PostSlot::recv_timeout(
+  self : PostSlot,
+  timeout_ms : Int64,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  stopped_msg~ : String = "the plugin's connect stopped",
+  timeout_msg~ : String = "the plugin's connect did not answer in time",
+) -> Result[ConnectPostResult, String] {
   let until = clock_monotonic_us() / 1000L + timeout_ms
   while true {
     let cancelled = match stop { Some(s) => host_runtime::cancelled(s); None => false }
@@ -334,9 +340,9 @@ pub fn PostSlot::recv_timeout(self : PostSlot, timeout_ms : Int64, stop~ : Optio
         if wait_started {
           let _ = self.notify.recv()
           let done = self.inner.with_lock(fn(st) { let r = st.result; st.result = None; r })
-          return done.unwrap_or(Err("the plugin's connect stopped"))
+          return done.unwrap_or(Err(stopped_msg))
         } else {
-          return Err(if cancelled { "Telegram connect stopped; cannot send" } else { "the plugin's connect did not answer in time" })
+          return Err(if cancelled { stopped_msg } else { timeout_msg })
         }
       }
     }
@@ -344,23 +350,33 @@ pub fn PostSlot::recv_timeout(self : PostSlot, timeout_ms : Int64, stop~ : Optio
     match self.notify.recv_timeout(slice) {
       Ok(Some(_)) => {
         let done = self.inner.with_lock(fn(st) { let r = st.result; st.result = None; r })
-        return done.unwrap_or(Err("the plugin's connect stopped"))
+        return done.unwrap_or(Err(stopped_msg))
       }
-      Ok(None) => return Err("the plugin's connect stopped")
+      Ok(None) => return Err(stopped_msg)
       Err(_) => ()
     }
   }
-  Err("the plugin's connect stopped")
+  Err(stopped_msg)
 }
 
 /// Runs `post_v2` with abandoned-before-start protection and optional 429 retry `resume` progress.
-pub fn post_v2_owned(inbox : ConnectInbox, req : ConnectPostReq, media_dir : String, handles : ImmArray[String], timeout_ms : Int64, resume~ : Option[(Int, Int, String)] = None, stop~ : Option[host_runtime::CancelToken] = None) -> Result[ConnectPostResult, String] {
+pub fn post_v2_owned(
+  inbox : ConnectInbox,
+  req : ConnectPostReq,
+  media_dir : String,
+  handles : ImmArray[String],
+  timeout_ms : Int64,
+  resume~ : Option[(Int, Int, String)] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  stopped_msg~ : String = "the plugin's connect stopped",
+  timeout_msg~ : String = "the plugin's connect did not answer in time",
+) -> Result[ConnectPostResult, String] {
   let slot = PostSlot::new()
   if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, slot)) {
     release_staged_media(media_dir, handles)
     return Err("the plugin's connect is not running here")
   }
-  slot.recv_timeout(timeout_ms, stop=stop)
+  slot.recv_timeout(timeout_ms, stop=stop, stopped_msg=stopped_msg, timeout_msg=timeout_msg)
 }
 
 /// A v1alpha2 message send whose staged `handles` in `media_dir` are released once the driver finishes

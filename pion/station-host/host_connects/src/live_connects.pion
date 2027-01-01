@@ -676,6 +676,7 @@ fn run_connects(
           if slack {
             run_slack_worker(w, s, data, c.local(), move h, inbound, on_change, own)
           } else if weixin {
+            io_eprintln(w, "weixin: starting connect " + c.id + " (mode=native)")
             run_weixin_worker(w, data, c.local(), move h, inbound, on_change, own)
           } else if telegram {
             run_telegram_worker(w, data, c.local(), move h, inbound, on_change, own)

@@ -36,6 +36,25 @@
 //     even when the config fingerprint is unchanged.
 // 14. Move pause / shutdown drain: `collect_builtin_wx_runs_for_move_pause` and `drain_builtin_weixin_connects`
 //     cancel and drain runs cleanly within budget; non-cancel abnormal exit schedules stepped backoff restart.
+//
+// Remaining known non-blocking gaps:
+// - Outbound files: upload and `sendmessage` share one 30s budget (`CONNECT_OP_MS`); native allows the upload 3 tries
+//   of 30s and `sendmessage` 15s. `post_v2_owned`'s 45s limits only the time in the queue: once a send has started, the
+//   caller waits for its result. Large files on slow networks may fail.
+// - Proxy scope: `builtin_wx_net` routes via `plugin_way_out` (`agentEnv` proxy policy) rather than per-connect
+//   proxy config; `weixin_notify` and `weixin_media` use `http_request_fd` (env proxy).
+// - Typing ticket caching: `connect_weixin` fetches `typing_ticket` via `/ilink/bot/getconfig` on each typing call
+//   instead of sharing native `WEIXIN_TYPINGS`'s 5-minute ticket cache.
+// - Double Markdown filtering: `weixin_plugin_post_outcome` filters and splits, then the plugin's `wx_split_text` filters
+//   again, and the second pass changes text: inside a four-backtick block that holds a three-backtick example, `#####` and
+//   image marks are removed; when a long code block is cut into two messages, the second one's first line loses its indent.
+// - Stop notification timeout: built-in mode sends `notifystop` with `timeout_ms=1000` (vs native 5000ms) so a
+//   slow or unreachable iLink endpoint does not exceed move-pause `STOP_BUDGET_MS` (2000ms).
+// - Start notice: `notifystart` waits 1500ms (native 8000ms) and is not retried.
+// - Typing after a rebind: native checks the thread's binding, the plugin path does not, so an older chat's typing goes
+//   to the new account.
+// - Toggle: only `0`, `false` and `FALSE` turn the plugin off; `off`, `no` and `False` leave it on.
+// - English-only status errors: the failed-to-start and unexpected-disconnect messages (`report_err`).
 
 import "base_codec"
 import "crypto"
@@ -173,9 +192,24 @@ pub fn run_builtin_weixin_driver(
   clock~ : Option[() -> Int64] = None,
   async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None,
 ) -> Unit {
+  io_eprintln(w, "weixin: starting connect " + cfg.id + " (mode=builtin_plugin)")
+  let report_err = fn(msg : String) -> Unit {
+    match handle {
+      Some(h) => { let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::TransientError(msg)) }
+      None => ()
+    }
+    match on_change {
+      Some(oc) => { let _ = oc.try_send(true) }
+      None => ()
+    }
+  }
   let m = match builtin_wx_manifest_for(cfg) {
     Ok(m) => m
-    Err(e) => { io_eprintln(w, "builtin weixin: " + e); return }
+    Err(e) => {
+      io_eprintln(w, "builtin weixin: " + e)
+      report_err("Weixin connect failed to start (" + e + "); retrying shortly")
+      return
+    }
   }
   let wake = host_runtime::subscribe(stop)
   let net = match builtin_wx_net(wake, plugin_way_out, data=data, cfg=Some(cfg), stop=Some(stop)) {
@@ -183,6 +217,7 @@ pub fn run_builtin_weixin_driver(
     Err(e) => {
       if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
       io_eprintln(w, "builtin weixin: " + e)
+      report_err("Weixin connect failed to start (" + e + "); retrying shortly")
       return
     }
   }
@@ -299,6 +334,15 @@ pub fn run_builtin_weixin_driver(
     media_hook=Some(builtin_wx_media_hook(cfg, media_hooks, data=data)),
   )
   driver.said = fn(s) { io_eprintln(w, "builtin weixin " + cfg.id + ": " + s) }
+  let notify_base = host_connects::weixin_resolve_base_url(cfg.weixin_base_url)
+  match notify_base {
+    Ok(u) if !host_runtime::cancelled(stop) => {
+      let start_fd = host_runtime::subscribe(stop)
+      if !host_runtime::cancelled(stop) { host_connects::weixin_notify(cfg, u, true, start_fd, timeout_ms=1500) }
+      if start_fd >= 0 { host_runtime::unsubscribe(w, stop, start_fd) }
+    }
+    _ => ()
+  }
   let drained : Channel[String] = Channel::new(1)
   if own_async {
     scope(w, fn(s : Scope) -> Unit {
@@ -316,6 +360,14 @@ pub fn run_builtin_weixin_driver(
     })
   } else {
     driver.run(inbox, stop, drained)
+  }
+  match notify_base {
+    Ok(u) => host_connects::weixin_notify(cfg, u, false, -1, timeout_ms=1000)
+    _ => ()
+  }
+  if !host_runtime::cancelled(stop) {
+    io_eprintln(w, "weixin: connect " + cfg.id + " exited unexpectedly; retrying shortly")
+    report_err("Weixin connect disconnected unexpectedly; retrying shortly")
   }
   if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
 }
@@ -382,13 +434,17 @@ pub fn drained_builtin_wx_in(runs : Array[BuiltinConnectRun], budget_ms : Int64)
 pub fn drain_builtin_weixin_connects(budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool { BUILTIN_WX_REGISTRY.drain_all(budget_ms~) }
 
 /// Outbound post bridge for built-in Weixin (`connects_live.pion`).
-/// Sends one chunk or one file per call via `post_v2_with_media` so the driver owns staged handles.
+/// Sends one chunk or one file per call via `post_v2_owned` so queued timeouts never trigger duplicate sends
+/// and in-flight calls wait for their real delivery result. Re-checks live binding after fetching the driver.
 pub fn builtin_wx_post(
   connect_id : String,
   to_user_id : String,
   text : String,
   card_raw : Option[String],
   specs : Array[host_connects::WeixinSendFileSpec],
+  data~ : String = "",
+  cfg~ : Option[host_connects::LiveConnectConfig] = None,
+  thread_ts~ : String = "",
 ) -> Option[Result[(String, Array[Int64]), String]] {
   let (run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
     Some(pair) => pair
@@ -396,6 +452,16 @@ pub fn builtin_wx_post(
       Some(_) => return Some(Err("weixin connect is restarting"))
       None => return None
     }
+  }
+  let recheck = fn() -> Result[Unit, String] {
+    match cfg {
+      Some(c) if data != "" && thread_ts != "" => host_connects::weixin_recheck_live_binding(data, c, to_user_id, thread_ts)
+      Some(c) if data != "" => host_connects::weixin_config_still_current(data, c)
+      _ => Ok(())
+    }
+  }
+  if let Err(e) = recheck() {
+    return Some(Err(e))
   }
   let atts : Array[String] = []
   let sizes : Array[Int64] = []
@@ -425,21 +491,28 @@ pub fn builtin_wx_post(
       }
     }
   }
-  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
-  cur_inbox.post_v2_with_media(
-    host_plugins::ConnectPostReq::{
-      channel: to_user_id,
-      thread_id: "",
-      reply_to: "",
-      text,
-      card: card_raw.unwrap_or(""),
-      attachments: atts.to_imm(),
-    },
-    reply,
+  if let Err(e) = recheck() {
+    host_plugins::release_staged_media(run.media_dir, staged_handles.to_imm())
+    return Some(Err(e))
+  }
+  let req = host_plugins::ConnectPostReq::{
+    channel: to_user_id,
+    thread_id: "",
+    reply_to: "",
+    text,
+    card: card_raw.unwrap_or(""),
+    attachments: atts.to_imm(),
+  }
+  let res = host_plugins::post_v2_owned(
+    cur_inbox,
+    req,
     run.media_dir,
     staged_handles.to_imm(),
+    45000L,
+    stop=Some(run.stop),
+    stopped_msg="Weixin connect stopped",
+    timeout_msg="Weixin connect did not answer in time",
   )
-  let res = builtin_connect_wait_result(reply, run.stop, 45000L, "Weixin connect did not answer in time", "Weixin connect stopped")
   Some(match res {
     Ok(r) => Ok((r.message_id, sizes))
     Err(e) => Err(e)
