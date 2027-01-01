@@ -40,8 +40,18 @@ pub fn sql_ensure_chat_opened_pack() -> String {
   sql_ensure_chat_opened_pack_with(true, "")
 }
 
+fn sql_chat_opened_pack_moved_trigger(name : String) -> String {
+  match name {
+    "chat_opened_pack_moved_ins" => opened_moved_trigger("ins", "AFTER INSERT ON moved")
+    "chat_opened_pack_moved_upd" => opened_moved_trigger("upd", "AFTER UPDATE ON moved")
+    _ => opened_moved_trigger("del", "AFTER DELETE ON moved")
+  }
+}
+
 fn sql_create_chat_opened_pack_moved_triggers() -> String {
-  opened_moved_trigger("ins", "AFTER INSERT ON moved") + opened_moved_trigger("upd", "AFTER UPDATE ON moved") + opened_moved_trigger("del", "AFTER DELETE ON moved")
+  sql_chat_opened_pack_moved_trigger("chat_opened_pack_moved_ins") +
+  sql_chat_opened_pack_moved_trigger("chat_opened_pack_moved_upd") +
+  sql_chat_opened_pack_moved_trigger("chat_opened_pack_moved_del")
 }
 
 fn sql_ensure_chat_opened_pack_with(clear_existing : Bool, index_suffix : String) -> String {
@@ -58,6 +68,7 @@ fn sql_ensure_chat_opened_pack_idx(
   pack_idx : String,
   edge_parent_idx : String,
   edge_dirty_idx : String,
+  include_moved_trigs~ : Bool = true,
 ) -> String {
   let mut s = sql_create_chat_opened_pack() + "\n" +
   "CREATE INDEX IF NOT EXISTS " + pack_idx + " ON chat_opened_pack (updated_at);\n" +
@@ -68,8 +79,8 @@ fn sql_ensure_chat_opened_pack_idx(
   s +
   "CREATE INDEX IF NOT EXISTS " + edge_parent_idx + " ON chat_opened_edge (parent_station, parent_id);\n" +
   "CREATE INDEX IF NOT EXISTS " + edge_dirty_idx + " ON chat_opened_edge (parent_station, parent_id) WHERE dirty = 1;\n" +
-  sql_create_chat_opened_pack_edge_triggers() + "\n" +
-  sql_create_chat_opened_pack_moved_triggers()
+  sql_create_chat_opened_pack_edge_triggers() +
+  (if include_moved_trigs { "\n" + sql_create_chat_opened_pack_moved_triggers() } else { "" })
 }
 
 let PACK_VERSION_SQL : String = "COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'moved_ver'), 0)"
