@@ -9,7 +9,8 @@ import "store"
 import "sync"
 import "wire"
 
-test "wide chat_opened_pack and chat_opened_named stay bounded on cold 4 KiB WAL HIT and MISS" {
+test "wide chat_opened_pack and chat_opened_named stay bounded on cold 4 KiB WAL HIT and MISS" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/opened_wide.db"
   let ws = "ws1"

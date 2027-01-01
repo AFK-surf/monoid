@@ -287,7 +287,8 @@ fn cp_dump_sql(label : String, logs : Array[SqlLogEntry]) -> Unit {
   rt_say("SUM|" + label + "|sql_n=" + logs.length().to_string() + "|steps=" + tot_steps.to_string() + "|ops=" + tot_ops.to_string() + "|B=" + tot_bytes.to_string() + "|us=" + tot_us.to_string())
 }
 
-test "profile: chat.older 6 consecutive pages SQL and stage breakdown" {
+test "profile: chat.older 6 consecutive pages SQL and stage breakdown" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/rich500.db"
   match cp_build_rich_chat_db(path, 500, true) {
@@ -337,7 +338,8 @@ fn cp_view_json(ev : Option[protocol::CoreEvent]) -> String {
   }
 }
 
-test "parity: chat.older incremental matches full answer_chat_topic across 9 pages, cross-page edit/delete, and sessions" {
+test "parity: chat.older incremental matches full answer_chat_topic across 9 pages, cross-page edit/delete, and sessions" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/parity500.db"
   match cp_build_rich_chat_db(path, 500, true, with_sessions=true, include_cross_delete=true) {
@@ -480,7 +482,8 @@ fn cp_build_scaling_db(path : String, mode : String, total_entries : Int) -> Res
   Ok(())
 }
 
-test "gate: chat.older 1x/3x window scaling (plain, markdown, links)" {
+test "gate: chat.older 1x/3x window scaling (plain, markdown, links)" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   for mode in ["plain", "markdown", "links"] {
     let path = dir + "/scale_" + mode + ".db"
@@ -552,7 +555,8 @@ test "gate: chat.older 1x/3x window scaling (plain, markdown, links)" {
   phys_test_gone(dir)
 }
 
-test "parity: chat.older boundary stitching (FOLLOWED_MS join/non-join), newer, around, and read-only handle" {
+test "parity: chat.older boundary stitching (FOLLOWED_MS join/non-join), newer, around, and read-only handle" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/boundary.db"
   let primary = "ws/s0"
@@ -655,7 +659,8 @@ fn cp_view_has_joins_until(view_json : String) -> Bool {
   }
 }
 
-test "parity: chat.older tail trim clears joins_until/followed, 3-msg FOLLOWED_MS chain, and edits_past persistence" {
+test "parity: chat.older tail trim clears joins_until/followed, 3-msg FOLLOWED_MS chain, and edits_past persistence" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let primary = "ws/s0"
   let base_ts = 1_789_900_000_000L
@@ -832,7 +837,8 @@ fn cp_count_delta(before : Map[String, Int64], after : Map[String, Int64], key :
   after.get(key).unwrap_or(0L) - before.get(key).unwrap_or(0L)
 }
 
-test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on normal refresh" {
+test "gate: chat.older telemetry records hit/miss.db_guard with zero noise on normal refresh" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let path = dir + "/older_telemetry.db"
   match cp_build_rich_chat_db(path, 300, false, with_sessions=false) {

@@ -80,7 +80,8 @@ fn rt_measure_summary_plain_fn(path : String, label : String, dir : String) -> (
   }
 }
 
-test "real-topic cold reads and 1x/3x scale stay within hard gates and drop-only ratchets" {
+test "real-topic cold reads and 1x/3x scale stay within hard gates and drop-only ratchets" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let errs : Array[String] = []
 

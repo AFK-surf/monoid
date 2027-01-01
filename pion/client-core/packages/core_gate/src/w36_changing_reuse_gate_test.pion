@@ -440,7 +440,8 @@ fn w36c_run_scale(path : String, st_ids : Array[String], tag : String) -> (Int, 
   (fps_sql, fps_st, fpo_sql, fpo_st, fov_sql, fov_st, fdc1_sql, fdc1_st, fdc2_sql, fdc2_st, kp1_sql, kp1_st, kp2_sql, kp2_st, kov_sql, kov_st)
 }
 
-test "w36c_digest_negative_controls" {
+test "w36c_digest_negative_controls" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let base = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1002,\"originThread\":7777,\"title\":\"T\"}]}]}", "base")
   let base_d = w36c_list_digest(base)
   let diff_thread = opt_parse("{\"more\":5,\"folders\":true,\"days\":[],\"groups\":[{\"key\":\"alpha\",\"kind\":\"folder\",\"chatCount\":2,\"latestActiveAt\":1,\"collapsed\":false,\"empty\":false,\"items\":[{\"station\":\"ws/s0\",\"id\":\"a0\",\"session\":\"a0\",\"thread\":1003,\"originThread\":7777,\"title\":\"T\"}]}]}", "diff_thread")
@@ -469,7 +470,8 @@ test "w36c_digest_negative_controls" {
   opt_must(w36c_list_digest(grp_null) != w36c_list_digest(grp_empty), "digest must distinguish groups null vs []")
 }
 
-test "w36c_changing_reuse_real_wal_300_and_900" {
+test "w36c_changing_reuse_real_wal_300_and_900" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p1 = dir + "/w36c_1x.db"
   let p3 = dir + "/w36c_3x.db"
@@ -483,7 +485,8 @@ test "w36c_changing_reuse_real_wal_300_and_900" {
   phys_test_gone(dir)
 }
 
-test "w36c_focus_changing_guards_and_take_visible" {
+test "w36c_focus_changing_guards_and_take_visible" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w36c_fg.db"
   let st_ids = ["s0", "s1"]
@@ -703,7 +706,8 @@ test "w36c_focus_changing_guards_and_take_visible" {
   phys_test_gone(dir)
 }
 
-test "w36c_changing_invalidation_and_edge_cases" {
+test "w36c_changing_invalidation_and_edge_cases" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w36c_inv.db"
   let st_ids = match w34_build_db(p, 5, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
