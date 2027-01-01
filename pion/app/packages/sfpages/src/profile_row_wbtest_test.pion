@@ -276,3 +276,44 @@ test "Kimi rows name the station for an unmarked login even when it is offline" 
     panic("an unrelated row inherited a station label")
   }
 }
+
+///|
+test "Kimi rows keep the station label on the login that needs it as rows change" {
+  let maple = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")
+  let willow = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
+  let login = pool_test_json("{\"key\":\"ws1/st2/ki\",\"station\":\"ws1/st2\",\"group\":\"kimi\",\"groupTitle\":\"Kimi Code 订阅\",\"profile\":{\"name\":\"Kimi Code\",\"id\":\"ki\"},\"state\":{\"text\":\"离线\",\"tone\":\"red\"}}")
+  let grouped = pool_test_with(login, [("key", settings::str("login:kimi-code:account:abc")), ("several", codec::Json::True)])
+  let item = signals::signal(login)
+  let stations = signals::signal([willow, maple])
+  let t = setting_tester(.Profiles(""), 320.0, platform=2, h=844.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "profiles" => sfbase::Topic::{ ..r, value: Some(settings::obj([("items", codec::Json::Array([item.get()]))])) }
+        "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array(stations.get())) }
+        _ => r
+      }
+    } }
+  })
+  match (t.rect_of("离线"), t.rect_of("Maple")) {
+    (Some(state), Some(label)) => {
+      if state.0 + state.2 > label.0 || (state.1 - label.1).abs() > 2.0 { panic("status must precede the station on one line") }
+    }
+    _ => panic("missing status or station")
+  }
+  stations.set([maple])
+  t.run_for(ui::move_most_ms)
+  if t.find("Maple") is Some(_) || t.find("离线") is None { panic("single station should keep only the status") }
+  stations.set([willow, pool_test_with(maple, [("name", settings::str("Oak"))])])
+  t.run_for(ui::move_most_ms)
+  if t.find("Oak") is None || t.find("Maple") is Some(_) { panic("stale station name") }
+  item.set(grouped)
+  t.run_for(ui::move_most_ms)
+  if t.find("Oak") is Some(_) || t.find("离线") is None { panic("grouped row inherited a station label") }
+  item.set(pmf_row(login, false, ("已停用", "neutral", "manual")))
+  t.run_for(ui::move_most_ms)
+  if t.find("Oak") is Some(_) { panic("manual login outside its section") }
+  t.click(.Button, label="手动停用，1 个账号")
+  t.run_for(ui::move_most_ms)
+  if t.find("Oak") is None || t.find("已停用") is None { panic("manual login lost its station or status") }
+}
