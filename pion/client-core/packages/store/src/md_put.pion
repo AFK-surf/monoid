@@ -130,6 +130,7 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.touches.clear()
   self.touch_order.clear()
   self.opened_at.clear()
+  self.opened_saved.clear()
   self.uses.clear()
   self.use_order.clear()
   self.key_memo.clear()
@@ -139,4 +140,14 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.budget.evicting = false
   self.budget.evicted.remove(self.station)
   self.asked_later = false
+}
+
+let NOTE_OPENED_EVERY_MS : Int64 = 60000L
+fn within_note_opened_window(prev : Int64, at : Int64) -> Bool {
+  at >= prev && (prev > 9223372036854775807L - NOTE_OPENED_EVERY_MS || at < prev + NOTE_OPENED_EVERY_MS)
+}
+fn record_opened_saved(db : sql::Sql, saved : Array[(MdStore, String, Int64)]) -> Unit {
+  if db.is_read_only() || db.in_savepoint() { return }
+  let losses = db.soon_rollback_count()
+  for s in saved { s.0.opened_saved.set(s.1, (s.2, losses)) }
 }

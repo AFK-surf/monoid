@@ -499,6 +499,7 @@ pub struct MdStore {
   touches : Map[String, Int64]
   mut touch_order : Array[String]
   opened_at : Map[String, Int64]
+  opened_saved : Map[String, (Int64, Int64)]
   uses : Map[String, LogUsePending]
   mut use_order : Array[String]
   mut kept_there : Bool
@@ -592,6 +593,7 @@ pub fn MdStore::new(
     touches: Map::new(),
     touch_order: [],
     opened_at: Map::new(),
+    opened_saved: Map::new(),
     uses: Map::new(),
     use_order: [],
     kept_there: true,
@@ -719,11 +721,12 @@ pub fn MdStores::flush_stations_with_budget(
     kept_before.push(pending_stores[i].kept_there)
   }
   let burst = sql::Burst::new(self.db)
+  let saved_uses : Array[(MdStore, String, Int64)] = []
   let last_idx = pending_stores.length() - 1
   let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
     for i in 0..<pending_stores.length() {
-      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx, already_drained=true) {
+      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx, already_drained=true, saved_uses=Some(saved_uses)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(w) => if w { wrote = true }
       }
@@ -743,7 +746,7 @@ pub fn MdStores::flush_stations_with_budget(
         pending_stores[i].read.clear()
       }
     }
-    sql::SqlResult::Ok(_) => self.own_flush_known_all(gen_before)
+    sql::SqlResult::Ok(_) => { record_opened_saved(self.db, saved_uses); self.own_flush_known_all(gen_before) }
   }
   res
 }
@@ -1230,6 +1233,11 @@ pub fn MdStore::note_opened(self : MdStore, kind : String, id : String, at : Int
   let k = log_use_key(kind, id)
   self.opened_at.set(k, at)
   if self.uses.get(k).is_none() {
+    match self.opened_saved.get(k) {
+      Some((prev, losses)) => if losses == self.db.soon_rollback_count() && within_note_opened_window(prev, at) { return }
+      None => ()
+    }
+    self.opened_saved.remove(k)
     self.use_order.push(k)
   }
   self.uses.set(k, LogUsePending::{ kind: kind, id: id, at: at })
@@ -1280,6 +1288,7 @@ fn MdStore::flush_owned(
   byte_limit : Int,
   allow_evict : Bool = true,
   already_drained : Bool = false,
+  saved_uses : Option[Array[(MdStore, String, Int64)]] = None,
 ) -> sql::SqlResult[Bool] {
   if !already_drained { self.drain_evicted() }
   self.asked_later = false
@@ -1290,9 +1299,9 @@ fn MdStore::flush_owned(
   let station = sql::SqlParam::Text(self.station)
 
   let uses : Array[LogUsePending] = []
-  for i in 0..<self.use_order.length() {
-    match self.uses.get(self.use_order[i]) {
-      Some(u) => uses.push(u)
+  for uk in self.use_order {
+    match self.uses.get(uk) {
+      Some(u) => { uses.push(u); if saved_uses is Some(out) { out.push((self, uk, u.at)) } }
       None => ()
     }
   }
@@ -1463,8 +1472,9 @@ fn MdStore::flush_turn_with_budget(
     Some(b) => b
     None => sql::Burst::new(self.db)
   }
+  let saved_uses : Array[(MdStore, String, Int64)] = []
   let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    self.flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict)
+    self.flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict, saved_uses=if burst.is_none() { Some(saved_uses) } else { None })
   }
   let res = match in_soon {
     Some(defer_write) if burst.is_none() && kept_before => defer_write(write)
@@ -1477,7 +1487,7 @@ fn MdStore::flush_turn_with_budget(
       self.budget.size = None
       self.budget.evicting = false
     }
-    sql::SqlResult::Ok(_) => self.own_flush_known(gen_before)
+    sql::SqlResult::Ok(_) => { record_opened_saved(self.db, saved_uses); self.own_flush_known(gen_before) }
   }
   res
 }
