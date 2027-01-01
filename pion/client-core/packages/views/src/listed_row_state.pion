@@ -354,17 +354,30 @@ fn waits_on_other(row : base_codec::Json, me : base_codec::Json, members : () ->
   }
 }
 
-/// What the agent that asks `d` says it needs, of a chat's `agents`: of those that need help the one whose post it is, else
-/// the only one there is, as the last post can be another's. A `card` is its own agent's alone, where that one is here.
-fn lr_asker_need(agents : Array[session_state::RawSession], d : base_codec::Json, card~ : Bool) -> Option[String] {
+/// What the agent that asks `d` of the chat of `row` says it needs: of those that need help the one whose post it is, else
+/// the only one there is, as the last post can be another's. A card is its own agent's alone, and said so only where that
+/// one stopped for it: an agent can have more than one out, each another's to decide.
+fn lr_asker_need(row : base_codec::Json, d : base_codec::Json) -> Option[String] {
+  let card = card_of_row(row) is Some(_)
   let author = lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "author").unwrap_or("")
   let asking : Array[session_state::RawSession] = []
-  for a in agents {
-    let asks = session_state::shown_status(a) == "block"
-    if a.key() == author && (asks || card) { return if asks { lr_non_empty(lr_turn(a.as_json(), "need")) } else { None } }
-    if asks { asking.push(a) }
+  let mut asker : Option[session_state::RawSession] = None
+  for a in session_state::raw_sessions_of_row(row) {
+    if session_state::shown_status(a) != "block" { continue }
+    asking.push(a)
+    if a.key() == author { asker = Some(a) }
   }
-  if asking.length() == 1 { lr_non_empty(lr_turn(asking[0].as_json(), "need")) } else { None }
+  if asker is None && asking.length() == 1 && (!card || author == "") { asker = Some(asking[0]) }
+  match asker {
+    Some(a) if !card || lr_stopped_for(a, row, d) => lr_non_empty(lr_turn(a.as_json(), "need"))
+    _ => None
+  }
+}
+
+/// Whether agent `a` stopped for the card `d` of the chat of `row`, as its turn says, or may have where that says no post.
+fn lr_stopped_for(a : session_state::RawSession, row : base_codec::Json, d : base_codec::Json) -> Bool {
+  if !(lr_turn(a.as_json(), "about") is Some(base_codec::Json::Obj(_))) { return true }
+  lr_state_about(a, lr_u64(base_codec::json_get(row, "thread"))) == lr_u64(base_codec::json_get(d, "seq"))
 }
 
 /// `decisions.ts` `askOf(row, d, me).text`: explicit `card.title`, else what the agent asking says it needs, else the ask
@@ -374,7 +387,7 @@ fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> S
   if let Some(t) = card_explicit_title(card_obj) {
     return t
   }
-  match lr_asker_need(session_state::raw_sessions_of_row(row), d, card=card_of_row(row) is Some(_)) {
+  match lr_asker_need(row, d) {
     Some(n) => n
     None => card_ask_summary(card_obj, lr_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
   }

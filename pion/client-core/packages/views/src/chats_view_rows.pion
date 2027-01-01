@@ -302,15 +302,36 @@ pub fn is_another_decider(who : String, request~ : Bool, named~ : Bool, me : bas
   members().of_email_ascii(who) is Some(_) || members().of_id_ascii(who) is Some(_)
 }
 
+/// Whether owners and admins alone decide the request `card` where it names nobody: a plugin's, a whole station's.
+fn managers_decide(card : base_codec::Json) -> Bool {
+  let enroll = base_codec::json_get(card, "enroll")
+  j_is_obj(base_codec::json_get(card, "plugin")) || (j_is_obj(enroll) && !(j_opt_str(enroll.unwrap_or(base_codec::json_null()), "mode") == Some("tasks")))
+}
+
+/// Whether the viewer `me` is known here as a member who is neither an owner nor an admin.
+fn is_plain_member(me : base_codec::Json, members : Members) -> Bool {
+  for m in members.list {
+    if is_viewer_match(me, j_str(m, "sub")) || is_viewer_match(me, j_str(m, "email")) {
+      let role = j_str(m, "role")
+      return role != "" && role != "owner" && role != "admin"
+    }
+  }
+  false
+}
+
 /// Whether what the row asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销 for.
-/// What nobody known here decides is anyone's.
+/// What nobody known here decides is anyone's, but what owners and admins alone do (`managers_decide`) no other member's,
+/// unless they began the chat: it is among what waits on them, to be let go of there.
 fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
   let (card, by_lead) = asked_card_of_row(row)
   if by_lead || !(card is base_codec::Json::Obj(_)) { return false }
   let request = is_system_card(card) && j_str(card, "type") != "login"
   let named = j_trimmed(base_codec::json_get(card, "assignee")) is Some(_)
-  match decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())) {
-    Some(who) => !is_another_decider(who, request~, named~, me, members)
+  let who = decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null()))
+  if who is Some(w) && is_viewer_match(me, w) { return true }
+  if managers_decide(card) && is_plain_member(me, members()) { return false }
+  match who {
+    Some(w) => !is_another_decider(w, request~, named~, me, members)
     None => true
   }
 }
