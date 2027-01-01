@@ -256,7 +256,6 @@ let unknown_maker_icon : String = "cpu"
 /// false) come to (maker_mark's). Returns "" when neither names a known maker mark so callers draw
 /// `unknown_maker_icon` instead of another maker's.
 fn maker_of(maker : String, runtime : String, lend~ : Bool = true) -> String {
-  if runtime == "mar" { return "mar" }
   if maker != "" && has_drawable("maker_" + maker.replace("-", "_")) {
     maker
   } else if !lend {
@@ -277,6 +276,7 @@ fn maker_of(maker : String, runtime : String, lend~ : Bool = true) -> String {
       "fx" => "fx"
       "vibe" => "mistral"
       "acp" => "acp"
+      "mar" => "mar"
       _ => ""
     }
   }

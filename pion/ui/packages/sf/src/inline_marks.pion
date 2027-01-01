@@ -386,12 +386,9 @@ fn stroke_outlines(subs : Array[(Array[Double], Bool)], half_w : Double, round_c
 ///|
 /// The drawable a chat reference shows for an agent of `maker` and `runtime`: its maker's where one is drawn
 /// (`maker_<id>`), else its runtime's maker's as maker_mark_node draws a known runtime's (Claude's Anthropic, Codex's
-/// OpenAI…); None for `mar`, a runtime not known, or one whose mark is not drawn, which show the still.fail mark rather
-/// than another maker's.
+/// OpenAI…); None for `mar` without a drawn maker, a runtime not known, or one whose mark is not drawn, which show the
+/// still.fail mark rather than another maker's.
 fn mention_maker_name(maker : String, runtime : String) -> Option[String] {
-  if runtime == "mar" {
-    return Option::None
-  }
   let drawn = fn(id : String) -> Option[String] {
     let name = "maker_" + id.replace("-", "_")
     if has_drawable(name) { Some(name) } else { Option::None }
@@ -439,7 +436,7 @@ pub fn mention_monoid_drawing(icon_em? : Double, gap_em? : Double) -> Option[tex
 ///|
 /// The mark of who made the model of a referenced chat's agent (`maker`, `runtime`: mention_maker_name) in one colour
 /// before its title, `icon_em` across and `gap_em` of room after it; the still.fail mark (mention_monoid_drawing) for
-/// `mar`, a runtime not known, and where its maker has no drawable.
+/// `mar` without a drawn maker, a runtime not known, and where its maker has no drawable.
 pub fn mention_maker_drawing(maker : String, runtime : String, icon_em? : Double, gap_em? : Double) -> Option[text::InlineDrawing] {
   let gap_em = gap_em.unwrap_or(0.24)
   let own = match mention_maker_name(maker, runtime) {
