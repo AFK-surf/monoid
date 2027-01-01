@@ -183,7 +183,7 @@ fn tbt_say(run : TbtRun, j : base_codec::Json) -> Unit {
   } else {
     core_bus::CoreFrameKind::Value(run.sub.id.to_int64(), core_bus::from_base(j))
   }
-  let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
   tbt_must(core::receive_said(mark, Option::None), "frame not taken")
 }
 
@@ -322,14 +322,14 @@ fn tbt_say_mark(run : TbtRun, j : base_codec::Json) -> String {
   } else {
     core_bus::CoreFrameKind::Value(run.sub.id.to_int64(), core_bus::from_base(j))
   }
-  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
 }
 
 ///|
 /// The core's keyed change `ops` put on the bus, its marker.
 fn tbt_ops_mark(run : TbtRun, ops : Array[base_codec::Json]) -> String {
   let kind = core_bus::CoreFrameKind::Delta(run.sub.id.to_int64(), core_bus::from_base_all(ops), None, false)
-  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
 }
 
 ///|

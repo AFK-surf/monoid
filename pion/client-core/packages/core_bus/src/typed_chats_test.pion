@@ -43,7 +43,7 @@ test "a typed chats frame's marker says its kind and crosses whole" {
   let gen = enable(typed=true)
   if !typed_enabled() { panic("typed not on") }
   let snap = tc_sample_list([tc_sample_row("a", "A")])
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(42L, TypedView::Chats(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(42L, TypedView::Chats(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
   match parse_marker(mark) {
     Some((g, _, id, tag)) => if g != gen || id != 42L || tag != 116 { panic("marker read wrong") }
     None => panic("a typed marker not read")

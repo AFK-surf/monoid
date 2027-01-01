@@ -328,6 +328,7 @@ fn runtime_subscribe(
         vault_gen: vg,
         asked: if waiting { Some((have, from_id)) } else { None },
         last_view: None,
+        last_page_seq: 0L,
         wire_from: None,
         chat_wire_msgs: [],
         chat_wire_head: None,
@@ -345,6 +346,7 @@ fn runtime_subscribe(
       sub.last_val = val_opt
       sub.source = val_opt
       sub.last_view = view_opt
+      sub.last_page_seq = sess.core.topic_page_seq(topic)
       let previous = sess.runtime_subs.get(id)
       sess.runtime_subs.set(id, topic, protocol::topic_key(topic), sub)
       sess.core.runtime_chat_held(id, Some(topic))

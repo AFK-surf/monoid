@@ -1,5 +1,7 @@
+import "base_codec"
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "signals"
 
@@ -1241,4 +1243,254 @@ test "drag defer: gliding pauses remaining subscriptions during slice drain unti
     panic("expected s2 flushed after glide ended, s2=\{s2.version}")
   }
   dd_teardown()
+}
+
+///|
+fn dd_ps_setup() -> (signals::Ref[Double], Array[(Int, () -> Unit)]) {
+  let (now, timers) = dd_setup()
+  typed_views_on.v = true
+  bus_on()
+  (now, timers)
+}
+
+///|
+fn dd_ps_teardown() -> Unit {
+  bus_off()
+  typed_views_on.v = false
+  dd_teardown()
+}
+
+///|
+fn dd_ps_chats(id : Int, tag : String, page_seq : Int64, conn~ : Int64 = 7L, auth_gen~ : Int = 2) -> String {
+  let j = "{\"days\":[{\"daysAgo\":0,\"label\":\"Today\",\"items\":[{\"id\":\"c0\",\"session\":\"c0\",\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"title\":\"\{tag}\",\"unread\":false,\"agents\":[]}]}],\"stations\":[{\"station\":\"ws/st1\"}],\"more\":10}"
+  guard core_bus::view_read("chats", j) is Some(core_bus::TypedView::Chats(snap)) else { panic("bad chats fixture") }
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chats(snap)), conn: Some(conn), auth_gen: Some(auth_gen), vault_gen: None, page_seq })
+}
+
+///|
+fn dd_ps_chat(id : Int, first_entry : Int, last_entry : Int, page_seq : Int64) -> String {
+  let j = "{\"title\":\"Chat\",\"me\":{},\"thread\":{\"id\":7,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[],\"more\":true,\"newer\":false,\"firstEntry\":\{first_entry},\"lastEntry\":\{last_entry},\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+  guard core_bus::view_read("chat", j) is Some(core_bus::TypedView::Chat(snap)) else { panic("bad chat fixture") }
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq })
+}
+
+///|
+fn dd_ps_title(s : Sub) -> String {
+  match s.value {
+    Some(h) => match typed_of(h) {
+      Some(core_bus::TypedView::Chats(v)) => v.days.items[0].items.items[0].title
+      _ => "-"
+    }
+    Option::None => "-"
+  }
+}
+
+///|
+test "drag defer page_seq: unchanged page_seq stays deferred while gliding" {
+  let (_, _) = dd_ps_setup()
+  set_scroll_gliding_reader(Some(fn() { true }))
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let chat = client.subscribe("chat", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 0L)) |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "b", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 102, 151, 0L)) |> ignore
+  if chats.version != 1 || !client.drag_deferred_of(chats.id) { panic("chats page_seq=0 must defer") }
+  if chat.version != 1 || !client.drag_deferred_of(chat.id) { panic("chat page_seq=0 must defer") }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: incremented page_seq bypasses immediately, discards own backlog, keeps others deferred" {
+  let (_, _) = dd_ps_setup()
+  set_scroll_gliding_reader(Some(fn() { true }))
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let chat = client.subscribe("chat", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 0L)) |> ignore
+  // Backlog on both.
+  dd_deliver(dd_ps_chats(chats.id, "bg", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 0L)) |> ignore
+  // Paged chats (page_seq=1) bypasses, drops chats backlog, leaves chat deferred.
+  dd_deliver(dd_ps_chats(chats.id, "p1", 1L)) |> ignore
+  if chats.version != 2 || chats.page_seq != 1L || client.drag_deferred_of(chats.id) || dd_ps_title(chats) != "p1" {
+    panic("chats page_seq=1 must bypass in 1 step")
+  }
+  if chat.version != 1 || !client.drag_deferred_of(chat.id) { panic("unrelated chat must stay deferred") }
+  // Consecutive page_seq=2 with identical bounds (chat.latest/around/Failed->Ready) also bypasses.
+  dd_deliver(dd_ps_chats(chats.id, "p2", 2L)) |> ignore
+  if chats.version != 3 || chats.page_seq != 2L || dd_ps_title(chats) != "p2" {
+    panic("chats page_seq=2 must bypass")
+  }
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 3L)) |> ignore
+  if chat.version != 2 || chat.page_seq != 3L || client.drag_deferred_of(chat.id) {
+    panic("same-bounds chat page_seq=3 must bypass")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: resting applied page_seq=1 defers subsequent page_seq=1 while gliding" {
+  let (_, _) = dd_ps_setup()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "p1", 1L)) |> ignore
+  if chats.version != 1 || chats.page_seq != 1L { panic("resting frame must advance s.page_seq to 1") }
+  set_scroll_gliding_reader(Some(fn() { true }))
+  dd_deliver(dd_ps_chats(chats.id, "bg", 1L)) |> ignore
+  if chats.version != 1 || !client.drag_deferred_of(chats.id) {
+    panic("gliding frame with same page_seq=1 must stay deferred")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: pure drag_quiet defers even higher page_seq and updates s.page_seq on flush" {
+  let (now, timers) = dd_ps_setup()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 0L)) |> ignore
+  // Pure quiet window (no drag_moving, no drag_gliding).
+  defer_wire_for(350.0)
+  dd_deliver(dd_ps_chats(chats.id, "q1", 2L)) |> ignore
+  if chats.version != 1 || chats.page_seq != 0L || !client.drag_deferred_of(chats.id) {
+    panic("pure drag_quiet must defer even page_seq=2 without advancing s.page_seq")
+  }
+  // Quiet expires -> flush advances s.page_seq to 2.
+  now.v = now.v + 360.0
+  dd_run(timers)
+  if chats.version != 2 || chats.page_seq != 2L || dd_ps_title(chats) != "q1" {
+    panic("flush after drag_quiet must advance s.page_seq to 2")
+  }
+  // Now gliding with same page_seq=2 stays deferred.
+  set_scroll_gliding_reader(Some(fn() { true }))
+  dd_deliver(dd_ps_chats(chats.id, "bg", 2L)) |> ignore
+  if chats.version != 2 || !client.drag_deferred_of(chats.id) {
+    panic("page_seq=2 after flush must defer while gliding")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: stale frame with higher page_seq drops without poisoning s.page_seq or backlog" {
+  let (now, timers) = dd_ps_setup()
+  let gliding = signals::ref_new(true)
+  set_scroll_gliding_reader(Some(fn() { gliding.v }))
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 1L)) |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "fresh", 1L)) |> ignore
+  // Stale conn=6 with huge page_seq=99 must drop without touching s.page_seq or fresh backlog.
+  dd_deliver(dd_ps_chats(chats.id, "stale", 99L, conn=6L)) |> ignore
+  if chats.version != 1 || chats.page_seq != 1L || !client.drag_deferred_of(chats.id) {
+    panic("stale frame must not bypass, update s.page_seq, or drop fresh backlog")
+  }
+  gliding.v = false
+  now.v = now.v + drag_glide_poll_ms.to_double()
+  dd_run(timers)
+  if chats.version != 2 || chats.page_seq != 1L || dd_ps_title(chats) != "fresh" {
+    panic("fresh backlog lost after stale frame")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: receive_said/receive bypass cleanly and invalidate_scope/restarted reset s.page_seq" {
+  let (_, _) = dd_ps_setup()
+  set_scroll_gliding_reader(Some(fn() { true }))
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  if !receive_said(dd_ps_chats(chats.id, "a", 0L), Option::None) || chats.version != 1 { panic("first") }
+  if !receive_said(dd_ps_chats(chats.id, "p1", 1L), Option::None) || chats.version != 2 || chats.page_seq != 1L || parsed_left.v is Some(_) {
+    panic("receive_said bypass failed")
+  }
+  receive(dd_ps_chats(chats.id, "p2", 2L), Option::None)
+  if chats.version != 3 || chats.page_seq != 2L || dd_ps_title(chats) != "p2" {
+    panic("receive bypass failed")
+  }
+  // Workspace scope invalidation resets s.page_seq to 0.
+  client.invalidate_scope(AuthScope::Workspace("ws1"))
+  if chats.page_seq != 0L { panic("invalidate_scope must reset s.page_seq to 0") }
+  // After restart + new connection auth, page_seq=1 on the new core bypasses cleanly.
+  client.restarted()
+  if chats.page_seq != 0L { panic("restarted must reset s.page_seq to 0") }
+  dd_deliver("{\"auth\":{\"conn\":8,\"global\":3,\"aggregate\":3,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "new_first", 0L, conn=8L, auth_gen=3)) |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "new_p1", 1L, conn=8L, auth_gen=3)) |> ignore
+  if chats.version != 2 || chats.page_seq != 1L || dd_ps_title(chats) != "new_p1" {
+    panic("new connection page_seq=1 must bypass after reset")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: warm restart retaining subscription value resets s.page_seq" {
+  let (_, _) = dd_ps_setup()
+  client.set_restart_auth_scheduler(Some(fn(_, _) {}))
+  dd_deliver("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"accountKey\":\"acct1\",\"authEpoch\":10,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "p2", 2L, conn=7L, auth_gen=2)) |> ignore
+  if chats.page_seq != 2L || chats.value.is_none() { panic("precondition: warm chats page_seq=2") }
+  // Warm restart retains s.value and must still reset s.page_seq so new core's page_seq=1 bypasses.
+  client.restarted()
+  if chats.value.is_none() { panic("expected warm restart to retain chats.value") }
+  if chats.page_seq != 0L { panic("warm restart must reset s.page_seq to 0") }
+  set_scroll_gliding_reader(Some(fn() { true }))
+  dd_deliver("{\"auth\":{\"conn\":8,\"global\":3,\"aggregate\":3,\"vaultGlobal\":1,\"accountKey\":\"acct1\",\"authEpoch\":10,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "new_p1", 1L, conn=8L, auth_gen=3)) |> ignore
+  if chats.page_seq != 1L || dd_ps_title(chats) != "new_p1" || client.drag_deferred_of(chats.id) {
+    panic("new core page_seq=1 must bypass while gliding after warm restart")
+  }
+  client.set_restart_auth_scheduler(Option::None)
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: delta bypass flushes prior backlog in order, Same advances, Err ignores, parsed_left preserves" {
+  let (_, _) = dd_ps_setup()
+  // 1) !whole delta bypass flushes prior backlog before applying new delta.
+  let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_first(s.id)) |> ignore
+  set_scroll_gliding_reader(Some(fn() { true }))
+  dd_deliver(dd_delta(s.id, 1)) |> ignore
+  if s.version != 1 || !client.drag_deferred_of(s.id) { panic("delta page_seq=0 must defer") }
+  let ops_json = "[{\"path\":[\"items\"],\"key\":[\"k\"],\"patch\":1,\"ops\":[{\"path\":[\"t\"],\"set\":\"z\"}]}]"
+  guard base_codec::json_parse(ops_json) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ops_arr)) else { panic("bad ops") }
+  let delta_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Delta(s.id.to_int64(), core_bus::from_base_all(ops_arr), Option::None, false), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 1L })
+  dd_deliver(delta_mark) |> ignore
+  if s.page_seq != 1L || client.drag_deferred_of(s.id) || !dd_value(s).contains("\"n\":1") || !dd_value(s).contains("\"t\":\"z\"") {
+    panic("!whole delta bypass must flush backlog n=1 before applying t=z, got " + dd_value(s))
+  }
+  // 2) kept Same advances s.page_seq to 2L so next gliding frame at 2L defers.
+  client.keep(fn(name, _) { if name == "chats" { 16 } else { 0 } })
+  client.show_kept(fn(name) { name == "chats" })
+  client.unsubscribe(s)
+  dd_deliver(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })) |> ignore
+  let s2 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let same_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(s2.id.to_int64()), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 2L })
+  dd_deliver(same_mark) |> ignore
+  if s2.page_seq != 2L { panic("kept Same must advance s.page_seq to 2, got " + s2.page_seq.to_string()) }
+  dd_deliver(dd_ps_chats(s2.id, "bg2", 2L)) |> ignore
+  if !client.drag_deferred_of(s2.id) { panic("frame at page_seq=2 after kept Same must defer") }
+  client.keep(fn(_, _) { 0 })
+  client.show_kept(fn(_) { false })
+  // 3) Err with higher page_seq=5 does NOT advance s.page_seq; recovering Value(page_seq=1) bypasses cleanly.
+  let s3 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws2"))]))
+  dd_deliver(dd_ps_chats(s3.id, "v0", 0L)) |> ignore
+  let err_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Err(s3.id.to_int64(), core_bus::from_base(base_codec::json_obj([("code", base_codec::json_str("x")), ("message", base_codec::json_str("boom"))]))), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 5L })
+  dd_deliver(err_mark) |> ignore
+  if s3.page_seq != 0L || s3.error.is_none() { panic("Err must not advance s.page_seq") }
+  dd_deliver(dd_ps_chats(s3.id, "rec", 1L)) |> ignore
+  if s3.page_seq != 1L || s3.error.is_some() || dd_ps_title(s3) != "rec" {
+    panic("recovering Value page_seq=1 must bypass after Err")
+  }
+  // 4) Fallback -> Proceed -> receive_said_msg -> parsed_left -> receive handoff preserves non-zero page_seq=3L
+  //    (echo_wait makes topic_said false; direct .Bypass while gliding is covered by the standalone gliding test above).
+  let s4 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws3"))]))
+  dd_deliver(dd_ps_chats(s4.id, "w0", 0L)) |> ignore
+  if s4.page_seq != 0L { panic("precondition: s4.page_seq must be 0 before parsed_left handoff") }
+  client.echo_wait_set(s4.id, s4.id, false, false)
+  let handoff_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s4.id.to_int64(), match core_bus::view_read("chats", "{\"days\":[{\"daysAgo\":0,\"label\":\"Today\",\"items\":[{\"id\":\"c0\",\"session\":\"c0\",\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"title\":\"p3\",\"unread\":false,\"agents\":[]}]}],\"stations\":[{\"station\":\"ws/st1\"}],\"more\":10}") { Some(core_bus::TypedView::Chats(v)) => core_bus::TypedView::Chats(v); _ => panic("bad") }), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 3L })
+  if receive_said(handoff_mark, Option::None) { panic("expected receive_said=false while echo_wait active") }
+  if parsed_left.v.is_none() || parsed_left_page_seq.v != 3L { panic("parsed_left must preserve page_seq=3") }
+  client.echo_wait_remove(s4.id)
+  receive(handoff_mark, Option::None)
+  if s4.page_seq != 3L || dd_ps_title(s4) != "p3" { panic("receive from parsed_left must apply page_seq=3") }
+  dd_ps_teardown()
 }

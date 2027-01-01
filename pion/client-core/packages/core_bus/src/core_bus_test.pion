@@ -1,7 +1,7 @@
 import "base_codec"
 
 fn value_frame(id : Int64, v : base_codec::Json) -> CoreBusFrame {
-  CoreBusFrame::{ kind: CoreFrameKind::Value(id, from_base(v)), conn: Some(7L), auth_gen: Some(3), vault_gen: None }
+  CoreBusFrame::{ kind: CoreFrameKind::Value(id, from_base(v)), conn: Some(7L), auth_gen: Some(3), vault_gen: None, page_seq: 0L }
 }
 
 /// (test-only) what crossed, as the core's JSON again.
@@ -56,7 +56,7 @@ test "a marker says its generation, sequence, id and kind, and nothing else is t
   if g != gen || seq <= 0L || id != 42L || tag != 118 {
     panic("marker read wrong: " + m)
   }
-  let d = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Delta(5L, from_base_all([]), Some(4L), true), conn: None, auth_gen: None, vault_gen: None })
+  let d = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Delta(5L, from_base_all([]), Some(4L), true), conn: None, auth_gen: None, vault_gen: None, page_seq: 0L })
   if marker_of(d).3 != 100 || marker_of(d).1 != seq + 1L {
     panic("the second frame's marker")
   }
@@ -111,7 +111,7 @@ test "frames let be are dropped as a later one is taken, and one ahead is left f
   let gen = enable()
   let marks : Array[String] = []
   for i in 0..<10 {
-    marks.push(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Same(i.to_int64()), conn: None, auth_gen: None, vault_gen: None }))
+    marks.push(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Same(i.to_int64()), conn: None, auth_gen: None, vault_gen: None, page_seq: 0L }))
   }
   // (taken: 0, then 3, 4 and 9; 1, 2 and 5..8 let be, as receive_supersede or an id nothing holds lets them be)
   for k in [0, 3] {
@@ -194,7 +194,7 @@ test "many frames taken back on another thread as they come keep every field, in
         } else {
           CoreFrameKind::Err(i.to_int64(), from_base(base_codec::json_obj([("code", base_codec::json_str("x")), ("message", base_codec::json_str("m" + i.to_string()))])))
         }
-        let _ = marks.send(send(gen, CoreBusFrame::{ kind, conn: Some(i.to_int64()), auth_gen: Some(i % 5), vault_gen: None }))
+        let _ = marks.send(send(gen, CoreBusFrame::{ kind, conn: Some(i.to_int64()), auth_gen: Some(i % 5), vault_gen: None, page_seq: 0L }))
       }
       marks.close()
     })
@@ -270,7 +270,7 @@ test "what the UI was done with waits to be let go of on the core's thread, and 
   if released() != 0 { panic("not let go of as the core sent") }
   // (with the bus off nothing waits)
   disable()
-  release(CoreBusFrame::{ kind: CoreFrameKind::Same(1L), conn: None, auth_gen: None, vault_gen: None })
+  release(CoreBusFrame::{ kind: CoreFrameKind::Same(1L), conn: None, auth_gen: None, vault_gen: None, page_seq: 0L })
   if released() != 0 { panic("kept with the bus off") }
 }
 
@@ -326,7 +326,7 @@ test "the values every frame shares (null, true, false, an empty string, array a
           ("attachments", base_codec::json_arr([])),
           ("quotes", base_codec::json_arr([])),
         ])
-        let _ = marks.send(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Value(i.to_int64(), from_base(v)), conn: None, auth_gen: None, vault_gen: None }))
+        let _ = marks.send(send(gen, CoreBusFrame::{ kind: CoreFrameKind::Value(i.to_int64(), from_base(v)), conn: None, auth_gen: None, vault_gen: None, page_seq: 0L }))
       }
       drain_trash()
       marks.close()

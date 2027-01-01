@@ -36,6 +36,7 @@ struct RuntimeSub {
   mut asked : Option[(Option[String], Option[Int64])]
   // what went last of a topic made as a struct (`core_bus::is_view_topic`)
   mut last_view : Option[core_bus::TypedView]
+  mut last_page_seq : Int64
   // last typed view materialized into `last_val` for off-bus `wire_delta_view` topics
   mut wire_from : Option[core_bus::TypedView]
   // cached wire JSON per unchanged message for off-bus `chat` subscriptions (`chat_wire_json`)
