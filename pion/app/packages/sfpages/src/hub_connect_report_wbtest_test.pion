@@ -265,12 +265,12 @@ test "team onboarding: its connector's page says at its top what it was put to, 
   }
 }
 
-test "team onboarding: its first brief on its way is waited for a minute; not told of by then it was not taken, and a press asks for it again" {
+test "team onboarding: a pending post waits 90 seconds and retries with the original channel if the Hub has no saved choice" {
   sf::set_words(sfbase::fill)
   for w in cr_widths {
     let at = w.to_int().to_string() + ": "
-    // (three seconds left of the minute since it was asked for)
-    let now = signals::ref_new(58000.0)
+    // (three seconds left of the lease)
+    let now = signals::ref_new(88000.0)
     let page = signals::signal(cr_page(work=cr_waits("pending")))
     let asked : Array[CrAsked] = []
     let t = cr_open(page, asked=asked, now=now, w=w)
@@ -282,11 +282,15 @@ test "team onboarding: its first brief on its way is waited for a minute; not to
     t.run_for(2300.0)
     stands("preparing", "", false, "waited for")
     t.run_for(400.0)
-    stands("untaken", "", true, "a minute later")
+    stands("untaken", "", true, "after the lease")
     t.click(.Button, label=retry)
     t.frame()
     t.click(.Button, label=retry)
     t.run_for(ui::move_most_ms)
+    cr_asked(asked, "joinChannels", [], at + "resume first")
+    if asked.length() != 1 { panic(at + "asked for twice") }
+    cr_answer(t, asked, 0, to_refused("invalid", "No saved choice"))
+    if to_toast().0 != "" { panic(at + "reported the first attempt") }
     // As it was first asked for, for who asks now, in the channel there is by now: nobody is let into it twice.
     cr_asked(asked, "joinChannels", [
       ("channelIds", codec::Json::Array([settings::str("C02"), settings::str("C06")])),
@@ -296,10 +300,10 @@ test "team onboarding: its first brief on its way is waited for a minute; not to
       ("reportChannel", settings::obj([("mode", settings::str("existing")), ("channelId", settings::str("C10")), ("inviteUserIds", codec::Json::Array([]))])),
       ("recipientEmail", settings::str("lin@example.com")),
     ], at + "asked for again")
-    if asked.length() != 1 { panic(at + "asked for twice") }
-    now.v = 62000.0
-    cr_answer(t, asked, 0, to_begun())
-    cr_told(t, page, cr_page(work=cr_waits("pending", at=62000.0)))
+    if asked.length() != 2 { panic(at + "expected one fallback") }
+    now.v = 92000.0
+    cr_answer(t, asked, 1, to_begun())
+    cr_told(t, page, cr_page(work=cr_waits("pending", at=92000.0)))
     stands("preparing", "", false, "on its way again")
     cr_told(t, page, cr_page())
     stands("reading", "", false, "there")
@@ -309,9 +313,9 @@ test "team onboarding: its first brief on its way is waited for a minute; not to
 
 test "team onboarding: a brief asked for again and not taken says why, and may be asked for once more" {
   sf::set_words(sfbase::fill)
-  let refused = to_refused("invalid", "Invalid request")
+  let refused = to_refused("forbidden", "Access denied")
   for case in [
-    (to_refused("unavailable", "no station"), sf::t("web-main.onboarding.stationFailed")), (refused, "Invalid request"),
+    (to_refused("unavailable", "no station"), sf::t("web-main.onboarding.stationFailed")), (refused, "Access denied"),
     (to_not_begun("recipient_left"), sf::t("web-main.onboarding.stationFailed")), (to_not_begun("already_queued"), ""),
   ] {
     let (said, says) = case
@@ -541,7 +545,7 @@ test "team onboarding: a destination, an unavailable station and a late report s
 test "hub report waits during application and does not claim to be reading a cold thread" {
   sf::set_words(sfbase::fill)
   let page = signals::signal(cr_page(work=cr_waits("applying")))
-  let t = cr_open(page, now=signals::ref_new(58000.0))
+  let t = cr_open(page, now=signals::ref_new(88000.0))
   if !cr_says(t).contains(cr_t("preparing")) { panic(cw_words(t)) }
   t.run_for(3100.0)
   if !cr_says(t).contains(cr_t("untaken")) { panic(cw_words(t)) }
@@ -573,4 +577,69 @@ test "hub report resumes a saved choice and forces a silent delivery without a f
     cr_answer(t, asked, 0, Ok(settings::obj([("status", settings::str("choosing"))])))
     if to_toast().0 != "" { panic(to_toast().0) }
   }
+}
+
+test "hub report retries a legacy DM only once after an invalid resume" {
+  sf::set_words(sfbase::fill)
+  let work = settings::obj(collections::arr_concat(cr_fields(cr_direct()), [("status", settings::str("retryable"))]))
+  let asked : Array[CrAsked] = []
+  let t = cr_open(signals::signal(cr_page(work=work)), asked=asked)
+  t.click(.Button, label=sf::t("common.retry"))
+  t.frame()
+  cr_asked(asked, "joinChannels", [], "resume")
+  cr_answer(t, asked, 0, to_refused("invalid", "No saved choice"))
+  cr_asked(asked, "joinChannels", [
+    ("channelIds", codec::Json::Array([settings::str("C02"), settings::str("C06")])),
+    ("startOnboarding", codec::Json::True), ("proactiveLoop", codec::Json::True),
+    ("reportId", settings::str("onb_1")), ("recipientEmail", settings::str("lin@example.com")),
+  ], "legacy DM")
+  if to_toast().0 != "" { panic("unexpected toast") }
+  cr_answer(t, asked, 1, to_refused("invalid", "Invalid request"))
+  if asked.length() != 2 || to_toast().0 != "Invalid request" { panic("unexpected retry or missing final error") }
+}
+
+test "hub report can resume an expired DM without public channels" {
+  sf::set_words(sfbase::fill)
+  let work = cr_work(but=[
+    ("status", settings::str("applying")), ("mode", settings::str("dm")),
+    ("reportChannelId", settings::str("")), ("reportChannelName", settings::str("")), ("signalChannels", cr_channels([])),
+  ])
+  let asked : Array[CrAsked] = []
+  let t = cr_open(signals::signal(cr_page(work=work)), asked=asked, now=signals::ref_new(88000.0))
+  let retry = sf::t("common.retry")
+  t.run_for(2300.0)
+  if t.query(.Button, label=retry).is_some() { panic("lease still held") }
+  t.run_for(400.0)
+  t.click(.Button, label=retry)
+  t.frame()
+  cr_asked(asked, "joinChannels", [], "expired DM")
+  cr_answer(t, asked, 0, to_refused("invalid", "No saved choice"))
+  if asked.length() != 1 || to_toast().0 != "No saved choice" { panic("no channels for a full retry") }
+}
+
+test "hub report shows an unchosen destination until the Slack choice has a channel" {
+  sf::set_words(sfbase::fill)
+  for status in ["applying", "retryable"] {
+    let work = cr_work(but=[
+      ("status", settings::str(status)), ("mode", settings::str("ask_dm")),
+      ("reportChannelId", settings::str("")), ("reportChannelName", settings::str("")), ("invitedCount", cr_number(0.0)),
+    ])
+    let t = cr_open(signals::signal(cr_page(work=work)), w=390.0)
+    let said = cr_says(t)
+    if !said.contains(cr_t("unchosen")) || said.contains(cr_t("anyone")) || said.contains(cr_t("patrolOnDirect")) || said.contains(cr_t("open")) { panic(said.join(" | ")) }
+    cr_looked_at(t, status)
+  }
+}
+
+test "hub report skips a legacy retry if the first post arrived while the Hub was answering" {
+  sf::set_words(sfbase::fill)
+  let asked : Array[CrAsked] = []
+  let page = signals::signal(cr_page(work=cr_waits("retryable")))
+  let t = cr_open(page, asked=asked)
+  t.click(.Button, label=sf::t("common.retry"))
+  t.frame()
+  cr_asked(asked, "joinChannels", [], "resume")
+  cr_told(t, page, cr_page())
+  cr_answer(t, asked, 0, to_refused("invalid", "No saved choice"))
+  if asked.length() != 1 || to_toast().0 != "" { panic("retried a delivered post") }
 }

@@ -11,9 +11,8 @@ import "view"
 // The first exchange in the reporting thread, then the colleague's day-to-day duties.
 // The core reads the thread. The Hub owns the settings and the first post.
 
-/// How long the first post may be in coming. The Hub writes it as it is asked, so one not told of by then never comes: the
-/// Hub or the station stopped in between.
-let hub_brief_due_ms : Double = 60000.0
+/// The Hub's 90-second choice lease. Its public record gives us the trigger time.
+let hub_brief_due_ms : Double = 90000.0
 
 /// The labels' column where they stand beside what is said of them: as wide as the widest, this at least.
 let hub_fact_label_least : Double = 88.0
@@ -123,6 +122,10 @@ fn HubReport::called(self : HubReport) -> Bool {
 /// Whether it reports in the messages between the person who began it and itself, where no one else reads it.
 fn HubReport::direct(self : HubReport) -> Bool {
   self.of(false, fn(o) { o.mode == "dm" })
+}
+
+fn HubReport::unchosen(self : HubReport) -> Bool {
+  self.of(false, fn(o) { o.status == "choosing" || (o.mode == "ask_dm" && o.report_channel_id == "") })
 }
 
 /// The channel it reports in, "#name"; "" where it is none.
@@ -239,14 +242,12 @@ fn HubReport::patrols(self : HubReport, on : Bool) -> Unit {
   })
 }
 
-/// Whether the Hub already has the destination it should retry.
-fn hub_resume_choice(o : core_bus::TypedConnectOnboarding) -> Bool {
-  o.status == "retryable" && (o.mode == "dm" || o.report_channel_id != "")
+fn HubReport::can_resume_choice(self : HubReport, o : core_bus::TypedConnectOnboarding, late~ : Bool) -> Bool {
+  let expired = late && (o.status == "applying" || o.status == "pending")
+  (o.status == "retryable" || expired) && (o.mode == "dm" || o.report_channel_id != "")
 }
 
-fn HubReport::retry_params(self : HubReport, o : core_bus::TypedConnectOnboarding) -> Array[(String, codec::Json)] {
-  // An empty joinChannels request resumes the destination already saved by the Hub.
-  if hub_resume_choice(o) { return [] }
+fn HubReport::full_retry_params(self : HubReport, o : core_bus::TypedConnectOnboarding) -> Array[(String, codec::Json)] {
   let ids : Array[codec::Json] = []
   for ch in o.signal_channels.items { ids.push(settings::str(ch.id)) }
   let params : Array[(String, codec::Json)] = [
@@ -270,7 +271,7 @@ fn HubReport::retry_params(self : HubReport, o : core_bus::TypedConnectOnboardin
 
 fn HubReport::again(self : HubReport) -> Unit {
   guard signals::untracked(fn() { self.of(Option::None, fn(o) { Some(o) }) }) is Some(o) else { return }
-  self.asks("joinChannels", self.retry_params(o), self.asking, fn(r) {
+  let done = fn(r : Result[codec::Json, codec::Json]) {
     match r {
       // (or taken since: the record says so next)
       Ok(said) =>
@@ -278,6 +279,16 @@ fn HubReport::again(self : HubReport) -> Unit {
         (self.core.say)(sf::t("web-main.onboarding.stationFailed"))
       }
       Err(e) => self.says_refused(e)
+    }
+  }
+  let full = fn() { self.asks("joinChannels", self.full_retry_params(o), self.asking, done) }
+  if !self.can_resume_choice(o, late=signals::untracked(fn() { self.late.get() })) { return full() }
+  // A direct channel or a legacy DM may have no Slack choice to resume. Only retry an explicit rejection.
+  self.asks("joinChannels", [], self.asking, fn(r) {
+    if r is Err(e) && settings::text(Some(e), "code") == "invalid" && o.signal_channels.items.length() > 0 {
+      if signals::untracked(fn() { self.admin() && self.of(false, fn(current) { current == o }) }) { full() }
+    } else {
+      done(r)
     }
   })
 }
@@ -301,16 +312,16 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
   }
   // where it reports, and who was let in there
   self.fact_node(g, labels[0], label_w, fn(t) {
-    self.says_node(t, fn() { if self.brief() == .Choosing { sf::t("web-pages.connect.report.unchosen") } else if self.direct() { sf::t("web-pages.connect.report.direct") } else { self.channel() } })
+    self.says_node(t, fn() { if self.unchosen() { sf::t("web-pages.connect.report.unchosen") } else if self.direct() { sf::t("web-pages.connect.report.direct") } else { self.channel() } })
   }, fn() {
-    if self.brief() == .Choosing { return "" }
+    if self.unchosen() { return "" }
     if self.direct() { return sf::t("web-pages.connect.report.directNote") }
     // (colleagues invited besides the initiator; 0 when none were invited, < 0 when inviting colleagues failed)
     let n = self.of(0L, fn(o) { o.invited_count })
     if n > 0L { return sf::t("web-pages.connect.report.invited", args=[("n", n.to_string())]) }
     sf::t(if n == 0L { "web-pages.connect.report.anyone" } else { "web-pages.connect.report.nobody" })
   }, acts=fn(e) {
-    self.end_node(e, fn() { self.brief() != .Choosing && self.channel_link() != "" }, fn(at) {
+    self.end_node(e, fn() { !self.unchosen() && self.channel_link() != "" }, fn(at) {
       self.act_node(at, fn() { sf::t("web-pages.connect.report.open") }, fn() { (self.core.open_link)(signals::untracked(fn() { self.channel_link() })) }, icon="external")
     })
   })
@@ -324,7 +335,7 @@ fn HubReport::facts_node(self : HubReport, g : view::View) -> Unit {
     self.says_node(t, fn() { sf::t(if on() { "web-pages.connect.report.patrolOn" } else { "web-pages.connect.report.patrolOff" }) })
   }, fn() {
     if !on() { return if self.called() { sf::t("web-pages.connect.report.patrolOffNote") } else { "" } }
-    if self.brief() == .Choosing { return "" }
+    if self.unchosen() { return "" }
     let name = self.channel()
     if name == "" { sf::t("web-pages.connect.report.patrolOnDirect") } else { sf::t("web-pages.connect.report.patrolOnNote", args=[("channel", name)]) }
   }, acts=fn(e) {
@@ -501,7 +512,7 @@ fn HubReport::report_node(self : HubReport, g : view::View) -> Unit {
   }
   let canvas = fn() { match self.reply() { Some(b) => b.canvas_url.unwrap_or(""); None => "" } }
   let slack = fn() { self.post_link() != "" && (ready() || self.brief() == .Reading || self.brief() == .Loading || self.brief() == .Away) }
-  let retry = fn() { failed() && self.admin() && self.of(false, fn(o) { hub_resume_choice(o) || o.signal_channels.items.length() > 0 }) }
+  let retry = fn() { failed() && self.admin() && self.of(false, fn(o) { self.can_resume_choice(o, late=self.late.get()) || o.signal_channels.items.length() > 0 }) }
   let chat = fn() { ((ready() && !choice()) || self.brief() == .Silent) && self.chat().is_some() }
   sf::item_row_node(g, fn(row) {
     row.box(fn(t) {
