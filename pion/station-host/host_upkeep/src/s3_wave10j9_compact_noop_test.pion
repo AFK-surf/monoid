@@ -28,21 +28,33 @@ test "s3_wave10j9: non-due dirty row skips write lock and keeps pending_compacti
 
   let mut unlocked_fence_gets = 0
   let mut locked_s3 = 0
-  let mut was_locked = false
+  let mut in_lock_round = false
   let mut lock_entries = 0
   let base_send = rig.bucket.send("kept")
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    let locked = catalog_write_locks_held() > 0
-    if locked {
+    if catalog_write_locks_held() > 0 {
       locked_s3 += 1
-      if !was_locked { lock_entries += 1 }
-    } else if method == "GET" && key.ends_with("/fence.enc") {
-      unlocked_fence_gets += 1
+    } else {
+      if method == "GET" && key.ends_with("/fence.enc") { unlocked_fence_gets += 1 }
+      in_lock_round = false
     }
-    was_locked = locked
     base_send(method, url, headers, body)
   }, fn() {})
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if catalog_write_locks_held() > 0 {
+        if !in_lock_round {
+          in_lock_round = true
+          lock_entries += 1
+        }
+      } else {
+        in_lock_round = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
   debug_assert(unlocked_fence_gets >= 1, "must open catalog unlocked when pending_compaction=1")

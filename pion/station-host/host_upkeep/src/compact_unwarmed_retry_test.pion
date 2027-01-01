@@ -349,13 +349,16 @@ fn hf5_add_non_due_dirty_bundle(
 test "hotfix5: compact retries when a second dirty bundle flips due while bundle A is already warmed" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
-  let (t, _, shared_a, _, old_pack_a, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let (t, _, shared_a, _, old_pack_a, _, _) = dcu_seed_split_fixture(rig, true, false, split=false)
   let (d_key_b, d_val_b, old_pack_b, live_b) = hf5_add_non_due_dirty_bundle(rig, t, "hf5-b")
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
   let dp = d_val_b.split(" ")
   let due_val_b = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
   let bundles_before = archive_bundle_keys(rig.bucket.objects)
-  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
+  let init_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(init_cat.pages.length() <= LIVE_INVENTORY_LOADED_LIMIT,
+    "1->2 fixture must stay <=16 pages to isolate unwarmed_dirty from bounded_leaves, got " + init_cat.pages.length().to_string())
+  let cat_key = init_cat.key
 
   let mut saw_c1_put = false
   let mut injected = false
@@ -449,13 +452,16 @@ test "hotfix5: compact retries when a second dirty bundle flips due while bundle
 test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist are both present" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
-  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, true)
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, true, split=false)
   let (d_key, d_val, _) = hf5_reset_non_due_dirty(rig, t)
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=NULL")
   let dp = d_val.split(" ")
   let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
   let bundles_before = archive_bundle_keys(rig.bucket.objects)
-  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
+  let init_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(init_cat.pages.length() <= LIVE_INVENTORY_LOADED_LIMIT,
+    "0->1 fixture must stay <=16 pages to isolate unwarmed_dirty from bounded_leaves, got " + init_cat.pages.length().to_string())
+  let cat_key = init_cat.key
 
   let mut saw_prelist = false
   let mut saw_c1_put = false

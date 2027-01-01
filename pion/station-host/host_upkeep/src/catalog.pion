@@ -738,7 +738,9 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     let next = catalog_s3(fence_res)?
     self.last_stats.fence_ms = clock_monotonic_us() / 1000L - t_fence0
     (self.stage_pending)(pending)
-    (a.save)(next.pin,false)?
+    let save_res = (a.save)(next.pin,false)
+    if save_res.is_err() { catalog_note_mod(self.client.target, self.ws, self.origin) }
+    save_res?
     if !self.archive_mutated && events.length() == 0 &&
     state.pin.owner == next.pin.owner && state.pin.epoch == next.pin.epoch &&
     state.pin.hash != "" && next.pin.hash != "" && state.pin.hash != next.pin.hash {

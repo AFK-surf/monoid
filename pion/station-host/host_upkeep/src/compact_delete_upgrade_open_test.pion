@@ -566,3 +566,95 @@ test "compact_delete_upgrade T7: lost fence PUT response bumps mod_seq so stale 
   ca_cleanup(rig.root)
   cdr_clear_confirmed_cache()
 }
+
+test "compact_delete_upgrade T7b: failed a.save after 2xx fence PUT bumps mod_seq so stale warm cannot clear pending_compaction" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let run_at = rig.now_ref[0]
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_legacy=0, pending_compaction=0, swept_at=" + run_at.to_string())
+  let pin_p0 = cdr_pin_hash(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pin_p0 != "", "T7b initial local pin exists")
+
+  let base_send = rig.bucket.send("kept")
+  let seed_c = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let prev_obj = seed_c.base + "/objects/cas/" + crypto::sha256_hex("cdu-t7b-prev".to_bytes()) + ".enc"
+  live_ok(ca_s3_put(seed_c.client, prev_obj, "old-bytes-b".to_bytes()))
+  seed_c.release_caches()
+
+  let key_a = "x:" + crypto::sha256_hex("cdu-t7b-writer-a".to_bytes()).slice(0, 32)
+  let val_a = crypto::sha256_hex("cdu-t7b-val-a".to_bytes())
+  let mut b_warmed = false
+  let mut b_mod0 = 0
+  let mut b_sweep0 = 0
+  let mut b_ro : Option[Catalog] = None
+  let mut a_fence_status = 0
+  let mut drop_backup_cfg = false
+  let mut save_cfg_dropped = 0
+  let a_res = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let cloud_base = esu_cloud_with_hooks(rig, fn(bm, bu, bh, bb) {
+      let bkey = dcu_url_key("kept", bu)
+      if a_fence_status == 0 && bm == "PUT" && bkey.ends_with("/fence.enc") {
+        let (_, pc_now, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+        debug_assert(pc_now == 1L, "T7b writer A must reserve pending_compaction=1 before fence PUT")
+        b_mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+        b_sweep0 = catalog_sweep_seq(t, "ws", CA_ORIGIN)
+        b_ro = live_ok(dcu_open_warm_cat(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, bound_loaded=true)).0
+        b_warmed = b_ro.is_some()
+        // Let PUT fence.enc return 2xx normally, then drop backup cfg so the following a.save fails.
+        let r = base_send(bm, bu, bh, bb)?
+        a_fence_status = r.status
+        if r.status >= 200 && r.status < 300 { drop_backup_cfg = true }
+        return Ok(r)
+      }
+      base_send(bm, bu, bh, bb)
+    }, fn() {})
+    let cloud_a = ca_archive(CloudArchiveConfig::{
+      ..cloud_base.cfg,
+      backup: fn() -> station_replica::NormalizedBackupConfig {
+        let cfg = (cloud_base.cfg.backup)()
+        if drop_backup_cfg {
+          save_cfg_dropped += 1
+          drop_backup_cfg = false
+          return station_replica::NormalizedBackupConfig::{ ..cfg, s3: [] }
+        }
+        cfg
+      },
+    })
+    let cat_a = cloud_a.catalog(rig.db, t, "ws", CA_ORIGIN)?
+    cat_a.retired.set(prev_obj, true)
+    cat_a.set(key_a, Some(val_a))?
+    cat_a.commit([], run_at + 1L, defer_delete=true)
+  }, try_only=true, op="cdu_t7b_a")
+
+  debug_assert(a_res.is_err() && b_warmed && a_fence_status >= 200 && a_fence_status < 300 && save_cfg_dropped >= 1,
+    "T7b fence PUT must succeed 2xx and a.save fail on empty s3 cfg: status=" +
+    a_fence_status.to_string() + " dropped=" + save_cfg_dropped.to_string())
+  debug_assert(cdr_pin_hash(rig.db, t, "ws", CA_ORIGIN) == pin_p0, "T7b local pin stays at P0 after failed a.save")
+  debug_assert(catalog_mod_seq(t, "ws", CA_ORIGIN) != b_mod0,
+    "T7b failed a.save must bump mod_seq again before releasing lock")
+
+  let ro_b = match b_ro { Some(c) => c; None => panic("T7b missing b_ro") }
+  let (fb_cat, fb_upgraded) = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    rig.cloud().open_or_upgrade_catalog(rig.db, t, "ws", CA_ORIGIN, Some(ro_b), b_mod0, b_sweep0)
+  }, op="cdu_t7b_b"))
+  debug_assert(!fb_upgraded, "T7b stale warm must fall back to remote reread instead of local upgrade")
+  let (_, pc_after_fb, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pc_after_fb == 1L, "T7b pending_compaction must remain 1 before cleanup completes, got " + pc_after_fb.to_string())
+  debug_assert(live_ok(fb_cat.get(key_a)) == Some(val_a), "T7b fallback reread must see writer A remote root")
+  fb_cat.release_caches()
+  ro_b.release_caches()
+
+  live_ok(rig.cloud().compact(rig.db, run_at + 1L, true, workspace="ws"))
+  debug_assert(!rig.bucket.objects.contains(prev_obj), "T7b deferred retired object deleted by manual compact")
+  let (_, pc_final, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pc_final == 0L, "T7b pending_compaction cleared only after cleanup completes, got " + pc_final.to_string())
+  debug_assert(cdr_pin_hash(rig.db, t, "ws", CA_ORIGIN) != pin_p0, "T7b local pin advanced past P0")
+  let verify_c = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(verify_c.get(key_a)) == Some(val_a), "T7b writer A key preserved")
+  debug_assert(catalog_write_locks_held() == 0, "T7b no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}

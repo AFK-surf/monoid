@@ -31,6 +31,7 @@ fn dcu_seed_split_fixture(
   rig : CaRig,
   with_dirty_bundle : Bool,
   with_sweep_orphan : Bool,
+  split : Bool = true,
 ) -> (station_replica::NormalizedS3Target, String, String, String, String, String, Array[String]) {
   let (tr1, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let shared_small = "dcu-shared-small-live-item".to_bytes()
@@ -155,7 +156,11 @@ fn dcu_seed_split_fixture(
     live_ok(d_cat.commit([], rig.now_ref[0]))
   }
 
-  let split_cat = esu_split_catalog(seed_cloud, rig, t)
+  let split_cat = if split {
+    esu_split_catalog(seed_cloud, rig, t)
+  } else {
+    live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  }
   let root_id = match split_cat.state { Some(s) => s.root.unwrap_or(""); None => "" }
   ca_round_must(root_id != "", "non-empty split root")
   (t, root_id, shared_sha, orphan_sha, old_pack_path, orphan_obj_path, b_hashes)
