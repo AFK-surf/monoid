@@ -131,7 +131,7 @@ test "items_made single-scan: PARTIAL_MISS validates only missing stations, EMPT
   tr.clear()
   let partial = pic_read_all(db, Some(memo), true)
   kpi_must(partial.get("ws/w1") == ref_all.get("ws/w1") && partial.get("ws/w2") == ref_all.get("ws/w2") && partial.get("ws/miss") == ref_all.get("ws/miss"), "partial miss matches")
-  kpi_must(tr.val_sql == 1 && tr.val_params.length() == 1 && tr.val_params[0] == "[[\"ws/miss\",5,1]]", "partial validated only ws/miss with has_pi=1: " + tr.val_params.join(";"))
+  kpi_must(tr.val_sql == 1 && tr.val_params.length() == 1 && tr.val_params[0] == "[[\"ws/miss\",5]]", "partial validated only ws/miss: " + tr.val_params.join(";"))
 
   // EMPTY_MISS: drop all profile_item slots for ws/miss only.
   pic_run(db, "DELETE FROM profile_item WHERE address='ws/miss'")
@@ -139,7 +139,7 @@ test "items_made single-scan: PARTIAL_MISS validates only missing stations, EMPT
   tr.clear()
   let empty = pic_read_all(db, Some(memo), true)
   kpi_must(empty.get("ws/miss") == ref_all.get("ws/miss"), "empty miss matches")
-  kpi_must(tr.val_sql == 1 && tr.val_params.length() == 1 && tr.val_params[0] == "[[\"ws/miss\",5,0]]", "empty validated only ws/miss with has_pi=0: " + tr.val_params.join(";"))
+  kpi_must(tr.val_sql == 0 && tr.sp_read_sql == 1, "empty cold skipped validate SQL and read via runs: " + tr.val_sql.to_string() + "/" + tr.sp_read_sql.to_string())
 
   // Duplicate address in items_made deduplicates missing validation list.
   pic_run(db, "DELETE FROM profile_item WHERE address='ws/miss'")
@@ -147,14 +147,14 @@ test "items_made single-scan: PARTIAL_MISS validates only missing stations, EMPT
   let dup_out : Map[String, ItemRows] = Map::new()
   kpi_ok(items_made(db, profile_rows_key("en"), ["ws/miss", "ws/miss"], None, "en", pic_served, pic_decorate, dup_out))
   kpi_must(dup_out.contains("ws/miss"), "duplicate input still populates ws/miss")
-  kpi_must(tr.val_sql == 1 && tr.val_params[0] == "[[\"ws/miss\",5,0]]", "duplicate input deduplicated: " + tr.val_params.join(";"))
+  kpi_must(tr.val_sql == 0 && tr.sp_read_sql == 1, "duplicate cold input deduplicated and skipped validate SQL: " + tr.val_sql.to_string() + "/" + tr.sp_read_sql.to_string())
 
   // Wrong key: database holds en key, query asks zh key -> has_pi=0 validation and clean rebuild.
   tr.clear()
   let wrong_out : Map[String, ItemRows] = Map::new()
   kpi_ok(items_made(db, profile_rows_key("zh"), ["ws/w1"], None, "zh", pic_served, pic_decorate, wrong_out))
   kpi_must(wrong_out.contains("ws/w1"), "wrong key rebuilt from station_profile")
-  kpi_must(tr.val_sql == 1 && tr.val_params[0] == "[[\"ws/w1\",5,0]]", "wrong key validated with has_pi=0: " + tr.val_params.join(";"))
+  kpi_must(tr.val_sql == 0 && tr.sp_read_sql == 1, "wrong key cold skipped validate SQL and rebuilt via runs: " + tr.val_sql.to_string() + "/" + tr.sp_read_sql.to_string())
   db.close()
   sh.dispose()
 }
@@ -174,7 +174,7 @@ test "items_made single-scan: middle hole, direct REAL ord=1.5 in profile_item, 
   let out_mh : Map[String, ItemRows] = Map::new()
   kpi_ok(items_made(db_mh, key, ["ws/a"], None, "en", pic_served, pic_decorate, out_mh))
   kpi_must(!out_mh.contains("ws/a"), "middle hole with has_pi=true fails closed")
-  kpi_must(tr_mh.val_sql == 1 && tr_mh.val_params[0] == "[[\"ws/a\",5,1]]", "middle hole validated with has_pi=1")
+  kpi_must(tr_mh.val_sql == 1 && tr_mh.val_params[0] == "[[\"ws/a\",5]]", "middle hole validated")
   db_mh.close()
 
   // Direct non-integer REAL ord=1.5 in profile_item (simulating corrupted row bypassing triggers):
@@ -189,7 +189,7 @@ test "items_made single-scan: middle hole, direct REAL ord=1.5 in profile_item, 
   tr_real.clear()
   let got_real = pic_read_all(db_real, None, true).get("ws/a")
   kpi_must(got_real == ref_real, "REAL ord=1.5 repaired to reference")
-  kpi_must(tr_real.val_sql == 1 && tr_real.val_params[0] == "[[\"ws/a\",3,1]]", "REAL ord=1.5 triggered missing-slot validation instead of fake full hit: " + tr_real.val_params.join(";"))
+  kpi_must(tr_real.val_sql == 1 && tr_real.val_params[0] == "[[\"ws/a\",3]]", "REAL ord=1.5 triggered missing-slot validation instead of fake full hit: " + tr_real.val_params.join(";"))
   db_real.close()
 
   // Sizes n = 0, 1, 40, 4096, 4097 (with full warm hits for 1/40/4096 running 0 validation SQL).
@@ -373,7 +373,7 @@ test "ITEMS_MADE_VALIDATE_SQL THEN branch (has_pi=1): rejects ord=-1, cnt, cnt+1
     // Insert one valid profile_item slot AFTER the OOB station_profile write so has_pi=1 and have=1 < cnt=3.
     pic_run(db, "INSERT INTO profile_item(address,ord,key,digest,row) VALUES (?,0,?,?,?)",
       params=[base_codec::json_str(addr), base_codec::json_str(key), base_codec::json_str(item_dig), base_codec::json_str(item_txt)])
-    let param = "[[\"" + addr + "\",3,1]]"
+    let param = "[[\"" + addr + "\",3]]"
     let val_rows = kpi_ok(db.all(ITEMS_MADE_VALIDATE_SQL, params=[base_codec::json_str(param)]))
     let expect_len = if expect_ok { 1 } else { 0 }
     kpi_must(val_rows.length() == expect_len, addr + ": ITEMS_MADE_VALIDATE_SQL rows=" + val_rows.length().to_string() + " expect=" + expect_len.to_string())
@@ -384,8 +384,222 @@ test "ITEMS_MADE_VALIDATE_SQL THEN branch (has_pi=1): rejects ord=-1, cnt, cnt+1
     let out : Map[String, ItemRows] = Map::new()
     kpi_ok(items_made(db, key, [addr], None, "en", pic_served, pic_decorate, out))
     kpi_must(out.contains(addr) == expect_ok, addr + ": items_made contains=" + out.contains(addr).to_string() + " expect=" + expect_ok.to_string())
-    kpi_must(tr.val_sql == 1 && tr.val_params.length() == 1 && tr.val_params[0] == param, addr + ": ran validate with has_pi=1: " + tr.val_params.join(";"))
+    kpi_must(tr.val_sql == 1 && tr.val_params.length() == 1 && tr.val_params[0] == param, addr + ": ran validate: " + tr.val_params.join(";"))
   }
+  db.close()
+  sh.dispose()
+}
+
+test "R2 ITEMS_MADE_VALIDATE_SQL and need_sp: 31.5/OOB/TEXT/BLOB/2.0/holes/0-row/corrupt fail closed" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let key = profile_rows_key("en")
+  let db = kpi_open_traced(sh, "kpi-r2-bounds", KpiTrace::new())
+
+  // Boundary matrix on cold stations (have=0): validates unified 3-seek SQL (no ELSE full scan) and need_sp.
+  let seed_station_raw = fn(addr : String, cnt : Int, ords_sql : Array[String]) {
+    pic_seed_station(db, addr, cnt)
+    pic_run(db, "DELETE FROM station_profile WHERE address=?", params=[base_codec::json_str(addr)])
+    for i in 0..<ords_sql.length() {
+      let j = pic_profile_json(addr, i, 1)
+      pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES (?," + ords_sql[i] + ",?)",
+        params=[base_codec::json_str(addr), base_codec::json_str(j)])
+    }
+  }
+  let seq32 : Array[String] = []
+  for i in 0..<32 { seq32.push(i.to_string()) }
+  let seq31 : Array[String] = []
+  for i in 0..<31 { seq31.push(i.to_string()) }
+
+  // Valid 32-slot station.
+  seed_station_raw("ws/ok32", 32, seq32)
+  let ok_val = kpi_ok(db.all(ITEMS_MADE_VALIDATE_SQL, params=[base_codec::json_str("[[\"ws/ok32\",32]]")]))
+  kpi_must(ok_val.length() == 1 && sql::col_text(ok_val[0], 0) == "ws/ok32", "ok32 accepted by validate SQL")
+  let ok_out : Map[String, ItemRows] = Map::new()
+  kpi_ok(items_made(db, key, ["ws/ok32"], None, "en", pic_served, pic_decorate, ok_out))
+  kpi_must(ok_out.contains("ws/ok32"), "ok32 built by items_made")
+
+  // Cases rejected directly by ITEMS_MADE_VALIDATE_SQL (ord < 0, ord > cnt - 1, missing cnt - 1).
+  let neg = seq32.copy(); neg.push("-1")
+  let r315 = seq32.copy()
+  r315.push("31.5")
+  let eq32 = seq32.copy(); eq32.push("32")
+  let txt = seq32.copy(); txt.push("'x'")
+  let blb = seq32.copy(); blb.push("X'00'")
+  let val_bad : Array[(String, Int, Array[String])] = [
+    ("ws/neg", 32, neg),
+    ("ws/r315", 32, r315),
+    ("ws/eq32", 32, eq32),
+    ("ws/txt", 32, txt),
+    ("ws/blb", 32, blb),
+    ("ws/tail", 32, seq31),
+    ("ws/zero", 32, []),
+  ]
+  for c in val_bad {
+    seed_station_raw(c.0, c.1, c.2)
+    let param = "[[\"" + c.0 + "\"," + c.1.to_string() + "]]"
+    let rows = kpi_ok(db.all(ITEMS_MADE_VALIDATE_SQL, params=[base_codec::json_str(param)]))
+    kpi_must(rows.length() == 0, c.0 + " rejected by ITEMS_MADE_VALIDATE_SQL")
+    let out : Map[String, ItemRows] = Map::new()
+    kpi_ok(items_made(db, key, [c.0], None, "en", pic_served, pic_decorate, out))
+    kpi_must(!out.contains(c.0), c.0 + " rejected fail-closed by items_made")
+    kpi_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='" + c.0 + "'") == 0, c.0 + " wrote 0 profile_item rows")
+  }
+
+  // Interior hole and corrupt JSON pass boundary check, fail closed in need_sp.
+  seed_station_raw("ws/mid", 5, ["0", "1", "3", "4"])
+  let mid_out : Map[String, ItemRows] = Map::new()
+  kpi_ok(items_made(db, key, ["ws/mid"], None, "en", pic_served, pic_decorate, mid_out))
+  kpi_must(!mid_out.contains("ws/mid"), "mid-hole rejected fail-closed by items_made")
+  kpi_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/mid'") == 0, "mid-hole wrote 0 rows")
+
+  pic_seed_station(db, "ws/badj", 2)
+  pic_run(db, "UPDATE station_profile SET json='{bad' WHERE address='ws/badj' AND ord=1")
+  let badj_out : Map[String, ItemRows] = Map::new()
+  kpi_ok(items_made(db, key, ["ws/badj"], None, "en", pic_served, pic_decorate, badj_out))
+  kpi_must(!badj_out.contains("ws/badj"), "corrupt JSON rejected fail-closed by items_made")
+  kpi_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/badj'") == 0, "corrupt JSON wrote 0 rows")
+
+  db.close()
+
+  // Untyped WITHOUT ROWID table proves need_sp rejects REAL 2.0 via typeof(sp.ord)='integer'.
+  let db_t = pic_open(sh, "kpi-r2-real20")
+  pic_run(db_t, "DROP TABLE station_profile")
+  pic_run(db_t, "CREATE TABLE station_profile (address TEXT NOT NULL, ord NOT NULL, pid TEXT, json TEXT NOT NULL, PRIMARY KEY (address, ord)) WITHOUT ROWID")
+  for ord in ["0", "1", "2.0", "3"] {
+    pic_run(db_t, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/r20'," + ord + ",?)",
+      params=[base_codec::json_str(pic_profile_json("ws/r20", 0, 1))])
+  }
+  let got_r20 = kpi_ok(db_t.all(
+    NEED_SP_RUN_SQL[0],
+    params=[base_codec::json_str("[[\"ws/r20\",0,4]]")],
+  ))
+  kpi_must(got_r20.length() == 4 && sql::col_int(got_r20[2], 2) == 0 && sql::col_int(got_r20[0], 2) == 1, "need_sp half-open flags REAL 2.0 as is_int=0: got=" + got_r20.length().to_string())
+  db_t.close()
+  sh.dispose()
+}
+
+test "R2 profile_station_parts preserves 32/3/1 accounts under PRAGMA reverse_unordered_selects = ON" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "kpi-r2-rev")
+  pic_seed_station(db, "ws/a", 32)
+  pic_seed_station(db, "ws/b", 3)
+  pic_seed_station(db, "ws/c", 1)
+  let base_parts = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
+  let parts_len = fn(m : Map[String, String], a : String) -> Int {
+    match m.get(a) {
+      Some(txt) => match base_codec::json_parse(txt) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs.length()
+        _ => -2
+      }
+      None => -1
+    }
+  }
+  kpi_must(
+    parts_len(base_parts, "ws/a") == 32 &&
+    parts_len(base_parts, "ws/b") == 3 &&
+    parts_len(base_parts, "ws/c") == 1,
+    "baseline seeded 32/3/1: " + parts_len(base_parts, "ws/a").to_string() + "/" + parts_len(base_parts, "ws/b").to_string() + "/" + parts_len(base_parts, "ws/c").to_string(),
+  )
+  pic_run(db, "PRAGMA reverse_unordered_selects=ON")
+  for phase in [0, 1] {
+    pic_run(db, "DELETE FROM profile_item")
+    if phase == 0 {
+      pic_run(db, "DELETE FROM profile_row")
+    } else {
+      pic_run(db, "UPDATE profile_row SET rows=''")
+    }
+    let got = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
+    kpi_must(
+      got.get("ws/a") == base_parts.get("ws/a") &&
+      got.get("ws/b") == base_parts.get("ws/b") &&
+      got.get("ws/c") == base_parts.get("ws/c"),
+      "phase=" + phase.to_string() + " reverse_unordered_selects preserved all 32/3/1 accounts",
+    )
+  }
+  db.close()
+  sh.dispose()
+}
+
+test "R4 cold have==0 runs-only skips ITEMS_MADE_VALIDATE_SQL and fails closed on OOB/REAL/TEXT/BLOB/hole/0-row/corrupt" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let tr = KpiTrace::new()
+  let db = kpi_open_traced(sh, "kpi-r4-cold", tr)
+  pic_seed_station(db, "ws/ok", 32)
+  pic_seed_station(db, "ws/neg", 4)
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/neg',-1,'{}')")
+  pic_seed_station(db, "ws/oob", 4)
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/oob',4,'{}')")
+  pic_seed_station(db, "ws/r25", 4)
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/r25',2.5,'{}')")
+  pic_seed_station(db, "ws/r315", 32)
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/r315',31.5,'{}')")
+  pic_seed_station(db, "ws/txt", 4)
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/txt','z','{}')")
+  pic_seed_station(db, "ws/blb", 4)
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/blb',X'01','{}')")
+  pic_seed_station(db, "ws/hole", 4)
+  pic_run(db, "DELETE FROM station_profile WHERE address='ws/hole' AND ord=2")
+  pic_seed_station(db, "ws/zero", 4)
+  pic_run(db, "DELETE FROM station_profile WHERE address='ws/zero'")
+  pic_seed_station(db, "ws/badj", 4)
+  pic_run(db, "UPDATE station_profile SET json='{' WHERE address='ws/badj' AND ord=1")
+  pic_run(db, "DELETE FROM profile_item; DELETE FROM profile_row")
+  tr.clear()
+  let out : Map[String, ItemRows] = Map::new()
+  kpi_ok(items_made(db, profile_rows_key("en"), ["ws/ok", "ws/neg", "ws/oob", "ws/r25", "ws/r315", "ws/txt", "ws/blb", "ws/hole", "ws/zero", "ws/badj"], None, "en", pic_served, pic_decorate, out))
+  kpi_must(tr.val_sql == 0, "R4 cold have==0 skipped ITEMS_MADE_VALIDATE_SQL: val_sql=" + tr.val_sql.to_string())
+  kpi_must(out.contains("ws/ok"), "ws/ok built")
+  for bad in ["ws/neg", "ws/oob", "ws/r25", "ws/r315", "ws/txt", "ws/blb", "ws/hole", "ws/zero", "ws/badj"] {
+    kpi_must(!out.contains(bad), bad + " failed closed on cold runs-only path")
+  }
+  db.close()
+  sh.dispose()
+}
+
+test "R5 warm-partial isolated single missing slots (ord=15 and alternating odd) use b=4 equality PK seek" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let eq_sql = [0]
+  let rng_sql = [0]
+  let eq_params : Array[String] = []
+  let wrapped = shell::Shell::stood_in(rt, fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if q == NEED_SP_RUN_SQL[4] {
+          eq_sql[0] += 1
+          match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) if ps.length() > 0 && ps[0] is base_codec::Json::Str(p) => eq_params.push(p)
+            _ => ()
+          }
+        } else if q == NEED_SP_RUN_SQL[0] || q == NEED_SP_RUN_SQL[1] || q == NEED_SP_RUN_SQL[2] || q == NEED_SP_RUN_SQL[3] {
+          rng_sql[0] += 1
+        }
+      }
+      sh.sh.ask(op, args)
+    }, fn(n) { Bytes::new(n) })
+  let db = match store::open_account_db(wrapped, "kpi-r5-b4") {
+    sql::SqlResult::Ok(d) => d.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  store::kept_for_language(db, "en")
+  pic_seed_station(db, "ws/one", 30)
+  pic_seed_station(db, "ws/alt", 16)
+  let want = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
+  // Drop isolated ord=15 from ws/one and alternating odd slots from ws/alt.
+  pic_run(db, "DELETE FROM profile_item WHERE address='ws/one' AND ord=15")
+  pic_run(db, "DELETE FROM profile_item WHERE address='ws/alt' AND (ord % 2) = 1")
+  pic_run(db, "DELETE FROM profile_row")
+  eq_sql[0] = 0
+  rng_sql[0] = 0
+  eq_params.clear()
+  let got = pic_read_all(db, None, true)
+  kpi_must(got.get("ws/one") == want.get("ws/one") && got.get("ws/alt") == want.get("ws/alt"), "R5 warm-partial isolated missing slots match baseline")
+  kpi_must(eq_sql[0] == 1 && rng_sql[0] == 0, "R5 isolated slots routed to b=4 only: eq=" + eq_sql[0].to_string() + " rng=" + rng_sql[0].to_string())
+  kpi_must(eq_params.length() == 1 && eq_params[0].contains("[\"ws/one\",15]") && eq_params[0].contains("[\"ws/alt\",1]"), "R5 b=4 params use 2-tuple [addr,ord]: " + eq_params.join(";"))
+  // Verify b=4 EQP uses exact PK equality seek (address=? AND ord=?) with no temp B-tree.
+  let plan = pic_plan(db, NEED_SP_RUN_SQL[4], [base_codec::json_str("[[\"ws/one\",15]]")])
+  kpi_must(plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") && !plan.contains("USE TEMP B-TREE"), "R5 b=4 PK plan: " + plan)
   db.close()
   sh.dispose()
 }

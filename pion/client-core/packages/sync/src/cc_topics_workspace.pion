@@ -808,7 +808,7 @@ fn ClientCore::profile_rows_cached(
     }
     _ => ()
   }
-  if gives_way { self.profiles_making(stamp(false), going.is_some()) }
+  if gives_way { self.profiles_making(stamp(false), going.is_some() || self.profile_parts.cursor_live(ws, self.db)) }
   // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
   // generations, language, origin, authorization and stations, so the page showing both reads them once)
   let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
@@ -823,7 +823,7 @@ fn ClientCore::profile_rows_cached(
       Ok(ps) => ps
       Err(e) => {
         // (its stations' rows made so far are held by `profile_parts`, written beside them: nothing more of it here)
-        if self.profiles_yielded { self.profiles_gave_way(stamp(true), false) }
+        if self.profiles_yielded { self.profiles_gave_way(stamp(true), self.profile_parts.cursor_live(ws, self.db)) }
         return Err(e)
       }
     }

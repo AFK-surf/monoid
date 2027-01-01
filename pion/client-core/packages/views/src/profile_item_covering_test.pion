@@ -159,7 +159,7 @@ test "profile item covering: query plans use COVERING INDEX profile_item_key and
   pic_must(!cold_plan.contains("pi2") && !cold_plan.contains("pi3") && !cold_plan.contains("SEARCH sp "), "cold has no redundant subqueries: " + cold_plan)
   pic_must(!cold_plan.contains("USE TEMP B-TREE"), "cold no temp B-tree: " + cold_plan)
 
-  let val_plan = pic_plan(db, ITEMS_MADE_VALIDATE_SQL, [base_codec::json_str("[[\"ws/a\",10,1]]")])
+  let val_plan = pic_plan(db, ITEMS_MADE_VALIDATE_SQL, [base_codec::json_str("[[\"ws/a\",10]]")])
   pic_must(val_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "validate lower bound seek: " + val_plan)
   pic_must(val_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "validate upper bound seek: " + val_plan)
   pic_must(val_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || val_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "validate last-slot PK seek: " + val_plan)
@@ -167,17 +167,15 @@ test "profile item covering: query plans use COVERING INDEX profile_item_key and
 
   let pi_pk_plan = pic_plan(
     db,
-    "SELECT pi.address,pi.ord,pi.digest,pi.row FROM json_each(?1) j CROSS JOIN profile_item pi ON pi.address=j.value->>0 AND pi.ord=j.value->>1 AND pi.key=?2",
+    "SELECT pi.address,pi.ord,pi.digest,pi.row FROM json_each(?1) j CROSS JOIN profile_item pi ON pi.address=j.value->>0 AND pi.ord=j.value->>1 AND +pi.key=?2",
     [base_codec::json_str("[[\"ws/a\",0]]"), base_codec::json_str(key)],
   )
-  pic_must(pi_pk_plan.contains("SCAN j VIRTUAL TABLE") && pi_pk_plan.contains("SEARCH pi USING INDEX profile_item_key (key=? AND address=? AND ord=?)"), "need_pi_rows PK plan: " + pi_pk_plan)
+  pic_must(pi_pk_plan.contains("SCAN j VIRTUAL TABLE") && pi_pk_plan.contains("SEARCH pi USING INDEX sqlite_autoindex_profile_item_1 (address=? AND ord=?)"), "need_pi_rows PK plan: " + pi_pk_plan)
 
-  let sp_pk_plan = pic_plan(
-    db,
-    "SELECT sp.address,sp.ord,sp.json FROM json_each(?1) j CROSS JOIN station_profile sp ON sp.address=j.value->>0 AND sp.ord=j.value->>1",
-    [base_codec::json_str("[[\"ws/a\",0]]")],
-  )
-  pic_must(sp_pk_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)"), "need_sp PK plan: " + sp_pk_plan)
+  for b in 0..<5 {
+    let sp_pk_plan = pic_plan(db, NEED_SP_RUN_SQL[b], [base_codec::json_str("[[\"ws/a\",0,2]]")])
+    pic_must(sp_pk_plan.contains("SEARCH sp USING PRIMARY KEY (address=?") && !sp_pk_plan.contains("USE TEMP B-TREE"), "need_sp bucket " + b.to_string() + " PK plan: " + sp_pk_plan)
+  }
   sh.dispose()
 }
 
@@ -685,13 +683,11 @@ test "profile item covering: v3 trigger clears profile_item on out-of-range/non-
   }
   db_cap.close()
 
-  // Cold empty profile_item with an interior hole (slot 2 removed) is rejected by ITEMS_MADE_VALIDATE_SQL and items_made.
+  // Cold empty profile_item with an interior hole (slot 2 removed) is rejected fail-closed by items_made.
   let db_hole = pic_open(sh, "pic-adv-cold-hole")
   pic_seed_station(db_hole, "ws/a", 5)
   pic_run(db_hole, "DELETE FROM station_profile WHERE address='ws/a' AND ord=2")
   pic_must(pic_int(db_hole, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 0, "cold-hole empty pi")
-  let hole_val = pic_ok(db_hole.all(ITEMS_MADE_VALIDATE_SQL, params=[base_codec::json_str("[[\"ws/a\",5,0]]")]))
-  pic_must(hole_val.length() == 0, "cold-hole rejected by ITEMS_MADE_VALIDATE_SQL")
   let hole_out : Map[String, ItemRows] = Map::new()
   pic_ok(items_made(db_hole, key, ["ws/a"], None, "en", pic_served, pic_decorate, hole_out))
   pic_must(!hole_out.contains("ws/a"), "cold-hole rejected fail-closed by items_made")
