@@ -274,13 +274,21 @@ test "builtin_feishu_toggle_and_wasm_verify" (w : World) {
   station_sys::set_world(w)
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN_WASM".as_cstr()) }
-  fsdiff_ck(host_connects::feishu_plugin_enabled(), "default toggle ON")
-  fsdiff_ck(host_connects::feishu_plugin_active(), "default active ON")
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "default toggle OFF")
+  fsdiff_ck(!host_connects::feishu_plugin_active(), "default active OFF")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN empty disables toggle")
   let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
   fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=0 disables toggle")
   fsdiff_ck(!host_connects::feishu_plugin_active(), "STILLFAIL_FEISHU_PLUGIN=0 disables active")
   let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "false".as_cstr(), 1) }
   fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=false disables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "custom".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=custom disables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "true".as_cstr(), 1) }
+  fsdiff_ck(host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=true enables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "TRUE".as_cstr(), 1) }
+  fsdiff_ck(host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=TRUE enables toggle")
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
   let wasm = match load_builtin_feishu_wasm() {
     Ok(b) => b

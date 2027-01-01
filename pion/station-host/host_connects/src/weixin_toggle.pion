@@ -1,5 +1,5 @@
 // Built-in Weixin plugin toggle and verified Wasm loader.
-// Enabled by default; set `STILLFAIL_WEIXIN_PLUGIN=0` or `false` to roll back to native
+// Opt-in; set `STILLFAIL_WEIXIN_PLUGIN=1` (or `true`/`TRUE`) to enable instead of native
 // `weixin_worker`. Optional override via `STILLFAIL_WEIXIN_PLUGIN_WASM=<path>`; otherwise
 // decodes the embedded bytes from `builtin_weixin_wasm.pion` and verifies `BUILTIN_WX_WASM_SHA256`.
 
@@ -25,9 +25,9 @@ pub fn weixin_plugin_enabled() -> Bool {
   match station_sys::env_get("STILLFAIL_WEIXIN_PLUGIN") {
     Some(v) => {
       let t = v.trim()
-      t != "0" && t != "false" && t != "FALSE"
+      t == "1" || t == "true" || t == "TRUE"
     }
-    None => true
+    None => false
   }
 }
 
@@ -105,7 +105,7 @@ pub fn weixin_plugin_active() -> Bool {
 /// Like `weixin_plugin_active()`, logging once when falling back to the native worker.
 pub fn weixin_plugin_active_with_log(w : World) -> Bool {
   if !weixin_plugin_enabled() {
-    io_eprintln(w, "weixin: built-in plugin mode disabled by STILLFAIL_WEIXIN_PLUGIN; falling back to native worker")
+    io_eprintln(w, "weixin: built-in plugin mode disabled (opt-in; set STILLFAIL_WEIXIN_PLUGIN=1 to enable); falling back to native worker")
     return false
   }
   match load_builtin_weixin_wasm() {

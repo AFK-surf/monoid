@@ -1,4 +1,4 @@
-// Deterministic P2-3d-2 parity tests for built-in Slack default-on readiness:
+// Deterministic P2-3d-2 parity tests for built-in Slack opt-in readiness:
 // 1. `InboundAck::Refused` and 2.5s `INBOUND_TAKEN_MS` timeout emit NO Socket Mode ACK.
 // 2. `connect_local_activation_blocked` rejects local start AND stops an existing Slack plugin run.
 // 3. Live WS keepalive sends masked Ping frames and closes silent sockets for reconnect.

@@ -1,4 +1,4 @@
-// Built-in Weixin (iLink) connect bridge (default on; `STILLFAIL_WEIXIN_PLUGIN=0` rolls back to native):
+// Built-in Weixin (iLink) connect bridge (opt-in via `STILLFAIL_WEIXIN_PLUGIN=1`; defaults to native):
 // runs the embedded `connect_weixin.wasm` module (`builtin_weixin_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` while keeping native routing keys (`kind: "weixin"`, `connect_id: cfg.id`,
 // `surface: "weixin:" + cfg.id`, `thread_ts: <user>.<bindingId>`), sharing `<data>/weixin-state.json`
@@ -6,7 +6,7 @@
 // 100% outside Wasm linear memory via `media_hook`.
 //
 // State transition table (built-in Weixin plugin mode):
-// 1. Stopped -> Starting: default on (unless `STILLFAIL_WEIXIN_PLUGIN=0`/`false`) + verified embedded Wasm
+// 1. Stopped -> Starting: opt-in (`STILLFAIL_WEIXIN_PLUGIN=1`/`true`/`TRUE`) + verified embedded Wasm
 //    skips `run_weixin_worker` in `live_connects.pion`. Driver starts with `enforce_emit_rate_limit: false`,
 //    `kv_hook` bound to `weixin_state.pion`, `media_hook` bound to `weixin_media.pion` / `station_connects::weixin_crypto`,
 //    and `secret` injecting `cfg.weixin_bot_token` as `Authorization: Bearer <token>`.

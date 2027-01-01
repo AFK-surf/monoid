@@ -1,4 +1,4 @@
-// Built-in Feishu / Lark connect bridge (default ON; set `STILLFAIL_FEISHU_PLUGIN=0` to roll back):
+// Built-in Feishu / Lark connect bridge (opt-in via `STILLFAIL_FEISHU_PLUGIN=1`; defaults to native):
 // runs the embedded `connect_feishu.wasm` module (`builtin_feishu_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` using the shared `BuiltinConnectRegistry` lifecycle shell
 // (`builtin_connect_runtime.pion` — zero duplicated supervisor/drain/backoff code).
@@ -6,7 +6,7 @@
 // State transition table (verified by `builtin_feishu_diff_test.pion`):
 // | #  | Scenario / Transition                        | Trigger                                          | Expected State / Invariant |
 // |----|----------------------------------------------|--------------------------------------------------|----------------------------|
-// | 1  | Default-on toggle (`Plugin <-> Native`)      | `STILLFAIL_FEISHU_PLUGIN` unset/1 vs `0`         | Default `true` (plugin); `0`/`false` -> native `feishu_worker`, `feishu_api` untouched |
+// | 1  | Opt-in toggle (`Native <-> Plugin`)          | `STILLFAIL_FEISHU_PLUGIN` unset/0 vs `1`         | Default `false` (native `feishu_worker`); `1`/`true`/`TRUE` -> plugin, `feishu_api` untouched |
 // | 2  | Tenant token auth (`Start -> Tok`)           | `POST /open-apis/auth/v3/tenant_access_token/internal` | `app_secret` injected by host via `json_body` `{{MONOID_SECRET}}`; never enters Wasm/KV/events/logs |
 // | 3  | WS endpoint fetch (`Tok -> Ep`)              | `POST /callback/ws/endpoint`                     | `app_secret` injected via `json_body`; returns `wss://...` URL |
 // | 4  | Binary WS connect (`Ep -> Connected`)        | `Effect::WsConnect` -> `WsOpened`                | `status: connected`, `SocketEvent::Opened`, immediate `control/ping` frame + timer |
