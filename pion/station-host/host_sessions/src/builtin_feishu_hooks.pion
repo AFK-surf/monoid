@@ -163,20 +163,13 @@ pub fn fs_content_type_for_name(name : String) -> String {
   else { "application/octet-stream" }
 }
 
-fn fs_basename(path : String) -> String {
-  let mut idx = -1
-  for i in 0..<path.length() {
-    if path.code_unit_at(i) == 47 { idx = i }
-  }
-  if idx >= 0 { path.slice(idx + 1, path.length()) } else { path }
-}
-
 /// Stages outbound Feishu files into `media_dir` for zero-copy `bodyFile` multipart upload.
 pub fn builtin_fs_stage_files(media_dir : String, paths : Array[String]) -> Result[(Array[String], Array[String]), String] {
   let atts : Array[String] = []
   let handles : Array[String] = []
   let max_bytes : Int64 = 30L * 1024L * 1024L
   for p in paths {
+    let name = host_connects::file_basename(p)
     match station_sys::read_file_strict_capped(p, max_bytes) {
       Ok(bytes) => {
         let fid = "fs-" + crypto::sha256_hex((p + "\n" + clock_monotonic_us().to_string()).to_bytes()).slice(0, 24)
@@ -186,7 +179,6 @@ pub fn builtin_fs_stage_files(media_dir : String, paths : Array[String]) -> Resu
           host_plugins::release_staged_media(media_dir, handles.to_imm())
           return Err("cannot stage outbound feishu file")
         }
-        let name = fs_basename(p)
         handles.push(fid)
         atts.push(base_codec::json_stringify(base_codec::json_obj([
           ("fileId", base_codec::json_str(fid)),
@@ -195,9 +187,13 @@ pub fn builtin_fs_stage_files(media_dir : String, paths : Array[String]) -> Resu
           ("size", base_codec::json_num(bytes.length().to_double())),
         ])))
       }
+      Err(station_sys::StrictReadErr::TooLarge) => {
+        host_plugins::release_staged_media(media_dir, handles.to_imm())
+        return Err("feishu outbound file exceeds 30 MiB limit: " + name)
+      }
       Err(_) => {
         host_plugins::release_staged_media(media_dir, handles.to_imm())
-        return Err("feishu outbound file unreadable: " + fs_basename(p))
+        return Err("feishu outbound file unreadable: " + name)
       }
     }
   }

@@ -1002,6 +1002,9 @@ test "builtin_feishu_r3_secret_path_and_redelivery" (w : World) {
   let push_second = AtomicInt::new(0)
   let put_edits : Mutex[Array[String]] = Mutex::new([])
   let msg_bodies : Mutex[Array[String]] = Mutex::new([])
+  let img_hits = AtomicInt::new(0)
+  let file_hits = AtomicInt::new(0)
+  let fail_img_upload = AtomicInt::new(0)
   let png_bytes = base_codec::hex_decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082").unwrap_or(Bytes::new(0))
   let png_imm = png_bytes.to_imm()
   scope(w, fn(s : Scope) -> Unit {
@@ -1051,7 +1054,15 @@ test "builtin_feishu_r3_secret_path_and_redelivery" (w : World) {
           } else if path == "/callback/ws/endpoint" {
             fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"URL\":\"wss://open.feishu.cn/ws/v2?service_id=99\"}}")
           } else if path.starts_with("/open-apis/im/v1/images") {
-            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"image_key\":\"img_inline_sp\"}}")
+            let _ = img_hits.fetch_add(1)
+            if fail_img_upload.load() == 1 {
+              fsdiff_reply_json(ch, srv_wake, 500, "{\"code\":500,\"msg\":\"image server boom\"}")
+            } else {
+              fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"image_key\":\"img_inline_sp\"}}")
+            }
+          } else if path.starts_with("/open-apis/im/v1/files") {
+            let _ = file_hits.fetch_add(1)
+            fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"file_key\":\"file_pre_r4\"}}")
           } else if path.starts_with("/open-apis/im/v1/messages") && hdr.starts_with("PUT ") {
             put_edits.with_lock(fn(xs) { xs.push(body.to_string()) })
             fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_ed\"}}")
@@ -1110,10 +1121,60 @@ test "builtin_feishu_r3_secret_path_and_redelivery" (w : World) {
       ok
     }), "P1-5 inline %20 image resolved into post body")
     match builtin_fs_edit("fs-r3", "oc_live", "om_ed", "**updated** text") {
-      Some(Ok(_)) => ()
-      other => panic("edit failed: " + (match other { Some(Err(e)) => e; _ => "none" }))
+      Some(Ok(true)) => ()
+      other => panic("short edit expected Ok(true), got: " + (match other { Some(Ok(false)) => "Ok(false)"; Some(Ok(true)) => "Ok(true)"; Some(Err(e)) => e; None => "none" }))
     }
     fsdiff_ck(put_edits.with_lock(fn(xs) { xs.length() == 1 && xs[0].contains("\"msg_type\":\"post\"") && xs[0].contains("**updated**") }), "P1-5 edit sends msg_type=post")
+
+    // R4 P1-1: >6,000-char edit returns Ok(false) with 0 PUTs sent (so caller falls back to reply)
+    let long_sb = StringBuilder::new()
+    for _ in 0..<700 { long_sb.write_string("0123456789") }
+    match builtin_fs_edit("fs-r3", "oc_live", "om_ed", long_sb.to_string()) {
+      Some(Ok(false)) => ()
+      other => panic("long edit expected Ok(false), got: " + (match other { Some(Ok(true)) => "Ok(true)"; Some(Ok(false)) => "Ok(false)"; Some(Err(e)) => e; None => "none" }))
+    }
+    fsdiff_ck(put_edits.with_lock(fn(xs) { xs.length() == 1 }), "R4 P1-1 long edit issued 0 extra PUTs")
+
+    // R4 P1-2 + P2-9 (a): >30 MiB attachment sends 0 text messages and reports exact 30 MiB limit
+    let huge_path = data + "/huge.bin"
+    fsdiff_ck(station_sys::write_file_atomic(huge_path, Bytes::new(31 * 1024 * 1024)), "write 31 MiB huge.bin")
+    let before_huge = msg_bodies.with_lock(fn(xs) { xs.length() })
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "should not send", None, [huge_path], data=data, w=Some(w)) {
+      Some(Err(e)) => fsdiff_ck(e.contains("30 MiB") && e.contains("huge.bin"), "R4 P2-9 oversize error: " + e)
+      other => panic("expected oversize Err, got: " + (match other { Some(Ok(_)) => "ok"; _ => "none" }))
+    }
+    let _ = station_sys::unlink(huge_path)
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) { xs.length() }) == before_huge, "R4 P1-2 oversize file sent 0 text messages")
+
+    // R4 P1-2 (b): inline image upload failure sends 0 text messages and returns real error
+    fail_img_upload.store(1)
+    let before_fail = msg_bodies.with_lock(fn(xs) { xs.length() })
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "see ![shot](my%20shot.png)", None, [sp_img], data=data, w=Some(w)) {
+      Some(Err(e)) => fsdiff_ck(e.contains("upload failed") && e.contains("my shot.png"), "R4 P1-2 inline image fail error: " + e)
+      other => panic("expected inline image upload Err, got: " + (match other { Some(Ok(_)) => "ok"; _ => "none" }))
+    }
+    fail_img_upload.store(0)
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) { xs.length() }) == before_fail, "R4 P1-2 failed inline image sent 0 text messages")
+
+    // R4 P1-2 (c): multi-attachment uses pre-uploaded keys (uploaded once each, never double-uploaded)
+    let r4_pdf = data + "/r4.pdf"
+    fsdiff_ck(station_sys::write_file_atomic(r4_pdf, "%PDF-1.4\n".to_bytes()), "write r4.pdf")
+    let ih0 = img_hits.load()
+    let fh0 = file_hits.load()
+    match builtin_fs_post("fs-r3", "oc_live", "", false, "with files", None, [sp_img, r4_pdf], data=data, w=Some(w)) {
+      Some(Ok(_)) => ()
+      other => panic("R4 multi-attachment post failed: " + (match other { Some(Err(e)) => e; _ => "none" }))
+    }
+    fsdiff_ck(img_hits.load() - ih0 == 1 && file_hits.load() - fh0 == 1, "R4 P1-2 each attachment uploaded exactly once")
+    fsdiff_ck(msg_bodies.with_lock(fn(xs) {
+      let mut saw_fi = false
+      let mut saw_fp = false
+      for b in xs {
+        if b.contains("file_pre_r4") { saw_fp = true }
+        if b.contains("img_inline_sp") { saw_fi = true }
+      }
+      saw_fi && saw_fp
+    }), "R4 P1-2 pre-uploaded image_key and file_key sent")
 
     host_runtime::cancel(p_stop)
     p_inbox.nudge()

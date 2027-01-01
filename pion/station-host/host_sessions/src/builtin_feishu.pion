@@ -136,7 +136,7 @@ pub fn run_builtin_feishu_driver(
     let prev = catch_stop_box.with_lock(fn(o) { let p = o; catch_stop_box.set(None); p })
     match prev { Some(ct) => host_runtime::cancel(ct); None => () }
   }
-  let catch_ch : Channel[(host_runtime::CancelToken, String)] = Channel::new(8)
+  let catch_ch : Channel[host_runtime::CancelToken] = Channel::new(8)
   let host_tok = fn() -> String {
     builtin_fs_cached_host_token(w, stop, host_tok_cache, eff_base, cfg.feishu_app_id, app_secret)
   }
@@ -159,12 +159,9 @@ pub fn run_builtin_feishu_driver(
           Some(h) => {
             let ct = host_runtime::CancelToken::new()
             catch_stop_box.with_lock(fn(_) { catch_stop_box.set(Some(ct)) })
-            let tok = host_tok()
             let _ = h.apply_socket_event(cfg.id, host_connects::SocketEvent::Opened(cfg.feishu_app_id))
-            if tok != "" {
-              // Run native catch-up asynchronously (never blocking live WS frames).
-              let _ = catch_ch.try_send((ct, tok))
-            }
+            // Run native catch-up asynchronously with token retry (never blocking live WS frames).
+            let _ = catch_ch.try_send(ct)
           }
           None => ()
         }
@@ -334,6 +331,44 @@ pub fn run_builtin_feishu_driver(
     )
     driver.said = fn(s) { io_eprintln(w, "builtin feishu " + cfg.id + ": " + s) }
     let drained : Channel[String] = Channel::new(1)
+    let spawn_catch_up = fn(s : Scope) -> Unit {
+      match handle {
+        Some(h) => {
+          let ppl = h.people
+          let cfg_wc = cfg.snapshot()
+          let cu_id = cfg.id
+          let cu_app_id = cfg.feishu_app_id
+          spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_catch_up", fn(_s : Scope) -> Unit {
+            let cfg_snap = cfg_wc.local()
+            while let Some(ct) = catch_ch.recv() {
+              if host_runtime::cancelled(stop) { break }
+              if host_runtime::cancelled(ct) { continue }
+              // Hold every known chat position before retrying token fetch (zero gap).
+              let pre_holds : Array[station_connects::FeishuCatchUpToken] = []
+              for cp in seen.conversations() {
+                let (chat, since) = cp
+                if since > 0L { pre_holds.push(seen.catching_up(chat, since)) }
+              }
+              let mut tok = ""
+              let mut delay = 1000L
+              while !host_runtime::cancelled(stop) && !host_runtime::cancelled(ct) {
+                tok = builtin_fs_cached_host_token(w, stop, host_tok_cache, eff_base, cu_app_id, app_secret)
+                if tok != "" { break }
+                io_eprintln(w, "builtin feishu " + cu_id + ": catch-up token fetch failed, retrying in " + delay.to_string() + "ms")
+                builtin_connect_sleep_cancellable(ct, stop, delay)
+                delay = if delay * 2L > 30000L { 30000L } else { delay * 2L }
+              }
+              if tok != "" && !host_runtime::cancelled(stop) && !host_runtime::cancelled(ct) {
+                host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, cfg_snap.feishu_bot_open_id, ppl, inbound, seen, reads, ct, pre_holds=pre_holds)
+              } else {
+                for ph in pre_holds { seen.caught_up(ph, ph.since_ms, false) }
+              }
+            }
+          }) })
+        }
+        None => ()
+      }
+    }
     if own_async {
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_async_http", fn(_s : Scope) -> Unit {
@@ -345,22 +380,7 @@ pub fn run_builtin_feishu_driver(
             host_plugins::run_async_http_job_shell(rw, if override_origin.is_some() { "" } else { ca_pem }, media_dir)
           }
         }) })
-        match handle {
-          Some(h) => {
-            let ppl = h.people
-            let cfg_wc = cfg.snapshot()
-            spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_catch_up", fn(_s : Scope) -> Unit {
-              let cfg_snap = cfg_wc.local()
-              while let Some((ct, tok)) = catch_ch.recv() {
-                if host_runtime::cancelled(stop) { break }
-                if !host_runtime::cancelled(ct) {
-                  host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, cfg_snap.feishu_bot_open_id, ppl, inbound, seen, reads, ct)
-                }
-              }
-            }) })
-          }
-          None => ()
-        }
+        spawn_catch_up(s)
         driver.run(inbox, stop, drained)
         cancel_catch_up()
         catch_ch.close()
@@ -368,22 +388,7 @@ pub fn run_builtin_feishu_driver(
       })
     } else {
       scope(w, fn(s : Scope) -> Unit {
-        match handle {
-          Some(h) => {
-            let ppl = h.people
-            let cfg_wc = cfg.snapshot()
-            spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "feishu_catch_up", fn(_s : Scope) -> Unit {
-              let cfg_snap = cfg_wc.local()
-              while let Some((ct, tok)) = catch_ch.recv() {
-                if host_runtime::cancelled(stop) { break }
-                if !host_runtime::cancelled(ct) {
-                  host_connects::feishu_catch_up_once(w, data, eff_base, tok, cfg_snap, cfg_snap.feishu_bot_open_id, ppl, inbound, seen, reads, ct)
-                }
-              }
-            }) })
-          }
-          None => ()
-        }
+        spawn_catch_up(s)
         driver.run(inbox, stop, drained)
         cancel_catch_up()
         catch_ch.close()
@@ -426,6 +431,7 @@ fn builtin_fs_run_supervisor(w : World, data : String, cid : String, run : Built
       }
     },
     fn(ms) { builtin_connect_sleep_cancellable(run.stop, PLUGIN_CONNECTS_STOP, ms) },
+    data,
   )
 }
 
@@ -445,6 +451,7 @@ fn settle_builtin_feishu_connects(w : World, s : Scope, data : String, tools : h
       Ok(out)
     },
     fn(id) { is_plugin_move_paused(id) || host_upkeep::connect_move_pending(data, id) || builtin_fs_local_blocked(data, id) },
+    data,
     on_log=fn(msg) { io_eprintln(w, msg) },
   )
   for pair in to_spawn {
@@ -463,11 +470,34 @@ pub fn drained_builtin_fs_in(runs : Array[BuiltinConnectRun], budget_ms : Int64)
 pub fn drain_builtin_feishu_connects(budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool { BUILTIN_FS_REGISTRY.drain_all(budget_ms~) }
 
 let FS_HOST_ATT_BATCH : Int = 4
+let FS_OUTBOUND_MAX_BYTES : Int64 = 30L * 1024L * 1024L
+
+fn builtin_fs_check_outbound_files(paths : Array[String]) -> Result[Unit, String] {
+  for fp in paths {
+    let name = host_connects::file_basename(fp)
+    match station_sys::stat_raw(fp) {
+      None => return Err("feishu outbound file unreadable: " + name)
+      Some(raw) => {
+        let parts = raw.split("|")
+        if parts.length() < 2 || parts[0] != "file" {
+          return Err("feishu outbound file unreadable: " + name)
+        }
+        let sz = builtin_fs_parse_i64(parts[1])
+        if sz > FS_OUTBOUND_MAX_BYTES {
+          return Err("feishu outbound file exceeds 30 MiB limit: " + name)
+        }
+      }
+    }
+  }
+  Ok(())
+}
 
 /// Outbound post bridge for built-in Feishu (`connect_thread_post.pion`).
-/// Checks binding before every batch, formats cards with `build_feishu_card_json` (no internal `assignee`),
-/// formats Markdown/mentions/6k chunks with `feishu_text_posts`, batches attachments (4 per Wasm invoke, well below `maxAsyncSteps=16`),
-/// and sends via `host_plugins::post_v2_owned`.
+/// Checks binding before every batch, validates and pre-uploads all attachments/inline images on the
+/// caller's thread BEFORE sending any text/card (each with its own 30s native budget, failing immediately
+/// with 0 messages sent on any error), formats cards with `build_feishu_card_json` (no internal `assignee`),
+/// formats Markdown/mentions/6k chunks with `feishu_text_posts`, batches attachments (4 per Wasm invoke,
+/// well below `maxAsyncSteps=16`), and sends via `host_plugins::post_v2_owned`.
 pub fn builtin_fs_post(
   connect_id : String,
   channel : String,
@@ -494,13 +524,21 @@ pub fn builtin_fs_post(
       Err(e) => return Some(Err(e))
     }
   }
+  // Validate size/readability of every file before sending any text or card.
+  if file_paths.length() > 0 {
+    match builtin_fs_check_outbound_files(file_paths) {
+      Ok(_) => ()
+      Err(e) => return Some(Err(e))
+    }
+  }
   let eff_card_thread = if card_thread_ts != "" { card_thread_ts } else { reply_to }
   let w_opt = words
   let multi_hint = match w_opt { Some(wd) => wd.tr("station.feishu.replyMultiHint", []); None => "" }
   let rec_tag = match w_opt { Some(wd) => wd.tr("station.card.recommended", []); None => "" }
   let mut resolved_text = text
+  let mut preuploaded_atts : Array[host_connects::FeishuUploadedAttachment] = []
   let mut pending_files = file_paths
-  if data != "" && file_paths.length() > 0 && text.contains("![") {
+  if data != "" && file_paths.length() > 0 {
     match (w, host_connects::read_connects_config_path_strict(data)) {
       (Some(world), Ok(list)) => {
         let mut cfg_opt : Option[host_connects::LiveConnectConfig] = None
@@ -508,35 +546,22 @@ pub fn builtin_fs_post(
         match cfg_opt {
           Some(c) if c.feishu_app_id != "" && c.feishu_app_secret != "" => {
             let base = builtin_fs_eff_base(world, c.feishu_domain)
-            match host_connects::feishu_tenant_token_cancel(world, run.stop, base, c.feishu_app_id, c.feishu_app_secret) {
-              Ok(tok) => {
-                let auth = "Authorization: Bearer " + tok
-                let up_imgs : Array[host_connects::FeishuUploadedAttachment] = []
-                let rest : Array[String] = []
-                for fp in file_paths {
-                  let base_name = {
-                    let mut idx = -1
-                    for i in 0..<fp.length() { if fp.code_unit_at(i) == 47 { idx = i } }
-                    if idx >= 0 { fp.slice(idx + 1, fp.length()) } else { fp }
-                  }
-                  if fs_content_type_for_name(base_name).starts_with("image/") {
-                    match host_connects::feishu_upload_attachment(base, auth, fp) {
-                      Ok(u) => up_imgs.push(u)
-                      Err(_) => rest.push(fp)
-                    }
-                  } else {
-                    rest.push(fp)
-                  }
-                }
-                if up_imgs.length() > 0 {
-                  let (rt, unref) = host_connects::feishu_resolve_inline_images(text, up_imgs, card_raw.is_some())
-                  resolved_text = rt
-                  for u in unref { rest.push(u.path) }
-                  pending_files = rest
-                }
-              }
-              Err(_) => ()
+            let tok = match host_connects::feishu_tenant_token_cancel(world, run.stop, base, c.feishu_app_id, c.feishu_app_secret) {
+              Ok(t) => t
+              Err(e) => return Some(Err(e))
             }
+            let auth = "Authorization: Bearer " + tok
+            let uploaded : Array[host_connects::FeishuUploadedAttachment] = []
+            for fp in file_paths {
+              match host_connects::feishu_upload_attachment(base, auth, fp) {
+                Ok(u) => uploaded.push(u)
+                Err(e) => return Some(Err("feishu attachment upload failed (" + host_connects::file_basename(fp) + "): " + e))
+              }
+            }
+            let (rt, remaining) = host_connects::feishu_resolve_inline_images(text, uploaded, card_raw.is_some())
+            resolved_text = rt
+            preuploaded_atts = remaining
+            pending_files = []
           }
           _ => ()
         }
@@ -577,6 +602,43 @@ pub fn builtin_fs_post(
       Err(e) => return Some(Err(e))
     }
   }
+  // Send pre-uploaded attachments (already uploaded on caller's thread with independent 30s budgets).
+  let mut ui = 0
+  while ui < preuploaded_atts.length() {
+    if data != "" {
+      match host_connects::feishu_check_binding(data, connect_id, channel, card_thread_ts) {
+        Ok(_) => ()
+        Err(e) => return Some(Err(e))
+      }
+    }
+    let end = if ui + FS_HOST_ATT_BATCH < preuploaded_atts.length() { ui + FS_HOST_ATT_BATCH } else { preuploaded_atts.length() }
+    let atts : Array[String] = []
+    for k in ui..<end {
+      let u = preuploaded_atts[k]
+      atts.push(base_codec::json_stringify(base_codec::json_obj([
+        ("msgType", base_codec::json_str(u.msg_type)),
+        ("keyField", base_codec::json_str(u.key_field)),
+        ("key", base_codec::json_str(u.key)),
+        ("name", base_codec::json_str(u.name)),
+      ])))
+    }
+    let req = host_plugins::ConnectPostReq::{
+      channel,
+      thread_id: if in_thread { reply_to } else { "" },
+      reply_to,
+      text: "",
+      card: "",
+      attachments: atts.to_imm(),
+    }
+    match host_plugins::post_v2_owned(cur_inbox, req, run.media_dir, [].to_imm(), 45000L, stop=Some(run.stop)) {
+      Ok(r) => {
+        if first_mid == "" { first_mid = r.message_id }
+        if first_tid == "" { first_tid = r.thread_id }
+      }
+      Err(e) => return Some(Err(e))
+    }
+    ui = end
+  }
   let mut fi = 0
   while fi < pending_files.length() {
     if data != "" {
@@ -614,16 +676,20 @@ pub fn builtin_fs_post(
 }
 
 /// Outbound edit bridge for built-in Feishu (reuses `feishu_text_posts`, matching native `feishu_edit_message`).
-pub fn builtin_fs_edit(connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "") -> Option[Result[Unit, String]] {
+/// Returns `Ok(false)` when text splits into multiple posts so callers fall back to posting a reply.
+pub fn builtin_fs_edit(connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "") -> Option[Result[Bool, String]] {
   let (run, cur_inbox) = match BUILTIN_FS_REGISTRY.get_for_outbound(connect_id) {
     Some(pair) => pair
     None => return None
   }
   let posts = host_connects::feishu_text_posts(text)
-  if posts.length() != 1 { return Some(Ok(())) }
+  if posts.length() != 1 { return Some(Ok(false)) }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   cur_inbox.edit(channel, message_id, posts[0], reply, thread_id=thread_id)
-  Some(builtin_connect_wait_result(reply, run.stop, 30000L, "Feishu edit timed out", "Feishu connect stopped"))
+  match builtin_connect_wait_result(reply, run.stop, 30000L, "Feishu edit timed out", "Feishu connect stopped") {
+    Ok(_) => Some(Ok(true))
+    Err(e) => Some(Err(e))
+  }
 }
 
 /// Inbound zero-copy media download bridge for built-in Feishu.

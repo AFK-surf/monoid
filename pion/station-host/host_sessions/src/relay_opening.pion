@@ -332,7 +332,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
     } else if !job.is_comma && !job.is_weixin && !job.is_telegram {
       if host_connects::feishu_plugin_enabled() {
         match builtin_fs_edit(job.connect_id, job.channel, pending.ts, whole, thread_id=job.reply_ts_opt.unwrap_or("")) {
-          Some(Ok(())) => true
+          Some(Ok(ok)) => ok
           Some(Err(e)) => { io_eprintln(w, "relay opening fold (feishu plugin) fell back to reply: " + e); false }
           None => match host_connects::feishu_edit_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, pending.ts, whole) {
             Ok(ok) => ok

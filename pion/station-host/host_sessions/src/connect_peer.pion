@@ -512,7 +512,7 @@ fn execute_connect_call(
         (Some(w), "feishu") => {
           let ok = if host_connects::feishu_plugin_enabled() {
             match builtin_fs_edit(local, field(thread, "channel"), ts, text, thread_id=field(thread, "threadTs")) {
-              Some(Ok(())) => true
+              Some(Ok(ok)) => ok
               Some(Err(e)) => return Err(e)
               None => host_connects::feishu_edit_message(w, data, local, workspace, home_str, ts, text)?
             }

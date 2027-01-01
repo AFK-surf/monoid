@@ -136,7 +136,7 @@ fn feishu_file_type_for(path : String) -> (String, String) {
   else { ("stream", "file") }
 }
 
-fn file_basename(path : String) -> String {
+pub fn file_basename(path : String) -> String {
   let mut idx = -1
   for i in 0..<path.length() {
     if path.code_unit_at(i) == 47 { idx = i }

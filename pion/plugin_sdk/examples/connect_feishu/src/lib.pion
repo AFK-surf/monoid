@@ -237,6 +237,12 @@ fn send_message_step(fx : sdk::Effects) -> proto::InvokeResult {
     let ct = proto::jstr_or(a, "contentType", "application/octet-stream")
     let size = proto::jint_or(a, "size", 0L)
     if fid == "" {
+      let pre_key = proto::jstr_or(a, "key", "")
+      let pre_mt = proto::jstr_or(a, "msgType", "")
+      if pre_key != "" && pre_mt != "" {
+        let pre_kf = proto::jstr_or(a, "keyField", if pre_mt == "image" { "image_key" } else { "file_key" })
+        POST.uploaded.push((pre_mt, pre_kf, pre_key))
+      }
       POST.att_idx = POST.att_idx + 1
       return send_message_step(fx)
     }

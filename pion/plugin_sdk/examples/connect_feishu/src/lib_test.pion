@@ -200,4 +200,25 @@ test "connect_feishu: R3 regressions (dedup mark, post json, fresh cmds, 500-lin
   for _ in 0..<6000 { big.write_string("lorem ipsum dolor ") }
   let stripped = strip_at_tokens(big.to_string())
   ck(stripped.length() > 100000 && !stripped.starts_with("@bot"), "100KB strip_at_tokens ok: len=" + stripped.length().to_string())
+
+  // R4 P1-2: pre-uploaded attachment (no fileId) skips multipart upload and sends key directly
+  let pre_att = match proto::parse_json("{\"msgType\":\"file\",\"keyField\":\"file_key\",\"key\":\"fk_pre_1\",\"name\":\"a.bin\"}") {
+    Ok(j) => j; Err(e) => panic(e)
+  }
+  POST.atts = [pre_att]
+  POST.att_idx = 0
+  POST.uploaded = []
+  POST.sent_idx = 0
+  POST.channel = "oc_pre"
+  POST.text = ""
+  POST.card = ""
+  POST.reply_to = ""
+  POST.thread_id = ""
+  ST.base_url = "https://open.feishu.cn"
+  ST.tenant_token = "tok_pre"
+  let fx_pre = sdk::effects()
+  let _ = send_message_step(fx_pre)
+  ck(POST.uploaded.length() == 1 && POST.uploaded[0].0 == "file" && POST.uploaded[0].1 == "file_key" && POST.uploaded[0].2 == "fk_pre_1", "pre-uploaded key accepted without multipart upload")
+  ck(POST.att_idx == 1, "pre-uploaded attachment index advanced")
+  ck(fx_pre.len() == 1, "exactly one send effect emitted (no upload)")
 }
