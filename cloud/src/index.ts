@@ -182,7 +182,15 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const receipt = /^\/releases\/ci-natives\/(\d{10}-[0-9a-f]{40}\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.exec(path);
     if (receipt && request.method === "GET") {
       if (!env.RELEASES_UPSTREAM || env.CI_NATIVE_R2_ACCOUNT_ID) {
-        return serveRelease(request, env.RELEASES, `staged/ci-natives/${receipt[1]}`, "application/octet-stream");
+        const file = `staged/ci-natives/${receipt[1]}`;
+        return cachedRelease(
+          request,
+          ctx,
+          file,
+          () => serveRelease(request, env.RELEASES, file, "application/octet-stream", "public, max-age=604800, immutable"),
+          async () => null,
+          { immutable: true, revalidate: false },
+        );
       }
     }
     return notFound();
