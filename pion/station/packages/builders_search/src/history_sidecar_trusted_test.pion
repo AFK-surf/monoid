@@ -94,12 +94,17 @@ test "history_sidecar_trusted: active write tx map honors capacity bound" {
 }
 
 test "history_sidecar_trusted: commit gate tracks seq, in_commit, and unblocks concurrent waiter" {
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
   let fid = "file:999004:777"
-  let g = match history_commit_gate_for(fid) {
+  let g = match history_commit_gate_enter(fid) {
     Some(x) => x
     None => panic("expected commit gate")
   }
+  hsct_expect(g.in_commit.load() == 1, "in_commit == 1 immediately upon enter")
   let seq0 = g.seq.load()
+  let _ = g.seq.fetch_add(1)
+  let _ = g.in_commit.fetch_add(-1)
+  hsct_expect(g.in_commit.load() == 0 && g.seq.load() == seq0 + 1, "released cleanly")
   let mut saw_in_commit = false
   let res = history_with_commit_gate(fid, fn() -> Int {
     saw_in_commit = g.in_commit.load() == 1
@@ -107,9 +112,221 @@ test "history_sidecar_trusted: commit gate tracks seq, in_commit, and unblocks c
   })
   hsct_expect(res == 42 && saw_in_commit, "in_commit == 1 inside gate")
   hsct_expect(g.in_commit.load() == 0, "in_commit reset after gate")
-  hsct_expect(g.seq.load() == seq0 + 1, "seq bumped on release")
+  hsct_expect(g.seq.load() == seq0 + 2, "seq bumped on release")
   history_commit_gate_barrier(fid)
   hsct_expect(g.in_commit.load() == 0, "barrier returned cleanly")
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+}
+
+test "history_sidecar_trusted: finalize_for_cold_immutable gate blocks reader until writer exits" (w : World) {
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+  let fid = "file:999004:barrier"
+  let (g_init, ev0) = history_commit_gate_peek(fid)
+  let init_seq = match g_init { Some(g) => g.seq.load(); None => 0 }
+  let wr_entered : Channel[Int] = Channel::new(1)
+  let wr_release : Channel[Int] = Channel::new(1)
+  let rd_ready : Channel[Int] = Channel::new(1)
+  let wr_done : Channel[Result[Unit, String]] = Channel::new(1)
+  let rd_done : Channel[Result[Bool, String]] = Channel::new(1)
+  let switch_checked = AtomicInt::new(0)
+  let released = AtomicInt::new(0)
+  let seq0_cell = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = history_finalize_cold_gated(
+        fid,
+        fn() -> Result[Unit, String] {
+          let (g_opt, _) = history_commit_gate_peek(fid)
+          let g = match g_opt {
+            Some(x) => x
+            None => { let _ = wr_entered.send(-1); return Err("switch_delete_missing_gate") }
+          }
+          if g.in_commit.load() != 1 || g.seq.load() != init_seq {
+            let _ = wr_entered.send(-1)
+            return Err("switch_delete_bad_gate_state")
+          }
+          switch_checked.store(1)
+          Ok(())
+        },
+        fn() -> Result[Unit, String] {
+          let (g_opt, _) = history_commit_gate_peek(fid)
+          let g = match g_opt {
+            Some(x) => x
+            None => { let _ = wr_entered.send(-1); return Err("seal_missing_gate") }
+          }
+          if g.in_commit.load() != 1 || g.seq.load() != init_seq {
+            let _ = wr_entered.send(-1)
+            return Err("seal_bad_gate_state")
+          }
+          let _ = wr_entered.send(g.seq.load())
+          match wr_release.recv_timeout(5000L) {
+            Ok(Some(_)) => Ok(())
+            Ok(None) => Err("writer_release_closed")
+            Err(_) => Err("writer_release_timeout")
+          }
+        },
+      )
+      let _ = wr_done.send(r)
+    })
+    let seq0 = match wr_entered.recv_timeout(5000L) {
+      Ok(Some(v)) => v
+      Ok(None) => { let _ = wr_release.send(1); panic("wr_entered channel closed") }
+      Err(_) => { let _ = wr_release.send(1); panic("timed out waiting for writer to enter finalize gate") }
+    }
+    if seq0 < 0 {
+      let _ = wr_release.send(1)
+      panic("writer failed gate assertion before pausing inside finalize gate")
+    }
+    seq0_cell.store(seq0)
+    spawn(s, fn() -> Unit {
+      let (gate_now, post_ev) = history_commit_gate_peek(fid)
+      let (should_retry, target) = history_commit_race_decision(false, None, 0, ev0, gate_now, post_ev)
+      if !should_retry || target.is_none() {
+        let _ = rd_ready.send(0)
+        let _ = rd_done.send(Err("race_decision_missed_active_gate"))
+        return
+      }
+      let _ = rd_ready.send(1)
+      history_commit_gate_wait(target, true, fid)
+      let (g_post, _) = history_commit_gate_peek(fid)
+      let ok = match g_post {
+        Some(g) => released.load() == 1 && g.in_commit.load() == 0 && g.seq.load() == seq0 + 1
+        None => false
+      }
+      if ok {
+        let _ = rd_done.send(Ok(true))
+      } else {
+        let _ = rd_done.send(Err("gate_wait_returned_early_or_bad_state"))
+      }
+    })
+    let rd_ok = match rd_ready.recv_timeout(5000L) {
+      Ok(Some(v)) => v == 1
+      Ok(None) => { let _ = wr_release.send(1); panic("rd_ready channel closed") }
+      Err(_) => { let _ = wr_release.send(1); panic("timed out waiting for reader ready") }
+    }
+    if !rd_ok {
+      let _ = wr_release.send(1)
+      panic("reader failed race decision before gate wait")
+    }
+    // Reader must stay blocked inside `history_commit_gate_wait` while writer holds the finalize gate.
+    match rd_done.recv_timeout(50L) {
+      Ok(Some(_)) => { let _ = wr_release.send(1); panic("reader bypassed finalize commit gate") }
+      Ok(None) => { let _ = wr_release.send(1); panic("rd_done channel closed early") }
+      Err(_) => ()
+    }
+    released.store(1)
+    let _ = wr_release.send(1)
+    match wr_done.recv_timeout(5000L) {
+      Ok(Some(Ok(()))) => ()
+      Ok(Some(Err(e))) => panic("writer error: " + e)
+      Ok(None) => panic("wr_done channel closed")
+      Err(_) => panic("timed out waiting for writer exit")
+    }
+    match rd_done.recv_timeout(5000L) {
+      Ok(Some(Ok(true))) => ()
+      Ok(Some(Ok(false))) => panic("reader reported false")
+      Ok(Some(Err(e))) => panic("reader error: " + e)
+      Ok(None) => panic("rd_done channel closed")
+      Err(_) => panic("timed out waiting for reader gate wait release")
+    }
+  })
+  hsct_expect(switch_checked.load() == 1, "switch_delete callback executed under gate")
+  let seq0_final = seq0_cell.load()
+  let (g_after, _) = history_commit_gate_peek(fid)
+  match g_after {
+    Some(g) => hsct_expect(g.in_commit.load() == 0 && g.seq.load() == seq0_final + 1, "post-exit seq and in_commit")
+    None => panic("expected gate present after writer exit")
+  }
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+}
+
+test "history_sidecar_trusted: 256-slot commit gate protects active fid and tracks evictions" {
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+  let active_fid = "file:999006:active"
+  let active_g = match history_commit_gate_enter(active_fid) {
+    Some(x) => x
+    None => panic("expected active gate")
+  }
+  let pre_seq = active_g.seq.load()
+  // Fill the remaining 255 slots with idle gates so table hits HISTORY_COMMIT_GATES_MAX (256).
+  for i in 0..<(HISTORY_COMMIT_GATES_MAX - 1) {
+    let f = "file:999006:fill:" + i.to_string()
+    let gi = match history_commit_gate_enter(f) { Some(x) => x; None => panic("fill gate " + i.to_string()) }
+    let _ = gi.in_commit.fetch_add(-1)
+  }
+  // Entering a 257th fid must evict an idle gate, never the active entered gate.
+  let overflow_fid = "file:999006:overflow"
+  let go = match history_commit_gate_enter(overflow_fid) { Some(x) => x; None => panic("overflow gate") }
+  let (active_opt, ev_after_overflow) = history_commit_gate_peek(active_fid)
+  hsct_expect(active_opt.is_some(), "active gate retained on overflow")
+  hsct_expect(ev_after_overflow > 0L, "eviction counter bumped on overflow")
+  // Release active gate (bumping seq), then evict it via another fid; old gate handle still sees seq change.
+  let _ = go.in_commit.fetch_add(-1)
+  let _ = active_g.seq.fetch_add(1)
+  let _ = active_g.in_commit.fetch_add(-1)
+  let ev_gates : Array[HistoryCommitGate] = []
+  let mut evicted = false
+  for i in 0..<(HISTORY_COMMIT_GATES_MAX + 2) {
+    let f = "file:999006:ev:" + i.to_string()
+    let ge = match history_commit_gate_enter(f) { Some(x) => x; None => panic("ev gate " + i.to_string()) }
+    ev_gates.push(ge)
+    let (p_opt, _) = history_commit_gate_peek(active_fid)
+    if p_opt.is_none() { evicted = true; break }
+  }
+  for ge in ev_gates { let _ = ge.in_commit.fetch_add(-1) }
+  hsct_expect(evicted, "released active gate evicted")
+  hsct_expect(active_g.seq.load() != pre_seq, "saved gate handle still observes seq bump after eviction")
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+}
+
+test "history_sidecar_trusted: commit gate eviction counter catches same-seq replacement and None-to-None race" {
+  // Case 1: same-seq replacement — idle A(seq=1) evicted, then same fid re-enters/exits to new B(seq=1).
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+  let fid = "file:999007:same-seq"
+  let _ = history_with_commit_gate(fid, fn() -> Int { 1 })
+  let (a_opt, ev0) = history_commit_gate_peek(fid)
+  let a = match a_opt { Some(x) => x; None => panic("expected idle gate A") }
+  hsct_expect(a.in_commit.load() == 0 && a.seq.load() == 1, "A idle with seq=1")
+  let blockers : Array[HistoryCommitGate] = []
+  for i in 0..<HISTORY_COMMIT_GATES_MAX {
+    let bf = "file:999007:blk1:" + i.to_string()
+    let bg = match history_commit_gate_enter(bf) { Some(x) => x; None => panic("blk1 " + i.to_string()) }
+    blockers.push(bg)
+  }
+  let (mid_opt, _) = history_commit_gate_peek(fid)
+  hsct_expect(mid_opt.is_none(), "A evicted by 256 active fids")
+  for bg in blockers { let _ = bg.in_commit.fetch_add(-1) }
+  let _ = history_with_commit_gate(fid, fn() -> Int { 2 })
+  let (b_opt, ev1) = history_commit_gate_peek(fid)
+  let b = match b_opt { Some(x) => x; None => panic("expected replacement gate B") }
+  hsct_expect(a.seq.load() == 1 && b.seq.load() == 1, "both A and B have seq=1")
+  hsct_expect(ev1 > ev0, "eviction counter distinguishes replacement A -> B")
+  let (retry1, target1) = history_commit_race_decision(false, Some(a), 1, ev0, Some(b), ev1)
+  hsct_expect(retry1 && target1.is_some(), "race decision triggers retry with target gate on A -> B replacement")
+  let (neg1, neg_target1) = history_commit_race_decision(false, Some(b), 1, ev1, Some(b), ev1)
+  hsct_expect(!neg1 && neg_target1.is_none(), "race decision skips retry on unchanged idle gate B")
+
+  // Case 2: None-to-None race — fid absent, enters/exits, then gets evicted back to None.
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
+  let fid2 = "file:999007:none-none"
+  let (pre_opt, ev2_0) = history_commit_gate_peek(fid2)
+  hsct_expect(pre_opt.is_none(), "fid2 initially absent")
+  let _ = history_with_commit_gate(fid2, fn() -> Int { 1 })
+  let blockers2 : Array[HistoryCommitGate] = []
+  for i in 0..<HISTORY_COMMIT_GATES_MAX {
+    let bf = "file:999007:blk2:" + i.to_string()
+    let bg = match history_commit_gate_enter(bf) { Some(x) => x; None => panic("blk2 " + i.to_string()) }
+    blockers2.push(bg)
+  }
+  for bg in blockers2 { let _ = bg.in_commit.fetch_add(-1) }
+  let (post_opt, ev2_1) = history_commit_gate_peek(fid2)
+  hsct_expect(post_opt.is_none(), "fid2 evicted back to absent")
+  hsct_expect(ev2_1 > ev2_0, "eviction counter catches None -> None race")
+  let (retry2, target2) = history_commit_race_decision(false, None, 0, ev2_0, None, ev2_1)
+  hsct_expect(retry2 && target2.is_none(), "race decision triggers retry on None -> None eviction race")
+  let (neg2, neg_target2) = history_commit_race_decision(false, None, 0, ev2_1, None, ev2_1)
+  hsct_expect(!neg2 && neg_target2.is_none(), "race decision skips retry on unchanged None -> None")
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { t.gates.clear(); t.evictions = 0L })
 }
 
 test "history_sidecar_trusted: mode-2 zero-frame detection" {
@@ -117,4 +334,48 @@ test "history_sidecar_trusted: mode-2 zero-frame detection" {
   hsct_expect(!history_is_mode2_zero_frame_stamp(((2L << 32) | 10L, (1L << 32) | 2039L, 111L, 222L)), "mode-2 mxFrame==1")
   hsct_expect(!history_is_mode2_zero_frame_stamp(((3L << 32) | 10L, 4096L, 111L, 222L)), "mode-3 excluded")
   hsct_expect(!history_is_mode2_zero_frame_stamp(((1L << 32) | 10L, 4096L, 111L, 222L)), "mode-1 excluded")
+}
+
+test "history_sidecar_trusted: 64-fid map uses true LRU eviction and skips refresh on miss" {
+  clear_history_inproc_caches_for_test()
+  let st = fn(i : Int) -> (Int64, Int64, Int64, Int64) { ((2L << 32) | i.to_int64(), 1L, 1L, i.to_int64()) }
+  let fid = fn(i : Int) -> String { "file:999005:" + i.to_string() }
+  for i in 0..<HISTORY_TRUSTED_MAX_FIDS {
+    history_record_trusted_commit(fid(i), 1L, "crc", st(i))
+  }
+  // Hit refreshes fid(0); write refreshes fid(1) without evicting; misses must not refresh fid(2).
+  hsct_expect(history_is_trusted_commit(fid(0), 1L, "crc", st(0)), "hot hit fid(0)")
+  history_record_trusted_commit(fid(1), 2L, "crc2", st(1))
+  hsct_expect(!history_is_trusted_commit(fid(2), 99L, "crc", st(2)), "miss wrong gen on fid(2)")
+  hsct_expect(!history_is_trusted_commit(fid(2), 1L, "wrong", st(2)), "miss wrong crc on fid(2)")
+
+  // Adding fid(64) must evict coldest fid(2), keeping hot fid(0) and fid(1).
+  history_record_trusted_commit(fid(64), 1L, "crc", st(64))
+  hsct_expect(!history_is_trusted_commit(fid(2), 1L, "crc", st(2)), "coldest fid(2) evicted")
+  hsct_expect(history_is_trusted_commit(fid(0), 1L, "crc", st(0)), "hot fid(0) retained")
+  hsct_expect(history_is_trusted_commit(fid(1), 2L, "crc2", st(1)), "hot fid(1) retained")
+  hsct_expect(history_is_trusted_commit(fid(3), 1L, "crc", st(3)), "fid(3) retained and refreshed")
+  hsct_expect(history_is_trusted_commit(fid(64), 1L, "crc", st(64)), "new fid(64) retained")
+
+  // Adding fid(65) must now evict coldest fid(4) while keeping fid(0), fid(1), fid(3), fid(64).
+  history_record_trusted_commit(fid(65), 1L, "crc", st(65))
+  hsct_expect(!history_is_trusted_commit(fid(4), 1L, "crc", st(4)), "next coldest fid(4) evicted")
+  hsct_expect(history_is_trusted_commit(fid(0), 1L, "crc", st(0)), "hot fid(0) still retained")
+  hsct_expect(history_is_trusted_commit(fid(1), 2L, "crc2", st(1)), "hot fid(1) still retained")
+  hsct_expect(history_is_trusted_commit(fid(3), 1L, "crc", st(3)), "fid(3) still retained")
+  hsct_expect(history_is_trusted_commit(fid(65), 1L, "crc", st(65)), "new fid(65) retained")
+  clear_history_inproc_caches_for_test()
+}
+
+test "history_sidecar_trusted: gen_ok accepts initial and newer gen while rejecting rollback and same-gen mismatch" {
+  hsct_expect(history_gen_ok(-1L, 5L, "crc_old", 1L, "crc_any", true), "unverified mutable handle accepted")
+  hsct_expect(history_gen_ok(-1L, 5L, "crc_old", 1L, "crc_any", false), "unverified immutable handle accepted")
+  hsct_expect(history_gen_ok(1L, 5L, "crc_old", 6L, "crc_new", true), "newer commit_gen accepted when allow_advance=true")
+  hsct_expect(!history_gen_ok(1L, 5L, "crc_old", 6L, "crc_new", false), "newer commit_gen rejected when allow_advance=false")
+  hsct_expect(history_gen_ok(1L, 5L, "crc_a", 5L, "crc_a", true), "same gen and crc accepted (mutable)")
+  hsct_expect(history_gen_ok(1L, 5L, "crc_a", 5L, "crc_a", false), "same gen and crc accepted (immutable)")
+  hsct_expect(!history_gen_ok(1L, 5L, "crc_a", 4L, "crc_a", true), "rollback commit_gen rejected (mutable)")
+  hsct_expect(!history_gen_ok(1L, 5L, "crc_a", 4L, "crc_a", false), "rollback commit_gen rejected (immutable)")
+  hsct_expect(!history_gen_ok(1L, 5L, "crc_a", 5L, "crc_b", true), "same gen mismatched crc rejected (mutable)")
+  hsct_expect(!history_gen_ok(1L, 5L, "crc_a", 5L, "crc_b", false), "same gen mismatched crc rejected (immutable)")
 }

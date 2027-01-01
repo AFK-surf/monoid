@@ -6,6 +6,7 @@
 // - P2-2: delta step-level cumulative cap keeps a single delta step <= 1,024 blocks and sets
 //   `last_delta_partial_cap()`.
 
+import "base_codec"
 import "builders_search"
 import "fs"
 import "host_native"
@@ -234,5 +235,619 @@ test "history_sidecar_v3_prb_r5: P2-2 delta step cumulative cap <=1024 blocks" (
   debug_assert(caught_up, "P2-2 delta tail did not catch up")
   wr.close()
   let _ = main_db.close()
+  host_native::release_shell()
+}
+
+fn prb_r5_read_bytes(w : World, path : String) -> Bytes {
+  let f = match fs::open(w, path, fs::OpenOptions::{ ..fs::open_options(), read: true, write: false, create: false }) {
+    Ok(x) => x; Err(e) => panic("read open " + path + ": " + e.message)
+  }
+  let sz = match fs::file_metadata(w, f) {
+    Ok(m) => m.size.to_int(); Err(e) => { let _ = fs::close(w, f); panic("stat " + path + ": " + e.message) }
+  }
+  let out = Bytes::new(sz)
+  let mut pos = 0
+  while pos < sz {
+    let chunk = if pos == 0 { out } else { Bytes::new(sz - pos) }
+    match fs::read_at(w, f, pos.to_int64(), chunk) {
+      Ok(n) if n > 0 => {
+        if pos > 0 { chunk.blit_to(out, 0, pos, n) }
+        pos = pos + n
+      }
+      Ok(_) => { let _ = fs::close(w, f); panic("short read " + path) }
+      Err(e) => { let _ = fs::close(w, f); panic("read_at " + path + ": " + e.message) }
+    }
+  }
+  let _ = fs::close(w, f)
+  out
+}
+
+fn prb_r5_write_bytes(w : World, path : String, data : Bytes, create : Bool) -> Unit {
+  let f = match fs::open(w, path, fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create: create, truncate: true }) {
+    Ok(x) => x; Err(e) => panic("write open " + path + ": " + e.message)
+  }
+  match fs::write_all(w, f, data) {
+    Ok(()) => ()
+    Err(e) => { let _ = fs::close(w, f); panic("write_all " + path + ": " + e.message) }
+  }
+  let _ = fs::close(w, f)
+}
+
+fn prb_r5_header_journal_mode(w : World, path : String) -> Int {
+  let hdr = prb_r5_read_bytes(w, path)
+  if hdr.length() < 20 { return -1 }
+  hdr[18].to_int()
+}
+
+test "history_sidecar_v3_prb_r5: cached reader takes .seal fast path across commit_gen after LRU eviction" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r5-crossgen-seal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp1 = dir + "/cg1.jsonl"
+  let fp2 = dir + "/cg2.jsonl"
+  let fp_ev = dir + "/ev.jsonl"
+  rhs_write(fp1, rhs_make_line("2026-10-18T08:00:00Z", "prbcrossgenalpha"))
+  rhs_write(fp2, rhs_make_line("2026-10-18T08:01:00Z", "prbcrossgenbeta"))
+  rhs_write(fp_ev, rhs_make_line("2026-10-18T08:02:00Z", "prbevictionseed"))
+
+  let db_a = dir + "/a.db"
+  let seal_a = builders_search::sidecar_seal_path_for_db(db_a)
+  let wr_a = match builders_search::HistorySidecarWriter::open(db_a, main_p) {
+    Ok(x) => x; Err(e) => panic("open wr_a: " + e)
+  }
+  debug_assert(wr_a.index_file(fp1, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx cg1")
+  debug_assert(wr_a.write_seal(wall_ms=wall).is_ok(), "write_seal g0")
+  let g0 = match wr_a.meta_snapshot() { Ok(m) => m.commit_gen; Err(e) => panic("meta g0: " + e) }
+
+  let rd_a = match builders_search::HistorySidecarReader::open(db_a, verify=true, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open rd_a: " + e)
+  }
+  match rd_a.query(["prbcrossgenalpha"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "initial hit")
+    Ok(_) => panic("expected initial Hits")
+    Err(e) => panic("initial query err: " + e)
+  }
+  let rd_cold = match builders_search::HistorySidecarReader::open(db_a, verify=true, wall_ms=wall, immutable_cold=true) {
+    Ok(x) => x; Err(e) => panic("open rd_cold: " + e)
+  }
+  match rd_cold.query(["prbcrossgenalpha"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "initial cold hit")
+    Ok(_) => panic("expected initial cold Hits")
+    Err(e) => panic("initial cold query err: " + e)
+  }
+  let fv0 = builders_search::history_sidecar_full_verify_count()
+
+  // Advance commit_gen on DB A and write a fresh `.seal`, then close writer without checkpointing.
+  debug_assert(wr_a.index_file(fp2, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx cg2")
+  debug_assert(wr_a.write_seal(wall_ms=wall).is_ok(), "write_seal g1")
+  let g1 = match wr_a.meta_snapshot() { Ok(m) => m.commit_gen; Err(e) => panic("meta g1: " + e) }
+  debug_assert(g1 > g0, "expected commit_gen advance")
+  wr_a.close_no_ckpt()
+  let g1_seal = prb_r5_read_bytes(w, seal_a)
+
+  // Write 65 tiny DBs to evict DB A's file_id from the 64-slot trusted commit cache.
+  for i in 0..<65 {
+    let ev_db = dir + "/ev-" + i.to_string() + ".db"
+    let wr_ev = match builders_search::HistorySidecarWriter::open(ev_db, main_p) {
+      Ok(x) => x; Err(e) => panic("open ev " + i.to_string() + ": " + e)
+    }
+    let _ = wr_ev.set_synchronous_off()
+    debug_assert(wr_ev.index_file(fp_ev, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx ev " + i.to_string())
+    debug_assert(wr_ev.write_seal(wall_ms=wall).is_ok(), "seal ev " + i.to_string())
+    wr_ev.close_no_ckpt()
+  }
+
+  // With `.seal` absent and trusted cache evicted, allow_full_verify=false must reject (non-vacuous proof).
+  let _ = fs::remove_file(w, seal_a)
+  match rd_a.query(["prbcrossgenbeta"], allow_full_verify=false, wall_ms=wall) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified without seal, got " + e)
+    Ok(_) => panic("expected rejection when evicted and seal absent")
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "no full verify on missing seal")
+
+  // Restore `.seal`: cached reader must advance via `.seal` fast path without full verify or not_verified.
+  prb_r5_write_bytes(w, seal_a, g1_seal, true)
+  match rd_a.query(["prbcrossgenbeta"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "cross-gen hit")
+    Ok(_) => panic("expected cross-gen Hits")
+    Err(e) => panic("cross-gen .seal fast path failed: " + e)
+  }
+  let g_after = match rd_a.meta_snapshot() { Ok(m) => m.commit_gen; Err(e) => panic("meta after: " + e) }
+  debug_assert(g_after == g1, "reader advanced to g1")
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "cross-gen fast path skipped full verify")
+
+  // P0: immutable_cold verified handle MUST reject commit_gen > verified_commit_gen against the exact same valid g1 .seal.
+  match rd_cold.query(["prbcrossgenbeta"], allow_full_verify=false, wall_ms=wall) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified on immutable_cold cross-gen, got " + e)
+    Ok(_) => panic("immutable_cold reader must not advance commit_gen across .seal")
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "immutable_cold rejection skipped full verify")
+  rd_cold.close()
+
+  // In-place rollback on a DELETE-mode DB (no `-shm` bypassing file-change-counter) WITH a valid matching g0 `.seal`
+  // must keep cached g1 handle fail-closed while a fresh unverified handle succeeds on the exact same DB+.seal.
+  let db_rb = dir + "/rb.db"
+  let wr_rb0 = match builders_search::HistorySidecarWriter::open(db_rb, main_p) {
+    Ok(x) => x; Err(e) => panic("open wr_rb0: " + e)
+  }
+  debug_assert(wr_rb0.index_file(fp1, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx rb g0")
+  debug_assert(wr_rb0.write_seal(wall_ms=wall).is_ok(), "seal rb g0")
+  let rb_fid = wr_rb0.file_id()
+  let rb_g0_crc = match wr_rb0.meta_snapshot() { Ok(m) => m.meta_crc; Err(e) => panic("rb g0 meta: " + e) }
+  wr_rb0.close()
+  let d_rb0 = match sql_db::Db::attach_isolated(db_rb, 250) { Ok(x) => x; Err(e) => panic("rb0 del open: " + e.message) }
+  match d_rb0.set_journal_delete() { Ok(true) => (); _ => panic("rb0 switch to delete") }
+  let _ = d_rb0.close()
+  debug_assert(prb_r5_header_journal_mode(w, db_rb) == 1, "rb0 header mode 1")
+  let rb_g0_db = prb_r5_read_bytes(w, db_rb)
+
+  let wr_rb1 = match builders_search::HistorySidecarWriter::open(db_rb, main_p) {
+    Ok(x) => x; Err(e) => panic("open wr_rb1: " + e)
+  }
+  debug_assert(wr_rb1.index_file(fp2, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx rb g1")
+  debug_assert(wr_rb1.write_seal(wall_ms=wall).is_ok(), "seal rb g1")
+  wr_rb1.close()
+  let d_rb1 = match sql_db::Db::attach_isolated(db_rb, 250) { Ok(x) => x; Err(e) => panic("rb1 del open: " + e.message) }
+  match d_rb1.set_journal_delete() { Ok(true) => (); _ => panic("rb1 switch to delete") }
+  let _ = d_rb1.close()
+  debug_assert(prb_r5_header_journal_mode(w, db_rb) == 1, "rb1 header mode 1")
+
+  let rd_rb = match builders_search::HistorySidecarReader::open(db_rb, verify=true, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open rd_rb: " + e)
+  }
+  match rd_rb.query(["prbcrossgenbeta"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "rb g1 hit")
+    Ok(_) => panic("expected rb g1 Hits")
+    Err(e) => panic("rb g1 query err: " + e)
+  }
+  let fv_rb = builders_search::history_sidecar_full_verify_count()
+  // Overwrite rb.db in place (same inode/file_id) with older g0 DB and write a valid g0 `.seal` matching current size/mtime.
+  prb_r5_write_bytes(w, db_rb, rb_g0_db, false)
+  debug_assert(builders_search::write_sidecar_seal(db_rb, rb_fid, rb_g0_crc).is_ok(), "write valid g0 seal")
+  let wall_rb = rhs_stable_wall(w, [db_rb], prior=wall)
+  match rd_rb.query(["prbcrossgenalpha"], allow_full_verify=false, wall_ms=wall_rb) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified on rollback with valid g0 seal, got " + e)
+    Ok(_) => panic("expected rollback fail-closed even with valid g0 seal")
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv_rb, "rollback did not trigger full verify")
+  // Anti-vacuous proof: a fresh unverified reader accepts the exact same rb.db + valid g0 `.seal`.
+  let rd_rb_fresh = match builders_search::HistorySidecarReader::open(db_rb, verify=false, wall_ms=wall_rb, immutable_cold=true) {
+    Ok(x) => x; Err(e) => panic("open rd_rb_fresh: " + e)
+  }
+  match rd_rb_fresh.query(["prbcrossgenalpha"], allow_full_verify=false, wall_ms=wall_rb) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "fresh g0 hit")
+    Ok(_) => panic("expected fresh g0 Hits on valid seal")
+    Err(e) => panic("fresh g0 reader rejected valid seal: " + e)
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv_rb, "fresh g0 seal skipped full verify")
+  rd_rb_fresh.close()
+  rd_rb.close()
+
+  rd_a.close()
+  let _ = main_db.close()
+  rhs_cleanup(dir)
+  builders_search::clear_verified_sidecars_for_test()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r5: finalize_for_cold_immutable converges cold reads and rejects forged seal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  // Case 2A: with no competing connection holding WAL/SHM, `roll_hot_to_cold` (`finalize_for_cold_immutable`)
+  // switches mode 2 -> 1 (`delete`) and writes `.seal`; fresh readers converge with zero full verify.
+  let dir = rhs_tmp("prb-r5-cold-conv")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp = dir + "/coldconv.jsonl"
+  rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "r5coldconvtok"))
+  let seg_wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open seg_wr: " + e)
+  }
+  debug_assert(seg_wr.index_file(fp, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx coldconv")
+  let hp = seg_wr.hot_db_path()
+  let sp = seg_wr.hot_seal_path()
+  debug_assert(prb_r5_header_journal_mode(w, hp) == 2, "hot segment starts in wal mode (2)")
+  let fv0 = builders_search::history_sidecar_full_verify_count()
+
+  // `roll_hot_to_cold` calls `finalize_for_cold_immutable` (checkpoint + gated set_journal_delete + write_seal).
+  match seg_wr.roll_hot_to_cold(wall_ms=wall) { Ok(true) => (); Ok(false) => panic("roll_hot_to_cold deferred"); Err(e) => panic("roll_hot_to_cold: " + e) }
+  debug_assert(prb_r5_header_journal_mode(w, hp) == 1, "sealed segment switched to delete mode (1)")
+  let fv_rolled = builders_search::history_sidecar_full_verify_count()
+
+  let rd_new = match builders_search::HistorySidecarReader::open(hp, verify=true, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true) {
+    Ok(x) => x; Err(e) => panic("open rd_new: " + e)
+  }
+  match rd_new.query(["r5coldconvtok"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "fresh post-seal hit")
+    Ok(_) => panic("expected fresh post-seal Hits")
+    Err(e) => panic("fresh post-seal query err: " + e)
+  }
+  let fv_new = builders_search::history_sidecar_full_verify_count()
+  let seg_rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open seg_rd: " + e)
+  }
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] { Err("unexpected_fb") }
+  match seg_rd.collect_session_with_fallback(w, [(fp, "claude")], ["r5coldconvtok"], 10, no_fb, allow_full_verify=false, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => debug_assert(hs.length() == 1, "seg_rd post-seal hit")
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("seg_rd post-seal fallback: " + e)
+  }
+  let fv_seg = builders_search::history_sidecar_full_verify_count()
+  debug_assert(fv_new == fv_rolled && fv_seg == fv_rolled, "post-seal reads skipped full verify: fv0=" + fv0.to_string() + " rolled=" + fv_rolled.to_string() + " new=" + fv_new.to_string() + " seg=" + fv_seg.to_string())
+  rd_new.close()
+  seg_rd.close()
+
+  // Forged `.seal` must keep a fresh unverified reader fail-closed under allow_full_verify=false.
+  let orig_seal = prb_r5_read_bytes(w, sp)
+  prb_r5_write_bytes(w, sp, "forged-seal-payload".to_bytes(), true)
+  let rd_bad = match builders_search::HistorySidecarReader::open(hp, verify=false, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true) {
+    Ok(x) => x; Err(e) => panic("open rd_bad: " + e)
+  }
+  match rd_bad.query(["r5coldconvtok"], allow_full_verify=false, wall_ms=wall) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified on forged seal, got " + e)
+    Ok(_) => panic("expected forged seal fail-closed")
+  }
+  prb_r5_write_bytes(w, sp, orig_seal, true)
+  match rd_bad.query(["r5coldconvtok"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "restored seal hit")
+    Ok(_) => panic("expected restored seal Hits")
+    Err(e) => panic("restored seal query err: " + e)
+  }
+  rd_bad.close()
+  seg_wr.close()
+
+  // Case 2B: with a cached reader already open across `roll_hot_to_cold`, both cached and new readers converge
+  // under allow_full_verify=false with zero not_verified and zero full verify.
+  let dir2 = dir + "-cached"
+  let _ = fs::create_dir_all(w, dir2 + "/search-index")
+  let seg_wr2 = match builders_search::HistorySegmentWriter::open(dir2, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open seg_wr2: " + e)
+  }
+  debug_assert(seg_wr2.index_file(fp, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx coldconv2")
+  let hp2 = seg_wr2.hot_db_path()
+  let rd_cached = match builders_search::HistorySidecarReader::open(hp2, verify=true, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3) {
+    Ok(x) => x; Err(e) => panic("open rd_cached: " + e)
+  }
+  match rd_cached.query(["r5coldconvtok"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "pre-seal cached hit")
+    Ok(_) => panic("expected pre-seal cached Hits")
+    Err(e) => panic("pre-seal cached query err: " + e)
+  }
+  let fv1_pre = builders_search::history_sidecar_full_verify_count()
+  match seg_wr2.roll_hot_to_cold(wall_ms=wall) { Ok(true) => (); Ok(false) => panic("roll_hot_to_cold2 deferred"); Err(e) => panic("roll_hot_to_cold2: " + e) }
+  debug_assert(prb_r5_header_journal_mode(w, hp2) == 2, "mode-2 WAL retained while cached reader holds SHM")
+  let fv1 = builders_search::history_sidecar_full_verify_count()
+  match rd_cached.query(["r5coldconvtok"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "post-seal cached hit")
+    Ok(_) => panic("expected post-seal cached Hits")
+    Err(e) => panic("post-seal cached query err: " + e)
+  }
+  let rd_new2 = match builders_search::HistorySidecarReader::open(hp2, verify=true, wall_ms=wall, format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3, immutable_cold=true) {
+    Ok(x) => x; Err(e) => panic("open rd_new2: " + e)
+  }
+  match rd_new2.query(["r5coldconvtok"], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => debug_assert(h.fids().length() == 1, "post-seal new2 hit")
+    Ok(_) => panic("expected post-seal new2 Hits")
+    Err(e) => panic("post-seal new2 query err: " + e)
+  }
+  let fv1_after = builders_search::history_sidecar_full_verify_count()
+  debug_assert(fv1_after == fv1, "cached+new post-seal reads skipped full verify: pre=" + fv1_pre.to_string() + " rolled=" + fv1.to_string() + " after=" + fv1_after.to_string())
+  rd_new2.close()
+  rd_cached.close()
+  seg_wr2.close()
+
+  // Case 2C: bidirectional-handshake concurrent real-SQLite rolling validation with ZERO added writer hook.
+  // Reader attaches its query observer solely via existing `HistorySidecarReader::open(..., opened=...)`
+  // with `verify=false` and observer active from the very start (`opened=` fires before `COMMIT`; the
+  // deterministic mid-gate blocking proof lives in `history_sidecar_trusted_test.pion`).
+  let dir3 = dir + "-roll"
+  let _ = fs::create_dir_all(w, dir3 + "/search-index")
+  let roll_count = 7
+  let seg_ready_ch : Channel[(Int, String)] = Channel::new(roll_count + 2)
+  let rd_armed_ch : Channel[Int] = Channel::new(1)
+  let last_hp_ch : Channel[String] = Channel::new(1)
+  let wr_done : Channel[Result[String, String]] = Channel::new(1)
+  let rd_done : Channel[Result[Int, String]] = Channel::new(1)
+  let seg_rolled_idx = AtomicInt::new(0)
+  let rd_aborted = AtomicInt::new(0)
+  let overlap_queries = AtomicInt::new(0)
+  let rd_integrity = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let w3 = match builders_search::HistorySegmentWriter::open(dir3, main_p, max_chunks=32L, wall_ms=wall) {
+        Ok(x) => x
+        Err(e) => {
+          seg_rolled_idx.store(roll_count)
+          let _ = seg_ready_ch.send((-1, ""))
+          let _ = wr_done.send(Err("open_seg_wr3:" + e))
+          return
+        }
+      }
+      for i in 0..<(roll_count - 1) {
+        if rd_aborted.load() != 0 {
+          w3.close()
+          seg_rolled_idx.store(roll_count)
+          let _ = wr_done.send(Err("reader_aborted_before_seg_" + i.to_string()))
+          return
+        }
+        let fp_a = dir3 + "/roll-" + i.to_string() + "-a.jsonl"
+        let tok_a = "r5rolltok_" + i.to_string() + "_a"
+        rhs_write(fp_a, rhs_make_line("2026-10-18T08:00:00Z", tok_a))
+        match w3.index_file(fp_a, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+          Ok(_) => ()
+          Err(e) => {
+            w3.close()
+            seg_rolled_idx.store(roll_count)
+            let _ = seg_ready_ch.send((-1, ""))
+            let _ = wr_done.send(Err("idx_a_" + i.to_string() + ":" + e))
+            return
+          }
+        }
+        let hp_i = w3.hot_db_path()
+        let _ = seg_ready_ch.send((i, hp_i))
+        match rd_armed_ch.recv_timeout(15000L) {
+          Ok(Some(v)) if v == 1 => ()
+          Ok(Some(_)) => {
+            w3.close()
+            seg_rolled_idx.store(roll_count)
+            let _ = wr_done.send(Err("reader_failed_arm_seg_" + i.to_string()))
+            return
+          }
+          Ok(None) => {
+            w3.close()
+            seg_rolled_idx.store(roll_count)
+            let _ = wr_done.send(Err("rd_armed_ch_closed_seg_" + i.to_string()))
+            return
+          }
+          Err(_) => {
+            w3.close()
+            seg_rolled_idx.store(roll_count)
+            let _ = wr_done.send(Err("rd_armed_timeout_seg_" + i.to_string()))
+            return
+          }
+        }
+        if w3.hot_db_path() != hp_i {
+          w3.close()
+          seg_rolled_idx.store(roll_count)
+          let _ = wr_done.send(Err("hot_path_changed_before_b_seg_" + i.to_string()))
+          return
+        }
+        // Advance `commit_gen` and `data_version` on the SAME `hp_i` before rolling so reader cannot stay on cached `verified_dv`.
+        let fp_b = dir3 + "/roll-" + i.to_string() + "-b.jsonl"
+        let tok_b = "r5rolltok_" + i.to_string() + "_b"
+        rhs_write(fp_b, rhs_make_line("2026-10-18T08:01:00Z", tok_b))
+        match w3.index_file(fp_b, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+          Ok(_) => ()
+          Err(e) => {
+            w3.close()
+            seg_rolled_idx.store(roll_count)
+            let _ = wr_done.send(Err("idx_b_" + i.to_string() + ":" + e))
+            return
+          }
+        }
+        let mut rolled = false
+        for _ in 0..<128 {
+          match w3.roll_hot_to_cold(wall_ms=wall) {
+            Ok(true) => { rolled = true; break }
+            Ok(false) => ()
+            Err(e) => {
+              w3.close()
+              seg_rolled_idx.store(roll_count)
+              let _ = wr_done.send(Err("roll_" + i.to_string() + ":" + e))
+              return
+            }
+          }
+        }
+        if !rolled {
+          w3.close()
+          seg_rolled_idx.store(roll_count)
+          let _ = wr_done.send(Err("roll_deferred_" + i.to_string()))
+          return
+        }
+        seg_rolled_idx.store(i + 1)
+      }
+      // Final segment has no competing reader open, so rolling must switch it to DELETE mode (1).
+      let fp_last = dir3 + "/roll-last.jsonl"
+      rhs_write(fp_last, rhs_make_line("2026-10-18T08:02:00Z", "r5rolltok_last"))
+      match w3.index_file(fp_last, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+        Ok(_) => ()
+        Err(e) => {
+          w3.close()
+          seg_rolled_idx.store(roll_count)
+          let _ = wr_done.send(Err("idx_last:" + e))
+          return
+        }
+      }
+      let last_hp = w3.hot_db_path()
+      let mut last_rolled = false
+      for _ in 0..<128 {
+        match w3.roll_hot_to_cold(wall_ms=wall) {
+          Ok(true) => { last_rolled = true; break }
+          Ok(false) => ()
+          Err(e) => {
+            w3.close()
+            seg_rolled_idx.store(roll_count)
+            let _ = wr_done.send(Err("roll_last:" + e))
+            return
+          }
+        }
+      }
+      w3.close()
+      seg_rolled_idx.store(roll_count)
+      if !last_rolled {
+        let _ = wr_done.send(Err("roll_last_deferred"))
+        return
+      }
+      let _ = wr_done.send(Ok(last_hp))
+    })
+    spawn(s, fn() -> Unit {
+      for i in 0..<(roll_count - 1) {
+        let (seg_i, hp_i) = match seg_ready_ch.recv_timeout(15000L) {
+          Ok(Some(pair)) => pair
+          Ok(None) => { rd_aborted.store(1); let _ = rd_armed_ch.send(0); let _ = rd_done.send(Err("seg_ready_closed_" + i.to_string())); return }
+          Err(_) => { rd_aborted.store(1); let _ = rd_armed_ch.send(0); let _ = rd_done.send(Err("seg_ready_timeout_" + i.to_string())); return }
+        }
+        if seg_i != i || hp_i == "" {
+          rd_aborted.store(1)
+          let _ = rd_armed_ch.send(0)
+          let _ = rd_done.send(Err("writer_failed_before_seg_" + i.to_string()))
+          return
+        }
+        let rd_i = match builders_search::HistorySidecarReader::open(
+          hp_i,
+          verify=false,
+          wall_ms=wall,
+          format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3,
+          opened=Some(fn(db : sql_db::Db) -> Bool {
+            db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+              if sql.contains("integrity_check") {
+                let _ = rd_integrity.fetch_add(1)
+              }
+            }))
+            true
+          }),
+        ) {
+          Ok(x) => x
+          Err(e) => {
+            rd_aborted.store(1)
+            let _ = rd_armed_ch.send(0)
+            let _ = rd_done.send(Err("open_rd_" + i.to_string() + ":" + e))
+            return
+          }
+        }
+        let tok_a = "r5rolltok_" + i.to_string() + "_a"
+        match rd_i.query([tok_a], allow_full_verify=false, wall_ms=wall) {
+          Ok(builders_search::HistorySidecarLookup::Hits(h)) if h.fids().length() == 1 => ()
+          Ok(_) => {
+            rd_i.close()
+            rd_aborted.store(1)
+            let _ = rd_armed_ch.send(0)
+            let _ = rd_done.send(Err("init_a_miss_seg_" + i.to_string()))
+            return
+          }
+          Err(e) => {
+            rd_i.close()
+            rd_aborted.store(1)
+            let _ = rd_armed_ch.send(0)
+            let _ = rd_done.send(Err("init_a_err_seg_" + i.to_string() + ":" + e))
+            return
+          }
+        }
+        let _ = rd_armed_ch.send(1)
+        while seg_rolled_idx.load() <= i && rd_aborted.load() == 0 {
+          match rd_i.query([tok_a], allow_full_verify=false, wall_ms=wall) {
+            Ok(builders_search::HistorySidecarLookup::Hits(h)) if h.fids().length() == 1 => {
+              let _ = overlap_queries.fetch_add(1)
+            }
+            Ok(_) => {
+              rd_i.close()
+              rd_aborted.store(1)
+              let _ = rd_done.send(Err("overlap_miss_seg_" + i.to_string()))
+              return
+            }
+            Err(e) => {
+              rd_i.close()
+              rd_aborted.store(1)
+              let _ = rd_done.send(Err("overlap_err_seg_" + i.to_string() + ":" + e))
+              return
+            }
+          }
+        }
+        if rd_aborted.load() != 0 {
+          rd_i.close()
+          let _ = rd_done.send(Err("aborted_after_overlap_seg_" + i.to_string()))
+          return
+        }
+        let tok_b = "r5rolltok_" + i.to_string() + "_b"
+        match rd_i.query([tok_b], allow_full_verify=false, wall_ms=wall) {
+          Ok(builders_search::HistorySidecarLookup::Hits(h)) if h.fids().length() == 1 => ()
+          Ok(_) => {
+            rd_i.close()
+            rd_aborted.store(1)
+            let _ = rd_done.send(Err("post_roll_b_miss_seg_" + i.to_string()))
+            return
+          }
+          Err(e) => {
+            rd_i.close()
+            rd_aborted.store(1)
+            let _ = rd_done.send(Err("post_roll_b_err_seg_" + i.to_string() + ":" + e))
+            return
+          }
+        }
+        rd_i.close()
+      }
+      let last_hp = match last_hp_ch.recv_timeout(15000L) {
+        Ok(Some(p)) => p
+        Ok(None) => { let _ = rd_done.send(Err("last_hp_ch_closed")); return }
+        Err(_) => { let _ = rd_done.send(Err("timed_out_waiting_last_hp")); return }
+      }
+      if last_hp == "" {
+        let _ = rd_done.send(Err("writer_failed_before_last_hp"))
+        return
+      }
+      let rd3_cold = match builders_search::HistorySidecarReader::open(
+        last_hp,
+        verify=false,
+        wall_ms=wall,
+        format_version=builders_search::HISTORY_SIDECAR_FORMAT_V3,
+        immutable_cold=true,
+        opened=Some(fn(db : sql_db::Db) -> Bool {
+          db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+            if sql.contains("integrity_check") {
+              let _ = rd_integrity.fetch_add(1)
+            }
+          }))
+          true
+        }),
+      ) {
+        Ok(x) => x
+        Err(e) => {
+          let _ = rd_done.send(Err("open_rd3_cold:" + e))
+          return
+        }
+      }
+      let cold_out = match rd3_cold.query(["r5rolltok_last"], allow_full_verify=false, wall_ms=wall) {
+        Ok(builders_search::HistorySidecarLookup::Hits(h)) => Ok(h.fids().length())
+        Ok(_) => Err("cold_expected_hits")
+        Err(e) => Err("cold_query:" + e)
+      }
+      rd3_cold.close()
+      let _ = rd_done.send(cold_out)
+    })
+    let last_hp_res = match wr_done.recv_timeout(15000L) {
+      Ok(Some(r)) => r
+      Ok(None) => { rd_aborted.store(1); let _ = last_hp_ch.send(""); panic("wr_done channel closed") }
+      Err(_) => { rd_aborted.store(1); let _ = last_hp_ch.send(""); panic("timed out waiting for concurrent roll writer") }
+    }
+    let last_hp_ok = match last_hp_res {
+      Ok(p) => { let _ = last_hp_ch.send(p); p }
+      Err(e) => { rd_aborted.store(1); let _ = last_hp_ch.send(""); panic("concurrent roll writer failed: " + e) }
+    }
+    match rd_done.recv_timeout(15000L) {
+      Ok(Some(Ok(n))) => debug_assert(n == 1, "post-roll immutable_cold first query returned 1 hit")
+      Ok(Some(Err(e))) => panic("concurrent roll reader failed: " + e)
+      Ok(None) => panic("rd_done channel closed")
+      Err(_) => panic("timed out waiting for concurrent roll reader")
+    }
+    debug_assert(prb_r5_header_journal_mode(w, last_hp_ok) == 1, "final uncontended rolled segment switched to delete mode (1)")
+  })
+  debug_assert(overlap_queries.load() > 0, "expected overlapping concurrent queries during roll")
+  debug_assert(rd_integrity.load() == 0, "concurrent roll reader skipped full verify")
+
+  let _ = main_db.close()
+  rhs_cleanup(dir3)
+  rhs_cleanup(dir2)
+  rhs_cleanup(dir)
+  builders_search::clear_verified_sidecars_for_test()
   host_native::release_shell()
 }

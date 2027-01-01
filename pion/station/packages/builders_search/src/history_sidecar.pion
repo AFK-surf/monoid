@@ -165,10 +165,13 @@ let HISTORY_SUSPECT_FIDS : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 // or verified by this process's own handles (at most 64 file_ids, 16 entries each), bound to the
 // 256-bit `file_stamp` vector so an unrecorded edit by another connection cannot bypass verification
 // while mode-3, mode-2, and post-checkpoint stamps for the same `commit_gen` coexist safely.
-let HISTORY_TRUSTED_COMMITS : Mutex[Map[String, Array[(Int64, String, Int64, Int64, Int64, Int64)]]] = Mutex::new(Map::new())
-
+struct HistoryTrustedCache {
+  entries : Map[String, Array[(Int64, String, Int64, Int64, Int64, Int64)]]
+  lru : Map[String, Int64]
+  mut clock : Int64
+}
+let HISTORY_TRUSTED_COMMITS : Mutex[HistoryTrustedCache] = Mutex::new(HistoryTrustedCache::{ entries: Map::new(), lru: Map::new(), clock: 0L })
 let HISTORY_TRUSTED_MAX_FIDS : Int = 64
-
 let HISTORY_TRUSTED_PER_FID : Int = 16
 
 // Process-wide count of in-flight `HistorySidecarCore::write_tx_err` transactions per `file_id`
@@ -185,10 +188,19 @@ struct HistoryCommitGate {
   in_commit : AtomicInt
 }
 
-// Per-`file_id` commit/checkpoint registration gate (bounded at 256 entries). Held across the
-// sub-millisecond `COMMIT` (or checkpoint) -> `record_trusted_commit_if_stable` transition so
-// concurrent readers wait strictly OUTSIDE their SQLite read snapshot (zero deadlock) and retry.
-let HISTORY_COMMIT_GATES : Mutex[Map[String, HistoryCommitGate]] = Mutex::new(Map::new())
+struct HistoryCommitGateTable {
+  gates : Map[String, HistoryCommitGate]
+  mut evictions : Int64
+}
+
+// Per-`file_id` commit/checkpoint/finalize registration gate (bounded at 256 entries). Held across
+// `COMMIT` (or checkpoint) -> `record_trusted_commit_if_stable` and across `finalize_for_cold_immutable`'s
+// `set_journal_delete` + `write_seal` (including optional sync fsync) so concurrent readers wait
+// strictly OUTSIDE their SQLite read snapshot (zero deadlock) and retry.
+let HISTORY_COMMIT_GATES : Mutex[HistoryCommitGateTable] = Mutex::new(HistoryCommitGateTable::{
+  gates: Map::new(),
+  evictions: 0L,
+})
 
 let HISTORY_COMMIT_GATES_MAX : Int = 256
 
@@ -230,7 +242,7 @@ fn clear_history_inproc_caches_for_test() -> Unit {
     c.next_seq = 0L
     c.head = 0
   })
-  HISTORY_TRUSTED_COMMITS.with_lock(fn(m) { m.clear() })
+  HISTORY_TRUSTED_COMMITS.with_lock(fn(c) { c.entries.clear(); c.lru.clear(); c.clock = 0L })
 }
 
 fn history_record_inproc_seal(fid : String, file_size : Int64, mtime_ns : Int64, meta_crc : String) -> Unit {
@@ -339,9 +351,7 @@ fn history_mark_fid_suspect(fid : String) -> Unit {
   HISTORY_SUSPECT_FIDS.with_lock(fn(m) {
     if !m.contains(fid) {
       let keys = m.keys()
-      if keys.length() >= 1024 {
-        let _ = m.remove(keys[0])
-      }
+      if keys.length() >= 1024 { let _ = m.remove(keys[0]) }
     }
     m.set(fid, true)
   })
@@ -361,13 +371,18 @@ fn history_record_trusted_commit(
   stamp : (Int64, Int64, Int64, Int64),
 ) -> Unit {
   if fid == "" || meta_crc == "" || commit_gen < 0L { return }
-  HISTORY_TRUSTED_COMMITS.with_lock(fn(m) {
-    let list = match m.get(fid) {
+  HISTORY_TRUSTED_COMMITS.with_lock(fn(c) {
+    let list = match c.entries.get(fid) {
       Some(xs) => xs
       None => {
-        let keys = m.keys()
-        if keys.length() >= HISTORY_TRUSTED_MAX_FIDS {
-          let _ = m.remove(keys[0])
+        if c.entries.length() >= HISTORY_TRUSTED_MAX_FIDS {
+          let mut victim = ""
+          let mut min_seq = 0L
+          for k in c.entries.keys() {
+            let seq = c.lru.get(k).unwrap_or(0L)
+            if victim == "" || seq < min_seq { victim = k; min_seq = seq }
+          }
+          if victim != "" { let _ = c.entries.remove(victim); let _ = c.lru.remove(victim) }
         }
         []
       }
@@ -380,10 +395,10 @@ fn history_record_trusted_commit(
       }
     }
     next.push((commit_gen, meta_crc, stamp.0, stamp.1, stamp.2, stamp.3))
-    while next.length() > HISTORY_TRUSTED_PER_FID {
-      let _ = next.remove(0)
-    }
-    m.set(fid, next)
+    while next.length() > HISTORY_TRUSTED_PER_FID { let _ = next.remove(0) }
+    c.clock = c.clock + 1L
+    c.entries.set(fid, next)
+    c.lru.set(fid, c.clock)
   })
 }
 
@@ -394,12 +409,14 @@ fn history_is_trusted_commit(
   stamp : (Int64, Int64, Int64, Int64),
 ) -> Bool {
   if fid == "" || meta_crc == "" || commit_gen < 0L { return false }
-  HISTORY_TRUSTED_COMMITS.with_lock(fn(m) {
-    match m.get(fid) {
+  HISTORY_TRUSTED_COMMITS.with_lock(fn(c) {
+    match c.entries.get(fid) {
       Some(xs) => {
         for item in xs {
           if item.0 == commit_gen && item.1 == meta_crc &&
           item.2 == stamp.0 && item.3 == stamp.1 && item.4 == stamp.2 && item.5 == stamp.3 {
+            c.clock = c.clock + 1L
+            c.lru.set(fid, c.clock)
             return true
           }
         }
@@ -412,9 +429,11 @@ fn history_is_trusted_commit(
 
 fn history_clear_trusted_commits(fid : String) -> Unit {
   if fid == "" { return }
-  HISTORY_TRUSTED_COMMITS.with_lock(fn(m) {
-    let _ = m.remove(fid)
-  })
+  HISTORY_TRUSTED_COMMITS.with_lock(fn(c) { let _ = c.entries.remove(fid); let _ = c.lru.remove(fid) })
+}
+
+fn history_gen_ok(verified_dv : Int64, verified_cgen : Int64, verified_crc : String, cgen : Int64, crc : String, allow_advance : Bool) -> Bool {
+  verified_dv < 0L || (allow_advance && cgen > verified_cgen) || (cgen == verified_cgen && crc == verified_crc)
 }
 
 fn history_active_write_tx_enter(fid : String) -> Bool {
@@ -449,47 +468,38 @@ fn history_active_write_tx_exit(fid : String) -> Unit {
 }
 
 fn history_has_active_write_tx(fid : String) -> Bool {
-  if fid == "" { return false }
-  HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) {
-    m.get(fid).unwrap_or(0) > 0
-  })
+  fid != "" && HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) { m.get(fid).unwrap_or(0) > 0 })
 }
 
-fn history_commit_gate_peek(fid : String) -> Option[HistoryCommitGate] {
-  if fid == "" { return None }
-  HISTORY_COMMIT_GATES.with_lock(fn(m) {
-    m.get(fid)
-  })
+fn history_commit_gate_peek(fid : String) -> (Option[HistoryCommitGate], Int64) {
+  if fid == "" { return (None, 0L) }
+  HISTORY_COMMIT_GATES.with_lock(fn(t) { (t.gates.get(fid), t.evictions) })
 }
 
-fn history_commit_gate_for(fid : String) -> Option[HistoryCommitGate] {
+fn history_commit_gate_enter(fid : String) -> Option[HistoryCommitGate] {
   if fid == "" { return None }
-  HISTORY_COMMIT_GATES.with_lock(fn(m) {
-    match m.get(fid) {
-      Some(g) => Some(g)
+  HISTORY_COMMIT_GATES.with_lock(fn(t) {
+    match t.gates.get(fid) {
+      Some(g) => { let _ = g.in_commit.fetch_add(1); Some(g) }
       None => {
-        if m.length() >= HISTORY_COMMIT_GATES_MAX {
+        if t.gates.length() >= HISTORY_COMMIT_GATES_MAX {
           let mut evict : Option[String] = None
-          for k in m.keys() {
-            match m.get(k) {
-              Some(existing) if existing.in_commit.load() == 0 => {
-                evict = Some(k)
-                break
-              }
+          for k in t.gates.keys() {
+            match t.gates.get(k) {
+              Some(existing) if existing.in_commit.load() == 0 => { evict = Some(k); break }
               _ => ()
             }
           }
           match evict {
-            Some(k) => { let _ = m.remove(k) }
+            Some(k) => {
+              let _ = t.gates.remove(k)
+              t.evictions = t.evictions + 1L
+            }
             None => return None
           }
         }
-        let g = HistoryCommitGate::{
-          lock: Mutex::new(0),
-          seq: AtomicInt::new(0),
-          in_commit: AtomicInt::new(0),
-        }
-        m.set(fid, g)
+        let g = HistoryCommitGate::{ lock: Mutex::new(0), seq: AtomicInt::new(0), in_commit: AtomicInt::new(1) }
+        t.gates.set(fid, g)
         Some(g)
       }
     }
@@ -497,20 +507,42 @@ fn history_commit_gate_for(fid : String) -> Option[HistoryCommitGate] {
 }
 
 fn history_commit_gate_barrier(fid : String) -> Unit {
-  match history_commit_gate_peek(fid) {
-    Some(g) => {
-      let _ = g.lock.lock()
-      g.lock.unlock()
-    }
-    None => ()
+  let (gate_opt, _) = history_commit_gate_peek(fid)
+  if let Some(g) = gate_opt { let _ = g.lock.lock(); g.lock.unlock() }
+}
+
+fn history_commit_gate_wait(barrier_gate : Option[HistoryCommitGate], is_real : Bool, fid : String) -> Unit {
+  match barrier_gate {
+    Some(g) => { let _ = g.lock.lock(); g.lock.unlock() }
+    None => if is_real && fid != "" { history_commit_gate_barrier(fid) }
   }
 }
 
+fn history_commit_race_decision(
+  stamp_changed : Bool,
+  gate_pre : Option[HistoryCommitGate],
+  pre_seq : Int,
+  pre_evictions : Int64,
+  gate_now : Option[HistoryCommitGate],
+  post_evictions : Int64,
+) -> (Bool, Option[HistoryCommitGate]) {
+  let pre_changed = match gate_pre { Some(g) => g.in_commit.load() != 0 || g.seq.load() != pre_seq; None => false }
+  let now_changed = match gate_now { Some(g) => g.in_commit.load() != 0 || g.seq.load() != pre_seq; None => false }
+  let evicted_race = post_evictions != pre_evictions
+  if stamp_changed || pre_changed || now_changed || evicted_race {
+    (true, if gate_now.is_some() { gate_now } else { gate_pre })
+  } else {
+    (false, None)
+  }
+}
+
+fn history_finalize_cold_gated(fid : String, switch_delete : () -> Result[Unit, String], seal : () -> Result[Unit, String]) -> Result[Unit, String] {
+  history_with_commit_gate(fid, fn() -> Result[Unit, String] { switch_delete()?; seal() })
+}
+
 fn history_with_commit_gate[T](fid : String, f : () -> T) -> T {
-  let gate_opt = history_commit_gate_for(fid)
-  match gate_opt {
+  match history_commit_gate_enter(fid) {
     Some(g) => {
-      let _ = g.in_commit.fetch_add(1)
       let _ = g.lock.lock()
       let out = f()
       let _ = g.seq.fetch_add(1)
@@ -1669,29 +1701,17 @@ fn HistorySidecarCore::write_tx_err[T, E](
   after_commit : (T) -> Unit,
 ) -> Result[T, E] {
   let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
-  let gate_opt = if fid != "" { history_commit_gate_for(fid) } else { None }
-  let mut gate_held = false
+  let mut held_gate : Option[HistoryCommitGate] = None
   let enter_commit = fn() -> Unit {
-    if gate_held { return }
-    match gate_opt {
-      Some(g) => {
-        let _ = g.in_commit.fetch_add(1)
-        let _ = g.lock.lock()
-        gate_held = true
-      }
-      None => ()
-    }
+    if held_gate.is_some() || fid == "" { return }
+    if let Some(g) = history_commit_gate_enter(fid) { let _ = g.lock.lock(); held_gate = Some(g) }
   }
   let leave_commit = fn() -> Unit {
-    if !gate_held { return }
-    gate_held = false
-    match gate_opt {
-      Some(g) => {
-        let _ = g.seq.fetch_add(1)
-        let _ = g.in_commit.fetch_add(-1)
-        g.lock.unlock()
-      }
-      None => ()
+    if let Some(g) = held_gate {
+      held_gate = None
+      let _ = g.seq.fetch_add(1)
+      let _ = g.in_commit.fetch_add(-1)
+      g.lock.unlock()
     }
   }
   match self.enforce_wal_hard_cap() {
@@ -2583,17 +2603,11 @@ fn HistorySidecarCore::run_verified_read[T](
       Some(r) => return Err(r)
       None => ()
     }
-    let gate_opt = if is_real && self.file_id != "" {
-      history_commit_gate_peek(self.file_id)
-    } else {
-      None
-    }
-    let pre_commit_seq = match gate_opt {
-      Some(g) => g.seq.load()
-      None => 0
-    }
+    let (gate_opt, pre_gate_evictions) = if is_real && self.file_id != "" { history_commit_gate_peek(self.file_id) } else { (None, 0L) }
+    let pre_commit_seq = match gate_opt { Some(g) => g.seq.load(); None => 0 }
     let pre_st = if is_real { self.trusted_commit_stamp(allow_active_uncommitted_wal=true) } else { None }
     let mut retry_stamp_race = false
+    let mut barrier_gate : Option[HistoryCommitGate] = None
     let mut bridge_trusted : Option[(Int64, Int64, String)] = None
     let snap_res = self.read_snapshot_with_budget(
       now_ms, deadline_ms,
@@ -2627,23 +2641,20 @@ fn HistorySidecarCore::run_verified_read[T](
           self.verified_meta = Some(meta)
           return f(meta)
         }
-        if self.verified_dv < 0L || (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc) {
-          // Benign `write_seal()` / `wal_checkpoint_truncate()` (or first open of a sealed DB)
-          // validates `.seal` inside this held snapshot before falling back to full scan.
-          if self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
-            self.initialized = true
-            self.record_verified_vals(dv, tc, meta.commit_gen, crc, meta=Some(meta))
-            if is_real && self.file_identity_matches() {
-              match (pre_st, self.trusted_commit_stamp()) {
-                (Some(s1), Some(s2)) if s1 == s2 => {
-                  history_record_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
-                }
-                (None, Some(_)) => bridge_trusted = Some((dv, meta.commit_gen, crc))
-                _ => ()
-              }
+        let gen_ok = history_gen_ok(self.verified_dv, self.verified_commit_gen, self.verified_meta_crc, meta.commit_gen, crc, !self.immutable_cold)
+        // Benign `write_seal()` / `wal_checkpoint_truncate()` / gen-advance (or first open of a sealed DB)
+        // validates `.seal` inside this held snapshot before falling back to full scan.
+        if gen_ok && self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
+          self.initialized = true
+          self.record_verified_vals(dv, tc, meta.commit_gen, crc, meta=Some(meta))
+          if is_real && self.file_identity_matches() {
+            match (pre_st, self.trusted_commit_stamp()) {
+              (Some(s1), Some(s2)) if s1 == s2 => history_record_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
+              (None, Some(_)) => bridge_trusted = Some((dv, meta.commit_gen, crc))
+              _ => ()
             }
-            return f(meta)
           }
+          return f(meta)
         }
         if is_real && !self.file_identity_matches() {
           if self.db.opened_file_id().is_none() || self.file_id == "" {
@@ -2655,9 +2666,6 @@ fn HistorySidecarCore::run_verified_read[T](
           }
         }
         let post_st = if is_real { self.trusted_commit_stamp(allow_active_uncommitted_wal=true) } else { None }
-        let gen_ok = self.verified_dv < 0L ||
-        meta.commit_gen > self.verified_commit_gen ||
-        (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc)
         let id_ok = !self.is_suspect() && self.file_identity_matches()
         let trusted_ok = !self.immutable_cold &&
         id_ok &&
@@ -2673,17 +2681,11 @@ fn HistorySidecarCore::run_verified_read[T](
         }
         if !allow_full_verify {
           if snap_try < 2 && id_ok && gen_ok {
-            let gate_now = if is_real && self.file_id != "" {
-              history_commit_gate_peek(self.file_id)
-            } else {
-              None
-            }
-            let in_commit_or_advanced = match gate_now {
-              Some(g) => g.in_commit.load() != 0 || g.seq.load() != pre_commit_seq
-              None => false
-            }
-            if pre_st != post_st || in_commit_or_advanced {
+            let (gate_now, post_gate_evictions) = if is_real && self.file_id != "" { history_commit_gate_peek(self.file_id) } else { (None, 0L) }
+            let (should_retry, target_gate) = history_commit_race_decision(pre_st != post_st, gate_opt, pre_commit_seq, pre_gate_evictions, gate_now, post_gate_evictions)
+            if should_retry {
               retry_stamp_race = true
+              barrier_gate = target_gate
             }
           }
           return Err("not_verified")
@@ -2725,18 +2727,13 @@ fn HistorySidecarCore::run_verified_read[T](
     if retry_stamp_race {
       // Wait strictly outside the SQLite read snapshot so writers finishing COMMIT/checkpoint
       // registration cannot deadlock with readers.
-      if is_real && self.file_id != "" {
-        history_commit_gate_barrier(self.file_id)
-      }
+      history_commit_gate_wait(barrier_gate, is_real, self.file_id)
       snap_try = snap_try + 1
       continue
     }
     match snap_res {
       Ok(v) => {
-        match bridge_trusted {
-          Some((bdv, bcgen, bcrc)) => self.record_trusted_commit_if_stable(Some(bdv), bcgen, bcrc)
-          None => ()
-        }
+        if let Some((bdv, bcgen, bcrc)) = bridge_trusted { self.record_trusted_commit_if_stable(Some(bdv), bcgen, bcrc) }
         return Ok(v)
       }
       Err(r) => {
@@ -4491,11 +4488,12 @@ fn HistorySidecarWriter::finalize_for_cold_immutable(
     Err("seal_checkpoint_busy") => return Ok(false)
     Err(e) => return Err(e)
   }
-  match self.core.db.set_journal_delete() {
-    Ok(_) => ()
-    Err(e) => return Err(e.message)
-  }
-  self.write_seal(wall_ms=wall_ms, force_sync_fsync=eff_sync, skip_wal_ckpt=true)?;
+  let fid = if is_real_file_path(self.core.db_path) { self.core.file_id } else { "" }
+  history_finalize_cold_gated(
+    fid,
+    fn() -> Result[Unit, String] { match self.core.db.set_journal_delete() { Ok(_) => Ok(()); Err(e) => Err(e.message) } },
+    fn() -> Result[Unit, String] { self.write_seal(wall_ms=wall_ms, force_sync_fsync=eff_sync, skip_wal_ckpt=true) },
+  )?;
   Ok(true)
 }
 
