@@ -26,6 +26,7 @@ struct ChatOpenSlot {
   mut cold_cancel : Option[() -> Unit]
   mut cold_done : Bool
   mut range_in_flight : Option[(Int, Int, Int64)]
+  mut range_newer_req : Option[(Int64, Int, Int)]
   mut range_cancel : Option[() -> Unit]
   mut after_in_flight : Option[(Int, Int64)]
   mut after_cancel : Option[() -> Unit]
@@ -38,6 +39,7 @@ struct ChatOpenSlot {
   mut pending_after : Bool
   mut pending_after_target : Int
   mut pending_after_probe : Bool
+  mut pending_after_latest : Bool
   /// The gap's range last asked (`from`, `to`, the chat's latest then) that the station answered without any of it:
   /// not asked again till the window or the chat's latest moves (`chat_gap_mend`).
   mut gap_tried : Option[(Int, Int, Int, Int)]
@@ -96,6 +98,7 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int64) -> ChatO
     cold_cancel: None,
     cold_done: false,
     range_in_flight: None,
+    range_newer_req: None,
     range_cancel: None,
     after_in_flight: None,
     after_cancel: None,
@@ -105,6 +108,7 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int64) -> ChatO
     pending_after: false,
     pending_after_target: 0,
     pending_after_probe: false,
+    pending_after_latest: false,
     gap_tried: None,
     gap_stream: -1,
     pending_range: None,
@@ -161,6 +165,7 @@ fn ChatOpenSlot::drop_range(self : ChatOpenSlot) -> Unit {
   let stop = self.range_cancel
   self.range_cancel = None
   self.range_in_flight = None
+  self.range_newer_req = None
   match stop {
     Some(f) => f()
     None => ()
@@ -184,6 +189,7 @@ fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
   self.cold_cancel = None
   self.cold_req = 0L
   self.range_in_flight = None
+  self.range_newer_req = None
   self.after_in_flight = None
   self.backfill_req = 0L
   self.pending_range = None
@@ -191,6 +197,7 @@ fn ChatOpenSlot::cancel_all(self : ChatOpenSlot) -> Unit {
   self.pending_after = false
   self.pending_after_target = 0
   self.pending_after_probe = false
+  self.pending_after_latest = false
   let reads = [self.range_cancel, self.after_cancel, self.backfill_cancel, self.f2a_cancel]
   self.range_cancel = None
   self.after_cancel = None
@@ -1304,6 +1311,7 @@ fn ClientCore::schedule_chat_open_range(
   jump_to_latest : Bool,
   read_parent : Option[ChatOpenReadParent] = None,
   held : Option[ChatOpenHeld] = None,
+  newer_req~ : Option[(Int, Int)] = None,
 ) -> Unit {
   if self.chat_only_ahead(st, th) { return }
   let slot = self.chat_open_slot_for(st, th)
@@ -1326,6 +1334,7 @@ fn ClientCore::schedule_chat_open_range(
     slot.drop_range()
   }
   slot.range_in_flight = Some((from, to, my_req))
+  slot.range_newer_req = match newer_req { Some((rj, ra)) => Some((my_req, rj, ra)); None => None }
   let acct = self.account_epoch
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
@@ -1350,6 +1359,8 @@ fn ClientCore::schedule_chat_open_range(
     }
     cur.range_in_flight = None
     cur.range_cancel = None
+    let taken_newer = cur.range_newer_req
+    cur.range_newer_req = None
     if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) {
       if self.station_read_open(st) && !self.station_down(st) {
         self.refresh_open_chat_subs(st, th)
@@ -1359,9 +1370,10 @@ fn ClientCore::schedule_chat_open_range(
     match got {
       StationGot::Answered(sc, body) if sc >= 200 && sc < 300 => {
         if self.station_events(st) is Some(ev) && ev.revisions.stale(th, cut) {
-          self.schedule_chat_open_range(st, th, from, to, weighted, _at, _at_offset, jump_to_latest, read_parent=read_parent)
+          self.schedule_chat_open_range(st, th, from, to, weighted, _at, _at_offset, jump_to_latest, read_parent=read_parent, newer_req=match taken_newer { Some((rg, rj, ra)) if rg == my_req => Some((rj, ra)); _ => None })
           return
         }
+        let pre_newer = self.snapshot_pre_newer(st, th, taken_newer, my_req)
         let held_before = self.entry_window_numbers(st, th, from, to, false).length()
         let applied = match self.station_events(st) {
           Some(ev) => match ev.apply_thread_entries(th, body, quiet=true, cut=cut) {
@@ -1412,6 +1424,7 @@ fn ClientCore::schedule_chat_open_range(
           } else {
             // Unread jump (`at` is `Some(n)`): widen `p.first` backward when `[from..cur_first]` becomes contiguous;
             // a window already open whose gap was mended reads on from what it shows.
+            if self.should_bump_pre_newer(st, th, from, to, pre_newer) { self.bump_chat_page_seq(st, th) }
             self.chat_page_range_applied(st, th, from, to)
             self.refresh_open_chat_subs(st, th)
           }
@@ -1434,6 +1447,7 @@ fn ClientCore::schedule_chat_open_range(
       Some(cur) => {
         cur.range_in_flight = None
         cur.range_cancel = None
+        cur.range_newer_req = None
         if self.station_down(st) {
           self.refresh_open_chat_subs(st, th)
         } else if self.station_read_open(st) {
@@ -1453,6 +1467,7 @@ fn ClientCore::schedule_chat_open_range(
       Some((_, _, rg)) if rg == my_req => {
         slot.range_in_flight = None
         slot.range_cancel = None
+        slot.range_newer_req = None
         if !self.station_down(st) && self.station_read_open(st) {
           self.schedule_chat_open_retry(st, th, my_slot_id)
         }

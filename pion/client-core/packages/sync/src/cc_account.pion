@@ -281,6 +281,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_windows.clear()
   self.cancel_all_older_prefetches()
   self.chat_pages.clear()
+  self.chats_windows.chat_page_seq.clear()
   self.chat_places.seen.clear()
   self.chat_places.order.clear()
   self.former_places_reading.clear()

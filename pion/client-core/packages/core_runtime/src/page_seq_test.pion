@@ -5,6 +5,19 @@ import "core_bus"
 import "protocol"
 import "store"
 
+fn ps_bus_field(v : core_bus::BusJson, key : String) -> Option[core_bus::BusJson] {
+  match v {
+    core_bus::BusJson::Obj(fields) => {
+      for item in fields {
+        let (k, fv) = item
+        if k == key { return Some(fv) }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
 fn ps_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("page_seq_test: " + msg + "\nemitted:\n" + emitted_text()) }
 }
@@ -13,6 +26,16 @@ fn ps_last_chats_seq(frames : Array[core_bus::CoreBusFrame], id : Int64) -> Int6
   let mut ps = -1L
   for f in frames {
     if core_bus::frame_id(f) == id && f.kind is core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chats(_)) {
+      ps = f.page_seq
+    }
+  }
+  ps
+}
+
+fn ps_last_chat_seq(frames : Array[core_bus::CoreBusFrame], id : Int64) -> Int64 {
+  let mut ps = -1L
+  for f in frames {
+    if core_bus::frame_id(f) == id && f.kind is core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(_)) {
       ps = f.page_seq
     }
   }
@@ -204,7 +227,11 @@ test "core_runtime bus_out stamps page_seq on first chats.window after direct su
   unsafe { pion_rt_test_emitted_clear() }
   emit_topic_refresh(sess, "chats")
   let _ = drain_and_emit(sess)
-  ps_must(ps_last_chats_seq(rtc_frames(), 35L) == -1L, "second identical typed chats refresh must suppress duplicate")
+  let mut dup35 = 0
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 35L { dup35 += 1 }
+  }
+  ps_must(dup35 == 0, "second identical typed chats refresh must emit 0 frames of any kind, got " + dup35.to_string())
   core_bus::disable()
 }
 
@@ -239,5 +266,282 @@ test "core_runtime bus_out non-typed active bus emits chats empty-diff on page_s
     if core_bus::frame_id(f) == 44L { dup_chats += 1 }
   }
   ps_must(dup_chats == 0, "second unchanged chats empty-diff must suppress duplicate")
+  core_bus::disable()
+}
+
+test "core_runtime bus_out stamps chat page_seq on chat.around (typed + non-typed) and syncs auth boundary" {
+  // 1) Typed chat.around same-content emits bumped page_seq and preserves it across background refresh.
+  let h = Harness::new()
+  let (sess, st) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  set_current_session(Some(sess))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let _ = unsafe { pion_core_runtime_on_wake() }
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h, sess, st, 40)
+  let init_frames_40 = rtc_frames()
+  let mut init_msgs_40 : Option[core_bus::Rows[core_bus::TypedChatMessage]] = None
+  for f in init_frames_40 {
+    if core_bus::frame_id(f) == 40L {
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(v)) => {
+          ps_must(f.page_seq == 0L, "initial typed chat frame must emit page_seq=0")
+          init_msgs_40 = Some(v.messages)
+        }
+        _ => ()
+      }
+    }
+  }
+  guard init_msgs_40 is Some(expected_msgs_40) else { panic("missing initial typed chat frame") }
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":41,\"call\":\"chat.around\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"seq\":2}}")
+  rgn_settle(h, sess)
+  let _ = run_frame_refreshes(sess)
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  let ps_after = sess.core.topic_page_seq(chat_topic)
+  ps_must(ps_after > 0L, "typed chat.around must bump topic_page_seq")
+  let frames_ar = rtc_frames()
+  let mut ar_cnt = 0
+  for f in frames_ar {
+    if core_bus::frame_id(f) == 40L {
+      ar_cnt += 1
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(v)) => {
+          ps_must(f.page_seq == ps_after, "typed chat.around frame page_seq")
+          ps_must(v.messages == expected_msgs_40, "typed chat.around frame messages match initial frame")
+        }
+        _ => ps_must(false, "typed chat.around frame must be Typed Chat")
+      }
+    }
+  }
+  ps_must(ar_cnt == 1, "typed chat.around must emit exactly 1 frame, got " + ar_cnt.to_string())
+  h.canned.set(store::sql_thread_one(), [base_codec::json_arr([
+    base_codec::json_int(7), base_codec::json_int(4), base_codec::json_int(1), base_codec::json_int(2),
+    base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(),
+    base_codec::json_str("{\"id\":7,\"title\":\"Chat 7\",\"session\":\"k1\",\"read\":3,\"last\":4}"),
+  ])])
+  h.canned.set(store::sql_window_at(), [
+    base_codec::json_arr([base_codec::json_int(4), base_codec::json_str("{\"thread\":7,\"n\":4,\"kind\":\"message\",\"ts\":\"4\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"msg4\",\"at\":1000}")]),
+  ])
+  sess.core.chat_entry_changed(st, 7, 4)
+  unsafe { pion_rt_test_emitted_clear() }
+  refresh_later(sess, "chat")
+  let _ = run_frame_refreshes(sess)
+  ps_must(sess.core.topic_page_seq(chat_topic) == ps_after, "background chat entry must not advance page_seq")
+  ps_must(ps_last_chat_seq(rtc_frames(), 40L) == ps_after, "background chat frame must preserve sticky page_seq")
+  // Auth boundary re-evaluation updates sub.last_page_seq on View/Value/Same without spurious duplicate after.
+  guard sess.runtime_subs.get(40L) is Some(csub) else { panic("missing typed chat sub") }
+  csub.last_page_seq = 999L
+  unsafe { pion_rt_test_emitted_clear() }
+  handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, sess.core.auth.workspace_auth_gen(IT_WS1)))
+  let frames_ab = rtc_frames()
+  let mut ab_cnt = 0
+  for f in frames_ab {
+    if core_bus::frame_id(f) == 40L {
+      ab_cnt += 1
+      ps_must(f.kind is core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(_)) && f.page_seq == ps_after, "auth boundary chat frame kind/page_seq")
+    }
+  }
+  ps_must(ab_cnt == 1, "auth boundary chat must emit exactly 1 frame, got " + ab_cnt.to_string())
+  ps_must(csub.last_page_seq == ps_after, "auth boundary re-emit syncs sub.last_page_seq=" + ps_after.to_string() + ", got " + csub.last_page_seq.to_string())
+  unsafe { pion_rt_test_emitted_clear() }
+  refresh_later(sess, "chat")
+  let _ = run_frame_refreshes(sess)
+  let mut dup40 = 0
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 40L { dup40 += 1 }
+  }
+  ps_must(dup40 == 0, "unchanged refresh after auth boundary must emit 0 frames of any kind, got " + dup40.to_string())
+  // 2) Non-typed active bus chat.around same-content emits bumped page_seq then suppresses duplicate.
+  let h2 = Harness::new()
+  let (sess2, st2) = rtch_session(h2)
+  let _ = core_bus::enable(typed=false)
+  set_current_session(Some(sess2))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let _ = unsafe { pion_core_runtime_on_wake() }
+  unsafe { pion_rt_test_emitted_clear() }
+  rtch_subscribe(h2, sess2, st2, 42)
+  let mut init_msgs_42 : Option[core_bus::BusJson] = None
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 42L {
+      match f.kind {
+        core_bus::CoreFrameKind::Value(_, v) => init_msgs_42 = ps_bus_field(v, "messages")
+        _ => ()
+      }
+    }
+  }
+  guard init_msgs_42 is Some(expected_msgs_42) else { panic("missing initial non-typed chat messages") }
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h2, sess2, "{\"id\":43,\"call\":\"chat.around\",\"params\":{\"station\":\"" + st2 + "\",\"thread\":7,\"seq\":2}}")
+  rgn_settle(h2, sess2)
+  let _ = run_frame_refreshes(sess2)
+  let chat_topic2 = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st2)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic 2")
+  }
+  let ps2 = sess2.core.topic_page_seq(chat_topic2)
+  let mut saw_cnt2 = 0
+  let mut saw_ps2 = -1L
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 42L {
+      saw_cnt2 += 1
+      saw_ps2 = f.page_seq
+      match f.kind {
+        core_bus::CoreFrameKind::Value(_, v) => {
+          ps_must(ps_bus_field(v, "messages") == Some(expected_msgs_42), "non-typed chat.around frame messages match initial frame")
+        }
+        _ => ps_must(false, "non-typed chat.around emits Value frame")
+      }
+    }
+  }
+  ps_must(saw_cnt2 == 1 && ps2 > 0L && saw_ps2 == ps2, "non-typed active bus chat.around must emit 1 Value frame with page_seq=" + ps2.to_string() + ", got cnt=" + saw_cnt2.to_string() + " ps=" + saw_ps2.to_string())
+  unsafe { pion_rt_test_emitted_clear() }
+  refresh_later(sess2, "chat")
+  let _ = run_frame_refreshes(sess2)
+  let mut dup_n = 0
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 42L { dup_n += 1 }
+  }
+  ps_must(dup_n == 0, "subsequent unchanged non-typed chat refresh must suppress duplicate")
+  core_bus::disable()
+}
+
+test "core_runtime bus_out auth boundary syncs last_page_seq for typed chats View without extra emit" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 60)
+  let _ = core_bus::enable(typed=true)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":51,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":70}}")
+  let _ = drain_and_emit(sess)
+  let _ = rtc_frames()
+  let chats_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str(IT_WS1))])) {
+    Some(t) => t
+    None => panic("bad chats topic")
+  }
+  let ps1 = sess.core.topic_page_seq(chats_topic)
+  ps_must(ps1 > 0L, "chats grew")
+  guard sess.runtime_subs.get(50L) is Some(sub) else { panic("missing chats sub") }
+  sub.last_page_seq = 0L
+  unsafe { pion_rt_test_emitted_clear() }
+  handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, sess.core.auth.workspace_auth_gen(IT_WS1)))
+  let frames_ab2 = rtc_frames()
+  let mut ab2_cnt = 0
+  for f in frames_ab2 {
+    if core_bus::frame_id(f) == 50L {
+      ab2_cnt += 1
+      ps_must(f.kind is core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chats(_)) && f.page_seq == ps1, "auth boundary chats frame kind/page_seq")
+    }
+  }
+  ps_must(ab2_cnt == 1, "auth boundary chats must emit exactly 1 frame, got " + ab2_cnt.to_string())
+  ps_must(sub.last_page_seq == ps1, "auth boundary updates chats sub.last_page_seq=" + ps1.to_string() + ", got " + sub.last_page_seq.to_string())
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "chats")
+  let _ = drain_and_emit(sess)
+  let mut dup50 = 0
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 50L { dup50 += 1 }
+  }
+  ps_must(dup50 == 0, "unchanged chats refresh after auth boundary must emit 0 frames of any kind, got " + dup50.to_string())
+  core_bus::disable()
+}
+
+test "core_runtime bus_out non-typed active bus first-frame Delta via from_id syncs last_page_seq" {
+  let h = Harness::new()
+  let flipped = [false]
+  let station = IT_WS1 + "/" + IT_ST1
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == store::sql_chat_window() {
+      let limit = r7w_int(p, 6)
+      let out : Array[base_codec::Json] = []
+      let mut i = 79
+      while i >= 0 && out.length() < limit {
+        out.push(base_codec::json_arr([
+          base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-" + i.to_string()),
+          base_codec::json_null(), base_codec::json_int64(1790000000000L + i.to_int64() * 1000L), base_codec::json_num(i.to_double()),
+        ]))
+        i -= 1
+      }
+      return Some(out)
+    }
+    if stmt == store::sql_chat_window_payloads() {
+      let out : Array[base_codec::Json] = []
+      match base_codec::json_parse(r7w_text(p, 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+          for key in keys {
+            match key {
+              base_codec::Json::Arr(parts) => {
+                let id = r7w_text(parts, 2)
+                let i = base_codec::parse_int64_str(id.slice(2, id.length())).unwrap_or(0L)
+                let title = if flipped[0] && i == 79L { "Chat 79 delta" } else { "Chat " + i.to_string() }
+                out.push(base_codec::json_arr([
+                  base_codec::json_str(station), base_codec::json_str(id),
+                  base_codec::json_str("{\"id\":\"" + id + "\",\"thread\":" + (100L + i).to_string() + ",\"title\":\"" + title + "\",\"lastActiveAt\":" + (1790000000000L + i * 1000L).to_string() + "}"),
+                  base_codec::json_null(),
+                ]))
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      return Some(out)
+    }
+    if stmt == store::sql_chat_counts() {
+      return Some([base_codec::json_arr([base_codec::json_int(80), base_codec::json_int(0), base_codec::json_int(0)])])
+    }
+    None
+  })
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.station_online.set(station, true)
+  let _ = core_bus::enable(typed=false)
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":61,\"call\":\"chats.window\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"rows\":60}}")
+  let _ = drain_and_emit(sess)
+  let _ = rtc_frames()
+  let chats_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str(IT_WS1))])) {
+    Some(t) => t
+    None => panic("bad chats topic")
+  }
+  let ps1 = sess.core.topic_page_seq(chats_topic)
+  ps_must(ps1 > 0L, "chats window grew for delta test")
+  flipped[0] = true
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":62,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true,\"from\":60}")
+  let _ = drain_and_emit(sess)
+  let frames_d = rtc_frames()
+  let mut d_cnt = 0
+  for f in frames_d {
+    if core_bus::frame_id(f) == 62L {
+      d_cnt += 1
+      match f.kind {
+        core_bus::CoreFrameKind::Delta(_, ops, from_id, _) => {
+          ps_must(from_id == Some(60L) && ops.length() > 0, "first-frame Delta must cite from=60 with non-empty ops")
+        }
+        _ => ps_must(false, "expected first-frame Delta for sub 62")
+      }
+      ps_must(f.page_seq == ps1, "first-frame Delta must stamp page_seq=" + ps1.to_string() + ", got " + f.page_seq.to_string())
+    }
+  }
+  ps_must(d_cnt == 1, "sub 62 must emit exactly 1 Delta frame, got " + d_cnt.to_string())
+  guard sess.runtime_subs.get(62L) is Some(sub62) else { panic("missing sub 62") }
+  ps_must(sub62.last_page_seq == ps1, "sub 62 last_page_seq must sync to " + ps1.to_string() + ", got " + sub62.last_page_seq.to_string())
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "chats")
+  let _ = drain_and_emit(sess)
+  let mut dup62 = 0
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 62L { dup62 += 1 }
+  }
+  ps_must(dup62 == 0, "unchanged refresh after first-frame Delta must emit 0 frames for sub 62, got " + dup62.to_string())
   core_bus::disable()
 }

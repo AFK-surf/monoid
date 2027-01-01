@@ -670,7 +670,6 @@ fn emit_topic_refresh_sliced_body(
               Some(f) => f
               None => protocol::CoreEvent::Value(sub.id, new_val, None)
             }
-            if bus_id(sub.id) && core_bus::active_gen() > 0 { sub.last_page_seq = sess.core.topic_page_seq(sub.topic) }
             emit_runtime(sess, sub, fev)
             pool_chats_sent(sess, sub.topic)
           }
@@ -705,14 +704,14 @@ fn emit_topic_refresh_sliced_body(
         let same_gen = sub.auth_gen == ag && sub.vault_gen == vg
         let asked = sub.asked
         sub.asked = None
-        let ps = sess.core.topic_page_seq(sub.topic)
+        let bus_on = bus_id(sub.id) && core_bus::active_gen() > 0 && core_bus::typed_enabled()
+        let ps = if bus_on { sess.core.topic_page_seq(sub.topic, view=Some(now), sub_id=sub.id) } else { 0L }
         if !same_gen {
           sess.core.router.kept.forget(sub.topic)
           sess.core.router.clear_active_kept_tokens(sub.topic)
           clear_runtime_kept_tokens(sess, sub.topic)
           note_runtime_sent(sess, sub, None)
           sub.last_err = None
-          sub.last_page_seq = ps
           emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
           pool_chats_sent(sess, sub.topic)
         } else {
@@ -721,7 +720,6 @@ fn emit_topic_refresh_sliced_body(
               note_runtime_sent(sess, sub, None)
               sub.last_err = None
               sub.last_view = Some(now)
-              sub.last_page_seq = ps
               if core_bus::same_view(sess.core.router.kept.take_view(sub.topic, have, ag, vg), Some(now)) {
                 emit_runtime(sess, sub, protocol::CoreEvent::Same(sub.id))
               } else {
@@ -731,12 +729,11 @@ fn emit_topic_refresh_sliced_body(
               }
               pool_chats_sent(sess, sub.topic)
             }
-            None => if !core_bus::same_view(sub.last_view, Some(now)) || ps > sub.last_page_seq {
+            None => if !core_bus::same_view(sub.last_view, Some(now)) || (bus_on && ps > sub.last_page_seq) {
               sess.core.router.clear_active_kept_tokens(sub.topic)
               clear_runtime_kept_tokens(sess, sub.topic)
               note_runtime_sent(sess, sub, None)
               sub.last_err = None
-              sub.last_page_seq = ps
               emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
               pool_chats_sent(sess, sub.topic)
             }
@@ -842,7 +839,8 @@ fn emit_runtime_chat_patched_tracked(
   let shared = prior.next(new_val, spec, protocol::ShareWork::new())
   sub.source = Some(shared.source)
   let bus_on = bus_id(sub.id) && core_bus::active_gen() > 0
-  let ps = if bus_on { sess.core.topic_page_seq(sub.topic) } else { 0L }
+  let ps = if bus_on { sess.core.topic_page_seq(sub.topic, view=sub.last_view, sub_id=sub.id) } else { 0L }
+  let ps_opt = if bus_on { Some(ps) } else { None }
   let page_bumped = bus_on && ps > sub.last_page_seq
   if !physical_equal(prev_val, shared.value) {
     sub.last_val = Some(shared.value)
@@ -856,26 +854,22 @@ fn emit_runtime_chat_patched_tracked(
         } else {
           protocol::CoreEvent::Delta(sub.id, ops, None, false)
         }
-        if bus_on { sub.last_page_seq = ps }; emit_sub(sess.core, sub.topic, ev)
+        if bus_on { sub.last_page_seq = ps }; emit_sub(sess.core, sub.topic, ev, page_seq=ps_opt)
       } else if page_bumped {
-        sub.last_page_seq = ps; emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, shared.value, None))
+        sub.last_page_seq = ps; emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, shared.value, None), page_seq=ps_opt)
       }
     } else if topic_name == "chat" {
       // The chat can be large. Use the same ordinary delta and size test as store.ts #flush.
       let ops = protocol::diff(prev_val, shared.value)
-      let ev = if protocol::larger_than(ops, new_val) {
-        protocol::CoreEvent::Value(sub.id, new_val, None)
-      } else {
-        protocol::CoreEvent::Delta(sub.id, ops, None, false)
-      }
-      emit_sub(sess.core, sub.topic, ev)
+      let ev = if protocol::larger_than(ops, new_val) { protocol::CoreEvent::Value(sub.id, new_val, None) } else { protocol::CoreEvent::Delta(sub.id, ops, None, false) }
+      if bus_on { sub.last_page_seq = ps }; emit_sub(sess.core, sub.topic, ev, page_seq=ps_opt)
     } else {
-      if bus_on { sub.last_page_seq = ps }; emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, new_val, None))
+      if bus_on { sub.last_page_seq = ps }; emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, new_val, None), page_seq=ps_opt)
     }
   } else if page_bumped {
     sess.core.router.clear_active_kept_tokens(sub.topic)
     clear_runtime_kept_tokens(sess, sub.topic)
-    sub.last_page_seq = ps; emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, shared.value, None))
+    sub.last_page_seq = ps; emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, shared.value, None), page_seq=ps_opt)
   }
   true
 }

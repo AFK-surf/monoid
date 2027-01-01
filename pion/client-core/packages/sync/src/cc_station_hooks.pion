@@ -260,6 +260,7 @@ fn ClientCore::wire_station_hooks(
         if let Some(pg) = self.chat_pages.get(key) {
           self.flush_older_pending(pg, "miss_unsub")
           self.chat_pages.remove(key)
+          self.chats_windows.chat_page_seq.remove(key)
           self.outbox.tell(CoreEvent::OverlayApplied(station, th.to_string(), "chat_window"))
         }
       }

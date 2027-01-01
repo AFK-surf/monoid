@@ -70,6 +70,7 @@ struct ChatsWindows {
   /// Workspaces whose winning window open choice currently differs from `prefs.openChat`.
   window_open_shown : Map[String, Option[(String, String)]]
   page_seq : Map[String, Int64]
+  chat_page_seq : Map[String, Int64]
   mut page_seq_next : Int64
   mut emitting_page_seq : Int64
 }
@@ -84,6 +85,7 @@ fn ChatsWindows::new() -> ChatsWindows {
     focus_open_seq: 0L,
     window_open_shown: Map::new(),
     page_seq: Map::new(),
+    chat_page_seq: Map::new(),
     page_seq_next: 0L,
     emitting_page_seq: 0L,
   }
@@ -100,6 +102,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.focus_open_seq = 0L
   self.window_open_shown.clear()
   self.page_seq.clear()
+  self.chat_page_seq.clear()
   self.filed_whole = false
   self.forget_made()
 }
@@ -160,8 +163,41 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
   ]))
 }
 
-pub fn ClientCore::topic_page_seq(self : ClientCore, topic : protocol::Topic) -> Int64 {
-  if topic.name == "chats" { self.chats_windows.page_seq.get(chats_window_key(topic)).unwrap_or(0L) } else { 0L }
+pub fn ev_sub_id(ev : protocol::CoreEvent) -> Int64 { match ev { protocol::CoreEvent::View(id, _) | protocol::CoreEvent::Value(id, _, _) | protocol::CoreEvent::Delta(id, _, _, _) | protocol::CoreEvent::Same(id) => id; _ => -1L } }
+fn ClientCore::bump_chat_page_seq(self : ClientCore, st : String, th : Int) -> Unit { self.chats_windows.page_seq_next += 1L; self.chats_windows.chat_page_seq.set(chat_page_key(st, th), self.chats_windows.page_seq_next) }
+fn ClientCore::remove_chat_page_key(self : ClientCore, key : String) -> Unit { self.chat_pages.remove(key); self.chats_windows.chat_page_seq.remove(key) }
+fn ClientCore::tell_chat_window(self : ClientCore, st : String, th : Int, bump~ : Bool = true) -> Unit { if bump { self.bump_chat_page_seq(st, th) }; self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window")) }
+fn ClientCore::bump_and_refresh_chat_subs(self : ClientCore, st : String, th : Int) -> Unit { self.bump_chat_page_seq(st, th); self.refresh_open_chat_subs(st, th) }
+fn ClientCore::flush_newer_ahead(self : ClientCore, st : String, th : Int, seen_after : Option[Int], after : Int, flushed : Array[Bool], force~ : Bool = false) -> Unit {
+  if !flushed[0] && (force || (match seen_after { Some(sa) => sa >= 0 && after > sa; None => false })) { flushed[0] = true; self.tell_chat_window(st, th) }
+}
+fn ClientCore::page_entries_said(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, bump~ : Bool = true) -> Bool {
+  let had_entries = p.entries.is_some()
+  let had_tail = p.tail_changed || !had_entries
+  let was_gap = p.has_gap
+  let prev_last = p.shown_last()
+  let _ = self.page_entries(p, st, th, rows, self.rt.now())
+  let advanced = (had_entries && had_tail && p.shown_last() != prev_last) || (was_gap && !p.has_gap)
+  if advanced { self.tell_chat_window(st, th, bump=bump) } else if had_tail && p.shown_last() != prev_last { self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window")) }
+  advanced
+}
+pub fn ClientCore::topic_page_seq(self : ClientCore, topic : protocol::Topic, view~ : Option[core_bus::TypedView] = None, sub_id~ : Int64 = -1L) -> Int64 {
+  match topic.name {
+    "chats" => self.chats_windows.page_seq.get(chats_window_key(topic)).unwrap_or(0L)
+    "chat" => {
+      let (raw_st, th) = match view {
+        Some(core_bus::TypedView::Chat(cv)) if cv.thread is Some(t) => (match cv.thread_station { Some(s) if s != "" => s; _ => topic.param_str("station").unwrap_or("") }, Some(t.id))
+        _ if sub_id >= 0L => match self.chat_sub_resolved_target_i64(sub_id) {
+          Some((rst, Some(rth))) => (rst, Some(rth))
+          _ => (topic.param_str("station").unwrap_or(""), topic.param_int64("thread"))
+        }
+        _ => (topic.param_str("station").unwrap_or(""), topic.param_int64("thread"))
+      }
+      let st = if raw_st != "" { raw_st } else if sub_id >= 0L { match self.chat_sub_resolved_target_i64(sub_id) { Some((rst, _)) if rst != "" => rst; _ => self.station } } else { self.station }
+      match th { Some(t) if st != "" => self.chats_windows.chat_page_seq.get(chat_page_key_i64(st, t)).unwrap_or(0L); _ => 0L }
+    }
+    _ => 0L
+  }
 }
 pub fn ClientCore::emitting_page_seq(self : ClientCore) -> Int64 { self.chats_windows.emitting_page_seq }
 

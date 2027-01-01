@@ -1118,6 +1118,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (the new chat page's parse of the presets kept: read again as the core starts again)
   self.choose.presets_held = None
   self.chat_pages.clear()
+  self.chats_windows.chat_page_seq.clear()
   self.opened_kept.clear()
   self.moved_cache.clear()
   self.linked_meta_asks.kept.clear()

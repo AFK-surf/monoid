@@ -202,11 +202,32 @@ fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : C
 /// `min_target`: the furthest entry it is known to have though its summary says less (`chat_tail_mend`), wanted too;
 /// `probe`: asked whatever the summary says, till the station answers (`pending_after_probe`). Both kept on the slot
 /// till had, so a read asked again after a failure asks for as much.
-fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int, after_seq : Int, min_target : Int = 0, probe : Bool = false) -> Unit {
+fn page_allows_after(p : ChatPage, anchor : Int) -> Bool { match p.last { None => true; Some(l) => l > anchor } }
+fn ClientCore::snapshot_pre_newer(self : ClientCore, st : String, th : Int, taken : Option[(Int64, Int, Int)], my_req : Int64) -> Option[(ChatPage, Int, Int)] {
+  match taken {
+    Some((rg, rj, ra)) if rg == my_req => match self.chat_pages.get(chat_page_key(st, th)) {
+      Some(p) if p.jump_gen == rj => { let anchor = if p.entries.is_some() && p.shown_last() > 0 { p.shown_last() } else { ra }; if page_allows_after(p, anchor) { Some((p, rj, anchor)) } else { None } }
+      _ => None
+    }
+    _ => None
+  }
+}
+fn ClientCore::should_bump_pre_newer(self : ClientCore, st : String, th : Int, from : Int, to : Int, pre : Option[(ChatPage, Int, Int)]) -> Bool {
+  match pre {
+    Some((pre_p, rj, anchor)) => match self.chat_pages.get(chat_page_key(st, th)) {
+      Some(cur_p) => physical_equal(cur_p, pre_p) && cur_p.jump_gen == rj && page_allows_after(cur_p, anchor) && from <= anchor + 1 && to > anchor && self.entry_window_numbers(st, th, anchor + 1, anchor + 1, false).length() > 0
+      None => false
+    }
+    None => false
+  }
+}
+
+fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int, after_seq : Int, min_target : Int = 0, probe : Bool = false, latest_asked : Bool = false) -> Unit {
   if self.chat_only_ahead(st, th) { return }
   let slot = self.chat_open_slot_for(st, th)
   if min_target > slot.pending_after_target { slot.pending_after_target = min_target }
   if probe { slot.pending_after_probe = true }
+  if latest_asked { slot.pending_after_latest = true }
   match slot.after_in_flight {
     Some((a_seq, _)) if a_seq == after_seq => return
     _ => ()
@@ -294,8 +315,10 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
             }
           }
           if came > 0 {
+            let mut tail_open = false
             match self.chat_pages.get(chat_page_key(st, th)) {
               Some(p) => if p.last.is_none() {
+                tail_open = true
                 match p.entries {
                   Some(raw) if raw.length() > 0 => p.tail_changed = true
                   _ => p.entries = None
@@ -303,8 +326,10 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
               }
               None => ()
             }
+            if cur.pending_after_latest && tail_open { self.bump_chat_page_seq(st, th) }
             self.refresh_open_chat_subs(st, th)
           }
+          if !cur.pending_after { cur.pending_after_latest = false }
         }
       }
       // (refused for good, a 4xx but a timeout's or a limit's: wanted no more till the stream opens again or it is asked)
@@ -312,6 +337,7 @@ fn ClientCore::schedule_chat_open_after(self : ClientCore, st : String, th : Int
         cur.pending_after = false
         cur.pending_after_target = 0
         cur.pending_after_probe = false
+        cur.pending_after_latest = false
       }
       _ => {
         // (not answered, or refused for now: asked again after its backoff, and as the stream opens again)
@@ -404,6 +430,7 @@ fn ClientCore::chat_after_again(self : ClientCore, st : String, th : Int, slot :
     slot.pending_after = false
     slot.pending_after_target = 0
     slot.pending_after_probe = false
+    slot.pending_after_latest = false
     return
   }
   if !slot.pending_after_probe && slot.gap_tried == Some((held_max + 1, target, target, self.station_stream_no(st))) {
@@ -439,8 +466,9 @@ fn ClientCore::wake_failed_chat_older_on_stream_open(self : ClientCore, st : Str
     match self.chat_pages.get(k) {
       Some(p) if p.older is ChatOlder::Failed(_) => {
         p.older = ChatOlder::Ready(0)
+        p.older_gen = p.older_gen + 1
         match base_codec::parse_int64_str(k.slice(pref.length(), k.length())) {
-          Some(th) => self.refresh_open_chat_subs(st, th.to_int())
+          Some(th) => self.bump_and_refresh_chat_subs(st, th.to_int())
           None => ()
         }
       }
@@ -536,7 +564,7 @@ fn ClientCore::finish_skipped_holes_on_page(self : ClientCore, st : String, th :
         let win_first = held[i]
         let win_last = held[j]
         let new_last = if win_last < latest { Some(win_last) } else { None }
-        self.chat_page_moved(st, th, win_first, new_last)
+        self.chat_page_moved(st, th, win_first, new_last, bump=false)
         self.refresh_open_chat_subs(st, th)
         return
       }
