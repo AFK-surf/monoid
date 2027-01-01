@@ -224,7 +224,7 @@ fn sql_only_stmt(sql : String) -> (Int, Int) {
   let n = sql.length(); let (s, e, next) = sql_scan_stmt_at(sql, 0, n)
   if s < 0 || (next < n && sql_scan_stmt_at(sql, next, n).0 != -1) { (-1, -1) } else { (s, e) }
 }
-/// Bitmask over valid statements: 1=first Begin/Savepoint, 2=any tx control, 4=any Commit/Release, 8=any owner change, 32=any Rollback/RollbackTo; -1=error, 0=empty.
+/// Bitmask over valid statements: 1=first Begin/Savepoint, 2=any tx control, 4=any Commit/Release, 8=any owner change; -1=error, 0=empty.
 fn sql_multi_flags(sql : String) -> Int {
   let n = sql.length(); let mut pos = 0; let mut flags = 0; let mut seen = false
   while pos < n {
@@ -235,7 +235,6 @@ fn sql_multi_flags(sql : String) -> Int {
     if is_tx_control_kind(k) { flags = flags | 2 }
     if k is StmtKind::TxCommit || k is StmtKind::Release { flags = flags | 4 }
     if k is StmtKind::TxBegin || k is StmtKind::TxCommit || k is StmtKind::TxRollback || k is StmtKind::Release { flags = flags | 8 }
-    if is_rollback_kind(k) { flags = flags | 32 }
     pos = next
   }
   if seen { flags | 16 } else { 0 }
@@ -321,10 +320,15 @@ fn classify_stmt(sql : String) -> StmtKind {
 
 fn classify_first_stmt(sql : String) -> (StmtKind, String) {
   let n = sql.length()
-  let (s, e, _) = sql_scan_stmt_at(sql, 0, n)
-  if s == -2 { return (StmtKind::MultiStmt, sql) }
-  if s == -1 { return (StmtKind::ReadOnly, "") }
-  (classify_span(sql, s, e), sql.slice(s, e))
+  let mut pos = 0
+  while pos < n {
+    let (s, e, next) = sql_scan_stmt_at(sql, pos, n)
+    if s == -2 { return (StmtKind::MultiStmt, sql) }
+    if s == -1 { return (StmtKind::ReadOnly, "") }
+    if e > s { return (classify_span(sql, s, e), sql.slice(s, e)) }
+    pos = next
+  }
+  (StmtKind::ReadOnly, "")
 }
 
 fn is_tx_control_kind(k : StmtKind) -> Bool {
@@ -333,11 +337,6 @@ fn is_tx_control_kind(k : StmtKind) -> Bool {
 
 fn is_rollback_kind(k : StmtKind) -> Bool {
   k is StmtKind::TxRollback || k is StmtKind::RollbackTo
-}
-
-fn multi_stmt_has_rollback(sql : String) -> Bool {
-  let f = sql_multi_flags(sql)
-  f > 0 && (f & 32) != 0
 }
 
 fn rollback_did_not_run(msg : String) -> Bool {
@@ -351,12 +350,6 @@ fn Sql::note_rollback(self : Sql) -> Unit {
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
-}
-
-fn Sql::finish_failed_rollback(self : Sql, kind : StmtKind, err_msg : String, pre_any : Int64) -> Unit {
-  if !self.closed && is_rollback_kind(kind) && self.any_table_gen == pre_any && !rollback_did_not_run(err_msg) {
-    self.note_rollback()
-  }
 }
 
 fn multi_stmt_has_kind(sql : String, only_commit : Bool) -> Bool {
@@ -460,13 +453,11 @@ fn Sql::reconcile_bare_tx(self : Sql, ro_before : Int64) -> Unit {
 }
 
 /// Apply transaction ownership transition after a statement returned `Ok` from the driver.
-/// Pass `invalidate_rollback=false` from entry points that already invalidated pre-driver.
 /// Pass `known_kind` when the caller has already classified `sql` to skip rescanning.
-fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, invalidate_rollback : Bool = true, known_kind : Option[StmtKind] = None) -> Unit {
+fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, known_kind : Option[StmtKind] = None) -> Unit {
   let managed = owner_is_managed(self.tx_owner)
-  if !invalidate_rollback && managed { return }
   let kind = match known_kind { Some(k) => k; None => classify_stmt(sql) }
-  if invalidate_rollback && is_rollback_kind(kind) { self.note_rollback() }
+  if is_rollback_kind(kind) { self.note_rollback() }
   if managed { return }
   match kind {
     StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::RollbackTo | StmtKind::Write => ()

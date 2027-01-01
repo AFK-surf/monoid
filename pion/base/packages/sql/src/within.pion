@@ -85,7 +85,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
   if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
   if self.settling { return Within::Refused("settling") }
   let q = self.as_built(sql)
-  let _ = match self.classify_and_gate(q, ExpectedOwner::Any, true) {
+  let kind = match self.classify_and_gate(q, ExpectedOwner::Any, true) {
     GateAction::Reject(msg) => return if self.closed { Within::Failed(shell::ShellError::{ message: msg }) } else { Within::Refused(msg) }
     GateAction::SkipOk => return Within::Done([])
     GateAction::RollbackAndErr(msg) => {
@@ -94,7 +94,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
     }
     GateAction::Proceed(k) => k
   }
-  let (exec_kind, exec_sql) = classify_first_stmt(q)
+  let (exec_kind, exec_sql) = if kind is StmtKind::MultiStmt { classify_first_stmt(q) } else { (kind, q) }
   let is_pure_read = exec_kind is StmtKind::ReadOnly
   let is_ckpt = exec_kind is StmtKind::WalCheckpoint
   let ro_before = self.ro_epoch
@@ -143,16 +143,21 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
       let multi_ctrl = (exec_kind is StmtKind::MultiStmt) && multi_stmt_has_kind(exec_sql, false)
       match w {
-        Within::Out(_) => if is_rollback_kind(exec_kind) {
+        Within::Out(_) =>
+        if self.tx_owner is TxOwner::Within(_) {
+          ()
+        } else if is_rollback_kind(exec_kind) {
           self.note_within_error(exec_sql, false)
-          if !self.closed && self.any_table_gen == pre_any { self.note_rollback() }
+          if !self.closed && self.any_table_gen == pre_any && !e.message.contains("already preempted") { self.note_rollback() }
         }
         Within::Refused(_) => ()
         _ => {
           if !settle_bare || multi_ctrl || (exec_kind is StmtKind::Release) || (exec_kind is StmtKind::TxRollback) {
             self.note_within_error(exec_sql, true)
           }
-          self.finish_failed_rollback(exec_kind, e.message, pre_any)
+          if !self.closed && is_rollback_kind(exec_kind) && self.any_table_gen == pre_any && !rollback_did_not_run(e.message) {
+            self.note_rollback()
+          }
         }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -221,7 +226,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       SqlResult::Ok(_) => ()
     }
   }
-  let _ = match self.classify_and_gate(sql, ExpectedOwner::Any, false) {
+  let kind = match self.classify_and_gate(sql, ExpectedOwner::Any, false) {
     GateAction::Reject(msg) => return if self.closed { Within::Failed(shell::ShellError::{ message: msg }) } else { Within::Refused(msg) }
     GateAction::SkipOk => return Within::Done(0)
     GateAction::RollbackAndErr(msg) => {
@@ -230,7 +235,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     }
     GateAction::Proceed(k) => k
   }
-  let (exec_kind, exec_sql) = classify_first_stmt(sql)
+  let (exec_kind, exec_sql) = if kind is StmtKind::MultiStmt { classify_first_stmt(sql) } else { (kind, sql) }
   let ro_before = self.ro_epoch
   let settle_bare = is_bare_settle_stmt(self.tx_owner, exec_sql, exec_kind, false, false)
   if settle_bare { self.settling = true }
@@ -276,25 +281,30 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       let w : Within[Int] = within_of(e)
       let multi_ctrl = (exec_kind is StmtKind::MultiStmt) && multi_stmt_has_kind(exec_sql, false)
       match w {
-        Within::Out(_) => if !settle_bare {
-          self.rolled_back()
+        Within::Out(_) =>
+        if self.tx_owner is TxOwner::Within(_) {
+          ()
         } else if is_rb_kind {
           self.note_within_error(exec_sql, false)
-          if !self.closed && self.any_table_gen == pre_any { self.note_rollback() }
+          if !self.closed && self.any_table_gen == pre_any && !e.message.contains("already preempted") { self.note_rollback() }
+        } else if !settle_bare {
+          self.rolled_back()
         }
         Within::Refused(_) => ()
         _ => {
           if !settle_bare || multi_ctrl || (exec_kind is StmtKind::Release) || (exec_kind is StmtKind::TxRollback) {
             self.note_within_error(exec_sql, true)
           }
-          self.finish_failed_rollback(exec_kind, e.message, pre_any)
+          if !self.closed && is_rb_kind && self.any_table_gen == pre_any && !rollback_did_not_run(e.message) {
+            self.note_rollback()
+          }
         }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       w
     }
     shell::AskResult::Ok(ans) => {
-      self.note_tx_sql(exec_sql, ro_before=ro_before, invalidate_rollback=is_rb_kind, known_kind=Some(exec_kind))
+      self.note_tx_sql(exec_sql, ro_before=ro_before, known_kind=Some(exec_kind))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
       match ans {
