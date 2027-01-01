@@ -274,10 +274,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         let by_key = k.keyed_by(agents, agent_key)
         k.each(fn() { by_key.keys() }, fn(key) { key }, fn(row, key) {
           let key = key.untracked()
-          info_agent_row_node(row, src, fn() { by_key.get(key) }, flat=true, fn() {
-            close()
-            open_agent(src, r, key)
-          })
+          info_agent_row_node(row, src, fn() { by_key.get(key) }, flat=true, fn() { open_listed_agent(src, r, key, by_key.get(key), close) })
         }, loc="src/sfapp/sheets.pion@stillfail")
       })
     }, loc="src/sfapp/sheets.pion@stillfail")
@@ -804,12 +801,13 @@ fn open_info(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 
 ///|
 /// An agent of the chat in brief (agent_body's, as nodes of the window's tree made once in `v`, open_agent's panel's
-/// body), as the chat and the core's `agentCard` say it now: its head (its mark, its name and where it stands, a stop
-/// while it works), its latest lines, what is wrong, the figures that say most; then what is the agent's own: what it
-/// runs on, its account, its history, its context by hand (context.mbt), its jobs. Of the station it runs on it says only
-/// that it is down: its screens and its files are that one's own card's (settings::open_station_peek, the other half of
-/// the key over the message field), the folder it works in the chat's info's (sfpages' chat_work), the chat's move to
-/// another station the chat's menu's. A row that opens something closes the panel (`close`) first.
+/// body), as the chat and the core's `agentCard` say it now: its head (its mark, its name, a stop while it works), what
+/// it is doing and did before (sfpages' agent_trail_node), what is wrong, the figures that say most; then what is the
+/// agent's own: what it runs on, its account, its history, its context by hand (context.mbt), its jobs. Of the station
+/// it runs on it says only that it is down: its screens and its files are that one's own card's
+/// (settings::open_station_peek, the other half of the key over the message field), the folder it works in the chat's
+/// info's (sfpages' chat_work), the chat's move to another station the chat's menu's. A row that opens something closes
+/// the panel (`close`) first.
 fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, close : () -> Unit) -> Unit {
   let chat = fn() { sfbase::chat_head_raw(src, r) }
   // (the agent as the chat has it, told only as it changes: what reads it not run again as each message of the chat
@@ -827,12 +825,16 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   v.box(fn(col) {
     sf::style_node(col, fn() { title_row_whole() }, loc="src/sfapp/sheets.pion@stillfail")
     agent_title_node(col, src, r, key, a)
-    // (no outer card around them: its latest lines and what is wrong on the panel's ground, at its figures' words,
+    // (no outer card around them: what it does and what is wrong on the panel's ground, at its figures' words,
     // its figures each a block of their own out to the panel's cards' sides, the room of its cards under them; each
     // part opening its room as what it says comes, the card read after the sheet rose: a part there as it is made at
     // once, one that comes later from none to all of its height, the sheet going with it, never a step, 2026-11-09 the
     // user: 「好像还存在高度突变的元素」)
-    sf::reveal_part_node(col, fn() { card().latest.items.length() > 0 }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
+    col.box(fn(t) {
+      sf::style_node(t, fn() { agent_title_trail() }, loc="src/sfapp/sheets.pion@stillfail")
+      sfpages::agent_trail_node(t, src, r, a, card, marks=(agent_title_mark, agent_title_mark_gap, 0.0))
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    |> ignore
     // (its notes out to the panel's cards' sides, as its figures' tiles under them are)
     sf::reveal_part_node(col, fn() { card().attention.items.length() > 0 }, look=fn(b) { sf::panel_card_out_node(b) }, fn(n) {
       agent_notes_node(n, card, 0.0, px=0.0, pb=agent_notes_under, on_compaction=fn() {
@@ -1064,7 +1066,7 @@ fn name_starts(name : String) -> Array[String] {
 /// of an untitled dialog's close key: its maker's mark and its name, as its chat's lists of agents have it, and its stop
 /// at the line's end while it works. Its name whole (two agents of one model part at its end alone), on as many lines as
 /// it takes beside the stop; where that leaves it less than a long word of a name, the stop under it instead, at the end
-/// of a line of its own. Under them where it stands, its dot under the mark and its words under the name.
+/// of a line of its own.
 fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[core_bus::TypedChatAgent]) -> Unit {
   // (its first line as tall as what it holds: the stop, or the close key it stands beside in a dialog; its mark on its
   // name's first line, and that one on the middle of it)
@@ -1104,7 +1106,6 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
       }, loc="src/sfapp/sheets.pion@stillfail")
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
-    sfpages::agent_status_node(head, src, a, under=(agent_title_mark, agent_title_mark_gap))
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }
@@ -1212,41 +1213,6 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
 // moved to 00_init_order.pion: agent_stop_words
 
 ///|
-/// Its latest lines (agent_lines', as a node) in `v`, the core's card as `card` has it now: the things it did, then
-/// what it does now, in the ink; each on one line of 18, cut short where it runs past it (an agent's own words).
-fn agent_lines_node(v : view::View, card : () -> core_bus::TypedAgentCardView) -> Unit {
-  sf::style_node(v, fn() { agent_lines() }, loc="src/sfapp/sheets.pion@stillfail")
-  // (its lines made with it, all at once: the block comes in whole as the card is read, never its room first and its
-  // lines a frame after; each by its place, what it says bound: a line said anew makes nothing again)
-  v.box(fn(col) {
-    col.gap(.Is(agent_lines_gap), loc="src/sfapp/sheets.pion@stillfail") |> ignore
-    col.each(fn() { collections::arr_mapi(card().latest.items.to_array(), fn(i, l) { (i, l.text, l.now.unwrap_or(false)) }) }, fn(l) { l.0 }, at_once=true, fn(row, l) {
-      job_runs_node(row, fn() { [text::span(l.get().1)] }, fn() { job_words(sf::theme().t.meta, wrap=false, line=agent_line_h) }, fn() {
-        let t = sf::theme()
-        if l.get().2 {
-          t.p.text
-        } else {
-          t.p.muted
-        }
-      })
-    }, loc="src/sfapp/sheets.pion@stillfail")
-  }, loc="src/sfapp/sheets.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// Its lines: none over, 14 under, on the line of its name's words, 4 apart (on the spacing's scale: 3 was not), on lines
-/// of 18.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_lines
-
-///|
-// moved to 00_init_order.pion: agent_lines_gap
-
-///|
-// moved to 00_init_order.pion: agent_line_h
-
-///|
 /// The figures that say most in an agent's card (agent_tiles', as nodes: UsageTiles.kt) in `v`, `top` under what is
 /// over them, the core's card as `card` has it now: the library's roomy figures (@sfpages.usage_tiles_node: what it
 /// cost, the cache's hit rate, how full its context is, each its share of the row, as large as fits); its context's
@@ -1265,6 +1231,20 @@ fn card_tiles_node(v : view::View, card : () -> core_bus::TypedAgentCardView, to
       sfpages::usage_tiles_node(t, card, tips, roomy=true, top=top)
     }
   }, loc="src/sfapp/sheets.pion@stillfail")
+}
+
+///|
+/// Agent `key` (`a`, as its chat says it) pressed in a sheet that lists it (`close` closes that one): the agent's card in
+/// its place. A sheet put in another's place is seen from the first and goes at once from as tall as that one to its own
+/// height, so the press waits for what its card says it did (@sf.open_hold_ms at most), which the core says a moment after
+/// the card's first answer: come while the sheet goes down without them, those lines sent it up again.
+fn open_listed_agent(src : sfbase::Source, r : sfbase::ChatRef, key : String, a : Option[core_bus::TypedChatAgent], close : () -> Unit) -> Unit {
+  let ran = a is Some(x) && (x.status == "running" || x.session.last_turn is Some(_))
+  sfbase::present_answered(src, [sfpages::agent_card_ask(sfbase::chat_station_now(src, r), key)], fn() {
+    close()
+    open_agent(src, r, key)
+  }, most=sf::open_hold_ms, whole=fn(said) { !ran || said[0] is Option::None || sfbase::agent_card_of(said[0]).latest.items.length() > 0 })
+  |> ignore
 }
 
 ///|
@@ -1295,10 +1275,7 @@ fn station_agents_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
         let by_key = k.keyed_by(agents, agent_key)
         k.each(fn() { by_key.keys() }, fn(key) { key }, fn(row, key) {
           let key = key.untracked()
-          info_agent_row_node(row, src, fn() { by_key.get(key) }, fn() {
-            close()
-            open_agent(src, r, key)
-          })
+          info_agent_row_node(row, src, fn() { by_key.get(key) }, fn() { open_listed_agent(src, r, key, by_key.get(key), close) })
         }, loc="src/sfapp/sheets.pion@stillfail")
       }, loc="src/sfapp/sheets.pion@stillfail")
     }, loc="src/sfapp/sheets.pion@stillfail")

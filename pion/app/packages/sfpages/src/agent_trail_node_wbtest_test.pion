@@ -1,0 +1,64 @@
+import "collections"
+import "core_bus"
+
+// What an agent's trail says at a step (agent_trail_node), worked out of the two things the core says apart: the step it
+// is at (`live`) and its card's latest lines, each told in its own time.
+
+///|
+/// A card's line, its entry `key` ("now": what it does now) and its words.
+fn trail_line(key : String, text : String) -> core_bus::TypedCardLine {
+  core_bus::TypedCardLine::{ key: key, text: text, now: if key == "now" { Some(true) } else { Option::None } }
+}
+
+///|
+/// A step of an agent, its key and its words.
+fn trail_at(key : String, text : String) -> core_bus::TypedActivityNow {
+  core_bus::TypedActivityNow::{ key: key, text: text, mono: Option::None, important: Option::None, since: Option::None, last_progress_at: Option::None, last_progress_clock: Option::None }
+}
+
+///|
+/// What `t` says: its step's words, its entry, the entries of what was before it.
+fn trail_repr(t : TrailSaid) -> String {
+  let step = match t.step { Some(n) => n.text; Option::None => "no step" }
+  let entry = match t.entry { Some(e) => "\{e}"; Option::None => "?" }
+  "\{step} \{entry} after \{collections::arr_map(t.before, fn(l) { l.key }).join(", ")}"
+}
+
+///|
+test "an agent's trail: the line of its step is that step, at its own place in its history, whatever calls it made at once; the same command run twice is two steps" {
+  let (read, test_, other) = ("读取 output.txt", "运行 pionc test --release", "编辑 src/ui/list.mbt")
+  for c in [
+    ("at its latest line", Some(trail_at("b", test_)), [trail_line("1", read), trail_line("2", other), trail_line("4", test_)], "运行 pionc test --release 4 after 2, 1"),
+    ("past its latest line", Some(trail_at("think", "思考中")), [trail_line("1", read), trail_line("2", test_), trail_line("now", "思考中")], "思考中 ? after 2, 1"),
+    ("its line not told yet", Some(trail_at("c", other)), [trail_line("1", read), trail_line("2", test_)], "编辑 src/ui/list.mbt ? after 2, 1"),
+    ("two calls at once, the later one over first", Some(trail_at("a", test_)), [trail_line("2", test_), trail_line("3", read), trail_line("now", test_)], "运行 pionc test --release 2 after 3"),
+    ("the same command run twice", Some(trail_at("d", test_)), [trail_line("2", test_), trail_line("3", test_)], "运行 pionc test --release 3 after 2"),
+    ("the same command run again, its line not told yet", Some(trail_at("d", test_)), [trail_line("2", test_), trail_line("3", read)], "运行 pionc test --release ? after 3, 2"),
+    ("at no step", Option::None, [trail_line("2", test_), trail_line("3", read)], "no step ? after 3, 2"),
+    ("nothing told", Option::None, [], "no step ? after "),
+  ] {
+    let (what, step, latest, wanted) = c
+    let said = trail_repr(trail_said(step, latest))
+    if said != wanted { panic("\{what}: \{said}") }
+  }
+}
+
+///|
+test "an agent's trail as its steps go on: while a step has its turn still, all that is said is that step's, as it was; the next one's whole at its own turn, none of them lost" {
+  let (a, b, c) = (trail_at("a", "读取 output.txt"), trail_at("b", "运行 pionc test --release"), trail_at("c", "编辑 src/ui/list.mbt"))
+  let (la, lb, lc) = (trail_line("1", a.text), trail_line("2", b.text), trail_line("3", c.text))
+  let said = fn(all : Array[TrailSaid]) { collections::arr_map(all, trail_repr).join(" | ") }
+  let mut turns : Array[TrailSaid] = []
+  for step in [
+    // (the step the core says, the lines it says, whose turn it is, what is left to show)
+    (Some(a), [la], "a", "读取 output.txt 1 after "), (Some(b), [la, lb], "a", "读取 output.txt 1 after  | 运行 pionc test --release 2 after 1"),
+    (Some(c), [la, lb, lc], "a", "读取 output.txt 1 after  | 运行 pionc test --release 2 after 1 | 编辑 src/ui/list.mbt 3 after 2, 1"),
+    (Some(c), [la, lb, lc], "b", "运行 pionc test --release 2 after 1 | 编辑 src/ui/list.mbt 3 after 2, 1"), (Some(c), [la, lb, lc], "c", "编辑 src/ui/list.mbt 3 after 2, 1"),
+    // (at rest at once, whoever's turn it is; at work again, from there)
+    (Option::None, [la, lb, lc], "c", "no step ? after 3, 2, 1"), (Some(a), [lb, lc], "c", "读取 output.txt ? after 3, 2"),
+  ] {
+    let (now, latest, turn, wanted) = step
+    turns = trail_turns(turns, trail_said(now, latest), turn)
+    if said(turns) != wanted { panic("\{said(turns)}, not \{wanted}") }
+  }
+}

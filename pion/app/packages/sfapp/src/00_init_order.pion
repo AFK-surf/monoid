@@ -1017,7 +1017,12 @@ fn info_title_words() -> ui::Style {
 
 // origin: sheets.mbt:52:1:36:36
 fn agent_title_head() -> ui::Style {
-  css_kept("w=Full pt=S1 pb=S3 gap=S1_5")
+  css_kept("w=Full pt=S1 pb=S1_5")
+}
+
+/// What it does, under its name.
+fn agent_title_trail() -> ui::Style {
+  css_kept("w=Full pb=S3")
 }
 
 fn agent_row_line() -> ui::Style {
@@ -1151,17 +1156,6 @@ let agent_stop_icon : Double = 11.0
 
 // origin: sheets.mbt:1370:1:40:40
 let agent_stop_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=false)
-
-// origin: sheets.mbt:1404:1:31:31
-fn agent_lines() -> ui::Style {
-  style_kept("agent_lines", fn() { ui::css("w=Full pb=S3_5").then(ui::style(pl=sf::room_of(agent_title_mark + agent_title_mark_gap))) })
-}
-
-// origin: sheets.mbt:1407:1:32:32
-let agent_lines_gap : Double = 4.0
-
-// origin: sheets.mbt:1410:1:29:29
-let agent_line_h : Double = 18.0
 
 // origin: sheets.mbt:1542:1:29:29
 fn info_fill() -> ui::Style {

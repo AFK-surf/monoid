@@ -1,0 +1,234 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// What one of a chat's agents is doing, told as a parcel's way is, the same wherever the agent is shown in brief (its
+// sheet on a phone, its card on a large screen): the step it is at first, with its clock, under it those it took before,
+// the latest first, each a dot on one line.
+
+///|
+/// The step agent `a` is at, as the core says it (`live`, what its line in the chat reads), else as its card's latest
+/// line does, its clock not known then. None while it is at none: it waits, is queued or at rest, or its station is down
+/// (`offline`) and it may be past the step last heard of.
+fn trail_step(a : Option[core_bus::TypedChatAgent], offline : Bool, live : () -> Option[core_bus::TypedLiveView], card : () -> core_bus::TypedAgentCardView) -> Option[core_bus::TypedActivityNow] {
+  guard a is Some(x) && x.status == "running" && !offline && x.wait is None && x.session.status_lead != Some("wait") && x.session.status_lead != Some("watch") else { return Option::None }
+  match working_live_now(live()) {
+    Some(n) if n.text != "" => return Some(n)
+    _ => ()
+  }
+  for l in card().latest.items.to_array() {
+    if l.now == Some(true) && l.text != "" {
+      return Some(core_bus::TypedActivityNow::{ key: l.key, text: l.text, mono: None, important: None, since: None, last_progress_at: None, last_progress_clock: None })
+    }
+  }
+  Option::None
+}
+
+///|
+/// What the trail says at one step: the step (None: the agent is at none), the step's entry in its history (None: not
+/// known), what it did before it, the latest first.
+
+#derive(Eq)
+struct TrailSaid {
+  step : Option[core_bus::TypedActivityNow]
+  entry : Option[Int]
+  before : Array[core_bus::TypedCardLine]
+}
+
+///|
+/// The trail of an agent at `step`, its card's latest lines `latest` (the oldest first). A line of the step itself is that
+/// step, not one before it: the last line, or where the card says it is at the step still with others over since (calls
+/// made at once), the last with its words. The same command run twice is two steps.
+fn trail_said(step : Option[core_bus::TypedActivityNow], latest : Array[core_bus::TypedCardLine]) -> TrailSaid {
+  let did = collections::arr_filter(latest, fn(l) { l.now != Some(true) })
+  let own = match step {
+    Some(n) => {
+      let still = collections::arr_any(latest, fn(l) { l.now == Some(true) && l.text == n.text })
+      let mut at = did.length() - 1
+      while still && at >= 0 && did[at].text != n.text { at -= 1 }
+      if at >= 0 && did[at].text == n.text { Some(at) } else { Option::None }
+    }
+    Option::None => Option::None
+  }
+  match own {
+    Some(i) => TrailSaid::{ step: step, entry: line_entry(did[i].key), before: collections::arr_rev(collections::arr_concat(collections::array_slice_clamp(did, 0, i), collections::arr_drop(did, i + 1))) }
+    Option::None => TrailSaid::{ step: step, entry: Option::None, before: collections::arr_rev(did) }
+  }
+}
+
+///|
+/// What is left to show, the one shown first: of the steps said of late (`was`, then `now`'s) those from the one whose
+/// turn it is (`turn`, its key) on, each with the trail as it was while that step was the one said.
+fn trail_turns(was : Array[TrailSaid], now : TrailSaid, turn : String) -> Array[TrailSaid] {
+  guard now.step is Some(n) else { return [now] }
+  let of = fn(t : TrailSaid, key : String) { t.step is Some(s) && s.key == key }
+  let said = collections::arr_concat(collections::arr_filter(was, fn(t) { t.step is Some(_) && !of(t, n.key) }), [now])
+  match collections::arr_search_by(said, fn(t) { of(t, turn) }) {
+    Some(i) => collections::arr_drop(said, i)
+    Option::None => [now]
+  }
+}
+
+///|
+/// Agent `a` of chat `r` in `v`: where it is (a step while it works, as its line in the chat says it, steadied; else where
+/// it stands, and since when), then what it did before as its `card` says it, each line pressed to its place in its
+/// history (`press`, None: to its end, its place not known; not given: no line is pressed). `marks`: how wide the dots'
+/// column is, how far after it the words start, how far down the first of them; `end`: what is at the first line's end.
+pub fn agent_trail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, a : () -> Option[core_bus::TypedChatAgent], card : () -> core_bus::TypedAgentCardView, marks~ : (Double, Double, Double), end? : (view::View) -> Unit, press? : (Option[Int]) -> Unit) -> Unit {
+  let (side, gap, top) = marks
+  let station = v.memo(fn() { sfbase::chat_station_now(src, r) })
+  let offline = fn() { match sfbase::chat_head_raw(src, r) { Some(c) => c.offline; _ => false } }
+  let live = fn() {
+    let key = match a() { Some(x) => x.session.key; _ => "" }
+    sfbase::live_view_of(src.topic("live", collections::ordered_map_from_array([("station", codec::Json::String(station())), ("key", codec::Json::String(key))])).get().value)
+  }
+  let step = signals::computed(fn(_) { trail_step(a(), offline(), live, card) }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+  let shown = activity_steady_node(v, ActivitySteadies::new(), "", fn() {
+    match step.get() {
+      Some(n) => ActivitySaid::{ key: n.key, words: n.text, mono: false, important: n.important == Some(true) }
+      Option::None => ActivitySaid::{ key: "", words: "", mono: false, important: false }
+    }
+  }, fn() { Option::None })
+  // (its words, its clock, where it is pressed to and what was before it read of one value: as a step gives way to the
+  // next they all change in one frame)
+  let turns = signals::computed(fn(was) {
+    trail_turns(match was { Some(x) => x; Option::None => [] }, trail_said(step.get(), card().latest.items.to_array()), shown().said.key)
+  }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+  let at = v.memo(fn() { turns.get()[0] })
+  let at_step = v.memo(fn() { at().step is Some(_) })
+  let said = v.memo(fn() {
+    match (at().step, a()) {
+      (Some(n), _) => n.text
+      (_, Some(x)) => x.session.status_text
+      _ => ""
+    }
+  })
+  let tick = agent_card_seconds(v, src, fn() {
+    match at().step {
+      Some(n) if n.since is Some(from) => Some((from.to_double(), Option::None))
+      _ => agent_wait_of(a())
+    }
+  })
+  // (how long, as its line in the chat says it; whether that is that it may be stuck)
+  let clock = v.memo(fn() {
+    tick() |> ignore
+    let now = (src.now)()
+    match (at().step, agent_wait_of(a())) {
+      (Some(n), Some((since, Option::None))) => working_turn_clock(since, collections::opt_map(n.since, fn(t) { t.to_double() }), collections::opt_map(n.last_progress_at, fn(t) { t.to_double() }), n.mono == Some(true), now)
+      _ => (agent_since_words(now, a()), false)
+    }
+  })
+  let timed = v.memo(fn() { clock().0 != "" })
+  let stuck = v.memo(fn() { clock().1 })
+  // (each part of it whole on its line: never `5s` alone under `本步 12s · 回合 3m`)
+  let clock_first = v.memo(fn() { clock().0.split(" · ")[0] })
+  let clock_rest = v.memo(fn() { collections::arr_drop(clock().0.split(" · "), 1).join(" · ") })
+  let tone = v.memo(fn() { agent_tone_state(match a() { Some(x) => x.session.tone; _ => "" }) })
+  let before = v.memo(fn() { at().before })
+  let some = v.memo(fn() { before().length() > 0 })
+  let oldest = v.memo(fn() { match collections::arr_last(before()) { Some(l) => l.key; Option::None => "" } })
+  v.box(fn(row) {
+    trail_line_node(row, side, gap, top, .Ui, 7.0, fn() { false }, some, fn(m) {
+      sf::state_dot_node(m, tone, loc="src/sfpages/agent_trail_node.pion@stillfail")
+    }, fn(w) {
+      let line = fn(n : view::View) {
+        n.row(.Is(true), loc="src/sfpages/agent_trail_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/agent_trail_node.pion@stillfail").wraps(.Is(Some(0.0)), loc="src/sfpages/agent_trail_node.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+        sf::words_node(n, said, fn() { if at_step() { agent_trail_now } else { agent_trail_stands } }, loc="src/sfpages/agent_trail_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/agent_trail_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+        n.show(timed, at_once=true, fn(c) {
+          c.shrink(.Is(1.0), loc="src/sfpages/agent_trail_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+          sf::said_parts_node(c, [.Words(clock_first), .Words(clock_rest)], fn() {
+            if stuck() { agent_trail_stuck } else if press is Some(_) && sf::lit_node(n) { agent_trail_clock_lit } else { agent_trail_clock }
+          }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+      }
+      match press {
+        Some(f) => sf::action_box_node(w, said, fn(_) { f(signals::untracked(at).entry) }, line, loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+        Option::None => w.box(line, loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+      }
+    })
+    match end {
+      Some(f) => f(row)
+      Option::None => ()
+    }
+  }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+  |> ignore
+  sf::reveal_part_node(v, some, fn(rows) {
+    rows.each(before, fn(l) { l.key }, fn(row, l) {
+      let key = l.untracked().key
+      let words = fn() { l.get().text }
+      let on = row.memo(fn() { oldest() != key })
+      let line = fn(n : view::View) {
+        trail_line_node(n, side, gap, trail_line_room, .Meta, trail_done_dot, fn() { true }, on, fn(m) {
+          m.box(fn(d) { d.width(.Is(Some(trail_done_dot)), loc="src/sfpages/agent_trail_node.pion@stillfail").height(.Is(Some(trail_done_dot)), loc="src/sfpages/agent_trail_node.pion@stillfail").radius(.Is(1.0e6), loc="src/sfpages/agent_trail_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(.Border) }), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore }, loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+        }, fn(w) {
+          sf::words_node(w, words, fn() { if press is Some(_) && sf::lit_node(n) { agent_trail_done_lit } else { agent_trail_done } }, loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+        })
+      }
+      match press {
+        Some(f) => sf::action_box_node(row, words, fn(_) { f(line_entry(key)) }, line, loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+        Option::None => line(row)
+      }
+    }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+  }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+}
+
+///|
+/// One line of the trail in `row`: its dot (`dot`, `size` across) on the middle of the first line of its words, of size
+/// `words`, `top` down; the trail drawn up to it from the one before (`from`) and on from it to the one after (`on`);
+/// what it says (`says`) beside it, its room under it (the last one too: no line moves as another becomes the last).
+fn trail_line_node(row : view::View, side : Double, gap : Double, top : Double, words : ui::TextSize, size : Double, from : () -> Bool, on : () -> Bool, dot : (view::View) -> Unit, says : (view::View) -> Unit) -> Unit {
+  row.row(.Is(true), loc="src/sfpages/agent_trail_node.pion@stillfail").gap(.Is(gap), loc="src/sfpages/agent_trail_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_trail_node.pion@stillfail").fills_across(.Is(true), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+  row.box(fn(m) {
+    m.width(.Is(Some(side)), loc="src/sfpages/agent_trail_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/agent_trail_node.pion@stillfail").fills_across(.Is(true), loc="src/sfpages/agent_trail_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+    let line = fn(shows : () -> Bool) {
+      fn(l : view::View) { l.width(.Is(Some(1.0)), loc="src/sfpages/agent_trail_node.pion@stillfail").ground(.By(fn() { if shows() { ui::tree_theme().color(.Line) } else { sf::no_ground } }), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore }
+    }
+    m.box(line(from), loc="src/sfpages/agent_trail_node.pion@stillfail").height(.By(fn() { Some(sf::dmax(0.0, top + (sf::node_line(m, ui::tree_theme().text_size(words)) - size) / 2.0 - trail_apart)) }), loc="src/sfpages/agent_trail_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/agent_trail_node.pion@stillfail").margin(.Is((0.0, 0.0, 0.0, trail_apart)), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+    dot(m)
+    m.box(line(on), loc="src/sfpages/agent_trail_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/agent_trail_node.pion@stillfail").margin(.Is((0.0, trail_apart, 0.0, 0.0)), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+  |> ignore
+  row.box(fn(w) {
+    w.grow(.Is(1.0), loc="src/sfpages/agent_trail_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/agent_trail_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/agent_trail_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/agent_trail_node.pion@stillfail").padding(.Is((0.0, top, 0.0, trail_line_room)), loc="src/sfpages/agent_trail_node.pion@stillfail") |> ignore
+    says(w)
+  }, loc="src/sfpages/agent_trail_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The room over and under a line of the trail.
+let trail_line_room : Double = 3.0
+
+///|
+/// How far from a dot the trail is drawn.
+let trail_apart : Double = 4.0
+
+///|
+/// The dot of what it did before, smaller than the library's at its step.
+let trail_done_dot : Double = 5.0
+
+///|
+/// Where it stands, whole: what it asks of a person may be a few sentences. The step it is at, three lines at most.
+let agent_trail_stands : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg)
+
+let agent_trail_now : ui::TextStyle = agent_trail_stands.then(ui::text_style(max_lines=3))
+
+///|
+/// For how long, beside it; under the hand, in the ink; that it may be stuck.
+let agent_trail_clock : ui::TextStyle = agent_since_ink_style.then(ui::text_style(tabular=true))
+
+let agent_trail_clock_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, tabular=true)
+
+let agent_trail_stuck : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, tabular=true)
+
+///|
+/// What it did before: each on one line, cut short; where it is pressed, in the ink under the hand.
+let agent_trail_done : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=ui::Len::Full)
+
+let agent_trail_done_lit : ui::TextStyle = agent_trail_done.then(ui::text_style(color=.Fg))

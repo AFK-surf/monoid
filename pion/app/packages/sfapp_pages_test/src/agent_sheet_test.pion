@@ -7,19 +7,21 @@ import "sfapptest"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
-import "utf16"
 import "view"
 
 // An agent's sheet laid out (sfapp's sheets.pion): on the narrowest phone as in a wide window's dialog, in every
 // language, in both looks, at a larger size of words, what stands on one line stands on it, what starts or ends under
-// something else does, and nothing in it is cut but where it says so; what it says of its agent's account and history
-// where little is known of them; nothing of the station it runs on.
+// something else does, and nothing in it is cut but where it says so; what it says its agent does and did before
+// (sfpages' agent_trail_node), and of its account and history where little is known of them; nothing of the station it
+// runs on.
 
 ///|
 /// The agent's sheet of fixture `mode` over its chat, in window `win` (its width, height and platform) in `lang`, in
-/// Comma's look or still.fail's, at rest; its core's answers as `over` has them.
-fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? : Bool, over? : (String, sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
+/// Comma's look or still.fail's, at rest; its core's answers as `over` has them, its core's now `now`; its motion as
+/// people see it where it `moves`.
+fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? : Bool, over? : (String, sfbase::Topic) -> sfbase::Topic, now? : Double, moves? : Bool) -> ui::Tester {
   let (w, h, platform) = win
   sfapp::new_run()
   // (its source made as the tester's tree is, after the tester has set up: what it reads of the look then is told)
@@ -28,7 +30,7 @@ fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? 
     if kept.is_empty() {
       let base = sffixture::fixture(mode)
       let src = match over {
-        Some(f) => sfbase::Source::{ ..base, topic_read: fn(name, params) { f(name, base.topic(name, params).get().snapshot()) } }
+        Some(f) => sfbase::Source::{ ..base, now: fn() { now.unwrap_or(0.0) }, topic_read: fn(name, params) { f(name, base.topic(name, params).get().snapshot()) } }
         None => base
       }
       sfapp::open_fixture_over(mode, src)
@@ -36,7 +38,7 @@ fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? 
     }
     kept[0]
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOOK", if comma.unwrap_or(true) { "comma" } else { "stillfail" }), ("STILLFAIL_LOCALE", lang.unwrap_or("zh")), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp_pages_test/agent_sheet_test.pion:42@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOOK", if comma.unwrap_or(true) { "comma" } else { "stillfail" }), ("STILLFAIL_LOCALE", lang.unwrap_or("zh")), ("INVAR_REDUCE_MOTION", if moves == Some(true) { "0" } else { "1" })], loc="src/sfapp_pages_test/agent_sheet_test.pion:42@stillfail")
   t.run_for(ui::move_most_ms)
   sfapptest::sheet_rested(t, "sf-present")
   t
@@ -90,15 +92,37 @@ fn ast_faults(t : ui::Tester, scale : Double, tag : String) -> Array[String] {
     None => must(stop.1 >= sy, "its stop at \{stop.1}, over the sheet's \{sy}")
   }
 
-  // under its name where it stands, how long with it, then its latest lines, each where its name starts
-  let first = only("进行中 · 22s")
-  let lines = [first, only("读取对话"), only("读取 output.txt"), only("请求中")]
-  must(first.2 >= stop.1 + stop.3 - 1.0, "\{first.0} at \{first.2}, its stop down to \{stop.1 + stop.3}")
+  // under its name what it does, for how long on that line after it, then what it did before, the latest first: each
+  // where its name starts, its dot on its line under the middle of its mark, the trail drawn from each dot to the next
+  let steps = [only("请求中"), only("读取 output.txt"), only("读取对话")]
+  let since = only("22s")
+  must(steps[0].2 >= stop.1 + stop.3 - 1.0, "\{steps[0].0} at \{steps[0].2}, its stop down to \{stop.1 + stop.3}")
+  must(since.1 >= steps[0].1 + steps[0].3 + 4.0 && since.2 >= steps[0].2 - 1.0 && since.2 + since.4 <= steps[0].2 + steps[0].4 + 1.0, "\{since.0} at \{since.1}, \{since.2}, \{steps[0].0} to \{steps[0].1 + steps[0].3}, at \{steps[0].2}")
+  let mark = collections::arr_filter(t.shape_boxes(), fn(b) { b.1 >= sx && b.3 > 0.0 && b.1 + b.3 <= name.1 && (b.2 + b.4 / 2.0 - name_at).abs() <= 1.0 })
+  must(!mark.is_empty(), "no mark before its name")
+  let under = if mark.is_empty() { 0.0 } else { mark[mark.length() - 1].1 + mark[mark.length() - 1].3 / 2.0 }
+  let drawn_under = collections::arr_filter(t.drawn_rects(), fn(r) { (r.0 + r.2 / 2.0 - under).abs() <= 0.6 && (r.4 & 0xFFL) > 0L })
+  let dots : Array[(Double, Double)] = []
   let mut over = name
-  for l in lines {
+  for l in steps {
     must((l.1 - name.1).abs() <= 0.6, "\{l.0} from \{l.1}, its name from \{name.1}")
     must(l.2 >= over.2 + over.4 - 1.0, "\{l.0} at \{l.2}, \{over.0} down to \{over.2 + over.4}")
+    let on = collections::arr_filter(drawn_under, fn(r) { r.2 == r.3 && r.2 >= 4.0 && r.2 <= 12.0 && (r.1 + r.3 / 2.0 - l.2 - l.4 / 2.0).abs() <= 1.0 })
+    must(on.length() == 1, "\{l.0}: \{on.length()} dots on its line, under its mark")
+    if on.length() == 1 { dots.push((on[0].1, on[0].1 + on[0].3)) }
     over = l
+  }
+  if dots.length() == steps.length() {
+    let trail = collections::arr_filter(drawn_under, fn(r) { r.2 <= 1.5 && r.3 > 0.5 && r.1 + r.3 > dots[0].0 && r.1 < over.2 + over.4 })
+    let mut held = 0
+    for i in 1..<dots.length() {
+      let (from, to) = (dots[i - 1].1, dots[i].0)
+      let between = collections::arr_filter(trail, fn(r) { r.1 >= from && r.1 + r.3 <= to })
+      let long = collections::arr_fold(between, 0.0, fn(acc, r) { acc + r.3 })
+      must((to - from - 8.0 - long).abs() <= 1.0, "the trail from \{steps[i - 1].0} to \{steps[i].0}: \{long} of \{to - from}")
+      held += between.length()
+    }
+    must(held == trail.length(), "the trail past its first dot or its last: \{trail.length() - held} of it")
   }
 
   // its rows: what each is about where its name starts, what there is of it at the line's end, its icon and its chevron
@@ -165,7 +189,7 @@ fn ast_faults(t : ui::Tester, scale : Double, tag : String) -> Array[String] {
 }
 
 ///|
-test "an agent's sheet, on the narrowest phone as in a dialog, in every language and look, at a larger size of words: its name, where it stands, its latest lines and what its rows are about start on one line, what there is of each row ends on one, its stop, its icons and its chevrons on the first line of what they stand beside; nothing cut, nothing of its station" {
+test "an agent's sheet, on the narrowest phone as in a dialog, in every language and look, at a larger size of words: its name, what it does and did before and what its rows are about start on one line, what there is of each row ends on one, its stop, its dots, its icons and its chevrons on the first line of what they stand beside; nothing cut, nothing of its station" {
   let faults : Array[String] = []
   let screens : Array[((Double, Double, Int), String, Bool)] = []
   for w in [320.0, 346.0, 390.0, 412.0] {
@@ -206,6 +230,261 @@ fn ast_over(edit : (collections::OrderedMap[String, codec::Json]) -> Unit, card 
       _ => got
     }
   }
+}
+
+///|
+/// The core's now where what an agent does is told by a clock: its turn and its steps begun before it.
+fn ast_now() -> Double {
+  10000000.0
+}
+
+///|
+/// A line of what an agent did as its card says it, its words `text`, its entry in its history `key`.
+fn ast_line(key : String, text : String) -> codec::Json {
+  settings::obj([("key", settings::str(key)), ("text", settings::str(text))])
+}
+
+///|
+/// `agent`'s session with `fields` said in place of its own.
+fn ast_session(agent : collections::OrderedMap[String, codec::Json], fields : Array[(String, codec::Json)]) -> Unit {
+  guard agent.get("session") is Some(codec::Json::Object(m)) else { return }
+  let session = m.copy()
+  for f in fields { session.set(f.0, f.1) }
+  agent.set("session", codec::Json::Object(session))
+}
+
+///|
+/// A core's answers of an agent whose turn began `turn` seconds before ast_now, its card's latest lines `latest`, `step`
+/// what it does now as its line in the chat reads it (its words, whether it is a call, how many seconds ago it began;
+/// none: not read yet), the rest of it as `edit` has it.
+fn ast_at_work(turn : Double, latest : Array[codec::Json], step : Option[(String, Bool, Double)], edit : (collections::OrderedMap[String, codec::Json]) -> Unit) -> (String, sfbase::Topic) -> sfbase::Topic {
+  let ago = fn(s : Double) { codec::Json::Number(ast_now() - s * 1000.0, Option::None) }
+  let over = ast_over(fn(agent) {
+    agent.set("since", ago(turn))
+    edit(agent)
+  }, Some(settings::obj([("latest", codec::Json::Array(latest)), ("attention", codec::Json::Array([]))])))
+  fn(name, got) {
+    match (name, step) {
+      ("live", Some((text, call, since))) => {
+        let now = settings::obj([("key", settings::str(text)), ("text", settings::str(text)), ("mono", if call { codec::Json::True } else { codec::Json::False }), ("since", ago(since)), ("lastProgressAt", ago(since))])
+        sfbase::Topic::{ ..got, value: Some(settings::obj([("activity", settings::obj([("now", now)]))])) }
+      }
+      _ => over(name, got)
+    }
+  }
+}
+
+///|
+/// What sheet `t` says its agent does and did before: what is under its name and over the first of its rows, in order,
+/// each part of its clock by itself.
+fn ast_doing(t : ui::Tester) -> Array[(String, Double, Double, Double, Double)] {
+  let said = ast_words(t)
+  let at = fn(f : (String) -> Bool) {
+    match collections::arr_iter(said).find_first(fn(w) { f(w.0) }) {
+      Some(w) => w
+      None => panic("no name or no row: \{collections::arr_map(said, fn(w) { w.0 }).join(" | ")}")
+    }
+  }
+  let (name, row) = (at(fn(s) { s.starts_with("Gemini 4 Neon") }), at(fn(s) { s == sfbase::tr("android-chat.new.model") }))
+  collections::arr_filter(said, fn(w) { w.0 != "·" && w.2 >= name.2 + name.4 - 1.0 && w.2 + w.4 <= row.2 + 1.0 })
+}
+
+///|
+/// The words of ast_doing.
+fn ast_doing_said(t : ui::Tester) -> Array[String] {
+  collections::arr_map(ast_doing(t), fn(w) { w.0 })
+}
+
+///|
+/// Those of `parts` of a clock of ast_doing's that are not on one line: none of the dots that stand before them starts
+/// where they do and is as high (Tester::lines_of would find the same words in the chat under the sheet first).
+fn ast_parted(t : ui::Tester, parts : Array[(String, Double, Double, Double, Double)]) -> Array[String] {
+  let dots = collections::arr_filter(ast_words(t), fn(w) { w.0 == "·" })
+  let parted = collections::arr_filter(parts, fn(p) { !collections::arr_any(dots, fn(d) { (d.2 - p.2).abs() <= 0.5 && (d.4 - p.4).abs() <= 0.5 }) })
+  collections::arr_map(parted, fn(p) { "\{p.0}, \{p.4} high, its dots \{collections::arr_map(dots, fn(d) { "\{d.4}" }).join(", ")}" })
+}
+
+///|
+test "an agent's sheet says what it does as its line in the chat does, with that line's clock, then what it did before, the latest first, never that step again; at no step or with its station away, where it stands and since when" {
+  let (read, edited, call) = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release")
+  let did = [ast_line("10", read), ast_line("11", edited)]
+  let asks = collections::arr_concat(did, [settings::obj([("key", settings::str("now")), ("text", settings::str("请求中")), ("now", codec::Json::True)])])
+  let calls = collections::arr_concat(did, [ast_line("12", call)])
+  let same = fn(_ : collections::OrderedMap[String, codec::Json]) { }
+  let thinks = ast_at_work(22.0, asks, Some(("思考中", false, 4.0)), same)
+  for c in [
+    ("at a command, its latest line too", ast_at_work(185.0, calls, Some((call, true, 12.0)), same), [call, "本步 12s", "回合 3m 5s", edited, read]),
+    ("past its latest line", thinks, ["思考中", "22s", edited, read]),
+    ("nothing new for long", ast_at_work(4025.0, asks, Some(("请求中", false, 725.0)), same), ["请求中", "可能卡住", "12 分钟无进展", edited, read]),
+    ("its line in the chat not read yet", ast_at_work(22.0, asks, Option::None, same), ["请求中", "22s", edited, read]),
+    ("waiting", ast_at_work(185.0, calls, Some((call, true, 12.0)), fn(agent) {
+      agent.set("wait", settings::obj([("since", codec::Json::Number(ast_now() - 77000.0, Option::None)), ("seconds", codec::Json::Number(360.0, Option::None))]))
+      ast_session(agent, [("statusLead", settings::str("wait")), ("statusText", settings::str("等待：合并验证"))])
+    }), ["等待：合并验证", "1m 17s / 6m", call, edited, read]),
+    ("at rest", ast_at_work(185.0, calls, Option::None, fn(agent) {
+      agent.set("status", settings::str("final"))
+      agent.set("since", codec::Json::Null)
+      ast_session(agent, [("tone", settings::str("green")), ("statusText", settings::str("已完成")), ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("3 分钟前"))]))]))])
+    }), ["已完成", "3 分钟前", call, edited, read]),
+    ("its station away", fn(name : String, got : sfbase::Topic) {
+      let said = thinks(name, got)
+      match (name, said.value) {
+        ("chat", Some(codec::Json::Object(chat))) => {
+          let o = chat.copy()
+          o.set("offline", codec::Json::True)
+          sfbase::Topic::{ ..said, value: Some(codec::Json::Object(o)) }
+        }
+        _ => said
+      }
+    }, ["进行中", "22s", edited, read]),
+  ] {
+    let (what, over, wanted) = c
+    let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), over=over, now=ast_now())
+    let said = ast_doing_said(t)
+    if said != wanted { panic("\{what}: \{said.join(" | ")}") }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent's sheet as its steps go on, one command straight after another too: in every frame, at 60 and at 120 a second, its step, that step's clock and what was before it are of one moment, none of them said twice" {
+  let (read, edited, call, looked) = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release", "读取 output.txt")
+  let (first, second, third, fourth) = (ast_line("10", read), ast_line("11", edited), ast_line("12", call), ast_line("13", looked))
+  let asks = settings::obj([("key", settings::str("now")), ("text", settings::str("请求中")), ("now", codec::Json::True)])
+  let goes = [
+    ([first, second], ("思考中", false, 4.0), ["思考中", "本步 4s", "回合 3m 5s", edited, read]),
+    ([first, second, third], (call, true, 12.0), [call, "本步 12s", "回合 3m 5s", edited, read]),
+    ([second, third, fourth], (looked, true, 1.0), [looked, "本步 1s", "回合 3m 5s", call, edited]),
+    ([third, fourth, asks], ("请求中", false, 2.0), ["请求中", "本步 2s", "回合 3m 5s", looked, call]),
+  ]
+  for hz in [60.0, 120.0] {
+    let at = signals::signal(0)
+    let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), now=ast_now(), over=fn(name, got) {
+      let k = at.get()
+      let (latest, step, _) = goes[k]
+      sfbase::Topic::{ ..ast_at_work(185.0, latest, Some(step), fn(_) { })(name, got), version: got.version + k }
+    })
+    t.set_frame_period(1000.0 / hz)
+    for k in 0..<goes.length() {
+      at.set(k)
+      let mut gone_on = k == 0
+      for i in 0..<hz.to_int() {
+        t.run_for(1000.0 / hz)
+        let said = ast_doing_said(t)
+        let what = "\{hz} a second, to \{goes[k].2[0]}, frame \{i}: \{said.join(" | ")}"
+        for w in said { if collections::arr_filter(said, fn(x) { x == w }).length() != 1 { panic(what) } }
+        // (its first line, its clock and the line under it: as they were before, or all as they are now, for good)
+        let of = fn(j : Int) { said.length() >= 4 && collections::array_slice_clamp(said, 0, 4) == collections::array_slice_clamp(goes[j].2, 0, 4) }
+        if of(k) { gone_on = true } else if gone_on || !of(k - 1) { panic(what) }
+      }
+      t.run_for(ui::move_most_ms)
+      let said = ast_doing_said(t)
+      if said != goes[k].2 { panic("\{hz} a second, at \{goes[k].2[0]}: \{said.join(" | ")}") }
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent chosen in its chat's sheet: its own sheet comes with what it did in it, told a moment after its card, and goes one way from as tall as that one to its own height, never down and up again; told nothing in time it comes without, and one that never ran comes at once" {
+  let did = ("先看看列表的测试", "编辑 src/ui/list.mbt", "运行 pionc test --release")
+  let latest = [ast_line("10", did.0), ast_line("11", did.1), ast_line("12", did.2)]
+  // (what its core says, whether it ever ran, the frame its lines are told before, the first its sheet is drawn in)
+  for c in [("its lines a moment later", true, 6, 6), ("no lines at all", true, -1, 7), ("that it never ran", false, -1, 0)] {
+    let (what, ran, told, seen) = c
+    let lines = signals::signal(0)
+    let t = ast_sheet("chat-info", (390.0, 844.0, 2), now=ast_now(), moves=true, over=fn(name, got) {
+      let k = lines.get()
+      let card = settings::obj([("latest", codec::Json::Array(if k > 0 { latest } else { [] })), ("attention", codec::Json::Array([]))])
+      sfbase::Topic::{ ..ast_over(fn(agent) {
+        if ran { ast_session(agent, [("lastTurn", settings::obj([("id", settings::str("turn-1")), ("kind", settings::str("message"))]))]) }
+      }, Some(card))(name, got), version: got.version + k }
+    })
+    let top = fn() { t.get(view::Role::Dialog).rect.1 }
+    // (drawn at all: what it holds comes in from the side)
+    let said = fn(w : String) { collections::arr_any(t.words_said(), fn(x) { x.0 == w }) }
+    let (x, y, w, h) = t.get(view::Role::Button, label="Opus 5.5 · High").rect
+    let tops = [top()]
+    let mut first = -1
+    t.tap(x + w / 2.0, y + h / 2.0)
+    for i in 0..<40 {
+      if i == told { lines.set(1) }
+      t.run_for(1000.0 / 60.0)
+      tops.push(top())
+      if first < 0 && said(sfbase::tr("android-chat.agent.account")) {
+        first = i
+        if said(did.0) != (told >= 0) { panic("\{what}: drawn first \{if told >= 0 { "without" } else { "with" }} them") }
+      }
+    }
+    if first != seen { panic("\{what}: its sheet drawn first in frame \{first}, not \{seen}") }
+    let way = tops[tops.length() - 1] - tops[0]
+    let back = collections::arr_filter(collections::arr_mapi(tops, fn(i, at) { if i == 0 { 0.0 } else { (at - tops[i - 1]) * (if way < 0.0 { -1.0 } else { 1.0 }) } }), fn(d) { d < -0.01 })
+    if way.abs() < 2.0 || !back.is_empty() { panic("\{what}: its top at \{collections::arr_map(tops, fn(at) { "\{at.round()}" }).join(" ")}") }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "where an agent stands is said whole in its sheet, however long: what it asks of a person, on the narrowest phone, in both looks, at larger words" {
+  let asks = "需要你处理：请核对这次发布说明和变更清单，测试都已经通过，打包文件也已传到共享目录。还有一件事需要你确认后我才能继续，今天先发给内部测试人员，还是直接向全部用户发布？"
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    for w in [320.0, 390.0] {
+      let t = ast_sheet("chat-agent-first", (w, 860.0, 2), comma=comma, now=ast_now(), over=ast_at_work(185.0, [ast_line("10", "编辑 src/ui/list.mbt")], Option::None, fn(agent) {
+        agent.set("status", settings::str("final"))
+        agent.set("since", codec::Json::Null)
+        ast_session(agent, [("tone", settings::str("amber")), ("statusText", settings::str(asks))])
+      }))
+      for scale in [1.0, sfapptest::words_large_scale] {
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        let drawn = t.lines_of("需要你处理")
+        if drawn.join("") != asks { faults.push("\{w} wide, \{if comma { "Comma's look" } else { "still.fail's" }}, words at \{scale}: \{drawn.join(" ⏎ ")}") }
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() { panic("\{faults.length()} of them:\n" + faults.join("\n")) }
+}
+
+///|
+test "what an agent does in its sheet, at any width, in every language and size of words: a long command on three lines at most, each part of its clock on one, all of it in the sheet, nothing squeezed or over anything" {
+  let call = "运行 pionc test --release --json pion/app/packages/sf --filter agent_sheet > .out/agent_sheet.json && python3 scripts/read.py && git diff --stat"
+  let latest = [ast_line("10", "先看看列表的测试是怎么写的，再看它在窄屏上怎么排"), ast_line("11", "编辑 src/ui/list.mbt"), ast_line("12", call)]
+  let faults : Array[String] = []
+  for lang in ["zh", "en", "ja", "ko", "zh-TW"] {
+    for w in [320.0, 390.0] {
+      // (how high a step on one line is, at each size of words)
+      let line : Array[Double] = []
+      for step in [("请求中", false, 725.0), (call, true, 72.0)] {
+        let t = ast_sheet("chat-agent-first", (w, 860.0, 2), lang=lang, over=ast_at_work(4025.0, latest, Some(step), fn(_) { }), now=ast_now())
+        for k, scale in [1.0, sfapptest::words_large_scale] {
+          t.set_font_scale(scale)
+          t.run_for(ui::move_most_ms)
+          let what = "\{w} wide, \{lang}, words at \{scale}, \{if step.1 { "at a command" } else { "stuck" }}"
+          let said = ast_doing(t)
+          if !step.1 { line.push(said[0].4) }
+          // (the step, the two parts of its clock, what it did before but that step)
+          if said.length() != (if step.1 { 5 } else { 6 }) || said[0].0 != step.0 { faults.push("\{what}: \{collections::arr_map(said, fn(x) { x.0 }).join(" | ")}") } else {
+            for part in ast_parted(t, [said[1], said[2]]) { faults.push("\{what}: not on one line: \{part}") }
+            if step.1 && (said[0].4 < line[k] * 2.0 - 1.0 || said[0].4 > line[k] * 3.0 + 1.0) { faults.push("\{what}: \{said[0].4} high, one line \{line[k]}") }
+          }
+          let (sx, _, sw, _) = t.get(view::Role::Dialog).rect
+          for x in said { if x.1 + x.3 > sx + sw - 12.0 { faults.push("\{what}: \{x.0} to \{x.1 + x.3}, the sheet to \{sx + sw}") } }
+          for f in collections::arr_concat(t.squeeze_faults(), t.words_over_now()) {
+            if f.contains("agent_trail_node.pion") { faults.push("\{what}: \{f}") }
+          }
+        }
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() { panic("\{faults.length()} of them:\n" + faults.join("\n")) }
 }
 
 ///|
@@ -362,11 +641,10 @@ test "an agent's sheet: how long it has stood so is never parted over two lines,
     for scale in [1.0, sfapptest::words_large_scale] {
       t.set_font_scale(scale)
       t.run_for(ui::move_most_ms)
-      let lines = t.lines_of("等待：")
-      let whole = lines.join("")
-      let since = utf16::substr(whole, start=collections::opt_unwrap(utf16::find(whole, " · ")) + 3)
-      if !since.contains("/") { panic("\{w} wide, words at \{scale}: how long: \{whole}") }
-      if !collections::arr_any(lines, fn(l) { l.contains(since) }) { panic("\{w} wide, words at \{scale}: \{since} parted: \{lines.join(" ⏎ ")}") }
+      let since = collections::arr_filter(ast_doing(t), fn(x) { x.0.contains("/") })
+      if since.length() != 1 { panic("\{w} wide, words at \{scale}: how long: \{ast_doing_said(t).join(" | ")}") }
+      let parted = ast_parted(t, since)
+      if !parted.is_empty() { panic("\{w} wide, words at \{scale}: not on one line: \{parted.join("; ")}") }
     }
     t.dispose()
   }

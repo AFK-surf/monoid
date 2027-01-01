@@ -3,11 +3,11 @@ import "ui"
 
 ///| Every kept style (kept_styles.pion), sorted by name so concurrent additions do not conflict.
 let kept_styles : Array[() -> ui::Style] = [
-  agent_lines,
   agent_row_line,
   agent_stop,
   agent_title_head,
   agent_title_line,
+  agent_title_trail,
   agent_title_who,
   allowance_box,
   details_figure,

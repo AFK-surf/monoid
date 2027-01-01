@@ -138,6 +138,9 @@ fn PressWait::still(self : PressWait) -> Bool {
 pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, most? : Double, holds? : Bool) -> PressWait {
   let let_go = match let_go { Some(x) => x, None => fn() { } }
   let holds = match holds { Some(x) => x, None => true }
+  // (done later: what it closes and what it puts up in that one's place one act, as in the press's own handler, its
+  // answer or its most come outside any event or frame)
+  let later = fn() { sf::closing_together(go) }
 
   let wid = ui::reactive_window_id()
   let did = display_in.v
@@ -146,7 +149,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     waiting: true,
     stop: Option::None,
     ready: ready,
-    go: go,
+    go: later,
     let_go: let_go,
     stay: signals::untracked(fn() { app.nav.top_stay() }),
     alone: lone_shown.v.untracked(),
@@ -213,10 +216,10 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
               w.timed_id = 0
               w.end()
               if tid > 0 {
-                run_timed_press_go(tid, go)
+                run_timed_press_go(tid, later)
                 interaction_wait_ended_for(tid, true, false, [])
               } else {
-                go()
+                later()
               }
             }
           }
