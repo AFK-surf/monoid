@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "form"
 import "i18n"
 import "protocol"
 import "sql"
@@ -170,9 +171,105 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     }
   }
   // A locked workspace's roster is signed by this device before its Cloud write.
-  match locked_ws {
-    Some(ws) => self.call_cloud_op_signed(req, sub, ws, exec, answer)
-    None => exec(sub, req.method, req.path, req.body, true, fn() -> Bool { self.account_epoch == epoch }, answer)
+  let ws = match locked_ws {
+    Some(w) => w
+    None => {
+      exec(sub, req.method, req.path, req.body, true, fn() -> Bool { self.account_epoch == epoch }, answer)
+      return None
+    }
+  }
+  // (where the chain moved: said as statements in this person's own log, `rosterMoved`, before the cloud's write)
+  match self.held_lock_state(ws) {
+    Some(s) => if s.moved.is_some() && sub == self.membership.effective_sub() && self.can_read_workspace(ws) {
+      self.call_cloud_op_moved(req, ws, exec, answer)
+      return None
+    }
+    None => ()
+  }
+  let (st, role) = match self.roster_managed(sub, ws) {
+    Ok(x) => x
+    Err(e) => { answer(Err(e)); return None }
+  }
+  let fence = self.lock_fence(ws, sub, by_hand=true)
+  // A successful value is visible only under the workspace authorization the write was asked under.
+  let reply = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(_) => match self.fence_broken(fence) {
+        Some(e) => answer(Err(e))
+        None => answer(r)
+      }
+      Err(_) => answer(r)
+    }
+  }
+  let p = cloud_path_parts(req.path)
+  let adding = req.method == "POST" && p.length() == 4 && p[3] == "members"
+  let enrolling = req.method == "POST" && p.length() == 4 && (p[3] == "enrollments" || p[3] == "provision-keys")
+  // The cloud's write, CLOUD_WRITE_MS at most; then those added signed in, an enrollment's commands given the head.
+  let write = fn() -> Unit {
+    match self.fence_broken(fence) {
+      Some(e) => { reply(Err(e)); return }
+      None => ()
+    }
+    self.cloud_op_bounded_k(fence, req, exec, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match self.fence_broken(fence) {
+        Some(e) => { reply(Err(e)); return }
+        None => ()
+      }
+      match r {
+        Err(e) => reply(Err(e))
+        Ok(ans) =>
+        if adding {
+          let r0 = match req.body {
+            Some(b) => match base_codec::json_get(b, "role") {
+              Some(base_codec::Json::Str(x)) => x
+              _ => "member"
+            }
+            None => "member"
+          }
+          self.roster_added_k(fence, role, r0, requested_emails(req.body), ans, fn(r2 : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+            match r2 {
+              Err(e) => reply(Err(e))
+              Ok(_) => reply(Ok(ans))
+            }
+          })
+        } else if enrolling {
+          reply(Ok(self.enrolled_with_head(ws, ans)))
+        } else {
+          reply(Ok(ans))
+        }
+      }
+    })
+  }
+  let act = match roster_act_of(req.method, req.path, req.body) {
+    Some((_, a)) => Some(a)
+    None => None
+  }
+  // (what the lock is to say, worked out of the lock held: nothing where it says so already, or does not have them)
+  let signed : Option[(String, form::Json)] = match act {
+    None => None
+    Some(RosterAct::StationOut(key)) => if st.stations.get(key).is_some() { Some(("station.remove", form::Json::Obj([("key", form::Json::Str(key))]))) } else { None }
+    Some(RosterAct::MemberOut(m)) => if st.members.get(m).is_none() { None } else { Some(("member.remove", form::Json::Obj([("sub", form::Json::Str(m))]))) }
+    Some(RosterAct::MemberRole(m, r)) => {
+      let had = st.members.get(m)
+      match had {
+        Some(x) => if x.role == r { None } else { Some(("member", member_body(m, x.email, r))) }
+        None => match self.view_member_email(ws, m) {
+          Some(email) => Some(("member", member_body(m, email, r)))
+          None => None
+        }
+      }
+    }
+  }
+  match signed {
+    None => write()
+    Some((kind, body)) => {
+      // (the person asked first, as where the chain moved: an unlocked stolen phone changes no roster, `askLinear`)
+      self.ask_linear_k(ws, kind, body, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+        match asked { Err(e) => { reply(Err(e)); return }; Ok(_) => () }
+        match self.fence_broken(fence) { Some(e) => { reply(Err(e)); return }; None => () }
+        self.roster_signed_k(fence, ws, kind, body, write, reply)
+      })
+    }
   }
   None
 }

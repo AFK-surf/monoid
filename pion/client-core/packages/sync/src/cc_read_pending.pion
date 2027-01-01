@@ -232,6 +232,10 @@ fn positive_last_seq(row_json : base_codec::Json) -> Option[Int64] {
   }
 }
 
+/// Raw NULL-seq unread predicate (no `json_valid` wrapper): a malformed `json` row with `unread != 0` raises
+/// a SQL error so read rollback/replay aborts and retries instead of silently dropping pending state.
+let NULL_SEQ_RAW_UNREAD_PRED : String = store::SQL_CHAT_UNREAD_PRED + " AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0)"
+
 /// R13 P1-5 / R21 P1-2: targeted probe checking whether a focused `sess` row is currently an active non-shared unread NULL-seq row.
 /// Uses the same merged row-identity predicate as `resolve_target_chat_row_id_db` (`session` or `json.session`, else `id` when unsessioned).
 fn ClientCore::session_is_unread_null_seq(self : ClientCore, st : String, thread : Int64, sess : Option[String], row_target : Option[ReadRowTarget] = None) -> Bool {
@@ -246,16 +250,14 @@ fn ClientCore::session_is_unread_null_seq(self : ClientCore, st : String, thread
     sql::SqlResult::Ok(Some(id)) => id
     _ => return false
   }
-  let unread_pred = "(unread != 0 OR (unread IS NULL AND (CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS 'true') ELSE 0 END)))"
-  let null_pred = "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0)"
-  let sql_sc = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + unread_pred + " AND " + null_pred + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id) LIMIT 1"
+  let sql_sc = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id) LIMIT 1"
   let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread), sql::SqlParam::Text(matched)]
   match store::row_typed(self.db, sql_sc, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Ok(Some(_)) => true
     sql::SqlResult::Ok(None) => false
     sql::SqlResult::Err(e) => {
       if !e.to_string().contains("no such table") { return false }
-      let sql_plain = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + unread_pred + " AND " + null_pred + " LIMIT 1"
+      let sql_plain = "SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?3 AND thread = ?2 AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " LIMIT 1"
       store::row_typed(self.db, sql_plain, params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) is sql::SqlResult::Ok(Some(_))
     }
   }
@@ -269,15 +271,13 @@ fn clear_replayed_null_seq_rows_matching_sigs_in_burst(
   sigs : Map[String, Map[String, Bool]],
 ) -> sql::SqlResult[Array[String]] {
   if !sig_set_non_empty(sigs) { return sql::SqlResult::Ok([]) }
-  let unread_pred = "(unread != 0 OR (unread IS NULL AND (CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS 'true') ELSE 0 END)))"
-  let null_pred = "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0)"
-  let sql_sc = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + unread_pred + " AND " + null_pred + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
+  let sql_sc = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
   let params = [sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)]
   let cands = match store::rows_typed(b.db, sql_sc, params, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_opt_int64(2).unwrap_or(0L)) }) {
     sql::SqlResult::Ok(xs) => xs
     sql::SqlResult::Err(e) => {
       if !e.to_string().contains("no such table") { return sql::SqlResult::Err(e) }
-      let sql_plain = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + unread_pred + " AND " + null_pred
+      let sql_plain = "SELECT id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL AND archived = 0 AND " + NULL_SEQ_RAW_UNREAD_PRED
       match store::rows_typed(b.db, sql_plain, params, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_opt_int64(2).unwrap_or(0L)) }) {
         sql::SqlResult::Ok(xs) => xs
         sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
@@ -303,10 +303,8 @@ fn ClientCore::batch_sweep_replayed_null_seq_rows(
   sweep_by_station : Map[String, Map[Int64, Map[String, Map[String, Bool]]]],
 ) -> sql::SqlResult[Unit] {
   if sweep_by_station.length() == 0 || db0.is_read_only() || db0.is_closed() { return sql::SqlResult::Ok(()) }
-  let unread_pred = "(unread != 0 OR (unread IS NULL AND (CASE WHEN json_valid(json) THEN (json_type(json, '$.unread') IS 'true') ELSE 0 END)))"
-  let null_pred = "(json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= 0)"
-  let sql_sc = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + unread_pred + " AND " + null_pred + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
-  let sql_plain = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + unread_pred + " AND " + null_pred
+  let sql_sc = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED + " AND NOT EXISTS (SELECT 1 FROM shared_sidecar AS s WHERE s.station = ?1 AND s.id = chat.id)"
+  let sql_plain = "SELECT thread, id, json, CAST(ord AS INTEGER) FROM chat WHERE station = ?1 AND archived = 0 AND thread IN (SELECT value FROM json_each(?2)) AND thread IS NOT NULL AND " + NULL_SEQ_RAW_UNREAD_PRED
   for st in sweep_by_station.keys() {
     let by_th = match sweep_by_station.get(st) { Some(m) => m; None => continue }
     let th_js : Array[base_codec::Json] = []
@@ -435,70 +433,20 @@ fn ClientCore::flush_pending_read_rate_limits(self : ClientCore) -> Unit {
 /// Flush pending terminal writes for the outgoing account DB before switching accounts;
 /// if any remain unwritten (e.g. DB temporarily read-only/failing), stash them by old `sub` (P2-3 / R14 P2-4).
 fn ClientCore::flush_and_stash_read_terminals_for_old_db(self : ClientCore) -> Unit {
-  self.retry_all_station_accepted()
-  self.flush_pending_read_terminals()
-  self.flush_pending_read_rate_limits()
-  let old_sub = match self.db_account_sub { Some(s) if s.length() > 0 => s; _ => return }
-  let stashed = DeferredReadTerminals::empty()
-  stashed.revoked_all = self.read_recovery.revoked_all_pending
-  for ws in self.read_recovery.revoked_ws_pending.keys() { stashed.revoked_ws.set(ws, true) }
-  for rk in self.read_recovery.pending_undo_threads.keys() {
-    if let Some(v) = self.read_recovery.pending_undo_threads.get(rk) { stashed.pending_undo.set(rk, v) }
-  }
-  for rk in self.read_recovery.pending_local_only_persist.keys() {
-    if let Some(v) = self.read_recovery.pending_local_only_persist.get(rk) {
-      stashed.pending_local_only.set(rk, v)
-      if let Some(sm) = self.read_recovery.local_only_sigs.get(rk) { stashed.local_only_sigs.set(rk, sig_set_clone(sm)) }
+  if !self.has_pending_read_mem_work() {
+    if let Some(old_sub) = self.db_account_sub {
+      if old_sub.length() > 0 && self.deferred_read_terminals_by_sub.contains(old_sub) {
+        self.deferred_read_terminals_by_sub.remove(old_sub)
+      }
     }
+    return
   }
-  for rk in self.read_recovery.pending_rl_persist.keys() {
-    if let Some(v) = self.read_recovery.pending_rl_persist.get(rk) { stashed.pending_rl.set(rk, v) }
-  }
-  for rk in self.read_recovery.station_accepted.keys() {
-    if let Some(v) = self.read_recovery.station_accepted.get(rk) { stashed.station_accepted.set(rk, v) }
-  }
-  if stashed.is_empty() {
-    self.deferred_read_terminals_by_sub.remove(old_sub)
-  } else {
-    self.deferred_read_terminals_by_sub.set(old_sub, stashed)
-  }
+  self.sync_stashed_read_terminals_cold(None)
 }
 
 fn ClientCore::restore_stashed_read_terminals_for_sub(self : ClientCore, sub : String) -> Unit {
-  let stashed = match self.deferred_read_terminals_by_sub.get(sub) { Some(s) => s; None => return }
-  self.deferred_read_terminals_by_sub.remove(sub)
-  if stashed.revoked_all { self.read_recovery.revoked_all_pending = true }
-  for ws in stashed.revoked_ws.keys() { self.read_recovery.revoked_ws_pending.set(ws, true) }
-  for rk in stashed.pending_undo.keys() {
-    if let Some(v) = stashed.pending_undo.get(rk) { self.read_recovery.pending_undo_threads.set(rk, v) }
-  }
-  for rk in stashed.pending_local_only.keys() {
-    if let Some(v) = stashed.pending_local_only.get(rk) {
-      let cur = self.read_recovery.pending_local_only_persist.get(rk).unwrap_or(-1L)
-      if v > cur { self.read_recovery.pending_local_only_persist.set(rk, v) }
-      let cur_lo = self.read_recovery.local_only_reads.get(rk).unwrap_or(-1L)
-      if v > cur_lo { self.read_recovery.local_only_reads.set(rk, v) }
-      if let Some(sm) = stashed.local_only_sigs.get(rk) { self.read_recovery.local_only_sigs.set(rk, sig_set_clone(sm)) }
-    }
-  }
-  let wnow = self.fresh_wall_now()
-  for rk in stashed.pending_rl.keys() {
-    if let Some(wall_until) = stashed.pending_rl.get(rk) {
-      if wall_until > wnow {
-        let cur_p = self.read_recovery.pending_rl_persist.get(rk).unwrap_or(0L)
-        if wall_until > cur_p { self.read_recovery.pending_rl_persist.set(rk, wall_until) }
-        let target_ms = self.rt.now() + (wall_until - wnow)
-        let cur_m = self.read_recovery.rate_limit_until_ms.get(rk).unwrap_or(0L)
-        if target_ms > cur_m { self.read_recovery.rate_limit_until_ms.set(rk, target_ms) }
-      }
-    }
-  }
-  for rk in stashed.station_accepted.keys() {
-    if let Some(acc_n) = stashed.station_accepted.get(rk) {
-      let cur_a = self.read_recovery.station_accepted.get(rk).unwrap_or(-1L)
-      if acc_n > cur_a { self.read_recovery.station_accepted.set(rk, acc_n) }
-    }
-  }
+  if !self.deferred_read_terminals_by_sub.contains(sub) { return }
+  self.sync_stashed_read_terminals_cold(Some(sub))
 }
 
 /// Collect stale unread row IDs for self-heal: legacy SQL + modern shared rows covered by `shared_said_unread_seq <= heal_seq` (P1-2).
@@ -1035,112 +983,25 @@ fn ClientCore::flush_pending_read_terminals(self : ClientCore) -> Unit {
 /// - re-arms surviving matching `backoff_fibers` with the NEW `auth_gen` (preserving remaining time);
 /// - enqueues immediately-due reads on reachable stations and calls `drain_station_reads(st)`.
 fn ClientCore::park_in_flight_reads_for_auth_bump(self : ClientCore, ws_filter : Option[String] = None) -> Unit {
-  let ws_of_st = fn(st : String) -> String { self.membership.station_workspace(st, fallback_ws=self.workspace) }
-  let ws_matches = fn(ws : String) -> Bool {
-    match ws_filter { Some(target_ws) => ws == target_ws; None => self.membership.is_workspace_readable(ws) }
-  }
-  for k in self.read_recovery.summary_due.keys() {
-    let sep = k.index_of("\u{01}")
-    if sep > 0 && ws_matches(ws_of_st(k.slice(0, sep))) { self.read_recovery.summary_due.remove(k) }
-  }
-  if ws_filter.is_none() {
-    let bad_ws : Map[String, Bool] = Map::new()
-    let note_st = fn(st : String) -> Unit { let ws = ws_of_st(st); if !self.membership.is_workspace_readable(ws) { bad_ws.set(ws, true) } }
-    let note_rk = fn(rk : String) -> Unit { let sep = rk.index_of("\u{01}"); if sep > 0 { note_st(rk.slice(0, sep)) } }
-    for st in self.station_event_keys() { note_st(st) }
-    for st in self.read_recovery.threads_by_station.keys() { note_st(st) }
-    for st in self.read_recovery.station_queues.keys() { note_st(st) }
-    for rk in self.read_recovery.in_flight.keys() { note_rk(rk) }
-    for rk in self.read_recovery.parked.keys() { note_rk(rk) }
-    for rk in self.read_recovery.held_reads.keys() { note_rk(rk) }
-    for rk in self.read_recovery.local_only_reads.keys() { note_rk(rk) }
-    for rk in self.read_recovery.asked.keys() { note_rk(rk) }
-    for rk in self.read_recovery.backoff_fibers.keys() { note_rk(rk) }
-    for bws in bad_ws.keys() { self.drop_read_recovery_workspace(bws) }
-  }
-  let targets : Map[String, (String, Int64, Int64)] = Map::new()
-  let all_parked_meta : Map[String, (String, Int64, Int64)] = Map::new()
-  for rk in self.read_recovery.in_flight.keys() {
-    let sep = rk.index_of("\u{01}")
-    if sep <= 0 { continue }
-    let st = rk.slice(0, sep)
-    if !ws_matches(ws_of_st(st)) { continue }
-    let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => continue }
-    let n = match (self.read_recovery.in_flight.get(rk), self.read_recovery.queued_target.get(rk)) {
-      (Some((_, i)), Some(q)) => if i > q { i } else { q }
-      (Some((_, i)), None) => i
-      (None, Some(q)) => q
-      (None, None) => continue
+  let has_read_state = self.read_recovery.summary_due.length() > 0 ||
+  self.read_recovery.in_flight.length() > 0 ||
+  self.read_recovery.parked.length() > 0 ||
+  self.read_recovery.held_reads.length() > 0 ||
+  self.read_recovery.local_only_reads.length() > 0 ||
+  self.read_recovery.asked.length() > 0 ||
+  self.read_recovery.backoff_fibers.length() > 0 ||
+  self.read_recovery.threads_by_station.length() > 0 ||
+  self.read_recovery.station_queues.length() > 0
+  if !has_read_state {
+    if ws_filter.is_some() { return }
+    let mut any_bad = false
+    for st in self.station_event_keys() {
+      let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+      if !self.membership.is_workspace_readable(ws) { any_bad = true; break }
     }
-    all_parked_meta.set(rk, (st, th, n))
-    if self.read_recovery.persisted_pending.get(rk) != Some(n) || self.read_recovery.pending_local_only_persist.contains(rk) || self.read_recovery.local_persist_fibers.get(rk).is_some() {
-      targets.set(rk, (st, th, n))
-    }
+    if !any_bad { return }
   }
-  let persisted = if targets.length() > 0 {
-    match self.read_asked_batch_persist(targets) { sql::SqlResult::Ok(ok) => ok; sql::SqlResult::Err(_) => false }
-  } else {
-    true
-  }
-  let drain_stations : Map[String, Bool] = Map::new()
-  let now = self.rt.now()
-  let taken : Array[(Int64, Array[ReadCallWaiter])] = []
-  for rk in all_parked_meta.keys() {
-    if let Some((st, th, n)) = all_parked_meta.get(rk) {
-      if persisted && targets.contains(rk) {
-        self.read_recovery.asked.set(rk, true)
-        match self.read_recovery.persisted_pending.get(rk) { Some(p) if p >= n => (); _ => self.read_recovery.persisted_pending.set(rk, n) }
-      }
-      self.rr_release_in_flight(st, rk, drain=false)
-      self.read_recovery.held_reads.remove(rk)
-      self.read_recovery.parked.set(rk, th)
-      match self.read_recovery.queued_target.get(rk) { Some(q) if q >= n => (); _ => self.read_recovery.queued_target.set(rk, n) }
-      self.sync_thread_read_overlay(st, th)
-      taken.push((n, self.take_read_waiters_up_to(rk, n)))
-      if self.read_station_reachable(st) {
-        if self.read_backoff_active(rk, now) {
-          self.ensure_read_rate_limit_timer(st, th, rk)
-        } else {
-          self.rr_enqueue_ready(st, th)
-          drain_stations.set(st, true)
-        }
-      }
-    }
-  }
-  // Re-arm surviving backoff timers under the new `auth_gen`.
-  for rk in self.read_recovery.backoff_fibers.keys() {
-    let sep = rk.index_of("\u{01}")
-    if sep <= 0 { continue }
-    let st = rk.slice(0, sep)
-    if !ws_matches(ws_of_st(st)) { continue }
-    self.cancel_read_backoff(rk)
-    if self.read_recovery.parked.get(rk).is_none() { continue }
-    let th = match base_codec::parse_int64_str(rk.slice(sep + 1, rk.length())) { Some(v) => v; None => continue }
-    if !self.read_station_reachable(st) { continue }
-    let rl = self.read_recovery.rate_limit_until_ms.get(rk).unwrap_or(0L)
-    let nb = self.read_recovery.net_backoff_until_ms.get(rk).unwrap_or(0L)
-    let until = if rl > nb { rl } else { nb }
-    if until > now {
-      self.schedule_read_timer_ms(st, th, rk, (until - now).to_int(), is_rate_limit=(rl >= nb && rl > now))
-    } else {
-      self.rr_enqueue_ready(st, th)
-      drain_stations.set(st, true)
-    }
-  }
-  for rk in self.read_recovery.parked.keys() {
-    let sep = rk.index_of("\u{01}")
-    if sep <= 0 { continue }
-    let st = rk.slice(0, sep)
-    let ws = ws_of_st(st)
-    if !ws_matches(ws) || self.read_recovery.in_flight.get(rk).is_some() { continue }
-    if !self.rr_station_auth_allowed(st, ws) || !self.read_station_reachable(st) || self.read_backoff_active(rk, now) { continue }
-    if let Some(th) = self.read_recovery.parked.get(rk) {
-      self.rr_enqueue_ready(st, th)
-      drain_stations.set(st, true)
-    }
-  }
-  for pair in taken { deliver_read_waiters(pair.1, Ok(pair.0), waiting=true) }
-  for st in drain_stations.keys() { self.drain_station_reads(st) }
+  self.park_in_flight_reads_for_auth_bump_cold(ws_filter)
 }
 
 /// Handle a synchronous `auth_gen` change detected during `read_thread_reconciled` before sending PUT:

@@ -469,7 +469,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 465;
+const R30_JSON_EXTRACT_TOTAL = 452;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -503,7 +503,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/maint_gen.pion": 11,
   "packages/store/src/open.pion": 4,
   "packages/store/src/open_reads.pion": 3,
-  "packages/store/src/ops.pion": 27,
+  "packages/store/src/ops.pion": 18,
   "packages/store/src/overview_fields.pion": 1,
   "packages/store/src/overview_profiles.pion": 10,
   "packages/store/src/own_said.pion": 5,
@@ -530,7 +530,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/sync/src/cc_pc_allow.pion": 2,
   "packages/sync/src/cc_read_coverage.pion": 4,
   "packages/sync/src/cc_read_moved.pion": 9,
-  "packages/sync/src/cc_read_pending.pion": 9,
+  "packages/sync/src/cc_read_pending.pion": 5,
   "packages/sync/src/cc_topics_chat_list_plugin.pion": 2,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 3,
   "packages/sync/src/cc_topics_folders.pion": 1,
@@ -546,7 +546,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 291;
+const R30_JSON_TYPE_TOTAL = 284;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
@@ -562,7 +562,7 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/history_reads.pion": 1,
   "packages/store/src/kept_rows.pion": 3,
   "packages/store/src/maint_gen.pion": 9,
-  "packages/store/src/ops.pion": 9,
+  "packages/store/src/ops.pion": 7,
   "packages/store/src/overview_fields.pion": 2,
   "packages/store/src/overview_profiles.pion": 3,
   "packages/store/src/own_said.pion": 1,
@@ -577,8 +577,7 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/station_parts.pion": 59,
   "packages/store/src/station_parts_slim.pion": 5,
   "packages/sync/src/borrow_preload.pion": 1,
-  "packages/sync/src/cc_read_coverage.pion": 6,
-  "packages/sync/src/cc_read_pending.pion": 3,
+  "packages/sync/src/cc_read_coverage.pion": 4,
   "packages/sync/src/cc_topics_chat_list_plugin_cursor.pion": 2,
   "packages/sync/src/cc_vault_lock.pion": 1,
   "packages/sync/src/station_marks_whole.pion": 6,

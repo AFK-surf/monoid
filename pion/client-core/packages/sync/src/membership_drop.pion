@@ -113,9 +113,9 @@ pub fn drop_workspace_sql_plan(
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("vaults:" + ws)]))
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("cred:" + ws)]))
   plan.push(("DELETE FROM draft WHERE station = ? AND chat = 'new'", [base_codec::json_str(ws)]))
-  plan.push(("DELETE FROM meta WHERE key >= ? AND key < ?", [base_codec::json_str("read-asked:" + ws + "/"), base_codec::json_str("read-asked:" + ws + "0")]))
-  plan.push(("DELETE FROM meta WHERE key >= ? AND key < ?", [base_codec::json_str("rm:" + ws + "/"), base_codec::json_str("rm:" + ws + "0")]))
-  plan.push(("DELETE FROM meta WHERE key >= 'rm:' AND key < 'rm;' AND json_valid(value) AND (substr(json_extract(value, '$.ss'), 1, ?) = ? OR substr(json_extract(value, '$.ds'), 1, ?) = ?)", [base_codec::json_int(ws.length() + 1), base_codec::json_str(ws + "/"), base_codec::json_int(ws.length() + 1), base_codec::json_str(ws + "/")]))
+  append_meta_prefix_delete(plan, "read-asked:" + ws + "/", "read-asked:" + ws + "0")
+  append_meta_prefix_delete(plan, "rm:" + ws + "/", "rm:" + ws + "0")
+  plan.push((RM_DELETE_JSON_PREFIX + "(substr(json_extract(value, '$.ss'), 1, ?) = ? OR substr(json_extract(value, '$.ds'), 1, ?) = ?)", [base_codec::json_int(ws.length() + 1), base_codec::json_str(ws + "/"), base_codec::json_int(ws.length() + 1), base_codec::json_str(ws + "/")]))
 
   plan.push(("DELETE FROM station WHERE address >= ? AND address < ?", bounds))
   for tbl in tables {
@@ -143,13 +143,20 @@ pub fn drop_workspace_sql_plan(
   plan
 }
 
+let META_DELETE_RANGE_SQL : String = "DELETE FROM meta WHERE key >= ? AND key < ?"
+let RM_DELETE_JSON_PREFIX : String = "DELETE FROM meta WHERE key >= 'rm:' AND key < 'rm;' AND json_valid(value) AND "
+
+fn append_meta_prefix_delete(plan : Array[(String, Array[base_codec::Json])], lo : String, hi : String) -> Unit {
+  plan.push((META_DELETE_RANGE_SQL, [base_codec::json_str(lo), base_codec::json_str(hi)]))
+}
+
 fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station : String,
   tables : Array[String], optional_tables : Array[String]) -> Unit {
   let value = [base_codec::json_str(station)]
   plan.push(("DELETE FROM station WHERE address = ?", value))
-  plan.push(("DELETE FROM meta WHERE key >= ? AND key < ?", [base_codec::json_str("read-asked:" + station + "\u{01}"), base_codec::json_str("read-asked:" + station + "\u{02}")]))
-  plan.push(("DELETE FROM meta WHERE key >= ? AND key < ?", [base_codec::json_str("rm:" + station + "\u{0}"), base_codec::json_str("rm:" + station + "\u{01}")]))
-  plan.push(("DELETE FROM meta WHERE key >= 'rm:' AND key < 'rm;' AND json_valid(value) AND (json_extract(value, '$.ss') = ? OR json_extract(value, '$.ds') = ?)", [base_codec::json_str(station), base_codec::json_str(station)]))
+  append_meta_prefix_delete(plan, "read-asked:" + station + "\u{01}", "read-asked:" + station + "\u{02}")
+  append_meta_prefix_delete(plan, "rm:" + station + "\u{0}", "rm:" + station + "\u{01}")
+  plan.push((RM_DELETE_JSON_PREFIX + "(json_extract(value, '$.ss') = ? OR json_extract(value, '$.ds') = ?)", [base_codec::json_str(station), base_codec::json_str(station)]))
   for table in tables { plan.push(("DELETE FROM " + table + " WHERE station = ?", value)) }
   for table in optional_tables {
     if table == "profile_pace" {

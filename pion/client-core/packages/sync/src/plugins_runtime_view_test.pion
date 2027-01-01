@@ -83,7 +83,7 @@ test "plugin_runtime_of matches proto::parse_manifest for all 3 repo runtime man
     prv_must(got.capabilities.items.to_array() == want.capabilities, tc.0 + " capabilities mismatch")
 
     let read = prv_read_with(parsed.id, tc.1, PRV_GRANTED)
-    let lv = plugins_value("st-example", read, PRV_VIEWER, 0L)
+    let lv = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
     let iv = match plugin_value("st-example", read, PRV_VIEWER, parsed.id) {
       Some(v) => v
       None => panic(tc.0 + " plugin_value returned None")
@@ -179,7 +179,7 @@ test "plugins_read_of extracts first provider apiIssue code onto PluginRuntime" 
     None => panic("expected PluginsRead")
   }
   prv_must(read.api_issues.get(e.id) == Some("api_alpha_disabled"), "first provider apiIssue picked")
-  let list_v = plugins_value("st-example", read, PRV_VIEWER, 0L)
+  let list_v = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
   let item_v = match plugin_value("st-example", read, PRV_VIEWER, e.id) {
     Some(v) => v
     None => panic("expected PluginView")

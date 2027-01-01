@@ -291,3 +291,70 @@ test "optimistic read persist r27 P1-2: multi-station cold workspaceMarks fills 
   rop_must(seq1 == Some(17L) && seq2 == Some(29L), "multi-station cold workspaceMarks must fill said_seq (17, 29), got " + seq1.unwrap_or(-1L).to_string() + ", " + seq2.unwrap_or(-1L).to_string())
   sq.dispose()
 }
+
+test "optimistic read persist P1-1 regression: malformed sibling JSON aborts and rolls back 404 local-only read and startup replay" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st-bad-json"
+  let th = 4401L
+  let (sq, db) = rop_open_real_sqlite(rt, "rop-bad-json-p1-1")
+  let good_json = "{\"id\":\"good\",\"session\":\"good\",\"thread\":4401,\"mine\":true,\"unread\":true}"
+  let good_sig = legacy_row_activity_sig(shared_object_of_text(good_json), 1L)
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 4401, 1, 5, 0, 1, 1000, 1000, 'ember', 'good', '{\"id\":4401,\"surface\":\"ember\",\"last\":5,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'good', 1, 'good', 4401, 1, 1, 'done', ?)", params=[base_codec::json_str(st), base_codec::json_str(good_json)])
+  // Temporarily drop `chat` triggers solely to seed a corrupt pre-existing row (`unread=1, json='{'`), then restore them.
+  let saved_triggers = match store::rows_typed(db, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'", [], fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+    sql::SqlResult::Ok(ts) => ts
+    sql::SqlResult::Err(e) => panic("read chat triggers failed: " + e.message)
+  }
+  for t in saved_triggers {
+    let _ = db.run("DROP TRIGGER IF EXISTS \"" + t.0 + "\"", params=[])
+  }
+  let ins_bad = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'bad', 2, 'bad', 4401, 1, 1, 'done', '{')", params=[base_codec::json_str(st)])
+  rop_must(ins_bad is sql::SqlResult::Ok(_), "seed corrupt chat row succeeded")
+  for t in saved_triggers {
+    let _ = db.run(t.1, params=[])
+  }
+  // Seed a clicked version for `good` at n=5 so both 404 local-only read and startup sweep would match `good`.
+  let init_entry = ReadAskedEntry::{
+    ..ReadAskedEntry::empty(),
+    pending: Some(5L),
+    clicked_versions: [("good", good_sig, 5L)],
+  }
+  let rk_meta = read_asked_key(st, th)
+  let _ = db.run(store::sql_meta_put(), params=[base_codec::json_str(rk_meta), base_codec::json_str(read_asked_entry_json(init_entry))])
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st, 1L)
+  // (1) 404 local-only read MUST return Err (malformed JSON), roll back tx, leave `good` unread=1, and NOT set local_only!
+  let lo_res = core.persist_read_asked_local_only_ex(st, th, 5L, notify_restored=false)
+  rop_must(lo_res is sql::SqlResult::Err(_), "persist_read_asked_local_only_ex must fail on malformed sibling JSON")
+  let good_unread_after_lo = match store::row_typed(db, "SELECT unread FROM chat WHERE station = ? AND archived = 0 AND id = 'good'", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => -1
+  }
+  rop_must(good_unread_after_lo == 1, "good row must remain unread=1 after rolled-back local-only read")
+  let meta_after_lo = match read_asked_entry_parse(rop_meta_val(db, rk_meta).unwrap_or("")) {
+    Some(e) => e
+    None => panic("meta record must remain present after rolled-back local-only read")
+  }
+  rop_must(meta_after_lo.pending == Some(5L), "meta pending must remain Some(5) after rolled-back local-only read")
+  rop_must(meta_after_lo.local_only.is_none(), "meta local_only must remain None after rolled-back local-only read")
+  // (2) Startup replay (`restore_persisted_reads_on_start`) with local_only + clicked_versions MUST fail batch sweep, leave hydrated_db=None, and keep `good` unread=1.
+  let lo_entry = ReadAskedEntry::{
+    ..ReadAskedEntry::empty(),
+    local_only: Some(5L),
+    clicked_versions: [("good", good_sig, 5L)],
+    masked: true,
+  }
+  let _ = db.run(store::sql_meta_put(), params=[base_codec::json_str(rk_meta), base_codec::json_str(read_asked_entry_json(lo_entry))])
+  let _ = db.flush_soon()
+  core.read_recovery.hydrated_db = None
+  core.restore_persisted_reads_on_start()
+  rop_must(core.read_recovery.hydrated_db is None, "startup replay must NOT mark hydrated_db when sibling malformed JSON aborts batch sweep")
+  let good_unread_after_start = match store::row_typed(db, "SELECT unread FROM chat WHERE station = ? AND archived = 0 AND id = 'good'", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Ok(Some(v)) => v
+    _ => -1
+  }
+  rop_must(good_unread_after_start == 1, "good row must remain unread=1 when startup batch sweep hits malformed sibling JSON")
+  core.stop()
+  sq.dispose()
+}
