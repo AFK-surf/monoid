@@ -130,11 +130,12 @@ test "what comes to be is felt as it comes: not as it is first seen, nor while i
 }
 
 ///|
-/// The fixture's chat on its page made as nodes (小屏), its view told only once `told` is, waiting for the viewer (its
-/// cards asked) while `asks` is.
-fn needed_open(told : signals::Signal[Bool], asks : signals::Signal[Bool]) -> ui::Tester {
+/// The fixture's chat on its page made as nodes (小屏), its view told only once `told` is, waiting (its cards asked) while
+/// `asks` is: for the viewer, or where not `mine` for a colleague.
+fn needed_open(told : signals::Signal[Bool], asks : signals::Signal[Bool], mine~ : Bool = true) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat")
+  if mine { sffixture::fix_asks_viewer() }
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     guard name == "chat" else { return tp }
@@ -151,7 +152,7 @@ fn needed_open(told : signals::Signal[Bool], asks : signals::Signal[Bool]) -> ui
 }
 
 ///|
-test "a chat opened while it waits for the viewer, on its page made as nodes: its view read after it opens is not felt; coming to wait while open is" {
+test "a chat opened while it waits for the viewer, on its page made as nodes: its view read after it opens is not felt; coming to wait while open is, for a colleague not" {
   // opened before its view is read, the view then waiting for the viewer: nothing felt
   let told = signals::signal(false)
   let asks = signals::signal(true)
@@ -170,4 +171,11 @@ test "a chat opened while it waits for the viewer, on its page made as nodes: it
   asks.set(true)
   t.run_for(ui::move_most_ms)
   if !(t.haptics() == [ui::Confirm]) { panic("assert_eq failed at haptics_wbtest.mbt:170") }
+  // coming to wait for a colleague while it shows: nothing felt
+  let told = signals::signal(true)
+  let asks = signals::signal(false)
+  let t = needed_open(told, asks, mine=false)
+  asks.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.haptics() != [] { panic("felt for what a colleague decides") }
 }

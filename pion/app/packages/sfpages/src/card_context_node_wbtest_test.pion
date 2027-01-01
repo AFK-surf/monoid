@@ -1529,6 +1529,7 @@ test "R15 q_key draft migration: delete-first-item, duplicate-sig reset, cross-w
         ("type", codec::Json::String("questions")),
         ("assignee", codec::Json::String("lin@example.com")),
         ("assigneeText", codec::Json::String("Lin")),
+        ("assigneeOther", codec::Json::True),
         ("questions", codec::Json::Array(qs_arr)),
       ]))),
       ("asked", codec::Json::False),
@@ -1610,6 +1611,7 @@ test "R17 view-local dup drafts, single-tester dual-live views, recommended sig,
     if assignee != "" {
       card_pairs.push(("assignee", codec::Json::String(assignee)))
       card_pairs.push(("assigneeText", codec::Json::String("Lin")))
+      card_pairs.push(("assigneeOther", codec::Json::True))
     }
     sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
       ("seq", codec::Json::Number(seq, Option::None)),
@@ -3177,7 +3179,8 @@ test "Step 3 P1: go_to_asks and bell jump land on prose top for bare cards and c
         for e in filler_msgs(32, 30) { list_entries.push(e) }
         let entries_sig = signals::signal(list_entries)
         let base_cv = dec_view()
-        let cv_sig = signals::signal(sfbase::ChatView::{ ..base_cv, asks: [31.0] })
+        // (opened at its foot, and asked then: a chat opens at what waits on the viewer)
+        let cv_sig = signals::signal(base_cv)
         let cov_sig = signals::signal(56.0)
         let cov_to_sig = signals::signal(56.0)
         let place : view::ListPlace[String] = view::ListPlace::new()
@@ -3208,6 +3211,9 @@ test "Step 3 P1: go_to_asks and bell jump land on prose top for bare cards and c
           sf::presented_nodes(root, loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
         }, w=420.0, h=vh, platform=0, scale=2.0, images=[("mem:s3/a.png", 640, 420), ("mem:s3/b.png", 640, 420), ("mem:s3/c.png", 640, 420)], loc="src/sfpages/card_context_node_wbtest_test.pion@stillfail")
         t.set_rows_on_pixels(true)
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        cv_sig.set(sfbase::ChatView::{ ..base_cv, asks: [31.0], mine_asks: [31.0] })
         t.draw()
         t.run_for(ui::move_most_ms)
         if mode == "pending" {

@@ -417,6 +417,7 @@ pub struct TypedDecisionQuestion {
 pub struct TypedMessageCard {
   pub assignee : Option[String]
   pub assignee_text : Option[String]
+  pub assignee_other : Option[Bool]
   #json(rename = "type")
   pub card_type : String
   pub options : Option[Rows[TypedDecisionOption]]

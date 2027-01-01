@@ -89,7 +89,7 @@ test "while an answer is on its way, nothing that goes with it takes a press, in
       }, .TextField, ["粘贴私钥"], "存入"),
       (fn(root) { phone_foot_node(root, core, "ws/st", fn() { phone }, fn() { }, comma=comma) }, as_made, .Button, ["闲置 1 小时后失效"], "允许"),
       (fn(root) { rig_foot_node(root, core, "ws/st", fn() { rig }, fn() { }, comma=comma) }, as_made, .Button, ["闲置 1 小时"], "允许"),
-      (password, fn(t) { t.click(.Button, label="用 1Password 取用") }, .Button, ["GitHub · lin", "GitHub 2 · lin-work", "返回"], "拒绝"),
+      (password, fn(t) { t.click(.Button, label="用 1Password 取用") }, .Button, ["GitHub，lin", "GitHub 2，lin-work", "返回"], "拒绝"),
     ]
     for card in cards {
       let (made, first, role, locked, answer) = card

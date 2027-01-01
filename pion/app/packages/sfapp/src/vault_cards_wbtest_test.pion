@@ -570,7 +570,7 @@ test "a file the person picks: 选择文件 over 存入, which waits for one; pi
   t.draw()
   t.draw()
   t.run_for(motion::presence_in_ms)
-  if !(t.find("sa.json · 3 B") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:324: expected true") }
+  if !(t.find("sa.json，3 B") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:324: expected true") }
   t.tap(x, y)
   t.draw()
   if !(calls == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"once\",\"typed\":{\"secret\":\"e30K\",\"filename\":\"sa.json\"}}"]) { panic("assert_eq failed at vault_cards_wbtest.mbt:327") }

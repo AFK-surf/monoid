@@ -822,15 +822,8 @@ fn cards_in_messages(
         }
       }
     } else {
-      core_bus::TypedMessageDecision::{
-        resolved: false,
-        dismissed: if dismissed { Some(true) } else { None },
-        chosen: None,
-        chosen_options: None,
-        chosen_answers: None,
-        chosen_notes: None,
-        text: if dismissed { Some(i18n::tr(lang, "core-logic.decisions.dismissed")) } else { None },
-      }
+      let gone = dismissed_decision(lang)
+      if dismissed { gone } else { core_bus::TypedMessageDecision::{ ..gone, dismissed: None, text: None } }
     }
     messages[i] = core_bus::TypedChatMessage::{
       ..m,
@@ -838,6 +831,19 @@ fn cards_in_messages(
       card: Some(s),
       decision: Some(decision),
     }
+  }
+}
+
+/// How what a post asks went, let go of by the viewer.
+fn dismissed_decision(lang : String) -> core_bus::TypedMessageDecision {
+  core_bus::TypedMessageDecision::{
+    resolved: false,
+    dismissed: Some(true),
+    chosen: None,
+    chosen_options: None,
+    chosen_answers: None,
+    chosen_notes: None,
+    text: Some(i18n::tr(lang, "core-logic.decisions.dismissed")),
   }
 }
 
@@ -904,15 +910,10 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
         None => card_ask_summary(card, j_str(message, "text"), lang)
       }
     }
-    let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
-    let mine = match decider_of(card, creator) {
-      Some(who) => !is_led_subchat(row) && is_viewer_match(me, who)
-      None => false
-    }
     out.push(core_bus::TypedChatAsk::{
       seq: seq.to_int64(),
       card: card_of_row(row).is_some(),
-      mine,
+      mine: asks_viewer(row, me),
       text,
     })
   }

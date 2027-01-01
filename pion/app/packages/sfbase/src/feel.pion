@@ -37,7 +37,7 @@ pub fn feel_needed_node(n : view::View, src : Source, r : ChatRef) -> Unit {
 ///|
 /// Whether chat `v` needs its viewer: a card waits for them, or its agent says it needs them.
 fn chat_needs(v : ChatView) -> Bool {
-  v.asks.length() > 0 ||
+  v.mine_asks.length() > 0 ||
   (match v.state {
     Some((_, lead, _)) => lead == "need"
     Option::None => false

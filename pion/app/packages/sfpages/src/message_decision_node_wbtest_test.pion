@@ -624,6 +624,7 @@ fn dec_multi_msg(state : String, asked? : Bool, assignee? : String, multiple? : 
   }
   if assignee != "" {
     card_pairs.push(("assignee", codec::Json::String(assignee)))
+    card_pairs.push(("assigneeOther", codec::Json::True))
   }
   let card = codec::Json::Object(collections::ordered_map_from_array(card_pairs))
   let decision : codec::Json = match state {
@@ -1271,6 +1272,39 @@ test "decision multi-select: the button counts what is ticked, 回复 then 回�
 }
 
 ///|
+test "an answer in another member's place is asked about first, whether the card names them or the chat is theirs; any other goes at once" {
+  let asked = dec_msg("asked")
+  let card = collections::opt_unwrap(asked.card)
+  let cases : Array[(String, sfbase::Card, Bool)] = [
+    ("a card that names them", sfbase::Card::{ ..card, assignee: "wu@example.com", assignee_text: Some("待 Wu 决策"), assignee_other: true }, true),
+    ("a card that names nobody, in their chat", sfbase::Card::{ ..card, assignee_text: Some("待 Wu 决策"), assignee_other: true }, true),
+    ("the viewer's own, by another address of theirs", sfbase::Card::{ ..card, assignee: "U1", assignee_text: Some("待你决策") }, false),
+    ("one the leading chat decides", sfbase::Card::{ ..card, assignee: "wu@example.com", assignee_text: Some("待主对话决策") }, false),
+  ]
+  for c in cases {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let m = sfbase::Message::{ ..asked, asked: false, card: Some(c.1) }
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls), fn() { m }, platform=2, comma=true)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="先不换")
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() != c.2 || calls.is_empty() != c.2 { panic(c.0 + ": " + (if c.2 { "answered before it was asked about" } else { "not answered at once" })) }
+    if c.2 {
+      t.click(.Button, label=sf::t("web-main.decisions.otherGo"))
+      t.run_for(ui::move_most_ms)
+      if calls.length() != 1 { panic(c.0 + ": not answered once it was said") }
+    }
+  }
+  sf::presenters_reset()
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
 fn dec_questions_msg(state : String, asked? : Bool, assignee? : String) -> sfbase::Message {
   let asked = match asked { Some(v) => v, None => state == "asked" }
   let q1 = codec::Json::Object(collections::ordered_map_from_array([
@@ -1296,6 +1330,7 @@ fn dec_questions_msg(state : String, asked? : Bool, assignee? : String) -> sfbas
   if assignee is Some(who) {
     card.set("assignee", codec::Json::String(who))
     card.set("assigneeText", codec::Json::String("待 " + who + " 决策"))
+    card.set("assigneeOther", codec::Json::True)
   }
   let raw : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("seq", codec::Json::Number(19.0, Option::None)),

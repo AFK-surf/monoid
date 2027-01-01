@@ -201,8 +201,7 @@ fn plugin_secret_inject_detail(m : proto::Manifest, key : String) -> String {
   for s in m.capabilities.secrets {
     if s.key == key {
       match s.inject {
-        Some(i) if i.path != "" && i.json_field != "" => return " (" + i.path + " · " + i.json_field + ")"
-        Some(i) if i.path != "" => return " (" + i.path + ")"
+        Some(i) if i.path != "" => return " (" + said_with(i.path, i.json_field) + ")"
         Some(i) if i.json_field != "" => return " (" + i.json_field + ")"
         _ => return ""
       }

@@ -320,14 +320,11 @@ pub fn lr_member_name(members : Members, email : String) -> Option[String] {
   }
 }
 
-/// `chat-stage.ts` `otherDecider`: who else decides what the row asks, named as the workspace knows them.
-fn lr_other_decider(row : base_codec::Json, me : base_codec::Json, members : Members) -> Option[String] {
-  if !has_open_ask_for_others(row, me) { return None }
-  let d = undecided_of_row(row)[0]
-  let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
+/// `chat-stage.ts` `otherDecider`: who else decides what the row asks, `card`, named as the workspace knows them.
+fn lr_other_decider(row : base_codec::Json, card : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Option[String] {
   let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
   let who = match decider_of(card, creator) {
-    Some(w) => w
+    Some(w) => if is_viewer_match(me, w) { return None } else { w }
     None => return None
   }
   let started : Option[String] = match base_codec::json_get(card, "assignee") {
@@ -340,9 +337,20 @@ fn lr_other_decider(row : base_codec::Json, me : base_codec::Json, members : Mem
       }
     }
   }
-  match lr_member_name(members, who) {
+  match lr_member_name(members(), who) {
     Some(n) => Some(n)
     None => Some(started.unwrap_or(who))
+  }
+}
+
+/// What a chat waits on another for, `asked`, in words: the chat that leads it, or the person who decides it, which what the
+/// station itself asks (a sign-in, a device) always is. None where that is the viewer, or nobody is known to.
+fn waits_on_other(row : base_codec::Json, me : base_codec::Json, members : () -> Members, asked : String, lang : String) -> Option[String] {
+  let (card, by_lead) = asked_card_of_row(row)
+  if by_lead { return Some(i18n::tr(lang, "core-views.waits_on_lead", args=[("text", asked)])) }
+  match lr_other_decider(row, card, me, members) {
+    Some(name) => Some(i18n::tr(lang, "core-views.waits_on", args=[("name", name), ("text", asked)]))
+    None => None
   }
 }
 
@@ -371,13 +379,13 @@ pub fn line_for_viewer(line : Option[RowLine], row : base_codec::Json, me : base
     Some(lead) if lead.kind == "decision" || lead.kind == "need" => ()
     _ => return line
   }
-  let name = match lr_other_decider(row, me, members) {
-    Some(n) => n
-    None => return line
-  }
+  // (a list shows a chat that another one leads to whom that one's are: it says there what it asks)
+  if !has_open_ask_for_others(row, me) { return line }
   let asked = lr_ask_text(row, undecided_of_row(row)[0], lang)
-  let text = i18n::tr(lang, "core-views.waits_on", args=[("name", name), ("text", asked)])
-  Some(RowLine::{ text, about: None, what: asked, lead: Some(RowLead::{ kind: "wait", text: None, rest: text }) })
+  match waits_on_other(row, me, fn() { members }, asked, lang) {
+    Some(text) => Some(RowLine::{ text, about: None, what: asked, lead: Some(RowLead::{ kind: "wait", text: None, rest: text }) })
+    None => line
+  }
 }
 
 /// `present.ts` `isViewer(me, person, slackUsers)`.

@@ -29,7 +29,8 @@ fn agent_piece_needs_tail(m : sfbase::Message) -> Bool {
   !m.attachments.is_empty() ||
   m.card is Some(_) ||
   m.options is Some(_) ||
-  m.asked
+  m.asked ||
+  m.decision is Some(_)
 }
 
 ///|
@@ -152,7 +153,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
         col.box(fn(p) {
           p.read_from() |> ignore
           picked_of_by(p, key)
-          message_card_node(p, here, core, m)
+          request_card_node(p, src, here, core, m)
         }, loc="src/sfpages/message_agent_node.pion@stillfail")
         |> ignore
         agent_asks_node(col, src, here, m, core, sought=ask_sought, action_src?=action_src)
@@ -235,7 +236,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           let piece = signals::untracked(piece_now)
           agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=piece, piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=collections::opt_map_or(piece, true, fn(pc) { pc.last }), share=share, action_src?=action_src)
         } else {
-          message_card_node(p, here, core, m)
+          request_card_node(p, src, here, core, m)
         }
       }, loc="src/sfpages/message_agent_node.pion@stillfail")
       // (what it asks under it: its last piece's; of one arrived live, while it is that)
@@ -248,6 +249,20 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     menu_on.v = on
   })
   MessageRowNode::{ ..row, menu_on: menu_on.v }
+}
+
+///|
+/// Agent's message `m`'s request in `p` as its card (message_card_node), in Comma's look with what stands under it in the
+/// old one as its last line (ask_line_node: 忽略 while the viewer is asked, 撤销 once it is let go of).
+fn request_card_node(p : view::View, src : sfbase::Source, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
+  if sf::comma_look_now() {
+    p.lends(sf::ask_foot_lent, fn(card, inset) {
+      post_let_go_told(card, here, m)
+      ask_line_node(card, src, here, m, fn() { "" }, in_card=Some(inset))
+    })
+    |> ignore
+  }
+  message_card_node(p, here, core, m)
 }
 
 ///|

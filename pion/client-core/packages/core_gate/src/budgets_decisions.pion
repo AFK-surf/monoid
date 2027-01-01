@@ -95,10 +95,12 @@ fn budget_kept_profiles(g : Budgets,world : World) -> Result[Unit,String] {
 /// a chat keeps a dismissed need at the end and drops the previous turn while a reply takes effect
 fn budget_dismissed_need(g : Budgets,world : World) -> Result[Unit,String] {
   let d = g.list(1,10)?
-  let local_row = d.row(0)
+  // (the viewer's own chat: what its agent needs is theirs to let go of)
+  let creator = jobj([("id", js("u-lin")),("email", js(BA_EMAIL)),("name", js("Lin")),("via", js("web"))])
+  let local_row = patch(d.row(0),[("creator", creator)])
   let thread = ba_prop(local_row,"thread")
   let key = ba_prop(local_row,"session")
-  let thread_json = jobj([("id", thread),("sessions", jarr([jobj([("session", key)])])),("surface", js("chat")),("last", ji(2))])
+  let thread_json = jobj([("id", thread),("sessions", jarr([jobj([("session", key)])])),("surface", js("chat")),("last", ji(2)),("creator", creator)])
   d.put("INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES (?,?,1,2,'chat',?,?)",[js(BA_ST),thread,key,js(encoded(thread_json))])?
   let turn = fn(changes : base_codec::Json) -> base_codec::Json {
     patch(jobj([("kind", js("message")),("outcome", js("completed")),("startedAt", ji64(BA_NOW - 60000L)),("endedAt", ji64(BA_NOW - 50000L))]),fields(changes))
@@ -126,7 +128,7 @@ fn budget_dismissed_need(g : Budgets,world : World) -> Result[Unit,String] {
   update(blocked,jobj([("need", need)]),js("warm"))?
   let mut view = read_page(ji(341))?
   ba_eq(mark(view),jarr([js("需要你处理：Choose a target"),js("need"),js("Choose a target"),ji(2)]),"mark(view)")? // non-ui: wire fixture
-  ba_eq(ba_prop(view,"asks"),jarr([jobj([("seq", ji(2)),("card", jb(false)),("mine", jb(false)),("text", js("Choose a target"))])]),"the footer uses the agent's need wording")?
+  ba_eq(ba_prop(view,"asks"),jarr([jobj([("seq", ji(2)),("card", jb(false)),("mine", jb(true)),("text", js("Choose a target"))])]),"the footer uses the agent's need wording")?
   ba_eq(ba_map(ba_prop(view,"messages"),fn(m : base_codec::Json) -> base_codec::Json { ba_default(ba_prop(m,"asked"),jb(false)) }),jarr([jb(false),jb(false)]),"dismissed need markers")?
   ba_eq(ba_prop(view,"askClear"),ba_absent(),"view.askClear")?
   update(blocked,jobj([("need", patch(need,[("dismissed", jb(true))]))]),js("warm"))?

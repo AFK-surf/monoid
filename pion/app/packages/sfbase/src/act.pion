@@ -356,6 +356,21 @@ pub fn dismiss_inbox(src : Source, ws : String, key : String, ok? : (codec::Json
 }
 
 ///|
+/// Let what post `seq` of chat `(station, thread)` asks go, from its chat, its chat's row or 待处理, or ask it again
+/// (`undo`).
+pub fn dismiss_ask(src : Source, station : String, thread : Double, seq : Double, ok? : (codec::Json) -> Unit, failed? : () -> Unit, undo~ : Bool = false) -> Unit {
+  let p = [("station", settings::str(station)), ("thread", codec::Json::Number(thread, None)), ("seq", codec::Json::Number(seq, None))]
+  if undo { p.push(("undo", codec::Json::True)) }
+  act(src, sf::t(if undo { "android-chat.archived.undo" } else { "web-main.decisions.dismissWhat" }), "", "decision.dismiss", settings::obj(p), ok?=ok, failed?=failed)
+}
+
+///|
+/// What a 忽略 pressed in a list says once done, where nothing stays in place of what it let go: 撤销 on it does `back`.
+pub fn dismissed_said(back : () -> Unit) -> Unit {
+  toast_later(sf::t("web-main.decisions.dismissed"), action=sf::t("android-chat.archived.undo"), run=back)
+}
+
+///|
 /// What the toast saying a chat went into the archive offers (its 撤销): the chat archived by `params` (the
 /// `chat.archive` asked) back in the list, said at once (the core's list has it back), or why not.
 pub fn archive_undo(src : Source, params : collections::OrderedMap[String, codec::Json]) -> () -> Unit {

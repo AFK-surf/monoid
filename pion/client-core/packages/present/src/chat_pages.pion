@@ -13,13 +13,15 @@ import "json"
 import "views"
 
 /// Who a chat's page shows its messages for and by (`views.ts` `#peopleOf`): the viewer, the Slack people who are the
-/// viewer, the workspace's members, the bots and Slack people named by id, and the chat's creator.
+/// viewer, the workspace's members, the bots and Slack people named by id, the chat's creator and whether another chat
+/// leads it (`opener.led`), which then decides what its agents ask.
 pub struct PagePeople {
   viewer : base_codec::Json
   slack_users : Array[String]
   members : views::Members
   bots : Array[(String, String)]
   creator : base_codec::Json
+  led : Bool
 }
 
 /// `present.ts` `isViewer`: the viewer by id, by email (any case), or one of their Slack people.
@@ -348,8 +350,11 @@ pub fn typed_job_shown(j : base_codec::Json, c : PresentClock) -> Option[core_bu
   if cj_is_obj(j) { Some(job_shown(j, c)) } else { None }
 }
 
-/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
-pub fn label_assignee_text(assignee : Option[String], p : PagePeople, lang : String) -> String {
+/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`), and whether that is a person other than the
+/// viewer. `system`: it is the station's own (a sign-in, a device), which a person alone decides, in a chat that another one
+/// leads too.
+fn label_assignee(assignee : Option[String], system : Bool, p : PagePeople, lang : String) -> (String, Bool) {
+  if p.led && !system { return (i18n::tr(lang, "core-logic.decisions.assignee.lead"), false) }
   let trimmed = match assignee {
     Some(s) => {
       let t = js_trim(s)
@@ -366,7 +371,7 @@ pub fn label_assignee_text(assignee : Option[String], p : PagePeople, lang : Str
   }
   match who {
     Some(w) => if page_is_viewer(p.viewer, w, []) {
-      i18n::tr(lang, "core-logic.decisions.assignee.you")
+      (i18n::tr(lang, "core-logic.decisions.assignee.you"), false)
     } else {
       let started = if cj_is_obj(p.creator) && assignee.is_none() {
         match cj_text(p.creator, "name") { Some(n) => if n.length() > 0 { Some(n) } else { None }; None => None }
@@ -377,14 +382,22 @@ pub fn label_assignee_text(assignee : Option[String], p : PagePeople, lang : Str
         Some(n) => n
         None => match started { Some(n) => n; None => w }
       }
-      i18n::tr(lang, "core-logic.decisions.assignee", args=[("name", name)])
+      (i18n::tr(lang, "core-logic.decisions.assignee", args=[("name", name)]), true)
     }
-    None => i18n::tr(lang, "core-logic.decisions.assignee.none")
+    None => (i18n::tr(lang, "core-logic.decisions.assignee.none"), false)
   }
 }
 
+/// `card` with who decides it (`label_assignee`).
+pub fn card_with_decider(card : core_bus::TypedMessageCard, p : PagePeople, lang : String) -> core_bus::TypedMessageCard {
+  let (text, other) = label_assignee(card.assignee, views::is_shown_system_card(card), p, lang)
+  core_bus::TypedMessageCard::{ ..card, assignee_text: Some(text), assignee_other: if other { Some(true) } else { None } }
+}
+
 fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  cj_with(card, "assigneeText", base_codec::json_str(label_assignee_text(cj_text(card, "assignee"), p, lang)))
+  let (text, other) = label_assignee(cj_text(card, "assignee"), views::is_system_card(card), p, lang)
+  let named = cj_with(card, "assigneeText", base_codec::json_str(text))
+  if other { cj_with(named, "assigneeOther", base_codec::json_bool(true)) } else { named }
 }
 
 /// The name and source chat of a letter sent by an agent outside the chat.
@@ -899,7 +912,7 @@ pub fn things_shown(
 ) -> Array[base_codec::Json] {
   let shown : Array[base_codec::Json] = []
   for m in some {
-    shown.push(page_shown(m, agents, PagePeople::{ viewer: p.viewer, slack_users: [], members: p.members, bots: [], creator: p.creator }, lang, brand))
+    shown.push(page_shown(m, agents, PagePeople::{ ..p, slack_users: [], bots: [] }, lang, brand))
   }
   if preload_md is Some(pre) { let texts = page_drawn_md_texts(shown); if texts.length() > 1 { pre(texts) } }
   page_drawn(shown, agents, md_of)

@@ -489,6 +489,39 @@ test "a login's card under its post: its × cancels it on the card's station (an
 }
 
 ///|
+test "a login's card under its post, in Comma's look: 取消登录 alone puts away one finished here; any other has 待你决策 and 忽略 on its last line, 16 in, and one ended them under its line; a colleague's, whom it waits for alone" {
+  let more = fn(pairs : Array[(String, codec::Json)]) { collections::ordered_map_from_array(pairs) }
+  let here = card_login(true, "browser")
+  let again = card_login(false, "failed", more=more([("canAgain", codec::Json::True), ("statusText", codec::Json::String("超时了，没等到浏览器回来"))]))
+  let over = card_login(false, "done", more=more([("endedText", codec::Json::String("已在 Willow 上登录 gh"))]))
+  let mine = card_login_post(who="待你决策", asked=true)
+  let theirs = card_login_post(who="待 周明 决策")
+  let theirs = sfbase::Message::{ ..theirs, card: collections::opt_map(theirs.card, fn(c) { sfbase::Card::{ ..c, assignee_other: true } }) }
+  for c in [("finished here", here, true, mine), ("not here", here, false, mine), ("again", again, true, mine), ("over", over, true, mine), ("a colleague's", here, true, theirs)] {
+    let (name, login, can, m) = c
+    rows_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let src = card_login_src(Some(login), can=can, calls=calls)
+    let t = card_new(390.0, src, fn() { m }, body=Some(fn(b, here, core) { message_decision_node(b, src, here, fn() { m }, core=core) }), begun=fn() { sf::set_comma_look(true) })
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "取消登录") != (can && name != "again" && name != "over") { panic(name + ": 取消登录, or none") }
+    let wrong = match name {
+      "finished here" => if lgu_says(t) { "two ways to put it away" } else { "" }
+      "over" => if t.find("待你决策") is Some(_) && lgu_offers(t, "忽略") { "" } else { "nothing puts it away" }
+      "a colleague's" => if t.find("待 周明 决策") is Some(_) && !lgu_says(t) { "" } else { "not whom it waits for alone" }
+      _ => lgu_last_line(t, "待你决策", "忽略")
+    }
+    if wrong != "" { panic(name + ": " + wrong) }
+    if name == "not here" {
+      t.click(.Button, label="忽略")
+      if lgu_calls(calls).length() != 1 { panic(name + ": 忽略 lets nothing go") }
+    }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
 /// chat-phone's post asking for the viewer's phone, decided as `state` says ("": waiting; granted, denied, ended), its
 /// station holding it as `link` says once granted; `lasts`: the longest its owner lets it be granted for; `theirs`:
 /// another's to answer (陈's).

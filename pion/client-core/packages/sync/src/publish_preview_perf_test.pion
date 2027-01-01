@@ -173,7 +173,8 @@ test "publish_preview keeps exclusive card image out of placed when resolved/dis
     co_must(store::ensure_md_kept_counted(core_s.db) is sql::SqlResult::Ok(_), "md table")
     co_must(store::upsert_workspace(core_s.db, CO_WS, co_workspace(), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "workspace")
     let parent = if mode == "dismissed" {
-      present::cj_with(co_parent("parent-0", 7, []), "decision", b6e1a_php_parse("{\"seq\":1,\"dismissed\":true,\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}"))
+      let own = present::cj_with(co_parent("parent-0", 7, []), "creator", b6e1a_php_parse("{\"id\":\"u-lin\",\"email\":\"lin@example.com\"}"))
+      present::cj_with(own, "decision", b6e1a_php_parse("{\"seq\":1,\"dismissed\":true,\"options\":[{\"label\":\"OK\"},{\"label\":\"Hold\"}]}"))
     } else {
       co_parent("parent-0", 7, [])
     }
@@ -182,6 +183,7 @@ test "publish_preview keeps exclusive card image out of placed when resolved/dis
     co_must(core_s.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(rows.length())), ("entries", base_codec::json_arr(rows))])) is sql::SqlResult::Ok(_), "entries")
     let _ = core_s.db.flush_soon()
     let core = ms_core(rt, shell, name)
+    core.set_viewer("lin@example.com", sub="u-lin")
     let got = pv_call(core, 0)
     let list = present::cj_arr(got, "list")
     co_must(list.length() >= 1 && present::cj_arr(list[0], "placed").length() == 0, mode + " card must leave a.png unplaced: " + sp_s(list[0]))

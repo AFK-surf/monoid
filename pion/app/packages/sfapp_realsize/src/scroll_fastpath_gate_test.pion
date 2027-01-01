@@ -496,6 +496,8 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
 // (most off the window 230 -> 250, 2026-12-31: how much of a frame is off it goes by where its rows' edges stand to the
 // window's as the ride begins. Begun at 16 places, each 3 further down, it was at most 242 both before and after the cards'
 // new look, which only made another of them this run's)
+// (MP painted 6.2 -> 6.4, 2027-01-01: a request's last line stands in its card, no longer under it, so the card, its edge
+// and its shadow are each 28 taller: 6.27)
 test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   let g = fp_run(true, 351.0, 805.0, "chat")
   let over : Array[String] = []
@@ -509,7 +511,7 @@ test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 150)
   fp_at_most(over, "drawn a frame dragged", g.avg_insts, 550)
   fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 250)
-  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.2)
+  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.4)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.25)
   fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 52)
   fp_at_most(over, "frames painted whole", g.whole_dirty, 3)
@@ -591,6 +593,9 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glas
 // the side by side at rest 756 drawn, 0 left, 1 right, 116 top, 16 below, 20.07 MP other (hollow 5.49, shadow 2.82,
 // clear 4.75, real 15.32), 0.21 MP glass (k5=1, k6=0); dragged 60 frames 855 avg insts/frame, at most 238 off,
 // 56 shifted, 0 whole, diff 0, list 0, rebind 0, capture 0, clip_off alone)
+// (the chat's page, 2027-01-01: hollow 5.9 -> 6.0 and shadows 1.75 -> 1.85, a request's card 28 taller as on the phone's:
+// 5.91 and 1.75. Whole for capture 0 -> 1: whether the ride's end captures the glass anew goes by where its rows stand.
+// Begun at 12 places, each 3 further up, it did at 6 of them before that card grew and at 7 after, this run's now one)
 test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's look, edge blurs on" {
   let page = fp_run(true, 692.0, 763.0, "page")
   let page_over : Array[String] = []
@@ -604,8 +609,8 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's loo
   fp_at_most(page_over, "rest above the window", page.off_t, 155)
   fp_at_most(page_over, "rest below the window", page.off_b, 5)
   fp_at_most_d(page_over, "rest MP painted (not glass)", page.mpx_other, 20.5)
-  fp_at_most_d(page_over, "rest MP of hollow borders", page.mpx_hollow, 5.9)
-  fp_at_most_d(page_over, "rest MP of shadows", page.mpx_shadow, 1.75)
+  fp_at_most_d(page_over, "rest MP of hollow borders", page.mpx_hollow, 6.0)
+  fp_at_most_d(page_over, "rest MP of shadows", page.mpx_shadow, 1.85)
   fp_at_most_d(page_over, "rest MP of glass", page.mpx_glass, 0.35)
   fp_at_most(page_over, "rest glass blurs (k5)", page.k5, 1)
   fp_at_most(page_over, "rest glass (k6)", page.k6, 0)
@@ -616,7 +621,7 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's loo
   fp_at_most(page_over, "whole for diff", page.dmg_diff, 3)
   fp_at_most(page_over, "whole for the list", page.dmg_list, 1)
   fp_at_most(page_over, "whole for rebind", page.dmg_rebind, 0)
-  fp_at_most(page_over, "whole for capture", page.dmg_capture, 0)
+  fp_at_most(page_over, "whole for capture", page.dmg_capture, 1)
   fp_blocks_known(page_over, page, [fp_clip_off, fp_cycle_mark])
   fp_held("692×763 Comma chat's page", page, page_over)
   let side = fp_run(true, 692.0, 763.0, "side")

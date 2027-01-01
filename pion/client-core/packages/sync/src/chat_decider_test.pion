@@ -1,0 +1,119 @@
+import "base_codec"
+import "effect"
+
+// Whose a chat's ask is, as its page says it: who decides it alone lets go of it, takes it back and has the bell.
+
+let CD_LIN : String = "\"creator\":{\"id\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"via\":\"web\"}"
+let CD_WU : String = "\"creator\":{\"id\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\",\"via\":\"web\"}"
+let CD_LED : String = "\"opener\":{\"led\":true,\"session\":\"lead\"}"
+let CD_OPTIONS : String = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"
+
+/// The page of a chat whose agent asks at its message 3, in words or with `card`, and has needed help since. `whose`: who
+/// made the chat and what leads it, as its station says; `let_go`: the viewer let go of it; `working`: another of its
+/// agents is at work; `after`: somebody wrote in the chat since.
+fn cd_page(whose : String, card : String = "", let_go : Bool = false, working : Bool = false, after : Bool = false, viewer : (String, String) = ("lin@example.com", "u-alice")) -> base_codec::Json {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), backing=Some(db))
+  // (the account's own, but in this device's own space: no address, `local` its id)
+  core.set_viewer(viewer.0)
+  core.viewer_sub = viewer.1
+  ch_overview(core, "st1", "{\"features\":[\"undismiss\"]}")
+  let addr = ch_st("st1")
+  let first = #|{"key":"k1","runtime":"claude","profile":"p1","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","startedAt":2,"endedAt":3,"outcome":"completed","declared":"block","ending":"need_help","need":"Try the new list"}}
+  let second = #|{"key":"k2","runtime":"claude","profile":"p2","process":"running","pending":0,"lastTurn":{"id":"t2","kind":"input","startedAt":2}}
+  db.sessions.set(addr + ":k1", first)
+  if working { db.sessions.set(addr + ":k2", second) }
+  let more = if whose == "" { "" } else { "," + whose }
+  db.threads.set(addr + ":7", "{\"id\":7,\"session\":\"k1\"" + more + ",\"sessions\":[{\"session\":\"k1\"}" + (if working { ",{\"session\":\"k2\"}" } else { "" }) + "],\"title\":\"Example\",\"last\":" + (if after { "4" } else { "3" }) + ",\"read\":0}")
+  let message = "{\"kind\":\"message\",\"seq\":3,\"thread\":7,\"ts\":\"9.000003\",\"authorKind\":\"agent\",\"author\":\"k1\",\"authorName\":\"Example\",\"text\":\"Is the new list right?\"" +
+  (if card == "" { "" } else { ",\"card\":" + card }) + ",\"attachments\":[],\"quotes\":[],\"createdAt\":1}"
+  db.put_entry_row(addr, 7, 3, message)
+  if after {
+    db.put_entry_row(addr, 7, 4, "{\"kind\":\"message\",\"seq\":4,\"thread\":7,\"ts\":\"9.000004\",\"authorKind\":\"person\",\"author\":\"u-wu\",\"authorName\":\"Wu\",\"text\":\"Look at the list\",\"attachments\":[],\"quotes\":[],\"createdAt\":1}")
+  }
+  let mark = if let_go { ",\"dismissed\":true" } else { "" }
+  let asked = if card == "" { ",\"need\":{\"seq\":3" } else { ",\"card\":{\"seq\":3,\"card\":" + card }
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7" + more + ",\"agents\":[" + first + (if working { "," + second } else { "" }) + "]" +
+    asked + mark + ",\"message\":" + message + ",\"before\":[]}}")
+  ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
+}
+
+/// What `page` says of the ask, in a line: what its end leads with and says, the post it lets go of there, the post that may
+/// be taken back, whether the bell leads to one, whether it is the viewer's, what is said under its post, and who its card
+/// waits on (`, another`: an answer in their place is asked about first).
+fn cd_said(page : base_codec::Json) -> String {
+  let asks = match base_codec::json_get(page, "asks") { Some(base_codec::Json::Arr(items)) => items; _ => [] }
+  let posts = match base_codec::json_get(page, "messages") { Some(base_codec::Json::Arr(items)) => items; _ => [] }
+  let mut post = base_codec::json_null()
+  for p in posts { if ch_s(p, "seq") == "3" { post = p } }
+  let of = fn(j : base_codec::Json, key : String) -> String { let s = ch_s(j, key); if s == "absent" { "-" } else { s } }
+  [
+    of(page, "stateLead"),
+    of(page, "stateText"),
+    "end " + of(page, "stateAsk"),
+    "back " + of(page, "askBack"),
+    "bell " + of(page, "askClear"),
+    "mine " + (if asks.length() == 0 { "-" } else { of(asks[0], "mine") }),
+    "post " + (if of(post, "asked") == "true" { "asked" } else if of(ch_at(post, ["decision"]), "dismissed") == "true" { "let go" } else { "-" }),
+    of(ch_at(post, ["card"]), "assigneeText") + (if of(ch_at(post, ["card"]), "assigneeOther") == "true" { ", another" } else { "" }),
+  ].join(" | ")
+}
+
+test "chat decider: an ask is let go of, taken back and led to by who decides it alone, and said to wait on them to anybody else" {
+  let login = "{\"type\":\"login\",\"assignee\":\"lin@example.com\",\"options\":[]}"
+  let login_wu = "{\"type\":\"login\",\"assignee\":\"wu@example.com\",\"options\":[]}"
+  let options_wu = "{\"type\":\"options\",\"assignee\":\"wu@example.com\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"
+  let cases : Array[(String, base_codec::Json, String)] = [
+    ("their own, in words", cd_page(CD_LIN), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -"),
+    ("a colleague's, in words", cd_page(CD_WU), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | -"),
+    ("the leading chat's, in words", cd_page(CD_LIN + "," + CD_LED), "wait | 等主对话处理：Try the new list | end - | back - | bell - | mine false | post - | -"),
+    ("nobody known, in words", cd_page(""), "need | 需要你处理：Try the new list | end - | back - | bell - | mine false | post - | -"),
+    ("this device's own space, in words", cd_page("\"creator\":{\"id\":\"local\",\"name\":\"Lin\",\"via\":\"web\"}", viewer=("", "local")), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -"),
+    ("their own card", cd_page(CD_LIN, card=CD_OPTIONS), "need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | 待你决策"),
+    ("a colleague's card", cd_page(CD_WU, card=CD_OPTIONS), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策, another"),
+    ("a card in their chat for a colleague", cd_page(CD_LIN, card=options_wu), "wait | 等 wu@example.com 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 wu@example.com 决策, another"),
+    ("the leading chat's card", cd_page(CD_LIN + "," + CD_LED, card=CD_OPTIONS), "wait | 等主对话处理：Try the new list | end - | back - | bell - | mine false | post - | 待主对话决策"),
+    ("a sign-in of theirs in a chat another leads", cd_page(CD_LIN + "," + CD_LED, card=login), "need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | 待你决策"),
+    ("a colleague's sign-in in a chat another leads", cd_page(CD_LIN + "," + CD_LED, card=login_wu), "wait | 等 wu@example.com 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 wu@example.com 决策, another"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cd_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "chat decider: what was let go of can be taken back at its post while another agent works" {
+  let cases : Array[(String, base_codec::Json, String)] = [
+    ("let go of", cd_page(CD_LIN, let_go=true), "dismissed | 已忽略：Try the new list | end - | back 3 | bell - | mine - | post - | -"),
+    ("let go of, another at work", cd_page(CD_LIN, let_go=true, working=true), "- | - | end - | back 3 | bell - | mine - | post let go | -"),
+    ("asked still, another at work", cd_page(CD_LIN, working=true), "- | - | end - | back 3 | bell - | mine true | post asked | -"),
+    ("a colleague's, another at work", cd_page(CD_WU, working=true), "- | - | end - | back - | bell - | mine false | post - | -"),
+    ("a card let go of, another at work", cd_page(CD_LIN, card=CD_OPTIONS, let_go=true, working=true), "- | - | end - | back 3 | bell - | mine - | post let go | 待你决策"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cd_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "chat decider: the bell leads to what the viewer decides alone" {
+  let cases : Array[(String, base_codec::Json, String)] = [
+    ("their own card", cd_page(CD_LIN, card=CD_OPTIONS, after=true), "need | 需要你处理：Try the new list | end - | back 3 | bell true | mine true | post asked | 待你决策"),
+    ("their own, in words, another at work", cd_page(CD_LIN, working=true, after=true), "- | - | end - | back 3 | bell true | mine true | post asked | -"),
+    ("their own, in words, said at the end", cd_page(CD_LIN, after=true), "need | 需要你处理：Try the new list | end 3 | back 3 | bell - | mine true | post - | -"),
+    ("a colleague's card", cd_page(CD_WU, card=CD_OPTIONS, after=true), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策, another"),
+    ("a colleague's, in words, another at work", cd_page(CD_WU, working=true, after=true), "- | - | end - | back - | bell - | mine false | post - | -"),
+    ("the leading chat's card", cd_page(CD_LIN + "," + CD_LED, card=CD_OPTIONS, after=true), "wait | 等主对话处理：Try the new list | end - | back - | bell - | mine false | post - | 待主对话决策"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cd_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}

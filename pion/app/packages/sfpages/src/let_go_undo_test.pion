@@ -378,6 +378,54 @@ test "what a post asks with no card, in Comma's look: 待你决策 and 忽略 be
 }
 
 ///|
+test "what a post asks with no card let go of while another agent works: 已忽略 and 撤销 in its line's place from the press on, asked again there, under the last slice of a long one too; nothing under it once the chat's end says it, nor in a picture" {
+  let asked = dec_msg("alone")
+  let gone = sfbase::Message::{ ..asked, asked: false, decision: dec_msg("dismissed").decision }
+  let at_end = sfbase::Message::{ ..asked, asked: false, decision: Option::None }
+  if !agent_piece_needs_tail(asked) || !agent_piece_needs_tail(gone) || agent_piece_needs_tail(at_end) { panic("not under the last slice of a long one, or room for it there for nothing") }
+  for comma in [true, false] {
+    let at = if comma { "Comma's look" } else { "the old look" }
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = dec_src(signals::signal(Option::None), calls, held=held)
+    let m = signals::signal(asked)
+    let t = lgu_post(src, fn() { m.get() }, comma, dec_still(back=8.0))
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    if !lgu_offers(t, "忽略") || t.find("已忽略") is Some(_) { panic(at + ": not asked") }
+    t.click(.Button, label="忽略")
+    (held[0])(lgu_done())
+    m.set(gone)
+    for _ in 0..<30 {
+      t.run_for(1000.0 / 60.0)
+      if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") { panic(at + ": 已忽略 and 撤销 not there on the way") }
+    }
+    settle()
+    if lgu_offers(t, "忽略") || let_go_said.length() != 0 { panic(at + ": asked still, or what was pressed kept once the view says it") }
+    t.click(.Button, label="撤销")
+    (held[1])(lgu_done())
+    m.set(asked)
+    settle()
+    if lgu_calls(calls).length() != 2 || !settings::flag(Some(lgu_calls(calls)[1]), "undo") { panic(at + ": not asked again") }
+    if !lgu_offers(t, "忽略") || t.find("已忽略") is Some(_) || let_go_said.length() != 0 { panic(at + ": not asked as before") }
+    for now in [gone, at_end] {
+      m.set(now)
+      settle()
+      if lgu_says(t) != (now == gone) { panic(at + ": said at the chat's end and here, or nowhere") }
+    }
+    let picture = lgu_post(src, fn() { gone }, comma, dec_still(back=8.0), picture=lgu_picture())
+    lgu_room(picture) |> ignore
+    if lgu_says(picture) { panic(at + ": said in a picture") }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
 test "撤销 on a card let go of: the line in its place fades as it stood, saying nothing else on its way" {
   for comma in [true, false] {
     let at = if comma { "Comma's look" } else { "the old look" }
@@ -519,6 +567,114 @@ test "a card in place of its post's words (a vault item's, a phone's, a sign-in'
   sf::set_comma_look(false)
   rows_reset()
   decision_reply_reset()
+}
+
+///|
+/// The card the post `t` shows stands on (Comma's look), the tallest ground where the post begins: its top, its foot and
+/// its end.
+fn lgu_card_at(t : ui::Tester) -> (Double, Double, Double) {
+  let mut at = (0.0, 0.0, 0.0)
+  for r in t.drawn_rects() {
+    if r.0 == row_side(390.0) && r.3 > at.1 - at.0 { at = (r.1, r.1 + r.3, r.0 + r.2) }
+  }
+  at
+}
+
+///|
+/// How that card's last line, which says `words` and offers `act`, stands but as it should: `words` 16 in from the card's
+/// start, `act` from its end, both 12 over its foot (a line is taller than its words); "" as it should.
+fn lgu_last_line(t : ui::Tester, words : String, act : String) -> String {
+  let (_, foot, ends) = lgu_card_at(t)
+  guard t.rect_of(words) is Some(w) && t.query(.Button, label=act) is Some(k) else { return "no " + words + " or no " + act }
+  let stands = [w.0 - row_side(390.0), ends - k.rect.0 - k.rect.2, foot - w.1 - w.3, foot - k.rect.1 - k.rect.3]
+  if stands == [16.0, 16.0, 12.0, 12.0] { "" } else { words + " and " + act + " stand " + collections::arr_map(stands, fn(x) { x.to_string() }).join(", ") }
+}
+
+///|
+test "Comma's look: whom a request waits for on its card's last line, 忽略 at that line's end, 已忽略 and 撤销 there once let go of, the card as it was and nothing under it; neither where a colleague is asked" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  for card in lgu_requests() {
+    let (name, said) = card
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(said(false))
+    let t = lgu_post(dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, true, dec_still(back=said(false).seq))
+    let below = lgu_room(t)
+    let at = lgu_card_at(t)
+    let wrong = lgu_last_line(t, "待你决策", "忽略")
+    if wrong != "" || below != at.1 { panic(name + ": " + wrong + "; the card ends at \{at.1}, what is under the post begins at \{below}") }
+    t.click(.Button, label="忽略")
+    (held[0])(lgu_done())
+    m.set(said(true))
+    let below = lgu_room(t)
+    let wrong = lgu_last_line(t, "已忽略", "撤销")
+    if wrong != "" || lgu_card_at(t) != at || below != at.1 { panic(name + ", let go of: " + wrong + "; or its card moved") }
+    m.set(sfbase::Message::{ ..said(false), asked: false })
+    if lgu_room(t) >= below || lgu_says(t) { panic(name + ": a colleague's, and said the viewer's, or its room left") }
+  }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "Comma's look: a request over while it shows leaves with its last line as it stood, saying nothing else on its way" {
+  for ask in ["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "enrollAsk", "folderOrganizeAsk"] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let m = signals::signal(bluedot_post(lgu_card(ask), true))
+    let t = lgu_post(dec_src(signals::signal(Option::None), []), fn() { m.get() }, true, dec_still(back=m.get().seq))
+    lgu_room(t) |> ignore
+    m.set(bluedot_post(lgu_card(ask, status="denied"), false, decision="{\"resolved\":true}"))
+    // (how much shows of what it asks, and of its last line: the two one card)
+    let seen = fn(said : String) { collections::arr_fold(t.words(), 0.0, fn(most, w) { if w.0 == said && w.5 > most { w.5 } else { most } }) }
+    let mut frames = 0
+    for _ in 0..<40 {
+      t.run_for(1000.0 / 60.0)
+      let card = seen(lgu_why)
+      if card < 0.02 { continue }
+      frames += 1
+      if (seen("待你决策") - card).abs() > 0.02 || (seen("忽略") - card).abs() > 0.02 { panic(ask + ": its last line not as its card, \{seen("待你决策")} and \{seen("忽略")} of \{card}") }
+    }
+    if frames < 3 { panic(ask + ": its card gone in \{frames} frames, not faded") }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "a plugin's ask while plugins are off here, in Comma's look: 忽略 on its card's last line lets it go and opens nothing; the card pressed elsewhere opens where plugins are turned on" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::reset()
+  sfbase::plugins_feature.set(false)
+  sf::presenters_reset()
+  rows_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = dec_src(signals::signal(Option::None), calls)
+  let m = fn() { dec_plugin_msg("", true, false) }
+  let t = card_new(390.0, src, m, body=Some(fn(b, here, core) { message_decision_node(b, src, here, m, core=core) }), begun=fn() { sf::set_comma_look(true) })
+  t.run_for(ui::move_most_ms)
+  let wrong = lgu_last_line(t, "待你决策", "忽略")
+  if wrong != "" { panic(wrong) }
+  let was = sfbase::app.nav.top()
+  t.click(.Button, label="忽略")
+  t.run_for(ui::move_most_ms)
+  if lgu_calls(calls).length() != 1 || sfbase::app.nav.top() != was { panic("忽略 opened a page, or let nothing go") }
+  rows_reset()
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.plugins.ask.featureOffTitle"))
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Workspace) { panic("the card pressed opened nothing") }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  sfbase::reset()
+  rows_reset()
 }
 
 ///|

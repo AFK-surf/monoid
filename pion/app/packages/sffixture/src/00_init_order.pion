@@ -181,6 +181,9 @@ pub let going_up_picture : codec::Json = codec::Json::Object(collections::ordere
 // origin: chat_fixture.mbt:2044:5:40:74
 pub let fix_decided : collections::OrderedMap[Int, codec::Json] = collections::ordered_map_new()
 
+/// Whether what the made-up chat asks is its viewer's to decide (fix_asks_viewer).
+pub let fix_asks_mine : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: chat_fixture.mbt:2048:5:42:61
 pub let fix_replied : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
