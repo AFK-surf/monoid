@@ -20,6 +20,9 @@ let FRAME_BYTES_KEPT : Int = 4194304
 struct RuntimeCompat {
   supported : Array[String]
   supports_services : Bool
+  supports_questions : Bool
+  supports_text : Bool
+  lang : String
   full : Bool
   shared_slim : Bool
   vocabulary : String
@@ -68,6 +71,8 @@ fn runtime_compat_from_headers(headers_json : String) -> RuntimeCompat {
   }
   let supported = client_runtimes(heads)
   let supports_services = client_profile_services(heads)
+  let (supports_questions, supports_text) = client_card_types(heads)
+  let lang = station_ops::core_lang_of(headers_json)
   let mut all_known = true
   for k in KNOWN_RUNTIME_KINDS {
     if !supported.contains(k) {
@@ -75,13 +80,20 @@ fn runtime_compat_from_headers(headers_json : String) -> RuntimeCompat {
       break
     }
   }
+  let cards_full = supports_questions && supports_text
   let sorted = supported.copy()
   sorted.sort()
-  let vocab = sorted.join(",") + "|" + (if supports_services { "1" } else { "0" })
+  let mut vocab = sorted.join(",") + "|" + (if supports_services { "1" } else { "0" })
+  if !cards_full {
+    vocab = vocab + "|c:" + (if supports_questions { "1" } else { "0" }) + (if supports_text { "1" } else { "0" }) + ":" + lang
+  }
   RuntimeCompat::{
     supported: supported,
     supports_services: supports_services,
-    full: all_known && supports_services,
+    supports_questions: supports_questions,
+    supports_text: supports_text,
+    lang: lang,
+    full: all_known && supports_services && cards_full,
     shared_slim: header_ci_opt(heads, "stillfail-shared-slim") == Some("1"),
     vocabulary: vocab,
   }
@@ -279,10 +291,14 @@ fn project_entries_obj(v : base_codec::Json, compat : RuntimeCompat) -> base_cod
       let mapped : Array[base_codec::Json] = []
       for item in items {
         if is_obj(item) {
-          match prop(item, "authorRuntime") {
-            Str(rt) if !compat_has_runtime(compat, rt) => mapped.push(without_key(item, "authorRuntime"))
-            _ => mapped.push(item)
+          let mut cur = match prop(item, "authorRuntime") {
+            Str(rt) if !compat_has_runtime(compat, rt) => without_key(item, "authorRuntime")
+            _ => item
           }
+          if !compat.supports_questions {
+            cur = project_entry_card(cur, compat)
+          }
+          mapped.push(cur)
         } else {
           mapped.push(item)
         }

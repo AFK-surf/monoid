@@ -227,7 +227,7 @@ const SAID = [
   ["pion/station-host/host_sessions/src/runtime_compat.pion", runtimeCompat, [
     'if http::ascii_lower(f.0) == "stillfail-profile-services" {',
     'Str(t) => return t.trim() == "1"',
-    "full: all_known && supports_services,",
+    "full: all_known && supports_services && cards_full,",
     "if compat.full { return r }",
     'out.push("event: session-removed")',
   ]],
@@ -240,6 +240,7 @@ const SAID = [
   ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
     'pub let LANG_HEADER : String = "stillfail-lang"',
     'pub let RUNTIMES_HEADER : String = "stillfail-runtimes"',
+    'pub let CARD_TYPES_HEADER : String = "stillfail-card-types"',
     'pub let PROFILE_SERVICES_HEADER : String = "stillfail-profile-services"',
   ]],
   ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],

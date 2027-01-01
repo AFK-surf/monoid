@@ -23,6 +23,14 @@ pub fn supported_runtimes_header() -> String {
   CHOOSE_RUNTIMES.join(",")
 }
 
+/// Interactive card types supported by this client (`stillfail-card-types`).
+let SUPPORTED_CARD_TYPES : Array[String] = ["options", "questions", "text", "login"]
+
+/// Comma-separated card type vocabulary advertised to stations (`stillfail-card-types`).
+pub fn supported_card_types_header() -> String {
+  SUPPORTED_CARD_TYPES.join(",")
+}
+
 // ── reading a value as the TypeScript core reads it ──
 
 /// `get(v, k)`: the field, `None` where it is not there (or `v` is no object).

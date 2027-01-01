@@ -33,6 +33,7 @@ enum Asks {
   Options
   Questions
   Text
+  Unknown
   Login
   PluginOff
 }
@@ -51,6 +52,8 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     if collections::opt_bind(at2.plugin, fn(a) { a.status }).unwrap_or("") == "" && !decision_settled(m) { .PluginOff } else { card_asks(m) }
     Option::Some(atq) if atq.kind == "questions" && atq.vault == "" => .Questions
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
+    Option::Some(atl) if atl.kind == "login" && atl.vault == "" => card_asks(m)
+    Option::Some(atu) if atu.kind != "" && atu.kind != "options" && atu.vault == "" => .Unknown
     _ => .Options
   }
 }
@@ -382,7 +385,7 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
         ask_line_node(b, src, here, m, fn() { "" })
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      (Options, _) | (.Questions, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions, action_src?=action_src)
+      (Options, _) | (.Questions, _) | (.Text, _) | (.Unknown, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions, action_src?=action_src)
       (Login, Some(core)) => decision_login_node(p, src, here, core, m, locked)
       (PluginOff, _) => decision_plugin_off_node(p, src, here, m, core)
       _ => ()
@@ -528,7 +531,11 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         // box even for none, a gap more in the card than the old view drew. A card's kind is its own all along, so
         // which of the two is read as it is shown)
         let answered_by = fn() {
-          if vault() != "" || decision_thread_any(here) is Option::None {
+          if vault() != "" {
+            0
+          } else if decision_asks(open_m()) is Asks::Unknown {
+            4
+          } else if decision_thread_any(here) is Option::None {
             0
           } else if decision_questions(open_m()).length() > 0 {
             3
@@ -541,7 +548,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           }
         }
         // (Comma's look: a card answered here says it in its own foot)
-        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 }
+        let in_foot = fn() { sf::comma_look_now() && answered_by() != 0 && answered_by() != 4 }
         side.box(fn(s) {
           sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
           s.box(fn(b) {
@@ -572,6 +579,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
                     decision_options_node(slot, src, here, open_m, action_src?=action_src)
                   }
                 }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                4 => decision_unknown_card_node(o, src, here, open_m, action_src?=action_src)
                 _ => decision_reply_node(o, src, here, open_m, action_src?=action_src)
               }
             }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -665,6 +673,8 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
         let kind = fn() {
           if vault() != "" {
             0
+          } else if decision_asks(m()) is Asks::Unknown {
+            4
           } else if decision_questions(m()).length() > 0 {
             3
           } else if decision_choices(m()).length() > 0 {
@@ -786,6 +796,7 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
                 }
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
             }
+            4 => decision_unknown_card_node(o, src, here, m, drop_name=drop_name)
             _ => {
               let placeholder_of = fn() {
                 match m().card {
@@ -827,6 +838,66 @@ fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNod
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Fallback card for an unknown non-system `card.type`: shows any header (`title`/`context`/`quote`)
+/// plus a clear prompt telling the viewer to reply by message or update the app.
+fn decision_unknown_card_node(
+  v : view::View,
+  src : sfbase::Source,
+  here : MessageNodeHere,
+  m : () -> sfbase::Message,
+  drop_name? : Option[(String) -> Bool],
+  action_src? : sfbase::Source,
+) -> Unit {
+  let drop_name = match drop_name { Some(x) => x, None => Option::None }
+  let comma = sf::comma_look_now()
+  sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  v.box(fn(r) {
+    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    let body = fn(k : view::View) {
+      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name, action_src?=action_src)
+      k.box(fn(box) {
+        box
+        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .padding(.Is((if comma { 16.0 } else { 18.0 }, 12.0, if comma { 16.0 } else { 18.0 }, 14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+        box.box(fn(title) {
+          title
+          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words(.By(fn() { sf::t("web-main.decisions.unsupportedTitle") }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words_look(.By(fn() {
+            let t = sf::theme()
+            view::WordsLook::{ ..view::words_plain, size: t.t.body, line: t.t.body * 1.4, weight: 600, wrap: true }
+          }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+        box.box(fn(note) {
+          note
+          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words(.By(fn() { sf::t("web-main.decisions.unsupportedNote") }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .words_look(.By(fn() {
+            let t = sf::theme()
+            view::WordsLook::{ ..view::words_plain, size: t.t.meta, line: t.t.meta * 1.45, wrap: true }
+          }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+    }
+    if comma {
+      sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    } else {
+      sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }

@@ -462,6 +462,7 @@ pub fn project_card(
     None
   }
   let conversational = ctype == "options" || ctype == "questions" || ctype == "text"
+  let keeps_header = conversational || (ctype != "" && ctype != "login" && !is_shown_system_card(base_card))
   let out = core_bus::TypedMessageCard::{
     ..base_card,
     options: opts,
@@ -470,9 +471,9 @@ pub fn project_card(
     placeholder: if ctype == "text" { trimmed_str(card, "placeholder") } else { None },
     login: if ctype == "login" { trimmed_str(card, "login") } else { None },
     station: if ctype == "login" { trimmed_str(card, "station") } else { None },
-    title: if conversational { trimmed_str(card, "title") } else { None },
-    context: if conversational { trimmed_str(card, "context") } else { None },
-    quote: if conversational { project_card_quote(card) } else { None },
+    title: if keeps_header { trimmed_str(card, "title") } else { None },
+    context: if keeps_header { trimmed_str(card, "context") } else { None },
+    quote: if keeps_header { project_card_quote(card) } else { None },
   }
   (out, opts)
 }

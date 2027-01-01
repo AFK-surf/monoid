@@ -1,0 +1,166 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+
+// Tests for client<->station card capability negotiation (`stillfail-card-types` +
+// `QUESTIONS_CARD_FIRST_BUILD` legacy floor), outbound `type: "questions"` degradation
+// across GET entries, JSON/NDJSON batch, SSE `event: thread`, idempotency, ETag isolation,
+// and SSE frame cache isolation by capability & language.
+
+fn cc_sample_questions_entry() -> String {
+  "{\"seq\":12,\"ts\":\"12\",\"authorKind\":\"agent\",\"author\":\"s-1\",\"text\":\"Please confirm before deploy.\",\"quotes\":[{\"ts\":\"10\",\"text\":\"old note\"}],\"card\":{\"type\":\"questions\",\"title\":\"Release Settings\",\"context\":\"Choose region and tier.\",\"assignee\":\"lin@example.com\",\"assigneeText\":\"Waiting on you\",\"questions\":[{\"question\":\"Target region?\",\"options\":[{\"label\":\"us-east\",\"recommended\":true},{\"label\":\"eu-west\",\"detail\":\"GDPR\"}]}]}}"
+}
+
+fn cc_entries_reply() -> host_http::Reply {
+  reply(200, "{\"entries\":[" + cc_sample_questions_entry() + "]}")
+}
+
+fn cc_take_told_with_headers(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
+  match inbox.input.try_recv() {
+    Ok(Some(Told(_, status, kind, body))) => (status, kind, body)
+    _ => panic("expected PlaneMessage::Told")
+  }
+}
+
+test "card-compat: legacy 0.1.19868 degrades questions card to text card and is strictly idempotent" {
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}"
+  let compat = runtime_compat_from_headers(old_hdrs)
+  debug_assert(!compat.supports_questions, "0.1.19868 must not support questions")
+  debug_assert(compat.supports_text, "0.1.19868 supports text")
+  debug_assert(!compat.full, "legacy card client must not be full")
+
+  // 1. GET /threads/1/entries
+  let raw = cc_entries_reply()
+  let proj = runtime_compatible_reply("/threads/1/entries", old_hdrs, "", raw)
+  debug_assert(proj.status == 200, "entries status 200")
+  let ent = match prop(rc_json(proj.body), "entries") { Arr(es) => es[0]; _ => panic("entries") }
+  let text = field(ent, "text")
+  debug_assert(text.contains("Please confirm before deploy."), "original text kept")
+  debug_assert(text.contains("**Release Settings**"), "card title formatted into text")
+  debug_assert(text.contains("Target region?"), "question formatted into text")
+  debug_assert(text.contains("us-east"), "option formatted into text")
+  let card = prop(ent, "card")
+  debug_assert(field(card, "type") == "text", "card downgraded to text")
+  debug_assert(field(card, "assignee") == "lin@example.com", "assignee preserved")
+  debug_assert(field(card, "assigneeText") == "Waiting on you", "assigneeText preserved")
+  debug_assert(field(card, "placeholder") != "", "localized placeholder written")
+
+  // 2. Strict idempotency: running runtime_compatible_reply again produces byte-identical output.
+  let proj_again = runtime_compatible_reply("/threads/1/entries", old_hdrs, "", proj)
+  debug_assert(proj_again.body == proj.body, "repeated projection must be strictly idempotent")
+
+  // 3. JSON POST /batch (and double-projection as BatchWhole does)
+  let batch_req = "{\"gets\":[\"/threads/1/entries\"]}"
+  let batch_raw = reply(200, "{\"answers\":[{\"status\":200,\"body\":" + raw.body + "}]}")
+  let batch_proj = runtime_compatible_reply("/batch", old_hdrs, batch_req, batch_raw)
+  let batch_again = runtime_compatible_reply("/batch", old_hdrs, batch_req, batch_proj)
+  debug_assert(batch_proj.body == batch_again.body, "batch projection idempotent")
+  debug_assert(batch_proj.body.contains("\"type\":\"text\""), "batch downgraded card to text")
+  debug_assert(batch_proj.body.contains("Target region?"), "batch formatted question into text")
+
+  // 4. SSE event: thread
+  let sse_raw = "id: ev.1\nevent: thread\ndata: {\"id\":1,\"entries\":[" + cc_sample_questions_entry() + "]}\n\n"
+  let sse_proj = project_sse_piece(compat, sse_raw)
+  debug_assert(sse_proj.contains("id: ev.1\nevent: thread\n"), "SSE id and event preserved")
+  debug_assert(sse_proj.contains("\"type\":\"text\""), "SSE downgraded card to text")
+  debug_assert(sse_proj.contains("Target region?"), "SSE formatted question into text")
+}
+
+test "card-compat: 0.1.20459, dev builds, bare headers, and explicit stillfail-card-types negotiation" {
+  let raw = cc_entries_reply()
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+
+  // 1. Beta 0.1.20459 without stillfail-card-types keeps native questions card.
+  let beta_hdrs = "{\"stillfail-build\":\"0.1.20459\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\"}"
+  debug_assert(runtime_compat_from_headers(beta_hdrs).full, "0.1.20459 must be full")
+  debug_assert(runtime_compatible_reply("/threads/1/entries", beta_hdrs, "", raw).body == raw.body, "0.1.20459 keeps questions card")
+
+  // 2. Dev build 0.1.0 (< 1000) and bare {} keep native questions card.
+  let dev_hdrs = "{\"stillfail-build\":\"0.1.0\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\"}"
+  debug_assert(runtime_compat_from_headers(dev_hdrs).supports_questions, "dev build supports questions")
+  debug_assert(runtime_compat_from_headers("{}").supports_questions, "bare headers support questions")
+
+  // 3. Explicit stillfail-card-types with questions keeps native card even on old build number.
+  let cap_full = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\"}"
+  debug_assert(runtime_compat_from_headers(cap_full).full, "explicit full card-types is full")
+  debug_assert(runtime_compatible_reply("/threads/1/entries", cap_full, "", raw).body == raw.body, "explicit full keeps questions")
+
+  // 4. Explicit stillfail-card-types: options,text,login degrades to text card.
+  let cap_text = "{\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,text,login\",\"stillfail-lang\":\"zh\"}"
+  let proj_text = runtime_compatible_reply("/threads/1/entries", cap_text, "", raw)
+  let ent_text = match prop(rc_json(proj_text.body), "entries") { Arr(es) => es[0]; _ => panic("entries") }
+  debug_assert(field(prop(ent_text, "card"), "type") == "text", "options,text,login degrades to text card")
+
+  // 5. Explicit stillfail-card-types: options strips card completely, keeping formatted text.
+  let cap_opts_only = "{\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options\",\"stillfail-lang\":\"en\"}"
+  let proj_opts = runtime_compatible_reply("/threads/1/entries", cap_opts_only, "", raw)
+  let ent_opts = match prop(rc_json(proj_opts.body), "entries") { Arr(es) => es[0]; _ => panic("entries") }
+  debug_assert(prop(ent_opts, "card") is Null, "options-only strips card")
+  debug_assert(field(ent_opts, "text").contains("Target region?"), "options-only keeps formatted text")
+}
+
+test "card-compat: ETag isolation across old/new clients and SSE cache isolation across lang/capabilities" {
+  let raw_body = cc_entries_reply().body
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"zh\"}"
+  let new_hdrs = "{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"zh\"}"
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let inbox = host_mesh::PlaneInbox::new()
+
+  let ask_old = host_mesh::MemberAsk::new(viewer, "GET", "/threads/1/entries", old_hdrs, "", 101L, inbox)
+  ask_old.answer_projected(200, "application/json", raw_body, once_compat_project)
+  let (st_old, ct_old, body_old) = cc_take_told_with_headers(inbox)
+  debug_assert(st_old == 200 && body_old.contains("\"type\":\"text\""), "old client gets degraded body")
+
+  let ask_new = host_mesh::MemberAsk::new(viewer, "GET", "/threads/1/entries", new_hdrs, "", 102L, inbox)
+  ask_new.answer_projected(200, "application/json", raw_body, once_compat_project)
+  let (st_new, ct_new, body_new) = cc_take_told_with_headers(inbox)
+  debug_assert(st_new == 200 && body_new.contains("\"type\":\"questions\""), "new client gets native body")
+
+  // Different projected bodies must yield distinct ETags inside the JSON content-type/header envelope.
+  debug_assert(ct_old != ct_new, "old and new clients must receive distinct ETags: " + ct_old + " vs " + ct_new)
+
+  // SSE frame cache must isolate zh vs en degraded frames and text vs no-text capabilities.
+  let sse_raw = "id: ev.9\nevent: thread\ndata: {\"id\":1,\"entries\":[" + cc_sample_questions_entry() + "]}\n\n"
+  let c_zh = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"zh\"}")
+  let c_en = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}")
+  let c_notext = runtime_compat_from_headers("{\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options\",\"stillfail-lang\":\"en\"}")
+  let out_zh = project_sse_piece(c_zh, sse_raw)
+  let out_en = project_sse_piece(c_en, sse_raw)
+  let out_notext = project_sse_piece(c_notext, sse_raw)
+  debug_assert(out_zh != out_en, "zh and en degraded SSE frames must not collide in cache")
+  debug_assert(out_en.contains("\"type\":\"text\""), "en text-capable SSE keeps text card")
+  debug_assert(!out_notext.contains("\"card\":"), "options-only SSE strips card")
+}
+
+test "card-compat: real SQLite NDJSON batch_line_at degrades outbound only while DB row stays untouched" (w : World) {
+  let f = app_fixture(w, "card-compat-ndjson")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Deploy\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Ship?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,1,'1','message','agent','s-1','Check this',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert questions entry",
+  )
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let inbox = host_mesh::PlaneInbox::new()
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-lang\":\"en\",\"accept\":\"application/x-ndjson\"}"
+  let batch_ask = host_mesh::MemberAsk::new(viewer, "POST", "/batch", old_hdrs, "{\"gets\":[\"/threads/1/entries\"]}", 201L, inbox)
+  let conn = ReadConn::of(f.db)
+  let line = batch_line_at(conn, f.dir, Map::new(), batch_ask, host_runtime::CancelToken::new(), "/threads/1/entries", now, fn() { "" })
+  debug_assert(line.contains("\"status\":200"), "NDJSON batch line 200: " + line)
+  debug_assert(line.contains("\"type\":\"text\""), "NDJSON batch line degrades card to text: " + line)
+  debug_assert(line.contains("Ship?"), "NDJSON batch line formats question into text: " + line)
+
+  // Verify DB row is completely untouched.
+  match f.db.all("SELECT card FROM entries WHERE thread = 1 AND n = 1", []) {
+    Ok(rows) if rows.length() == 1 => match rows[0].get("card") {
+      Some(Str(s)) => debug_assert(s == card_json, "DB card column must remain unmodified")
+      _ => panic("expected string card column")
+    }
+    _ => panic("expected DB row")
+  }
+}
