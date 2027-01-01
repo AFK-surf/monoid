@@ -427,6 +427,8 @@ test "an allowance's line: beside the model it is for, the one pool its windows 
     // (two pools, or the account's own beside one: whose each is, still said)
     (collections::arr_concat(gemini, others), true, ["Gemini 5h", "Gemini W", "Claude / GPT 5h", "Claude / GPT W"]),
     (collections::arr_concat(own, gemini), true, ["5h", "W", "Gemini 5h", "Gemini W"]),
+    // (three pools: a line each where they do not go on one)
+    (collections::arr_concat(collections::arr_concat(gemini, others), [("每周 · Argon", "Argon W", "argon", 95.0)]), true, ["Gemini 5h", "Gemini W", "Claude / GPT 5h", "Claude / GPT W", "Argon W"]),
   ]
   for c in cases {
     let (of, model_said, marks) = c

@@ -44,7 +44,7 @@ pub fn card_compaction_runs(lead : Array[String], c : core_bus::TypedAgentCardVi
 /// context's to what can be done to it); a quiet line (work / tokens / compaction count); what is wrong (an account that
 /// cannot run, to how it runs); under a hairline, its jobs at work and its run history (`open_history`, its page when not
 /// given). Nothing of the station it runs on: that one's own card (settings::station_peek_card_node, the other half of
-/// the capsule this one is opened from) has its screens, its files and the folder the chat works in, the chat's "…" its
+/// the capsule this one is opened from) has its screens, its files and the folders the chat works in, the chat's "…" its
 /// move to another. `tips`: the window's tips; `from`: what is opened from it stands beside (its card while it is made);
 /// `close`: closes its card, called before what is pressed in it goes elsewhere. Whether what it opened is presented now
 /// (followed).
@@ -232,7 +232,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
   let quota_c = signals::computed(fn(_) { sfbase::chat_agent_raw_quota(a()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
   let windows = fn() { if sfbase::has_quota(quota()) { sfbase::quota_windows(quota()) } else { [] } }
-  sf::panel_content_row_node(p, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn(_) { runs() }, fn(h) {
+  sf::panel_content_row_node(p, fn() { agent_name_said(a()) }, fn(_) { runs() }, fn(h) {
     // (its corners concentric with the card's, its ground the small panel's row's: agent_card_head's Inner)
     sf::style_node(h, fn() { agent_card_head().then(agent_card_head_round()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
     h.focus_ring_theme(loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
@@ -242,7 +242,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
     agent_card_mark_node(h, a)
     h.box(fn(w) {
       sf::style_node(w, fn() { agent_card_who() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
-      sf::words_node(w, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail")
+      sf::words_node(w, fn() { agent_name_said(a()) }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail")
       // (its end, all that may tell it from another, kept: cut in its middle)
       .cuts(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")
       .allow_ellipsis(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")

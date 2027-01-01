@@ -3417,8 +3417,10 @@ fn need_said_card_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       .grow(.Is(1.0), loc=loc)
       .shrink(.Is(1.0), loc=loc)
       .min_width(.Is(Some(0.0)), loc=loc)
-      // (as wide as its words on one line: what the card has no room for beside 忽略 goes across it)
+      // (as wide as its words on one line: what the card has no room for beside 忽略 goes across it, as do words that are
+      // on lines of their own)
       .basis(.By(fn() {
+        if rest().contains("\n") { return Some(sfbase::ask_card_most) }
         let l = ui::style_words(need_said_words)
         Some(14.0 - 1.4 + 12.0 + sf::node_words_w(rest(), ui::sp_at(said.words_scale(), l.size), weight=l.weight).ceil())
       }), loc=loc)

@@ -2498,11 +2498,11 @@ test "wide: an agent's card over its picture beside its message (AgentCard.tsx),
     Some(w) => w
     None => { panic("abort: fail at wide_wbtest.mbt:2405: no agent's message") }
   }
-  if !(word("Claude · Opus 5.5").length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2407") }
+  if !(word("Opus 5.5 · High").length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2407") }
   t.move_to(last.1 - 20.0, last.2 + last.4 / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
   // its label and its account under it, where it stands, its latest lines, the figures side by side, the quiet line
-  let label = word("Claude · Opus 5.5")
+  let label = word("Opus 5.5 · High")
   if !(label.length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:2412: its label in its card") }
   let lines = word("读了 src/ui/list.mbt")
   // (where it stands alone: no clock while it neither waits nor works)
@@ -2542,7 +2542,7 @@ test "wide: an agent's card over its picture beside its message (AgentCard.tsx),
   // gone once the pointer has left it
   t.move_to(900.0, 300.0)
   t.run_for(sfpages::hover_close_ms * 2.0)
-  if !(word("Claude · Opus 5.5").length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2456") }
+  if !(word("Opus 5.5 · High").length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2456") }
 }
 
 ///|
@@ -2561,15 +2561,15 @@ test "wide: what an agent runs as, pressed in its card, opens its model's panel 
   }
   t.move_to(last.1 - 20.0, last.2 + last.4 / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  // (its card's head, not the agent's half of the capsule over the composer said the same: the topmost)
-  let (x, y, w, h) = match collections::arr_iter(collections::arr_filter(t.all(.Button), fn(b) { b.label == "Claude · Opus 5.5" })).fold(init=None, fn(acc : Option[(Double, Double, Double, Double)], b) {
+  // (its card's head: the topmost, where the agent's half of the capsule over the composer says the same)
+  let (x, y, w, h) = match collections::arr_iter(collections::arr_filter(t.all(.Button), fn(b) { b.label == "Opus 5.5 · High" })).fold(init=None, fn(acc : Option[(Double, Double, Double, Double)], b) {
     match acc {
       Some(a) if a.1 <= b.rect.1 => acc
       _ => Some(b.rect)
     }
   }) {
     Some(r) => r
-    None => panic("no Claude · Opus 5.5 in its card")
+    None => panic("no Opus 5.5 · High in its card")
   }
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
@@ -2839,7 +2839,7 @@ fn working_agent_card(stands? : String) -> ui::Tester {
 test "wide: a working agent's card has its stop at the end of where it stands, under its label (the corner rule sees it)" {
   let t = working_agent_card()
   let shown = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 < 640.0 })
-  let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
+  let label = collections::arr_filter(shown, fn(w) { w.0 == "Opus 5.5 · High" })
   let stands = collections::arr_filter(shown, fn(w) { w.0 == "做完了" })
   // (the card's stop: right of the chat's column, where the activity's are)
   let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
@@ -2858,7 +2858,7 @@ test "wide: a working agent's card whose standing is long (what it waits for) ha
   let t = working_agent_card(stands=waits)
   let shown = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 < 640.0 })
   let stands = collections::arr_filter(shown, fn(w) { w.0.starts_with("等待：") })
-  let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
+  let label = collections::arr_filter(shown, fn(w) { w.0 == "Opus 5.5 · High" })
   let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
   if !(stop.length() == 1 && stands.length() == 1 && label.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2724: \{{ let tup = (stop, stands, label); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its words on two lines (not squeezed into three by what is beside them), the stop at the first one's end

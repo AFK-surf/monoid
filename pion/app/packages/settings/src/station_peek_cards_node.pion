@@ -18,16 +18,16 @@ import "view"
 /// The station card at `address` (`ws/station`) in `v`, with the frame's core as it is said
 /// (panels_core: none, nothing; another workspace's, made again with that one's): its dot, its mark and its name, what
 /// it says of itself and, up, its machine in brief (else why it is down); then where to go on, rows at the card's
-/// padding. `stint`: the page's time on top, what its mark's picture is asked for on. `folder`: open_station_peek's.
+/// padding. `stint`: the page's time on top, what its mark's picture is asked for on. `folders`: open_station_peek's.
 pub fn station_peek_card_node(
   v : view::View,
   address : String,
   stint : () -> Int,
   offline_note? : () -> String,
-  folder? : () -> String,
+  folders? : () -> Array[(String, String)],
 ) -> Unit {
   let offline_note = match offline_note { Some(v2) => v2, None => fn() { "" } }
-  let folder = match folder { Some(v2) => v2, None => fn() { "" } }
+  let folders = match folders { Some(v2) => v2, None => fn() { [] } }
 
   peek_with_core(v, fn(b, core) {
     let st = peek_station_topics(core, address)
@@ -73,7 +73,7 @@ pub fn station_peek_card_node(
         }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       |> ignore
-      peek_ways_node(card, core, address, st, online, folder)
+      peek_ways_node(card, core, address, st, online, folders)
     }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
     |> ignore
   })
@@ -459,7 +459,7 @@ fn peek_action_rows_node(
   address : String,
   s : () -> Option[PeekStation],
   online : () -> Bool,
-  folder : () -> String,
+  folders : () -> Array[(String, String)],
   close : () -> Unit,
 ) -> Unit {
   // (what its 屏幕 lists, asked while it shows: nothing else may have read it in this run, and a menu opens on what is
@@ -526,7 +526,7 @@ fn peek_action_rows_node(
   }, icon=fn() { "monitor" }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   p.show(fn() { peek_drive(s()) is Some(_) }, fn(d) {
     sf::submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
-      peek_file_items(core, address, peek_drive(s()), folder(), close)
+      peek_file_items(core, address, peek_drive(s()), folders(), close)
     }, icon=fn() { "folder" }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   sf::panel_row_node(p, fn() { tr("android-chat.station.details") }, fn() {
@@ -544,7 +544,7 @@ fn peek_ways_node(
   address : String,
   st : PeekTopics,
   online : () -> Bool,
-  folder : () -> String,
+  folders : () -> Array[(String, String)],
 ) -> Unit {
   let close = fn() { }
   p.box(fn(sep) {
@@ -552,7 +552,7 @@ fn peek_ways_node(
     sep.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   |> ignore
-  peek_action_rows_node(p, core, address, st.p, online, folder, close)
+  peek_action_rows_node(p, core, address, st.p, online, folders, close)
 }
 
 ///|

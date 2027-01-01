@@ -32,9 +32,9 @@ test "an agent's number follows its model and effort, and stays as they give way
 }
 
 ///|
-test "an agent whose model is unknown is named whole, and cut before its number where that is too long" {
+test "an agent whose model is unknown is named whole, its effort in the words of its levels, and cut before its number where that is too long" {
   let who = "A model of its own · high #2"
-  if seg_seen(400.0, 2, cuts_last=true, whole=who) != who { panic("with the room: " + seg_seen(400.0, 2, cuts_last=true, whole=who)) }
+  if seg_seen(400.0, 2, cuts_last=true, whole=who) != "A model of its own · " + effort_text("high") + " #2" { panic("with the room: " + seg_seen(400.0, 2, cuts_last=true, whole=who)) }
   let cut = seg_seen(110.0, 2, cuts_last=true, whole=who)
   if !(cut.starts_with("A") && cut.contains("…") && cut.ends_with("#2")) { panic("cut: " + cut) }
   // (one with no number: at its end, as any other words)

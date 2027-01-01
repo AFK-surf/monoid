@@ -10,8 +10,8 @@ import "view"
 /// An allowance's windows (quota_chips' with `lines`, as a node) in `parent`, `q` as the core says it now: a line as
 /// wide as what holds it (under a row's words: a station's account), a chip per window, what is left in it, filled as
 /// far as that, its mark before it, `gap` apart, `small` a lower line; where the line has not the room for all of them
-/// (View::drops), the account's windows a line and what its models have to themselves a line under it, each by its
-/// mark, either going on in lines where it must (quota_chips_lines'). Nothing while the core cannot say or there is
+/// (View::drops), a line for each of quota_parts' (the account's own, each of its models' pools, what single models have
+/// to themselves), each by its mark, any going on in lines where it must. Nothing while the core cannot say or there is
 /// no window. Each says what is left of it and when it fills again over it while it is pointed at, in the tips of the
 /// panel it is in (panel_tips_lent; none outside a panel). `in_row`: what holds it lays what it holds in a row (its
 /// width what that leaves it). `model_said`: the model it is for is named beside it, so where all of them are of that
@@ -51,31 +51,26 @@ pub fn quota_lines_node(parent : view::View, q : () -> Option[core_bus::TypedPro
       quota_age_node(r, q)
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
     |> ignore
-    // (else the account's a line, its models' own under it, each going on in lines: there only while the line is
-    // left out)
+    // (else a line for each part of them, each going on in lines: there only while the line is left out)
     b.box(fn(r) {
       sf::style_node(r, fn() { quota_chips_parts() }, in_row=true, loc="src/sfbase/quota_lines_node.pion@stillfail")
       r.drops(.Is(-1), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
       let parts = fn() { quota_parts(windows()) }
-      // (the i-th of quota_parts' two: the account's, then what its models have to themselves)
-      let part_line = fn(i : Int) {
+      r.each(fn() { collections::arr_makei(parts().length(), fn(i) { i }) }, fn(i) { i }, fn(p, i) {
+        let k = i.untracked()
         let part = fn() {
-          match collections::arr_get(parts(), i) {
-            Some((_, p)) => p
+          match collections::arr_get(parts(), k) {
+            Some((_, of)) => of
             Option::None => []
           }
         }
-        r.show(fn() { part().length() > 0 }, fn(p) {
-          sf::style_node(p, fn() { quota_chips_part() }, loc="src/sfbase/quota_lines_node.pion@stillfail")
-          p.gap(.Is(gap), loc="src/sfbase/quota_lines_node.pion@stillfail").wraps(.Is(Some(quota_chips_part_lines)), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
-          if i == 0 && lead is Some(f) {
-            f(p)
-          }
-          chips(p, part)
-        }, loc="src/sfbase/quota_lines_node.pion@stillfail")
-      }
-      part_line(0)
-      part_line(1)
+        sf::style_node(p, fn() { quota_chips_part() }, loc="src/sfbase/quota_lines_node.pion@stillfail")
+        p.gap(.Is(gap), loc="src/sfbase/quota_lines_node.pion@stillfail").wraps(.Is(Some(quota_chips_part_lines)), loc="src/sfbase/quota_lines_node.pion@stillfail") |> ignore
+        if k == 0 && lead is Some(f) {
+          f(p)
+        }
+        chips(p, part)
+      }, loc="src/sfbase/quota_lines_node.pion@stillfail")
       quota_age_node(r, q)
     }, loc="src/sfbase/quota_lines_node.pion@stillfail")
     |> ignore

@@ -225,7 +225,7 @@ fn open_agent_card(gates : Bool) -> ui::Tester {
 ///|
 test "大屏: an agent's card hovered the first time over a core 40 ms late: nothing of it till its own view is answered, then whole; before STILLFAIL_OPEN_WHOLE, its head over nothing at once" {
   // (what its own view says, its cost; its head the chat's)
-  let head = "Claude · Opus 5.5"
+  let head = "Opus 5.5 · High"
   let whole = "$4.20"
   for gates in [false, true] {
     let t = open_agent_card(gates)

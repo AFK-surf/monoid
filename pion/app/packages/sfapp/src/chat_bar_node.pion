@@ -1143,7 +1143,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           match station {
             Some(s) => {
               sf::action_box_node(pill, fn() { s.name }, label_is=s.name, fn(sp) {
-                settings::open_station_peek(s.address, from=.Node(sp), offline_note=offline_note, folder=fn() { sfbase::chat_folder(sfbase::chat_head_raw(src, r), r.station, s.address) })
+                settings::open_station_peek(s.address, from=.Node(sp), offline_note=offline_note, folders=fn() { sfpages::chat_folders(sfbase::chat_head_raw(src, r), r.station, s.address) })
               }, fn(sp) {
                 sp
                 .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")

@@ -149,8 +149,8 @@ test "the chat's own sheet: its agents, and on to the agent's card and its histo
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-info")
   if !(t.find("复制链接") is Option::None) { panic("assertion failed at decide_wbtest.mbt:131: expected true") }
-  if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:132: expected true") }
-  tap_sheet_row(t, "Claude · Opus 5.5")
+  if !(t.find("Opus 5.5 · High") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:132: expected true") }
+  tap_sheet_row(t, "Opus 5.5 · High")
   if !(t.find("费用估算") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:134: expected true") }
   if !(t.find("共工作 1 小时 12 分") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:135: expected true") }
   t.tap_text("共工作 1 小时 12 分")
@@ -173,7 +173,7 @@ test "the chat's own sheet, on to its agent's card and to what was said in it: e
   t.run_for(ui::move_most_ms)
   let top0 = sheet_tops(t)
   if !(top0.length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:155") }
-  for further in [("Claude · Opus 5.5", "费用估算"), (sf::t("web-main.things.title"), sf::t("web-main.things.title"))] {
+  for further in [("Opus 5.5 · High", "费用估算"), (sf::t("web-main.things.title"), sf::t("web-main.things.title"))] {
     let (row, shown) = further
     if !(t.find(row) is Some(_)) { panic("assertion failed at decide_wbtest.mbt:158: " + row) }
     tap_sheet_row(t, row)
@@ -189,7 +189,7 @@ test "the chat's own sheet, on to its agent's card and to what was said in it: e
       t.run_for(ui::frame_period_default)
       if !(sheet_tops(t).length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:170: \{row}: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))}") }
     }
-    if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:172: " + row) }
+    if !(t.find("Opus 5.5 · High") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:172: " + row) }
     if !((sheet_tops(t)[0] - top0[0]).abs() < 0.5) { panic("assertion failed at decide_wbtest.mbt:173: \{row}: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(top0, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
   // back from the chat's own sheet: closed
@@ -509,7 +509,7 @@ test "小屏: the chat's own sheet on to its agent's card, what its agents wrote
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-letters-info")
   t.run_for(sf::presented_rest() - t.time())
-  for row in ["Claude · Opus 5.5", sf::t("web-main.letters.title"), sf::t("web-main.things.title")] {
+  for row in ["Opus 5.5 · High", sf::t("web-main.letters.title"), sf::t("web-main.things.title")] {
     if !(t.find(row) is Some(_)) { panic("assertion failed at decide_wbtest.mbt:514: " + row) }
     steps_in_one_sheet(t, row)
   }
@@ -716,8 +716,8 @@ test "an agent's sheet at work: its mark, its name whole and its stop on one lin
     let said = collections::arr_filter(t
       .words(), fn(wd) { wd.5 > 0.5 && wd.1 >= sx && wd.1 < sx + sw && wd.2 >= sy && wd.2 < sy + sh })
 
-    // (its name as its chat's lists of agents have it: the model's row under it says the model and its effort in words)
-    let name = match collections::arr_iter(said).find_first(fn(wd) { wd.0 == "Gemini 4 Neon · high" }) {
+    // (its name first: the model's row under it says the model and its effort in the same words)
+    let name = match collections::arr_iter(said).find_first(fn(wd) { wd.0 == "Gemini 4 Neon · High" }) {
       Some(wd) => wd
       None => panic("\{tag}: its name at its head: \{collections::arr_map(said, fn(wd) { wd.0 }).join(" | ")}")
     }

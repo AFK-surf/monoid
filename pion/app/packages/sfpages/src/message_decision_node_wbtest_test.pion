@@ -475,6 +475,9 @@ test "the chat's need in Comma's look: its bell on the first line of what is nee
       (match dec_audit(t, about("under")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
       if beside(sffixture::need_state_long.2) || t.lines_of(sffixture::need_state_long.2).length() < 2 { panic(about("words of several lines")) }
       (match dec_audit(t, about("several lines")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      // (on lines of their own, however short)
+      if beside("请确认\n再回复") || t.lines_of("请确认\n再回复").length() != 2 { panic(about("words on two lines of their own")) }
+      (match dec_audit(t, about("two lines of their own")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
       t.dispose()
     }
   }

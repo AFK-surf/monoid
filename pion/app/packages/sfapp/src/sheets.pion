@@ -677,7 +677,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
   } else {
     sf::quiet_row_style.then(sf::quiet_row_tile)
   }
-  sf::quiet_row_node(k, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, look=look, press=press, fn(row) {
+  sf::quiet_row_node(k, fn() { sfpages::agent_name_said(a()) }, look=look, press=press, fn(row) {
     if small && !flat {
       row.box(fn(m) {
         sf::quiet_first_line(m)
@@ -689,7 +689,7 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
     }
     row.box(fn(w) {
       sf::style_node(w, fn() { info_fill() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
-      sf::words_node(w, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn() { info_agent_name }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      sf::words_node(w, fn() { sfpages::agent_name_said(a()) }, fn() { info_agent_name }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
       let since = sfpages::agent_since_node(w, src, a)
       sf::words_node(w, fn() {
         match since() {
@@ -804,11 +804,11 @@ fn open_info(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 ///|
 /// An agent of the chat in brief (agent_body's, as nodes of the window's tree made once in `v`, open_agent's panel's
 /// body), as the chat and the core's `agentCard` say it now: its head (its mark, its name and where it stands, a stop
-/// while it works), its latest lines, what is wrong, the figures that say most; then what it is the agent's: what it runs
-/// on, its account, its history, its context by hand (context.mbt), its jobs. Of the station it runs on it says only that
-/// it is down: its screens, its files and the chat's working directory are its own card's (settings::open_station_peek,
-/// the other half of the key over the message field), the chat's move to another station the chat's menu's. A row that
-/// opens something closes the panel (`close`) first.
+/// while it works), its latest lines, what is wrong, the figures that say most; then what is the agent's own: what it
+/// runs on, its account, its history, its context by hand (context.mbt), its jobs. Of the station it runs on it says only
+/// that it is down: its screens, its files and the folders its chat works in are that one's own card's
+/// (settings::open_station_peek, the other half of the key over the message field), the chat's move to another station the
+/// chat's menu's. A row that opens something closes the panel (`close`) first.
 fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, close : () -> Unit) -> Unit {
   let chat = fn() { sfbase::chat_head_raw(src, r) }
   // (the agent as the chat has it, told only as it changes: what reads it not run again as each message of the chat
@@ -868,14 +868,10 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     info_section_node(col, fn(list) {
       // What it runs on under its own name, the model and how hard it thinks said (2026-11-10: the only way to its
       // picker was the row named 账号, and how hard it thinks was said nowhere short of the picker), never left to the
-      // head's name to open. The same model picker as the chat's history and a new chat: every way to the run offers the
-      // same choices. Short of room, its short name, as on the key over the message field.
-      let model = fn() {
-        match a() {
-          Some(x) => match x.session.model_name.unwrap_or("") { "" => x.session.model.unwrap_or(""); n => n }
-          _ => ""
-        }
-      }
+      // head's name to open; the default model where it was given none. The same model picker as the chat's history and a
+      // new chat: every way to the run offers the same choices. Short of room, its short name, as on the key over the
+      // message field.
+      let model = fn() { sfpages::agent_model_said(a()) }
       let model_said = fn(name : String) -> String {
         match (match a() { Some(x) => x.session.effort.unwrap_or(""); _ => "" }) {
           "" => name
@@ -1095,7 +1091,7 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
           }, loc="src/sfapp/sheets.pion@stillfail")
         }, loc="src/sfapp/sheets.pion@stillfail")
         |> ignore
-        sf::words_node(who, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn() { agent_title_name }, loc="src/sfapp/sheets.pion@stillfail")
+        sf::words_node(who, fn() { sfpages::agent_name_said(a()) }, fn() { agent_title_name }, loc="src/sfapp/sheets.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
         |> ignore

@@ -58,17 +58,20 @@ fn ast_faults(t : ui::Tester, scale : Double, tag : String) -> Array[String] {
   let faults : Array[String] = []
   let must = fn(ok : Bool, what : String) { if !ok { faults.push("\{tag}: \{what}") } }
   let said = ast_words(t)
-  let one = fn(f : (String) -> Bool, what : String) {
-    let found = collections::arr_filter(said, fn(w) { f(w.0) })
+  let one = fn(f : ((String, Double, Double, Double, Double)) -> Bool, what : String) {
+    let found = collections::arr_filter(said, f)
     must(found.length() == 1, "\{what}: \{found.length()} of it in \{collections::arr_map(said, fn(w) { w.0 }).join(" | ")}")
     if found.is_empty() { ("", 0.0, 0.0, 0.0, 0.0) } else { found[0] }
   }
-  let only = fn(s : String) { one(fn(w) { w == s }, s) }
+  let only = fn(s : String) { one(fn(w) { w.0 == s }, s) }
   let (sx, sy, sw, _) = t.get(view::Role::Dialog).rect
 
   // its head: its name whole on one line (on two at larger words), its stop on the first, clear of it and of a dialog's
-  // own ×, as tall as that; under it instead where larger words leave the name too little beside it
-  let name = only("Gemini 4 Neon · low")
+  // own ×, as tall as that; under it instead where larger words leave the name too little beside it (its model's row
+  // says the model and how hard it thinks in the same words)
+  let named = "Gemini 4 Neon · " + sfpages::effort_text("low")
+  let model_at = only(sfbase::tr("android-chat.new.model")).2
+  let name = one(fn(w) { w.0 == named && w.2 < model_at - 2.0 }, named)
   let drawn = t.lines_of(name.0)
   must(drawn.join("") == name.0 && drawn.length() <= (if scale == 1.0 { 1 } else { 2 }), "its name drawn as \{drawn.join(" / ")}")
   let name_at = name.2 + name.4 / sf::dmax(1.0, drawn.length().to_double()) / 2.0
@@ -100,9 +103,8 @@ fn ast_faults(t : ui::Tester, scale : Double, tag : String) -> Array[String] {
 
   // its rows: what each is about where its name starts, what there is of it at the line's end, its icon and its chevron
   // on that line
-  let effort = sfpages::effort_text("low")
   let rows = [
-    ("android-chat.new.model", fn(w : String) { w == "Gemini 4 Neon · " + effort }),
+    ("android-chat.new.model", fn(w : String) { w == named }),
     ("android-chat.agent.account", fn(w : String) { w.starts_with("lin.") && w != "lin.work2027@example.com" }),
     ("android-chat.agent.history", fn(_ : String) { false }), ("android-chat.agent.context", fn(_ : String) { false }),
   ]
@@ -272,6 +274,37 @@ test "an agent's account in its sheet: what it is on first on its allowance's li
     let read = collections::arr_filter(["账号 林的 Max · 自动", plan, if known { "5h 62% W 18%" } else { "" }], fn(s) { s != "" }).join(" ")
     if t.query(.Button, label=read) is None { panic("\{what}: read out \{read}: \{t.semantics_dump()}") }
     if t.squeeze_faults() != [] { panic("\{what}: \{t.squeeze_faults().join("\n")}") }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent's model in its sheet: the first of its rows, there for one on the default model too, and its name over them says the same" {
+  for c in [("Gemini 4 Neon", "gemini-4-neon", "high", "Gemini 4 Neon · high"), ("", "new-model-1", "", "New Model 1"), ("", "", "", "默认模型"), ("", "", "high", "默认模型 · high")] {
+    let (name, id, effort, called) = c
+    let model_is = if name != "" { name } else if id != "" { id } else { "默认模型" }
+    let said = if effort == "" { model_is } else { model_is + " · High" }
+    let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), over=ast_over(fn(agent) {
+      guard agent.get("session") is Some(codec::Json::Object(m)) else { return }
+      let session = m.copy()
+      // (`called`: as the core calls it)
+      session.set("agentText", settings::str(called))
+      session.set("modelShort", codec::Json::Null)
+      for kv in [("modelName", name), ("model", id), ("effort", effort)] { session.set(kv.0, if kv.1 == "" { codec::Json::Null } else { settings::str(kv.1) }) }
+      agent.set("session", codec::Json::Object(session))
+    }, None))
+    let words = ast_words(t)
+    let at = fn(s : String) {
+      match collections::arr_iter(words).find_first(fn(w) { w.0 == s }) {
+        Some(w) => w
+        None => panic("\{said}: \{s} not there: \{collections::arr_map(words, fn(w) { w.0 }).join(" | ")}")
+      }
+    }
+    let (model, account) = (at(sf::t("android-chat.new.model")), at(sf::t("android-chat.agent.account")))
+    if at(said).2 >= model.2 || model.2 >= account.2 { panic("\{said}: its name, 模型 and 账号 not one under the other") }
+    if t.query(.Button, label=sf::t("android-chat.new.model") + " " + said) is None { panic("\{said}: read out: \{t.semantics_dump()}") }
+    if t.squeeze_faults() != [] { panic("\{said}: \{t.squeeze_faults().join("\n")}") }
     t.dispose()
   }
   sf::set_comma_look(false)
