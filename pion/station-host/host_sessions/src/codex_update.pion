@@ -112,11 +112,21 @@ fn waited_turn_failed(
   said~ : Option[(String, station_store::EntryNotice)] = None,
 ) -> Unit {
   fail_unread(w_opt, db, owner, wt.key, wt.run)
-  let _ = finish_with(
+  let ended = finish_with(
     w_opt, engine, db, wt.key, wt.run.turn, Some(error), now_ms, ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
     data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, owner=Some(owner), owe=true, said~,
   )
+  // (it could not be read, so its end is not owed yet and nobody would look at it again; it declared nothing, or it would
+  // not have waited)
+  if ended is Err(_) && !engine.owed.by.contains(wt.key) {
+    let (text, code) = match said { Some(own) => own; None => failed_turn_notice_payload(error, words=Some(failover_words(w_opt, owner.data)), kind=fail_kind) }
+    engine.owed.owe(OwedEnd::{
+      key: wt.key, turn: wt.run.turn, status: "failed", detail: base_codec::json_str(failure_detail(fail_kind, error, ran=true)),
+      declared: base_codec::json_null(), wait_seconds: base_codec::json_null(), at: now_ms, error: Some(error),
+      notice: Some(OwedNotice::Failed(text, code)), quiet: false, opener: None, due_mono_ms: 0L, tries: 0,
+    })
+  }
   waited_turn_over(db, owner, wt.key)
 }
 
