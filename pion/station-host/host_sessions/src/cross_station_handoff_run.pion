@@ -1188,7 +1188,7 @@ fn handle_cross_station_handoff_done(
           outcome.failure_reason, outcome.error, slack_live, now_ms, unread=unread,
         )
       } else if outcome.reason == "auth" && outcome.turn != "" {
-        let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, now_ms)
+        let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, now_ms, prior_reason=if outcome.failure_reason != "" { outcome.failure_reason } else { outcome.error })
         if settled {
           if stopped && !outcome.retain_in_flight {
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
@@ -1211,7 +1211,7 @@ fn handle_cross_station_handoff_done(
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {
-        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms, stopped~)
+        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms, stopped~, prior_reason=if outcome.failure_reason != "" { outcome.failure_reason } else { outcome.error })
       }
     }
   }
@@ -1239,10 +1239,11 @@ fn handle_pre_turn_exhausted_failed(
   now_ms : Int64,
   // (its person stopped it meanwhile: it is neither gone on with nor said to have failed)
   stopped~ : Bool = false,
+  prior_reason~ : String = "",
 ) -> Unit {
   // (one that a person called off did not fail: what waits yet may go there after all)
   if !stopped {
-    owner.failover.handoff_failed_at.set(key, now_ms)
+    handoff_record_cooldown(owner, key, if prior_reason != "" { prior_reason } else { fallback_error })
     owner.failover.handoff_skip_preturn.set(key, "skip")
   }
   let has_pending = match station_store::has_pending_db(db, key) {

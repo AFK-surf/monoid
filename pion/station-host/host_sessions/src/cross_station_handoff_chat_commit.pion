@@ -430,7 +430,7 @@ fn handle_native_chat_handoff_prepared(
             outcome.failure_reason, err, slack_live, now_ms, unread=unread, jobs=jobs,
           )
         } else if outcome.reason == "auth" && outcome.turn != "" {
-          let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, false, now_ms)
+          let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, false, now_ms, prior_reason=if outcome.failure_reason != "" { outcome.failure_reason } else if outcome.error != "" { outcome.error } else { err })
           if settled {
             if stopped {
               match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
@@ -450,7 +450,7 @@ fn handle_native_chat_handoff_prepared(
           )
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         } else if outcome.reason == "pre_turn_exhausted" {
-          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, false, now_ms, stopped~)
+          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, false, now_ms, stopped~, prior_reason=if outcome.failure_reason != "" { outcome.failure_reason } else { outcome.error })
         } else if outcome.reason == "manual" {
           told_rows(owner, [comma_session_row(outcome.key)])
         }

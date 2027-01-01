@@ -234,7 +234,7 @@ test "handoff subscription: pre-turn handoff that fails or cannot start falls ba
   debug_assert(!hs_preturn(Some(w), db, owner, "s-late", now), "handoff first")
   debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "subscriptions alone")
   let _ = owner.failover.handoff_in_flight.remove("s-late")
-  owner.failover.handoff_failed_at.set("s-late", now)
+  handoff_record_cooldown(owner, "s-late", "no_target")
   owner.failover.handoff_skip_preturn.set("s-late", "skip")
   let _ = hs_preturn(Some(w), db, owner, "s-late", now + 1L)
   debug_assert(fo_session_profile(db, "s-late") == "or", "OpenRouter after the failed handoff")
@@ -253,6 +253,7 @@ test "handoff subscription: a turn's rate limit on the last subscription hands o
   let owner = hs_owner(dir)
   let eng = r2_test_engine(dir, owner.events)
   let now = 1700000000000L
+  let owner = hcr_with_clock(owner, now, 10_000L)
   let started : Array[String] = []
   let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
     started.push(text_column(row, "profile"))
@@ -278,7 +279,7 @@ test "handoff subscription: a turn's rate limit on the last subscription hands o
   let tok_rl = owner.failover.handoff_in_flight.get("s-rl").unwrap_or(-1L)
   let _ = owner.failover.handoff_in_flight.remove("s-rl")
   let _ = owner.failover.handoff_rate_limit_runs.remove("s-rl")
-  owner.failover.handoff_failed_at.set("s-rl", now)
+  handoff_record_cooldown(owner, "s-rl", "target_unreachable")
   debug_assert(tok_rl > 0L, "token")
   let cfg_no_or = "{\"profiles\":[{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_no_or.to_bytes(), 384), "config without OpenRouter")
@@ -288,8 +289,9 @@ test "handoff subscription: a turn's rate limit on the last subscription hands o
   )
   debug_assert(hs_take_job(owner).is_none() && !owner.failover.handoff_in_flight.contains("s-rl"), "no handoff (subscriptions alone or any) in the cooldown")
   // (a clock set back lets the mark go rather than keep it the longer)
-  owner.failover.handoff_failed_at.set("s-rl", now + 60000L)
-  debug_assert(!handoff_in_cooldown(owner, "s-rl", now) && !owner.failover.handoff_failed_at.contains("s-rl"), "clock set back clears the cooldown")
+  let mono_now = owner.mono_ms()
+  handoff_record_cooldown(owner, "s-rl", "target_unreachable", now_mono_ms=mono_now + 60000L)
+  debug_assert(!handoff_in_cooldown(owner, "s-rl", mono_now) && !owner.failover.handoff_failed_at.contains("s-rl") && !owner.failover.handoff_failed_reason.contains("s-rl"), "clock set back clears the cooldown")
   hs_config(dir, false, true)
 
   // (the handoff refused at once: OpenRouter takes the turn in the same step)
@@ -592,6 +594,7 @@ test "handoff subscription: sessions on a key, pinned ones and manual handoffs k
 
   // (a manual handoff asks any account)
   owner.failover.handoff_failed_at.clear()
+  owner.failover.handoff_failed_reason.clear()
   debug_assert(try_submit_cross_station_handoff(Some(w), db, owner, "s-or", "manual", "", now, "", "", TurnFailKind::Other, None).is_ok(), "manual submitted")
   debug_assert(hs_take_job(owner) == Some(("manual", false, true)), "manual handoff is not subscriptionOnly")
 

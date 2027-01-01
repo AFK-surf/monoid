@@ -948,7 +948,16 @@ enum SpendOutcome {
   SpentHere
 }
 
-fn spend_profile_commit(
+struct SpendCommitResult {
+  outcome : SpendOutcome
+  committed : Option[Map[String, base_codec::Json]]
+  row : Option[Map[String, base_codec::Json]]
+  decision : Option[HandoffAutoDecision]
+  session_missing : Bool
+  leaving_id : String
+}
+
+fn spend_profile_commit_with_ctx(
   w : Option[World],
   db : sql_db::Db,
   owner : TurnOwner,
@@ -956,16 +965,21 @@ fn spend_profile_commit(
   failed_profile : String,
   error_msg : String,
   now_ms : Int64,
-  // (subscriptions alone where the session may go to another station's (`handoff_auto_eligible`): none left here is
+  // (subscriptions alone where the session may go to another station's (`handoff_auto_decision`): none left here is
   // `SubscriptionsSpent`, a billed-per-use key left for after that station was asked)
   subscription_first~ : Bool = false,
   // (false: the limit was marked already, by the pick that asked another station first)
   mark_spent~ : Bool = true,
   // (the last resort once no station took it: a billed-per-use key is taken on another runtime too)
   paid_fallback~ : Bool = false,
-) -> (SpendOutcome, Option[Map[String, base_codec::Json]]) {
+) -> SpendCommitResult {
   let target = base_codec::json_str(key)
-  let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return (Exhausted, None) }
+  let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL", [target]) {
+    Ok(Some(r)) => r
+    Ok(None) => return SpendCommitResult::{ outcome: Exhausted, committed: None, row: None, decision: None, session_missing: true, leaving_id: "" }
+    Err(_) => return SpendCommitResult::{ outcome: Exhausted, committed: None, row: None, decision: None, session_missing: false, leaving_id: "" }
+  }
+  let leaving_id = text_column(row, "runtime_session_id")
   let runtime = text_column(row, "runtime")
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
@@ -979,7 +993,7 @@ fn spend_profile_commit(
     ()
   } else if is_api && station_drivers::is_credit_failure(error_msg) {
     match owner.failover.record_credit_strike(failed_profile, now_ms, account_key=failed_acc, db=Some(db)) {
-      Some(secs) => return (CreditGraceRetry(secs), None)
+      Some(secs) => return SpendCommitResult::{ outcome: CreditGraceRetry(secs), committed: None, row: Some(row), decision: None, session_missing: false, leaving_id }
       None => ()
     }
   } else {
@@ -1011,11 +1025,21 @@ fn spend_profile_commit(
       }
     }
   }
-  if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
+  if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) {
+    return SpendCommitResult::{ outcome: Exhausted, committed: None, row: Some(row), decision: None, session_missing: false, leaving_id }
+  }
   // (a subscription's session goes to another station's subscription first; a session already on a billed-per-use
   // key picks as before)
   let on_subscription = subscription_first && !handoff_profile_is_billed_api(w, cfg, owner.data, failed_profile, runtime)
-  let only_paid = on_subscription && handoff_auto_eligible(db, owner, row, key, false, now_ms)
+  let dec_opt = if on_subscription {
+    Some(handoff_auto_decision(db, owner, row, key, false, now_ms, check_cooldown=true, inspect_jobs_always=false))
+  } else {
+    None
+  }
+  let only_paid = match dec_opt {
+    Some(d) => d.allowed
+    None => false
+  }
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
@@ -1045,13 +1069,14 @@ fn spend_profile_commit(
             let next_health = next_status.health_at(next.id, Some(owner), now_ms, account_key=next_acc, group~, model=ran)
             let _ = maybe_post_overage_notice(w, db, owner, key, next.id, to_label, station_drivers::quota_for_model(next_health.quota, ran), now_ms, account_key=next_acc, same=fn() -> Array[String] { profiles_of_account(w, db, cfg, owner.data, next_acc) })
           }
-          return (Switched(from_label, to_label, runtime, next.id), Some(updated))
+          return SpendCommitResult::{ outcome: Switched(from_label, to_label, runtime, next.id), committed: Some(updated), row: Some(row), decision: dec_opt, session_missing: false, leaving_id }
         }
-        None => return (Exhausted, None)
+        None => return SpendCommitResult::{ outcome: Exhausted, committed: None, row: None, decision: None, session_missing: false, leaving_id }
       }
     }
     Err(_) => ()
   }
+  let mut row_stale = false
   let crossing = if listed.length() > 0 { None } else { level_crossing(held, only_paid, fn() -> Bool { asks_runtime(db, key, runtime) }, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick_of(true, true, held, leaves_key(w, cfg, owner.data, runtime, [failed_profile])) }) }
   if crossing is Some(only_paid) {
     match model {
@@ -1062,9 +1087,9 @@ fn spend_profile_commit(
               Some(updated) => {
                 let to_label = profile_label_in_cfg(cfg, next.id)
                 post_run_switch_notice(w, db, owner.data, key, runtime, failed_profile, from_label, next_rt, next.id, to_label, now_ms)
-                return (Switched(from_label, to_label, next_rt, next.id), Some(updated))
+                return SpendCommitResult::{ outcome: Switched(from_label, to_label, next_rt, next.id), committed: Some(updated), row: Some(row), decision: dec_opt, session_missing: false, leaving_id }
               }
-              None => ()
+              None => row_stale = true
             }
           }
           None => ()
@@ -1074,7 +1099,33 @@ fn spend_profile_commit(
     }
   }
   owner.failover.passed.log(w, key)
-  (if only_paid { SubscriptionsSpent } else if on_subscription { SpentHere } else { Exhausted }, None)
+  let outcome = if only_paid { SubscriptionsSpent } else if on_subscription { SpentHere } else { Exhausted }
+  if row_stale {
+    return SpendCommitResult::{ outcome, committed: None, row: None, decision: None, session_missing: false, leaving_id }
+  }
+  let final_dec = match (outcome, dec_opt) {
+    (SpentHere, Some(d)) if d.active_jobs.is_none() && d.primary != "active_jobs" && d.primary != "query_error" && d.primary != "single_station" && d.primary != "non_routed" => {
+      Some(handoff_decision_with_active_jobs(db, key, d.primary, d.cooldown_prior))
+    }
+    _ => dec_opt
+  }
+  SpendCommitResult::{ outcome, committed: None, row: Some(row), decision: final_dec, session_missing: false, leaving_id }
+}
+
+fn spend_profile_commit(
+  w : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  failed_profile : String,
+  error_msg : String,
+  now_ms : Int64,
+  subscription_first~ : Bool = false,
+  mark_spent~ : Bool = true,
+  paid_fallback~ : Bool = false,
+) -> (SpendOutcome, Option[Map[String, base_codec::Json]]) {
+  let res = spend_profile_commit_with_ctx(w, db, owner, key, failed_profile, error_msg, now_ms, subscription_first~, mark_spent~, paid_fallback~)
+  (res.outcome, res.committed)
 }
 
 fn spend_profile_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, error_msg : String, now_ms : Int64) -> SpendOutcome {
@@ -1216,10 +1267,11 @@ fn handle_turn_ended_failover_with(
     // cache (matching Node actor_run_turn / hub.ts); catch-all FailureReason::Model errors (stalls, Empty prompt,
     // unknown runtime errors) stay on the current account.
     station_drivers::FailureReason::RateLimit => {
-      let leaving_id = session_runtime_id_now(db, key)
       // (a subscription's session whose subscriptions here are all spent asks another station for one before any
       // billed-per-use key here: that key is the last resort, `rate_limit_paid_fallback`)
-      let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms, subscription_first=true)
+      let spent = spend_profile_commit_with_ctx(w_opt, db, owner, key, run.profile, error_msg, now_ms, subscription_first=true)
+      let (outcome, committed) = (spent.outcome, spent.committed)
+      let leaving_id = spent.leaving_id
       match outcome {
         CreditGraceRetry(secs) => {
           waits_to_retry(db, key, run.turn, net_words(w_opt, owner.data, "station.wait.credits"))
@@ -1233,27 +1285,66 @@ fn handle_turn_ended_failover_with(
         Switched(_from, _to, _next_rt, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
         // (a subscription's session that may not be handed off now ends as rate-limited: never to another station's key)
         SpentHere => {
-          match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-            Ok(Some(r)) => {
-              let dec = handoff_auto_decision(db, owner, r, key, row_flag(r, "profile_pinned").unwrap_or(false), now_ms, inspect_jobs_always=true)
+          match spent.decision {
+            Some(dec) => {
               owner.failover.rate_limit_ctx.set(key, (run.turn, dec))
-              log_handoff_refusal(w_opt, key, "rate_limit_spent_here", if dec.primary != "" { dec.primary } else { "subscription session cannot be handed off" })
+              log_handoff_refusal(w_opt, key, "rate_limit_spent_here", handoff_decision_log_err(dec, "subscription session cannot be handed off"))
             }
-            _ => log_handoff_refusal(w_opt, key, "rate_limit_spent_here", "subscription session cannot be handed off")
+            None => {
+              let row_opt = match spent.row {
+                Some(r) => Some(r)
+                None => if spent.session_missing {
+                  None
+                } else {
+                  match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+                    Ok(Some(r)) => Some(r)
+                    Ok(None) => None
+                    Err(e) => {
+                      owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: "query_error", active_jobs: None, query_error: e.message, cooldown_prior: "" }))
+                      log_handoff_refusal(w_opt, key, "rate_limit_spent_here", "query_error")
+                      return false
+                    }
+                  }
+                }
+              }
+              match row_opt {
+                Some(r) => {
+                  let dec = handoff_auto_decision(db, owner, r, key, row_flag(r, "profile_pinned").unwrap_or(false), now_ms, inspect_jobs_always=true)
+                  owner.failover.rate_limit_ctx.set(key, (run.turn, dec))
+                  log_handoff_refusal(w_opt, key, "rate_limit_spent_here", handoff_decision_log_err(dec, "subscription session cannot be handed off"))
+                }
+                None => log_handoff_refusal(w_opt, key, "rate_limit_spent_here", "subscription session cannot be handed off")
+              }
+            }
           }
           false
         }
         Exhausted => {
           // Turn-end rate_limit exhaustion trigger: submit non-blocking cross-station handoff on `connect_pool`.
           // If submitted, suppress premature `rateLimit` notice until `CrossStationHandoffDone` settles.
-          let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
-            Ok(Some(r)) => r
-            _ => return false
+          let row = match spent.row {
+            Some(r) => r
+            None => {
+              if spent.session_missing { return false }
+              match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+                Ok(Some(r)) => r
+                Ok(None) => return false
+                Err(e) => {
+                  owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: "query_error", active_jobs: None, query_error: e.message, cooldown_prior: "" }))
+                  log_handoff_refusal(w_opt, key, "rate_limit", "query_error")
+                  return false
+                }
+              }
+            }
           }
-          let dec = handoff_auto_decision(db, owner, row, key, row_flag(row, "profile_pinned").unwrap_or(false), now_ms, inspect_jobs_always=true)
+          let leaving_id = if leaving_id != "" { leaving_id } else { text_column(row, "runtime_session_id") }
+          let dec = match spent.decision {
+            Some(d) => d
+            None => handoff_auto_decision(db, owner, row, key, row_flag(row, "profile_pinned").unwrap_or(false), now_ms, inspect_jobs_always=true)
+          }
           if !dec.allowed {
             owner.failover.rate_limit_ctx.set(key, (run.turn, dec))
-            log_handoff_refusal(w_opt, key, "rate_limit", if dec.primary != "" { dec.primary } else { "ineligible" })
+            log_handoff_refusal(w_opt, key, "rate_limit", handoff_decision_log_err(dec, "ineligible"))
             return false
           }
           match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None) {
@@ -1265,8 +1356,8 @@ fn handle_turn_ended_failover_with(
             }
             Err(e) => {
               let reason = handoff_submit_error_to_reason(e)
-              owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: reason, active_jobs: None, query_error: "" }))
-              log_handoff_refusal(w_opt, key, "rate_limit", e)
+              owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: reason, active_jobs: None, query_error: "", cooldown_prior: "" }))
+              log_handoff_refusal(w_opt, key, "rate_limit", if reason != "" { reason } else { "failed" })
               false
             }
           }
@@ -1281,12 +1372,12 @@ fn handle_turn_ended_failover_with(
               true
             }
             Err(e) => {
-              log_handoff_refusal(w_opt, key, "rate_limit_subscription_only", e)
+              let reason = handoff_submit_error_to_reason(e)
+              log_handoff_refusal(w_opt, key, "rate_limit_subscription_only", if reason != "" { reason } else { "failed" })
               if rate_limit_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, leaving_id, error_msg, now_ms, on_start) {
                 true
               } else {
-                let reason = handoff_submit_error_to_reason(e)
-                owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: reason, active_jobs: None, query_error: "" }))
+                owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: reason, active_jobs: None, query_error: "", cooldown_prior: "" }))
                 false
               }
             }
