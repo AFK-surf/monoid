@@ -60,6 +60,56 @@ test "failure_notice_dedup: shared thread retries reuse the first failure notice
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "failure_notice_dedup: a retry whose agent spoke since has its failure said again, its context begun anew on the way or not" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = ca_setup("spoke-since")
+  let now : Int64 = 1_800_000_000_000L
+  let goes_on = Some(fn(_ : Map[String, base_codec::Json], _ : String, _ : String, _ : Array[String]) -> Result[Unit, String] { Ok(()) })
+  let number = fn(sql : String) -> Int64 { station_store::json_i64(sql_db::row_val(ma_row(db, sql), "n")).unwrap_or(0L) }
+  let speaks = fn(tid : Int64, kind : String, who : String, words : String, at : Int64) -> Unit {
+    debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) SELECT ?1,MAX(n)+1,'m-'||?5,'message',?2,?3,?4,?5 FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid), base_codec::json_str(kind), base_codec::json_str(who), base_codec::json_str(words), sql_db::int64_to_json(at)]).is_ok(), who + " speaks")
+  }
+  for anew in [false, true] {
+    let key = if anew { "s-anew" } else { "s-same" }
+    ca_seed_with_history(db, key, "grok", "gr1", "grok-4", "rs-" + key, now)
+    let tid = number("SELECT id AS n FROM threads WHERE home='" + key + "'")
+    let ends = fn(turn : String, at : Int64, error : String, kind : TurnFailKind) -> Bool {
+      owner.active.set(key, r2_make_run("gr1", turn, ["gr1"]))
+      actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(error), dir, now + at, 50_000L + at, on_start=goes_on, fail_kind=kind)
+    }
+    let about = fn(turn : String) -> Int64 { number("SELECT about_n AS n FROM turns WHERE id='" + turn + "'") }
+    let said = fn() -> Int64 { number("SELECT COUNT(*) AS n FROM entries WHERE author_kind='station' AND thread=" + tid.to_string()) }
+    let last = fn() -> Int64 { number("SELECT MAX(n) AS n FROM entries WHERE thread=" + tid.to_string()) }
+    let first = key + "-first"
+    r2_seed_turn(db, key, first, "gr1", "message", now)
+    debug_assert(!ends(first, 1_000L, "the model refused it", TurnFailKind::Model), key + ": the turn fails")
+    debug_assert(about(first) > 0L && about(first) == last() && said() == 1L, key + ": its failure said")
+    // The retry: its agent says how far it got, then it fails as before.
+    let retry = key + "-retry"
+    r2_seed_turn(db, key, retry, "gr1", "resume", now + 2_000L)
+    speaks(tid, "agent", key, "half of it is done", now + 3_000L)
+    if anew {
+      debug_assert(ends(retry, 4_000L, "400 request body too large", TurnFailKind::Other), "it goes on in a new context")
+      debug_assert(ca_rs_id(db, key) == "" && said() == 1L, "nobody told of the new context")
+    }
+    debug_assert(!ends(retry, 5_000L, "the model refused it", TurnFailKind::Model), key + ": the retry fails")
+    debug_assert(said() == 2L && about(retry) == last(), key + ": its failure said below what its agent said")
+    // Another one whose agent says nothing stands at the same line, whatever others said; a person's message has its own.
+    speaks(tid, "person", "lin@example.com", "how is it going", now + 6_000L)
+    speaks(tid, "agent", "s-other", "I am at something else", now + 6_500L)
+    let again = key + "-again"
+    r2_seed_turn(db, key, again, "gr1", "resume", now + 7_000L)
+    debug_assert(!ends(again, 8_000L, "the model refused it", TurnFailKind::Model), key + ": it fails again")
+    debug_assert(said() == 2L && about(again) == about(retry), key + ": a failure with nothing said by its agent is told once")
+    let asked = key + "-asked"
+    r2_seed_turn(db, key, asked, "gr1", "message", now + 9_000L)
+    debug_assert(!ends(asked, 10_000L, "the model refused it", TurnFailKind::Model), key + ": the message fails")
+    debug_assert(said() == 3L && about(asked) == last(), key + ": and is told below it")
+  }
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "failure_notice_dedup: a relayed bot keeps its identity and its marked notice is dropped" {
   let remote = fn(words : String) -> Option[host_connects::ConnectInboundEvent] {
     let m = base_codec::json_obj([("text",base_codec::json_str(words)),("fromBot",base_codec::json_bool(true))])

@@ -370,7 +370,7 @@ struct StagedAfresh {
   prev_held_said : Option[String]
   prev_handed_unread : String
   prev_written_ids : Array[StagedWrittenId]
-  notice : String
+  // What its chat is told of it, "" for nothing: of one the station takes by itself nobody is told.
   said : String
   is_auto : Bool
   auto_turn : String
@@ -400,7 +400,6 @@ fn stage_afresh_context(
   key : String,
   left : String,
   empty : String,
-  notice~ : String = "station.notice.afreshContinuing",
   said~ : String = "",
   is_auto~ : Bool = false,
   auto_turn~ : String = "",
@@ -451,7 +450,6 @@ fn stage_afresh_context(
         prev_held_said,
         prev_handed_unread,
         prev_written_ids,
-        notice,
         said,
         is_auto,
         auto_turn,
@@ -464,7 +462,7 @@ fn stage_afresh_context(
   }
 }
 
-fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh, notice : String, said : String, now_ms : Int64, keep_turn~ : Option[String] = None) -> Result[Unit, String] {
+fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, staged : StagedAfresh, now_ms : Int64, keep_turn~ : Option[String] = None) -> Result[Unit, String] {
   let keep_turn = match keep_turn {
     Some(t) => Some(t)
     None => match owner.active.get(key) { Some(r) => Some(r.turn); None => None }
@@ -475,7 +473,7 @@ fn commit_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, stage
     let _ = t.run("DELETE FROM session_compactions WHERE session=?1", [k])?
     written_ids_forget_except(t, key, keep_turn)?
     let _ = station_store::ran_in(t, key, staged.left, None, now_ms)?
-    let _ = post_session_notice_in_tx(t, said, key, notice, false, now_ms)?
+    if staged.said != "" { let _ = post_session_notice_in_tx(t, staged.said, key, "station.notice.afreshContinuing", false, now_ms)? }
     Ok(())
   }) {
     Err(e) => return Err(e.message)
@@ -546,7 +544,7 @@ fn rollback_afresh_context(db : sql_db::Db, owner : TurnOwner, key : String, sta
 
 fn commit_staged_afresh_if_any(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, w_opt~ : Option[World] = None, keep_turn~ : Option[String] = None) -> Result[Bool, String] {
   match owner.failover.staged_afresh.get(key) {
-    Some(staged) => match commit_afresh_context(db, owner, key, staged, staged.notice, staged.said, now_ms, keep_turn~) {
+    Some(staged) => match commit_afresh_context(db, owner, key, staged, now_ms, keep_turn~) {
       Ok(()) => Ok(true)
       Err(e) => {
         match w_opt { Some(w) => io_eprintln(w, "commit_afresh_context " + key + ": " + e); None => () }
