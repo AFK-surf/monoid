@@ -12,7 +12,7 @@ export const checks: Check[] = [
   ["Two installers at once", String.raw`node --test cloud/test/install-windows-waiting.test.ts`],
   ["Agent tree", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # (with std/proc's own spawn, of the revision the workspace links)
-rev=$(sed -n 's/^proc = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' pion/station-host/pion.toml)
+rev=$(sed -n 's/^[[:space:]]*\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' pion/station/TOOLCHAIN | head -n 1); test -n "$rev"
 mkdir -p "$RUNNER_TEMP/std-proc"
 curl -fsSL --retry 3 -o "$RUNNER_TEMP/std-proc/pion_ioerr.h" "https://raw.githubusercontent.com/AFK-surf/pion/$rev/std/ioerr/csrc/pion_ioerr.h" &
 header=$!
