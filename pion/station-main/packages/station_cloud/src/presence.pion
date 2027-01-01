@@ -500,6 +500,7 @@ fn take_from_plane_form(
                 Some(w) => joined_pending_path(store.data, w, sep=store.sep)
               }
               let _ = (store.fs.remove_file)(pp)
+              store.invalidate_pending_lock_cache(ws=ws)
             }
             Err(_) => ()
           }

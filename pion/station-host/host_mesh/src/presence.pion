@@ -1372,7 +1372,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let fp_dirty = p.presence_frame_dirty || p.client.store.pending_save_state
     p.flush_presence_frame_dirty(flush_now, flush_secs)
     if fp_dirty { burst_stat.record("FlushPresence", clock_ms() - flush_now) }
-    let fh_dirty = p.hub.sync_marks_dirty || p.hub.sync_ways_dirty || p.hub.sync_carried_dirty || p.hub.sync_notify_memory.length() > 0
+    let fh_dirty = p.hub.sync_marks_dirty || p.hub.sync_ways_dirty || p.hub.sync_carried_dirty || p.hub.sync_carried_rosters_dirty || p.hub.sync_notify_memory.length() > 0
     let fh_t0 = if fh_dirty { clock_ms() } else { 0L }
     p.flush_hub_sync_dirty()
     if fh_dirty { burst_stat.record("FlushHubSync", clock_ms() - fh_t0) }

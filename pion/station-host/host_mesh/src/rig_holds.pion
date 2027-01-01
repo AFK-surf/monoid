@@ -183,11 +183,10 @@ fn read_persisted_rig_adds_and_pins_for_ws_at(
     None => ()
   }
   let _ = RIG_ADDS_MISSES.fetch_add(1)
-  let db = match sql_db::Db::attach(db_path, 250) {
+  let db = match sql_db::Db::attach_brief(db_path, wait_ms=250) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let _ = db.set_query_only(true)
   let load_rows = fn(sql : String, with_pin : Bool) -> Result[(Map[String, String], Map[String, String]), String] {
     let out : Map[String, String] = Map::new()
     let pins : Map[String, String] = Map::new()

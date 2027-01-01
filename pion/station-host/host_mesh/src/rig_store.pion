@@ -61,7 +61,7 @@ fn write_persisted_rig_add(
     }
     None => base_codec::json_null()
   }
-  let db = sql_db::Db::attach(store.data + store.sep + "stillfail.db", 250)?
+  let db = sql_db::Db::attach_brief(store.data + store.sep + "stillfail.db", wait_ms=250)?
   let res = put_rig_add(db, [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(form::json_stringify(body)), pin_val])
   let _ = db.close()
   res
@@ -474,7 +474,7 @@ pub fn PlaneInbox::verify_rig_add(self : PlaneInbox, ws : String, signed_json : 
 fn delete_persisted_rig_add_if_no_pin(store : station_cloud::CloudStore, ws : String, rig : String) -> Result[Bool, String] {
   let db_path = store.data + store.sep + "stillfail.db"
   if !(store.fs.exists)(db_path) { return Ok(false) }
-  let db = match sql_db::Db::attach(db_path, 250) {
+  let db = match sql_db::Db::attach_brief(db_path, wait_ms=250) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }

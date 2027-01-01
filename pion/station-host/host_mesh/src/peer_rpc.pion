@@ -996,10 +996,20 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   let store=self.client.store
   let (station,station_name,home_name,removed,rig)=match store.state { Some(st) => (st.station,st.name,st.workspace_name,st.removed_at.is_some(),st.access == "oneway" || st.rig.is_some()); None => ("","","",false,false) }
   let secs_f = secs.to_double()
-  let workspaces = rosters_workspaces_json(store.full_memberships(secs_f), station)
+  let all_ms = store.memberships(secs_f)
+  let full_ms : Array[station_cloud::Membership] = if store.org_mode() == "compute" {
+    []
+  } else {
+    let out : Array[station_cloud::Membership] = []
+    for m in all_ms {
+      if !m.is_restricted() { out.push(m) }
+    }
+    out
+  }
+  let workspaces = rosters_workspaces_json(full_ms, station)
   // Include joined rig and org-oneway workspaces for remote task roster revocation (Node `followRoster` uses `cloud.memberships()`),
   // while keeping `workspaces` scoped to `full_memberships` for copies/move/connects.
-  let all_workspaces = rosters_workspaces_json(store.memberships(secs_f), station)
+  let all_workspaces = rosters_workspaces_json(all_ms, station)
   // Separate revocation-only field: org one-way inbound controller station IDs admitted for B's home workspace.
   // Never mixed into `workspaces` or `all_workspaces` or any non-revocation roster consumer.
   let inbound_controllers : Array[base_codec::Json] = []
