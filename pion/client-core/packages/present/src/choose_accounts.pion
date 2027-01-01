@@ -293,11 +293,7 @@ fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String,
 fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None, ui_fields : Bool = true) -> ModelAccount {
   let sub = models_subscription(p)
   let q = profile_quota(p)
-  let mut grouped = false
-  for w in cj_arr(q, "windows") {
-    let s = cj_string(w, "scope")
-    if s == Some("gemini") || s == Some("3p") { grouped = true }
-  }
+  let grouped = quota_grouped(cj_arr(q, "windows")) || (match cj_get(q, "last") { Some(last) => quota_grouped(cj_arr(last, "windows")); None => false })
   let scopes : Array[Array[String]] = []
   for w in cj_arr(q, "scoped") {
     let words = model_words(cj_string(w, "scope").unwrap_or(""))

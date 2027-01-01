@@ -1,0 +1,77 @@
+import "base_codec"
+
+fn qg_must(ok : Bool, msg : String) -> Unit { if !ok { panic("quota group limit: " + msg) } }
+
+fn qg_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    Ok(j) => j
+    Err(e) => panic("bad json: " + e.to_string())
+  }
+}
+
+// An Antigravity account as its station says it once Gemini's share alone hit its limit: the other group's window as it
+// stands, Gemini's as it was last read.
+let QG_GEMINI_HIT : String = "{\"state\":\"ok\",\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":10,\"resetsAt\":1700010000000}],\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"scope\":\"gemini\",\"usedPercent\":78,\"resetsAt\":1700010000000}]},\"limitHitAt\":1700000720000,\"limitRefreshState\":\"stale\",\"limitScope\":\"gemini\"}"
+
+// The same account where it cannot be read now: both groups' windows as they were last read.
+let QG_UNREAD : String = "{\"state\":\"unavailable\",\"checkedAt\":1700000720000,\"windows\":[],\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":10,\"resetsAt\":1700010000000},{\"label\":\"5h\",\"scope\":\"gemini\",\"usedPercent\":78,\"resetsAt\":1700010000000}]}}"
+
+fn qg_overview(quota : String) -> base_codec::Json {
+  qg_parse("{\"profiles\":[{\"id\":\"g1\",\"name\":\"Team\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\",\"claude-opus-5-6\"],\"access\":{\"kind\":\"subscription\"},\"quota\":" + quota + "}]}")
+}
+
+fn qg_last_scopes(quota : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for w in cj_arr(cj_at(quota, "last"), "windows") { out.push(cj_string(w, "scope").unwrap_or("")) }
+  out
+}
+
+test "quota group limit: a model is told nothing of a limit the other group hit" {
+  let quota = qg_parse(QG_GEMINI_HIT)
+  let claude = quota_for(quota, Some("claude-opus-5-6"))
+  qg_must(cj_string(claude, "state") == Some("ok") && cj_arr(claude, "windows").length() == 1, "its own window: " + base_codec::json_stringify(claude))
+  for key in ["last", "limitHitAt", "limitRefreshState", "limitScope"] {
+    qg_must(cj_none(cj_at(claude, key)), key + " is the other group's")
+  }
+  let gemini = quota_for(quota, Some("gemini-4-neon"))
+  qg_must(cj_arr(gemini, "windows").length() == 0 && qg_last_scopes(gemini) == ["gemini"], "the group that hit it, as last read: " + base_codec::json_stringify(gemini))
+  qg_must(cj_string(gemini, "limitScope") == Some("gemini") && cj_string(gemini, "limitRefreshState") == Some("stale") && cj_num(gemini, "limitHitAt") is Some(_), "and told so")
+  qg_must(base_codec::json_stringify(quota_for(quota, None)) == base_codec::json_stringify(quota), "the account itself: all of it")
+}
+
+test "quota group limit: an allowance that cannot be read shows a model what was last read of its own group" {
+  let quota = qg_parse(QG_UNREAD)
+  qg_must(qg_last_scopes(quota_for(quota, Some("claude-opus-5-6"))) == ["3p"], "the other makers'")
+  qg_must(qg_last_scopes(quota_for(quota, Some("gemini-4-neon"))) == ["gemini"], "Gemini's")
+  qg_must(qg_last_scopes(quota_for(quota, None)) == ["3p", "gemini"], "the account itself: both")
+  // Nothing of its own was kept: nothing is said to be of before.
+  let hit = qg_parse(QG_GEMINI_HIT)
+  let one = cj_with(quota, "last", cj_at(hit, "last"))
+  qg_must(cj_none(cj_at(quota_for(one, Some("claude-opus-5-6")), "last")), "no last reading of its group")
+}
+
+test "quota group limit: an agent and the model choices say of an account what holds for the model" {
+  let c = PresentClock::{ now: 1700000900000L, offset_min: 0, lang: "en", origin: "" }
+  for quota in [QG_GEMINI_HIT, QG_UNREAD] {
+    let overview = qg_overview(quota)
+    for model in ["claude-opus-5-6", "gemini-4-neon"] {
+      let own = if model == "gemini-4-neon" { "gemini" } else { "3p" }
+      let hit = quota == QG_GEMINI_HIT && own == "gemini"
+      let agent = base_codec::json_obj([("key", base_codec::json_str("k")), ("runtime", base_codec::json_str("agy")), ("profile", base_codec::json_str("g1")), ("model", base_codec::json_str(model))])
+      let q = match chat_agent_overview_parts(overview, agent, None, c).account {
+        Some(a) => match a.quota { Some(q) => q; None => panic("no allowance of the agent's account") }
+        None => panic("no account of the agent")
+      }
+      qg_must(q.limit_hit_at.is_some() == hit && q.limit_scope.is_some() == hit, "the agent on " + model + ": a limit its group hit alone")
+      let shown = q.windows.items.length() + (match q.last { Some(l) => l.windows.items.length(); None => 0 })
+      qg_must(shown == 1, "the agent on " + model + ": one window, its group's")
+      let line = base_codec::json_stringify(base_codec::json_arr(profiles_running(overview, "agy", Some(model), None, c.now, "en")))
+      for o in station_models(overview, c.now, "en") {
+        if cj_string(o, "model") != Some(model) { continue }
+        qg_must(base_codec::json_stringify(cj_at(cj_at(o, "accounts"), "agy")) == line, "the choice of " + model + " lists the account as the agent's own choice does")
+      }
+      let listed = cj_at(profiles_running(overview, "agy", Some(model), None, c.now, "en")[0], "quota")
+      qg_must(cj_none(cj_at(listed, "limitHitAt")) != hit, "the line for " + model + ": a limit its group hit alone")
+    }
+  }
+}

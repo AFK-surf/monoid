@@ -703,39 +703,62 @@ fn model_words(s : String) -> Array[String] {
   out
 }
 
+/// Whether an allowance counts models in groups: some of `wins` are one group's alone (Antigravity's `gemini`, `3p`).
+fn quota_grouped(wins : Array[base_codec::Json]) -> Bool {
+  for w in wins {
+    let s = cj_string(w, "scope")
+    if s == Some("gemini") || s == Some("3p") { return true }
+  }
+  false
+}
+
+/// Of `wins`, those model `m` spends from: its group's and those of no group; all of them where none is a group's.
+fn quota_group_windows(wins : Array[base_codec::Json], m : String) -> Array[base_codec::Json] {
+  if !quota_grouped(wins) { return wins }
+  let key = model_key(m)
+  let want = if key.starts_with("gemini") || key.starts_with("gemma") { "gemini" } else { "3p" }
+  let out : Array[base_codec::Json] = []
+  for w in wins {
+    match cj_get(w, "scope") {
+      None | Some(base_codec::Json::Null) => out.push(w)
+      Some(base_codec::Json::Str(s)) => if s == want { out.push(w) }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// `quota` without what holds for the other model group than `m`'s alone: a limit it hit (`limitScope`, with what was
+/// last read of it), and its windows in the last reading of an allowance that cannot be read now.
+fn quota_last_for(quota : base_codec::Json, m : String) -> base_codec::Json {
+  if !account_rules::window_applies_to_model(cj_string(quota, "limitScope"), m, true) {
+    return cj_without(cj_without(cj_without(cj_without(quota, "last"), "limitHitAt"), "limitRefreshState"), "limitScope")
+  }
+  match cj_get(quota, "last") {
+    Some(last) => {
+      let had = cj_arr(last, "windows")
+      let own = quota_group_windows(had, m)
+      if own.length() == had.length() {
+        quota
+      } else if own.length() == 0 {
+        cj_without(quota, "last")
+      } else {
+        cj_with(quota, "last", cj_with(last, "windows", base_codec::json_arr(own)))
+      }
+    }
+    None => quota
+  }
+}
+
 /// `quotaFor`: an allowance as it holds for model `m`: the windows it has to itself with the account's, the other
 /// models' left out.
 pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Json {
   if !cj_is_obj(quota) {
     return quota
   }
+  let quota = match m { Some(x) => quota_last_for(quota, x); None => quota }
   let base_wins = cj_arr(quota, "windows")
-  let mut has_group_scope = false
-  if m.is_some() {
-    for i in 0..<base_wins.length() {
-      let s = cj_string(base_wins[i], "scope")
-      if s == Some("gemini") || s == Some("3p") {
-        has_group_scope = true
-      }
-    }
-  }
-  let group_key = match m {
-    Some(x) => model_key(x)
-    None => ""
-  }
-  let group_want = if group_key.starts_with("gemini") || group_key.starts_with("gemma") { "gemini" } else { "3p" }
-  let group_filtered : Array[base_codec::Json] = []
-  for i in 0..<base_wins.length() {
-    if !has_group_scope {
-      group_filtered.push(base_wins[i])
-      continue
-    }
-    match cj_get(base_wins[i], "scope") {
-      None | Some(base_codec::Json::Null) => group_filtered.push(base_wins[i])
-      Some(base_codec::Json::Str(s)) => if s == group_want { group_filtered.push(base_wins[i]) }
-      _ => ()
-    }
-  }
+  let group_filtered = match m { Some(x) => quota_group_windows(base_wins, x); None => base_wins }
   let scoped = match cj_get(quota, "scoped") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => {
