@@ -684,14 +684,12 @@ pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String], older~
   if texts.length() == 0 { return }
   let older = older && md_store.on_stale.is_some()
   let trees = md_store.trees()
-  let keyed : Map[String, Bool] = Map::new()
   let keys : Array[String] = []
   for text in texts {
-    if trees.has(text) || md_store.key_preloaded(text, older) || keyed.contains(text) { continue }
-    keyed.set(text, true)
-    let k = md_store.take_key_for(text)
-    md_store.remember_key(text, k)
-    keys.push(k)
+    if trees.has(text) { continue }
+    if md_store.key_for_preload(text, older) is Some(k) {
+      if keys.length() == 0 || keys[keys.length() - 1] != k { keys.push(k) }
+    }
   }
   if keys.length() > 0 { md_store.preload(keys, older=older) }
 }

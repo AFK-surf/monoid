@@ -151,3 +151,17 @@ fn record_opened_saved(db : sql::Sql, saved : Array[(MdStore, String, Int64)]) -
   let losses = db.soon_rollback_count()
   for s in saved { s.0.opened_saved.set(s.1, (s.2, losses)) }
 }
+
+/// Memoize `md_key(text)` for `take_key_for` and return it unless already preloaded (avoids double Map lookups).
+pub fn MdStore::key_for_preload(self : MdStore, text : String, older : Bool) -> Option[String] {
+  if self.key_memo.get(text) is Some(k) {
+    if self.puts.contains(k) { return None }
+    if self.read_guard.is_current(self.db) && !self.budget.evicted.contains(self.station) {
+      if self.read.get(k) is Some(row) && (row.is_some() || !older) { return None }
+    }
+    return Some(k)
+  }
+  let k = md_key(text)
+  self.remember_key(text, k)
+  Some(k)
+}
