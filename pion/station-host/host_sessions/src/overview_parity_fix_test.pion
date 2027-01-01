@@ -574,6 +574,19 @@ test "P1-3: admin_put_connect rejects duplicate plugin bot with 409 and allows p
   )
   debug_assert(dis_rep.status == 200, "pure disable of historical duplicate must return 200, got " + dis_rep.status.to_string() + " " + dis_rep.body)
 
+  // 4) P1-2: clearing `workspace` to "" on a w2 connect falls back to home workspace `w1` and MUST return 409 when w1 already holds the same (pluginId, botId).
+  b2_write_json(
+    data + "/config.json",
+    "{\"workspace\":\"w1\",\"connects\":[" +
+    "{\"id\":\"p-w1\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-1\"}}," +
+    "{\"id\":\"p-w2\",\"kind\":\"plugin\",\"workspace\":\"w2\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-2\"}}" +
+    "]}",
+  )
+  let clear_ws_rep = admin_put_connect(
+    w, db, data, "p-w2", "{\"workspace\":\"\"}", None, owner, admin_box, events_box,
+  )
+  debug_assert(clear_ws_rep.status == 409 && clear_ws_rep.body.contains("b-same"), "clearing workspace to empty falling back to home w1 must return 409, got " + clear_ws_rep.status.to_string() + " " + clear_ws_rep.body)
+
   db.close()
   lw_rm(data)
 }

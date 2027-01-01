@@ -260,4 +260,23 @@ test "connect directory: A->B move, delete on B, re-add on A allowed; move-then-
     Some(c) => debug_assert(jtrue(c, "removed") && epoch_of(c, "epoch") == 2L, "joined-ws c2 must be tombstoned at epoch 2")
     None => panic("missing other workspace claim")
   }
+
+  // P1-3: same bare id `x` moved from `w2` to `w1` MUST tombstone `w2/x` instead of skipping it because `ids` contains `"x"`.
+  let dir_mv = station_sys::tmpdir() + "/sf-dir-mvws-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir_mv), "mkdir dir_mv")
+  let old_w2_x = claim_made("x", "B", "w2", "slack", "fp-x", "X", "", "", "multi-session", [], "B", 1L, false)
+  debug_assert(directory_merge(w, dir_mv, [old_w2_x]).is_ok(), "merge w2/x")
+  debug_assert(station_sys::write_file_atomic(dir_mv + "/config.json", "{\"connects\":[{\"id\":\"x\",\"kind\":\"slack\",\"workspace\":\"w1\",\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}}]}".to_bytes(), mode=384), "write w1/x config.json")
+  match directory_refresh(w, dir_mv, "B", "w1", Some(["x"])) {
+    Ok(_) => ()
+    Err(e) => panic("directory_refresh w2->w1 failed: " + e)
+  }
+  match directory_get(w, dir_mv, "w2", "x", "B") {
+    Some(c) => debug_assert(jtrue(c, "removed") && epoch_of(c, "epoch") == 2L, "old w2/x claim must be tombstoned when x moves to w1")
+    None => panic("missing old w2/x claim")
+  }
+  match directory_get(w, dir_mv, "w1", "x", "B") {
+    Some(c) => debug_assert(!jtrue(c, "removed"), "active w1/x claim must remain alive")
+    None => panic("missing new w1/x claim")
+  }
 }

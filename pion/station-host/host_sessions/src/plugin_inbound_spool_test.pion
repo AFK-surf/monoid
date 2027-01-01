@@ -739,9 +739,10 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
   let cid = "bot-rfair"
   let stop = host_runtime::CancelToken::new()
   let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(128)
-  let sp = p2b_open_ok(data, ws, cid, inbound, stop, ack_wait_ms=2000L, retry_ms=[30L])
+  let sp = p2b_open_ok(data, ws, cid, inbound, stop, ack_wait_ms=2000L, retry_ms=[250L])
   let retry_seen = AtomicInt::new(0)
   let retry_done : Channel[Bool] = Channel::new(1)
+  let first_fail_ack : Channel[Channel[host_connects::InboundAck]] = Channel::new(1)
   let fresh_in_flight = AtomicInt::new(0)
   let fresh_17_active : Channel[Bool] = Channel::new(1)
   let release_fresh = AtomicInt::new(0)
@@ -755,9 +756,11 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
           if ev.channel == "retry-lane" {
             let n = retry_seen.fetch_add(1) + 1
             if n == 1 {
-              // Fail first attempt so retry-lane transitions to `attempts == 1`.
-              match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
+              // Hold the first failure ack until all 17 fresh lanes are actively in-flight
+              // so the retry backoff deterministically starts ONLY after full saturation.
+              match ev.ack { Some(ch) => { let _ = first_fail_ack.send(ch) }; None => () }
             } else {
+              c5_ck(fresh_in_flight.load() == 17 && release_fresh.load() == 0, "retry attempt #2 must run while all 17 fresh lanes are active and unreleased")
               match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
               let _ = retry_done.send(true)
             }
@@ -778,11 +781,11 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
       }
     })
     c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, "retry-lane", "retry-lane", "r-1", "retry me")) is Ok(_), "enq retry-lane")
-    let wc : Channel[Bool] = Channel::new(1)
-    let dl0 = clock_monotonic_us() / 1000L + 1000L
-    while retry_seen.load() == 0 && clock_monotonic_us() / 1000L < dl0 { let _ = wc.recv_timeout(5L) }
-    c5_ck(retry_seen.load() == 1, "retry-lane first attempt must run")
-    // Saturate 17 distinct concurrent fresh lanes immediately while retry-lane becomes due.
+    let held_first = match first_fail_ack.recv_timeout(1000L) {
+      Ok(Some(ch)) => ch
+      _ => panic("retry-lane first attempt must arrive")
+    }
+    // Saturate 17 distinct concurrent fresh lanes BEFORE releasing the first failed attempt.
     for i in 0..<17 {
       let ch = "fresh-" + i.to_string()
       c5_ck(sp.enqueue(p2b_mk_ev(ws, cid, ch, ch, "f-" + i.to_string(), "fresh")) is Ok(_), "enq fresh " + i.to_string())
@@ -791,8 +794,10 @@ test "plugin inbound spool: due retry advances under continuous 17-lane fresh tr
       Ok(Some(true)) => ()
       _ => panic("expected 17 concurrent fresh lanes active, got " + fresh_in_flight.load().to_string())
     }
+    // Now fail attempt #1 so retry-lane enters `attempts == 1` while all 17 fresh lanes are held.
+    let _ = held_first.send(host_connects::InboundAck::Refused)
     // Retry MUST complete BEFORE we release ANY of the 17 fresh lanes!
-    match retry_done.recv_timeout(1500L) {
+    match retry_done.recv_timeout(2000L) {
       Ok(Some(true)) => ()
       _ => panic("due retry starved by 17 active fresh lanes, attempts=" + retry_seen.load().to_string() + " fresh_in_flight=" + fresh_in_flight.load().to_string())
     }
@@ -832,7 +837,7 @@ test "plugin inbound spool: 512-entry backlog restart delivers every ID with 0 l
   scope(w, fn(sc : Scope) -> Unit {
     sp2.start(w, sc)
     let mut got = 0
-    let dl = clock_monotonic_us() / 1000L + 60000L
+    let dl = clock_monotonic_us() / 1000L + 15000L
     let mut last_progress = clock_monotonic_us() / 1000L
     while got < 512 && clock_monotonic_us() / 1000L < dl {
       match in2.recv_timeout(200L) {

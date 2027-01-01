@@ -697,11 +697,13 @@ pub fn directory_refresh(
   let epochs : Map[String,Int64] = Map::new()
   let yields : Array[(String,base_codec::Json)] = []
   let ids : Array[String] = []
+  let ws_ids : Array[String] = []
   for e in entries {
     let id = jstr(e,"id")
     if id == "" { continue }
     ids.push(id)
     let ws = connect_ws(e,home)
+    if ws != "" { ws_ids.push(ws + "\u{0}" + id) }
     if ws == "" || is_moving(id) { continue }
     let known = known_of(id,here)
     let (cid,origin) = (jstr(known,"id"),jstr(known,"origin"))
@@ -743,7 +745,8 @@ pub fn directory_refresh(
         let known = jget(c,"known")
         if jstr(known,"origin") == "plugin" { continue }
         let id = if jstr(known,"origin") == here { jstr(known,"id") } else { jstr(known,"id") + "@" + jstr(known,"origin") }
-        if jstr(c,"holder") != here || jtrue(c,"removed") || ids.contains(id) || is_moving(id) { continue }
+        let ws_key = jstr(c,"workspace") + "\u{0}" + id
+        if jstr(c,"holder") != here || jtrue(c,"removed") || ws_ids.contains(ws_key) || is_moving(id) { continue }
         claims.push(with_holder(c,here,epoch_of(c,"epoch") + 1L,true))
       }
     }

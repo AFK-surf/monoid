@@ -49,7 +49,8 @@ fn admin_put_connect(
   let err_status : Array[Int] = []
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     match telegram_edit_refused(fields, connect_id, patch) { Some(why) => return Err(why); None => () }
-    let home = field(base_codec::json_obj(fields), "workspace")
+    let cfg_home = field(base_codec::json_obj(fields), "workspace")
+    let home = if cfg_home != "" { cfg_home } else { home_workspace(w, data).unwrap_or("") }
     match check_plugin_edit_duplicate(fields, home, connect_id, patch) {
       Err(r) => {
         err_status.push(r.status)

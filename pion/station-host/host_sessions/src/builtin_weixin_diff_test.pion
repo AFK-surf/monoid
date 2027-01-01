@@ -121,6 +121,8 @@ struct WxStandinState {
   getconfig_count : AtomicInt
   rebind_cfg_path : Mutex[Array[String]]
   rebind_cfg_body : Mutex[Array[String]]
+  rebind_write_ok : AtomicInt
+  rebind_write_err : AtomicInt
   send_count : AtomicInt
   fail_send_on : AtomicInt
   upload_count : AtomicInt
@@ -142,6 +144,8 @@ fn wxdiff_standin_new() -> WxStandinState {
     getconfig_count: AtomicInt::new(0),
     rebind_cfg_path: Mutex::new([]),
     rebind_cfg_body: Mutex::new([]),
+    rebind_write_ok: AtomicInt::new(0),
+    rebind_write_err: AtomicInt::new(0),
     send_count: AtomicInt::new(0),
     fail_send_on: AtomicInt::new(0),
     upload_count: AtomicInt::new(0),
@@ -290,7 +294,11 @@ fn wxdiff_start_standin(w : World, s : Scope, st : WxStandinState, stop : host_r
         let rpath = st.rebind_cfg_path.with_lock(fn(xs) { if xs.length() > 0 { xs[0] } else { "" } })
         let rbody = st.rebind_cfg_body.with_lock(fn(xs) { if xs.length() > 0 { xs[0] } else { "" } })
         if rpath != "" && rbody != "" {
-          let _ = station_sys::write_file_atomic(rpath, rbody.to_bytes(), mode=384)
+          if station_sys::write_file_atomic(rpath, rbody.to_bytes(), mode=384) {
+            let _ = st.rebind_write_ok.fetch_add(1)
+          } else {
+            let _ = st.rebind_write_err.fetch_add(1)
+          }
           st.rebind_cfg_path.with_lock(fn(xs) { xs.clear() })
         }
         wxdiff_reply(w, cfd, 200, "{\"ret\":0,\"typing_ticket\":\"tkt-42\"}")
@@ -2384,12 +2392,23 @@ test "builtin_weixin: single markdown filter preserves nested fences and rebind 
     let rebind_body = "{\"connects\":[{\"id\":\"" + cid + "\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"token\":\"wx-secret-token-B\",\"botId\":\"bot-B@im.wechat\",\"userId\":\"user@im.wechat\",\"bindingId\":\"bind-2\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
     standin.rebind_cfg_path.with_lock(fn(xs) { xs.clear(); xs.push(data + "/config.json") })
     standin.rebind_cfg_body.with_lock(fn(xs) { xs.clear(); xs.push(rebind_body) })
-    let mid_handled = builtin_wx_working(cid, "user@im.wechat", "working", data=data, thread_ts="user@im.wechat.bind-1")
-    wxdiff_ck(mid_handled, "mid-typing rebind must still return true")
-    let gdl = clock_monotonic_us() / 1000L + 3000L
-    while standin.getconfig_count.load() == 0 && clock_monotonic_us() / 1000L < gdl { let _ = wc.recv_timeout(20L) }
+    let (_, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(cid) {
+      Some(pair) => pair
+      None => panic("expected running weixin inbox")
+    }
+    let typing_done : Channel[Result[Unit, String]] = Channel::new(1)
+    cur_inbox.typing(host_plugins::ConnectTypingReq::{
+      channel: "user@im.wechat",
+      thread_id: "",
+      message_id: "",
+      status: "typing",
+    }, typing_done)
+    match typing_done.recv_timeout(3000L) {
+      Ok(Some(_)) => ()
+      _ => panic("timed out waiting for async typing guard completion")
+    }
     wxdiff_ck(standin.getconfig_count.load() >= 1, "expected getconfig to fire before rebind")
-    let _ = wc.recv_timeout(150L)
+    wxdiff_ck(standin.rebind_write_ok.load() == 1 && standin.rebind_write_err.load() == 0, "expected rebind config write to succeed before getconfig reply")
     let typing_n_mid = standin.typing_bodies.with_lock(fn(xs) { xs.length() })
     wxdiff_ck(typing_n_mid == 0, "rebind after getconfig must block sendtyping, got " + typing_n_mid.to_string())
 

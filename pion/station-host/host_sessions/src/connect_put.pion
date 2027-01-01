@@ -1072,7 +1072,15 @@ fn plugin_edit_identity_and_enabled(c : base_codec::Json, home : String, input :
     _ => old_bid
   }
   let next_ws = match base_codec::json_get(input, "workspace") {
-    Some(Str(s)) if s.trim() != "" => s.trim()
+    Some(Str(s)) => {
+      let t = s.trim()
+      if t != "" {
+        t
+      } else {
+        let fallback = field(c, "ws").trim()
+        if fallback != "" { fallback } else { home }
+      }
+    }
     _ => old_ws
   }
   let old_enabled = match base_codec::json_get(c, "enabled") {

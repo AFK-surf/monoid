@@ -440,27 +440,32 @@ pub fn weixin_plugin_post_outcome(
     // injecting `\n` on hard cuts or collapsing `\n\n`, and without hitting the 16-async-step cap.
     let filtered = station_connects::filter_weixin_markdown(body)
     let ranges = station_connects::split_for_slack_ranges(filtered, station_connects::WEIXIN_CHUNK_LIMIT)
+    let mut last_end_cp = 0
     for r in ranges {
       let (chunk, _start_cp, end_cp) = r
       if let Err(e) = recheck() {
-        return wx_plugin_partial_outcome(last_id, delivered_text, delivered_text_body, false, sent_atts, delivered_names, delivered_paths, "text", e)
+        let partial = if delivered_text { station_connects::utf8_prefix_cps(filtered, last_end_cp) } else { "" }
+        return wx_plugin_partial_outcome(last_id, delivered_text, partial, false, sent_atts, delivered_names, delivered_paths, "text", e)
       }
       match builtin_wx_post(connect_id, to_user_id, chunk, None, [], data=data, cfg=cfg, thread_ts=thread_ts, markdown_filtered=true) {
         Some(Ok((mid, _))) => {
           last_id = mid
           delivered_text = true
-          delivered_text_body = station_connects::utf8_prefix_cps(filtered, end_cp)
+          last_end_cp = end_cp
         }
         Some(Err(e)) => {
           let cause = match recheck() { Err(be) => be; Ok(_) => e }
-          return wx_plugin_partial_outcome(last_id, delivered_text, delivered_text_body, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+          let partial = if delivered_text { station_connects::utf8_prefix_cps(filtered, last_end_cp) } else { "" }
+          return wx_plugin_partial_outcome(last_id, delivered_text, partial, false, sent_atts, delivered_names, delivered_paths, "text", cause)
         }
         None => {
           let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
-          return wx_plugin_partial_outcome(last_id, delivered_text, delivered_text_body, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+          let partial = if delivered_text { station_connects::utf8_prefix_cps(filtered, last_end_cp) } else { "" }
+          return wx_plugin_partial_outcome(last_id, delivered_text, partial, false, sent_atts, delivered_names, delivered_paths, "text", cause)
         }
       }
     }
+    delivered_text_body = if delivered_text { filtered } else { "" }
     all_text_delivered = true
   }
   for idx in 0..<specs.length() {
