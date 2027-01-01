@@ -42,6 +42,35 @@ fn ScreenCapture::send(self : ScreenCapture, mac : base_codec::Json, linux : bas
   (self.input)(mac,linux,portal)
 }
 
+/// A held input's release (an agent's, handed over before a person's input): as `send`, but a converter that never saw
+/// its press still writes it (a touch screen's lift), and one that cannot is an error, so the hold is kept for the next
+/// view rather than counted let go with nothing sent.
+fn ScreenCapture::send_release(self : ScreenCapture, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
+  match self.desktop {
+    Some(d) => {
+      if d.closed { return Err("the screen view has ended, so a held input's release was not sent") }
+      d.release_input(mac,linux,portal)
+    }
+    None => (self.input)(mac,linux,if android_screen_id(self.screen).is_some() { screen_release_marked(portal) } else { portal })
+  }
+}
+
+/// A release marked as such for a converter reading the event alone (android_input.pion); only an Android view's takes it,
+/// which sends the device binary packets, so the mark goes no further.
+fn screen_release_marked(portal : base_codec::Json) -> base_codec::Json {
+  match portal {
+    Obj(fields) => {
+      let out : Array[(String,base_codec::Json)] = []
+      for field in fields { out.push(field) }
+      base_codec::json_obj_set(out,"release",base_codec::json_bool(true))
+      base_codec::json_obj(out)
+    }
+    _ => portal
+  }
+}
+
+fn screen_input_is_release(doc : base_codec::Json) -> Bool { base_codec::json_get(doc,"release") is Some(Bool(true)) }
+
 fn ScreenCapture::audio(self : ScreenCapture) -> Option[DesktopAudio] {
   match self.desktop { Some(pipe) => pipe.audio; None => None }
 }
@@ -76,5 +105,21 @@ pub fn desktop_screen_capture(pipe : DesktopFrames, title : String) -> ScreenCap
       for i in 0..<4 { rate[i] = ((bps>>((3-i)*8))&255).to_byte() }
       let _ = pipe.write(screen_packet(7,rate.to_string()))
     }) },
+  }
+}
+
+/// A failed agent send's inputs it left down and could not let go (`ScreenViews::agent_input`'s `unreleased`: a
+/// simulator write cut short, its lifts failing too) are held on the screen like any press, for the next view to let
+/// go, last pressed first; each once.
+fn hold_unreleased(gate : ScreenInputGate, unreleased : Option[() -> Array[(String,String,String)]], target : ScreenReleaseTarget) -> Unit {
+  if let Some(left) = unreleased {
+    for r in left() {
+      let (rm, rl, rp) = r
+      let tag = "stuck:" + rp
+      gate.held.with_lock(fn(h) {
+        for e in h { if e.0 == tag { return } }
+        h.push((tag, rm, rl, rp, target))
+      })
+    }
   }
 }
