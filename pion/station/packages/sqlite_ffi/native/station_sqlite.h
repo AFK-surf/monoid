@@ -48,6 +48,8 @@ int32_t stq_exec(int64_t db, const char *sql);
 int32_t stq_changes(int64_t db);
 int64_t stq_total_changes(int64_t db);
 int32_t stq_autocommit(int64_t db);
+int32_t stq_extended_errcode(int64_t db);
+int32_t stq_main_write_txn(int64_t db);
 // Every page of `src`'s main database copied over `dst`'s in one step (`sqlite3_backup_*`, step -1): 0 once whole, else
 // SQLite's code (`dst`'s errmsg says why; nothing of `dst` changed). Neither may have a transaction open, and no other
 // thread may use either meanwhile (the single-owner contract, for both handles).

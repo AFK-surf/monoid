@@ -1,0 +1,439 @@
+// Live dual-connection SQLite write-lock contention diagnostics integration tests.
+// Zero sleeps; uses deterministic virtual clocks, `SQLITE_BUSY_SNAPSHOT`, `sqlite3_txn_state`,
+// unarmed `stop_on`, `attach_brief` / `close_to_brief`, and `give_way` budget preemption.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+let LOCK_DIAG_SEQ : AtomicInt = AtomicInt::new(0)
+
+fn lock_diag_db_path(name : String) -> String {
+  let n = LOCK_DIAG_SEQ.fetch_add(1)
+  station_sys::tmpdir() + "/sf-sql-lock-diag-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + "-" + n.to_string() + ".sqlite"
+}
+
+fn lock_diag_cleanup(path : String) -> Unit {
+  for suffix in ["", "-wal", "-shm"] {
+    let _ = station_sys::unlink(path + suffix)
+  }
+}
+
+fn lock_diag_seed(path : String) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=0) { Ok(d) => d; Err(e) => panic("seed create: " + e.message) }
+  debug_assert(db.exec("PRAGMA journal_mode = WAL").is_ok(), "enable WAL")
+  debug_assert(db.exec("CREATE TABLE lock_t (id INTEGER PRIMARY KEY, v TEXT)").is_ok(), "create lock_t")
+  debug_assert(db.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(1), base_codec::json_str("init")]).is_ok(), "seed row")
+  db.close()
+}
+
+fn assert_no_stale_holder(path : String, tag : String) -> Unit {
+  let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic(tag + " raw open: " + e.message)
+  }
+  debug_assert(raw.exec("BEGIN IMMEDIATE").is_ok(), tag + " raw begin immediate")
+  let waiter = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(tag + " waiter attach: " + e.message) }
+  let _ = sql_db::take_query_window()
+  let res = waiter.with_timing_label("waiter_" + tag, fn() -> Result[Int, sql_db::SqlError] {
+    waiter.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(999), base_codec::json_str("x")])
+  })
+  debug_assert(res is Err(_), tag + " waiter must fail against raw holder")
+  let win = sql_db::take_query_window()
+  waiter.close()
+  let _ = raw.exec("ROLLBACK")
+  let _ = raw.close()
+  debug_assert(win.lock_count == 1 && win.lock_events.length() == 1, tag + " expected 1 lock event, got " + win.lock_count.to_string())
+  let ev = win.lock_events[0]
+  debug_assert((ev.ext_code & 0xFF) == sqlite_ffi::SQLITE_BUSY, tag + " expected BUSY, got " + ev.ext_code.to_string())
+  debug_assert(ev.holder_by is None && ev.holder_ms is None && ev.holder_sql is None, tag + " expected None holder fields, got " + ev.holder_by.unwrap_or("none"))
+}
+
+test "sql lock diag: dual-conn contention captures holder, redacted SQL, virtual holder_ms, and refuses overwrite" (w : World) {
+  station_sys::set_world(w)
+  let path = lock_diag_db_path("contention")
+  lock_diag_cleanup(path)
+  lock_diag_seed(path)
+
+  let writer = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let waiter = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut writer_ms = 1000L
+  let mut waiter_ms = 1125L
+  writer.set_timing_clock(Some(fn() -> Int64 { writer_ms }))
+  waiter.set_timing_clock(Some(fn() -> Int64 { waiter_ms }))
+  waiter.enable_global_timing(true)
+  let _ = sql_db::take_query_window()
+
+  writer.with_timing_label("writer_a", fn() -> Unit {
+    debug_assert(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer begin")
+    debug_assert(
+      writer.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(2), base_codec::json_str("secret-value-42")]).is_ok(),
+      "writer insert",
+    )
+  })
+
+  let fail1 = waiter.with_timing_label("waiter_b", fn() -> Result[Int, sql_db::SqlError] {
+    waiter.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(3), base_codec::json_str("waiter-secret-99")])
+  })
+  debug_assert(fail1 is Err(_), "waiter1 must fail")
+
+  // Second failure must neither overwrite writer_a nor leak waiter_b as holder.
+  writer_ms = 1200L
+  waiter_ms = 1200L
+  let fail2 = waiter.with_timing_label("waiter_c", fn() -> Result[Int, sql_db::SqlError] {
+    waiter.run("UPDATE lock_t SET v = ? WHERE id = 1", [base_codec::json_str("waiter-secret-100")])
+  })
+  debug_assert(fail2 is Err(_), "waiter2 must fail")
+
+  let win = sql_db::take_query_window()
+  debug_assert(win.slow_count == 0, "virtual clock zero elapsed must not be slow query")
+  debug_assert(win.lock_count == 2 && win.lock_events.length() == 2, "expected 2 lock events")
+
+  let ev1 = win.lock_events[0]
+  debug_assert((ev1.ext_code & 0xFF) == sqlite_ffi::SQLITE_BUSY, "ev1 primary BUSY")
+  debug_assert(ev1.ms == 0L, "ev1 virtual ms == 0")
+  debug_assert(ev1.busy_timeout_ms == 0, "ev1 busyTimeoutMs == 0")
+  debug_assert(ev1.by == "waiter_b", "ev1 by")
+  debug_assert(ev1.holder_by == Some("writer_a"), "ev1 holder_by")
+  debug_assert(ev1.holder_ms == Some(125L), "ev1 holder_ms == 125")
+  let hsql = ev1.holder_sql.unwrap_or("")
+  debug_assert(hsql.contains("INSERT INTO lock_t (id, v) VALUES (?+)"), "ev1 holder_sql: " + hsql)
+  debug_assert(!hsql.contains("secret-value-42"), "ev1 holder_sql must not leak param")
+  debug_assert(!ev1.sql.contains("waiter-secret-99"), "ev1 waiter sql must not leak param")
+
+  let ev2 = win.lock_events[1]
+  debug_assert(ev2.by == "waiter_c" && ev2.holder_by == Some("writer_a"), "ev2 holder_by stays writer_a")
+  debug_assert(ev2.holder_ms == Some(200L), "ev2 holder_ms uses original start time")
+
+  // Different path spelling pointing to same inode shares opened_file_key.
+  let parts = path.split("/")
+  let fname = parts[parts.length() - 1]
+  let alias_path = station_sys::tmpdir() + "/./" + fname
+  let waiter_alias = match sql_db::Db::attach(alias_path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = waiter_alias.with_timing_label("waiter_alias", fn() -> Result[Int, sql_db::SqlError] {
+    waiter_alias.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(4), base_codec::json_str("z")])
+  })
+  let alias_win = sql_db::take_query_window()
+  debug_assert(alias_win.lock_count == 1 && alias_win.lock_events[0].holder_by == Some("writer_a"), "alias path matches same holder")
+
+  waiter_alias.close()
+  waiter.close()
+  let _ = writer.exec("ROLLBACK")
+  writer.close()
+  lock_diag_cleanup(path)
+}
+
+test "sql lock diag: SQLITE_BUSY_SNAPSHOT (517) and main-vs-temp txn tracking plus partial-fail exec" (w : World) {
+  station_sys::set_world(w)
+  let path = lock_diag_db_path("snapshot-txn")
+  lock_diag_cleanup(path)
+  lock_diag_seed(path)
+
+  // 1. SQLITE_BUSY_SNAPSHOT (517) captured even with default timing_global == false.
+  let reader_writer = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let committer = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = sql_db::take_query_window()
+
+  debug_assert(reader_writer.exec("BEGIN").is_ok(), "deferred BEGIN")
+  debug_assert(reader_writer.all("SELECT v FROM lock_t WHERE id = 1", []).is_ok(), "acquire read snapshot")
+
+  let tx_res = committer.tx(fn(d : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    d.run("UPDATE lock_t SET v = ? WHERE id = 1", [base_codec::json_str("from_b")])
+  })
+  debug_assert(tx_res.is_ok(), "committer tx succeeds")
+
+  let upgrade = reader_writer.with_timing_label("snap_upgrader", fn() -> Result[Int, sql_db::SqlError] {
+    reader_writer.run("UPDATE lock_t SET v = ? WHERE id = 1", [base_codec::json_str("from_a_secret")])
+  })
+  debug_assert(upgrade is Err(_), "upgrade must fail with BUSY_SNAPSHOT")
+
+  let win = sql_db::take_query_window()
+  debug_assert(win.count == 0, "default timing_global=false keeps query window count at 0")
+  debug_assert(win.lock_count == 1 && win.lock_events.length() == 1, "expected 1 snapshot lock event")
+  let ev = win.lock_events[0]
+  debug_assert(ev.ext_code == 517, "expected SQLITE_BUSY_SNAPSHOT=517, got " + ev.ext_code.to_string())
+  debug_assert(ev.ms >= 0L, "snapshot ms >= 0")
+  debug_assert(ev.by == "snap_upgrader", "snapshot label")
+  debug_assert(ev.holder_by is None && ev.holder_ms is None && ev.holder_sql is None, "committer already finished and deferred read never registered")
+  debug_assert(!ev.sql.contains("from_a_secret"), "sql redacted")
+  let _ = reader_writer.rollback_if_in_tx()
+  reader_writer.close()
+  committer.close()
+
+  // 2. P1 #1: deferred read + TEMP table write + ROLLBACK must neither overwrite nor clear main holder.
+  let holder_a = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let temp_b = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let waiter_c = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  holder_a.with_timing_label("writer_a", fn() -> Unit {
+    debug_assert(holder_a.exec("BEGIN IMMEDIATE").is_ok(), "holder_a begin immediate")
+    debug_assert(holder_a.run("UPDATE lock_t SET v = ? WHERE id = 1", [base_codec::json_str("a")]).is_ok(), "holder_a update")
+  })
+  temp_b.with_timing_label("temp_b", fn() -> Unit {
+    debug_assert(temp_b.exec("BEGIN").is_ok(), "temp_b deferred begin")
+    debug_assert(temp_b.all("SELECT v FROM lock_t;", []).is_ok(), "temp_b select")
+    debug_assert(temp_b.exec("CREATE TEMP TABLE tmp_scan (id INTEGER)").is_ok(), "temp_b create temp table")
+    debug_assert(temp_b.exec("ROLLBACK").is_ok(), "temp_b rollback")
+  })
+  let _ = sql_db::take_query_window()
+  let c_res = waiter_c.with_timing_label("waiter_c", fn() -> Result[Int, sql_db::SqlError] {
+    waiter_c.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(50), base_codec::json_str("c")])
+  })
+  debug_assert(c_res is Err(_), "waiter_c must fail against holder_a")
+  let c_win = sql_db::take_query_window()
+  debug_assert(c_win.lock_count == 1, "waiter_c recorded 1 event")
+  debug_assert(c_win.lock_events[0].holder_by == Some("writer_a"), "holder_a preserved across temp write + rollback")
+  let _ = holder_a.exec("ROLLBACK")
+  holder_a.close()
+  temp_b.close()
+
+  // 3. P1 #1: partial-failure multi-stmt exec holding write lock must register holder; ROLLBACK clears before close.
+  let partial = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let p_res = partial.with_timing_label("partial_holder", fn() -> Result[Unit, sql_db::SqlError] {
+    partial.exec("BEGIN IMMEDIATE; INSERT INTO missing_tbl VALUES (1)")
+  })
+  debug_assert(p_res is Err(_), "partial multi-stmt must return Err")
+  let _ = sql_db::take_query_window()
+  let c2 = waiter_c.with_timing_label("waiter_after_partial", fn() -> Result[Int, sql_db::SqlError] {
+    waiter_c.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(51), base_codec::json_str("p")])
+  })
+  debug_assert(c2 is Err(_), "waiter must fail against partial holder")
+  let p_win = sql_db::take_query_window()
+  debug_assert(p_win.lock_count == 1 && p_win.lock_events[0].holder_by == Some("partial_holder"), "partial holder attributed")
+  let p_sql = p_win.lock_events[0].holder_sql.unwrap_or("")
+  debug_assert(p_sql.contains("BEGIN IMMEDIATE") && p_sql.contains("missing_tbl"), "partial holder_sql: " + p_sql)
+  debug_assert(partial.exec("ROLLBACK").is_ok(), "partial rollback")
+  assert_no_stale_holder(path, "after_partial_rollback_before_close")
+  partial.close()
+  waiter_c.close()
+
+  lock_diag_cleanup(path)
+}
+
+test "sql lock diag: zero holder leak across COMMIT, ROLLBACK, tx error, close, and brief reuse" (w : World) {
+  station_sys::set_world(w)
+  let path = lock_diag_db_path("zleak")
+  lock_diag_cleanup(path)
+  lock_diag_seed(path)
+
+  // 1. COMMIT checked BEFORE close() so close_inner cannot mask leaks.
+  let a1 = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  a1.with_timing_label("a_commit", fn() -> Unit {
+    debug_assert(a1.exec("BEGIN IMMEDIATE").is_ok(), "a1 begin")
+    debug_assert(a1.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(10), base_codec::json_str("c")]).is_ok(), "a1 insert")
+    debug_assert(a1.exec("COMMIT").is_ok(), "a1 commit")
+  })
+  assert_no_stale_holder(path, "after_commit_before_close")
+  a1.close()
+
+  // 2. ROLLBACK checked BEFORE close().
+  let a2 = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  a2.with_timing_label("a_rollback", fn() -> Unit {
+    debug_assert(a2.exec("BEGIN IMMEDIATE").is_ok(), "a2 begin")
+    debug_assert(a2.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(11), base_codec::json_str("r")]).is_ok(), "a2 insert")
+    debug_assert(a2.exec("ROLLBACK").is_ok(), "a2 rollback")
+  })
+  assert_no_stale_holder(path, "after_rollback_before_close")
+  a2.close()
+
+  // 3. Db::tx error rollback checked BEFORE close().
+  let a3 = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let tx_err = a3.with_timing_label("a_tx_err", fn() -> Result[Unit, sql_db::SqlError] {
+    a3.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = d.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(12), base_codec::json_str("e")])?
+      Err(sql_db::sql_error(99, "boom"))
+    })
+  })
+  debug_assert(tx_err is Err(_), "a3 tx returns err")
+  assert_no_stale_holder(path, "after_tx_err_before_close")
+  a3.close()
+
+  // 4. Db::close() while write lock is still held.
+  let a4 = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  a4.with_timing_label("a_close_open", fn() -> Unit {
+    debug_assert(a4.exec("BEGIN IMMEDIATE").is_ok(), "a4 begin")
+    debug_assert(a4.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(13), base_codec::json_str("x")]).is_ok(), "a4 insert")
+  })
+  a4.close()
+  assert_no_stale_holder(path, "after_close_open_tx")
+
+  // 5. attach_brief / close_to_brief verified real reuse path.
+  let b1 = match sql_db::Db::attach_brief(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let tok1 = b1.conn_token()
+  let (open_before_park, _, _, _) = sql_db::table_use()
+  b1.with_timing_label("b1_brief", fn() -> Unit {
+    debug_assert(b1.exec("BEGIN IMMEDIATE").is_ok(), "b1 begin")
+    debug_assert(b1.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(14), base_codec::json_str("b")]).is_ok(), "b1 insert")
+    debug_assert(b1.exec("COMMIT").is_ok(), "b1 commit")
+  })
+  b1.close()
+  let (open_after_park, _, _, _) = sql_db::table_use()
+  debug_assert(open_after_park == open_before_park, "b1 must stay parked in brief pool")
+  let b2 = match sql_db::Db::attach_brief(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (open_after_reuse, _, _, _) = sql_db::table_use()
+  debug_assert(open_after_reuse == open_before_park, "b2 must reuse parked brief handle")
+  debug_assert(b2.conn_token() != tok1, "reused brief connection gets fresh conn_token")
+  b2.with_timing_label("b2_brief", fn() -> Unit {
+    debug_assert(b2.exec("BEGIN IMMEDIATE").is_ok(), "b2 begin")
+    debug_assert(b2.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(15), base_codec::json_str("b2")]).is_ok(), "b2 insert")
+    debug_assert(b2.exec("ROLLBACK").is_ok(), "b2 rollback")
+  })
+  b2.close_to_brief()
+  assert_no_stale_holder(path, "after_brief_reuse")
+  sql_db::drop_brief(path=path)
+
+  lock_diag_cleanup(path)
+}
+
+test "sql lock diag: preemption, unarmed stop_on, default capture, checkpoint, PII redaction, and >32 cap" (w : World) {
+  station_sys::set_world(w)
+  let path = lock_diag_db_path("stop-pii-cap")
+  lock_diag_cleanup(path)
+  lock_diag_seed(path)
+
+  let writer = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let waiter = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = sql_db::take_query_window()
+
+  writer.with_timing_label("pii_writer", fn() -> Unit {
+    debug_assert(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer begin")
+    debug_assert(writer.exec("UPDATE lock_t SET v = 'lin@example.com' /* secret-holder */ WHERE id = 1").is_ok(), "writer pii update")
+  })
+
+  // 1. P1 #3 + P2 #5: default Db (no enable_global_timing) captures lock event and redacts SQL literals/comments.
+  let pii_res = waiter.with_timing_label("pii_waiter", fn() -> Result[Unit, sql_db::SqlError] {
+    waiter.exec("UPDATE lock_t SET v = 'bob@example.com' /* secret-waiter */ WHERE id = 1")
+  })
+  debug_assert(pii_res is Err(_), "pii waiter must fail")
+  let pii_win = sql_db::take_query_window()
+  debug_assert(pii_win.count == 0, "timing_global=false keeps count == 0")
+  debug_assert(pii_win.lock_count == 1 && pii_win.lock_events.length() == 1, "default Db captures lock event")
+  let pev = pii_win.lock_events[0]
+  let phsql = pev.holder_sql.unwrap_or("")
+  debug_assert(!pev.sql.contains("bob@example.com") && !pev.sql.contains("secret-waiter"), "waiter sql redacted: " + pev.sql)
+  debug_assert(!phsql.contains("lin@example.com") && !phsql.contains("secret-holder"), "holder sql redacted: " + phsql)
+  debug_assert(pev.holder_by == Some("pii_writer"), "holder_by matches pii_writer")
+
+  // 2. Direct wal_checkpoint_truncate_nowait records lock conflict with busyTimeoutMs == 0.
+  let (ckpt_rc, _, _) = waiter.wal_checkpoint_truncate_nowait()
+  debug_assert((ckpt_rc & 0xFF) == sqlite_ffi::SQLITE_BUSY, "checkpoint must return BUSY, got " + ckpt_rc.to_string())
+  let ckpt_win = sql_db::take_query_window()
+  debug_assert(ckpt_win.lock_count == 1 && ckpt_win.lock_events.length() == 1, "checkpoint lock captured")
+  debug_assert(ckpt_win.lock_events[0].busy_timeout_ms == 0 && ckpt_win.lock_events[0].holder_by == Some("pii_writer"), "checkpoint fields")
+
+  // 3. Armed give_way preemption produces no SqlLockEvent.
+  let wait_word = sqlite_ffi::alloc_len_buf()
+  unsafe {
+    sqlite_ffi::word_store(wait_word, 1L)
+    sqlite_ffi::set_waiting(wait_word)
+  }
+  let _ = waiter.set_busy_timeout_ms(5000)
+  let pre = waiter.run_within(sql_db::budget(give_way=true), "INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(21), base_codec::json_str("p")])
+  unsafe {
+    sqlite_ffi::set_waiting(ptr_null())
+    sqlite_ffi::word_store(wait_word, 0L)
+    sqlite_ffi::free_ptr(wait_word)
+  }
+  match pre {
+    sql_db::Within::Out(p) => debug_assert(p.by == "yield", "expected yield preemption, got " + p.by)
+    _ => panic("expected Within::Out(yield) for preempted lock wait")
+  }
+  let pre_win = sql_db::take_query_window()
+  debug_assert(pre_win.lock_count == 0 && pre_win.lock_events.length() == 0, "preemption must not record SqlLockEvent")
+
+  // 4. P1 #2: unarmed stop_on cancellation during lock wait produces no SqlLockEvent.
+  let sw = sql_db::stop_word()
+  let _ = waiter.set_busy_timeout_ms(5000)
+  debug_assert(unsafe { waiter.stop_on(sw) }, "stop_on enabled")
+  waiter.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    unsafe { sql_db::stop_word_say(sw) }
+  }))
+  let stop_res = waiter.exec("UPDATE lock_t SET v = 'cancel' WHERE id = 1")
+  waiter.set_query_observer(None)
+  debug_assert(stop_res is Err(_), "unarmed stop_on wait must fail")
+  let stop_win = sql_db::take_query_window()
+  debug_assert(stop_win.lock_count == 0 && stop_win.lock_events.length() == 0, "unarmed stop_on must not record SqlLockEvent")
+  debug_assert(waiter.stop_off(), "stop_off cleared")
+
+  // 5. >32 contention cap test.
+  let _ = waiter.set_busy_timeout_ms(0)
+  for _i in 0..<40 {
+    let r = waiter.with_timing_label("waiter_cap", fn() -> Result[Int, sql_db::SqlError] {
+      waiter.run("INSERT INTO lock_t (id, v) VALUES (?, ?)", [base_codec::json_int(22), base_codec::json_str("cap")])
+    })
+    debug_assert(r is Err(_), "expected lock busy in cap loop")
+  }
+  let cap_win = sql_db::take_query_window()
+  debug_assert(cap_win.lock_count == 40, "expected lock_count=40, got " + cap_win.lock_count.to_string())
+  debug_assert(cap_win.lock_events.length() == 32, "expected lock_events len=32, got " + cap_win.lock_events.length().to_string())
+  debug_assert(cap_win.lock_events[0].holder_by == Some("pii_writer"), "cap ev0 holder")
+  debug_assert(cap_win.lock_events[31].holder_by == Some("pii_writer"), "cap ev31 holder")
+
+  waiter.close()
+  let _ = writer.exec("ROLLBACK")
+  writer.close()
+  lock_diag_cleanup(path)
+}
+
+test "sql lock diag: streaming RETURNING writes omit sameProcess in autocommit and refresh holderSql in tx" (w : World) {
+  station_sys::set_world(w)
+  let path = lock_diag_db_path("streaming-returning")
+  lock_diag_cleanup(path)
+  lock_diag_seed(path)
+
+  let a = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let b = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  // 1. Autocommit streaming write: waiter hits SQLITE_BUSY with no holder fields and no sameProcess key.
+  let _ = sql_db::take_query_window()
+  let mut auto_saw_row = false
+  let auto_res = a.each_row_args(
+    "UPDATE lock_t SET v = ? WHERE id = 1 RETURNING id",
+    [sql_db::SqlArg::Str("stream_auto_secret")],
+    fn(_cur : sql_db::RowCursor) -> Unit {
+      auto_saw_row = true
+      let br = b.with_timing_label("auto_waiter", fn() -> Result[Int, sql_db::SqlError] {
+        b.run("UPDATE lock_t SET v = ? WHERE id = 1", [base_codec::json_str("b_auto")])
+      })
+      debug_assert(br is Err(_), "waiter must fail during autocommit RETURNING write")
+    },
+  )
+  debug_assert(auto_res.is_ok() && auto_saw_row, "autocommit streaming RETURNING succeeded")
+  let auto_win = sql_db::take_query_window()
+  debug_assert(auto_win.lock_count == 1 && auto_win.lock_events.length() == 1, "autocommit streaming captured 1 lock event")
+  let auto_ev = auto_win.lock_events[0]
+  debug_assert(auto_ev.holder_by is None && auto_ev.holder_ms is None && auto_ev.holder_sql is None, "autocommit streaming omits holder fields")
+  let auto_json = base_codec::json_stringify(base_codec::json_obj(sql_lock_event_fields(auto_ev)))
+  debug_assert(!auto_json.contains("sameProcess"), "serialized lock JSON must omit sameProcess: " + auto_json)
+
+  // 2. In-transaction streaming write: holderSql must reflect the in-flight UPDATE RETURNING, not BEGIN IMMEDIATE.
+  let _ = sql_db::take_query_window()
+  let mut tx_saw_row = false
+  a.with_timing_label("writer_a", fn() -> Unit {
+    debug_assert(a.exec("BEGIN IMMEDIATE").is_ok(), "writer_a begin immediate")
+    let tx_res = a.each_row_args(
+      "UPDATE lock_t SET v = ? WHERE id = 1 RETURNING id",
+      [sql_db::SqlArg::Str("stream_tx_secret")],
+      fn(_cur : sql_db::RowCursor) -> Unit {
+        tx_saw_row = true
+        let br = b.with_timing_label("tx_waiter", fn() -> Result[Int, sql_db::SqlError] {
+          b.run("UPDATE lock_t SET v = ? WHERE id = 1", [base_codec::json_str("b_tx")])
+        })
+        debug_assert(br is Err(_), "waiter must fail during in-tx RETURNING write")
+      },
+    )
+    debug_assert(tx_res.is_ok() && tx_saw_row, "in-tx streaming RETURNING succeeded")
+    debug_assert(a.exec("ROLLBACK").is_ok(), "writer_a rollback")
+  })
+  let tx_win = sql_db::take_query_window()
+  debug_assert(tx_win.lock_count == 1 && tx_win.lock_events.length() == 1, "in-tx streaming captured 1 lock event")
+  let tx_ev = tx_win.lock_events[0]
+  debug_assert(tx_ev.holder_by == Some("writer_a"), "in-tx holder_by == writer_a")
+  debug_assert(tx_ev.holder_sql == Some("UPDATE lock_t SET v = ? WHERE id = ? RETURNING id"), "expected in-flight SQL, got " + tx_ev.holder_sql.unwrap_or("none"))
+  debug_assert(!tx_ev.holder_sql.unwrap_or("").contains("stream_tx_secret"), "in-tx holder_sql redacted")
+
+  b.close()
+  a.close()
+  lock_diag_cleanup(path)
+}

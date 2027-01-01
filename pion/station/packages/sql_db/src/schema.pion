@@ -736,8 +736,9 @@ fn Db::schema_cookie(self : Db) -> Result[Int64, SqlError] {
   let kept = match self.prepared(sql, []) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       self.meter_abort(ms0)
-      self.timing_finish("get", sql, t0, -1, Some(e.message))
+      self.timing_finish("get", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
@@ -747,6 +748,7 @@ fn Db::schema_cookie(self : Db) -> Result[Int64, SqlError] {
     got = Some(kept.stmt.column_int64(0))
     rc = kept.stmt.step()
   }
+  let step_lock = self.snapshot_lock_failure(rc)
   let _ = self.meter_done(kept, ms0, rc)
   let out = if rc != sqlite_ffi::SQLITE_DONE {
     Err(self.stmt_error(rc))
@@ -759,7 +761,7 @@ fn Db::schema_cookie(self : Db) -> Result[Int64, SqlError] {
   reset_stmt(kept.stmt)
   match out {
     Ok(_) => self.timing_finish("get", sql, t0, -1, None)
-    Err(e) => self.timing_finish("get", sql, t0, -1, Some(e.message))
+    Err(e) => self.timing_finish("get", sql, t0, -1, Some(e.message), lock_snap=step_lock, ms0=ms0)
   }
   out
 }
@@ -788,8 +790,9 @@ fn Db::pragma_i64(self : Db, sql : String) -> Result[Int64, SqlError] {
   let kept = match self.prepared(sql, []) {
     Ok(k) => k
     Err(e) => {
+      let prep_lock = self.snapshot_lock_failure(e.code)
       self.meter_abort(ms0)
-      self.timing_finish("get", sql, t0, -1, Some(e.message))
+      self.timing_finish("get", sql, t0, -1, Some(e.message), lock_snap=prep_lock, ms0=ms0)
       return Err(e)
     }
   }
@@ -799,6 +802,7 @@ fn Db::pragma_i64(self : Db, sql : String) -> Result[Int64, SqlError] {
     got = Some(kept.stmt.column_int64(0))
     rc = kept.stmt.step()
   }
+  let step_lock = self.snapshot_lock_failure(rc)
   let _ = self.meter_done(kept, ms0, rc)
   let out = if rc != sqlite_ffi::SQLITE_DONE {
     Err(self.stmt_error(rc))
@@ -811,7 +815,7 @@ fn Db::pragma_i64(self : Db, sql : String) -> Result[Int64, SqlError] {
   reset_stmt(kept.stmt)
   match out {
     Ok(_) => self.timing_finish("get", sql, t0, -1, None)
-    Err(e) => self.timing_finish("get", sql, t0, -1, Some(e.message))
+    Err(e) => self.timing_finish("get", sql, t0, -1, Some(e.message), lock_snap=step_lock, ms0=ms0)
   }
   out
 }
