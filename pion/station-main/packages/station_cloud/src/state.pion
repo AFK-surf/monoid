@@ -2205,6 +2205,11 @@ pub fn CloudStore::open(
   store
 }
 
+/// Returns the raw `cloud.json` text retained from `open` or the most recent `reload_state_if_changed`.
+pub fn CloudStore::cloud_raw_text(self : CloudStore) -> Option[String] {
+  self.last_cloud_raw
+}
+
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
 /// Returns `false` when unchanged (avoids redundant parsing and never re-verifies `lock.json`).
 pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {

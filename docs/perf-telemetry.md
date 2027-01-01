@@ -184,13 +184,16 @@ When a full station finishes startup initialization and is about to enter the `P
   - `stillfail.actors_ms`: `public_id` and `with_actors_in` up to `serve_doors` entry.
   - `stillfail.setup_ms`: `serve_doors` setup before spawning the sessions actor.
   - `stillfail.sessions_ready_ms`: `wait_session_ready` duration.
-  - `stillfail.prewarm_ms`: `prewarm_session_counts` duration.
+  - `stillfail.prewarm_ms`: `prewarm_session_counts` duration (`0` on hot handover, which defers counting until after `presence` opens doors).
   - `stillfail.cloud_store_ms`: `CloudStore::open` inside `run_presence_in`.
-  - `stillfail.hub_init_ms`: remaining `run_presence_in` setup between `CloudStore::open` and entering the main loop (`ways`, `HubRuntime`, relay load, front/gate start, opening inbox).
-  - `stillfail.presence_init_ms`: total `run_presence_in` initialization (`started_ms - t_p0`).
+  - `stillfail.ways_ms`: `load_ways_store` plus initial `store.full_memberships(...)` warmup inside `run_presence_in`.
+  - `stillfail.hub_change_ms`: `p.hub_on_change(...)` duration inside `run_presence_in`.
+  - `stillfail.inbox_db_ms`: durable cursor/pending recovery duration inside `Plane::hub_load_durable_cursor` (includes lazy `HubInboxStore::open`).
+  - `stillfail.hub_init_ms`: non-idle `run_presence_in` setup between `CloudStore::open` and entering the main loop (`ways`, `HubRuntime`, relay load, front/gate start, opening inbox), excluding any wait on `sessions_ready_gate` when pipelined.
+  - `stillfail.presence_init_ms`: total non-idle `run_presence_in` initialization, excluding any wait on `sessions_ready_gate` when pipelined.
   - `stillfail.total_ms`: total elapsed time from before `acquire(...)` to entering the `Plane` main loop.
 - Scope: only full stations pass `startup` to `run_presence`; task-only (`rig`) stations do not emit this span.
 - Contains no paths, emails, session keys, message text, device names, peer IDs, workspace IDs, or IP addresses.
 
 Post-release Cloud Trace queries:
-- Break down handover downtime during updates: filter `span.name = "station.handover"` and `stillfail.handover = true`, group by `service.version`, and chart p50/p95 of `stillfail.total_ms`, `stillfail.wait_owner_ms`, `stillfail.schema_ms`, `stillfail.actors_ms`, `stillfail.setup_ms`, `stillfail.sessions_ready_ms`, `stillfail.prewarm_ms`, `stillfail.cloud_store_ms`, `stillfail.hub_init_ms`, and `stillfail.presence_init_ms`.
+- Break down handover downtime during updates: filter `span.name = "station.handover"` and `stillfail.handover = true`, group by `service.version`, and chart p50/p95 of `stillfail.total_ms`, `stillfail.wait_owner_ms`, `stillfail.schema_ms`, `stillfail.actors_ms`, `stillfail.setup_ms`, `stillfail.sessions_ready_ms`, `stillfail.prewarm_ms`, `stillfail.cloud_store_ms`, `stillfail.ways_ms`, `stillfail.hub_init_ms`, `stillfail.hub_change_ms`, `stillfail.inbox_db_ms`, and `stillfail.presence_init_ms`.
