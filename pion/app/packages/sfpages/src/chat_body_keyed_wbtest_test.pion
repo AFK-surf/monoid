@@ -1999,27 +1999,50 @@ test "arrival kinds survive growth and are pruned on replacement or deletion" {
 }
 
 ///|
-test "row insertion commits seen keys only after the complete old order matches" {
-  let owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
-  let prev = ["older", "a", "b", "out"]
-  let seen = collections::ordered_map_from_array([("older", true), ("a", true), ("b", true), ("out", true)])
-  let reject = fn(rows : Array[(Array[String], Int)]) {
-    if chat_insert_rows([rows], ["older"], ["out"], owners, prev, seen) is Some(_) {
-      panic("accepted invalid insertion")
-    }
-    if seen.keys() != prev { panic("partial insertion changed the seen keys") }
+test "row insertion commits seen and owner keys only after the complete candidate validates" {
+  let over = ["older"]
+  let under = ["out"]
+  let b_pre = splice_block(["a"])
+  let b_post = splice_block(["b"])
+  let base_blocks = [b_pre, b_post]
+  let (prev, base_owners, base_seen) = splice_full_ref(base_blocks, over, under, ["ka", "kb"])
+  let last = ChatAssembly::{ blocks: base_blocks, over, under, above: 1, below: 1, body_unique: true }
+  let chunk_block = fn(rows : Array[(Array[String], Int)]) -> ChatKeyBlock {
+    let ks = collections::arr_makei(rows.length(), fn(i) { "c\{i}" })
+    let c = chat_key_chunk(ks, fn(k) {
+      let idx = match collections::arr_search(ks, k) { Some(i) => i, None => 0 }
+      rows[idx]
+    })
+    let blk = c.rows.get()
+    c.rows.dispose()
+    blk
   }
-  reject([(["x"], 0), (["b"], 0), (["a"], 0)])
-  reject([(["x"], 0), (["y"], 0), (["a"], 0)])
-  reject([(["x"], 0), (["x"], 0), (["a"], 0), (["b"], 0)])
-  reject([(["a"], 0), (["b"], 0), (["a"], 0)])
-  reject([(["x"], 1), (["a"], 0), (["b"], 0)])
-  reject([(["line", "x"], 0), (["a"], 0), (["b"], 0)])
-  reject([(["s:x"], 0), (["a"], 0), (["b"], 0)])
-  let blocks = [[(["x"], 0), (["a"], 0)], [(["b"], 0), (["y"], 0)]]
-  let next = chat_insert_rows(blocks, ["older"], ["out"], owners, prev, seen)
-  if next != Some(["older", "x", "a", "b", "y", "out"]) || seen.length() != 6 {
-    panic("lost an end or an inserted key")
+  let reject = fn(label : String, blk : ChatKeyBlock, ow : collections::OrderedMap[String, String], ord : Array[String]) {
+    let seen = base_seen.copy()
+    let owners = ow.copy()
+    if chat_splice_blocks(last, [b_pre, blk, b_post], 1, 1, owners, ord, prev, seen, true) is Some(_) {
+      panic("accepted invalid insertion: " + label)
+    }
+    if !map_bool_eq(seen, base_seen) || !map_str_eq(owners, ow) {
+      panic("partial insertion changed the seen or owner keys: " + label)
+    }
+  }
+  reject("dup", splice_block(["x", "x"]), base_owners, ["ka", "kx1", "kx2", "kb"])
+  reject("collide over", splice_block(["older"]), base_owners, ["ka", "kold", "kb"])
+  reject("collide under", splice_block(["out"]), base_owners, ["ka", "kout", "kb"])
+  reject("collide outside", splice_block(["a"]), base_owners, ["ka", "ka2", "kb"])
+  reject("fold", chunk_block([(["x"], 1)]), base_owners, ["ka", "kx", "kb"])
+  reject("multi-key", chunk_block([(["x1", "x2"], 0)]), base_owners, ["ka", "kx", "kb"])
+  reject("line", chunk_block([(["line"], 0)]), base_owners, ["ka", "kl", "kb"])
+  reject("slice", chunk_block([(["s:x"], 0)]), base_owners, ["ka", "ks", "kb"])
+  let ins = splice_block(["x"])
+  let ins_order = ["ka", "kx", "kb"]
+  let (ref_keys, ref_owners, ref_seen) = splice_full_ref([b_pre, ins, b_post], over, under, ins_order)
+  let owners = base_owners.copy()
+  let seen = base_seen.copy()
+  let next = chat_splice_blocks(last, [b_pre, ins, b_post], 1, 1, owners, ins_order, prev, seen, true)
+  if next != Some(ref_keys) || !map_bool_eq(seen, ref_seen) || !map_str_eq(owners, ref_owners) {
+    panic("insertion diverged from splice_full_ref")
   }
   if prev != ["older", "a", "b", "out"] { panic("mutated previous keys") }
 }
