@@ -444,5 +444,14 @@ test "moved lazy cache: LRU evicts only the oldest station at MOVED_SNAPSHOT_ROW
   mlz_must(res5.get("ws/a64\u{1}x") == Some("ws/b64"), "a64/x resolved to ws/b64")
   mlz_must(core5.moved_cache.stations.contains("ws/b64"), "ws/b64 kept warm (not evicted)")
   mlz_must(stats5[0] == 1 && stats5[1] == 0, "only 1 snapshot SQL for ws/c64 and 0 by_key SQL, got " + stats5[0].to_string() + "/" + stats5[1].to_string())
+
+  // Partial walk whose missing hop `ws/b64` is fetched in the same batch must retry walk in pass 2 (0 by_key SQL).
+  let core6 = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core6.membership.set_unauthenticated(false)
+  let _ = core6.moved_stations_cached([("ws/a64", "plain")])
+  let stats6 = [0, 0]
+  let res6 = core6.moved_stations_cached([("ws/a64", "x"), ("ws/b64", "plain")], sql_stats=Some(stats6))
+  mlz_must(res6.get("ws/a64\u{1}x") == Some("ws/b64"), "partial walk retried after ws/b64 loaded in same batch")
+  mlz_must(stats6[0] == 1 && stats6[1] == 0, "1 snapshot SQL for ws/b64 and 0 by_key SQL, got " + stats6[0].to_string() + "/" + stats6[1].to_string())
   s.dispose()
 }

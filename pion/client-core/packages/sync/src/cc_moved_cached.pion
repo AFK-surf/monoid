@@ -291,7 +291,7 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
           }
           None => {
             for h in hops { protect_st(h) }
-            by_key.push(pair)
+            to_read.push(pair)
             continue
           }
         }
