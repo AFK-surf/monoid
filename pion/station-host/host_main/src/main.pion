@@ -530,7 +530,7 @@ fn serve_station(w : World, loose : Scope, loose_told : LooseTold, data : String
   let run = fn(loose : Scope, actors : Actors) -> Unit {
     let _ = result.send(serve_doors(w,loose,loose_told,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token,wal_ckpt_start,wal_ckpt_stop,mcp_unix=mcp_unix,account_lease_unix=account_lease_unix,fresh_schema=fresh_schema,start_wall_ms=start_wall_ms,start_mono_ms=start_mono_ms,wait_owner_ms=wait_owner_ms,schema_ms=schema_ms,t_schema_ms=t_schema_ms))
   }
-  with_actors_in(w,loose,data,app,assets,id,token,control.handover,run,previous_gone=!control.expecting_carried(),vault_settled=!(control.carries && control.took_over.load() == 1))?
+  with_actors_in(w,loose,data,app,assets,id,token,control.handover,run,previous_gone=!control.expecting_carried(),vault_settled=!(control.carries && control.took_over.load() == 1),defer_recovery=true)?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
@@ -648,7 +648,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let plane_took_over = control.took_over
     spawn(owners, fn() -> Unit {
       tracker.enter("presence_ready_gate")
-      run_presence_ready_fanout(presence_ready, token, wal_ckpt_start, presence_gate)
+      run_presence_ready_fanout(presence_ready, token, wal_ckpt_start, presence_gate, on_settle=fn() -> Unit { vault.allow_recovery() })
       tracker.leave("presence_ready_gate")
     })
     spawn(owners,fn() -> Unit {
@@ -706,7 +706,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     // (the watches of the skills it shares and copies: edits to them followed)
     spawn(loose, fn() -> Unit { leavable.enter("follow_shared_skills"); host_connects::follow_shared_skills(w,token,share); leavable.leave("follow_shared_skills") })
     // (the workspaces' mesh directory, mesh/scope-sync.ts: relay records and announcements kept level with each peer)
-    let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane)
+    let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane,start_ready=Some(presence_gate.pair()))
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
     host_upkeep::refresh_delete_routes(w, data, origin=station_id, startup=true)
