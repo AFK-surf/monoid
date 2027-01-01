@@ -38,30 +38,32 @@ test "fb293 pr2: TypedQuota & TypedProfileQuota decode old and new limitHitAt pa
   }
 }
 
-test "fb293 pr2: present_profile suppresses unavailable trouble on limitHitAt and wp_row_quota/conform_profile_row preserve limit fields" {
-  let raw_profile = match base_codec::json_parse("{\"id\":\"cc1\",\"name\":\"Claude Main\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"detail\":\"可用\",\"checkedAt\":1700000000000},\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"已触及限额 · 正在刷新\",\"checkedAt\":1700000000000,\"limitHitAt\":1700000720000,\"limitRefreshState\":\"refreshing\",\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":78,\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}}") {
-    Ok(j) => j
-    Err(e) => panic("parse profile: " + e.to_string())
-  }
-  let presented = present_profile(raw_profile, "zh")
-  match base_codec::json_get(presented, "trouble") {
-    Some(base_codec::Json::Null) | None => ()
-    _ => panic("limit-hit unavailable quota must not emit misleading unavailable trouble banner")
-  }
-  let row_q = wp_row_quota(cj_at(presented, "quota"), PresentClock::{ now: 1700000720000L, offset_min: 0, lang: "zh", origin: "" })
-  if cj_string(row_q, "limitRefreshState") != Some("refreshing") {
-    panic("wp_row_quota must preserve limitRefreshState")
-  }
-  if pp_opt_i64(row_q, "limitHitAt") != Some(1700000720000L) {
-    panic("wp_row_quota must preserve limitHitAt")
-  }
-  let conformed = views::conform_profile_row(presented, lang="zh", times=true)
-  let cq = cj_at(conformed, "quota")
-  if cj_string(cq, "limitRefreshState") != Some("refreshing") {
-    panic("conform_profile_row must preserve limitRefreshState")
-  }
-  if pp_opt_i64(cq, "limitHitAt") != Some(1700000720000L) {
-    panic("conform_profile_row must preserve limitHitAt")
+test "fb293 pr2: present_profile suppresses trouble on limited/unavailable and wp_row_quota/conform_profile_row preserve limit fields" {
+  for st in ["limited", "unavailable"] {
+    let raw_profile = match base_codec::json_parse("{\"id\":\"cc1\",\"name\":\"Claude Main\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"detail\":\"可用\",\"checkedAt\":1700000000000},\"quota\":{\"state\":\"" + st + "\",\"windows\":[],\"detail\":\"已触及限额 · 正在刷新\",\"checkedAt\":1700000000000,\"limitHitAt\":1700000720000,\"limitRefreshState\":\"refreshing\",\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":78,\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}}") {
+      Ok(j) => j
+      Err(e) => panic("parse profile: " + e.to_string())
+    }
+    let presented = present_profile(raw_profile, "zh")
+    match base_codec::json_get(presented, "trouble") {
+      Some(base_codec::Json::Null) | None => ()
+      _ => panic("limit-hit " + st + " quota must not emit misleading trouble banner")
+    }
+    let row_q = wp_row_quota(cj_at(presented, "quota"), PresentClock::{ now: 1700000720000L, offset_min: 0, lang: "zh", origin: "" })
+    if cj_string(row_q, "limitRefreshState") != Some("refreshing") {
+      panic("wp_row_quota must preserve limitRefreshState")
+    }
+    if pp_opt_i64(row_q, "limitHitAt") != Some(1700000720000L) {
+      panic("wp_row_quota must preserve limitHitAt")
+    }
+    let conformed = views::conform_profile_row(presented, lang="zh", times=true)
+    let cq = cj_at(conformed, "quota")
+    if cj_string(cq, "limitRefreshState") != Some("refreshing") {
+      panic("conform_profile_row must preserve limitRefreshState")
+    }
+    if pp_opt_i64(cq, "limitHitAt") != Some(1700000720000L) {
+      panic("conform_profile_row must preserve limitHitAt")
+    }
   }
 
   // Single-group Agy limit-hit (`state == "ok"` + `limitScope == "gemini"` + `last`):

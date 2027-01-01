@@ -2841,6 +2841,8 @@ pub let card_strong : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weig
 // origin: page.mbt:496:5:39:39
 pub let desk_strong : ui::TextStyle = card_strong
 
+pub let desk_strong_bad : ui::TextStyle = card_strong.then(ui::text_style(color=.Danger))
+
 // origin: page.mbt:500:5:37:37
 pub let card_body : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=.Full)
 
