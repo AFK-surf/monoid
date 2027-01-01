@@ -935,6 +935,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String,
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)
+  self.search_trace_drop_stations(fn(s : String) -> Bool { s == station })
   self.station_searches.drop_station(station)
   self.archive_forget(station)
   self.station_host.drop_stations([station])

@@ -127,6 +127,7 @@ pub fn StationTransport::request_cancelable_k(
   body : Bytes,
   k : (effect::Exit[HttpReply]) -> Unit,
   before : () -> Bool = fn() -> Bool { true },
+  headers_at_send : Option[() -> Array[(String, String)]] = None,
 ) -> RequestHandle {
   let h = RequestHandle::{ over: false, fiber: None, k: Some(k) }
   let fiber = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -139,7 +140,11 @@ pub fn StationTransport::request_cancelable_k(
       fk(effect::Exit::Succeeded(()))
       return
     }
-    (self.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let send_headers = match headers_at_send {
+      Some(make) => make()
+      None => headers
+    }
+    (self.request_k)(method_name, path, send_headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       h.settle(ex)
       fk(effect::Exit::Succeeded(()))
     })
