@@ -1,0 +1,224 @@
+/// Deterministic tests for archive job-stop persistence, left-job cleanup on origin stations,
+/// and single `closeSession` dispatch in `Remoting::archived`.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn asj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("archive_stop_jobs_test failed: " + msg)
+  }
+}
+
+fn asj_make_record(dir : String, id : String, session : String, token : String, state : station_jobs::JobState, ran_at : Option[Int64], queued : Bool = false, port : Option[Int] = None) -> station_jobs::JobRecord {
+  station_jobs::JobRecord::{
+    id,
+    session,
+    name: id,
+    command: "sleep 60",
+    cwd: dir,
+    port,
+    token,
+    state,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: dir + "/jobs/" + id + ".log",
+    watch: false,
+    queued,
+    screen: false,
+    small: false,
+    ran_at,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+}
+
+test "stop_archived_session_jobs persists Queued, dead-handle, and DB-stale jobs as stopped with ended_at" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("asj-persist")
+  let _ = station_sys::mkdir_p(d + "/jobs/state")
+  let db = wt_setup_db(d)
+  abp_seed_session(db, "chat:asj")
+  let jobs = station_jobs::JobManager::new(
+    d,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let sse_ids : Array[String] = []
+  jobs.on_job_sse = fn(id : String, _prev : Option[Bool]) -> Unit { sse_ids.push(id) }
+
+  // 1) Queued job with no active handle (DB state='running', on_job_changed unwired).
+  let q = asj_make_record(d, "j-asj-q", "chat:asj", "tok-q", station_jobs::JobState::Queued, Some(1000L), queued=true)
+  asj_must(station_store::insert_job(db, saved_job(q)).is_ok(), "insert queued job")
+  asj_must(jobs.load_from_store(q), "load queued job")
+
+  // 2) Running job in memory with no live handle / stale pgid (DB state='running').
+  let r = asj_make_record(d, "j-asj-stale-pgid", "chat:asj", "tok-r", station_jobs::JobState::Running, Some(1000L))
+  asj_must(station_store::insert_job(db, saved_job(r)).is_ok(), "insert running job")
+  asj_must(jobs.load_from_store(r), "load running job without live handle")
+
+  // 3) Already-Stopped in memory, but DB still says 'running' with matching token (caught by stop_archived_session_db_jobs).
+  let s_mem = asj_make_record(d, "j-asj-db-stale", "chat:asj", "tok-s", station_jobs::JobState::Stopped, Some(1000L))
+  let s_db = station_jobs::JobRecord::{ ..s_mem, state: station_jobs::JobState::Running }
+  asj_must(station_store::insert_job(db, saved_job(s_db)).is_ok(), "insert db-stale job")
+  asj_must(jobs.load_from_store(s_mem), "load already-stopped job")
+
+  // 4) Already-Stopped in memory, DB says 'running' with DIFFERENT token (hits fallback UPDATE).
+  let tok_mem = asj_make_record(d, "j-asj-tok-drift", "chat:asj", "tok-mem", station_jobs::JobState::Stopped, Some(1000L))
+  let tok_db = station_jobs::JobRecord::{ ..tok_mem, token: "tok-db", state: station_jobs::JobState::Running }
+  asj_must(station_store::insert_job(db, saved_job(tok_db)).is_ok(), "insert token-drift job")
+  asj_must(jobs.load_from_store(tok_mem), "load token-drift job")
+
+  asj_must(stop_archived_session_jobs(db, jobs, "chat:asj", 5000L).is_ok(), "stop_archived_session_jobs ok")
+
+  for id in ["j-asj-q", "j-asj-stale-pgid", "j-asj-db-stale", "j-asj-tok-drift"] {
+    match db.first("SELECT state, ended_at FROM jobs WHERE id = ?1", [base_codec::json_str(id)]) {
+      Ok(Some(row)) => {
+        asj_must(text_column(row, "state") == "stopped", id + " must be stopped in DB, got " + text_column(row, "state"))
+        asj_must(!(sql_db::row_val(row, "ended_at") is Null), id + " must have non-null ended_at")
+      }
+      _ => panic("missing row for " + id)
+    }
+    asj_must(sse_ids.contains(id), id + " must emit SSE notification")
+  }
+  let remaining = station_store::up_job_ids(db, "chat:asj").unwrap_or(["err"])
+  asj_must(remaining.length() == 0, "up_job_ids must be empty after archive stop, got " + remaining.join(","))
+  db.close()
+}
+
+test "stop_archived_session_jobs emits no duplicate SSE when on_job_changed already persisted stop" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("asj-no-dup-sse")
+  let _ = station_sys::mkdir_p(d + "/jobs/state")
+  let db = wt_setup_db(d)
+  abp_seed_session(db, "chat:asj-dup")
+  let schedule = JobSchedule::new()
+  let jobs = station_jobs::JobManager::new(
+    d,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(db, schedule, j, jobs=Some(jobs))
+  }
+  let sse_ids : Array[String] = []
+  jobs.on_job_sse = fn(id : String, _prev : Option[Bool]) -> Unit { sse_ids.push(id) }
+
+  let q = asj_make_record(d, "j-asj-wired-q", "chat:asj-dup", "tok-wq", station_jobs::JobState::Queued, Some(1000L), queued=true)
+  asj_must(station_store::insert_job(db, saved_job(q)).is_ok(), "insert wired queued job")
+  asj_must(jobs.adopt_from_store(q, 1000L), "adopt wired queued job")
+
+  asj_must(stop_archived_session_jobs(db, jobs, "chat:asj-dup", 5000L).is_ok(), "stop wired ok")
+  let mut count = 0
+  for id in sse_ids { if id == "j-asj-wired-q" { count += 1 } }
+  asj_must(count == 1, "expected exactly 1 SSE for wired queued job stop, got " + count.to_string())
+  match db.first("SELECT state, ended_at FROM jobs WHERE id = 'j-asj-wired-q'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped" && !(sql_db::row_val(row, "ended_at") is Null), "wired queued job persisted stopped")
+    _ => panic("missing wired queued job row")
+  }
+  db.close()
+}
+
+test "drain_archived asynchronously stops active left jobs on origin stations and ignores offline ones" (w : World) {
+  station_sys::set_world(w)
+  let (db, dir, _file) = ask_file_store("asj-left-jobs")
+  let cfg = sched_j("{\"profiles\":[]}")
+  let (remoting, owner, plane, _engine) = ask_remoting(w, dir, db, cfg)
+  asj_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:moved','w1','ember','chat:moved','claude','cc','/w','tok-m',0,1000,1000)", [])?
+    record_left_jobs_source_in_tx(t, "chat:moved", "st-origin", "Maple", 1000L)?;
+    record_left_jobs_source_in_tx(t, "chat:moved", "st-offline", "Cedar", 1100L)
+  }).is_ok(), "seed moved session and left job sources")
+
+  owner.archived.push("chat:moved")
+  drain_archived(w, db, owner, remoting, None, None)
+
+  // Answer list asks synchronously via the mocked plane queue.
+  let list_peers : Array[String] = []
+  let stop_calls : Array[(String, String)] = []
+  let pump_asks = fn() -> Unit {
+    while true {
+      match plane.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::Ask(ws, peer, body, _, _, rep))) => {
+          asj_must(ws == Some("w1"), "left-jobs ask carries workspace w1")
+          let req = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
+          let method = field(req, "method")
+          asj_must(field(req, "workspace") == "w1" && field(req, "session") == "chat:moved", "request carries workspace and session")
+          if method == LEFT_JOBS_LIST_METHOD {
+            list_peers.push(peer)
+            if peer == "st-offline" {
+              rep.tell(Err("peer offline"))
+            } else {
+              let jobs_json = base_codec::json_obj([
+                ("ok", base_codec::json_bool(true)),
+                ("jobs", base_codec::json_arr([
+                  base_codec::json_obj([("id", base_codec::json_str("j-run")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("running"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-q")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("queued"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-sched")), ("kind", base_codec::json_str("schedule")), ("state", base_codec::json_str("paused"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-svc")), ("kind", base_codec::json_str("service")), ("state", base_codec::json_str("exited"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-done")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("exited"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-stop")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("stopped"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-fail")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("failed"))]),
+                ])),
+              ])
+              rep.tell(Ok(host_mesh::PeerAnswer::of(jobs_json, None)))
+            }
+          } else if method == LEFT_JOBS_CONTROL_METHOD {
+            asj_must(field(req, "action") == "stop", "control action must be stop")
+            stop_calls.push((peer, field(req, "jobId")))
+            rep.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          } else {
+            panic("unexpected peer method: " + method)
+          }
+        }
+        Ok(Some(_)) => continue
+        Ok(None) | Err(_) => break
+      }
+    }
+  }
+
+  let drain_answers = fn() -> Unit {
+    while true {
+      match remoting.peer_out.try_recv() {
+        Ok(Some(r)) => match remoting.asks.get(r.token) {
+          Some(done) => { let _ = remoting.asks.remove(r.token); done(r) }
+          None => ()
+        }
+        _ => break
+      }
+    }
+  }
+  // First pump answers LEFT_JOBS_LIST_METHOD; drain runs callbacks which enqueue LEFT_JOBS_CONTROL_METHOD.
+  pump_asks()
+  drain_answers()
+  // Second pump captures LEFT_JOBS_CONTROL_METHOD.
+  pump_asks()
+  drain_answers()
+
+  asj_must(list_peers.contains("st-origin") && list_peers.contains("st-offline"), "queried both origin and offline stations")
+  let stopped_ids : Array[String] = []
+  for pair in stop_calls {
+    asj_must(pair.0 == "st-origin", "stop only sent to st-origin, got " + pair.0)
+    stopped_ids.push(pair.1)
+  }
+  asj_must(stopped_ids.length() == 4, "expected 4 stop calls, got " + stopped_ids.join(","))
+  for expected in ["j-run", "j-q", "j-sched", "j-svc"] {
+    asj_must(stopped_ids.contains(expected), "expected stop for " + expected + ", got " + stopped_ids.join(","))
+  }
+  remoting.close()
+  db.close()
+}

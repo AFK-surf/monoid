@@ -409,3 +409,63 @@ fn handle_member_left_jobs_control(
     Some(said(503, "the station is busy; retry shortly"))
   }
 }
+
+fn left_job_should_stop_on_archive(item : base_codec::Json) -> Bool {
+  let st = field(item, "state")
+  if st == "" || st == "stopped" || st == "failed" { return false }
+  if st == "exited" { return field(item, "kind") == "service" }
+  true
+}
+
+/// Asynchronously lists and stops active left jobs on every origin station recorded for an archived session.
+/// Errors (offline or refused origin stations) are logged and never block or fail archiving.
+fn stop_archived_left_jobs(remoting : Remoting, db : sql_db::Db, session : String, ws : String) -> Unit {
+  let sources = match list_left_jobs_sources(db, session) {
+    Ok(xs) => xs
+    Err(e) => {
+      match remoting.w { Some(ww) => io_eprintln(ww, "left jobs: could not list sources for archived " + session + ": " + e.message); None => () }
+      return
+    }
+  }
+  if sources.length() == 0 { return }
+  let cloud = remoting.cloud_state()
+  let effective_ws = if ws != "" { ws } else { field(cloud, "workspace") }
+  let ws_opt = if effective_ws != "" { Some(effective_ws) } else { None }
+  let own = field(cloud, "station")
+  let rem_w = remoting.w
+  for src in sources {
+    let station = src.0
+    if station == "" || (own != "" && station == own) { continue }
+    let list_fields : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str(LEFT_JOBS_LIST_METHOD)),
+      ("session", base_codec::json_str(session)),
+    ]
+    if effective_ws != "" { list_fields.push(("workspace", base_codec::json_str(effective_ws))) }
+    remoting.ask(ws_opt, station, base_codec::json_obj(list_fields), None, fn(res : Result[host_mesh::PeerAnswer, String]) -> Unit {
+      let ans = match res {
+        Ok(a) => a
+        Err(e) => {
+          match rem_w { Some(ww) => io_eprintln(ww, "left jobs: list failed on " + station + " for archived " + session + ": " + e); None => () }
+          return
+        }
+      }
+      for item in values(prop(ans.json(), "jobs")) {
+        let job_id = field(item, "id").trim()
+        if job_id == "" || !left_job_should_stop_on_archive(item) { continue }
+        let stop_fields : Array[(String, base_codec::Json)] = [
+          ("method", base_codec::json_str(LEFT_JOBS_CONTROL_METHOD)),
+          ("session", base_codec::json_str(session)),
+          ("jobId", base_codec::json_str(job_id)),
+          ("action", base_codec::json_str("stop")),
+        ]
+        if effective_ws != "" { stop_fields.push(("workspace", base_codec::json_str(effective_ws))) }
+        remoting.ask(ws_opt, station, base_codec::json_obj(stop_fields), None, fn(stop_res : Result[host_mesh::PeerAnswer, String]) -> Unit {
+          match stop_res {
+            Ok(_) => ()
+            Err(e) => match rem_w { Some(ww) => io_eprintln(ww, "left jobs: stop failed for " + job_id + " on " + station + ": " + e); None => () }
+          }
+        })
+      }
+    })
+  }
+}
