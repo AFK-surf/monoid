@@ -9,6 +9,7 @@ import "effect"
 import "protocol"
 import "sql"
 import "sqlite_shell"
+import "store"
 
 fn w7pf_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("w7_t13b sync: " + msg) }
@@ -25,6 +26,7 @@ test "w7_t13b pw_offers_all preserves machineLogins and pc.partial when profiles
 
   let got = core.pw_offers_all(OPS_WS, roster)
   w7pf_must(core.profiles_yield_now.is_some(), "profiles_yield_now restored")
+  w7pf_must(!core.profiles_resume.advanced, "profiles_resume.advanced restored to false")
   w7pf_must(!core.profiles_yielded, "profiles_yielded stayed false")
   match core.pc.partial.get(OPS_WS) {
     Some(p) => w7pf_must(p.stamp == "keep-this-stamp", "pc.partial stamp untouched, got " + p.stamp)
@@ -34,6 +36,13 @@ test "w7_t13b pw_offers_all preserves machineLogins and pc.partial when profiles
     Some(offers) => w7pf_must(offers.length() == 17, "expected all 17 offers, got " + offers.length().to_string())
     None => panic("pw_offers_all returned None when yielding was active")
   }
+  // When profiles_resume.advanced starts true, pw_offers_all must preserve it without resetting to false.
+  core.profiles_resume.advanced = true
+  match core.pw_offers_all(OPS_WS, roster) {
+    Some(offers) => w7pf_must(offers.length() == 17, "expected all 17 offers with advanced=true")
+    None => panic("pw_offers_all returned None when advanced started true")
+  }
+  w7pf_must(core.profiles_resume.advanced, "profiles_resume.advanced preserved when initially true")
   core.set_profiles_yield(None)
 }
 
@@ -84,6 +93,41 @@ test "w7_t13b pw_whole_made yields before profiles_said_pair when offers_at is n
   }
   w7pf_must(yielded_once, "expected yield right after pw_offers (<16) before shaping")
   w7pf_must(got == Some(want), "resumed output matches idle byte-for-byte")
+}
+
+test "w7_t13b pw_whole_made sets profiles_resume.advanced and yields before profiles_said_pair when offers length is 200" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pshr_open(rt, true, count=1, logins_n=200, n_stations=200)
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("no roster") }
+  let page1 = match store::pc_machine_logins(core.db, OPS_WS, None, store::PC_PAGE_MOST) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("pc_machine_logins failed: " + e.message)
+  }
+  w7pf_must(store::PC_PAGE_MOST == 200 && page1.length() == 200, "expected full 200-row page, got " + page1.length().to_string())
+
+  // Resume on the final 8 items (192..200): 8 < PROFILES_SLICE (16), so pw_stops does not fire,
+  // and the trailing empty page 2 resets p.offers_at back to 0.
+  core.pc_check_profile_generation()
+  let (_, _, stamp) = core.pw_stamp(OPS_WS, roster)
+  let p = PwPartial::new(stamp, None)
+  p.paged = true
+  p.offers_begun = true
+  p.offers_page = page1
+  p.offers_at = 192
+  core.pc.partial.set(OPS_WS, p)
+  core.profiles_resume.said.clear()
+  core.profiles_yielded = false
+  core.set_profiles_yield(Some(fn() -> Bool { true }), resumed=true)
+  w7pf_must(!core.profiles_resume.advanced, "advanced starts false on resumed turn")
+  let ev = core.pw_profiles_whole(7L, OPS_WS)
+  w7pf_must(ev.is_none(), "pw_profiles_whole must yield on exact 200-offer boundary")
+  w7pf_must(core.take_profiles_yielded(), "expected profiles_yielded == true after finishing 200th offer")
+  w7pf_must(p.offers.length() == 8, "expected 8 offers, got " + p.offers.length().to_string())
+  w7pf_must(p.offers_at == 0, "expected trailing empty page to reset p.offers_at to 0, got " + p.offers_at.to_string())
+  w7pf_must(core.profiles_resume.advanced, "expected profiles_resume.advanced == true even when p.offers_at wrapped to 0 at 200")
+  w7pf_must(core.pc.whole.get(OPS_WS).is_some(), "whole list must be cached when yielding before profiles_said_pair")
+  w7pf_must(core.profiles_resume.said.is_empty(), "profiles_resume.said must remain empty on first yield before shaping")
+  core.set_profiles_yield(None)
 }
 
 test "w7_t13b pc_flush_moved batches pc_station_head reads in one query" {

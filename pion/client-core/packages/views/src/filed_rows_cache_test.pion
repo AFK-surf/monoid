@@ -211,6 +211,11 @@ fn frc_asks_rows(n : Int) -> Array[(store::ChatWindowRow, core_bus::TypedChatIte
 }
 
 fn frc_asks_fake_db() -> sql::Sql {
+  let fail : Array[Bool] = [false]
+  frc_asks_fake_db_ctrl(fail)
+}
+
+fn frc_asks_fake_db_ctrl(fail_asks : Array[Bool]) -> sql::Sql {
   let sh = shell::Shell::stood_in(
     effect::Runtime::new(),
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -227,6 +232,9 @@ fn frc_asks_fake_db() -> sql::Sql {
           _ => ""
         }
         if stmt.contains("c.asks, c.tone") {
+          if fail_asks[0] {
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected apart_asks failure" })
+          }
           let p0 = match base_codec::json_get(args, "params") {
             Some(base_codec::Json::Arr(a)) => if a.length() > 0 {
               match a[0] {
@@ -247,6 +255,9 @@ fn frc_asks_fake_db() -> sql::Sql {
           return shell::AskResult::Ok(base_codec::json_arr(out))
         }
         if stmt.contains("SELECT asks, tone FROM chat") {
+          if fail_asks[0] {
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected apart_asks failure" })
+          }
           return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("wait")])]))
         }
       }
@@ -276,6 +287,54 @@ test "apart_asks cache strictly enforces 512 cap on 511, 512, 513, and 1025 rows
       }
       sql::SqlResult::Err(e) => panic(e.message)
     }
+  }
+}
+
+test "apart_asks cache preserves 512 cached hits when 513-row fetch hits eviction miss and fails" {
+  let fail : Array[Bool] = [false]
+  let db = frc_asks_fake_db_ctrl(fail)
+  let memo = RowsMemo::new()
+  let cache = ApartAsksCache::new()
+  let rows = frc_asks_rows(513)
+
+  let first : Array[(store::ChatWindowRow, core_bus::TypedChatItem, Int64)] = []
+  for i in 0..<512 { first.push(rows[i]) }
+  match fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), first) {
+    sql::SqlResult::Ok((flags, ok)) => {
+      assert(ok)
+      assert_eq(flags.length(), 512)
+      assert_eq(cache.flags.length(), 512)
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Fetching row 512 evicts k0 from the 512-entry FIFO cache.
+  match fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), [rows[512]]) {
+    sql::SqlResult::Ok((_, ok)) => {
+      assert(ok)
+      assert_eq(cache.flags.length(), 512)
+      assert(cache.flags.get("0:" + memo_key("s0", "k0")).is_none())
+      assert(cache.flags.get("0:" + memo_key("s0", "k512")).is_some())
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Re-fetching all 513 rows triggers miss on k0 inside batch 0 (k0..k63); injected failure must
+  // leave the 63 cached hits in batch 0 (and all 512 hits overall) untouched instead of 513 -> 449.
+  fail[0] = true
+  match fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), rows) {
+    sql::SqlResult::Ok((flags, ok)) => {
+      assert(!ok)
+      assert_eq(flags.length(), 513)
+      let mut valid = 0
+      for i in 0..<flags.length() {
+        if flags[i].0 && flags[i].1 == Some("wait") { valid += 1 }
+      }
+      assert(!flags[0].0 && flags[0].1.is_none())
+      assert_eq(valid, 512)
+      assert_eq(cache.flags.length(), 512)
+      assert(cache.flags.get("0:" + memo_key("s0", "k0")).is_none())
+      assert(cache.flags.get("0:" + memo_key("s0", "k1")).is_some())
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
   }
 }
 
@@ -320,23 +379,108 @@ test "filed_pick 4096-row non-plain warm hit yields cooperatively without publis
   assert(physical_equal(p0.slim, p1.slim))
 }
 
-test "fetch_apart_asks yields cooperatively across batches without committing partial cache" {
-  let fake = ViewsFakeDb::new()
-  let db = match sql::Sql::open(fake.shell, "acct") {
+test "fetch_apart_asks stages nothing when batch 2 fails in 129-row fetch, retries cleanly, and hits warm cache" {
+  let fail_on : Array[Int] = [2]
+  let calls : Array[Int] = [0]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))])) }
+      if op == "sql.close" { return shell::AskResult::Ok(base_codec::json_null()) }
+      if op == "sql.all" {
+        let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        if stmt.contains("c.asks, c.tone") {
+          calls[0] += 1
+          if calls[0] == fail_on[0] {
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected batch 2 failure" })
+          }
+          let p0 = match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(a)) if a.length() > 0 => match a[0] { base_codec::Json::Str(x) => x; _ => "[]" }
+            _ => "[]"
+          }
+          let items = match base_codec::json_parse(p0) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(a)) => a
+            _ => []
+          }
+          let out : Array[base_codec::Json] = []
+          for i in 0..<items.length() {
+            out.push(base_codec::json_arr([base_codec::json_int(i), base_codec::json_int(1), base_codec::json_str("wait")]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(out))
+        }
+        if stmt.contains("SELECT asks, tone FROM chat") {
+          calls[0] += 1
+          if calls[0] == fail_on[0] {
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected batch 2 failure" })
+          }
+          return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("wait")])]))
+        }
+      }
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected op: " + op })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let memo = RowsMemo::new()
   let cache = ApartAsksCache::new()
+  let rows = frc_asks_rows(129)
+
+  // Batch 0 (0..64) succeeds, batch 1 (64..128) fails, batch 2 (128) succeeds: 0 entries committed.
+  match fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), rows) {
+    sql::SqlResult::Ok((flags, ok)) => {
+      assert(!ok)
+      assert_eq(flags.length(), 129)
+      assert(flags[0].0 && flags[0].1 == Some("wait"))
+      assert(!flags[64].0 && flags[64].1.is_none())
+      assert(flags[128].0 && flags[128].1 == Some("wait"))
+      assert_eq(calls[0], 3)
+      assert_eq(cache.flags.length(), 0)
+      assert(cache.db.is_none())
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Retry succeeds and populates all 129 entries.
+  fail_on[0] = 0
+  match fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), rows) {
+    sql::SqlResult::Ok((flags, ok)) => {
+      assert(ok)
+      assert_eq(flags.length(), 129)
+      assert_eq(calls[0], 6)
+      assert_eq(cache.flags.length(), 129)
+      assert(cache.db.is_some())
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Warm read performs zero DB queries.
+  match fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), rows) {
+    sql::SqlResult::Ok((flags, ok)) => {
+      assert(ok)
+      assert_eq(flags.length(), 129)
+      assert_eq(calls[0], 6)
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "fetch_apart_asks yields cooperatively across batches without committing partial cache" {
+  let db = frc_asks_fake_db()
+  let memo = RowsMemo::new()
+  let cache = ApartAsksCache::new()
   let rows = frc_asks_rows(256)
+  // Checks 1..4 run before batches 0..3; check 5 runs before commit; check 6 fires at i=64 after 64 puts.
   let checks = [0]
   memo.pause_begin(fn() -> Bool {
     checks[0] += 1
-    checks[0] >= 2
+    checks[0] >= 6
   })
   let res = fetch_apart_asks(memo, db, cache, true, 1L, db.soon_rollback_count(), rows)
   assert(res is sql::SqlResult::Err(_))
   assert(memo.pause_end())
+  assert_eq(checks[0], 6)
   assert_eq(cache.flags.length(), 0)
   assert(cache.db.is_none())
 }
