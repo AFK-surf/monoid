@@ -193,7 +193,7 @@ test "presence burst: non-cloud message and non-reading completion act as flush 
       let frame = pbc_state_frame("node-" + s.to_string(), "[{\"id\":\"peer-" + s.to_string() + "\",\"name\":\"P" + s.to_string() + "\"}]")
       Ok(Some(PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(frame), None)))
     } else if s == 5 {
-      Ok(Some(PlaneMessage::Roster(None, Reply::{ queue: ask_q, token: 7L, wake: 0L })))
+      Ok(Some(PlaneMessage::List(None, "", Reply::{ queue: ask_q, token: 7L, wake: 0L })))
     } else if s < 11 {
       let i = s - 1
       let frame = pbc_state_frame("node-" + i.to_string(), "[{\"id\":\"peer-" + i.to_string() + "\",\"name\":\"P" + i.to_string() + "\"}]")
@@ -207,16 +207,16 @@ test "presence burst: non-cloud message and non-reading completion act as flush 
     let cur_step = step[0] - 1
     let (lm, _) = p.take_message_kind(w, p.client.store, msg, 1000L, 1700000000L, proc_scope=procs)
     if cur_step == 5 {
-      debug_assert(c.cloud_writes.load() == 1, "barrier flushed cloud.json before Roster")
-      debug_assert(c.cfg_reads.load() == 1, "barrier ran hub_on_change before Roster")
-      debug_assert(pbc_drain_count(rq) == 1, "barrier ran rosters_changed before Roster")
-      debug_assert(pbc_persisted_state("/pbc-barrier", fs).name == "node-4", "disk holds node-4 at Roster barrier")
+      debug_assert(c.cloud_writes.load() == 1, "barrier flushed cloud.json before List")
+      debug_assert(c.cfg_reads.load() == 2, "barrier ran hub_on_change once and List read config_sandboxes once")
+      debug_assert(pbc_drain_count(rq) == 1, "barrier ran rosters_changed before List")
+      debug_assert(pbc_persisted_state("/pbc-barrier", fs).name == "node-4", "disk holds node-4 at List barrier")
       match ask_q.try_recv() {
         Ok(Some(rep)) => match rep.result {
-          Ok(ans) => debug_assert(ans.result.contains("peer-4"), "Roster saw latest peer-4: " + ans.result)
-          Err(e) => panic("Roster error: " + e)
+          Ok(ans) => debug_assert(ans.result.contains("peer-4"), "List saw latest peer-4: " + ans.result)
+          Err(e) => panic("List error: " + e)
         }
-        _ => panic("expected Roster reply")
+        _ => panic("expected List reply")
       }
     }
     lm
@@ -225,7 +225,7 @@ test "presence burst: non-cloud message and non-reading completion act as flush 
   p.flush_presence_frame_dirty(1000L, 1700000000L)
   debug_assert(ended is BurstEnd::Drained, "barrier burst drained")
   debug_assert(c.cloud_writes.load() == 2, "expected 2 total cloud.json writes across barrier, got " + c.cloud_writes.load().to_string())
-  debug_assert(c.cfg_reads.load() == 2, "expected 2 total config.json reads across barrier, got " + c.cfg_reads.load().to_string())
+  debug_assert(c.cfg_reads.load() == 3, "expected 3 total config.json reads across barrier (2 hub_on_change + 1 config_sandboxes), got " + c.cfg_reads.load().to_string())
   debug_assert(pbc_drain_count(rq) == 1, "expected 1 more rosters_changed on burst end")
   debug_assert(pbc_persisted_state("/pbc-barrier", fs).name == "node-9", "final persisted state is node-9")
 

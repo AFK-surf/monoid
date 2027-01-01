@@ -142,6 +142,7 @@ struct HubRuntime {
   mut inbox_db_ms : Int64
   mut sync_carried_dirty : Bool
   mut sync_carried_dirty_secs : Int64
+  mut sync_carried_rosters_dirty : Bool
   mut sync_notify_memory : Array[String]
   mut sync_ways_dirty : Bool
   mut sync_ways_dirty_now : Int64
@@ -173,7 +174,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), durable_cursor_loaded: false, durable_cursor_key: "", durable_cursor_store_gen: -1L, unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L,
-    sync_carried_dirty: false, sync_carried_dirty_secs: 0L, sync_notify_memory: [],
+    sync_carried_dirty: false, sync_carried_dirty_secs: 0L, sync_carried_rosters_dirty: false, sync_notify_memory: [],
     sync_ways_dirty: false, sync_ways_dirty_now: 0L, sync_ways_dirty_secs: 0L,
     sync_marks_dirty: false,
     handover_sync_defer_ms,
@@ -435,16 +436,30 @@ fn Plane::flush_hub_sync_marks_and_ways(self : Plane, refresh_rescue~ : Bool = t
   }
 }
 
+fn Plane::flush_hub_sync_carried_only(self : Plane) -> Unit {
+  let h = self.hub
+  if !h.sync_carried_dirty { return }
+  let secs = h.sync_carried_dirty_secs
+  h.sync_carried_dirty = false
+  h.sync_carried_dirty_secs = 0L
+  if self.hub_sync_carried(secs) {
+    h.sync_carried_rosters_dirty = true
+  }
+}
+
 fn Plane::flush_hub_sync_dirty(self : Plane, refresh_rescue~ : Bool = true) -> Unit {
   self.flush_hub_sync_marks_and_ways(refresh_rescue=refresh_rescue)
   let h = self.hub
-  if h.sync_carried_dirty || h.sync_notify_memory.length() > 0 {
+  if h.sync_carried_dirty || h.sync_carried_rosters_dirty || h.sync_notify_memory.length() > 0 {
     let carried_dirty = h.sync_carried_dirty
     let secs = h.sync_carried_dirty_secs
+    let mut notify_rosters = h.sync_carried_rosters_dirty
     h.sync_carried_dirty = false
     h.sync_carried_dirty_secs = 0L
+    h.sync_carried_rosters_dirty = false
     // Publish carried before waking memory_actor so it always observes newly synced workspaces.
-    if carried_dirty && self.hub_sync_carried(secs) { self.rosters_changed() }
+    if carried_dirty && self.hub_sync_carried(secs) { notify_rosters = true }
+    if notify_rosters { self.rosters_changed() }
     if h.sync_notify_memory.length() > 0 {
       let notify = h.sync_notify_memory
       h.sync_notify_memory = []
@@ -596,6 +611,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   self.flush_hub_sync_marks_and_ways()
   self.hub.sync_carried_dirty = false
   self.hub.sync_carried_dirty_secs = 0L
+  self.hub.sync_carried_rosters_dirty = false
   self.hub.sync_notify_memory = []
   self.inbox.set_hub_connectors(false)
   let h = self.hub

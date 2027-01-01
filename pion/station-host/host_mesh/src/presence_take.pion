@@ -110,7 +110,10 @@ fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
     | DeviceAdmitDone(_, _, _)
     | RigTried(_, _, _)
     | SendCloudFrame(_)
-    | SetRigRevokeSink(_) => false
+    | SetRigRevokeSink(_)
+    | Roster(_, _)
+    | Rosters(_)
+    | MeshRosters(_) => false
     List(_, _, _)
     | Ask(_, _, _, _, _, _)
     | AskBackground(_, _, _, _, _, _)
@@ -121,8 +124,6 @@ fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
     | AskControlledFile(_, _, _, _, _, _)
     | ReachShrunk
     | ReachSaid
-    | Roster(_, _)
-    | Rosters(_)
     | Forward(_, _)
     | Stop(_)
     | CommitRigDue(_, _, _)
@@ -138,7 +139,6 @@ fn plane_msg_needs_presence_flush(msg : PlaneMessage) -> Bool {
     | Fanout(_, _, _, _)
     | ConnectorAsk(_, _, _, _)
     | ConnectorStream(_, _, _, _, _, _)
-    | MeshRosters(_)
     | MeshOp(_, _, _)
     | WaysRelays(_, _, _, _, _)
     | RescueTarget(_, _, _)
@@ -190,7 +190,10 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | DeviceAdmitDone(_, _, _)
     | RigTried(_, _, _)
     | SendCloudFrame(_)
-    | SetRigRevokeSink(_) => false
+    | SetRigRevokeSink(_)
+    | Roster(_, _)
+    | Rosters(_)
+    | MeshRosters(_) => false
     List(_, _, _)
     | Ask(_, _, _, _, _, _)
     | AskBackground(_, _, _, _, _, _)
@@ -201,8 +204,6 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | AskControlledFile(_, _, _, _, _, _)
     | ReachShrunk
     | ReachSaid
-    | Roster(_, _)
-    | Rosters(_)
     | Forward(_, _)
     | Stop(_)
     | CommitRigDue(_, _, _)
@@ -218,7 +219,6 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | Fanout(_, _, _, _)
     | ConnectorAsk(_, _, _, _)
     | ConnectorStream(_, _, _, _, _, _)
-    | MeshRosters(_)
     | MeshOp(_, _, _)
     | WaysRelays(_, _, _, _, _)
     | RescueTarget(_, _, _)
@@ -226,6 +226,13 @@ fn plane_msg_needs_hub_sync_flush(msg : PlaneMessage) -> Bool {
     | ToolMemberAsk(_, _, _, _, _)
     | LocalAsk(_, _, _, _, _)
     | ProbeWake => true
+  }
+}
+
+fn plane_msg_needs_carried_flush(msg : PlaneMessage) -> Bool {
+  match msg {
+    Roster(_, _) | Rosters(_) | MeshRosters(_) => true
+    _ => false
   }
 }
 
@@ -274,6 +281,8 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
       }
       if plane_msg_needs_hub_sync_flush(msg) {
         p.flush_hub_sync_dirty()
+      } else if plane_msg_needs_carried_flush(msg) {
+        p.flush_hub_sync_carried_only()
       }
     }
   }

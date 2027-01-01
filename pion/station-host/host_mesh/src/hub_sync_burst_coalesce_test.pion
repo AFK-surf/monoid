@@ -339,9 +339,9 @@ test "hub sync burst: 64 workspaces with marks, ways, and memory coalesce writes
   pdw_cleanup(dir)
 }
 
-test "hub sync burst: hub:event, hub:in, unrelated Completion, and Rosters act as flush barriers" (w : World) {
+test "hub sync burst: hub:event, hub:in, unrelated Completion, and List act as flush barriers" (w : World) {
   station_sys::set_world(w)
-  let cases = ["hub:event", "hub:in", "other-completion", "rosters", "dispatch-drop-streams"]
+  let cases = ["hub:event", "hub:in", "other-completion", "list", "dispatch-drop-streams"]
   for case_name in cases {
     let dir = pdw_tmp("hsbc-barrier-" + case_name.replace(":", "-"))
     let gate = PlaneDiskGate::new()
@@ -390,10 +390,10 @@ test "hub sync burst: hub:event, hub:in, unrelated Completion, and Rosters act a
           p.dispatch_drop_streams(p.inbox)
         }
         _ => {
-          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Rosters(Reply::{ queue: ask_q, token: 7L, wake: 0L }), 2001L, 100L)
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::List(None, "", Reply::{ queue: ask_q, token: 7L, wake: 0L }), 2001L, 100L)
           match ask_q.try_recv() {
-            Ok(Some(rep)) => debug_assert(rep.result.is_ok(), "rosters reply ok")
-            _ => panic("expected Rosters reply")
+            Ok(Some(rep)) => debug_assert(rep.result.is_ok(), "list reply ok")
+            _ => panic("expected List reply")
           }
         }
       }

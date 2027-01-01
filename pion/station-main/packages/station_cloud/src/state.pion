@@ -2086,6 +2086,8 @@ pub struct CloudStore {
   // Coalesce `save_state()` disk writes during a presence WS burst; flushed on burst end, barrier, or removal.
   pub mut defer_save_state : Bool
   pub mut pending_save_state : Bool
+  // Memoized `read_pending_lock` results keyed by `ws.unwrap_or("")`; cleared on reload/lock mutations.
+  mut pending_lock_cache : Map[String, Option[String]]
 }
 
 struct PendingMovedReturn {
@@ -2204,6 +2206,7 @@ pub fn CloudStore::open(
     lock_returned: false,
     defer_save_state: false,
     pending_save_state: false,
+    pending_lock_cache: Map::new(),
   }
   let _ = note_in_mem_home_ws(
     data,
@@ -2296,6 +2299,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
   if removed {
     self.peers_current = false
   }
+  self.invalidate_pending_lock_cache()
   true
 }
 
@@ -2305,6 +2309,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
 /// Parsing happens from the same single read (zero TOCTOU) only when `cache_changed`, so steady-state
 /// healthy, sustained EIO, and persistent corrupt JSON all do zero repeat parses and return `false`.
 pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) -> Bool {
+  self.invalidate_pending_lock_cache()
   let lp = lock_path(self.data, sep=self.sep)
   let home_state = read_lock_file_state(lp, self.fs)
   let home_cache_changed = !lock_file_state_eq(home_state, self.cached_lock_raw)
@@ -2463,6 +2468,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
   if removed {
     self.peers_current = false
   }
+  self.invalidate_pending_lock_cache()
   true
 }
 
@@ -3538,8 +3544,23 @@ pub fn CloudStore::roster_of(
   }
 }
 
+pub fn CloudStore::invalidate_pending_lock_cache(self : CloudStore, ws : Option[String] = None) -> Unit {
+  match ws {
+    None => self.pending_lock_cache.clear()
+    Some(w) => { let _ = self.pending_lock_cache.remove(w) }
+  }
+}
+
 pub fn CloudStore::pending_lock(self : CloudStore, ws : Option[String] = None) -> Option[String] {
-  read_pending_lock(self.data, self.fs, ws=ws, sep=self.sep)
+  let key = ws.unwrap_or("")
+  match self.pending_lock_cache.get(key) {
+    Some(cached) => cached
+    None => {
+      let hash = read_pending_lock(self.data, self.fs, ws=ws, sep=self.sep)
+      self.pending_lock_cache.set(key, hash)
+      hash
+    }
+  }
 }
 
 pub fn CloudStore::lock_after(self : CloudStore, seq : Int64, ws : Option[String] = None) -> Array[form::Json] {
@@ -3817,6 +3838,28 @@ pub fn CloudStore::rigs_named(self : CloudStore, ws : Option[String] = None) -> 
   out
 }
 
+fn CloudStore::left_out_with(
+  self : CloudStore,
+  j : Joined,
+  is_locked : Bool,
+  any_other_locked : Bool,
+) -> Option[String] {
+  if is_locked {
+    return None
+  }
+  match self.pending_lock(ws=Some(j.workspace)) {
+    Some(_) => return Some("pending")
+    None => ()
+  }
+  if j.locked {
+    match self.chain(ws=Some(j.workspace)) {
+      None => return Some("unpinned")
+      Some(_) => ()
+    }
+  }
+  if any_other_locked { Some("home") } else { None }
+}
+
 pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -> Option[String] {
   let s = self.state?
   if s.workspace == "" || self.removed() || ws == s.workspace {
@@ -3832,41 +3875,23 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
     i = i + 1
   }
   let j = found?
-  match self.locked(now_secs, ws=Some(ws)) {
-    Some(_) => return None
-    None => ()
+  let is_locked = self.locked(now_secs, ws=Some(ws)).is_some()
+  if is_locked {
+    return None
   }
-  match self.pending_lock(ws=Some(ws)) {
-    Some(_) => return Some("pending")
-    None => ()
-  }
-  if j.locked {
-    match self.chain(ws=Some(ws)) {
-      None => return Some("unpinned")
-      Some(_) => ()
-    }
-  }
-  let mut any_locked = match self.locked(now_secs, ws=None) {
-    Some(_) => true
-    None => false
-  }
+  let mut any_locked = self.locked(now_secs, ws=None).is_some()
   if !any_locked {
     i = 0
     while i < s.joined.length() {
       let other = s.joined[i].workspace
-      if other != ws {
-        match self.locked(now_secs, ws=Some(other)) {
-          Some(_) => {
-            any_locked = true
-            break
-          }
-          None => ()
-        }
+      if other != ws && self.locked(now_secs, ws=Some(other)).is_some() {
+        any_locked = true
+        break
       }
       i = i + 1
     }
   }
-  if any_locked { Some("home") } else { None }
+  self.left_out_with(j, false, any_locked)
 }
 
 /// Re-filter home `state.peers` and `state.gateway_keys` in place against the active home lock
@@ -3914,11 +3939,16 @@ fn CloudStore::joined_membership(
   j : Joined,
   home_ws : String,
   now_secs : Double,
+  known_locked : Option[(Bool, Bool)] = None,
 ) -> Option[Membership] {
   if j.workspace == home_ws {
     return None
   }
-  match self.left_out(j.workspace, now_secs) {
+  let left = match known_locked {
+    Some((is_locked, any_other_locked)) => self.left_out_with(j, is_locked, any_other_locked)
+    None => self.left_out(j.workspace, now_secs)
+  }
+  match left {
     Some(_) => return None
     None => ()
   }
@@ -3971,9 +4001,24 @@ pub fn CloudStore::memberships(self : CloudStore, now_secs : Double) -> Array[Me
   let out : Array[Membership] = []
   let home = home_membership(s, home_peers)
   if org_admits(s.org, home.access, home.rig.is_some(), true) { out.push(home) }
+  let home_locked = self.locked(now_secs, ws=None).is_some()
+  let locked_ws : Map[String, Bool] = Map::new()
   let mut i = 0
   while i < s.joined.length() {
-    match self.joined_membership(s.joined[i], s.workspace, now_secs) {
+    let jw = s.joined[i].workspace
+    if jw != s.workspace && !locked_ws.contains(jw) {
+      if self.locked(now_secs, ws=Some(jw)).is_some() {
+        locked_ws.set(jw, true)
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < s.joined.length() {
+    let j = s.joined[i]
+    let is_l = locked_ws.contains(j.workspace)
+    let any_other_locked = home_locked || locked_ws.length() > (if is_l { 1 } else { 0 })
+    match self.joined_membership(j, s.workspace, now_secs, known_locked=Some((is_l, any_other_locked))) {
       Some(m) => if org_admits(s.org, m.access, m.rig.is_some(), false) { out.push(m) }
       None => ()
     }
@@ -4085,6 +4130,7 @@ pub fn CloudStore::grant_keys(
 
 pub fn CloudStore::left_joined(self : CloudStore, ws : String) -> Unit {
   self.plane_lock_seqs.remove(ws)
+  self.invalidate_pending_lock_cache(ws=Some(ws))
   // Intentionally stricter than Node: drop any pending moved-lock offer on workspace leave so stale
   // offers cannot linger across leave/rejoin; `plane_lock_seqs` is cleared above, so rejoining re-delivers it.
   let _ = self.moved_offered.remove(ws)
@@ -5017,6 +5063,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
     self.joined_lock_raw.remove(old_home)
   }
   self.plane_lock_seqs.remove(ws)
+  self.invalidate_pending_lock_cache()
   Ok(true)
 }
 

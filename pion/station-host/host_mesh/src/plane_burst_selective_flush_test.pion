@@ -214,7 +214,7 @@ test "selective burst flush: hub:sync interleaved with high-frequency messages f
 
 test "selective burst flush: state-dependent messages flush both dirty sets before running" (w : World) {
   station_sys::set_world(w)
-  let cases = ["Rosters", "ReloadCloud", "CommitRigDue", "SwitchOrigin", "WaysRelays"]
+  let cases = ["ListControlled", "ReloadCloud", "CommitRigDue", "SwitchOrigin", "WaysRelays"]
   for name in cases {
     let dir = pdw_tmp("pbsf-barrier-" + name)
     let gate = PlaneDiskGate::new()
@@ -235,8 +235,8 @@ test "selective burst flush: state-dependent messages flush both dirty sets befo
 
       let rq_reply = ReplyQueue::new(4)
       match name {
-        "Rosters" => {
-          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Rosters(Reply::{ queue: rq_reply, token: 1L, wake: 0L }), 2002L, 1700000000L)
+        "ListControlled" => {
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::ListControlled(Reply::{ queue: rq_reply, token: 1L, wake: 0L }), 2002L, 1700000000L)
         }
         "ReloadCloud" => {
           let ch : Channel[Unit] = Channel::new(1)
@@ -405,4 +405,92 @@ test "selective burst flush: Stop flushes both dirty sets at burst exit and clas
   })
   debug_assert(gate.station_marks_writes.load() == 1 && gate.ways_writes.load() == 1, "marks and ways persisted on Stop")
   pdw_cleanup(dir)
+}
+
+test "selective burst flush: Rosters, MeshRosters, and Roster avoid mid-burst flush and see live memory state" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("pbsf-rosters-no-flush")
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (p0, cc, rq, ml, _, _) = hsbc_make_plane(dir, 2, 1, Some(dw))
+    let p = Plane::{ ..p0, front: Some(pbsf_make_front_link(-999L)) }
+    p.reading = -90L
+    // Record disk writes to cloud.json via p.client.store.fs? hsbc_make_plane already counts marks/ways via gate.
+    let sync0 = hsbc_sync_ws_frame("w0", 3, [
+      hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("RMark", 1000)),
+      hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://r.example")),
+      hsa_item("memory", "m0", "peer-0", 3, hsbc_mem_rec("r0")),
+    ])
+    p.in_burst = true
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync0), None), 2000L, 1700000000L)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.reading, "", pbc_ws_text_json(pbc_state_frame("live-burst", "[{\"id\":\"peer-live\",\"name\":\"LivePeer\",\"ips\":[]}]")), None), 2001L, 1700000000L)
+    let _ = cc
+    debug_assert(p.presence_frame_dirty, "presence dirty before roster queries")
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "hub dirty before roster queries")
+
+    let q1 = ReplyQueue::new(4)
+    let q2 = ReplyQueue::new(4)
+    let q3 = ReplyQueue::new(4)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Rosters(Reply::{ queue: q1, token: 1L, wake: 0L }), 2002L, 1700000000L)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::MeshRosters(Reply::{ queue: q2, token: 2L, wake: 0L }), 2003L, 1700000000L)
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Roster(None, Reply::{ queue: q3, token: 3L, wake: 0L }), 2004L, 1700000000L)
+
+    let r1 = match q1.try_recv() { Ok(Some(r)) => match r.result { Ok(a) => base_codec::json_stringify(a.json()); Err(e) => panic(e) }; _ => panic("expected Rosters reply") }
+    let r2 = match q2.try_recv() { Ok(Some(r)) => match r.result { Ok(a) => base_codec::json_stringify(a.json()); Err(e) => panic(e) }; _ => panic("expected MeshRosters reply") }
+    let r3 = match q3.try_recv() { Ok(Some(r)) => match r.result { Ok(a) => base_codec::json_stringify(a.json()); Err(e) => panic(e) }; _ => panic("expected Roster reply") }
+    debug_assert(r1.contains("peer-live"), "Rosters sees updated presence:frame peer: " + r1)
+    debug_assert(r2.contains("peer-live") && r2.contains("\"viaHub\":true"), "MeshRosters sees live peer and carried hub state: " + r2)
+    debug_assert(r3.contains("peer-live"), "Roster sees updated presence:frame peer: " + r3)
+
+    // Still zero mid-burst flushes or watcher wakeups!
+    debug_assert(p.presence_frame_dirty, "presence_frame_dirty stays armed across roster queries")
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty && p.hub.sync_carried_rosters_dirty, "carried flushed, marks/ways/rosters notify deferred")
+    debug_assert(gate.station_marks_writes.load() == 0 && gate.ways_writes.load() == 0, "zero marks/ways disk writes mid-burst")
+    debug_assert(hsbc_drain_count(rq) == 0, "rosters_changed must not fire mid-burst")
+    debug_assert(hsbc_mem_pending(ml).length() == 0, "memory latch must not fire mid-burst")
+
+    p.in_burst = false
+    p.flush_hub_sync_dirty()
+    debug_assert(!p.hub.sync_carried_rosters_dirty, "sync_carried_rosters_dirty cleared on burst end flush")
+    debug_assert(hsbc_drain_count(rq) == 1, "rosters_changed fires once on hub burst end flush")
+    debug_assert(hsbc_same_strings(hsbc_mem_pending(ml), ["w0"]), "memory latch notified once on burst end flush")
+    p.flush_presence_frame_dirty(2005L, 1700000000L)
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "disk writer stopped cleanly")
+  })
+  debug_assert(gate.station_marks_writes.load() == 1 && gate.ways_writes.load() == 1, "marks and ways persisted once after burst end")
+  pdw_cleanup(dir)
+
+  // Also verify cloud.json & hub_on_change config reads stay 0 mid-burst across Rosters/MeshRosters/Roster.
+  let (p2, c2, _, rq2, fs2) = pbsf_make_presence_counted_plane("/pbsf-rosters-cloud")
+  p2.in_burst = true
+  let _ = p2.take_message_kind(w, p2.client.store, PlaneMessage::Completion(p2.reading, "", pbc_ws_text_json(pbc_state_frame("cloud-live", "[{\"id\":\"peer-c\",\"name\":\"PeerC\",\"ips\":[]}]")), None), 3000L, 1700000000L)
+  let pq1 = ReplyQueue::new(4)
+  let pq2 = ReplyQueue::new(4)
+  let pq3 = ReplyQueue::new(4)
+  let _ = p2.take_message_kind(w, p2.client.store, PlaneMessage::Rosters(Reply::{ queue: pq1, token: 1L, wake: 0L }), 3001L, 1700000000L)
+  let _ = p2.take_message_kind(w, p2.client.store, PlaneMessage::MeshRosters(Reply::{ queue: pq2, token: 2L, wake: 0L }), 3002L, 1700000000L)
+  let _ = p2.take_message_kind(w, p2.client.store, PlaneMessage::Roster(None, Reply::{ queue: pq3, token: 3L, wake: 0L }), 3003L, 1700000000L)
+  let pr1 = match pq1.try_recv() { Ok(Some(r)) => match r.result { Ok(a) => base_codec::json_stringify(a.json()); Err(e) => panic(e) }; _ => panic("expected Rosters reply") }
+  debug_assert(pr1.contains("peer-c"), "Rosters sees cloud-live peer mid-burst")
+  debug_assert(c2.cloud_writes.load() == 0, "cloud.json must not write mid-burst on Rosters/MeshRosters/Roster")
+  debug_assert(c2.cfg_reads.load() == 0, "hub_on_change must not run mid-burst on Rosters/MeshRosters/Roster")
+  debug_assert(pbc_drain_count(rq2) == 0, "rosters_changed must not fire mid-burst")
+  p2.in_burst = false
+  p2.flush_presence_frame_dirty(3010L, 1700000000L)
+  p2.flush_hub_sync_dirty()
+  debug_assert(c2.cloud_writes.load() == 1, "cloud.json written once at burst end")
+  debug_assert(c2.cfg_reads.load() == 1, "hub_on_change ran once at burst end")
+  debug_assert(pbc_drain_count(rq2) == 1, "rosters_changed fires once at burst end")
+  debug_assert(pbc_persisted_state("/pbsf-rosters-cloud", fs2).name == "cloud-live", "persisted state matches cloud-live")
+  debug_assert(!plane_msg_needs_presence_flush(PlaneMessage::Rosters(Reply::{ queue: pq1, token: 1L, wake: 0L })), "Rosters skips presence flush")
+  debug_assert(!plane_msg_needs_presence_flush(PlaneMessage::MeshRosters(Reply::{ queue: pq2, token: 2L, wake: 0L })), "MeshRosters skips presence flush")
+  debug_assert(!plane_msg_needs_presence_flush(PlaneMessage::Roster(None, Reply::{ queue: pq3, token: 3L, wake: 0L })), "Roster skips presence flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(PlaneMessage::Rosters(Reply::{ queue: pq1, token: 1L, wake: 0L })), "Rosters skips full hub sync flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(PlaneMessage::MeshRosters(Reply::{ queue: pq2, token: 2L, wake: 0L })), "MeshRosters skips full hub sync flush")
+  debug_assert(!plane_msg_needs_hub_sync_flush(PlaneMessage::Roster(None, Reply::{ queue: pq3, token: 3L, wake: 0L })), "Roster skips full hub sync flush")
+  debug_assert(plane_msg_needs_carried_flush(PlaneMessage::Rosters(Reply::{ queue: pq1, token: 1L, wake: 0L })), "Rosters flushes carried only")
+  debug_assert(plane_msg_needs_carried_flush(PlaneMessage::MeshRosters(Reply::{ queue: pq2, token: 2L, wake: 0L })), "MeshRosters flushes carried only")
+  debug_assert(plane_msg_needs_carried_flush(PlaneMessage::Roster(None, Reply::{ queue: pq3, token: 3L, wake: 0L })), "Roster flushes carried only")
 }

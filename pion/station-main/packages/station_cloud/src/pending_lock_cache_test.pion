@@ -1,0 +1,157 @@
+// Zero-sleep deterministic unit tests for `CloudStore::pending_lock` memoization and invalidation.
+
+struct PendingLockCountFs {
+  files : Map[String, String]
+  reads : Map[String, Int]
+}
+
+fn PendingLockCountFs::new() -> PendingLockCountFs {
+  PendingLockCountFs::{ files: Map::new(), reads: Map::new() }
+}
+
+fn PendingLockCountFs::read_count(self : PendingLockCountFs, path : String) -> Int {
+  self.reads.get(path).unwrap_or(0)
+}
+
+fn PendingLockCountFs::reset_counts(self : PendingLockCountFs) -> Unit {
+  self.reads.clear()
+}
+
+fn PendingLockCountFs::as_fs(self : PendingLockCountFs) -> CloudFs {
+  CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] {
+      let cur = self.reads.get(p).unwrap_or(0)
+      self.reads.set(p, cur + 1)
+      Ok(self.files.get(p))
+    },
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      self.files.set(p, text)
+      Ok(())
+    },
+    remove_file: fn(p : String) -> Result[Unit, String] {
+      let _ = self.files.remove(p)
+      Ok(())
+    },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      match self.files.get(from) {
+        Some(v) => {
+          let _ = self.files.remove(from)
+          self.files.set(to, v)
+          Ok(())
+        }
+        None => Err("ENOENT: " + from)
+      }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { self.files.contains(p) },
+    with_lock: None,
+  }
+}
+
+fn plc_hex32(ch : String) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<64 { sb.write_string(ch) }
+  sb.to_string()
+}
+
+fn plc_joined(ws : String) -> Joined {
+  Joined::{
+    workspace: ws,
+    workspace_name: ws,
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "st-" + ws,
+    peers: [],
+    revocations: [],
+    locked: false,
+    rigs: None,
+    ways: None,
+    access: "full",
+    vault_allow: false,
+    rig: None,
+    garden: None,
+    agent_limits: None,
+  }
+}
+
+test "pending_lock caches reads across 50x memberships and invalidates on reload/write/delete" {
+  let data = "/d-plc"
+  let cfs = PendingLockCountFs::new()
+  let fs = cfs.as_fs()
+  let st = sample_cloud_state("ws-home")
+  st.joined = [plc_joined("ws-a"), plc_joined("ws-b")]
+  assert_true(write_state(data, st, fs).is_ok())
+  let store = CloudStore::open(data, fs)
+  let pa = joined_pending_path(data, "ws-a")
+  let pb = joined_pending_path(data, "ws-b")
+  let ph = pending_lock_path(data)
+  let h1 = plc_hex32("a")
+  let h2 = plc_hex32("b")
+
+  cfs.reset_counts()
+  for _ in 0..<50 {
+    let ms = store.memberships(1000.0)
+    assert_true(ms.length() == 3)
+  }
+  assert_true(cfs.read_count(pa) == 1)
+  assert_true(cfs.read_count(pb) == 1)
+  assert_true(cfs.read_count(ph) == 0)
+
+  // External write is invisible until invalidated, then seen immediately on reload_lock_if_changed.
+  cfs.files.set(pa, "{\"hash\":\"" + h1 + "\"}")
+  assert_true(store.pending_lock(ws=Some("ws-a")) is None)
+  let _ = store.reload_lock_if_changed(1000.0)
+  assert_true(store.pending_lock(ws=Some("ws-a")) == Some(h1))
+  assert_true(store.memberships(1000.0).length() == 2)
+
+  // External update + targeted invalidate for ws-a leaves ws-b cached.
+  cfs.reset_counts()
+  cfs.files.set(pa, "{\"hash\":\"" + h2 + "\"}")
+  store.invalidate_pending_lock_cache(ws=Some("ws-a"))
+  assert_true(store.pending_lock(ws=Some("ws-a")) == Some(h2))
+  assert_true(store.pending_lock(ws=Some("ws-b")) is None)
+  assert_true(cfs.read_count(pa) == 1)
+  assert_true(cfs.read_count(pb) == 0)
+
+  // External delete + reload_lock_if_changed clears cached hash.
+  let _ = cfs.files.remove(pa)
+  let _ = store.reload_lock_if_changed(1001.0)
+  assert_true(store.pending_lock(ws=Some("ws-a")) is None)
+  assert_true(store.memberships(1001.0).length() == 3)
+
+  // Full invalidation clears all cached entries; left_joined clears target entry.
+  cfs.files.set(pa, "{\"hash\":\"" + h1 + "\"}")
+  cfs.files.set(pb, "{\"hash\":\"" + h2 + "\"}")
+  store.invalidate_pending_lock_cache(ws=None)
+  assert_true(store.pending_lock(ws=Some("ws-a")) == Some(h1))
+  assert_true(store.pending_lock(ws=Some("ws-b")) == Some(h2))
+  let _ = cfs.files.remove(pb)
+  store.left_joined("ws-b")
+  assert_true(store.pending_lock(ws=Some("ws-b")) is None)
+  assert_true(store.pending_lock(ws=Some("ws-a")) == Some(h1))
+
+  // reload_state_if_changed invalidates cached pending entries when cloud.json changes.
+  let _ = cfs.files.remove(pa)
+  let st2 = sample_cloud_state("ws-home")
+  st2.name = "updated"
+  st2.joined = [plc_joined("ws-a"), plc_joined("ws-b")]
+  assert_true(write_state(data, st2, fs).is_ok())
+  assert_true(store.reload_state_if_changed())
+  assert_true(store.pending_lock(ws=Some("ws-a")) is None)
+}
+
+test "memberships and left_out agree with duplicate joined workspace entry" {
+  let data = "/d-plc-dup"
+  let cfs = PendingLockCountFs::new()
+  let fs = cfs.as_fs()
+  let st = sample_cloud_state("ws-home")
+  st.joined = [plc_joined("ws-a"), plc_joined("ws-a")]
+  assert_true(write_state(data, st, fs).is_ok())
+  let store = CloudStore::open(data, fs)
+  assert_true(store.left_out("ws-a", 1000.0) is None)
+  assert_true(store.memberships(1000.0).length() == 3)
+  cfs.files.set(joined_pending_path(data, "ws-a"), "{\"hash\":\"" + plc_hex32("c") + "\"}")
+  store.invalidate_pending_lock_cache()
+  assert_true(store.left_out("ws-a", 1000.0) == Some("pending"))
+  assert_true(store.memberships(1000.0).length() == 1)
+}
