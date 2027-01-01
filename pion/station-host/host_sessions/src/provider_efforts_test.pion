@@ -211,11 +211,117 @@ test "provider efforts: providers with a filtered list keep the levels of the mo
   ] {
     let (name, check) = one
     debug_assert(string_items(prop(check, "models")) == ["a", "b", "c"], name + " models")
-    for rt in ["mar", "pi"] {
+    for rt in ["mar", "pi", "claude"] {
       let levels = prop(prop(check, "modelEfforts"), rt)
       debug_assert(base_codec::json_stringify(levels) == "{\"a\":[\"low\",\"high\",\"max\"],\"c\":[\"low\",\"xhigh\"]}", name + " levels for " + rt + ": " + base_codec::json_stringify(levels))
     }
   }
+}
+
+test "provider efforts: Fireworks fills missing levels from model-catalog.json consistently across MAR, Pi, and CC" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("provider-efforts-fw-catalog")
+  let catalog =
+  #|{"etag":"\"cat-1\"","models":{
+  #|  "kimi-k3.2-flash":{"efforts":["max","low","xhigh","medium","high","low","future"]},
+  #|  "kimi-k3":{"efforts":["low","high","max"]},
+  #|  "kimi-k2":{"reasoning":false},
+  #|  "empty-efforts":{"efforts":[]},
+  #|  "unknown-efforts":{"efforts":["future"]},
+  #|  "explicit-override":{"efforts":["low","high","max"]},
+  #|  "explicit-empty":{"efforts":["low","high","max"]}
+  #|},"aliases":{
+  #|  "kimi-k3p2-flash":"kimi-k3.2-flash",
+  #|  "kimi-k3p2-flash-flex":"kimi-k3.2-flash"
+  #|}}
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", catalog.to_bytes()), "catalog")
+  let body =
+  #|{"data":[
+  #|  {"id":"accounts/fireworks/models/kimi-k3p2-flash"},
+  #|  {"id":"accounts/fireworks/routers/kimi-k3p2-flash-flex"},
+  #|  {"id":"accounts/fireworks/models/kimi-k3"},
+  #|  {"id":"accounts/fireworks/models/kimi-k2"},
+  #|  {"id":"empty-efforts"},
+  #|  {"id":"unknown-efforts"},
+  #|  {"id":"explicit-override","reasoning_efforts":["low"]},
+  #|  {"id":"explicit-empty","reasoning_efforts":[]}
+  #|]}
+  let get = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((200, body)) }
+  let check = check_api_provider_core(1L, ac_source("fireworks"), None, None, "k", false, ac_en(), None, None, get, data=dir)
+  let efforts = prop(check, "modelEfforts")
+  for rt in ["mar", "pi", "claude"] {
+    let levels = prop(efforts, rt)
+    debug_assert(string_items(prop(levels, "accounts/fireworks/models/kimi-k3p2-flash")) == ["low", "medium", "high", "xhigh", "max"], rt + " kimi-k3p2-flash")
+    debug_assert(string_items(prop(levels, "accounts/fireworks/routers/kimi-k3p2-flash-flex")) == ["low", "medium", "high", "xhigh", "max"], rt + " kimi-k3p2-flash-flex")
+    debug_assert(string_items(prop(levels, "accounts/fireworks/models/kimi-k3")) == ["low", "high", "max"], rt + " kimi-k3")
+    debug_assert(base_codec::json_stringify(prop(levels, "accounts/fireworks/models/kimi-k2")) == "[]", rt + " kimi-k2")
+    debug_assert(base_codec::json_stringify(prop(levels, "empty-efforts")) == "[]", rt + " empty-efforts")
+    debug_assert(prop(levels, "unknown-efforts") is Null, rt + " unknown-efforts skipped")
+    debug_assert(string_items(prop(levels, "explicit-override")) == ["low"], rt + " explicit overrides catalog")
+    debug_assert(base_codec::json_stringify(prop(levels, "explicit-empty")) == "[]", rt + " explicit empty overrides catalog")
+  }
+  let cfg = cc_json("{\"profiles\":[{\"id\":\"fw\",\"home\":\"homes/fw\",\"runtimes\":[\"mar\",\"pi\",\"claude\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"fireworks\",\"key\":\"k\"}}]}")
+  let checks : Map[String, base_codec::Json] = Map::new()
+  checks.set("fw", check)
+  for case in [
+    ("accounts/fireworks/models/kimi-k3p2-flash", ["low", "medium", "high", "xhigh", "max"]),
+    ("accounts/fireworks/routers/kimi-k3p2-flash-flex", ["low", "medium", "high", "xhigh", "max"]),
+    ("accounts/fireworks/models/kimi-k3", ["low", "high", "max"]),
+    ("accounts/fireworks/models/kimi-k2", []),
+  ] {
+    let (model, want) = case
+    for rt in ["mar", "pi", "claude"] {
+      debug_assert(reported_efforts_for_model(rt, Some(model), Some(efforts)) == Some(want), rt + " reported " + model)
+      debug_assert(efforts_here(cfg, checks, rt, Some(model), ["fw"], "ws1", "ws1") == want, rt + " efforts_here " + model)
+    }
+  }
+  let prof_flex = station_drivers::Profile::{ ..lo_profile("fw", "mar", ["accounts/fireworks/routers/kimi-k3p2-flash-flex"]), model: Some("accounts/fireworks/routers/kimi-k3p2-flash-flex") }
+  for rt in ["mar", "pi"] {
+    debug_assert(launch_efforts(rt, None, prof_flex, check, "max", ac_en()) == Ok(Some(["low", "medium", "high", "xhigh", "max"])), rt + " launch max on flex")
+    debug_assert(launch_efforts(rt, Some("accounts/fireworks/models/kimi-k3"), prof_flex, check, "xhigh", ac_en()).is_err(), rt + " launch refuses xhigh on k3")
+    debug_assert(launch_efforts(rt, Some("accounts/fireworks/models/kimi-k2"), prof_flex, check, "low", ac_en()).is_err(), rt + " launch refuses low on k2")
+  }
+  debug_assert(launch_efforts("claude", None, prof_flex, check, "max", ac_en()) == Ok(None), "claude launch defers to provider")
+  rl_rm_tree(dir)
+}
+
+test "provider efforts: non-Anthropic custom provider omits claude while Anthropic-only writes claude and reads reasoning_efforts" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("provider-efforts-anthropic")
+  let catalog = "{\"etag\":\"\\\"cat-2\\\"\",\"models\":{\"kimi-k3\":{\"efforts\":[\"low\",\"high\",\"max\"]}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", catalog.to_bytes()), "catalog")
+  let body = "{\"data\":[{\"id\":\"kimi-k3\"},{\"id\":\"explicit\",\"reasoning_efforts\":[\"low\",\"max\"]}]}"
+  let get = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((200, body)) }
+  for protocol in ["chat_completions", "responses"] {
+    let check = check_api_provider_core(1L, ac_source("custom"), Some("http://mock/v1"), Some(protocol), "k", false, ac_en(), None, None, get, data=dir)
+    let efforts = prop(check, "modelEfforts")
+    for rt in ["mar", "pi"] {
+      debug_assert(string_items(prop(prop(efforts, rt), "kimi-k3")) == ["low", "high", "max"], protocol + " " + rt + " kimi-k3")
+      debug_assert(string_items(prop(prop(efforts, rt), "explicit")) == ["low", "max"], protocol + " " + rt + " explicit")
+    }
+    debug_assert(prop(efforts, "claude") is Null, protocol + " omits claude")
+  }
+  let ant_only = check_api_provider_core(1L, ac_source("custom"), Some("http://mock"), Some("anthropic"), "k", false, ac_en(), None, None, get, data=dir)
+  let ant_efforts = prop(ant_only, "modelEfforts")
+  for rt in ["mar", "pi", "claude"] {
+    debug_assert(string_items(prop(prop(ant_efforts, rt), "kimi-k3")) == ["low", "high", "max"], "anthropic-only " + rt + " kimi-k3")
+    debug_assert(string_items(prop(prop(ant_efforts, rt), "explicit")) == ["low", "max"], "anthropic-only " + rt + " explicit")
+  }
+  let ant_api = check_anthropic_api_core(1L, "http://mock", "k", ac_en(), get, data=dir)
+  let ant_api_efforts = prop(ant_api, "modelEfforts")
+  for rt in ["mar", "pi", "claude"] {
+    debug_assert(string_items(prop(prop(ant_api_efforts, rt), "kimi-k3")) == ["low", "high", "max"], "anthropic-api " + rt + " kimi-k3")
+    debug_assert(string_items(prop(prop(ant_api_efforts, rt), "explicit")) == ["low", "max"], "anthropic-api " + rt + " explicit")
+  }
+  let oc_get = fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    Ok((200, if u.contains("/models") { "{\"data\":[{\"id\":\"kimi-k3\",\"type\":\"chat\"}]}" } else { "{}" }))
+  }
+  let oc_go = check_opencode_go_core(1L, "http://mock/zen/go", "k", true, ac_en(), oc_get, data=dir)
+  let oc_go_efforts = prop(oc_go, "modelEfforts")
+  for rt in ["mar", "pi", "claude"] {
+    debug_assert(string_items(prop(prop(oc_go_efforts, rt), "kimi-k3")) == ["low", "high", "max"], "opencode-go " + rt + " kimi-k3")
+  }
+  rl_rm_tree(dir)
 }
 
 // Accounts "one" and "two" of one API provider, each on model a by default, and a connect that binds `bind`.

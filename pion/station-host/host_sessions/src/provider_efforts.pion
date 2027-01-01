@@ -38,6 +38,8 @@ fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true, eff
   out
 }
 
+let PROVIDER_EFFORT_ORDER : ImmArray[String] = ["low", "medium", "high", "xhigh", "max"]
+
 // A provider can list different levels for the same model on two accounts. Keep them in the
 // account check, not the station-wide model facts. An empty list means no effort selector.
 // `own` is the field a provider uses when it does not report `reasoning_efforts`.
@@ -45,18 +47,57 @@ fn read_provider_efforts(per_model : Array[(String, base_codec::Json)], id : Str
   let raw = match (prop(model, "reasoning_efforts"), own) { (Arr(xs), _) | (_, Arr(xs)) => xs; _ => return }
   let offered = string_items(base_codec::json_arr(raw))
   let levels : Array[String] = []
-  for level in ["low", "medium", "high", "xhigh", "max"] {
+  for level in PROVIDER_EFFORT_ORDER {
     if offered.contains(level) { levels.push(level) }
   }
   if !raw.is_empty() && levels.is_empty() { return }
   base_codec::json_obj_set(per_model, id, station_common::json_str_arr(levels))
 }
 
-// MAR and Pi send a level by the provider's own name for it, so both take the same list.
-fn with_provider_efforts(check : base_codec::Json, levels : Array[(String, base_codec::Json)]) -> base_codec::Json {
+// Fills missing entries in `per_model` from `model-catalog.json` (resolving aliases such as
+// `kimi-k3p2-flash-flex` -> `kimi-k3.2-flash`). Entries already written by the provider's
+// `/models` response (including `[]`) always take precedence and are never overwritten.
+fn fill_catalog_efforts(data : String, models : Array[String], per_model : Array[(String, base_codec::Json)]) -> Unit {
+  if data == "" || models.is_empty() { return }
+  let catalog = match cloud_catalog_in(data) { Some(c) => c; None => return }
+  let by_id = catalog_by_id(catalog)
+  let find = fn(id : String) -> Option[base_codec::Json] { by_id.get(id) }
+  let explicit : Map[String, Bool] = Map::new()
+  for kv in per_model { explicit.set(kv.0, true) }
+  for id in models {
+    if explicit.contains(id) { continue }
+    let entry = match catalog_lookup(find, id) { Some(e) => e; None => continue }
+    match base_codec::json_get(entry, "efforts") {
+      Some(Arr(raw)) => {
+        let offered = string_items(base_codec::json_arr(raw))
+        let levels : Array[String] = []
+        for level in PROVIDER_EFFORT_ORDER {
+          if offered.contains(level) { levels.push(level) }
+        }
+        if raw.is_empty() || !levels.is_empty() {
+          base_codec::json_obj_set(per_model, id, station_common::json_str_arr(levels))
+          explicit.set(id, true)
+        }
+      }
+      _ => match base_codec::json_get(entry, "reasoning") {
+        Some(Bool(false)) => {
+          base_codec::json_obj_set(per_model, id, station_common::json_str_arr([]))
+          explicit.set(id, true)
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+// MAR, Pi, and (when an Anthropic endpoint is configured) Claude Code send a level by the
+// provider's own name for it, so they take the same list.
+fn with_provider_efforts(check : base_codec::Json, levels : Array[(String, base_codec::Json)], claude~ : Bool = false) -> base_codec::Json {
   if levels.is_empty() { return check }
   let per_model = base_codec::json_obj(levels)
-  with_key(check, "modelEfforts", base_codec::json_obj([("mar", per_model), ("pi", per_model)]))
+  let runtimes : Array[(String, base_codec::Json)] = [("mar", per_model), ("pi", per_model)]
+  if claude { runtimes.push(("claude", per_model)) }
+  with_key(check, "modelEfforts", base_codec::json_obj(runtimes))
 }
 
 // Profile `id` has another key or address now. A new check that fails keeps the models listed before, but must not keep

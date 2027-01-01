@@ -149,6 +149,18 @@ test "provider efforts: MAR needs a level on each account and Pi respects an emp
   cpt_must(subset_efforts(cj_arr(cj_at(options[0], "accounts"), "pi"), "pi").is_empty(), "an empty list also counts in a subset")
 }
 
+test "provider efforts: Fireworks catalog levels stay aligned across MAR, Pi, and CC" {
+  let model = "accounts/fireworks/routers/kimi-k3p2-flash-flex"
+  let full = "[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]"
+  let profile = "{\"id\":\"fw\",\"runtimes\":[\"mar\",\"pi\",\"claude\"],\"models\":[\"" + model + "\"],\"check\":{\"modelEfforts\":{\"mar\":{\"" + model + "\":" + full + "},\"pi\":{\"" + model + "\":" + full + "},\"claude\":{\"" + model + "\":" + full + "}}}}"
+  let options = station_models(cpj("{\"profiles\":[" + profile + "]}"), 0L, "en")
+  let efforts = cj_at(options[0], "efforts")
+  let want = ch_str_arr(["low", "medium", "high", "xhigh", "max"])
+  for rt in ["mar", "pi", "claude"] {
+    cpt_must(cj_eq(cj_at(efforts, rt), want), rt + " efforts: " + base_codec::json_stringify(efforts))
+  }
+}
+
 test "a choice resolved: speed kept where its runtime has one; accounts' levels; context steps" {
   let options = cpj_arr("[{\"model\":\"gpt-6-astra\",\"runtimes\":[\"codex\",\"claude\",\"dsh\"],\"efforts\":{},\"accounts\":{}}]")
   cpt_must(resolve_choice(options, cpj("{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"fast\":false}"), "zh").fast == Some(false), "false kept")
