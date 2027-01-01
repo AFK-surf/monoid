@@ -240,6 +240,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     complete_retry_with_digests=Some(retry_with_digests),
     allow_defer=true,
     on_defer=Some(on_defer),
+    defer_needs_catchup=heard_epoch.is_none(),
   )
 }
 
@@ -258,6 +259,7 @@ fn ClientCore::ask_thread_list(
   prior_bytes : Int64 = 0L,
   allow_defer : Bool = false,
   on_defer : Option[() -> Unit] = None,
+  defer_needs_catchup : Bool = false,
 ) -> Unit {
   let release_watch_only = fn() -> Unit {
     match watch {
@@ -320,6 +322,7 @@ fn ClientCore::ask_thread_list(
         prior_bytes=prior_bytes + req_bytes[0],
         allow_defer=allow_defer,
         on_defer=on_defer,
+        defer_needs_catchup=defer_needs_catchup,
       )
     } else {
       finish(false, false)
@@ -474,11 +477,11 @@ fn ClientCore::ask_thread_list(
           finalize,
           cursor,
           thread_bytes: prior_bytes + req_bytes[0],
-          max_page_bytes: if body.is_none() { req_bytes[0] } else { 0L },
           deferred: false,
           deferred_added: false,
           allow_defer,
           on_defer,
+          defer_needs_catchup,
         }
         if cursor.is_some() || delta.rows.length() > THREAD_APPLY_SLICE_ROWS {
           let _ = self.rt.fork_quiet_named("thread-list-apply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -554,14 +557,14 @@ struct ThreadWholeApply {
   mut cursor : Option[Int]
   // Decoded response bytes accumulated across `/changed/threads` fallback + `/threads?page=` replies.
   mut thread_bytes : Int64
-  // Largest `/threads?page=` response body seen so far (predicts the next page inside first-round budget).
-  mut max_page_bytes : Int64
   // True once the first-round budget paused paging and handed the remaining cursor to `priority_idle()`.
   mut deferred : Bool
-  // True if any deferred page changed rows so final settle refreshes history for newly discovered unread threads.
+  // True if any deferred page (or page 1 when `defer_needs_catchup`) changed rows so final settle refreshes history once.
   mut deferred_added : Bool
   allow_defer : Bool
   on_defer : Option[() -> Unit]
+  // True when `on_defer` did not release `listed(true)` (`heard_epoch.is_none()`), so page-1 changes still need final catch-up.
+  defer_needs_catchup : Bool
 }
 
 fn merge_thread_writes(into : store::ThreadWrites, more : store::ThreadWrites) -> Unit {
@@ -721,9 +724,12 @@ fn ClientCore::release_thread_page_buffer(self : ClientCore, s : ThreadWholeAppl
 /// `HistoryLink.deferred_threads` to resume at `priority_idle()` as soon as `catching` closes
 /// (via `history_lull`, `history_rest`, `history_tally_end`, or `history_caught_up`).
 fn ClientCore::defer_thread_page_next(self : ClientCore, s : ThreadWholeApply) -> Unit {
-  // Flush page 1's own `delta.changed` BEFORE marking `s.deferred = true`, so only pages 2..N set `deferred_added`.
+  // Flush page 1's own `delta.changed` BEFORE marking `s.deferred = true`, so only pages 2..N set `deferred_added`
+  // (except `heard_epoch.is_none()`, where `on_defer` does not release `listed(true)` to start a page-1 sweep).
+  let page1_changed = s.delta.changed
   self.release_thread_page_buffer(s)
   s.deferred = true
+  if page1_changed && s.defer_needs_catchup { s.deferred_added = true }
   self.client_reports.first_round_threads_deferred(s.st)
   match s.on_defer {
     Some(cb) => cb()
@@ -783,9 +789,12 @@ fn ClientCore::thread_page_next_idle(self : ClientCore, s : ThreadWholeApply) ->
           None => ()
         }
         tk(effect::Exit::Succeeded(()))
-        if (s.valid)() && (s.writable)() && !self.release_deferred_if_replaced(s) {
-          self.thread_page_next_idle(s)
+        if self.release_deferred_if_replaced(s) { return }
+        if !(s.valid)() || !(s.writable)() {
+          (s.finish)(false, false)
+          return
         }
+        self.thread_page_next_idle(s)
       }
       if preempt.is_preempted() {
         yield_now()
@@ -852,7 +861,6 @@ fn ClientCore::thread_page_send(
             let below = match next { Some(n) => n < cursor; None => true }
             if !below || !thread_page_take(s.delta, rows) { (s.finish)(false, false); return }
             s.thread_bytes = s.thread_bytes + page_bytes[0]
-            if page_bytes[0] > s.max_page_bytes { s.max_page_bytes = page_bytes[0] }
             s.cursor = next
             let _ = self.rt.fork_quiet_named("thread-list-apply:" + s.st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
               self.apply_thread_whole_k(s, 0, done)

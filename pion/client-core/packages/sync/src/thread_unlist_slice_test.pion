@@ -191,11 +191,11 @@ fn tus_state(
     finalize: fn() -> Unit { finalized[0] = true },
     cursor: None,
     thread_bytes: 0L,
-    max_page_bytes: 0L,
     deferred: false,
     deferred_added: false,
     allow_defer: false,
     on_defer: None,
+    defer_needs_catchup: false,
   }
 }
 

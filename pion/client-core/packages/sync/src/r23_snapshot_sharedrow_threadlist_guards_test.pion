@@ -570,11 +570,11 @@ test "r23_sst: ThreadHeld rejects colliding db.id handles and rollback; ThreadWh
       finalize: fn() -> Unit {},
       cursor: None,
       thread_bytes: 0L,
-      max_page_bytes: 0L,
       deferred: false,
       deferred_added: false,
       allow_defer: false,
       on_defer: None,
+      defer_needs_catchup: false,
     }
     let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
       tx.run("DELETE FROM chat_row WHERE 0", params=[])

@@ -320,6 +320,16 @@ fn opt_read_outbox_json(db : sql::Sql, st : String, thread : Int) -> String {
   }
 }
 
+fn opt_assert_outbox_empty(db : sql::Sql, st : String, thread : Int, label : String) -> Unit {
+  opt_must(db.flush_soon() is sql::SqlResult::Ok(_), label + " flush_soon must succeed")
+  let raw = opt_read_outbox_json(db, st, thread)
+  let empty = raw == "" || match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs.length() == 0
+    _ => false
+  }
+  opt_must(empty, label + " persisted outbox must be empty, got " + raw)
+}
+
 fn opt_count_messages_matching(chat_val : base_codec::Json, text : String, client_key : String) -> (Int, Int, String) {
   let mut by_text = 0
   let mut by_ck = 0
@@ -756,7 +766,7 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
     Some(o) => opt_must(opt_str(o, "state") == "sent", label + " ACK-first outbox view state=" + opt_str(o, "state"))
     None => panic(label + " ACK-first outbox item missing before SSE")
   }
-  let _ = core.db.flush_soon()
+  opt_must(core.db.flush_soon() is sql::SqlResult::Ok(_), label + " ACK-first flush_soon must succeed")
   let ob1_raw = opt_read_outbox_json(core.db, "ws/s0", 7)
   let ob1_arr = opt_parse(ob1_raw, "ack-first outbox json")
   let mut ob1_matched = false
@@ -779,8 +789,7 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   wire.refresh(core, 2)
   let (cnt1_after, _, st1_after) = opt_count_messages_matching(wire.current(2), txt1, ck1)
   opt_must(cnt1_after == 1 && opt_find_outbox_item(wire.current(2), ck1).is_none() && opt_has_msg_seq(wire.current(2), txt1, 11), label + " ACK-first dedup after SSE count=" + cnt1_after.to_string() + " states=" + st1_after)
-  let _ = core.db.flush_soon()
-  opt_must(opt_read_outbox_json(core.db, "ws/s0", 7) == "" || !opt_read_outbox_json(core.db, "ws/s0", 7).contains(ck1), label + " ACK-first persisted outbox cleared after SSE")
+  opt_assert_outbox_empty(core.db, "ws/s0", 7, label + " ACK-first after SSE")
 
   // 1b) SSE-first ordering: SSE entry arrives BEFORE HTTP 200 ACK -> strictly 1 item both before and after ACK, no outbox resurrection.
   let ck_sse = "opt-ck-sse-first"
@@ -803,20 +812,14 @@ fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String]
   wire.refresh(core, 2)
   let (cnt_sse_mid, _, st_sse_mid) = opt_count_messages_matching(wire.current(2), txt_sse, ck_sse)
   opt_must(cnt_sse_mid == 1 && opt_find_outbox_item(wire.current(2), ck_sse).is_none() && opt_has_msg_seq(wire.current(2), txt_sse, 12), label + " SSE-first before ACK count=" + cnt_sse_mid.to_string() + " states=" + st_sse_mid)
-  let _ = core.db.flush_soon()
-  let ob_sse_mid = opt_read_outbox_json(core.db, "ws/s0", 7)
-  let ob_sse_mid_empty = ob_sse_mid == "" || match base_codec::json_parse(ob_sse_mid) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs.length() == 0; _ => false }
-  opt_must(ob_sse_mid_empty, label + " SSE-first persisted outbox must be empty before late ACK, got " + ob_sse_mid)
+  opt_assert_outbox_empty(core.db, "ws/s0", 7, label + " SSE-first before late ACK")
   opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":12}"), label + " answer send sse-first 200")
   let _ = core.rt.run_ready()
   wire.drain(core)
   wire.refresh(core, 2)
   let (cnt_sse_after, _, st_sse_after) = opt_count_messages_matching(wire.current(2), txt_sse, ck_sse)
   opt_must(cnt_sse_after == 1 && opt_find_outbox_item(wire.current(2), ck_sse).is_none() && opt_has_msg_seq(wire.current(2), txt_sse, 12), label + " SSE-first dedup after ACK count=" + cnt_sse_after.to_string() + " states=" + st_sse_after)
-  let _ = core.db.flush_soon()
-  let ob_sse_after = opt_read_outbox_json(core.db, "ws/s0", 7)
-  let ob_sse_after_empty = ob_sse_after == "" || match base_codec::json_parse(ob_sse_after) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs.length() == 0; _ => false }
-  opt_must(ob_sse_after_empty, label + " SSE-first persisted outbox must stay empty after late ACK, got " + ob_sse_after)
+  opt_assert_outbox_empty(core.db, "ws/s0", 7, label + " SSE-first after late ACK")
 
   // 2) 4xx failure retention + retry convergence -> strictly 1 item.
   let ck2 = "opt-ck-403"
