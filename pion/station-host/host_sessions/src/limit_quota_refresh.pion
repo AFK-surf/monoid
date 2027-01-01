@@ -133,6 +133,7 @@ fn TokenQuotas::account_key_for_flight(
   db~ : Option[sql_db::Db] = None,
   prof~ : Option[base_codec::Json] = None,
   data~ : String = "",
+  statuses~ : Option[ModelStatuses] = None,
 ) -> String {
   if self.account_unconfirmed.contains(id) { return "" }
   match self.profile_account_keys.get(id) {
@@ -155,15 +156,24 @@ fn TokenQuotas::account_key_for_flight(
     None => ()
   }
   if !has_pending_check {
-    match db {
-      Some(d) => {
-        let a = stored_account_key(d, id).unwrap_or("").trim()
+    match statuses {
+      Some(st) => {
+        let a = match st.of(id).0 { Some(j) => field(j, "account").trim(); None => "" }
         if a != "" {
           self.profile_account_keys.set(id, a)
           return a
         }
       }
-      None => ()
+      None => match db {
+        Some(d) => {
+          let a = stored_account_key(d, id).unwrap_or("").trim()
+          if a != "" {
+            self.profile_account_keys.set(id, a)
+            return a
+          }
+        }
+        None => ()
+      }
     }
   }
   // P1-2 + P2-5: cold-start Codex subscription fallback (local & borrowed; same `account_id+sub` key as failover,

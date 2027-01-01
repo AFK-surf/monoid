@@ -419,7 +419,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
-    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop),plugins=plugins,vault=vault)
+    let waits = WaitPool::new(4,64,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop),plugins=plugins,vault=vault)
+    // Dedicated background pool for account quota/check probes so reconnect bursts cannot starve interactive waits.
+    let profile_pool = WaitPool::new(4,64,name="profiles",assets=assets,forwards=waits.forwards,leaving=shutdown_started.unwrap_or(stop))
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
     let grants = WaitPool::new(8,8,name="grants",forwards=waits.forwards)
@@ -468,7 +470,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_said : Map[String,String] = Map::new()
     let machine_read = host_mesh::RosterLatch::new()
     let screens = ScreenUpdates::new(connects)
-    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:profile_pool,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
     // (whether the app here asked anything with no account: from then on this machine's logins are its, local_logins.pion)
     let local_here : Array[Bool] = [false]
     // (the workspace this machine's own chats are given to, till its first ask: local_given.pion)
@@ -595,8 +597,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // waits(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
       // cmft_mcp_pool(2) + cmft_mcp_call_pool(8) + hooks_pool(2) + trees(2) +
       // comma_builds(1) + comma_notices(1) + comma_readers(2) + decisions(4) +
-      // suggests(4) = 48 <= 48.
-      let sessions_spawner = host_runtime::LazySpawner::new(48)
+      // suggests(4) + profiles(4) = 52 <= 52.
+      let sessions_spawner = host_runtime::LazySpawner::new(52)
       let slot_cmft_mcp = 0
       let slot_cmft_mcp_call = 1
       let slot_waits = 2
@@ -610,6 +612,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let slot_comma_notices = 10
       let slot_decisions = 11
       let slot_suggests = 12
+      let slot_profiles = 13
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "test_join_stall", fn(s : Scope) -> Unit {
@@ -693,6 +696,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (first: it runs the `PeerForwards` both share, and does what there is more to do with their answers)
       connect_pool.start(w,s,runs,with_forwards=true,spawner=Some((sessions_spawner,slot_connect)))
       waits.start(w,s,runs,devices=devices,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)))
+      profile_pool.start(w,s,runs,spawner=Some((sessions_spawner,slot_profiles)))
       match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box); match m.plugins { Some(t) => t.mark_overview_with(overview_dirty); None => () } }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
@@ -769,6 +773,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, hooks_pool.name, fn(s : Scope) -> Unit { hooks_pool.run_worker(w, s, None, None, true, hooks_pool.idle_ms()) }) })
               } else if slot == slot_suggests {
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, suggests.name, fn(s : Scope) -> Unit { suggests.run_worker(w, s, None, None, true, suggests.idle_ms()) }) })
+              } else if slot == slot_profiles {
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, profile_pool.name, fn(s : Scope) -> Unit { profile_pool.run_worker(w, s, runs, None, true, profile_pool.idle_ms()) }) })
               } else if slot == slot_comma_readers {
                 comma_lazy_pools.spawn_reader(s, idx)
               } else if slot == slot_comma_builds {
@@ -2759,6 +2765,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       comma_lazy_pools.say_stop()
       // (nor waited on: the wait pool's reads of the store on connections of their own)
       waits.say_stop()
+      profile_pool.say_stop()
       // (the messages no agent began on yet told while what sends traces still runs)
       owner.failover.spans.sends.turned_away(remoting.members_in.take_refused())
       owner.failover.spans.sends.handed_over()
@@ -2813,6 +2820,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       previews.stop()
       remote_meta_unbind_runtime(data)
       waits.stop()
+      profile_pool.stop()
       stop_member_read_lane(data)
       upkeep_gate.close()
       machine.stop()
