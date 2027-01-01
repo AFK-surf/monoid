@@ -29,11 +29,16 @@ fn oo_open(w : World, name : String, data : String, db : sql_db::Db) -> OoStatio
   OoStation::{ w, name, data, db, owner, engine, plane, remote }
 }
 
+fn release_test_owner(w : World, owner : TurnOwner) -> Unit {
+  for k in owner.active.keys() { owner.active[k].input.release(w) }
+  for k in owner.warm.keys() { owner.warm[k].box.release(w) }
+  for k in owner.failover.handoff_rate_limit_runs.keys() { owner.failover.handoff_rate_limit_runs[k].run.input.release(w) }
+  owner.events.release(w)
+  owner.box.release(w)
+}
+
 fn OoStation::release_owner(self : OoStation) -> Unit {
-  for k in self.owner.active.keys() { self.owner.active[k].input.release(self.w) }
-  for k in self.owner.warm.keys() { self.owner.warm[k].box.release(self.w) }
-  self.owner.events.release(self.w)
-  self.owner.box.release(self.w)
+  release_test_owner(self.w, self.owner)
 }
 
 fn oo_station(w : World, name : String) -> OoStation {
@@ -186,8 +191,11 @@ test "opener_owed: a turn whose end met a locked store owes its leader as it is 
   owe_locked(a.db, fn() -> Unit { () })
   r2_seed_turn(a.db, "c", "t1", "cc", "input", 1000L)
   jno_must_run(a.db, "UPDATE turns SET declared='all_done' WHERE id='t1'", [])
-  a.owner.active.set("c", r2_make_run("cc", "t1", ["cc"]))
+  if a.owner.active.get("c") is Some(prev) { prev.input.release(w) }
+  let run = r2_make_run("cc", "t1", ["cc"])
+  a.owner.active.set("c", run)
   owe_locked(a.db, fn() -> Unit { let _ = actor_handle_ended_with(None, None, a.engine, a.db, a.owner, "c", "t1", None, a.data, 61000L, 10000L) })
+  if (match a.owner.active.get("c") { Some(cur) => cur.turn != "t1"; None => true }) { run.input.release(w) }
   debug_assert(a.owes() == "", "nothing written yet")
   let handed = a.engine.owed.hand_on()
   let b = a.again(w)

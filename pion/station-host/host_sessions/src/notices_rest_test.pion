@@ -112,7 +112,9 @@ fn nr_pool_run(pool : NrPool, f : (Scope, NrChat) -> Unit, hourly~ : Bool = true
   hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
     let owner = cr_start(db, dir, clock, launches)
     engine.owed.notices = Some(owner.notices)
-    f(s, NrChat::{ w, dir, engine, db, clock, launches, launched, owner, remote: rk_remote(w, engine, db, owner) })
+    let chat = NrChat::{ w, dir, engine, db, clock, launches, launched, owner, remote: rk_remote(w, engine, db, owner) }
+    f(s, chat)
+    release_test_owner(w, chat.owner)
   })
 }
 
@@ -125,12 +127,15 @@ fn nr_run(w : World, name : String, f : (Scope, NrChat) -> Unit, hourly~ : Bool 
   hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
     let owner = cr_start(db, dir, clock, launches)
     engine.owed.notices = Some(owner.notices)
-    f(s, NrChat::{ w, dir, engine, db, clock, launches, launched, owner, remote: rk_remote(w, engine, db, owner) })
+    let chat = NrChat::{ w, dir, engine, db, clock, launches, launched, owner, remote: rk_remote(w, engine, db, owner) }
+    f(s, chat)
+    release_test_owner(w, chat.owner)
   })
   engine.close()
 }
 
 fn NrChat::goes_by(self : NrChat, owner : TurnOwner) -> Unit {
+  release_test_owner(self.w, self.owner)
   let remote = rk_remote(self.w, self.engine, self.db, owner)
   self.owner = owner
   self.engine.owed.notices = Some(owner.notices)
@@ -279,8 +284,11 @@ fn NrChat::given_up_on(self : NrChat) -> Unit {
   rwnp_add_person(db, "chat", 1L, 8L, "8.1", "from another", 25L)
   let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
   let pending = PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest(), deferred_marks: [] }
-  owner.active.set("chat", Running::{ ..r2_make_run("p1", "t1", ["p1"]), opening: false, queue: steer_queue("codex"), pending: Some(pending) })
+  if owner.active.get("chat") is Some(prev) { prev.input.release(self.w) }
+  let run = Running::{ ..r2_make_run("p1", "t1", ["p1"]), opening: false, queue: steer_queue("codex"), pending: Some(pending) }
+  owner.active.set("chat", run)
   let _ = actor_handle_ended_with(None, None, self.engine, db, owner, "chat", "t1", Some(CODEX_NO_ANSWER), self.dir, self.clock.now_wall(), self.clock.now_mono(), fail_kind=TurnFailKind::Unanswered)
+  if (match owner.active.get("chat") { Some(cur) => cur.turn != "t1"; None => true }) { run.input.release(self.w) }
 }
 
 fn NrChat::says(self : NrChat, n : Int64, text : String) -> Unit { rwnp_add_person(self.db, "chat", 1L, n, n.to_string() + ".1", text, self.clock.now_wall()) }
@@ -865,6 +873,7 @@ test "notices rest: a stop whose store took or gave nothing just then leaves the
           owner.failover.pending_borrowed_failover.set("chat", failover_launch(ma_row(db, "SELECT * FROM sessions WHERE key='chat'"), run, [], None))
           owe_locked(db, fn() -> Unit { sched_must(stop_session(w, db, owner, "chat", waiting_jobs(chat.dir)).is_err(), "not written") })
           sched_must(!has_suspended_turn(owner, "chat"), "stopped all the same")
+          run.input.release(w)
         }
         "not read" => {
           owner.active.set("chat", run)

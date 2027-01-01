@@ -394,6 +394,7 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
       sched_must(failed.join(" | ").contains(what), at + "not read: " + failed.join(" | "))
       sched_must(all == (1, 1), at + "in all " + hco_both(all))
     })
+    it.release()
   } }
   hco_pool_close(hpool)
 }
@@ -453,9 +454,11 @@ test "opener stopped: a chat that is stopped on its way to another station, and 
       it.moved(s, "stays")
       lr_run(it.a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-2',?1,'message',10600)")
       it.owner.failover.handoff_in_flight.set(LR_KEY, 8L)
-      it.owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ ..held, token: 8L, run: r2_make_run("prof-1", "t-2", ["prof-1"]) })
+      let run2 = r2_make_run("prof-1", "t-2", ["prof-1"])
+      it.owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ ..held, token: 8L, run: run2 })
       it.stops(s, "button", 6)
       it.moved(s, "stays", token=8L, turn="t-2")
+      run2.input.release(w)
       let all = (it.told(), it.heard())
       sched_must(all == (2, 2) && lr_one(it.a, "SELECT count(*) || '' AS v FROM turns WHERE session_key=?1 AND detail='other: stopped'") == "2", why + ": in all " + hco_both(all))
     })
