@@ -895,6 +895,8 @@ fn wrap_add_one(a : Int64) -> Int64 {
 fn revised_page(
   db : sql_db::Db,
   known : readops_core::Known,
+  ask : base_codec::Json,
+  args : base_codec::Json,
   thread : base_codec::Json,
   last : base_codec::Json,
   after : Int64,
@@ -921,7 +923,8 @@ fn revised_page(
   for row in rows {
     if !(readops_core::field(row, "n") is base_codec::Json::Null) { live.push(row) }
   }
-  let views = entry_views(db, known, thread, live, letters)?
+  let raw_views = entry_views(db, known, thread, live, letters)?
+  let views = if letters { raw_views } else { project_thread_entry_views(db, thread, ask, args, raw_views)? }
   let page = [("last", last), (log, base_codec::json_arr(views)), ("revisedThrough", through)]
   let missing = rows.length() - live.length()
   if missing > 0 { page.push(("revisedMissing", base_codec::json_int(missing))) }
@@ -974,7 +977,7 @@ pub fn thread_entries(
     Err(e) => return Err(e)
   }
   match p.revised_after {
-    Some(after) => return revised_page(db, known, thread, last, after, p.limit, false)
+    Some(after) => return revised_page(db, known, ask, args, thread, last, after, p.limit, false)
     None => ()
   }
   let between = "SELECT * FROM entries WHERE thread = ? AND n >= CAST(? AS INTEGER) AND n <= CAST(? AS INTEGER) ORDER BY n"
@@ -999,7 +1002,8 @@ pub fn thread_entries(
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
     let views = entry_views(db, known, thread, window, false)?
-    return Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(views)), ("seq", seq)]))
+    let projected = project_thread_entry_views(db, thread, ask, args, views)?
+    return Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(projected)), ("seq", seq)]))
   }
   let rows = match (p.after, p.from, p.to) {
     // (`n + 1` wraps at i64::MAX, as a release build's does)
@@ -1046,7 +1050,66 @@ pub fn thread_entries(
     Ok(vs) => vs
     Err(e) => return Err(e)
   }
-  Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(views))]))
+  let projected = project_thread_entry_views(db, thread, ask, args, views)?
+  Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(projected))]))
+}
+
+fn project_thread_entry_views(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  ask : base_codec::Json,
+  args : base_codec::Json,
+  views : Array[base_codec::Json],
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  let lang = match builders_core::json_get_last(ask, "lang") {
+    Some(base_codec::Json::Str(s)) if s != "" => s
+    _ => "en"
+  }
+  let compat = readops_core::card_compat_from_args(args, default_lang=lang)
+  if compat.is_full() { return Ok(views) }
+  let on_page : Map[Int64, Bool] = Map::new()
+  for v in views {
+    match readops_core::json_val(v, "seq") {
+      Some(base_codec::Json::Num(n, _)) => on_page.set(n.to_int64(), true)
+      _ => match readops_core::json_val(v, "n") {
+        Some(base_codec::Json::Num(n, _)) => on_page.set(n.to_int64(), true)
+        _ => ()
+      }
+    }
+  }
+  let target_cards : Map[Int64, base_codec::Json] = Map::new()
+  for v in views {
+    match readops_core::json_val(v, "kind") {
+      Some(base_codec::Json::Str("edit")) => ()
+      _ => continue
+    }
+    match readops_core::json_val(v, "card") {
+      Some(base_codec::Json::Obj(_)) => continue
+      _ => ()
+    }
+    match readops_core::json_val(v, "text") {
+      Some(base_codec::Json::Str(_)) => ()
+      _ => continue
+    }
+    match readops_core::json_val(v, "target") {
+      Some(base_codec::Json::Num(t, _)) => {
+        let tid = t.to_int64()
+        if on_page.contains(tid) || target_cards.contains(tid) { continue }
+        match readops_core::one(db, "SELECT card FROM entries WHERE thread = ? AND n = ? LIMIT 1", [thread, int_text(tid)])? {
+          Some(row) => match readops_core::field(row, "card") {
+            base_codec::Json::Str(raw) if raw != "" => match base_codec::json_parse(raw) {
+              base_codec::JsonParseResult::Ok(c) => target_cards.set(tid, c)
+              _ => ()
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(readops_core::project_entries_cards(views, compat, target_cards=target_cards))
 }
 
 /// views.ts `letters`.
@@ -1074,7 +1137,7 @@ pub fn thread_letters(
     Err(e) => return Err(e)
   }
   match p.revised_after {
-    Some(after) => return revised_page(db, known, thread, last, after, p.limit, true)
+    Some(after) => return revised_page(db, known, ask, args, thread, last, after, p.limit, true)
     None => ()
   }
   let between = "SELECT * FROM letters WHERE thread = ? AND n >= CAST(? AS INTEGER) AND n <= CAST(? AS INTEGER) ORDER BY n"
