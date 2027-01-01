@@ -2437,7 +2437,7 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
       Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
     }
   }
-  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/hop1", 7L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_a), check_active=Some(fn(_cid) { active_a })) {
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/hop1", 7L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_a), check_active=Some(fn(_cid, dl) { ck(dl > 0L, "check_active receives actual deadline"); active_a })) {
     proto::AsyncResult::Failed(1L, code, _) => ck(code == "secret_unavailable" && hops_a == 1, "redirect hop2 blocked when secret ended: " + code + " hops=" + hops_a.to_string())
     other => panic("expected secret_unavailable on hop2, got: " + proto::json_text(proto::async_result_json(other)))
   }
@@ -2450,7 +2450,7 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
     active_b = false
     Err("client error (SendRequest)")
   }
-  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/flaky", 8L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_b), check_active=Some(fn(_cid) { active_b })) {
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/flaky", 8L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_b), check_active=Some(fn(_cid, _dl) { active_b })) {
     proto::AsyncResult::Failed(1L, code, _) => ck(code == "secret_unavailable" && sends_b == 1, "retry blocked when secret ended: " + code + " sends=" + sends_b.to_string())
     other => panic("expected secret_unavailable on retry, got: " + proto::json_text(proto::async_result_json(other)))
   }
@@ -2465,8 +2465,9 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
       Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
     }
   }
-  let via_fn = fn(u : String) -> String {
-    if u.contains("cdn.example.com") { "http://proxy.example.test:8080" } else { "" }
+  let via_fn = fn(u : String, dl : Int64) -> Option[String] {
+    ck(dl > 0L, "via receives actual single-request deadline")
+    Some(if u.contains("cdn.example.com") { "http://proxy.example.test:8080" } else { "" })
   }
   match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/p1", 0L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_c), via=Some(via_fn)) {
     proto::AsyncResult::HttpResponse(1L, 200, _, "ok") => ()
@@ -2515,7 +2516,7 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
     sends_f = sends_f + 1
     Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
   }
-  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/f", 9L), [], stop_f, wake_f, "", "", resolve=pub_res, send=Some(send_f), check_active=Some(fn(_cid) { host_runtime::cancel(stop_f); true })) {
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/f", 9L), [], stop_f, wake_f, "", "", resolve=pub_res, send=Some(send_f), check_active=Some(fn(_cid, _dl) { host_runtime::cancel(stop_f); true })) {
     proto::AsyncResult::Failed(1L, code, _) => ck(code == "stopped" && sends_f == 0, "stop during check_active returned stopped without sending: " + code)
     other => panic("expected stopped, got: " + proto::json_text(proto::async_result_json(other)))
   }
@@ -2541,10 +2542,40 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
       Ok(answer_of(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"], fn() { () }))
     }
   }
-  match run_async_http_ask_shell(ip_ask, [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_ip), via=Some(fn(u) { if u.contains("93.184.216.35") { "http://ip-proxy.example.test:8080" } else { "" } })) {
+  match run_async_http_ask_shell(ip_ask, [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_ip), via=Some(fn(u, dl) { ck(dl > 0L, "ip via receives actual deadline"); Some(if u.contains("93.184.216.35") { "http://ip-proxy.example.test:8080" } else { "" }) })) {
     proto::AsyncResult::HttpResponse(1L, 200, _, "ok") => ()
     other => panic("expected public IP redirect via proxy ok, got: " + proto::json_text(proto::async_result_json(other)))
   }
   ck(ip_proxies.length() == 2 && ip_proxies[1] == "https://93.184.216.35/ok@http://ip-proxy.example.test:8080", "public IP redirect used via() proxy: " + ip_proxies.join(","))
+
+  // (i) R6 P1: inbound job (`rpc_id == 0L`) merges `run_stop` independently of `env.stop`.
+  let in_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":15000}],\"state\":\"s-poll\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let in_sha = crypto::sha256_hex(in_wasm)
+  let in_m = cv2_parse_manifest(cv2_manifest_json(in_sha))
+  let env_stop_i = host_runtime::CancelToken::new()
+  let run_stop_i = host_runtime::CancelToken::new()
+  let ch_i : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_i = ConnectDriver::new(PluginTools::new(temp_data("cv2-r6-in"), SyncBox::new()), WS, CV2_ID, in_m, in_sha, in_wasm, FakeWire::new().wire(), cv2_env(Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_a, _ms) { Err("unexpected") } }, TestClock::{ now: 1000L }, env_stop_i), fn(_m) { () }, async_transport=Some(ch_i))
+  d_i.async_inbox = Some(ConnectInbox::new())
+  d_i.run_stop = Some(run_stop_i)
+  ck(d_i.start() is Ok(_), "r6 inbound driver started")
+  let j_in = match ch_i.try_recv() { Ok(Some(j)) => j; _ => panic("expected inbound poll job") }
+  ck(j_in.rpc_id == 0L && !host_runtime::cancelled(j_in.stop), "inbound job starts uncancelled")
+  host_runtime::cancel(run_stop_i)
+  ck(host_runtime::cancelled(j_in.stop) && !host_runtime::cancelled(env_stop_i), "cancelling run_stop cancels inbound job.stop without touching env.stop")
+
+  // (j) R6 P2-1: via() returning None aborts 307 redirect with `stopped` (never falls back to direct "").
+  let mut sends_j = 0
+  let send_j = fn(_ask : HttpAsk, _ca : String, _wk : Int) -> Result[HttpAnswer, String] {
+    sends_j = sends_j + 1
+    Ok(answer_of(["HTTP/1.1 307 Temporary Redirect\r\nLocation: https://cdn.example.com/r2\r\nContent-Length: 0\r\n\r\n"], fn() { () }))
+  }
+  match run_async_http_ask_shell(mk_s_ask("GET", "https://api.example.com/r307", 0L), [], r_stop, r_wake, "", "", resolve=pub_res, send=Some(send_j), via=Some(fn(_u, _dl) { None })) {
+    proto::AsyncResult::Failed(1L, code, _) => ck(code == "stopped" && sends_j == 1, "via=None aborted 307 without sending hop2: code=" + code + " sends=" + sends_j.to_string())
+    other => panic("expected stopped on via=None, got: " + proto::json_text(proto::async_result_json(other)))
+  }
   host_runtime::unsubscribe(w, r_stop, r_wake)
 }

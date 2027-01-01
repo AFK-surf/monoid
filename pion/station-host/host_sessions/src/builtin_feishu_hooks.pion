@@ -283,34 +283,53 @@ pub fn builtin_fs_run_async_http_job(
       eff_ca,
       media_dir,
       job_deadline_ms=job.deadline_mono_ms,
-      check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "", deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).0 }),
-      via=Some(fn(u) { if has_override { "" } else { job.inbox.async_preflight(0L, u, deadline_ms=job.deadline_mono_ms, stop=Some(job.stop)).1 } }),
+      check_active=Some(fn(cid, dl) { job.inbox.async_preflight(cid, "", deadline_ms=dl, stop=Some(job.stop)).0 }),
+      via=Some(fn(u, dl) {
+        let (ok, px) = job.inbox.async_preflight(0L, if has_override { "" } else { u }, deadline_ms=dl, stop=Some(job.stop))
+        if ok { Some(if has_override { "" } else { px }) } else { None }
+      }),
     )
     let out_res = if path == "/open-apis/bot/v3/info" && req.method == "GET" {
       builtin_fs_bot_info_after(req.id, bot_oid, res)
     } else {
-      match res {
-        proto::AsyncResult::HttpResponse(id, status, headers, body) => {
-          let superseded_fatal = if path == "/open-apis/auth/v3/tenant_access_token/internal" {
-            builtin_fs_tok_from_auth_body(cache, status, body, clock_monotonic_us() / 1000L, min_seq=start_tok_seq)
-          } else {
-            false
-          }
-          if superseded_fatal {
-            proto::AsyncResult::Failed(id, "network", "superseded stale auth response")
-          } else if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
-            proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
-          } else {
-            proto::AsyncResult::HttpResponse(id, status, headers, body)
-          }
-        }
-        other => other
-      }
+      builtin_fs_postprocess_http_res(cache, path, start_tok_seq, override_origin, ws_override, res)
     }
     replies.push(out_res)
   }
   host_runtime::detach_and_close(job.stop, wake)
   host_plugins::finish_async_http_job(job, replies, [].to_imm())
+}
+
+/// Post-processes a Feishu HTTP async result: updates `cache`, downgrades superseded fatal 401/403
+/// responses to retryable `network` errors so Wasm never triggers `stopped_auth`, and rewrites
+/// loopback `/callback/ws/endpoint` responses when `override_origin` is set.
+pub fn builtin_fs_postprocess_http_res(
+  cache : BuiltinFsTokenCache,
+  path : String,
+  start_tok_seq : Int64,
+  override_origin : Option[String],
+  ws_override : Mutex[Option[(String, Int)]],
+  res : proto::AsyncResult,
+  now_ms~ : Int64 = -1L,
+) -> proto::AsyncResult {
+  match res {
+    proto::AsyncResult::HttpResponse(id, status, headers, body) => {
+      let eff_now = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+      let superseded_fatal = if path == "/open-apis/auth/v3/tenant_access_token/internal" {
+        builtin_fs_tok_from_auth_body(cache, status, body, eff_now, min_seq=start_tok_seq)
+      } else {
+        false
+      }
+      if superseded_fatal {
+        proto::AsyncResult::Failed(id, "network", "superseded stale auth response")
+      } else if override_origin.is_some() && path == "/callback/ws/endpoint" && status >= 200 && status < 300 {
+        proto::AsyncResult::HttpResponse(id, status, headers, builtin_fs_rewrite_loopback_ws_resp(body, ws_override))
+      } else {
+        proto::AsyncResult::HttpResponse(id, status, headers, body)
+      }
+    }
+    other => other
+  }
 }
 
 /// WebSocket wire adapter for built-in Feishu: `station_wire` in production (TLS + `env_ca()`),

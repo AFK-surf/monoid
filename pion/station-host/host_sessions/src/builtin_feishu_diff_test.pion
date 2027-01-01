@@ -1469,19 +1469,17 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   fsdiff_ck(cr.is_refreshing() && cr.retry_left_ms(1860L) == 0L, "R3 P1-1 stale record_err did not clear new refresh or add backoff")
   fsdiff_ck(cr.record_ok("tok-fresh", 1900L, ttl_ms=5000L, min_seq=new_seq), "R3 P1-1 new refresh record_ok accepted")
   fsdiff_ck(cr.peek(1900L).0 == "tok-fresh", "R3 P1-1 fresh token served")
-  // R4 P1-1 / R5 P1-1: stale fatal 401/403 from old_seq must NOT auth-stop the newer token,
-  // and `builtin_fs_tok_from_auth_body` reports `superseded_fatal=true` so the plugin continuation
-  // receives a retryable error instead of raw 401 `stopped_auth`.
+  // R4 P1-1 / R5 P1-1 / R6 P2-2: stale fatal 401/403 from old_seq must NOT auth-stop the newer token,
+  // and `builtin_fs_postprocess_http_res` downgrades it to a retryable error before reaching Wasm.
   fsdiff_ck(!cr.record_fatal_auth("401", min_seq=old_seq), "R5 P1-1 stale record_fatal_auth returns false")
   fsdiff_ck(!cr.is_auth_stopped() && cr.peek(1900L).0 == "tok-fresh", "R4 P1-1 stale fatal auth ignored")
-  let superseded = builtin_fs_tok_from_auth_body(cr, 401, "{\"code\":0,\"msg\":\"unauthorized\"}", 1910L, min_seq=old_seq)
-  fsdiff_ck(superseded && !cr.is_auth_stopped() && cr.peek(1910L).0 == "tok-fresh", "R5 P1-1 superseded 401 flagged without stopping cache")
   let fs_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
   let fs_in = host_plugins::ConnectInbox::new()
   let fs_stop = host_runtime::CancelToken::new()
   let fs_dir = fsdiff_tmpdir("fs-sup-drv")
   let fs_drained : Channel[String] = Channel::new(1)
   let fs_auth_stopped : Channel[Bool] = Channel::new(1)
+  let ws_ov_sup : Mutex[Option[(String, Int)]] = Mutex::new(None)
   scope(w, fn(sc : Scope) -> Unit {
     spawn(sc, fn() -> Unit {
       let fs_wasm = match load_builtin_feishu_wasm() { Ok(b) => b; Err(e) => panic("load wasm: " + e) }
@@ -1515,14 +1513,20 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
       let _ = fs_auth_stopped.send(fs_dr.auth_stopped)
     })
     let tok_job = match fs_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("expected initial feishu token job") }
-    let tok_res = if superseded {
-      proto::AsyncResult::Failed(tok_job.requests[0].id, "network", "superseded stale auth response")
-    } else {
-      proto::AsyncResult::HttpResponse(tok_job.requests[0].id, 401, [], "{\"code\":0,\"msg\":\"unauthorized\"}")
-    }
+    let tok_res = builtin_fs_postprocess_http_res(
+      cr,
+      "/open-apis/auth/v3/tenant_access_token/internal",
+      old_seq,
+      None,
+      ws_ov_sup,
+      proto::AsyncResult::HttpResponse(tok_job.requests[0].id, 401, [], "{\"code\":0,\"msg\":\"unauthorized\"}"),
+      now_ms=1910L,
+    )
+    fsdiff_ck(tok_res is proto::AsyncResult::Failed(_, "network", _), "R6 P2-2 postprocess downgraded superseded 401 to retryable network error")
+    fsdiff_ck(!cr.is_auth_stopped() && cr.peek(1910L).0 == "tok-fresh", "R5 P1-1 superseded 401 did not stop cache")
     host_plugins::finish_async_http_job(tok_job, [tok_res], [].to_imm())
-    // FIFO barrier: once async_preflight returns, the driver has processed the preceding AsyncDone.
-    let _ = fs_in.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 500L, stop=Some(fs_stop))
+    // FIFO barrier: assert (true, "") proves the driver actually processed the preceding AsyncDone.
+    fsdiff_ck(fs_in.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 2000L, stop=Some(fs_stop)) == (true, ""), "R6 P2-2 FIFO barrier acknowledged by live driver")
     host_runtime::cancel(fs_stop)
     fs_in.close()
     let _ = fs_drained.recv_timeout(5000L)

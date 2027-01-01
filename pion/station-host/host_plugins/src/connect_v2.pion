@@ -538,9 +538,9 @@ fn ConnectDriver::dispatch_long_poll_tail(
   let m = self.m
   let rpc_id = match outbound { Some(p) => p.rpc_id; None => 0L }
   let eff_end = if tail_end >= 0 && tail_end <= effects.length() { tail_end } else { effects.length() }
-  let base_stop = match (rpc_id > 0L, self.run_stop) {
-    (true, Some(rs)) => host_runtime::CancelToken::any(host_runtime::CancelToken::any(self.env.stop, self.async_stop), rs)
-    _ => host_runtime::CancelToken::any(self.env.stop, self.async_stop)
+  let base_stop = match self.run_stop {
+    Some(rs) => host_runtime::CancelToken::any(host_runtime::CancelToken::any(self.env.stop, self.async_stop), rs)
+    None => host_runtime::CancelToken::any(self.env.stop, self.async_stop)
   }
   let job_stop = match outbound {
     Some(p) => host_runtime::CancelToken::any(base_stop, p.cancel)
