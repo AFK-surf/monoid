@@ -33,7 +33,7 @@ fn drain_left(clients : Map[Int, Client], now_us : Int64) -> ImmArray[DrainLeft]
   let out : Array[DrainLeft] = []
   for fd in clients.keys() {
     let c = clients[fd]
-    let state = if c.held != 0L { "waiting" } else if c.response != "" || c.out.pending() > 0 { "sending" } else { continue }
+    let state = if c.held != 0L { "waiting" } else if !c.streaming && (c.response != "" || c.out.pending() > 0) { "sending" } else { continue }
     let what = drain_kind(c)
     let age = if c.asked_us > 0L && now_us > c.asked_us { (now_us - c.asked_us) / 1000L } else { 0L }
     let key = state + " " + what

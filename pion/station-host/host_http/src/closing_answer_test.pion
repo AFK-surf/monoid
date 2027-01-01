@@ -159,3 +159,80 @@ test "when_closing: a draining door consumes leftover body bytes of a complete r
   answers.release(w)
   tcp_close(w, listener)
 }
+
+test "drain flushes an already-answered response when no request is held and ignores streaming clients" (w : World) {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  ddl_check(listener >= 0, "listen")
+  let port = tcp_local_port(w, listener)
+  ddl_check(port > 0, "port")
+  let accept_pair = fn() -> (Int, Int) {
+    let cli = tcp_connect(w, "127.0.0.1", port)
+    ddl_check(cli >= 0, "connect")
+    let srv = tcp_accept(w, listener)
+    ddl_check(srv >= 0 && tcp_set_nonblock(w, srv, true), "accept")
+    (cli, srv)
+  }
+  let read_all = fn(cli : Int) -> String {
+    let out = StringBuilder()
+    while true {
+      let part = tcp_read(w, cli, 4096)
+      if part == "" { break }
+      out.write_string(part)
+    }
+    tcp_close(w, cli)
+    out.to_string()
+  }
+
+  // Case 1: an already-answered non-streaming reply (held == 0) must flush before close.
+  let (cli1, srv1) = accept_pair()
+  let token1 = host_runtime::CancelToken::new()
+  let opened1 : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token1)
+  let reactor1 = match opened1 { Ok(r) => r; Err(e) => panic(e) }
+  let answers1_res : Result[host_runtime::Mailbox[Answered], String] = host_runtime::Mailbox::new(8)
+  let answers1 = match answers1_res { Ok(b) => b; Err(e) => panic(e) }
+  let s1 = Server::{
+    reactor: reactor1, answers: answers1, serial: 1L, clients: Map::new(), routes: Routes::new(),
+    history: History::new(), port: port, shown: -1, token: token1, active_hijacks: AtomicInt::new(0),
+    status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: true,
+    now: fn() -> Int64 { clock_monotonic_us() }, write_idle_us: client_idle_us, status_at_us: None,
+  }
+  ddl_check(s1.watch_client(w, srv1, client_idle_us), "watch1")
+  reply(s1.clients[srv1], "200 OK", "flushed-body")
+  let far = clock_monotonic_us() + 3_600_000_000L
+  scope(w, fn(workers : Scope) -> Unit {
+    s1.drain(w, workers, fn() -> String { "" }, far, far, fn(_left : ImmArray[DrainLeft]) -> Unit { () })
+  })
+  // Mirror serve_routes teardown after drain returns so unmodified code closes cleanly without blocking read_all.
+  for fd in s1.clients.keys() { s1.drop_client(w, fd) }
+  let got = read_all(cli1)
+  ddl_check(got.starts_with("HTTP/1.1 200 OK") && got.contains("flushed-body"), "flushed reply: " + got)
+  s1.reactor.close(w)
+  answers1.stop()
+  answers1.release(w)
+
+  // Case 2: a buffered streaming client does not count as flushing or appear in drain_left.
+  let (cli2, srv2) = accept_pair()
+  let token2 = host_runtime::CancelToken::new()
+  let opened2 : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token2)
+  let reactor2 = match opened2 { Ok(r) => r; Err(e) => panic(e) }
+  let answers2_res : Result[host_runtime::Mailbox[Answered], String] = host_runtime::Mailbox::new(8)
+  let answers2 = match answers2_res { Ok(b) => b; Err(e) => panic(e) }
+  let s2 = Server::{
+    reactor: reactor2, answers: answers2, serial: 1L, clients: Map::new(), routes: Routes::new(),
+    history: History::new(), port: port, shown: -1, token: token2, active_hijacks: AtomicInt::new(0),
+    status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: false,
+    now: fn() -> Int64 { 1000L }, write_idle_us: client_idle_us, status_at_us: None,
+  }
+  ddl_check(s2.watch_client(w, srv2, client_idle_us), "watch2")
+  s2.clients[srv2].answered = true
+  s2.clients[srv2].streaming = true
+  s2.clients[srv2].response = ": connected\n\n"
+  ddl_check(!s2.has_flushing(), "streaming client must not count as flushing")
+  ddl_check(drain_left(s2.clients, 2000L).length() == 0, "streaming client must not appear in drain_left")
+  for fd in s2.clients.keys() { s2.drop_client(w, fd) }
+  tcp_close(w, cli2)
+  s2.reactor.close(w)
+  answers2.stop()
+  answers2.release(w)
+  tcp_close(w, listener)
+}
