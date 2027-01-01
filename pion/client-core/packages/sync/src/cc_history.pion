@@ -106,6 +106,9 @@ pub struct HistoryLink {
   mut uncached_waiters : Bool
   // Response bytes received on `!idle` history reads in the current sweep (reset on `history_catching_from`/`history_start`).
   mut first_batch_bytes : Int64
+  // Unconditional decoded response bytes in the current `catching_epoch` (decoupled from telemetry reporting).
+  mut round_total_bytes : Int64
+  mut round_threads_bytes : Int64
   // Deferred paged `/threads` continuation waiting for `catching` to close (cleared on take, reconnect, drop, or stop).
   mut deferred_threads : Option[() -> Unit]
 }
@@ -140,6 +143,8 @@ fn HistoryLink::new() -> HistoryLink {
     rest_cursor: [None],
     uncached_waiters: false,
     first_batch_bytes: 0L,
+    round_total_bytes: 0L,
+    round_threads_bytes: 0L,
     deferred_threads: None,
   }
 }
@@ -307,7 +312,7 @@ fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : B
   self.client_reports.first_round_begins(st, resumed, cause=cause)
   let link = self.history_link(st)
   history_clear_deferred_threads(link)
-  link.first_batch_bytes = 0L
+  link.first_batch_bytes = 0L; link.round_total_bytes = 0L; link.round_threads_bytes = 0L
   link.catching_epoch += 1
   link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new() })
   self.fresh_link(st)

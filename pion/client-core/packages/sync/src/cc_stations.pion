@@ -71,7 +71,21 @@ pub fn ClientCore::with_own_build_event_stream(self : ClientCore, stream : Stati
 
 /// Install the station's streaming HTTP side. Readers add response decoding at the point of use.
 pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams : StationStreams) -> Unit {
-  self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) })))
+  let traced = streams.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) }))
+  let counted = StationStreams::{
+    note_answering: traced.note_answering,
+    bulk_lanes: traced.bulk_lanes,
+    read_k: fn(m, p, h, b, on_head, on_piece, k) {
+      let nbytes : Array[Int64] = [0L]
+      (traced.read_k)(m, p, h, b, on_head, fn(chunk) { nbytes[0] = nbytes[0] + chunk.length().to_int64(); on_piece(chunk) }, fn(ex) {
+        if ex is effect::Exit::Succeeded(_) && nbytes[0] > 0L { self.note_history_round_bytes(st, p, nbytes[0]) }
+        k(ex)
+      })
+    },
+    duplex_k: traced.duplex_k,
+    screen_k: traced.screen_k,
+  }
+  self.station_streams.set(st, counted)
 }
 
 /// The default station reached over one transport of its own (core_runtime `attach_loopback_transport`, a station on

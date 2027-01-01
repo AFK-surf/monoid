@@ -138,15 +138,6 @@ pub fn FirstRound::replied(self : FirstRound, path : String, status : Int, bytes
   }
 }
 
-/// Total decoded response bytes recorded across all kinds in this round.
-pub fn FirstRound::total_bytes(self : FirstRound) -> Int64 {
-  let mut total = 0L
-  for b in self.bytes {
-    total = total + b
-  }
-  total
-}
-
 /// Record that `/changed/threads` fell back to a whole `/threads` read in this round.
 pub fn FirstRound::note_threads_fallback(self : FirstRound) -> Unit {
   self.threads_fallback = true
@@ -292,14 +283,6 @@ fn ClientReports::first_round_threads_deferred(r : ClientReports, st : String) -
   match r.first_rounds.get(st) {
     Some(open) => open.round.note_threads_deferred()
     None => ()
-  }
-}
-
-/// Total decoded response bytes accumulated across all kinds in the station's open first round (0 if none).
-fn ClientReports::first_round_total_bytes(r : ClientReports, st : String) -> Int64 {
-  match r.first_rounds.get(st) {
-    Some(open) => open.round.total_bytes()
-    None => 0L
   }
 }
 
