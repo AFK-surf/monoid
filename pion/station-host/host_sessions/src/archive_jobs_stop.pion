@@ -1,13 +1,15 @@
 // Shared local job-stop settlement helpers for session archive (`chats.pion`) and
 // origin-side left-job stop RPCs (`left_jobs_control.pion`).
 // Preserves instance identity (`session_key`, `token`, `ran_at`), never swallows SQLite
-// errors into fallback writes, never overwrites a conflicting active in-memory instance,
-// and emits `note_job_committed` at most once per real DB state transition.
+// errors into fallback writes, never overwrites a live or conflicting instance, preserves
+// natural terminal states (`exited` plain jobs, `failed`, `stopped`), and emits
+// `note_job_committed` at most once per real DB state transition.
 
 import "base_codec"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "station_sys"
 
 enum ImmediateStopOutcome {
   Persisted(Bool)
@@ -20,6 +22,7 @@ enum DbOnlyStopOutcome {
   Updated(Bool)
   AlreadySettled
   ActiveConflict
+  LiveProcess
 }
 
 fn opt_i64_col(row : Map[String, base_codec::Json], col : String) -> Option[Int64] {
@@ -27,6 +30,17 @@ fn opt_i64_col(row : Map[String, base_codec::Json], col : String) -> Option[Int6
     Num(v, _) => Some(v.to_int64())
     _ => None
   }
+}
+
+/// Whether a persisted DB row may still transition to `stopped` on archive/stop:
+/// active states always qualify, and `exited` qualifies only for web services (`port IS NOT NULL`).
+fn job_row_can_settle_stopped(cur_state : String, has_port : Bool) -> Bool {
+  cur_state == "running" ||
+  cur_state == "queued" ||
+  cur_state == "starting" ||
+  cur_state == "restarting" ||
+  cur_state == "stopping" ||
+  (has_port && cur_state == "exited")
 }
 
 fn clear_watch_if_matching(
@@ -43,6 +57,23 @@ fn clear_watch_if_matching(
       base_codec::json_str(session_key),
       base_codec::json_str(token),
       sql_db::int64_to_json(ran_at.unwrap_or(-1L)),
+    ],
+  )?
+  Ok(())
+}
+
+fn clear_stopping_watch_for_instance(
+  db : sql_db::Db,
+  j : station_jobs::JobRecord,
+  expected_session : String,
+) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "UPDATE jobs SET watch = 0 WHERE id = ?1 AND session_key = ?2 AND COALESCE(token, '') = ?3 AND COALESCE(ran_at, -1) = ?4 AND watch <> 0",
+    [
+      base_codec::json_str(j.id),
+      base_codec::json_str(expected_session),
+      base_codec::json_str(j.token),
+      sql_db::int64_to_json(j.ran_at.unwrap_or(-1L)),
     ],
   )?
   Ok(())
@@ -69,6 +100,21 @@ fn has_active_mem_job(jobs : station_jobs::JobManager, id : String) -> Bool {
   }
 }
 
+fn db_job_group_alive(t : sql_db::Db, jobs : station_jobs::JobManager, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  let proc_rec = match station_store::process_by_group(t, pgid.to_int64()) {
+    Ok(Some(p)) if p.runtime == "job" => p
+    _ => return false
+  }
+  let group_up = alive(pgid, true)
+  let outlives = station_sys::os_name() != "win32"
+  let ours = match (jobs.backend.proc_start_time_ms)(pgid) {
+    Some(actual_ms) => abs_i64(actual_ms - proc_rec.started_at) < 5000L
+    None => outlives && group_up
+  }
+  ours && group_up
+}
+
 fn try_persist_local_immediate_stop_strict(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -80,7 +126,7 @@ fn try_persist_local_immediate_stop_strict(
   let watch_sql = if clear_watch { ", watch = 0" } else { "" }
   db.tx(fn(t : sql_db::Db) -> Result[ImmediateStopOutcome, sql_db::SqlError] {
     let cur = match t.first(
-      "SELECT session_key, state, token, ran_at, pgid, COALESCE(ran_at, started_at) AS started_at FROM jobs WHERE id = ?1 LIMIT 1",
+      "SELECT session_key, state, token, ran_at, pgid, port, COALESCE(ran_at, started_at) AS started_at FROM jobs WHERE id = ?1 LIMIT 1",
       [base_codec::json_str(j.id)],
     )? {
       Some(r) => r
@@ -96,7 +142,8 @@ fn try_persist_local_immediate_stop_strict(
     if cur_token != j.token || cur_ran_at != j.ran_at || has_active_mem_job(jobs, j.id) {
       return Ok(ImmediateStopOutcome::Conflict)
     }
-    if cur_state == "stopped" {
+    let has_port = !(sql_db::row_val(cur, "port") is Null)
+    if !job_row_can_settle_stopped(cur_state, has_port) {
       if clear_watch {
         clear_watch_if_matching(t, j.id, cur_session, cur_token, cur_ran_at)?
       }
@@ -105,7 +152,7 @@ fn try_persist_local_immediate_stop_strict(
     delete_job_process_row(t, cur, j.id)?
     let exit_j = match j.exit_code { Some(c) => sql_db::int64_to_json(c.to_int64()); None => base_codec::json_null() }
     let n = t.run(
-      "UPDATE jobs SET state = 'stopped', pgid = NULL, exit_code = ?1, ended_at = ?2, restarts = ?3" + watch_sql + " WHERE id = ?4 AND COALESCE(token, '') = ?5 AND COALESCE(ran_at, -1) = ?6 AND state <> 'stopped'",
+      "UPDATE jobs SET state = 'stopped', pgid = NULL, exit_code = ?1, ended_at = COALESCE(ended_at, ?2), restarts = ?3" + watch_sql + " WHERE id = ?4 AND COALESCE(token, '') = ?5 AND COALESCE(ran_at, -1) = ?6 AND (state IN ('running','queued','starting','restarting','stopping') OR (port IS NOT NULL AND state = 'exited'))",
       [
         exit_j,
         sql_db::int64_to_json(now_ms),
@@ -123,10 +170,34 @@ fn try_persist_local_immediate_stop_strict(
   })
 }
 
-/// Settles a DB-only zombie row (or stale-memory token/ran_at mismatch) inside a transaction.
-/// Refuses to overwrite the DB row when a different active in-memory instance owns `id`.
-/// Returns `"stopping"` if a single retry of `jobs.stop` transitioned a conflicting live instance
-/// to `Stopping`, or `"stopped"` once settled.
+fn settle_stopped_local_job_no_retry(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  stopped_j : station_jobs::JobRecord,
+  expected_session : String,
+  now_ms : Int64,
+  clear_watch~ : Bool = false,
+) -> Result[(String, Bool), sql_db::SqlError] {
+  if stopped_j.state is station_jobs::JobState::Stopping {
+    if clear_watch {
+      clear_stopping_watch_for_instance(db, stopped_j, expected_session)?
+    }
+    return Ok(("stopping", true))
+  }
+  match try_persist_local_immediate_stop_strict(db, jobs, stopped_j, now_ms, expected_session, clear_watch)? {
+    ImmediateStopOutcome::Persisted(was_running) => {
+      note_job_committed(jobs, stopped_j.id, prev_running=Some(was_running))
+      Ok(("stopped", true))
+    }
+    ImmediateStopOutcome::AlreadyStopped | ImmediateStopOutcome::Missing => Ok(("stopped", false))
+    ImmediateStopOutcome::Conflict => Err(reject("job " + stopped_j.id + " has a version conflict"))
+  }
+}
+
+/// Settles a true DB-only row (`jobs.stop` returned `"unknown job:"`).
+/// Refuses to overwrite DB when an active in-memory instance exists or when `processes` +
+/// OS checks show a live job process group (adopts and delegates to `jobs.stop` instead).
+/// Terminal non-service rows (`exited`/`failed`/`stopped`) stay untouched with zero SSE.
 fn settle_db_only_job_stop(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -139,7 +210,7 @@ fn settle_db_only_job_stop(
   let watch_sql = if clear_watch { ", watch = 0" } else { "" }
   let outcome = db.tx(fn(t : sql_db::Db) -> Result[DbOnlyStopOutcome, sql_db::SqlError] {
     let cur = match t.first(
-      "SELECT session_key, state, token, ran_at, pgid, COALESCE(ran_at, started_at) AS started_at FROM jobs WHERE id = ?1 LIMIT 1",
+      "SELECT session_key, state, token, ran_at, pgid, port, COALESCE(ran_at, started_at) AS started_at FROM jobs WHERE id = ?1 LIMIT 1",
       [base_codec::json_str(id)],
     )? {
       Some(r) => r
@@ -152,7 +223,8 @@ fn settle_db_only_job_stop(
     let cur_state = text_column(cur, "state")
     let cur_token = text_column(cur, "token")
     let cur_ran_at = opt_i64_col(cur, "ran_at")
-    if cur_state == "stopped" {
+    let has_port = !(sql_db::row_val(cur, "port") is Null)
+    if !job_row_can_settle_stopped(cur_state, has_port) {
       if clear_watch {
         clear_watch_if_matching(t, id, cur_session, cur_token, cur_ran_at)?
       }
@@ -161,9 +233,13 @@ fn settle_db_only_job_stop(
     if has_active_mem_job(jobs, id) {
       return Ok(DbOnlyStopOutcome::ActiveConflict)
     }
+    let cur_pgid = opt_i64_col(cur, "pgid").unwrap_or(0L).to_int()
+    if cur_pgid > 0 && db_job_group_alive(t, jobs, cur_pgid) {
+      return Ok(DbOnlyStopOutcome::LiveProcess)
+    }
     delete_job_process_row(t, cur, id)?
     let n = t.run(
-      "UPDATE jobs SET state = 'stopped', pgid = NULL, ended_at = COALESCE(ended_at, ?1)" + watch_sql + " WHERE id = ?2 AND session_key = ?3 AND COALESCE(token, '') = ?4 AND COALESCE(ran_at, -1) = ?5 AND state <> 'stopped'",
+      "UPDATE jobs SET state = 'stopped', pgid = NULL, ended_at = COALESCE(ended_at, ?1)" + watch_sql + " WHERE id = ?2 AND session_key = ?3 AND COALESCE(token, '') = ?4 AND COALESCE(ran_at, -1) = ?5 AND (state IN ('running','queued','starting','restarting','stopping') OR (port IS NOT NULL AND state = 'exited'))",
       [
         sql_db::int64_to_json(now_ms),
         base_codec::json_str(id),
@@ -184,18 +260,24 @@ fn settle_db_only_job_stop(
       Ok(("stopped", true))
     }
     DbOnlyStopOutcome::AlreadySettled => Ok(("stopped", false))
+    DbOnlyStopOutcome::LiveProcess => {
+      let rec_opt = match station_store::get_job(db, id)? {
+        Some(r) => Some(stored_job(r))
+        None => None
+      }
+      match rec_opt {
+        Some(rec) if jobs.adopt_from_store(rec, now_ms) => {
+          match jobs.stop(id, now_ms, true) {
+            Ok(stopped_j) => settle_stopped_local_job_no_retry(db, jobs, stopped_j, expected_session, now_ms, clear_watch=clear_watch)
+            Err(e) => Err(reject(e))
+          }
+        }
+        _ => Err(reject("job " + id + " has a live process group that could not be adopted"))
+      }
+    }
     DbOnlyStopOutcome::ActiveConflict => {
       if allow_retry {
         match jobs.stop(id, now_ms, true) {
-          Ok(retried) if retried.state is station_jobs::JobState::Stopping => {
-            if clear_watch {
-              let _ = db.run(
-                "UPDATE jobs SET watch = 0 WHERE id = ?1 AND session_key = ?2",
-                [base_codec::json_str(id), base_codec::json_str(expected_session)],
-              )?
-            }
-            return Ok(("stopping", true))
-          }
           Ok(retried) => {
             return settle_stopped_local_job_no_retry(db, jobs, retried, expected_session, now_ms, clear_watch=clear_watch)
           }
@@ -207,26 +289,9 @@ fn settle_db_only_job_stop(
   }
 }
 
-fn settle_stopped_local_job_no_retry(
-  db : sql_db::Db,
-  jobs : station_jobs::JobManager,
-  stopped_j : station_jobs::JobRecord,
-  expected_session : String,
-  now_ms : Int64,
-  clear_watch~ : Bool = false,
-) -> Result[(String, Bool), sql_db::SqlError] {
-  match try_persist_local_immediate_stop_strict(db, jobs, stopped_j, now_ms, expected_session, clear_watch)? {
-    ImmediateStopOutcome::Persisted(was_running) => {
-      note_job_committed(jobs, stopped_j.id, prev_running=Some(was_running))
-      Ok(("stopped", true))
-    }
-    ImmediateStopOutcome::AlreadyStopped | ImmediateStopOutcome::Missing => Ok(("stopped", false))
-    ImmediateStopOutcome::Conflict => Err(reject("job " + stopped_j.id + " has a conflicting active instance"))
-  }
-}
-
 /// Settles a `JobManager::stop` result for archive or origin-side left-job stop.
-/// SQLite errors always propagate; token/ran_at mismatches never overwrite a conflicting active instance.
+/// SQLite errors always propagate; version conflicts return `Err` directly without falling back
+/// to a DB-only overwrite.
 fn settle_stopped_local_job(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -235,23 +300,7 @@ fn settle_stopped_local_job(
   now_ms : Int64,
   clear_watch~ : Bool = false,
 ) -> Result[(String, Bool), sql_db::SqlError] {
-  if stopped_j.state is station_jobs::JobState::Stopping {
-    if clear_watch {
-      let _ = db.run(
-        "UPDATE jobs SET watch = 0 WHERE id = ?1 AND session_key = ?2",
-        [base_codec::json_str(stopped_j.id), base_codec::json_str(expected_session)],
-      )?
-    }
-    return Ok(("stopping", true))
-  }
-  match try_persist_local_immediate_stop_strict(db, jobs, stopped_j, now_ms, expected_session, clear_watch)? {
-    ImmediateStopOutcome::Persisted(was_running) => {
-      note_job_committed(jobs, stopped_j.id, prev_running=Some(was_running))
-      Ok(("stopped", true))
-    }
-    ImmediateStopOutcome::AlreadyStopped | ImmediateStopOutcome::Missing => Ok(("stopped", false))
-    ImmediateStopOutcome::Conflict => settle_db_only_job_stop(db, jobs, stopped_j.id, expected_session, now_ms, clear_watch=clear_watch, allow_retry=false)
-  }
+  settle_stopped_local_job_no_retry(db, jobs, stopped_j, expected_session, now_ms, clear_watch=clear_watch)
 }
 
 fn settle_stopped_archived_job(

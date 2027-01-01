@@ -129,6 +129,55 @@ test "stop_archived_session_jobs persists Queued, dead-handle, DB-stale, and DB-
     _ => panic("missing same-token live row")
   }
 
+  // 7) R2 P1-1: Stale instance A (tok-old, Stopped) vs DB-only newer instance B (tok-b-new, Running, pgid + processes row) ->
+  //    MUST return Err immediately without calling settle_db_only_job_stop or touching B / processes.
+  let b_db = station_jobs::JobRecord::{ ..asj_make_record(d, "j-asj-ver-conflict", "chat:asj", "tok-b-new", station_jobs::JobState::Running, Some(4000L)), pgid: Some(4242) }
+  let a_stale = asj_make_record(d, "j-asj-ver-conflict", "chat:asj", "tok-old", station_jobs::JobState::Stopped, Some(1000L))
+  asj_must(station_store::insert_job(db, saved_job(b_db)).is_ok(), "insert new instance B")
+  asj_must(db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES(4242, 4000, 'job', 'job: B')", []).is_ok(), "insert processes row for B")
+  let vc_res = settle_stopped_archived_job(db, jobs, a_stale, "chat:asj", 6200L, stopped_ids)
+  asj_must(vc_res.is_err(), "version conflict must return Err without touching DB instance B")
+  match db.first("SELECT state, token, pgid FROM jobs WHERE id = 'j-asj-ver-conflict'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && text_column(row, "token") == "tok-b-new" && int_column(row, "pgid") == 4242L, "instance B must stay running with tok-b-new and pgid=4242")
+    _ => panic("missing instance B row")
+  }
+  match db.first("SELECT pgid FROM processes WHERE pgid = 4242", []) {
+    Ok(Some(_)) => ()
+    _ => panic("processes row for instance B must remain intact")
+  }
+
+  // 8) R2 P1-3: Late stop on naturally exited or failed plain job preserves terminal state/ended_at/exit_code and emits 0 SSE;
+  //    exited service (port IS NOT NULL) still settles to stopped.
+  let sse_before_term = sse_ids.length()
+  let ex_plain = station_jobs::JobRecord::{ ..asj_make_record(d, "j-asj-exited-plain", "chat:asj", "tok-ep", station_jobs::JobState::Exited, Some(1000L)), ended_at: Some(3000L), exit_code: Some(0) }
+  let fail_plain = station_jobs::JobRecord::{ ..asj_make_record(d, "j-asj-failed-plain", "chat:asj", "tok-fp", station_jobs::JobState::Failed, Some(1000L)), ended_at: Some(3100L), exit_code: Some(1) }
+  let ex_svc = station_jobs::JobRecord::{ ..asj_make_record(d, "j-asj-exited-svc", "chat:asj", "tok-es", station_jobs::JobState::Exited, Some(1000L), port=Some(8080)), ended_at: Some(3200L), exit_code: Some(1) }
+  asj_must(station_store::insert_job(db, saved_job(ex_plain)).is_ok(), "insert exited plain job")
+  asj_must(station_store::insert_job(db, saved_job(fail_plain)).is_ok(), "insert failed plain job")
+  asj_must(station_store::insert_job(db, saved_job(ex_svc)).is_ok(), "insert exited service")
+  asj_must(settle_db_only_job_stop(db, jobs, "j-asj-exited-plain", "chat:asj", 7000L).is_ok(), "late stop exited plain ok")
+  asj_must(settle_db_only_job_stop(db, jobs, "j-asj-failed-plain", "chat:asj", 7000L).is_ok(), "late stop failed plain ok")
+  asj_must(settle_db_only_job_stop(db, jobs, "j-asj-exited-svc", "chat:asj", 7000L).is_ok(), "late stop exited svc ok")
+  match db.first("SELECT state, ended_at, exit_code FROM jobs WHERE id = 'j-asj-exited-plain'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "exited" && int_column(row, "ended_at") == 3000L && int_column(row, "exit_code") == 0L, "exited plain job must remain untouched")
+    _ => panic("missing exited plain job")
+  }
+  match db.first("SELECT state, ended_at, exit_code FROM jobs WHERE id = 'j-asj-failed-plain'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "failed" && int_column(row, "ended_at") == 3100L && int_column(row, "exit_code") == 1L, "failed plain job must remain untouched")
+    _ => panic("missing failed plain job")
+  }
+  match db.first("SELECT state FROM jobs WHERE id = 'j-asj-exited-svc'", []) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "stopped", "exited service must settle to stopped")
+    _ => panic("missing exited service")
+  }
+  let mut term_sse = 0
+  let mut svc_sse = 0
+  for i in sse_before_term..<sse_ids.length() {
+    if sse_ids[i] == "j-asj-exited-plain" || sse_ids[i] == "j-asj-failed-plain" { term_sse += 1 }
+    if sse_ids[i] == "j-asj-exited-svc" { svc_sse += 1 }
+  }
+  asj_must(term_sse == 0 && svc_sse == 1, "expected 0 SSE for terminal plain jobs and 1 for exited svc, got term=" + term_sse.to_string() + " svc=" + svc_sse.to_string())
+
   asj_clear_job_hooks(jobs)
   db.close()
 }
@@ -185,7 +234,7 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
   drain_archived(w, db, owner, remoting, None, None)
 
   let list_peers : Array[String] = []
-  let stop_calls : Array[(String, String, String)] = []
+  let stop_calls : Array[(String, String, String, Int64)] = []
   let pump_asks = fn() -> Unit {
     while true {
       match plane.input.try_recv() {
@@ -204,7 +253,7 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
                 ("jobs", base_codec::json_arr([
                   base_codec::json_obj([("id", base_codec::json_str("j-run")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("running"))]),
                   base_codec::json_obj([("id", base_codec::json_str("j-q")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("queued"))]),
-                  base_codec::json_obj([("id", base_codec::json_str("j-sched")), ("kind", base_codec::json_str("schedule")), ("state", base_codec::json_str("paused"))]),
+                  base_codec::json_obj([("id", base_codec::json_str("j-sched")), ("kind", base_codec::json_str("schedule")), ("state", base_codec::json_str("paused")), ("scheduleVersion", base_codec::json_int(7))]),
                   base_codec::json_obj([("id", base_codec::json_str("j-svc")), ("kind", base_codec::json_str("service")), ("state", base_codec::json_str("exited"))]),
                   base_codec::json_obj([("id", base_codec::json_str("j-done")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("exited"))]),
                   base_codec::json_obj([("id", base_codec::json_str("j-stop")), ("kind", base_codec::json_str("job")), ("state", base_codec::json_str("stopped"))]),
@@ -215,7 +264,8 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
             }
           } else if method == LEFT_JOBS_CONTROL_METHOD {
             asj_must(field(req, "action") == "stop", "control action must be stop")
-            stop_calls.push((peer, field(req, "jobId"), field(req, "expectedState")))
+            let ev = match prop(req, "expectedScheduleVersion") { Num(v, _) => v.to_int64(); _ => -1L }
+            stop_calls.push((peer, field(req, "jobId"), field(req, "expectedState"), ev))
             rep.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
           } else {
             panic("unexpected peer method: " + method)
@@ -248,7 +298,7 @@ test "drain_archived asynchronously stops active left jobs on origin stations an
     asj_must(triple.0 == "st-origin", "stop only sent to st-origin, got " + triple.0)
     stopped_ids.push(triple.1)
     if triple.1 == "j-sched" {
-      asj_must(triple.2 == "paused", "schedule stop must carry expectedState=paused, got " + triple.2)
+      asj_must(triple.2 == "paused" && triple.3 == 7L, "schedule stop must carry expectedState=paused and expectedScheduleVersion=7, got " + triple.2 + " v=" + triple.3.to_string())
     }
   }
   asj_must(stopped_ids.length() == 4, "expected 4 stop calls, got " + stopped_ids.join(","))
@@ -434,6 +484,57 @@ test "origin left-jobs handlers prevent terminal shadowing, settle DB-only rows 
     Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "paused") == 0L, "resumed schedule must remain running")
     _ => panic("missing schedule row")
   }
+
+  // (e) R2 P1-2: Bidirectional state + ABA scheduleVersion guard.
+  let v0 = match db.first("SELECT COALESCE(restarts, 0) AS restarts FROM jobs WHERE id = ?1", [base_codec::json_str(sid)]) {
+    Ok(Some(row)) => int_column(row, "restarts")
+    _ => panic("missing schedule version")
+  }
+  asj_must(db.tx(fn(t) { job_runs::schedule_pause_in_tx(t, sid) }) is Ok(true), "pause schedule")
+  let paused_stop = peer_left_jobs_control_at(db, jobs, "w1", "w1", base_codec::json_obj([
+    ("session", base_codec::json_str("chat:orig")),
+    ("jobId", base_codec::json_str(sid)),
+    ("action", base_codec::json_str("stop")),
+    ("expectedState", base_codec::json_str("running")),
+    ("expectedScheduleVersion", sql_db::int64_to_json(v0)),
+  ]), 5300L)
+  asj_must(paused_stop.is_err(), "stale running stop must refuse paused schedule")
+  asj_must(db.tx(fn(t) { job_runs::schedule_resume_in_tx(t, sid, Some(70000L), 5350L) }) is Ok(true), "resume schedule")
+  let aba_stop = peer_left_jobs_control_at(db, jobs, "w1", "w1", base_codec::json_obj([
+    ("session", base_codec::json_str("chat:orig")),
+    ("jobId", base_codec::json_str(sid)),
+    ("action", base_codec::json_str("stop")),
+    ("expectedState", base_codec::json_str("running")),
+    ("expectedScheduleVersion", sql_db::int64_to_json(v0)),
+  ]), 5400L)
+  asj_must(aba_stop.is_err(), "ABA stale scheduleVersion must refuse running->paused->running schedule")
+  match db.first("SELECT state, paused, COALESCE(restarts, 0) AS restarts FROM jobs WHERE id = ?1", [base_codec::json_str(sid)]) {
+    Ok(Some(row)) => asj_must(text_column(row, "state") == "running" && int_column(row, "paused") == 0L && int_column(row, "restarts") == v0 + 2L, "schedule version must increment on pause and resume")
+    _ => panic("missing schedule row after ABA check")
+  }
+
+  // (f) R2 P1-4: Exited service (port IS NOT NULL) is never crowded out by >200 newer history rows
+  //     and never shadowed by a terminal in-memory record.
+  let old_svc = station_jobs::JobRecord::{ ..asj_make_record(d, "j-svc-old", "chat:orig", "tok-osvc", station_jobs::JobState::Exited, Some(500L), port=Some(9090)), started_at: 100L, ended_at: Some(200L) }
+  let old_svc_mem = station_jobs::JobRecord::{ ..old_svc, state: station_jobs::JobState::Stopped }
+  asj_must(station_store::insert_job(db, saved_job(old_svc)).is_ok(), "insert old exited service")
+  asj_must(jobs.load_from_store(old_svc_mem), "load stale stopped memory record for old service")
+  for i in 0..<205 {
+    let hist = station_jobs::JobRecord::{ ..asj_make_record(d, "j-hist-" + i.to_string(), "chat:orig", "tok-h-" + i.to_string(), station_jobs::JobState::Exited, Some(1000L + i.to_int64())), started_at: 2000L + i.to_int64(), ended_at: Some(2500L + i.to_int64()) }
+    asj_must(station_store::insert_job(db, saved_job(hist)).is_ok(), "insert history row " + i.to_string())
+  }
+  let listed2 = match peer_left_jobs_list_at(db, jobs, "st-a", "Maple", "w1", "w1", base_codec::json_obj([("session", base_codec::json_str("chat:orig"))])) {
+    Ok(v) => v
+    Err(e) => panic("peer_left_jobs_list_at 2 failed: " + e.message)
+  }
+  let mut found_svc = ""
+  let mut found_sched_v = -1L
+  for item in values(prop(listed2, "jobs")) {
+    if field(item, "id") == "j-svc-old" { found_svc = field(item, "kind") + ":" + field(item, "state") }
+    if field(item, "id") == sid { found_sched_v = match prop(item, "scheduleVersion") { Num(v, _) => v.to_int64(); _ => -1L } }
+  }
+  asj_must(found_svc == "service:exited", "exited service must appear despite 205 newer history rows and stopped mem record, got " + found_svc)
+  asj_must(found_sched_v == v0 + 2L, "scheduleVersion must be exposed in peer_left_jobs_list_at, got " + found_sched_v.to_string())
 
   asj_clear_job_hooks(jobs)
   db.close()
