@@ -228,6 +228,7 @@ test "ending acks: the leader of a chat whose turn was over before the stop is t
         debug_assert(match a.owner.waiting.get("c") { Some(t) => t.seconds == 600L; None => false }, what + ": and it waits")
       }
       a.engine.close()
+      a.release_owner()
       let b = oo_open(w, a.name, a.data, a.db)
       b.engine.owed.take_up(handed)
       settle_owed_ends(None, b.engine, b.db, b.owner, 4000L, all=true)

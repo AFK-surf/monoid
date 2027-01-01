@@ -274,6 +274,7 @@ test "notices rest: a call's answer from before a stop rests as it is handed on,
 // The station's next process, as its actor starts it (opener_owed_test.pion's keeps no notice).
 fn OoStation::next(self : OoStation, w : World, stops~ : Array[base_codec::Json] = []) -> OoStation {
   self.engine.close()
+  self.release_owner()
   let to = oo_open(w, self.name, self.data, self.db)
   debug_assert(to.owner.notices.keep_in(to.db, stops~).is_ok(), "kept")
   to.remote.tell_owed()

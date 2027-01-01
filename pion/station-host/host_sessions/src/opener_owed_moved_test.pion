@@ -88,6 +88,7 @@ test "opener_owed: a leader handed on in the turn it was told in is told again w
     b.opened("st-a", "c", "", "p")
     let _ = a.begins("p1")
     if spoke { jno_must_run(a.db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,900,'1.900','message','agent','p','on it',?1)", [sql_db::int64_to_json(WID_AT + 5L)]) }
+    if a.owner.active.get("p") is Some(prev) { prev.input.release(w) }
     let _ = a.owner.active.remove("p")
     a.engine.end_or_owe("p", "p1", "aborted", base_codec::json_str("other: handed_off"), 3000L)
     a.went("p", "st-b")
@@ -302,7 +303,7 @@ test "opener_owed: a leader gone from one station and not shown yet on the next 
   }
 }
 
-test "opener_owed: a hand-over here that ended has what leaders are owed looked through" {
+test "opener_owed: a hand-over here that ended has what leaders are owed looked through" (w : World) {
   let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box = match made { Ok(b) => b; Err(e) => panic(e) }
   let gate = host_mesh::SpoolGate::new()
@@ -310,6 +311,7 @@ test "opener_owed: a hand-over here that ended has what leaders are owed looked 
   debug_assert(box.receive() is None, "one only begun")
   hand_ins_gate(gate, box, [("st-a", OO_WS, "h1", false), ("st-a", OO_WS, "h2", false)])
   debug_assert(box.receive() is Some(HandInsEnded) && box.receive() is None, "once")
+  box.release(w)
 }
 
 // Leader `p` goes from `from`, shown on `to`.

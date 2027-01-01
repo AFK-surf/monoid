@@ -34,8 +34,11 @@ fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
   let given = self.next_reads(turns)
   if given != "" {
     let ended = turns[turns.length() - 1]
-    if self.a.owner.active.get("p") is Some(r) && r.turn == ended { r.input.release(self.w) }
+    let prev = self.a.owner.active.get("p")
     let _ = actor_handle_ended_with(None, None, self.a.engine, self.a.db, self.a.owner, "p", ended, None, self.a.data, self.now(), 10000L)
+    if prev is Some(r) && r.turn == ended && (match self.a.owner.active.get("p") { Some(cur) => cur.turn != ended; None => true }) {
+      r.input.release(self.w)
+    }
   }
   given
 }

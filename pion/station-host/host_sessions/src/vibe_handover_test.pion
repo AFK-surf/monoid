@@ -66,7 +66,7 @@ fn vh_pool_new(w : World, name : String) -> VhPool {
   let _ = engine_db.exec("PRAGMA synchronous = OFF;")
   let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let events = match events_res { Ok(m) => m; Err(e) => panic(e) }
-  let engine = match test_mem_attach(dir, events, engine_db) { Ok(e) => e; Err(e) => panic(e) }
+  let engine = match test_mem_attach(dir, events, engine_db) { Ok(e) => e; Err(e) => { events.release(w); engine_db.close(); db.close(); panic(e) } }
   VhPool::{ w, name: full_name, dir, db, engine_db, events, engine, uses: 0 }
 }
 
