@@ -261,9 +261,9 @@ pub fn tg_next_raw_slice(text : String, max_cp : Int, allow_space~ : Bool = true
     if cp == 10 {
       if cp_count >= half {
         last_nl = i
-        if prev_nl {
-          last_para = i - 1
-        }
+      }
+      if prev_nl && cp_count > half {
+        last_para = i - 1
       }
       prev_nl = true
     } else {
@@ -277,6 +277,14 @@ pub fn tg_next_raw_slice(text : String, max_cp : Int, allow_space~ : Bool = true
   }
   if i >= n {
     return (text, "")
+  }
+  // Match `split_for_slack`'s `win_len = limit + 1`: check code point at index `max_cp`.
+  let (cp_end, _) = utf8_decode_one(text, i)
+  if cp_end == 10 {
+    last_nl = i
+    if prev_nl && max_cp > half {
+      last_para = i - 1
+    }
   }
   let cut = if last_para >= 0 {
     last_para

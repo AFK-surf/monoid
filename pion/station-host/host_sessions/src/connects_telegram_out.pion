@@ -86,7 +86,7 @@ fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0
   if host_connects::telegram_plugin_enabled() {
     if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
       // Avoid re-entrant deadlock when the driver thread is waiting on inbound ack (e.g. refusal notice).
-      if run.in_inbound_wait.load() == 0 {
+      if !builtin_tg_in_inbound_wait(run.connect_id, run.gen) {
         match builtin_tg_post(run, inbox, stop, channel, thread_ts, reply_to, text, card, files, token=cfg.telegram_bot_token, words=Some(words)) {
           Ok(id) => return Ok(id)
           Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e) }

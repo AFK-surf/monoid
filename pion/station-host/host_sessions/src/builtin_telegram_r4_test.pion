@@ -82,50 +82,26 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
   )
   r4_tg_ck(on_ch.try_recv() == Ok(Some(true)), "startup error signalled on_change")
 
-  // P2-1 & P1-1b: `builtin_tg_ended` closes `run.ended` so two concurrent waiters both observe completion.
+  // P2-1 & P1-1b: `builtin_tg_finish_run` closes `run.ended` so two concurrent waiters both observe completion.
   let e_stop = host_runtime::CancelToken::new()
-  let e_run = BuiltinTgRun::{
-    serial: 701L,
-    connect_id: "tg-r4-end",
-    ws: "ws-r4",
-    bot_id: "123",
-    fingerprint: "",
-    media_dir: d_ws + "/m",
-    inbox: Mutex::new(Some(host_plugins::ConnectInbox::new())),
-    stop: e_stop,
-    ended: Channel::new(1),
-    in_inbound_wait: AtomicInt::new(0),
-    conflict_stopped: AtomicInt::new(0),
-  }
-  BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-r4-end", e_run) })
-  builtin_tg_ended(e_run)
-  r4_tg_ck(builtin_tg_run("tg-r4-end").is_none(), "ended run removed from BUILTIN_TG_RUNS")
+  let e_run = mk_test_tg_run(701L, "tg-r4-end", d_ws + "/m", inbox=Some(host_plugins::ConnectInbox::new()), stop=e_stop)
+  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-r4-end", e_run) })
+  builtin_tg_finish_run(e_run)
+  r4_tg_ck(BUILTIN_TG_REGISTRY.get("tg-r4-end").is_none(), "ended run removed from BUILTIN_TG_REGISTRY.runs")
   r4_tg_ck(
     e_run.ended.recv_timeout(200L) == Ok(None) && e_run.ended.recv_timeout(200L) == Ok(None),
     "both waiters observed closed ended channel",
   )
 
-  // P2-2: `collect_all_builtin_tg_runs` cancels upfront before waiting.
-  let c_run = BuiltinTgRun::{
-    serial: 702L,
-    connect_id: "tg-r4-col",
-    ws: "ws-r4",
-    bot_id: "123",
-    fingerprint: "",
-    media_dir: d_ws + "/m",
-    inbox: Mutex::new(Some(host_plugins::ConnectInbox::new())),
-    stop: host_runtime::CancelToken::new(),
-    ended: Channel::new(1),
-    in_inbound_wait: AtomicInt::new(0),
-    conflict_stopped: AtomicInt::new(0),
-  }
-  BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-r4-col", c_run) })
-  let got_all = collect_all_builtin_tg_runs()
+  // P2-2: `BUILTIN_TG_REGISTRY.collect_all` cancels upfront before waiting.
+  let c_run = mk_test_tg_run(702L, "tg-r4-col", d_ws + "/m", inbox=Some(host_plugins::ConnectInbox::new()))
+  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-r4-col", c_run) })
+  let got_all = BUILTIN_TG_REGISTRY.collect_all()
   r4_tg_ck(
     got_all.length() >= 1 && host_runtime::cancelled(c_run.stop),
-    "collect_all_builtin_tg_runs cancelled run upfront",
+    "collect_all cancelled run upfront",
   )
-  BUILTIN_TG_RUNS.with_lock(fn(m) { let _ = m.remove("tg-r4-col") })
+  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("tg-r4-col") })
 
   // P2-5: `in_inbound_wait` stays 0 if `inbound.send` fails on a closed channel.
   let wf = AtomicInt::new(0)
@@ -242,11 +218,11 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
       }
     })
     settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in)
-    let r1 = match builtin_tg_run("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r1 missing") }
+    let r1 = match BUILTIN_TG_REGISTRY.get("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r1 missing") }
     request_builtin_telegram_reconnect("tg-tok-rc")
     settle_builtin_telegram_connects(w, s, d_tk, tk_tools, None, None, tk_in)
-    let r2 = match builtin_tg_run("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r2 missing") }
-    r4_tg_ck(r2.serial != r1.serial, "same-token reconnect rebuilt driver with new serial")
+    let r2 = match BUILTIN_TG_REGISTRY.get("tg-tok-rc") { Some(r) => r; None => panic("tok-rc r2 missing") }
+    r4_tg_ck(r2.gen != r1.gen, "same-token reconnect rebuilt driver with new gen")
     let out_dl = clock_monotonic_us() / 1000L + 3000L
     let sl : Channel[Bool] = Channel::new(1)
     let mut r2_inb : Option[host_plugins::ConnectInbox] = None

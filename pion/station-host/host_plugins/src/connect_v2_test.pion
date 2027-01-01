@@ -1467,3 +1467,81 @@ test "connect v2: post_v2_owned generic errors, abandon-before-start, and wait-a
   inbox.close()
   ck(station_sys::read_file_strict(f2) is Ok(_), "unrelated file untouched")
 }
+
+test "connect v2: PostSlot abandon-before-start and wait-after-begin concurrency semantics" (w : World) {
+  // 1) Timeout/cancel before `begin()` sets `abandoned` so subsequent `begin()` returns false.
+  let s1 = PostSlot::new()
+  let stop1 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop1)
+  let r1 = s1.recv_timeout(5000L, stop=Some(stop1))
+  ck(r1 is Err(e) && e.contains("stopped"), "cancelled before begin returns stopped error")
+  ck(!s1.begin(), "begin returns false after abandon")
+
+  // 2) Timeout before `begin()` also abandons cleanly.
+  let s2 = PostSlot::new()
+  let r2 = s2.recv_timeout(20L)
+  ck(r2 is Err(e) && e.contains("did not answer in time"), "timeout before begin returns timeout error")
+  ck(!s2.begin(), "begin returns false after timeout abandon")
+
+  // 3) Once `begin()` succeeds, `recv_timeout` waits past cancel/deadline for `deliver()` real result.
+  let s3 = PostSlot::new()
+  ck(s3.begin(), "begin succeeds before abandon")
+  let stop3 = host_runtime::CancelToken::new()
+  let wait_done : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+  let entered : Channel[Bool] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let _ = entered.send(true)
+      let _ = wait_done.send(s3.recv_timeout(15L, stop=Some(stop3)))
+    })
+    let _ = entered.recv_timeout(5000L)
+    host_runtime::cancel(stop3)
+    // Even after deadline + cancel, started slot must stay blocked until deliver().
+    ck(wait_done.recv_timeout(60L) is Err(_), "started slot waits past deadline and cancel")
+    s3.deliver(Ok(ConnectPostResult::{ message_id: "real-42", thread_id: "t1" }))
+    match wait_done.recv_timeout(5000L) {
+      Ok(Some(Ok(res))) => ck(res.message_id == "real-42" && res.thread_id == "t1", "started slot returned delivered result")
+      _ => panic("expected delivered result after begin")
+    }
+  })
+
+  // 4) `deliver()` before `recv_timeout()` (even with cancelled token) returns the delivered result.
+  let s4 = PostSlot::new()
+  ck(s4.begin(), "s4 begin ok")
+  s4.deliver(Ok(ConnectPostResult::{ message_id: "early-99", thread_id: "" }))
+  let stop4 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop4)
+  match s4.recv_timeout(5000L, stop=Some(stop4)) {
+    Ok(res) => ck(res.message_id == "early-99", "pre-delivered result wins over cancel")
+    Err(e) => panic("expected pre-delivered result, got: " + e)
+  }
+
+  // 5) Concurrent contention: either caller abandons (begin=false) or driver begins and delivers real result.
+  for _ in 0..<20 {
+    let s5 = PostSlot::new()
+    let stop5 = host_runtime::CancelToken::new()
+    let driver_won = AtomicInt::new(0)
+    let got_ch : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        if s5.begin() {
+          driver_won.store(1)
+          s5.deliver(Ok(ConnectPostResult::{ message_id: "race-ok", thread_id: "" }))
+        }
+      })
+      spawn(sc, fn() -> Unit {
+        host_runtime::cancel(stop5)
+        let _ = got_ch.send(s5.recv_timeout(100L, stop=Some(stop5)))
+      })
+    })
+    match got_ch.recv_timeout(5000L) {
+      Ok(Some(res)) =>
+      if driver_won.load() == 1 {
+        ck(res is Ok(r) && r.message_id == "race-ok", "when begin wins race, caller gets real result")
+      } else {
+        ck(res is Err(_), "when abandon wins race, caller gets stopped error")
+      }
+      _ => panic("race slot hung")
+    }
+  }
+}

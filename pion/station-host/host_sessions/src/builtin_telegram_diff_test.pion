@@ -32,6 +32,19 @@ fn tgdiff_ck(cond : Bool, msg : String) -> Unit {
   if !cond { panic("tgdiff: " + msg) }
 }
 
+fn mk_test_tg_run(gen : Int64, connect_id : String, media_dir : String, inbox~ : Option[host_plugins::ConnectInbox] = None, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> BuiltinConnectRun {
+  BuiltinConnectRun::{
+    connect_id,
+    gen,
+    config_hash: "",
+    media_dir,
+    stop,
+    ended: Channel::new(1),
+    inbox: Mutex::new(inbox),
+    connected: AtomicInt::new(0),
+  }
+}
+
 fn run_builtin_telegram_driver(w : World, data : String, cfg : host_connects::LiveConnectConfig, tools : host_plugins::PluginTools, wasm : Bytes, handle : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, media_dir : String, clock~ : Option[() -> Int64] = None, async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None, in_inbound_wait~ : Option[AtomicInt] = None) -> Unit {
   let _ = run_builtin_telegram_driver_once(w, data, cfg, tools, wasm, handle, on_change, inbound, inbox, stop, media_dir, clock~, async_transport~, in_inbound_wait~)
 }
@@ -356,7 +369,7 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let out_inbox = host_plugins::ConnectInbox::new()
   let out_done : Channel[Bool] = Channel::new(1)
   let out_media_dir = d_out + "/telegram-media/" + TGDIFF_CID
-  let out_run = BuiltinTgRun::{ serial: 1L, connect_id: TGDIFF_CID, ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: out_media_dir, inbox: Mutex::new(Some(out_inbox)), stop: out_stop, ended: Channel::new(1), in_inbound_wait: AtomicInt::new(0), conflict_stopped: AtomicInt::new(0) }
+  let out_run = mk_test_tg_run(1L, TGDIFF_CID, out_media_dir, inbox=Some(out_inbox), stop=out_stop)
   let out_ups = [
     tgdiff_msg_update(801L, 81L, 7777L, "private", 7777L, "/start BAD11111"),
     tgdiff_msg_update(802L, 82L, 7777L, "private", 7777L, "BAD22222"),
@@ -602,10 +615,12 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + re_port.to_string()).as_cstr(), 1) }
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
   let re_stop = host_runtime::CancelToken::new()
-  let re_wait = AtomicInt::new(0)
+  let re_flags = BuiltinTgFlags::new(99L)
+  let re_wait = re_flags.in_inbound_wait
   let re_inbox = host_plugins::ConnectInbox::new()
-  let re_run = BuiltinTgRun::{ serial: 99L, connect_id: "tg-reent", ws: TGDIFF_WS, bot_id: TGDIFF_BOT_ID, fingerprint: "", media_dir: d_re + "/m", inbox: Mutex::new(Some(re_inbox)), stop: re_stop, ended: Channel::new(1), in_inbound_wait: re_wait, conflict_stopped: AtomicInt::new(0) }
-  BUILTIN_TG_RUNS.with_lock(fn(m) { m.set("tg-reent", re_run) })
+  let re_run = mk_test_tg_run(99L, "tg-reent", d_re + "/m", inbox=Some(re_inbox), stop=re_stop)
+  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-reent", re_run) })
+  BUILTIN_TG_FLAGS.with_lock(fn(m) { m.set("tg-reent", re_flags) })
   let re_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
   let re_ps = BuiltinTgPairState::new()
   let re_calls = AtomicInt::new(0)
@@ -654,7 +669,8 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     let wfd = tcp_connect(w, "127.0.0.1", re_port)
     if wfd >= 0 { tcp_close(w, wfd) }
   })
-  BUILTIN_TG_RUNS.with_lock(fn(m) { let _ = m.remove("tg-reent") })
+  BUILTIN_TG_FLAGS.with_lock(fn(m) { let _ = m.remove("tg-reent") })
+  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("tg-reent") })
   tcp_close(w, re_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
@@ -717,9 +733,9 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
 
   // R3 P2-1: request_builtin_telegram_reconnect ignores requests when STILLFAIL_TELEGRAM_PLUGIN is disabled.
   let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
-  BUILTIN_TG_RECONNECT.with_lock(fn(xs) { xs.clear() })
+  BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.clear() })
   request_builtin_telegram_reconnect("tg-off")
-  tgdiff_ck(BUILTIN_TG_RECONNECT.with_lock(fn(xs) { xs.length() }) == 0, "reconnect ignored when plugin flag off")
+  tgdiff_ck(BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.length() }) == 0, "reconnect ignored when plugin flag off")
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 
   // P1-2 & P1-3: settle_builtin_telegram_connects lifecycle (start, forced Reconnect, pause, move, disable->re-enable, drain).
@@ -750,18 +766,18 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
       }
     })
     settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
-    let r1 = match builtin_tg_run("tg-lc") { Some(r) => r; None => panic("lc start missing") }
+    let r1 = match BUILTIN_TG_REGISTRY.get("tg-lc") { Some(r) => r; None => panic("lc start missing") }
     // Forced Reconnect restarts even when fingerprint is unchanged.
     request_builtin_telegram_reconnect("tg-lc")
     settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
-    let r2 = match builtin_tg_run("tg-lc") { Some(r) => r; None => panic("lc reconnect missing") }
-    tgdiff_ck(r2.serial != r1.serial, "forced Reconnect replaced serial")
+    let r2 = match BUILTIN_TG_REGISTRY.get("tg-lc") { Some(r) => r; None => panic("lc reconnect missing") }
+    tgdiff_ck(r2.gen != r1.gen, "forced Reconnect replaced gen")
     // Move pause stops & prevents restart until released.
     let p_gen = plugin_move_pause_register_sync("op-lc", ["tg-lc"].to_imm())
-    let p_gone = collect_builtin_tg_runs_for_move_pause(["tg-lc"].to_imm(), "op-lc", p_gen)
-    tgdiff_ck(p_gone.length() == 1 && drained_builtin_tg_in(p_gone, 5000L), "move pause drained built-in telegram")
+    let p_gone = BUILTIN_TG_REGISTRY.collect_for_move_pause(["tg-lc"].to_imm(), "op-lc", p_gen)
+    tgdiff_ck(p_gone.length() == 1 && BUILTIN_TG_REGISTRY.drained_in(p_gone, 5000L), "move pause drained built-in telegram")
     settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
-    tgdiff_ck(builtin_tg_run("tg-lc").is_none(), "paused connect stays stopped")
+    tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "paused connect stays stopped")
     let _ = plugin_move_pause_release_op("op-lc")
     // Unsettled move record blocks restart.
     let mv_dir = d_lc + "/replica/connects-moving"
@@ -769,21 +785,21 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
     let mv_file = mv_dir + "/" + crypto::sha256_hex("tg-lc".to_bytes()).slice(0, 32) + ".json"
     tgdiff_ck(station_sys::write_file_atomic(mv_file, "{\"id\":\"tg-lc\",\"to\":\"peer-2\",\"ws\":\"ws-tgdiff\"}".to_bytes(), mode=384), "write move record")
     settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
-    tgdiff_ck(builtin_tg_run("tg-lc").is_none(), "moving connect stays stopped")
+    tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "moving connect stays stopped")
     let _ = station_sys::unlink(mv_file)
     // Disable removes run; re-enable starts fresh run.
     let orig_cfg = match station_sys::read_file_strict(d_lc + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read lc config") }
     let dis_cfg = orig_cfg.replace("\"enabled\":true", "\"enabled\":false")
     tgdiff_ck(station_sys::write_file_atomic(d_lc + "/config.json", dis_cfg.to_bytes(), mode=384), "disable config")
     settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
-    tgdiff_ck(builtin_tg_run("tg-lc").is_none(), "disabled connect stopped")
+    tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "disabled connect stopped")
     let en_cfg = dis_cfg.replace("\"enabled\":false", "\"enabled\":true")
     tgdiff_ck(station_sys::write_file_atomic(d_lc + "/config.json", en_cfg.to_bytes(), mode=384), "re-enable config")
     settle_builtin_telegram_connects(w, s, d_lc, lc_tools, None, None, lc_in)
-    let r3 = match builtin_tg_run("tg-lc") { Some(r) => r; None => panic("re-enable failed") }
-    tgdiff_ck(r3.serial != r2.serial, "re-enable started new serial")
+    let r3 = match BUILTIN_TG_REGISTRY.get("tg-lc") { Some(r) => r; None => panic("re-enable failed") }
+    tgdiff_ck(r3.gen != r2.gen, "re-enable started new gen")
     tgdiff_ck(drain_builtin_telegram_connects(budget_ms=5000L), "drain_builtin_telegram_connects ok")
-    tgdiff_ck(builtin_tg_run("tg-lc").is_none(), "drained connect cleared")
+    tgdiff_ck(BUILTIN_TG_REGISTRY.get("tg-lc").is_none(), "drained connect cleared")
     host_runtime::cancel(lc_stop)
     let wfd = tcp_connect(w, "127.0.0.1", lc_port)
     if wfd >= 0 { tcp_close(w, wfd) }

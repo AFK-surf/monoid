@@ -397,6 +397,8 @@ fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : Built
       }
     },
     fn(ms) { builtin_connect_sleep_cancellable(run.stop, PLUGIN_CONNECTS_STOP, ms) },
+    data,
+    on_log=fn(msg) { io_eprintln(w, msg) },
   )
 }
 
@@ -416,6 +418,7 @@ fn settle_builtin_weixin_connects(w : World, s : Scope, data : String, tools : h
       Ok(out)
     },
     fn(id) { is_plugin_move_paused(id) || host_upkeep::connect_move_pending(data, id) },
+    data,
     on_log=fn(msg) { io_eprintln(w, msg) },
   )
   for pair in to_spawn {

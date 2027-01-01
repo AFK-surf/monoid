@@ -3,10 +3,12 @@
 // dependency; overridable via `STILLFAIL_TELEGRAM_PLUGIN_WASM`) under `ConnectDriver v2` while keeping native
 // routing keys (`kind: "telegram"` / `"telegram-edit"` / `"telegram-pair"`, `connect_id: cfg.id`,
 // `surface: "telegram:" + cfg.id`, bare Telegram user id, `tg_<chat>` / `tg_<chat>.t<topic>`) and sharing
-// `<data>/telegram-state.json` (offsets/pairings/tails) and `<data>/telegram-names.json` (people/chat names).
-// Outbound posts, downloads, typing, reactions, callback answers/edits, and card closing route through
-// `connect_telegram.wasm` (`connects_telegram_out.pion`), falling back to native `host_connects` only after
-// a 409 conflict stops inbound polling or when re-entrant during inbound ack wait (or `STILLFAIL_TELEGRAM_PLUGIN=0`).
+// `<data>/telegram-state.json` (offsets/pairings/tails), `<data>/telegram-names.json` (people/chat names),
+// and in-memory handle cache (`telegram_note_handle`).
+// Outbound posts, downloads, typing, reactions, and cross-station card closing route through
+// `connect_telegram.wasm` (`connects_telegram_out.pion`); inbound callback answers/edits run inside
+// `connect_telegram.wasm` directly. Falls back to native `host_connects` only after a 409 conflict stops
+// inbound polling, when re-entrant during inbound ack wait, or when `STILLFAIL_TELEGRAM_PLUGIN=0`.
 // Hold-offset album (`media_group_id`) aggregation runs inside `connect_telegram.wasm` (`limit: 10` in host mode,
 // 500ms idle / 1500ms max hold without advancing `tg:offset` until settled and accepted).
 //
@@ -16,19 +18,21 @@
 //   (bounded by `limits.maxAsyncSteps: 16`).
 // - Local card close (`telegram_shown.pion`) still calls `host_connects::telegram_card_ended` directly with the
 //   stored full body; cross-station card close (`connects_telegram_out.pion`) routes through `connect_telegram.wasm`
-//   (`body_text` / `body_v2` from `tg_card_end_plan`). Both share `TG_MAX_CHUNK` (3500) so the edited last chunk matches.
-// - Reconnect race: `register_channel` no longer copies stale status fields from a previous `ChannelRecord`, so a
-//   rare same-credential reconnect may briefly clear last status until the driver emits its next status event.
+//   (`body_text` / `body_v2` from `tg_card_end_plan`). For cards, both share `TG_MAX_CHUNK` (3500) so the edited last
+//   chunk matches (non-card raw posts in `connect_telegram` slice at `TG_RAW_SLICE_LIMIT` = 2600).
+// - Reconnect race: `register_channel` creates a fresh `ChannelRecord` and replays `pending_events` rather than
+//   copying stale status fields from a previous `ChannelRecord`, so a rare same-credential reconnect may briefly
+//   clear last status until the driver emits its next status event.
 //
 // State transition table (verified by `builtin_telegram_diff_test.pion`, `builtin_telegram_r4_test.pion`,
 // `builtin_telegram_parity_test.pion`, and `blackbox-http-telegram.test.ts`):
 // | # | Scenario / Transition                      | Trigger                                   | Expected State / Invariant |
 // |---|--------------------------------------------|-------------------------------------------|----------------------------|
 // | 1 | Default on (`=0` rollback)                 | Unset or `!= "0"`, embedded Wasm OK       | `telegram_plugin_active=true`, `plugin_handled_kinds=["telegram"]`, `getMe` 200 -> `Opened` |
-// | 2 | Startup failure backoff recovery           | Uncancelled startup fail (e.g. net init)  | Retryable exit -> `2s -> 5s -> 15s -> 30s -> 60s` backoff; fresh `ConnectInbox` per attempt; `stop`/`Reconnect` wakes at once |
-// | 3 | 3 crashes/min backoff recovery             | Driver exits uncancelled (e.g. closed inbox / trap) | Enters same backoff ladder (`2s..60s`) with fresh `ConnectInbox`, resets on `connected` |
+// | 2 | Startup failure backoff recovery           | Uncancelled startup fail (e.g. net init)  | Retryable exit -> shared `1s -> 2s -> 5s -> 15s -> 30s -> 60s` backoff; fresh `ConnectInbox` per attempt; `stop`/`Reconnect` wakes at once |
+// | 3 | 3 crashes/min backoff recovery             | Driver exits uncancelled (e.g. closed inbox / trap) | Enters same backoff ladder (`1s..60s`) with fresh `ConnectInbox`, resets on `connected` |
 // | 4 | HTTP 409 conflict (inbound stop, out live) | `getUpdates` 409 (`stopped_conflict`)     | Inbound stops (no 409 spam), `conflict_stopped=1`, `AuthFailed` reported; `connects_telegram_out` falls through to native `sendMessage` |
-// | 5 | Same-token resave reconnect                | `ConnectsDoor::done` on token `PUT` 200   | Enqueues `BUILTIN_TG_RECONNECT`; next `settle_builtin_telegram_connects` stops old run & starts new serial |
+// | 5 | Same-token resave reconnect                | `ConnectsDoor::done` on token `PUT` 200   | Enqueues `BUILTIN_TG_REGISTRY.reconnects`; next `settle_builtin_telegram_connects` stops old run & starts new `gen` |
 // | 6 | Move-pause vs delete media dir cleanup     | Move pause / pending move / non-empty spool vs `DELETE` | Move-pause keeps spool & forbids deleting `media_dir`; permanent `DELETE` drains driver before clearing `media_dir` |
 // | 7 | Reply quote body + names/titles/handle     | `replyText`/`replyFiles`, `senderName`/`senderHandle`/`chatTitle` | Recorded via `telegram_record_replied`, `telegram_note_person`/`telegram_note_channel`, and `telegram_note_handle` (clears stale `@username` when empty) |
 // | 8 | Early error before `register_channel`      | `apply_socket_event` before `register_channel` | Buffered in `ConnectsHandle.state` (single lock with tombstones) and replayed on `register_channel`; late events after `unregister_channel` dropped |
@@ -48,7 +52,6 @@ import "station_sys"
 
 let BUILTIN_TG_PLUGIN_ID : String = "monoid.connect.telegram"
 let BUILTIN_TG_MAX_MISSES : Int = 5
-let BUILTIN_TG_REPLY_SLICE_MS : Int64 = 100L
 
 let BUILTIN_TG_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.telegram\",\"version\":\"0.1.0\",\"name\":\"Telegram connect\"," +
@@ -62,60 +65,46 @@ let BUILTIN_TG_MANIFEST : String =
 "\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Telegram bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.telegram.org\"],\"location\":\"url_path\"}}]}," +
 "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
 
-/// Running handle for one built-in Telegram driver (keyed by `cfg.id`).
-pub struct BuiltinTgRun {
-  pub serial : Int64
-  pub connect_id : String
-  pub ws : String
-  pub bot_id : String
-  pub fingerprint : String
-  pub media_dir : String
-  // Fresh `ConnectInbox` per driver attempt (`ConnectDriver::run` closes its inbox on exit).
-  pub inbox : Mutex[Option[host_plugins::ConnectInbox]]
-  pub stop : host_runtime::CancelToken
-  pub ended : Channel[Bool]
-  pub in_inbound_wait : AtomicInt
-  pub conflict_stopped : AtomicInt
+/// Telegram-specific runtime flags scoped to `(connect_id, gen)` alongside `BUILTIN_TG_REGISTRY`.
+struct BuiltinTgFlags {
+  gen : Int64
+  in_inbound_wait : AtomicInt
+  conflict_stopped : AtomicInt
 }
 
-pub fn BuiltinTgRun::active_inbox(self : BuiltinTgRun) -> Option[host_plugins::ConnectInbox] {
-  let cur = self.inbox.lock()
-  self.inbox.unlock()
-  cur
+fn BuiltinTgFlags::new(gen : Int64) -> BuiltinTgFlags {
+  BuiltinTgFlags::{ gen, in_inbound_wait: AtomicInt::new(0), conflict_stopped: AtomicInt::new(0) }
 }
 
-fn BuiltinTgRun::set_inbox(self : BuiltinTgRun, next : Option[host_plugins::ConnectInbox]) -> Option[host_plugins::ConnectInbox] {
-  let prev = self.inbox.lock()
-  self.inbox.set(next)
-  self.inbox.unlock()
-  prev
+enum TgDriverExit {
+  Stopped
+  Fatal
+  Retryable
 }
 
-fn BuiltinTgRun::clear_inbox(self : BuiltinTgRun) -> Option[host_plugins::ConnectInbox] {
-  self.set_inbox(None)
-}
-
-fn BuiltinTgRun::nudge_inbox(self : BuiltinTgRun) -> Unit {
-  match self.active_inbox() {
-    Some(inb) => inb.nudge()
-    None => ()
-  }
-}
-
-let BUILTIN_TG_SERIAL : AtomicInt = AtomicInt::new(1)
-let BUILTIN_TG_RUNS : Mutex[Map[String, BuiltinTgRun]] = Mutex::new(Map::new())
-let BUILTIN_TG_RECONNECT : Mutex[Array[String]] = Mutex::new([])
+let BUILTIN_TG_REGISTRY : BuiltinConnectRegistry = BuiltinConnectRegistry::new("telegram")
+let BUILTIN_TG_FLAGS : Mutex[Map[String, BuiltinTgFlags]] = Mutex::new(Map::new())
 // Fingerprint of connects halted by 401/409 so unrelated `connects_changed()` passes do not auto-restart them.
 let BUILTIN_TG_HALTED : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+fn builtin_tg_flags_for(connect_id : String, gen : Int64) -> Option[BuiltinTgFlags] {
+  BUILTIN_TG_FLAGS.with_lock(fn(m) {
+    match m.get(connect_id) { Some(f) if f.gen == gen => Some(f); _ => None }
+  })
+}
+
+fn builtin_tg_in_inbound_wait(connect_id : String, gen : Int64) -> Bool {
+  match builtin_tg_flags_for(connect_id, gen) {
+    Some(f) => f.in_inbound_wait.load() != 0
+    None => false
+  }
+}
 
 /// Queues a forced stop+start for built-in Telegram `connect_id` even if its config fingerprint is unchanged.
 pub fn request_builtin_telegram_reconnect(connect_id : String) -> Unit {
   if connect_id == "" || !host_connects::telegram_plugin_enabled() { return }
   BUILTIN_TG_HALTED.with_lock(fn(hm) { let _ = hm.remove(connect_id) })
-  BUILTIN_TG_RECONNECT.with_lock(fn(xs) {
-    if !xs.contains(connect_id) { xs.push(connect_id) }
-  })
-  host_plugins::connects_changed()
+  BUILTIN_TG_REGISTRY.request_reconnect(connect_id, host_plugins::connects_changed)
 }
 
 /// Loads and verifies the pinned built-in `connect_telegram.wasm` bytes via `host_connects`.
@@ -311,20 +300,6 @@ fn BuiltinTgPairState::forget(self : BuiltinTgPairState, uid : String) -> Unit {
 }
 fn BuiltinTgPairState::clear_all(self : BuiltinTgPairState) -> Unit { self.misses.with_lock(fn(xs) { xs.clear() }) }
 
-fn builtin_tg_wait_ack(ack : Channel[host_connects::InboundAck], stop : host_runtime::CancelToken, wait_ms : Int64) -> Option[host_connects::InboundAck] {
-  let until = clock_monotonic_us() / 1000L + wait_ms
-  while !host_runtime::cancelled(stop) {
-    let left = until - clock_monotonic_us() / 1000L
-    if left <= 0L { return None }
-    match ack.recv_timeout(if left > BUILTIN_TG_REPLY_SLICE_MS { BUILTIN_TG_REPLY_SLICE_MS } else { left }) {
-      Ok(Some(v)) => return Some(v)
-      Ok(None) => return None
-      Err(_) => ()
-    }
-  }
-  None
-}
-
 fn builtin_tg_pair_msg_id(mid : String) -> String {
   if !mid.starts_with("pair:") { return mid }
   let rest = mid.slice(5, mid.length())
@@ -335,7 +310,7 @@ fn builtin_tg_pair_msg_id(mid : String) -> String {
 fn builtin_tg_settle_pair_ack(w : World, data : String, inbox : host_plugins::ConnectInbox, pair_state : BuiltinTgPairState, stop : host_runtime::CancelToken, pkey : String, channel : String, uid : String, ack : Channel[host_connects::InboundAck], wait_flag : Option[AtomicInt]) -> Result[Unit, (String, String)] {
   let words = host_upkeep::config_lang(w, data)
   match wait_flag { Some(f) => { let _ = f.fetch_add(1) }; None => () }
-  let res = builtin_tg_wait_ack(ack, stop, host_connects::TG_TAKEN_MS)
+  let res = builtin_connect_wait_ack(ack, stop, host_connects::TG_TAKEN_MS)
   match wait_flag { Some(f) => { let _ = f.fetch_add(-1) }; None => () }
   match res {
     Some(host_connects::InboundAck::Taken) => {
@@ -391,6 +366,19 @@ fn builtin_tg_handle_pair(w : World, data : String, cfg : host_connects::LiveCon
 /// Converts a `connect_telegram.wasm` `ConnectEvent` into a native `ConnectInboundEvent` (preserving
 /// `kind: "telegram"` / `"telegram-edit"` / `"telegram-pair"`, `connect_id: cfg.id`,
 /// `surface: "telegram:" + cfg.id`, bare Telegram user id, and `tg_<chat>` / `tg_<chat>.t<topic>`).
+fn builtin_tg_rate_limit_secs(detail : String) -> String {
+  let low = proto::ascii_lower(detail)
+  let tag = "retry after "
+  let idx = low.index_of(tag)
+  if idx < 0 { return "1" }
+  let rest = detail.slice(idx + tag.length(), detail.length()).trim()
+  let mut end = 0
+  let bs = rest.to_bytes()
+  while end < bs.length() && bs[end].to_int() >= 48 && bs[end].to_int() <= 57 { end = end + 1 }
+  if end == 0 { return "1" }
+  match rest.slice(0, end).to_int64() { Some(n) if n > 0L => n.to_string(); _ => "1" }
+}
+
 fn builtin_tg_status_text(w : World, data : String, state : String, detail : String) -> String {
   let words = host_upkeep::config_lang(w, data)
   if state == "stopped_auth" {
@@ -403,7 +391,7 @@ fn builtin_tg_status_text(w : World, data : String, state : String, detail : Str
     return words.tr("station.telegram.conflict", [])
   }
   if state == "degraded" && detail.starts_with("rate limited:") {
-    return words.tr("station.telegram.rateLimited", [("seconds", "1")])
+    return words.tr("station.telegram.rateLimited", [("seconds", builtin_tg_rate_limit_secs(detail))])
   }
   if detail.contains("network error") { return "network error" }
   detail
@@ -488,7 +476,7 @@ pub fn builtin_tg_handle_event(w : World, data : String, cfg : host_connects::Li
     match wait_flag { Some(f) => { let _ = f.fetch_add(-1) }; None => () }
     return Err(("delivery_failed", "sessions inbound queue closed"))
   }
-  let ack_res = builtin_tg_wait_ack(ack, stop, host_connects::TG_TAKEN_MS)
+  let ack_res = builtin_connect_wait_ack(ack, stop, host_connects::TG_TAKEN_MS)
   match wait_flag { Some(f) => { let _ = f.fetch_add(-1) }; None => () }
   match ack_res {
     Some(host_connects::InboundAck::Taken) => {
@@ -651,218 +639,113 @@ fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connect
   if host_runtime::cancelled(stop) { TgDriverExit::Stopped } else if auth_flag.load() != 0 { TgDriverExit::Fatal } else { TgDriverExit::Retryable }
 }
 
-fn builtin_tg_ended(run : BuiltinTgRun) -> Unit {
-  match run.clear_inbox() { Some(inb) => inb.close(); None => () }
-  BUILTIN_TG_RUNS.with_lock(fn(m) {
-    match m.get(run.connect_id) { Some(cur) if cur.serial == run.serial => { let _ = m.remove(run.connect_id) }; _ => () }
+fn builtin_tg_finish_run(run : BuiltinConnectRun) -> Unit {
+  BUILTIN_TG_FLAGS.with_lock(fn(m) {
+    match m.get(run.connect_id) { Some(cur) if cur.gen == run.gen => { let _ = m.remove(run.connect_id) }; _ => () }
   })
-  run.ended.close()
-  if host_runtime::cancelled(run.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) { host_plugins::connects_changed() }
+  BUILTIN_TG_REGISTRY.finish_run(run, PLUGIN_CONNECTS_STOP, host_plugins::connects_changed)
 }
 
-fn collect_builtin_tg_runs_for_move_pause(ids : ImmArray[String], op_id : String, op_gen : Int64) -> Array[BuiltinTgRun] {
-  if ids.length() == 0 || !plugin_move_pause_op_active(op_id, op_gen) { return [] }
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  if !plugin_move_pause_add_ids(op_id, op_gen, ids.to_array()) {
-    PLUGIN_CONNECTS_SETTLING.unlock()
-    return []
-  }
-  let gone : Array[BuiltinTgRun] = []
-  BUILTIN_TG_RUNS.with_lock(fn(m) {
-    for id in ids {
-      match m.get(id) {
-        Some(r) => {
-          host_runtime::cancel(r.stop)
-          r.nudge_inbox()
-          gone.push(r)
+fn builtin_tg_run_supervisor(
+  w : World,
+  data : String,
+  cid : String,
+  run : BuiltinConnectRun,
+  flags : BuiltinTgFlags,
+  tools : host_plugins::PluginTools,
+  wasm_imm : ImmBytes,
+  h_opt : Option[host_connects::ConnectsHandle],
+  on_change : Option[host_runtime::BoundedChan[Bool]],
+  inbound : Channel[host_connects::ConnectInboundEvent],
+) -> Unit {
+  let fatal_flag = AtomicInt::new(0)
+  let paused = fn() { is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) }
+  run_builtin_connect_supervisor(
+    run, PLUGIN_CONNECTS_STOP, paused, host_plugins::ConnectInbox::new,
+    fn(cur_inbox) {
+      match host_connects::read_connects_config_path_strict(data) {
+        Ok(list) => {
+          for c in list {
+            if c.id == cid && c.kind == "telegram" && c.enabled {
+              let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+              if !in_scope { return BuiltinDriverExit::Stopped }
+              let exit = run_builtin_telegram_driver_once(
+                w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound,
+                cur_inbox, run.stop, run.media_dir,
+                in_inbound_wait=Some(flags.in_inbound_wait),
+                conflict_flag=Some(flags.conflict_stopped),
+                connected_flag=Some(run.connected),
+              )
+              return match exit {
+                TgDriverExit::Stopped => BuiltinDriverExit::Stopped
+                TgDriverExit::Fatal => { fatal_flag.store(1); BuiltinDriverExit::Stopped }
+                TgDriverExit::Retryable => BuiltinDriverExit::Retryable
+              }
+            }
+          }
+          BuiltinDriverExit::Stopped
         }
-        None => ()
+        Err(e) => { io_eprintln(w, "builtin telegram " + cid + ": config unreadable: " + e); BuiltinDriverExit::Retryable }
       }
-    }
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  gone
-}
-
-fn drained_builtin_tg_in(runs : Array[BuiltinTgRun], ms : Int64) -> Bool {
-  if runs.length() == 0 { return true }
-  for r in runs { host_runtime::cancel(r.stop); r.nudge_inbox() }
-  let until = clock_monotonic_us() / 1000L + ms
-  let mut all = true
-  for r in runs {
-    let left = until - clock_monotonic_us() / 1000L
-    match r.ended.recv_timeout(if left > 0L { left } else { 0L }) {
-      Ok(Some(_)) | Ok(None) => ()
-      Err(_) => all = false
-    }
+    },
+    fn(ms) { builtin_connect_sleep_cancellable(run.stop, PLUGIN_CONNECTS_STOP, ms) },
+    data,
+    on_log=fn(msg) { io_eprintln(w, msg) },
+  )
+  if fatal_flag.load() != 0 && !host_runtime::cancelled(run.stop) {
+    BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.set(run.connect_id, run.config_hash) })
   }
-  all
 }
 
 /// Reconciles running built-in Telegram drivers against `config.json` when plugin mode is active.
 fn settle_builtin_telegram_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
   if !host_connects::telegram_plugin_active(w) { let _ = drain_builtin_telegram_connects(); return }
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  let cs = match host_connects::read_connects_config_path_strict(data) {
-    Ok(v) => v
-    Err(e) => {
-      PLUGIN_CONNECTS_SETTLING.unlock()
-      io_eprintln(w, "builtin telegram: keeping running drivers (config unreadable: " + e + ")")
-      return
-    }
-  }
-  let force_ids = BUILTIN_TG_RECONNECT.with_lock(fn(xs) { let out = xs.copy(); xs.clear(); out })
-  BUILTIN_TG_HALTED.with_lock(fn(hm) {
-    for id in force_ids { let _ = hm.remove(id) }
-  })
-  let want : Map[String, host_connects::LiveConnectConfig] = Map::new()
-  for c in cs {
-    if c.kind != "telegram" || !c.enabled || c.telegram_bot_token == "" || c.telegram_bot_id == "" { continue }
-    let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
-    if !in_scope || host_upkeep::connect_move_pending(data, c.id) || is_plugin_move_paused(c.id) { continue }
-    want.set(c.id, c)
-  }
-  BUILTIN_TG_HALTED.with_lock(fn(hm) {
-    for id in hm.keys() {
-      match want.get(id) {
-        Some(c) if hm.get(id) == Some(host_connects::connect_worker_fingerprint(data, c)) => ()
-        _ => { let _ = hm.remove(id) }
+  let wasm_imm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => { io_eprintln(w, "builtin telegram: " + e); return } }
+  let to_spawn = BUILTIN_TG_REGISTRY.settle(
+    PLUGIN_CONNECTS_STOP,
+    fn() -> Result[Array[BuiltinConnectTarget], String] {
+      let cs = match host_connects::read_connects_config_path_strict(data) { Ok(v) => v; Err(e) => return Err(e) }
+      // Clear halted marks for queued reconnects right before reading them so a 401/409 exit
+      // arriving between `request_builtin_telegram_reconnect` and `settle` cannot swallow the retry.
+      let pending_reconn = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
+      if pending_reconn.length() > 0 {
+        BUILTIN_TG_HALTED.with_lock(fn(hm) {
+          for rid in pending_reconn { let _ = hm.remove(rid) }
+        })
       }
-    }
-  })
-  let stop_list : Array[BuiltinTgRun] = []
-  BUILTIN_TG_RUNS.with_lock(fn(m) {
-    for id in m.keys() {
-      let cur = m[id]
-      let keep = if force_ids.contains(id) { false } else {
-        match want.get(id) {
-          Some(c) => host_connects::connect_worker_fingerprint(data, c) == cur.fingerprint && !host_runtime::cancelled(cur.stop)
-          None => false
+      let out : Array[BuiltinConnectTarget] = []
+      let active_fps : Map[String, String] = Map::new()
+      for c in cs {
+        if c.kind != "telegram" || !c.enabled || c.telegram_bot_token == "" || c.telegram_bot_id == "" { continue }
+        let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+        if !in_scope { continue }
+        let fp = host_connects::connect_worker_fingerprint(data, c)
+        active_fps.set(c.id, fp)
+        let halted = BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.get(c.id) == Some(fp) })
+        if halted { continue }
+        out.push(BuiltinConnectTarget::{ connect_id: c.id, config_hash: fp, media_dir: plugin_media_dir_for(data, c.workspace, BUILTIN_TG_PLUGIN_ID, c.id) })
+      }
+      BUILTIN_TG_HALTED.with_lock(fn(hm) {
+        for id in hm.keys() {
+          match active_fps.get(id) { Some(fp) if hm.get(id) == Some(fp) => (); _ => { let _ = hm.remove(id) } }
         }
-      }
-      if !keep { host_runtime::cancel(cur.stop); cur.nudge_inbox(); stop_list.push(cur) }
-    }
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  let _ = drained_builtin_tg_in(stop_list, host_plugins::STOP_BUDGET_MS)
-  if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) { return }
-  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b; Err(e) => { io_eprintln(w, "builtin telegram: " + e); return } }
-  let start_list : Array[(host_connects::LiveConnectConfig, BuiltinTgRun)] = []
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  let cs2 = match host_connects::read_connects_config_path_strict(data) { Ok(v) => v; Err(_) => { PLUGIN_CONNECTS_SETTLING.unlock(); return } }
-  BUILTIN_TG_RUNS.with_lock(fn(m) {
-    for c in cs2 {
-      if c.kind != "telegram" || !c.enabled || c.telegram_bot_token == "" || c.telegram_bot_id == "" { continue }
-      if m.contains(c.id) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) { continue }
-      let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
-      if !in_scope || host_upkeep::connect_move_pending(data, c.id) || is_plugin_move_paused(c.id) { continue }
-      let fp = host_connects::connect_worker_fingerprint(data, c)
-      if BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.get(c.id) == Some(fp) }) { continue }
-      let media_dir = plugin_media_dir_for(data, c.workspace, BUILTIN_TG_PLUGIN_ID, c.id)
-      let serial = BUILTIN_TG_SERIAL.fetch_add(1).to_int64()
-      let run = BuiltinTgRun::{ serial, connect_id: c.id, ws: c.workspace, bot_id: c.telegram_bot_id, fingerprint: fp, media_dir, inbox: Mutex::new(None), stop: host_runtime::CancelToken::new(), ended: Channel::new(1), in_inbound_wait: AtomicInt::new(0), conflict_stopped: AtomicInt::new(0) }
-      m.set(c.id, run)
-      start_list.push((c, run))
-    }
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  let wasm_imm = wasm.to_imm()
-  for x in start_list {
-    let (cfg, run) = x
-    let cid = cfg.id
+      })
+      Ok(out)
+    },
+    fn(id) { is_plugin_move_paused(id) || host_upkeep::connect_move_pending(data, id) },
+    data,
+    on_log=fn(msg) { io_eprintln(w, msg) },
+  )
+  for pair in to_spawn {
+    let (run, _tgt) = pair
+    let flags = BuiltinTgFlags::new(run.gen)
+    BUILTIN_TG_FLAGS.with_lock(fn(m) { m.set(run.connect_id, flags) })
     let h_opt = match connects { Some(h) => Some(h.clone()); None => None }
     spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:telegram-plugin", fn(_rs : Scope) -> Unit {
-      let ok_go = !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) && !host_runtime::cancelled(run.stop) && !is_plugin_move_paused(cid) && !host_upkeep::connect_move_pending(data, cid)
-      let live_cfg = if ok_go {
-        match host_connects::read_connects_config_path_strict(data) {
-          Ok(list) => {
-            let mut hit : Option[host_connects::LiveConnectConfig] = None
-            for c in list {
-              if c.id == cid && c.kind == "telegram" && c.enabled {
-                let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
-                if in_scope { hit = Some(c) }
-                break
-              }
-            }
-            hit
-          }
-          Err(_) => None
-        }
-      } else { None }
-      match live_cfg {
-        Some(c) => {
-          let conn_flag = AtomicInt::new(0)
-          let fatal_flag = AtomicInt::new(0)
-          run_builtin_telegram_supervisor(
-            run.stop,
-            conn_flag,
-            fn() -> TgDriverExit {
-              if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) {
-                return TgDriverExit::Stopped
-              }
-              let fresh = host_plugins::ConnectInbox::new()
-              match run.set_inbox(Some(fresh)) { Some(old) => old.close(); None => () }
-              if host_runtime::cancelled(run.stop) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
-                match run.clear_inbox() { Some(cur) => cur.close(); None => () }
-                fresh.close()
-                return TgDriverExit::Stopped
-              }
-              let exit = run_builtin_telegram_driver_once(
-                w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound,
-                fresh, run.stop, run.media_dir,
-                in_inbound_wait=Some(run.in_inbound_wait),
-                conflict_flag=Some(run.conflict_stopped),
-                connected_flag=Some(conn_flag),
-              )
-              match exit { TgDriverExit::Fatal => fatal_flag.store(1); _ => () }
-              match run.clear_inbox() { Some(cur) => cur.close(); None => () }
-              fresh.close()
-              exit
-            },
-            fn(ms : Int64) -> Unit { builtin_tg_sleep_cancellable(w, run.stop, ms) },
-          )
-          if fatal_flag.load() != 0 && !host_runtime::cancelled(run.stop) {
-            BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.set(run.connect_id, run.fingerprint) })
-          }
-        }
-        None => ()
-      }
-      builtin_tg_ended(run)
+      builtin_tg_run_supervisor(w, data, run.connect_id, run, flags, tools, wasm_imm, h_opt, on_change, inbound)
+      builtin_tg_finish_run(run)
     }) })
   }
-}
-
-fn collect_all_builtin_tg_runs() -> Array[BuiltinTgRun] {
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  let runs : Array[BuiltinTgRun] = []
-  BUILTIN_TG_RUNS.with_lock(fn(m) {
-    for id in m.keys() {
-      let r = m[id]
-      host_runtime::cancel(r.stop)
-      r.nudge_inbox()
-      runs.push(r)
-    }
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  runs
-}
-
-/// Stops and drains a single built-in Telegram driver within `budget_ms`.
-fn stop_and_drain_builtin_telegram(connect_id : String, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  let runs : Array[BuiltinTgRun] = []
-  BUILTIN_TG_RUNS.with_lock(fn(m) {
-    match m.get(connect_id) {
-      Some(r) => {
-        host_runtime::cancel(r.stop)
-        r.nudge_inbox()
-        runs.push(r)
-      }
-      None => ()
-    }
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  drained_builtin_tg_in(runs, budget_ms)
 }
 
 /// Cancels and drains any running built-in Telegram driver off the actor thread before clearing `media_dir`
@@ -870,7 +753,8 @@ fn stop_and_drain_builtin_telegram(connect_id : String, budget_ms~ : Int64 = hos
 pub fn finish_builtin_telegram_delete_cleanup(s : Scope, data : String, ws : String, connect_id : String) -> Unit {
   if data == "" || ws == "" || connect_id == "" { return }
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "builtin_tg_media_cleanup", fn(_s : Scope) -> Unit {
-    if stop_and_drain_builtin_telegram(connect_id, budget_ms=host_plugins::CONNECT_OP_MS + host_plugins::STOP_BUDGET_MS) {
+    let runs = BUILTIN_TG_REGISTRY.collect_one(connect_id)
+    if BUILTIN_TG_REGISTRY.drained_in(runs, host_plugins::CONNECT_OP_MS + host_plugins::STOP_BUDGET_MS) {
       cleanup_builtin_telegram_media(data, ws, connect_id)
     }
   }) })
@@ -878,5 +762,5 @@ pub fn finish_builtin_telegram_delete_cleanup(s : Scope, data : String, ws : Str
 
 /// Stops and drains all running built-in Telegram drivers within `budget_ms`.
 pub fn drain_builtin_telegram_connects(budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
-  drained_builtin_tg_in(collect_all_builtin_tg_runs(), budget_ms)
+  BUILTIN_TG_REGISTRY.drain_all(budget_ms~)
 }

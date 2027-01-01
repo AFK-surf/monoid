@@ -313,7 +313,11 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
       let ids : Array[base_codec::Json] = []
       for id in r.ids { ids.push(base_codec::json_str(id)) }
       self.set("dirLocal",base_codec::json_arr(ids))
-      if r.won.length() > 0 { self.dir_changed(); tell_claims(plane,here,r.won) }
+      if r.won.length() > 0 {
+        self.dir_changed()
+        tell_claims(plane,here,r.won)
+        if box.send(Request::ConnectsChanged) { wake() }
+      }
       let dir_claims : Array[base_codec::Json] = []
       for ws in wss {
         for c in host_upkeep::directory_of(w, data, ws) {
