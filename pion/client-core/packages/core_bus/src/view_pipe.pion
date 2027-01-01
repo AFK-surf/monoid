@@ -64,7 +64,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Doing(v) => ("doing", json::to_string(v))
     TypedView::Downloads(v) => ("downloads", json::to_string(v))
     TypedView::DriveTransfers(v) => ("driveTransfers", strip_null_fields(json::to_string(v)))
-    TypedView::ConnectFlow(v) => ("connectFlow", json::to_string(v))
+    TypedView::ConnectFlow(v) => ("connectFlow", if v.plugin is None { omit_root_null_key(json::to_string(v), "plugin") } else { json::to_string(v) })
     TypedView::ProfileFlow(v) => ("profileFlow", json::to_string(v))
     TypedView::SlackTokens(v) => ("slackTokens", json::to_string(v))
     TypedView::AgentEnvForm(v) => ("agentEnvForm", json::to_string(v))
@@ -440,6 +440,53 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     }
     _ => None
   }
+}
+
+/// Omits a single literal `null` field named `target` at root level while preserving every other byte verbatim.
+fn omit_root_null_key(raw : String, target : String) -> String {
+  let n = raw.length()
+  let mut p = jc_ws(raw, 0, n)
+  if p >= n || raw.code_unit_at(p) != 123 { return raw }
+  p = jc_ws(raw, p + 1, n)
+  let sb = StringBuilder::new()
+  sb.write_char('{')
+  let mut wrote = false
+  let mut removed = false
+  while p < n {
+    if raw.code_unit_at(p) == 125 {
+      sb.write_char('}')
+      return if removed { sb.to_string() } else { raw }
+    }
+    let ks = p
+    let (ke, esc) = jc_str(raw, p, n)
+    if ke < 0 { return raw }
+    let colon = jc_ws(raw, ke, n)
+    if colon >= n || raw.code_unit_at(colon) != 58 { return raw }
+    let vs = jc_ws(raw, colon + 1, n)
+    if vs >= n { return raw }
+    let is_target = !esc && ke - ks == target.length() + 2 && raw.slice(ks + 1, ke - 1) == target
+    let is_null = jc_lit(raw, vs, n, "null")
+    let dummy = StringBuilder::new()
+    let ve = if is_target && is_null { vs + 4 } else { jc_emit(raw, vs, n, dummy, 1, false, [], [], false, false) }
+    if ve < 0 { return raw }
+    if is_target && is_null {
+      removed = true
+    } else {
+      if wrote { sb.write_char(',') }
+      wrote = true
+      sb.write_substring(raw, ks, ve)
+    }
+    p = jc_ws(raw, ve, n)
+    if p >= n { return raw }
+    let sep = raw.code_unit_at(p)
+    if sep == 125 {
+      sb.write_char('}')
+      return if removed { sb.to_string() } else { raw }
+    }
+    if sep != 44 { return raw }
+    p = jc_ws(raw, p + 1, n)
+  }
+  raw
 }
 
 fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {

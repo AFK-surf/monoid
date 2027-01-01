@@ -83,6 +83,28 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: "dev.example.http-runtime", name: w("示例 SSE 运行时", "Example SSE Runtime"), version: "0.2.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("通过 HTTP + SSE 接入远程运行时，无需启动本地子进程。", "Connects to a remote runtime over HTTP + SSE with no local subprocess."), why: "", grants: [("provider", ["runtime"], "Tier2Networked"), ("net.http", ["https://runtime.example.com/*"], "Tier2Networked"), ("secret.inject", ["my_api_key", w("运行时 API 密钥", "Runtime API key"), "runtime.example.com"], "Tier2Networked")], traps: 0, views: [] })
   }
+  // (settings-connect*-plugin*: fictional Discord Connect plugin from `pion/plugin_sdk/examples/connect_discord`, aligned to host_main GA v1.0)
+  if fix_connect_plugin_mode(mode) {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{
+      id: "monoid.connect.discord",
+      name: "Discord",
+      version: "0.2.0",
+      tier: "Tier3Privileged",
+      enabled: true,
+      state: "ready",
+      summary: w("通过 Discord 机器人接入频道和私聊消息", "Bridges chats to Discord channels and DMs"),
+      why: "",
+      grants: [
+        ("connect.identity_claim", ["discord"], "Tier3Privileged"),
+        ("net.http", ["https://discord.com/api/v10/channels/*", "https://discord.com/api/v10/interactions/*", "https://discord.com/api/v10/users/@me"], "Tier2Networked"),
+        ("net.ws", ["wss://gateway.discord.gg/"], "Tier2Networked"),
+        ("secret.inject", ["bot_token", w("Discord 机器人 Token", "Discord bot token"), "discord.com,gateway.discord.gg"], "Tier2Networked"),
+      ],
+      traps: 0,
+      views: [],
+    })
+  }
   if mode.starts_with("settings-ws-plugins-many") {
     for i in 1..=65 {
       let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
@@ -121,11 +143,37 @@ fn fix_plugin_runtime(id : String) -> Option[codec::Json] {
 }
 
 ///|
+/// A `contributes.connect` plugin's `connect` (`PluginConnect`), where plugin `id` is one (zero secret values).
+fn fix_plugin_connect(id : String) -> Option[codec::Json] {
+  if id == "monoid.connect.discord" {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    Some(settings::obj([
+      ("kind", settings::str("discord")),
+      ("label", settings::str("Discord")),
+      ("summary", settings::str(w("通过 Discord 机器人接入频道和私聊消息", "Bridges chats to Discord channels and DMs"))),
+      ("identityMode", settings::str("claimed")),
+      ("transports", codec::Json::Array([settings::str("ws")])),
+      ("capabilities", codec::Json::Array([settings::str("threads"), settings::str("reply_to"), settings::str("cards.options"), settings::str("cards.close"), settings::str("edit"), settings::str("delete"), settings::str("typing"), settings::str("verify")])),
+      ("supportsVerify", codec::Json::True),
+      ("secrets", codec::Json::Array([settings::obj([("key", settings::str("bot_token")), ("label", settings::str(w("Discord 机器人 Token", "Discord bot token")))])])),
+    ]))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Whether fixture `mode` exercises a Connect plugin page or wizard.
+fn fix_connect_plugin_mode(mode : String) -> Bool {
+  mode == "settings-connects-plugin" || mode == "settings-connect-plugin" || mode.starts_with("settings-new-connect-plugin")
+}
+
+///|
 /// Whether fixture `mode` begins with the workspace's plugins turned on for everyone in it (全员功能): their pages', an
-/// install's ask in a chat (but chat-plugin-off) and the pictures of speech-to-text plugins, not settings-plugins-off's
-/// and Bitwarden's own.
+/// install's ask in a chat (but chat-plugin-off), Connect plugin pages/wizards and the pictures of speech-to-text plugins,
+/// not settings-plugins-off's and Bitwarden's own.
 fn fix_plugins_on(mode : String) -> Bool {
-  fix_speech_plugins() || fix_plugin_views(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") || mode.starts_with("settings-ws-plugins") || (mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden"))
+  fix_speech_plugins() || fix_plugin_views(mode) || fix_connect_plugin_mode(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") || mode.starts_with("settings-ws-plugins") || (mode.starts_with("settings-plugin") && mode != "settings-plugins-off" && mode != "settings-plugins-off-dark" && !mode.starts_with("settings-plugin-bitwarden"))
 }
 
 ///|
@@ -338,6 +386,10 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
         Some(rt) => r.push(("runtime", rt))
         Option::None => ()
       }
+      match fix_plugin_connect(x.id) {
+        Some(cc) => r.push(("connect", cc))
+        Option::None => ()
+      }
       rows.push(settings::obj(r))
     }
   }
@@ -396,6 +448,10 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       }
       match fix_plugin_runtime(x.id) {
         Some(rt) => o.push(("runtime", rt))
+        Option::None => ()
+      }
+      match fix_plugin_connect(x.id) {
+        Some(cc) => o.push(("connect", cc))
         Option::None => ()
       }
       o.extend(fix_plugin_viewer(mode))

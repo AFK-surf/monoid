@@ -112,6 +112,7 @@ fn cst_full() -> core_bus::TypedConnect {
     weixin: Some(core_bus::TypedWeixinConnect::{ bot_id: Some("b"), user_id: Some("u") }),
     telegram: Some(core_bus::TypedTelegramConnect::{ username: "u", bot_name: Some("n"), link: "l", users: core_bus::Rows::of([core_bus::TypedTelegramUser::{ id: "7", name: "Lin", by: Some("Lin") }]) }),
     group: Some(core_bus::TypedGroupConnect::{ server: "s", relays: core_bus::Rows::of(["r"]), joining: true }),
+    plugin: Some(core_bus::TypedPluginConnectInfo::{ plugin_id: "monoid.connect.discord", label: Some("Discord"), bot_name: Some("Helper Bot"), bot_id: Some("123"), secret_ref: Some("ref-1"), has_config: Some(false), has_secrets: Some(true), secret_keys: Some(core_bus::Rows::of(["bot_token"])) }),
     connection: Some(core_bus::TypedConnectState::{ state: "error", last_error: Some("l"), workspace: Some(core_bus::TypedSlackIdentity::{ url: "u" }), error: Some("e") }),
     created_by: Some(core_bus::TypedConnectOwner::{ id: "lin@example.com", name: "Lin", shown: Some(core_bus::TypedPersonShown::{ name: "Lin", picture: Some("p"), mine: true }) }),
     sessions: 9007199254740991L, session: Some("s"), starts_on: Some("st1"), starts_on_stations: Some(core_bus::Rows::of(["st1"])), starts_on_auto: Some(false),

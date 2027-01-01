@@ -1,25 +1,208 @@
 import "codec"
 import "core_bus"
 import "collections"
+import "invar_icons"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
 import "view"
 
-// A new connect where the workspace has more than one place it may run (stations online, Monoid Hub): one dialog
-// that goes in steps, the platform first (any a station online or the Hub offers), then where it runs (the Hub, or a
-// station that offers that platform; passed over where there is one place alone), then that place's own steps: the
-// Hub's (hub_new_open, its platform as chosen) or the station's wizard opened on the platform's own first step
+// A new connect where the workspace has more than one place it may run (stations online, Monoid Hub), or where an
+// installed Connect plugin adds a platform option: one dialog that goes in steps, the platform first (any a station
+// online or the Hub offers, plus ready+enabled+granted Connect plugins), then where it runs (the Hub, or a station that
+// offers that platform; passed over where there is one place alone), then that place's own steps: the Hub's
+// (hub_new_open, its platform as chosen) or the station's wizard opened on the platform's own first step
 // (`connect.flow.open`'s `platform`: the platform is never asked again). Back from a place's first step goes back to
 // where it was chosen; the station's wizard is let go of as it is left or the dialog closes.
 
 ///|
+/// A ready, enabled, granted Connect plugin on a station (zero secret values).
+struct CwPlugin {
+  choice : String
+  plugin_id : String
+  label : String
+  summary : String
+  meta : codec::Json
+  stations : Array[String]
+}
+
+impl Eq for CwPlugin {
+  fn equal(a : CwPlugin, b : CwPlugin) -> Bool {
+    a.choice == b.choice &&
+    a.plugin_id == b.plugin_id &&
+    a.label == b.label &&
+    a.summary == b.summary &&
+    a.stations == b.stations &&
+    settings::json_same(a.meta, b.meta)
+  }
+}
+
+fn cw_plugin_label(row : core_bus::TypedPluginRow, cc : core_bus::TypedPluginConnect) -> String {
+  match cc.label {
+    Some(l) if l != "" => l
+    _ => if row.name != "" { row.name } else { row.id }
+  }
+}
+
+fn cw_plugin_json(row : core_bus::TypedPluginRow, cc : core_bus::TypedPluginConnect) -> codec::Json {
+  let keys : Array[codec::Json] = []
+  for sf_item in cc.secrets.items {
+    keys.push(settings::obj([("key", settings::str(sf_item.key)), ("label", settings::str(sf_item.label))]))
+  }
+  settings::obj([
+    ("pluginId", settings::str(row.id)),
+    ("kind", settings::str(cc.kind)),
+    ("label", settings::str(cw_plugin_label(row, cc))),
+    ("summary", settings::str(cc.summary.unwrap_or(""))),
+    ("supportsVerify", if cc.supports_verify == Some(true) { codec::Json::True } else { codec::Json::False }),
+    ("secretKeys", codec::Json::Array(keys)),
+  ])
+}
+
+///|
+/// Whether workspace `workspace` allows plugin discovery and plugin connect flows.
+fn cw_plugins_allowed(workspace : String) -> Bool {
+  workspace != "" && sfbase::plugins_on(workspace) && sfbase::workspace_feature_allowed(workspace, "plugins")
+}
+
+///|
+/// Reads every page of `plugins` on `station_addr` in `workspace` (up to `PLUGINS_LAST_PAGE = 2`).
+/// Returns `(loaded, rows)` distinguishing loading (`false`) from confirmed empty/error (`true, []`).
+fn cw_station_plugins_pages(core : settings::Core, workspace : String, station_addr : String) -> (Bool, Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)]) {
+  let out : Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)] = []
+  if !cw_plugins_allowed(workspace) {
+    return (true, out)
+  }
+  let bare = cd_station_id(station_addr)
+  let ask_page = fn(page : Int) {
+    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("workspace", settings::str(workspace)),
+      ("station", settings::str(bare)),
+      ("page", codec::Json::Number(page.to_double(), Option::None)),
+    ])
+    (core.topic)("plugins", asked).get()
+  }
+  let first = ask_page(0)
+  if first.value is None {
+    return (first.error is Some(_), out)
+  }
+  guard sfbase::plugins_view_of(first.value) is Some(pv0) else { return (true, out) }
+  let ps = if pv0.page_size > 0L { pv0.page_size.to_int() } else { 64 }
+  let total = pv0.total.to_int()
+  let mut pages = if total > 0 { (total + ps - 1) / ps } else { 1 }
+  if pages > 3 { pages = 3 }
+  let mut loaded = true
+  for page in 0..<pages {
+    let pv_opt = if page == 0 {
+      Some(pv0)
+    } else {
+      let tp = ask_page(page)
+      if tp.value is None {
+        if tp.error is None { loaded = false }
+        Option::None
+      } else {
+        sfbase::plugins_view_of(tp.value)
+      }
+    }
+    match pv_opt {
+      Some(pv) => {
+        for row in pv.plugins.items {
+          if !row.enabled || row.state != "ready" { continue }
+          match row.connect {
+            Some(cc) if cc.api_issue is None => out.push((row, cc))
+            _ => ()
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  (loaded, out)
+}
+
+///|
+/// Ready, enabled, granted Connect plugins that declare `v1alpha2` and `verify` (eligible for wizard verification flow).
+fn cw_station_plugins_all(core : settings::Core, workspace : String, station_addr : String) -> (Bool, Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)]) {
+  let (loaded, all) = cw_station_plugins_pages(core, workspace, station_addr)
+  let out : Array[(core_bus::TypedPluginRow, core_bus::TypedPluginConnect)] = []
+  for pair in all {
+    if pair.1.supports_verify == Some(true) {
+      out.push(pair)
+    }
+  }
+  (loaded, out)
+}
+
+///|
+/// Looks up a single Connect plugin's declared contract on `station_addr`, distinguishing loading from absent.
+fn cw_station_plugin_lookup(core : settings::Core, workspace : String, station_addr : String, plugin_id : String) -> (Bool, Option[core_bus::TypedPluginConnect]) {
+  let (loaded, all) = cw_station_plugins_pages(core, workspace, station_addr)
+  for pair in all {
+    if pair.0.id == plugin_id {
+      return (loaded, Some(pair.1))
+    }
+  }
+  (loaded, Option::None)
+}
+
+///|
+/// Unique ready+verifiable Connect plugins across online `targets`, returning `(all_loaded, plugins)`.
+fn cw_connect_plugins(core : settings::Core, here : settings::Here, targets : Array[core_bus::TypedStationRow]) -> (Bool, Array[CwPlugin]) {
+  let out : Array[CwPlugin] = []
+  let mut all_loaded = true
+  for s in targets {
+    let (loaded, rows) = cw_station_plugins_all(core, here.workspace, s.station)
+    if !loaded { all_loaded = false }
+    for pair in rows {
+      let (row, cc) = pair
+      let choice = "plugin:" + row.id
+      let mut found : Option[Int] = Option::None
+      for i in 0..<out.length() {
+        if out[i].choice == choice {
+          found = Some(i)
+          break
+        }
+      }
+      match found {
+        Some(i) => if !out[i].stations.contains(s.station) { out[i].stations.push(s.station) }
+        Option::None => out.push(CwPlugin::{
+          choice,
+          plugin_id: row.id,
+          label: cw_plugin_label(row, cc),
+          summary: cc.summary.unwrap_or(""),
+          meta: cw_plugin_json(row, cc),
+          stations: [s.station],
+        })
+      }
+    }
+  }
+  (all_loaded, out)
+}
+
+fn cw_find_plugin(plugins : Array[CwPlugin], choice : String) -> Option[CwPlugin] {
+  for p in plugins {
+    if p.choice == choice { return Some(p) }
+  }
+  Option::None
+}
+
+///|
 /// Where `parent`'s 添加连接 goes as it is pressed (cn_add_node's, connects_add's): the one station online's wizard where it
-/// is the one place a connect may run (`hub`: the Hub is one), else this dialog; nothing where there is none.
+/// is the one place a connect may run (`hub`: the Hub is one) and no Connect plugin adds another platform, else this
+/// dialog; nothing where there is none.
 fn connect_add_press(src : sfbase::Source, core : settings::Core, here : settings::Here, targets : Array[core_bus::TypedStationRow], hub : Bool) -> Unit {
   if targets.length() == 1 && !hub {
-    new_connect_dialog(src, core, here, targets[0].station)
+    if settings::manages(core, here) != Some(true) {
+      new_connect_dialog(src, core, here, targets[0].station)
+      return
+    }
+    let (loaded, plugins) = cw_connect_plugins(core, here, targets)
+    if !loaded || plugins.length() > 0 {
+      connect_wizard_dialog(src, core, here, targets, hub)
+    } else {
+      new_connect_dialog(src, core, here, targets[0].station)
+    }
   } else if targets.length() > 0 || hub {
     connect_wizard_dialog(src, core, here, targets, hub)
   }
@@ -86,7 +269,28 @@ fn cw_platforms(targets : Array[core_bus::TypedStationRow], offers : (String) ->
 /// stations online (`targets`) and whether the Hub may be added to (`hub`) as they were as it was pressed.
 fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, targets : Array[core_bus::TypedStationRow], hub : Bool) -> Unit {
   let offers = cw_platforms_of(core, here)
-  let platforms = cw_platforms(targets, offers, hub, telegram=telegram_on(core, here.workspace))
+  let plugins_now = signals::computed(fn(_) {
+    if settings::manages(core, here) != Some(true) {
+      return (true, [])
+    }
+    cw_connect_plugins(core, here, targets)
+  }, loc="src/sfpages/connect_wizard.pion@stillfail")
+  let built_in = cw_platforms(targets, offers, hub, telegram=telegram_on(core, here.workspace))
+  let moved : signals::Ref[Bool] = signals::ref_new(false)
+  let platforms = fn() {
+    let out = built_in.copy()
+    for p in plugins_now.get().1 {
+      let note = if p.summary != "" { p.summary } else { sf::t("web-pages.connect.plugin.note") }
+      out.push((p.choice, p.label, note))
+    }
+    out
+  }
+  let places_of = fn(p : String) -> Array[String] {
+    match cw_find_plugin(plugins_now.get().1, p) {
+      Some(pl) => pl.stations.copy()
+      Option::None => cw_places(p, targets, offers, hub)
+    }
+  }
   let platform : signals::Signal[String] = signals::signal("slack")
   // (the station's wizard open now, let go of as it is left or the dialog closes)
   let flow : signals::Ref[Option[NcFlow]] = signals::ref_new(None)
@@ -114,7 +318,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
     }
   }
   // (where it runs chosen: the Hub's steps, or the station's wizard on the platform's own first step)
-  let enter = fn(place : String, p : String) {
+  let enter = fn(place : String, p : String, plugin_meta : Option[codec::Json]) {
     if place == "hub" {
       hub_draft.v = Some(hub_new_open(src, core, here, p))
     } else {
@@ -138,29 +342,85 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
           nc_go(core, f, "back", out)
         }
       }
-      nc_open(core, f, "", p)
+      nc_open(core, f, "", p, plugin=plugin_meta)
       sf::panel_go_nodes(name_of(place), nc_first_body(src, core, f, view, first, close, back), foot=nc_first_foot(core, f, view, first, close), back=back, left=fn() { nc_drop(core, f) }, live=fn() { nc_words_at(f, view, 0) })
     }
   }
   let place : signals::Signal[String] = signals::signal("")
+  let enter_choice = fn(at : String, choice : String) {
+    match cw_find_plugin(signals::untracked(fn() { plugins_now.get().1 }), choice) {
+      Some(pl) => {
+        // Re-read the selected station's declared metadata and verify it is still ready + supportsVerify.
+        let (st_loaded, station_rows) = cw_station_plugins_all(core, here.workspace, at)
+        if !st_loaded {
+          return
+        }
+        for pair in station_rows {
+          if pair.0.id == pl.plugin_id {
+            moved.v = true
+            enter(at, "plugin", Some(cw_plugin_json(pair.0, pair.1)))
+            return
+          }
+        }
+        // Never borrow another station's plugin metadata when it is absent or unsupported on `at`.
+        (core.say)(sf::t("web-pages.connect.plugin.verifyFailed"))
+      }
+      Option::None => {
+        if choice.starts_with("plugin:") {
+          (core.say)(sf::t("web-pages.connect.plugin.verifyFailed"))
+          place.set("")
+          return
+        }
+        moved.v = true
+        enter(at, choice, Option::None)
+      }
+    }
+  }
   let on_from_platform = fn() {
+    moved.v = true
     let p = platform.untracked()
-    let places = cw_places(p, targets, offers, hub)
+    let (loaded, _) = signals::untracked(fn() { plugins_now.get() })
+    let places = signals::untracked(fn() { places_of(p) })
+    if p.starts_with("plugin:") && !loaded {
+      place.set(if places.length() > 0 { places[0] } else { "" })
+      sf::panel_go_nodes(sf::t("web-pages.connects.wizard.place"), fn(v, _) { cw_places_node(v, place, fn() { places_of(platform.get()) }, targets) }, foot=fn(v, shut) {
+        cw_foot_node(v, shut, fn() { place.get() == "" }, fn() { enter_choice(place.untracked(), platform.untracked()) })
+      }, live=fn() { (sf::t("web-pages.connects.wizard.place"), "", sf::t("web-pages.connects.wizard.placeLeadStations")) })
+      return
+    }
+    if p.starts_with("plugin:") && loaded && places.length() == 0 {
+      (core.say)(sf::t("web-pages.connect.plugin.verifyFailed"))
+      place.set("")
+      return
+    }
     if places.length() == 1 {
-      enter(places[0], p)
+      enter_choice(places[0], p)
     } else if places.length() > 1 {
       place.set(places[0])
-      sf::panel_go_nodes(sf::t("web-pages.connects.wizard.place"), fn(v, _) { cw_places_node(v, place, fn() { cw_places(platform.get(), targets, offers, hub) }, targets) }, foot=fn(v, shut) {
-        cw_foot_node(v, shut, fn() { place.get() == "" }, fn() { enter(place.untracked(), platform.untracked()) })
+      sf::panel_go_nodes(sf::t("web-pages.connects.wizard.place"), fn(v, _) { cw_places_node(v, place, fn() { places_of(platform.get()) }, targets) }, foot=fn(v, shut) {
+        cw_foot_node(v, shut, fn() { place.get() == "" }, fn() { enter_choice(place.untracked(), platform.untracked()) })
       }, live=fn() { (sf::t("web-pages.connects.wizard.place"), "", sf::t(if places[0] == "hub" { "web-pages.connects.wizard.placeLead" } else { "web-pages.connects.wizard.placeLeadStations" })) })
     }
   }
   open_dialog_nodes(sf::t("web-pages.connects.wizard.platform"), wide=true, steps=true, live=fn() { (sf::t("web-pages.connects.wizard.platform"), "", sf::t("web-pages.connects.wizard.platformLead")) }, fn(v, _) {
-    sf::choices_node(v, fn() { platform.get() }, fn() { platforms }, fn(p) { platform.set(p) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { cw_places(p, targets, offers, hub).length() == 0 }, icon=fn(m, p) {
+    // Single-station cold start: once loading confirms 0 ready+verifiable plugins, fall through to the station's own wizard.
+    if targets.length() == 1 && !hub {
+      v.reacts(at_start=true, fn() { plugins_now.get() }, fn(st) {
+        let (loaded, pls) = st
+        if loaded && pls.length() == 0 && !moved.v {
+          moved.v = true
+          sf::close_presented()
+          new_connect_dialog(src, core, here, targets[0].station)
+        }
+      })
+    }
+    sf::choices_node(v, fn() { platform.get() }, platforms, fn(p) { platform.set(p) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { places_of(p).length() == 0 }, icon=fn(m, p) {
       m.box(fn(at) {
         sf::style_node(at, fn() { nc_platform_mark() }, loc="src/sfpages/connect_wizard.pion@stillfail")
-        // (Comma's mark is one colour: in the page's ink)
-        if p == "comma" {
+        if p.starts_with("plugin:") {
+          sf::invar_glyph_node(at, invar_icons::plug(), nc_platform_size, fn() { sf::theme().p.text }, loc="src/sfpages/connect_wizard.pion@stillfail") |> ignore
+        } else if p == "comma" {
+          // (Comma's mark is one colour: in the page's ink)
           sf::drawable_node(at, sf::origin_mark_name(p), nc_platform_size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/connect_wizard.pion@stillfail") |> ignore
         } else {
           sf::drawable_node(at, sf::origin_mark_name(p), nc_platform_size, loc="src/sfpages/connect_wizard.pion@stillfail") |> ignore
@@ -169,7 +429,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
       |> ignore
     }, loc="src/sfpages/connect_wizard.pion@stillfail")
   }, fn(v, shut) {
-    cw_foot_node(v, shut, fn() { cw_places(platform.get(), targets, offers, hub).length() == 0 }, on_from_platform)
+    cw_foot_node(v, shut, fn() { places_of(platform.get()).length() == 0 }, on_from_platform)
   }, on_gone=gone)
 }
 

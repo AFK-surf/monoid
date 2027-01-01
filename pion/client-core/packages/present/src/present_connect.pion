@@ -21,6 +21,7 @@ fn pc_connection(state : String, kind : Option[String], lang : String) -> (Strin
         Some("telegram") => "core-logic.format.connection.no_telegram"
         Some("comma") => "core-logic.format.connection.no_comma"
         Some("group") => "core-logic.format.connection.no_group"
+        Some("plugin") => "core-logic.format.connection.no_feishu"
         _ => "core-logic.format.connection.no_slack"
       }
       (i18n::tr(lang, key), "offline")
@@ -156,14 +157,64 @@ fn pc_telegram_of(t : base_codec::Json) -> core_bus::TypedTelegramConnect {
   }
 }
 
+/// Human-readable platform name for a `kind: "plugin"` connect: manifest `label` when provided, else the last
+/// reverse-domain segment capitalized (e.g. `monoid.connect.discord` -> `Discord`), never raw `"plugin"`.
+fn pc_plugin_label(plugin_id : String, label : Option[String]) -> String {
+  match label {
+    Some(l) if l.trim() != "" => return l.trim()
+    _ => ()
+  }
+  let mut last = plugin_id.trim()
+  let mut dot = last.index_of(".")
+  while dot >= 0 {
+    last = last.slice(dot + 1, last.length())
+    dot = last.index_of(".")
+  }
+  if last == "" {
+    return plugin_id
+  }
+  let c0 = last.code_unit_at(0)
+  if c0 >= 97 && c0 <= 122 {
+    let sb = StringBuilder::new()
+    sb.write_byte((c0 - 32).to_byte())
+    sb.write_string(last.slice(1, last.length()))
+    sb.to_string()
+  } else {
+    last
+  }
+}
+
+fn pc_plugin_info(p : base_codec::Json) -> core_bus::TypedPluginConnectInfo {
+  core_bus::TypedPluginConnectInfo::{
+    plugin_id: cj_string(p, "pluginId").unwrap_or(""),
+    label: cj_string(p, "label"),
+    bot_name: cj_string(p, "botName"),
+    bot_id: cj_string(p, "botId"),
+    secret_ref: cj_string(p, "secretRef"),
+    has_config: cj_bool(p, "hasConfig"),
+    has_secrets: cj_bool(p, "hasSecrets"),
+    secret_keys: pc_texts(p, "secretKeys"),
+  }
+}
+
 /// `connect`: a connect as its station says it, with its state and how it runs in words (its owner as `owner`).
 pub fn connect_shown(c : base_codec::Json, lang : String, owner : Option[core_bus::TypedConnectOwner] = None) -> core_bus::TypedConnect {
   let kind = cj_string(c, "kind").unwrap_or("")
   let (name, place) = if kind == "comma" { pc_comma(c, lang) } else { (None, "") }
+  let plugin = pc_part(c, "plugin", pc_plugin_info)
+  let raw_name = match name { Some(n) => n; None => cj_string(c, "name").unwrap_or("") }
+  let resolved_name = if kind == "plugin" && raw_name == "" {
+    match plugin {
+      Some(p) => match p.bot_name { Some(bn) if bn != "" => bn; _ => pc_plugin_label(p.plugin_id, p.label) }
+      None => raw_name
+    }
+  } else {
+    raw_name
+  }
   connect_worded(core_bus::TypedConnect::{
     ..core_bus::TypedConnect::none(),
     id: cj_string(c, "id").unwrap_or(""),
-    name: match name { Some(n) => n; None => cj_string(c, "name").unwrap_or("") },
+    name: resolved_name,
     team: cj_string(c, "team"),
     bot_image: cj_string(c, "botImage"),
     enabled: cj_true(c, "enabled"),
@@ -178,6 +229,7 @@ pub fn connect_shown(c : base_codec::Json, lang : String, owner : Option[core_bu
     weixin: pc_part(c, "weixin", fn(w) { core_bus::TypedWeixinConnect::{ bot_id: cj_string(w, "botId"), user_id: cj_string(w, "userId") } }),
     telegram: pc_part(c, "telegram", pc_telegram_of),
     group: pc_part(c, "group", fn(g) { core_bus::TypedGroupConnect::{ server: cj_string(g, "server").unwrap_or(""), relays: pc_texts(g, "relays").unwrap_or(core_bus::Rows::of([])), joining: cj_true(g, "joining") } }),
+    plugin,
     connection: pc_part(c, "connection", pc_connection_of),
     created_by: owner,
     sessions: fm_u64(cj_at(c, "sessions")).unwrap_or(0L),
@@ -215,6 +267,7 @@ pub fn connect_worded(c : core_bus::TypedConnect, lang : String) -> core_bus::Ty
       "weixin" => i18n::tr(lang, "web-pages.connect.weixin.name")
       "telegram" => i18n::tr(lang, "web-pages.connect.telegram.name")
       "group" => i18n::tr(lang, "web-pages.connect.group.name")
+      "plugin" => match c.plugin { Some(p) => pc_plugin_label(p.plugin_id, p.label); None => "Plugin" }
       _ => "Slack"
     }
   }

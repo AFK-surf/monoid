@@ -34,6 +34,21 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["title", "String", { said: true, doc: "Its title as its manifest says it (64 bytes at most); empty where none fit." }],
     ["icon", opt("String"), { doc: "Optional built-in rail icon name (`[a-z][a-z0-9-]{0,31}`)." }],
   ], { doc: "A granted full-width chat-list view (`contributes.views[]` of slot `chat_list`)." }),
+  PluginSecretField: struct([
+    ["key", "String", { doc: "Secret key declared by `capabilities.secrets[]` (never a value)." }],
+    ["label", "String", { said: true, doc: "Human-readable field label (64 bytes at most)." }],
+  ], { doc: "A required credential field name and label for a connect plugin (never carries a value)." }),
+  PluginConnect: struct([
+    ["kind", "String", { doc: "Connect platform kind declared by `contributes.connect.kind`." }],
+    ["label", opt("String"), { said: true, doc: "Optional display label declared by `contributes.connect.label` (64 bytes at most)." }],
+    ["summary", opt("String"), { said: true, doc: "Optional short description from the manifest `summary` (280 bytes at most)." }],
+    ["identityMode", "String", { doc: "`external` | `claimed` | `workspace`." }],
+    ["transports", vec("String"), { doc: "Supported transports (`ws` | `http_poll`)." }],
+    ["capabilities", vec("String"), { doc: "Declared optional capabilities." }],
+    ["secrets", vec("PluginSecretField"), { doc: "Granted credential field keys and labels (never values)." }],
+    ["apiIssue", opt("String"), { doc: "First `connect` API compatibility issue code reported by the station." }],
+    ["supportsVerify", opt("bool"), { doc: "Whether the plugin declares connect `v1alpha2` and capability `verify`." }],
+  ], { doc: "What a connect plugin (`contributes.connect`) granted here declares." }),
   PluginRow: struct([
     ["id", "String", { doc: "The plugin's id (reverse-domain), what `plugin` and the `plugin.*` calls name it by." }],
     ["name", "String", { said: true, doc: "Its name as its manifest says it; empty where the manifest says none fit to show (64 bytes at most)." }],
@@ -46,6 +61,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["chatListViews", opt(vec("PluginChatListView")), { doc: "Its full-width chat-list views (`contributes.views[]` of slot `chat_list`), 8 at most. Omitted where none are granted." }],
     ["stt", opt("PluginStt"), { doc: "Its speech-to-text provider, where it was granted one (`plugin.stt.start` begins a session of it)." }],
     ["runtime", opt("PluginRuntime"), { doc: "Its runtime provider, where it was granted one (`provider.runtime`)." }],
+    ["connect", opt("PluginConnect"), { doc: "Its connect surface, where it was granted one (`contributes.connect`)." }],
   ], { doc: "A plugin of the `plugins` topic's page." }),
   PluginsView: struct([
     ["station", "String", { doc: "The station (its id) the plugins are read of." }],
@@ -82,6 +98,7 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["chatListViews", opt(vec("PluginChatListView")), { doc: "Its full-width chat-list views, as the `plugins` topic's row says them." }],
     ["stt", opt("PluginStt"), { doc: "Its speech-to-text provider, as the `plugins` topic's row says it." }],
     ["runtime", opt("PluginRuntime"), { doc: "Its runtime provider, as the `plugins` topic's row says it." }],
+    ["connect", opt("PluginConnect"), { doc: "Its connect surface, as the `plugins` topic's row says it." }],
     ["station", "String"],
     ["epoch", "i64", { client: "I54" }],
     ["locked", "bool"],

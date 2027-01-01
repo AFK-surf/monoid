@@ -3176,6 +3176,7 @@ let words_keys : String =
 "web-pages.connect.added\u{1e}" +
 "web-pages.connect.added.comma\u{1e}" +
 "web-pages.connect.added.group\u{1e}" +
+"web-pages.connect.added.plugin\u{1e}" +
 "web-pages.connect.added.telegram\u{1e}" +
 "web-pages.connect.added.weixin\u{1e}" +
 "web-pages.connect.afterChange\u{1e}" +
@@ -3212,12 +3213,14 @@ let words_keys : String =
 "web-pages.connect.deleteBody.comma\u{1e}" +
 "web-pages.connect.deleteBody.feishu\u{1e}" +
 "web-pages.connect.deleteBody.group\u{1e}" +
+"web-pages.connect.deleteBody.plugin\u{1e}" +
 "web-pages.connect.deleteBody.telegram\u{1e}" +
 "web-pages.connect.deleteBody.weixin\u{1e}" +
 "web-pages.connect.deleteBodySessions\u{1e}" +
 "web-pages.connect.deleteBodySessions.comma\u{1e}" +
 "web-pages.connect.deleteBodySessions.feishu\u{1e}" +
 "web-pages.connect.deleteBodySessions.group\u{1e}" +
+"web-pages.connect.deleteBodySessions.plugin\u{1e}" +
 "web-pages.connect.deleteBodySessions.telegram\u{1e}" +
 "web-pages.connect.deleteBodySessions.weixin\u{1e}" +
 "web-pages.connect.deleteConfirm\u{1e}" +
@@ -3226,6 +3229,7 @@ let words_keys : String =
 "web-pages.connect.disabled.comma\u{1e}" +
 "web-pages.connect.disabled.feishu\u{1e}" +
 "web-pages.connect.disabled.group\u{1e}" +
+"web-pages.connect.disabled.plugin\u{1e}" +
 "web-pages.connect.disabled.telegram\u{1e}" +
 "web-pages.connect.disabled.weixin\u{1e}" +
 "web-pages.connect.disabling\u{1e}" +
@@ -3382,12 +3386,30 @@ let words_keys : String =
 "web-pages.connect.ownerLabel\u{1e}" +
 "web-pages.connect.ownerLead\u{1e}" +
 "web-pages.connect.person\u{1e}" +
+"web-pages.connect.plugin.bot\u{1e}" +
+"web-pages.connect.plugin.credentials\u{1e}" +
+"web-pages.connect.plugin.credentialsMissing\u{1e}" +
+"web-pages.connect.plugin.credentialsSet\u{1e}" +
+"web-pages.connect.plugin.noSecrets\u{1e}" +
+"web-pages.connect.plugin.note\u{1e}" +
+"web-pages.connect.plugin.platform\u{1e}" +
+"web-pages.connect.plugin.replace\u{1e}" +
+"web-pages.connect.plugin.replaceLead\u{1e}" +
+"web-pages.connect.plugin.saved\u{1e}" +
+"web-pages.connect.plugin.section\u{1e}" +
+"web-pages.connect.plugin.verified\u{1e}" +
+"web-pages.connect.plugin.verifiedOk\u{1e}" +
+"web-pages.connect.plugin.verifiedTeam\u{1e}" +
+"web-pages.connect.plugin.verify\u{1e}" +
+"web-pages.connect.plugin.verifyFailed\u{1e}" +
+"web-pages.connect.plugin.verifySave\u{1e}" +
 "web-pages.connect.previous\u{1e}" +
 "web-pages.connect.recent\u{1e}" +
 "web-pages.connect.recentNone\u{1e}" +
 "web-pages.connect.recentNone.comma\u{1e}" +
 "web-pages.connect.recentNone.feishu\u{1e}" +
 "web-pages.connect.recentNone.group\u{1e}" +
+"web-pages.connect.recentNone.plugin\u{1e}" +
 "web-pages.connect.recentNone.telegram\u{1e}" +
 "web-pages.connect.recentNone.weixin\u{1e}" +
 "web-pages.connect.reconnect\u{1e}" +
@@ -9267,6 +9289,7 @@ let zh_packed : String =
 "已添加连接，正在连接 Slack\u{1e}" +
 "已添加连接，正在连接 Comma\u{1e}" +
 "已添加连接，正在加入 Group 服务器\u{1e}" +
+"已添加连接，正在启动插件\u{1e}" +
 "已添加连接，正在连接 Telegram\u{1e}" +
 "已添加连接，正在连接微信\u{1e}" +
 "更改后\u{1e}" +
@@ -9303,12 +9326,14 @@ let zh_packed : String =
 "断开 Comma 连接；如需移除设备，请在 Comma 的 still.fail 页面操作。\u{1e}" +
 "连接将断开。开放平台中的应用需要你手动删除。\u{1e}" +
 "断开 Group 连接；服务器上的成员与设备需由管理员移除。\u{1e}" +
+"断开此连接并停止插件接收消息。\u{1e}" +
 "断开 Telegram 连接并停止读取机器人的消息。\u{1e}" +
 "断开微信连接并停止拉取消息。\u{1e}" +
 "断开 Slack 连接，{n} 个会话记录保留但不再收消息；Slack 应用需手动删除。\u{1e}" +
 "断开 Comma 连接，{n} 个会话记录保留但不再收消息；如需移除设备，请在 Comma 页面操作。\u{1e}" +
 "断开连接，{n} 个会话记录保留但不再收消息；开放平台应用需手动删除。\u{1e}" +
 "断开 Group 连接，{n} 个会话记录保留但不再收消息；服务器上的成员需管理员移除。\u{1e}" +
+"断开此连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "断开 Telegram 连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "断开微信连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "删除连接\u{1e}" +
@@ -9317,6 +9342,7 @@ let zh_packed : String =
 "已停用，Comma 连接已断开\u{1e}" +
 "已停用，连接已断开\u{1e}" +
 "已停用，Group 连接已断开\u{1e}" +
+"已停用，连接已断开\u{1e}" +
 "已停用，Telegram 连接已断开\u{1e}" +
 "已停用，微信连接已断开\u{1e}" +
 "正在停用\u{1e}" +
@@ -9473,12 +9499,30 @@ let zh_packed : String =
 "所属用户\u{1e}" +
 "连接的所属用户决定它出现在谁的「我的」列表中。仅 owner、管理员和当前所属用户可以更改。\u{1e}" +
 "{name}（{email}）\u{1e}" +
+"机器人\u{1e}" +
+"凭据\u{1e}" +
+"未配置\u{1e}" +
+"已配置\u{1e}" +
+"此插件无需额外凭据，点击验证即可继续。\u{1e}" +
+"通过工作站上的插件连接\u{1e}" +
+"平台\u{1e}" +
+"更换凭据\u{1e}" +
+"输入新凭据后会先验证，通过后保存并重新连接。\u{1e}" +
+"凭据已更新，正在重新连接\u{1e}" +
+"插件连接\u{1e}" +
+"已验证：{bot}\u{1e}" +
+"凭据验证通过\u{1e}" +
+"已验证：{bot}（{team}）\u{1e}" +
+"验证\u{1e}" +
+"凭据验证未通过，请检查后重试。\u{1e}" +
+"验证并保存\u{1e}" +
 "上一步\u{1e}" +
 "最近会话\u{1e}" +
 "暂无会话。在 Slack 中 @{name} 即可开始。\u{1e}" +
 "暂无会话。Comma 交给它的每个 Task 各开启一个会话。\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
+"暂无会话，@ 或私聊 {name} 即可开始\u{1e}" +
 "暂无会话，在 Telegram 中给 {name} 发消息即可开始\u{1e}" +
 "暂无会话，在微信中给 {name} 发消息即可开始\u{1e}" +
 "重新连接\u{1e}" +
@@ -15358,6 +15402,7 @@ let zh_tw_packed : String =
 "已新增連線，正在連線至 Slack\u{1e}" +
 "已新增連線，正在連線至 Comma\u{1e}" +
 "已新增連線，正在加入 Group 伺服器\u{1e}" +
+"已新增連線，正在啟動外掛\u{1e}" +
 "已新增連線，正在連線 Telegram\u{1e}" +
 "已新增連線，正在連線微信\u{1e}" +
 "變更後\u{1e}" +
@@ -15394,12 +15439,14 @@ let zh_tw_packed : String =
 "中斷 Comma 連線；如需移除裝置，請在 Comma 的 still.fail 頁面操作。\u{1e}" +
 "連線將中斷。開放平台中的應用程式需要你手動刪除。\u{1e}" +
 "中斷 Group 連線；伺服器上的成員與裝置需由管理員移除。\u{1e}" +
+"中斷此連線並停止外掛接收訊息。\u{1e}" +
 "中斷 Telegram 連線並停止讀取機器人的訊息。\u{1e}" +
 "中斷微信連線並停止拉取訊息。\u{1e}" +
 "中斷 Slack 連線，{n} 個會話紀錄會保留但不再接收訊息；Slack 應用程式需手動刪除。\u{1e}" +
 "中斷 Comma 連線，{n} 個會話紀錄會保留但不再接收訊息；如需移除裝置，請在 Comma 頁面操作。\u{1e}" +
 "中斷連線，{n} 個會話紀錄會保留但不再接收訊息；開放平台應用程式需手動刪除。\u{1e}" +
 "中斷 Group 連線，{n} 個會話紀錄保留但不再收訊息；伺服器上的成員需由管理員移除。\u{1e}" +
+"中斷此連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "中斷 Telegram 連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "中斷微信連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "刪除連線\u{1e}" +
@@ -15408,6 +15455,7 @@ let zh_tw_packed : String =
 "已停用，Comma 連線已中斷\u{1e}" +
 "已停用，連線已中斷\u{1e}" +
 "已停用，Group 連線已中斷\u{1e}" +
+"已停用，連線已中斷\u{1e}" +
 "已停用，Telegram 連線已中斷\u{1e}" +
 "已停用，微信連線已中斷\u{1e}" +
 "正在停用\u{1e}" +
@@ -15564,12 +15612,30 @@ let zh_tw_packed : String =
 "所屬使用者\u{1e}" +
 "連線的所屬使用者決定它出現在誰的「我的」清單中。僅 owner、管理員與目前所屬使用者可以變更。\u{1e}" +
 "{name}（{email}）\u{1e}" +
+"機器人\u{1e}" +
+"憑據\u{1e}" +
+"未設定\u{1e}" +
+"已設定\u{1e}" +
+"此外掛無需額外憑據，點擊驗證即可繼續。\u{1e}" +
+"透過工作站外掛連線\u{1e}" +
+"平台\u{1e}" +
+"更換憑據\u{1e}" +
+"輸入新憑據後會先驗證，通過後儲存並重新連線。\u{1e}" +
+"憑據已更新，正在重新連線\u{1e}" +
+"外掛連線\u{1e}" +
+"已驗證：{bot}\u{1e}" +
+"憑據驗證通過\u{1e}" +
+"已驗證：{bot}（{team}）\u{1e}" +
+"驗證\u{1e}" +
+"憑據驗證未通過，請檢查後重試。\u{1e}" +
+"驗證並儲存\u{1e}" +
 "上一步\u{1e}" +
 "最近會話\u{1e}" +
 "尚無會話。在 Slack 中 @{name} 即可開始。\u{1e}" +
 "尚無會話。Comma 交給它的每個 Task 各開啟一個會話。\u{1e}" +
 "尚無會話，在群組裡 @{name} 或傳私訊給它即可開始\u{1e}" +
 "暫無會話，在群組裡 @{name} 或私訊它即可開始\u{1e}" +
+"尚無會話，@ 或私訊 {name} 即可開始\u{1e}" +
 "尚無會話，在 Telegram 中傳訊息給 {name} 即可開始\u{1e}" +
 "尚無會話，在微信中傳訊息給 {name} 即可開始\u{1e}" +
 "重新連線\u{1e}" +
@@ -21449,6 +21515,7 @@ let en_packed : String =
 "Connect added, connecting\u{1e}" +
 "Connect added, connecting to Comma\u{1e}" +
 "Connect added, joining the Group server\u{1e}" +
+"Connect added, starting plugin\u{1e}" +
 "Connect added, connecting to Telegram\u{1e}" +
 "Connect added, connecting to WeChat\u{1e}" +
 "What changes\u{1e}" +
@@ -21485,12 +21552,14 @@ let en_packed : String =
 "Disconnects from Comma. Remove this device on Comma's still.fail page if needed.\u{1e}" +
 "It disconnects. You need to delete the app in the developer console yourself.\u{1e}" +
 "Disconnects from Group. Server admin must remove the member and device if needed.\u{1e}" +
+"Disconnects and stops the plugin from receiving messages.\u{1e}" +
 "Disconnects from Telegram and stops reading the bot's messages.\u{1e}" +
 "Disconnects from WeChat and stops polling iLink.\u{1e}" +
 "Disconnects from Slack; {n} chats keep history without new messages. Delete the Slack app yourself.\u{1f}Disconnects from Slack; 1 chat keeps history without new messages. Delete the Slack app yourself.\u{1e}" +
 "Disconnects from Comma; {n} chats keep history without new messages. Remove the device in Comma if needed.\u{1f}Disconnects from Comma; 1 chat keeps history without new messages. Remove the device in Comma if needed.\u{1e}" +
 "Disconnects; {n} chats keep history without new messages. Delete the app in the console yourself.\u{1f}Disconnects; 1 chat keeps history without new messages. Delete the app in the console yourself.\u{1e}" +
 "Disconnects from Group; {n} chats keep history without new messages. Server admin removes the member if needed.\u{1f}Disconnects from Group; 1 chat keeps history without new messages. Server admin removes the member if needed.\u{1e}" +
+"Disconnects this plugin connect; {n} chats keep history without new messages.\u{1f}Disconnects this plugin connect; 1 chat keeps history without new messages.\u{1e}" +
 "Disconnects from Telegram; {n} chats keep history without new messages.\u{1f}Disconnects from Telegram; 1 chat keeps history without new messages.\u{1e}" +
 "Disconnects from WeChat; {n} chats keep history without new messages.\u{1f}Disconnects from WeChat; 1 chat keeps history without new messages.\u{1e}" +
 "Delete connection\u{1e}" +
@@ -21499,6 +21568,7 @@ let en_packed : String =
 "Disabled, Comma disconnected\u{1e}" +
 "Disabled and disconnected\u{1e}" +
 "Disabled, Group disconnected\u{1e}" +
+"Disabled and disconnected\u{1e}" +
 "Disabled, Telegram disconnected\u{1e}" +
 "Disabled, WeChat disconnected\u{1e}" +
 "Disabling\u{1e}" +
@@ -21655,12 +21725,30 @@ let en_packed : String =
 "Owner\u{1e}" +
 "The owner decides whose “Created by me” list it appears in. Workspace owners, admins and the current owner can change it.\u{1e}" +
 "{name} ({email})\u{1e}" +
+"Bot\u{1e}" +
+"Credentials\u{1e}" +
+"Not set\u{1e}" +
+"Configured\u{1e}" +
+"This plugin needs no extra credentials. Select Verify to continue.\u{1e}" +
+"Connected via station plugin\u{1e}" +
+"Platform\u{1e}" +
+"Replace credentials\u{1e}" +
+"New credentials are verified before saving and reconnecting.\u{1e}" +
+"Credentials updated, reconnecting\u{1e}" +
+"Plugin connection\u{1e}" +
+"Verified: {bot}\u{1e}" +
+"Credentials verified\u{1e}" +
+"Verified: {bot} ({team})\u{1e}" +
+"Verify\u{1e}" +
+"Could not verify credentials. Check them and try again.\u{1e}" +
+"Verify and save\u{1e}" +
 "Back\u{1e}" +
 "Recent sessions\u{1e}" +
 "No sessions yet. @{name} in Slack to start one.\u{1e}" +
 "No sessions yet. Each Task Comma gives it starts a session of its own.\u{1e}" +
 "No sessions yet. @-mention {name} in a group or message it directly to start\u{1e}" +
 "No sessions yet. @{name} in a group or message it to start\u{1e}" +
+"No sessions yet. Mention @{name} or message it to start\u{1e}" +
 "No sessions yet. Message {name} in Telegram to start\u{1e}" +
 "No sessions yet. Message {name} in WeChat to start\u{1e}" +
 "Reconnect\u{1e}" +
@@ -27540,6 +27628,7 @@ let ja_packed : String =
 "接続を追加しました。Slack に接続中\u{1e}" +
 "接続を追加しました。Comma に接続中\u{1e}" +
 "接続を追加しました。Group サーバーに参加しています\u{1e}" +
+"コネクトを追加しました。プラグインを起動中\u{1e}" +
 "コネクトを追加しました。Telegram に接続中\u{1e}" +
 "コネクトを追加しました。WeChat に接続中\u{1e}" +
 "変更後の動作\u{1e}" +
@@ -27576,12 +27665,14 @@ let ja_packed : String =
 "Comma との接続を切断します。デバイスを削除する場合は Comma の still.fail ページで操作してください。\u{1e}" +
 "接続を切断します。開発者コンソール上のアプリは手動で削除する必要があります。\u{1e}" +
 "Group との接続を切断します。サーバー上のメンバーとデバイスは管理者が削除する必要があります。\u{1e}" +
+"このコネクトを切断し、プラグインのメッセージ受信を停止します。\u{1e}" +
 "Telegram との接続を切断し、ボットのメッセージの取得を停止します。\u{1e}" +
 "WeChat との接続を切断し、メッセージ取得を停止します。\u{1e}" +
 "Slack との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。Slack アプリは手動で削除してください。\u{1e}" +
 "Comma との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。デバイスを削除する場合は Comma 側で操作してください。\u{1e}" +
 "接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。開発者コンソール上のアプリは手動で削除してください。\u{1e}" +
 "Group との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。サーバー上のメンバーは管理者が削除する必要があります。\u{1e}" +
+"このコネクトを切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "Telegram との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "WeChat との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "接続を削除\u{1e}" +
@@ -27590,6 +27681,7 @@ let ja_packed : String =
 "無効化し、Comma との接続を切断しました\u{1e}" +
 "無効化し、接続を切断しました\u{1e}" +
 "無効化され、Group との接続が切断されました\u{1e}" +
+"無効化して切断しました\u{1e}" +
 "無効化し、Telegram との接続を切断しました\u{1e}" +
 "無効化しました。WeChat との接続を切断しました\u{1e}" +
 "無効化中\u{1e}" +
@@ -27746,12 +27838,30 @@ let ja_packed : String =
 "所有者\u{1e}" +
 "接続の所有者によって、誰の「自分が作成」リストに表示されるかが決まります。ワークスペースのオーナー、管理者、および現在の所有者のみ変更できます。\u{1e}" +
 "{name}（{email}）\u{1e}" +
+"ボット\u{1e}" +
+"認証情報\u{1e}" +
+"未設定\u{1e}" +
+"設定済み\u{1e}" +
+"このプラグインは追加の認証情報が不要です。検証を押して続行してください。\u{1e}" +
+"ステーションのプラグイン経由で接続\u{1e}" +
+"プラットフォーム\u{1e}" +
+"認証情報を変更\u{1e}" +
+"新しい認証情報は保存と再接続の前に検証されます。\u{1e}" +
+"認証情報を更新しました。再接続中\u{1e}" +
+"プラグイン接続\u{1e}" +
+"検証済み: {bot}\u{1e}" +
+"認証情報を検証しました\u{1e}" +
+"検証済み: {bot}（{team}）\u{1e}" +
+"検証\u{1e}" +
+"認証情報を検証できませんでした。確認してもう一度お試しください。\u{1e}" +
+"検証して保存\u{1e}" +
 "戻る\u{1e}" +
 "最近のセッション\u{1e}" +
 "セッションはまだありません。Slack で @{name} にメンションすると開始できます。\u{1e}" +
 "セッションはまだありません。Comma から割り当てられる Task ごとに個別のセッションが開始されます。\u{1e}" +
 "セッションはまだありません。グループで @{name} にメンションするか、直接メッセージを送ると開始できます\u{1e}" +
 "セッションはまだありません。グループ内で @{name} とメンションするか、ダイレクトメッセージを送ると開始できます\u{1e}" +
+"まだセッションがありません。@{name} にメンションするかメッセージを送ると開始できます\u{1e}" +
 "まだセッションがありません。Telegram で {name} にメッセージを送って開始してください\u{1e}" +
 "まだセッションがありません。WeChat で {name} にメッセージを送って開始してください\u{1e}" +
 "再接続\u{1e}" +
@@ -33631,6 +33741,7 @@ let ko_packed : String =
 "연결 추가됨, Slack에 연결하는 중\u{1e}" +
 "연결 추가됨, Comma에 연결하는 중\u{1e}" +
 "연결이 추가됨, Group 서버에 합류하는 중\u{1e}" +
+"커넥트가 추가되었습니다. 플러그인 시작 중\u{1e}" +
 "커넥트가 추가되었습니다. Telegram에 연결 중\u{1e}" +
 "커넥트가 추가되었습니다. WeChat에 연결 중\u{1e}" +
 "변경 후 영향\u{1e}" +
@@ -33667,12 +33778,14 @@ let ko_packed : String =
 "Comma 연결이 해제됩니다. 기기를 제거하려면 Comma의 still.fail 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제됩니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. 서버의 멤버와 기기는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"이 연결을 끊고 플러그인의 메시지 수신을 중지합니다.\u{1e}" +
 "Telegram 연결을 해제하고 봇 메시지 읽기를 중단합니다.\u{1e}" +
 "WeChat 연결을 해제하고 메시지 폴링을 중단합니다.\u{1e}" +
 "Slack 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. Slack 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Comma 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 기기를 제거하려면 Comma 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않으며, 서버의 멤버는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"이 연결을 끊습니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "Telegram 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "WeChat 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "연결 삭제\u{1e}" +
@@ -33681,6 +33794,7 @@ let ko_packed : String =
 "비활성화됨, Comma 연결 해제됨\u{1e}" +
 "비활성화됨, 연결 해제됨\u{1e}" +
 "비활성화됨, Group 연결이 해제되었습니다\u{1e}" +
+"비활성화되고 연결이 해제됨\u{1e}" +
 "비활성화되었고 Telegram 연결이 끊어졌습니다\u{1e}" +
 "비활성화됨, WeChat 연결 해제됨\u{1e}" +
 "비활성화하는 중\u{1e}" +
@@ -33837,12 +33951,30 @@ let ko_packed : String =
 "소유자\u{1e}" +
 "연결의 소유자에 따라 누구의 ‘내가 만든 항목’ 목록에 표시될지 결정됩니다. 워크스페이스 소유자, 관리자 및 현재 소유자만 변경할 수 있습니다.\u{1e}" +
 "{name} ({email})\u{1e}" +
+"봇\u{1e}" +
+"자격 증명\u{1e}" +
+"미설정\u{1e}" +
+"구성됨\u{1e}" +
+"이 플러그인은 추가 자격 증명이 필요하지 않습니다. 확인을 눌러 계속하세요.\u{1e}" +
+"스테이션 플러그인으로 연결\u{1e}" +
+"플랫폼\u{1e}" +
+"자격 증명 교체\u{1e}" +
+"새 자격 증명은 저장 및 재연결 전에 먼저 확인됩니다.\u{1e}" +
+"자격 증명이 업데이트되었습니다. 다시 연결 중\u{1e}" +
+"플러그인 연결\u{1e}" +
+"확인됨: {bot}\u{1e}" +
+"자격 증명 확인 완료\u{1e}" +
+"확인됨: {bot} ({team})\u{1e}" +
+"확인\u{1e}" +
+"자격 증명을 확인하지 못했습니다. 다시 확인해 주세요.\u{1e}" +
+"확인 후 저장\u{1e}" +
 "이전\u{1e}" +
 "최근 세션\u{1e}" +
 "아직 세션이 없습니다. Slack에서 @{name} 멘션으로 시작하세요.\u{1e}" +
 "아직 세션이 없습니다. Comma가 전달하는 각 Task마다 개별 세션이 시작됩니다.\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 1:1 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 개인 메시지를 보내 시작하세요\u{1e}" +
+"아직 세션이 없습니다. @{name} 멘션하거나 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. Telegram에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. WeChat에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "다시 연결\u{1e}" +

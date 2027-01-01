@@ -349,10 +349,10 @@ pub fn head_state_node(st : view::View, doing : () -> String, failing : () -> St
 }
 
 ///|
-/// A bot's picture filling its tile in `m`, `side` across (an app's icon: a square with the theme's Lg corner, as
-/// Slack shows it), once `key()` (its picture's key, "" none) is decoded: its decode asked here, nothing drawn of it
-/// before; till then and where it has none, its kind's mark on the paper (what `mark` makes in the tile, given its
-/// size, three fifths of it).
+/// A bot's picture filling its tile in `m`, `side` across (matching the head mark's Md/Lg corner), once `key()` (its
+/// picture's key, "" none) is decoded: its decode asked here, nothing drawn of it before; till then and where it has
+/// none, its kind's mark centered on a transparent tile so the outer head mark draws the single rounded ground (what
+/// `mark` makes in the tile, given its size, three fifths of it).
 
 pub fn bot_tile_node(m : view::View, key : () -> String, side : Double, mark : (view::View, Double) -> Unit, loc~ : String = "") -> view::View {
   m.box(made_for=loc, fn(d) {
@@ -370,7 +370,7 @@ pub fn bot_tile_node(m : view::View, key : () -> String, side : Double, mark : (
       p
       .width(.Is(Some(side)), loc="src/controls/form_swatch_node.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/form_swatch_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="src/controls/form_swatch_node.pion@ui")
+      .radius(.By(fn() { ui::tree_theme().corner(if side <= 32.0 { .Md } else { .Lg }) }), loc="src/controls/form_swatch_node.pion@ui")
       .image(.By(fn() { Some((key(), "", 8192)) }), loc="src/controls/form_swatch_node.pion@ui")
       .image_covers(.Is(true), loc="src/controls/form_swatch_node.pion@ui")
       |> ignore
@@ -378,7 +378,7 @@ pub fn bot_tile_node(m : view::View, key : () -> String, side : Double, mark : (
     // (its kind's mark three fifths of it, on a tile of its side: no larger than the room its head gives it)
     d.show(fn() { !ready() }, fn(t) {
       style_node(loc=loc, t, fn() { bot_tile_box() })
-      t.width(.Is(Some(side)), loc="src/controls/form_swatch_node.pion@ui").height(.Is(Some(side)), loc="src/controls/form_swatch_node.pion@ui").ground(.By(fn() { theme().p.paper }), loc="src/controls/form_swatch_node.pion@ui") |> ignore
+      t.width(.Is(Some(side)), loc="src/controls/form_swatch_node.pion@ui").height(.Is(Some(side)), loc="src/controls/form_swatch_node.pion@ui") |> ignore
       mark(t, dmath::round_half_up((side * bot_tile_mark)))
     }, loc="src/controls/form_swatch_node.pion@ui")
   }, loc="src/controls/form_swatch_node.pion@ui")

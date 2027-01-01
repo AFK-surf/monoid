@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "invar_icons"
 import "settings"
 import "sf"
 import "sfbase"
@@ -33,6 +34,8 @@ struct NcFlow {
   mut group_filled : Bool
   weixin_code : ui::Field
   telegram_token : ui::Field
+  plugin_fields : collections::OrderedMap[String, ui::Field]
+  mut plugin_secrets_filled : String
   rebind_weixin : String
   mut weixin_started : Bool
   mut gone : Bool
@@ -94,6 +97,8 @@ fn nc_flow_new(station : String, rebind_weixin : String) -> NcFlow {
     group_filled: false,
     weixin_code: ui::Field::new(),
     telegram_token: ui::Field::new(),
+    plugin_fields: collections::ordered_map_new(),
+    plugin_secrets_filled: "",
     rebind_weixin: rebind_weixin,
     weixin_started: false,
     gone: false,
@@ -113,13 +118,16 @@ fn nc_view_of(core : settings::Core, f : NcFlow) -> () -> core_bus::TypedConnect
 /// The wizard opened (`connect.flow.open`): from the start, from a Slack app made before (`made_app`), a WeChat
 /// connect bound again (the flow's own), or on a platform chosen before (`platform`, its first step of its own; ""
 /// none).
-fn nc_open(core : settings::Core, f : NcFlow, made_app : String, platform : String) -> Unit {
+fn nc_open(core : settings::Core, f : NcFlow, made_app : String, platform : String, plugin? : Option[codec::Json]) -> Unit {
   let input : Array[(String, codec::Json)] = [("resume", if made_app == "" { codec::Json::Null } else { settings::str(made_app) })]
   if f.rebind_weixin != "" {
     input.push(("rebindWeixin", settings::str(f.rebind_weixin)))
   }
   if platform != "" {
     input.push(("platform", settings::str(platform)))
+  }
+  if plugin is Some(Some(pj)) {
+    input.push(("plugin", pj))
   }
   (core.call)(
     "connect.flow.open",
@@ -200,6 +208,9 @@ fn nc_words_at(f : NcFlow, view : () -> core_bus::TypedConnectFlow, at : Int) ->
 fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow, step : String, first : signals::Signal[String], within : view::View, close : () -> Unit, back : () -> Unit) -> Unit {
   guard step != "" && !f.gone else { return }
   let n = f.pages.length()
+  if step == "platform" {
+    nc_clear_plugin_fields(f)
+  }
   // (done is no step of its own: the step it was done on shows it as the dialog closes onto what was made (each step's
   // body and foot say `| "done"`), so it is never pushed over that step, whose fields a second page of the same step
   // would give to two editors at once; a dialog let go follows nothing)
@@ -218,6 +229,24 @@ fn nc_follow(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () 
     let at = n
     sf::panel_go_nodes(signals::untracked(view).title, fn(v, _) { nc_body_node(v, src, core, f, view, close, step) }, foot=fn(v, _) { nc_foot_node(v, core, f, view, close, step) }, back=back, live=fn() { nc_words_at(f, view, at) })
   }
+}
+
+fn nc_clear_plugin_fields(f : NcFlow) -> Unit {
+  f.plugin_secrets_filled = ""
+  for old_k in collections::ordered_map_keys_iter(f.plugin_fields).to_array() {
+    if f.plugin_fields.get(old_k) is Some(fld) {
+      fld.set("")
+    }
+    f.plugin_fields.remove(old_k)
+  }
+}
+
+fn nc_can_manage(core : settings::Core, station : String) -> Bool {
+  let ws = settings::workspace_of(station)
+  if ws == "" {
+    return false
+  }
+  settings::manages(core, settings::Here::{ workspace: ws, name: "", sub: "", email: "", person: "", picture: "" }) == Some(true)
 }
 
 ///|
@@ -311,6 +340,7 @@ fn nc_added(core : settings::Core, f : NcFlow, id : String, close : () -> Unit, 
         "group" => "web-pages.connect.added.group"
         "weixin" => "web-pages.connect.added.weixin"
         "telegram" => "web-pages.connect.added.telegram"
+        "plugin" => "web-pages.connect.added.plugin"
         _ => "web-pages.connect.added"
       }
     }),
@@ -343,11 +373,12 @@ fn nc_kind(step : String, v : core_bus::TypedConnectFlow) -> String {
       "group" => "groupForm"
       "weixin" => "weixinScan"
       "telegram" => "telegramPair"
+      "plugin" => "pluginBind"
       _ => if v.feishu.registration is Some(_) { "scan" } else { "feishuApp" }
     }
     "install" => if v.made is Some(_) { "install" } else { "other" }
     "platform" | "commaLine" | "commaBind" | "groupForm" | "groupBind" | "weixinBind" | "weixinScan" | "telegramBind" | "telegramToken" |
-    "telegramPair" | "feishuBind" | "bind" | "feishuWay" | "feishuApp" | "team" | "app" | "manual" => step
+    "telegramPair" | "feishuBind" | "bind" | "feishuWay" | "feishuApp" | "team" | "app" | "manual" | "pluginCreds" | "pluginBind" => step
     _ => "other"
   }
 }
@@ -385,10 +416,20 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "groupForm" => nc_group_form_node(k, core, f, fn() { view().group }, error)
         // (a group connect's way: a session a conversation, or one for all; a private chat and a group are each one)
         "groupBind" => nc_mode_node(k, src, core, f, view)
-        "weixinBind" | "telegramBind" | "bind" => {
+        "weixinBind" | "telegramBind" | "pluginBind" | "bind" => {
+          if kind == "pluginBind" {
+            let ws = settings::workspace_of(f.station)
+            k.reacts(at_start=false, fn() { cw_plugins_allowed(ws) }, fn(on) {
+              if !on && !f.gone {
+                nc_clear_plugin_fields(f)
+                close()
+              }
+            })
+          }
           nc_mode_node(k, src, core, f, view, threads=kind == "bind")
           nc_bad_node(k, error)
         }
+        "pluginCreds" => nc_plugin_creds_node(k, core, f, fn() { view().plugin }, error, close)
         "feishuBind" => nc_mode_node(k, src, core, f, view, threads=true)
         "weixinScan" => nc_weixin_scan_node(k, core, f, fn() { view().weixin }, error)
         "telegramToken" => nc_telegram_token_node(k, core, f, fn() { view().telegram }, error)
@@ -470,7 +511,31 @@ fn nc_offers(v : core_bus::TypedConnectFlow, platform : String) -> Bool {
 fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> core_bus::TypedConnectFlow) -> Unit {
   let offers = fn(p : String) { nc_offers(view(), p) }
   let offered = fn() { offers("feishu") }
-  sf::choices_node(k, fn() { view().platform.unwrap_or("slack") }, fn() {
+  let ws_plugins = signals::computed(fn(_) {
+    if !nc_can_manage(core, f.station) {
+      return []
+    }
+    let (_, rows) = cw_station_plugins_all(core, settings::workspace_of(f.station), f.station)
+    let out : Array[(String, String, String, codec::Json)] = []
+    for pair in rows {
+      let (row, cc) = pair
+      let note = match cc.summary { Some(s) if s != "" => s; _ => sf::t("web-pages.connect.plugin.note") }
+      out.push(("plugin:" + row.id, cw_plugin_label(row, cc), note, cw_plugin_json(row, cc)))
+    }
+    out
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  let chosen = fn() {
+    let v = view()
+    if v.platform == Some("plugin") {
+      match v.plugin {
+        Some(pf) if pf.plugin_id != "" => "plugin:" + pf.plugin_id
+        _ => "slack"
+      }
+    } else {
+      v.platform.unwrap_or("slack")
+    }
+  }
+  sf::choices_node(k, chosen, fn() {
     let out = [
       ("slack", "Slack", sf::t("web-pages.connect.feishu.slackNote")),
       (
@@ -496,12 +561,30 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
     if offers("telegram") && telegram_on(core, settings::workspace_of(f.station)) {
       out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
     }
+    for pl in ws_plugins.get() {
+      out.push((pl.0, pl.1, pl.2))
+    }
     out
-  }, fn(picked) { nc_edit(core, f, "platform", settings::str(picked)) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
+  }, fn(picked) {
+    if picked.starts_with("plugin:") {
+      for pl in signals::untracked(fn() { ws_plugins.get() }) {
+        if pl.0 == picked {
+          nc_clear_plugin_fields(f)
+          nc_say(core, f, settings::obj([("platform", settings::str("plugin")), ("plugin", pl.3)]))
+          return
+        }
+      }
+    } else {
+      nc_clear_plugin_fields(f)
+      nc_edit(core, f, "platform", settings::str(picked))
+    }
+  }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
     m.box(fn(at) {
       sf::style_node(at, fn() { nc_platform_mark() }, loc="src/sfpages/new_connect.pion@stillfail")
-      // (Comma's mark is one colour: in the page's ink)
-      if p == "comma" {
+      if p.starts_with("plugin:") {
+        sf::invar_glyph_node(at, invar_icons::plug(), nc_platform_size, fn() { sf::theme().p.text }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+      } else if p == "comma" {
+        // (Comma's mark is one colour: in the page's ink)
         sf::drawable_node(at, sf::origin_mark_name(p), nc_platform_size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       } else {
         sf::drawable_node(at, sf::origin_mark_name(p), nc_platform_size, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -702,6 +785,159 @@ fn nc_errors(errors : core_bus::Rows[String]) -> String {
     out = if out == "" { e } else { out + sf::t("web-pages.connect.errorSep") + e }
   }
   out
+}
+
+///|
+/// Strips internal credential references, token prefixes, or any entered secret value before display.
+fn nc_plugin_clean_error_values(raw : String, secrets : Array[String]) -> String {
+  let trimmed = utf16::trim(raw, chars=" \t\n")
+  if trimmed == "" {
+    return ""
+  }
+  for sv in secrets {
+    if sv != "" && trimmed.contains(sv) {
+      return sf::t("web-pages.connect.plugin.verifyFailed")
+    }
+    let st = utf16::trim(sv, chars=" \t\n")
+    if st != "" && trimmed.contains(st) {
+      return sf::t("web-pages.connect.plugin.verifyFailed")
+    }
+  }
+  if trimmed.contains("secretRef") ||
+  trimmed.contains("secret_ref") ||
+  trimmed.contains("plugin:") ||
+  trimmed.contains("Bearer ") ||
+  trimmed.contains("Bot ") ||
+  trimmed.contains("xoxb-") ||
+  trimmed.contains("xapp-") ||
+  trimmed.contains("xoxe-") ||
+  trimmed.contains("sk-") ||
+  trimmed.contains("ghp_") ||
+  trimmed.contains("gho_") {
+    return sf::t("web-pages.connect.plugin.verifyFailed")
+  }
+  trimmed
+}
+
+fn nc_plugin_clean_error(raw : String) -> String {
+  nc_plugin_clean_error_values(raw, [])
+}
+
+fn nc_plugin_flow_secrets(f : NcFlow) -> Array[String] {
+  let out : Array[String] = []
+  for k in collections::ordered_map_keys_iter(f.plugin_fields).to_array() {
+    match collections::ordered_map_get_mapkey(f.plugin_fields, k) {
+      Some(fld) => {
+        let sv = fld.text()
+        if sv != "" { out.push(sv) }
+      }
+      Option::None => ()
+    }
+  }
+  out
+}
+
+fn nc_plugin_field(f : NcFlow, key : String) -> ui::Field {
+  match collections::ordered_map_get_mapkey(f.plugin_fields, key) {
+    Some(fld) => fld
+    Option::None => {
+      let fld = ui::Field::new()
+      f.plugin_fields.set(key, fld)
+      fld
+    }
+  }
+}
+
+///|
+/// A Connect plugin's credential input & verify step (`telegramToken` layout, masked inputs, inline human errors).
+fn nc_plugin_creds_node(k : view::View, core : settings::Core, f : NcFlow, pf_of : () -> Option[core_bus::TypedPluginConnectFlow], error : () -> String, close : () -> Unit) -> Unit {
+  let ws = settings::workspace_of(f.station)
+  k.reacts(at_start=false, fn() { cw_plugins_allowed(ws) }, fn(on) {
+    if !on && !f.gone {
+      nc_clear_plugin_fields(f)
+      close()
+    }
+  })
+  // Keep a snapshot of the last non-None plugin state so transition-out frames (e.g. pluginCreds -> pluginBind)
+  // never flip `keys` to [] and mount `noSecrets` over the departing step (words_over panic).
+  let last_pf : signals::Ref[Option[core_bus::TypedPluginConnectFlow]] = signals::ref_new(signals::untracked(pf_of))
+  let cur_pf = fn() -> Option[core_bus::TypedPluginConnectFlow] {
+    match pf_of() {
+      Some(p) => {
+        last_pf.v = Some(p)
+        Some(p)
+      }
+      Option::None => last_pf.v
+    }
+  }
+  let keys = fn() -> Array[core_bus::TypedPluginSecretField] {
+    match cur_pf() {
+      Some(pf) => pf.secret_keys.items.to_array()
+      Option::None => []
+    }
+  }
+  let pid_now = signals::untracked(fn() { match cur_pf() { Some(pf) => pf.plugin_id; Option::None => "" } })
+  if f.plugin_secrets_filled != pid_now {
+    nc_clear_plugin_fields(f)
+    f.plugin_secrets_filled = pid_now
+  }
+  k.show(fn() { cur_pf() is Some(_) && keys().length() == 0 }, fn(m) {
+    sf::words_node(m, fn() { sf::t("web-pages.connect.plugin.noSecrets") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  k.each(keys, fn(sf_item) { sf_item.key }, fn(row, item) {
+    let sk = item.untracked()
+    let key = sk.key
+    let label = if sk.label != "" { sk.label } else { key }
+    let fld = nc_plugin_field(f, key)
+    let is_last = fn() {
+      let all = keys()
+      all.length() > 0 && all[all.length() - 1].key == key
+    }
+    sf::field_node(row, fn() { label }, error=fn() {
+      if !is_last() { return "" }
+      match cur_pf() {
+        Some(pf) => {
+          let said = nc_plugin_clean_error_values(nc_errors(pf.errors), nc_plugin_flow_secrets(f))
+          if said != "" { said } else { "" }
+        }
+        Option::None => ""
+      }
+    }, fn(m) {
+      sf::input_node(m, fld, secret=true, label=label) |> ignore
+    }, loc="src/sfpages/new_connect.pion@stillfail")
+    row.reacts(at_start=false, fn() { fld.text() }, fn(typed) {
+      if !cw_plugins_allowed(ws) || f.gone { return }
+      nc_edit(core, f, "secrets", settings::obj([(key, settings::str(typed))]), part="plugin")
+    })
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  let verified = fn() {
+    match cur_pf() {
+      Some(pf) if pf.verified =>
+      match pf.identity {
+        Some(idn) => {
+          let bot = idn.bot_name.unwrap_or("")
+          let team = match idn.tenant { Some(t) => t.name; Option::None => "" }
+          if bot != "" && team != "" {
+            sf::t("web-pages.connect.plugin.verifiedTeam", args=[("bot", bot), ("team", team)])
+          } else if bot != "" {
+            sf::t("web-pages.connect.plugin.verified", args=[("bot", bot)])
+          } else {
+            sf::t("web-pages.connect.plugin.verifiedOk")
+          }
+        }
+        Option::None => sf::t("web-pages.connect.plugin.verifiedOk")
+      }
+      _ => ""
+    }
+  }
+  k.show(fn() { verified() != "" }, fn(o) {
+    sf::verify_ok_node(o, verified, loc="src/sfpages/new_connect.pion@stillfail")
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  nc_bad_node(k, fn() {
+    let raw = match cur_pf() { Some(pf) => pf.error.unwrap_or(error()); Option::None => error() }
+    let shown = match cur_pf() { Some(pf) => nc_errors(pf.errors); Option::None => "" }
+    if keys().length() > 0 && shown != "" && raw == shown { "" } else { nc_plugin_clean_error_values(raw, nc_plugin_flow_secrets(f)) }
+  })
 }
 
 ///|
@@ -1081,12 +1317,74 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
     match kind {
       "" => cancel(true)
       "platform" => {
+        let ws = settings::workspace_of(f.station)
         cancel(false)
-        next(words("web-pages.connect.next"), never, never, fn() {
+        next(words("web-pages.connect.next"), fn() {
+          view().platform == Some("plugin") && !cw_plugins_allowed(ws)
+        }, never, fn() {
           let v = view()
           let to = v.platform.unwrap_or("")
-          let on = to != "slack" && nc_offers(v, to) && (to != "telegram" || telegram_on(core, settings::workspace_of(f.station)))
-          nc_go(core, f, if on { to + "Bind" } else { "team" }, close)
+          if to == "plugin" {
+            if !cw_plugins_allowed(ws) {
+              nc_clear_plugin_fields(f)
+              close()
+              return
+            }
+            nc_go(core, f, "pluginCreds", close)
+          } else {
+            let on = to != "slack" && nc_offers(v, to) && (to != "telegram" || telegram_on(core, ws))
+            nc_go(core, f, if on { to + "Bind" } else { "team" }, close)
+          }
+        })
+      }
+      "pluginCreds" => {
+        let ws = settings::workspace_of(f.station)
+        let allowed = fn() { cw_plugins_allowed(ws) }
+        let pf = fn() { view().plugin }
+        let verified = fn() { match pf() { Some(p) => p.verified; Option::None => false } }
+        let can_verify = fn() { match pf() { Some(p) => p.can_verify && nc_can_manage(core, f.station); Option::None => false } }
+        let turn_labels = fn() { [sf::t("web-pages.connect.plugin.verify"), sf::t("web-pages.connect.next")] }
+        cancel(false)
+        row.pick(verified, fn(b, ok) {
+          sf::foot_part_node(b, loc="src/sfpages/new_connect.pion@stillfail")
+          if ok {
+            sf::button_node(b, words("web-pages.connect.next"), fn() {
+              if !allowed() {
+                nc_clear_plugin_fields(f)
+                close()
+                return
+              }
+              nc_go(core, f, "pluginBind", close)
+            }, tone=.Primary, disabled=fn() { !allowed() }, in_turn=turn_labels, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          } else {
+            sf::button_node(b, words("web-pages.connect.plugin.verify"), fn() {
+              if !allowed() {
+                nc_clear_plugin_fields(f)
+                close()
+                return
+              }
+              nc_act(core, f, "verify")
+            }, tone=.Primary, busy=busy, disabled=fn() { !can_verify() || !allowed() }, in_turn=turn_labels, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/new_connect.pion@stillfail")
+      }
+      "pluginBind" => {
+        let ws = settings::workspace_of(f.station)
+        let allowed = fn() { cw_plugins_allowed(ws) }
+        cancel(false)
+        next(words("web-pages.connect.addConnect"), fn() { !view().can_create || !allowed() }, fn() {
+          busy() || (match view().plugin { Some(p) => p.creating; Option::None => false })
+        }, fn() {
+          if !allowed() {
+            nc_clear_plugin_fields(f)
+            close()
+            return
+          }
+          let fallback_id = match signals::untracked(view).plugin { Some(p) => p.connect_id; Option::None => "" }
+          nc_act(core, f, "create", done=fn(a) {
+            let id = settings::text(Some(a), "id")
+            nc_added(core, f, if id != "" { id } else { fallback_id }, close, "plugin")
+          })
         })
       }
       "weixinBind" => {

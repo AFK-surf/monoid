@@ -30,6 +30,26 @@ pub struct TypedPluginRuntime {
 }
 
 #derive(Eq, Json)
+pub struct TypedPluginSecretField {
+  pub key : String
+  pub label : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginConnect {
+  pub kind : String
+  pub label : Option[String]
+  pub summary : Option[String]
+  pub identity_mode : String
+  pub transports : Rows[String]
+  pub capabilities : Rows[String]
+  pub secrets : Rows[TypedPluginSecretField]
+  pub api_issue : Option[String]
+  pub supports_verify : Option[Bool]
+}
+
+#derive(Eq, Json)
 pub struct TypedPluginPermission {
   pub key : String
   pub params : Rows[String]
@@ -59,6 +79,7 @@ pub struct TypedPluginRow {
   pub chat_list_views : Option[Rows[TypedPluginSlotView]]
   pub stt : Option[TypedPluginStt]
   pub runtime : Option[TypedPluginRuntime]
+  pub connect : Option[TypedPluginConnect]
 }
 
 #derive(Eq, Json)
@@ -90,6 +111,7 @@ pub struct TypedPluginView {
   pub chat_list_views : Option[Rows[TypedPluginSlotView]]
   pub stt : Option[TypedPluginStt]
   pub runtime : Option[TypedPluginRuntime]
+  pub connect : Option[TypedPluginConnect]
   pub station : String
   pub epoch : Int64
   pub locked : Bool
