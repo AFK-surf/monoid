@@ -147,7 +147,11 @@ const waitUntil = async (what, check, late) => {
   for (;;) {
     const v = check();
     if (v) return v;
-    await again(late);
+    try {
+      await again(late);
+    } catch {
+      throw new Error(`timed out waiting for ${what}`);
+    }
   }
 };
 const toShPath = (p) => p.replace(/\\/g, "/");
@@ -220,9 +224,10 @@ try {
 
     // 1b. MSYS2/Git Bash stdout, stderr, and uname work through --job-log relay with zero NUL bytes
     //     even across in-place 64 MiB rotation.
+    clients.delete("ready");
     const j1b = await startJob(
       "msys-nul-check",
-      `echo msys-stdout-ok; echo msys-stderr-ok >&2; uname -s; "${nodeExe}" "${toShPath(writerScript)}" "${pipeId}_sh"`,
+      `echo msys-stdout-ok; echo msys-stderr-ok >&2; uname -s; "${nodeExe}" "${toShPath(writerScript)}" "${pipeId}"`,
     );
     const w1b = await waitClient("ready", late);
     await waitUntil("msys lines logged", () => {
