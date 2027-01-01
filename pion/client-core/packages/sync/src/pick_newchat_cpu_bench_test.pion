@@ -639,6 +639,332 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
   dbs.dispose()
 }
 
+test "pick/newChat 1:1 parity matrix: memo, cold/warm, workspace rename/add/drop, role, overview, rollback, evict" {
+  let (core, dbs) = pool_open(3)
+  let addr1 = pcs_address(1)
+  let addr2 = pcs_address(2)
+  let addr3 = pcs_address(3)
+  let ov1 = pnb_overview(1)
+  let ov2 = pnb_overview(2)
+  let ov3 = pnb_overview(3).replace(
+    "\"profiles\":[",
+    "\"profiles\":[{\"id\":\"p_st3_only\",\"name\":\"St3Only\",\"email\":\"s3@example.com\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-st3-exclusive-probe\"],\"efforts\":[\"low\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"fast\":false,\"priority\":0,\"serves\":true,\"shares\":true,\"home\":\"/h/ps3\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude\",\"providerMark\":\"anthropic\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000,\"plan\":\"pro\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":990000,\"windows\":[]}},",
+  )
+  ce_send(core, addr1, "overview", ov1)
+  ce_send(core, addr2, "overview", ov2)
+  ce_send(core, addr3, "overview", ov3)
+  store::sessions_put(core.db, addr1, [base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-sol")),
+    ("profile", base_codec::json_str("p30")),
+    ("effort", base_codec::json_str("high")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ])])
+  let nc_topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let _ = ce_refreshes(core, nc_topic)
+  let pick_raw = fn(st : String, of_name : String, memo : Bool) -> String {
+    match core.with_overview_read_scope(fn() -> Result[Option[base_codec::Json], protocol::CoreError] {
+      core.choose_pick_view(st, of_name, memo=memo)
+    }) {
+      Ok(Some(v)) => base_codec::json_stringify(v)
+      _ => panic("pick_raw failed: " + st + " " + of_name)
+    }
+  }
+  let pick_eval = fn(st : String, of_name : String) -> String {
+    let t = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(st)), ("of", base_codec::json_str(of_name))] }
+    match core.evaluate_pick_topic(1L, t) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("pick_eval failed: " + st + " " + of_name)
+    }
+  }
+  let nc_eval = fn() -> String {
+    match core.evaluate_new_chat_topic(1L, nc_topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("nc_eval failed")
+    }
+  }
+
+  // 1) memo=true vs memo=false (with empty history and populated history) on both session:s1 and new
+  for of_name in ["session:s1", "new"] {
+    ch_must(pick_raw(addr1, of_name, true) == pick_raw(addr1, of_name, false), "memo parity (no hist) for " + of_name)
+  }
+  pnb_history(core)
+  for of_name in ["session:s1", "new"] {
+    ch_must(pick_raw(addr1, of_name, true) == pick_raw(addr1, of_name, false), "memo parity (with hist) for " + of_name)
+  }
+
+  // 2) Cold vs warm parity after clearing all choose caches
+  let s1_warm = pick_eval(addr1, "session:s1")
+  let new_warm = pick_eval(addr1, "new")
+  let nc_warm = nc_eval()
+  ch_must(new_warm.contains("claude-st3-exclusive-probe"), "st3-exclusive model present before station drop")
+  core.choose.models_made.clear()
+  core.choose.sourced_made.clear()
+  core.choose.auto_pool_made.clear()
+  core.choose.liked_made.clear()
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("session:s1"))] }))
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  ch_must(pick_eval(addr1, "session:s1") == s1_warm, "cold/warm parity session:s1")
+  ch_must(pick_eval(addr1, "new") == new_warm, "cold/warm parity new")
+  ch_must(nc_eval() == nc_warm, "cold/warm parity newChat")
+
+  // 3) Single-station overview change + quota change + rollback parity (pick + newChat)
+  let ov2_vis = ov2.replace("gpt-6-sol", "gpt-6-sol-parity-probe")
+  ce_send(core, addr2, "overview", ov2_vis)
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  let new_changed = pick_eval(addr1, "new")
+  ch_must(new_changed != new_warm, "overview visible model change must update pick(new)")
+  let exhaust_quota = fn(raw : String) -> String {
+    let mut out = raw.replace("\"overage\":true", "\"overage\":false").replace("\"hasCredits\":true", "\"hasCredits\":false")
+    for pct in 0..<100 {
+      out = out.replace("\"usedPercent\":" + pct.to_string() + ",", "\"usedPercent\":100,")
+      out = out.replace("\"usedPercent\":" + pct.to_string() + "}", "\"usedPercent\":100}")
+    }
+    out
+  }
+  let ov1_quota = exhaust_quota(ov1)
+  let ov2_quota = exhaust_quota(ov2)
+  let ov3_quota = exhaust_quota(ov3)
+  ch_must(ov2_quota != ov2, "quota probe mutation applied")
+  ce_send(core, addr1, "overview", ov1_quota)
+  ce_send(core, addr2, "overview", ov2_quota)
+  ce_send(core, addr3, "overview", ov3_quota)
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("session:s1"))] }))
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  ch_must(pick_eval(addr1, "session:s1") != s1_warm, "overview quota change must update pick(session:s1)")
+  ch_must(pick_eval(addr1, "new") != new_warm, "overview quota change must update pick(new)")
+  ce_send(core, addr1, "overview", ov1)
+  ce_send(core, addr2, "overview", ov2)
+  ce_send(core, addr3, "overview", ov3)
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("session:s1"))] }))
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  ch_must(pick_eval(addr1, "session:s1") == s1_warm, "overview rollback restores exact pick(session:s1)")
+  ch_must(pick_eval(addr1, "new") == new_warm, "overview rollback restores exact pick(new)")
+  ch_must(nc_eval() == nc_warm, "overview rollback restores exact newChat")
+
+  // 4) Workspace roster change: station rename, role change, station add/remove
+  let ov1_only_st2 = ov1.replace(
+    "\"id\":\"p60\"",
+    "\"id\":\"p60\",\"share\":{\"role\":\"user\",\"host\":\"st2\",\"id\":\"sh60\"}",
+  ).replace(
+    "\"profiles\":[",
+    "\"profiles\":[{\"id\":\"p_lent\",\"name\":\"Lent\",\"email\":\"l@example.com\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-borrowed-only\"],\"efforts\":[\"low\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"fast\":false,\"priority\":0,\"serves\":true,\"shares\":true,\"share\":{\"role\":\"user\",\"host\":\"st2\",\"id\":\"sh_lent\"},\"home\":\"/h/pl\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude\",\"providerMark\":\"anthropic\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000,\"plan\":\"pro\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":990000,\"windows\":[]}},",
+  )
+  ce_send(core, addr1, "overview", ov1_only_st2)
+  let before_rename = pick_raw(addr1, "session:s1", true)
+  ch_must(before_rename.contains("claude-borrowed-only"), "borrowed-only option present before rename")
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("st1"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("Renamed Station Two"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st3")), ("name", base_codec::json_str("st3"))]),
+  ])
+  let after_rename = pick_raw(addr1, "session:s1", true)
+  ch_must(after_rename.contains("Renamed Station Two"), "workspace rename propagates into sourced_options")
+  // Role change: member cannot borrow, owner/admin can; verify pick(s1) and newChat match memo=false
+  core.viewer_role = "member"
+  ch_must(!core.choose_manages(addr1), "member cannot manage borrow")
+  let member_pick = pick_raw(addr1, "session:s1", true)
+  ch_must(member_pick == pick_raw(addr1, "session:s1", false), "role=member memo parity session:s1")
+  let member_nc = nc_eval()
+  core.viewer_role = "owner"
+  ch_must(core.choose_manages(addr1), "owner can manage borrow")
+  let owner_pick = pick_raw(addr1, "session:s1", true)
+  ch_must(owner_pick == pick_raw(addr1, "session:s1", false), "role=owner memo parity session:s1")
+  ch_must(owner_pick == after_rename, "role rollback restores exact pick(s1)")
+  let owner_nc = nc_eval()
+  ch_must(owner_nc == member_nc, "role toggle newChat stays consistent when no borrowed-only choice is active")
+  ce_send(core, addr1, "overview", ov1)
+  // Station removal -> auto pool shrinks and st3-exclusive model disappears; restore -> exact original JSON
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("st1"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("st2"))]),
+  ])
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  let after_drop_st3 = pick_eval(addr1, "new")
+  ch_must(!after_drop_st3.contains("claude-st3-exclusive-probe"), "st3-exclusive model disappears after st3 removal")
+  ch_must(after_drop_st3 != new_warm, "pick(new) changes after st3 removal")
+  ch_must(!nc_eval().contains("claude-st3-exclusive-probe"), "st3-exclusive model disappears from newChat after st3 removal")
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("st1"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("st2"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st3")), ("name", base_codec::json_str("st3"))]),
+  ])
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  ch_must(pick_eval(addr1, "new") == new_warm, "station remove/restore exact parity")
+  ch_must(nc_eval() == nc_warm, "station remove/restore exact parity newChat")
+
+  // 5) Evict (drop_workspace caches) -> fresh cold rebuild matches exact JSON
+  drop_auto_caches_for_workspace(core.choose, OPS_WS, fn(st : String) -> Bool { choose_scope_of(st) == OPS_WS })
+  core.choose.models_made.clear()
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("session:s1"))] }))
+  core.pick_forget(protocol::topic_key(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }))
+  ch_must(pick_eval(addr1, "session:s1") == s1_warm, "evict rebuild parity session:s1")
+  ch_must(pick_eval(addr1, "new") == new_warm, "evict rebuild parity new")
+  ch_must(nc_eval() == nc_warm, "evict rebuild parity newChat")
+  dbs.dispose()
+}
+
+test "auto-pool duplicate updates follow first-entry-wins and PickProfilesCache skips empty/non-string names" {
+  // P1: verify duplicate `id` entries in `overview.updates` match `present::runtime_installed` (first entry wins)
+  let mk_dup_ov = fn(rt : String, upd : Array[base_codec::Json]) -> String {
+    let prof = base_codec::json_obj([
+      ("id", base_codec::json_str("p_" + rt)),
+      ("name", base_codec::json_str(rt + "Acct")),
+      ("email", base_codec::json_str(rt + "@example.com")),
+      ("runtime", base_codec::json_str(rt)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])),
+      ("models", base_codec::json_arr([base_codec::json_str("dup-probe-model")])),
+      ("efforts", base_codec::json_arr([base_codec::json_str("low")])),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("fast", base_codec::json_bool(false)),
+      ("priority", base_codec::json_int(0)),
+      ("serves", base_codec::json_bool(true)),
+      ("shares", base_codec::json_bool(true)),
+      ("home", base_codec::json_str("/h/" + rt)),
+      ("homeExists", base_codec::json_bool(true)),
+      ("env", base_codec::json_arr([])),
+      ("usedBy", base_codec::json_arr([])),
+      ("loginCommand", base_codec::json_str(rt)),
+      ("providerMark", base_codec::json_str("anthropic")),
+      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("")), ("checkedAt", base_codec::json_int(990000)), ("plan", base_codec::json_str("pro"))])),
+      ("quota", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int(990000)), ("windows", base_codec::json_arr([]))])),
+    ])
+    base_codec::json_stringify(base_codec::json_obj([
+      ("viewer", base_codec::json_obj([("via", base_codec::json_str("local"))])),
+      ("counts", base_codec::json_obj([("sessions", base_codec::json_int(0)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+      ("schedulingEnforced", base_codec::json_bool(true)),
+      ("claudeTui", base_codec::json_bool(true)),
+      ("modelSpeeds", base_codec::json_bool(true)),
+      ("accountSubsets", base_codec::json_bool(true)),
+      ("sessionRuntimeChange", base_codec::json_bool(true)),
+      ("sharing", base_codec::json_bool(true)),
+      ("updates", base_codec::json_arr(upd)),
+      ("profiles", base_codec::json_arr([prof])),
+      ("connects", base_codec::json_arr([])),
+      ("logins", base_codec::json_arr([])),
+      ("slackTeams", base_codec::json_arr([])),
+      ("slackUsers", base_codec::json_arr([])),
+      ("processes", base_codec::json_arr([])),
+    ]))
+  }
+  let upd_entry = fn(id : String, installed : Option[Bool]) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(id)),
+      ("newer", base_codec::json_bool(false)),
+      ("updatable", base_codec::json_bool(false)),
+      ("state", base_codec::json_str("idle")),
+    ]
+    match installed {
+      Some(b) => fs.push(("installed", base_codec::json_bool(b)))
+      None => ()
+    }
+    base_codec::json_obj(fs)
+  }
+  let check_first_rt = fn(label : String, st1_upd : Array[base_codec::Json], st2_upd : Array[base_codec::Json], want_first : String) -> Unit {
+    let (core, dbs) = pool_open(2)
+    let addr1 = pcs_address(1)
+    let addr2 = pcs_address(2)
+    ce_send(core, addr1, "overview", mk_dup_ov("claude", st1_upd))
+    ce_send(core, addr2, "overview", mk_dup_ov("codex", st2_upd))
+    guard core.choose_auto_pool_active(OPS_WS, addr1, allow_any=true) is Some(pool) else { panic(label + ": expected active pool") }
+    let raw = core.choose_auto_raw_choice(OPS_WS, pool, station=addr1)
+    let built = core.with_overview_read_scope(fn() -> AutoOptions {
+      core.choose_auto_pool_options(OPS_WS, pool, raw)
+    })
+    let mut found = ""
+    for opt in built.options {
+      if present::cj_string(opt, "model") == Some("dup-probe-model") {
+        let rts = present::ch_strings(present::cj_arr(opt, "runtimes"))
+        ch_must(rts.length() == 2, label + ": expected 2 merged runtimes")
+        found = rts[0]
+      }
+    }
+    ch_must(found == want_first, label + ": want first runtime " + want_first + ", got " + found)
+    dbs.dispose()
+  }
+  // true -> false: claude counts as installed on st1, so claude stays first
+  check_first_rt(
+    "true->false",
+    [upd_entry("claude", Some(true)), upd_entry("claude", Some(false)), upd_entry("codex", Some(true))],
+    [upd_entry("claude", Some(false)), upd_entry("codex", Some(true))],
+    "claude",
+  )
+  // false -> true: claude counts as uninstalled on both stations, so codex comes first
+  check_first_rt(
+    "false->true",
+    [upd_entry("claude", Some(false)), upd_entry("claude", Some(true)), upd_entry("codex", Some(true))],
+    [upd_entry("claude", Some(false)), upd_entry("claude", Some(true)), upd_entry("codex", Some(true))],
+    "codex",
+  )
+  // omitted installed -> false: first entry omitting `installed` counts as installed (matching runtime_installed),
+  // tested via `present::uninstalled_runtimes` + `auto_merge` (since `installed` is required by the strict overview fit shape).
+  let ov_omitted = match base_codec::json_parse(mk_dup_ov("claude", [upd_entry("claude", None), upd_entry("claude", Some(false)), upd_entry("codex", Some(true))])) {
+    Ok(j) => j
+    Err(e) => panic("parse ov_omitted: " + e)
+  }
+  let ov_st2_no_claude = match base_codec::json_parse(mk_dup_ov("codex", [upd_entry("claude", Some(false)), upd_entry("codex", Some(true))])) {
+    Ok(j) => j
+    Err(e) => panic("parse ov_st2: " + e)
+  }
+  let gone_omitted = present::uninstalled_runtimes(ov_omitted)
+  ch_must(!gone_omitted.has("claude") && present::runtime_installed(ov_omitted, Some("claude")), "omitted->false: claude stays installed")
+  let mk_src = fn(addr : String, raw : base_codec::Json) -> AutoSource {
+    AutoSource::{
+      row: base_codec::json_obj([("station", base_codec::json_str(addr))]),
+      addr,
+      raw,
+      served: raw,
+      now: 1000000L,
+      lang: "en",
+      options: [],
+      ix: choose_ov_index(raw),
+      caps: None,
+      lazy_accounts: Map::new(),
+    }
+  }
+  let opt_cl = base_codec::json_obj([("model", base_codec::json_str("dup-probe-model")), ("runtimes", base_codec::json_arr([base_codec::json_str("claude")]))])
+  let opt_cx = base_codec::json_obj([("model", base_codec::json_str("dup-probe-model")), ("runtimes", base_codec::json_arr([base_codec::json_str("codex")]))])
+  let uninst_map : Map[String, present::UninstalledRuntimes] = Map::new()
+  if !gone_omitted.is_empty() { uninst_map.set("st1", gone_omitted) }
+  let gone_st2 = present::uninstalled_runtimes(ov_st2_no_claude)
+  if !gone_st2.is_empty() { uninst_map.set("st2", gone_st2) }
+  let merged_omitted = auto_merge([(mk_src("st1", ov_omitted), opt_cl), (mk_src("st2", ov_st2_no_claude), opt_cx)], uninstalled_by_addr=Some(uninst_map))
+  let rts_omitted = present::ch_strings(present::cj_arr(merged_omitted, "runtimes"))
+  ch_must(rts_omitted == ["claude", "codex"], "omitted->false: merged runtimes keep claude first, got " + rts_omitted.join(","))
+
+  // P2-1: PickProfilesCache must not collide on shared empty-string or non-string account `name` pointers
+  let cache = PickProfilesCache::new()
+  let mk_opt = fn(name_val : base_codec::Json, fallback : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str("m-" + fallback)),
+      ("accounts", base_codec::json_obj([("codex", base_codec::json_arr([base_codec::json_obj([("name", name_val)])]))])),
+      ("profiles", base_codec::json_arr([base_codec::json_str(fallback)])),
+    ])
+  }
+  let shared_empty = base_codec::json_str("")
+  let shared_null = base_codec::Json::Null
+  let extra = Some((base_codec::Json::Null, None, None, false))
+  let ea = present::ch_strings(present::cj_arr(cache.view(mk_opt(shared_empty, "A"), extra), "profiles"))
+  let eb = present::ch_strings(present::cj_arr(cache.view(mk_opt(shared_empty, "B"), extra), "profiles"))
+  ch_must(ea == ["A"] && eb == ["B"], "empty name must not collide across fallback profiles")
+  let na = present::ch_strings(present::cj_arr(cache.view(mk_opt(shared_null, "A"), extra), "profiles"))
+  let nb = present::ch_strings(present::cj_arr(cache.view(mk_opt(shared_null, "B"), extra), "profiles"))
+  ch_must(na == ["A"] && nb == ["B"], "null name must not collide across fallback profiles")
+  ch_must(cache.entries.length() == 0, "empty/null names must not enter PickProfilesCache")
+  let shared_valid = base_codec::json_str("Alice")
+  let opt_v1 = mk_opt(shared_valid, "Ignored1")
+  let opt_v2 = base_codec::json_obj([
+    ("id", base_codec::json_str("m-v2")),
+    ("accounts", base_codec::json_obj([("codex", base_codec::json_arr([base_codec::json_obj([("name", shared_valid)]), base_codec::json_obj([("name", shared_empty)])]))])),
+    ("profiles", base_codec::json_arr([base_codec::json_str("Ignored2")])),
+  ])
+  let va = present::ch_strings(present::cj_arr(cache.view(opt_v1, extra), "profiles"))
+  let vb = present::ch_strings(present::cj_arr(cache.view(opt_v2, extra), "profiles"))
+  ch_must(va == ["Alice"] && vb == ["Alice"] && cache.entries.length() == 1, "valid non-empty name pointer reuses cache")
+}
+
 test "pick/newChat cache key unification: all-serving shares models_made, unserved isolates filtering" {
   let (core, dbs) = pool_open(2)
   let addr1 = pcs_address(1)

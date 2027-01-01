@@ -74,13 +74,16 @@ fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
             k
           }
         }
-        let ms = present::ch_strings(xs)
-        for j in 0..<ms.length() {
-          let k = match model_keys.get(ms[j]) {
+        for j in 0..<xs.length() {
+          let s = match xs[j] {
+            base_codec::Json::Str(x) => x
+            _ => continue
+          }
+          let k = match model_keys.get(s) {
             Some(k) => k
             None => {
-              let k = present::model_key(ms[j])
-              model_keys.set(ms[j], k)
+              let k = present::model_key(s)
+              model_keys.set(s, k)
               k
             }
           }
@@ -195,27 +198,62 @@ fn ChooseOvIndex::uf_offered_for(self : ChooseOvIndex, candidates : Array[base_c
 /// An option's Codex accounts `codex` for model `id`: Ultrafast as the accounts asked pick them, offered by any of
 /// them, and some account to fall back to Standard on (`#pick`'s `optUltrafast`, `codexCanUltrafast`,
 /// `codexCanFallback`).
-fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool) -> (Bool, Bool, Bool) {
-  if codex.length() == 0 {
+fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool, m_key_override : Option[String] = None) -> (Bool, Bool, Bool) {
+  if codex.length() == 0 || (self.uf_listed.length() == 0 && self.uf_default.length() == 0) {
     return (false, false, true)
   }
-  let m_key = present::model_key(id)
-  let picked = self.uf_offered_for(codex, id, asked, multi)
-  let can = picked || self.uf_offers(Some(id), codex)
-  if !picked {
-    return (false, can, true)
+  let m_key = match m_key_override { Some(k) => k; None => present::model_key(id) }
+  if asked.length() == 0 {
+    let mut any_uf = false
+    let mut any_miss = false
+    for a in 0..<codex.length() {
+      let off = match cj_string(codex[a], "id") {
+        Some(aid) => self.uf_of_key(aid, id, m_key)
+        None => false
+      }
+      if off { any_uf = true } else { any_miss = true }
+      if any_uf && any_miss { return (true, true, true) }
+    }
+    return if any_uf { (true, true, false) } else { (false, false, true) }
   }
-  // (each account alone: one that offers none for it falls back; one without an id is asked as `""`)
+  let (sp, sps, _) = present::resolve_accounts(codex, asked, multi)
+  let allowed_set : Option[Map[String, Bool]] = match sps {
+    Some(xs) => {
+      let m : Map[String, Bool] = Map::new()
+      for k in 0..<xs.length() { m.set(xs[k], true) }
+      Some(m)
+    }
+    None => match sp {
+      Some(p) => {
+        let m : Map[String, Bool] = Map::new()
+        m.set(p, true)
+        Some(m)
+      }
+      None => None
+    }
+  }
+  let mut picked = false
+  let mut can = false
+  let mut any_miss = false
   for a in 0..<codex.length() {
     let off = match cj_string(codex[a], "id") {
-      Some(aid) => self.uf_of_key(aid, id, m_key)
-      None => self.uf_offers(Some(id), codex, allowed=Some([""]))
+      Some(aid) => {
+        let o = self.uf_of_key(aid, id, m_key)
+        if o {
+          can = true
+          if match allowed_set { Some(m) => m.contains(aid); None => true } { picked = true }
+        }
+        o
+      }
+      None => false
     }
-    if !off {
-      return (true, can, true)
-    }
+    if !off { any_miss = true }
   }
-  (true, can, false)
+  if !picked {
+    (false, can, true)
+  } else {
+    (true, can, any_miss)
+  }
 }
 
 /// What `#likedFirst` (`choose_liked_first`) made, and of which overviews.
@@ -238,6 +276,78 @@ fn ClientCore::choose_ov_index_cached(self : ClientCore, station : String, overv
 fn pick_option_sig(opt : base_codec::Json, uf : Bool, can_uf : Bool, can_fb : Bool) -> String {
   let bits = (if uf { 4 } else { 0 }) + (if can_uf { 2 } else { 0 }) + (if can_fb { 1 } else { 0 })
   bits.to_string() + pick_choices_key(opt)
+}
+
+/// Cache `SH_ModelOption.profiles` arrays across options in one `pick` panel whose account-name lists share the
+/// exact same runtime keys and `name` JSON pointers (`physical_equal`), falling back cleanly to `pick_option_view`.
+struct PickProfilesCache {
+  entries : Array[(Array[(String, Array[base_codec::Json])], base_codec::Json)]
+}
+
+fn PickProfilesCache::new() -> PickProfilesCache {
+  PickProfilesCache::{ entries: [] }
+}
+
+fn pick_accounts_name_ptrs(opt : base_codec::Json) -> Option[Array[(String, Array[base_codec::Json])]] {
+  if !present::cj_none(present::cj_at(opt, "borrow")) { return None }
+  let out : Array[(String, Array[base_codec::Json])] = []
+  match present::cj_get(opt, "accounts") {
+    Some(base_codec::Json::Obj(by_rt)) => {
+      for pair in by_rt {
+        match pair.1 {
+          base_codec::Json::Arr(accts) => {
+            let ns : Array[base_codec::Json] = []
+            for a in accts {
+              match present::cj_get(a, "name") {
+                Some(n) => match n {
+                  base_codec::Json::Str(s) if s.length() > 0 => ns.push(n)
+                  _ => ()
+                }
+                None => ()
+              }
+            }
+            if ns.length() > 0 { out.push((pair.0, ns)) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => return None
+  }
+  if out.length() == 0 { None } else { Some(out) }
+}
+
+fn pick_name_ptrs_same(a : Array[(String, Array[base_codec::Json])], b : Array[(String, Array[base_codec::Json])]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1.length() != b[i].1.length() { return false }
+    let xa = a[i].1
+    let xb = b[i].1
+    for j in 0..<xa.length() {
+      if !physical_equal(xa[j], xb[j]) { return false }
+    }
+  }
+  true
+}
+
+fn PickProfilesCache::view(
+  self : PickProfilesCache,
+  opt : base_codec::Json,
+  extra : Option[(base_codec::Json, Option[String], Option[String], Bool)],
+) -> base_codec::Json {
+  let ptrs = match pick_accounts_name_ptrs(opt) {
+    Some(p) => p
+    None => return present::pick_option_view(opt, extra=extra)
+  }
+  for i in 0..<self.entries.length() {
+    if pick_name_ptrs_same(self.entries[i].0, ptrs) {
+      return present::pick_option_view(opt, extra=extra, profiles_override=Some(self.entries[i].1))
+    }
+  }
+  let view = present::pick_option_view(opt, extra=extra)
+  let profs = match present::cj_get(view, "profiles") { Some(x) => x; None => base_codec::json_arr([]) }
+  if self.entries.length() < 16 { self.entries.push((ptrs, profs)) }
+  view
 }
 
 /// The Devin Fusion sidekicks offered beside a lead model (`PickView.sidekicks`), none first; none where it has none.
