@@ -2072,6 +2072,9 @@ pub struct CloudStore {
   // What host_mesh found of a rig's add under a lock (`rig_holds_cached`): its key names everything the answer reads
   // (the lock's word, its person's chain head and the add's text), its value the times it holds between.
   pub rig_hold_cache : station_common::BoundedFifoMap[(Double, Double, Bool)]
+  // Cached `station_rules_bridge::person_fold` results `(retired, device_keys)` keyed by owner and
+  // SHA-256 of the full serialized chain (avoids repeated Ed25519 folds in rig add recovery/verify).
+  pub person_fold_cache : station_common::BoundedFifoMap[(Bool, Array[String])]
   pub mut on_person_chains_saved : Option[() -> Unit]
   // A moved return not taken yet (an owner's latest log or a body lacking), by workspace id: tried again as a log is
   // saved or a body taken (`retry_moved_returns`), never on a timer (1:1 with `Cloud.pendingMovedReturns`).
@@ -2194,6 +2197,7 @@ pub fn CloudStore::open(
     joined_cached_raw: Map::new(),
     joined_lock_raw: initial_joined_lock_raw,
     rig_hold_cache: station_common::BoundedFifoMap::new(512),
+    person_fold_cache: station_common::BoundedFifoMap::new(256),
     on_person_chains_saved: None,
     pending_moved_returns: Map::new(),
     wall_secs: None,
@@ -2213,6 +2217,28 @@ pub fn CloudStore::open(
 /// Returns the raw `cloud.json` text retained from `open` or the most recent `reload_state_if_changed`.
 pub fn CloudStore::cloud_raw_text(self : CloudStore) -> Option[String] {
   self.last_cloud_raw
+}
+
+/// Fold a personal lock chain for `owner`, caching verified `Ok` results `(retired, device_keys)` in a
+/// bounded FIFO map keyed by `owner` and the SHA-256 digest of the entire serialized chain.
+pub fn CloudStore::person_fold_cached(
+  self : CloudStore,
+  chain : Array[form::Json],
+  owner : String,
+) -> Option[(Bool, Array[String])] {
+  let key = owner + "\u{0000}" + sha256_hex(form::json_stringify(form::Json::Arr(chain)))
+  match self.person_fold_cache.get(key) {
+    Some(hit) => return Some(hit)
+    None => ()
+  }
+  match station_rules_bridge::person_fold(chain, owner, verify_fn=self.verify_fn) {
+    Ok(pf) => {
+      let entry = (pf.retired, pf.devices.keys())
+      ignore(self.person_fold_cache.put(key, entry))
+      Some(entry)
+    }
+    Err(_) => None
+  }
 }
 
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
