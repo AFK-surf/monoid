@@ -1639,108 +1639,117 @@ fn viz_render_lanes(
   if layout == "list" {
     parent.by_room(loc="src/sfbase/viz_chat_list_node.pion@stillfail", fn(holder, given) {
       let list_w = fn() -> Double {
-        given.width()
+        sf::dmax(0.0, given.width() - 2.0)
       }
       sf::style_node(holder, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, in_row=in_row, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       if cols_cut {
         viz_not_all(holder)
       }
-      holder.box(fn(frame) {
-        viz_with_lane_ctx(store, saved_lane_ctx, fn() {
-          sf::style_node(frame, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          frame
-          .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .radius(.Is(10.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          .clips(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          |> ignore
-          let mut prev_cols : Array[collections::OrderedMap[String, codec::Json]] = []
-          for idx, co in cols {
-            let earlier = prev_cols.copy()
-            prev_cols.push(co)
-            let cid = viz_json_str(co, "id", idx.to_string())
-            let gid = "list:" + cid
-            let title = viz_json_str(co, "title", viz_json_str(co, "label", cid))
-            let alert_act = viz_json_str(co, "alertAction", "")
-            let alert_val = viz_json_str(co, "alertValue", "")
-            let add_act = viz_json_str(co, "addAction", "")
-            frame.show(fn() { col_shown_live(co) }, fn(gslot) {
-              sf::style_node(gslot, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-              if earlier.length() > 0 {
-                gslot.show(fn() {
-                  for pco in earlier {
-                    if col_shown_live(pco) { return true }
-                  }
-                  false
-                }, fn(hr_slot) {
-                  sf::style_node(hr_slot, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                  hr_slot.box(fn(hr) {
-                    sf::style_node(hr, fn() { ui::style(w=.Full, h=viz_fixed_len(1.0), bg=.Data(sf::theme().p.line)) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+      holder.box(fn(frame_edge) {
+        sf::style_node(frame_edge, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        frame_edge
+        .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        .padding(.Is((1.0, 1.0, 1.0, 1.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        .radius(.Is(10.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        |> ignore
+        frame_edge.box(fn(frame) {
+          viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+            sf::style_node(frame, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            frame
+            .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .radius(.Is(9.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            .clips(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+            |> ignore
+            let mut prev_cols : Array[collections::OrderedMap[String, codec::Json]] = []
+            for idx, co in cols {
+              let earlier = prev_cols.copy()
+              prev_cols.push(co)
+              let cid = viz_json_str(co, "id", idx.to_string())
+              let gid = "list:" + cid
+              let title = viz_json_str(co, "title", viz_json_str(co, "label", cid))
+              let alert_act = viz_json_str(co, "alertAction", "")
+              let alert_val = viz_json_str(co, "alertValue", "")
+              let add_act = viz_json_str(co, "addAction", "")
+              frame.show(fn() { col_shown_live(co) }, fn(gslot) {
+                sf::style_node(gslot, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                if earlier.length() > 0 {
+                  gslot.show(fn() {
+                    for pco in earlier {
+                      if col_shown_live(pco) { return true }
+                    }
+                    false
+                  }, fn(hr_slot) {
+                    sf::style_node(hr_slot, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    hr_slot.box(fn(hr) {
+                      sf::style_node(hr, fn() { ui::style(w=.Full, h=viz_fixed_len(1.0), bg=.Data(sf::theme().p.line)) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    |> ignore
                   }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                  |> ignore
-                }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-              }
-              gslot.box(fn(hdr) {
-                hdr
-                .width(.By(fn() { Option::None }))
-                .height(.Is(Some(36.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .ground(.By(fn() { viz_lane_track_bg() }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .padding(.Is((10.0, 0.0, 6.0, 0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .row(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .gap(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                |> ignore
-                sf::action_box_node(hdr, fn() { title }, fn(_) {
-                  viz_group_toggle_collapsed(cu, gid)
-                }, fn(tog) {
-                  tog
+                }
+                gslot.box(fn(hdr) {
+                  hdr
+                  .width(.By(fn() { Option::None }))
+                  .height(.Is(Some(36.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .ground(.By(fn() { viz_lane_track_bg() }), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  .padding(.Is((10.0, 0.0, 6.0, 0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                   .row(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                   .gap(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                   .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                  .height(.Is(Some(24.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                  .padding(.Is((2.0, 0.0, 6.0, 0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                  .radius(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                   |> ignore
-                  sf::hover_ground_node(tog)
-                  tog.pick(fn() { viz_group_is_collapsed(cu, gid) }, fn(cs, folded) {
-                    sf::icon_node(cs, if folded { "chevron-right" } else { "chevron-down" }, 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-                  }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                  let tone = viz_json_str(co, "tone", "")
-                  if tone != "" {
-                    tog.box(fn(dot) {
-                      dot.shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-                      sf::style_node(dot, fn() { ui::style(w=viz_fixed_len(6.0), h=viz_fixed_len(6.0), radius=.Full, bg=.Data(viz_tone_color(tone, idx))) }, in_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                    }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  sf::action_box_node(hdr, fn() { title }, fn(_) {
+                    viz_group_toggle_collapsed(cu, gid)
+                  }, fn(tog) {
+                    tog
+                    .row(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    .gap(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    .height(.Is(Some(24.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    .padding(.Is((2.0, 0.0, 6.0, 0.0)), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    .radius(.Is(6.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                     |> ignore
-                  }
-                  sf::read_words_node(tog, fn() { title }, fn() {
-                    ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
-                  }, loc="src/sfbase/viz_chat_list_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-                  tog.show(fn() { col_badge(co) != "" }, fn(bs) {
-                    sf::read_words_node(bs, fn() { col_badge(co) }, fn() {
-                      ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+                    sf::hover_ground_node(tog)
+                    tog.pick(fn() { viz_group_is_collapsed(cu, gid) }, fn(cs, folded) {
+                      sf::icon_node(cs, if folded { "chevron-right" } else { "chevron-down" }, 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+                    }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    let tone = viz_json_str(co, "tone", "")
+                    if tone != "" {
+                      tog.box(fn(dot) {
+                        dot.shrink(.Is(0.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+                        sf::style_node(dot, fn() { ui::style(w=viz_fixed_len(6.0), h=viz_fixed_len(6.0), radius=.Full, bg=.Data(viz_tone_color(tone, idx))) }, in_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                      }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                      |> ignore
+                    }
+                    sf::read_words_node(tog, fn() { title }, fn() {
+                      ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
                     }, loc="src/sfbase/viz_chat_list_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-                  }, along_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                    tog.show(fn() { col_badge(co) != "" }, fn(bs) {
+                      sf::read_words_node(bs, fn() { col_badge(co) }, fn() {
+                        ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+                      }, loc="src/sfbase/viz_chat_list_node.pion@stillfail").words_trim(.Is(true), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+                    }, along_row=true, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  |> ignore
+                  hdr.pick(fn() { col_alert_live(co) }, fn(aslot, ar) {
+                    viz_render_alert_pill(aslot, store, hears, ar, alert_act, alert_val, chat)
+                  }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  hdr.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
+                  render_add_btn(hdr, title, add_act, 6.0)
                 }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
                 |> ignore
-                hdr.pick(fn() { col_alert_live(co) }, fn(aslot, ar) {
-                  viz_render_alert_pill(aslot, store, hears, ar, alert_act, alert_val, chat)
+                gslot.show(fn() { !viz_group_is_collapsed(cu, gid) }, fn(body) {
+                  sf::style_node(body, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  body.box(fn(sub_hr) {
+                    sf::style_node(sub_hr, fn() { ui::style(w=.Full, h=viz_fixed_len(1.0), bg=.Data(sf::theme().p.line)) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+                  |> ignore
+                  render_section_with_ctx(body, co, cid, path + "/lg\{idx}", "row", false, idx * 1000, list_w)
                 }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                hdr.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore }, loc="src/sfbase/viz_chat_list_node.pion@stillfail") |> ignore
-                render_add_btn(hdr, title, add_act, 6.0)
               }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-              |> ignore
-              gslot.show(fn() { !viz_group_is_collapsed(cu, gid) }, fn(body) {
-                sf::style_node(body, fn() { ui::style(w=.Full, min_w=viz_zero_len) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                body.box(fn(sub_hr) {
-                  sf::style_node(sub_hr, fn() { ui::style(w=.Full, h=viz_fixed_len(1.0), bg=.Data(sf::theme().p.line)) }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-                |> ignore
-                render_section_with_ctx(body, co, cid, path + "/lg\{idx}", "row", false, idx * 1000, list_w)
-              }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-            }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
-          }
-        })
+            }
+          })
+        }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
+        |> ignore
       }, loc="src/sfbase/viz_chat_list_node.pion@stillfail")
       |> ignore
     })
