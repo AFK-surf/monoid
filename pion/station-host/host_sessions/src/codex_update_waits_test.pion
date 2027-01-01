@@ -50,7 +50,7 @@ test "codex too old: a person's stop ends the turn as stopped, the update's answ
   debug_assert(stop_session_at(rig.st.db, rig.owner, "s", waiting_jobs(rig.owner.data), 150L, fn() { Ok(()) }).is_ok(), "stopped")
   debug_assert(cuw_outcome(rig).starts_with("aborted|"), cuw_outcome(rig))
   rig.answer(ask, "{}", 200L)
-  debug_assert(rig.starts.length() == 0 && !rig.owner.active.contains("s") && rig.codes() == ["codexUpdating"], "nothing begun or said: " + rig.codes().join(","))
+  debug_assert(rig.starts.length() == 0 && !rig.owner.active.contains("s") && fo_notices(rig.st.db, "s").length() == 0, "nothing begun or said: " + rig.codes().join(","))
   rig.close()
 }
 
@@ -84,7 +84,7 @@ test "codex too old: a message given to the turn and not read is held when the u
   rig.owner.active.set("s", run)
   rig.end("t", 100L)
   rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)
-  debug_assert(rig.codes() == ["codexUpdating", "codexUpdateFailed"], rig.codes().join(","))
+  debug_assert(rig.codes() == ["codexUpdateFailed"], rig.codes().join(","))
   debug_assert(rig.owner.failed_input.get("s") == Some(b.newest()), "held until a person says more")
   rig.close()
 }

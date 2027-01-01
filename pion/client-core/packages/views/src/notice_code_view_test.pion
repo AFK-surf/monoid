@@ -274,11 +274,10 @@ test "a failure's notice: what happened, why beside it, what failed said under i
   }
 }
 
-test "what happened to an agent's context, its account or its Codex says no more than that: nothing of what comes next" {
+test "what happened to an agent's context or its account says no more than that: nothing of what comes next" {
   for c in [
     ("station.notice.afresh", "", "已换新上下文"), ("station.notice.afreshContinuing", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
     ("station.notice.afreshWaiting", "", "已换新上下文"), ("station.notice.cleared", "", "已清空上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
     // (an account by its whole name: another may be the same before its @)
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team@example.com 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"Work @ home\"}", "Work @ home 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
@@ -429,17 +428,17 @@ test "a notice about a job's check is not in the chat, which is read to its end 
   ncc_must(j_opt_int(view, "lastEntry") == Some(6), "its end is the last of them")
 }
 
-test "what came right by itself is not in the chat: a restart gone through, a context or an account changed for the agent" {
+test "what came right by itself is not in the chat: a restart gone through, a context or an account changed for the agent, its Codex updated" {
   let agent = fn(n : Int) -> (Int, String) { (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"done\",\"at\":" + n.to_string() + "}") }
   let rows = [agent(1)]
-  for key in ["resumedRestart", "runAccountChanged", "afreshCompactions", "afreshCold", "afreshRefused"] {
+  for key in ["resumedRestart", "runAccountChanged", "afreshCompactions", "afreshCold", "afreshRefused", "codexUpdating"] {
     rows.push(ncc_msg(rows.length() + 1, "went on by itself", code="{\"key\":\"station.notice." + key + "\"}"))
   }
-  rows.push(ncc_msg(7, "stopped", code="{\"key\":\"station.notice.stopped\"}"))
-  rows.push(agent(8))
+  rows.push(ncc_msg(8, "stopped", code="{\"key\":\"station.notice.stopped\"}"))
+  rows.push(agent(9))
   let shown : Array[String] = []
   for m in ncc_chat(rows, "zh") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
-  ncc_same(shown.join(","), "1,7,8", "what is shown")
+  ncc_same(shown.join(","), "1,8,9", "what is shown")
 }
 
 test "an account that somebody chose is said, by the one it is on now" {

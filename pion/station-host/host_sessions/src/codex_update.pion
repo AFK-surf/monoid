@@ -6,10 +6,10 @@ import "station_ops"
 import "station_store"
 
 // A turn Codex refused because it is too old for the turn's model (actor.ts `codexTooOld`, mb-actor.ts `updateCodex`):
-// its chat is told, the updates actor updates the Codex the software page shows (host_main `updates_old_codex.pion`),
-// and the chat goes on with its work in the conversation it was in. The turn is kept meanwhile as one suspended, so a
-// stop, a message or a station stopping finds it. Once for each piece of work: a turn that goes on so and is refused
-// again says so.
+// the updates actor updates the Codex the software page shows (host_main `updates_old_codex.pion`), and the chat goes on
+// with its work in the conversation it was in. Its chat is told of an update that failed alone. The turn is kept
+// meanwhile as one suspended, so a stop, a message or a station stopping finds it. Once for each piece of work: a turn
+// that goes on so and is refused again says so.
 
 let CODEX_RETRY : String = "codex_retry"
 
@@ -50,7 +50,7 @@ fn codex_ran_on(owner : TurnOwner, key : String, turn : String) -> (String, Stri
 }
 
 // Whether the turn that ended is kept until Codex is updated: one with no state said, not itself such a retry.
-fn codex_update_asked(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String], fail_kind : TurnFailKind, now_ms : Int64) -> Bool {
+fn codex_update_asked(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String], fail_kind : TurnFailKind) -> Bool {
   let why = match error { Some(e) if codex_too_old(e) => e; _ => return false }
   if session_runtime_of(db, key) != "codex" || session_archived(db, key) { return false }
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL AND kind<>?3", [base_codec::json_str(run.turn), base_codec::json_str(key), base_codec::json_str(CODEX_RETRY)]) {
@@ -66,9 +66,6 @@ fn codex_update_asked(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner,
   let _ = owner.nudging.remove(key)
   owner.release_slot(key)
   owner.borrow.sync_local_active(owner)
-  let word = "station.notice.codexUpdating"
-  let coded = station_store::EntryNotice::coded(station_ops::notice_code(word))
-  let _ = turn_notice_at(db, key, run.turn, failover_words(w_opt, owner.data).tr(word, []), now_ms, bind_retry=false, notice=Some(coded), owner=Some(owner), w_opt=w_opt, data=owner.data)
   true
 }
 

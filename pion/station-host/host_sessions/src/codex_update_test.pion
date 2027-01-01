@@ -1,5 +1,5 @@
-// A turn refused as its Codex is too old (codex_update.pion): what the chat is told, what the updates actor is asked,
-// and how the work goes on.
+// A turn refused as its Codex is too old (codex_update.pion): what the updates actor is asked, how the work goes on, and
+// what the chat is told where it does not.
 
 import "base_codec"
 import "host_mesh"
@@ -74,21 +74,21 @@ fn CxuRig::codes(self : CxuRig) -> Array[String] {
   out
 }
 
-test "codex too old: the chat is told, Codex is updated, and the chat goes on with its work on the new one" (w : World) {
+test "codex too old: Codex is updated and the chat goes on with its work on the new one, told nothing" (w : World) {
   station_sys::set_world(w)
   let rig = cxu_rig("codex-update")
   rig.end("t", 100L)
   let ask = rig.asked()
   debug_assert(ask.running == "0.90.0" && ask.program == "/opt/codex", "for the Codex the turn ran on")
-  debug_assert(rig.codes() == ["codexUpdating"] && rig.starts.length() == 0, "told, nothing begun meanwhile: " + rig.codes().join(","))
+  debug_assert(has_suspended_turn(rig.owner, "s") && rig.starts.length() == 0, "kept, nothing begun meanwhile")
   rig.answer(ask, "{}", 200L)
   debug_assert(rig.starts.length() == 1, "one turn goes on")
   let parts = rig.starts[0].split("|")
   debug_assert(parts[0] != "t" && parts[1].contains("The station updated Codex and reopened this conversation") && parts[2] == "false", "told to go on, on a new app-server: " + rig.starts[0])
-  debug_assert(rig.codes() == ["codexUpdating"], "no failure said")
+  debug_assert(fo_notices(rig.st.db, "s").length() == 0, "nothing said: " + rig.codes().join(","))
   // (refused again: no second update, said so)
   rig.end(parts[0], 300L)
-  debug_assert(rig.ask() is None && rig.starts.length() == 1 && rig.codes() == ["codexUpdating", "codexStillOld"], "still too old: " + rig.codes().join(","))
+  debug_assert(rig.ask() is None && rig.starts.length() == 1 && rig.codes() == ["codexStillOld"], "still too old: " + rig.codes().join(","))
   rig.close()
 }
 
@@ -108,8 +108,8 @@ test "codex too old: an update that failed ends the turn, why it did in the thre
   rig.end("t", 100L)
   rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)
   let rows = fo_notices(rig.st.db, "s")
-  debug_assert(rig.starts.length() == 0 && rig.codes() == ["codexUpdating", "codexUpdateFailed"], rig.codes().join(","))
-  debug_assert(rows[1].0.contains("npm ERR! ENOSPC"), rows[1].0)
+  debug_assert(rig.starts.length() == 0 && rig.codes() == ["codexUpdateFailed"], rig.codes().join(","))
+  debug_assert(rows[0].0.contains("npm ERR! ENOSPC"), rows[0].0)
   let turn = ma_row(rig.st.db, "SELECT outcome FROM turns WHERE id='t'")
   debug_assert(text_column(turn, "outcome") == "failed" && !has_suspended_turn(rig.owner, "s"), "nothing waits")
   rig.close()
@@ -122,8 +122,8 @@ test "codex too old: why an update failed, however long, is said by the same not
   while why.length() <= 4_000 { why += " ENOSPC" }
   rig.end("t", 100L)
   rig.answer(rig.asked(), base_codec::json_stringify(base_codec::json_obj([("why", base_codec::json_str(why))])), 200L)
-  debug_assert(rig.codes() == ["codexUpdating", "codexUpdateFailed"], rig.codes().join(","))
-  let code = match base_codec::json_parse(fo_notices(rig.st.db, "s")[1].1) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(rig.codes() == ["codexUpdateFailed"], rig.codes().join(","))
+  let code = match base_codec::json_parse(fo_notices(rig.st.db, "s")[0].1) { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(station_ops::valid_code(code), "a code that every app can word")
   rig.close()
 }

@@ -322,12 +322,12 @@ fn resume_rate_limit_switch(
   run : Running,
   next_prof : String,
   leaving_id : String,
-  committed : Option[(Map[String, base_codec::Json], Option[String])],
+  committed : Option[Map[String, base_codec::Json]],
   now_ms : Int64,
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
 ) -> Bool {
-  let (row, _afresh_note) = match committed {
-    Some(pair) => pair
+  let row = match committed {
+    Some(r) => r
     None => return false
   }
   owner.borrow.release_slot(key)

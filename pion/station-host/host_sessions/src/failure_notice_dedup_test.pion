@@ -107,6 +107,7 @@ test "failure_notice_dedup: a retry whose agent spoke since has its failure said
     debug_assert(said() == 3L && about(asked) == last(), key + ": and is told below it")
   }
   engine.close()
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
