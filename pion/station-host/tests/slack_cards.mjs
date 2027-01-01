@@ -1,9 +1,10 @@
 // A Slack connect's card closed loop on the real host (station/src/slack/surface.ts, cards.ts) against a mock Slack: the
 // Web API (auth.test, apps.connections.open, chat.postMessage, users.info, chat.update, chat.postEphemeral) and a Socket
-// Mode WebSocket of the test's own. A mention opens the thread; the agent's `chat_post` with an options card goes out
-// as one message with Block Kit radio buttons (the recommended last and chosen) and a send button; a press
-// (`interactive` `block_actions`) is acknowledged by its envelope id, said in the thread as the person's message, and the
-// card changed to say who answered what with nothing left to press; a second press is told it was answered, alone.
+// Mode WebSocket of the test's own. A mention opens the thread; the agent's `chat_post` with a 1-3 short options card
+// goes out as one message with Block Kit one-click buttons (the recommended last and primary, plus sf_card_details when
+// details are present), while 4+ options fall back to radio buttons and a send button; a press (`interactive`
+// `block_actions`) is acknowledged by its envelope id, said in the thread as the person's message, and the card changed
+// to say who answered what with nothing left to press; a second press is told it was answered, alone.
 // Usage: node tests/slack_cards.mjs <host binary>
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -151,7 +152,7 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   })).json();
   assert.ok(!posted.result.isError, JSON.stringify(posted));
 
-  // Out as Block Kit: the words, the options (the recommended last and chosen), the send button.
+  // Out as Block Kit: the words, option details section, and direct one-click buttons (recommended last and primary).
   const post = api.calls.find((c) => c.method === "chat.postMessage");
   assert.ok(post, JSON.stringify(api.calls.map((c) => c.method)));
   const link = await slack.until("the new chat's link said in its thread", () => api.links()[0]);
@@ -161,25 +162,33 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   const blocks = JSON.parse(post.form.blocks);
   assert.equal(blocks[0].type, "markdown");
   assert.equal(blocks[0].text, "Ship **now**?");
+  const details = blocks[1];
+  assert.equal(details.type, "section");
+  assert.equal(details.block_id, "sf_card_details");
+  assert.equal(details.text.type, "mrkdwn");
+  assert.equal(details.text.text, "• *Ship it*: goes to beta");
   const actions = blocks.at(-1);
   assert.equal(actions.type, "actions");
-  const [pick, send] = actions.elements;
-  assert.equal(pick.type, "radio_buttons");
-  assert.equal(pick.action_id, "sf_pick");
-  assert.deepEqual(pick.options.map((o) => o.text.text), ["Wait", "Ship it"]);
-  assert.equal(pick.options[1].description.text, "goes to beta");
-  assert.deepEqual(pick.initial_option, pick.options[1]);
-  assert.equal(send.action_id, "sf_answer");
-  assert.equal(send.style, "primary");
-  assert.deepEqual(JSON.parse(send.value), { l: ["Wait", "Ship it"] });
+  assert.equal(actions.block_id, "sf_card_actions");
+  const [waitBtn, sendBtn] = actions.elements;
+  assert.equal(waitBtn.type, "button");
+  assert.equal(waitBtn.action_id, "sf_pick_0");
+  assert.equal(waitBtn.text.text, "Wait");
+  assert.equal(waitBtn.style, undefined);
+  assert.deepEqual(JSON.parse(waitBtn.value), { v: "Wait" });
+  assert.equal(sendBtn.type, "button");
+  assert.equal(sendBtn.action_id, "sf_pick_1");
+  assert.equal(sendBtn.text.text, "Ship it");
+  assert.equal(sendBtn.style, "primary");
+  assert.deepEqual(JSON.parse(sendBtn.value), { v: "Ship it" });
 
   // Pressed: acknowledged, said as the person's message, the card changed to say who answered what.
   const press = (id) => slack.send({ type: "interactive", envelope_id: id, payload: {
     type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "C1" },
     container: { channel_id: "C1", message_ts: "200.000001", thread_ts: "100.000001" },
     message: { ts: "200.000001", thread_ts: "100.000001", text: "Ship **now**?", blocks },
-    state: { values: { b1: { sf_pick: { selected_option: pick.options[1] } } } },
-    actions: [{ action_id: "sf_answer", value: send.value, action_ts: `300.00000${id.length}` }],
+    state: { values: {} },
+    actions: [{ action_id: sendBtn.action_id, value: sendBtn.value, action_ts: `300.00000${id.length}` }],
   } });
   press("e-press");
   await slack.until("the press acknowledged", () => slack.heard.find((m) => m.envelope_id === "e-press"));
@@ -188,7 +197,7 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   const update = await slack.until("the card changed", () => api.calls.find((c) => c.method === "chat.update"));
   assert.equal(update.form.ts, "200.000001");
   const after = JSON.parse(update.form.blocks);
-  assert.ok(after.every((b) => b.type !== "actions" && b.type !== "input"), "nothing to press any more");
+  assert.ok(after.every((b) => b.type !== "actions" && b.type !== "input" && b.block_id !== "sf_card_details" && b.block_id !== "sf_card_header"), "nothing to press and no card details left");
   assert.equal(after.at(-1).elements[0].text, "✓ Lin answered: Ship it");
   // Pressed again: they alone are told it was answered; nothing said again.
   press("e-press-again");
@@ -232,8 +241,8 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
     type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "C1" },
     container: { channel_id: "C1", message_ts: "200.000002", thread_ts: "100.000001" },
     message: { ts: "200.000002", thread_ts: "100.000001", text: "Card B?", blocks: [] },
-    state: { values: { b1: { sf_pick: { selected_option: { text: { type: "plain_text", text: "Yes" }, value: "0" } } } } },
-    actions: [{ action_id: "sf_answer", value: JSON.stringify({ l: ["Yes", "No"] }), action_ts: "300.000009" }],
+    state: { values: {} },
+    actions: [{ action_id: "sf_pick_0", value: JSON.stringify({ v: "Yes" }), action_ts: "300.000009" }],
   } });
   await slack.until("the old press refused", () => ephemerals() > before);
   assert.equal(api.calls.filter((c) => c.method === "chat.postEphemeral").at(-1).form.text, "This question was already answered");
@@ -250,13 +259,14 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   const buttonsTs = "200.000007";
   assert.equal(db.prepare("SELECT ts FROM entries WHERE thread=? AND text=?").get(bound.thread, long).ts, buttonsTs);
   const longBlocks = JSON.parse(posts[2].form.blocks);
-  const longSend = longBlocks.at(-1).elements[1];
+  const longNoBtn = longBlocks.at(-1).elements[1];
+  assert.equal(longNoBtn.action_id, "sf_pick_1");
   slack.send({ type: "interactive", envelope_id: "e-long", payload: {
     type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "C1" },
     container: { channel_id: "C1", message_ts: buttonsTs, thread_ts: "100.000001" },
     message: { ts: buttonsTs, thread_ts: "100.000001", text: posts[2].form.text, blocks: longBlocks },
-    state: { values: { b1: { sf_pick: { selected_option: longBlocks.at(-1).elements[0].options[1] } } } },
-    actions: [{ action_id: "sf_answer", value: longSend.value, action_ts: "300.000010" }],
+    state: { values: {} },
+    actions: [{ action_id: longNoBtn.action_id, value: longNoBtn.value, action_ts: "300.000010" }],
   } });
   await slack.until("the long card's answer said", () => db.prepare("SELECT 1 FROM entries WHERE thread=? AND author='U1' AND text='No'").get(bound.thread));
   const longUpdate = await updated(buttonsTs);
@@ -266,5 +276,31 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   assert.equal(db.prepare("SELECT ts FROM entries WHERE thread=? AND text=? ORDER BY n DESC").get(bound.thread, long).ts, "200.000010");
   assert.ok(!(await tool({ withdraw: "200.000010" })).isError);
   await closedSaying("200.000010", "Withdrawn");
+
+  // 4+ options fall back to radio_buttons + sf_answer end-to-end.
+  const fourBefore = api.calls.filter((c) => c.method === "chat.postMessage").length;
+  assert.ok(!(await tool({
+    text: "Pick tier?",
+    card: { type: "options", options: [{ label: "A" }, { label: "B" }, { label: "C", recommended: true }, { label: "D" }] },
+  })).isError);
+  const fourPost = api.calls.filter((c) => c.method === "chat.postMessage").slice(fourBefore)[0];
+  const fourTs = "200.000011";
+  const fourBlocks = JSON.parse(fourPost.form.blocks);
+  const [fourPick, fourSend] = fourBlocks.at(-1).elements;
+  assert.equal(fourPick.type, "radio_buttons");
+  assert.equal(fourPick.action_id, "sf_pick");
+  assert.deepEqual(fourPick.options.map((o) => o.text.text), ["A", "B", "D", "C"]);
+  assert.deepEqual(fourPick.initial_option, fourPick.options[3]);
+  assert.equal(fourSend.action_id, "sf_answer");
+  slack.send({ type: "interactive", envelope_id: "e-four", payload: {
+    type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "C1" },
+    container: { channel_id: "C1", message_ts: fourTs, thread_ts: "100.000001" },
+    message: { ts: fourTs, thread_ts: "100.000001", text: "Pick tier?", blocks: fourBlocks },
+    state: { values: { b1: { sf_pick: { selected_option: fourPick.options[3] } } } },
+    actions: [{ action_id: "sf_answer", value: fourSend.value, action_ts: "300.000011" }],
+  } });
+  const fourUpdate = await updated(fourTs);
+  assert.ok(db.prepare("SELECT 1 FROM entries WHERE thread=? AND author='U1' AND text='C'").get(bound.thread), "the 4-option answer said");
+  assert.equal(JSON.parse(fourUpdate.form.blocks).at(-1).elements[0].text, "✓ Lin answered: C");
   assert.equal(api.links().length, 1, "the new chat's link said once");
 });
