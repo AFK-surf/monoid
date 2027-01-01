@@ -337,6 +337,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, peak_cause 
   hang_summary_moved_dominant_params(attrs, s.moved_over_8_dominant())
   hang_summary_moved_cpu_params(attrs, s.moved_over_8_cpu())
   hang_summary_damage_whole_params(attrs, s.damage_whole_reasons())
+  hang_summary_damage_whole_diff_params(attrs, s.damage_whole_diff_reasons())
   if sampled {
     attrs.set("sampled", codec::Json::True)
   }
@@ -491,6 +492,29 @@ fn hang_summary_damage_whole_params(attrs : collections::OrderedMap[String, code
   }
   if capture > 0 {
     attrs.set("dmg_whole_capture", codec::Json::Number(capture.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_damage_whole_diff_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int, Int)) -> Unit {
+  let (l_posx, l_inner_clip, l_glyph_tile, sfcm_area, span_fail, other) = counts
+  if l_posx > 0 {
+    attrs.set("dmg_whole_diff_l_posx", codec::Json::Number(l_posx.to_double(), Option::None))
+  }
+  if l_inner_clip > 0 {
+    attrs.set("dmg_whole_diff_l_inner_clip", codec::Json::Number(l_inner_clip.to_double(), Option::None))
+  }
+  if l_glyph_tile > 0 {
+    attrs.set("dmg_whole_diff_l_glyph_tile", codec::Json::Number(l_glyph_tile.to_double(), Option::None))
+  }
+  if sfcm_area > 0 {
+    attrs.set("dmg_whole_diff_sfcm_area", codec::Json::Number(sfcm_area.to_double(), Option::None))
+  }
+  if span_fail > 0 {
+    attrs.set("dmg_whole_diff_span_fail", codec::Json::Number(span_fail.to_double(), Option::None))
+  }
+  if other > 0 {
+    attrs.set("dmg_whole_diff_other", codec::Json::Number(other.to_double(), Option::None))
   }
 }
 
