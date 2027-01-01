@@ -12,6 +12,7 @@
 //   `station_sys::write_file_atomic` only after build + ready commit + close.
 // - Incremental cross-directory batching & pending cursor drain live in `file_sidecar_refresh.pion`.
 
+import "base_codec"
 import "builders_search"
 import "fs"
 import "host_runtime"
@@ -382,9 +383,16 @@ pub fn run_file_sidecar_worker(
       next_rebuild_try_ms = now_ms_fn() + retry_ms
     }
   }
-  let apply_refresh_ok = fn(rs : FileSidecarRefreshStats, added : Array[String], removed : Array[String], root_changed : Bool, clear_reconcile : Bool) -> Bool {
+  let apply_refresh_ok = fn(rs : FileSidecarRefreshStats, added : Array[String], removed : Array[String], root_changed : Bool, clear_reconcile : Bool, uw_opt : Option[Array[String]]) -> Bool {
     for p in removed { ws.rm_dir_prefix(p); let _ = recent_dirs.remove(p) }
-    for p in added { let _ = ws.ensure(p) }
+    for p in added {
+      match ws.ensure(p) {
+        EnsureWatch::Capped => match uw_opt { Some(uw) => uw.push(p); None => GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(p) }
+        EnsureWatch::WatchedNew => { file_sidecar_track_recent(recent_dirs, [p]); match uw_opt { Some(uw) => uw.push(p); None => GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(p) } }
+        _ => ()
+      }
+    }
+    match uw_opt { Some(uw) if !rs.aborted && !rs.early_stop => if ws.capped { GLOBAL_FILE_SIDECAR_LIVE.set_unwatched(uw) } else { GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false) }; _ => () }
     if prev_gen > 0L { file_sidecar_cleanup_old_gens(data, cur_gen, 0L); prev_gen = 0L }
     if rs.needs_rebuild || root_changed {
       if clear_reconcile && !rs.early_stop {
@@ -647,17 +655,23 @@ pub fn run_file_sidecar_worker(
           init_dirty = Some(post_dirty)
         }
       }
+      let df_rec = FileSidecarDrainFlags::new()
+      let rec_uw : Array[String] = []
       let rec_res = if do_full {
-        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, open_db~, is_remote~)
+        file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=true, unwatched_out=Some(rec_uw), drain_flags=Some(df_rec), open_db~, is_remote~)
       } else {
         file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, only_paths=init_dirty, ws=Some(ws), root_ids=Some(root_ids), open_db~, is_remote~)
       }
       match rec_res {
         Ok((rs, added, removed, root_changed)) => {
+          if df_rec.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+          if df_rec.q_ov { cfg_dirty_next = true; needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L; continue }
+          if df_rec.cfg_dirty { cfg_dirty_next = true }
+          file_sidecar_track_recent(recent_dirs, df_rec.dirty)
           io_eprintln(w, "file_sidecar: reconcile dirs=" + known_dir_count.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string())
-          if apply_refresh_ok(rs, added, removed, root_changed, true) { continue }
+          if apply_refresh_ok(rs, added, removed, root_changed, true, if do_full { Some(rec_uw) } else { None }) || df_rec.cfg_dirty { continue }
         }
-        Err(e) => on_refresh_err("reconcile", e)
+        Err(e) => { if df_rec.cfg_dirty { cfg_dirty_next = true }; file_sidecar_track_recent(recent_dirs, df_rec.dirty); on_refresh_err("reconcile", e) }
       }
     }
     if GLOBAL_FILE_SIDECAR_LIVE.has_rebuild_requested() { continue }
@@ -729,7 +743,7 @@ pub fn run_file_sidecar_worker(
         Ok((rs, added, removed, root_changed)) => {
           let chg = file_sidecar_refresh_changed(rs, added, removed)
           if chg { tick_changed = true; capped_interval_ms = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() }
-          let cont = apply_refresh_ok(rs, added, removed, root_changed, false)
+          let cont = apply_refresh_ok(rs, added, removed, root_changed, false, None)
           match on_pass_done { Some(f) => f("dirty", chg, now_wake); None => () }
           if cont { continue }
         }
@@ -742,23 +756,30 @@ pub fn run_file_sidecar_worker(
       last_capped_reconcile_ms = now_after
       let was_capped = ws.capped
       ws.capped = false
-      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=false, check_unwatched_meta=true, open_db~, is_remote~) {
+      let df_cf = FileSidecarDrainFlags::new()
+      let uw : Array[String] = []
+      match file_sidecar_refresh_dirs(w, active_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids=Some(root_ids), check_file_meta=false, check_unwatched_meta=true, unwatched_out=Some(uw), drain_flags=Some(df_cf), open_db~, is_remote~) {
         Ok((rs, added, removed, root_changed)) => {
+          if df_cf.fatal { io_eprintln(w, "file_sidecar: inotify fatal drain error"); break }
+          if df_cf.q_ov { if was_capped { ws.capped = true }; cfg_dirty_next = true; needs_reconcile = true; reconcile_full = true; pending_only = false; next_reconcile_try_ms = 0L; continue }
+          if df_cf.cfg_dirty { cfg_dirty_next = true }
+          file_sidecar_track_recent(recent_dirs, df_cf.dirty)
           let inc = rs.aborted || rs.early_stop
           if inc && was_capped { ws.capped = true }
           let chg = file_sidecar_refresh_changed(rs, added, removed)
           if chg { tick_changed = true }
           capped_interval_ms = file_sidecar_capped_backoff_next(capped_interval_ms, ws.capped, tick_changed, inc)
+          let cont = apply_refresh_ok(rs, added, removed, root_changed, false, Some(uw))
           if ws.capped != last_capped_log_state || now_after - last_capped_log_ms >= 600000L {
             last_capped_log_state = ws.capped
             last_capped_log_ms = now_after
-            io_eprintln(w, "file_sidecar: capped_fallback dirs=" + rs.dirs_checked.to_string() + " rescanned=" + rs.dirs_rescanned.to_string() + " watches=" + ws.count().to_string() + " capped=" + ws.capped.to_string() + " next_ms=" + capped_interval_ms.to_string())
+            let (uw_snap, uw_ov, _) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+            station_log_info(w, "search", "file_sidecar: capped_fallback", [("dirs", base_codec::json_int(rs.dirs_checked)), ("rescanned", base_codec::json_int(rs.dirs_rescanned)), ("watches", base_codec::json_int(ws.count())), ("capped", base_codec::json_bool(ws.capped)), ("unwatched", base_codec::json_int(if uw_ov { -1 } else { uw_snap.length() })), ("ms", base_codec::json_int((now_ms_fn() - now_after).to_int())), ("next_ms", base_codec::json_int(capped_interval_ms.to_int()))])
           }
-          let cont = apply_refresh_ok(rs, added, removed, root_changed, false)
           match on_pass_done { Some(f) => f("capped_fallback", chg, now_after); None => () }
-          if cont { continue }
+          if cont || df_cf.cfg_dirty { continue }
         }
-        Err(e) => { if was_capped { ws.capped = true }; on_refresh_err("capped fallback", e) }
+        Err(e) => { if was_capped { ws.capped = true }; if df_cf.cfg_dirty { cfg_dirty_next = true }; file_sidecar_track_recent(recent_dirs, df_cf.dirty); on_refresh_err("capped fallback", e) }
       }
     }
     if recent_dirs.length() > 0 && cur_gen > 0L && now_after - last_recent_check_ms >= FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64() {
@@ -779,7 +800,7 @@ pub fn run_file_sidecar_worker(
               }
             }
           }
-          let cont = apply_refresh_ok(rs, added, removed, root_changed, false)
+          let cont = apply_refresh_ok(rs, added, removed, root_changed, false, None)
           match on_pass_done { Some(f) => f("recent", chg, now_after); None => () }
           if cont { continue }
         }

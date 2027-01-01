@@ -49,10 +49,11 @@ struct FileSidecarDrainFlags {
   mut cfg_dirty : Bool
   mut q_ov : Bool
   mut fatal : Bool
+  dirty : Array[String]
 }
 
 fn FileSidecarDrainFlags::new() -> FileSidecarDrainFlags {
-  FileSidecarDrainFlags::{ has_dirty: false, cfg_dirty: false, q_ov: false, fatal: false }
+  FileSidecarDrainFlags::{ has_dirty: false, cfg_dirty: false, q_ov: false, fatal: false, dirty: [] }
 }
 
 /// Drain queued inotify events across up to 32 `ws.drain()` chunks (4,096 slots each).
@@ -499,6 +500,8 @@ pub fn file_sidecar_refresh_dirs(
   root_ids~ : Option[Map[String, (Int64, Int64)]] = None,
   check_file_meta~ : Bool = false,
   check_unwatched_meta~ : Bool = false,
+  unwatched_out~ : Option[Array[String]] = None,
+  drain_flags~ : Option[FileSidecarDrainFlags] = None,
   max_files~ : Int = builders_search::FILE_SIDECAR_MAX_FILES,
   max_db_bytes~ : Int64 = builders_search::FILE_SIDECAR_MAX_DB_BYTES,
   open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
@@ -578,10 +581,15 @@ pub fn file_sidecar_refresh_dirs(
     }
     if !should_scan { return Ok(false) }
     dirs_rescanned = dirs_rescanned + 1
+    let uw_del_n = removed_dirs.length()
     let (upd, del, rlen, cleared_pending, ab, cc) = file_sidecar_rescan_one_dir(
       w, db, db_path, d, rp, exp_real, protect, stop, active_search, batch, ws,
       new_dirs, removed_dirs, content_capped, max_files, max_db_bytes,
     )?
+    match (only_paths, ws, unwatched_out) {
+      (None, Some(wset), Some(uw)) if !ab && !wset.is_watching(d.path) && (removed_dirs.length() == uw_del_n || removed_dirs[uw_del_n] != d.path) => uw.push(d.path)
+      _ => ()
+    }
     files_updated = files_updated + upd
     files_deleted = files_deleted + del
     total_deleted_est = total_deleted_est + del.to_int64()
@@ -621,6 +629,7 @@ pub fn file_sidecar_refresh_dirs(
           Err(e) => { db.close(); return Err(e) }
         }
         if page.length() == 0 { break }
+        let nd_b = new_dirs.length()
         for d in page {
           dir_cursor = d.dir_id
           if aborted { break }
@@ -638,6 +647,21 @@ pub fn file_sidecar_refresh_dirs(
         match batch.flush(db, db_path, max_files, max_db_bytes) {
           Ok(cc) => if cc { content_capped = true }
           Err(e) => { db.close(); return Err(e) }
+        }
+        match ws {
+          Some(wset) => {
+            let (d_now, c_now, o_now, f_now) = file_sidecar_drain_all(wset)
+            match drain_flags { Some(fl) => { fl.cfg_dirty = fl.cfg_dirty || c_now; fl.q_ov = fl.q_ov || o_now; fl.fatal = fl.fatal || f_now; for p in d_now { fl.dirty.push(p) } }; None => () }
+            if o_now || f_now { GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false); aborted = true; break }
+            if d_now.length() > 0 {
+              match builders_search::file_sidecar_mark_dirs_pending_by_paths(db, d_now) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
+              let d_rows = match builders_search::file_sidecar_load_dirs_by_paths(db, d_now) { Ok(rs) => rs; Err(e) => { db.close(); return Err(e) } }
+              for dd in d_rows { if aborted { break }; match process_dir(dd, true) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } } }
+              if !aborted { match batch.flush(db, db_path, max_files, max_db_bytes) { Ok(cc) => if cc { content_capped = true }; Err(e) => { db.close(); return Err(e) } } }
+            }
+            for ni in nd_b..<new_dirs.length() { if !wset.is_watching(new_dirs[ni]) { GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(new_dirs[ni]) } }
+          }
+          None => ()
         }
         if page.length() < FILE_SIDECAR_DIR_PAGE { break }
         if file_sidecar_yield(stop, active_search) { aborted = true; break }
@@ -701,6 +725,7 @@ let FILE_SIDECAR_MAX_QUERY_MS : Int64 = 3000L
 
 pub enum FileSidecarTry {
   Used(Array[String], Bool, Bool, Bool)
+  UsedWalked(Array[String], Bool, Bool, Bool, WalkFilesResult)
   FellBack(String)
 }
 
@@ -720,6 +745,7 @@ fn file_search_try_sidecar(
   enabled_override~ : Bool = true,
   live_ready_override~ : Option[Bool] = None,
   is_remote~ : (String) -> Bool = file_sidecar_path_is_remote,
+  protect~ : Array[String] = [],
 ) -> FileSidecarTry {
   if !enabled_override || !file_sidecar_env_enabled() { return FileSidecarTry::FellBack("disabled") }
   if sidecar_db == "" { return FileSidecarTry::FellBack("missing") }
@@ -734,7 +760,7 @@ fn file_search_try_sidecar(
   let sc_budget = if rem * 3L / 4L < FILE_SIDECAR_MAX_QUERY_MS { rem * 3L / 4L } else { FILE_SIDECAR_MAX_QUERY_MS }
   let sc_deadline = now() + (if sc_budget > 0L { sc_budget } else { 0L })
   let is_cut = fn() -> Bool { host_runtime::cancelled(eff_tok) || now() >= sc_deadline }
-  let (query_roots, verify) = match host_shim::world() {
+  let (query_roots, verify, resolve_dir) = match host_shim::world() {
     Some(w) => {
       let pairs = file_sidecar_resolve_root_pairs(w, norm_req, skip_remote=false, is_remote~)
       if pairs.length() == 0 { return FileSidecarTry::FellBack("no_roots") }
@@ -753,7 +779,15 @@ fn file_search_try_sidecar(
         }
       }
       if origs.length() == 0 { return FileSidecarTry::FellBack("no_roots") }
-      (origs, fn(p : String, ws_lower : Array[String]) -> Bool { file_sidecar_verify_confined(kept_pairs, p, ws_lower) })
+      let res_conf = fn(p : String) -> Option[String] {
+        let (rp, rel) = match file_sidecar_match_root(p, kept_pairs) { Some(x) => x; None => return None }
+        let exp = file_sidecar_expected_real(rp, rel)
+        match station_sys::realpath(p) {
+          Some(got) if got == exp => match fs::lstat(w, got) { Ok(m) if m.kind is fs::FileKind::Dir && m.dev.to_int64() == rp.dev => Some(got); _ => None }
+          _ => None
+        }
+      }
+      (origs, fn(p : String, ws_lower : Array[String]) -> Bool { file_sidecar_verify_confined(kept_pairs, p, ws_lower) }, res_conf)
     }
     None => {
       let filtered : Array[String] = []
@@ -761,7 +795,7 @@ fn file_search_try_sidecar(
         if !file_search_is_go_cache_path(r) { filtered.push(r) }
       }
       if filtered.length() == 0 { return FileSidecarTry::FellBack("no_roots") }
-      (filtered, file_sidecar_verify_content)
+      (filtered, file_sidecar_verify_content, real)
     }
   }
   let eff_listable = fn(p : String) -> Bool {
@@ -771,14 +805,23 @@ fn file_search_try_sidecar(
       _ => true
     }
   }
+  let (live_ov, live_cap, uw_imm, uw_ov, uw_ready) = if live_ready_override.is_some() { (false, false, ImmArray::from_array([]), false, false) } else { GLOBAL_FILE_SIDECAR_LIVE.query_snapshot() }
   match builders_search::query_file_sidecar(
     sidecar_db, words, query_roots, true, is_cut, verify,
-    limit~, listable=eff_listable,
-    watch_overflow=if live_ready_override.is_some() { false } else { GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() },
-    watch_capped=if live_ready_override.is_some() { false } else { GLOBAL_FILE_SIDECAR_LIVE.has_watch_capped() },
+    limit~, listable=eff_listable, watch_overflow=live_ov, watch_capped=live_cap,
   ) {
     builders_search::FileSidecarLookup::Hits(paths, left, cut, source_incomplete) => {
       if cut && paths.length() == 0 {
+        if live_cap && !source_incomplete && !is_cut() && uw_ready && !uw_ov {
+          let uw_arr = uw_imm.to_array()
+          let targets : Array[String] = []
+          for d in uw_arr { if file_sidecar_root_covered(d, query_roots) { targets.push(d) } }
+          for qr in query_roots { if !file_sidecar_root_covered(qr, targets) && file_sidecar_root_covered(qr, uw_arr) { targets.push(qr) } }
+          if targets.length() == 0 { return FileSidecarTry::Used([], false, false, false) }
+          let walked = walk_files(targets, words, protect, 1000, walk_left(), now, eff_tok, enough_named=if targets.length() == 1 { Some(limit + 1) } else { None }, kept=Some(eff_listable), resolve=resolve_dir, skip_content_if_named=if limit > 0 { Some(limit + 1) } else { None })
+          let w_cut = walked.cut || walked.hit_visit_cap
+          return FileSidecarTry::UsedWalked(walked.paths, walked.left || w_cut, w_cut, false, walked)
+        }
         FileSidecarTry::FellBack("empty_incomplete")
       } else {
         FileSidecarTry::Used(paths, left, cut, source_incomplete)

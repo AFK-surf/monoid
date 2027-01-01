@@ -1842,6 +1842,7 @@ fn file_search_query(
                 eff_tok,
                 enabled_override=file_sidecar_enabled,
                 live_ready_override=file_sidecar_live_ready,
+                protect~,
               )
             } else {
               FileSidecarTry::FellBack("")
@@ -1853,6 +1854,12 @@ fn file_search_query(
                 searched = true
                 left = sl
                 if sc { cut = true }
+                for p in sp { raw_paths.push(p) }
+              }
+              FileSidecarTry::UsedWalked(sp, sl, sc, s_inc, walked) => {
+                sidecar_used = true; sidecar_source_incomplete = s_inc; searched = true; left = sl; if sc { cut = true }
+                visited = walked.visited; max_depth = walked.max_depth; read_bytes = walked.read_bytes
+                hit_visit_cap = walked.hit_visit_cap; content_skipped = walked.content_skipped
                 for p in sp { raw_paths.push(p) }
               }
               FileSidecarTry::FellBack(reason) => {
