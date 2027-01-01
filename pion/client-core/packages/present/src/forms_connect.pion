@@ -40,6 +40,14 @@ pub struct FormFlow {
   mut feishu_tried : Option[String]
   mut weixin_tried : Option[String]
   mut pairing_seen : Bool
+  mut plugin_checked : Option[String]
+  plugin_secrets : Map[String, String]
+  plugin_id_nonce : String
+  mut plugin_edit_rev : Int
+  mut plugin_verify_rev : Int
+  mut plugin_creating : Bool
+  mut plugin_supports_verify : Bool
+  mut plugin_can_manage : Bool
 }
 
 /// `pickOf(station, form)`'s `of`: the model control of the connect being added.
@@ -207,6 +215,7 @@ fn fm_platform_first(platform : String) -> String {
     "telegram" => "telegramBind"
     "comma" => "commaBind"
     "group" => "groupBind"
+    "plugin" => "pluginCreds"
     _ => ""
   }
 }
@@ -237,7 +246,7 @@ pub fn connect_platforms(overview : base_codec::Json) -> Array[String] {
 
 /// `initial`: a wizard as it opens (`input`: `resume`, a Slack app made already; `rebindWeixin`, a WeChat connect bound
 /// again; `platform`, chosen before it opened; `mobile`).
-pub fn fm_flow_new(generation : Int, input : base_codec::Json, product_name : String) -> FormFlow {
+pub fn fm_flow_new(generation : Int, input : base_codec::Json, product_name : String, id_nonce~ : String = "", overview~ : base_codec::Json = base_codec::Json::Null) -> FormFlow {
   let resume = cj_string(input, "resume")
   let rebind = match cj_string(input, "rebindWeixin") {
     Some(s) if fm_trim(s) != "" => Some(fm_trim(s))
@@ -270,12 +279,24 @@ pub fn fm_flow_new(generation : Int, input : base_codec::Json, product_name : St
     groups: core_bus::TypedSlackGroups::{ items: groups.take_imm() },
   }
   let blank = core_bus::TypedConnectFlow::blank()
+  let nonce = if fm_trim(id_nonce) != "" { fm_trim(id_nonce) } else { "g" + generation.to_string() }
+  let mut plugin_flow : Option[core_bus::TypedPluginConnectFlow] = None
+  let mut plugin_supports_verify = true
+  if preset == Some("plugin") {
+    match cj_get(input, "plugin") {
+      Some(p) if cj_is_obj(p) => {
+        plugin_flow = Some(fm_plugin_init(nonce, p, overview))
+        plugin_supports_verify = match cj_get(p, "supportsVerify") { Some(base_codec::Json::Bool(b)) => b; _ => true }
+      }
+      _ => ()
+    }
+  }
   FormFlow::{
     generation,
     mobile: cj_true(input, "mobile"),
     resume: resume is Some(_),
     pending: false,
-    value: { ..blank, step, platform, settings, weixin: { ..blank.weixin, rebind } },
+    value: { ..blank, step, platform, settings, weixin: { ..blank.weixin, rebind }, plugin: plugin_flow },
     preset: preset is Some(_),
     icon: None,
     made_id: resume,
@@ -286,7 +307,199 @@ pub fn fm_flow_new(generation : Int, input : base_codec::Json, product_name : St
     feishu_tried: None,
     weixin_tried: None,
     pairing_seen: false,
+    plugin_checked: None,
+    plugin_secrets: Map::new(),
+    plugin_id_nonce: nonce,
+    plugin_edit_rev: 0,
+    plugin_verify_rev: 0,
+    plugin_creating: false,
+    plugin_supports_verify,
+    plugin_can_manage: true,
   }
+}
+
+/// Clears transient plugin secrets held only in memory inside the wizard draft and invalidates in-flight verifications.
+pub fn fm_flow_clear_secrets(d : FormFlow) -> Unit {
+  d.plugin_secrets.clear()
+  d.plugin_checked = None
+  d.plugin_edit_rev += 1
+  d.plugin_creating = false
+}
+
+fn fm_plugin_secret_fields(p : base_codec::Json) -> core_bus::Rows[core_bus::TypedPluginSecretField] {
+  let out : Array[core_bus::TypedPluginSecretField] = []
+  for item in cj_arr(p, "secretKeys") {
+    if !cj_is_obj(item) { continue }
+    let key = fm_trim(fm_str(item, "key"))
+    if key == "" { continue }
+    let label = fm_trim(fm_str(item, "label"))
+    out.push(core_bus::TypedPluginSecretField::{ key, label: if label != "" { label } else { key } })
+  }
+  core_bus::Rows::of(out)
+}
+
+fn fm_plugin_slug(raw : String) -> String {
+  let sb = StringBuilder::new()
+  let mut last_dash = false
+  for i in 0..<raw.length() {
+    let u = raw.code_unit_at(i)
+    if (u >= 97 && u <= 122) || (u >= 48 && u <= 57) {
+      sb.write_byte(u.to_byte())
+      last_dash = false
+    } else if u >= 65 && u <= 90 {
+      sb.write_byte((u + 32).to_byte())
+      last_dash = false
+    } else if (u == 45 || u == 95) && !last_dash && sb.to_string().length() > 0 {
+      sb.write_char('-')
+      last_dash = true
+    }
+  }
+  let s = sb.to_string()
+  if s == "" || s.starts_with("plugin") && (s == "plugin" || s.starts_with("plugin:")) { "ext" } else { s }
+}
+
+fn fm_overview_has_connect_id(overview : base_codec::Json, candidate : String) -> Bool {
+  for c in cj_arr(overview, "connects") {
+    if cj_string(c, "id") == Some(candidate) {
+      return true
+    }
+  }
+  false
+}
+
+fn fm_plugin_connect_id(nonce : String, kind : String, raw : String, overview : base_codec::Json) -> String {
+  let trimmed = fm_trim(raw)
+  let base = if trimmed != "" && !trimmed.starts_with("plugin:") {
+    if !fm_overview_has_connect_id(overview, trimmed) {
+      return trimmed
+    }
+    fm_plugin_slug(trimmed) + "-" + (if nonce != "" { nonce } else { "ext" })
+  } else {
+    fm_plugin_slug(kind) + "-" + (if nonce != "" { nonce } else { "ext" })
+  }
+  if !fm_overview_has_connect_id(overview, base) {
+    return base
+  }
+  let mut n = 2
+  while n < 1000 {
+    let next = base + "-" + n.to_string()
+    if !fm_overview_has_connect_id(overview, next) {
+      return next
+    }
+    n += 1
+  }
+  base + "-x"
+}
+
+fn fm_plugin_init(nonce : String, p : base_codec::Json, overview : base_codec::Json) -> core_bus::TypedPluginConnectFlow {
+  let kind = fm_trim(fm_str(p, "kind"))
+  let label = fm_trim(fm_str(p, "label"))
+  let plugin_id = fm_trim(fm_str(p, "pluginId"))
+  core_bus::TypedPluginConnectFlow::{
+    ..core_bus::TypedPluginConnectFlow::blank(),
+    plugin_id,
+    kind,
+    label: if label != "" { label } else { plugin_id },
+    summary: fm_trim(fm_str(p, "summary")),
+    connect_id: fm_plugin_connect_id(nonce, kind, fm_str(p, "connectId"), overview),
+    secret_keys: fm_plugin_secret_fields(p),
+  }
+}
+
+fn fm_plugin_secret_key_names(d : FormFlow, pf : core_bus::TypedPluginConnectFlow) -> Array[String] {
+  let names : Array[String] = []
+  for sf in pf.secret_keys.items {
+    if !names.contains(sf.key) { names.push(sf.key) }
+  }
+  names.sort()
+  ignore(d)
+  names
+}
+
+fn fm_plugin_key(d : FormFlow, pf : core_bus::TypedPluginConnectFlow) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(pf.plugin_id)
+  for k in fm_plugin_secret_key_names(d, pf) {
+    sb.write_char('\n')
+    sb.write_string(k)
+    sb.write_char('=')
+    sb.write_string(d.plugin_secrets.get(k).unwrap_or(""))
+  }
+  sb.to_string()
+}
+
+/// Collects non-empty secret values held in memory by a plugin wizard draft.
+pub fn fm_plugin_secret_values(d : FormFlow) -> Array[String] {
+  let out : Array[String] = []
+  for k in d.plugin_secrets.keys() {
+    let sv = d.plugin_secrets.get(k).unwrap_or("")
+    if sv != "" { out.push(sv) }
+  }
+  out
+}
+
+/// Scrubs any submitted secret value (raw or trimmed) and known token prefixes/internal markers from error text.
+pub fn fm_plugin_scrub_secrets(secrets : Array[String], raw : String, fallback : String) -> String {
+  let trimmed = fm_trim(raw)
+  if trimmed == "" {
+    return ""
+  }
+  for sv in secrets {
+    if sv != "" && trimmed.contains(sv) {
+      return fallback
+    }
+    let st = fm_trim(sv)
+    if st != "" && trimmed.contains(st) {
+      return fallback
+    }
+  }
+  if trimmed.contains("secretRef") ||
+  trimmed.contains("secret_ref") ||
+  trimmed.contains("plugin:") ||
+  trimmed.contains("Bearer ") ||
+  trimmed.contains("Bot ") ||
+  trimmed.contains("xoxb-") ||
+  trimmed.contains("xapp-") ||
+  trimmed.contains("xoxe-") ||
+  trimmed.contains("sk-") ||
+  trimmed.contains("ghp_") ||
+  trimmed.contains("gho_") {
+    return fallback
+  }
+  trimmed
+}
+
+pub fn fm_plugin_scrub_error(d : FormFlow, raw : String, fallback : String) -> String {
+  fm_plugin_scrub_secrets(fm_plugin_secret_values(d), raw, fallback)
+}
+
+fn fm_plugin_view(d : FormFlow) -> Option[core_bus::TypedPluginConnectFlow] {
+  let pf = match d.value.plugin { Some(p) => p; None => return None }
+  let mut filled = pf.plugin_id != ""
+  for sf in pf.secret_keys.items {
+    if fm_trim(d.plugin_secrets.get(sf.key).unwrap_or("")) == "" {
+      filled = false
+      break
+    }
+  }
+  let checked = d.plugin_checked == Some(fm_plugin_key(d, pf))
+  Some(core_bus::TypedPluginConnectFlow::{
+    ..pf,
+    can_verify: !d.pending && d.plugin_can_manage && d.plugin_supports_verify && filled,
+    verified: checked && pf.errors.items.length() == 0,
+    identity: if checked { pf.identity } else { None },
+    errors: pf.errors,
+  })
+}
+
+fn fm_plugin_verify_identity(r : base_codec::Json) -> Option[core_bus::TypedBotIdentity] {
+  let bot_name = match cj_string(r, "botName") { Some(s) if fm_trim(s) != "" => Some(fm_trim(s)); _ => None }
+  let bot_id = match cj_string(r, "botId") { Some(s) if fm_trim(s) != "" => Some(fm_trim(s)); _ => None }
+  let tenant = match cj_string(r, "team") { Some(s) if fm_trim(s) != "" => Some(core_bus::TypedBotTenant::{ name: fm_trim(s) }); _ => None }
+  if bot_name is None && bot_id is None && tenant is None {
+    return None
+  }
+  Some(core_bus::TypedBotIdentity::{ bot_name, username: bot_id, tenant })
 }
 
 /// `registrationOf`: a scan's state as the station follows it (its overview's `list`), else as it was started.
@@ -418,6 +631,8 @@ fn fm_flow_title(step : String, mobile : Bool, teams : Int, adding : Bool, lang 
     "telegramPair" => i18n::tr(lang, "core-misc.connect.title.telegramPair")
     "commaLine" => i18n::tr(lang, "core-misc.connect.title.commaLine")
     "groupForm" => i18n::tr(lang, "core-misc.connect.title.groupForm")
+    "pluginCreds" => i18n::tr(lang, "core-misc.connect.title.bind")
+    "pluginBind" => i18n::tr(lang, "core-misc.connect.title.bind")
     "feishuWay" => i18n::tr(lang, "core-misc.connect.title.feishuWay")
     "feishuScan" => i18n::tr(lang, "core-misc.connect.title.feishuScan")
     "feishuApp" => i18n::tr(lang, "core-misc.connect.title.feishuApp")
@@ -477,6 +692,9 @@ fn fm_slack_made(overview : base_codec::Json, id : Option[String]) -> Option[cor
 /// cannot go on from.
 fn fm_preset_missing(d : FormFlow, platforms : Array[String]) -> Bool {
   let asked = d.value.platform.unwrap_or("")
+  if asked == "plugin" {
+    return d.preset && d.value.plugin is None && d.value.step == fm_platform_first(asked)
+  }
   d.preset && !ch_has(platforms, asked) && d.value.step == fm_platform_first(asked)
 }
 
@@ -511,6 +729,7 @@ pub fn fm_flow_view(d : FormFlow, overview : base_codec::Json, picked : base_cod
   let order : Array[String] = match path {
     "comma" => ["commaBind", "commaLine"]
     "group" => ["groupBind", "groupForm"]
+    "plugin" => ["pluginCreds", "pluginBind"]
     "weixin" => if rebind { ["weixinScan"] } else { ["weixinBind", "weixinScan"] }
     "telegram" => ["telegramBind", "telegramToken", "telegramPair"]
     "feishu" => ["feishuBind", "feishuWay", if step == "feishuApp" { "feishuApp" } else { "feishuScan" }]
@@ -523,6 +742,8 @@ pub fn fm_flow_view(d : FormFlow, overview : base_codec::Json, picked : base_cod
   let back = match step {
     "platform" | "telegramPair" => "close"
     "feishuBind" | "weixinBind" | "telegramBind" | "commaBind" | "groupBind" => if preset { "close" } else { "platform" }
+    "pluginCreds" => if preset { "close" } else { "platform" }
+    "pluginBind" => "pluginCreds"
     "weixinScan" => if rebind { "close" } else { "weixinBind" }
     "telegramToken" => "telegramBind"
     "commaLine" => "commaBind"
@@ -534,10 +755,16 @@ pub fn fm_flow_view(d : FormFlow, overview : base_codec::Json, picked : base_cod
     "install" => if d.resume { "close" } else { "app" }
     _ => if d.made_id is Some(_) { "install" } else { "manual" }
   }
+  let plugin_view = fm_plugin_view(d)
+  let title = if step == "pluginCreds" {
+    match plugin_view { Some(pf) if pf.label != "" => pf.label; _ => fm_flow_title(step, d.mobile, team_count, v.adding, lang) }
+  } else {
+    fm_flow_title(step, d.mobile, team_count, v.adding, lang)
+  }
   {
     ..v,
     step,
-    title: fm_flow_title(step, d.mobile, team_count, v.adding, lang),
+    title,
     back,
     number: if at >= 0 { at + 1 } else { 1 },
     total: order.length() + if headed { 1 } else { 0 },
@@ -558,6 +785,7 @@ pub fn fm_flow_view(d : FormFlow, overview : base_codec::Json, picked : base_cod
     telegram: fm_telegram_view(d, overview, qr, lang),
     comma: { ..v.comma, ready: fm_comma_line_ready(v.comma.line) },
     group: fm_group_view(v.group, lang),
+    plugin: plugin_view,
     mode_words: Some(fm_mode_words(if path == "slack" || path == "comma" { None } else { Some(path) }, lang)),
     sections: fm_slack_sections(lang),
   }
@@ -623,7 +851,8 @@ fn fm_settings_read(s : base_codec::Json) -> Result[core_bus::TypedSlackAppSetti
 
 /// `ConnectFlows.edit`: what is typed or picked, each field checked first (a wrong one refused, nothing of it taken).
 pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
-  if d.pending {
+  let allow_while_verifying = d.value.step == "pluginCreds" && !d.plugin_creating && cj_get(patch, "plugin") is Some(_)
+  if d.pending && !allow_while_verifying {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.busy")))
   }
   let mut v = d.value
@@ -642,7 +871,7 @@ pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_code
     Some(_) => return Err(fm_invalid(i18n::tr(lang, "core-misc.connect.config_not_text")))
   }
   let not_ready = i18n::tr(lang, "core-misc.connect.not_ready")
-  let platform = fm_patch_one(patch, "platform", ["slack", "feishu", "weixin", "telegram", "comma", "group"], "", not_ready)?
+  let platform = fm_patch_one(patch, "platform", ["slack", "feishu", "weixin", "telegram", "comma", "group", "plugin"], "", not_ready)?
   v = {
     ..v,
     team: fm_patch_word(patch, "team", v.team, lang)?,
@@ -703,6 +932,60 @@ pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_code
     }
     None => ()
   }
+  let mut plugin_checked = d.plugin_checked
+  let mut plugin_edit_rev = d.plugin_edit_rev
+  let mut plugin_supports_verify = d.plugin_supports_verify
+  match fm_patch_part(patch, "plugin", lang)? {
+    Some(p) => {
+      let mut pf = match v.plugin {
+        Some(existing) => existing
+        None => {
+          plugin_edit_rev += 1
+          plugin_supports_verify = match cj_get(p, "supportsVerify") { Some(base_codec::Json::Bool(b)) => b; _ => true }
+          fm_plugin_init(d.plugin_id_nonce, p, overview)
+        }
+      }
+      if cj_in(p, "supportsVerify") {
+        plugin_supports_verify = fm_patch_flag(p, "supportsVerify", plugin_supports_verify, lang)?
+      }
+      if cj_in(p, "pluginId") {
+        let next_pid = fm_trim(fm_patch_text(p, "pluginId", lang)?.unwrap_or(pf.plugin_id))
+        if next_pid != "" && next_pid != pf.plugin_id {
+          d.plugin_secrets.clear()
+          plugin_checked = None
+          plugin_edit_rev += 1
+          plugin_supports_verify = match cj_get(p, "supportsVerify") { Some(base_codec::Json::Bool(b)) => b; _ => true }
+          pf = fm_plugin_init(d.plugin_id_nonce, p, overview)
+        }
+      }
+      if cj_in(p, "connectId") {
+        let cid = fm_trim(fm_patch_text(p, "connectId", lang)?.unwrap_or(pf.connect_id))
+        if cid != pf.connect_id {
+          let next_cid = fm_plugin_connect_id(d.plugin_id_nonce, pf.kind, cid, overview)
+          if next_cid != pf.connect_id {
+            plugin_edit_rev += 1
+            pf = { ..pf, connect_id: next_cid }
+          }
+        }
+      }
+      match fm_patch_part(p, "secrets", lang)? {
+        Some(sec) => {
+          for kv in cj_fields(sec) {
+            let sval = match kv.1 { base_codec::Json::Str(s) => s; base_codec::Json::Null => ""; _ => return Err(fm_invalid(i18n::tr(lang, "core-misc.params.not_text"))) }
+            if d.plugin_secrets.get(kv.0).unwrap_or("") != sval {
+              if sval == "" { d.plugin_secrets.remove(kv.0) } else { d.plugin_secrets.set(kv.0, sval) }
+              plugin_checked = None
+              plugin_edit_rev += 1
+              pf = { ..pf, identity: None, errors: core_bus::Rows::of([]), error: None }
+            }
+          }
+        }
+        None => ()
+      }
+      v = { ..v, plugin: Some(pf) }
+    }
+    None => ()
+  }
   if platform != "" {
     // (picked on the platform's step shown for one chosen before it opened that the station does not offer, as the view
     // says: the platform's step it is, so the platform picked never lands on the one asked for's first step)
@@ -710,10 +993,20 @@ pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_code
       d.preset = false
       v = { ..v, step: "platform" }
     }
+    if platform != "plugin" {
+      d.plugin_secrets.clear()
+      plugin_checked = None
+      plugin_edit_rev += 1
+      plugin_supports_verify = true
+      v = { ..v, plugin: None }
+    }
     v = { ..v, platform: Some(platform) }
   }
   d.icon = icon
   d.telegram_checked = checked
+  d.plugin_checked = plugin_checked
+  d.plugin_edit_rev = plugin_edit_rev
+  d.plugin_supports_verify = plugin_supports_verify
   d.value = v
   Ok(())
 }
@@ -722,7 +1015,9 @@ pub fn fm_flow_edit(d : FormFlow, patch : base_codec::Json, overview : base_code
 fn fm_flow_may_go(v : core_bus::TypedConnectFlow, to : String, target : String) -> Bool {
   if to == "back" { return true }
   match v.step {
-    "platform" => target == "team" || (target.ends_with("Bind") && v.platforms.items.contains(target.slice(0, target.length() - 4)))
+    "platform" => target == "team" || target == "pluginCreds" || (target.ends_with("Bind") && v.platforms.items.contains(target.slice(0, target.length() - 4)))
+    "pluginCreds" => target == "pluginBind" && (match v.plugin { Some(p) => p.verified; None => false })
+    "pluginBind" => target == "pluginCreds"
     "groupBind" => target == "groupForm" && v.can_create
     "commaBind" => target == "commaLine" && v.can_create
     "feishuBind" => target == "feishuWay" && v.can_create
@@ -792,6 +1087,44 @@ fn fm_flow_request(d : FormFlow, v : core_bus::TypedConnectFlow, scan : Option[F
       if bot != "" { group.push(("botName", text(bot))) }
       Some(("group.createConnect", with_bind([("group", base_codec::json_obj(group))])))
     }
+    ("verify", "pluginCreds") if d.plugin_can_manage && d.plugin_supports_verify && v.plugin is Some(pf) && pf.can_verify => {
+      let sfs : Array[(String, base_codec::Json)] = []
+      for k in fm_plugin_secret_key_names(d, pf) {
+        let sv = d.plugin_secrets.get(k).unwrap_or("")
+        if sv != "" { sfs.push((k, text(sv))) }
+      }
+      Some(("connect.pluginVerify", [
+        ("pluginId", text(pf.plugin_id)),
+        ("secrets", base_codec::json_obj(sfs)),
+      ]))
+    }
+    ("create", "pluginBind") if d.plugin_can_manage && v.can_create && v.plugin is Some(pf) && pf.verified => {
+      let sfs : Array[(String, base_codec::Json)] = []
+      for k in fm_plugin_secret_key_names(d, pf) {
+        let sv = d.plugin_secrets.get(k).unwrap_or("")
+        if sv != "" { sfs.push((k, text(sv))) }
+      }
+      let p_fields : Array[(String, base_codec::Json)] = [
+        ("pluginId", text(pf.plugin_id)),
+        ("config", base_codec::json_obj([])),
+      ]
+      match pf.identity {
+        Some(idn) => {
+          match idn.bot_name { Some(bn) if bn != "" => p_fields.push(("botName", text(bn))); _ => () }
+          match idn.username { Some(bi) if bi != "" => p_fields.push(("botId", text(bi))); _ => () }
+        }
+        None => ()
+      }
+      if sfs.length() > 0 { p_fields.push(("secrets", base_codec::json_obj(sfs))) }
+      let input = [
+        ("kind", text("plugin")),
+        ("mode", text(v.mode)),
+        ("requireMention", base_codec::json_bool(v.require_mention)),
+        ("bind", fm_bind_of(pick)),
+        ("plugin", base_codec::json_obj(p_fields)),
+      ]
+      Some(("connect.put", [("id", text(pf.connect_id)), ("input", base_codec::json_obj(input))]))
+    }
     ("create", "bind") if v.can_create && verified => {
       let slack = match (state, d.made_id) {
         (Some(st), _) => base_codec::json_obj([("appToken", cj_at(token_input, "appToken")), ("install", text(st))])
@@ -815,18 +1148,29 @@ fn fm_bot_identity(r : base_codec::Json) -> Option[core_bus::TypedBotIdentity] {
 
 /// `ConnectFlows.finish`: a step's answer moves the wizard on (or says why not); taken only for the generation it was
 /// asked of. Whether it was.
-pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Result[base_codec::Json, protocol::CoreError], overview~ : base_codec::Json = base_codec::Json::Null) -> Bool {
+pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : Result[base_codec::Json, protocol::CoreError], overview~ : base_codec::Json = base_codec::Json::Null, lang~ : String = "zh") -> Bool {
   if d.generation != generation {
     return false
   }
   d.pending = false
   let mut v = d.value
   if action == "create" {
-    v = { ..v, feishu: { ..v.feishu, creating: false }, weixin: { ..v.weixin, creating: false }, telegram: { ..v.telegram, creating: false } }
+    d.plugin_creating = false
+    let plugin = match v.plugin { Some(p) => Some({ ..p, creating: false }); None => None }
+    v = { ..v, feishu: { ..v.feishu, creating: false }, weixin: { ..v.weixin, creating: false }, telegram: { ..v.telegram, creating: false }, plugin }
   }
   let platform = v.platform.unwrap_or("")
   let r = match result {
     Err(e) => {
+      if platform == "plugin" {
+        if action == "verify" && d.plugin_edit_rev != d.plugin_verify_rev {
+          return true
+        }
+        let safe = fm_plugin_scrub_error(d, e.message, i18n::tr(lang, "web-pages.connect.plugin.verifyFailed"))
+        let error = if safe != "" { Some(safe) } else { None }
+        d.value = match v.plugin { Some(p) => { ..v, plugin: Some({ ..p, error }) }; None => v }
+        return true
+      }
       let error = Some(e.message)
       d.value = match platform {
         "feishu" if action != "verify" => { ..v, feishu: { ..v.feishu, error } }
@@ -877,6 +1221,27 @@ pub fn fm_flow_finish(d : FormFlow, generation : Int, action : String, result : 
     }
     ("create", "feishu", _) => { ..v, feishu: { ..v.feishu, connect: cj_string(r, "id") }, step: "done" }
     ("create", "weixin", _) => { ..v, weixin: { ..v.weixin, connect: cj_string(r, "id") }, step: "done" }
+    ("verify", "plugin", "pluginCreds") => match v.plugin {
+      Some(pf) =>
+      if d.plugin_edit_rev != d.plugin_verify_rev {
+        v
+      } else if cj_true(r, "ok") {
+        d.plugin_checked = Some(fm_plugin_key(d, pf))
+        { ..v, plugin: Some({ ..pf, identity: fm_plugin_verify_identity(r), errors: core_bus::Rows::of([]), error: None }) }
+      } else {
+        d.plugin_checked = None
+        let raw_detail = cj_string(r, "detail").unwrap_or("")
+        let detail = fm_plugin_scrub_error(d, raw_detail, i18n::tr(lang, "web-pages.connect.plugin.verifyFailed"))
+        let errs = if detail != "" { core_bus::Rows::of([detail]) } else { core_bus::Rows::of([]) }
+        { ..v, plugin: Some({ ..pf, identity: None, errors: errs, error: if detail != "" { Some(detail) } else { None } }) }
+      }
+      None => v
+    }
+    ("create", "plugin", "pluginBind") => {
+      let cid = match v.plugin { Some(pf) => Some(pf.connect_id); None => None }
+      fm_flow_clear_secrets(d)
+      { ..v, plugin: match v.plugin { Some(pf) => Some({ ..pf, connect: cid, error: None }); None => None }, step: "done" }
+    }
     ("create", _, _) => { ..v, step: "done" }
     ("verify", _, "feishuApp") => {
       d.feishu_checked = Some(fm_feishu_key(v.feishu))
@@ -904,9 +1269,17 @@ pub fn fm_flow_go(d : FormFlow, view : core_bus::TypedConnectFlow, to : String, 
   let mut platform = view.platform
   if platform is None { d.preset = false }
   if view.step == "platform" {
-    platform = Some(if target == "team" { "slack" } else { target.slice(0, target.length() - 4) })
+    platform = Some(if target == "team" { "slack" } else if target == "pluginCreds" { "plugin" } else { target.slice(0, target.length() - 4) })
   }
-  d.value = { ..d.value, platform, step: target }
+  let mut plugin = d.value.plugin
+  if (view.step == "pluginCreds" && target == "platform") || (view.step == "platform" && target != "pluginCreds") {
+    fm_flow_clear_secrets(d)
+    plugin = None
+    if view.step == "pluginCreds" && target == "platform" {
+      platform = Some("slack")
+    }
+  }
+  d.value = { ..d.value, platform, plugin, step: target }
   Ok(false)
 }
 
@@ -926,6 +1299,15 @@ pub fn fm_flow_begin(d : FormFlow, view : core_bus::TypedConnectFlow, scan : Opt
     "feishu.createConnect" | "feishu.register" => { ..v, feishu: { ..v.feishu, creating: v.feishu.creating || action == "create", error: None } }
     "weixin.createConnect" | "weixin.register" | "weixin.verify" => { ..v, weixin: { ..v.weixin, creating: v.weixin.creating || action == "create", error: None } }
     "telegram.createConnect" | "telegram.verify" | "telegram.pair" => { ..v, telegram: { ..v.telegram, creating: v.telegram.creating || action == "create", error: None } }
+    "connect.pluginVerify" | "connect.put" => {
+      if action == "verify" {
+        d.plugin_verify_rev = d.plugin_edit_rev
+        d.plugin_creating = false
+      } else {
+        d.plugin_creating = true
+      }
+      match v.plugin { Some(pf) => { ..v, plugin: Some({ ..pf, creating: pf.creating || action == "create", error: None, errors: if action == "verify" { core_bus::Rows::of([]) } else { pf.errors } }) }; None => v }
+    }
     _ => v
   }
   Ok((name, cj_with(base_codec::json_obj(params), "station", base_codec::json_str(station))))

@@ -155,6 +155,7 @@ struct SettingsFixture {
   mut ours_off : Bool
   mut summary : Bool
   mut many_profiles : Bool
+  mut plugin_made : Bool
 }
 
 ///|
@@ -663,6 +664,7 @@ fn fixture_reset() -> Unit {
   fx.offers_three = false
   fx.summary = false
   fx.many_profiles = false
+  fx.plugin_made = false
   fx.profile_hosts = false
   fx.profile_unshareable = false
   fx.profile_one_owner = false
@@ -2123,6 +2125,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-new-connect-telegram" => fx_connect_step.v = "telegramToken"
     "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-paired" => fx_connect_step.v = "telegramPair"
     "settings-new-connect-telegram-pair-expired" => fx_connect_step.v = "telegramPairExpired"
+    "settings-new-connect-plugin-platform" => fx_connect_step.v = "platformPlugin"
+    "settings-new-connect-plugin-creds" => fx_connect_step.v = "pluginCreds"
+    "settings-new-connect-plugin-creds-verified" => fx_connect_step.v = "pluginCredsVerified"
     // a new Slack app's step: its name, its look
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
@@ -2133,7 +2138,7 @@ pub fn fixture_page(mode : String) -> String {
       // (its route's stations up, Maple beside Willow, but where it is to show them all offline)
       fx.mba_online = !m.contains("offline")
     }
-    "settings-connects" | "settings-connects-hub" | "settings-connects-offline" => fx_connects_waiting.v = true
+    "settings-connects" | "settings-connects-hub" | "settings-connects-offline" | "settings-connects-plugin" => fx_connects_waiting.v = true
     // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
     "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
@@ -2192,8 +2197,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
-    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
-    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => "connects"
+    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-plugin" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
+    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" | "settings-new-connect-plugin-platform" | "settings-new-connect-plugin-creds" | "settings-new-connect-plugin-creds-verified" => "connects"
+    "settings-connects-plugin" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-orphaned-recoverable" | "settings-vault-orphaned-unrecoverable" | "settings-vault-reset-dialog" | "settings-vault-partial" | "settings-vault-unlocked-alert" | "settings-vault-unlocked-archived" | "settings-vault-tombstone" | "settings-vault-resetting" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-grants" => "vault-grants"
@@ -3174,15 +3180,24 @@ fn fx_connect_as(kind : String) -> codec::Json {
   let feishu = kind == "feishu"
   let group = kind == "group"
   let telegram = kind == "telegram"
+  let plugin = kind == "plugin"
   // (a Feishu one's words as the core says them in the language shown: its English picture all English)
   let feishu_name = if sf::language() == "en" { "Feishu Assistant" } else { "飞书助手" }
-  match fx_connect("k1", if feishu { feishu_name } else if group { "Claude" } else if telegram { "Token Muncher" } else { "Comma 助手" }, "online", "在线", "multi-session") {
+  match fx_connect("k1", if feishu { feishu_name } else if group { "Claude" } else if telegram { "Token Muncher" } else if plugin { "Helper Bot" } else { "Comma 助手" }, "online", "在线", "multi-session") {
     codec::Json::Object(o) => {
       o.set("kind", str(kind))
       o.remove("team")
       o.remove("slack")
       o.set("sessions", codec::Json::Number(0.0, Option::None))
-      o.set("placeText", str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else if telegram { "Telegram" } else { "Comma" }))
+      o.set("placeText", str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else if telegram { "Telegram" } else if plugin { "Discord" } else { "Comma" }))
+      if plugin {
+        o.set("plugin", obj([("pluginId", str("monoid.connect.discord")), ("label", str("Discord")), ("botName", str("Helper Bot")), ("botId", str("1099223344")), ("hasConfig", codec::Json::False), ("hasSecrets", codec::Json::True), ("secretKeys", codec::Json::Array([str("bot_token")]))]))
+        o.set("statusText", str(tr("core-logic.format.connection.connected")))
+        o.set("modeWords", fx_mode_words_group())
+        o.set("modeText", str("每个对话一个会话"))
+        o.set("modeLabel", str("每个对话一个会话"))
+        o.set("modeSentence", str("私聊它，或在频道里 @ 它开始；之后的回复都交给这个会话"))
+      }
       if kind == "comma" {
         o.set("workerBindOn", (if (fx_worker_model.v != "") { codec::Json::True } else { codec::Json::False }))
       }
@@ -3239,6 +3254,51 @@ fn fx_group_flow(step : String, mode : String) -> codec::Json {
   let form = step == "groupForm" || step == "groupDone"
   let step = if step == "groupDone" { "done" } else { step }
   obj([("step", str(step)), ("title", str(if form { "加入 Group 服务器" } else if step == "groupBind" { "绑定模型" } else { "选择平台" })), ("back", str(if form { "groupBind" } else if step == "groupBind" { "platform" } else { "close" })), ("number", codec::Json::Number(if form { 3.0 } else if step == "groupBind" { 2.0 } else { 1.0 }, Option::None)), ("total", codec::Json::Number(3.0, Option::None)), ("mobile", codec::Json::True), ("platforms", codec::Json::Array([str("slack"), str("feishu"), str("comma"), str("group")])), ("platform", str("group")), ("group", obj([("server", str(server)), ("relays", str(relays)), ("code", str(code)), ("botName", str(typed("botName", "Claude"))), ("serverError", codec::Json::Null), ("relaysError", codec::Json::Null), ("codeError", codec::Json::Null), ("ready", (if ready { codec::Json::True } else { codec::Json::False })), ("error", codec::Json::Null)])), ("mode", str("multi-session")), ("requireMention", codec::Json::True), ("threads", codec::Json::False), ("modeWords", fx_mode_words_group()), ("noProfile", codec::Json::False), ("canCreate", codec::Json::True), ("pick", fx_session_pick())])
+}
+
+///|
+/// A new Discord plugin connect (STILLFAIL_FIXTURE=settings-new-connect-plugin-platform, -creds, -creds-verified, pluginBind).
+fn fx_plugin_flow(step : String) -> codec::Json {
+  let platform = step == "platformPlugin" || step == "platformPluginSelected"
+  let selected = step == "platformPluginSelected"
+  let bind = step == "pluginBind"
+  let verified = step == "pluginCredsVerified" || bind
+  let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+  let plugin_obj : Array[(String, codec::Json)] = [
+    ("pluginId", str("monoid.connect.discord")),
+    ("kind", str("discord")),
+    ("label", str("Discord")),
+    ("summary", str(w("通过 Discord 机器人接入频道和私聊消息", "Bridges chats to Discord channels and DMs"))),
+    ("connectId", str("discord-1")),
+    ("secretKeys", codec::Json::Array([obj([("key", str("bot_token")), ("label", str(w("Discord 机器人 Token", "Discord bot token")))])])),
+    ("canVerify", codec::Json::True),
+    ("verified", if verified { codec::Json::True } else { codec::Json::False }),
+    ("errors", codec::Json::Array([])),
+    ("creating", codec::Json::False),
+    ("error", codec::Json::Null),
+    ("connect", codec::Json::Null),
+  ]
+  if verified {
+    plugin_obj.push(("identity", obj([("botName", str("Helper Bot")), ("username", str("1099223344")), ("tenant", obj([("name", str("Example Guild"))]))])))
+  }
+  obj([
+    ("step", str(if platform { "platform" } else if bind { "pluginBind" } else { "pluginCreds" })),
+    ("title", str(if platform { w("选择平台", "Choose platform") } else if bind { w("连接设置", "Connection settings") } else { "Discord" })),
+    ("back", str(if platform { "close" } else if bind { "pluginCreds" } else { "platform" })),
+    ("number", codec::Json::Number(if platform { 1.0 } else if bind { 3.0 } else { 2.0 }, Option::None)),
+    ("total", codec::Json::Number(3.0, Option::None)),
+    ("mobile", codec::Json::True),
+    ("platforms", codec::Json::Array([str("slack"), str("feishu")])),
+    ("platform", str(if platform && !selected { "slack" } else { "plugin" })),
+    ("plugin", obj(plugin_obj)),
+    ("mode", str("multi-session")),
+    ("requireMention", codec::Json::True),
+    ("threads", codec::Json::False),
+    ("modeWords", fx_mode_words_group()),
+    ("noProfile", codec::Json::False),
+    ("canCreate", codec::Json::True),
+    ("pick", fx_session_pick()),
+  ])
 }
 
 ///|
@@ -4632,6 +4692,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "connectFlow" if fx_connect_step.v == "commaBind" => Some(fx_comma_flow())
     "connectFlow" if fx_connect_step.v == "platformTelegram" || fx_connect_step.v == "telegramToken" || fx_connect_step.v == "telegramPair" || fx_connect_step.v == "telegramPairExpired" =>
     Some(fx_telegram_flow(fx_connect_step.v))
+    "connectFlow" if fx_connect_step.v == "platformPlugin" || fx_connect_step.v == "platformPluginSelected" || fx_connect_step.v == "pluginCreds" || fx_connect_step.v == "pluginCredsVerified" || fx_connect_step.v == "pluginBind" =>
+    Some(fx_plugin_flow(fx_connect_step.v))
     "connectFlow" if fx_connect_step.v == "platformGroup" => Some(fx_group_flow("platform", mode))
     "connectFlow" if fx_connect_step.v == "groupBind" || fx_connect_step.v == "groupForm" || fx_connect_step.v == "groupDone" =>
     Some(fx_group_flow(fx_connect_step.v, mode))
@@ -4718,19 +4780,33 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "connects" if fx_no_station(mode) =>
     Some(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)]))]))
     "connects" =>
-    Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
-      "settings-connect-comma" => fx_connect_as("comma")
-      "settings-connect-feishu" => fx_connect_as("feishu")
-      "settings-connect-group" => fx_connect_as("group")
-      "settings-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => fx_connect_as("telegram")
-      _ if fx_group_made.v => fx_connect_as("group")
-      _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
-    }), // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
-    ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || mode == "settings-new-connect-telegram-pair" || mode == "settings-new-connect-telegram-pair-expired" || mode == "settings-new-connect-telegram-pair-paired" || fx_group_made.v {
-      codec::Json::Array([])
-    } else {
-      codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天")), ("tone", str("neutral")), ("time", obj([]))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前")), ("tone", str("neutral")), ("time", obj([]))])])
-    }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" })),)
+    Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array(({
+      let items : Array[codec::Json] = [obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
+        "settings-connect-comma" => fx_connect_as("comma")
+        "settings-connect-feishu" => fx_connect_as("feishu")
+        "settings-connect-group" => fx_connect_as("group")
+        "settings-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => fx_connect_as("telegram")
+        "settings-connect-plugin" => fx_connect_as("plugin")
+        _ if fx_group_made.v => fx_connect_as("group")
+        _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
+      }), // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
+      ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || mode == "settings-connect-plugin" || mode == "settings-new-connect-telegram-pair" || mode == "settings-new-connect-telegram-pair-expired" || mode == "settings-new-connect-telegram-pair-paired" || fx_group_made.v {
+        codec::Json::Array([])
+      } else {
+        codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天")), ("tone", str("neutral")), ("time", obj([]))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前")), ("tone", str("neutral")), ("time", obj([]))])])
+      }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])]
+      if mode == "settings-connects-plugin" || fx.plugin_made {
+        let discord = match fx_connect_as("plugin") {
+          codec::Json::Object(o) => {
+            o.set("id", str("k-discord"))
+            codec::Json::Object(o)
+          }
+          v => v
+        }
+        items.push(obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", discord), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]))
+      }
+      items
+    }))), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" })),)
     "lock" => {
       let hint_fields : Array[(String, codec::Json)] = if mode == "home-monoid-hint" || mode == "home-monoid-hint-stable" || mode == "home-monoid-moved" {
         [("monoidHint", str("workspace"))]
@@ -6047,6 +6123,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         ("back", "feishuScan") => "feishuWay"
         ("back", "groupForm") => "groupBind"
         ("back", "groupBind") => "platformGroup"
+        ("back", "pluginBind") => "pluginCredsVerified"
+        ("back", "pluginCreds") | ("back", "pluginCredsVerified") => "platformPlugin"
         ("back", _) => "close"
         (step, _) => step
       }
@@ -6057,6 +6135,26 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         fx_changed()
         Some(Ok(obj([])))
       }
+    }
+    "connect.flow.edit" if fx_connect_step.v == "platformPlugin" && text(field(p, "input"), "platform") == "plugin" => {
+      fx_connect_step.v = "platformPluginSelected"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "connect.flow.edit" if fx_connect_step.v == "platformPluginSelected" && text(field(p, "input"), "platform") != "" && text(field(p, "input"), "platform") != "plugin" => {
+      fx_connect_step.v = "platformPlugin"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "connect.flow.verify" if fx_connect_step.v == "pluginCreds" => {
+      fx_connect_step.v = "pluginCredsVerified"
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
+    "connect.flow.create" if fx_connect_step.v == "pluginBind" => {
+      fx.plugin_made = true
+      fx_changed()
+      Some(Ok(obj([("id", str("k-discord"))])))
     }
     // the drafts' forms (a new profile's, a new connect's), opened and edited
     // an Anthropic plan's sign-in for a new profile, begun (settings-new-profile-login…)
@@ -6276,6 +6374,25 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       } else {
         fx_connect_auto.remove(id)
       }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "connect.pluginVerify" =>
+    Some(Ok(obj([
+      ("ok", codec::Json::True),
+      ("botId", str("1099223344")),
+      ("botName", str("Helper Bot")),
+      ("team", str("Example Guild")),
+      ("fingerprint", str("fp-discord-demo")),
+      ("detail", str("")),
+      ("code", str("")),
+    ])))
+    "connect.put" if has(field(p, "input"), "plugin") => {
+      fx_changed()
+      Some(Ok(obj([("id", str(text(p, "id")))])))
+    }
+    "connect.flow.open" if text(field(p, "input"), "platform") == "plugin" => {
+      fx_connect_step.v = "pluginCreds"
       fx_changed()
       Some(Ok(obj([])))
     }
