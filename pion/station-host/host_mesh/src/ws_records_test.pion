@@ -710,7 +710,8 @@ test "state.sync.ok batches 50 records, takes zero write tx on repeat, and merge
   p.hub.records.store.close()
 }
 
-test "state.sync.ok and stationMarks.put batch-write station-marks.json once, skip on no-op, and keep h.marks clean on failure" {
+test "state.sync.ok and stationMarks.put batch-write station-marks.json once, skip on no-op, and keep h.marks clean on failure" (w : World) {
+  station_sys::set_world(w)
   let id = md_id(md_seed(130))
   let peer_ids : Array[String] = []
   let peer_entries : Array[String] = ["{\"id\":\"" + id + "\",\"name\":\"self\"}"]
