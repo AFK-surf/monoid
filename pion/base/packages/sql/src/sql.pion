@@ -47,6 +47,7 @@ pub struct Sql {
   mut tx_gen : Int64
   mut settling : Bool
   mut undo_depth : Int
+  mut within_step_preempted : Bool
   mut ro_epoch : Int64
   mut tx_ro_epoch : Int64
   mut tx_tainted_gen : Int64
@@ -104,7 +105,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, driver_closed: false, tx_owner: TxOwner::Idle, tx_gen: 0L, settling: false, undo_depth: 0, ro_epoch: 0L, tx_ro_epoch: 0L, tx_tainted_gen: 0L, tx_fatal_gen: 0L, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_write_count: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_undo: [], host_sp_stack: [], host_sp_seq: 0L, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_on_settled: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, driver_closed: false, tx_owner: TxOwner::Idle, tx_gen: 0L, settling: false, undo_depth: 0, within_step_preempted: false, ro_epoch: 0L, tx_ro_epoch: 0L, tx_tainted_gen: 0L, tx_fatal_gen: 0L, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, soon_write_count: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_undo: [], host_sp_stack: [], host_sp_seq: 0L, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_on_settled: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
@@ -326,7 +327,8 @@ fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = 
     if index_ddl { self.index_watches() }
     return
   }
-  match sql_write_target_table(sql) {
+  let target_sql = if sql.contains(";") { classify_first_stmt(sql).1 } else { sql }
+  match sql_write_target_table(target_sql) {
     Some(tbl) => self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
     None => self.any_table_gen += 1L
   }
@@ -480,7 +482,7 @@ fn Sql::rollback_tainted_bare[T](self : Sql, msg : String) -> SqlResult[T] {
   SqlResult::Err(shell::ShellError::{ message: msg })
 }
 
-fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> SqlResult[T] {
+fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true, rollback_fallback : Bool = false) -> SqlResult[T] {
   let is_full = e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:")
   if is_full {
     if self.full_error.is_none() { self.full_changed = true }
@@ -503,10 +505,14 @@ fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> 
   if self.initializing {
     if still_open { self.init_error = None } else { self.close() }
   }
-  if rolled_back && !self.closed {
+  let first_within_preempt = !self.closed && (had_owner is TxOwner::Within(_)) && !self.within_step_preempted && e.message.starts_with(shell::ASK_PREEMPTED)
+  if first_within_preempt { self.within_step_preempted = true }
+  if (rolled_back || rollback_fallback || first_within_preempt) && !self.closed {
     self.generation += 1L
     self.any_table_gen += 1L
     self.occupied = None
+  }
+  if rolled_back && !self.closed {
     if !had_soon {
       self.tx_owner = TxOwner::Idle
       self.savepoint_owners.clear()
@@ -675,27 +681,36 @@ fn Sql::exec_now(
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
-  if seen && !is_ckpt { self.generation += 1L }
+  let is_rb_kind = is_rollback_kind(kind2)
   let trimming = sql_incremental_vacuum(sql)
-  if !trimming && !is_ckpt { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
-  if !is_ckpt { self.occupied = None }
-  if !is_ckpt && self.page_bytes > 0L && !sql_tx_control(sql) { self.page_bytes = 0L }
-  if !is_tx_ctrl && !is_ckpt && !(kind2 is StmtKind::ReadOnly) && (self.tx_owner is TxOwner::Soon(_, _)) {
+  if !is_ckpt && !is_rb_kind && !self.within_step_preempted {
+    if seen { self.generation += 1L }
+    if !trimming { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
+    self.occupied = None
+    if self.page_bytes > 0L && !sql_tx_control(sql) { self.page_bytes = 0L }
+  }
+  if !is_tx_ctrl && !is_ckpt && !(kind2 is StmtKind::ReadOnly) && !self.within_step_preempted && (self.tx_owner is TxOwner::Soon(_, _)) {
     self.soon_write_count += 1L
   }
   let asked = self.driver_exec(sql)
   match asked {
     shell::AskResult::Err(e) => {
-      if trimming { self.any_table_gen += 1L }
+      if trimming && !self.within_step_preempted { self.any_table_gen += 1L }
       let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, ro_before, e.message)
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
-      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl)
+      let res : SqlResult[Unit] = self.failed(
+        e,
+        check_tx=!settle_bare || (kind2 is StmtKind::Release) || (kind2 is StmtKind::TxRollback) || multi_ctrl,
+        rollback_fallback=is_rb_kind && !rollback_did_not_run(e.message),
+      )
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     shell::AskResult::Ok(_) => {
       if !allow_settle && !internal_sp {
-        self.note_tx_sql(sql, ro_before=ro_before, allow_multi=true)
+        self.note_tx_sql(sql, ro_before=ro_before, known_kind=Some(kind2))
+      } else if is_rb_kind {
+        self.note_rollback()
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if !allow_settle && (kind2 is StmtKind::TxCommit) && sql_is_plain_tx_end(sql) && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
@@ -761,13 +776,14 @@ fn Sql::run_ask(
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
     GateAction::Proceed(k) => k
   }
+  let (exec_kind, exec_sql) = if kind is StmtKind::MultiStmt { classify_first_stmt(sql) } else { (kind, sql) }
   let ro_before = self.ro_epoch
-  let settle_bare = is_bare_settle_stmt(self.tx_owner, sql, kind, false, false)
+  let settle_bare = is_bare_settle_stmt(self.tx_owner, exec_sql, exec_kind, false, false)
   if settle_bare { self.settling = true }
-  if !(kind is StmtKind::WalCheckpoint) {
+  if !(exec_kind is StmtKind::WalCheckpoint) {
     match self.on_write { Some(f) => f(sql); None => () }
   }
-  let kind2 = match self.classify_and_gate(sql, expected, false, allow_settle=settle_bare, expected_sp_id=expected_sp_id) {
+  let _ = match self.classify_and_gate(sql, expected, false, allow_settle=settle_bare, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => {
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       return SqlResult::Err(shell::ShellError::{ message: msg })
@@ -782,11 +798,12 @@ fn Sql::run_ask(
     }
     GateAction::Proceed(k) => k
   }
-  let is_tx_ctrl = is_tx_control_kind(kind2)
-  let is_ckpt = kind2 is StmtKind::WalCheckpoint
-  if !is_ckpt {
+  let is_tx_ctrl = is_tx_control_kind(exec_kind)
+  let is_ckpt = exec_kind is StmtKind::WalCheckpoint
+  let is_rb_kind = is_rollback_kind(exec_kind)
+  if !is_ckpt && !is_rb_kind && !self.within_step_preempted {
     self.generation += 1L
-    self.note_write(sql, false)
+    self.note_write(exec_sql, false)
     self.occupied = None
     if !is_tx_ctrl && (self.tx_owner is TxOwner::Soon(_, _)) {
       self.soon_write_count += 1L
@@ -798,12 +815,16 @@ fn Sql::run_ask(
   }
   match asked {
     shell::AskResult::Err(e) => {
-      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release))
+      let res : SqlResult[Int] = self.failed(
+        e,
+        check_tx=!settle_bare || (exec_kind is StmtKind::Release) || (exec_kind is StmtKind::TxRollback),
+        rollback_fallback=is_rb_kind && !rollback_did_not_run(e.message),
+      )
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     shell::AskResult::Ok(ans) => {
-      self.note_tx_sql(sql, ro_before=ro_before, allow_multi=false)
+      self.note_tx_sql(exec_sql, ro_before=ro_before, known_kind=Some(exec_kind))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if self.closed {
         return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
@@ -877,15 +898,16 @@ fn Sql::all_checked(
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
     GateAction::Proceed(k) => k
   }
-  let is_pure_read = kind is StmtKind::ReadOnly
-  let is_ckpt = kind is StmtKind::WalCheckpoint
+  let (exec_kind, exec_sql) = if kind is StmtKind::MultiStmt { classify_first_stmt(q) } else { (kind, q) }
+  let is_pure_read = exec_kind is StmtKind::ReadOnly
+  let is_ckpt = exec_kind is StmtKind::WalCheckpoint
   let ro_before = self.ro_epoch
   let mut settle_bare = false
   if !is_pure_read && !is_ckpt {
-    settle_bare = is_bare_settle_stmt(self.tx_owner, q, kind, false, false)
+    settle_bare = is_bare_settle_stmt(self.tx_owner, exec_sql, exec_kind, false, false)
     if settle_bare { self.settling = true }
     match self.on_write { Some(f) => f(q); None => () }
-    let kind2 = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare, expected_sp_id=expected_sp_id) {
+    let _ = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare, expected_sp_id=expected_sp_id) {
       GateAction::Reject(msg) => {
         if settle_bare { self.settling = false; self.maybe_finish_close() }
         return SqlResult::Err(shell::ShellError::{ message: msg })
@@ -900,9 +922,9 @@ fn Sql::all_checked(
       }
       GateAction::Proceed(k) => k
     }
-    if !is_tx_control_kind(kind2) {
+    if !is_tx_control_kind(exec_kind) && !self.within_step_preempted {
       self.generation += 1L
-      self.note_write(q, false)
+      self.note_write(exec_sql, false)
       self.occupied = None
       if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
     }
@@ -926,14 +948,18 @@ fn Sql::all_checked(
   match read {
     SqlResult::Err(e) if is_pure_read && self.read_gave_way(b, e) => SqlResult::Err(e)
     SqlResult::Err(e) => {
-      let res : SqlResult[Array[Array[base_codec::Json]]] = self.failed(e, check_tx=!settle_bare || (kind is StmtKind::Release))
+      let res : SqlResult[Array[Array[base_codec::Json]]] = self.failed(
+        e,
+        check_tx=!settle_bare || (exec_kind is StmtKind::Release) || (exec_kind is StmtKind::TxRollback),
+        rollback_fallback=is_rollback_kind(exec_kind) && !rollback_did_not_run(e.message),
+      )
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     SqlResult::Ok(rows) => {
       if !is_pure_read && !is_ckpt {
-        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
-        if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
+        self.note_tx_sql(exec_sql, ro_before=ro_before, known_kind=Some(exec_kind))
+        if !is_tx_control_kind(exec_kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if self.closed {
