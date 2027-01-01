@@ -182,7 +182,7 @@ test "tool-waits-stop: a tool waiting for the mesh, another station or its files
 test "tool-waits-stop: a send to a chat of another workspace waits for the shares no longer than the station" (w : World) {
   let x = XshareHandle::{
     input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+    roster_pending: AtomicInt::new(0), stopped: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let plane = host_mesh::PlaneInbox::new()
   let stop = host_runtime::CancelToken::new()
@@ -209,7 +209,7 @@ enum TwsMet {
 fn tws_grant(w : World, met : TwsMet) -> Bool {
   let x = XshareHandle::{
     input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+    roster_pending: AtomicInt::new(0), stopped: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let plane = host_mesh::PlaneInbox::new()
   let stop = host_runtime::CancelToken::new()

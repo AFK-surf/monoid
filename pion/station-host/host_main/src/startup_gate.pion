@@ -58,13 +58,18 @@ fn run_presence_ready_fanout(
   token : host_runtime::CancelToken,
   wal_ckpt_start : Channel[Bool],
   gate : PresenceReadyGate,
+  on_settle : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let ok = on_ready.recv() == Some(true) && !host_runtime::cancelled(token)
   if ok {
     let _ = wal_ckpt_start.send(true)
     gate.settle(true)
+    on_settle()
   } else {
     wal_ckpt_start.close()
     gate.settle(false)
+    if !host_runtime::cancelled(token) {
+      on_settle()
+    }
   }
 }

@@ -104,7 +104,7 @@ test "tool-asks closing: xshare session_send keeps grant when sent and drops it 
   let plane = host_mesh::PlaneInbox::new()
   let x = XshareHandle::{
     input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+    roster_pending: AtomicInt::new(0), stopped: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let ch : Channel[host_http::Reply] = Channel::new(2)
   let call = StationTool::{

@@ -120,7 +120,7 @@ test "pool-asks-stop: a chat's sharing with another workspace its actor does not
   station_sys::set_world(w)
   let x = XshareHandle::{
     input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+    roster_pending: AtomicInt::new(0), stopped: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let inbox = host_mesh::PlaneInbox::new()
   let viewer = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "ws1", home: true }

@@ -1,0 +1,125 @@
+// Zero-sleep deterministic unit tests for `mesh_dir` `start_ready` gating and `mesh_dir_hydrate` lazy DB open.
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn mdsg_create_db_with_announcement(path : String, sid : String, seed : Bytes) -> String {
+  let id = md_id(seed)
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let desc = md_descriptor(seed, sid, 1001L)
+  debug_assert(announcement_publish(db, sid, id, desc, seed).is_ok(), "seed announcement")
+  db.close()
+  id
+}
+
+test "mesh_dir_hydrate opens stillfail.db lazily on first batch and hydrates cleanly" (w : World) {
+  station_sys::set_world(w)
+  let data = mh_mk_dir("mesh-dir-hydrate-lazy")
+  let db_path = data + "/stillfail.db"
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let seed = md_seed(41)
+  let ready = AtomicInt::new(0)
+  let ready_tok = host_runtime::CancelToken::new()
+  // Start with no `stillfail.db` on disk; eager open would immediately fail and drop `alive` to 0.
+  scope(w, fn(s : Scope) -> Unit {
+    let p = stream_test_plane(data, "", false)
+    let h = MeshDirHandle::start(w, s, data, seed_hex(seed), p.inbox, start_ready=Some((ready, ready_tok)))
+    debug_assert(h.hydrate.alive.load() == 1, "hydrator stays alive without DB before first batch")
+    debug_assert(station_sys::lstat_raw(db_path).is_none(), "DB not created before first batch")
+    // Now create DB with a signed announcement and enqueue one scope.
+    let node_id = mdsg_create_db_with_announcement(db_path, sid, seed)
+    debug_assert(h.hydrate.enqueue(sid, node_id), "enqueue succeeds on lazy hydrator")
+    let mut got_hydrated = false
+    while true {
+      match h.inbox.input.recv_timeout(5000L) {
+        Ok(Some(MeshDirMsg::Hydrated)) => { got_hydrated = true; break }
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    debug_assert(got_hydrated, "lazy hydrator emits MeshDirMsg::Hydrated")
+    let done = h.hydrate.take_done()
+    debug_assert(done.length() == 1 && done[0].0 == sid, "hydrated scope delivered")
+    debug_assert(decode_signed_records(done[0].1).length() == 1, "hydrated announcement decoded")
+    h.stop()
+    debug_assert(h.hydrate.alive.load() == 0, "hydrator marks alive=0 after stop")
+  })
+  mh_rm_dir(data)
+}
+
+test "mesh_dir waits for start_ready before opening DB, handles early stop and abort cleanly" (w : World) {
+  station_sys::set_world(w)
+
+  // Case 1: pending start_ready holds DB open and MeshRosters until released.
+  let data_ok = mh_mk_dir("mesh-dir-gate-ok")
+  let db_ok = data_ok + "/stillfail.db"
+  let ready_ok = AtomicInt::new(0)
+  let tok_ok = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let p = stream_test_plane(data_ok, "", false)
+    let h = MeshDirHandle::start(w, s, data_ok, seed_hex(md_seed(42)), p.inbox, start_ready=Some((ready_ok, tok_ok)))
+    // Subscriptions are registered synchronously before start returns.
+    let saw_mesh_dir = p.inbox.mesh_dir.lock().is_some()
+    p.inbox.mesh_dir.unlock()
+    debug_assert(saw_mesh_dir, "plane.mesh_dir registered before start returns")
+    // Drain synchronous registration messages; none should be MeshRosters while gated.
+    while true {
+      match p.inbox.input.try_recv() {
+        Ok(Some(MeshRosters(_))) => panic("MeshRosters emitted before start_ready")
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    debug_assert(station_sys::lstat_raw(db_ok).is_none(), "DB not opened while start_ready pending")
+    // Create DB now (proves mesh_dir did not fail-attach earlier), then release gate.
+    let db = match sql_db::Db::create(db_ok) { Ok(d) => d; Err(e) => panic(e.message) }
+    db.close()
+    ready_ok.store(1)
+    host_runtime::cancel(tok_ok)
+    let first = md_next_roster(p.inbox)
+    let r = PeerReply::{ token: first.token, result: Ok(PeerAnswer::of(base_codec::json_null(), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+    debug_assert(h.inbox.input.send(Heard(r)), "answer initial roster")
+    h.stop()
+  })
+  mh_rm_dir(data_ok)
+
+  // Case 2: early stop while start_ready pending exits cleanly without touching DB.
+  let data_stop = mh_mk_dir("mesh-dir-gate-stop")
+  let db_stop = data_stop + "/stillfail.db"
+  let ready_stop = AtomicInt::new(0)
+  let tok_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let p = stream_test_plane(data_stop, "", false)
+    let h = MeshDirHandle::start(w, s, data_stop, seed_hex(md_seed(43)), p.inbox, start_ready=Some((ready_stop, tok_stop)))
+    h.stop()
+  })
+  debug_assert(station_sys::lstat_raw(db_stop).is_none(), "early stop never creates/opens DB")
+  mh_rm_dir(data_stop)
+
+  // Case 3: aborted start_ready (ready=2) exits cleanly without opening DB.
+  let data_abort = mh_mk_dir("mesh-dir-gate-abort")
+  let db_abort = data_abort + "/stillfail.db"
+  let ready_abort = AtomicInt::new(2)
+  let tok_abort = host_runtime::CancelToken::new()
+  host_runtime::cancel(tok_abort)
+  scope(w, fn(s : Scope) -> Unit {
+    let p = stream_test_plane(data_abort, "", false)
+    let h = MeshDirHandle::start(w, s, data_abort, seed_hex(md_seed(44)), p.inbox, start_ready=Some((ready_abort, tok_abort)))
+    while true {
+      match p.inbox.input.try_recv() {
+        Ok(Some(MeshRosters(_))) => panic("MeshRosters emitted on aborted start_ready")
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    h.stop()
+  })
+  debug_assert(station_sys::lstat_raw(db_abort).is_none(), "aborted start_ready never creates/opens DB")
+  mh_rm_dir(data_abort)
+}

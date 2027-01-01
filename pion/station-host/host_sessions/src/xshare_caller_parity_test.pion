@@ -167,6 +167,7 @@ test "parity(xshare-caller): XShares::run actor loop dispatches XPeer(req) into 
     answers: host_mesh::ReplyQueue::new(8),
     roster_latch: host_mesh::RosterLatch::new(),
     roster_pending: AtomicInt::new(0),
+    stopped: AtomicInt::new(0),
     listed: Mutex::new(Map::new()),
   }
   let base_req = host_mesh::PeerRequest::local("w1", "st-guest", "{\"method\":\"xshare.list\",\"as\":\"w-ext\"}", plane)

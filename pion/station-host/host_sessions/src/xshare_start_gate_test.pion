@@ -1,0 +1,74 @@
+// Zero-sleep deterministic tests for `XshareHandle::start` ordering (`read_world` before `Db::attach`)
+// and clean early shutdown (`jobs.close()` without deadlocking `xshare_work`).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn xsg_next_rosters_reply(plane : host_mesh::PlaneInbox) -> host_mesh::Reply {
+  while true {
+    match plane.input.recv_timeout(5000L) {
+      Ok(Some(host_mesh::PlaneMessage::Rosters(to))) => return to
+      Ok(Some(_)) => ()
+      _ => panic("expected Rosters request from xshare read_world")
+    }
+  }
+  panic("unreachable")
+}
+
+fn xsg_mk_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-xshare-gate-" + tag + "-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+test "xshare: read_world completes before Db::attach and early stop closes jobs cleanly" (w : World) {
+  station_sys::set_world(w)
+
+  // Case 1: DB is created ONLY after read_world sends MeshRosters; xshare then attaches and serves XAddress.
+  let dir_ok = xsg_mk_dir("order-ok")
+  let db_ok = dir_ok + "/stillfail.db"
+  let plane_ok = host_mesh::PlaneInbox::new_unopened()
+  let box_ok : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    let xh = XshareHandle::start(w, s, dir_ok, plane_ok, box_ok)
+    let to = xsg_next_rosters_reply(plane_ok)
+    // `read_world` is now blocked waiting on `to`; DB does not exist yet.
+    debug_assert(station_sys::lstat_raw(db_ok).is_none(), "DB not opened before read_world finishes")
+    let db = match sql_db::Db::create(db_ok) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db, 1).is_ok(), "init schema")
+    db.close()
+    // Release read_world -> xshare attaches DB and enters event loop.
+    to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+      ("station", base_codec::json_str("st-xsg")),
+      ("home", base_codec::json_str("w1")),
+      ("current", base_codec::json_bool(false)),
+      ("workspaces", base_codec::json_arr([])),
+    ]), None)))
+    let done : host_runtime::WaitChan[(String, String)] = host_runtime::WaitChan::new(1)
+    debug_assert(xh.send(XshareMsg::XAddress("st-other", "{}", done)), "send XAddress probe")
+    match done.recv_timeout(5000L) {
+      Ok(Some(_)) => ()
+      _ => panic("xshare did not attach DB and enter event loop after read_world")
+    }
+    xh.stop()
+  })
+  box_ok.release(w)
+
+  // Case 2: stop() called while read_world is blocked; unblocking read_world closes jobs and skips Db::attach.
+  let dir_stop = xsg_mk_dir("early-stop")
+  let db_stop = dir_stop + "/stillfail.db"
+  let plane_stop = host_mesh::PlaneInbox::new_unopened()
+  let box_stop : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    let xh = XshareHandle::start(w, s, dir_stop, plane_stop, box_stop)
+    let to = xsg_next_rosters_reply(plane_stop)
+    xh.stop()
+    to.tell(Err("stopped"))
+    // Scope join proves both `xshare` and `xshare_work` exited cleanly (jobs was closed).
+  })
+  debug_assert(station_sys::lstat_raw(db_stop).is_none(), "early stop never creates/opens DB")
+  box_stop.release(w)
+}

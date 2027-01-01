@@ -19,6 +19,8 @@ pub struct VaultHandover {
   legacy_retired : AtomicInt
   previous_gone : AtomicInt
   previous_gone_ch : Channel[Bool]
+  recovery_ready : AtomicInt
+  recovery_ready_ch : Channel[Bool]
   // Whether what the process before handed over has been taken in (or is known never to come): the browser takes up
   // an inherited Chrome's vault sign-ins only after it, as Node's `reconcileBrowsers` waits for its `carry`.
   settled : AtomicInt
@@ -35,9 +37,11 @@ pub struct VaultHandover {
   rebox_wake : Channel[Bool]
 }
 
-fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
+fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true, defer_recovery~ : Bool = false) -> VaultHandover {
   let ch : Channel[Bool] = Channel::new(1)
   if previous_gone { ch.close() }
+  let recovery_ch : Channel[Bool] = Channel::new(1)
+  if !defer_recovery { recovery_ch.close() }
   let settled_ch : Channel[Bool] = Channel::new(1)
   if settled { settled_ch.close() }
   VaultHandover::{
@@ -51,6 +55,8 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
     legacy_retired: AtomicInt::new(0),
     previous_gone: AtomicInt::new(if previous_gone { 1 } else { 0 }),
     previous_gone_ch: ch,
+    recovery_ready: AtomicInt::new(if defer_recovery { 0 } else { 1 }),
+    recovery_ready_ch: recovery_ch,
     settled: AtomicInt::new(if settled { 1 } else { 0 }),
     settled_ch: settled_ch,
     frozen: AtomicInt::new(0),
@@ -86,6 +92,29 @@ pub struct VaultActor {
   // worker is woken for it as the changes are told.
   card_outbox_dirty : AtomicInt
   handover : VaultHandover
+}
+
+/// Signal that background grant recovery may open `stillfail.db`.
+pub fn VaultActor::allow_recovery(self : VaultActor) -> Unit {
+  self.handover.recovery_ready.store(1)
+  self.handover.recovery_ready_ch.close()
+}
+
+/// Wait until `allow_recovery` runs or `stop` / `self.stop` is cancelled.
+fn VaultActor::wait_recovery_ready(self : VaultActor, stop : host_runtime::CancelToken) -> Bool {
+  while true {
+    if self.handover.recovery_ready.load() != 0 {
+      return !host_runtime::cancelled(stop) && !host_runtime::cancelled(self.stop)
+    }
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(self.stop) {
+      return false
+    }
+    match self.handover.recovery_ready_ch.recv_timeout(20L) {
+      Ok(None) => return self.handover.recovery_ready.load() != 0 && !host_runtime::cancelled(stop) && !host_runtime::cancelled(self.stop)
+      _ => ()
+    }
+  }
+  false
 }
 
 // Run on a request thread. The member door checks its current lock and vault
@@ -539,7 +568,7 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
 
 // The workers open their own SQLite connections. Closing the scope joins them
 // before the mailbox descriptor is released.
-pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous_gone : Bool = true, settled : Bool = true) -> Result[Unit, String] {
+pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous_gone : Bool = true, settled : Bool = true, defer_recovery~ : Bool = false) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(32)
   let box = opened?
   let done_opened : Result[host_runtime::Mailbox[PrepareDone], String] = host_runtime::Mailbox::new(32)
@@ -554,7 +583,7 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
   let ready : Channel[Bool] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
   let started = AtomicInt::new(0)
-  let handover = VaultHandover::new(previous_gone=previous_gone, settled=settled)
+  let handover = VaultHandover::new(previous_gone=previous_gone, settled=settled, defer_recovery=defer_recovery)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { write_indexes(path, handover, previous_gone, writer, done_box, ready) })
     if ready.recv() == Some(true) {
@@ -573,7 +602,9 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
           spawn(rs, fn() -> Unit { recover_grants(w, actor, stop); actor.retry_reboxes(w) })
           started.store(1)
           run(actor)
+          host_runtime::cancel(stop)
           actor.wake_previous_waiters(false)
+          actor.allow_recovery()
           handover.rebox_wake.close()
         }
         host_runtime::cancel(stop)
