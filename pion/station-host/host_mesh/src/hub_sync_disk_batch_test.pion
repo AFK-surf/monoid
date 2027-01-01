@@ -1,0 +1,384 @@
+import "base_codec"
+import "host_native"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+fn hsdb_plane(
+  data_dir : String,
+  base_fs : FaultFs,
+  peers : Array[String],
+  dw : Option[PlaneDiskWriter],
+  pending_exists : AtomicInt,
+  marks_writes : AtomicInt,
+  ways_writes : AtomicInt,
+) -> (Plane, MemberQueue) {
+  let self_id = "st-self"
+  base_fs.files.set(data_dir + "/mesh/cloud.json", hsa_cloud_doc(self_id, peers, [], []))
+  let raw_fs = base_fs.as_fs()
+  let pending_path = station_cloud::pending_lock_path(data_dir)
+  let marks_path = data_dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(data_dir)
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if path == pending_path { let _ = pending_exists.fetch_add(1) }
+      (raw_fs.exists)(path)
+    },
+    write_private_text: fn(path : String, body : String) -> Result[Unit, String] {
+      if path == marks_path { let _ = marks_writes.fetch_add(1) }
+      if path == ways_path { let _ = ways_writes.fetch_add(1) }
+      (raw_fs.write_private_text)(path, body)
+    },
+  }
+  let store = station_cloud::CloudStore::open(data_dir, counted_fs)
+  store.peers_current = true
+  let p = Plane::{
+    hub: HubRuntime::new(data_dir, "", "", store.fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None,
+    disk_writer: dw,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: self_id }),
+    version: "0.1.0",
+    serial: 0L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: load_ways_store(data_dir, self_id, store, 100L, counted_fs),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(data_dir),
+    cloud_entry: CloudEntryWatch::new(data_dir),
+  }
+  let mq = MemberQueue::new()
+  p.members.sink = Some((mq, 0L))
+  p.hub.announced.push("w1")
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  hsa_enable_hub_carried(p)
+  (p, mq)
+}
+
+fn hsdb_ways_rec(at : Int, station : String, relay : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("relays", base_codec::json_arr([base_codec::json_obj([
+      ("url", base_codec::json_str(relay)),
+    ])])),
+    ("off", base_codec::json_arr([])),
+    ("at", base_codec::json_int(at)),
+    ("station", base_codec::json_str(station)),
+  ])
+}
+
+fn hsdb_mark_rec(name : String, at : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("name", base_codec::json_str(name)),
+    ("emoji", base_codec::json_str("")),
+    ("icon", base_codec::json_str("")),
+    ("at", base_codec::json_int(at)),
+  ])
+}
+
+test "plane disk writer: station-marks.json and ways.json coalesce v1->v2->v3, set 0600, drain on stop, and clear high fail_once_mask bits" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("marks-ways-coalesce")
+  let marks_path = dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(dir)
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_rescue_peers(dir + "/rescue", "{\"peers\":[]}\n")
+    match gate.entered.recv_timeout(5000L) {
+      Ok(Some(b)) if b == SLOT_PEERS => ()
+      _ => panic("worker did not reach peers gate")
+    }
+    for v in [1, 2, 3] {
+      dw.submit_station_marks(marks_path, "{\"v\":" + v.to_string() + "}\n")
+      dw.submit_ways(ways_path, "{\"w\":" + v.to_string() + "}")
+    }
+    gate.fail_once_mask.store(SLOT_STATION_MARKS | SLOT_WAYS)
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    pdw_wait_mask(gate, SLOT_PEERS | SLOT_STATION_MARKS | SLOT_WAYS)
+    debug_assert(gate.fail_once_mask.load() == 0, "high fail_once_mask bits cleared")
+    debug_assert(gate.station_marks_writes.load() == 0, "first marks write failed once")
+    debug_assert(gate.ways_writes.load() == 0, "first ways write failed once")
+
+    // Drain retries cleanly on stop (promote_on_stop).
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "stop retry flushed both slots cleanly")
+  })
+
+  debug_assert(gate.station_marks_writes.load() == 1, "station marks coalesced v1->v2->v3 into 1 write")
+  debug_assert(gate.ways_writes.load() == 1, "ways coalesced v1->v2->v3 into 1 write")
+  debug_assert(rescue_file_capped(marks_path).unwrap_or("") == "{\"v\":3}\n", "latest station marks won")
+  debug_assert(rescue_file_capped(ways_path).unwrap_or("") == "{\"w\":3}", "latest ways won")
+  pdw_assert_mode_if_posix(marks_path, 384, "station-marks.json mode 0600")
+  pdw_assert_mode_if_posix(ways_path, 384, "ways.json mode 0600")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: station_marks and ways back off, rate-limit warnings, retry on poll, and record final_failures on stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("marks-ways-retry")
+  let marks_path = dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(dir)
+
+  let gate = PlaneDiskGate::new()
+  gate.fail_mask.store(SLOT_STATION_MARKS | SLOT_WAYS)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_station_marks(marks_path, "{\"m\":1}\n")
+    dw.submit_ways(ways_path, "{\"w\":1}")
+    pdw_wait_mask(gate, SLOT_STATION_MARKS | SLOT_WAYS)
+
+    debug_assert(dw.poll_station_marks(1000L), "first marks failure warns")
+    debug_assert(dw.poll_ways(1000L), "first ways failure warns")
+    debug_assert(!dw.poll_station_marks(1500L), "marks still backed off before 2000ms")
+    debug_assert(!dw.poll_ways(1500L), "ways still backed off before 2000ms")
+
+    gate.fail_mask.store(0)
+    debug_assert(!dw.poll_station_marks(2000L), "marks retry triggered at 2000ms")
+    debug_assert(!dw.poll_ways(2000L), "ways retry triggered at 2000ms")
+    pdw_wait_mask(gate, SLOT_STATION_MARKS | SLOT_WAYS)
+    debug_assert(gate.station_marks_writes.load() == 1, "marks retried and succeeded")
+    debug_assert(gate.ways_writes.load() == 1, "ways retried and succeeded")
+
+    // Rate-limit warnings within 30s and record final_failures when stop retry fails.
+    gate.fail_mask.store(SLOT_STATION_MARKS | SLOT_WAYS)
+    dw.submit_station_marks(marks_path, "{\"m\":2}\n")
+    dw.submit_ways(ways_path, "{\"w\":2}")
+    pdw_wait_mask(gate, SLOT_STATION_MARKS | SLOT_WAYS)
+    debug_assert(!dw.poll_station_marks(5000L), "marks warning rate-limited within 30s")
+    debug_assert(!dw.poll_ways(5000L), "ways warning rate-limited within 30s")
+    // Advance past the 1s backoff so another failure arrives before checking the 30s warning interval.
+    debug_assert(!dw.poll_station_marks(6000L), "marks retry triggered at 6000ms")
+    debug_assert(!dw.poll_ways(6000L), "ways retry triggered at 6000ms")
+    pdw_wait_mask(gate, SLOT_STATION_MARKS | SLOT_WAYS)
+    debug_assert(dw.poll_station_marks(31000L), "marks warning emits again after 30s")
+    debug_assert(dw.poll_ways(31000L), "ways warning emits again after 30s")
+
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.contains("station_marks") && fails.contains("ways"), "final_failures lists both failed slots")
+  })
+
+  debug_assert(rescue_file_capped(marks_path).unwrap_or("") == "{\"m\":1}\n", "failed m2 did not overwrite m1")
+  debug_assert(rescue_file_capped(ways_path).unwrap_or("") == "{\"w\":1}", "failed w2 did not overwrite w1")
+  pdw_cleanup(dir)
+}
+
+test "state.sync.ok: async disk_writer performs zero event-loop writes, batches ways_changed once, and reuses admitted_peers in hub_tell_marks" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("sync-batch-async")
+  let marks_path = dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(dir)
+  let pending_exists = AtomicInt::new(0)
+  let marks_writes = AtomicInt::new(0)
+  let ways_writes = AtomicInt::new(0)
+  let gate = PlaneDiskGate::new()
+  let mut mem_marks = ""
+  let mut mem_ways = ""
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (p, mq) = hsdb_plane(dir, FaultFs::new(), ["peer-0", "peer-1"], Some(dw), pending_exists, marks_writes, ways_writes)
+    let items = [
+      hsa_item("ways", "w-1", "peer-0", 1, hsdb_ways_rec(100, "peer-0", "https://r1.example")),
+      hsa_item("ways", "w-2", "peer-1", 2, hsdb_ways_rec(200, "peer-1", "https://r2.example")),
+      hsa_item("ways", "w-3", "peer-0", 3, hsdb_ways_rec(300, "peer-0", "https://r3.example")),
+      hsa_item("marks", "peer-0", "peer-0", 4, hsdb_mark_rec("Node A", 1000)),
+      hsa_item("marks", "peer-1", "peer-1", 5, hsdb_mark_rec("Node B", 1001)),
+    ]
+    p.hub_peer_frame(hsa_sync_frame(5, items), 2000L, 100L)
+
+    debug_assert(marks_writes.load() == 0, "zero sync fs writes for station-marks.json")
+    debug_assert(ways_writes.load() == 0, "zero sync fs writes for ways.json")
+    debug_assert(p.hub.puts.length() == 1, "ways_changed fired exactly once: " + p.hub.puts.length().to_string())
+    // 1 in state.sync.ok (reused in admitted_full_membership and hub_tell_marks) + 1 in hub_sync_carried.
+    debug_assert(pending_exists.load() == 2, "hub_tell_marks reused admitted_peers without re-checking pending: " + pending_exists.load().to_string())
+
+    let mut saw_marks_note = false
+    let mut ways_notes = 0
+    while true {
+      match mq.try_take() {
+        Some(Told(name, _, _, _)) => {
+          if name == "stationMarks" { saw_marks_note = true }
+          if name == "ways" { ways_notes += 1 }
+        }
+        Some(_) => ()
+        None => break
+      }
+    }
+    debug_assert(saw_marks_note, "stationMarks member note sent")
+    debug_assert(ways_notes == 1, "exactly one ways member note sent: " + ways_notes.to_string())
+
+    let mark_fields : Array[(String, base_codec::Json)] = []
+    for k in p.hub.marks.keys() { mark_fields.push((k, p.hub.marks[k])) }
+    mem_marks = base_codec::json_stringify(base_codec::json_obj(mark_fields))
+    mem_ways = base_codec::json_stringify(p.ways.to_json())
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "writer flushed cleanly")
+  })
+
+  debug_assert(gate.station_marks_writes.load() == 1, "single coalesced station-marks write")
+  debug_assert(gate.ways_writes.load() == 1, "single coalesced ways write")
+  let disk_marks = rescue_file_capped(marks_path).unwrap_or("")
+  let disk_ways = rescue_file_capped(ways_path).unwrap_or("")
+  let marks_match = match (base_codec::json_parse(disk_marks), base_codec::json_parse(mem_marks)) {
+    (Ok(a), Ok(b)) => base_codec::json_stringify(a) == base_codec::json_stringify(b)
+    _ => false
+  }
+  debug_assert(marks_match && disk_marks.contains("Node A") && disk_marks.contains("Node B"), "disk marks matches memory")
+  debug_assert(disk_ways == mem_ways && disk_ways.contains("r3.example"), "disk ways matches memory latest")
+  pdw_assert_mode_if_posix(marks_path, 384, "station-marks.json mode 0600")
+  pdw_assert_mode_if_posix(ways_path, 384, "ways.json mode 0600")
+  pdw_cleanup(dir)
+}
+
+test "state.sync.ok: disk_writer=None batches sync write, rolls back ways on failure, and direct ways.put RPC keeps sync rollback+Err" {
+  // 1) Batched sync write failure rolls back all ways mutations and does not emit ways_changed.
+  let fs_fail = FaultFs::new()
+  fs_fail.fail_suffix = "/ways.json"
+  let (p1, mq1) = hsdb_plane("/d", fs_fail, ["peer-0"], None, AtomicInt::new(0), AtomicInt::new(0), AtomicInt::new(0))
+  let seed = station_mesh::WaysRecord::{ relays: [station_mesh::OwnRelay::{ url: "https://seed.example", by: None }], off: [], at: 50L, station: "peer-0" }
+  let _ = p1.ways.take("w1", seed)
+  let items = [
+    hsa_item("ways", "w-1", "peer-0", 1, hsdb_ways_rec(100, "peer-0", "https://r1.example")),
+    hsa_item("ways", "w-2", "peer-0", 2, hsdb_ways_rec(200, "peer-0", "https://r2.example")),
+  ]
+  p1.hub_peer_frame(hsa_sync_frame(2, items), 2000L, 100L)
+  debug_assert(match p1.ways.record("w1") { Some(r) => r.at == 50L; None => false }, "failed sync batch rolled back to seed record")
+  debug_assert(p1.hub.puts.length() == 0, "failed sync batch did not emit ways_changed")
+  debug_assert(mq1.try_take() is None, "failed sync batch did not notify members")
+
+  // 2) Batched sync write success writes ways.json once and emits ways_changed once.
+  let ways_writes = AtomicInt::new(0)
+  let (p2, _) = hsdb_plane("/d2", FaultFs::new(), ["peer-0"], None, AtomicInt::new(0), AtomicInt::new(0), ways_writes)
+  p2.hub_peer_frame(hsa_sync_frame(2, items), 2000L, 100L)
+  debug_assert(ways_writes.load() == 1, "disk_writer=None wrote ways.json once for 2 items: " + ways_writes.load().to_string())
+  debug_assert(p2.hub.puts.length() == 1, "disk_writer=None emitted ways_changed once")
+  debug_assert(match p2.ways.record("w1") { Some(r) => r.at == 200L; None => false }, "latest ways record persisted")
+
+  // 3) Direct ways.put RPC failure still rolls back and returns Err.
+  let rpc_fs = FaultFs::new()
+  rpc_fs.fail_suffix = "/ways.json"
+  let (p3, _) = hsdb_plane("/d3", rpc_fs, ["peer-0"], None, AtomicInt::new(0), AtomicInt::new(0), AtomicInt::new(0))
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("ways.put")),
+    ("record", hsdb_ways_rec(300, "peer-0", "https://r3.example")),
+  ])
+  match p3.handle_peer_ways_rpc("w1", req, 2000L, 100L) {
+    Some(Err(_)) => ()
+    _ => panic("direct ways.put must return Err on save failure")
+  }
+  debug_assert(p3.ways.record("w1") is None, "direct ways.put rolled back on save failure")
+}
+
+test "ways.json: direct ways.put during in-flight async v1 write is not overwritten when v1 finishes" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("ways-race")
+  let ways_path = ways_file_path(dir)
+  let self_id = "st-self"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", hsa_cloud_doc(self_id, ["peer-0"], [], []).to_bytes()), "seed cloud.json")
+
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_WAYS)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let fs = host_native::cloud_files(w)
+    let store = station_cloud::CloudStore::open(dir, fs)
+    store.peers_current = true
+    let p = Plane::{
+      hub: HubRuntime::new(dir, "", "", store.fs, 0L),
+      mesh_ops: MeshOps::new(),
+      mesh_watch: None,
+      rescue: RescueSide::new(),
+      membership_token: None,
+      disk_writer: Some(dw),
+      net: PeerTransport::new(),
+      front: None,
+      forwards: Forwards::new(),
+      members: Members::new(),
+      gate: Gate::new(),
+      inbox: PlaneInbox::new(),
+      client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: self_id }),
+      version: "0.1.0",
+      serial: 0L,
+      dark_wake_paused: false,
+      stale_open: false,
+      opening: 0L,
+      reading: 0L,
+      sending: 0L,
+      queued: station_common::FifoQueue::new(),
+      next: 0L,
+      last: "",
+      said: [],
+      watchers: [],
+      roster_latches: [],
+      said_watchers: [],
+      synced_person_roots: Map::new(),
+      person_lock_retries: station_cloud::PersonLockRetries::new(),
+      lock_sync: LockSyncState::new(),
+      ways: load_ways_store(dir, self_id, store, 100L, fs),
+      ways_sync: WaysSyncState::new(),
+      tools: PresenceTools::new(dir),
+      cloud_entry: CloudEntryWatch::new(dir),
+    }
+    p.hub.announced.push("w1")
+    p.hub.handle = Some(1)
+    p.hub.sending = 1L
+    hsa_enable_hub_carried(p)
+
+    // Queue v1 asynchronously via state.sync.ok and pause worker inside SLOT_WAYS before v1 writes.
+    p.hub_peer_frame(hsa_sync_frame(1, [hsa_item("ways", "w-1", "peer-0", 1, hsdb_ways_rec(100, "peer-0", "https://v1.example"))]), 2000L, 100L)
+    match gate.entered.recv_timeout(5000L) {
+      Ok(Some(b)) if b == SLOT_WAYS => ()
+      _ => panic("worker did not pause on in-flight v1 ways write")
+    }
+
+    // Direct ways.put synchronously writes newer v2 while v1 is still in flight.
+    let put_v2 = base_codec::json_obj([
+      ("method", base_codec::json_str("ways.put")),
+      ("record", hsdb_ways_rec(200, "peer-0", "https://v2.example")),
+    ])
+    match p.handle_peer_ways_rpc("w1", put_v2, 2001L, 100L) {
+      Some(Ok(ans)) => debug_assert(station_common::json_bool_field(ans, "taken") == Some(true), "direct v2 taken")
+      _ => panic("direct ways.put v2 failed")
+    }
+    debug_assert(rescue_file_capped(ways_path).unwrap_or("").contains("v2.example"), "sync save_ways wrote v2")
+
+    // Release v1 and flush writer: v2 queued by save_ways must win on disk.
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "writer flushed cleanly after ways race")
+  })
+
+  debug_assert(gate.ways_writes.load() == 2, "in-flight v1 followed by coalesced v2: " + gate.ways_writes.load().to_string())
+  let final_ways = rescue_file_capped(ways_path).unwrap_or("")
+  debug_assert(final_ways.contains("v2.example") && final_ways.contains("\"at\":200") && !final_ways.contains("v1.example"), "final ways.json must be v2, got: " + final_ways)
+  pdw_assert_mode_if_posix(ways_path, 384, "ways.json mode 0600")
+  pdw_cleanup(dir)
+}

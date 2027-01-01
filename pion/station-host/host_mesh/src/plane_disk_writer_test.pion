@@ -12,6 +12,7 @@ fn PlaneDiskGate::new() -> PlaneDiskGate {
     entered: Channel::new(32), completed: Channel::new(32), release: Channel::new(32),
     trust_writes: AtomicInt::new(0), peers_writes: AtomicInt::new(0), relay_writes: AtomicInt::new(0),
     mesh_relay_writes: AtomicInt::new(0), presence_writes: AtomicInt::new(0),
+    station_marks_writes: AtomicInt::new(0), ways_writes: AtomicInt::new(0),
   }
 }
 
@@ -40,6 +41,8 @@ fn pdw_cleanup(dir : String) -> Unit {
   pdw_rm(dir + "/rescue/node_id")
   pdw_rm(dir + "/run/presence.json")
   pdw_rm(dir + "/mesh/relay-token.json")
+  pdw_rm(dir + "/mesh/station-marks.json")
+  pdw_rm(dir + "/mesh/ways.json")
   pdw_rm(dir + "/mesh/cloud.json")
   pdw_rm(dir + "/config.json")
   pdw_rmdir(dir + "/rescue")

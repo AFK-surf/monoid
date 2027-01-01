@@ -3961,6 +3961,49 @@ pub fn CloudStore::full_memberships(self : CloudStore, now_secs : Double) -> Arr
   out
 }
 
+pub fn CloudStore::full_membership_of(
+  self : CloudStore,
+  ws : String,
+  now_secs : Double,
+) -> Option[Membership] {
+  // A compute node is no workspace's full station, whatever it is told.
+  if self.org_mode() == "compute" { return None }
+  let s = match self.state {
+    Some(v) => v
+    None => return None
+  }
+  if s.workspace == "" || self.removed() {
+    return None
+  }
+  if ws == s.workspace {
+    if s.rig.is_some() || s.access == "oneway" || !org_admits(s.org, s.access, s.rig.is_some(), true) {
+      return None
+    }
+    let (home_peers, _) = self.filtered(s, now_secs)
+    return Some(home_membership(s, home_peers))
+  }
+  let mut i = 0
+  while i < s.joined.length() {
+    let j = s.joined[i]
+    if j.workspace == ws {
+      if j.rig.is_some() || j.access == "oneway" || !org_admits(s.org, j.access, j.rig.is_some(), false) {
+        i = i + 1
+        continue
+      }
+      match self.joined_membership(j, s.workspace, now_secs) {
+        Some(m) => {
+          if !m.is_restricted() {
+            return Some(m)
+          }
+        }
+        None => ()
+      }
+    }
+    i = i + 1
+  }
+  None
+}
+
 pub fn CloudStore::rig_memberships(self : CloudStore, now_secs : Double) -> Array[Membership] {
   let ms = self.memberships(now_secs)
   let out : Array[Membership] = []
