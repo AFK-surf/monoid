@@ -76,7 +76,7 @@ test "parity(mesh-announcements): a newer batch under another connection's write
   debug_assert(announcement_take(blocker, rev[1], sid, [node], 0L) == Ok(true), "pre-seed rev2 in DB")
 
   // What the connection ran of transactions and busy_timeout, and its busy_timeout as each write began: observed,
-  // never timed. `Db::exec` calls the observer before it runs the statement; the observer's own read of the pragma
+  // never timed (its own wait comes back as no statement: read of it after each). `Db::exec` calls the observer before it runs the statement; the observer's own read of the pragma
   // ("PRAGMA busy_timeout", called back after it ran) matches neither test below, so it neither records nor recurses.
   let writes : Array[String] = []
   let at_begin : Array[Int64] = []
@@ -100,7 +100,7 @@ test "parity(mesh-announcements): a newer batch under another connection's write
     Ok(_) => panic("a newer batch under another's write lock was taken")
   }
   debug_assert(at_begin == [0L], "the write began with busy_timeout 0: " + locked_ints(at_begin))
-  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE", "PRAGMA busy_timeout = 4321"], "a BEGIN that failed rolls nothing back: " + writes.join(" | "))
+  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE"], "a BEGIN that failed rolls nothing back: " + writes.join(" | "))
   debug_assert(locked_busy(target) == 4321L, "the connection's own timeout restored")
   debug_assert(target.autocommit(), "no transaction left open")
   debug_assert(locked_cached(cache, sid, node) == 2L && locked_cached(cache, sid, other) == 0L, "cache untouched")
@@ -112,7 +112,7 @@ test "parity(mesh-announcements): a newer batch under another connection's write
   at_begin.clear()
   debug_assert(announcement_take_many_cached(cache, target, [rev[2], theirs[0]], sid, both, 0L) == Ok((true, true)), "retry kept")
   debug_assert(at_begin == [0L], "retry began with busy_timeout 0")
-  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE", "COMMIT", "PRAGMA busy_timeout = 4321"], "retry: " + writes.join(" | "))
+  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE", "COMMIT"], "retry: " + writes.join(" | "))
   debug_assert(locked_busy(target) == 4321L, "timeout restored after the retry")
   debug_assert(locked_stored(target, sid, node) == 3L && locked_stored(target, sid, other) == 1L, "store at node@3, other@1")
   debug_assert(locked_cached(cache, sid, node) == 3L && locked_cached(cache, sid, other) == 1L, "cache at node@3, other@1")
@@ -127,7 +127,7 @@ test "parity(mesh-announcements): a newer batch under another connection's write
     Ok(_) => panic("a refused write was taken")
   }
   debug_assert(at_begin == [0L], "began with busy_timeout 0")
-  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE", "ROLLBACK", "PRAGMA busy_timeout = 4321"], "rolled back: " + writes.join(" | "))
+  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE", "ROLLBACK"], "rolled back: " + writes.join(" | "))
   debug_assert(locked_busy(target) == 4321L && target.autocommit(), "timeout restored, no transaction open")
   debug_assert(locked_stored(target, sid, node) == 3L && locked_stored(target, sid, other) == 1L, "the first write of the batch was rolled back")
   debug_assert(locked_cached(cache, sid, node) == 3L && locked_cached(cache, sid, other) == 1L, "cache untouched by the failed batch")
@@ -147,7 +147,7 @@ test "parity(mesh-announcements): a newer batch under another connection's write
   writes.clear()
   at_begin.clear()
   debug_assert(announcement_take_many_cached(cache, target, [theirs3], sid, [node, other, third], 0L).is_err(), "nested BEGIN refused")
-  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE", "PRAGMA busy_timeout = 4321"], "no ROLLBACK of the caller's: " + writes.join(" | "))
+  debug_assert(writes == ["PRAGMA busy_timeout = 0", "BEGIN IMMEDIATE"], "no ROLLBACK of the caller's: " + writes.join(" | "))
   debug_assert(!target.autocommit(), "the caller's transaction is still open")
   debug_assert(md_count(target, "SELECT COUNT(*) AS n FROM outer_mark") == 1L, "the caller's write stands")
   debug_assert(locked_cached(cache, sid, third) == 0L, "cache untouched")

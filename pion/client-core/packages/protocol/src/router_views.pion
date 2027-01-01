@@ -125,7 +125,7 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   if !meta_same { return view_as_json(core_bus::TypedView::Chats(nv)) }
   let ck = fn(x : core_bus::TypedChatItem) { x.station + "\u{0}" + x.id }
   let ceq = fn(a : core_bus::TypedChatItem, b : core_bus::TypedChatItem) { physical_equal(a, b) }
-  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) { None }
+  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) -> Option[base_codec::Json] { None }
   let out = pfields.copy()
   if !physical_equal(pv.days.items, nv.days.items) {
     let di = obj_find_key(out, "days")
@@ -271,15 +271,88 @@ fn rv_workspace_marks_as_json_from(
 
 fn rv_eq[T : Eq](a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
 
+fn rv_set(out : Array[(String, base_codec::Json)], k : String, v : base_codec::Json) -> Bool {
+  let i = obj_find_key(out, k)
+  if i >= 0 { out[i] = (k, v) }
+  i >= 0
+}
+
+fn rv_rows_from[T : Eq](
+  pj : base_codec::Json,
+  old : core_bus::Rows[T],
+  now : core_bus::Rows[T],
+  key : (T) -> String,
+  to_json : (T) -> String,
+) -> Option[base_codec::Json] {
+  if physical_equal(old.items, now.items) { return Some(pj) }
+  guard pj is base_codec::Json::Arr(pa) && pa.length() == old.length() else { return None }
+  let next = rv_share_by_key(
+    old.items, pa, now.items, key, rv_eq,
+    fn(_o, _oj, _n) { None },
+    fn(n) { parse_json_or_str(to_json(n)) },
+  )
+  Some(if physical_equal(next, pa) { pj } else { base_codec::Json::Arr(next) })
+}
+
+fn rv_composer_as_json_from(
+  pv : core_bus::TypedComposerView,
+  pj : base_codec::Json,
+  nv : core_bus::TypedComposerView,
+) -> base_codec::Json {
+  if physical_equal(pv, nv) { return pj }
+  let fresh = fn() { view_as_json(core_bus::TypedView::Composer(nv)) }
+  guard pj is base_codec::Json::Obj(pf) else { return fresh() }
+  let qi = obj_find_key(pf, "quotes")
+  let fi = obj_find_key(pf, "files")
+  guard qi >= 0 && fi >= 0 else { return fresh() }
+  guard rv_rows_from(pf[qi].1, pv.quotes, nv.quotes, fn(q) { q.id }, fn(q) { core_bus::composer_quote_to_json(q) }) is Some(qj) else { return fresh() }
+  guard rv_rows_from(pf[fi].1, pv.files, nv.files, fn(f) { f.id }, fn(f) { core_bus::composer_file_to_json(f) }) is Some(fj) else { return fresh() }
+  let opt_same = pv.focus == nv.focus && pv.error == nv.error && pv.draft_id == nv.draft_id &&
+  pv.encoding == nv.encoding && pv.content_rev.is_some() == nv.content_rev.is_some()
+  if opt_same {
+    let out = pf.copy()
+    let mut ok = true
+    if pv.text != nv.text { ok = ok && rv_set(out, "text", base_codec::json_str(nv.text)) }
+    if pv.rev != nv.rev { ok = ok && rv_set(out, "rev", base_codec::json_int64(nv.rev)) }
+    out[qi] = ("quotes", qj)
+    out[fi] = ("files", fj)
+    if pv.uploading != nv.uploading { ok = ok && rv_set(out, "uploading", base_codec::json_bool(nv.uploading)) }
+    if pv.ready != nv.ready { ok = ok && rv_set(out, "ready", base_codec::json_bool(nv.ready)) }
+    if pv.starting != nv.starting { ok = ok && rv_set(out, "starting", base_codec::json_bool(nv.starting)) }
+    if pv.version != nv.version { ok = ok && rv_set(out, "version", base_codec::json_int64(nv.version)) }
+    if pv.content_rev != nv.content_rev { ok = ok && rv_set(out, "contentRev", base_codec::json_int64(nv.content_rev.unwrap_or(0L))) }
+    if ok { return base_codec::Json::Obj(out) }
+  }
+  let sm = core_bus::TypedComposerView::{ ..nv, text: "", quotes: core_bus::Rows::of([]), files: core_bus::Rows::of([]) }
+  guard view_as_json(core_bus::TypedView::Composer(sm)) is base_codec::Json::Obj(sf) else { return fresh() }
+  let out = sf.copy()
+  if rv_set(out, "text", base_codec::json_str(nv.text)) && rv_set(out, "quotes", qj) && rv_set(out, "files", fj) {
+    base_codec::Json::Obj(out)
+  } else {
+    fresh()
+  }
+}
+
 /// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (returning `pj` directly
-/// when `same_view` holds, and sharing unchanged rows for `Chats`, `WorkspaceMarks`, `Rigs`, and `Devices`).
+/// when `same_view` holds, and sharing unchanged rows for `Chats`, `Stations`, `WorkspaceMarks`, `Rigs`, `Devices`, and `Composer`).
 pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)], now : core_bus::TypedView) -> base_codec::Json {
   match prev {
     Some((pv, pj)) => {
       if core_bus::same_view(Some(pv), Some(now)) { return pj }
       match (pv, now) {
         (core_bus::TypedView::Chats(pc), core_bus::TypedView::Chats(nc)) => rv_chats_as_json_from(pc, pj, nc)
+        (core_bus::TypedView::Stations(ps), core_bus::TypedView::Stations(ns)) =>
+        if pj is base_codec::Json::Arr(pja) && pja.length() == ps.length() {
+          base_codec::Json::Arr(rv_share_by_key(
+            ps.items, pja, ns.items,
+            fn(x) { x.station }, fn(a, b) { physical_equal(a, b) || a == b },
+            fn(_o, _oj, _n) { None }, fn(n) { parse_json_or_str(core_bus::station_row_to_json(n)) },
+          ))
+        } else {
+          view_as_json(now)
+        }
         (core_bus::TypedView::WorkspaceMarks(pm), core_bus::TypedView::WorkspaceMarks(nm)) => rv_workspace_marks_as_json_from(pm, pj, nm)
+        (core_bus::TypedView::Composer(pc), core_bus::TypedView::Composer(nc)) => rv_composer_as_json_from(pc, pj, nc)
         (core_bus::TypedView::Rigs(pr), core_bus::TypedView::Rigs(nr)) => {
           let ok = pr.own_device_count == nr.own_device_count && pr.locked == nr.locked && pr.app == nr.app && pr.personal == nr.personal
           if ok && rv_share_field(
@@ -297,6 +370,20 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
             j
           } else { view_as_json(now) }
         }
+        (core_bus::TypedView::Vaults(pv), core_bus::TypedView::Vaults(nv)) => {
+          if pv == core_bus::TypedVaultsView::{ ..nv, vaults: pv.vaults, requests: pv.requests } {
+            let j1 = if physical_equal(pv.vaults.items, nv.vaults.items) { Some(pj) } else {
+              rv_share_field(pj, "vaults", pv.vaults.items, nv.vaults.items, fn(r) { r.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::vault_row_to_json)
+            }
+            let j2 = match j1 {
+              Some(cur) => if physical_equal(pv.requests.items, nv.requests.items) { Some(cur) } else {
+                rv_share_field(cur, "requests", pv.requests.items, nv.requests.items, fn(q) { q.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::vault_req_to_json)
+              }
+              None => None
+            }
+            if j2 is Some(j) { j } else { view_as_json(now) }
+          } else { view_as_json(now) }
+        }
         _ => view_as_json(now)
       }
     }
@@ -306,9 +393,9 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
 
 /// Whether off-bus `CoreEvent::View` for `topic_name` should normalize to `CoreEvent::Value`
 /// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
-/// `chats`, `search`, `chatSearch`, `station`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts`, `stationRates`, `agentCard`, `accounts`, `job`, `chatJobs`, `longJobs` and `workspaceMarks` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
+/// `chats`, `search`, `chatSearch`, `station`, `stations`, `history`, `chatOutline`, `profileModels`, `chatSubchats`, `driveTransfers`, `status`, `imageNear`, `connection`, `boardDrafts`, `workspaceWays`, `folders`, `folder`, `chatRow`, `chatPeek`, `terminals`, `projects`, `project`, `live`, `filesTabs`, `drivePlace`, `fonts`, `settings`, `filePeek`, `driveBrowse`, `lockDraft`, `lockLive`, `shareIn`, `notify`, `lockPrompts`, `stationRates`, `agentCard`, `accounts`, `job`, `chatJobs`, `longJobs`, `workspaceMarks`, `composer` and `vaults` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
 pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
-  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" || topic_name == "workspaceMarks" || topic_name == "rigs" || topic_name == "devices" || topic_name == "passwords" {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" || topic_name == "stations" || topic_name == "history" || topic_name == "chatOutline" || topic_name == "profileModels" || topic_name == "chatSubchats" || topic_name == "driveTransfers" || topic_name == "status" || topic_name == "imageNear" || topic_name == "connection" || topic_name == "boardDrafts" || topic_name == "workspaceWays" || topic_name == "folders" || topic_name == "folder" || topic_name == "chatRow" || topic_name == "chatPeek" || topic_name == "terminals" || topic_name == "projects" || topic_name == "project" || topic_name == "live" || topic_name == "filesTabs" || topic_name == "drivePlace" || topic_name == "fonts" || topic_name == "settings" || topic_name == "filePeek" || topic_name == "driveBrowse" || topic_name == "lockDraft" || topic_name == "lockLive" || topic_name == "shareIn" || topic_name == "notify" || topic_name == "lockPrompts" || topic_name == "stationRates" || topic_name == "agentCard" || topic_name == "accounts" || topic_name == "job" || topic_name == "chatJobs" || topic_name == "longJobs" || topic_name == "workspaceMarks" || topic_name == "rigs" || topic_name == "devices" || topic_name == "passwords" || topic_name == "composer" || topic_name == "vaults" || topic_name == "lock" || topic_name == "plugins" || topic_name == "plugin" {
     true
   } else {
     keyed && spec_for_topic(topic_name).is_some()

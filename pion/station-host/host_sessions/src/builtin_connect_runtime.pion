@@ -1,0 +1,394 @@
+// Shared built-in connect runtime shell (`BuiltinConnectRun` + `BuiltinConnectRegistry`).
+//
+// Centralizes per-instance run tracking, generation-scoped removal, forced reconnect queues,
+// shared move-pause collection, supervisor restarts with fresh `ConnectInbox`,
+// slow-exit non-reentrancy with wake-on-exit, cancellable waits, and bounded drain.
+//
+// State transition table:
+// | # | State                      | Event / Trigger                       | Guard                                   | Next State / Invariant |
+// |---|----------------------------|---------------------------------------|-----------------------------------------|------------------------|
+// | 1 | Absent                     | `settle`                              | wanted && !paused && !blocked && !runs.contains(id) | Allocate `gen = next_gen++`, insert `runs[id]`, return pair to spawn |
+// | 2 | Running (`gen=g, hash=h1`) | `settle`                              | config read `Err`                       | Keep `runs` untouched; do NOT consume `reconnects` |
+// | 3 | Running (`gen=g, hash=h1`) | `settle`                              | `h2 == h1` && !forced && !blocked && !cancelled | No-op (stay running); duplicate target ids deduplicated last-wins via `wanted` |
+// | 4 | Running (`gen=g, hash=h1`) | `settle`                              | `h2 != h1` || forced || cancelled       | Cancel + nudge; keep in `runs`; wait up to `stop_wait_ms` (5s) |
+// | 4b| Running (`gen=g`)          | `settle` / supervisor attempt         | `connect_local_activation_blocked` Some | Cancel + nudge (no replacement spawn / no retry); skip starting local instance (FB-217/FB-219) |
+// | 5 | Stopping (slow exit >5s)   | `settle` wait times out               | old `gen=g` still in `runs`             | Skip spawn on this `settle` (never double-start) |
+// | 6 | Stopping (thread exits)    | `finish_run`                          | `runs[id].gen == run.gen`               | Remove `runs[id]`, call `mark_ended()`; wake if `cancelled(stop) && !cancelled(global_stop)` |
+// | 7 | Running / Absent           | `request_reconnect(id)`               | `id != ""`                              | Dedup push to `reconnects`, wake; consumed only after config read `Ok` |
+// | 8 | Supervisor attempt         | `driver_once` -> `Retryable`          | !cancelled && !paused                   | Clear+close old inbox, single cancellable wait via `CancelToken::any`, fresh inbox + stop re-check |
+// | 9 | Supervisor attempt         | `driver_once` -> `Stopped`            | —                                       | Clear+close inbox, exit loop, run `finish_run` |
+// |10 | Running / Backoff          | `collect_for_move_pause`              | active shared `(op_id, op_gen)`         | Cancel + nudge targets under `PLUGIN_CONNECTS_SETTLING`, keep in `runs` until `ended` closes |
+// |11 | Any                        | `drain_all`                           | —                                       | Cancel + nudge without eager `runs.clear()`, wait `ended` within budget |
+
+import "host_connects"
+import "host_native"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+
+pub let BUILTIN_CONNECT_STOP_WAIT_MS : Int64 = 5000L
+let BUILTIN_CONNECT_RESET_RUN_MS : Int64 = 30000L
+let BUILTIN_CONNECT_REPLY_SLICE_MS : Int64 = 100L
+
+pub enum BuiltinDriverExit {
+  Stopped
+  Retryable
+}
+
+pub struct BuiltinConnectTarget {
+  pub connect_id : String
+  pub config_hash : String
+  pub media_dir : String
+}
+
+/// Running handle for one built-in connect driver (keyed by `connect_id`).
+pub struct BuiltinConnectRun {
+  pub connect_id : String
+  pub gen : Int64
+  pub config_hash : String
+  pub media_dir : String
+  pub stop : host_runtime::CancelToken
+  pub ended : Channel[Bool]
+  // Fresh `ConnectInbox` per driver attempt (`ConnectDriver::run` closes its inbox on exit).
+  pub inbox : Mutex[Option[host_plugins::ConnectInbox]]
+  pub connected : AtomicInt
+}
+
+pub fn BuiltinConnectRun::active_inbox(self : BuiltinConnectRun) -> Option[host_plugins::ConnectInbox] {
+  let cur = self.inbox.lock()
+  self.inbox.unlock()
+  cur
+}
+
+pub fn BuiltinConnectRun::set_inbox(self : BuiltinConnectRun, next : Option[host_plugins::ConnectInbox]) -> Option[host_plugins::ConnectInbox] {
+  let prev = self.inbox.lock()
+  self.inbox.set(next)
+  self.inbox.unlock()
+  prev
+}
+
+pub fn BuiltinConnectRun::clear_inbox(self : BuiltinConnectRun) -> Option[host_plugins::ConnectInbox] {
+  self.set_inbox(None)
+}
+
+pub fn BuiltinConnectRun::nudge_inbox(self : BuiltinConnectRun) -> Unit {
+  match self.active_inbox() { Some(inb) => inb.nudge(); None => () }
+}
+
+pub fn BuiltinConnectRun::is_connected(self : BuiltinConnectRun) -> Bool {
+  self.connected.load() != 0
+}
+
+pub fn BuiltinConnectRun::mark_ended(self : BuiltinConnectRun) -> Unit {
+  match self.clear_inbox() { Some(inb) => inb.close(); None => () }
+  self.ended.close()
+}
+
+/// Per-platform registry for built-in connect drivers (`weixin`, `telegram`, `feishu`, `slack`).
+/// Lock ordering: `PLUGIN_CONNECTS_SETTLING` -> `runs`.
+pub struct BuiltinConnectRegistry {
+  pub kind : String
+  pub next_gen : AtomicInt
+  pub runs : Mutex[Map[String, BuiltinConnectRun]]
+  pub reconnects : Mutex[Array[String]]
+}
+
+pub fn BuiltinConnectRegistry::new(kind : String) -> BuiltinConnectRegistry {
+  BuiltinConnectRegistry::{
+    kind,
+    next_gen: AtomicInt::new(1),
+    runs: Mutex::new(Map::new()),
+    reconnects: Mutex::new([]),
+  }
+}
+
+pub fn BuiltinConnectRegistry::get(self : BuiltinConnectRegistry, connect_id : String) -> Option[BuiltinConnectRun] {
+  self.runs.with_lock(fn(m) {
+    match m.get(connect_id) { Some(r) if !host_runtime::cancelled(r.stop) => Some(r); _ => None }
+  })
+}
+
+pub fn BuiltinConnectRegistry::get_for_outbound(self : BuiltinConnectRegistry, connect_id : String) -> Option[(BuiltinConnectRun, host_plugins::ConnectInbox)] {
+  match self.get(connect_id) {
+    Some(r) => match r.active_inbox() { Some(inb) => Some((r, inb)); None => None }
+    None => None
+  }
+}
+
+pub fn BuiltinConnectRegistry::request_reconnect(self : BuiltinConnectRegistry, connect_id : String, on_wake : () -> Unit) -> Unit {
+  if connect_id == "" { return }
+  self.reconnects.with_lock(fn(xs) { if !xs.contains(connect_id) { xs.push(connect_id) } })
+  on_wake()
+}
+
+/// Collects, cancels, and nudges matching runs under `PLUGIN_CONNECTS_SETTLING` using the shared move-pause table.
+pub fn BuiltinConnectRegistry::collect_for_move_pause(
+  self : BuiltinConnectRegistry,
+  ids : ImmArray[String],
+  op_id : String,
+  op_gen : Int64,
+  op_active~ : (String, Int64) -> Bool = plugin_move_pause_op_active,
+  add_ids~ : (String, Int64, Array[String]) -> Bool = plugin_move_pause_add_ids,
+) -> Array[BuiltinConnectRun] {
+  if ids.length() == 0 || !op_active(op_id, op_gen) { return [] }
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  if !add_ids(op_id, op_gen, ids.to_array()) {
+    PLUGIN_CONNECTS_SETTLING.unlock()
+    return []
+  }
+  let out = self.runs.with_lock(fn(m) {
+    let xs : Array[BuiltinConnectRun] = []
+    for id in ids {
+      match m.get(id) { Some(r) => { host_runtime::cancel(r.stop); r.nudge_inbox(); xs.push(r) }; None => () }
+    }
+    xs
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  out
+}
+
+pub fn builtin_runs_drained_in(runs : Array[BuiltinConnectRun], budget_ms : Int64) -> Bool {
+  if runs.length() == 0 { return true }
+  let until = clock_monotonic_us() / 1000L + budget_ms
+  let mut ok = true
+  for r in runs {
+    let left = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+    match r.ended.recv_timeout(left) { Ok(Some(_)) | Ok(None) => (); Err(_) => ok = false }
+  }
+  ok
+}
+
+pub fn BuiltinConnectRegistry::drained_in(_self : BuiltinConnectRegistry, runs : Array[BuiltinConnectRun], budget_ms : Int64) -> Bool {
+  builtin_runs_drained_in(runs, budget_ms)
+}
+
+/// Cancels and nudges a single tracked run WITHOUT clearing `runs` so slow exits stay tracked until `finish_run`.
+pub fn BuiltinConnectRegistry::collect_one(self : BuiltinConnectRegistry, connect_id : String) -> Array[BuiltinConnectRun] {
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  let out = self.runs.with_lock(fn(m) {
+    match m.get(connect_id) {
+      Some(r) => { host_runtime::cancel(r.stop); r.nudge_inbox(); [r] }
+      None => []
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  out
+}
+
+/// Cancels and nudges all tracked runs WITHOUT clearing `runs` so slow exits stay tracked until `finish_run`.
+pub fn BuiltinConnectRegistry::collect_all(self : BuiltinConnectRegistry) -> Array[BuiltinConnectRun] {
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  let out = self.runs.with_lock(fn(m) {
+    let xs : Array[BuiltinConnectRun] = []
+    for k in m.keys() {
+      match m.get(k) { Some(r) => { host_runtime::cancel(r.stop); r.nudge_inbox(); xs.push(r) }; None => () }
+    }
+    xs
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  out
+}
+
+pub fn BuiltinConnectRegistry::drain_all(self : BuiltinConnectRegistry, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
+  builtin_runs_drained_in(self.collect_all(), budget_ms)
+}
+
+/// Cleans up a finished supervisor: removes from `runs` iff `gen` matches, closes inbox and `ended`,
+/// and wakes `settle` if cancelled while `global_stop` is still live.
+pub fn BuiltinConnectRegistry::finish_run(self : BuiltinConnectRegistry, run : BuiltinConnectRun, global_stop : host_runtime::CancelToken, on_wake : () -> Unit) -> Unit {
+  self.runs.with_lock(fn(m) {
+    match m.get(run.connect_id) { Some(cur) if cur.gen == run.gen => { let _ = m.remove(run.connect_id) }; _ => () }
+  })
+  run.mark_ended()
+  if host_runtime::cancelled(run.stop) && !host_runtime::cancelled(global_stop) { on_wake() }
+}
+
+pub fn builtin_connect_wait_ack(ack : Channel[host_connects::InboundAck], stop : host_runtime::CancelToken, wait_ms : Int64) -> Option[host_connects::InboundAck] {
+  let until = clock_monotonic_us() / 1000L + wait_ms
+  while !host_runtime::cancelled(stop) {
+    let left = until - clock_monotonic_us() / 1000L
+    if left <= 0L { return None }
+    match ack.recv_timeout(if left > BUILTIN_CONNECT_REPLY_SLICE_MS { BUILTIN_CONNECT_REPLY_SLICE_MS } else { left }) {
+      Ok(Some(v)) => return Some(v)
+      Ok(None) => return None
+      Err(_) => ()
+    }
+  }
+  None
+}
+
+pub fn builtin_connect_wait_result[T](ch : Channel[Result[T, String]], stop : host_runtime::CancelToken, wait_ms : Int64, timeout_msg : String, stopped_msg : String) -> Result[T, String] {
+  let until = clock_monotonic_us() / 1000L + wait_ms
+  while !host_runtime::cancelled(stop) {
+    let left = until - clock_monotonic_us() / 1000L
+    if left <= 0L { return Err(timeout_msg) }
+    match ch.recv_timeout(if left > BUILTIN_CONNECT_REPLY_SLICE_MS { BUILTIN_CONNECT_REPLY_SLICE_MS } else { left }) {
+      Ok(Some(r)) => return r
+      Ok(None) => return Err(stopped_msg)
+      Err(_) => ()
+    }
+  }
+  Err(stopped_msg)
+}
+
+pub fn builtin_connect_sleep_cancellable(stop : host_runtime::CancelToken, global_stop : host_runtime::CancelToken, ms : Int64) -> Unit {
+  if ms <= 0L { return }
+  let tok = if physical_equal(stop, global_stop) { stop } else { host_runtime::CancelToken::any(stop, global_stop) }
+  let _ = tok.wait_ms(ms)
+}
+
+/// Checks FB-217/FB-219 local activation guard for built-in connect `connect_id` against
+/// live `cloud.json`, `remote-connects.json`, and `connects-directory.json`.
+pub fn builtin_connect_local_activation_blocked(data : String, connect_id : String) -> Option[String] {
+  if data == "" || connect_id == "" { return None }
+  let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+    Ok(s) => (s.station, s.workspace)
+    Err(_) => ("", "")
+  }
+  host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, connect_id)
+}
+
+/// Runs a single built-in connect's restart/backoff loop with a fresh `ConnectInbox` per attempt.
+/// Enforces FB-217/FB-219 `connect_local_activation_blocked` before every attempt and before backoff waits.
+pub fn run_builtin_connect_supervisor(
+  run : BuiltinConnectRun,
+  global_stop : host_runtime::CancelToken,
+  is_paused : () -> Bool,
+  make_inbox : () -> host_plugins::ConnectInbox,
+  driver_once : (host_plugins::ConnectInbox) -> BuiltinDriverExit,
+  wait_fn : (Int64) -> Unit,
+  data : String,
+  on_log~ : (String) -> Unit = fn(_m) { () },
+) -> Unit {
+  let mut attempts = 0
+  while !host_runtime::cancelled(global_stop) && !host_runtime::cancelled(run.stop) && !is_paused() {
+    match builtin_connect_local_activation_blocked(data, run.connect_id) {
+      Some(why) => {
+        on_log("builtin " + run.connect_id + ": WARN stopping supervisor before attempt: " + why)
+        break
+      }
+      None => ()
+    }
+    let cur_inbox = make_inbox()
+    match run.set_inbox(Some(cur_inbox)) { Some(prev) => prev.close(); None => () }
+    if host_runtime::cancelled(global_stop) || host_runtime::cancelled(run.stop) {
+      let _ = run.clear_inbox(); cur_inbox.close(); break
+    }
+    run.connected.store(0)
+    let started_at = clock_monotonic_us() / 1000L
+    let exit = driver_once(cur_inbox)
+    let _ = run.clear_inbox()
+    cur_inbox.close()
+    match exit {
+      BuiltinDriverExit::Stopped => break
+      BuiltinDriverExit::Retryable => {
+        if host_runtime::cancelled(global_stop) || host_runtime::cancelled(run.stop) || is_paused() { break }
+        match builtin_connect_local_activation_blocked(data, run.connect_id) {
+          Some(why) => {
+            on_log("builtin " + run.connect_id + ": WARN stopping supervisor after retryable exit: " + why)
+            break
+          }
+          None => ()
+        }
+        let ran_ms = clock_monotonic_us() / 1000L - started_at
+        attempts = if run.is_connected() || ran_ms >= BUILTIN_CONNECT_RESET_RUN_MS { 1 } else { attempts + 1 }
+        wait_fn(builtin_stepped_backoff_ms(attempts))
+      }
+    }
+  }
+  match run.clear_inbox() { Some(inb) => inb.close(); None => () }
+}
+
+/// Reconciles `self.runs` against `read_targets()` and returns newly registered `(run, target)` pairs to spawn.
+/// Invariants: reads config before consuming `reconnects`; deduplicates duplicate `connect_id`s last-wins via `wanted`;
+/// enforces FB-217/FB-219 `connect_local_activation_blocked` to stop active local drivers and skip Hub-/peer-hosted connects;
+/// keeps slow-exiting runs in `runs` without double-starting; releases the settling lock while waiting on slow exits.
+pub fn BuiltinConnectRegistry::settle(
+  self : BuiltinConnectRegistry,
+  global_stop : host_runtime::CancelToken,
+  read_targets : () -> Result[Array[BuiltinConnectTarget], String],
+  is_paused : (String) -> Bool,
+  data : String,
+  stop_wait_ms~ : Int64 = BUILTIN_CONNECT_STOP_WAIT_MS,
+  on_log~ : (String) -> Unit = fn(_m) { () },
+) -> Array[(BuiltinConnectRun, BuiltinConnectTarget)] {
+  if host_runtime::cancelled(global_stop) { return [] }
+  let targets = match read_targets() {
+    Ok(ts) => ts
+    Err(e) => { on_log("builtin " + self.kind + ": config unreadable, keeping running drivers: " + e); return [] }
+  }
+  let forced = self.reconnects.with_lock(fn(xs) { let out = xs.copy(); xs.clear(); out })
+  let wanted : Map[String, BuiltinConnectTarget] = Map::new()
+  for t in targets { wanted.set(t.connect_id, t) }
+  let blocked_reasons : Map[String, String] = Map::new()
+  if data != "" {
+    let (here_id, home_ws) = match host_native::cloud_snapshot(data) {
+      Ok(s) => (s.station, s.workspace)
+      Err(_) => ("", "")
+    }
+    for k in wanted.keys() {
+      match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, k) {
+        Some(why) => blocked_reasons.set(k, why)
+        None => ()
+      }
+    }
+  }
+  let to_wait : Array[BuiltinConnectRun] = []
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  self.runs.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) => {
+          let blocked = blocked_reasons.contains(k)
+          let keep = match wanted.get(k) {
+            Some(t) => !blocked && !forced.contains(k) && r.config_hash == t.config_hash && !host_runtime::cancelled(r.stop)
+            None => false
+          }
+          if !keep {
+            if blocked && !host_runtime::cancelled(r.stop) {
+              on_log("builtin " + self.kind + ": WARN stopping active local driver for " + k + ": " + blocked_reasons.get(k).unwrap_or("hub-hosted"))
+            }
+            host_runtime::cancel(r.stop); r.nudge_inbox()
+            if !blocked && wanted.contains(k) { to_wait.push(r) }
+          }
+        }
+        None => ()
+      }
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  if to_wait.length() > 0 { let _ = builtin_runs_drained_in(to_wait, stop_wait_ms) }
+  let to_spawn : Array[(BuiltinConnectRun, BuiltinConnectTarget)] = []
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  if !host_runtime::cancelled(global_stop) {
+    let eligible : Array[BuiltinConnectTarget] = []
+    for k in wanted.keys() {
+      match wanted.get(k) {
+        Some(t) if !is_paused(k) && !blocked_reasons.contains(k) => eligible.push(t)
+        Some(_) => {
+          match blocked_reasons.get(k) {
+            Some(why) => on_log("builtin " + self.kind + ": WARN skipping local activation of " + k + ": " + why)
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    self.runs.with_lock(fn(m) {
+      for t in eligible {
+        let k = t.connect_id
+        if m.contains(k) { continue }
+        let gen = self.next_gen.fetch_add(1).to_int64()
+        let run = BuiltinConnectRun::{
+          connect_id: k, gen, config_hash: t.config_hash, media_dir: t.media_dir,
+          stop: host_runtime::CancelToken::new(), ended: Channel::new(1),
+          inbox: Mutex::new(None), connected: AtomicInt::new(0),
+        }
+        m.set(k, run)
+        to_spawn.push((run, t))
+      }
+    })
+  }
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  to_spawn
+}

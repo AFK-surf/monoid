@@ -115,30 +115,31 @@ fn Plane::hub_expire_members(self : Plane, secs : Int64) -> Unit {
 }
 
 fn Plane::hub_recheck(self : Plane, secs : Int64) -> Unit {
-  for id in self.hub.streams.keys() {
-    let stream = match self.hub.streams.get(id) { Some(st) => st; None => continue }
-    match recheck_management(stream.viewer, self.client.store) {
-      Some(viewer) => {
-        if stream.arrived && !stream.viewer.managed_by_org && viewer.managed_by_org { self.agent_promoted(stream.token) }
-        stream.viewer = viewer
+  if self.hub.streams.length() > 0 {
+    let ws_memberships : Map[String, station_cloud::Membership] = Map::new()
+    for m in self.client.store.memberships(secs.to_double()) { if !ws_memberships.contains(m.workspace) { ws_memberships.set(m.workspace, m) } }
+    let locked_ws : Map[String, Bool] = Map::new()
+    for id in self.hub.streams.keys() {
+      let stream = match self.hub.streams.get(id) { Some(st) => st; None => continue }
+      match recheck_management(stream.viewer, self.client.store) {
+        Some(viewer) => {
+          if stream.arrived && !stream.viewer.managed_by_org && viewer.managed_by_org { self.agent_promoted(stream.token) }
+          stream.viewer = viewer
+        }
+        None => { self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "station management changed"); continue }
       }
-      None => {
-        self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "station management changed")
-        continue
+      let ws = stream.viewer.workspace
+      let locked = match locked_ws.get(ws) { Some(v) => v; None => { let v = self.hub_locked(ws, secs); locked_ws.set(ws, v); v } }
+      if locked { self.hub_reset(id, stream.priority, station_mesh::HUB_WORKSPACE_LOCKED, "workspace lock active"); continue }
+      let m = match ws_memberships.get(ws) {
+        Some(m) if !m.is_restricted() => m
+        _ => { self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "workspace membership withdrawn"); continue }
       }
-    }
-    if self.hub_locked(stream.viewer.workspace, secs) {
-      self.hub_reset(id, stream.priority, station_mesh::HUB_WORKSPACE_LOCKED, "workspace lock active")
-      continue
-    }
-    let m = match self.client.store.membership(stream.viewer.workspace, secs.to_double()) {
-      Some(m) if !m.is_restricted() => m
-      _ => { self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "workspace membership withdrawn"); continue }
-    }
-    for revoked in m.revocations {
-      if stream.issued <= revoked.at && ((revoked.kind == "sub" && revoked.id == stream.viewer.sub) || (revoked.kind == "sid" && revoked.id == stream.sid)) {
-        self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "member authorization withdrawn")
-        break
+      for revoked in m.revocations {
+        if stream.issued <= revoked.at && ((revoked.kind == "sub" && revoked.id == stream.viewer.sub) || (revoked.kind == "sid" && revoked.id == stream.sid)) {
+          self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "member authorization withdrawn")
+          break
+        }
       }
     }
   }

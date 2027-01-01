@@ -1,0 +1,1401 @@
+// Micro-profiler, ABBA benchmark (`CHAT_MAKE_CPU_BENCH=1`), and byte-exact parity dump (`CHAT_MAKE_CPU_DUMP`)
+// for `PublishProjectStepper` / `project_chat` (`chat:make`) on real WAL SQLite (`4 KiB` pages, `mmap=0`).
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "json"
+import "markdown"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn cmc_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn cmc_mkdtemp(tmpl : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn cmc_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn cmc_rmdir(path : Ptr) -> Int = "rmdir"
+extern "C" fn cmc_puts(line : Ptr) -> Int = "puts"
+extern "C" fn cmc_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn cmc_fwrite(ptr : Ptr, size : Int, n : Int, fp : Ptr) -> Int = "fwrite"
+extern "C" fn cmc_fclose(fp : Ptr) -> Int = "fclose"
+
+fn cmc_env(key : String) -> String {
+  let held = key + "\u{0}"
+  let p = unsafe { cmc_getenv(str_data_ptr(held)) }
+  if ptr_is_null(p) { "" } else { unsafe { cstr_to_str(p) } }
+}
+
+fn cmc_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { cmc_puts(str_data_ptr(held)) }
+}
+
+fn cmc_write_file(path : String, body : String) -> Unit {
+  let p = path + "\u{0}"
+  let m = "wb\u{0}"
+  let fp = unsafe { cmc_fopen(str_data_ptr(p), str_data_ptr(m)) }
+  if ptr_is_null(fp) { panic("cmc: fopen failed for " + path) }
+  let raw = body.to_bytes()
+  if raw.length() > 0 {
+    let wrote = unsafe { cmc_fwrite(bytes_data_ptr(raw), 1, raw.length(), fp) }
+    if wrote != raw.length() {
+      let _ = unsafe { cmc_fclose(fp) }
+      panic("cmc: fwrite failed for " + path)
+    }
+  }
+  let _ = unsafe { cmc_fclose(fp) }
+}
+
+fn cmc_ok[T](r : sql::SqlResult[T], msg : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("cmc sql (" + msg + "): " + e.message)
+  }
+}
+
+fn cmc_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String) {
+  let mut root = cmc_env("TMPDIR")
+  if root == "" { root = "/tmp" }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { cmc_mkdtemp(bytes_data_ptr(tmpl)) }) { panic("cmc: mkdtemp") }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
+  let path = dir + "/account.db"
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(tag, path)
+  let db = cmc_ok(store::open_account_db(s.sh, tag), "open").db
+  let _ = cmc_ok(store::ensure_md_kept_counted(db), "ensure md_kept")
+  let _ = cmc_ok(db.exec("PRAGMA mmap_size = 0"), "mmap_size=0")
+  (s, db, dir, path)
+}
+
+fn cmc_wal_close(s : sqlite_shell::SqliteShell, db : sql::Sql, dir : String, path : String) -> Unit {
+  db.close()
+  s.dispose()
+  let _ = unsafe { cmc_unlink((path + "\u{0}").as_cstr()) }
+  let _ = unsafe { cmc_unlink((path + "-wal\u{0}").as_cstr()) }
+  let _ = unsafe { cmc_unlink((path + "-shm\u{0}").as_cstr()) }
+  let _ = unsafe { cmc_rmdir((dir + "\u{0}").as_cstr()) }
+}
+
+fn cmc_rich_agent_md(i : Int) -> String {
+  let mod4 = i % 4
+  if mod4 == 0 {
+    "## Summary " + i.to_string() + "\n\n" +
+    "Checked `pion/client-core/packages/views/src/chat_view.pion:620` and `src/store/md_trees.pion#L288-L310` " +
+    "plus `C:\\Users\\dev\\repo\\app.tsx` and `README.md`.\n\n" +
+    "See https://example.org/docs/perf?item=" + i.to_string() + " and [sub](/chats/sub-" + i.to_string() + ") and [@Lin](mailto:lin@example.com).\n\n" +
+    "- First **bold** item with `chat_view_publish.pion` and *italic* 中文说明 😀\n" +
+    "- Second ~~strike~~ item with `config.yaml` and math $x^2 + y^2 = z^2$\n\n" +
+    "```pion\npub fn sample_" + i.to_string() + "(x : Int) -> Int {\n  let y = x + 1\n  y * 2\n}\n```"
+  } else if mod4 == 1 {
+    "| Module | Before | After | Note |\n| --- | ---: | ---: | --- |\n" +
+    "| `chat_view.pion` | 120 us | 85 us | raw cache |\n" +
+    "| `md_paths.pion` | 90 us | 40 us | ext lookup |\n" +
+    "| `chat_view_publish.pion` | 200 us | 110 us | 中文与 🚀 代理对 |\n\n" +
+    "> Quoted line from `packages/store/src/md.pion:107` mentioning https://corp.example/reports/" + i.to_string() + ".html.\n" +
+    "1. Verify `scripts/check-structure.mjs`\n2. Run `pion/client-core/packages/views/src/chat_make_cpu_test.pion`"
+  } else if mod4 == 2 {
+    "已排查第 " + i.to_string() + " 项：主要耗时在 `pion/client-core/packages/views/src/md_inline.pion:410` 与 `package.json` 校验。\n\n" +
+    "Details: https://example.com/a/b/c?x=1&y=2 (see also `main.rs`, `index.ts`, `style.css`, `schema.sql`, `notes.txt`, `photo.png`, `archive.tar.gz`).\n\n" +
+    "```ts\nexport function run(n: number) {\n  return n > 0 ? n * 2 : 0;\n}\n```\n\nEmoji check: 👨‍👩‍👧‍👦 🧪 ✅ and inline `foo/bar/baz.py:12:4`."
+  } else {
+    "Short update #" + i.to_string() + ": updated `server.go`, `handler.kt`, `view.swift`, and `Makefile.cmake` with zero behavior drift. Check https://status.example.org/ok."
+  }
+}
+
+fn cmc_person_text(i : Int) -> String {
+  if i % 3 == 0 {
+    "请帮忙看一下 `pion/client-core/packages/views/src/chat_view.pion` 第 " + i.to_string() + " 行和 https://example.org/issue/" + i.to_string() + " 😀"
+  } else if i % 3 == 1 {
+    "OK, let's check step " + i.to_string() + " and verify the benchmarks on Linux + Android."
+  } else {
+    "Follow-up " + i.to_string() + ": can we drop the duplicate parse? Also ping @team and check `md_trees.pion`."
+  }
+}
+
+fn cmc_agent_entry(seq : Int, text : String, at_ms : Int64, with_att : Bool = false, with_mention : Bool = false, with_card : Bool = false) -> (Int, base_codec::Json) {
+  let final_text = if with_mention { text + "\n\ncc <@u1> please verify." } else { text }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(seq)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("k1")),
+    ("text", base_codec::json_str(final_text)),
+    ("at", base_codec::json_int64(at_ms)),
+    ("ts", base_codec::json_str("ts-" + seq.to_string())),
+  ]
+  if with_att {
+    fs.push(("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("report-" + seq.to_string() + ".png")),
+        ("mime", base_codec::json_str("image/png")),
+        ("token", base_codec::json_str("tok-" + seq.to_string())),
+        ("size", base_codec::json_int(4096)),
+      ]),
+    ])))
+  }
+  if with_card {
+    fs.push(("card", base_codec::json_obj([
+      ("type", base_codec::json_str("options")),
+      ("title", base_codec::json_str("Confirm step " + seq.to_string())),
+      ("context", base_codec::json_str("Review `chat_view.pion:620` and **confirm** benchmark plan for " + seq.to_string())),
+      ("options", base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("Proceed")), ("recommended", base_codec::json_bool(true))]),
+        base_codec::json_obj([("label", base_codec::json_str("Hold"))]),
+      ])),
+    ])))
+  }
+  (seq, base_codec::json_obj(fs))
+}
+
+fn cmc_person_entry(seq : Int, text : String, at_ms : Int64, viewer : Bool) -> (Int, base_codec::Json) {
+  let email = if viewer { "lin@example.com" } else { "sam@example.com" }
+  (seq, base_codec::json_obj([
+    ("n", base_codec::json_int(seq)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str(email)),
+    ("authorName", base_codec::json_str(if viewer { "Lin" } else { "Sam" })),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(at_ms)),
+    ("ts", base_codec::json_str("ts-" + seq.to_string())),
+  ]))
+}
+
+fn cmc_notice_entry(seq : Int, at_ms : Int64) -> (Int, base_codec::Json) {
+  (seq, base_codec::json_obj([
+    ("n", base_codec::json_int(seq)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("stillfail")),
+    ("author", base_codec::json_str("stillfail")),
+    ("text", base_codec::json_str("Notice " + seq.to_string() + ": check `store/src/md.pion` for details.")),
+    ("at", base_codec::json_int64(at_ms)),
+    ("ts", base_codec::json_str("ts-" + seq.to_string())),
+  ]))
+}
+
+fn cmc_build_corpus(n : Int, base_ms : Int64, with_mixed : Bool) -> (Array[(Int, base_codec::Json)], Array[String]) {
+  let entries : Array[(Int, base_codec::Json)] = []
+  let seed_texts : Array[String] = []
+  for i in 1..=n {
+    let at_ms = base_ms - (n - i).to_int64() * 30000L
+    if !with_mixed {
+      let md = cmc_rich_agent_md(i)
+      entries.push(cmc_agent_entry(i, md, at_ms))
+      seed_texts.push(md)
+    } else {
+      let m = i % 10
+      if m == 1 || m == 4 || m == 7 {
+        entries.push(cmc_person_entry(i, cmc_person_text(i), at_ms, m == 1))
+      } else if m == 9 {
+        let e = cmc_notice_entry(i, at_ms)
+        entries.push(e)
+        seed_texts.push(j_str(e.1, "text"))
+      } else if m == 0 {
+        let md = cmc_rich_agent_md(i)
+        entries.push(cmc_agent_entry(i, md, at_ms, with_card=true))
+        seed_texts.push(md)
+        seed_texts.push("Review `chat_view.pion:620` and **confirm** benchmark plan for " + i.to_string())
+      } else if m == 6 {
+        let md = cmc_rich_agent_md(i)
+        entries.push(cmc_agent_entry(i, md, at_ms, with_att=true))
+        seed_texts.push(md)
+      } else if m == 8 {
+        let md = cmc_rich_agent_md(i)
+        entries.push(cmc_agent_entry(i, md, at_ms, with_mention=true))
+        seed_texts.push(md)
+        seed_texts.push(md + "\n\ncc <@u1> please verify.")
+        seed_texts.push(md + "\n\ncc @Sam please verify.")
+      } else {
+        let md = cmc_rich_agent_md(i)
+        entries.push(cmc_agent_entry(i, md, at_ms))
+        seed_texts.push(md)
+      }
+    }
+  }
+  (entries, seed_texts)
+}
+
+fn cmc_seed_md(db : sql::Sql, st : String, texts : Array[String]) -> Int64 {
+  let _ = cmc_ok(db.exec("BEGIN"), "seed begin")
+  let seen : Map[String, Bool] = Map::new()
+  let mut total_bytes = 0L
+  for t in texts {
+    let k = store::md_key(t)
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    let j = base_codec::json_stringify(parse_md_ast(t))
+    total_bytes += j.length().to_int64()
+    let _ = cmc_ok(
+      db.run_typed(store::sql_md_put(), params=[
+        sql::SqlParam::Text(st),
+        sql::SqlParam::Text(k),
+        sql::SqlParam::Text("t:7"),
+        sql::SqlParam::Int(j.length()),
+        sql::SqlParam::Int64(1767605450000L),
+        sql::SqlParam::Text(j),
+      ]),
+      "seed put",
+    )
+  }
+  let _ = cmc_ok(db.exec("COMMIT"), "seed commit")
+  total_bytes
+}
+
+fn cmc_seed_changing(db : sql::Sql, st : String, count : Int) -> Unit {
+  let _ = cmc_ok(db.exec("DELETE FROM changing"), "clear changing")
+  if count == 0 { return }
+  let _ = cmc_ok(db.exec("BEGIN"), "changing begin")
+  for i in 0..<count {
+    let body = if i % 3 == 0 {
+      "{\"kind\":\"message_edit\",\"thread\":999,\"seq\":" + (i + 1).to_string() + ",\"text\":\"edited " + i.to_string() + "\"}"
+    } else if i % 3 == 1 {
+      "{\"kind\":\"rename\",\"id\":\"c-" + i.to_string() + "\",\"thread\":" + (1000 + i).to_string() + ",\"title\":\"Title " + i.to_string() + "\"}"
+    } else {
+      "{\"kind\":\"pin\",\"id\":\"c-" + i.to_string() + "\",\"pinned\":true,\"pinnedAt\":1000}"
+    }
+    let _ = cmc_ok(
+      db.run_typed("INSERT INTO changing (station, id, json) VALUES (?, ?, ?)", params=[
+        sql::SqlParam::Text(st),
+        sql::SqlParam::Text((i + 1).to_string()),
+        sql::SqlParam::Text(body),
+      ]),
+      "seed changing",
+    )
+  }
+  let _ = cmc_ok(db.exec("COMMIT"), "changing commit")
+}
+
+fn cmc_reads() -> ChatReads {
+  ChatReads::{
+    ..ChatReads::none(),
+    person_by: fn(raw : base_codec::Json) -> Option[base_codec::Json] {
+      let a = j_str(raw, "author")
+      let n = j_opt_str(raw, "authorName").unwrap_or(a)
+      Some(base_codec::json_obj([("name", base_codec::json_str(n))]))
+    },
+    expand_mentions: fn(text : String, _ : Array[ShownChatAgent]) -> String {
+      if text.index_of("<@") < 0 { return text }
+      text.replace("<@u1>", "@Sam")
+    },
+  }
+}
+
+fn cmc_fmt_us(us : Int64, iters : Int) -> String {
+  let per10 = (us.to_double() * 10.0 / iters.to_double()).round().to_int64()
+  (per10 / 10L).to_string() + "." + (per10 % 10L).abs().to_string()
+}
+
+fn cmc_fmt_kb(bytes : Int64) -> String {
+  let kb10 = (bytes.to_double() * 10.0 / 1024.0).round().to_int64()
+  (kb10 / 10L).to_string() + "." + (kb10 % 10L).abs().to_string() + "KB"
+}
+
+fn cmc_work_map(md : store::MdStore) -> Map[String, Int64] {
+  let m : Map[String, Int64] = Map::new()
+  for kv in md.work() { m.set(kv.0, kv.1) }
+  m
+}
+
+fn cmc_clone_entries(entries : Array[(Int, base_codec::Json)]) -> Array[(Int, base_codec::Json)] {
+  let out : Array[(Int, base_codec::Json)] = []
+  for e in entries {
+    out.push((e.0, parse_json_or_null(base_codec::json_stringify(e.1))))
+  }
+  out
+}
+
+fn cmc_view_json_str(v : core_bus::TypedChatView) -> String {
+  core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)
+}
+
+fn cmc_profile_cold_cached(
+  db : sql::Sql,
+  st : String,
+  label : String,
+  entries : Array[(Int, base_codec::Json)],
+  origin : String,
+  compact : Bool,
+  iters : Int,
+) -> Unit {
+  let now_ms = 1767605450000L
+  let notices = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin=origin)
+  let reads = cmc_reads()
+  let mut t_new = 0L
+  let mut t_s0 = 0L
+  let mut t_preload = 0L
+  let mut t_md = 0L
+  let mut t_finish = 0L
+  let mut t_total = 0L
+  let mut w_read = 0L
+  let mut w_parse = 0L
+  let mut w_fresh = 0L
+  let mut w_rows = 0L
+  let mut w_bytes = 0L
+  let mut w_trees = 0L
+  let mut sink = 0
+  for _ in 0..<iters {
+    let md = store::MdStore::new(db, st)
+    let w0 = cmc_work_map(md)
+    let a0 = store::md_now_us()
+    let stepper = cmc_ok(
+      PublishProjectStepper::new(db, md, st, 7, "lin@example.com", now_ms, page_entries=Some(entries), compact=compact, notices=Some(notices), reads=reads, lang="en"),
+      "stepper new",
+    )
+    let a1 = store::md_now_us()
+    for i in 0..<stepper.raw_entries.length() {
+      stepper.project_one_message(i)
+    }
+    let a2 = store::md_now_us()
+    let texts : Array[String] = []
+    for l in stepper.md_later { texts.push(l.text) }
+    for t in stepper.extra_md_texts { texts.push(t) }
+    if texts.length() > 0 { md_preload_texts(stepper.md_store, texts) }
+    let a3 = store::md_now_us()
+    for l in stepper.md_later {
+      let (raw_tree, provisional) = md_raw_for_origin(stepper.md_store, l.text, stepper.thread, stepper.now_ms, stepper.notice_ctx.origin)
+      let value = core_bus::TypedChatMessage::{ ..stepper.messages[l.at], md: Some(core_bus::TypedMd::{ raw: raw_tree }) }
+      stepper.messages[l.at] = value
+      match stepper.kept.get(l.seq) {
+        Some(was) => stepper.kept.set(l.seq, was.drawn(provisional, value))
+        None => ()
+      }
+    }
+    let a4 = store::md_now_us()
+    let v = cmc_ok(stepper.finish(), "finish")
+    let a5 = store::md_now_us()
+    let w1 = cmc_work_map(md)
+    t_new += a1 - a0
+    t_s0 += a2 - a1
+    t_preload += a3 - a2
+    t_md += a4 - a3
+    t_finish += a5 - a4
+    t_total += a5 - a0
+    w_read += w1.get("md.kept_read").unwrap_or(0L) - w0.get("md.kept_read").unwrap_or(0L)
+    w_parse += w1.get("md.tree_parse").unwrap_or(0L) - w0.get("md.tree_parse").unwrap_or(0L)
+    w_fresh += w1.get("md.fresh").unwrap_or(0L) - w0.get("md.fresh").unwrap_or(0L)
+    w_rows += w1.get("md.kept_rows").unwrap_or(0L) - w0.get("md.kept_rows").unwrap_or(0L)
+    w_bytes += w1.get("md.kept_bytes").unwrap_or(0L) - w0.get("md.kept_bytes").unwrap_or(0L)
+    w_trees += w1.get("md.trees").unwrap_or(0L) - w0.get("md.trees").unwrap_or(0L)
+    sink += v.messages.items.length()
+  }
+  cmc_say(
+    "PROF " + label +
+    " iters=" + iters.to_string() +
+    " total=" + cmc_fmt_us(t_total, iters) + "us" +
+    " new=" + cmc_fmt_us(t_new, iters) + "us" +
+    " msgs=" + cmc_fmt_us(t_s0, iters) + "us" +
+    " preload=" + cmc_fmt_us(t_preload, iters) + "us" +
+    " md=" + cmc_fmt_us(t_md, iters) + "us" +
+    " finish=" + cmc_fmt_us(t_finish, iters) + "us" +
+    " md_read=" + cmc_fmt_us(w_read, iters) + "us" +
+    " md_parse=" + cmc_fmt_us(w_parse, iters) + "us" +
+    " md_fresh=" + cmc_fmt_us(w_fresh, iters) + "us" +
+    " rows=" + (w_rows / iters.to_int64()).to_string() +
+    " md_kb=" + cmc_fmt_kb(w_bytes / iters.to_int64()) +
+    " trees=" + (w_trees / iters.to_int64()).to_string() +
+    " sink=" + sink.to_string(),
+  )
+}
+
+fn cmc_profile_fresh(
+  db : sql::Sql,
+  st : String,
+  label : String,
+  entries : Array[(Int, base_codec::Json)],
+  origin : String,
+  iters : Int,
+) -> Unit {
+  let now_ms = 1767605450000L
+  let notices = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin=origin)
+  let reads = cmc_reads()
+  let mut t_proj = 0L
+  let mut t_flush = 0L
+  let mut w_fresh = 0L
+  let mut fresh_chars = 0L
+  let mut tree_max = 0L
+  let mut sink = 0
+  for _ in 0..<iters {
+    let _ = cmc_ok(db.exec("DELETE FROM md_kept"), "clear md_kept")
+    let md = store::MdStore::new(db, st)
+    let a0 = store::md_now_us()
+    let v = cmc_ok(
+      project_chat(db, md, st, 7, "lin@example.com", now_ms, page_entries=Some(entries), notices=Some(notices), reads=reads, lang="en"),
+      "fresh project",
+    )
+    let a1 = store::md_now_us()
+    let _ = cmc_ok(md.flush_turn(), "fresh flush")
+    let a2 = store::md_now_us()
+    let w1 = cmc_work_map(md)
+    t_proj += a1 - a0
+    t_flush += a2 - a1
+    w_fresh += w1.get("md.fresh").unwrap_or(0L)
+    fresh_chars += md.fresh_chars()
+    if md.tree_max() > tree_max { tree_max = md.tree_max() }
+    sink += v.messages.items.length()
+  }
+  cmc_say(
+    "PROF " + label +
+    " iters=" + iters.to_string() +
+    " proj=" + cmc_fmt_us(t_proj, iters) + "us" +
+    " flush=" + cmc_fmt_us(t_flush, iters) + "us" +
+    " total=" + cmc_fmt_us(t_proj + t_flush, iters) + "us" +
+    " md_fresh=" + cmc_fmt_us(w_fresh, iters) + "us" +
+    " fresh_chars=" + (fresh_chars / iters.to_int64()).to_string() +
+    " tree_max=" + tree_max.to_string() +
+    " sink=" + sink.to_string(),
+  )
+}
+
+fn cmc_profile_warm(
+  db : sql::Sql,
+  st : String,
+  label : String,
+  entries : Array[(Int, base_codec::Json)],
+  now_delta : Int64,
+  append_one : Bool,
+  clone_rows : Bool,
+  origin : String,
+  iters : Int,
+) -> Unit {
+  let base_ms = 1767605450000L
+  let notices = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin=origin)
+  let reads = cmc_reads()
+  let mut t_total = 0L
+  let mut made_total = 0
+  let mut sink = 0
+  for i in 0..<iters {
+    let md = store::MdStore::new(db, st)
+    let memo = ChatMessages::new()
+    let _ = cmc_ok(
+      project_chat(db, md, st, 7, "lin@example.com", base_ms, page_entries=Some(entries), message_memo=Some(memo), notices=Some(notices), reads=reads, lang="en"),
+      "warm seed",
+    )
+    memo.made = 0
+    let next_entries = if clone_rows { cmc_clone_entries(entries) } else { entries.copy() }
+    if append_one {
+      let seq = entries.length() + 1
+      let e = cmc_agent_entry(seq, "Tail reply " + i.to_string(), base_ms + now_delta)
+      next_entries.push(e)
+    }
+    let a0 = store::md_now_us()
+    let v = cmc_ok(
+      project_chat(db, md, st, 7, "lin@example.com", base_ms + now_delta, page_entries=Some(next_entries), message_memo=Some(memo), notices=Some(notices), reads=reads, lang="en"),
+      "warm run",
+    )
+    let a1 = store::md_now_us()
+    t_total += a1 - a0
+    made_total += memo.made
+    sink += v.messages.items.length()
+  }
+  cmc_say(
+    "PROF " + label +
+    " iters=" + iters.to_string() +
+    " total=" + cmc_fmt_us(t_total, iters) + "us" +
+    " made_avg=" + (made_total / iters).to_string() +
+    " sink=" + sink.to_string(),
+  )
+}
+
+fn cmc_micro_profile(db : sql::Sql, st : String, entries : Array[(Int, base_codec::Json)], seed_texts : Array[String]) -> Unit {
+  let cached_jsons : Array[String] = []
+  let parsed_trees : Array[base_codec::Json] = []
+  let md_keys : Array[String] = []
+  let agent_texts : Array[String] = []
+  let person_texts : Array[String] = []
+  let code_samples : Array[String] = [
+    "pion/client-core/packages/views/src/chat_view.pion:620",
+    "src/store/md_trees.pion#L288-L310",
+    "C:\\Users\\dev\\repo\\app.tsx",
+    "README.md",
+    "chat_view_publish.pion",
+    "config.yaml",
+    "scripts/check-structure.mjs",
+    "main.rs",
+    "index.ts",
+    "style.css",
+    "schema.sql",
+    "notes.txt",
+    "photo.png",
+    "archive.tar.gz",
+    "foo/bar/baz.py:12:4",
+    "server.go",
+    "handler.kt",
+    "view.swift",
+    "Makefile.cmake",
+    "not-a-path-just-code",
+    "foo.unknownext",
+    "/Users/dev/project/src/main.pion",
+  ]
+  for e in entries {
+    let ak = j_str(e.1, "authorKind")
+    let t = j_str(e.1, "text")
+    if ak == "agent" { agent_texts.push(t) }
+    else if ak == "person" { person_texts.push(t) }
+  }
+  for t in seed_texts {
+    let tree = parse_md_ast(t)
+    parsed_trees.push(tree)
+    cached_jsons.push(base_codec::json_stringify(tree))
+    md_keys.push(store::md_key(t))
+  }
+  let reps = 200
+  let mut sink = 0
+
+  let t0 = store::md_now_us()
+  for _ in 0..<reps {
+    for j in cached_jsons {
+      if store::json_array_valid(j) { sink += 1 }
+    }
+  }
+  let t1 = store::md_now_us()
+  for _ in 0..<reps {
+    for j in cached_jsons {
+      sink += store::utf16_len(j)
+    }
+  }
+  let t2 = store::md_now_us()
+  for _ in 0..<20 {
+    for j in cached_jsons {
+      if base_codec::json_parse(j) is base_codec::JsonParseResult::Ok(_) { sink += 1 }
+    }
+  }
+  let t3 = store::md_now_us()
+  for _ in 0..<reps {
+    for t in seed_texts {
+      sink += store::md_key(t).length()
+    }
+  }
+  let t4 = store::md_now_us()
+  for _ in 0..<reps {
+    for k in md_keys {
+      sink += store::md_key_utf16_len(k).unwrap_or(0)
+    }
+  }
+  let t5 = store::md_now_us()
+  for _ in 0..<reps {
+    for tree in parsed_trees {
+      let (b, u) = store::md_json_size_hint(tree)
+      sink += b + u
+    }
+  }
+  let t6 = store::md_now_us()
+  for _ in 0..<reps {
+    for tree in parsed_trees {
+      sink += base_codec::json_stringify(tree).length()
+    }
+  }
+  let t7 = store::md_now_us()
+  let opts = markdown::Options::{
+    tables: true,
+    strikethrough: true,
+    tasklists: true,
+    autolinks: false,
+    smart_punctuation: false,
+    cjk_friendly: true,
+  }
+  for _ in 0..<20 {
+    for t in agent_texts {
+      sink += md_math_prepare(t).src.length()
+    }
+  }
+  let t8 = store::md_now_us()
+  let preps : Array[MdPrep] = []
+  for t in agent_texts { preps.push(md_math_prepare(t)) }
+  for _ in 0..<20 {
+    for p in preps {
+      sink += markdown::parse_events_with_offsets(p.src, opts).length()
+    }
+  }
+  let t9 = store::md_now_us()
+  for _ in 0..<20 {
+    for i in 0..<agent_texts.length() {
+      sink += ms_new(agent_texts[i], preps[i]).units.length()
+    }
+  }
+  let t10 = store::md_now_us()
+  for _ in 0..<20 {
+    for t in agent_texts {
+      if parse_md_ast(t) is base_codec::Json::Arr(xs) { sink += xs.length() }
+    }
+  }
+  let t11 = store::md_now_us()
+  for _ in 0..<reps {
+    for c in code_samples {
+      if md_path_in(c).is_some() { sink += 1 }
+    }
+  }
+  let t12 = store::md_now_us()
+  for _ in 0..<reps {
+    for t in agent_texts {
+      sink += md_bare_spans(t).length()
+    }
+  }
+  let t13 = store::md_now_us()
+  for _ in 0..<reps {
+    for t in person_texts {
+      sink += base_codec::json_stringify(drawn_words(words_units(t), false)).length()
+    }
+  }
+  let t14 = store::md_now_us()
+  for _ in 0..<reps {
+    for e in entries {
+      sink += entry_fields(e.1).kind.length()
+    }
+  }
+  let t15 = store::md_now_us()
+  for _ in 0..<reps {
+    for e in entries {
+      let at = 1767605000000L - e.0.to_int64() * 30000L
+      sink += format_relative_time(at, 1767605450000L, 480, "en").length()
+      sink += format_absolute_time(at, 480).length()
+    }
+  }
+  let t16 = store::md_now_us()
+  for _ in 0..<20 {
+    for tree in parsed_trees {
+      if md_for_origin(tree, "https://corp.example") is base_codec::Json::Arr(xs) { sink += xs.length() }
+    }
+  }
+  let t17 = store::md_now_us()
+  // Break down `parse_md_ast` internals across the 48 agent messages!
+  let mut t_code_ink = 0L
+  let mut t_path_in = 0L
+  let mut t_unmark = 0L
+  let mut t_ms_text = 0L
+  let mut t_ms_code = 0L
+  let mut t_md_link = 0L
+  let mut t_line_p = 0L
+  let mut n_codes = 0
+  let mut n_texts = 0
+  let mut n_pres = 0
+  let mut n_links = 0
+  let mut n_paras = 0
+  let mut n_cells = 0
+  let mut t_ms_cell = 0L
+  let mut t_md_table = 0L
+  let mut t_bare_link = 0L
+  let mut t_pieces = 0L
+  let mut t_path_in_real = 0L
+  let mut t_ms_code_real = 0L
+  let mut t_ms_run_real = 0L
+  let mut t_chip_real = 0L
+  let mut n_real_codes = 0
+  let mut n_real_paths = 0
+  let mut t_mi_read = 0L
+  for rep in 0..<20 {
+    for ti in 0..<agent_texts.length() {
+      let text = agent_texts[ti]
+      let prep = preps[ti]
+      let raw_b = mm_bytes(text)
+      let m0 = store::md_now_us()
+      let _ = mi_read(raw_b)
+      t_mi_read += store::md_now_us() - m0
+      let events = markdown::parse_events_with_offsets(prep.src, opts)
+      let ms = ms_new(text, prep)
+      let mut table_line = 0
+      let mut row = 0
+      let mut cell = 0
+      let stack : Array[MdFrame] = []
+      let root : Array[base_codec::Json] = []
+      for i in 0..<events.length() {
+        match events[i].event {
+          markdown::Event::Start(markdown::Tag::Paragraph) => {
+            ms_block_at(ms, events[i].start, events[i].end)
+            stack.push(md_new_frame("p"))
+          }
+          markdown::Event::Start(markdown::Tag::Table(_)) => {
+            ms_off(ms)
+            table_line = ms_line(ms, events[i].start)
+            row = 0
+            cell = 0
+          }
+          markdown::Event::Start(markdown::Tag::TableRow) => { row += 1; cell = 0 }
+          markdown::Event::Start(markdown::Tag::TableCell) => {
+            let x0 = store::md_now_us()
+            ms_cell(ms, table_line + (if row == 0 { 0 } else { row + 1 }), cell, false)
+            t_ms_cell += store::md_now_us() - x0
+            cell += 1
+            n_cells += 1
+          }
+          markdown::Event::Start(markdown::Tag::CodeBlock(markdown::CodeBlockKind::Fenced(info))) => {
+            stack.push(md_new_frame("pre", attrs=Some(base_codec::json_obj([("lang", base_codec::json_str(md_info_lang(info)))])), is_code_block=true, fenced=true))
+          }
+          markdown::Event::Text(t) => {
+            if stack.length() > 0 && stack[stack.length() - 1].is_code_block {
+              md_sb_write(stack[stack.length() - 1].code_buf, t)
+            } else {
+              let x0 = store::md_now_us()
+              let ps = if prep.maths.length() + prep.codes.length() == 0 || !t.contains(prep.tag) { [(t, -1, 0)] } else { mm_pieces(t, prep.tag) }
+              let x1 = store::md_now_us()
+              t_pieces += x1 - x0
+              for pi in 0..<ps.length() {
+                let (w, kind, idx) = ps[pi]
+                if kind < 0 {
+                  let y0 = store::md_now_us()
+                  let _ = ms_text(ms, w)
+                  let y1 = store::md_now_us()
+                  let _ = md_bare_spans(w)
+                  let y2 = store::md_now_us()
+                  t_ms_text += y1 - y0
+                  t_bare_link += y2 - y1
+                  n_texts += 1
+                } else if kind == 1 {
+                  if let Some(m) = mm_marked(prep, kind, idx) {
+                    n_real_codes += 1
+                    let y0 = store::md_now_us()
+                    let place = ms_code(ms, mm_ticks(m.written), m.content)
+                    let y1 = store::md_now_us()
+                    match place {
+                      Some((pa, pb)) => { let _ = ms_run(ms, m.content, 1, pa, pb) }
+                      None => ()
+                    }
+                    let y2 = store::md_now_us()
+                    let p_in = md_path_in(m.content)
+                    let y3 = store::md_now_us()
+                    if let Some((pp, _)) = p_in {
+                      n_real_paths += 1
+                      let _ = md_chip_path(pp)
+                    }
+                    let y4 = store::md_now_us()
+                    t_ms_code_real += y1 - y0
+                    t_ms_run_real += y2 - y1
+                    t_path_in_real += y3 - y2
+                    t_chip_real += y4 - y3
+                  }
+                }
+              }
+              if rep == 0 { sink += ps.length() }
+            }
+          }
+          markdown::Event::Code(code) => {
+            let x0 = store::md_now_us()
+            let c = md_unmark(prep, code, true)
+            let x1 = store::md_now_us()
+            let _ = ms_code(ms, ms_ticks_here(ms), c)
+            let x2 = store::md_now_us()
+            let _ = md_path_in(c)
+            let x3 = store::md_now_us()
+            t_unmark += x1 - x0
+            t_ms_code += x2 - x1
+            t_path_in += x3 - x2
+            n_codes += 1
+          }
+          markdown::Event::End(markdown::TagEnd::Paragraph) => {
+            if stack.length() > 0 {
+              if let Some(f) = stack.pop() {
+                let x0 = store::md_now_us()
+                let _ = md_line_paragraphs(ms, f.children, f.auto_links)
+                t_line_p += store::md_now_us() - x0
+                n_paras += 1
+              }
+            }
+          }
+          markdown::Event::End(markdown::TagEnd::CodeBlock) => {
+            if stack.length() > 0 {
+              if let Some(f) = stack.pop() {
+                let code_str = md_sb_text(f.code_buf)
+                let lang = match f.attrs { Some(a) => j_str(a, "lang"); None => "" }
+                let x0 = store::md_now_us()
+                let _ = code_ink(code_str, lang)
+                t_code_ink += store::md_now_us() - x0
+                n_pres += 1
+              }
+            }
+          }
+          markdown::Event::Start(markdown::Tag::Link(_, dest, _, _)) => {
+            let x0 = store::md_now_us()
+            let dec = md_decode_uri_component(dest)
+            let _ = md_path_in(dec)
+            let _ = md_link_to(dest)
+            t_md_link += store::md_now_us() - x0
+            n_links += 1
+          }
+          markdown::Event::End(markdown::TagEnd::Table) => {
+            let x0 = store::md_now_us()
+            let _ = md_table_written(prep, 0, [])
+            t_md_table += store::md_now_us() - x0
+          }
+          _ => ()
+        }
+      }
+      let _ = root
+    }
+  }
+  cmc_say("MD_SUB n_texts=" + (n_texts / 20).to_string() + " n_real_codes=" + (n_real_codes / 20).to_string() + " n_real_paths=" + (n_real_paths / 20).to_string() + " n_pres=" + (n_pres / 20).to_string() + " n_links=" + (n_links / 20).to_string() + " n_paras=" + (n_paras / 20).to_string() + " n_cells=" + (n_cells / 20).to_string())
+  cmc_say("MD_SUB mi_read=" + cmc_fmt_us(t_mi_read, 20) + "us pieces=" + cmc_fmt_us(t_pieces, 20) + "us unmark=" + cmc_fmt_us(t_unmark, 20) + "us ms_text=" + cmc_fmt_us(t_ms_text, 20) + "us ms_code_real=" + cmc_fmt_us(t_ms_code_real, 20) + "us ms_run_real=" + cmc_fmt_us(t_ms_run_real, 20) + "us path_in_real=" + cmc_fmt_us(t_path_in_real, 20) + "us chip_real=" + cmc_fmt_us(t_chip_real, 20) + "us bare_spans=" + cmc_fmt_us(t_bare_link, 20) + "us code_ink=" + cmc_fmt_us(t_code_ink, 20) + "us link=" + cmc_fmt_us(t_md_link, 20) + "us ms_cell=" + cmc_fmt_us(t_ms_cell, 20) + "us line_p=" + cmc_fmt_us(t_line_p, 20) + "us table=" + cmc_fmt_us(t_md_table, 20) + "us")
+  // Break down `project_one_message` by message category on cold & warm 80-msg corpus
+  let mut cw_agent = 0L
+  let mut cw_agent_att = 0L
+  let mut cw_agent_ment = 0L
+  let mut cw_person = 0L
+  let mut cw_notice = 0L
+  let mut cw_card = 0L
+  let mut wm_agent = 0L
+  let mut wm_agent_att = 0L
+  let mut wm_agent_ment = 0L
+  let mut wm_person = 0L
+  let mut wm_notice = 0L
+  let mut wm_card = 0L
+  let md_p = store::MdStore::new(db, st)
+  let memo_p = ChatMessages::new()
+  let reads_p = cmc_reads()
+  let notices_p = NoticeContext::new(base_codec::json_null(), false, "still.fail")
+  let base_ms_p = 1767605450000L
+  for _ in 0..<50 {
+    let sp = cmc_ok(PublishProjectStepper::new(db, md_p, st, 7, "lin@example.com", base_ms_p, page_entries=Some(entries), message_memo=None, notices=Some(notices_p), reads=reads_p, lang="en"), "cat cold")
+    for i in 0..<sp.raw_entries.length() {
+      let r = sp.raw_entries[i].1
+      let ak = j_str(r, "authorKind")
+      let has_c = base_codec::json_get(r, "card").is_some()
+      let has_a = j_arr(r, "attachments").length() > 0
+      let has_m = j_str(r, "text").index_of("<@") >= 0
+      let x0 = store::md_now_us()
+      sp.project_one_message(i)
+      let dt = store::md_now_us() - x0
+      if ak == "stillfail" { cw_notice += dt }
+      else if has_c { cw_card += dt }
+      else if ak == "person" { cw_person += dt }
+      else if has_a { cw_agent_att += dt }
+      else if has_m { cw_agent_ment += dt }
+      else { cw_agent += dt }
+    }
+  }
+  let _ = cmc_ok(project_chat(db, md_p, st, 7, "lin@example.com", base_ms_p, page_entries=Some(entries), message_memo=Some(memo_p), notices=Some(notices_p), reads=reads_p, lang="en"), "cat warm seed")
+  for _ in 0..<100 {
+    let sp = cmc_ok(PublishProjectStepper::new(db, md_p, st, 7, "lin@example.com", base_ms_p + 1000L, page_entries=Some(entries), message_memo=Some(memo_p), notices=Some(notices_p), reads=reads_p, lang="en"), "cat warm")
+    for i in 0..<sp.raw_entries.length() {
+      let r = sp.raw_entries[i].1
+      let ak = j_str(r, "authorKind")
+      let has_c = base_codec::json_get(r, "card").is_some()
+      let has_a = j_arr(r, "attachments").length() > 0
+      let has_m = j_str(r, "text").index_of("<@") >= 0
+      let x0 = store::md_now_us()
+      sp.project_one_message(i)
+      let dt = store::md_now_us() - x0
+      if ak == "stillfail" { wm_notice += dt }
+      else if has_c { wm_card += dt }
+      else if ak == "person" { wm_person += dt }
+      else if has_a { wm_agent_att += dt }
+      else if has_m { wm_agent_ment += dt }
+      else { wm_agent += dt }
+    }
+  }
+  cmc_say("MSG_COLD agent=" + cmc_fmt_us(cw_agent, 50) + "us att=" + cmc_fmt_us(cw_agent_att, 50) + "us ment=" + cmc_fmt_us(cw_agent_ment, 50) + "us person=" + cmc_fmt_us(cw_person, 50) + "us notice=" + cmc_fmt_us(cw_notice, 50) + "us card=" + cmc_fmt_us(cw_card, 50) + "us")
+  cmc_say("MSG_WARM agent=" + cmc_fmt_us(wm_agent, 100) + "us att=" + cmc_fmt_us(wm_agent_att, 100) + "us ment=" + cmc_fmt_us(wm_agent_ment, 100) + "us person=" + cmc_fmt_us(wm_person, 100) + "us notice=" + cmc_fmt_us(wm_notice, 100) + "us card=" + cmc_fmt_us(wm_card, 100) + "us")
+
+  cmc_say("MICRO json_array_valid(" + cached_jsons.length().to_string() + " trees x" + reps.to_string() + "): " + cmc_fmt_us(t1 - t0, reps) + "us/page")
+  cmc_say("MICRO utf16_len(cached_json): " + cmc_fmt_us(t2 - t1, reps) + "us/page")
+  cmc_say("MICRO json_parse(cached_json): " + cmc_fmt_us(t3 - t2, 20) + "us/page")
+  cmc_say("MICRO md_key(seed_texts): " + cmc_fmt_us(t4 - t3, reps) + "us/page")
+  cmc_say("MICRO md_key_utf16_len: " + cmc_fmt_us(t5 - t4, reps) + "us/page")
+  cmc_say("MICRO md_json_size_hint: " + cmc_fmt_us(t6 - t5, reps) + "us/page")
+  cmc_say("MICRO json_stringify(parsed_md): " + cmc_fmt_us(t7 - t6, reps) + "us/page")
+  cmc_say("MICRO md_math_prepare(" + agent_texts.length().to_string() + " msgs): " + cmc_fmt_us(t8 - t7, 20) + "us/page")
+  cmc_say("MICRO markdown::parse_events_with_offsets: " + cmc_fmt_us(t9 - t8, 20) + "us/page")
+  cmc_say("MICRO ms_new: " + cmc_fmt_us(t10 - t9, 20) + "us/page")
+  cmc_say("MICRO parse_md_ast full: " + cmc_fmt_us(t11 - t10, 20) + "us/page")
+  cmc_say("MICRO md_path_in(" + code_samples.length().to_string() + " codes): " + cmc_fmt_us(t12 - t11, reps) + "us/page")
+  cmc_say("MICRO md_bare_spans: " + cmc_fmt_us(t13 - t12, reps) + "us/page")
+  cmc_say("MICRO person drawn_words+stringify(" + person_texts.length().to_string() + " msgs): " + cmc_fmt_us(t14 - t13, reps) + "us/page")
+  cmc_say("MICRO entry_fields(" + entries.length().to_string() + " msgs): " + cmc_fmt_us(t15 - t14, reps) + "us/page")
+  cmc_say("MICRO format_rel+abs_time(" + entries.length().to_string() + " msgs): " + cmc_fmt_us(t16 - t15, reps) + "us/page")
+  cmc_say("MICRO md_for_origin(https://corp.example): " + cmc_fmt_us(t17 - t16, 20) + "us/page")
+  let _ = db
+  let _ = st
+  cmc_say("MICRO sink=" + sink.to_string())
+}
+
+fn cmc_bench_one_cold(
+  db : sql::Sql,
+  st : String,
+  label : String,
+  entries : Array[(Int, base_codec::Json)],
+  origin : String,
+  compact : Bool,
+  iters : Int,
+) -> Unit {
+  let notices = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin=origin)
+  let reads = cmc_reads()
+  let t0 = store::md_now_us()
+  let mut sink = 0
+  for _ in 0..<iters {
+    let md = store::MdStore::new(db, st)
+    let v = cmc_ok(
+      project_chat(db, md, st, 7, "lin@example.com", 1767605450000L, page_entries=Some(entries), compact=compact, notices=Some(notices), reads=reads, lang="en"),
+      "bench cold",
+    )
+    sink += v.messages.items.length()
+  }
+  let us = store::md_now_us() - t0
+  cmc_say("BENCH scene=" + label + " iters=" + iters.to_string() + " total_us=" + us.to_string() + " us_per_op=" + cmc_fmt_us(us, iters) + " sink=" + sink.to_string())
+}
+
+test "chat:make cpu profile and bench (CHAT_MAKE_CPU_PROFILE=1 / BENCH=1 / DUMP)" {
+  let do_prof = cmc_env("CHAT_MAKE_CPU_PROFILE") == "1"
+  let do_bench = cmc_env("CHAT_MAKE_CPU_BENCH") == "1"
+  let dump = cmc_env("CHAT_MAKE_CPU_DUMP")
+  let only = cmc_env("CHAT_MAKE_CPU_ONLY")
+  if !do_prof && !do_bench && dump == "" && only == "" { return }
+  let (s, db, dir, path) = cmc_wal_open("cmc-prof")
+  let st = "ws/a"
+  let base_ms = 1767605450000L
+  let (e30, s30) = cmc_build_corpus(30, base_ms, true)
+  let (e80, s80) = cmc_build_corpus(80, base_ms, true)
+  let (e200, s200) = cmc_build_corpus(200, base_ms, true)
+  let (f30, _) = cmc_build_corpus(30, base_ms, false)
+  let (f80, _) = cmc_build_corpus(80, base_ms, false)
+
+  if only == "cold" {
+    let _ = cmc_seed_md(db, st, s80)
+    cmc_profile_cold_cached(db, st, "only_cold80", e80, "", false, 1500)
+    cmc_wal_close(s, db, dir, path)
+    return
+  } else if only == "fresh" {
+    let mut sink = 0
+    for _ in 0..<400 {
+      for e in f80 {
+        let t = j_str(e.1, "text")
+        if parse_md_ast(t) is base_codec::Json::Arr(xs) { sink += xs.length() }
+      }
+    }
+    cmc_say("ONLY_FRESH sink=" + sink.to_string())
+    cmc_wal_close(s, db, dir, path)
+    return
+  } else if only == "warm" {
+    let _ = cmc_seed_md(db, st, s80)
+    cmc_profile_warm(db, st, "only_warm80", e80, 1000L, true, false, "", 8000)
+    cmc_wal_close(s, db, dir, path)
+    return
+  }
+
+  if dump != "" {
+    // Dump cold fresh, cold cached (cloud + custom origin, compact false + true), warm refresh (same/clone/minute)
+    let _ = cmc_ok(db.exec("DELETE FROM md_kept"), "dump clear")
+    let md_f = store::MdStore::new(db, st)
+    let vf = cmc_ok(project_chat(db, md_f, st, 7, "lin@example.com", base_ms, page_entries=Some(e80), reads=cmc_reads(), lang="en"), "dump fresh")
+    cmc_write_file(dump + ".fresh80.json", cmc_view_json_str(vf))
+    let _ = cmc_ok(md_f.flush_turn(), "dump flush")
+    let md_f2 = store::MdStore::new(db, st)
+    let _ = cmc_seed_md(db, st, s80)
+    let vc = cmc_ok(project_chat(db, md_f2, st, 7, "lin@example.com", base_ms, page_entries=Some(e80), reads=cmc_reads(), lang="en"), "dump cached cloud")
+    cmc_write_file(dump + ".cached80.cloud.json", cmc_view_json_str(vc))
+    let md_o = store::MdStore::new(db, st)
+    let vo = cmc_ok(project_chat(db, md_o, st, 7, "lin@example.com", base_ms, page_entries=Some(e80), notices=Some(NoticeContext::new(base_codec::json_null(), false, "still.fail", origin="https://corp.example")), reads=cmc_reads(), lang="en"), "dump cached origin")
+    cmc_write_file(dump + ".cached80.origin.json", cmc_view_json_str(vo))
+    let md_c = store::MdStore::new(db, st)
+    let vcomp = cmc_ok(project_chat(db, md_c, st, 7, "lin@example.com", base_ms, page_entries=Some(e80), compact=true, reads=cmc_reads(), lang="en"), "dump compact")
+    cmc_write_file(dump + ".cached80.compact.json", cmc_view_json_str(vcomp))
+    let md_w = store::MdStore::new(db, st)
+    let memo = ChatMessages::new()
+    let _ = cmc_ok(project_chat(db, md_w, st, 7, "lin@example.com", base_ms, page_entries=Some(e80), message_memo=Some(memo), reads=cmc_reads(), lang="en"), "dump warm seed")
+    let e80_plus = e80.copy()
+    e80_plus.push(cmc_agent_entry(81, "Tail message", base_ms + 1000L))
+    let vw = cmc_ok(project_chat(db, md_w, st, 7, "lin@example.com", base_ms + 1000L, page_entries=Some(e80_plus), message_memo=Some(memo), reads=cmc_reads(), lang="en"), "dump warm")
+    cmc_write_file(dump + ".warm80.json", cmc_view_json_str(vw))
+    cmc_say("CMC_DUMP_OK")
+  }
+
+  if do_prof {
+    let kb30 = cmc_seed_md(db, st, s30)
+    let kb80 = cmc_seed_md(db, st, s80)
+    let kb200 = cmc_seed_md(db, st, s200)
+    cmc_say("CORPUS md_kept_kb: 30=" + cmc_fmt_kb(kb30) + " 80=" + cmc_fmt_kb(kb80) + " 200=" + cmc_fmt_kb(kb200))
+    // Cold cached
+    cmc_profile_cold_cached(db, st, "cold_cached_30_cloud_full", e30, "", false, 150)
+    cmc_profile_cold_cached(db, st, "cold_cached_80_cloud_full", e80, "", false, 80)
+    cmc_profile_cold_cached(db, st, "cold_cached_200_cloud_full", e200, "", false, 40)
+    cmc_profile_cold_cached(db, st, "cold_cached_80_origin_full", e80, "https://corp.example", false, 80)
+    cmc_profile_cold_cached(db, st, "cold_cached_80_cloud_compact", e80, "", true, 80)
+    cmc_seed_changing(db, st, 20)
+    cmc_profile_cold_cached(db, st, "cold_cached_80_cloud_chg20", e80, "", false, 80)
+    cmc_seed_changing(db, st, 0)
+    // Warm refresh
+    cmc_profile_warm(db, st, "warm_30_same_min_plus1", e30, 1000L, true, false, "", 200)
+    cmc_profile_warm(db, st, "warm_80_same_min_plus1", e80, 1000L, true, false, "", 150)
+    cmc_profile_warm(db, st, "warm_200_same_min_plus1", e200, 1000L, true, false, "", 60)
+    cmc_profile_warm(db, st, "warm_80_cross_min", e80, 65000L, false, false, "", 80)
+    cmc_profile_warm(db, st, "warm_80_cloned_rows", e80, 1000L, false, true, "", 50)
+    // Micro timings on 80-msg corpus
+    cmc_micro_profile(db, st, e80, s80)
+    // Cold fresh parse_md_ast
+    cmc_profile_fresh(db, st, "fresh_30_cloud", f30, "", 20)
+    cmc_profile_fresh(db, st, "fresh_80_cloud", f80, "", 10)
+    cmc_profile_fresh(db, st, "fresh_30_origin", f30, "https://corp.example", 20)
+  }
+
+  if do_bench {
+    let _ = cmc_seed_md(db, st, s30)
+    let _ = cmc_seed_md(db, st, s80)
+    let _ = cmc_seed_md(db, st, s200)
+    cmc_bench_one_cold(db, st, "cold_cached_30_cloud_full", e30, "", false, 200)
+    cmc_bench_one_cold(db, st, "cold_cached_80_cloud_full", e80, "", false, 100)
+    cmc_bench_one_cold(db, st, "cold_cached_200_cloud_full", e200, "", false, 50)
+    cmc_bench_one_cold(db, st, "cold_cached_80_origin_full", e80, "https://corp.example", false, 80)
+    cmc_bench_one_cold(db, st, "cold_cached_80_cloud_compact", e80, "", true, 100)
+    cmc_seed_changing(db, st, 20)
+    cmc_bench_one_cold(db, st, "cold_cached_80_cloud_chg20", e80, "", false, 100)
+    cmc_seed_changing(db, st, 0)
+    cmc_profile_warm(db, st, "bench_warm_30_same_min_plus1", e30, 1000L, true, false, "", 250)
+    cmc_profile_warm(db, st, "bench_warm_80_same_min_plus1", e80, 1000L, true, false, "", 150)
+    cmc_profile_warm(db, st, "bench_warm_200_same_min_plus1", e200, 1000L, true, false, "", 60)
+    cmc_profile_warm(db, st, "bench_warm_80_cross_min", e80, 65000L, false, false, "", 80)
+    cmc_profile_warm(db, st, "bench_warm_80_cloned_rows", e80, 1000L, false, true, "", 50)
+    cmc_profile_fresh(db, st, "bench_fresh_30_cloud", f30, "", 25)
+    cmc_profile_fresh(db, st, "bench_fresh_80_cloud", f80, "", 12)
+    let (_, b_s80) = cmc_build_corpus(80, base_ms, true)
+    let mut b_sink = 0
+    let bt0 = store::md_now_us()
+    for _ in 0..<25 {
+      for e in f80 {
+        if parse_md_ast(j_str(e.1, "text")) is base_codec::Json::Arr(xs) { b_sink += xs.length() }
+      }
+    }
+    let bt1 = store::md_now_us()
+    for _ in 0..<200 {
+      for t in b_s80 { b_sink += store::md_key(t).length() }
+    }
+    let bt2 = store::md_now_us()
+    cmc_say("BENCH scene=micro_parse_md_ast_80 iters=25 total_us=" + (bt1 - bt0).to_string() + " us_per_op=" + cmc_fmt_us(bt1 - bt0, 25) + " sink=" + b_sink.to_string())
+    cmc_say("BENCH scene=micro_md_key_80 iters=200 total_us=" + (bt2 - bt1).to_string() + " us_per_op=" + cmc_fmt_us(bt2 - bt1, 200) + " sink=" + b_sink.to_string())
+  }
+
+  cmc_wal_close(s, db, dir, path)
+}
+
+test "chat:make cpu optimizations preserve exact semantics across paths, json, md_key, origin, attachments, and changing rows" {
+  // 1. Exhaustive regex parity for `mp_has_code_ext` and `mp_has_path_root`
+  let orig_ext_re = fv_compile_re("(?i)\\.(?:[cm]?[jt]sx?|json[c5l]?|ndjson|md|mdx|markdown|rs|gsa|py|ipynb|go|kt|kts|swift|java|dart|rb|php|c|cc|cpp|cxx|h|hh|hpp|m|mm|cs|mbt|mbti|mbui|css|scss|less|html?|vue|svelte|astro|ya?ml|toml|ini|cfg|conf|sh|zsh|fish|ps1|psm1|psd1|bat|cmd|cmake|sql|prisma|graphql|proto|lua|groovy|scala|ex|exs|erl|hs|clj|zig|nim|tex|vim|nix|tf|hcl|asm|wasm|sol|patch|diff|txt|log|csv|tsv|xml|svg|png|jpe?g|gif|webp|avif|bmp|ico|mp4|m4v|webm|mov|mp3|m4a|aac|wav|ogg|flac|pdf|xlsx|xls|docx|pptx|bin|hex|tar|gz|tgz|xz|zst|7z|parquet|sqlite3?|lock|gradle|plist|env)$")
+  let orig_root_re = fv_compile_re("^/(?:Users|Volumes|home|tmp|private|opt|var|etc|srv|mnt|workspace|root)/")
+  let exts = [
+    "js", "ts", "jsx", "tsx", "cjs", "cts", "mjs", "mts", "cjsx", "ctsx", "mjsx", "mtsx",
+    "json", "jsonc", "json5", "jsonl", "ndjson", "md", "mdx", "markdown",
+    "rs", "gsa", "py", "ipynb", "go", "kt", "kts", "swift", "java", "dart", "rb", "php",
+    "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "m", "mm", "cs", "mbt", "mbti", "mbui",
+    "css", "scss", "less", "htm", "html", "vue", "svelte", "astro", "yml", "yaml", "toml", "ini", "cfg", "conf",
+    "sh", "zsh", "fish", "ps1", "psm1", "psd1", "bat", "cmd", "cmake", "sql", "prisma", "graphql", "proto",
+    "lua", "groovy", "scala", "ex", "exs", "erl", "hs", "clj", "zig", "nim", "tex", "vim", "nix", "tf", "hcl", "asm", "wasm", "sol",
+    "patch", "diff", "txt", "log", "csv", "tsv", "xml", "svg", "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico",
+    "mp4", "m4v", "webm", "mov", "mp3", "m4a", "aac", "wav", "ogg", "flac", "pdf", "xlsx", "xls", "docx", "pptx",
+    "bin", "hex", "tar", "gz", "tgz", "xz", "zst", "7z", "parquet", "sqlite", "sqlite3", "lock", "gradle", "plist", "env",
+    "JS", "TSX", "MarkDown", "SQLite3", "7Z", "Wasm", "unknown", "md2", "js.map", "c1", "hx", "ma", "t1", "e", "x", "foo", "",
+    "r\u{017f}", "\u{212a}t", "t\u{017f}x", "\u{212a}ts", "loc\u{212a}", "mar\u{212a}down", "\u{017f}c\u{017f}\u{017f}", "c\u{017f}",
+    "r\u{00df}", "\u{017f}", "\u{212a}",
+    "中文", "a.b.pion", "foo.", "markdownx", "sqlite4", "jsonx", "ymll", "jpeeg",
+  ]
+  for e in exts {
+    let sample = "file." + e
+    if mp_has_code_ext(sample) != orig_ext_re.is_match(sample) {
+      panic("mp_has_code_ext mismatch for " + sample)
+    }
+    if mp_has_code_ext(e) != orig_ext_re.is_match(e) {
+      panic("mp_has_code_ext bare mismatch for " + e)
+    }
+  }
+  // Full AST parity for Unicode simple case-folding (`U+017F` `ſ` -> `s`, `U+212A` `K` -> `k`)
+  let unicode_ext_hits : Array[(String, String, Int)] = [
+    ("a.r\u{017f}:12", "a.r\u{017f}", 12),
+    ("a.\u{212a}t:12", "a.\u{212a}t", 12),
+    ("a.t\u{017f}x:7", "a.t\u{017f}x", 7),
+    ("a.\u{212a}ts:9", "a.\u{212a}ts", 9),
+    ("a.loc\u{212a}:3", "a.loc\u{212a}", 3),
+    ("a.mar\u{212a}down:1", "a.mar\u{212a}down", 1),
+    ("a.\u{017f}c\u{017f}\u{017f}:2", "a.\u{017f}c\u{017f}\u{017f}", 2),
+    ("a.c\u{017f}:5", "a.c\u{017f}", 5),
+  ]
+  for item in unicode_ext_hits {
+    let (code_txt, want_path, want_line) = item
+    let code_u16 = store::utf16_len(code_txt)
+    let path_u16 = store::utf16_len(want_path)
+    match md_path_in(code_txt) {
+      Some((p, Some(base_codec::Json::Num(n, _)))) if p == want_path && n.to_int() == want_line => ()
+      _ => panic("unicode md_path_in mismatch for " + code_txt)
+    }
+    let got_ast = base_codec::json_stringify(parse_md_ast("`" + code_txt + "`"))
+    let want_ast = base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("p"),
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_str("code"),
+            base_codec::json_obj([
+              ("content", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1 + code_u16)])),
+              ("path", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1 + path_u16)])),
+              ("line", base_codec::json_int(want_line)),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]))
+    if got_ast != want_ast {
+      panic("unicode code ext AST mismatch for " + code_txt + ": got=" + got_ast + " want=" + want_ast)
+    }
+  }
+  for miss in ["a.r\u{00df}:12", "a.\u{017f}:1", "a.\u{212a}:1"] {
+    if md_path_in(miss).is_some() {
+      panic("unicode non-code ext md_path_in should reject " + miss)
+    }
+    let miss_u16 = store::utf16_len(miss)
+    let got_ast = base_codec::json_stringify(parse_md_ast("`" + miss + "`"))
+    let want_ast = base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str("p"),
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_str("code"),
+            base_codec::json_obj([
+              ("content", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1 + miss_u16)])),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]))
+    if got_ast != want_ast {
+      panic("unicode non-code ext should not match for " + miss + ": got=" + got_ast)
+    }
+  }
+  let roots = [
+    "/Users/a", "/Volumes/d", "/home/u", "/tmp/x", "/private/var", "/opt/bin", "/var/log", "/etc/hosts",
+    "/srv/app", "/mnt/fs", "/workspace/wt", "/root/k",
+    "/Users", "/home", "/usr/bin", "/System/Library", "/other/path", "Users/a", "/", "", "/users/a",
+  ]
+  for r in roots {
+    if mp_has_path_root(r) != orig_root_re.is_match(r) {
+      panic("mp_has_path_root mismatch for " + r)
+    }
+  }
+  // 2. Byte-by-byte parity for inline/path ASCII character sets
+  for c in 0..<128 {
+    let ch = c.unsafe_to_char().to_string()
+    if mp_bad_path_ascii(c) != "*?<>|$`'\"{}()[]=,;".contains(ch) {
+      panic("mp_bad_path_ascii mismatch for byte " + c.to_string())
+    }
+    if mi_email_local_mark(c) != ".!#$%&'*+/=?^_`{|}~-".contains(ch) {
+      panic("mi_email_local_mark mismatch for byte " + c.to_string())
+    }
+    if mi_html_attr_stop(c) != "\"'=<>`".contains(ch) {
+      panic("mi_html_attr_stop mismatch for byte " + c.to_string())
+    }
+  }
+  // 3. `md_path_in` and `md_chip_path` edge cases
+  let p_line = md_path_in("pion/client-core/packages/views/src/chat_view.pion:620:4")
+  match p_line {
+    Some((p, Some(base_codec::Json::Num(n, _)))) if p == "pion/client-core/packages/views/src/chat_view.pion" && n.to_int() == 620 => ()
+    _ => panic("md_path_in line:col failed")
+  }
+  let p_hash = md_path_in("src/md_trees.pion#L288-L310")
+  match p_hash {
+    Some((p, Some(base_codec::Json::Num(n, _)))) if p == "src/md_trees.pion" && n.to_int() == 288 => ()
+    _ => panic("md_path_in #L range failed")
+  }
+  if md_path_in("foo*bar.ts").is_some() || md_path_in("a\tb.ts").is_some() || md_path_in("foo.unknown").is_some() {
+    panic("md_path_in should reject bad chars/ext")
+  }
+  if md_path_in("C:\\Users\\dev\\repo\\app.tsx").is_none() || md_path_in(".\\foo\\bar.ts").is_none() || md_path_in("dir\\file.md").is_none() {
+    panic("md_path_in should accept Windows paths")
+  }
+  if md_chip_path("/Users/dev/a.ts") != "~/a.ts" { panic("chip home short") }
+  if md_chip_path("/Users/dev/alpha/beta/gamma/delta/epsilon/zeta/file_name_long.ts") != "~/alpha/…/zeta/file_name_long.ts" {
+    panic("chip home elide: " + md_chip_path("/Users/dev/alpha/beta/gamma/delta/epsilon/zeta/file_name_long.ts"))
+  }
+  if md_chip_path("/opt/a/b/file.ts") != "/opt/a/b/file.ts" { panic("chip short untouched") }
+  if md_chip_path("/opt/very/long/directory/name/that/exceeds/forty/eight/chars/file.ts") != "/opt/…/chars/file.ts" {
+    panic("chip long elide: " + md_chip_path("/opt/very/long/directory/name/that/exceeds/forty/eight/chars/file.ts"))
+  }
+  // 4. `json_array_valid_utf16_len` exact parity including CJK, emoji surrogate pairs, escapes, invalid JSON
+  let valid_json_cases = [
+    "[]", " [ ] ", "[[\"p\",[\"hello world\"]]]",
+    "[[\"p\",[\"中文 😀 👨‍👩‍👧‍👦 café\"]]]",
+    "[\"\\u4e2d\\ud83d\\ude00\\ud800 lone\"]",
+    "[{\"a\":[1,-2,0.5,true,false,null]},\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"]",
+  ]
+  for s in valid_json_cases {
+    let got = store::json_array_valid_utf16_len(s)
+    let want = store::utf16_len(s)
+    if got != want {
+      panic("json_array_valid_utf16_len mismatch for " + s + ": got=" + got.to_string() + " want=" + want.to_string())
+    }
+  }
+  for bad in ["", "{}", "\"hi\"", "[1,]", "[1e5]", "[\"a\nb\"]", "[\"\\x\"]", "[]x", "[[\"p\"]"] {
+    if store::json_array_valid_utf16_len(bad) != -1 {
+      panic("json_array_valid_utf16_len should reject " + bad)
+    }
+  }
+  // 5. Fresh `raw=true` writes prepared JSON once (flush matches `raw=false` byte-for-byte, `tree_max` exact, `md_store.get` hits immediately)
+  let (s, db, dir, path) = cmc_wal_open("cmc-unit")
+  let st = "ws/a"
+  let sample_md = "## Title\n\nCheck `pion/client-core/packages/views/src/chat_view.pion:10` and https://example.org/x 中文 😀"
+  let md_raw = store::MdStore::new(db, st)
+  let (raw_marker, prov_raw) = md_of_kept(md_raw, sample_md, 7, 2000L, raw=true)
+  let raw_str = match raw_marker { base_codec::Json::Str(x) => x; _ => panic("expected raw Json::Str") }
+  if prov_raw { panic("unexpected provisional") }
+  let want_json = base_codec::json_stringify(parse_md_ast(sample_md))
+  if raw_str != want_json { panic("raw fresh json mismatch") }
+  if md_raw.tree_max() != want_json.length().to_int64() { panic("tree_max mismatch") }
+  let k = store::md_key(sample_md)
+  if md_raw.get(k, 2000L) != Some(want_json) { panic("fresh raw put_prepared not readable immediately") }
+  let _ = cmc_ok(md_raw.flush_turn(), "flush raw")
+  let rows_raw = cmc_ok(db.all("SELECT size, json FROM md_kept"), "read md_kept")
+  if rows_raw.length() != 1 || sql::col_int(rows_raw[0], 0) != want_json.length() || sql::col_text(rows_raw[0], 1) != want_json {
+    panic("flushed md_kept row mismatch")
+  }
+  // Cached hit with `raw=true` produces exact same marker and `MdTrees` cost
+  let md_hit = store::MdStore::new(db, st)
+  let (hit_marker, prov_hit) = md_of_kept(md_hit, sample_md, 7, 2000L, raw=true)
+  if prov_hit || !(hit_marker is base_codec::Json::Str(hs) && hs == want_json) { panic("cached hit mismatch") }
+  if md_hit.trees().chars != store::utf16_len(sample_md) + store::utf16_len(want_json) { panic("MdTrees cached cost mismatch") }
+  // 6. Custom origin link rewriting + `changing_rows` single-parse (rename + message_edit + message_delete)
+  let _ = cmc_ok(db.run_typed("INSERT INTO changing (station, id, json) VALUES (?, ?, ?)", params=[
+    sql::SqlParam::Text(st),
+    sql::SqlParam::Text("1"),
+    sql::SqlParam::Text("{\"kind\":\"rename\",\"thread\":7,\"title\":\"Renamed\"}"),
+  ]), "insert rename")
+  let _ = cmc_ok(db.run_typed("INSERT INTO changing (station, id, json) VALUES (?, ?, ?)", params=[
+    sql::SqlParam::Text(st),
+    sql::SqlParam::Text("2"),
+    sql::SqlParam::Text("{\"kind\":\"message_edit\",\"thread\":7,\"seq\":1,\"text\":\"Edited text\"}"),
+  ]), "insert edit")
+  let _ = cmc_ok(db.run_typed("INSERT INTO changing (station, id, json) VALUES (?, ?, ?)", params=[
+    sql::SqlParam::Text(st),
+    sql::SqlParam::Text("3"),
+    sql::SqlParam::Text("{\"kind\":\"message_delete\",\"thread\":7,\"seq\":2}"),
+  ]), "insert delete")
+  let link_text = "See [chat](https://corp.example/o/w1/s1/chat:c-1)"
+  let origin_entries = [
+    cmc_person_entry(1, "Orig", 1000L, true),
+    cmc_person_entry(2, "Gone", 2000L, false),
+    cmc_agent_entry(3, link_text, 3000L),
+    cmc_agent_entry(4, "With att", 4000L, with_att=true),
+  ]
+  let origin_ctx = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin="https://corp.example")
+  let vo = cmc_ok(project_chat(db, store::MdStore::new(db, st), st, 7, "lin@example.com", 5000L, page_entries=Some(origin_entries), notices=Some(origin_ctx), reads=cmc_reads(), lang="en"), "origin view")
+  if vo.title != "Renamed" { panic("changing rename lost: " + vo.title) }
+  if vo.messages.items.length() != 3 { panic("changing delete lost") }
+  if vo.messages.items[0].text != "Edited text" { panic("changing edit lost: " + vo.messages.items[0].text) }
+  let want_link_md = base_codec::json_stringify(md_for_origin(parse_md_ast(link_text), "https://corp.example"))
+  match vo.messages.items[1].md {
+    Some(m) if m.raw == want_link_md => ()
+    _ => panic("custom origin md mismatch")
+  }
+  // 7. `agent + attachments` memo reuse with `agy_agents` empty vs non-empty (must never freeze `agy_waiting`!)
+  let _ = cmc_ok(db.exec("DELETE FROM changing"), "clear changing")
+  let att_entries = [cmc_agent_entry(1, "With file", 1000L, with_att=true)]
+  let memo_att = ChatMessages::new()
+  let md_att = store::MdStore::new(db, st)
+  let va1 = cmc_ok(project_chat(db, md_att, st, 7, "lin@example.com", 2000L, page_entries=Some(att_entries), message_memo=Some(memo_att), reads=cmc_reads(), lang="en"), "att 1")
+  memo_att.made = 0
+  let va2 = cmc_ok(project_chat(db, md_att, st, 7, "lin@example.com", 3000L, page_entries=Some(att_entries), message_memo=Some(memo_att), reads=cmc_reads(), lang="en"), "att 2")
+  if memo_att.made != 0 || !physical_equal(va1.messages.items[0], va2.messages.items[0]) {
+    panic("agent+att without agy_agents should reuse cached row via cacheable path")
+  }
+  // 7b. Exact P1 regression: agent message with attachment must refresh `by.maker` on warm memo hit
+  // when `chat_meta.agents` is empty and the thread session's profile finishes loading `kimi-code`.
+  let _ = cmc_ok(db.run_typed(
+    "INSERT INTO thread(station, id, surface, json, last, read, unread) VALUES(?, 8, 'chat', '{\"sessions\":[{\"session\":\"k1\"}]}', 1, 0, 0)",
+    params=[sql::SqlParam::Text(st)],
+  ), "insert p1 thread")
+  let _ = cmc_ok(db.run_typed(
+    "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 'k1', 1, 0, '{\"key\":\"k1\",\"runtime\":\"claude\",\"model\":\"k3\",\"profile\":\"p\"}', NULL)",
+    params=[sql::SqlParam::Text(st)],
+  ), "insert p1 session")
+  let profile_loaded : Array[Bool] = [false]
+  let k3_name = model_display_name("k3")
+  let k3_label = format_agent_label(Some("k3"), None, lang="en")
+  let maker_reads = ChatReads::{
+    ..cmc_reads(),
+    model_display: fn(raw : base_codec::Json) -> Option[AgentModelDisplay] {
+      if profile_loaded[0] && j_str(raw, "profile") == "p" {
+        Some(AgentModelDisplay::{ name: k3_name, label: k3_label, maker: Some(("kimi", "Kimi")) })
+      } else {
+        None
+      }
+    },
+  }
+  let empty_agents_meta = base_codec::json_obj([("agents", base_codec::json_arr([]))])
+  let maker_entries = [(1, base_codec::json_obj([
+    ("n", base_codec::json_int(1)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("k1")),
+    ("text", base_codec::json_str("ok")),
+    ("at", base_codec::json_int64(1000L)),
+    ("ts", base_codec::json_str("ts-maker-1")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("a.png")),
+        ("mime", base_codec::json_str("image/png")),
+        ("token", base_codec::json_str("tok-a")),
+        ("size", base_codec::json_int(128)),
+      ]),
+    ])),
+  ]))]
+  let memo_maker = ChatMessages::new()
+  let md_maker = store::MdStore::new(db, st)
+  let vm1 = cmc_ok(project_chat(db, md_maker, st, 8, "lin@example.com", 2000L, page_entries=Some(maker_entries), message_memo=Some(memo_maker), chat_meta=Some(empty_agents_meta), reads=maker_reads, lang="en"), "maker 1")
+  if vm1.messages.items[0].by.maker.is_some() {
+    panic("expected no maker before profile loads")
+  }
+  profile_loaded[0] = true
+  let vm2 = cmc_ok(project_chat(db, md_maker, st, 8, "lin@example.com", 3000L, page_entries=Some(maker_entries), message_memo=Some(memo_maker), chat_meta=Some(empty_agents_meta), reads=maker_reads, lang="en"), "maker 2")
+  if vm1.messages.items[0].by.name != vm2.messages.items[0].by.name ||
+  vm1.messages.items[0].by.runtime != vm2.messages.items[0].by.runtime ||
+  vm1.messages.items[0].by.agent != vm2.messages.items[0].by.agent {
+    panic("expected name/runtime/agent unchanged across profile load: " + vm1.messages.items[0].by.name + " vs " + vm2.messages.items[0].by.name)
+  }
+  match vm2.messages.items[0].by.maker {
+    Some(mk) if mk.id == "kimi" => ()
+    _ => panic("warm agent+att projection kept stale by.maker after profile loaded")
+  }
+  let vm_cold = cmc_ok(project_chat(db, store::MdStore::new(db, st), st, 8, "lin@example.com", 3000L, page_entries=Some(maker_entries), chat_meta=Some(empty_agents_meta), reads=maker_reads, lang="en"), "maker cold")
+  if cmc_view_json_str(vm2) != cmc_view_json_str(vm_cold) {
+    panic("warm agent+att projection differs from cold projection after profile loaded")
+  }
+  let agy_meta = base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("k1")), ("runtime", base_codec::json_str("agy"))])]))])
+  let agy_entries = [(1, base_codec::json_obj([
+    ("n", base_codec::json_int(1)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("k2")),
+    ("text", base_codec::json_str("See file")),
+    ("at", base_codec::json_int64(1000L)),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str("pasted-text-a9f10000-1234-4abc-8def-0123456789ab.txt")), ("path", base_codec::json_str("/tmp/pasted-text-a9f10000-1234-4abc-8def-0123456789ab.txt"))]),
+    ])),
+  ]))]
+  // First project with empty `agy_agents` (caches `local_agent=true`), then with non-empty `agy_agents`
+  // (must bypass `local_agent` fast path, recompute `agy_waiting=true`, and evict from `memo.items`).
+  let memo_agy = ChatMessages::new()
+  let _ = cmc_ok(project_chat(db, md_att, st, 7, "lin@example.com", 2000L, page_entries=Some(agy_entries), message_memo=Some(memo_agy), reads=cmc_reads(), lang="en"), "agy 0")
+  if memo_agy.items.length() != 1 {
+    panic("agent+agy attachment without agy_agents should be cached on pass 1")
+  }
+  let _ = cmc_ok(project_chat(db, md_att, st, 7, "lin@example.com", 3000L, page_entries=Some(agy_entries), message_memo=Some(memo_agy), chat_meta=Some(agy_meta), reads=cmc_reads(), lang="en"), "agy 1")
+  if memo_agy.items.length() != 0 {
+    panic("agent+agy attachment with agy_agents must NOT stay cached")
+  }
+  // 8. `viewer_email_lower` case-insensitive matching
+  let case_entries = [cmc_person_entry(1, "hi", 1000L, true)]
+  let v_case = cmc_ok(project_chat(db, store::MdStore::new(db, st), st, 7, "LIN@EXAMPLE.COM", 2000L, page_entries=Some(case_entries), reads=cmc_reads(), lang="en"), "case viewer")
+  if !v_case.messages.items[0].mine { panic("viewer_email_lower should match case-insensitively") }
+  // 9. Malformed `md_kept` JSON falls back cleanly without leaking raw text
+  let bad_text = "Fallback check"
+  let bad_k = store::md_key(bad_text)
+  let _ = cmc_ok(db.run_typed(store::sql_md_put(), params=[
+    sql::SqlParam::Text(st),
+    sql::SqlParam::Text(bad_k),
+    sql::SqlParam::Text("t:7"),
+    sql::SqlParam::Int(7),
+    sql::SqlParam::Int64(1000L),
+    sql::SqlParam::Text("[1e5]!!"),
+  ]), "bad md_kept")
+  let md_bad = store::MdStore::new(db, st)
+  let (bad_res, _) = md_of_kept(md_bad, bad_text, 7, 2000L, raw=true)
+  let want_bad_json = base_codec::json_stringify(parse_md_ast(bad_text))
+  match bad_res {
+    base_codec::Json::Str(bs) if bs == want_bad_json && bs != "[1e5]!!" => ()
+    _ => panic("malformed md_kept must fall back to freshly parsed AST JSON")
+  }
+  cmc_wal_close(s, db, dir, path)
+}

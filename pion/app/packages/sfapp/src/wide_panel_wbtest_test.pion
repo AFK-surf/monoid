@@ -20,7 +20,7 @@ import "view"
 test "wide: the chat's \"…\" opens under its button; agent 往来 from it opens beside the chat; the panel closes and opens" {
   new_run()
   let src = sffixture::fixture("chat-letters-info")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:9:11-9:101@stillfail")
   t.run_for(ui::move_most_ms)
   if !(sfdesk::is_wide(t.ctx())) { panic("assertion failed at wide_panel_wbtest.mbt:11: expected true") }
@@ -74,7 +74,7 @@ test "wide: an agent's history's head as the web's: its control, 只看收发 le
       _ => got
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:67:11-67:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -133,7 +133,7 @@ test "wide: a quota running out beside an agent's history's control is whole how
       _ => got
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1600.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:133:11-133:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -161,7 +161,7 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:164:11-164:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -192,8 +192,8 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
   t.frame()
   let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
   if !(refs.length() == 1) { panic("assert_eq failed at wide_panel_wbtest.mbt:192") }
-  if !(settings::text(settings::field(Some(refs[0]), "ref"), "path") == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:193") }
-  if !(settings::text(settings::field(Some(refs[0]), "ref"), "stationName") == "Willow") { panic("assert_eq failed at wide_panel_wbtest.mbt:194") }
+  if !((match refs[0].file_ref { Some(r) => r.path; Option::None => "" }) == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:193") }
+  if !((match refs[0].file_ref { Some(r) => r.station_name; Option::None => "" }) == "Willow") { panic("assert_eq failed at wide_panel_wbtest.mbt:194") }
   // another row dragged off the tab onto the chat: let go there, into its draft too
   let (x, y) = match t.find("长篇小说.txt") {
     Some(at) => at
@@ -204,7 +204,7 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
   t.frame()
   let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
   if !(refs.length() == 2) { panic("assert_eq failed at wide_panel_wbtest.mbt:204") }
-  if !(settings::text(settings::field(collections::arr_get(refs, 1), "ref"), "path") == (sffixture::fix_docs + "/长篇小说.txt")) { panic("assert_eq failed at wide_panel_wbtest.mbt:205") }
+  if !((match collections::arr_get(refs, 1) { Some(f) => (match f.file_ref { Some(r) => r.path; Option::None => "" }); Option::None => "" }) == (sffixture::fix_docs + "/长篇小说.txt")) { panic("assert_eq failed at wide_panel_wbtest.mbt:205") }
 }
 
 ///|
@@ -245,7 +245,7 @@ test "wide: a new chat's Station 文件 beside it (NewChat.tsx): kept open, clos
     t.frame()
     let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "new:ws1"), fn(d) { d.files.get() }).unwrap_or([])
     if !(refs.length() == 1) { panic("assert_eq failed at wide_panel_wbtest.mbt:248") }
-    if !(settings::text(settings::field(Some(refs[0]), "ref"), "path") == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:249") }
+    if !((match refs[0].file_ref { Some(r) => r.path; Option::None => "" }) == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:249") }
   })
 }
 
@@ -253,7 +253,7 @@ test "wide: a new chat's Station 文件 beside it (NewChat.tsx): kept open, clos
 test "wide: the side panel's tabs are the core's (chat.tabs.*): an agent's history before 任务, the last left in front, the panel's switch closes them all" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:259:11-259:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -279,7 +279,7 @@ test "wide: the side panel's tabs are the core's (chat.tabs.*): an agent's histo
 test "wide: the side panel slides in from the pane's right edge over 280 ms and out over 240, the chat narrowing and widening with it (useSidePanel)" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:285:11-285:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -312,7 +312,7 @@ test "wide: the side panel slides in from the pane's right edge over 280 ms and 
 test "wide: in a window wide enough for the chat's rows to keep their width as the panel slides in, the page is at rest again as the slide ends, whichever frames are drawn (24 a second: one just short of its end)" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=2400.0, h=1000.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:318:11-318:102@stillfail")
   t.run_for(ui::move_most_ms)
@@ -332,7 +332,7 @@ test "wide: in a window wide enough for the chat's rows to keep their width as t
 test "wide: an agent's history asked as a page (a link's ?history=…&entry=…) is its chat with the history beside it (ChatPage.tsx history)" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:338:11-338:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -359,7 +359,7 @@ test "wide: an agent's history asked from its chat with a web service in front b
       _ => (base.call)(name, params, done)
     }
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:364@stillfail")
   t.run_for(ui::move_most_ms)
@@ -412,7 +412,7 @@ fn slack_only(base : sfbase::Source) -> sfbase::Source {
 test "wide: a chat of a Slack thread alone has its \"…\" too: where it is, its agents, the way to it in Slack" {
   new_run()
   let src = slack_only(sffixture::fixture("chat"))
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:375:11-375:101@stillfail")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="对话信息")
@@ -461,7 +461,7 @@ fn wide_tabs_said(t : ui::Tester) -> Array[(String, Bool, (Double, Double, Doubl
 test "wide: repeated × clicks freeze tab width so next tab × lands under stationary pointer, then expand on pointer leave" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:425:11-425:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -508,7 +508,7 @@ test "wide: repeated × clicks freeze tab width so next tab × lands under stati
 test "wide: closing middle tab activates right neighbor and closing rightmost tab activates left neighbor" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:472:11-472:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -534,7 +534,7 @@ test "wide: closing middle tab activates right neighbor and closing rightmost ta
 test "wide: inactive tab × is unmounted until hover when wide, stays unmounted when narrow, and hover causes zero height jump" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:498:11-498:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -579,7 +579,7 @@ test "wide: inactive tab × is unmounted until hover when wide, stays unmounted 
 test "wide: overflow tabs show dropdown button that lists all tabs and switches active tab into view" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:543:11-543:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -604,7 +604,7 @@ test "wide: overflow tabs show dropdown button that lists all tabs and switches 
 test "wide: tab context menu supports close right, reopen, close others, and drag reorder + keyboard shortcuts" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:568:11-568:101@stillfail")
   t.run_for(ui::move_most_ms)
@@ -671,7 +671,7 @@ test "wide: tab context menu supports close right, reopen, close others, and dra
 test "wide: middle-clicking tabs closes inactive/active tabs, freezes width on rapid closes, cancels on drag-off, and coexists with context menu" {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_wbtest.mbt:635:11-635:101@stillfail")
   t.run_for(ui::move_most_ms)

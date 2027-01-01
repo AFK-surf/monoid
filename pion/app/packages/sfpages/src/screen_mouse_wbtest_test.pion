@@ -864,3 +864,204 @@ test "the station's diagonal resize pointers are this device's own over the pict
   }
   mouse_done(r)
 }
+
+///|
+test "screen_left_force releases held plain, soft-modifier, and remapped keys once before close and sends nothing when watch-only" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  r.t.run_for(sf::later_ms)
+  driven(r)
+  r.tap_at(0.5, 0.5)
+  let s = r.sess()
+  let u = r.ui()
+  let key = screen_key(s.station, s.screen)
+  // Hold plain key, soft-modifier key, cross-OS remapped keys (including ⌘+C where dm=mod_ctrl vs up_mods=0), and real Invar key.
+  r.key_in(true, "a", "KeyA", 0)
+  u.held.press(mod_shift)
+  r.key_in(true, "b", "KeyB", 0)
+  r.key_in(true, "ArrowLeft", "ArrowLeft", mod_meta)
+  r.key_in(true, "ArrowRight", "ArrowRight", mod_meta | mod_shift)
+  r.key_in(true, "c", "KeyC", mod_meta)
+  r.t.key(ui::key_code_up, mods=0)
+  u.pasted_v = true
+  if !(u.down_with.length() == 6) { panic("expected 6 held keys before close") }
+  let from = r.inputs().length()
+  screen_left_force(s.src, key)
+  if !s.revoked { panic("expected session revoked after screen_left_force") }
+  if !u.down_with.is_empty() || u.down_call != 0 { panic("expected down_with and down_call cleared on screen_left_force") }
+  if u.pasted_v { panic("expected pasted_v cleared on screen_left_force") }
+  let ups = collections::arr_filter(r.inputs_since(from), fn(j) { settings::text(Some(j), "t") == "key" })
+  let got = collections::arr_map(ups, fn(j) { (kind_of_input(j), settings::text(Some(j), "key"), settings::text(Some(j), "code"), settings::number(Some(j), "mods")) })
+  if !(got == [
+    ("up", "a", "KeyA", 0.0),
+    ("up", "b", "KeyB", mod_shift.to_double()),
+    ("up", "Home", "Home", 0.0),
+    ("up", "End", "End", mod_shift.to_double()),
+    ("up", "c", "KeyC", 0.0),
+    ("up", "ArrowUp", "ArrowUp", 0.0),
+  ]) { panic("unexpected key-up sequence on screen_left_force") }
+  // Idempotent on repeat close and silent on real nav pop/unmount.
+  let after_force = r.inputs().length()
+  screen_left_force(s.src, key)
+  sfbase::app.nav.pop()
+  nav_rested(r.t)
+  if !(r.inputs_since(after_force).length() == 0) { panic("expected zero extra packets after repeat close/unmount") }
+  // Plain nav.pop() unmount while holding a real Invar key emits exact 1:1 key up (zero duplicates).
+  let r_pop = mouse_rig()
+  driven(r_pop)
+  r_pop.tap_at(0.5, 0.5)
+  let from_pop = r_pop.inputs().length()
+  r_pop.t.key(ui::key_code_left, mods=0)
+  sfbase::app.nav.pop()
+  nav_rested(r_pop.t)
+  let pop_keys = collections::arr_filter(r_pop.inputs_since(from_pop), fn(j) { settings::text(Some(j), "t") == "key" })
+  let pop_got = collections::arr_map(pop_keys, fn(j) { (kind_of_input(j), settings::text(Some(j), "code"), settings::number(Some(j), "mods")) })
+  if !(pop_got == [("down", "ArrowLeft", 0.0), ("up", "ArrowLeft", 0.0)]) { panic("expected 1:1 down+up on plain nav.pop()") }
+  // Watch-only close clears local state and sends zero packets.
+  let r2 = mouse_rig()
+  r2.state("live", control=false, others=[])
+  let s2 = r2.sess()
+  let u2 = r2.ui()
+  u2.down_with.set("KeyA", ("a", "KeyA", 0, 0))
+  u2.down_call = s2.call
+  u2.pasted_v = true
+  let from2 = r2.inputs().length()
+  screen_left_force(s2.src, screen_key(s2.station, s2.screen))
+  if !u2.down_with.is_empty() || u2.down_call != 0 || u2.pasted_v { panic("expected watch-only close to clear key state") }
+  if !(r2.inputs_since(from2).length() == 0) { panic("expected zero packets on watch-only close") }
+  mouse_done(r2)
+}
+
+///|
+test "stale pasted_v clears on control loss, revoke, and non-paste KeyV down while normal paste release and focus loss stay 1:1" {
+  let r = mouse_rig()
+  driven(r)
+  r.tap_at(0.5, 0.5)
+  let u = r.ui()
+  let s = r.sess()
+  // Paste down -> control=false -> control=true before draw -> V up sends nothing (no stray KeyV up).
+  r.key_in(true, "v", "KeyV", mod_meta)
+  if !u.pasted_v { panic("expected pasted_v true after paste down") }
+  r.t.clipboard_gives("hello")
+  r.t.draw()
+  r.t.draw()
+  r.state("live", control=false, others=[])
+  if !u.pasted_v { panic("expected pasted_v preserved across transient control loss") }
+  r.state("live", control=true, others=[])
+  let from_transient = r.inputs().length()
+  r.key_in(false, "v", "KeyV", 0)
+  let transient = collections::arr_filter(r.inputs_since(from_transient), fn(j) { settings::text(Some(j), "t") == "key" })
+  if !(transient.length() == 0) { panic("expected V up after transient control loss/regain to stay swallowed") }
+  if u.pasted_v { panic("expected pasted_v cleared after paired V up") }
+  // Paste down -> control loss -> regain -> non-paste KeyV down+up emits both down and up.
+  r.key_in(true, "v", "KeyV", mod_meta)
+  r.t.clipboard_gives("hello")
+  r.t.draw()
+  r.t.draw()
+  r.state("live", control=false, others=[])
+  if !u.pasted_v { panic("expected pasted_v preserved across transient control loss") }
+  r.state("live", control=true, others=[])
+  let from = r.inputs().length()
+  r.key_in(true, "v", "KeyV", 0)
+  r.key_in(false, "v", "KeyV", 0)
+  let plain = collections::arr_map(r.inputs_since(from), fn(j) { (kind_of_input(j), settings::text(Some(j), "code")) })
+  if !(plain == [("down", "KeyV"), ("up", "KeyV")]) { panic("expected plain KeyV down+up after control regain") }
+  if !u.down_with.is_empty() || u.down_call != 0 { panic("expected down_with empty after plain KeyV up") }
+  // Non-paste KeyV down (⌃⌥V) -> repeat becomes paste (⌘V) -> V up releases held KeyV cleanly.
+  let from_np = r.inputs().length()
+  r.key_in(true, "v", "KeyV", mod_ctrl | mod_alt)
+  r.key_in(true, "v", "KeyV", mod_meta)
+  r.t.clipboard_gives("hello")
+  r.t.draw()
+  r.t.draw()
+  r.key_in(false, "v", "KeyV", 0)
+  let np_keys = collections::arr_filter(r.inputs_since(from_np), fn(j) { settings::text(Some(j), "t") == "key" })
+  let np_got = collections::arr_map(np_keys, fn(j) { (kind_of_input(j), settings::text(Some(j), "code")) })
+  if !(np_got == [("down", "KeyV"), ("up", "KeyV")]) { panic("expected balanced down+up when non-paste KeyV repeats as paste") }
+  if !u.down_with.is_empty() || u.down_call != 0 || u.pasted_v { panic("expected key state clean after repeat-paste V up") }
+  // Normal focus loss while holding a key emits exact 1:1 key up (no duplicate).
+  let from3 = r.inputs().length()
+  r.t.key(ui::key_code_left, mods=0)
+  ui::key_catcher_focus_set(collections::opt_unwrap(u.catcher), false)
+  r.t.draw()
+  let blur_ups = collections::arr_filter(r.inputs_since(from3), fn(j) { settings::text(Some(j), "t") == "key" })
+  let blur_got = collections::arr_map(blur_ups, fn(j) { (kind_of_input(j), settings::text(Some(j), "code")) })
+  if !(blur_got == [("down", "ArrowLeft"), ("up", "ArrowLeft")]) { panic("expected 1:1 down+up on blur") }
+  // Revoke clears pasted_v and down_with without sending any screen.input packets.
+  u.pasted_v = true
+  u.down_with.set("KeyZ", ("z", "KeyZ", 0, 0))
+  u.down_call = s.call
+  let from4 = r.inputs().length()
+  screen_revoke_keys([screen_key(s.station, s.screen)])
+  if u.pasted_v || !u.down_with.is_empty() || u.down_call != 0 { panic("expected revoke to clear pasted_v, down_with, and down_call") }
+  if !(r.inputs_since(from4).length() == 0) { panic("expected revoke to send zero packets") }
+  mouse_done(r)
+}
+
+///|
+test "pause releases held keys before reopen, ignores heard=false downs, and releases old mapping on mid-hold remap change" {
+  // Mid-hold remap change on Mac -> Windows: ⌘+← (Home) -> ← repeat without ⌘ (ArrowLeft) -> release.
+  let r_map = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  r_map.t.run_for(sf::later_ms)
+  driven(r_map)
+  r_map.tap_at(0.5, 0.5)
+  let from_map = r_map.inputs().length()
+  r_map.key_in(true, "ArrowLeft", "ArrowLeft", mod_meta)
+  r_map.key_in(true, "ArrowLeft", "ArrowLeft", 0)
+  r_map.key_in(false, "ArrowLeft", "ArrowLeft", 0)
+  let map_keys = collections::arr_filter(r_map.inputs_since(from_map), fn(j) { settings::text(Some(j), "t") == "key" })
+  let map_got = collections::arr_map(map_keys, fn(j) { (kind_of_input(j), settings::text(Some(j), "code"), settings::number(Some(j), "mods")) })
+  if !(map_got == [
+    ("down", "Home", 0.0),
+    ("up", "Home", 0.0),
+    ("down", "ArrowLeft", 0.0),
+    ("up", "ArrowLeft", 0.0),
+  ]) { panic("expected old mapped Home released before ArrowLeft press") }
+  mouse_done(r_map)
+  // Transient pause (hidden lease) releases held key on old view; reopened view gets zero orphan key-ups.
+  let r = mouse_rig()
+  driven(r)
+  r.tap_at(0.5, 0.5)
+  let s = r.sess()
+  let u = r.ui()
+  let key = screen_key(s.station, s.screen)
+  let from_pause = r.inputs().length()
+  r.t.key(ui::key_code_left, mods=0)
+  let old_call = s.call
+  screen_lease_apply_hidden(s.src, key)
+  if s.call != 0 || !u.down_with.is_empty() || u.down_call != 0 { panic("expected pause to cancel call and clear down_with") }
+  let pause_keys = collections::arr_filter(r.inputs_since(from_pause), fn(j) { settings::text(Some(j), "t") == "key" })
+  let pause_got = collections::arr_map(pause_keys, fn(j) { (kind_of_input(j), settings::text(Some(j), "code")) })
+  if !(pause_got == [("down", "ArrowLeft"), ("up", "ArrowLeft")]) { panic("expected down+up emitted before pause cancelled old call") }
+  // Reopen a fresh live view; pressing while heard=false is ignored, and late key_release / close send zero orphan ups.
+  u.covered.set(false)
+  s.open(s.src)
+  if !(s.call != 0 && s.call != old_call) { panic("expected new call id on reopen") }
+  s.heard = false
+  let from_unheard = r.inputs().length()
+  r.key_in(true, "a", "KeyA", 0)
+  if !u.down_with.is_empty() || u.down_call != 0 { panic("expected key down while heard=false not recorded") }
+  if !(r.inputs_since(from_unheard).length() == 0) { panic("expected zero packets while heard=false") }
+  r.live(others=[])
+  let from_reopen = r.inputs().length()
+  r.t.key_release(ui::key_code_left, mods=0)
+  r.key_in(false, "a", "KeyA", 0)
+  screen_left_force(s.src, key)
+  if !(collections::arr_filter(r.inputs_since(from_reopen), fn(j) { settings::text(Some(j), "t") == "key" }).length() == 0) { panic("expected zero orphan key-ups on reopened view") }
+  // HEVC fallback pause+open releases held key on old view and emits zero orphan ups on fallback view.
+  let r_hevc = screen_rig(w=1280.0, h=800.0, platform=0, h264=true)
+  r_hevc.t.run_for(sf::later_ms)
+  driven(r_hevc)
+  r_hevc.tap_at(0.5, 0.5)
+  let sh = r_hevc.sess()
+  let uh = r_hevc.ui()
+  sh.codec = Some("h265")
+  let from_hevc = r_hevc.inputs().length()
+  r_hevc.key_in(true, "d", "KeyD", 0)
+  let old_hevc_call = sh.call
+  let fell_back = sh.trigger_hevc_fallback()
+  if !fell_back || sh.call == old_hevc_call || !uh.down_with.is_empty() { panic("expected HEVC fallback pause+reopen to release held key") }
+  let hevc_keys = collections::arr_filter(r_hevc.inputs_since(from_hevc), fn(j) { settings::text(Some(j), "t") == "key" })
+  let hevc_got = collections::arr_map(hevc_keys, fn(j) { (kind_of_input(j), settings::text(Some(j), "code")) })
+  if !(hevc_got == [("down", "KeyD"), ("up", "KeyD")]) { panic("expected balanced down+up on HEVC fallback pause") }
+  mouse_done(r_hevc)
+}

@@ -51,6 +51,14 @@ fn DesktopHelper::invalidate_grants(self : DesktopHelper) -> Unit {
   })
 }
 
+fn DesktopHelper::status_at(self : DesktopHelper) -> Int64 {
+  let at = self.grants_meta.with_lock(fn(meta) {
+    let at = meta[0]
+    at
+  })
+  at
+}
+
 fn DesktopHelper::grants_folders_enabled(self : DesktopHelper) -> Bool {
   let ok = self.grants_meta.with_lock(fn(meta) {
     let ok = meta[3] != 0L

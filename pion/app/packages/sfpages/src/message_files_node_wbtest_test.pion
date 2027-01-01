@@ -61,7 +61,7 @@ fn files_here() -> MessageHere {
 ///|
 fn files_place() -> MessageFilesAt {
   let here = files_here()
-  MessageFilesAt::{ station: fn() { here.station }, session: fn() { here.session }, view: fn() { here.view }, said: fn() { true }, picture: Option::None, share: fn() { Option::None } }
+  MessageFilesAt::{ station: fn() { here.station }, session: fn() { here.session }, view: fn() { here.view }, said: fn() { true }, picture: Option::None, share: fn() { Option::None }, action_src: Option::None }
 }
 
 ///|

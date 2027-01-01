@@ -228,7 +228,7 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     // (where the window's own keys stand at its top end (Windows, Linux), its bar keeps clear of them as the panel's
     // does (side_bar_look's end), its close no longer in the drawer's corner: no room for it there)
     let corner_room = if signals::untracked(ui::window_keys_own_now) { 0.0 } else { drawer_key_room() }
-    window_side_panel_node(d, src, r, side, tips, keys_clear, close, corner_room=corner_room)
+    window_side_panel_node(d, src, r, side, tips, keys_clear, close, corner_room=corner_room, frame_inset=spec.inset)
   }, spec=spec, loc="src/sfdesk/window_side.pion@stillfail")
 }
 
@@ -255,8 +255,14 @@ fn drawer_key_room() -> Double {
 /// A chat window's panel in `q`: its bar (the tab in front's title, its close; `keys_clear` before the title, past a
 /// Mac's three buttons where it comes under them; `corner_room` its close's room from a drawer's corner) over the tab
 /// in front's body.
-fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tips : sf::TipLayer, keys_clear : () -> Double, close : () -> Unit, corner_room? : Double) -> Unit {
+fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tips : sf::TipLayer, keys_clear : () -> Double, close : () -> Unit, corner_room? : Double, frame_inset? : Double) -> Unit {
   let corner_room = corner_room.unwrap_or(0.0)
+  let frame_inset = frame_inset.unwrap_or(0.0)
+  let bar_down = if corner_room > 0.0 {
+    corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
+  } else {
+    0.0
+  }
   let view = fn() { sfbase::chat_view_now(src, r) }
   let front = fn() { side.get().1 }
   q.box(fn(bar) {
@@ -264,8 +270,7 @@ fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::Chat
     bar.shrink(.Is(0.0), loc="src/sfdesk/window_side.pion@stillfail").moves_window(.By(ui::window_inset_now)) |> ignore
     // (in a drawer's round corner: its close as far in from its top and its end as keeps it concentric with it)
     if corner_room > 0.0 {
-      let down = corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
-      bar.margin(.Is((0.0, down, corner_room - side_bar_end, 0.0)), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+      bar.margin(.Is((0.0, bar_down, corner_room - side_bar_end, 0.0)), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
     }
     bar.box(fn(t) {
       t
@@ -299,6 +304,6 @@ fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::Chat
     .min_height(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
     |> ignore
     let (b_src, _) = src.owned_by_parkable(b, auto_park=true)
-    side_tab_body_node(b, src, b_src, r, agent, tips, fn() { side.get().0 }, fn() { true }, fn(n) { side_width(n.window_w()) })
+    side_tab_body_node(b, src, b_src, r, agent, tips, fn() { side.get().0 }, fn() { true }, fn(n) { side_width(n.window_w()) }, fn() { sf::dmax(0.0, b.window_h() - 2.0 * frame_inset - bar_down - side_bar_h(false)) })
   }, loc="src/sfdesk/window_side.pion@stillfail")
 }

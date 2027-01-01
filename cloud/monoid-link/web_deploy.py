@@ -67,16 +67,16 @@ CONFIG: dict[str, Any] = {
 # Keys that only a deployment needs: the source may leave them out.
 ONLY_HERE = {"workers_dev", "preview_urls", "no_bundle"}
 
-# Keep the previous policy for rollback during the switch to the standalone page.
+# Keep the previous policy for rollback to releases before Monoid Stream meeting support.
 PREVIOUS_CSP = (
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; "
-    f"connect-src 'self' wss://{HOST}; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; "
-    "base-uri 'self'; frame-ancestors 'none'"
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; style-src 'self'; "
+    f"connect-src 'self' wss://{HOST} https://salix.comma.surf; img-src 'self' data:; font-src 'none'; object-src 'none'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
 )
 PAGE_HEADERS = {
     "content-security-policy": (
         "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; style-src 'self'; "
-        f"connect-src 'self' wss://{HOST}; img-src 'self' data:; font-src 'none'; object-src 'none'; "
+        f"connect-src 'self' wss://{HOST} https://salix.comma.surf https://monoid.stream wss://monoid.stream https://*.pop.monoid.stream wss://*.pop.monoid.stream; img-src 'self' data:; font-src 'none'; object-src 'none'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
     ),
     "strict-transport-security": "max-age=31536000",

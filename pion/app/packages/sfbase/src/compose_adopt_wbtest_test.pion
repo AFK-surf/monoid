@@ -1,0 +1,46 @@
+import "codec"
+
+fn rv_legacy(j : String) -> codec::Json {
+  match codec::parse_json(j) { Ok(x) => x; Err(_) => panic("bad JSON") }
+}
+
+test "rv18918 same acknowledged draft without contentRev must not replace local edits" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:late-topic")
+  let start = rv_legacy("{\"draftId\":\"d\",\"version\":1,\"contentRev\":1,\"rev\":1,\"text\":\"first\"}")
+  writing_adopt(w.key, w.state, Some(start), 1, 1, true, false) |> ignore
+  w.state.text.set("edited")
+  refs_apply_serialized(w.key, w.field, "edited") |> ignore
+  writing_ack(w.state, rv_legacy("{\"draftId\":\"d\",\"version\":1,\"contentRev\":2,\"text\":\"edited\"}"))
+  let older = rv_legacy("{\"draftId\":\"d\",\"version\":1,\"rev\":0,\"text\":\"stale\",\"files\":[{\"id\":\"old\"}]}")
+  writing_adopt(w.key, w.state, Some(older), 2, 1, true, false) |> ignore
+  if w.state.adopted != 1 || w.field.text() != "edited" || w.files.get().length() != 0 {
+    panic("late text=" + w.field.text() + ", files=" + w.files.get().length().to_string() + ", adopted=" + w.state.adopted.to_string())
+  }
+  writings_reset()
+}
+
+test "rv18918 same count fresh subscription and generation reset" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:reset")
+  let first = rv_legacy("{\"draftId\":\"d\",\"version\":1,\"contentRev\":1,\"rev\":1,\"text\":\"before\"}")
+  let next = rv_legacy("{\"draftId\":\"d\",\"version\":1,\"contentRev\":2,\"rev\":1,\"text\":\"after\"}")
+  writing_adopt(w.key, w.state, Some(first), 1, 1, true, false) |> ignore
+  writing_adopt(w.key, w.state, Option::None, 0, 1, true, false) |> ignore
+  if w.state.adopted != -1 { panic("not reset") }
+  writing_adopt(w.key, w.state, Some(next), 1, 1, true, false) |> ignore
+  if w.state.adopted != 1 || w.field.text() != "after" { panic("stale resub") }
+  writing_adopt(w.key, w.state, Some(first), 1, 2, false, false) |> ignore
+  if w.state.generation != 1 || w.field.text() != "after" { panic("nonfresh adopted") }
+  writing_adopt(w.key, w.state, Some(first), 1, 2, true, false) |> ignore
+  if w.state.generation != 2 || w.field.text() != "before" { panic("new core lost") }
+  writings_reset()
+}
+
+test "rv18918 first partial topic accepts missing keys" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:partial")
+  writing_adopt(w.key, w.state, Some(rv_legacy("{\"text\":\"partial\",\"files\":[{}],\"quotes\":[{}]}")), 1, 1, true, false) |> ignore
+  if w.field.text() != "partial" || w.files.get().length() != 1 || w.quotes.get().length() != 1 { panic("partial rejected") }
+  writings_reset()
+}

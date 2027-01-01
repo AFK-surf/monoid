@@ -786,7 +786,7 @@ test "chat subchats as sent are ChatSubchatsView: empty, placed order parity wit
     agents: Some(core_bus::Rows::of([core_bus::TypedChatRowAgent::{ runtime: "codex", agent_text: "Codex", maker: Some(core_bus::TypedMaker::{ id: "openai" }) }])),
     mark: Some("run"), tone: Some("busy"), state_text: Some("Working"),
     state_lead: Some("wait"), state_lead_text: Some("Waiting"), state_rest: Some("on test"),
-    last: Some(core_bus::TypedChatRowMessage::{ seq: 5L, by: Some(core_bus::TypedChatLastBy::{ mine: false }), preview: "hello world" }),
+    last: Some(core_bus::TypedChatRowMessage::{ seq: 5L, by: Some(core_bus::TypedChatLastBy::{ mine: false }), preview: "hello world", ts: None, client_key: None }),
     archived: Some(false), note: Some("note"), led: Some(true), since: Some(1790000000000L),
   }
   let plain_hit = core_bus::TypedSubchatHit::of(opened, None, None)
@@ -2735,7 +2735,7 @@ test "whole topics: LockPromptsView matches its shape byte for byte" {
         ]),
         created_at: 1700000050L,
         expires_at: 1700086450000L,
-        until_text: "12月12日 14:05 前有效",
+        until_text: "12月12日 14:05 前",
       },
     ]),
   }

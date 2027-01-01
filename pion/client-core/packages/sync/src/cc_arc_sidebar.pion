@@ -54,6 +54,7 @@ fn ClientCore::chats_project(
   arc_pins : Option[Array[core_bus::TypedChatItem]],
   arc_apart~ : (Array[String], Array[String]) = ([], []),
   arc_pre~ : Array[store::ArcApartRow] = [],
+  pre_pinned~ : Array[(store::ChatWindowRow, Option[Int64], Option[String])] = [],
   personal_collapsed~ : Bool = false,
   out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
   filed~ : Option[views::FiledAsk] = None,
@@ -104,6 +105,7 @@ fn ClientCore::chats_project(
     arc_pins~,
     arc_apart~,
     arc_prefetched=arc_pre,
+    pre_pinned~,
     moved_rows=Some(fn(db : sql::Sql, sts : Array[String]) -> Option[(Int64, Array[(String, String)])] { self.moved_rows_if_held(db, sts) }),
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
@@ -301,7 +303,7 @@ fn ClientCore::personal_arc_list(
     }
     if pins_ok {
       let loose_out : Array[views::PersonalLooseSummary] = []
-      match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,personal_collapsed=true,out_personal_loose=Some(loose_out),filed=ask) {
+      match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,pre_pinned=pinned_rows,personal_collapsed=true,out_personal_loose=Some(loose_out),filed=ask) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(body) => {
           let loose_sum = if loose_out.length() > 0 { Some(loose_out[0]) } else { None }

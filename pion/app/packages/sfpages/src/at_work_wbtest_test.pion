@@ -159,7 +159,7 @@ test "a key of an icon, asked (a schedule's two, an agent's stop on its card and
     working_stop_node(row, src, here, fn() { view.agents[0] })
   }
   let card = fn(row : view::View, src : sfbase::Source, tips : sf::TipLayer) {
-    agent_card_stop_node(row, src, sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }, "s-c1", fn() { Option::None }, tips)
+    agent_card_stop_node(row, src, sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "", chat_id: "" }, "s-c1", fn() { Option::None }, tips)
   }
   let sort = fn(row : view::View, src : sfbase::Source, tips : sf::TipLayer) {
     sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-1", watch: false, cwd: "/work" })) |> ignore
@@ -840,7 +840,7 @@ test "暂停 of a move, then 继续: the one as wide as the other, 停止 after 
 
 ///|
 test "a chat's foot while it goes to another station, 停止 pressed: a spinner where its words were and what stands before it as it did, both where they were on every frame, whatever is said over them as the move is stopped, why it cannot be paused after them as it was; asked of that chat, once" {
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "Willow", chat_id: "" }
   for c in [("暂停", false, false), ("继续", true, false), ("暂停", false, true)] {
     let (way, paused, held) = c
     let tag = "\{way}\{if held { ", held" } else { "" }}"

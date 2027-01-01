@@ -44,7 +44,7 @@ fn rig_outbox_queue(
   body_json : String,
   carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
 ) -> Bool {
-  ensure_rig_outbox_schema(db)
+  if ensure_rig_outbox_schema(db).is_err() { return false }
   if kind == "settings" || kind == "added" {
     let _ = db.run(
       "DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3",
@@ -117,7 +117,7 @@ fn rig_outbox_delete_if_body(db : sql_db::Db, n : Int64, expected_body : String)
 }
 
 fn rig_outbox_has_added(db : sql_db::Db, ws : String, rig : String) -> Bool {
-  ensure_rig_outbox_schema(db)
+  if ensure_rig_outbox_schema(db).is_err() { return false }
   let mut has = false
   let _ = db.each_row_while(
     "SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'added' LIMIT 1",

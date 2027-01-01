@@ -40,7 +40,7 @@ fn blocks_read_tester(keys : signals::Signal[Array[String]]) -> ui::Tester {
       h.width(.Is(Some(300.0)), loc="src/controls/blocks_read_wbtest.mbt:36:7-36:31@ui").height(.Is(Some(300.0)), loc="src/controls/blocks_read_wbtest.mbt:36:7-36:55@ui") |> ignore
       panel_list_node(h, fn() { keys.get() }, fn(b, k) {
         b.height(.Is(Some(40.0)), loc="src/controls/blocks_read_wbtest.mbt:41:11-41:35@ui") |> ignore
-        words_node(b, fn() { "row " + k }, fn() { lists_words }, loc="src/controls/blocks_read_wbtest.mbt:42:11-42:67@ui") |> ignore
+        words_node(b, fn() { "row " + k() }, fn() { lists_words }, loc="src/controls/blocks_read_wbtest.mbt:42:11-42:67@ui") |> ignore
       }, est=40.0, fills=true, loc="src/controls/blocks_read_wbtest.mbt:37:7-46:8@ui")
       |> ignore
     }, loc="src/controls/blocks_read_wbtest.mbt:35:5-48:7@ui")

@@ -164,7 +164,7 @@ test "e2e_2_select_chat_preempts_idle_prefetch" {
     h.rt.advance(40)
     t.run_shown(step)
 
-    check_app_state(h.ctrl.active_thread_sig.untracked() == 102, "active_thread_sig switched to 102")
+    check_app_state(h.ctrl.active_thread_sig.untracked() == 102L, "active_thread_sig switched to 102")
     check_app_state(h.ctrl.core.sync.idle_preemptions() >= 1, "foreground focus preempted running idle prefetch")
     check_app_state(t.find("TITLE:Mesh Transport Audit").is_some(), "probe tree updated to thread 102 title")
     check_app_state(
@@ -219,7 +219,7 @@ test "e2e_3_optimistic_send_and_sse_reconcile_zero_duplicates" {
     let after_sse = h.ctrl.messages_sig.untracked()
     check_app_state(after_sse.length() == 3, "SSE reconciliation keeps exact count 3 (0 duplicates)")
     check_app_state(!after_sse[2].sending, "3rd message reconciled to confirmed")
-    check_app_state(after_sse[2].entry_n == assigned_n, "entry_n updated to station sequence number")
+    check_app_state(after_sse[2].entry_n == assigned_n.to_int64(), "entry_n updated to station sequence number")
     check_app_state(
       t.find("[\{assigned_n}|OK|Ship headless bridge]").is_some(),
       "probe tree reconciled in place with 0 duplicates",

@@ -1012,7 +1012,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   }
   // (in a window of its own already, sent there from the whole window's viewer or a tab: that window to the front, never
   // a second viewer of it here)
-  if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
+  if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "", chat_id: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
     return
   }
   // (opened again while the one closed still goes back, over a ground of its colour: its ground goes on from as much of

@@ -773,7 +773,15 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   if first != "" {
     ask(first)
   }
-  sf::panel_list_node(v, fn() { table.get().0 }, fn(row, k) {
+  sf::panel_list_node(v, fn() { table.get().0 }, shape=fn(k) {
+    match collections::ordered_map_get_mapkey(table.untracked().1, k) {
+      Some(OutlineRow::RowDay(_)) => 0
+      Some(OutlineRow::RowSaid(_)) => 1
+      Some(OutlineRow::RowExt(_, _)) => 2
+      Some(OutlineRow::RowFound(_)) => 3
+      Option::None => 4
+    }
+  }, fn(row, k_fn) {
     let lead = fn(face : (view::View, Double) -> Unit) -> Option[(view::View, Double) -> Unit] {
       if signals::untracked(others) {
         Some(face)
@@ -781,55 +789,97 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
         Option::None
       }
     }
-    match signals::untracked(fn() { collections::ordered_map_get_mapkey(table.get().1, k) }) {
-      Some(OutlineRow::RowDay(day)) => sf::panel_heading_node(row, fn() { day }, loc="src/sfpages/outline.pion@stillfail")
-      Some(OutlineRow::RowSaid(seq)) => {
-        // (its words as the core gave them; till then the bones of such a row, as tall, taking no press, its chunk
-        // asked for as it is made, at that moment, not as it is built)
-        row.pick(fn() { collections::ordered_map_contains_mapkey(at.held.get(), seq) }, fn(b, filled) {
-          match signals::untracked(fn() { collections::ordered_map_get_mapkey(at.held.get(), seq) }) {
+    let row_of = fn() { collections::ordered_map_get_mapkey(table.get().1, k_fn()) }
+    match signals::untracked(row_of) {
+      Some(OutlineRow::RowDay(_)) => sf::panel_heading_node(row, fn() { match row_of() { Some(OutlineRow::RowDay(d)) => d, _ => "" } }, loc="src/sfpages/outline.pion@stillfail")
+      Some(OutlineRow::RowSaid(_)) => {
+        let seq_of = fn() { match row_of() { Some(OutlineRow::RowSaid(s)) => s, _ => 0.0 } }
+        row.reacts(k_fn, at_start=false, fn(_) {
+          let seq = signals::untracked(seq_of)
+          if !collections::ordered_map_contains_mapkey(at.held.untracked(), seq) {
+            ask_chunk(chunk_of(seq))
+          }
+        })
+        row.pick(fn() { collections::ordered_map_contains_mapkey(at.held.get(), seq_of()) }, fn(b, filled) {
+          let cur_item = fn() { collections::ordered_map_get_mapkey(at.held.get(), seq_of()) }
+          match signals::untracked(cur_item) {
             Some(item) if filled =>
-            sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(item.seq, "") }, fn() { item.words + " " + item.clock }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { item.clock }, chosen=fn() { item.seq == at.current }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
+            sf::panel_said_row_node(b, fn() { match cur_item() { Some(x) => [text::span(x.words)], _ => [] } }, fn() { match signals::untracked(cur_item) { Some(x) => go(x.seq, ""), _ => () } }, fn() { match cur_item() { Some(x) => x.words + " " + x.clock, _ => "" } }, lead?=lead(fn(col, size) {
+              col.switch_by(fn() { match cur_item() { Some(x) => "\{x.mine}:\{x.seq}", _ => "" } }, contents=true, fn(slot, _) {
+                match signals::untracked(cur_item) { Some(x) if !x.mine => outline_face(slot, src, x, size, stint), _ => () }
+              })
+            }), end=fn() { match cur_item() { Some(x) => x.clock, _ => "" } }, chosen=fn() { match cur_item() { Some(x) => x.seq == at.current, _ => false } }, lit=fn() { at.lit.get() == k_fn() }, point=fn() { at.lit.set(signals::untracked(k_fn)) }, loc="src/sfpages/outline.pion@stillfail")
             _ => {
               sf::waiting_node(b, fn(s) {
                 let words = sf::sample_words(outline_sample_words)
                 sf::panel_said_row_node(s, fn() { [text::span(words)] }, fn() { }, fn() { words }, lead?=lead(fn(_, _) { }), end=fn() { outline_sample_clock }, loc="src/sfpages/outline.pion@stillfail")
               }, loc="src/sfpages/outline.pion@stillfail")
-              b.at_moment(b.cause_at(), fn() { ask_chunk(chunk_of(seq)) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
+              b.at_moment(b.cause_at(), fn() { ask_chunk(chunk_of(signals::untracked(seq_of))) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
             }
           }
         }, loc="src/sfpages/outline.pion@stillfail")
       }
-      Some(OutlineRow::RowExt(ek, after)) => {
-        row.pick(fn() { collections::ordered_map_contains_mapkey(at.held_ext.get(), ek) }, fn(b, filled) {
-          match signals::untracked(fn() { collections::ordered_map_get_mapkey(at.held_ext.get(), ek) }) {
-            Some(item) if filled => {
-              let plat = outline_place_label(item.place_surface)
-              let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
-              let end_label = collections::arr_filter([place_tag, item.clock], fn(s) { s != "" }).join(" · ")
-              sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(after, ek) }, fn() { item.words + " " + end_label }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { end_label }, chosen=fn() { false }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
+      Some(OutlineRow::RowExt(_, _)) => {
+        let ext_of = fn() { match row_of() { Some(OutlineRow::RowExt(ek, after)) => (ek, after), _ => ("", 0.0) } }
+        row.reacts(k_fn, at_start=false, fn(_) {
+          let ek = signals::untracked(ext_of).0
+          if ek != "" && !collections::ordered_map_contains_mapkey(at.held_ext.untracked(), ek) {
+            ask_ext_chunk(ext_chunk_of(ek))
+          }
+        })
+        row.pick(fn() { collections::ordered_map_contains_mapkey(at.held_ext.get(), ext_of().0) }, fn(b, filled) {
+          let cur_item = fn() { collections::ordered_map_get_mapkey(at.held_ext.get(), ext_of().0) }
+          match signals::untracked(cur_item) {
+            Some(_) if filled => {
+              let end_label = fn() {
+                match cur_item() {
+                  Some(item) => {
+                    let plat = outline_place_label(item.place_surface)
+                    let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
+                    collections::arr_filter([place_tag, item.clock], fn(s) { s != "" }).join(" · ")
+                  }
+                  None => ""
+                }
+              }
+              sf::panel_said_row_node(b, fn() { match cur_item() { Some(x) => [text::span(x.words)], _ => [] } }, fn() { let (ek, after) = signals::untracked(ext_of); go(after, ek) }, fn() { match cur_item() { Some(x) => x.words + " " + end_label(), _ => "" } }, lead?=lead(fn(col, size) {
+                col.switch_by(fn() { match cur_item() { Some(x) => "\{x.mine}:\{x.ext_key}", _ => "" } }, contents=true, fn(slot, _) {
+                  match signals::untracked(cur_item) { Some(x) if !x.mine => outline_face(slot, src, x, size, stint), _ => () }
+                })
+              }), end=end_label, chosen=fn() { false }, lit=fn() { at.lit.get() == k_fn() }, point=fn() { at.lit.set(signals::untracked(k_fn)) }, loc="src/sfpages/outline.pion@stillfail")
             }
             _ => {
               sf::waiting_node(b, fn(s) {
                 let words = sf::sample_words(outline_sample_words)
                 sf::panel_said_row_node(s, fn() { [text::span(words)] }, fn() { }, fn() { words }, lead?=lead(fn(_, _) { }), end=fn() { outline_sample_clock }, loc="src/sfpages/outline.pion@stillfail")
               }, loc="src/sfpages/outline.pion@stillfail")
-              b.at_moment(b.cause_at(), fn() { ask_ext_chunk(ext_chunk_of(ek)) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
+              b.at_moment(b.cause_at(), fn() { ask_ext_chunk(ext_chunk_of(signals::untracked(ext_of).0)) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
             }
           }
         }, loc="src/sfpages/outline.pion@stillfail")
       }
-      Some(.RowFound(item)) => {
+      Some(.RowFound(_)) => {
+        let item_of = fn() { match row_of() { Some(.RowFound(it)) => Some(it), _ => Option::None } }
         let words = fn() {
           match at.found.get() {
             Some(f) => found_words(f)
             Option::None => []
           }
         }
-        let plat = outline_place_label(item.place_surface)
-        let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
-        let who = collections::arr_filter([item.name, place_tag, item.clock], fn(s) { s != "" }).join(" · ")
-        sf::panel_said_row_node(row, fn() { sf::found_weight([text::span(item.words)], words()) }, fn() { go(item.seq, item.ext_key) }, fn() { who + " " + item.words }, who=(fn() { who }, fn(f, size) { outline_face(f, src, item, size, stint) }), lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
+        let who = fn() {
+          match item_of() {
+            Some(item) => {
+              let plat = outline_place_label(item.place_surface)
+              let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
+              collections::arr_filter([item.name, place_tag, item.clock], fn(s) { s != "" }).join(" · ")
+            }
+            None => ""
+          }
+        }
+        sf::panel_said_row_node(row, fn() { match item_of() { Some(it) => sf::found_weight([text::span(it.words)], words()), None => [] } }, fn() { match signals::untracked(item_of) { Some(it) => go(it.seq, it.ext_key), None => () } }, fn() { match item_of() { Some(it) => who() + " " + it.words, None => "" } }, who=(who, fn(f, size) {
+          f.switch_by(fn() { match item_of() { Some(it) => "\{it.seq}:\{it.ext_key}", None => "" } }, contents=true, fn(slot, _) {
+            match signals::untracked(item_of) { Some(it) => outline_face(slot, src, it, size, stint), None => () }
+          })
+        }), lit=fn() { at.lit.get() == k_fn() }, point=fn() { at.lit.set(signals::untracked(k_fn)) }, loc="src/sfpages/outline.pion@stillfail")
       }
       Option::None => ()
     }

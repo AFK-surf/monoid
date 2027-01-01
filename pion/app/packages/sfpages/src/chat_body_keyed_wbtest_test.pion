@@ -731,7 +731,7 @@ test "keyed chat collapses consecutive non-opened-chat notices, advances read cu
     keyed_notice_msg(2, "额度已用完，恢复后自动继续", failed=true),
     keyed_notice_msg(3, "Claude Code · Opus 5.5 → Antigravity CLI · Gemini 4 Hydrogen", last_seq=5),
     keyed_notice_msg(6, "已创建对话：子任务", opened_chat=true),
-    keyed_notice_msg(7, "「Gemini-Pro」认证失败", failed=true, profile="p1", profile_action="重新登录"),
+    keyed_notice_msg(7, "「Gemini-Pro」认证失败", failed=true, profile="p1", profile_action="查看 Profile"),
     keyed_notice_msg(8, "额度已用完，恢复后自动继续", failed=true),
     keyed_notice_msg(9, "已停止当前任务"),
   ]
@@ -813,7 +813,7 @@ test "chat_read_whole_seq and chat_open_place account for higher-seq prose ahead
     if !(chat_read_whole_seq(rs, "m:t10", 0) == 11.0) {
       panic("chat_read_whole_seq must include higher-seq prose ahead of trailing joined card")
     }
-    if !(chat_read_max_seq_through(rs, rs.keys.length() - 1) == 11.0) {
+    if !(chat_read_max_seq_through(rs, rs.keys.length() - 1).0 == 11.0) {
       panic("chat_read_max_seq_through must include higher-seq prose ahead of trailing joined card")
     }
     let kept_bottom = Some(sfbase::KeptPlace::{ top: 9.0, offset: 0.0, piece: -1, piece_offset: 0.0, bottom: 11.0 })
@@ -1012,7 +1012,7 @@ test "collapsed openedChat group same-height append advances endSeq/whole at bot
   let seen2 : Array[Double] = []
   let chat2 = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(tall_msgs))])))
   let list2 = keyed_of(chat2.untracked())
-  let ref2 = sfbase::ChatRef::{ station: scale_ref.station, session: "s-offscreen", title: "Offscreen", station_name: "Willow" }
+  let ref2 = sfbase::ChatRef::{ station: scale_ref.station, session: "s-offscreen", title: "Offscreen", station_name: "Willow", chat_id: "" }
   let src2 : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "client.focus" {
       if settings::field(Some(params), "chat") is Some(c) {
@@ -1094,7 +1094,7 @@ test "collapsed openedChat group with visible Working row below advances endSeq/
     ("agents", codec::Json::Array([working_agent])),
   ])))
   let list_w = keyed_of(chat_w.untracked())
-  let ref_w = sfbase::ChatRef::{ station: scale_ref.station, session: "s-working-read", title: "Working", station_name: "Willow" }
+  let ref_w = sfbase::ChatRef::{ station: scale_ref.station, session: "s-working-read", title: "Working", station_name: "Willow", chat_id: "" }
   let src_w : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "client.focus" {
       if settings::field(Some(params), "chat") is Some(c) {
@@ -1139,7 +1139,7 @@ test "collapsed openedChat group with visible Working row below advances endSeq/
   ]
   let chat_g = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs_g))])))
   let list_g = keyed_of(chat_g.untracked())
-  let ref_g = sfbase::ChatRef::{ station: scale_ref.station, session: "s-grow-clip", title: "Grow", station_name: "Willow" }
+  let ref_g = sfbase::ChatRef::{ station: scale_ref.station, session: "s-grow-clip", title: "Grow", station_name: "Willow", chat_id: "" }
   let src_g : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "client.focus" {
       if settings::field(Some(params), "chat") is Some(c) {
@@ -1194,7 +1194,7 @@ test "openedChat find across 2-item groups A -> B -> Esc clears all marks and ac
   let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
   let chat = signals::signal(chat_json)
   let list = keyed_of(chat_json)
-  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-find-tint", title: "FindTint", station_name: "Willow" }
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-find-tint", title: "FindTint", station_name: "Willow", chat_id: "" }
   let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
     if name == "chat" { sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
   }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
@@ -1307,7 +1307,7 @@ test "single openedChat growing 1 -> 2 -> 6 advances endSeq/seen at every step w
   ]
   let chat_s = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))])))
   let list_s = keyed_of(chat_s.untracked())
-  let ref_s = sfbase::ChatRef::{ station: scale_ref.station, session: "s-single-to-group", title: "SingleToGroup", station_name: "Willow" }
+  let ref_s = sfbase::ChatRef::{ station: scale_ref.station, session: "s-single-to-group", title: "SingleToGroup", station_name: "Willow", chat_id: "" }
   let src_s : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "client.focus" {
       if settings::field(Some(params), "chat") is Some(c) {
@@ -1458,7 +1458,7 @@ test "jumping to head and tail of a 120-item openedChat keyed group decodes <=20
   }
   // Folded in by a press since (the newest three stay): a jump folds it out again.
   if t.find("长组对话 #118") is None { panic("the tail jump must leave the group folded out") }
-  let group = sfbase::NoticeGroupInfo::{ first_ts: "t2", first_seq: 2.0, last_seq: 121.0, last_notice_seq: 121.0, total: 120, count: 120, failed: false, last_said: false, opened_chats: true, items: [] }
+  let group = sfbase::NoticeGroupInfo::{ first_ts: "t2", first_seq: 2.0, last_seq: 121.0, last_notice_seq: 121.0, total: 120, count: 120, failed: false, last_said: false, opened_chats: true, items: [], last_notice_seq_i64: 121L }
   notice_run_turned(scale_ref.station + "\u{1}" + scale_ref.session, fn() { group })
   t.run_for(ui::move_most_ms)
   if t.find("长组对话 #118") is Some(_) { panic("not folded in: the group has other ends than these") }
@@ -1577,6 +1577,10 @@ test "jumping into a collapsed NoticeGroup auto-expands and waiting jump re-chec
   if collections::ordered_map_contains_mapkey(sfbase::go_tos, chat_k) { panic("jump request must be consumed") }
   // 2. Find list showing() and drawn() cover NoticeGroup
   let fl = chat_nodes_find_list(scale_ref)
+  (fl.go)(99.0, [])
+  if !collections::ordered_map_contains_mapkey(sfbase::go_tos, chat_k) { panic("find_list go() must register go_tos jump") }
+  (fl.forget)()
+  if collections::ordered_map_contains_mapkey(sfbase::go_tos, chat_k) { panic("find_list forget() must clear go_tos jump registered by go()") }
   let (s_first, s_last) = (fl.showing)()
   if !(s_first <= 1.0 && s_last >= 5.0) { panic("find_list showing() must span NoticeGroup to last_notice_seq") }
   let drawn = (fl.drawn)(["模型 B"], [3.0])
@@ -1812,7 +1816,7 @@ test "find batches hits per NoticeGroup and jump greatest covers group last_noti
     failed: false,
     last_said: false,
     opened_chats: false,
-    items: [],
+    items: [], last_notice_seq_i64: 6L,
   }
   let rows = collections::ordered_map_from_array([
     ("m:t1", ChatBodyRow::new(.Said(msg(1, "other")), .NoGap)),
@@ -2025,7 +2029,7 @@ test "chat_body metadata agrees with every entry and handles ending turns" {
   let empty = codec::Json::Object(collections::ordered_map_new())
   let agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "agent", started: true, last_turn: "turn" }
   let m = sfbase::Message::{ ..chat_body_none, by: core_bus::TypedMessageBy::{ ..chat_body_none.by, agent: Some(agent.key) }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
-  let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, opened_chats: false, items: [] }
+  let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, opened_chats: false, items: [], last_notice_seq_i64: 2L }
   let turns = ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() }
   let head = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(1)), agents: [agent] }
   let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { head }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { None }), stint: fn() { 0 }, jump: None, picture: None }
@@ -2410,7 +2414,7 @@ test "in-place folding of a failed notice with note advances sight endSeq and se
     ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
   ])))
   let list = keyed_of(chat_j.untracked())
-  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-failed-note", title: "Failed", station_name: "Willow" }
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-failed-note", title: "Failed", station_name: "Willow", chat_id: "" }
   let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "client.focus" {
       if settings::field(Some(params), "chat") is Some(c) {
@@ -2479,7 +2483,7 @@ test "in-place folding of a failed notice with note advances sight endSeq and se
   let row_k = "m:t2"
   match rs_1.index_of(row_k) {
     Some(idx) => {
-      let (seq_1, gk_1) = chat_read_max_seq_and_group_through(rs_1, idx)
+      let (seq_1, _, gk_1) = chat_read_max_seq_and_group_through(rs_1, idx)
       if seq_1 != 5.0 || gk_1 != row_k {
         panic("typed folded failed notice must track group_key=" + row_k + " and seq=5.0, got seq=" + seq_1.to_string() + " key=" + gk_1)
       }
@@ -2537,7 +2541,7 @@ test "quiet side chat waits for after_drawn_frame on focus after in-place foldin
     ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
   ])))
   let list = keyed_of(chat_j.untracked())
-  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-fold-note", title: "QuietFailed", station_name: "Willow" }
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-fold-note", title: "QuietFailed", station_name: "Willow", chat_id: "" }
   let read_key = chat_read_key(ref_f, true)
   let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "chat.read" {
@@ -2661,7 +2665,7 @@ test "quiet side chat parked (on_rest) before after_drawn_frame does not read fo
     ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
   ])))
   let list = keyed_of(chat_j.untracked())
-  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-rest-before-draw", title: "QuietRest", station_name: "Willow" }
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-rest-before-draw", title: "QuietRest", station_name: "Willow", chat_id: "" }
   let read_key = chat_read_key(ref_f, true)
   let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
     if name == "chat.read" {

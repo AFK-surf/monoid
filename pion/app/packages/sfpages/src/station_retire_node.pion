@@ -194,15 +194,18 @@ fn station_retire_start(core : settings::Core, here : settings::Here, s : Option
 pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Option[codec::Json], preview : codec::Json) -> Unit {
   let address = settings::text(s, "station")
   let p = Some(preview)
-  let others = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) =>
-    collections::arr_filter(a, fn(x) {
-      let at = settings::text(Some(x), "station")
-      settings::flag(Some(x), "online") && at != address && settings::rig_at(core, here, at) is Option::None
-    })
-    _ => []
+  let choices = match settings::stations_rows_of(core, here) {
+    Some(a) => {
+      let out : Array[(String, String)] = []
+      for x in a {
+        if x.online && x.station != address && settings::rig_at(core, here, x.station) is Option::None {
+          out.push((x.id, x.name))
+        }
+      }
+      out
+    }
+    None => []
   }
-  let choices = collections::arr_map(others, fn(x) { (settings::text(Some(x), "id"), settings::text(Some(x), "name")) })
   let to : signals::Signal[String] = signals::signal(if choices.length() == 1 { choices[0].0 } else { "" }, same=fn(a, b) { a == b })
   let to_name = fn() {
     for c in choices {
@@ -232,7 +235,7 @@ pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Op
   // (kept open, its start turning, while it is asked; shut once its station took it)
   let starting : signals::Signal[Bool] = signals::signal(false)
   sf::panel_nodes(sf::t("web-pages.stations.retire.title"), from=.Unanchored, form=true, dock_first=true, fn(v, _) {
-    station_info_card_node(v, [station_info_from_core(core, address, settings::text(s, "name"), row=fn() { s }, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::compact())], loc="src/sfpages/station_retire_node.pion@stillfail")
+    station_info_card_node(v, [station_info_from_core(core, address, settings::text(s, "name"), role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::compact())], loc="src/sfpages/station_retire_node.pion@stillfail")
     // where they go: the station chosen, or none up to choose
     ws_way_row_node(v, fn() { sf::t("web-pages.stations.retire.toRow") }, fn() { if choices.is_empty() { sf::t("web-pages.stations.retire.noneOnline") } else { "" } }, fn(e) {
       if !choices.is_empty() {

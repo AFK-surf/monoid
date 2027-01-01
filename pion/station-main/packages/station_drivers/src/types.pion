@@ -1,6 +1,7 @@
 // Core domain types, failure classification, speaking-tool guards, and
 // environment sanitization for `station_drivers`.
 
+import "account_rules"
 import "base_codec"
 import "station_common"
 import "crypto"
@@ -817,7 +818,14 @@ pub fn slack_spoken() -> Array[String] {
   out
 }
 
+pub fn is_request_body_too_large(text : String) -> Bool {
+  account_rules::is_request_body_too_large(text)
+}
+
 pub fn failure_rest(text : String) -> FailureReason {
+  if is_request_body_too_large(text) {
+    return FailureReason::Context
+  }
   let lower = station_common::ascii_lower(text)
   let context_words = [
     "context window",
@@ -1147,13 +1155,10 @@ pub fn opt_str_is_some(o : Option[String]) -> Bool {
 
 pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool { station_common::opt_str_eq(a, b) }
 
-pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
-  let has_proxy = opt_str_is_some(env_get_ci(env, "HTTPS_PROXY")) ||
-  opt_str_is_some(env_get_ci(env, "HTTP_PROXY")) ||
-  opt_str_is_some(env_get_ci(env, "ALL_PROXY"))
-  if !has_proxy {
-    return env
-  }
+/// Keep localhost/127.0.0.1/::1 out of any proxy — both proxy environment variables and OS-level
+/// system proxies (Windows Internet Settings `ProxyOverride` `127.*` and macOS SCDynamicStore,
+/// which clients such as `reqwest`/`hyper-util` read even when `HTTP_PROXY`/`HTTPS_PROXY` are unset).
+pub fn keep_local(env : Array[(String, String)], case_insensitive~ : Bool = false) -> Array[(String, String)] {
   let existing = match env_get_ci(env, "NO_PROXY") {
     Some(v) => v
     None => ""
@@ -1169,6 +1174,9 @@ pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
     }
   }
   let kept = station_common::join_strings(parts, ",")
+  if case_insensitive {
+    return env_set(env, "NO_PROXY", kept, case_insensitive=true)
+  }
   let out = env_set(env, "NO_PROXY", kept)
   env_set(out, "no_proxy", kept)
 }
@@ -1210,7 +1218,7 @@ pub fn clean_env(
       merged = env_set(merged, pair.0, pair.1, case_insensitive=case_insensitive)
     }
   }
-  keep_local(merged)
+  keep_local(merged, case_insensitive=case_insensitive)
 }
 
 // ---------------------------------------------------------------------------

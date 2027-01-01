@@ -409,6 +409,9 @@ fn handle_connect_inbound_in_db(
   // its way here; 0: it just came)
   went~ : String = "",
   since~ : Int64 = 0L,
+  event_at~ : Int64 = 0L,
+  hub_relay_stream~ : String = "",
+  hub_relay_seq~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -440,7 +443,7 @@ fn handle_connect_inbound_in_db(
       return Err("workspace channel not approved here")
     }
     ev
-  } else if ev.kind == "plugin" || ev.kind == "plugin-edit" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
+  } else if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
   let single = field(hub_description,"mode") == "single-session"
   let hub_bind = prop(hub_description,"bind")
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
@@ -448,10 +451,10 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "plugin-card" {
-    return Ok(plugin_card_pressed(db, now, ev, home_ws=home_ws_str))
+    return plugin_card_pressed_checked(db, now, ev, home_ws=home_ws_str)
   }
   if ev.kind == "slack-edit" || ev.kind == "plugin-edit" {
-    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
+    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~, data~, went~, since~, event_at~, hub_relay_stream~, hub_relay_seq~)?
     return Ok(false)
   }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
@@ -629,9 +632,34 @@ fn handle_connect_inbound_in_db(
           }
         }
       }
+      let mut use_staged_origin = false
+      let mut hit_staged_lookup = false
       let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
+      let card_stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
+      let card_cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
       let use_origin = is_feishu_card && is_active_card_origin_session_in_tx(t, origin_session, target_ws_str, home_ws_str)?
-      if use_origin {
+      use_staged_origin = is_feishu_card && !use_origin && origin_session != "" && data != "" && card_stage_ws != "" &&
+      t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND ws='coming:' || ?2 LIMIT 1", [base_codec::json_str(origin_session), base_codec::json_str(card_stage_ws)])?.is_some() &&
+      (match handoff_record(handoff_in_path(data, origin_session)) {
+        Ok(Some(m)) => field(m, "state") == "prepared" && handoff_is_preserved_connect(m) && field(m, "workspace") == card_stage_ws
+        _ => false
+      })
+      if use_staged_origin {
+        target_key = origin_session
+        tid = match existing_opt {
+          Some((found_tid, _)) => found_tid
+          None => match find_staged_connect_thread_in_tx(t, data, ev.connect_id, ev.channel, ev.thread_ts, card_stage_ws, card_cid_head)? {
+            Some((staged_tid, _)) => staged_tid
+            None => match find_card_origin_thread_in_tx(t, origin_session, card_message_id)? {
+              Some(card_tid) => card_tid
+              None => return Err(sql_db::sql_error(0, "chat is moving"))
+            }
+          }
+        }
+      } else if use_origin {
+        if data != "" && handoff_out_is_switching(data, origin_session) {
+          return Err(sql_db::sql_error(0, "chat is moving"))
+        }
         target_key = origin_session
         match existing_opt {
           Some((found_tid, hidden_by)) => {
@@ -659,6 +687,16 @@ fn handle_connect_inbound_in_db(
           }
         }
       } else {
+        if is_feishu_card && origin_session != "" && went != "" {
+          if t.first("SELECT 1 FROM sessions WHERE key=?1 AND ws='handed:' || ?2 LIMIT 1", [base_codec::json_str(origin_session), base_codec::json_str(card_stage_ws)])?.is_some() {
+            if let Some(hr) = t.first("SELECT station FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(origin_session)])? {
+              let st = text_column(hr, "station")
+              if st != "" && !station_left(read_inbound_json_opt(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null()), card_stage_ws, st) {
+                return Err(reject(went + ": " + st))
+              }
+            }
+          }
+        }
         match existing_opt {
           Some((found_tid, hidden_by)) => {
             tid = found_tid
@@ -677,12 +715,25 @@ fn handle_connect_inbound_in_db(
                 base_codec::json_str(cid_head + "@%"),
               ],
             )?
+            // In the narrow window after `connect.route` CAS and before `session.handoff.activate`,
+            // accept inbound messages into the staged `coming:<ws>` session without splitting a new one.
+            let stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
+            let staged = if joined.is_none() && stage_ws != "" {
+              find_staged_connect_session_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)?
+            } else { None }
             // (nobody here is in it: a chat that went on to another station may have been the last)
-            let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => Some(0L) }
+            let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => if staged.is_some() { None } else { Some(0L) } }
             if let Some(left) = left {
               refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, if since > 0L { since } else { now }, left~)?
             }
             match joined {
+              None if staged.is_some() => {
+                hit_staged_lookup = true
+                match staged {
+                  Some(sk) => target_key = sk
+                  None => ()
+                }
+              }
               Some(jrow) => {
                 target_key = text_column(jrow, "session")
                 let arch_by = text_column(jrow, "archived_by")
@@ -701,6 +752,7 @@ fn handle_connect_inbound_in_db(
                     restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                     if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
                     if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                      if data != "" && handoff_out_is_switching(data, target_key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                       let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                     }
                   }
@@ -713,6 +765,7 @@ fn handle_connect_inbound_in_db(
                       restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                     }
                     if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                      if data != "" && handoff_out_is_switching(data, target_key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                       let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                     }
                   }
@@ -722,6 +775,7 @@ fn handle_connect_inbound_in_db(
                   }
                   if !matches_null(sql_db::row_val(jrow, "left_at")) {
                     if !ev.is_mention { return Ok(false) }
+                    if data != "" && handoff_out_is_switching(data, target_key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                     let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                   }
                 }
@@ -738,17 +792,30 @@ fn handle_connect_inbound_in_db(
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
                 if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
+                if data != "" && handoff_out_is_switching(data, key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                 let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
               }
             }
           }
           None => {
-            if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
-            if !ensure_session_in_tx()? { return Ok(false) }
-            // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
-            tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
-            begun.push(tid)
-            let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
+            let cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
+            let stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
+            match find_staged_connect_thread_in_tx(t, data, ev.connect_id, ev.channel, ev.thread_ts, stage_ws, cid_head)? {
+              Some((staged_tid, staged_key)) => {
+                hit_staged_lookup = true
+                tid = staged_tid
+                target_key = staged_key
+              }
+              None => {
+                if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
+                if !ensure_session_in_tx()? { return Ok(false) }
+                // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
+                if data != "" && handoff_out_is_switching(data, key) { return Err(sql_db::sql_error(0, "chat is moving")) }
+                tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
+                begun.push(tid)
+                let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
+              }
+            }
           }
         }
       }
@@ -777,6 +844,19 @@ fn handle_connect_inbound_in_db(
       } else {
         None
       }
+      if hit_staged_lookup || use_staged_origin {
+        let staged_hid = handoff_connect_staged_inbound_id_in_tx(t, data, target_key)?
+        if staged_hid != "" {
+          handoff_connect_stash_inbound_in_tx(
+            t, staged_hid, target_key, tid, ev.message_ts, ev.author, ev.from_bot,
+            ev.text, ev.files_json, final_attachments, deferred_items,
+            quoted, quoted_text, quoted_files_json, record_only,
+            ev.connect_id, ev.channel, ev.thread_ts, now,
+          )?
+          moved_thread = tid
+          return Ok(!record_only)
+        }
+      }
       let (final_text, final_files_json) = if record_only {
         (ev.text, ev.files_json)
       } else {
@@ -800,22 +880,38 @@ fn handle_connect_inbound_in_db(
       }
       let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
       for k in deliver_targets { delivered.push(k) }
-      let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
+      let (entry_n, late_files_a, late_files_b) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
         Some((existing_n, _)) => {
+          if !use_staged_origin && !hit_staged_lookup && ev.message_ts != "" {
+            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, existing_n, now, data~)?
+          }
           let mut extra_files = ""
           if !record_only {
             let _ = station_store::deliver_in_tx(t, tid, existing_n, target_key, now)?
             extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
           }
-          (existing_n, extra_files)
+          handoff_connect_fill_missing_attachments_in_tx(t, tid, existing_n, final_attachments, now)?
+          (existing_n, extra_files, ev.files_json)
         }
-        None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now))); (n, final_files_json) }
+        None => {
+          fresh.push(tid)
+          let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?
+          if !record_only && quoted != "" && final_text != ev.text {
+            handoff_connect_mark_qprefix_from_text_in_tx(t, tid, n, quoted, final_text)?
+          }
+          if ev.message_ts != "" {
+            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now, data~)?
+          }
+          said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now)))
+          (n, "", final_files_json)
+        }
       }
       if deferred_items.length() > 0 {
         let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
         insert_weixin_deferred_files_in_tx(t, tid, entry_n, ev.connect_id, binding_id, deferred_items)?
       }
-      record_deferred_files_in_tx(t, tid, entry_n, late_files_json)?
+      if late_files_a != "" { record_deferred_files_in_tx(t, tid, entry_n, late_files_a)? }
+      if late_files_b != "" { record_deferred_files_in_tx(t, tid, entry_n, late_files_b)? }
       if ev.kind == "plugin" {
         let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
         let ext_id = plugin_lookup_ext_msg_id(pid, ev.channel, ev.message_ts)
@@ -946,15 +1042,15 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only), went=if refusal.is_none() && is_routed_station_connect_kind(ev.kind, field(local_desc, "mode")) { THREAD_WENT } else { "" }) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only), went=if refusal.is_none() && (is_routed_station_connect_kind(ev.kind, field(local_desc, "mode")) || (ev.kind == "slack-edit" && field(local_desc, "mode") != "single-session")) { THREAD_WENT } else { "" }) {
     Ok(v) => {
-      match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      match ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
       // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
       if !ev.from_bot && !ev.kind.ends_with("-edit") {
         handoff_maybe_verify_prepared_for_thread(db, data, owner, ev.connect_id, ev.channel, ev.thread_ts)
       }
       // (a message taken is no longer counted toward being passed: telegram_passed.pion)
-      if is_telegram_inbound(ev) { tg_failing_clear(tg_failing_key(ws.unwrap_or(""), ev)) }
+      if is_cursor_held_inbound(ev) { tg_failing_clear(tg_failing_key(ws.unwrap_or(""), ev)) }
       // (a thread whose messages are taken again is told anew should its chats be refused again: Node's `workspace.ts`
       // clears its mark as the thread recovers)
       away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))
@@ -1143,15 +1239,21 @@ fn run_connect_api_job(w : World, job : ConnectApiJob, forwards~ : Option[PeerFo
 
 // What the call came to, told to its agent: what it wrote kept first, and the files it names fetched if asked for.
 fn connect_api_answer(w : World, job : ConnectApiJob, res : Result[String, String]) -> Unit {
+  let is_slack_write = job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != ""
   let body = match res {
     Ok(resp) => {
-      if job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != "" {
+      if is_slack_write {
         record_slack_write_outcome(w, job, tool_params(job.params_raw), resp)
       }
       let final_resp = if job.is_slack && job.save_files { save_slack_api_files(w, job, resp) } else { resp }
       text_result(final_resp, false)
     }
     Err(e) => text_result(e, true)
+  }
+  if is_slack_write {
+    if let Some(b) = job.box {
+      if b.send(Request::SlackWriteDone(job.session)) { wake() }
+    }
   }
   let rpc = RpcResult::{
     jsonrpc: "2.0",
@@ -1217,7 +1319,13 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
         station_store::open_thread(t, create_surf, where_ch, root, match creator { Str(c) => Some(c); _ => None }, now)?
       }
     }
-    let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+    let handed = match t.first("SELECT ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(job.session)])? {
+      Some(sr) => text_column(sr, "ws").starts_with("handed:")
+      None => false
+    }
+    if !handed {
+      let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+    }
     if job.method_arg == "chat.postMessage" && result_ts != "" {
       let msg = station_store::NewMessage::{
         thread: tid,
@@ -1331,6 +1439,15 @@ fn weixin_post_job_message(
       copied_paths.push(copy_path)
       specs.push(host_connects::WeixinSendFileSpec::{ name: orig_name, path: copy_path })
     }
+  }
+  if host_connects::weixin_plugin_enabled() && builtin_wx_run(connect_id).is_some() {
+    let outcome = weixin_plugin_post_outcome(connect_id, to_user_id, body, specs, copied_paths, data=data, cfg=Some(cfg), thread_ts=thread_ts)
+    for p in copied_paths {
+      if !wx_path_in(p, outcome.delivered_paths) {
+        let _ = station_sys::unlink(p)
+      }
+    }
+    return outcome
   }
   let outcome = host_connects::weixin_post_outcome_for_thread(
     data,

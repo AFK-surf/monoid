@@ -475,6 +475,8 @@ pub fn presenters_reset() -> Unit {
   tree_as_sheet.clear()
   presented_popovers.untracked().clear()
   presented_popovers.dispose()
+  popover_close_recoils.untracked().clear()
+  popover_close_recoils.dispose()
   presented_drawn_said.v.set([])
   presented_items_said.clear()
   presented_said.v.set([])
@@ -2484,13 +2486,13 @@ pub fn sheet_window_h_node(v : view::View) -> Double {
 // moved to 00_init_order.pion: sheet_row_note
 
 ///|
-/// What a panel holds in a sheet: 20 in from its sides as the phone's sheets' words are (PageParts.kt confirm, ask;
-/// Composer.kt askToShare), 24 under.
+/// What a panel holds in a sheet: as far in from its sides as the phone's sheets' words are (sheet_panel_sides), as much
+/// under it (sheet_panel_foot).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sheet_panel
 
 ///|
-/// What a sheet's panel leaves under what it holds, its foot (sheet_panel): 24.
+/// What a sheet's panel leaves under what it holds, its foot (sheet_panel): as much as at its sides.
 // moved to 00_init_order.pion: sheet_panel_foot
 
 ///|
@@ -2499,7 +2501,8 @@ pub fn sheet_window_h_node(v : view::View) -> Double {
 // moved to 00_init_order.pion: sheet_capped_room
 
 ///|
-/// What a panel opened by a press holds in a sheet: 16 in at its sides (sheet_row_sides, as its cards are), 24 under.
+/// What a panel opened by a press holds in a sheet: 16 in at its sides (sheet_row_sides, as its cards are), its foot under it
+/// (sheet_panel_foot).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sheet_held
 
@@ -2513,7 +2516,7 @@ pub fn sheet_window_h_node(v : view::View) -> Double {
 // moved to 00_init_order.pion: sheet_panel_sides
 
 ///|
-/// A confirm's and a question's words (ask): 20 in, 10 apart.
+/// A confirm's and a question's words (ask): sheet_panel_sides in, 10 apart.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sheet_words_at
 
@@ -2537,8 +2540,9 @@ pub fn sheet_window_h_node(v : view::View) -> Double {
 // moved to 00_init_order.pion: sheet_hint
 
 ///|
-/// A panel's buttons in a sheet (its foot): 20 in, as far under what is over them (the line over a run picker's foot,
-/// a form's last field) as over the sheet's foot, 24, across it (each its share: parts.mbt foot_fills), 8 apart.
+/// A panel's buttons in a sheet (its foot): sheet_keys_in in, foot_over under what is over them (the line over a run
+/// picker's foot, a form's last field), as far over the sheet's foot as its words are from its sides (dialog_pad),
+/// across it (each its share: parts.mbt foot_fills), 8 apart.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sheet_foot_at
 

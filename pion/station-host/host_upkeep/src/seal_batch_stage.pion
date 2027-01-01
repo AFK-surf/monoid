@@ -141,9 +141,12 @@ struct SealStagedPass {
   present : Map[String, Bool]
   prewritten_leaves : Map[String, PrewrittenLeaf]
   mut prewritten_root : Option[PrewrittenRoot]
+  mut prepared : Option[SealPreparedCommit]
   prewrite_paths : Array[String]
   verified_sweep_paths : Map[String, Int64]
+  mut verified_sweep_seq : Option[Int]
   mut prewrite_aborted : Bool
+  mut saw_unverified_conflict : Bool
   staged_archives : Array[SealStagedArchive]
   mut took : Int
   mut attachment_budget : Int
@@ -188,9 +191,12 @@ fn SealStagedPass::new(
     present: Map::new(),
     prewritten_leaves: Map::new(),
     prewritten_root: None,
+    prepared: None,
     prewrite_paths: [],
     verified_sweep_paths: Map::new(),
+    verified_sweep_seq: None,
     prewrite_aborted: false,
+    saw_unverified_conflict: false,
     staged_archives: [],
     took: 0,
     attachment_budget: 8388608,
@@ -349,7 +355,7 @@ fn SealStagedPass::put_file(
           }
           let id = "c:" + stored
           if self.present.contains(id) { return Ok(id) }
-          if seal_try_carry_cas(self, carry, stored, id)? { return Ok(id) }
+          if seal_try_carry_cas(self, arch, carry, stored, id)? { return Ok(id) }
           if !self.known(arch, id)? {
             let path = self.allocate("cas")
             carry.track_path(path)
@@ -413,7 +419,7 @@ fn SealStagedPass::put_blob(
       self.present.set(id, true)
     }
   } else if !self.present.contains(id) {
-    if !seal_try_carry_cas(self, carry, meta.stored_sha256, id)? && !self.known(arch, id)? {
+    if !seal_try_carry_cas(self, arch, carry, meta.stored_sha256, id)? && !self.known(arch, id)? {
       let obj_key = self.allocate("cas")
       carry.track_path(obj_key)
       let ctx = self.ctx("cas/" + meta.stored_sha256)
@@ -537,7 +543,7 @@ fn SealStagedPass::chat(
 
 fn SealStagedPass::pack_bundles(self : SealStagedPass, arch : CloudArchive, carry : SealCarry) -> Result[Unit, String] {
   if self.bundle_items.length() == 0 { return Ok(()) }
-  let remaining = seal_reuse_carried_bundles(self, carry)?
+  let remaining = seal_reuse_carried_bundles(self, arch, carry)?
   if remaining.length() == 0 { return Ok(()) }
   station_replica::pack_bundles(self.key, self.ctx("bundles/v1"), remaining, fn(b) {
     if arch.is_stopping() { return Err("Archive cancelled") }
@@ -658,57 +664,6 @@ fn SealStagedPass::stage_archive(
   })
 }
 
-fn SealStagedPass::prefetch_key(self : SealStagedPass, arch : CloudArchive, key : String) -> Result[Unit, String] {
-  let mut refreshes = 0
-  while true {
-    match self.read_cat_get(key) {
-      Ok(_) => return Ok(())
-      Err(e) if e == SEAL_RETRY_SENTINEL && refreshes < SEAL_MAX_SNAPSHOT_REFRESHES => {
-        refreshes += 1
-        seal_refresh_snapshot(self, arch)?
-      }
-      Err(e) => return Err(e)
-    }
-  }
-  Err(SEAL_RETRY_SENTINEL)
-}
-
-fn SealStagedPass::prefetch_commit_leaves(self : SealStagedPass, arch : CloudArchive) -> Result[Unit, String] {
-  for r in self.reused {
-    self.prefetch_key(arch, r.id)?
-    if r.id.starts_with("c:") && r.value.starts_with("b:s:") && r.value.length() == 68 {
-      self.prefetch_key(arch, r.value)?
-    }
-  }
-  for c in self.cas_order {
-    self.prefetch_key(arch, "z:" + c.path)?
-    self.prefetch_key(arch, "c:" + c.stored)?
-    self.prefetch_key(arch, "p:" + c.path)?
-  }
-  for b in self.bundles {
-    self.prefetch_key(arch, "z:" + b.path)?
-    self.prefetch_key(arch, "p:" + b.path)?
-    for e in b.entries {
-      if e.stored {
-        self.prefetch_key(arch, "c:" + e.hash)?
-        self.prefetch_key(arch, "b:s:" + e.hash)?
-      } else {
-        self.prefetch_key(arch, "b:r:" + e.hash)?
-      }
-    }
-  }
-  for ch in self.chats {
-    self.prefetch_key(arch, "z:" + ch.path)?
-    self.prefetch_key(arch, "p:" + ch.path)?
-    self.prefetch_key(arch, ch.q_id)?
-  }
-  for item in self.staged_archives {
-    self.prefetch_key(arch, item.receipt.manifest_key)?
-    self.prefetch_key(arch, "m:" + item.receipt.archive_id)?
-  }
-  Ok(())
-}
-
 fn seal_run_stage(
   arch : CloudArchive,
   plan : SealPlan,
@@ -750,30 +705,16 @@ fn seal_run_stage(
   if !seal_verify_staged_unlocked(stager, carry, round_swept, plan.cat.client.catalog_time())? {
     return Err(SEAL_RETRY_SENTINEL)
   }
-  match stager.prefetch_commit_leaves(arch) {
-    Ok(_) => ()
-    Err(e) if prewrite_is_cancel(arch, e) => {
-      stager.cat_snapshot.release_caches()
-      return Err(e)
-    }
-    Err(e) if e == SEAL_RETRY_SENTINEL => {
-      stager.cat_snapshot.release_caches()
-      return Err(SEAL_RETRY_SENTINEL)
-    }
-    Err(e) => {
-      if catalog_mod_seq(t, ws, arch.cfg.origin) == stager.snapshot_mod_seq {
-        stager.cat_snapshot.release_caches()
-        return Err(e)
-      }
-      stager.prewrite_aborted = true
-    }
-  }
   if !stager.prewrite_aborted {
     match stager.prewrite_dirty_leaves(arch, carry) {
       Ok(_) => ()
       Err(e) if prewrite_is_cancel(arch, e) => {
         stager.cat_snapshot.release_caches()
         return Err(e)
+      }
+      Err(e) if e == SEAL_RETRY_SENTINEL => {
+        stager.cat_snapshot.release_caches()
+        return Err(SEAL_RETRY_SENTINEL)
       }
       Err(e) => {
         if catalog_mod_seq(t, ws, arch.cfg.origin) == stager.snapshot_mod_seq {

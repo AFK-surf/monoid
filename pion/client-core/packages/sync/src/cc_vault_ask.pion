@@ -911,12 +911,12 @@ fn ClientCore::vault_hide_prompt(self : ClientCore, ws : String, device : String
 /// A managing member's workspace vault's asks to join waiting (`vaultsView`'s `joinRequests`): each holding, of a
 /// member of the workspace not in it yet, past the latest dismissal; the latest first (one from a clock past the skew
 /// last), `VAULT_JOIN_REQUESTS_SHOWN` at most.
-fn ClientCore::vault_join_requests_rows(self : ClientCore, ws : String, h : VaultHeldEdit, lock : vault::LockView, v : base_codec::Json) -> Array[base_codec::Json] {
+fn ClientCore::vault_join_requests_rows(self : ClientCore, ws : String, h : VaultHeldEdit, lock : vault::LockView, v : base_codec::Json) -> Array[core_bus::TypedVaultJoinRequestRow] {
   let id = vj_text(v, "id")
   let members = vault_members(v)
   let now = self.vault_now_s()
   let skew = now + VAULT_ASK_SKEW_S
-  let rows : Array[(Int64, String, base_codec::Json)] = []
+  let rows : Array[(Int64, String, core_bus::TypedVaultJoinRequestRow)] = []
   for f in vj_fields(h.get_in("joins", id)) {
     let j = f.1
     let sub = vj_text(j, "sub")
@@ -931,18 +931,18 @@ fn ClientCore::vault_join_requests_rows(self : ClientCore, ws : String, h : Vaul
     let (name, email) = self.vault_member_info(ws, sub)
     let device = vj_text(j, "device")
     let future = at > skew
-    let fs : Array[(String, base_codec::Json)] = [("sub", base_codec::json_str(sub)), ("name", base_codec::json_str(name))]
-    if email.length() > 0 {
-      fs.push(("email", base_codec::json_str(email)))
-    }
-    fs.push(("device", base_codec::json_str(device)))
-    fs.push(("deviceText", base_codec::json_str(self.vault_device_text(ws, device, sub))))
-    fs.push(("deviceCode", base_codec::json_str(pair_device_code(device))))
-    fs.push(("box", base_codec::json_str(vj_text(j, "box"))))
-    fs.push(("sig", base_codec::json_str(match base_codec::json_get(j, "sig") { Some(s) => vj_text(s, "sig"); None => "" })))
-    fs.push(("at", base_codec::json_int64(at)))
-    fs.push(("atText", base_codec::json_str(self.vault_ago(if future { now } else { at }))))
-    rows.push((if future { 0L } else { at }, sub, base_codec::json_obj(fs)))
+    let sig = if base_codec::json_get(j, "sig") is Some(s) { Some(vj_text(s, "sig")) } else { Some("") }
+    rows.push((if future { 0L } else { at }, sub, core_bus::TypedVaultJoinRequestRow::{
+      sub, name,
+      email: if email.length() > 0 { Some(email) } else { None },
+      device,
+      device_text: self.vault_device_text(ws, device, sub),
+      device_code: pair_device_code(device),
+      box: vj_text(j, "box"),
+      sig,
+      at,
+      at_text: self.vault_ago(if future { now } else { at }),
+    }))
   }
   for i in 1..<rows.length() {
     let cur = rows[i]
@@ -953,7 +953,7 @@ fn ClientCore::vault_join_requests_rows(self : ClientCore, ws : String, h : Vaul
     }
     rows[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedVaultJoinRequestRow] = []
   for r in rows {
     if out.length() < VAULT_JOIN_REQUESTS_SHOWN {
       out.push(r.2)
@@ -964,7 +964,7 @@ fn ClientCore::vault_join_requests_rows(self : ClientCore, ws : String, h : Vaul
 
 /// The workspace vaults this person may ask to join (`vaultsView`'s `availableWorkspaceVaults`): found by a station,
 /// not one of theirs nor gone; whether, and when, they asked; `VAULT_DISCOVERABLE_SHOWN` at most, by id.
-fn ClientCore::vault_available_rows(self : ClientCore, ws : String, h : VaultHeldEdit, lock : vault::LockView, theirs : Array[String]) -> Array[base_codec::Json] {
+fn ClientCore::vault_available_rows(self : ClientCore, ws : String, h : VaultHeldEdit, lock : vault::LockView, theirs : Array[String]) -> Array[core_bus::TypedDiscoverableVaultRow] {
   let sub = self.membership.effective_sub()
   let now = self.vault_now_s()
   let skew = now + VAULT_ASK_SKEW_S
@@ -987,7 +987,7 @@ fn ClientCore::vault_available_rows(self : ClientCore, ws : String, h : VaultHel
     }
     found[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedDiscoverableVaultRow] = []
   for x in found {
     if out.length() >= VAULT_DISCOVERABLE_SHOWN {
       break
@@ -1005,21 +1005,15 @@ fn ClientCore::vault_available_rows(self : ClientCore, ws : String, h : VaultHel
       }
       None => None
     }
-    let fs : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(vj_text(d, "name"))),
-      ("ownerName", base_codec::json_str(self.vault_member_info(ws, vj_text(d, "owner")).0)),
-      ("memberCount", base_codec::json_int64(vj_num(d, "memberCount"))),
-      ("requested", base_codec::json_bool(asked_at.is_some())),
-    ]
-    match asked_at {
-      Some(at) => {
-        fs.push(("requestedAt", base_codec::json_int64(at)))
-        fs.push(("requestedAtText", base_codec::json_str(self.vault_ago(if at > skew { now } else { at }))))
-      }
-      None => ()
-    }
-    out.push(base_codec::json_obj(fs))
+    out.push(core_bus::TypedDiscoverableVaultRow::{
+      id,
+      name: vj_text(d, "name"),
+      owner_name: self.vault_member_info(ws, vj_text(d, "owner")).0,
+      member_count: vj_num(d, "memberCount"),
+      requested: asked_at.is_some(),
+      requested_at: asked_at,
+      requested_at_text: if asked_at is Some(at) { Some(self.vault_ago(if at > skew { now } else { at })) } else { None },
+    })
   }
   out
 }

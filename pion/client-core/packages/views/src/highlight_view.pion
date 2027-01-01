@@ -211,38 +211,204 @@ fn hl_lang_of(name : String) -> HlLang {
 
 /// JavaScript's `toLowerCase` of `u[from, to)` as far as it can make an ASCII word: ASCII letters and the Kelvin sign.
 fn hl_lower(u : Array[Int], from : Int, to : Int) -> String {
-  let low : Array[Int] = []
+  let sb = StringBuilder::with_capacity(if to > from { to - from } else { 0 })
   for i in from..<to {
     let c = u[i]
-    low.push(if c >= 65 && c <= 90 { c + 32 } else if c == 0x212A { 107 } else { c })
+    if c < 0x80 {
+      sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte())
+    } else if c == 0x212A {
+      sb.write_byte(107 as Byte)
+    } else if c >= 0xD800 && c <= 0xDBFF && i + 1 < to && u[i + 1] >= 0xDC00 && u[i + 1] <= 0xDFFF {
+      // Surrogate pair: fall back to words_str for exact UTF-16 semantics.
+      return hl_lower_slow(u, from, to)
+    } else if c >= 0xD800 && c <= 0xDFFF {
+      sb.write_char((0xFFFD).unsafe_to_char())
+    } else {
+      sb.write_char(c.unsafe_to_char())
+    }
+  }
+  sb.to_string()
+}
+
+fn hl_lower_slow(u : Array[Int], from : Int, to : Int) -> String {
+  let low : Array[Int] = Array::make(to - from, 0)
+  for i in from..<to {
+    let c = u[i]
+    low[i - from] = if c >= 65 && c <= 90 { c + 32 } else if c == 0x212A { 107 } else { c }
   }
   words_str(low, 0, low.length())
+}
+
+fn hl_norm_lang(language : String) -> String {
+  let n = language.length()
+  let mut ascii = true
+  for i in 0..<n {
+    if language.code_unit_at(i) >= 0x80 {
+      ascii = false
+      break
+    }
+  }
+  if !ascii {
+    let lu = words_units(language)
+    let (la, lb) = wd_trimmed(lu, 0, lu.length())
+    return hl_lower_slow(lu, la, lb)
+  }
+  let mut a = 0
+  let mut b = n
+  while a < b && hl_blank(language.code_unit_at(a)) {
+    a += 1
+  }
+  while b > a && hl_blank(language.code_unit_at(b - 1)) {
+    b -= 1
+  }
+  let mut has_upper = false
+  for i in a..<b {
+    let c = language.code_unit_at(i)
+    if c >= 65 && c <= 90 {
+      has_upper = true
+      break
+    }
+  }
+  if !has_upper {
+    return if a == 0 && b == n { language } else { language.slice(a, b) }
+  }
+  let sb = StringBuilder::with_capacity(b - a)
+  for i in a..<b {
+    let c = language.code_unit_at(i)
+    sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte())
+  }
+  sb.to_string()
+}
+
+fn hl_is_ascii(s : String) -> Bool {
+  let n = s.length()
+  for i in 0..<n {
+    if s.code_unit_at(i) >= 0x80 {
+      return false
+    }
+  }
+  true
+}
+
+fn hl_rule_ok_len(len : Int) -> Bool {
+  len >= 2 && len <= 13
+}
+
+fn hl_ascii_range(u : Array[Int], from : Int, to : Int) -> Bool {
+  for k in from..<to {
+    if u[k] >= 0x80 { return false }
+  }
+  true
+}
+
+fn hl_ascii_str(u : Array[Int], from : Int, to : Int) -> String {
+  let sb = StringBuilder::with_capacity(if to > from { to - from } else { 0 })
+  for k in from..<to { sb.write_byte(u[k].to_byte()) }
+  sb.to_string()
+}
+
+fn hl_word_str(u : Array[Int], ascii_src : String, from : Int, to : Int) -> String {
+  if ascii_src.length() > 0 {
+    ascii_src.slice(from, to)
+  } else if hl_ascii_range(u, from, to) {
+    hl_ascii_str(u, from, to)
+  } else {
+    words_str(u, from, to)
+  }
+}
+
+fn hl_eq_ascii(u : Array[Int], from : Int, to : Int, lit : String, caseless : Bool) -> Bool {
+  let n = lit.length()
+  if to - from != n { return false }
+  for k in 0..<n {
+    let mut c = u[from + k]
+    if caseless && c >= 65 && c <= 90 { c += 32 }
+    if c != lit.code_unit_at(k) { return false }
+  }
+  true
+}
+
+fn hl_prev_role_u(u : Array[Int], from : Int, to : Int, caseless : Bool) -> Int {
+  let len = to - from
+  if len < 2 || len > 10 || u[from] >= 0x80 { return 0 }
+  if hl_eq_ascii(u, from, to, "function", caseless) || hl_eq_ascii(u, from, to, "def", caseless) || hl_eq_ascii(u, from, to, "fun", caseless) || hl_eq_ascii(u, from, to, "fn", caseless) || hl_eq_ascii(u, from, to, "func", caseless) {
+    return 1
+  }
+  if hl_eq_ascii(u, from, to, "class", caseless) || hl_eq_ascii(u, from, to, "interface", caseless) || hl_eq_ascii(u, from, to, "type", caseless) || hl_eq_ascii(u, from, to, "struct", caseless) || hl_eq_ascii(u, from, to, "enum", caseless) || hl_eq_ascii(u, from, to, "trait", caseless) || hl_eq_ascii(u, from, to, "impl", caseless) || hl_eq_ascii(u, from, to, "object", caseless) || hl_eq_ascii(u, from, to, "typealias", caseless) {
+    return 2
+  }
+  if hl_eq_ascii(u, from, to, "new", caseless) || hl_eq_ascii(u, from, to, "extends", caseless) || hl_eq_ascii(u, from, to, "implements", caseless) {
+    return 3
+  }
+  0
+}
+
+fn hl_lower_key(u : Array[Int], ascii_src : String, from : Int, to : Int) -> String {
+  let mut has_upper = false
+  let mut ascii = true
+  for i in from..<to {
+    let c = u[i]
+    if c >= 0x80 {
+      ascii = false
+      break
+    }
+    if c >= 65 && c <= 90 {
+      has_upper = true
+    }
+  }
+  if ascii {
+    if !has_upper {
+      return if ascii_src.length() > 0 { ascii_src.slice(from, to) } else { hl_ascii_str(u, from, to) }
+    }
+    let sb = StringBuilder::with_capacity(to - from)
+    for i in from..<to {
+      let c = u[i]
+      sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte())
+    }
+    return sb.to_string()
+  }
+  hl_lower(u, from, to)
 }
 
 /// The `ink` of `code` in `language` (`ink`), or None for code shown as it is: a language of plain text (or none),
 /// Markdown, or code empty or past `INK_LIMIT`.
 pub fn code_ink(code : String, language : String) -> Option[String] {
-  let lu = words_units(language)
-  let (la, lb) = wd_trimmed(lu, 0, lu.length())
-  let name = hl_lower(lu, la, lb)
+  let name = hl_norm_lang(language)
   if name == "" || name == "text" || name == "plain" || name == "txt" || name == "plaintext" || name == "markdown" || name == "md" {
     return None
   }
-  let u = words_units(code)
+  let clen = code.length()
+  if clen == 0 || clen > INK_LIMIT * 3 {
+    return None
+  }
+  let ascii = hl_is_ascii(code)
+  let u : Array[Int] = if ascii {
+    if clen > INK_LIMIT {
+      return None
+    }
+    let arr = Array::make(clen, 0)
+    for i in 0..<clen {
+      arr[i] = code.code_unit_at(i)
+    }
+    arr
+  } else {
+    words_units(code)
+  }
   if u.length() == 0 || u.length() > INK_LIMIT {
     return None
   }
+  let ascii_src = if ascii { code } else { "" }
   let s : Array[Int] = Array::make(u.length(), HL_TEXT)
   match name {
-    "json" | "jsonc" | "json5" => hl_data(u, s, true)
-    "yaml" | "yml" => hl_yaml(u, s)
-    "toml" | "ini" | "conf" => hl_data(u, s, false)
+    "json" | "jsonc" | "json5" => hl_data(u, s, ascii_src, true)
+    "yaml" | "yml" => hl_yaml(u, s, ascii_src)
+    "toml" | "ini" | "conf" => hl_data(u, s, ascii_src, false)
     "html" | "htm" | "xml" | "svg" => hl_markup(u, s)
     "css" | "scss" | "less" => hl_css(u, s)
     "diff" | "patch" => hl_diff(u, s)
     _ => {
       let l = hl_lang_of(name)
-      hl_program(u, s, l, l.id == HL_SHELL)
+      hl_program(u, s, ascii_src, l, l.id == HL_SHELL)
     }
   }
   hl_encode(u, s)
@@ -250,7 +416,8 @@ pub fn code_ink(code : String, language : String) -> Option[String] {
 
 /// The runs of `s`, each piece's scope, as `ink` writes them (`encode`).
 fn hl_encode(u : Array[Int], s : Array[Int]) -> Option[String] {
-  let sb = StringBuilder::new()
+  let cap0 = u.length() / 2 + 16
+  let sb = StringBuilder::with_capacity(if cap0 > 4096 { 4096 } else { cap0 })
   let mut cur = -1
   let mut start = 0
   let mut coloured = false
@@ -278,10 +445,17 @@ fn hl_encode(u : Array[Int], s : Array[Int]) -> Option[String] {
   Some(sb.to_string())
 }
 
+fn hl_write_uint(sb : StringBuilder, v : Int) -> Unit {
+  if v >= 10 {
+    hl_write_uint(sb, v / 10)
+  }
+  sb.write_byte((48 + v % 10).to_byte())
+}
+
 fn hl_run(sb : StringBuilder, cur : Int, length : Int) -> Unit {
-  sb.write_char((97 + cur).unsafe_to_char())
+  sb.write_byte((97 + cur).to_byte())
   if length != 1 {
-    sb.write_string(length.to_string())
+    hl_write_uint(sb, length)
   }
 }
 
@@ -324,9 +498,9 @@ fn hl_in(set : String, c : Int) -> Bool {
   if c < 0 || c > 127 {
     return false
   }
-  let bs = set.to_bytes()
-  for i in 0..<bs.length() {
-    if bs[i].to_int() == c {
+  let n = set.length()
+  for i in 0..<n {
+    if set.code_unit_at(i) == c {
       return true
     }
   }
@@ -339,22 +513,61 @@ fn hl_at(u : Array[Int], i : Int) -> Int {
 }
 
 fn hl_starts(u : Array[Int], i : Int, lit : String) -> Bool {
-  let bs = lit.to_bytes()
-  if i < 0 || i + bs.length() > u.length() {
+  let m = lit.length()
+  if i < 0 || i + m > u.length() {
     return false
   }
-  for k in 0..<bs.length() {
-    if u[i + k] != bs[k].to_int() {
+  for k in 0..<m {
+    if u[i + k] != lit.code_unit_at(k) {
       return false
     }
   }
   true
 }
 
+fn hl_starts2(u : Array[Int], i : Int, a : Int, b : Int) -> Bool {
+  i >= 0 && i + 1 < u.length() && u[i] == a && u[i + 1] == b
+}
+
+fn hl_starts3(u : Array[Int], i : Int, a : Int, b : Int, c : Int) -> Bool {
+  i >= 0 && i + 2 < u.length() && u[i] == a && u[i + 1] == b && u[i + 2] == c
+}
+
 fn hl_index_of(u : Array[Int], lit : String, from : Int) -> Int {
+  let m = lit.length()
+  let n = u.length()
+  if m == 0 {
+    return if from < 0 { 0 } else if from <= n { from } else { n }
+  }
+  if m > n {
+    return -1
+  }
+  let c0 = lit.code_unit_at(0)
+  let limit = n - m
   let mut i = if from < 0 { 0 } else { from }
-  while i < u.length() {
-    if hl_starts(u, i, lit) {
+  while i <= limit {
+    if u[i] == c0 {
+      let mut ok = true
+      for k in 1..<m {
+        if u[i + k] != lit.code_unit_at(k) {
+          ok = false
+          break
+        }
+      }
+      if ok {
+        return i
+      }
+    }
+    i += 1
+  }
+  -1
+}
+
+fn hl_index_of2(u : Array[Int], a : Int, b : Int, from : Int) -> Int {
+  let limit = u.length() - 2
+  let mut i = if from < 0 { 0 } else { from }
+  while i <= limit {
+    if u[i] == a && u[i + 1] == b {
       return i
     }
     i += 1
@@ -397,29 +610,30 @@ fn hl_before(u : Array[Int], j : Int) -> Int {
   if k >= 0 { u[k] } else { -1 }
 }
 
-/// Where `\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?` starting at `i` ends, or -1.
-fn hl_decimal_at(u : Array[Int], i : Int) -> Int {
-  if !hl_digit(hl_at(u, i)) {
+/// Where `\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?` starting at `i` ends before `limit`, or -1.
+fn hl_decimal_lim(u : Array[Int], i : Int, limit : Int) -> Int {
+  let at = fn(k : Int) -> Int { if k >= 0 && k < limit { u[k] } else { -1 } }
+  if !hl_digit(at(i)) {
     return -1
   }
   let mut j = i + 1
-  while hl_digit(hl_at(u, j)) || hl_at(u, j) == 95 {
+  while hl_digit(at(j)) || at(j) == 95 {
     j += 1
   }
-  if hl_at(u, j) == 46 && hl_digit(hl_at(u, j + 1)) {
+  if at(j) == 46 && hl_digit(at(j + 1)) {
     j += 2
-    while hl_digit(hl_at(u, j)) {
+    while hl_digit(at(j)) {
       j += 1
     }
   }
-  let e = hl_at(u, j)
+  let e = at(j)
   if e == 101 || e == 69 {
     let mut k = j + 1
-    if hl_at(u, k) == 43 || hl_at(u, k) == 45 {
+    if at(k) == 43 || at(k) == 45 {
       k += 1
     }
-    if hl_digit(hl_at(u, k)) {
-      while hl_digit(hl_at(u, k)) {
+    if hl_digit(at(k)) {
+      while hl_digit(at(k)) {
         k += 1
       }
       j = k
@@ -428,13 +642,13 @@ fn hl_decimal_at(u : Array[Int], i : Int) -> Int {
   j
 }
 
-/// Where `0x[0-9a-fA-F_]+` starting at `i` ends, or -1.
-fn hl_hex_at(u : Array[Int], i : Int) -> Int {
-  if hl_at(u, i) != 48 || hl_at(u, i + 1) != 120 {
+/// Where `0x[0-9a-fA-F_]+` starting at `i` ends before `limit`, or -1.
+fn hl_hex_lim(u : Array[Int], i : Int, limit : Int) -> Int {
+  if i < 0 || i + 1 >= limit || u[i] != 48 || u[i + 1] != 120 {
     return -1
   }
   let mut j = i + 2
-  while hl_hex(hl_at(u, j)) || hl_at(u, j) == 95 {
+  while j < limit && (hl_hex(u[j]) || u[j] == 95) {
     j += 1
   }
   if j == i + 2 { -1 } else { j }
@@ -442,8 +656,8 @@ fn hl_hex_at(u : Array[Int], i : Int) -> Int {
 
 /// Where a number starting at `i` ends, or -1 (`numberAt`: `NUMBER_AT`, its first alternative first).
 fn hl_number_at(u : Array[Int], i : Int) -> Int {
-  let hex = hl_hex_at(u, i)
-  if hex >= 0 { hex } else { hl_decimal_at(u, i) }
+  let hex = hl_hex_lim(u, i, u.length())
+  if hex >= 0 { hex } else { hl_decimal_lim(u, i, u.length()) }
 }
 
 /// Whether `u[from, to)` is a number whole (`NUMBER_WHOLE`).
@@ -451,11 +665,7 @@ fn hl_number_whole(u : Array[Int], from : Int, to : Int) -> Bool {
   if from >= to {
     return false
   }
-  let part : Array[Int] = []
-  for i in from..<to {
-    part.push(u[i])
-  }
-  hl_hex_at(part, 0) == part.length() || hl_decimal_at(part, 0) == part.length()
+  hl_hex_lim(u, from, to) == to || hl_decimal_lim(u, from, to) == to
 }
 
 /// A string from its opening quote at `i`: the quotes fainter than what is between (or `quote` as the string). Where it
@@ -492,14 +702,24 @@ fn hl_string(u : Array[Int], s : Array[Int], i : Int, color : Int, quote : Int) 
 }
 
 fn hl_operator(c : Int) -> Bool {
-  hl_in("+-*/%!&|^~?<>=", c)
+  c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 33 || c == 38 || c == 124 || c == 94 || c == 126 || c == 63 || c == 60 || c == 62 || c == 61
 }
 
-fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit {
+fn hl_prog_delim(c : Int) -> Bool {
+  c == 123 || c == 125 || c == 91 || c == 93 || c == 40 || c == 41 || c == 59 || c == 44 || c == 46 || c == 58
+}
+
+fn hl_op_is(u : Array[Int], i : Int, j : Int, a : Int, b : Int) -> Bool {
+  let len = j - i
+  if b < 0 { len == 1 && u[i] == a } else { len == 2 && u[i] == a && u[i + 1] == b }
+}
+
+fn hl_program(u : Array[Int], s : Array[Int], ascii_src : String, l : HlLang, shell : Bool) -> Unit {
   let n = u.length()
   let mut i = 0
-  let brackets : Array[Int] = []
-  let mut previous_word = ""
+  let track_brackets = l.id == HL_TS
+  let mut brackets : Option[Array[Int]] = None
+  let mut prev_role = 0
   let mut command = true
   let mut after_colon = false
   let punct = if l.plain_punct { HL_TEXT } else { HL_PUNCT }
@@ -517,16 +737,16 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
       let e = hl_line_end(u, i)
       hl_put(s, i, e, HL_COMMENT)
       i = e
-    } else if l.slash && hl_starts(u, i, "//") {
+    } else if l.slash && c == 47 && hl_starts2(u, i, 47, 47) {
       let e = hl_line_end(u, i)
       hl_put(s, i, e, HL_COMMENT)
       i = e
-    } else if l.slash && hl_starts(u, i, "/*") {
-      let close = hl_index_of(u, "*/", i + 2)
+    } else if l.slash && c == 47 && hl_starts2(u, i, 47, 42) {
+      let close = hl_index_of2(u, 42, 47, i + 2)
       let e = if close < 0 { n } else { close + 2 }
       hl_put(s, i, e, HL_COMMENT)
       i = e
-    } else if l.dash_dash && hl_starts(u, i, "--") {
+    } else if l.dash_dash && c == 45 && hl_starts2(u, i, 45, 45) {
       let e = hl_line_end(u, i)
       hl_put(s, i, e, HL_COMMENT)
       i = e
@@ -604,21 +824,35 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
       if l.id != HL_RUST && end > i && u[end - 1] == 33 {
         end -= 1
       }
-      let key = if l.caseless { hl_lower(u, i, end) } else { words_str(u, i, end) }
+      let wlen = end - i
+      let may_kw = hl_rule_ok_len(wlen) && (l.caseless || hl_ascii_range(u, i, end))
+      let key = if may_kw {
+        if l.caseless { hl_lower_key(u, ascii_src, i, end) } else { hl_word_str(u, ascii_src, i, end) }
+      } else {
+        ""
+      }
       let next_char = hl_next(u, end)
       let prev = hl_before(u, i)
       let first = u[i]
       let bang = end > i && u[end - 1] == 33
+      let in_brace = if track_brackets {
+        match brackets {
+          Some(bs) => bs.length() > 0 && bs[bs.length() - 1] == 123
+          None => false
+        }
+      } else {
+        false
+      }
       let color = if shell && command && end < n && u[end] == 61 {
         command = true
         HL_VARIABLE
       } else if shell && command {
-        if hl_has(l.control, key) {
+        if may_kw && hl_has(l.control, key) {
           HL_CONTROL
-        } else if hl_has(l.storage, key) {
+        } else if may_kw && hl_has(l.storage, key) {
           command = false
           HL_STORAGE
-        } else if hl_has(l.builtins, key) {
+        } else if may_kw && hl_has(l.builtins, key) {
           command = false
           HL_PROPERTY
         } else {
@@ -627,25 +861,25 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
         }
       } else if shell && prev == 61 {
         HL_VARIABLE
-      } else if hl_has(l.control, key) {
+      } else if may_kw && hl_has(l.control, key) {
         HL_CONTROL
-      } else if hl_has(l.storage, key) {
+      } else if may_kw && hl_has(l.storage, key) {
         HL_STORAGE
-      } else if hl_has(l.green, key) {
+      } else if may_kw && hl_has(l.green, key) {
         HL_CONTROL
-      } else if hl_has(l.red, key) {
+      } else if may_kw && hl_has(l.red, key) {
         HL_STORAGE
       } else if hl_this_word(u, i, end) {
         HL_CONSTANT
-      } else if hl_has(HL_FN_WORDS, previous_word) {
+      } else if prev_role == 1 {
         HL_FUNC
-      } else if hl_has(HL_TYPE_WORDS, previous_word) {
+      } else if prev_role == 2 {
         HL_TYPE
-      } else if hl_has(HL_NEW_WORDS, previous_word) {
+      } else if prev_role == 3 {
         HL_FUNC
       } else if next_char == 40 || (l.id == HL_RUST && bang) {
-        if hl_has(l.builtins, key) { HL_PROPERTY } else { HL_FUNC }
-      } else if hl_has(l.types, key) {
+        if may_kw && hl_has(l.builtins, key) { HL_PROPERTY } else { HL_FUNC }
+      } else if may_kw && hl_has(l.types, key) {
         HL_TYPE
       } else if after_colon && l.id != HL_PYTHON && hl_upper(first) {
         HL_TYPE
@@ -655,9 +889,9 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
         HL_TYPE
       } else if l.id == HL_RUST && hl_upper(first) {
         HL_TYPE
-      } else if l.id == HL_RUST && next_char == 58 && hl_starts(u, end, "::") {
+      } else if l.id == HL_RUST && next_char == 58 && hl_starts2(u, end, 58, 58) {
         HL_FUNC
-      } else if l.id == HL_TS && next_char == 58 && brackets.length() > 0 && brackets[brackets.length() - 1] == 123 && prev != 63 {
+      } else if in_brace && next_char == 58 && prev != 63 {
         HL_PROPERTY
       } else if l.variables {
         HL_VARIABLE
@@ -665,19 +899,27 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
         HL_TEXT
       }
       hl_put(s, i, end, color)
-      previous_word = key
+      prev_role = if may_kw { hl_prev_role_u(u, i, end, l.caseless) } else { 0 }
       after_colon = false
       i = end
     } else if c == 40 || c == 91 || c == 123 {
-      brackets.push(c)
+      if track_brackets {
+        match brackets {
+          Some(bs) => bs.push(c)
+          None => brackets = Some([c])
+        }
+      }
       hl_put(s, i, i + 1, punct)
       i += 1
       if shell {
         command = true
       }
     } else if c == 41 || c == 93 || c == 125 {
-      if brackets.length() > 0 {
-        let _ = brackets.pop()
+      if track_brackets {
+        match brackets {
+          Some(bs) => if bs.length() > 0 { let _ = bs.pop() }
+          None => ()
+        }
       }
       hl_put(s, i, i + 1, punct)
       i += 1
@@ -686,30 +928,31 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
       while j < n && (hl_operator(u[j]) || u[j] == 58) {
         j += 1
       }
-      let op = words_str(u, i, j)
       let spaced = (i == 0 || hl_blank(u[i - 1])) && (j >= n || hl_blank(u[j]))
+      let is_colon = hl_op_is(u, i, j, 58, -1)
+      let is_arrow = hl_op_is(u, i, j, 45, 62)
       let color = if shell {
-        if op == "|" || op == "||" || op == ">" || op == ">>" || op == "<" { HL_STORAGE } else { HL_PUNCT }
-      } else if op == "=" || op == ":=" || op == "=>" {
+        if hl_op_is(u, i, j, 124, -1) || hl_op_is(u, i, j, 124, 124) || hl_op_is(u, i, j, 62, -1) || hl_op_is(u, i, j, 62, 62) || hl_op_is(u, i, j, 60, -1) { HL_STORAGE } else { HL_PUNCT }
+      } else if hl_op_is(u, i, j, 61, -1) || hl_op_is(u, i, j, 58, 61) || hl_op_is(u, i, j, 61, 62) {
         HL_PUNCT
-      } else if op == ":" {
+      } else if is_colon {
         if l.id == HL_RUST { HL_STORAGE } else { punct }
-      } else if op == "::" || op == "->" {
+      } else if hl_op_is(u, i, j, 58, 58) || is_arrow {
         if l.id == HL_RUST { HL_STORAGE } else { HL_PUNCT }
-      } else if (op == "<" || op == ">") && !spaced {
+      } else if (hl_op_is(u, i, j, 60, -1) || hl_op_is(u, i, j, 62, -1)) && !spaced {
         punct
-      } else if op == "?" && l.plain_punct {
+      } else if hl_op_is(u, i, j, 63, -1) && l.plain_punct {
         HL_TEXT
       } else {
         HL_STORAGE
       }
       hl_put(s, i, j, color)
-      after_colon = op == ":" || op == "?:" || op == "->" || op == "):"
-      if shell && (op == "|" || op == "||" || op == "&&" || op == "&") {
+      after_colon = is_colon || hl_op_is(u, i, j, 63, 58) || is_arrow || hl_op_is(u, i, j, 41, 58)
+      if shell && (hl_op_is(u, i, j, 124, -1) || hl_op_is(u, i, j, 124, 124) || hl_op_is(u, i, j, 38, 38) || hl_op_is(u, i, j, 38, -1)) {
         command = true
       }
       i = j
-    } else if hl_in("{}[]();,.:", c) {
+    } else if hl_prog_delim(c) {
       hl_put(s, i, i + 1, punct)
       i += 1
       if shell && c == 59 {
@@ -726,12 +969,18 @@ fn hl_program(u : Array[Int], s : Array[Int], l : HlLang, shell : Bool) -> Unit 
 
 /// `word === "this" || word === "self" || word === "Self"`, read of the word as written (SQL's key is lowered).
 fn hl_this_word(u : Array[Int], from : Int, to : Int) -> Bool {
-  let w = words_str(u, from, to)
-  w == "this" || w == "self" || w == "Self"
+  if to - from != 4 {
+    return false
+  }
+  let a = u[from]
+  let b = u[from + 1]
+  let c = u[from + 2]
+  let d = u[from + 3]
+  (a == 116 && b == 104 && c == 105 && d == 115) || ((a == 115 || a == 83) && b == 101 && c == 108 && d == 102)
 }
 
 /// JSON (keys in the property colour, their quotes fainter) and TOML/INI (`key = value`) (`data`).
-fn hl_data(u : Array[Int], s : Array[Int], json : Bool) -> Unit {
+fn hl_data(u : Array[Int], s : Array[Int], ascii_src : String, json : Bool) -> Unit {
   let n = u.length()
   let mut i = 0
   while i < n {
@@ -740,7 +989,7 @@ fn hl_data(u : Array[Int], s : Array[Int], json : Bool) -> Unit {
       let e = hl_line_end(u, i)
       hl_put(s, i, e, HL_COMMENT)
       i = e
-    } else if json && hl_starts(u, i, "//") {
+    } else if json && c == 47 && hl_starts2(u, i, 47, 47) {
       let e = hl_line_end(u, i)
       hl_put(s, i, e, HL_COMMENT)
       i = e
@@ -762,11 +1011,11 @@ fn hl_data(u : Array[Int], s : Array[Int], json : Bool) -> Unit {
       }
     } else if hl_letter(c) || c == 95 {
       let mut j = i
-      while j < n && (hl_letter_or_digit(u[j]) || hl_in("_-.", u[j])) {
+      while j < n && (hl_letter_or_digit(u[j]) || u[j] == 95 || u[j] == 45 || u[j] == 46) {
         j += 1
       }
-      let word = words_str(u, i, j)
-      let color = if hl_has(HL_DATA_GREEN, word) {
+      let green = j - i >= 2 && j - i <= 5 && hl_ascii_range(u, i, j) && hl_has(HL_DATA_GREEN, hl_word_str(u, ascii_src, i, j))
+      let color = if green {
         HL_CONTROL
       } else if !json && hl_next(u, j) == 61 {
         HL_PROPERTY
@@ -775,7 +1024,7 @@ fn hl_data(u : Array[Int], s : Array[Int], json : Bool) -> Unit {
       }
       hl_put(s, i, j, color)
       i = j
-    } else if hl_in("{}[],:=", c) {
+    } else if c == 123 || c == 125 || c == 91 || c == 93 || c == 44 || c == 58 || c == 61 {
       hl_put(s, i, i + 1, HL_PUNCT)
       i += 1
     } else {
@@ -801,7 +1050,7 @@ fn hl_yaml_key(u : Array[Int], from : Int, to : Int) -> Int {
 }
 
 /// YAML: keys in the property colour; plain values are strings to Shiki (`yaml`).
-fn hl_yaml(u : Array[Int], s : Array[Int]) -> Unit {
+fn hl_yaml(u : Array[Int], s : Array[Int], ascii_src : String) -> Unit {
   let n = u.length()
   let mut i = 0
   while i < n {
@@ -848,12 +1097,13 @@ fn hl_yaml(u : Array[Int], s : Array[Int]) -> Unit {
         while v_end > j && words_space(u[v_end - 1]) {
           v_end -= 1
         }
-        let value = words_str(u, j, v_end)
-        let color = if hl_has(HL_DATA_GREEN, value) {
+        let vlen = v_end - j
+        let v_ascii = vlen >= 2 && vlen <= 5 && hl_ascii_range(u, j, v_end)
+        let color = if (vlen == 1 && u[j] == 126) || (v_ascii && hl_has(HL_DATA_GREEN, hl_word_str(u, ascii_src, j, v_end))) {
           HL_CONTROL
         } else if hl_number_whole(u, j, v_end) {
           HL_NUMBER
-        } else if hl_has(HL_YAML_MARKS, value) {
+        } else if (vlen == 1 && (u[j] == 124 || u[j] == 62)) || (vlen == 2 && hl_ascii_range(u, j, v_end) && hl_has(HL_YAML_MARKS, hl_word_str(u, ascii_src, j, v_end))) {
           HL_PUNCT
         } else {
           HL_STRING
@@ -872,7 +1122,7 @@ fn hl_markup(u : Array[Int], s : Array[Int]) -> Unit {
   let n = u.length()
   let mut i = 0
   while i < n {
-    if hl_starts(u, i, "<!--") {
+    if u[i] == 60 && hl_starts(u, i, "<!--") {
       let close = hl_index_of(u, "-->", i)
       let e = if close < 0 { n } else { close + 3 }
       hl_put(s, i, e, HL_COMMENT)
@@ -884,7 +1134,7 @@ fn hl_markup(u : Array[Int], s : Array[Int]) -> Unit {
       }
       hl_put(s, i, j, HL_PUNCT)
       let mut k = j
-      while k < n && (hl_letter_or_digit(u[k]) || hl_in("-_:.", u[k])) {
+      while k < n && (hl_letter_or_digit(u[k]) || u[k] == 45 || u[k] == 95 || u[k] == 58 || u[k] == 46) {
         k += 1
       }
       hl_put(s, j, k, HL_CONTROL)
@@ -900,7 +1150,7 @@ fn hl_markup(u : Array[Int], s : Array[Int]) -> Unit {
           i += 1
         } else {
           let mut e = i
-          while e < n && !hl_blank(u[e]) && !hl_in("=>/\"'", u[e]) {
+          while e < n && !hl_blank(u[e]) && u[e] != 61 && u[e] != 62 && u[e] != 47 && u[e] != 34 && u[e] != 39 {
             e += 1
           }
           if e == i {
@@ -958,8 +1208,8 @@ fn hl_css(u : Array[Int], s : Array[Int]) -> Unit {
       }
       in_block = delim_in_block
     }
-    if hl_starts(u, i, "/*") {
-      let close = hl_index_of(u, "*/", i + 2)
+    if c == 47 && hl_starts2(u, i, 47, 42) {
+      let close = hl_index_of2(u, 42, 47, i + 2)
       let e = if close < 0 { n } else { close + 2 }
       hl_put(s, i, e, HL_COMMENT)
       i = e
@@ -999,7 +1249,7 @@ fn hl_css(u : Array[Int], s : Array[Int]) -> Unit {
         j += 1
       }
       let color = if in_block && hl_next(u, j) == 58 {
-        if hl_starts(u, i, "--") { HL_VARIABLE } else { HL_PROPERTY }
+        if hl_starts2(u, i, 45, 45) { HL_VARIABLE } else { HL_PROPERTY }
       } else if in_block {
         HL_TEXT
       } else if i > 0 && (u[i - 1] == 46 || u[i - 1] == 58 || u[i - 1] == 35) {
@@ -1012,7 +1262,7 @@ fn hl_css(u : Array[Int], s : Array[Int]) -> Unit {
     } else if c == 62 || c == 43 || c == 126 {
       hl_put(s, i, i + 1, if depth == 0 || !in_block { HL_STORAGE } else { HL_PUNCT })
       i += 1
-    } else if hl_in(".:;,()@#*[]", c) {
+    } else if c == 46 || c == 58 || c == 59 || c == 44 || c == 40 || c == 41 || c == 64 || c == 35 || c == 42 || c == 91 || c == 93 {
       hl_put(s, i, i + 1, HL_PUNCT)
       i += 1
     } else {
@@ -1027,10 +1277,11 @@ fn hl_diff(u : Array[Int], s : Array[Int]) -> Unit {
   let mut i = 0
   while i < u.length() {
     let e = hl_line_end(u, i)
-    if hl_starts(u, i, "+++") || hl_starts(u, i, "---") {
+    let c = u[i]
+    if (c == 43 && hl_starts3(u, i, 43, 43, 43)) || (c == 45 && hl_starts3(u, i, 45, 45, 45)) {
       hl_put(s, i, i + 3, HL_PUNCT)
-      hl_put(s, i + 3, e, if u[i] == 43 { HL_ADDED } else { HL_REMOVED })
-    } else if hl_starts(u, i, "@@") {
+      hl_put(s, i + 3, e, if c == 43 { HL_ADDED } else { HL_REMOVED })
+    } else if c == 64 && hl_starts2(u, i, 64, 64) {
       // (a close past the line's end counts for nothing: looked for within the line alone)
       let mut close = i + 2
       while close + 1 < e && !(u[close] == 64 && u[close + 1] == 64) {
@@ -1046,9 +1297,9 @@ fn hl_diff(u : Array[Int], s : Array[Int]) -> Unit {
         hl_put(s, i + 2, close, HL_RANGE)
         hl_put(s, close, close + 2, HL_PUNCT)
       }
-    } else if hl_starts(u, i, "+") {
+    } else if c == 43 {
       hl_put(s, i, e, HL_ADDED)
-    } else if hl_starts(u, i, "-") {
+    } else if c == 45 {
       hl_put(s, i, e, HL_REMOVED)
     }
     i = e + 1

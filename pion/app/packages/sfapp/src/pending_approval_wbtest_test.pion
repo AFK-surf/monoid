@@ -20,14 +20,15 @@ test "pending approval sheet: shows device, verification code, grant summary, an
     if !(t.find("Pixel 9") is Some(_)) { panic("device name missing") }
     if !(t.find("K7M-4PX") is Some(_)) { panic("6-char device verification code missing") }
     if !(t.find("星火工作室") is Some(_)) { panic("workspace name missing") }
-    if !(t.find("批准后将授予") is Some(_)) { panic("grant summary header missing") }
+    if !(t.find("批准后，这台设备可以") is Some(_)) { panic("grant summary header missing") }
+    if !(t.find("12月12日 14:05 前") is Some(_)) { panic("until when it may be approved missing") }
     if !(t.find("林的库") is Some(_)) { panic("handover vault missing") }
     if !(t.find("安全码只显示在此设备上") is Option::None) { panic("pending approval should not show live 6-digit code note") }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("pending approval audit faults: " + faults.join(" | ")) }
-    let (dismiss_x, _, _, _) = t.get(.Button, label="忽略").rect
+    let (dismiss_x, _, _, _) = t.get(.Button, label="拒绝").rect
     let (approve_x, approve_y, approve_w, approve_h) = t.get(.Button, label="批准").rect
-    if !(dismiss_x < approve_x) { panic("忽略 should be to the left of 批准") }
+    if !(dismiss_x < approve_x) { panic("拒绝 should be to the left of 批准") }
     t.tap(approve_x + approve_w / 2.0, approve_y + approve_h / 2.0)
     t.run_for(ui::move_most_ms)
     if sf::presenting() { panic("sheet should close after tapping 批准") }
@@ -37,15 +38,15 @@ test "pending approval sheet: shows device, verification code, grant summary, an
 }
 
 ///|
-test "pending approval sheet: Ignore calls dismissPending" {
+test "pending approval sheet: 拒绝 calls dismissPending" {
   new_run()
   let t = settings_tester("home", mode="settings-pending-approval", shows="settings-pending-approval", platform=2)
   t.run_for(ui::move_most_ms)
   if !(sf::presenting()) { panic("pending approval sheet should present") }
-  let (x, y, w, h) = t.get(.Button, label="忽略").rect
+  let (x, y, w, h) = t.get(.Button, label="拒绝").rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  if sf::presenting() { panic("sheet should close after tapping 忽略") }
+  if sf::presenting() { panic("sheet should close after tapping 拒绝") }
   if !(settings::fixture_pending_approval_ended() == "dismiss") { panic("expected dismissPending call") }
   if !(settings::fixture_pending_approval_id() == "pend-1") { panic("expected pending id pend-1") }
 }

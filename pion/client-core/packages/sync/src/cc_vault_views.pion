@@ -258,15 +258,7 @@ fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, 
     None => ()
   }
   // (the latest first, as `sort` keeps those of one time in their order)
-  for i in 1..<rows.length() {
-    let cur = rows[i]
-    let mut j = i - 1
-    while j >= 0 && rows[j].at < cur.at {
-      rows[j + 1] = rows[j]
-      j -= 1
-    }
-    rows[j + 1] = cur
-  }
+  ins_sort(rows, fn(a, b) { a.at > b.at })
   Ok(rows)
 }
 
@@ -351,15 +343,7 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
     let row = vault_core::vault_item_row(self.lang, i, plain, last_use, vj_field(v, "lasts"))
     rows.push((row.name.unwrap_or(""), it.0, row))
   }
-  for i in 1..<rows.length() {
-    let cur = rows[i]
-    let mut j = i - 1
-    while j >= 0 && (rows[j].0 > cur.0 || (rows[j].0 == cur.0 && rows[j].1 > cur.1)) {
-      rows[j + 1] = rows[j]
-      j -= 1
-    }
-    rows[j + 1] = cur
-  }
+  ins_sort(rows, fn(a, b) { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) })
   let items : Array[core_bus::TypedVaultItem] = []
   for r in rows { items.push(r.2) }
   Ok(core_bus::TypedVaultItemsView::{ open: key.is_some(), items: core_bus::Rows::of(items) })
@@ -532,7 +516,7 @@ fn ClientCore::vault_no_key(self : ClientCore, ws : String, here : VaultHere, h 
 }
 
 /// The `vaults` topic (`vaultsView`).
-fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[core_bus::TypedVaultsView, protocol::CoreError] {
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(e) => return Err(e)
@@ -544,125 +528,113 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   }
   let safe = self.vault_safe(ws)
   let locked = self.vault_lock_of(ws, shown=true)
-  let refused : Array[base_codec::Json] = []
+  let refused : Array[core_bus::TypedVaultRefusal] = []
   for f in h.map("refused") {
-    match vault_name_of(names, f.0) {
-      Some(name) => {
+    for n in names {
+      if n.0 == f.0 {
         let code = match f.1 { base_codec::Json::Str(c) => c; _ => "" }
-        refused.push(base_codec::json_obj([
-          ("station", base_codec::json_str(f.0)),
-          ("name", base_codec::json_str(name)),
-          ("code", base_codec::json_str(if !safe && code == "vault_needs_lock" { "station_old" } else { code })),
-        ]))
-      }
-      None => ()
-    }
-  }
-  let base : Array[(String, base_codec::Json)] = [
-    ("available", base_codec::json_bool(self.vault_able())),
-    ("locked", base_codec::json_bool(safe && locked is Ok(_))),
-    ("canSign", base_codec::json_bool(false)),
-    ("setUp", base_codec::json_bool(false)),
-    ("vaults", base_codec::json_arr([])),
-    ("requests", base_codec::json_arr([])),
-    ("refused", base_codec::json_arr(refused)),
-  ]
-  match self.own_device_count() {
-    Some(n) => base.push(("ownDeviceCount", base_codec::json_int(n)))
-    None => ()
-  }
-  if self.device_id.length() > 0 {
-    base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
-  }
-  base.push(("thisDeviceText", base_codec::json_str(self.lock_device_text(self.device_kind, self.lock_device_name(), false))))
-  // (a first vault trusting this device: its own pre-registration's code, its root's code once on it, and a lock of
-  // the person's it is on that waits for the person, `cc_vault_accept.pion`)
-  let non_cas = if !safe && self.membership.effective_sub().length() > 0 { self.lock_writes.personal.non_cas_head } else { None }
-  if !safe && self.membership.effective_sub().length() > 0 {
-    self.personal_vault_elsewhere(base)
-    match non_cas {
-      Some(_) => {
-        base.push(("securityNoticeText", base_codec::json_str(i18n::tr(lang, "core-misc.vault.securityNoticeUnapproved", []))))
-        base.push(("lockedReason", base_codec::json_str("unverified_new_root")))
-      }
-      None => ()
-    }
-    match self.tofu_this_code(ws) {
-      Some(c) => base.push(("thisDeviceTofuCode", base_codec::json_str(c)))
-      None => ()
-    }
-    if self.personal_standing() == "member" {
-      match vault_core::lock_root_code(self.membership.effective_sub(), self.person_lock_root(), personal_first(self.personal_pinned())) {
-        Some(c) => base.push(("thisLockCode", base_codec::json_str(c)))
-        None => ()
+        refused.push(core_bus::TypedVaultRefusal::{
+          station: f.0, name: n.1,
+          code: if !safe && code == "vault_needs_lock" { "station_old" } else { code },
+        })
+        break
       }
     }
-    match self.tofu_candidate_json() {
-      Some(c) => base.push(("tofuCandidate", c))
-      None => ()
-    }
   }
-  // (said before the lock is: words waiting are shown whatever the person's own lock stands as, `vaultsView`)
-  match self.vault_setup_pending(ws, safe) {
-    Some(p) => base_codec::json_obj_set(base, "setupPending", base_codec::json_str(p))
-    None => ()
+  let sub = self.membership.effective_sub()
+  let non_cas = if !safe && sub.length() > 0 { self.lock_writes.personal.non_cas_head } else { None }
+  let base = core_bus::TypedVaultsView::{
+    own_device_count: if self.own_device_count() is Some(n) { Some(n.to_int64()) } else { None },
+    available: self.vault_able(),
+    locked: safe && locked is Ok(_),
+    can_sign: false,
+    state_text: None,
+    confirm_text: None,
+    set_up: false,
+    vaults: core_bus::Rows::of([]),
+    requests: core_bus::Rows::of([]),
+    refused: core_bus::Rows::of(refused),
+    plain: None,
+    plain_left: None,
+    status_text: "",
+    status_bad: false,
+    can_create_workspace: None,
+    has_recovery: None,
+    available_workspace_vaults: None,
+    this_device_code: if self.device_id.length() > 0 { Some(pair_device_code(self.device_id)) } else { None },
+    this_device_text: Some(self.lock_device_text(self.device_kind, self.lock_device_name(), false)),
+    this_device_tofu_code: if !safe && sub.length() > 0 { self.tofu_this_code(ws) } else { None },
+    this_lock_code: if !safe && sub.length() > 0 && self.personal_standing() == "member" {
+      vault_core::lock_root_code(sub, self.person_lock_root(), personal_first(self.personal_pinned()))
+    } else { None },
+    security_notice_text: if non_cas.is_some() { Some(i18n::tr(lang, "core-misc.vault.securityNoticeUnapproved", [])) } else { None },
+    locked_reason: if non_cas.is_some() { Some("unverified_new_root") } else { None },
+    tofu_candidate: if !safe && sub.length() > 0 { self.tofu_candidate() } else { None },
+    // (said before the lock is: words waiting are shown whatever the person's own lock stands as, `vaultsView`)
+    setup_pending: self.vault_setup_pending(ws, safe),
+    recovery_lost: None,
+    can_recover_replaced: None,
+    state: None,
+    tombstone_only: None,
+    old_device_recent: None,
+    blocked_stations: None,
+    legacy_stations: None,
+    archived_vault_count: None,
+    reset_notice_text: None,
+    can_revert_reset: None,
+    latest_reset_gen: None,
+    latest_reset_from: None,
+    latest_reset_to: None,
+    latest_reset_at: None,
+    latest_reset_at_text: None,
+    latest_reset_device_text: None,
+    reset_step: None,
+  }
+  let shape_err = vault_err("shape", "the value does not fit VaultsView")
+  let finish = fn(v : core_bus::TypedVaultsView, here_opt : Option[VaultHere], vs : ImmArray[core_bus::TypedVaultRow], req_n : Int) -> Result[core_bus::TypedVaultsView, protocol::CoreError] {
+    let a = self.vault_apply_reset_view_fields(ws, v, h, locked, here_opt, vs, safe, lang)
+    let counts : Array[Option[Int]] = []
+    for r in vs { counts.push(Some(r.items.to_int())) }
+    let (st, sb) = vault_core::vault_status_words(lang, counts, req_n)
+    let out = match a.state {
+      Some("orphaned") | Some("resetting") | Some("partial") => core_bus::TypedVaultsView::{ ..a, status_bad: true }
+      _ => core_bus::TypedVaultsView::{ ..a, status_text: st, status_bad: sb }
+    }
+    if core_bus::typed_vaults_valid(out) { Ok(out) } else { Err(shape_err) }
   }
   let lock = match locked {
     Ok(l) => l
     Err(_) => {
-      if safe {
-        base_codec::json_obj_set(base, "locked", base_codec::json_bool(true))
-      }
-      self.vault_apply_reset_view_fields(ws, base, h, locked, None, [], safe, lang)
-      let out = vault_core::vault_with_status(lang, base, [], 0)
-      let st = vj_text(out, "state")
-      if st == "orphaned" || st == "resetting" || st == "partial" {
-        return Ok(vault_merge(out, [("statusText", base_codec::json_str(vj_text(base_codec::json_obj(base), "statusText"))), ("statusBad", base_codec::json_bool(true))]))
-      }
-      return Ok(out)
+      let b0 = if safe { core_bus::TypedVaultsView::{ ..base, locked: true } } else { base }
+      return finish(b0, None, [].take_imm(), 0)
     }
   }
   let here = self.vault_here(ws, h, lock, shown=true)
-  let sub = self.membership.effective_sub()
   let vouched = self.vault_certs(h, lock)
-  match here.me {
-    Some((d, _)) => base_codec::json_obj_set(base, "thisDeviceCode", base_codec::json_str(pair_device_code(d)))
-    None => ()
-  }
-  let rows : Array[(String, String, base_codec::Json)] = []
+  let rows : Array[(String, String, core_bus::TypedVaultRow)] = []
   for f in h.map("vaults") {
     let v = f.1
     // (one waiting to be keyed anew too, where this device holds a key of it: `readAs`)
-    if sub.length() == 0 || !vault_members(v).contains(sub) {
-      continue
-    }
+    if sub.length() == 0 || !vault_members(v).contains(sub) { continue }
     match self.vault_read_as(ws, lock, v, match here.me { Some((d, _)) => Some(d); None => None }) {
       Some(read_by) => rows.push((vj_text(v, "name"), f.0, self.vault_row(ws, h, lock, read_by, here, vouched, v)))
       None => ()
     }
   }
-  for i in 1..<rows.length() {
-    let cur = rows[i]
-    let mut j = i - 1
-    while j >= 0 && (rows[j].0 > cur.0 || (rows[j].0 == cur.0 && rows[j].1 > cur.1)) {
-      rows[j + 1] = rows[j]
-      j -= 1
-    }
-    rows[j + 1] = cur
-  }
-  let vaults : Array[base_codec::Json] = []
+  ins_sort(rows, fn(a, b) { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) })
+  let vaults : Array[core_bus::TypedVaultRow] = []
+  let theirs : Array[String] = []
   for r in rows {
+    theirs.push(r.1)
     vaults.push(r.2)
   }
   let personal_word = i18n::tr(lang, "core-misc.vault.personal", [])
-  let reqs : Array[(Int64, base_codec::Json)] = []
+  let reqs : Array[(Int64, core_bus::TypedVaultRequest)] = []
   let mut browse_cache : Option[VaultBrowse] = None
   for f in h.map("requests") {
     let r = f.1
     let vid = vj_text(r, "vault")
-    if vj_field(r, "status") != Some("pending") || vid == VAULT_PLAIN {
-      continue
-    }
+    if vj_field(r, "status") != Some("pending") || vid == VAULT_PLAIN { continue }
     let target = h.get_in("vaults", vid)
     let for_me = match target {
       Some(t) => !vj_true(t, "deleted") && sub.length() > 0 && vault_members(t).contains(sub)
@@ -670,164 +642,103 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     }
     let browse = base_codec::json_get(r, "browse").is_some()
     let cross = base_codec::json_get(r, "cross")
-    if !(base_codec::json_get(r, "save").is_some() || browse || cross.is_some() || for_me) {
-      continue
-    }
+    if !(base_codec::json_get(r, "save").is_some() || browse || cross.is_some() || for_me) { continue }
     let station = vj_str(h.get_in("asked", vj_text(r, "id")))
     let row = if browse {
-      let c = match browse_cache {
-        Some(b) => b
-        None => {
-          let b = self.vault_browse(ws)
-          browse_cache = Some(b)
-          b
-        }
-      }
+      let c = if browse_cache is Some(b) { b } else { let b = self.vault_browse(ws); browse_cache = Some(b); b }
       let n = c.items_count()
-      let extra : Array[(String, base_codec::Json)] = [("browseWorkspaces", base_codec::json_int(c.workspaces.length())), ("browseItems", base_codec::json_int(n))]
-      if n == 0 && c.unkeyed > 0 && c.unread == 0 {
-        extra.push(("noKey", base_codec::json_bool(true)))
+      let q = match vault_core::vault_request_row(lang, r, None, personal_word, "chat", station) {
+        Some(x) => x
+        None => return Err(shape_err)
       }
-      vault_merge(vault_core::vault_request_row(lang, r, None, personal_word, "chat", station), extra)
+      core_bus::TypedVaultRequest::{
+        ..q,
+        browse_workspaces: Some(c.workspaces.length().to_int64()),
+        browse_items: Some(n.to_int64()),
+        no_key: if n == 0 && c.unkeyed > 0 && c.unread == 0 { Some(true) } else { q.no_key },
+      }
+    } else if cross is Some(c) {
+      let src = vj_text(c, "workspace")
+      let listing = self.vault_listing_of(src, vid, vj_text(r, "item"))
+      let q = match vault_core::vault_request_row(lang, r, if listing is Some(l) { vj_field(l, "name") } else { None }, vj_text(c, "vaultName"), self.vault_lasts_of(src, vid, vj_text(r, "item")), station) {
+        Some(x) => x
+        None => return Err(shape_err)
+      }
+      if (here.me.is_none() && !self.vault_lock_unread(src)) || self.vault_cross_no_key(src, Some(r)) {
+        core_bus::TypedVaultRequest::{ ..q, no_key: Some(true) }
+      } else { q }
     } else {
-      match cross {
-        Some(c) => {
-          let src = vj_text(c, "workspace")
-          let listing = self.vault_listing_of(src, vid, vj_text(r, "item"))
-          let lasts = self.vault_lasts_of(src, vid, vj_text(r, "item"))
-          let row = vault_core::vault_request_row(lang, r, match listing { Some(l) => vj_field(l, "name"); None => None }, vj_text(c, "vaultName"), lasts, station)
-          // (no key here where this device is none of this workspace's either: `crossNoKey`'s `self === null`)
-          let no_key = (here.me.is_none() && !self.vault_lock_unread(src)) || self.vault_cross_no_key(src, Some(r))
-          if no_key { vault_merge(row, [("noKey", base_codec::json_bool(true))]) } else { row }
+      let listing = self.vault_listing_of(ws, vid, vj_text(r, "item"))
+      let item_name = match base_codec::json_get(r, "save") {
+        Some(s) => vj_field(s, "name")
+        None => match base_codec::json_get(r, "describe") {
+          Some(d) => match base_codec::json_get(d, "was") { Some(w) => vj_field(w, "name"); None => None }
+          None => match base_codec::json_get(r, "remove") {
+            Some(x) => vj_field(x, "name")
+            None => if listing is Some(l) { vj_field(l, "name") } else { None }
+          }
         }
-        None => {
-          let listing = self.vault_listing_of(ws, vid, vj_text(r, "item"))
-          let item_name = match base_codec::json_get(r, "save") {
-            Some(s) => vj_field(s, "name")
-            None => match base_codec::json_get(r, "describe") {
-              Some(d) => match base_codec::json_get(d, "was") { Some(w) => vj_field(w, "name"); None => None }
-              None => match base_codec::json_get(r, "remove") {
-                Some(x) => vj_field(x, "name")
-                None => match listing { Some(l) => vj_field(l, "name"); None => None }
-              }
-            }
-          }
-          let vault_name = match target { Some(t) => vj_text(t, "name"); None => personal_word }
-          let lasts = match listing {
-            Some(l) => match vj_field(l, "lasts") { Some(x) => x; None => match target { Some(t) => match vj_field(t, "lasts") { Some(y) => y; None => "chat" }; None => "chat" } }
-            None => match target { Some(t) => match vj_field(t, "lasts") { Some(y) => y; None => "chat" }; None => "chat" }
-          }
-          let save = base_codec::json_get(r, "save").is_some() || base_codec::json_get(r, "describe").is_some() || base_codec::json_get(r, "remove").is_some()
-          let extra : Array[(String, base_codec::Json)] = []
-          let device = match here.me { Some((d, _)) => Some(d); None => None }
-          if vault_not_here(Some(r), device, here.box_key) {
-            extra.push(("notHere", base_codec::json_bool(true)))
-          }
-          if self.vault_no_key(ws, here, h, Some(r), save) {
-            extra.push(("noKey", base_codec::json_bool(true)))
-          }
-          vault_merge(vault_core::vault_request_row(lang, r, item_name, vault_name, lasts, station), extra)
-        }
+      }
+      let base_lasts = if target is Some(t) { vj_field(t, "lasts").unwrap_or("chat") } else { "chat" }
+      let lasts = if listing is Some(l) { vj_field(l, "lasts").unwrap_or(base_lasts) } else { base_lasts }
+      let save = base_codec::json_get(r, "save").is_some() || base_codec::json_get(r, "describe").is_some() || base_codec::json_get(r, "remove").is_some()
+      let device = if here.me is Some((d, _)) { Some(d) } else { None }
+      let q = match vault_core::vault_request_row(lang, r, item_name, if target is Some(t) { vj_text(t, "name") } else { personal_word }, lasts, station) {
+        Some(x) => x
+        None => return Err(shape_err)
+      }
+      core_bus::TypedVaultRequest::{
+        ..q,
+        not_here: if vault_not_here(Some(r), device, here.box_key) { Some(true) } else { q.not_here },
+        no_key: if self.vault_no_key(ws, here, h, Some(r), save) { Some(true) } else { q.no_key },
       }
     }
     reqs.push((vj_num(r, "at"), row))
   }
-  for i in 1..<reqs.length() {
-    let cur = reqs[i]
-    let mut j = i - 1
-    while j >= 0 && reqs[j].0 > cur.0 {
-      reqs[j + 1] = reqs[j]
-      j -= 1
-    }
-    reqs[j + 1] = cur
-  }
-  let requests : Array[base_codec::Json] = []
-  for r in reqs {
-    requests.push(r.1)
-  }
+  ins_sort(reqs, fn(a, b) { a.0 < b.0 })
+  let requests : Array[core_bus::TypedVaultRequest] = []
+  for r in reqs { requests.push(r.1) }
   let why = if here.me.is_none() { self.vault_why_not(ws) } else { None }
   // (no safe mode, their own lock begun nowhere yet: 开启 begins it with this device on it)
   let begins = here.me.is_none() && why.is_none() && self.vault_able() && !safe && self.personal_lock_known() == "none"
-  base_codec::json_obj_set(base, "canSign", base_codec::json_bool(non_cas.is_none() && (here.me.is_some() || begins)))
-  match why {
-    Some(e) => {
-      base_codec::json_obj_set(base, "stateText", base_codec::json_str(e.message))
-      if e.code == "vault_signer_unsaid" {
-        base_codec::json_obj_set(base, "confirmText", base_codec::json_str(i18n::tr(lang, "core-misc.vault.confirm", [])))
-      }
-    }
-    None => ()
-  }
-  base_codec::json_obj_set(base, "setUp", base_codec::json_bool(here.set_up))
   let mut has_ws_vault = false
   for f in h.map("vaults") {
-    if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && self.vault_trusted(lock, f.1) {
-      has_ws_vault = true
-    }
-  }
-  let theirs : Array[String] = []
-  for r in rows {
-    theirs.push(r.1)
+    if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && self.vault_trusted(lock, f.1) { has_ws_vault = true }
   }
   let available = self.vault_available_rows(ws, h, lock, theirs)
   // (a workspace vault a station says may be found is none to make a second of)
   let can_ws = here.set_up && (match here.me { Some((_, s)) => vault_is_admin(lock, s); None => false }) && !has_ws_vault && available.length() == 0
-  base_codec::json_obj_set(base, "canCreateWorkspace", base_codec::json_bool(can_ws))
   let mut has_recovery = false
-  match here.me {
-    Some((_, s)) => {
+  let me_sub = match here.me { Some((_, s)) => Some(s); None => None }
+  match me_sub {
+    Some(s) => {
       for c in vouched {
-        if c.1 == s && vj_field(c.0, "recovery").is_some() {
-          has_recovery = true
-        }
+        if c.1 == s && vj_field(c.0, "recovery").is_some() { has_recovery = true }
       }
     }
     None => ()
   }
-  if has_recovery {
-    base_codec::json_obj_set(base, "hasRecovery", base_codec::json_bool(true))
-  }
-  // (a vault a lock of the person's replaced since left to the words, or one whose re-anchoring is not done)
-  let me_sub = match here.me { Some((_, s)) => Some(s); None => None }
-  match me_sub {
-    Some(s) => if self.vault_has_lost_recovery(ws, s, h, lock) {
-      base_codec::json_obj_set(base, "recoveryLost", base_codec::json_bool(true))
-    }
-    None => ()
-  }
-  if self.vault_can_recover_replaced(ws, lock, me_sub, h) {
-    base_codec::json_obj_set(base, "canRecoverReplaced", base_codec::json_bool(true))
-  }
-  if available.length() > 0 {
-    base_codec::json_obj_set(base, "availableWorkspaceVaults", base_codec::json_arr(available))
-  }
-  base_codec::json_obj_set(base, "vaults", base_codec::json_arr(vaults))
-  base_codec::json_obj_set(base, "requests", base_codec::json_arr(requests))
   let mut plain_left = 0
   for f in h.map("plain") {
-    if !vj_true(f.1, "deleted") {
-      plain_left += 1
-    }
+    if !vj_true(f.1, "deleted") { plain_left += 1 }
   }
-  if plain_left > 0 {
-    base_codec::json_obj_set(base, "plainLeft", base_codec::json_int(plain_left))
+  let filled = core_bus::TypedVaultsView::{
+    ..base,
+    this_device_code: if here.me is Some((d, _)) { Some(pair_device_code(d)) } else { base.this_device_code },
+    can_sign: non_cas.is_none() && (here.me.is_some() || begins),
+    state_text: if why is Some(e) { Some(e.message) } else { None },
+    confirm_text: if why is Some(e) && e.code == "vault_signer_unsaid" { Some(i18n::tr(lang, "core-misc.vault.confirm", [])) } else { None },
+    set_up: here.set_up,
+    can_create_workspace: Some(can_ws),
+    has_recovery: opt_true(has_recovery),
+    recovery_lost: if me_sub is Some(s) && self.vault_has_lost_recovery(ws, s, h, lock) { Some(true) } else { None },
+    can_recover_replaced: opt_true(self.vault_can_recover_replaced(ws, lock, me_sub, h)),
+    available_workspace_vaults: if available.length() > 0 { Some(core_bus::Rows::of(available)) } else { None },
+    vaults: core_bus::Rows::of(vaults),
+    requests: core_bus::Rows::of(requests),
+    plain_left: if plain_left > 0 { Some(plain_left.to_int64()) } else { None },
   }
-  self.vault_apply_reset_view_fields(ws, base, h, locked, Some(here), vaults, safe, lang)
-  let out = vault_core::vault_with_status(lang, base, vaults, requests.length())
-  let st = vj_text(out, "state")
-  if st == "orphaned" || st == "resetting" || st == "partial" {
-    return Ok(vault_merge(out, [("statusText", base_codec::json_str(vj_text(base_codec::json_obj(base), "statusText"))), ("statusBad", base_codec::json_bool(true))]))
-  }
-  Ok(out)
-}
-
-fn vault_name_of(names : Array[(String, String)], id : String) -> Option[String] {
-  for n in names {
-    if n.0 == id {
-      return Some(n.1)
-    }
-  }
-  None
+  finish(filled, Some(here), filled.vaults.items, filled.requests.items.length())
 }
 
 fn vault_merge(row : base_codec::Json, extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
@@ -880,7 +791,7 @@ fn ClientCore::vault_row(
   here : VaultHere,
   vouched : Array[(base_codec::Json, String)],
   v : base_codec::Json,
-) -> base_codec::Json {
+) -> core_bus::TypedVaultRow {
   let id = vj_text(v, "id")
   let sub = self.membership.effective_sub()
   let members = vault_members(v)
@@ -921,7 +832,7 @@ fn ClientCore::vault_row(
   }
   let me_device = match here.me { Some((d, _)) => d; None => "" }
   let me_sub = match here.me { Some((_, s)) => s; None => "" }
-  let device_row = fn(device : String, dev_sub : String, at : Int64, pending : Option[(String, String)]) -> base_codec::Json {
+  let device_row = fn(device : String, dev_sub : String, at : Int64, pending : Option[(String, String)]) -> core_bus::TypedVaultDeviceRow {
     let (owner_name, owner_email) = self.vault_member_info(ws, dev_sub)
     vault_core::vault_device_row(
       device,
@@ -935,7 +846,7 @@ fn ClientCore::vault_row(
       pending,
     )
   }
-  let authorized : Array[(Bool, Int64, String, base_codec::Json)] = []
+  let authorized : Array[(Bool, Int64, String, core_bus::TypedVaultDeviceRow)] = []
   let keyed_subs : Array[String] = []
   let keyed_here = here.keyed(v)
   for k in vault_keys(v) {
@@ -948,24 +859,13 @@ fn ClientCore::vault_row(
           keyed_subs.push(ks)
         }
         let row = device_row(vj_text(c, "device"), ks, vj_num(c, "at"), None)
-        authorized.push((vj_true(row, "current"), vj_num(c, "at"), vj_text(c, "device"), row))
+        authorized.push((row.current, vj_num(c, "at"), vj_text(c, "device"), row))
       }
       None => ()
     }
   }
-  for i in 1..<authorized.length() {
-    let cur = authorized[i]
-    let mut j = i - 1
-    let before = fn(a : (Bool, Int64, String, base_codec::Json), b : (Bool, Int64, String, base_codec::Json)) -> Bool {
-      if a.0 != b.0 { a.0 } else if a.1 != b.1 { a.1 > b.1 } else { a.2 < b.2 }
-    }
-    while j >= 0 && before(cur, authorized[j]) {
-      authorized[j + 1] = authorized[j]
-      j -= 1
-    }
-    authorized[j + 1] = cur
-  }
-  let pending : Array[(Int64, String, base_codec::Json)] = []
+  ins_sort(authorized, fn(a, b) { if a.0 != b.0 { a.0 } else if a.1 != b.1 { a.1 > b.1 } else { a.2 < b.2 } })
+  let pending : Array[(Int64, String, core_bus::TypedVaultDeviceRow)] = []
   let pending_by : Array[(String, Int)] = []
   for c in vouched {
     let (cert, csub) = c
@@ -995,15 +895,7 @@ fn ClientCore::vault_row(
       pending_by.push((csub, 1))
     }
   }
-  for i in 1..<pending.length() {
-    let cur = pending[i]
-    let mut j = i - 1
-    while j >= 0 && (pending[j].0 < cur.0 || (pending[j].0 == cur.0 && pending[j].1 > cur.1)) {
-      pending[j + 1] = pending[j]
-      j -= 1
-    }
-    pending[j + 1] = cur
-  }
+  ins_sort(pending, fn(a, b) { a.0 > b.0 || (a.0 == b.0 && a.1 < b.1) })
   let mut items = 0
   for it in self.vault_items_or_none(ws, id) {
     if !vj_true(it.1, "deleted") {
@@ -1026,109 +918,100 @@ fn ClientCore::vault_row(
     }
     _ => None
   }
-  let member_rows : Array[base_codec::Json] = []
+  let member_rows : Array[core_bus::TypedVaultMember] = []
   for m in members {
     let (name, email) = self.vault_member_info(ws, m)
-    let fs : Array[(String, base_codec::Json)] = [("sub", base_codec::json_str(m)), ("name", base_codec::json_str(name))]
-    if is_ws && email.length() > 0 {
-      fs.push(("email", base_codec::json_str(email)))
-    }
-    fs.push(("keyed", base_codec::json_bool(keyed_subs.contains(m))))
-    match approvers {
-      Some(a) => if a.contains(m) { fs.push(("approves", base_codec::json_bool(true))) }
-      None => ()
-    }
-    if sub.length() > 0 && m == sub {
-      fs.push(("self", base_codec::json_bool(true)))
-    }
+    let mut pend_n : Option[Int64] = None
     for p in pending_by {
-      if p.0 == m && p.1 > 0 {
-        fs.push(("pendingDevices", base_codec::json_int(p.1)))
-      }
+      if p.0 == m && p.1 > 0 { pend_n = Some(p.1.to_int64()) }
     }
-    member_rows.push(base_codec::json_obj(fs))
+    member_rows.push(core_bus::TypedVaultMember::{
+      sub: m, name,
+      email: if is_ws && email.length() > 0 { Some(email) } else { None },
+      keyed: Some(keyed_subs.contains(m)),
+      approves: if approvers is Some(a) && a.contains(m) { Some(true) } else { None },
+      is_self: opt_true(sub.length() > 0 && m == sub),
+      pending_devices: pend_n,
+    })
   }
   let host = self.vault_host_of(ws, id)
   let mut station_name = ""
   for s in list_workspace_stations(self.db, ws) {
-    if s.id == host {
-      station_name = s.name
-    }
+    if s.id == host { station_name = s.name }
   }
-  let auth_rows : Array[base_codec::Json] = []
-  for a in authorized {
-    auth_rows.push(a.3)
-  }
-  let pend_rows : Array[base_codec::Json] = []
-  for p in pending {
-    pend_rows.push(p.2)
-  }
-  let out : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(vj_text(v, "name"))),
-    ("owner", base_codec::json_str(vj_text(v, "owner"))),
-    ("ownerName", base_codec::json_str(self.vault_member_info(ws, vj_text(v, "owner")).0)),
-    ("mine", base_codec::json_bool(vj_text(v, "owner") == sub)),
-    ("scope", base_codec::json_str(if is_ws { "workspace" } else { "personal" })),
-    ("manages", base_codec::json_bool(sub.length() > 0 && vault_can_manage(lock, v, sub))),
-    ("members", base_codec::json_arr(member_rows)),
-    ("station", base_codec::json_str(host)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("items", base_codec::json_int(items)),
-    ("devices", base_codec::json_int(vault_keys(v).length())),
-    ("open", base_codec::json_bool(self.vault_kept_key(ws, v).is_some())),
-    ("keyed", base_codec::json_bool(keyed_here)),
-    ("missing", base_codec::json_int(pend_rows.length())),
-    ("recoverable", base_codec::json_bool(base_codec::json_get(v, "recovery").is_some())),
-    ("lasts", base_codec::json_str(match vj_field(v, "lasts") { Some(l) => l; None => "chat" })),
-    ("authorizedDevices", base_codec::json_arr(auth_rows)),
-    ("pendingDevices", base_codec::json_arr(pend_rows)),
-  ]
-  // This row is readable under an earlier lock when the current lock no longer takes it.
-  if !self.vault_trusted(lock, v) {
-    out.push(("waits", base_codec::json_str(self.vault_waits_on(ws, id))))
-  }
+  let auth_rows : Array[core_bus::TypedVaultDeviceRow] = []
+  for a in authorized { auth_rows.push(a.3) }
+  let pend_rows : Array[core_bus::TypedVaultDeviceRow] = []
+  for p in pending { pend_rows.push(p.2) }
+  let mut join_requests : Option[core_bus::Rows[core_bus::TypedVaultJoinRequestRow]] = None
+  let mut unjoined_count : Option[Int64] = None
   if is_ws {
-    // (the workspace's members as its view lists them, each once; none listed, the lock's)
     let ws_subs : Array[String] = []
     match self.vault_ws_view(ws) {
       Some(view) => {
         for m in vj_arr(base_codec::json_get(view, "members")) {
           let s = vj_text(m, "sub")
-          if s.length() > 0 && !ws_subs.contains(s) {
-            ws_subs.push(s)
-          }
+          if s.length() > 0 && !ws_subs.contains(s) { ws_subs.push(s) }
         }
       }
       None => ()
     }
     if ws_subs.length() == 0 {
       for s in lock.members.keys() {
-        if s.length() > 0 && !ws_subs.contains(s) {
-          ws_subs.push(s)
-        }
+        if s.length() > 0 && !ws_subs.contains(s) { ws_subs.push(s) }
       }
     }
     let mut unjoined = 0
     for s in ws_subs {
-      if !members.contains(s) {
-        unjoined += 1
-      }
+      if !members.contains(s) { unjoined += 1 }
     }
     if sub.length() > 0 && vault_can_manage(lock, v, sub) {
       let asks = self.vault_join_requests_rows(ws, h, lock, v)
-      if asks.length() > 0 {
-        out.push(("joinRequests", base_codec::json_arr(asks)))
-      }
+      if asks.length() > 0 { join_requests = Some(core_bus::Rows::of(asks)) }
     }
-    out.push(("unjoinedCount", base_codec::json_int(unjoined)))
+    unjoined_count = Some(unjoined.to_int64())
   }
-  match asked_to {
-    Some(t) => out.push(("askedTo", base_codec::json_str(t)))
-    None => ()
+  let owner = vj_text(v, "owner")
+  core_bus::TypedVaultRow::{
+    id,
+    name: vj_text(v, "name"),
+    owner,
+    owner_name: self.vault_member_info(ws, owner).0,
+    mine: owner == sub,
+    vault_scope: Some(if is_ws { "workspace" } else { "personal" }),
+    manages: Some(sub.length() > 0 && vault_can_manage(lock, v, sub)),
+    members: core_bus::Rows::of(member_rows),
+    station: host,
+    station_name,
+    items: items.to_int64(),
+    devices: vault_keys(v).length().to_int64(),
+    open: self.vault_kept_key(ws, v).is_some(),
+    keyed: keyed_here,
+    missing: pend_rows.length().to_int64(),
+    recoverable: base_codec::json_get(v, "recovery").is_some(),
+    lasts: Some(vj_field(v, "lasts").unwrap_or("chat")),
+    waits: if !self.vault_trusted(lock, v) { Some(self.vault_waits_on(ws, id)) } else { None },
+    authorized_devices: Some(core_bus::Rows::of(auth_rows)),
+    pending_devices: Some(core_bus::Rows::of(pend_rows)),
+    join_requests,
+    unjoined_count,
+    asked_to,
+    ask_fallback: opt_true(is_ws && !keyed_here && self.vault.ask_fallback.contains(ws + "/" + id)),
   }
-  if is_ws && !keyed_here && self.vault.ask_fallback.contains(ws + "/" + id) {
-    out.push(("askFallback", base_codec::json_bool(true)))
+}
+
+fn ins_sort[T](arr : Array[T], before : (T, T) -> Bool) -> Unit {
+  for i in 1..<arr.length() {
+    let cur = arr[i]
+    let mut j = i - 1
+    while j >= 0 && before(cur, arr[j]) {
+      arr[j + 1] = arr[j]
+      j -= 1
+    }
+    arr[j + 1] = cur
   }
-  base_codec::json_obj(out)
+}
+
+fn opt_true(b : Bool) -> Option[Bool] {
+  if b { Some(true) } else { None }
 }

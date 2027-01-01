@@ -75,7 +75,7 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
     panic("expected top-level read and keep together before rename")
   }
   bluedot_press(items, read)
-  if !(calls.length() == 1 && calls[0].0 == "chat.read" && calls[0].1.stringify() == "{\"station\":\"ws1/st1\",\"thread\":7,\"seq\":41}") {
+  if !(calls.length() == 1 && calls[0].0 == "chat.read" && calls[0].1.stringify() == "{\"station\":\"ws1/st1\",\"thread\":7,\"seq\":41,\"id\":\"c1\",\"session\":\"thread:7\"}") {
     panic("标为已读 reads up to its last message: \{collections::arr_map(calls, fn(c) { c.0 + c.1.stringify() }).join(", ")}")
   }
   // a card waiting on the viewer: 忽略待处理, that card let go; read, 标为已读 not offered

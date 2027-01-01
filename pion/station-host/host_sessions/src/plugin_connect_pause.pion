@@ -227,10 +227,51 @@ fn collect_plugin_runs_for_move_pause(data : String, ids : ImmArray[String], op_
   gone
 }
 
+/// Verifies every explicit `kind: "plugin"` connect in `ids` has an empty, readable inbound spool
+/// after its driver drains. Fails closed if `config.json` or any spool is unreadable, or if any spool
+/// still holds pending entries (including connects not currently running).
+fn plugin_move_pause_spools_clear(w : World, data : String, home : String, ids : ImmArray[String]) -> Bool {
+  let want : Map[String, Bool] = Map::new()
+  for id in ids {
+    if id != "" { want.set(id, true) }
+  }
+  if want.keys().length() == 0 { return true }
+  let cs = match host_connects::read_connects_config_path_strict(data) {
+    Ok(xs) => xs
+    Err(e) => {
+      io_eprintln(w, "connects: move pause refused; cannot read config.json to inspect plugin spools: " + e)
+      return false
+    }
+  }
+  for c in cs {
+    if c.kind != "plugin" || !want.contains(c.id) { continue }
+    let ws = if c.workspace != "" { c.workspace } else { home }
+    if ws == "" {
+      io_eprintln(w, "connects: move pause refused for plugin connect " + c.id + "; workspace is unknown")
+      return false
+    }
+    let sids = if c.id.starts_with("plugin:") { [c.id] } else { [c.id, "plugin:" + c.id] }
+    for sid in sids {
+      match plugin_inbound_spool_state(data, ws, sid) {
+        Ok(0) => ()
+        Ok(n) => {
+          io_eprintln(w, "connects: move pause refused for plugin connect " + c.id + "; inbound spool (" + sid + ") still has " + n.to_string() + " pending event(s)")
+          return false
+        }
+        Err(why) => {
+          io_eprintln(w, "connects: move pause refused for plugin connect " + c.id + "; inbound spool (" + sid + ") is unreadable: " + why)
+          return false
+        }
+      }
+    }
+  }
+  true
+}
+
 /// Actor-safe pause entry: registers `(op_id, op_gen)` synchronously before spawning `plugin_move_drain`
 /// and never reads `config.json` or waits on `PLUGIN_CONNECTS_SETTLING` on the actor thread.
 /// Empty `ids` (actor sync markers) do not retain any entry in `PLUGIN_MOVE_PAUSES`.
-fn pause_connects_with_plugins(w : World, s : Scope, data : String, _home : String, pausing : Map[String, Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : String, pausing : Map[String, Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
   let tok = if op_id != "" { op_id } else { plugin_pause_op_id("pause") }
   if ids.length() == 0 {
     pausing.set(tok, reply)
@@ -247,7 +288,19 @@ fn pause_connects_with_plugins(w : World, s : Scope, data : String, _home : Stri
   PAUSING_JOIN.with_lock(fn(m) { m.set(tok, (2, true)) })
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_move_drain", fn(_s : Scope) -> Unit {
     let gone = collect_plugin_runs_for_move_pause(data, ids, tok, op_gen)
-    let ok = if gone.length() == 0 { true } else { drained_in(gone, host_plugins::STOP_BUDGET_MS) }
+    let tg_gone = BUILTIN_TG_REGISTRY.collect_for_move_pause(ids, tok, op_gen)
+    let wx_gone = collect_builtin_wx_runs_for_move_pause(ids, tok, op_gen)
+    let sl_gone = collect_builtin_slack_runs_for_move_pause(ids, tok, op_gen)
+    let until = clock_monotonic_us() / 1000L + host_plugins::STOP_BUDGET_MS
+    let left_p = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+    let ok_p = if gone.length() == 0 { true } else { drained_in(gone, left_p) }
+    let left_tg = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+    let ok_tg = if tg_gone.length() == 0 { true } else { BUILTIN_TG_REGISTRY.drained_in(tg_gone, left_tg) }
+    let left_wx = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+    let ok_wx = if wx_gone.length() == 0 { true } else { drained_builtin_wx_in(wx_gone, left_wx) }
+    let left_sl = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+    let ok_sl = if sl_gone.length() == 0 { true } else { drained_builtin_slack_in(sl_gone, left_sl) }
+    let ok = ok_p && ok_tg && ok_wx && ok_sl && plugin_move_pause_spools_clear(w, data, home, ids)
     let _ = inbound.send(host_connects::ConnectInboundEvent::{
       kind: if ok { "drained" } else { "undrained" },
       connect_id: tok, workspace: "", surface: "", channel: "", thread_ts: "", message_ts: "",

@@ -107,7 +107,8 @@ test("Sign in with Apple via choosePage: Private Relay new user, name preserved 
     const b = await startBrowser(h, "10.20.0.1");
     assert.match(b.page, /name="via" value="google"/);
     assert.match(b.page, /name="via" value="apple"/);
-    assert.match(b.start.headers.get("content-security-policy")!, /form-action 'self' https:\/\/accounts\.google\.com https:\/\/appleid\.apple\.com;/);
+    // Chromium checks form-action across the entire 3xx redirect chain, so choosePage must allow the loopback callback too.
+    assert.match(b.start.headers.get("content-security-policy")!, /form-action 'self' https:\/\/accounts\.google\.com https:\/\/appleid\.apple\.com http:\/\/127\.0\.0\.1:32145;/);
 
     const gone = await b.post({ via: "apple" });
     assert.equal(gone.status, 302);
@@ -126,7 +127,6 @@ test("Sign in with Apple via choosePage: Private Relay new user, name preserved 
     assert.equal(first.posted.status, 303);
     assert.equal(first.again!.searchParams.has("code"), false, "authorization code stays out of URL");
     const tokens = await b.exchange(first.back!);
-    assert.equal(await h.signInProof(tokens.subject), undefined);
     assert.equal(tokens.subject, "apple_001234_0123456789abcdef0123456789abcdef_1234");
     assert.equal(tokens.email, "hidden@privaterelay.appleid.com");
     assert.equal(tokens.name, "Ada Lovelace");
@@ -164,7 +164,6 @@ test("switching to email signs in with the selected address", async t => {
   const email = "lin@example.test";
   assert.equal((await b.post({ via: "email", email })).status, 200);
   const tokens = await b.exchange(await b.post({ via: "code", code: codeFor(h, email) }));
-  assert.equal(await h.signInProof(tokens.subject), "code");
   assert.equal(tokens.email, email);
   assert.match(tokens.subject, /^em-/);
   const dir = await h.object("DIRECTORY", "primary");
@@ -207,7 +206,6 @@ test("Comma-style OTP linking: existing Google account requires email OTP before
     // Valid OTP links Apple to Carol's existing Google account and keeps her workspaces, name and avatar.
     const linked = await b.post({ via: "code", code: otp });
     const appleTokens = await b.exchange(linked);
-    assert.equal(await h.signInProof(appleTokens.subject), "code");
     assert.equal(appleTokens.subject, "carol", "linked to original Google account sub");
     assert.equal(appleTokens.name, "Name of carol", "keeps original account name");
     const me = (await (await h.as(appleTokens)("GET", "/v1/me")).json()) as { user: { name: string; picture: string }; workspaces: { name: string }[] };
@@ -227,7 +225,6 @@ test("Comma-style OTP linking: existing Google account requires email OTP before
     assert.equal(flow2.back!.status, 302, "already linked: goes straight to callback");
     assert.equal(h.mails.length, mailCountBefore, "no OTP sent on subsequent Apple login");
     const tokens2 = await b2.exchange(flow2.back!);
-    assert.equal(await h.signInProof(tokens2.subject), undefined);
     assert.equal(tokens2.subject, "carol");
     assert.equal(tokens2.name, "Name of carol");
 
@@ -339,12 +336,11 @@ test("security: cookie binding, single-use replay, invalid claims, cancel, and u
     });
     const appleAdmin = await bAdmin.exchange(adminFlow.back!);
     assert.equal(appleAdmin.email, "alice@example.test");
-    assert.equal((await h.as(appleAdmin, "admin")("GET", "/v1/admin/me")).status, 404);
+    assert.notEqual(appleAdmin.subject, "alice");
 
-    // Real Google admin alice still gets admin console access.
+    // Real Google admin alice keeps her own subject.
     const googleAdmin = await h.login("alice");
     assert.equal(googleAdmin.subject, "alice");
-    assert.equal((await h.as(googleAdmin, "admin")("GET", "/v1/admin/me")).status, 200);
 
     // Console host redirects /v1/auth/apple/start to PUBLIC_ORIGIN.
     const moved = await h.fetchAdmin("/v1/auth/apple/start?state=x", { redirect: "manual" });

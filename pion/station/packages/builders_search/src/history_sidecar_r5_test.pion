@@ -1,0 +1,41 @@
+// Pure-Pion unit tests for R5 `active_postings` unique-gram sub-tx partitioning.
+
+fn hscr5_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_sidecar_r5_test: " + msg)
+  }
+}
+
+test "history_sidecar_r5: partition_ap_keys_by_unique_grams groups by gram and caps each slice" {
+  // Empty input.
+  hscr5_expect(partition_ap_keys_by_unique_grams([], 4).length() == 0, "empty")
+
+  // Multiple bids for the same gram stay together in the same slice.
+  let keys : Array[Int64] = []
+  for g in 0..<10 {
+    for b in 1L..<4L {
+      keys.push((g.to_int64() << 32) | b)
+    }
+  }
+  let parts = partition_ap_keys_by_unique_grams(keys, 4)
+  hscr5_expect(parts.length() == 3, "expected 3 slices for 10 grams at cap 4, got " + parts.length().to_string())
+  hscr5_expect(parts[0].0 == 0 && parts[0].1 == 12, "slice 0 expected [0, 12)")
+  hscr5_expect(parts[1].0 == 12 && parts[1].1 == 24, "slice 1 expected [12, 24)")
+  hscr5_expect(parts[2].0 == 24 && parts[2].1 == 30, "slice 2 expected [24, 30)")
+
+  // Fast path: <= cap unique grams yields exactly 1 slice.
+  let small : Array[Int64] = [(1L << 32) | 5L, (1L << 32) | 6L, (2L << 32) | 7L]
+  let sp = partition_ap_keys_by_unique_grams(small, 2048)
+  hscr5_expect(sp.length() == 1 && sp[0].0 == 0 && sp[0].1 == 3, "small single slice")
+
+  // Wide single block with 5,000 unique grams splits into 3 slices <= 2,048 each.
+  let wide : Array[Int64] = []
+  for g in 0..<5000 {
+    wide.push((g.to_int64() << 32) | 449L)
+  }
+  let wp = partition_ap_keys_by_unique_grams(wide, HISTORY_MAX_UNIQUE_GRAMS_PER_TX)
+  hscr5_expect(wp.length() == 3, "wide 5000 grams expected 3 slices, got " + wp.length().to_string())
+  hscr5_expect(wp[0].1 - wp[0].0 == 2048, "wide slice 0 size 2048")
+  hscr5_expect(wp[1].1 - wp[1].0 == 2048, "wide slice 1 size 2048")
+  hscr5_expect(wp[2].1 - wp[2].0 == 904, "wide slice 2 size 904")
+}

@@ -102,7 +102,7 @@ test "the bell lists what the sidebar marks, by the same rule (marks.ts rowMade,
   ca_must(broke.tone.is_none() && broke.failure.is_none(), "another's failure: none")
   // A card of theirs in a chat of theirs that went wrong: waits, its failure still named (`rowTone`).
   let both = ca_marked("{\"thread\":7,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"card\":" + ca_card("lin@example.com") + ",\"agents\":" + ca_agents("failed") + "}", false)
-  ca_must(both.tone == Some("wait") && both.waits && both.decision_seq == Some(5) && both.failure.is_some(), "wait and failed: waits, failure named")
+  ca_must(both.tone == Some("wait") && both.waits && both.decision_seq == Some(5L) && both.failure.is_some(), "wait and failed: waits, failure named")
 }
 
 test "chatWatch: only a pending request for this viewer has a kind, regardless of its wording" {

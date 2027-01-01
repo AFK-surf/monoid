@@ -66,6 +66,13 @@ fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], 
             }
             None => ()
           }
+          match viewer_confirmed_read_of_i64(marks, wr.station, th.to_string()) {
+            Some(n) => {
+              sb.write_string(",\"confRead\":")
+              sb.write_string(n.to_string())
+            }
+            None => ()
+          }
         }
         if check_hidden && marks.hidden.contains(tk) {
           sb.write_string(",\"hidden\":true")
@@ -82,7 +89,7 @@ fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], 
 pub fn marks_with_missing_reads(db : sql::Sql, marks : ViewerMarks, pairs : Array[(String, Int64)]) -> sql::SqlResult[ViewerMarks] {
   let missing : Array[(String, Int64)] = []
   for p in pairs {
-    if viewer_read_uncovered(marks, p.0, p.1.to_string()) {
+    if viewer_confirmed_read_uncovered(marks, p.0, p.1.to_string()) {
       missing.push(p)
     }
   }
@@ -95,10 +102,11 @@ pub fn marks_with_missing_reads(db : sql::Sql, marks : ViewerMarks, pairs : Arra
   }
 }
 
-fn meta_fp_read_matches(e : MemoEntry, v : Option[Int64]) -> Bool {
+fn meta_fp_read_matches(e : MemoEntry, eff : Option[Int64], conf : Option[Int64]) -> Bool {
   if e.raw_json.length() > 0 {
-    let want = match v { Some(n) => "|R:" + n.to_string() + "|"; None => "|R:-|" }
-    return e.meta_fp.contains(want)
+    let want_r = match eff { Some(n) => "|R:" + n.to_string() + "|"; None => "|R:-|" }
+    let want_c = match conf { Some(n) => "|C:" + n.to_string() + "|"; None => "|C:-|" }
+    return e.meta_fp.contains(want_r) && e.meta_fp.contains(want_c)
   }
   let needle = ",\"thread\":"
   let nlen = needle.length()
@@ -109,13 +117,21 @@ fn meta_fp_read_matches(e : MemoEntry, v : Option[Int64]) -> Bool {
     i += 1
   }
   let tail = if pos >= 0 { e.meta_fp.slice(pos, e.meta_fp.length()) } else { e.meta_fp }
-  match v {
+  let r_ok = match eff {
     Some(n) => {
       let tag = ",\"read\":" + n.to_string()
       tail.contains(tag + ",") || tail.contains(tag + "}")
     }
     None => !tail.contains(",\"read\":")
   }
+  let c_ok = match conf {
+    Some(n) => {
+      let tag = ",\"confRead\":" + n.to_string()
+      tail.contains(tag + ",") || tail.contains(tag + "}")
+    }
+    None => !tail.contains(",\"confRead\":")
+  }
+  r_ok && c_ok
 }
 
 fn revalidate_null_unread_kept(
@@ -135,7 +151,7 @@ fn revalidate_null_unread_kept(
     match kept_entries.get(dk) {
       Some(e) if e.db_unread.is_none() => {
         if let Some(th) = e.row.thread {
-          if viewer_read_uncovered(marks, wr.station, th.to_string()) {
+          if viewer_confirmed_read_uncovered(marks, wr.station, th.to_string()) {
             cands.push((wr, dk, e, th))
             missing.push((wr.station, th))
           }
@@ -149,12 +165,15 @@ fn revalidate_null_unread_kept(
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => return marks
   }
+  let eff_marks = marks.with_persisted_reads_i64(loaded)
   let need_seen : Map[String, Bool] = Map::new()
   for w in need { need_seen.set(memo_key(w.station, w.id), true) }
   for c in cands {
     let (wr, dk, e, th) = c
-    let v = loaded.get(viewer_mark_key(wr.station, th.to_string()))
-    if !meta_fp_read_matches(e, v) {
+    let th_s = th.to_string()
+    let eff_v = viewer_read_of_i64(eff_marks, wr.station, th_s)
+    let conf_v = viewer_confirmed_read_of_i64(eff_marks, wr.station, th_s)
+    if !meta_fp_read_matches(e, eff_v, conf_v) {
       kept_entries.remove(dk)
       if memo.rows_reused > 0 { memo.rows_reused -= 1 }
       if !need_seen.contains(dk) {
@@ -163,7 +182,7 @@ fn revalidate_null_unread_kept(
       }
     }
   }
-  marks.with_persisted_reads_i64(loaded)
+  eff_marks
 }
 
 fn settle_sm_guard(db : sql::Sql) -> Option[store::DbGuard] {
@@ -187,8 +206,8 @@ fn list_sm_guard_for(g : Option[store::DbGuard], rows : Array[(String, String, O
   }
 }
 
-pub fn collect_mem_read_overrides(marks : ViewerMarks, stations : Array[String], skip_synced_db_reads~ : Bool = false) -> Array[(String, Int64, Int64)] {
-  let out : Array[(String, Int64, Int64)] = []
+pub fn collect_mem_read_overrides(marks : ViewerMarks, stations : Array[String], skip_synced_db_reads~ : Bool = false) -> Array[(String, Int64, Int64, Int64)] {
+  let out : Array[(String, Int64, Int64, Int64)] = []
   let seen : Map[String, Bool] = Map::new()
   let add = fn(st : String, th_s : String) -> Unit {
     if !stations.contains(st) { return }
@@ -200,12 +219,20 @@ pub fn collect_mem_read_overrides(marks : ViewerMarks, stations : Array[String],
         Some(v) => v
         None => -1L
       }
-      if skip_synced_db_reads && eff >= 0L {
-        let raw_k = st + ":" + th_s
-        let unmirrored_raw = match marks.reads.get(raw_k) {
-          Some(v) => marks.raw_reads_mirror.get(raw_k) != Some(v)
-          None => false
-        }
+      let raw_k = st + ":" + th_s
+      let unmirrored_raw = match marks.reads.get(raw_k) {
+        Some(v) => marks.raw_reads_mirror.get(raw_k) != Some(v)
+        None => false
+      }
+      let conf_uncovered = !marks.db_reads_i64.contains(key) &&
+      !marks.db_reads.contains(key) &&
+      !marks.extra_db_reads.contains(key) &&
+      !unmirrored_raw
+      let conf = match viewer_confirmed_read_of_i64(marks, st, th_s) {
+        Some(v) => v
+        None => if conf_uncovered { -1L } else { -2L }
+      }
+      if skip_synced_db_reads && eff >= 0L && conf == eff {
         if !marks.pending_reads_i64.contains(key) &&
         !marks.pending_reads.contains(key) &&
         !marks.extra_db_reads.contains(key) &&
@@ -214,7 +241,7 @@ pub fn collect_mem_read_overrides(marks : ViewerMarks, stations : Array[String],
           return
         }
       }
-      out.push((st, th, eff))
+      out.push((st, th, eff, conf))
     }
   }
   let add_mk = fn(mk : String) -> Unit {
@@ -315,7 +342,7 @@ fn settle_deferred_kept_rows(
   let pairs : Array[(String, Int64)] = []
   for d in deferred {
     if let Some(th) = d.3.thread {
-      if viewer_read_uncovered(marks, d.0.station, th.to_string()) {
+      if viewer_confirmed_read_uncovered(marks, d.0.station, th.to_string()) {
         pairs.push((d.0.station, th))
       }
     }
@@ -369,7 +396,13 @@ fn window_marks_for_payloads(
       }
     }
     if let Some(th) = th_opt {
-      if viewer_read_uncovered(marks, wr.station, th.to_string()) {
+      let j_doc = match parsed.get(dk) { Some(v) => v; None => parse_json_or_null(raw_json_str) }
+      let need_load = if parse_strict_last_seq_i64(j_doc) <= 0L {
+        viewer_confirmed_read_uncovered(marks, wr.station, th.to_string())
+      } else {
+        viewer_read_uncovered(marks, wr.station, th.to_string())
+      }
+      if need_load {
         missing.push((wr.station, th))
       }
     }

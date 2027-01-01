@@ -3,6 +3,7 @@
 // and of its link, said again in the turn it changed, each the row made whole would say.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sql"
@@ -139,17 +140,17 @@ test "runtime: the stations' list updates an offline station's relative time acr
   sess.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
   let st = IT_WS1 + "/st-off"
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(IT_WS1))] }
-  let row_of = fn(ev : Option[protocol::CoreEvent]) -> base_codec::Json {
+  let row_of = fn(ev : Option[protocol::CoreEvent]) -> Option[core_bus::TypedStationRow] {
     match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => {
-        for r in present::cj_arr_of(v) {
-          if present::cj_text(r, "station") == Some(st) {
-            return r
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Stations(rs))) => {
+        for r in rs.items {
+          if r.station == st {
+            return Some(r)
           }
         }
-        base_codec::Json::Null
+        None
       }
-      _ => base_codec::Json::Null
+      _ => None
     }
   }
 
@@ -165,22 +166,22 @@ test "runtime: the stations' list updates an offline station's relative time acr
 
   // At +40s (10:40): < 45s -> "刚刚" / "just now"
   h.rt.advance(40000)
-  let row_40 = row_of(sess.core.answer_stations_topic(40L, topic, host_now()))
-  rsr_must(present::cj_text(row_40, "face") == Some("offline"), "offline row listed at +40s: " + base_codec::json_stringify(row_40))
-  let sum_40 = present::cj_text(row_40, "summary").unwrap_or("")
-  let state_40 = present::cj_text(row_40, "stateText").unwrap_or("")
+  let row_40 = match row_of(sess.core.answer_stations_topic(40L, topic, host_now())) { Some(r) => r; None => panic("offline row listed at +40s") }
+  rsr_must(row_40.face == Some("offline"), "offline row listed at +40s")
+  let sum_40 = row_40.summary
+  let state_40 = row_40.state_text
   let ago_now = views::format_relative_time(seen_sec * 1000L, h.rt.now(), 0, sess.core.lang)
-  rsr_must(sum_40.contains(ago_now) && state_40.contains(ago_now), "at +40s summary/stateText say " + ago_now + ": " + base_codec::json_stringify(row_40))
+  rsr_must(sum_40.contains(ago_now) && state_40.contains(ago_now), "at +40s summary/stateText say " + ago_now + ": " + sum_40 + " / " + state_40)
 
   // At +50s (10:50, same wall minute): >= 45s -> "1 分钟前" / "1m ago"; must remake without shadow panic
   h.rt.advance(10000)
-  let row_50 = row_of(sess.core.answer_stations_topic(41L, topic, host_now()))
-  let sum_50 = present::cj_text(row_50, "summary").unwrap_or("")
-  let state_50 = present::cj_text(row_50, "stateText").unwrap_or("")
+  let row_50 = match row_of(sess.core.answer_stations_topic(41L, topic, host_now())) { Some(r) => r; None => panic("offline row listed at +50s") }
+  let sum_50 = row_50.summary
+  let state_50 = row_50.state_text
   let ago_1m = views::format_relative_time(seen_sec * 1000L, h.rt.now(), 0, sess.core.lang)
   rsr_must(ago_1m != ago_now, "45s boundary flipped relative time text")
-  rsr_must(sum_50 != sum_40 && sum_50.contains(ago_1m), "at +50s summary flipped to " + ago_1m + ": " + base_codec::json_stringify(row_50))
-  rsr_must(state_50 != state_40 && state_50.contains(ago_1m), "at +50s stateText flipped to " + ago_1m + ": " + base_codec::json_stringify(row_50))
+  rsr_must(sum_50 != sum_40 && sum_50.contains(ago_1m), "at +50s summary flipped to " + ago_1m + ": " + sum_50)
+  rsr_must(state_50 != state_40 && state_50.contains(ago_1m), "at +50s stateText flipped to " + ago_1m + ": " + state_50)
 }
 
 test "runtime: non-overview station docs keep StationRowsMemo warm without unaccounted clears" {
@@ -246,34 +247,34 @@ test "runtime: joined station home workspace is cached and keyed per workspace" 
     viewer_email: sess.core.viewer_marks.me,
     is_online: Some(fn(_ : String) -> Bool { true }),
   }
-  let find_st = fn(ev : Option[protocol::CoreEvent], id : String) -> base_codec::Json {
+  let find_st = fn(ev : Option[protocol::CoreEvent], id : String) -> Option[core_bus::TypedStationRow] {
     match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => {
-        for r in present::cj_arr_of(v) {
-          if present::cj_text(r, "id") == Some(id) { return r }
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Stations(rs))) => {
+        for r in rs.items {
+          if r.id == id { return Some(r) }
         }
-        base_codec::Json::Null
+        None
       }
-      _ => base_codec::Json::Null
+      _ => None
     }
   }
   let t1 = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(IT_WS1))] }
   let t2 = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(IT_WS2))] }
-  let r1 = find_st(sess.core.answer_stations_topic(70L, t1, host), "st-j")
-  let r2 = find_st(sess.core.answer_stations_topic(71L, t2, host), "st-j")
-  rsr_must(present::cj_text(r1, "home").is_none(), "home workspace row has no home label: " + base_codec::json_stringify(r1))
-  rsr_must(present::cj_text(r2, "home") == Some("HomeOne"), "joined workspace row shows home HomeOne: " + base_codec::json_stringify(r2))
+  let r1 = match find_st(sess.core.answer_stations_topic(70L, t1, host), "st-j") { Some(r) => r; None => panic("r1 missing") }
+  let r2 = match find_st(sess.core.answer_stations_topic(71L, t2, host), "st-j") { Some(r) => r; None => panic("r2 missing") }
+  rsr_must(r1.home.is_none(), "home workspace row has no home label")
+  rsr_must(r2.home == Some("HomeOne"), "joined workspace row shows home HomeOne")
   // Second evaluation hits homes memo and shadow checks pass.
-  let r2_again = find_st(sess.core.answer_stations_topic(72L, t2, host), "st-j")
-  rsr_must(present::cj_text(r2_again, "home") == Some("HomeOne"), "cached joined row still says HomeOne")
+  let r2_again = match find_st(sess.core.answer_stations_topic(72L, t2, host), "st-j") { Some(r) => r; None => panic("r2_again missing") }
+  rsr_must(r2_again.home == Some("HomeOne"), "cached joined row still says HomeOne")
   // Updating home workspace stations invalidates homes memo via workspace table_generation.
   let ws1_v2 = "{\"id\":\"" + IT_WS1 + "\",\"name\":\"HomeOne\",\"rev\":2,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[]}"
   let _ = store::upsert_workspace(sess.db, IT_WS1, ws1_v2, confirmed=Some(h.rt.now()))
-  let r2_gone = find_st(sess.core.answer_stations_topic(73L, t2, host), "st-j")
-  rsr_must(present::cj_text(r2_gone, "home").is_none(), "removed home station reflected at once: " + base_codec::json_stringify(r2_gone))
+  let r2_gone = match find_st(sess.core.answer_stations_topic(73L, t2, host), "st-j") { Some(r) => r; None => panic("r2_gone missing") }
+  rsr_must(r2_gone.home.is_none(), "removed home station reflected at once")
   let _ = store::upsert_workspace(sess.db, IT_WS1, ws1_v1, confirmed=Some(h.rt.now()))
-  let r2_back = find_st(sess.core.answer_stations_topic(74L, t2, host), "st-j")
-  rsr_must(present::cj_text(r2_back, "home") == Some("HomeOne"), "restored home station reflected at once: " + base_codec::json_stringify(r2_back))
+  let r2_back = match find_st(sess.core.answer_stations_topic(74L, t2, host), "st-j") { Some(r) => r; None => panic("r2_back missing") }
+  rsr_must(r2_back.home == Some("HomeOne"), "restored home station reflected at once")
 }
 
 test "runtime: irrelevant overview ticks on other stations do not invalidate their cached rows" {

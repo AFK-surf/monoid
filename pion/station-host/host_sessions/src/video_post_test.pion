@@ -156,10 +156,7 @@ test "poster: member preparation uses a validated upload, rechecks it and ignore
       match res { Ok(raw) => replies.push(raw); Err(e) => replies.push(e) }
     })
   }
-  let quotes : Array[base_codec::Json] = []
-  for _ in 0..<(reader_serve::MAX_QUOTES + 1) { quotes.push(base_codec::json_obj([("ts", base_codec::json_str("1.1"))])) }
-  let oversize = base_codec::json_stringify(base_codec::json_obj([("attachments", given), ("quotes", base_codec::json_arr(quotes))]))
-  debug_assert(!submit_message_prep(owner, pool, db, "1", oversize, cancel, None, fn(_ : Option[Scope], _ : Result[String, String]) -> Unit { panic("invalid request") }), "too many quotes")
+  debug_assert(!submit_message_prep(owner, pool, db, "1", "{", cancel, None, fn(_ : Option[Scope], _ : Result[String, String]) -> Unit { panic("invalid request") }), "malformed body")
   debug_assert(pool.held.load() == 0 && station_sys::lstat_raw(src).is_some(), "untouched upload")
   debug_assert(submit(), "a video needs preparation")
   debug_assert(!submit(), "busy pool falls through to normal post")

@@ -69,13 +69,16 @@ pub fn avatar_node(parent : view::View, id : () -> String, name : () -> String, 
 
 ///|
 /// A glyph (`glyph`: its name and its colour, as it is now) drawn in node `g`, `size` across, in its colour, else `tint`
-/// (station_mark_node's glyph).
+/// (station_mark_node's glyph). Explicit colour glyphs (`color-*`) always draw with zero monochrome tint.
 fn glyph_drawn_node(g : view::View, glyph : () -> Option[(String, String)], size : Double, tint : () -> Int64) -> Unit {
   g.width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui").height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui") |> ignore
   g
   .shapes(.By(fn() {
     match glyph() {
       Some((name, colour)) => {
+        if explicit_color_glyph(name) is Some(ck) {
+          return color_icon_shapes(ck, size, dark=theme().dark)
+        }
         let color = glyph_color(colour, theme().dark).unwrap_or(tint())
         if glyph_invar_drawn(name, size, color) is Some(shapes) {
           return shapes
@@ -94,7 +97,16 @@ fn glyph_drawn_node(g : view::View, glyph : () -> Option[(String, String)], size
       Option::None => []
     }
   }), loc="src/controls/mark_node.pion@ui")
-  .drawn_as(.By(fn() { "sf/pic/glyph/" + collections::opt_map(glyph(), fn(x) { x.0 }).unwrap_or("") }), loc="src/controls/mark_node.pion@ui")
+  .drawn_as(.By(fn() {
+    match glyph() {
+      Some((name, _)) =>
+      match explicit_color_glyph(name) {
+        Some(ck) => "/icon/" + ck + "/"
+        Option::None => "sf/pic/glyph/" + name
+      }
+      Option::None => "sf/pic/glyph/"
+    }
+  }), loc="src/controls/mark_node.pion@ui")
   |> ignore
 }
 
@@ -105,6 +117,16 @@ fn glyph_drawn_node(g : view::View, glyph : () -> Option[(String, String)], size
 pub fn glyph_mark_node(parent : view::View, name : String, size : Double, tint : () -> Int64, loc~ : String = "") -> Unit {
   let glyph = if glyph_known(name) { Some((name, "")) } else { Option::None }
   parent.box(made_for=loc, fn(g) { glyph_drawn_node(g, fn() { glyph }, size, tint) }, loc="src/controls/mark_node.pion@ui") |> ignore
+}
+
+///|
+/// Like `glyph_mark_node`, reading the glyph name reactively so recycled list/grid rows swap glyphs with zero extra nodes.
+pub fn glyph_mark_by_node(parent : view::View, name : () -> String, size : Double, tint : () -> Int64, loc~ : String = "") -> Unit {
+  let glyph = fn() {
+    let n = name()
+    if glyph_known(n) { Some((n, "")) } else { Option::None }
+  }
+  parent.box(made_for=loc, fn(g) { glyph_drawn_node(g, glyph, size, tint) }, loc="src/controls/mark_node.pion@ui") |> ignore
 }
 
 ///|

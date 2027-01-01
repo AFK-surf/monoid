@@ -178,8 +178,7 @@ test "station rows batch: enrollment uses the first duplicate and matches statio
     let rows = core.station_rows_of(OPS_WS, srm_host()).unwrap_or([])
     srm_must(rows.length() == 3, "duplicate kept")
     for row in rows {
-      let id = present::cj_string(row, "id").unwrap_or("")
-      srm_must(present::cj_true(row, "mine") == core.station_mine(OPS_WS, id), "first enrollment wins")
+      srm_must(row.mine == core.station_mine(OPS_WS, row.id), "first enrollment wins")
     }
     if role == "member" { core.viewer_sub = "" }
   }

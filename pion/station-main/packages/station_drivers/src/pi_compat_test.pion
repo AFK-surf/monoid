@@ -175,10 +175,10 @@ test "a Kimi K3 has its reasoning given back, an effort chosen or not" {
     debug_assert(pi_compat_str(compat, "thinkingFormat") == Some("openai"), "k3 thinkingFormat")
     debug_assert(pi_compat_bool(compat, "supportsReasoningEffort") == Some(effort.is_some()), "k3 effort")
   }
-  for id in ["k3", "k3-256k", "k3.1-pro", "kimi-k3.1-pro-highspeed", "moonshotai/Kimi-K3.1-Pro"] {
+  for id in ["k3", "k3-256k", "k3.1-pro", "kimi-k3.1-pro-highspeed", "moonshotai/Kimi-K3.1-Pro", "k3p2", "kimi-k3p1-pro", "accounts/fireworks/routers/kimi-k3p2-flash-flex"] {
     debug_assert(is_kimi_k3(id), id)
   }
-  for id in ["kimi-k2.6", "k30", "k3.", "grok3", "kimi-for-coding"] {
+  for id in ["kimi-k2.6", "k30", "k3.", "k3p", "k3pro", "grok3", "kimi-for-coding"] {
     debug_assert(!is_kimi_k3(id), id)
   }
 }

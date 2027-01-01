@@ -134,11 +134,6 @@ export type AccountEvent =
   | { type: "login_sessions" }
   | { type: "release" }
   | { type: "relays" }
-  /** The operator's console's lists changed (`/v1/admin/users`, `/workspaces`, `/invite-codes`, `/feedback`): those read
-   * again. Told only to the accounts that opened the console in the last week (directory.ts `noteOperator`). */
-  | { type: "admin"; lists: AdminList[] }
-  /** The team or someone of the chat replied on a bug report from a chat of the workspace: its replies read again (GET /v1/workspaces/<id>/feedback). */
-  | { type: "feedback"; workspace: string }
   /** An enterprise org's control plane changed (directory/orgs.ts): its owners, admins and auditors read `lists` again. */
   | { type: "org"; id: string; lists: OrgList[] }
   /** An org owner or admin let themselves into one of the account's workspaces (for a while, saying why, or by a team of theirs: directory/orgs.ts `addAccess`). */
@@ -146,59 +141,6 @@ export type AccountEvent =
 
 /** What an org's console lists (AccountEvent `org`). */
 export type OrgList = "overview" | "teams" | "members" | "grants" | "roles" | "bindings" | "workspaces" | "access" | "pools" | "stations" | "audit";
-
-/** The operator's console's lists (AccountEvent `admin`). */
-export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load" | "client-metrics" | "orgs";
-
-/** How Monoid Hub rollout is controlled from the admin console. */
-export type AdminHubMode = "off" | "allowlist" | "all";
-
-/** Public ML-DSA-87 verification key exposed at `/.well-known/monoid-hub-keys` for Monoid Hub nodes. */
-export interface HubPublicKeyEntry {
-  kid: string;
-  alg: "ML-DSA-87";
-  use: "sig";
-  public_key: string;
-}
-
-/** Monoid Hub configuration managed in the admin console (`GET /v1/admin/hub`). Never exposes the signing seed. */
-export interface AdminHubConfig {
-  url: string;
-  mode: AdminHubMode;
-  key_id: string;
-  public_key: string;
-  cloud_url: string;
-  prev_key_id: string | null;
-  prev_expires_at: number | null;
-  enabled_workspaces: number;
-  updated_at: number;
-  updated_by: string;
-}
-
-/** Orthogonal least-privilege scopes for Admin API keys (`sfa_`). */
-export type AdminKeyScope =
-  | "read"
-  | "feedback"
-  | "users"
-  | "users:block"
-  | "workspaces:provision"
-  | "workspaces:admin"
-  | "infra"
-  | "*";
-
-/** An Admin API key listed in the console (never includes the secret or its hash). Times in seconds. */
-export interface AdminKeyView {
-  id: string;
-  name: string;
-  prefix: string;
-  scopes: AdminKeyScope[];
-  created_by: string;
-  created_by_email: string;
-  created_at: number;
-  expires_at: number | null;
-  last_used_at: number | null;
-  revoked_at: number | null;
-}
 
 /**
  * A workspace's provisioning key (GET /v1/workspaces/{ws}/provision-keys): what a console holds to enroll the stations
@@ -218,20 +160,6 @@ export interface ProvisionKeyView {
   revoked_at: number | null;
 }
 
-/** What an operator of the console changed (GET /v1/admin/audit): who, what, of what. Times in seconds. */
-export interface AdminAuditEntry {
-  id: string;
-  created_at: number;
-  /** The operator's email, `admin-token` (scripts with ADMIN_TOKEN) or `feedback-monitor` (FEEDBACK_TOKEN). */
-  actor: string;
-  /** What was done (`user.beta`, `code.create`, `feedback.reply`, `relay.token`…). */
-  action: string;
-  /** What it was done to: an email, a workspace's name, a code, FB-<n>, a relay's name. */
-  target: string;
-  /** What else it said (`on`, `off`, a status, limits). */
-  detail: string;
-}
-
 /** What a station's presence socket is told besides its state: a release is out (its feed, and its reporters' fixed
  * reports, read again); the models' catalog changed (read again); a workspace member's personal lock changed
  * (stateless wakeup hint: station fetches authoritative entries from Account DO via `person_lock.get`). */
@@ -240,187 +168,7 @@ export type StationEvent =
   | { type: "models"; etag: string }
   | { type: "person_lock"; sub: string };
 
-// ── the operator's console (/v1/admin/*, the admin account only) ──────────
-
-/**
- * How someone got in: the admin, a code, the admin's say (`granted`), an invitation, a member from before codes existed,
- * creating a workspace on the free plan, or three referrals counted (`referral`, the standard plan).
- */
-export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | "free" | "referral";
-/** Billing environment configured in Stripe (live vs test). */
-export type BillingEnv = "test" | "live";
-/** Which plan an account, or a workspace (its creator's), is on (directory.ts PLANS). */
-export type PlanName = "free" | "standard" | "pro" | "team" | "beta" | "admin";
-export interface AdminUser extends UserView {
-  created_at: number;
-  /** When they last signed in or opened still.fail (its events socket); null before this was recorded. */
-  last_seen: number | null;
-  /** null: signed in but not let in yet (no workspace, no code, no invitation). */
-  admission: Admission | null;
-  workspaces: { id: string; name: string; role: Role }[];
-  /** Let into the test channel (app.youdid.wtf). Missing from a cloud from before it. */
-  beta?: boolean;
-  /** Whether they are on the standard plan (create up to 5 workspaces of 5 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
-  may_create?: boolean;
-  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else active
-   * subscription (`team` / `pro`), else may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
-  plan?: PlanName;
-  creator?: boolean;
-  /** Operator override for Stripe billing environment (`test`, `live`, or `null` for default). */
-  billing_env?: BillingEnv | null;
-  /** Blocked by the admin from the console. Missing from a cloud from before. */
-  blocked?: boolean;
-}
-/** Rights the admin gave an email nobody has signed in with yet: the account it signs in with first has them. */
-export interface AdminPending {
-  email: string;
-  beta: boolean;
-  may_create: boolean;
-  added_at: number;
-}
-export interface AdminWorkspace {
-  org?: { id: string; name: string };
-  id: string;
-  name: string;
-  created_at: number;
-  created_by: UserView | null;
-  /** Each with when they last came (missing from a cloud from before). */
-  members: (MemberView & { last_seen?: number | null })[];
-  stations: StationView[];
-  invitations: (InvitationView & { inviter: string })[];
-  /** How many people it may hold. Missing from a cloud from before. */
-  seats?: number;
-  /** How many full stations it may hold. Missing from older clouds. */
-  station_seats?: number;
-  /** How many tasks-only stations (rigs) it may hold. Missing from older clouds. */
-  rig_seats?: number;
-  /** Explicit workspace override for platform-managed cloud stations (omitted when null). */
-  cloud_stations?: number;
-  /** Explicit workspace override size for platform-managed cloud stations (omitted when null). */
-  cloud_station_size?: "standard" | "large";
-  /** Independent unix-seconds expiration for timed platform cloud stations (omitted when null). */
-  cloud_stations_expires_at?: number;
-  /** Whether single-workspace platform cloud stations in this workspace are explicitly opted into trusted Hub routing. */
-  platform_hub_opt_in?: boolean;
-  /** Explicit workspace override for encrypted replica storage quota in GiB (omitted when null). */
-  storage_gib?: number;
-  /** Explicit workspace override for monthly encrypted replica PUT quota (omitted when null). */
-  replica_monthly_puts?: number;
-  /** Older clouds said this when the free plan had no station limit. */
-  stations_unlimited?: true;
-  /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */
-  plan?: PlanName | "enterprise";
-  /** Its creator's operator billing environment override, if set. */
-  billing_env?: BillingEnv | null;
-  /** Emails added that have not signed in yet (a company's owners, at first). Missing from a cloud from before. */
-  added?: AddedView[];
-  /** Whether the admin may put a station in it: made for a company, none of its owners signed in yet. */
-  enrollable?: boolean;
-  /** Its machines that only run tasks (each its member's), apart from its stations. None said with none. */
-  rigs?: RigView[];
-  /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
-  hub_enabled?: boolean;
-  /** Whether this workspace is explicitly allowlisted for L4ES compute (admin console). */
-  l4es_enabled?: boolean;
-  /** Transport routing mode for an org workspace (`"hub_only"` or `"hybrid"`); omitted for personal workspaces. */
-  transport_mode?: WorkspaceTransportMode;
-  /** Whether platform operators may make its provisioning keys without being its owners (until its owners turn it off). */
-  operator_provision?: boolean;
-  /** What the operator and its org turned off of its members' app, as kept; absent with nothing. */
-  ui_config?: WorkspaceUiPolicy;
-  l4es?: WorkspaceL4es;
-  garden?: WorkspaceGarden;
-}
-/** A workspace whose kept lock chain ended in `moved` (`GET /v1/admin/locks`): no member, email or lock body said. */
-export type AdminMovedWorkspace = {
-  id: string;
-  name: string;
-  /** A machine of it seen within the last seven days (its `latest_seen`). */
-  active7d: boolean;
-  /** When a machine of it was last seen, null none ever. */
-  latest_seen: number | null;
-  members: number;
-  /** Its machines: whole stations and rigs. */
-  stations: number;
-  /** The `moved` entry's own `at`, as its signer wrote it. */
-  moved_at: number | null;
-};
-/** How many workspaces' kept locks end in each way (`GET /v1/admin/locks`), deleted workspaces left out. */
-export type AdminLocksInventory = {
-  now: number;
-  /** Last entry neither `moved` nor `disable`: the lock on, coordinated linearly. */
-  linear: number;
-  moved: number;
-  disabled: number;
-  active7d_linear: number;
-  active7d_moved: number;
-  /** Up to 200 moved workspaces, most recently active first (latest_seen DESC, moved_at DESC, id ASC). */
-  moved_workspaces: AdminMovedWorkspace[];
-};
-/** What a bug report is about (feedback.ts). */
-export type FeedbackArea = "station" | "web" | "android" | "desktop" | "slack" | "cloud" | "unknown";
-export type FeedbackStatus = "new" | "triaged" | "fixed" | "wontfix";
-/** A bug report about still.fail itself, as the console lists it (/v1/admin/feedback). Times in seconds. */
-export interface AdminFeedback {
-  id: string;
-  /** Counts up from 1: what the reporter was told (FB-<number>). */
-  number: number;
-  /** The host it came on: app.still.fail (stable) or the test channel's. */
-  channel: "stable" | "beta";
-  /** The station that sent it (its agent, for the person it works for), with its name and workspace, or null. */
-  station: { id: string; name: string } | null;
-  workspace: { id: string; name: string } | null;
-  /** The signed-in account that sent it, or null. */
-  account: { sub: string; email: string; name: string } | null;
-  title: string;
-  /** What happened, what was expected, how to get there: Markdown, as the agent wrote it and the person agreed to. */
-  body: string;
-  area: FeedbackArea;
-  /** Who it is from, as the agent knew them (a name and where they said it). */
-  reporter: string;
-  /** What the station added: its version, runtime, the session and thread, trace ids. */
-  context: Record<string, unknown> | null;
-  logs: string | null;
-  /** Whether it came with logs: the console's list says this and leaves `logs` out (a report's own page reads them). */
-  has_logs?: boolean;
-  status: FeedbackStatus;
-  /** The version its fix came in (the changelog's `Fixes: FB-<n>`), and when its station told the reporter; null before. Missing from a cloud from before. */
-  fixed_in?: number | null;
-  told_at?: number | null;
-  created_at: number;
-  /** Moves with a status, a fix or a reply either way: what the feedback monitor watches. */
-  updated_at: number;
-  /** The replies on it, oldest first: the team's and the reporter's (feedback.ts). Missing from a cloud from before. */
-  replies?: FeedbackReply[];
-}
-
-/** A reply on a bug report: the team's (the console's admin, or the feedback monitor), or its reporter's agent's. */
-export interface FeedbackReply {
-  id: string;
-  from: "team" | "reporter";
-  /** The admin's email or `feedback-monitor`; of the reporter's side, `session:<key>` (its agent, feedback_reply) or `account:<sub>` (a person, in the app). */
-  by: string;
-  text: string;
-  created_at: number;
-  /** A team's reply: whether a device of the chat's workspace has it yet (it is shown there, never given to an agent). null: the reporter's. */
-  delivery: "pending" | "delivered" | null;
-  delivered_at: number | null;
-}
-
-/**
- * A bug report sent from a chat of a workspace that the team replied on, as its members' apps show it in that chat
- * (GET /v1/workspaces/<id>/feedback): which chat (its station and session), and the replies of both sides.
- */
-export interface WorkspaceFeedback {
-  id: string;
-  number: number;
-  title: string;
-  station: string;
-  session: string;
-  thread: string | null;
-  /** Oldest first. `name`: the person's, for a person's reply; the team's and an agent's say none. */
-  replies: { id: string; from: "team" | "person" | "agent"; name: string; text: string; created_at: number }[];
-}
+// ── invite codes & enterprise org shared enums ──────────────────────────────
 
 export interface InviteCodeView {
   code: string;
@@ -451,55 +199,11 @@ export interface InviteCodeView {
 export type OrgControlRole = "owner" | "admin" | "auditor";
 /** A permission of an org's control plane (RFD v4.1 §1.1, directory/org-iam.ts `PERM_SCOPES`). */
 export type OrgPerm = "org.settings.write" | "audit.read" | "roles.manage" | "bindings.manage" | "people.manage" | "workspaces.manage" | "infra.manage";
-/** What the caller may do in an org: over the whole org, and over each team's subtree a binding names (by team id). */
-export interface OrgPermissions {
-  owner: boolean;
-  org: OrgPerm[];
-  teams: Record<string, OrgPerm[]>;
-  /** When what it holds for a while ends (seconds), the latest binding over each scope: what it gives ends no later
-   * (directory/org-iam.ts `maxExpiry`). A permission held for good is not named. */
-  expiries?: { org: Partial<Record<OrgPerm, number>>; teams: Record<string, Partial<Record<OrgPerm, number>>> };
-}
 export type OrgStatus = "active" | "suspended";
-/** An org's say on guests or external sharing: none, each workspace's own (its override), or all. */
-export type OrgPolicyMode = "deny" | "by_workspace" | "allow";
 /** How a compute pool's machines keep the workspaces they serve apart: only a sandboxed pool takes a vault's secrets. */
 export type OrgIsolation = "sandboxed" | "shared_os";
 /** An org's station: one running agents for one workspace, or a compute node of one pool. */
 export type OrgStationMode = "agent" | "compute";
-
-export interface OrgQuota { seats: number; workspaces: number; stations: number; rigs: number }
-
-export interface OrgPolicy {
-  allow_member_create_ws: boolean;
-  allow_byod_station: boolean;
-  guests_policy: OrgPolicyMode;
-  xshare_policy: OrgPolicyMode;
-}
-
-export type OrgProvisionTarget = {
-  org: string; org_name: string; mode: OrgStationMode;
-  workspace: string | null; workspace_name: string | null;
-  pool: string | null; pool_name: string | null;
-};
-
-export interface OrgView extends OrgPolicy {
-  platform_access_until?: number;
-  id: string;
-  name: string;
-  status: OrgStatus;
-  max: OrgQuota;
-  used: OrgQuota;
-  created_by: string;
-  created_at: number;
-  /** The caller's own control roles (absent for the operator's console). */
-  roles?: OrgControlRole[];
-  /** What the caller may do (absent for the operator's console). */
-  my_permissions?: OrgPermissions;
-}
-
-/** An org as one of its members lists it: their control roles in it (none for a member alone). */
-export interface OrgSummary { id: string; name: string; status: OrgStatus; roles: OrgControlRole[] }
 
 export interface OrgTeamView {
   id: string;

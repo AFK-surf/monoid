@@ -1,189 +1,491 @@
-// A read asked here shown read on its chat's rows at once (`client/core-ts/src/station/sync.ts` `read` → `putRead` →
-// `client/core-ts/src/db/chats.ts` `readRows`): their `chat.unread` written as it is asked, so the list, the
-// workspace's mark and the kept rows all show it read however long the `PUT` takes. Only that: the thread's position
-// (`thread.read`) and the viewer's mark (`shared_mark`), which say how far the station took the read, are written as
-// it answers (`read_thread_reconciled`). The rows cleared are kept in the account's `meta` until the station takes the
-// read; where it never does (the `PUT` failed, the core stopped before it went, the process ended), they are put back
-// unread as the station last took the read.
+// Per-thread local-first optimistic read persistence (`meta` key `"read-asked:" + station + "\u{01}" + thread`):
+// Value JSON: `{"p": Int|null, "l": Int|null, "u": Bool, "x": Bool?, "r": [[id, tone|null, last_seq|null], ...]}`.
+// - `p`: pending remote target awaiting confirmation (`PUT /threads/:id/read`).
+// - `l`: HTTP 404 local-only read floor (never retried as PUT, never overwritten by `p` unless `2xx >= l`).
+// - `u`: whether this thread has an active local mask over shared/late rows.
+// - `x`: refused-undo flag set only when a permanent denial hit a SQL error; retried on start without re-sending PUT.
+// - `r`: exact snapshot `[id, tone, last_seq]` of legacy/unshared rows cleared here for zero-guesswork rollback.
+// Legacy single-key `"read-asked"` JSON arrays are migrated once on mount/start and deleted atomically.
 
 import "base_codec"
+import "effect"
 import "shell"
 import "sql"
 import "store"
 
-let READ_ASKED_KEY : String = "read-asked"
+let READ_ASKED_LEGACY_KEY : String = "read-asked"
+let READ_ASKED_PREFIX : String = "read-asked:"
+let READ_ASKED_UPPER : String = "read-asked;"
+let READ_MODE_PENDING : Int = 0
+let READ_MODE_LOCAL_404 : Int = 1
+let READ_MODE_REFUSED_UNDO : Int = 2
 
-/// A read asked here not yet taken by its station: the rows it cleared, with the tone each had.
-struct ReadAsked {
+fn read_asked_key(st : String, thread : Int64) -> String { READ_ASKED_PREFIX + st + "\u{01}" + thread.to_string() }
+
+fn parse_read_asked_key(key : String) -> Option[(String, Int64)] {
+  if !key.starts_with(READ_ASKED_PREFIX) { return None }
+  let rest = key.slice(READ_ASKED_PREFIX.length(), key.length())
+  let sep = rest.index_of("\u{01}")
+  if sep <= 0 { return None }
+  match base_codec::parse_int64_str(rest.slice(sep + 1, rest.length())) {
+    Some(th) => Some((rest.slice(0, sep), th))
+    None => None
+  }
+}
+
+struct ReadAskedRow {
+  id : String
+  tone : Option[String]
+  last_seq : Option[Int64]
+  has_seq : Bool
+  ord_opt : Option[Int64]
+  base_floor : Option[Int64]
+  sig : Option[String]
+  cleared_n : Option[Int64]
+  prev_unread : Int
+  prev_unread_is_null : Bool
+}
+
+struct ReadAskedEntry {
+  mut pending : Option[Int64]
+  mut local_only : Option[Int64]
+  mut masked : Bool
+  /// `0` = none, `1` = pending-only refused undo (preserve `l`), `2` = full revocation refused undo (drop `l` too).
+  mut refused_undo : Int
+  mut legacy_no_seq : Bool
+  rows : Array[ReadAskedRow]
+  /// User-read NULL-seq activity versions `(id, sig, cleared_n)`, decoupled from rollback `rows` (P1-5).
+  clicked_versions : Array[(String, String, Int64)]
+  mut confirmed_sigs : Array[(String, Array[String])]
+  /// Highest clicked read seq whose scope covers NULL-seq filtering even when 0 NULL-seq rows existed at click (R12 P1-3).
+  mut scoped_up_to : Option[Int64]
+  /// Persisted explicit `Retry-After` wall-clock deadline (ms) across restarts (R12 P2-3).
+  mut rate_limit_until_wall_ms : Option[Int64]
+  /// Persisted HTTP `2xx` target awaiting local SQLite commit retry without re-sending PUT (R15 P1-6).
+  mut station_accepted : Option[Int64]
+  /// Persisted highest seen confirmed read watermark across authoritative whole-snapshot lowering/deletion (R17 P1-7).
+  mut confirmed_hw : Option[Int64]
+  /// R21 P1-7: persisted `row_target` and `auto` flag for lossless cross-station `chat-moved` replay.
+  mut row_target : ReadRowTarget
+  mut auto : Bool
+}
+
+fn ReadAskedEntry::empty() -> ReadAskedEntry {
+  ReadAskedEntry::{ pending: None, local_only: None, masked: false, refused_undo: 0, legacy_no_seq: false, rows: [], clicked_versions: [], confirmed_sigs: [], scoped_up_to: None, rate_limit_until_wall_ms: None, station_accepted: None, confirmed_hw: None, row_target: ReadRowTarget::ThreadOnly, auto: false }
+}
+
+fn ReadAskedEntry::is_empty(self : ReadAskedEntry) -> Bool {
+  self.pending.is_none() && self.local_only.is_none() && self.refused_undo == 0 && self.rows.length() == 0 && self.clicked_versions.length() == 0 && self.confirmed_sigs.length() == 0 && self.scoped_up_to.is_none() && self.rate_limit_until_wall_ms.is_none() && self.station_accepted.is_none() && self.confirmed_hw.is_none()
+}
+
+fn ReadAskedEntry::push_clicked_version(self : ReadAskedEntry, id : String, sig : String, cn : Int64) -> Bool {
+  if id.length() == 0 || sig.length() == 0 { return false }
+  for i in 0..<self.clicked_versions.length() {
+    let (cid, cs, ccn) = self.clicked_versions[i]
+    if cid == id && cs == sig {
+      if cn < ccn { self.clicked_versions[i] = (id, sig, cn); return true }
+      return false
+    }
+  }
+  let mut same_id = 0
+  let mut oldest_idx = -1
+  for i in 0..<self.clicked_versions.length() {
+    if self.clicked_versions[i].0 == id {
+      if oldest_idx < 0 { oldest_idx = i }
+      same_id += 1
+    }
+  }
+  if same_id >= READ_SIG_CAP_PER_ID && oldest_idx >= 0 {
+    let kept : Array[(String, String, Int64)] = []
+    for i in 0..<self.clicked_versions.length() { if i != oldest_idx { kept.push(self.clicked_versions[i]) } }
+    self.clicked_versions.clear()
+    for v in kept { self.clicked_versions.push(v) }
+  }
+  self.clicked_versions.push((id, sig, cn))
+  true
+}
+
+fn ReadAskedEntry::push_row_unique(self : ReadAskedEntry, row : ReadAskedRow) -> Bool {
+  // P1-4: for NULL-seq rows, key by `(id, sig)` so different activity versions keep distinct `cleared_n`/`ord`/`base_floor`.
+  let key_by_sig = row.has_seq && row.last_seq.is_none() && row.sig.is_some()
+  for i in 0..<self.rows.length() {
+    let cur = self.rows[i]
+    let same_key = if key_by_sig && cur.has_seq && cur.last_seq.is_none() && cur.sig.is_some() {
+      cur.id == row.id && cur.sig == row.sig
+    } else if !key_by_sig && !(cur.has_seq && cur.last_seq.is_none() && cur.sig.is_some()) {
+      cur.id == row.id
+    } else {
+      false
+    }
+    if same_key {
+      if cur.has_seq && !row.has_seq { return false }
+      let merged_bf : Option[Int64] = match (cur.base_floor, row.base_floor) { (Some(a), _) => Some(a); (None, Some(b)) => Some(b); (None, None) => None }
+      let merged_sig : Option[String] = match (cur.sig, row.sig) { (Some(a), _) => Some(a); (None, Some(b)) => Some(b); (None, None) => None }
+      let merged_cn : Option[Int64] = match (cur.cleared_n, row.cleared_n) { (Some(a), Some(b)) => Some(if a < b { a } else { b }); (Some(a), None) => Some(a); (None, Some(b)) => Some(b); (None, None) => None }
+      if cur.tone == row.tone && cur.last_seq == row.last_seq && cur.has_seq == row.has_seq && cur.ord_opt == row.ord_opt && cur.base_floor == merged_bf && cur.sig == merged_sig && cur.cleared_n == merged_cn && cur.prev_unread == row.prev_unread && cur.prev_unread_is_null == row.prev_unread_is_null { return false }
+      self.rows[i] = ReadAskedRow::{ ..row, base_floor: merged_bf, sig: merged_sig, cleared_n: merged_cn }
+      return true
+    }
+  }
+  if key_by_sig {
+    let mut same_id = 0
+    let mut oldest_idx = -1
+    for i in 0..<self.rows.length() {
+      let cur = self.rows[i]
+      if cur.id == row.id && cur.has_seq && cur.last_seq.is_none() && cur.sig.is_some() {
+        if oldest_idx < 0 { oldest_idx = i }
+        same_id += 1
+      }
+    }
+    if same_id >= READ_SIG_CAP_PER_ID && oldest_idx >= 0 {
+      let kept : Array[ReadAskedRow] = []
+      for i in 0..<self.rows.length() { if i != oldest_idx { kept.push(self.rows[i]) } }
+      self.rows.clear()
+      for r in kept { self.rows.push(r) }
+    }
+  }
+  self.rows.push(row)
+  true
+}
+
+fn ReadAskedEntry::remove_row(self : ReadAskedEntry, id : String, sig : Option[String] = None) -> Bool {
+  let mut found = false
+  let kept : Array[ReadAskedRow] = []
+  for r in self.rows {
+    let hit = match sig {
+      Some(s) => r.id == id && r.sig == Some(s)
+      None => r.id == id
+    }
+    if hit { found = true } else { kept.push(r) }
+  }
+  if !found { return false }
+  self.rows.clear()
+  for r in kept { self.rows.push(r) }
+  true
+}
+
+struct LegacyReadAsked {
   station : String
   thread : Int64
-  rows : Array[(String, Option[String])]
+  rows : Array[ReadAskedRow]
+  target : Option[Int64]
+  mode : Int
 }
 
-fn read_asked_parse(raw : String) -> Array[ReadAsked] {
-  let out : Array[ReadAsked] = []
+fn legacy_read_asked_parse(raw : String) -> Option[Array[LegacyReadAsked]] {
   let items = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
-    _ => return out
+    _ => return None
   }
+  let out : Array[LegacyReadAsked] = []
   for item in items {
-    let parts = match item { base_codec::Json::Arr(ps) if ps.length() == 3 => ps; _ => continue }
-    let st = match parts[0] { base_codec::Json::Str(v) => v; _ => continue }
-    let th = match parts[1] {
-      base_codec::Json::Num(n, repr) => if repr.length() > 0 && !repr.contains(".") {
-        base_codec::parse_int64_str(repr).unwrap_or(n.to_int64())
-      } else {
-        n.to_int64()
-      }
-      _ => continue
-    }
-    let rs = match parts[2] { base_codec::Json::Arr(v) => v; _ => continue }
-    let rows : Array[(String, Option[String])] = []
+    let parts = match item { base_codec::Json::Arr(ps) if ps.length() >= 3 && ps.length() <= 5 => ps; _ => return None }
+    let st = match parts[0] { base_codec::Json::Str(v) => v; _ => return None }
+    let th = match parse_exact_opt_i64(parts[1]) { Some(v) => v; None => return None }
+    let rs = match parts[2] { base_codec::Json::Arr(v) => v; _ => return None }
+    let rows : Array[ReadAskedRow] = []
     for r in rs {
-      let pair = match r { base_codec::Json::Arr(ps) if ps.length() == 2 => ps; _ => continue }
-      let id = match pair[0] { base_codec::Json::Str(v) => v; _ => continue }
-      let tone = match pair[1] { base_codec::Json::Str(v) => Some(v); _ => None }
-      rows.push((id, tone))
+      match parse_read_asked_row_json(r) { Some(row) => rows.push(row); None => return None }
     }
-    out.push(ReadAsked::{ station: st, thread: th, rows })
-  }
-  out
-}
-
-fn read_asked_text(all : Array[ReadAsked]) -> String {
-  let items : Array[base_codec::Json] = []
-  for a in all {
-    let rs : Array[base_codec::Json] = []
-    for r in a.rows {
-      rs.push(base_codec::json_arr([base_codec::json_str(r.0), match r.1 { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }]))
+    let target : Option[Int64] = if parts.length() >= 4 {
+      match parts[3] {
+        base_codec::Json::Null => None
+        other => match parse_exact_non_neg_i64(other) { Some(v) => Some(v); None => return None }
+      }
+    } else {
+      None
     }
-    items.push(base_codec::json_arr([base_codec::json_str(a.station), base_codec::json_int64(a.thread), base_codec::json_arr(rs)]))
+    let mode : Int = if parts.length() == 5 {
+      match parts[4] {
+        base_codec::Json::Num(n, _) if is_exact_int(n) => {
+          let m = n.to_int()
+          if m == READ_MODE_PENDING || m == READ_MODE_LOCAL_404 || m == READ_MODE_REFUSED_UNDO { m } else { return None }
+        }
+        _ => return None
+      }
+    } else {
+      READ_MODE_PENDING
+    }
+    out.push(LegacyReadAsked::{ station: st, thread: th, rows, target, mode })
   }
-  base_codec::json_stringify(base_codec::json_arr(items))
+  Some(out)
 }
 
-fn read_asked_in(b : sql::Burst) -> sql::SqlResult[Array[ReadAsked]] {
-  match b.all(store::sql_meta_get(), params=[base_codec::json_str(READ_ASKED_KEY)]) {
+enum ReadAskedLookup {
+  Missing
+  Found(ReadAskedEntry)
+  Corrupt
+}
+
+fn corrupt_read_asked_err() -> shell::ShellError { shell::ShellError::{ message: "corrupt read-asked entry" } }
+
+/// Read one thread's `meta` entry, explicitly distinguishing SQL errors (`Err`), corrupt JSON (`Corrupt`), and missing (`Missing`).
+fn read_asked_get_in_burst(b : sql::Burst, st : String, thread : Int64) -> sql::SqlResult[ReadAskedLookup] {
+  match b.all(store::sql_meta_get(), params=[base_codec::json_str(read_asked_key(st, thread))]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() > 0 { read_asked_parse(sql::col_text(rows[0], 0)) } else { [] })
+    sql::SqlResult::Ok(rows) if rows.length() == 0 => sql::SqlResult::Ok(ReadAskedLookup::Missing)
+    sql::SqlResult::Ok(rows) => match read_asked_entry_parse(sql::col_text(rows[0], 0)) {
+      Some(e) => sql::SqlResult::Ok(ReadAskedLookup::Found(e))
+      None => sql::SqlResult::Ok(ReadAskedLookup::Corrupt)
+    }
   }
 }
 
-fn read_asked_write(b : sql::Burst, all : Array[ReadAsked]) -> sql::SqlResult[Unit] {
-  let res = if all.length() == 0 {
-    b.run(store::sql_meta_delete(), params=[base_codec::json_str(READ_ASKED_KEY)])
-  } else {
-    b.run(store::sql_meta_put(), params=[base_codec::json_str(READ_ASKED_KEY), base_codec::json_str(read_asked_text(all))])
-  }
-  match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+fn read_asked_put_in_burst(b : sql::Burst, st : String, thread : Int64, e : ReadAskedEntry) -> sql::SqlResult[Unit] {
+  let key = read_asked_key(st, thread)
+  let res = if e.is_empty() { b.run(store::sql_meta_delete(), params=[base_codec::json_str(key)]) } else { b.run(store::sql_meta_put(), params=[base_codec::json_str(key), base_codec::json_str(read_asked_entry_json(e))]) }
+  match res { sql::SqlResult::Err(err) => sql::SqlResult::Err(err); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()) }
 }
 
-/// The rows of `thread` a read up to `n` covers shown read now, those it cleared kept to put back (`readRows`), and so
-/// made as the station's rows come meanwhile (`StationEvents::shown_read_mark`). Answers whether any row of the thread
-/// is shown so (cleared now or before) along with the chat ids cleared in this call.
+fn read_asked_delete_in_burst(b : sql::Burst, st : String, thread : Int64) -> sql::SqlResult[Unit] {
+  match b.run(store::sql_meta_delete(), params=[base_codec::json_str(read_asked_key(st, thread))]) { sql::SqlResult::Err(err) => sql::SqlResult::Err(err); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()) }
+}
+
+/// Execute a `read-asked:*` write transaction. When `immediate == true`, either joins an open
+/// `soon_tx` (under a savepoint) and flushes it once, or commits via `sql::Burst::new(self.db).in_tx(...)`
+/// so the write is durable on disk before returning (1 WAL COMMIT instead of 2).
+fn ClientCore::run_read_asked_tx[T](
+  self : ClientCore,
+  immediate : Bool,
+  body : (sql::Burst) -> sql::SqlResult[T],
+) -> sql::SqlResult[T] {
+  if immediate && !self.db.is_read_only() && !self.db.is_closed() {
+    let db0 = self.db
+    if self.db.has_soon_open() && !self.db.in_savepoint() {
+      let out = self.cache_step_in_soon_tx(body)
+      match out {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(v) => {
+          if !physical_equal(db0, self.db) || self.db.is_closed() {
+            return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked handle invalidated" })
+          }
+          match self.db.flush_soon() {
+            sql::SqlResult::Ok(()) => return sql::SqlResult::Ok(v)
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        }
+      }
+    }
+    if !self.in_outer_tx() {
+      return sql::Burst::new(self.db).in_tx(body)
+    }
+    return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked immediate commit blocked by outer tx" })
+  }
+  self.cache_step_in_soon_tx(body)
+}
+
+fn read_asked_clear_legacy_named(b : sql::Burst, st : String, thread : Int64) -> sql::SqlResult[Unit] {
+  if b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
+    match b.run_typed(
+      "DELETE FROM chat_opened_named WHERE station = ?1 AND (req_id IN (SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND thread = ?2) OR req_id IN (SELECT session FROM chat WHERE station = ?1 AND archived = 0 AND thread = ?2 AND session IS NOT NULL))",
+      params=[sql::SqlParam::Text(st), sql::SqlParam::Int64(thread)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Clear rows of `(st, thread)` covered by `n`, recording `[id, tone, last_seq]` and setting `p = max(old_p, n)`
+/// while keeping orthogonal `l` (`local_only_404`) intact. When `persist_target == true`, commits immediately.
 fn ClientCore::show_read_asked_ids(
-  self : ClientCore,
-  st : String,
-  thread : Int,
-  n : Int,
+  self : ClientCore, st : String, thread : Int64, n : Int64,
   known_thread : Option[Option[store::ThreadRecord]] = None,
+  persist_target : Bool = false,
+  null_scope : NullRowScope = NullRowScope::AllThread,
+  keep_inbox : Option[(Bool, Bool)] = None,
 ) -> sql::SqlResult[(Bool, Array[String])] {
-  self.show_read_asked_ids_i64(st, thread.to_int64(), n, known_thread=known_thread)
-}
-
-fn ClientCore::show_read_asked_ids_i64(
-  self : ClientCore,
-  st : String,
-  thread : Int64,
-  n : Int,
-  known_thread : Option[Option[store::ThreadRecord]] = None,
-) -> sql::SqlResult[(Bool, Array[String])] {
-  self.show_read_asked_ids_i64_seq(st, thread, n.to_int64(), known_thread=known_thread)
-}
-
-fn ClientCore::show_read_asked_ids_i64_seq(
-  self : ClientCore,
-  st : String,
-  thread : Int64,
-  n : Int64,
-  known_thread : Option[Option[store::ThreadRecord]] = None,
-) -> sql::SqlResult[(Bool, Array[String])] {
+  if persist_target && (self.db.is_read_only() || self.db.is_closed()) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: if self.db.is_closed() { "read-asked db closed" } else { "read-asked db read-only" } })
+  }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  if persist_target {
+    self.flush_pending_read_terminals()
+    if self.read_recovery.revoked_all_pending || self.read_recovery.revoked_ws_pending.contains(ws) || self.read_recovery.pending_undo_threads.contains(rr_thread_key_i64(st, thread)) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked revocation pending" })
+    }
+  }
+  // If disk already holds an `x >= 1` refused-undo entry, finish rolling it back BEFORE accepting a new read (P1-7).
+  let rk = rr_thread_key_i64(st, thread)
+  let mk = rr_mark_key_i64(st, thread)
+  if persist_target && !self.db.is_closed() {
+    match self.db.all(store::sql_meta_get(), params=[base_codec::json_str(read_asked_key(st, thread))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) if rs.length() > 0 => match read_asked_entry_parse(sql::col_text(rs[0], 0)) {
+        Some(prev_e) if prev_e.refused_undo >= 1 => {
+          let keep_lo = prev_e.refused_undo == 1
+          if let sql::SqlResult::Err(e) = self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { s == st && t == thread }, only=Some((st, thread)), preserve_local_only=keep_lo) {
+            return sql::SqlResult::Err(e)
+          }
+        }
+        None => return sql::SqlResult::Err(corrupt_read_asked_err())
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let mem_lo = self.read_recovery.local_only_reads.get(rk)
+  let cur_conf = {
+    let mc = self.read_recovery.confirmed_reads.get(mk).unwrap_or(0L)
+    let wc = match self.station_events(st) { Some(ev) => ev.woke.reads_confirmed.get(thread).unwrap_or(0L); None => 0L }
+    if wc > mc { wc } else { mc }
+  }
+  let cur_floor = match mem_lo { Some(l) if l > cur_conf => l; _ => cur_conf }
+  let persisted_p_out : Array[Option[Int64]] = [None]
+  let persisted_mem_l = [false]
+  let saved_su_out : Array[Option[Int64]] = [None]
+  let epoch_entry = self.account_epoch
+  let auth_gen_entry = self.auth.workspace_auth_gen(ws)
   let db_entry = self.db
   self.ensure_search_chat_observer()
   let observed = self.chat_gen_now()
   let cleared_now = [0]
-  // Stores `(db0, pre, post, cleared)` so the post-tx check reuses `post.is_current_at(self.db, 0)` without allocating another guard.
+  let saved_clicked : Array[Array[ReadAskedRow]] = [[]]
   let cleared_cols : Array[Option[(sql::Sql, store::DbGuard, store::DbGuard, store::ChatUnreadCleared)]] = [None]
   let wrote_guard : Array[Option[(sql::Sql, store::DbGuard)]] = [None]
-  let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[(Bool, Array[String])] {
+  let res = self.run_read_asked_with_keep_tx(st, thread, n, persist_target, null_scope, keep_inbox, fn(b : sql::Burst) -> sql::SqlResult[(Bool, Array[String])] {
     let db0 = b.db
     let pre_read = store::DbGuard::new(["chat", "meta"], require_trusted=false)
     let pre_read_ok = pre_read.settle(db0) != store::DbSettle::Unusable && pre_read.is_valid()
-    let params = [base_codec::json_int64(n), base_codec::json_str(st), base_codec::json_int64(thread)]
-    let cleared : Array[(String, Option[String])] = match b.all(store::sql_chat_rows_read_asked(), params=params) {
+    // R25 P1-1: split real confirmed floor from rollback floor so a 404 local-only mark
+    // never suppresses clicking a separate NULL-seq sibling row.
+    let confirmed_floor = match confirmed_read_floor_in_burst(b, st, thread, cur_conf) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        let xs : Array[(String, Option[String])] = []
-        for r in rows {
-          xs.push((sql::col_text(r, 0), sql::col_opt_text(r, 1)))
+      sql::SqlResult::Ok(c) => c
+    }
+    let rollback_floor = match mem_lo { Some(l) if l > confirmed_floor => l; _ => confirmed_floor }
+    let (me, vid, selves) = match self.shared_viewer_identity_in_burst(b, st) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(triple) => triple
+    }
+    let plan = match collect_covered_unread_in_burst(b, st, thread, n, ReadCoverageMode::OptimisticClick(confirmed_floor, rollback_floor), me, selves, null_scope=null_scope, viewer_id=vid) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(p) => p
+    }
+    let cleared = plan.legacy_rows
+    let legacy_ids = plan.legacy_ids
+    let shared_ids = plan.shared_ids
+    saved_clicked[0] = cleared
+    let cleared_total = legacy_ids.length() + shared_ids.length()
+    let existing_opt = match read_asked_get_in_burst(b, st, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+      sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => Some(e)
+      sql::SqlResult::Ok(ReadAskedLookup::Missing) => None
+    }
+    let found = existing_opt.is_some()
+    let entry = match existing_opt {
+      Some(e) => e
+      None => ReadAskedEntry::empty()
+    }
+    // Never silently clear `refused_undo >= 1` inside a write tx (P1-7).
+    if entry.refused_undo >= 1 {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked revocation pending" })
+    }
+    let prev_pending_floor : Int64 = match entry.pending { Some(pp) if pp < n => pp; _ => -1L }
+    let existing_null_ids : Map[String, Bool] = Map::new()
+    if prev_pending_floor >= 0L { for er in entry.rows { if er.last_seq.is_none() { existing_null_ids.set(er.id, true) } } }
+    let mut rows_changed = false
+    for c in cleared {
+      let row_in = if prev_pending_floor >= 0L && c.last_seq.is_none() && !existing_null_ids.contains(c.id) {
+        let bf_i64 = match c.base_floor { Some(bf) if bf > prev_pending_floor => bf; _ => prev_pending_floor }
+        ReadAskedRow::{ id: c.id, tone: c.tone, last_seq: c.last_seq, has_seq: c.has_seq, ord_opt: c.ord_opt, base_floor: Some(bf_i64), sig: c.sig, cleared_n: c.cleared_n, prev_unread: c.prev_unread, prev_unread_is_null: c.prev_unread_is_null }
+      } else {
+        c
+      }
+      if entry.push_row_unique(row_in) { rows_changed = true }
+      if c.last_seq.is_none() {
+        if let (Some(s), Some(cn)) = (c.sig, c.cleared_n) {
+          if entry.push_clicked_version(c.id, s, cn) { rows_changed = true }
         }
-        xs
       }
     }
-    let all = match read_asked_in(b) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(xs) => xs
-    }
-    let mut found = false
-    for a in all {
-      if a.station == st && a.thread == thread {
-        found = true
-        for c in cleared {
-          let mut had = false
-          for r in a.rows { if r.0 == c.0 { had = true } }
-          if !had { a.rows.push(c) }
+    // Fold any unpersisted in-memory `local_only_reads` into the same transaction (P1-4).
+    let mut lo_merged = false
+    if persist_target {
+      if let Some(ml) = mem_lo {
+        match entry.local_only {
+          Some(ol) if ol >= ml => ()
+          _ => { entry.local_only = Some(ml); lo_merged = true }
         }
       }
     }
-    if cleared.length() == 0 {
+    let local_covers = match entry.local_only { Some(l) => n <= l; None => false }
+    let prev_p = entry.pending
+    let next_p : Option[Int64] = if local_covers {
+      prev_p
+    } else {
+      match prev_p {
+        Some(old_p) if old_p >= n => Some(old_p)
+        _ => Some(n)
+      }
+    }
+    let prev_su = entry.scoped_up_to
+    let next_su : Option[Int64] = match prev_su { Some(old_su) if old_su >= n => Some(old_su); _ => Some(n) }
+    let su_changed = next_su != prev_su
+    let p_changed = next_p != prev_p
+    let need_write = cleared_total > 0 || rows_changed || lo_merged || (persist_target && (!found || p_changed || su_changed || entry.refused_undo > 0)) || (found && (p_changed || su_changed) && !local_covers && n > prev_p.unwrap_or(-1L))
+    if !need_write {
+      if persist_target { persisted_p_out[0] = prev_p }
+      saved_su_out[0] = prev_su
       return sql::SqlResult::Ok((found, []))
     }
     if !pre_read_ok {
-      // Pre-existing read-only/closed handle: never run a no-op write or report `Ok((true, ids))`.
       return sql::SqlResult::Ok((false, []))
     }
     if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || b.db.is_read_only() || b.db.is_closed() || !pre_read.is_current(b.db) {
       return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked read set invalidated" })
     }
     wrote_guard[0] = Some((db0, pre_read))
-    match b.run(store::sql_chat_set_unread(), params=params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => {
-        if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || !pre_read.same_epoch(b.db) || b.db.is_read_only() || b.db.is_closed() {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked chat write invalidated" })
-        }
-        let post = store::DbGuard::new(["chat"], require_trusted=false)
-        if post.settle(b.db) != store::DbSettle::Unusable && post.is_valid() {
-          let gen_before = pre_read.gen_at(0)
-          let gen_after = post.gen_at(0)
-          if gen_before >= 0L && gen_after == gen_before + 1L {
-            cleared_cols[0] = Some((db0, pre_read, post, store::ChatUnreadCleared::{ changed: n, legacy: 0, writes: 1L, gen_before, gen_after }))
+    if persist_target || !local_covers {
+      entry.pending = next_p
+      entry.masked = true
+      entry.refused_undo = 0
+      entry.legacy_no_seq = false
+      let rk_s = rr_thread_key_i64(st, thread)
+      match self.read_recovery.pending_row_target.get(rk_s) {
+        Some(rt) if rt != ReadRowTarget::ThreadOnly => entry.row_target = rt
+        _ => ()
+      }
+      if self.read_recovery.pending_auto.get(rk_s) == Some(true) { entry.auto = true }
+    }
+    if persist_target || cleared_total > 0 || rows_changed || !local_covers {
+      entry.scoped_up_to = next_su
+    }
+    saved_su_out[0] = entry.scoped_up_to
+    if persist_target { persisted_p_out[0] = entry.pending; persisted_mem_l[0] = lo_merged }
+    if cleared_total == 0 {
+      return match read_asked_put_in_burst(b, st, thread, entry) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => {
+          if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || !pre_read.same_epoch(b.db) || b.db.is_read_only() || b.db.is_closed() {
+            return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked meta write invalidated" })
           }
+          sql::SqlResult::Ok((true, []))
         }
       }
     }
+    let c_res = match clear_covered_plan_in_burst(b, st, thread, n, plan, materialize_null=false) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(c) => c
+    }
+    if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || !pre_read.same_epoch(b.db) || b.db.is_read_only() || b.db.is_closed() {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked chat write invalidated" })
+    }
+    let post = store::DbGuard::new(["chat"], require_trusted=false)
+    if post.settle(b.db) != store::DbSettle::Unusable && post.is_valid() {
+      let gen_before = pre_read.gen_at(0)
+      let gen_after = post.gen_at(0)
+      if gen_before >= 0L && gen_after == gen_before + c_res.writes {
+        cleared_cols[0] = Some((db0, pre_read, post, store::ChatUnreadCleared::{ changed: c_res.changed, legacy: c_res.legacy, writes: c_res.writes, gen_before, gen_after }))
+      }
+    }
     let cleared_ids : Array[String] = []
-    for c in cleared {
-      cleared_ids.push(c.0)
-    }
-    if !found {
-      all.push(ReadAsked::{ station: st, thread, rows: cleared })
-    }
-    cleared_now[0] = cleared.length()
-    match read_asked_write(b, all) {
+    for id in legacy_ids { cleared_ids.push(id) }
+    for id in shared_ids { if !cleared_ids.contains(id) { cleared_ids.push(id) } }
+    cleared_now[0] = cleared_total
+    match read_asked_put_in_burst(b, st, thread, entry) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || !pre_read.same_epoch(b.db) || b.db.is_read_only() || b.db.is_closed() {
@@ -199,32 +501,48 @@ fn ClientCore::show_read_asked_ids_i64_seq(
   cleared_cols[0] = None
   match res {
     sql::SqlResult::Ok((true, cleared_ids)) => {
-      if !physical_equal(db_entry, self.db) || self.db.is_closed() {
+      if self.account_epoch != epoch_entry || self.auth.workspace_auth_gen(ws) != auth_gen_entry || !physical_equal(db_entry, self.db) || self.db.is_closed() {
         return sql::SqlResult::Ok((false, []))
       }
+      let same_epoch = match saved_pre {
+        Some((db0, pre)) => physical_equal(db0, self.db) && pre.same_epoch(self.db)
+        None => false
+      }
+      if !same_epoch {
+        return sql::SqlResult::Ok((false, []))
+      }
+      if persist_target {
+        if let Some(pp) = persisted_p_out[0] {
+          match self.read_recovery.persisted_pending.get(rk) { Some(prev) if prev >= pp => (); _ => self.read_recovery.persisted_pending.set(rk, pp) }
+        }
+        if persisted_mem_l[0] {
+          self.cancel_local_persist_retry(rk)
+          self.read_recovery.pending_local_only_persist.remove(rk)
+        }
+      }
+      if saved_clicked[0].length() > 0 { self.merge_clicked_sigs(st, thread, saved_clicked[0]) }
+      if let Some(su) = saved_su_out[0] {
+        match self.read_recovery.null_scoped_up_to.get(rk) { Some(prev) if prev >= su => (); _ => self.read_recovery.null_scoped_up_to.set(rk, su) }
+        if let Some(ev) = self.station_events(st) {
+          match ev.woke.reads_null_scoped_up_to.get(thread) { Some(prev) if prev >= su => (); _ => ev.woke.reads_null_scoped_up_to.set(thread, su) }
+        }
+        rr_track_thread(self.read_recovery, st, thread)
+      }
       if cleared_now[0] > 0 {
-        let same_epoch = match saved_pre {
-          Some((db0, pre)) => physical_equal(db0, self.db) && pre.same_epoch(self.db)
-          None => false
-        }
-        if !same_epoch {
-          return sql::SqlResult::Ok((false, []))
-        }
-        // Only skip `opened_over_unread` when `post` is no longer current (e.g. an unrelated `chat` write moved its gen).
-        // Still call `note_read_asked` and `tell_rows_read` because `chat` and `meta` persisted on the same handle and epoch.
-        match saved_cols {
-          Some((db0, pre, post, c)) => {
-            if physical_equal(db0, self.db) && pre.same_epoch(self.db) && post.is_current_at(self.db, 0) {
-              let th_opt = if thread >= -2147483648L && thread <= 2147483647L { Some(thread.to_int()) } else { None }
-              self.opened_over_unread(st, c, observed, thread=th_opt, ids=cleared_ids)
+        if thread >= -2147483648L && thread <= 2147483647L {
+          match saved_cols {
+            Some((db0, pre, post, c)) => {
+              if physical_equal(db0, self.db) && pre.same_epoch(self.db) && post.is_current_at(self.db, 0) {
+                self.opened_over_unread(st, c, observed, thread=Some(thread.to_int()), ids=cleared_ids)
+              }
             }
+            None => ()
           }
-          None => ()
         }
-        self.note_read_asked_i64_seq(st, thread, n)
-        self.tell_rows_read_i64(st, thread, known_thread=known_thread)
+        self.note_read_asked(st, thread, n)
+        self.tell_rows_read(st, thread, known_thread=known_thread)
       } else {
-        self.note_read_asked_i64_seq(st, thread, n)
+        self.note_read_asked(st, thread, n)
       }
     }
     _ => ()
@@ -232,49 +550,297 @@ fn ClientCore::show_read_asked_ids_i64_seq(
   res
 }
 
-/// Thin wrapper preserving the original `Bool` return signature for existing callers and tests.
-fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n : Int) -> sql::SqlResult[Bool] {
+/// Thin wrapper preserving `Bool` return signature for existing callers/tests.
+fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int64, n : Int64) -> sql::SqlResult[Bool] {
   match self.show_read_asked_ids(st, thread, n) {
     sql::SqlResult::Ok((shown, _)) => sql::SqlResult::Ok(shown)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-/// A read asked of `thread` up to `n` shown over the station's rows as they come (`StationEvents::shown_read_mark`).
-fn ClientCore::note_read_asked(self : ClientCore, st : String, thread : Int, n : Int) -> Unit {
-  self.note_read_asked_i64(st, thread.to_int64(), n)
-}
-
-fn ClientCore::note_read_asked_i64(self : ClientCore, st : String, thread : Int64, n : Int) -> Unit {
-  self.note_read_asked_i64_seq(st, thread, n.to_int64())
-}
-
-fn ClientCore::note_read_asked_i64_seq(self : ClientCore, st : String, thread : Int64, n : Int64) -> Unit {
-  match self.station_events(st) {
-    Some(ev) => {
-      let cur = match ev.woke.reads_asked_i64.get(thread) {
-        Some(v) => Some(v)
-        None => match ev.woke.reads_asked.get(thread) { Some(v) => Some(v.to_int64()); None => None }
-      }
-      match cur {
-        Some(was) if was >= n => ()
-        _ => {
-          ev.woke.reads_asked_i64.set(thread, n)
-          if n >= -2147483648L && n <= 2147483647L {
-            ev.woke.reads_asked.set(thread, n.to_int())
-          } else {
-            ev.woke.reads_asked.remove(thread)
-          }
-        }
-      }
-    }
-    None => ()
+/// Persist `l = max(old_l, target)` and clear `p` (HTTP 404 local-only mode) immediately in one tx.
+/// Promotes only click-time `cleared_n <= next_l` NULL-seq row fingerprints and restores un-promoted late rows (P1-5).
+fn ClientCore::persist_read_asked_local_only(self : ClientCore, st : String, thread : Int64, target : Int64) -> sql::SqlResult[Bool] {
+  match self.persist_read_asked_local_only_ex(st, thread, target, notify_restored=true) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-/// The host told that `thread`'s rows read otherwise now (`core_runtime`'s drain says its `chats` and `workspaceMarks`
-/// again by it, `tally_chat_event`): what its summary says of it, unchanged by a read shown here.
-fn ClientCore::tell_rows_read(self : ClientCore, st : String, thread : Int, known_thread : Option[Option[store::ThreadRecord]] = None) -> Unit {
+fn ClientCore::persist_read_asked_local_only_ex(self : ClientCore, st : String, thread : Int64, target : Int64, notify_restored : Bool = true) -> sql::SqlResult[(Array[String], store::DbGuard, Int64)] {
+  if self.db.is_read_only() || self.db.is_closed() { return sql::SqlResult::Err(shell::ShellError::{ message: "read-only db" }) }
+  let db_entry = self.db
+  let saved_sigs : Array[Map[String, Map[String, Bool]]] = [Map::new()]
+  let saved_next_l = [target]
+  let restored_out : Array[Array[String]] = [[]]
+  let replayed_out : Array[Array[String]] = [[]]
+  let pre_chat = store::DbGuard::new(["chat"], require_trusted=false)
+  self.ensure_search_chat_observer()
+  let observed = self.chat_gen_now()
+  let res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let entry = match read_asked_get_in_burst(b, st, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+      sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+      sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+    }
+    let next_l = match entry.local_only { Some(old_l) if old_l >= target => old_l; _ => target }
+    saved_next_l[0] = next_l
+    let _ = pre_chat.settle(b.db)
+    let r_ids = match restore_unpromoted_null_seq_rows_in_burst(b, st, thread, entry) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(xs) => xs }
+    restored_out[0] = r_ids
+    saved_sigs[0] = build_local_only_sigs(entry, next_l)
+    // R13 P1-8: clear replayed matching NULL-seq rows inside the SAME tx so failure rolls back `meta` too.
+    let c_ids = match clear_replayed_null_seq_rows_matching_sigs_in_burst(b, st, thread, saved_sigs[0]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(xs) => xs }
+    replayed_out[0] = c_ids
+    entry.local_only = Some(next_l)
+    match entry.pending { Some(p) if p <= next_l => entry.pending = None; _ => () }
+    entry.masked = true
+    entry.refused_undo = 0
+    entry.rate_limit_until_wall_ms = None
+    if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() { return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked local-only handle invalidated" }) }
+    match read_asked_put_in_burst(b, st, thread, entry) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      self.read_recovery.pending_rl_persist.remove(rr_thread_key_i64(st, thread))
+      self.set_local_only_sigs(st, thread, saved_sigs[0])
+      self.prune_clicked_sigs_up_to(st, thread, saved_next_l[0])
+      if replayed_out[0].length() > 0 {
+        let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+        self.mark_thread_rows_dirty_i64(st, thread)
+        self.tell_rows_read(st, thread)
+        self.push_read_affected_subs(st, ws, thread=thread, known_ids=Some(replayed_out[0]))
+      }
+      if notify_restored && restored_out[0].length() > 0 { self.notify_restored_null_seq_rows(st, thread, restored_out[0], pre_chat, observed, restored_out[0].length().to_int64()) }
+      sql::SqlResult::Ok((restored_out[0], pre_chat, observed))
+    }
+  }
+}
+
+/// Mark `(st, thread)` as `refused_undo` (`x: 1` pending-only keeping `l`, or `x: 2` full revocation dropping `l`).
+fn ClientCore::mark_read_asked_refused_undo(self : ClientCore, st : String, thread : Int64, level : Int = 1) -> sql::SqlResult[Unit] {
+  if self.db.is_read_only() || self.db.is_closed() {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked db unavailable" })
+  }
+  let db_entry = self.db
+  self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let entry = match read_asked_get_in_burst(b, st, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+      sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+      sql::SqlResult::Ok(ReadAskedLookup::Missing) => return sql::SqlResult::Ok(())
+    }
+    entry.pending = None
+    if level > entry.refused_undo { entry.refused_undo = level }
+    if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked refused-undo handle invalidated" })
+    }
+    read_asked_put_in_burst(b, st, thread, entry)
+  })
+}
+
+fn ClientCore::mark_read_asked_refused_undo_where(self : ClientCore, mine : (String, Int64) -> Bool, level : Int) -> sql::SqlResult[Unit] {
+  if self.db.is_read_only() || self.db.is_closed() {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked db unavailable" })
+  }
+  self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let rows = match b.all("SELECT key, value FROM meta WHERE key >= ?1 AND key < ?2", params=[base_codec::json_str(READ_ASKED_PREFIX), base_codec::json_str(READ_ASKED_UPPER)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+    for row in rows {
+      let (st, th) = match parse_read_asked_key(sql::col_text(row, 0)) { Some(p) => p; None => continue }
+      if !mine(st, th) { continue }
+      let entry = match read_asked_entry_parse(sql::col_text(row, 1)) { Some(e) => e; None => continue }
+      entry.pending = None
+      if level > entry.refused_undo { entry.refused_undo = level }
+      if let sql::SqlResult::Err(e) = read_asked_put_in_burst(b, st, th, entry) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(())
+  })
+}
+
+fn ClientCore::retry_pending_read_revocations(self : ClientCore) -> Unit {
+  self.flush_pending_read_terminals()
+}
+
+/// Compute the atomic `meta_write` argument for `store::update_thread_read_detailed` on `2xx`.
+fn ClientCore::read_asked_2xx_meta_write(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  conf_now : Int64,
+  higher_q : Option[Int64],
+) -> sql::SqlResult[Option[(String, Option[String])]] {
+  match self.read_asked_2xx_meta_write_ex(st, thread, conf_now, higher_q) {
+    sql::SqlResult::Ok((mw, _, _)) => sql::SqlResult::Ok(mw)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn ClientCore::read_asked_2xx_meta_write_ex(
+  self : ClientCore,
+  st : String,
+  thread : Int64,
+  conf_now : Int64,
+  higher_q : Option[Int64],
+  sent_target : Option[Int64] = None,
+) -> sql::SqlResult[(Option[(String, Option[String])], Map[String, Map[String, Bool]], Option[Int64])] {
+  let key = read_asked_key(st, thread)
+  let rk = rr_thread_key_i64(st, thread)
+  let local_opt = self.read_recovery.local_only_reads.get(rk)
+  let existing = if !self.db.is_closed() {
+    match self.db.all(store::sql_meta_get(), params=[base_codec::json_str(key)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) if rows.length() > 0 => match read_asked_entry_parse(sql::col_text(rows[0], 0)) { Some(e) => Some(e); None => return sql::SqlResult::Err(corrupt_read_asked_err()) }
+      sql::SqlResult::Ok(_) => None
+    }
+  } else { None }
+  let has_entry = existing.is_some() || self.read_recovery.asked.get(rk).is_some() || local_opt.is_some() || self.read_recovery.confirmed_null_sigs.get(rk).is_some() || self.read_recovery.clicked_sigs.get(rk).is_some() || self.read_recovery.null_scoped_up_to.get(rk).is_some()
+  if !has_entry { return sql::SqlResult::Ok((None, Map::new(), None)) }
+  let next = match existing { Some(e) => e; None => ReadAskedEntry::empty() }
+  let mut eff_conf = conf_now
+  let higher_floor = match sent_target { Some(st_n) if st_n > eff_conf => st_n; _ => eff_conf }
+  let disk_higher = self.effective_higher_pending_for(rk, higher_floor, existing)
+  let fused_higher : Option[Int64] = match (higher_q, disk_higher) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+  if fused_higher.is_some() && !self.db.is_closed() {
+    match store::row_typed(self.db, "SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text("read"), sql::SqlParam::Text(thread.to_string())], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(v)) => if let Some(n) = base_codec::parse_int64_str(v) { if n > eff_conf { eff_conf = n } }
+      sql::SqlResult::Ok(None) => ()
+    }
+  }
+  let has_undo = next.refused_undo > 0
+  let pending_opt : Option[Int64] = if has_undo { None } else { match fused_higher { Some(q) if q > eff_conf => Some(q); _ => None } }
+  let conf_map = confirmed_sigs_to_map(next.confirmed_sigs)
+  let promoted : Map[String, Map[String, Bool]] = Map::new()
+  let pruned : Array[ReadAskedRow] = []
+  for r in next.rows {
+    match (r.last_seq, r.sig, r.cleared_n) {
+      (Some(ls), _, _) if ls <= eff_conf => ()
+      (None, Some(s), Some(cn)) if cn <= eff_conf => { sig_set_add(conf_map, r.id, s); sig_set_add(promoted, r.id, s) }
+      (None, _, Some(cn)) if cn > eff_conf => {
+        let next_bf = match r.base_floor { Some(bf) if bf >= eff_conf => bf; _ => eff_conf }
+        pruned.push(ReadAskedRow::{ ..r, base_floor: Some(next_bf) })
+      }
+      _ => pruned.push(r)
+    }
+  }
+  let next_vs : Array[(String, String, Int64)] = []
+  for v in next.clicked_versions {
+    if v.2 <= eff_conf { sig_set_add(conf_map, v.0, v.1); sig_set_add(promoted, v.0, v.1) } else { next_vs.push(v) }
+  }
+  let next_l = match next.local_only { Some(l) if l > eff_conf => Some(l); _ => match local_opt { Some(l) if l > eff_conf => Some(l); _ => None } }
+  let next_sa : Option[Int64] = match next.station_accepted { Some(sa) if sa > eff_conf => Some(sa); _ => None }
+  let next_rl : Option[Int64] = if pending_opt.is_some() { next.rate_limit_until_wall_ms } else { None }
+  let next_cs = map_to_confirmed_sigs(conf_map)
+  let raw_su : Option[Int64] = match (next.scoped_up_to, self.read_recovery.null_scoped_up_to.get(rk)) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+  let base_empty = !has_undo && pending_opt.is_none() && next_l.is_none() && next_cs.length() == 0 && next_vs.length() == 0 && next_sa.is_none() && next.confirmed_hw.is_none()
+  let keep_su = if !base_empty {
+    raw_su
+  } else if raw_su.is_some() {
+    match self.thread_has_unread_null_seq_row(st, thread) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(true) => raw_su
+      sql::SqlResult::Ok(false) => None
+    }
+  } else {
+    None
+  }
+  if base_empty && keep_su.is_none() { return sql::SqlResult::Ok((Some((key, None)), promoted, None)) }
+  let updated = ReadAskedEntry::{
+    pending: pending_opt,
+    local_only: next_l,
+    masked: pending_opt.is_some() || next_l.is_some() || next_sa.is_some(),
+    refused_undo: next.refused_undo,
+    legacy_no_seq: next.legacy_no_seq,
+    rows: pruned,
+    clicked_versions: next_vs,
+    confirmed_sigs: next_cs,
+    scoped_up_to: keep_su,
+    rate_limit_until_wall_ms: next_rl,
+    station_accepted: next_sa,
+    confirmed_hw: next.confirmed_hw,
+    row_target: next.row_target,
+    auto: next.auto,
+  }
+  sql::SqlResult::Ok((Some((key, Some(read_asked_entry_json(updated)))), promoted, pending_opt))
+}
+
+/// Persist pending targets (`meta` only — never touches `chat` rows or signs unseen NULL-seq rows, R14 P1-6).
+fn ClientCore::read_asked_batch_persist(self : ClientCore, targets : Map[String, (String, Int64, Int64)]) -> sql::SqlResult[Bool] {
+  if targets.length() == 0 || self.db.is_read_only() || self.db.is_closed() {
+    return sql::SqlResult::Ok(false)
+  }
+  let db_entry = self.db
+  let flushed_rl : Array[String] = []
+  let tx_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    for rk in targets.keys() {
+      let (st, th, n) = match targets.get(rk) { Some(t) => t; None => continue }
+      let entry = match read_asked_get_in_burst(b, st, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+        sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => e
+        sql::SqlResult::Ok(ReadAskedLookup::Missing) => ReadAskedEntry::empty()
+      }
+      if entry.refused_undo > 0 { continue }
+      let local_covers = match entry.local_only { Some(l) => n <= l; None => false }
+      let sa_opt = self.read_recovery.station_accepted.get(rk)
+      if local_covers && sa_opt.is_none() { continue }
+      if let Some(acc_n) = sa_opt {
+        entry.station_accepted = match entry.station_accepted { Some(prev) if prev >= acc_n => Some(prev); _ => Some(acc_n) }
+        entry.pending = match entry.pending { Some(old_p) if old_p >= acc_n => Some(old_p); _ => Some(acc_n) }
+        entry.masked = true
+      }
+      if !local_covers {
+        entry.pending = match entry.pending { Some(old_p) if old_p >= n => Some(old_p); _ => Some(n) }
+        entry.masked = true
+      }
+      if let Some(rl_w) = self.read_recovery.pending_rl_persist.get(rk) {
+        entry.rate_limit_until_wall_ms = match entry.rate_limit_until_wall_ms { Some(prev) if prev >= rl_w => Some(prev); _ => Some(rl_w) }
+        flushed_rl.push(rk)
+      }
+      if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked batch handle invalidated" })
+      }
+      if let sql::SqlResult::Err(e) = read_asked_put_in_burst(b, st, th, entry) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(true)
+  })
+  if tx_res is sql::SqlResult::Ok(true) {
+    for rk in flushed_rl { self.read_recovery.pending_rl_persist.remove(rk) }
+  }
+  tx_res
+}
+
+fn ClientCore::note_read_asked(self : ClientCore, st : String, thread : Int64, n : Int64) -> Unit {
+  if let Some(ev) = self.station_events(st) {
+    match ev.woke.reads_asked.get(thread) {
+      Some(was) if was >= n => ()
+      _ => ev.woke.reads_asked.set(thread, n)
+    }
+  }
+}
+
+fn ClientCore::let_go_read_asked(self : ClientCore, st : String, thread : Int64) -> Unit {
+  if let Some(ev) = self.station_events(st) {
+    ev.woke.reads_asked.remove(thread)
+  }
+}
+
+fn ClientCore::tell_rows_read(self : ClientCore, st : String, thread : Int64, known_thread : Option[Option[store::ThreadRecord]] = None) -> Unit {
   self.tell_rows_read_i64(st, thread.to_int64(), known_thread=known_thread)
 }
 
@@ -289,93 +855,9 @@ fn ClientCore::tell_rows_read_i64(self : ClientCore, st : String, thread : Int64
   }
   if thread >= -2147483648L && thread <= 2147483647L {
     self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread.to_int(), read, unread))
+  } else {
+    self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + thread.to_string(), "read"))
   }
-}
-
-/// The read asked of `thread` taken by its station: the rows it cleared stay as they are.
-fn ClientCore::settle_read_asked(self : ClientCore, st : String, thread : Int) -> Unit {
-  self.settle_read_asked_i64(st, thread.to_int64())
-}
-
-fn ClientCore::settle_read_asked_i64(self : ClientCore, st : String, thread : Int64) -> Unit {
-  self.let_go_read_asked_i64(st, thread)
-  let rk = rr_thread_key_i64(st, thread)
-  if self.read_recovery.asked.get(rk).is_none() {
-    return
-  }
-  self.read_recovery.asked.remove(rk)
-  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let all = match read_asked_in(b) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(xs) => xs
-    }
-    let rest : Array[ReadAsked] = []
-    for a in all {
-      if !(a.station == st && a.thread == thread) { rest.push(a) }
-    }
-    if rest.length() == all.length() {
-      return sql::SqlResult::Ok(())
-    }
-    read_asked_write(b, rest)
-  })
-}
-
-/// The reads asked of `only` (or every one where none) that their station never took: the rows they cleared put back
-/// unread where their last message is past how far the station took the read. Answers the threads put back.
-/// `left_over`: only those a run before left (as this run starts), none this run asked.
-fn ClientCore::undo_read_asked(self : ClientCore, only : Option[(String, Int)] = None, left_over : Bool = false) -> Array[(String, Int)] {
-  let only_i64 = match only {
-    Some((st, th)) => Some((st, th.to_int64()))
-    None => None
-  }
-  let res = self.undo_read_asked_i64(only=only_i64, left_over=left_over)
-  let out : Array[(String, Int)] = []
-  for u in res {
-    if u.1 >= -2147483648L && u.1 <= 2147483647L { out.push((u.0, u.1.to_int())) }
-  }
-  out
-}
-
-fn ClientCore::undo_read_asked_i64(self : ClientCore, only : Option[(String, Int64)] = None, left_over : Bool = false) -> Array[(String, Int64)] {
-  match only {
-    Some((st, th)) => {
-      self.let_go_read_asked_i64(st, th)
-      if self.read_recovery.asked.get(rr_thread_key_i64(st, th)).is_none() {
-        return []
-      }
-      self.undo_read_asked_if_i64(fn(s : String, t : Int64) -> Bool { s == st && t == th })
-    }
-    None => if left_over {
-      self.undo_read_asked_if_i64(fn(s : String, t : Int64) -> Bool { self.read_recovery.asked.get(rr_thread_key_i64(s, t)).is_none() }, left_over=true)
-    } else {
-      self.undo_read_asked_if_i64(fn(_s : String, _t : Int64) -> Bool { true })
-    }
-  }
-}
-
-/// The reads asked of station `st`, or of a station of workspace `ws`, put back as their station took them: what is
-/// asked under an authorization or a link let go of is never taken.
-pub fn ClientCore::undo_read_asked_of(self : ClientCore, st : String = "", ws : String = "") -> Unit {
-  // (none asked of it this run: nothing read of the database, a purge doing no I/O)
-  let mut any = false
-  for k in self.read_recovery.asked.keys() {
-    let sep = k.index_of("\u{01}")
-    if sep > 0 {
-      let s = k.slice(0, sep)
-      if s == st || (ws.length() > 0 && self.membership.station_workspace(s, fallback_ws=self.workspace) == ws) {
-        if let Some(th) = base_codec::parse_int64_str(k.slice(sep + 1, k.length())) {
-          self.let_go_read_asked_i64(s, th)
-        }
-        any = true
-      }
-    }
-  }
-  if !any {
-    return
-  }
-  let _ = self.undo_read_asked_if_i64(fn(s : String, _t : Int64) -> Bool {
-    s == st || (ws.length() > 0 && self.membership.station_workspace(s, fallback_ws=self.workspace) == ws)
-  })
 }
 
 fn read_shared_mark_i64_in_burst(b : sql::Burst, station : String, thread : Int64) -> sql::SqlResult[Option[Int64]] {
@@ -391,14 +873,79 @@ fn read_shared_mark_i64_in_burst(b : sql::Burst, station : String, thread : Int6
   }
 }
 
-fn ClientCore::undo_read_asked_if_i64(self : ClientCore, mine : (String, Int64) -> Bool, left_over : Bool = false) -> Array[(String, Int64)] {
-  let undone : Array[(String, Int64)] = []
-  let advance_confirmed : Array[(String, Int64, Int64)] = []
-  // (`chat` as the first row is put back, and how many statements wrote it)
+/// Roll back `only` (or all matching entries when `None`). When `preserve_local_only == true`, preserves
+/// orthogonal `l` (`local_only_404`) floor; auth boundary drops pass `preserve_local_only = false`.
+fn ClientCore::undo_read_asked(self : ClientCore, only : Option[(String, Int64)] = None, left_over : Bool = false, preserve_local_only : Bool = true) -> sql::SqlResult[Array[(String, Int64)]] {
+  match only {
+    Some((st, th)) => {
+      let rk = rr_thread_key_i64(st, th)
+      let had_woke = match self.station_events(st) { Some(ev) => ev.woke.reads_asked.get(th).is_some(); None => false }
+      if preserve_local_only {
+        match self.read_recovery.local_only_reads.get(rk) {
+          Some(l) => self.set_read_asked(st, th, Some(l))
+          None => self.let_go_read_asked(st, th)
+        }
+      } else {
+        self.let_go_read_asked(st, th)
+      }
+      if self.read_recovery.asked.get(rk).is_none() && (!preserve_local_only || self.read_recovery.local_only_reads.get(rk).is_none()) && !had_woke {
+        return sql::SqlResult::Ok([])
+      }
+      self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { s == st && t == th }, only=Some((st, th)), preserve_local_only=preserve_local_only)
+    }
+    None => if left_over {
+      self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { self.read_recovery.asked.get(rr_thread_key_i64(s, t)).is_none() }, left_over=true, preserve_local_only=preserve_local_only)
+    } else {
+      self.undo_read_asked_if(fn(_s : String, _t : Int64) -> Bool { true }, preserve_local_only=preserve_local_only)
+    }
+  }
+}
+
+pub fn ClientCore::undo_read_asked_of(self : ClientCore, st : String = "", ws : String = "", preserve_local_only : Bool = true) -> Unit {
+  let matches = fn(s : String) -> Bool { s == st || (ws.length() > 0 && self.membership.station_workspace(s, fallback_ws=self.workspace) == ws) }
+  let mut any = false
+  let visit = fn(k : String) -> Unit {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 {
+      let s = k.slice(0, sep)
+      if matches(s) {
+        let th = base_codec::parse_int64_str(k.slice(sep + 1, k.length())).unwrap_or(0L)
+        self.let_go_read_asked(s, th)
+        any = true
+      }
+    }
+  }
+  for k in self.read_recovery.asked.keys() { visit(k) }
+  for k in self.read_recovery.local_only_reads.keys() { visit(k) }
+  for k in self.read_recovery.parked.keys() { visit(k) }
+  for k in self.read_recovery.held_reads.keys() { visit(k) }
+  for k in self.read_recovery.in_flight.keys() { visit(k) }
+  if !any { return }
+  let res = self.undo_read_asked_if(fn(s : String, _t : Int64) -> Bool { matches(s) }, preserve_local_only=preserve_local_only)
+  if res is sql::SqlResult::Err(_) && !preserve_local_only {
+    let lvl = 2
+    let mark_res = self.mark_read_asked_refused_undo_where(fn(s : String, _t : Int64) -> Bool { matches(s) }, lvl)
+    if mark_res is sql::SqlResult::Err(_) && ws.length() > 0 {
+      self.read_recovery.revoked_ws_pending.set(ws, true)
+    }
+  }
+}
+
+fn ClientCore::undo_read_asked_if(
+  self : ClientCore,
+  mine : (String, Int64) -> Bool,
+  left_over : Bool = false,
+  only : Option[(String, Int64)] = None,
+  preserve_local_only : Bool = true,
+) -> sql::SqlResult[Array[(String, Int64)]] {
   let db_entry = self.db
   if db_entry.is_read_only() || db_entry.is_closed() {
-    return []
+    return sql::SqlResult::Err(shell::ShellError::{ message: if db_entry.is_closed() { "undo db closed" } else { "undo db read-only" } })
   }
+  let undone : Array[(String, Int64)] = []
+  let keep_local_only : Array[(String, Int64, Int64, Map[String, Map[String, Bool]])] = []
+  let keep_confirmed_only : Array[(String, Int64, Map[String, Map[String, Bool]])] = []
+  let advance_confirmed : Array[(String, Int64, Int64)] = []
   self.ensure_search_chat_observer()
   let observed = self.chat_gen_now()
   let again = [0L]
@@ -406,37 +953,84 @@ fn ClientCore::undo_read_asked_if_i64(self : ClientCore, mine : (String, Int64) 
   let pre_db : Array[Option[sql::Sql]] = [None]
   let pre_set = [false]
   let restored : Map[String, Map[String, Bool]] = Map::new()
-  let undone_rows : Array[(String, String, Int)] = []
+  let undone_rows : Array[(String, String, Int64)] = []
   let burst = sql::Burst::new(db_entry)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let all = match read_asked_in(b) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(xs) => xs
-    }
-    let rest : Array[ReadAsked] = []
-    for a in all {
-      if !mine(a.station, a.thread) {
-        rest.push(a)
-        continue
+    let rows : Array[(String, String)] = match only {
+      Some((st_o, th_o)) => {
+        let k_o = read_asked_key(st_o, th_o)
+        match b.all(store::sql_meta_get(), params=[base_codec::json_str(k_o)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(xs) => if xs.length() > 0 { [(k_o, sql::col_text(xs[0], 0))] } else { [] }
+        }
       }
-      // ReadAsked is only written by station PUT paths: roll back strictly against station-confirmed progress
-      // (`max(confirmed_reads, shared_mark)`), never lagging/leading unconfirmed disk `thread.read`.
-      let mk = rr_mark_key_i64(a.station, a.thread)
-      let mem_conf = if left_over { 0L } else { self.read_recovery.get_confirmed_i64(mk).unwrap_or(0L) }
-      let disk_mark = match read_shared_mark_i64_in_burst(b, a.station, a.thread) {
+      None => match b.all("SELECT key, value FROM meta WHERE key >= ?1 AND key < ?2", params=[base_codec::json_str(READ_ASKED_PREFIX), base_codec::json_str(READ_ASKED_UPPER)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(n)) => n
-        sql::SqlResult::Ok(None) => 0L
+        sql::SqlResult::Ok(xs) => {
+          let out : Array[(String, String)] = []
+          for r in xs { out.push((sql::col_text(r, 0), sql::col_text(r, 1))) }
+          out
+        }
       }
-      if !left_over && disk_mark > mem_conf {
-        advance_confirmed.push((a.station, a.thread, disk_mark))
+    }
+    for pair in rows {
+      let key = pair.0
+      let (st, th) = match parse_read_asked_key(key) { Some(p) => p; None => continue }
+      if !mine(st, th) { continue }
+      // Explicitly skip corrupt JSON without deleting, overwriting, or replaying.
+      let entry = match read_asked_entry_parse(pair.1) { Some(e) => e; None => continue }
+      let mk = rr_mark_key_i64(st, th)
+      let mem_conf_opt : Option[Int64] = if left_over { None } else { self.read_recovery.confirmed_reads.get(mk) }
+      let woke_conf_opt : Option[Int64] = if left_over { None } else { match self.station_events(st) { Some(ev) => ev.woke.reads_confirmed.get(th); None => None } }
+      let disk_mark_opt = match read_shared_mark_i64_in_burst(b, st, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(dm) => dm
       }
-      let taken = if disk_mark > mem_conf { disk_mark } else { mem_conf }
-      for r in a.rows {
+      if !left_over { if let Some(dm) = disk_mark_opt { if dm > mem_conf_opt.unwrap_or(-1L) { advance_confirmed.push((st, th, dm)) } } }
+      let rk_u = rr_thread_key_i64(st, th)
+      let acc_opt : Option[Int64] = match (self.read_recovery.station_accepted.get(rk_u), entry.station_accepted) {
+        (Some(a), Some(b)) => Some(if a > b { a } else { b })
+        (Some(a), None) => Some(a)
+        (None, Some(b)) => Some(b)
+        (None, None) => None
+      }
+      let max_opt = fn(a : Option[Int64], b : Option[Int64]) -> Option[Int64] { match (a, b) { (Some(x), Some(y)) => Some(if x > y { x } else { y }); (Some(x), None) => Some(x); (None, Some(y)) => Some(y); (None, None) => None } }
+      let conf_floor_opt : Option[Int64] = max_opt(max_opt(max_opt(disk_mark_opt, mem_conf_opt), woke_conf_opt), acc_opt)
+      let conf_floor = conf_floor_opt.unwrap_or(0L)
+      let keep_lo = preserve_local_only && entry.refused_undo < 2
+      let mem_lo = if keep_lo { self.read_recovery.local_only_reads.get(rk_u) } else { None }
+      let eff_lo : Option[Int64] = max_opt(entry.local_only, mem_lo)
+      let lo_floor = if keep_lo { eff_lo.unwrap_or(0L) } else { 0L }
+      let eff_floor = if lo_floor > conf_floor { lo_floor } else { conf_floor }
+      let promoted_conf_map = confirmed_sigs_to_map(entry.confirmed_sigs)
+      let mut promoted_any = false
+      for v in entry.clicked_versions {
+        if let Some(cf) = conf_floor_opt { if v.2 <= cf && !sig_set_contains(promoted_conf_map, v.0, v.1) { sig_set_add(promoted_conf_map, v.0, v.1); promoted_any = true } }
+      }
+      // 1) Exact rollback for recorded non-shared/legacy rows; promote confirmed NULL-seq rows and restore unconfirmed ones (R15 P1-5).
+      for r in entry.rows {
+        if r.last_seq.is_none() {
+          if let (Some(cf), Some(cn)) = (conf_floor_opt, r.cleared_n) {
+            if cf >= cn {
+              if let Some(s) = r.sig { if !sig_set_contains(promoted_conf_map, r.id, s) { sig_set_add(promoted_conf_map, r.id, s); promoted_any = true } }
+              continue
+            }
+          }
+          if keep_lo {
+            if let (Some(l), Some(cn)) = (eff_lo, r.cleared_n) { if cn <= l { continue } }
+          }
+          if let Some(expected_sig) = r.sig {
+            match store::row_typed(b.db, "SELECT json, CAST(ord AS INTEGER) FROM chat WHERE station = ? AND archived = 0 AND id = ?", [sql::SqlParam::Text(st), sql::SqlParam::Text(r.id)], fn(cr : sql::SqlRow) -> (String, Int64) { (cr.col_text(0), cr.col_opt_int64(1).unwrap_or(0L)) }) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(Some((cj, co))) => if legacy_row_activity_sig(shared_object_of_text(cj), co) != expected_sig { continue }
+              sql::SqlResult::Ok(None) => continue
+            }
+          }
+        }
         if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
           return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked handle invalidated" })
         }
-        let tone = match r.1 { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+        let tone_j = match r.tone { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
         if !pre_set[0] {
           pre_set[0] = true
           pre_db[0] = Some(b.db)
@@ -444,359 +1038,436 @@ fn ClientCore::undo_read_asked_if_i64(self : ClientCore, mine : (String, Int64) 
             return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked handle unusable" })
           }
         }
-        match b.run(store::sql_chat_row_unread_again(), params=[tone, base_codec::json_str(a.station), base_codec::json_str(r.0), base_codec::json_int64(taken)]) {
+        let run_res = if entry.legacy_no_seq || !r.has_seq {
+          b.run(store::sql_chat_row_unread_again_legacy(), params=[tone_j, base_codec::json_str(st), base_codec::json_str(r.id), base_codec::json_int64(eff_floor), base_codec::json_int64(th), base_codec::json_int(r.prev_unread), base_codec::json_int(if r.prev_unread_is_null { 1 } else { 0 })])
+        } else {
+          let seq_j = match r.last_seq { Some(ls) => base_codec::json_int64(ls); None => base_codec::json_null() }
+          let ord_j = match r.ord_opt { Some(o) => base_codec::json_int64(o); None => base_codec::json_null() }
+          let bf_j = if r.last_seq.is_none() && r.cleared_n.is_some() {
+            let b0 = r.base_floor.unwrap_or(0L)
+            base_codec::json_int64(if eff_floor > b0 { eff_floor } else { b0 })
+          } else {
+            match r.base_floor { Some(bf) => base_codec::json_int64(bf); None => base_codec::json_null() }
+          }
+          b.run(store::sql_chat_row_unread_again(), params=[tone_j, base_codec::json_str(st), base_codec::json_str(r.id), base_codec::json_int64(eff_floor), base_codec::json_int64(th), seq_j, ord_j, bf_j, base_codec::json_int(r.prev_unread), base_codec::json_int(if r.prev_unread_is_null { 1 } else { 0 })])
+        }
+        match run_res {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
-            if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
-              return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked chat write invalidated" })
-            }
             again[0] = again[0] + 1L
-            if a.thread >= -2147483648L && a.thread <= 2147483647L {
-              undone_rows.push((a.station, r.0, a.thread.to_int()))
-            }
-            let ids = restored.get(a.station).unwrap_or(Map::new())
-            ids.set(r.0, true)
-            restored.set(a.station, ids)
+            undone_rows.push((st, r.id, th))
+            let ids = restored.get(st).unwrap_or(Map::new())
+            ids.set(r.id, true)
+            restored.set(st, ids)
           }
         }
       }
-      undone.push((a.station, a.thread))
-    }
-    if rest.length() == all.length() {
-      return sql::SqlResult::Ok(())
-    }
-    if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
-      return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked meta write invalidated" })
-    }
-    match read_asked_write(b, rest) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() || (pre_set[0] && !pre_chat.same_epoch(b.db)) {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked meta write invalidated" })
+      // 2) Deterministic reprojection for modern shared rows in `(st, th)` using `shared_sidecar` + `shared_mark` + `viewer`.
+      let shared_restored = match self.reproject_shared_thread_rows_in_burst(b, st, th, eff_floor, conf_floor, db_entry, pre_chat, pre_db, pre_set, restored, undone_rows) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => n
+      }
+      again[0] = again[0] + shared_restored
+      let next_cs = if promoted_any { map_to_confirmed_sigs(promoted_conf_map) } else { entry.confirmed_sigs }
+      let keep_sa : Option[Int64] = if keep_lo { acc_opt } else { None }
+      let keep_confirmed = keep_lo && next_cs.length() > 0
+      let write_res = match eff_lo {
+        Some(l) if keep_lo => {
+          let kept_rows : Array[ReadAskedRow] = []
+          for r in entry.rows {
+            match r.last_seq {
+              Some(ls) if ls <= l => kept_rows.push(r)
+              None => match r.cleared_n { Some(cn) if cn <= l => kept_rows.push(r); None if l >= 0L => kept_rows.push(r); _ => () }
+              _ => ()
+            }
+          }
+          let kept_vs : Array[(String, String, Int64)] = []
+          for v in entry.clicked_versions { if v.2 <= l { kept_vs.push(v) } }
+          let next_e = ReadAskedEntry::{ pending: None, local_only: Some(l), masked: true, refused_undo: 0, legacy_no_seq: entry.legacy_no_seq, rows: kept_rows, clicked_versions: kept_vs, confirmed_sigs: next_cs, scoped_up_to: entry.scoped_up_to, rate_limit_until_wall_ms: None, station_accepted: keep_sa, confirmed_hw: entry.confirmed_hw, row_target: entry.row_target, auto: entry.auto }
+          keep_local_only.push((st, th, l, build_local_only_sigs(next_e, l)))
+          if promoted_any { keep_confirmed_only.push((st, th, promoted_conf_map)) }
+          read_asked_put_in_burst(b, st, th, next_e)
         }
-        sql::SqlResult::Ok(())
+        _ if keep_confirmed || keep_sa.is_some() => {
+          let next_e = ReadAskedEntry::{ pending: None, local_only: None, masked: keep_sa.is_some(), refused_undo: 0, legacy_no_seq: false, rows: [], clicked_versions: [], confirmed_sigs: next_cs, scoped_up_to: entry.scoped_up_to, rate_limit_until_wall_ms: None, station_accepted: keep_sa, confirmed_hw: entry.confirmed_hw, row_target: ReadRowTarget::ThreadOnly, auto: false }
+          keep_confirmed_only.push((st, th, promoted_conf_map))
+          read_asked_put_in_burst(b, st, th, next_e)
+        }
+        _ if entry.confirmed_hw.is_some() => {
+          let next_e = ReadAskedEntry::{ pending: None, local_only: None, masked: false, refused_undo: 0, legacy_no_seq: false, rows: [], clicked_versions: [], confirmed_sigs: [], scoped_up_to: None, rate_limit_until_wall_ms: None, station_accepted: None, confirmed_hw: entry.confirmed_hw, row_target: ReadRowTarget::ThreadOnly, auto: false }
+          read_asked_put_in_burst(b, st, th, next_e)
+        }
+        _ => read_asked_delete_in_burst(b, st, th)
+      }
+      match write_res {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => {
+          if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
+            return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked meta write invalidated" })
+          }
+        }
+      }
+      undone.push((st, th))
+    }
+    // R25 P1-10: delete matching `rm:*` rows in the SAME transaction when revoking (`!preserve_local_only`).
+    if !preserve_local_only && only.is_none() {
+      if let sql::SqlResult::Err(e) = delete_read_moved_matching_in_burst(b, fn(ss : String, ds : String) -> Bool {
+        mine(ss, 0L) || mine(ds, 0L)
+      }) {
+        return sql::SqlResult::Err(e)
       }
     }
+    sql::SqlResult::Ok(())
   })
   let captured_db = pre_db[0]
   pre_db[0] = None
   match res {
-    sql::SqlResult::Err(_) => []
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      if !physical_equal(db_entry, self.db) {
-        return []
-      }
+      if !preserve_local_only && only.is_none() { self.read_recovery.rm_index_db = None }
+      if !physical_equal(db_entry, self.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked handle swapped" }) }
       if again[0] > 0L {
-        let same_handle = match captured_db {
-          Some(db0) => physical_equal(db0, self.db)
-          None => false
-        }
-        if !same_handle || !pre_chat.is_valid() {
-          // Swapped handle or pre-existing read-only/closed no-op: skip cache, recovery, and event side effects.
-          return []
-        }
+        let same_handle = match captured_db { Some(db0) => physical_equal(db0, self.db); None => false }
+        if !same_handle || !pre_chat.is_valid() { return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked guard invalid" }) }
         let post_chat = store::DbGuard::new(["chat"], require_trusted=false)
         if pre_chat.same_epoch(self.db) && post_chat.settle(self.db) != store::DbSettle::Unusable && post_chat.is_valid() {
           self.opened_over_undo_unread(restored, undone_rows, pre_chat.gen_at(0), post_chat.gen_at(0), observed, again[0])
         } else {
-          // Same handle after rollback or unusable state: mark dirty without advancing any cache, and return empty.
           self.opened_over_undo_unread(restored, undone_rows, -1L, -1L, observed, again[0])
-          return []
+          return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked epoch changed" })
         }
       }
       for adv in advance_confirmed {
-        let mk = rr_mark_key_i64(adv.0, adv.1)
-        let cur = self.read_recovery.get_confirmed_i64(mk).unwrap_or(0L)
-        if adv.2 > cur {
-          self.read_recovery.set_confirmed_i64(mk, adv.2)
+        if adv.2 > self.read_recovery.confirmed_reads.get(rr_mark_key_i64(adv.0, adv.1)).unwrap_or(0L) {
+          self.set_confirmed_read(adv.0, adv.1, adv.2)
         }
       }
+      let kept_map : Map[String, (Int64, Map[String, Map[String, Bool]])] = Map::new()
+      for kl in keep_local_only { kept_map.set(rr_thread_key_i64(kl.0, kl.1), (kl.2, kl.3)) }
+      let kept_conf_map : Map[String, Map[String, Map[String, Bool]]] = Map::new()
+      for kc in keep_confirmed_only { kept_conf_map.set(rr_thread_key_i64(kc.0, kc.1), kc.2) }
       for u in undone {
-        self.read_recovery.asked.remove(rr_thread_key_i64(u.0, u.1))
-        self.let_go_read_asked_i64(u.0, u.1)
+        let rk = rr_thread_key_i64(u.0, u.1)
+        if let Some(cm) = kept_conf_map.get(rk) { if sig_set_non_empty(cm) { self.merge_confirmed_null_sigs_core(u.0, u.1, cm) } }
+        match kept_map.get(rk) {
+          Some((l, sigs)) => {
+            self.read_recovery.local_only_reads.set(rk, l)
+            self.set_local_only_sigs(u.0, u.1, sigs)
+            self.read_recovery.asked.set(rk, true)
+          }
+          None => {
+            self.read_recovery.asked.remove(rk)
+            self.read_recovery.local_only_reads.remove(rk)
+            self.clear_local_only_sigs(u.0, u.1)
+            if !kept_conf_map.contains(rk) {
+              self.clear_confirmed_null_sigs_core(u.0, u.1)
+              self.read_recovery.null_scoped_up_to.remove(rk)
+            }
+          }
+        }
+        self.clear_clicked_sigs(u.0, u.1)
+        self.sync_thread_read_overlay(u.0, u.1)
         self.mark_thread_rows_dirty_i64(u.0, u.1)
-        self.tell_rows_read_i64(u.0, u.1)
+        self.tell_rows_read(u.0, u.1)
       }
-      undone
+      sql::SqlResult::Ok(undone)
     }
   }
 }
 
-/// A read asked of `thread` settled, taken or not: its station's rows made as the station says from now.
-fn ClientCore::let_go_read_asked(self : ClientCore, st : String, thread : Int) -> Unit {
-  self.let_go_read_asked_i64(st, thread.to_int64())
+/// Hydrate per-thread `read-asked:*` entries (and migrate any legacy `"read-asked"` single-key row once)
+/// on DB mount (`ClientCore::new`, `switch_db`) and `ClientCore::start()`. Idempotent.
+fn ClientCore::restore_persisted_reads_on_start(self : ClientCore, attempt : Int = 0) -> Unit {
+  if self.db.is_closed() { return }
+  self.flush_pending_read_terminals()
+  self.flush_pending_read_rate_limits()
+  if let Some(hdb) = self.read_recovery.hydrated_db {
+    if physical_equal(hdb, self.db) && !self.read_recovery.revoked_all_pending && self.read_recovery.revoked_ws_pending.length() == 0 && self.read_recovery.pending_undo_threads.length() == 0 {
+      return
+    }
+  }
+  let db0 = self.db
+  let mut all_ok = true
+  // (1) Migrate any legacy single-key `"read-asked"` row FIRST, merging non-destructively (P2-2).
+  if !db0.is_read_only() {
+    match db0.all(store::sql_meta_get(), params=[base_codec::json_str(READ_ASKED_LEGACY_KEY)]) {
+      sql::SqlResult::Err(_) => all_ok = false
+      sql::SqlResult::Ok(rs) if rs.length() > 0 => match legacy_read_asked_parse(sql::col_text(rs[0], 0)) {
+        None => ()
+        Some(items) => {
+          let migr_res = self.run_read_asked_tx(true, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            for a in items {
+              let (existed, entry) = match read_asked_get_in_burst(b, a.station, a.thread) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(ReadAskedLookup::Corrupt) => return sql::SqlResult::Err(corrupt_read_asked_err())
+                sql::SqlResult::Ok(ReadAskedLookup::Found(e)) => (true, e)
+                sql::SqlResult::Ok(ReadAskedLookup::Missing) => (false, ReadAskedEntry::empty())
+              }
+              if entry.refused_undo >= 1 { continue }
+              if existed {
+                // Restore any legacy rows NOT covered by the newer per-thread target, without overwriting `has_seq` rows (P2-2).
+                let mem_cf = self.read_recovery.confirmed_reads.get(rr_mark_key_i64(a.station, a.thread)).unwrap_or(0L)
+                let cf = match confirmed_read_floor_in_burst(b, a.station, a.thread, mem_cf) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(c) => c }
+                let eff_t = {
+                  let p = entry.pending.unwrap_or(0L)
+                  let l = entry.local_only.unwrap_or(0L)
+                  let pl = if p > l { p } else { l }
+                  if pl > cf { pl } else { cf }
+                }
+                for r in a.rows {
+                  let tone_j = match r.tone { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+                  if let sql::SqlResult::Err(e) = b.run(store::sql_chat_row_unread_again_legacy(), params=[tone_j, base_codec::json_str(a.station), base_codec::json_str(r.id), base_codec::json_int64(eff_t), base_codec::json_int64(a.thread), base_codec::json_int(r.prev_unread), base_codec::json_int(if r.prev_unread_is_null { 1 } else { 0 })]) {
+                    return sql::SqlResult::Err(e)
+                  }
+                }
+              }
+              for r in a.rows { let _ = entry.push_row_unique(r) }
+              match (a.mode, a.target) {
+                (m, Some(n)) if m == READ_MODE_PENDING && n >= 0L => {
+                  entry.pending = match entry.pending { Some(p) if p >= n => Some(p); _ => Some(n) }
+                  entry.masked = true
+                }
+                (m, Some(n)) if m == READ_MODE_LOCAL_404 && n >= 0L => {
+                  entry.local_only = match entry.local_only { Some(l) if l >= n => Some(l); _ => Some(n) }
+                  entry.masked = true
+                }
+                _ => if !existed {
+                  entry.refused_undo = 1
+                  entry.legacy_no_seq = true
+                  entry.pending = None
+                }
+              }
+              if let sql::SqlResult::Err(e) = read_asked_put_in_burst(b, a.station, a.thread, entry) { return sql::SqlResult::Err(e) }
+            }
+            match b.run(store::sql_meta_delete(), params=[base_codec::json_str(READ_ASKED_LEGACY_KEY)]) {
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+            }
+          })
+          if migr_res is sql::SqlResult::Err(_) { all_ok = false }
+        }
+      }
+      _ => ()
+    }
+  }
+  // (2) Hydrate authoritative per-thread `read-asked:*` rows.
+  let rows = match db0.all("SELECT key, value FROM meta WHERE key >= ?1 AND key < ?2", params=[base_codec::json_str(READ_ASKED_PREFIX), base_codec::json_str(READ_ASKED_UPPER)]) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(_) => { self.schedule_hydrate_retry(attempt=attempt); return }
+  }
+  if rows.length() == 0 {
+    if !self.replay_read_moved_for_station("") { all_ok = false }
+    if all_ok { self.cancel_hydrate_retry(); self.read_recovery.hydrated_db = Some(db0) } else { self.schedule_hydrate_retry(attempt=attempt) }
+    let ds0 : Map[String, Bool] = Map::new()
+    self.retry_unpersisted_station_accepted_on_mount(Map::new(), ds0, db0)
+    for st0 in ds0.keys() { if self.read_station_reachable(st0) { self.drain_station_reads(st0) } }
+    return
+  }
+  let drain_stations : Map[String, Bool] = Map::new()
+  let accepted_seen : Map[String, Bool] = Map::new()
+  let accepted_to_retry : Array[(String, Int64, String, Int64)] = []
+  let undo_keep_lo : Map[String, Bool] = Map::new()
+  let undo_drop_lo : Map[String, Bool] = Map::new()
+  let sweep_by_station : Map[String, Map[Int64, Map[String, Map[String, Bool]]]] = Map::new()
+  let add_sweep = fn(st : String, th : Int64, sigs : Map[String, Map[String, Bool]]) -> Unit {
+    if !sig_set_non_empty(sigs) { return }
+    let by_th = match sweep_by_station.get(st) { Some(m) => m; None => { let m : Map[Int64, Map[String, Map[String, Bool]]] = Map::new(); sweep_by_station.set(st, m); m } }
+    let dst = match by_th.get(th) { Some(m) => m; None => { let m : Map[String, Map[String, Bool]] = Map::new(); by_th.set(th, m); m } }
+    merge_confirmed_sigs_into(dst, sigs)
+  }
+  self.hydrate_disk_read_floors_for_restore(db0, rows)
+  for r in rows {
+    let key = sql::col_text(r, 0)
+    let (st, th) = match parse_read_asked_key(key) { Some(p) => p; None => continue }
+    let entry = match read_asked_entry_parse(sql::col_text(r, 1)) { Some(e) => e; None => continue }
+    let rk = rr_thread_key_i64(st, th)
+    if entry.refused_undo >= 2 { undo_drop_lo.set(rk, true) }
+    else if entry.refused_undo == 1 { undo_keep_lo.set(rk, true) }
+    if entry.refused_undo == 0 && self.read_thread_blocked_by_terminal(st, rk) { continue }
+    if let Some(hw) = entry.confirmed_hw {
+      if hw > self.read_recovery.seen_confirmed_high_water.get(rk).unwrap_or(-1L) {
+        self.read_recovery.seen_confirmed_high_water.set(rk, hw)
+        rr_track_thread(self.read_recovery, st, th)
+      }
+      if let Some(ev) = self.station_events(st) {
+        if hw > ev.woke.seen_confirmed_high_water.get(th).unwrap_or(-1L) {
+          ev.woke.seen_confirmed_high_water.set(th, hw)
+        }
+      }
+    }
+    if let Some(sa) = entry.station_accepted {
+      if sa >= 0L {
+        match self.read_recovery.station_accepted.get(rk) { Some(prev) if prev >= sa => (); _ => self.read_recovery.station_accepted.set(rk, sa) }
+        accepted_to_retry.push((st, th, rk, sa))
+        accepted_seen.set(rk, true)
+      }
+    }
+    if entry.refused_undo >= 1 { continue }
+    if let Some(su) = entry.scoped_up_to {
+      match self.read_recovery.null_scoped_up_to.get(rk) { Some(prev) if prev >= su => (); _ => self.read_recovery.null_scoped_up_to.set(rk, su) }
+    }
+    if entry.confirmed_sigs.length() > 0 {
+      let c_map = confirmed_sigs_to_map(entry.confirmed_sigs)
+      self.set_confirmed_null_sigs_core(st, th, c_map)
+      add_sweep(st, th, c_map)
+    }
+    if let Some(ln) = entry.local_only {
+      if ln >= 0L {
+        match self.read_recovery.local_only_reads.get(rk) { Some(prev) if prev >= ln => (); _ => self.read_recovery.local_only_reads.set(rk, ln) }
+        let lo_sigs = build_local_only_sigs(entry, ln)
+        self.set_local_only_sigs(st, th, lo_sigs)
+        add_sweep(st, th, lo_sigs)
+        self.read_recovery.asked.set(rk, true)
+      }
+    }
+    if let Some(pn) = entry.pending {
+      if pn >= 0L {
+        self.read_recovery.parked.set(rk, th)
+        self.rr_enqueue_ready(st, th)
+        drain_stations.set(st, true)
+        match self.read_recovery.queued_target.get(rk) { Some(q) if q >= pn => (); _ => self.read_recovery.queued_target.set(rk, pn) }
+        match self.read_recovery.persisted_pending.get(rk) { Some(p) if p >= pn => (); _ => self.read_recovery.persisted_pending.set(rk, pn) }
+        self.merge_clicked_sigs(st, th, entry.rows)
+        if entry.clicked_versions.length() > 0 {
+          let vs_rows : Array[ReadAskedRow] = []
+          for v in entry.clicked_versions { vs_rows.push(ReadAskedRow::{ id: v.0, tone: None, last_seq: None, has_seq: true, ord_opt: None, base_floor: None, sig: Some(v.1), cleared_n: Some(v.2), prev_unread: 1, prev_unread_is_null: false }) }
+          self.merge_clicked_sigs(st, th, vs_rows)
+        }
+        self.read_recovery.asked.set(rk, true)
+        if entry.row_target != ReadRowTarget::ThreadOnly { self.read_recovery.pending_row_target.set(rk, entry.row_target) }
+        if entry.auto { self.read_recovery.pending_auto.set(rk, true) }
+        if let Some(wall_until) = entry.rate_limit_until_wall_ms {
+          let wnow = self.fresh_wall_now()
+          if wall_until > wnow {
+            let rem = wall_until - wnow
+            let target_ms = self.rt.now() + rem
+            match self.read_recovery.rate_limit_until_ms.get(rk) { Some(prev) if prev >= target_ms => (); _ => self.read_recovery.rate_limit_until_ms.set(rk, target_ms) }
+            self.ensure_read_rate_limit_timer(st, th, rk)
+          }
+        }
+      }
+    }
+    self.sync_thread_read_overlay(st, th)
+  }
+  if sweep_by_station.length() > 0 {
+    if self.batch_sweep_replayed_null_seq_rows(db0, sweep_by_station) is sql::SqlResult::Err(_) { all_ok = false }
+  }
+  if !self.replay_read_moved_for_station("") { all_ok = false }
+  if undo_drop_lo.length() > 0 {
+    if self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { undo_drop_lo.contains(rr_thread_key_i64(s, t)) }, left_over=true, preserve_local_only=false) is sql::SqlResult::Err(_) { all_ok = false }
+  }
+  if undo_keep_lo.length() > 0 {
+    if self.undo_read_asked_if(fn(s : String, t : Int64) -> Bool { undo_keep_lo.contains(rr_thread_key_i64(s, t)) }, left_over=true, preserve_local_only=true) is sql::SqlResult::Err(_) { all_ok = false }
+  }
+  // P1-9: step 2 — hydrate and retry ALL `station_accepted` entries (including threads that had `x >= 1` above) AFTER undo completes.
+  for item in accepted_to_retry {
+    let (st_sa, th_sa, rk_sa, sa) = item
+    self.read_recovery.parked.set(rk_sa, th_sa)
+    match self.read_recovery.queued_target.get(rk_sa) { Some(q) if q >= sa => (); _ => self.read_recovery.queued_target.set(rk_sa, sa) }
+    self.read_recovery.asked.set(rk_sa, true)
+    self.rr_enqueue_ready(st_sa, th_sa)
+    drain_stations.set(st_sa, true)
+    self.sync_thread_read_overlay(st_sa, th_sa)
+  }
+  if all_ok {
+    self.cancel_hydrate_retry()
+    self.read_recovery.hydrated_db = Some(db0)
+  } else {
+    self.schedule_hydrate_retry(attempt=attempt)
+  }
+  if !db0.is_read_only() && !db0.is_closed() {
+    for item in accepted_to_retry { let _ = self.rr_retry_accepted_local_commit(item.0, item.1, item.2, item.3) }
+  }
+  self.retry_unpersisted_station_accepted_on_mount(accepted_seen, drain_stations, db0)
+  for st in drain_stations.keys() { if self.read_station_reachable(st) { self.drain_station_reads(st) } }
 }
 
-fn ClientCore::let_go_read_asked_i64(self : ClientCore, st : String, thread : Int64) -> Unit {
-  match self.station_events(st) {
-    Some(ev) => {
-      ev.woke.reads_asked.remove(thread)
-      ev.woke.reads_asked_i64.remove(thread)
-    }
+fn ClientCore::hydrate_station_reads_asked(self : ClientCore, st : String) -> Unit {
+  match self.read_recovery.threads_by_station.get(st) {
+    Some(by_th) => { for th in by_th.keys() { self.sync_thread_read_overlay(st, th) } }
     None => ()
   }
 }
 
-/// One transaction can restore unread on several stations. Only unread and
-/// tone changed, so the set of listed sessions and opened metadata stand.
-fn ClientCore::opened_over_undo_unread(
-  self : ClientCore, restored : Map[String, Map[String, Bool]], rows : Array[(String, String, Int)],
-  first : Int64, last : Int64, observed : Int64, writes : Int64,
-) -> Unit {
-  let stations = restored.keys()
-  for st in stations {
-    if restored.get(st) is Some(ids) { self.workspace_marks.changed(st, ids.keys()) }
+fn ClientCore::park_station_reads_on_detach_collect(self : ClientCore, station : String) -> Array[(Int64, Array[ReadCallWaiter])] {
+  self.cancel_station_read_backoffs(station)
+  self.clear_station_net_backoff(station)
+  let targets : Map[String, (String, Int64, Int64)] = Map::new()
+  let all_detach : Map[String, (String, Int64, Int64)] = Map::new()
+  let active_sum = self.read_recovery.in_flight.length() + self.read_recovery.held_reads.length() + self.read_recovery.queued_target.length() + self.read_recovery.pending_rl_persist.length()
+  let cand_threads : Array[Int64] = []
+  let seen_th : Map[Int64, Bool] = Map::new()
+  let add_th = fn(th : Int64) -> Unit {
+    if !seen_th.contains(th) { seen_th.set(th, true); cand_threads.push(th) }
   }
-  if first < 0L || writes <= 0L || last - first != writes || opened_chat_gen(self.db) != last { return }
-  self.archive_rows_written("", first, last, touched=false)
-  self.rows_memo.advance_overlays_over_chat_writes(self.db, "", first, last, preserve_listed_sessions=true)
-  self.rows_memo.advance_over_unread_stations(self.db, restored, first, last)
-  self.carry_opened_texts("", true, first, last)
-  self.advance_arc_over_undo_unread(stations, first, last)
-  self.inbox_memo.advance_kept_over_undo(self.db, rows, first, last)
-  let agent = chat_agent_gen(self.db)
-  let keys : Map[String, Bool] = Map::new()
-  self.job_chats_memo.advance_over_chat_writes(self.db, "", keys, first, last, agent, agent, drop_station_all=false)
-  self.opened_meta.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=false)
-  self.opened_pack.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=false)
-  if stations.length() == 1 {
-    let only = stations[0]
-    self.workspace_marks.advance_over_chat_writes(self.db, only, restored.get(only).unwrap_or(Map::new()), first, last, drop_station_all=false)
+  let by_th_opt = self.read_recovery.threads_by_station.get(station)
+  let by_th_len = match by_th_opt { Some(m) => m.length(); None => 0 }
+  if by_th_len > 0 && by_th_len <= active_sum {
+    if let Some(by_th) = by_th_opt { for th in by_th.keys() { add_th(th) } }
   } else {
-    self.workspace_marks.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=true, extra_stations=stations)
+    let pref = station + "\u{01}"
+    let collect_pref = fn(k : String) -> Unit {
+      if k.starts_with(pref) {
+        if let Some(v) = base_codec::parse_int64_str(k.slice(pref.length(), k.length())) { add_th(v) }
+      }
+    }
+    for k in self.read_recovery.in_flight.keys() { collect_pref(k) }
+    for k in self.read_recovery.held_reads.keys() { collect_pref(k) }
+    for k in self.read_recovery.queued_target.keys() { collect_pref(k) }
+    for k in self.read_recovery.pending_rl_persist.keys() { collect_pref(k) }
   }
-  self.advance_opened_lists("", keys, false, (first, last), (observed, self.chat_gen_now()), writes, drop_raw_station=false)
-}
-
-fn ClientCore::in_outer_tx(self : ClientCore) -> Bool {
-  self.db.is_closed() || self.db.has_soon_open() || self.db.in_savepoint() || !self.db.confirmed_autocommit()
-}
-
-fn ClientCore::capture_heal_guard(self : ClientCore) -> Option[store::DbGuard] {
-  if self.in_outer_tx() {
-    return None
+  for th in cand_threads {
+    let rk = rr_thread_key_i64(station, th)
+    let mut best : Option[Int64] = None
+    if let Some((_, n)) = self.read_recovery.in_flight.get(rk) { best = Some(n) }
+    if let Some(n) = self.read_recovery.held_reads.get(rk) { if n > best.unwrap_or(-1L) { best = Some(n) } }
+    if let Some(n) = self.read_recovery.queued_target.get(rk) { if n > best.unwrap_or(-1L) { best = Some(n) } }
+    if let Some(n) = best {
+      all_detach.set(rk, (station, th, n))
+      // Skip unchanged already-persisted targets on reconnect/detach (P2-4).
+      if self.read_recovery.persisted_pending.get(rk).unwrap_or(-1L) < n || self.read_recovery.pending_local_only_persist.contains(rk) || self.read_recovery.pending_rl_persist.contains(rk) || self.read_recovery.local_persist_fibers.get(rk).is_some() {
+        targets.set(rk, (station, th, n))
+      }
+    }
   }
-  let g = store::DbGuard::new(["chat"], require_trusted=false)
-  if g.settle(self.db) != store::DbSettle::Unusable && g.is_valid() {
-    Some(g)
+  let db0 = self.db
+  let run_epoch0 = self.run_epoch
+  let epoch0 = self.account_epoch
+  let persisted = if targets.length() > 0 {
+    match self.read_asked_batch_persist(targets) { sql::SqlResult::Ok(ok) => ok; sql::SqlResult::Err(_) => false }
   } else {
-    None
+    true
   }
-}
-
-fn ClientCore::commit_heal_checked(
-  self : ClientCore,
-  rk : String,
-  seq : Int64,
-  conf : Option[Int64],
-  db0 : sql::Sql,
-  run_epoch0 : Int64,
-  guard_opt : Option[store::DbGuard],
-) -> Unit {
-  match guard_opt {
-    Some(g) => if !self.in_outer_tx() && physical_equal(db0, self.db) && self.run_epoch == run_epoch0 && g.is_current_at(self.db, 0) {
-      self.read_recovery.heal_checked.set(rk, (seq, self.db, g, conf, self.run_epoch))
-    }
-    None => ()
-  }
-}
-
-fn ClientCore::heal_check_current(self : ClientCore, st : String, thread : Int, rk : String, up_to : Int) -> Bool {
-  self.heal_check_current_i64(st, thread.to_int64(), rk, up_to.to_int64())
-}
-
-fn ClientCore::heal_check_current_i64(self : ClientCore, st : String, thread : Int64, rk : String, up_to : Int64) -> Bool {
-  if self.db.is_closed() {
-    return false
-  }
-  match self.read_recovery.heal_checked.get(rk) {
-    Some((seq, db0, g, conf, ep)) =>
-    seq >= up_to &&
-    physical_equal(db0, self.db) &&
-    g.is_current_at(self.db, 0) &&
-    conf == self.read_recovery.get_confirmed_i64(rr_mark_key_i64(st, thread)) &&
-    ep == self.run_epoch
-    None => false
-  }
-}
-
-/// Probe and heal stale unread live rows of `(st, thread)` covered by station-confirmed `heal_seq`.
-/// Returns `Ok((healed, deferred))` where `deferred` means `from_attend` hit an outer transaction.
-fn ClientCore::try_heal_stale_unread_i64(
-  self : ClientCore,
-  db0 : sql::Sql,
-  run_epoch0 : Int64,
-  st : String,
-  ws : String,
-  rk : String,
-  thread : Int64,
-  in_i32 : Bool,
-  thread_rec : Option[store::ThreadRecord],
-  read_seq : Int64,
-  heal_seq : Int64,
-  confirmed_opt : Option[Int64],
-  keep : Bool,
-  from_attend : Bool,
-  defer_marks_push : Bool,
-) -> sql::SqlResult[(Bool, Bool)] {
-  let mut healed = false
-  let mut probed = false
-  let mut has_stale_rows = false
-  let post_heal_guard : Array[Option[store::DbGuard]] = [None]
-  let mut pre_probe_guard : Option[store::DbGuard] = None
-  if heal_seq > 0L && !self.db.is_read_only() && !self.db.is_closed() {
-    pre_probe_guard = self.capture_heal_guard()
-    let probe_params = [base_codec::json_int64(heal_seq), base_codec::json_str(st), base_codec::json_int64(thread)]
-    let mut had_blank_id = false
-    let stale_ids : Array[String] = match self.db.all(store::sql_chat_stale_unread_ids(), params=probe_params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
-        has_stale_rows = rows.length() > 0
-        let ids : Array[String] = []
-        for r in rows {
-          let id = sql::col_text(r, 0)
-          if id.length() == 0 {
-            had_blank_id = true
-          } else if !ids.contains(id) {
-            ids.push(id)
-          }
-        }
-        ids
+  if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 || self.account_epoch != epoch0 { return [] }
+  let taken_waiters : Array[(Int64, Array[ReadCallWaiter])] = []
+  for rk in all_detach.keys() {
+    if let Some((_, th, t)) = all_detach.get(rk) {
+      if persisted && targets.contains(rk) {
+        self.read_recovery.asked.set(rk, true)
+        match self.read_recovery.persisted_pending.get(rk) { Some(p) if p >= t => (); _ => self.read_recovery.persisted_pending.set(rk, t) }
       }
-    }
-    if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-      return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-    }
-    probed = true
-    if has_stale_rows {
-      // If only an idle deferred `soon_tx` is open (outside any active `in_soon_tx` closure), flush it cleanly so
-      // stale-row healing proceeds; active `in_soon_tx` / savepoints refuse `flush_soon()` and stay protected below.
-      // Real commit errors (which roll back the deferred batch leaving `!in_outer_tx()`) propagate immediately.
-      if self.db.has_soon_open() && !self.db.in_savepoint() {
-        match self.db.flush_soon() {
-          sql::SqlResult::Ok(()) => ()
-          sql::SqlResult::Err(e) => {
-            if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-              return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-            }
-            if !self.in_outer_tx() {
-              return sql::SqlResult::Err(e)
-            }
-          }
-        }
-        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-        }
-      }
-      // P1-2: never heal, update `inbox_memo`, emit notifications, or report `Ok` inside an uncommitted outer transaction.
-      if self.in_outer_tx() {
-        if from_attend {
-          return sql::SqlResult::Ok((false, true))
-        }
-        return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread heal deferred in outer transaction" })
-      }
-      // Snapshot pre-clear ChatRecords only when inbox is enabled, then keep them atomically inside the same tx as clearing unread.
-      let stale_records : Array[(store::ChatRecord, base_codec::Json)] = []
-      if keep && in_i32 && self.inbox_feature_enabled() && stale_ids.length() > 0 {
-        let keys : Array[(String, Int, String)] = []
-        for id in stale_ids {
-          keys.push((st, 0, id))
-        }
-        let fetched = match store::get_chats_by_keys(self.db, keys) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(m) => m
-        }
-        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-        }
-        for id in stale_ids {
-          match fetched.get(st + "\u{1}0\u{1}" + id) {
-            Some(rec) => match base_codec::json_parse(rec.json) {
-              base_codec::JsonParseResult::Ok(raw) => stale_records.push((rec, raw))
-              base_codec::JsonParseResult::Err(_) => ()
-            }
-            None => ()
-          }
-        }
-      }
-      self.ensure_search_chat_observer()
-      let before = self.chat_gen_now()
-      let heal_step = fn(b : sql::Burst) -> sql::SqlResult[store::ChatUnreadCleared] {
-        if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 || b.db.is_read_only() || b.db.is_closed() {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-        }
-        let cleared = match store::clear_thread_chat_unread_split_i64_seq(b, st, thread, heal_seq, local_pending=self.local_pending_read_i64(st, thread)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(c) => c
-        }
-        if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 || b.db.is_read_only() || b.db.is_closed() {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-        }
-        sql::SqlResult::Ok(cleared)
-      }
-      let th_opt = if in_i32 { Some(thread.to_int()) } else { None }
-      let heal_res = if in_i32 {
-        self.inbox_auto_keep_records_with_tx(
-          st,
-          thread.to_int(),
-          stale_records,
-          heal_step,
-          seq=Some(heal_seq),
-          only_if_marked=true,
-          from_attend=from_attend,
-          defer_marks_push=defer_marks_push,
-          keep=keep,
-          after_tx=Some(fn(cleared : store::ChatUnreadCleared) {
-            if physical_equal(db0, self.db) && self.run_epoch == run_epoch0 {
-              self.opened_over_unread(st, cleared, before, thread=th_opt)
-              post_heal_guard[0] = self.capture_heal_guard()
-            }
-          }),
-          immediate=true,
-        )
-      } else {
-        let burst = sql::Burst::new(db0)
-        match burst.in_tx(heal_step) {
-          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(cleared) => {
-            if physical_equal(db0, self.db) && self.run_epoch == run_epoch0 {
-              self.opened_over_unread(st, cleared, before, thread=None)
-              post_heal_guard[0] = self.capture_heal_guard()
-            }
-            sql::SqlResult::Ok((cleared, []))
-          }
-        }
-      }
-      let (cleared, kept_ids) = match heal_res {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(pair) => pair
-      }
-      if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-        return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-      }
-      if cleared.changed > 0 || cleared.legacy > 0 {
-        healed = true
-        let merged_ids : Array[String] = []
-        for id in kept_ids {
-          if id.length() > 0 && !merged_ids.contains(id) { merged_ids.push(id) }
-        }
-        for id in stale_ids {
-          if id.length() > 0 && !merged_ids.contains(id) { merged_ids.push(id) }
-        }
-        let refresh_ids : Array[String] = if had_blank_id || merged_ids.length() == 0 { [] } else { merged_ids }
-        self.mark_thread_rows_dirty_i64(st, thread)
-        self.tell_rows_read_i64(st, thread, known_thread=if in_i32 { Some(thread_rec) } else { None })
-        self.push_read_affected_subs_i64(st, ws, thread=thread, known_ids=Some(refresh_ids))
-        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
-          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
-        }
-      }
+      self.read_recovery.parked.set(rk, th)
+      match self.read_recovery.queued_target.get(rk) { Some(q) if q >= t => (); _ => self.read_recovery.queued_target.set(rk, t) }
+      self.rr_release_in_flight(station, rk, drain=false)
+      self.read_recovery.held_reads.remove(rk)
+      self.sync_thread_read_overlay(station, th)
+      taken_waiters.push((t, self.take_read_waiters_up_to(rk, t)))
     }
   }
-  // Cache clean/healed probe only if the pre-callback DbGuard is still current.
-  if probed && heal_seq >= read_seq {
-    let g = if has_stale_rows { post_heal_guard[0] } else { pre_probe_guard }
-    self.commit_heal_checked(rk, heal_seq, confirmed_opt, db0, run_epoch0, g)
-  }
-  sql::SqlResult::Ok((healed, false))
+  let pref = station + "\u{01}"
+  self.read_recovery.marks_loaded.remove(station)
+  // Keep `confirmed_reads` / `seen_confirmed_high_water` backed by committed SQLite `shared_mark` across temporary detach
+  // so a `soon` batch flushed during detach (e.g. `forget_station_contact` / `clear_sync_tag`) is not wiped (R19 P1-4).
+  for k in self.read_recovery.in_flight.keys() { if k.starts_with(pref) { self.rr_release_in_flight(station, k, drain=false) } }
+  for k in self.read_recovery.held_reads.keys() { if k.starts_with(pref) { self.read_recovery.held_reads.remove(k) } }
+  for k in self.read_recovery.heal_checked.keys() { if k.starts_with(pref) { self.read_recovery.heal_checked.remove(k) } }
+  for k in self.read_recovery.attend_sent.keys() { if k.starts_with(pref) { self.read_recovery.attend_sent.remove(k) } }
+  for k in self.read_recovery.attend_failed.keys() { if k.starts_with(pref) { self.read_recovery.attend_failed.remove(k) } }
+  for k in self.read_recovery.summary_due.keys() { if k.starts_with(pref) { self.read_recovery.summary_due.remove(k) } }
+  taken_waiters
+}
+
+fn ClientCore::park_station_reads_on_detach(self : ClientCore, station : String) -> Unit {
+  let taken_waiters = self.park_station_reads_on_detach_collect(station)
+  for pair in taken_waiters { deliver_read_waiters(pair.1, Ok(pair.0), waiting=true) }
 }

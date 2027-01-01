@@ -437,7 +437,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, a : () -> sfbase::Agent) -> Unit {
   let label = fn() { sf::t("web-main.activity.stop", args=[("who", a().who)]) }
   // Share agent_stop_key / sfbase::doing with composer stopOnEmpty and Esc so pressing another stop entry deduplicates.
-  let stop_ref = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let stop_ref = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "", chat_id: "" }
   let stopping = fn() { sfbase::doing(agent_stop_key(stop_ref, a().key)) }
   sf::action_box_node(v, label, fn(_) {
     let key = signals::untracked(a).key

@@ -224,6 +224,8 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
       for _i in 0..<2 {
         post_connect_route_notice(w, stop, data, "ws_a", "ws_a", cid, "plugin", "offline", thread, secret, None)
       }
+      // Enqueued @workspace notices are non-blocking; wait on a FIFO post barrier before cancelling the driver.
+      let _ = plugin_connect_post_v2("ws_a", cid, "drain-barrier", "", "", "ok", None, [])
       host_runtime::cancel(stop)
       inbox.nudge()
     })

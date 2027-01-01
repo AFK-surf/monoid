@@ -92,6 +92,12 @@ fn ledger_mark_adopted(owner : TurnOwner, key : String, turn : String) -> Unit {
   ledger_for(owner, key, turn).adopted = true
 }
 
+// Whether `turn` was taken up from another process: what it did there is not known, so nothing it was given is ever given back
+// for its having done nothing (`turn_produced_output_or_tools`).
+fn ledger_adopted(owner : TurnOwner, key : String, turn : String) -> Bool {
+  match owner.failover.turn_deliveries.get(key) { Some(l) => l.turn == turn && l.adopted; None => false }
+}
+
 fn ledger_note_initial_open(owner : TurnOwner, key : String, turn : String) -> Unit {
   if key == "" || turn == "" { return }
   ledger_for(owner, key, turn).initial_acked = true

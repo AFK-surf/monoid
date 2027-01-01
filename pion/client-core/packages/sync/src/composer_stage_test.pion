@@ -237,11 +237,11 @@ test "a new chat's drive file waits with its draft and is staged where its messa
   let station = ch_st("st1")
   let key = "new:" + station
   core.note_station_link(station, ConnectionState::Connected)
-  let before_stage = crv_of("empty", core.composers.value(key))
+  let before_stage = crv_of("empty", cv_json(core.composers.value(key)))
   let _ = cg_ref_add(core, 1, key, station, "n1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"a.txt\"}")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 0 && cg_file(core, key, "n1").waits, "waits with its draft")
-  cg_must(crv_of("waiting", core.composers.value(key)).1 == before_stage.1 + 1, "only adding the file advances content")
+  cg_must(crv_of("waiting", cv_json(core.composers.value(key))).1 == before_stage.1 + 1, "only adding the file advances content")
   let got = cg_uploaded(core, station, [("n1", "report.pdf")], false)
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 1, "staged as its message names its station")
@@ -270,12 +270,12 @@ test "a drive file added while its station is down waits, and is staged as the s
   let _ = rt.run_ready()
   cg_must(cg_file(core, key, "w1").error.is_some(), "its refusal said")
   // (failed: the message waits for it to go up again or be taken out, and it says it can go up again)
-  let failed = base_codec::json_stringify(core.composers.value(key))
+  let failed = base_codec::json_stringify(cv_json(core.composers.value(key)))
   cg_must(failed.contains("\"retryable\":true") && failed.contains("\"ready\":false"), "held back, retryable: " + failed)
   let _ = core.composer_retry(key, "w1")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "w1").error.is_none(), "staged again")
-  let again = base_codec::json_stringify(core.composers.value(key))
+  let again = base_codec::json_stringify(cv_json(core.composers.value(key)))
   cg_must(!again.contains("\"retryable\"") && again.contains("\"ready\":true"), "going up again: " + again)
   // one that never went (over the most a file may be) is only taken out
   let big_line = "{\"id\":9,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
@@ -283,7 +283,7 @@ test "a drive file added while its station is down waits, and is staged as the s
   let big = match core.handle_wire(big_line, bytes=Some(Bytes::new(0))) { Some((t, _)) => t; None => "" }
   let _ = rt.run_ready()
   cg_must(big.contains("\"ok\""), "added: " + big)
-  let never = base_codec::json_stringify(core.composers.value(key))
+  let never = base_codec::json_stringify(cv_json(core.composers.value(key)))
   cg_must(cg_file(core, key, "big").error.is_some() && !never.contains("\"retryable\"") && never.contains("\"ready\":false"), "too big, only taken out: " + big + " " + never)
 }
 
@@ -424,7 +424,255 @@ test "files of a message taken back are put back as the station keeps them" {
   let files = core.composers.state_for(key).files
   // the one the station has, once; the one not up yet is not put (the page says so)
   cg_must(put.contains("\"ok\"") && files.length() == 1 && files[0].name == "report.pdf" && files[0].done.is_some() && files[0].error.is_none(), "put back: " + put)
-  cg_must(base_codec::json_stringify(core.composers.value(key)).contains("\"ready\":true"), "ready with it")
+  cg_must(base_codec::json_stringify(cv_json(core.composers.value(key))).contains("\"ready\":true"), "ready with it")
   let _ = cg_call(core, "{\"id\":2,\"call\":\"composer.attach\",\"params\":{\"key\":\"" + key + "\",\"files\":[" + kept + "]}}")
   cg_must(core.composers.state_for(key).files.length() == 1, "held already: not twice")
+}
+
+test "P1-2 SQLite draft with malformed done duration survives text edit, reopen, and take as attachment" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-raw"
+  let raw_draft = "{\"text\":\"hello\",\"quotes\":[],\"files\":[{\"name\":\"clip.mp4\",\"path\":\"/u/clip.mp4\",\"size\":120,\"duration\":2.5}]}"
+  match store::put_draft(core.db, station, "c-raw", raw_draft) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put_draft failed: " + e.to_string())
+  }
+  let v0 = core.composers.value(key)
+  cg_must(v0.files.length() == 1 && !v0.uploading && v0.ready, "initial raw done loaded as ready file")
+  let _ = core.composers.text(key, "hello edited")
+  core.composers.flush_draft_saves()
+  let reopened = ag_core(rt, sim_db, st, "codex", false)
+  let v1 = reopened.composers.value(key)
+  cg_must(v1.text == "hello edited" && v1.files.length() == 1 && !v1.uploading, "raw done persisted across reopen")
+  let taken = cs_take(reopened, 1, key, station)
+  let atts = cs_field(taken, "attachments")
+  let ups = cs_field(taken, "uploads")
+  cg_must(atts.contains("\"/u/clip.mp4\"") && ups == "[]", "take emits raw done in attachments, not uploads: " + atts + " / " + ups)
+}
+
+test "P1-2 stage POST 200 with undecodable done fails cleanly without marking done or uploading" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-bad-stage"
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = cg_ref_add(core, 1, key, station, "d1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"clip.mp4\"}")
+  let _ = rt.run_ready()
+  st.answer("POST", "/drive/stage", 200, "{\"path\":\"/srv/w/uploads/clip.mp4\",\"name\":\"clip.mp4\",\"size\":12,\"duration\":2.5}")
+  let _ = rt.run_ready()
+  let f = cg_file(core, key, "d1")
+  let v = core.composers.value(key)
+  cg_must(f.error.is_some() && f.done.is_none() && f.done_raw.is_none() && !v.uploading && !v.ready, "bad stage 200 surfaces error and clears uploading")
+}
+
+test "P1-2 upload POST 200 with undecodable done surfaces error and keeps source held" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-bad-up"
+  core.note_station_link(station, ConnectionState::Connected)
+  let _ = cg_add_bytes(core, 1, key, station, "u1", "0123456789".to_bytes())
+  let _ = rt.run_ready()
+  // Answer legacy POST /uploads (after parts fallback if asked)
+  if st.count("POST", "/uploads/parts") > 0 {
+    st.answer("POST", "/uploads/parts", 404, "{\"error\":\"no route POST /uploads/parts\"}")
+    let _ = rt.run_ready()
+  }
+  st.answer("POST", "/uploads", 200, "{\"path\":\"/srv/w/uploads/u1.gif\",\"name\":\"u1.gif\",\"size\":10,\"duration\":2.5}")
+  let _ = rt.run_ready()
+  let f = cg_file(core, key, "u1")
+  let v = core.composers.value(key)
+  let kept_src = match core.composer_uploads.uploads.get("u1") {
+    Some(up) => up.source.is_some()
+    None => false
+  }
+  cg_must(f.error.is_some() && f.done.is_none() && f.done_raw.is_none() && !v.uploading && kept_src, "bad upload 200 surfaces error and keeps upload source")
+}
+
+test "R3 P1-1 attach, add, and quote preserve malformed done_raw across reopen and take" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let station = ch_st("st1")
+  let bads = [
+    ("dur", "\"duration\":2.5", "2.5"),
+    ("wid", "\"width\":1.5", "1.5"),
+    ("hld", "\"held\":1", "\"held\":1"),
+  ]
+  for entry in ["attach", "add", "quote"] {
+    for b in bads {
+      let (tag, extra, needle) = b
+      let core = ag_core(rt, sim_db, st, "codex", false)
+      let cid = "r3-" + entry + "-" + tag
+      let key = station + ":" + cid
+      let path = "/srv/w/uploads/" + tag + ".mp4"
+      let att = "{\"name\":\"" + tag + ".mp4\",\"path\":\"" + path + "\",\"size\":10," + extra + ",\"pv\":\"/pv/old.jpg\"}"
+      let resp = if entry == "attach" {
+        cg_call(core, "{\"id\":1,\"call\":\"composer.attach\",\"params\":{\"key\":\"" + key + "\",\"files\":[" + att + "]}}")
+      } else if entry == "add" {
+        cg_call(core, "{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"a1\",\"name\":\"" + tag + ".mp4\",\"size\":10,\"done\":" + att + "}]}}")
+      } else {
+        cg_call(core, "{\"id\":1,\"call\":\"composer.quote\",\"params\":{\"key\":\"" + key + "\",\"quote\":{\"author\":\"a\",\"text\":\"t\",\"comment\":\"\"},\"id\":\"q1\",\"focus\":false,\"attachment\":" + att + "}}")
+      }
+      cg_must(resp.contains("\"ok\""), entry + "/" + tag + " ok: " + resp)
+      let shown_file = fn(v : core_bus::TypedComposerView) -> Option[core_bus::TypedComposerFile] {
+        if entry == "quote" {
+          if v.quotes.length() == 1 { v.quotes.items[0].own } else { None }
+        } else if v.files.length() == 1 {
+          Some(v.files.items[0])
+        } else {
+          None
+        }
+      }
+      let v0 = core.composers.value(key)
+      let shown_ok = !v0.uploading && v0.ready && match shown_file(v0) {
+        Some(f) => match f.done { Some(d) => d.path == path && d.pv.is_none(); None => false }
+        None => false
+      }
+      cg_must(shown_ok, entry + "/" + tag + " projected done without pv and not uploading")
+      let _ = core.composers.text(key, "edited " + entry + " " + tag)
+      core.composers.flush_draft_saves()
+      let reopened = ag_core(rt, sim_db, st, "codex", false)
+      let v1 = reopened.composers.value(key)
+      let reopen_ok = v1.text == "edited " + entry + " " + tag && !v1.uploading && v1.ready && match shown_file(v1) {
+        Some(f) => f.done.is_some()
+        None => false
+      }
+      cg_must(reopen_ok, entry + "/" + tag + " stayed done after reopen")
+      let taken = cs_take(reopened, 2, key, station)
+      let atts = cs_field(taken, "attachments")
+      let ups = cs_field(taken, "uploads")
+      cg_must(atts.contains(path) && atts.contains(needle) && atts.contains("\"/pv/old.jpg\"") && ups == "[]", entry + "/" + tag + " take kept raw: " + atts + " / " + ups)
+    }
+  }
+}
+
+test "R3 P2 paths[].done with malformed duration switched to file fires zero stage on take" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let station = ch_st("st1")
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  core.note_station_link(station, ConnectionState::Connected)
+  let key = station + ":r3-path-done"
+  let raw_draft = "{\"text\":\"hi\",\"quotes\":[],\"files\":[],\"paths\":[{\"name\":\"clip.mp4\",\"size\":10,\"station\":\"" + station +
+  "\",\"ref\":{\"station\":\"" + station + "\",\"stationName\":\"S1\",\"path\":\"/d/clip.mp4\",\"dir\":false,\"mode\":\"path\"}," +
+  "\"drive\":{\"root\":\"home\",\"path\":\"clip.mp4\"},\"done\":{\"name\":\"clip.mp4\",\"path\":\"/u/pathclip.mp4\",\"size\":10,\"duration\":2.5}}]}"
+  match store::put_draft(core.db, station, "r3-path-done", raw_draft) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put_draft failed: " + e.to_string())
+  }
+  let v0 = core.composers.value(key)
+  cg_must(v0.files.length() == 1 && v0.files.items[0].done.is_some(), "path done loaded")
+  let fid = v0.files.items[0].id
+  let mr = cg_call(core, "{\"id\":1,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key + "\",\"id\":\"" + fid + "\",\"mode\":\"file\"}}")
+  let _ = rt.run_ready()
+  cg_must(mr.contains("\"ok\"") && st.count("POST", "/drive/stage") == 0, "switch to file fired 0 stage: " + mr + " count=" + st.count("POST", "/drive/stage").to_string())
+  let taken = cs_take(core, 2, key, station)
+  let _ = rt.run_ready()
+  let atts = cs_field(taken, "attachments")
+  let ups = cs_field(taken, "uploads")
+  cg_must(st.count("POST", "/drive/stage") == 0, "take fired 0 stage, got " + st.count("POST", "/drive/stage").to_string())
+  cg_must(atts.contains("/u/pathclip.mp4") && atts.contains("2.5") && ups == "[]", "take kept raw path done: " + atts + " / " + ups)
+}
+
+test "R4 P1-1 sent_quote_json uses done_raw name on take, reopen, and local-name collision" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let station = ch_st("st1")
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let key = station + ":r4-quote-name"
+  let q_resp = cg_call(core, "{\"id\":1,\"call\":\"composer.quote\",\"params\":{\"key\":\"" + key + "\",\"quote\":{\"author\":\"Alice\",\"text\":\"t\",\"comment\":\"\"},\"id\":\"q1\",\"focus\":false}}")
+  let a_resp = cg_call(core, "{\"id\":2,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"other\",\"name\":\"local.mp4\",\"size\":10,\"done\":{\"name\":\"local.mp4\",\"path\":\"/u/other.mp4\",\"size\":10}},{\"id\":\"qfile\",\"name\":\"local.mp4\",\"size\":10,\"quote\":\"q1\",\"done\":{\"name\":\"clip.mp4\",\"path\":\"/u/clip.mp4\",\"size\":10,\"duration\":2.5}}]}}")
+  cg_must(q_resp.contains("\"ok\"") && a_resp.contains("\"ok\""), "quote+add ok: " + q_resp + " / " + a_resp)
+  // Direct send/take uses clip.mp4 (not local.mp4), including real POST /threads/4/messages body.
+  let taken_direct = cs_take(core, 3, key, station)
+  let qj_direct = cs_field(taken_direct, "quotes")
+  cg_must(qj_direct.contains("\"file\":\"clip.mp4\""), "direct take quote file==clip.mp4: " + qj_direct)
+  let send_line = "{\"id\":4,\"call\":\"chat.send\",\"params\":{\"station\":\"" + station + "\",\"thread\":4,\"text\":\"hi\",\"attachments\":" +
+  cs_field(taken_direct, "attachments") + ",\"quotes\":" + qj_direct + ",\"uploads\":" + cs_field(taken_direct, "uploads") + "}}"
+  let sent_r = match core.handle_wire(send_line) { Some((t, _)) => t; None => "" }
+  let _ = rt.run_ready()
+  let (_, post_body) = st.waiting("POST", "/threads/4/messages")
+  cg_must(sent_r.contains("\"ok\"") && post_body.contains("\"file\":\"clip.mp4\""), "POST quotes[0].file==clip.mp4: " + post_body)
+  // Reopen from SQLite (before take) still binds to clip.mp4, not /u/other.mp4.
+  let core2 = ag_core(rt, sim_db, st, "codex", false)
+  let key2 = station + ":r4-quote-reopen"
+  let _ = cg_call(core2, "{\"id\":1,\"call\":\"composer.quote\",\"params\":{\"key\":\"" + key2 + "\",\"quote\":{\"author\":\"Alice\",\"text\":\"t\",\"comment\":\"\"},\"id\":\"q1\",\"focus\":false}}")
+  let _ = cg_call(core2, "{\"id\":2,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key2 + "\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"other\",\"name\":\"local.mp4\",\"size\":10,\"done\":{\"name\":\"local.mp4\",\"path\":\"/u/other.mp4\",\"size\":10}},{\"id\":\"qfile\",\"name\":\"local.mp4\",\"size\":10,\"quote\":\"q1\",\"done\":{\"name\":\"clip.mp4\",\"path\":\"/u/clip.mp4\",\"size\":10,\"duration\":2.5}}]}}")
+  core2.composers.flush_draft_saves()
+  let reopened = ag_core(rt, sim_db, st, "codex", false)
+  let taken_reopen = cs_take(reopened, 3, key2, station)
+  let qj_reopen = cs_field(taken_reopen, "quotes")
+  cg_must(qj_reopen.contains("\"file\":\"clip.mp4\""), "reopen take quote file==clip.mp4: " + qj_reopen)
+  let atts_reopen = cs_field(taken_reopen, "attachments")
+  cg_must(atts_reopen.contains("/u/clip.mp4") && atts_reopen.contains("/u/other.mp4"), "reopen kept both attachments: " + atts_reopen)
+}
+
+test "R4 P1-2 offline add with done_raw and drive never enters waits or re-stages on reconnect" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let station = ch_st("st1")
+  for kind in ["direct", "ref"] {
+    let core = ag_core(rt, sim_db, st, "codex", false)
+    core.note_station_link(station, ConnectionState::Connected)
+    core.note_station_link(station, ConnectionState::Disconnected("offline"))
+    let key = station + ":r4-reconnect-" + kind
+    let ref_part = if kind == "ref" {
+      ",\"ref\":{\"station\":\"" + station + "\",\"stationName\":\"S1\",\"path\":\"/d/clip.mp4\",\"dir\":false,\"mode\":\"file\"}"
+    } else { "" }
+    let add_r = cg_call(core, "{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+      "\",\"files\":[{\"id\":\"d1\",\"name\":\"clip.mp4\",\"size\":10" + ref_part +
+      ",\"drive\":{\"root\":\"home\",\"path\":\"clip.mp4\"},\"done\":{\"name\":\"clip.mp4\",\"path\":\"/u/clip.mp4\",\"size\":10,\"duration\":2.5}}]}}")
+    cg_must(add_r.contains("\"ok\""), kind + " add ok: " + add_r)
+    let v0 = core.composers.value(key)
+    cg_must(v0.files.length() == 1 && v0.files.items[0].waits.is_none() && v0.files.items[0].done.is_some() && !v0.uploading, kind + " not waiting and shown done while offline")
+    let before = st.count("POST", "/drive/stage")
+    cg_must(before == 0, kind + " offline add fired 0 stage")
+    core.note_station_link(station, ConnectionState::Connected)
+    core.composer_station_back(station)
+    let _ = rt.run_ready()
+    cg_must(st.count("POST", "/drive/stage") == 0, kind + " reconnect fired 0 stage before take")
+    let taken = cs_take(core, 2, key, station)
+    let _ = rt.run_ready()
+    let atts = cs_field(taken, "attachments")
+    let ups = cs_field(taken, "uploads")
+    cg_must(st.count("POST", "/drive/stage") == 0, kind + " take fired 0 stage")
+    cg_must(atts.contains("/u/clip.mp4") && atts.contains("10") && atts.contains("2.5") && !atts.contains("updated.mp4") && ups == "[]", kind + " kept original attachment: " + atts + " / " + ups)
+  }
+}
+
+test "R4 P2-1 shown_composer_file marks done_raw without valid path as not uploading" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let station = ch_st("st1")
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let cases = [
+    ("empty", "{\"name\":\"a.bin\",\"size\":10}"),
+    ("blank", "{\"name\":\"b.bin\",\"path\":\"\",\"size\":10}"),
+    ("badtype", "{\"name\":\"c.bin\",\"path\":123,\"size\":10}"),
+  ]
+  for c in cases {
+    let (tag, raw_file) = c
+    let cid = "r4-nopath-" + tag
+    let key = station + ":" + cid
+    let raw_draft = "{\"text\":\"hi\",\"quotes\":[],\"files\":[" + raw_file + "]}"
+    match store::put_draft(core.db, station, cid, raw_draft) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("put_draft failed: " + e.to_string())
+    }
+    let v = core.composers.value(key)
+    cg_must(v.files.length() == 1 && v.files.items[0].done.is_some() && !v.uploading && v.ready, tag + " done_raw without path shown done, not uploading")
+  }
 }

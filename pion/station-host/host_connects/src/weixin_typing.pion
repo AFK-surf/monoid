@@ -114,8 +114,9 @@ fn weixin_typing_ticket(cfg : LiveConnectConfig, base_url : String, user : Strin
 }
 
 /// The bot's worker begins to listen (told until `cancel_fd` says it is stopped again), or stopped.
-fn weixin_notify(cfg : LiveConnectConfig, base_url : String, started : Bool, cancel_fd : Int) -> Unit {
-  let _ = weixin_call(cfg, base_url, if started { "/ilink/bot/msg/notifystart" } else { "/ilink/bot/msg/notifystop" }, [], if started { 8000 } else { 5000 }, cancel_fd~)
+pub fn weixin_notify(cfg : LiveConnectConfig, base_url : String, started : Bool, cancel_fd : Int, timeout_ms~ : Int = -1) -> Unit {
+  let eff = if timeout_ms > 0 { timeout_ms } else if started { 8000 } else { 5000 }
+  let _ = weixin_call(cfg, base_url, if started { "/ilink/bot/msg/notifystart" } else { "/ilink/bot/msg/notifystop" }, [], eff, cancel_fd~)
 }
 
 fn weixin_call(cfg : LiveConnectConfig, base_url : String, path : String, fields : Array[(String, base_codec::Json)], timeout_ms : Int, cancel_fd~ : Int = -1) -> Option[base_codec::Json] {

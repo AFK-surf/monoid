@@ -30,7 +30,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { BindingName, CallExpression, Expression, NewExpression, Node, ObjectLiteralExpression } from "typescript";
 
-export const ROOTS = ["station/native", "cloud/src"];
+export const ROOTS = ["station/native", "cloud/src", "cloud/relay"];
 
 export type Hit = { file: string; line: number; why: string };
 

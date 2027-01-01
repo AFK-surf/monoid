@@ -763,6 +763,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.share.acpLocalOnlyACP 账号仅限本机使用。请在可执行程序所在的 Station 上添加账号。ACP 帳號僅限本機使用。請在執行檔所在的 Station 上新增帳號。ACP profiles are local. Register a profile on the station where its executable runs.ACP プロファイルはローカル専用です。実行ファイルがある Station に登録してください。ACP 프로필은 로컬 전용입니다. 실행 파일이 있는 Station에 등록하세요.
   #|station.share.borrowedEdit此 Profile 由其他 station 分享，请在其所在的 station 上修改此 Profile 由其他 station 分享，請在其所在的 station 上修改This Profile is shared from another station; edit it on that stationこの Profile は別の station から共有されています。元の station 上で編集してください이 Profile은 다른 station에서 공유되었습니다. 해당 station에서 수정하세요
   #|station.share.hostOffline登录该账号的 station {host} 无响应，暂时无法使用登入該帳號的 station {host} 無回應，暫時無法使用{host}, the station signed in to this account, isn't responding; it's unavailable right nowこのアカウントにサインインしている station {host} が応答していないため、現在利用できません이 계정에 로그인된 station {host}이(가) 응답하지 않아 지금 사용할 수 없습니다
+  #|station.share.loginExpired此对话使用的共享账号登录已失效，当前无法继续。请联系管理员处理，或在对话设置中更换其他账号或 station此對話使用的共享帳號登入已失效，目前無法繼續。請聯繫管理員處理，或在對話設定中更換其他帳號或 stationThe shared account used by this chat is no longer signed in on its host station. Contact an admin, or choose another account or station in chat settingsこのチャットで使用している共有アカウントは提供元の station でサインアウトされており、続行できません。管理者に連絡するか、チャット設定で別のアカウントまたは station を選択してください이 대화에서 사용 중인 공유 계정의 제공 station 로그인이 해제되어 계속할 수 없습니다. 관리자에게 문의하거나 대화 설정에서 다른 계정 또는 station을 선택해 주세요
   #|station.share.managersOnly只有 workspace 管理员能分享只有 workspace 管理員能分享Only workspace admins can share共有できるのはワークスペース管理者のみです워크스페이스 관리자만 공유할 수 있습니다
   #|station.share.moveBorrowed这个账号是从另一台 station 共享来的，请到持有它的那台 station 上迁移這個帳號是從另一台 station 共享來的，請前往持有它的那台 station 進行遷移This account is shared from another station: move it from the station that has itこのアカウントは別の station から共有されています。保有元の station から移行してください이 계정은 다른 station에서 공유받은 계정입니다. 계정을 보유한 station에서 이동하세요
   #|station.share.moveHome这个账号在这里只服务 workspace {workspaces}，而那台 station 的主 workspace 不在其中，迁过去就会服务它原本不服务的聊天。请迁到主 workspace 是它所服务的 station，或先在这里让它服务那个 workspace這個帳號在這裡僅服務 workspace {workspaces}，而那台 station 的主 workspace 不在其中，遷過去就會服務它原本不服務的對話。請遷至主 workspace 為其所服務的 station，或先在這裡讓它服務該 workspaceThis account serves only the workspaces {workspaces} here, and that station's home workspace is not one of them, so it would serve chats it never served. Move it to a station whose home workspace it serves, or let it serve that workspace here firstこのアカウントは現在ワークスペース {workspaces} のみを対象としており、移動先の station のホームワークスペースはその中に含まれていないため、本来対象外のチャットでも使われることになります。ホームワークスペースが対象に含まれる station へ移行するか、先にここでそのワークスペースを有効にしてください이 계정은 여기서 워크스페이스 {workspaces}만 제공하며, 대상 station의 기본 워크스페이스는 그중에 없으므로 이동하면 원래 제공하지 않던 대화에도 제공되게 됩니다. 기본 워크스페이스가 이 계정의 제공 대상인 station으로 이동하거나, 먼저 여기서 해당 워크스페이스를 제공하도록 설정하세요
@@ -1132,9 +1133,8 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|web-main.model.effortLevel.minimalMinimalMinimalMinimalMinimalMinimal
   #|web-main.model.effortLevel.xhighExtra highExtra highExtra highExtra highExtra high
   #|web-main.newChat.title新对话新對話New chat新規チャット새 대화
-  #|web-main.preset.autoStation自动分配自動分配Auto station自動割り当て자동 배정
   #|web-main.preset.hasInstructions含指令含指令Instructions指示あり지침 포함
-  #|web-main.preset.stationsCount{n} 台 station{n} 台 station{n} stations{n} 台の stationstation {n}대
+  #|web-main.preset.stationsCount已选 {n} 台已選 {n} 台{n} selected{n} 台を選択{n}대 선택됨
   #|web-main.rail.chats对话對話Chatsチャット대화
   #|web-main.rail.kind.attention提醒提醒Alerts通知알림
   #|web-main.rail.kind.lists对话列表對話列表Chat listsチャットリスト대화 목록

@@ -1,0 +1,106 @@
+// Regression tests for w7-t13b sync fixes:
+// 1. `pw_offers_all` isolates `profiles_yield_now` so it never clobbers `pc.partial` or drops `machineLogins`.
+// 2. `pw_whole_made` yields cleanly before `profiles_said_pair` when `offers_at % 16 != 0`.
+// 3. `pc_flush_moved` batches `pc_station_head` reads with `store::pc_heads_of`.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+
+fn w7pf_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w7_t13b sync: " + msg) }
+}
+
+test "w7_t13b pw_offers_all preserves machineLogins and pc.partial when profiles_yield_now is active" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pshr_open(rt, true, count=1, logins_n=17)
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("no roster") }
+  // Seed a real partial entry that must remain untouched.
+  core.pc.partial.set(OPS_WS, PwPartial::new("keep-this-stamp", None))
+  core.profiles_yielded = false
+  core.set_profiles_yield(Some(fn() -> Bool { true }), resumed=false)
+
+  let got = core.pw_offers_all(OPS_WS, roster)
+  w7pf_must(core.profiles_yield_now.is_some(), "profiles_yield_now restored")
+  w7pf_must(!core.profiles_yielded, "profiles_yielded stayed false")
+  match core.pc.partial.get(OPS_WS) {
+    Some(p) => w7pf_must(p.stamp == "keep-this-stamp", "pc.partial stamp untouched, got " + p.stamp)
+    None => panic("pc.partial entry removed")
+  }
+  match got {
+    Some(offers) => w7pf_must(offers.length() == 17, "expected all 17 offers, got " + offers.length().to_string())
+    None => panic("pw_offers_all returned None when yielding was active")
+  }
+  core.set_profiles_yield(None)
+}
+
+test "w7_t13b pw_whole_made yields before profiles_said_pair when offers_at is not a multiple of 16" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pshr_open(rt, true, count=1, logins_n=5)
+  let want = match core.pw_profiles_whole(0L, OPS_WS) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
+    _ => panic("idle build failed")
+  }
+  core.pc.forget_lists()
+  core.profiles_let_go_all()
+
+  let saw_offer_sql = [false]
+  let from = [s.ran.length()]
+  let mut yielded_once = false
+  let mut got : Option[String] = None
+  for turn in 0..<20 {
+    from[0] = s.ran.length()
+    saw_offer_sql[0] = false
+    core.set_profiles_yield(Some(fn() -> Bool {
+      if !saw_offer_sql[0] {
+        for i in from[0]..<s.ran.length() {
+          if s.ran[i].contains("FROM pc_machine_login") { saw_offer_sql[0] = true; break }
+        }
+        from[0] = s.ran.length()
+      }
+      saw_offer_sql[0]
+    }), resumed=turn > 0)
+    match core.pw_profiles_whole(7L, OPS_WS) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        got = Some(crypto::sha256_hex(base_codec::json_stringify(v).to_bytes()))
+        core.set_profiles_yield(None)
+        break
+      }
+      None if core.take_profiles_yielded() => {
+        if turn == 0 {
+          w7pf_must(saw_offer_sql[0], "turn 0 ran pw_offers (<16 offers)")
+          yielded_once = true
+        }
+        core.set_profiles_yield(None)
+      }
+      _ => {
+        core.set_profiles_yield(None)
+        panic("unexpected pw_profiles_whole result on turn " + turn.to_string())
+      }
+    }
+  }
+  w7pf_must(yielded_once, "expected yield right after pw_offers (<16) before shaping")
+  w7pf_must(got == Some(want), "resumed output matches idle byte-for-byte")
+}
+
+test "w7_t13b pc_flush_moved batches pc_station_head reads in one query" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pshr_open(rt, true, count=1, logins_n=12)
+  let addrs : Array[String] = []
+  for i in 1..<13 { addrs.push(OPS_WS + "/st-" + i.to_string()) }
+  let seen : Map[String, Bool] = Map::new()
+  for a in addrs { seen.set(a, true) }
+  core.pc.moved.set(OPS_WS, addrs)
+  core.pc.moved_seen.set(OPS_WS, seen)
+
+  let from = s.ran.length()
+  core.pc_flush_moved(OPS_WS)
+  let mut head_queries = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("FROM pc_station_head") { head_queries += 1 }
+  }
+  w7pf_must(head_queries == 1, "expected 1 batched pc_station_head query for 12 stations, got " + head_queries.to_string())
+}

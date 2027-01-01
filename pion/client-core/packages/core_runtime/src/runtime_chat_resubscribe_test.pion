@@ -39,5 +39,9 @@ test "runtime: a fresh chat subscription retries a failed auto-read while a refr
   h.rt.advance(5)
   rgn_settle(h, sess)
   rgn_must(emitted_text().contains("\"id\":103,\"value\""),"new subscription accepted: "+emitted_text())
-  rgn_must(st.count("PUT", "/threads/7/read") == 2, "fresh chat subscription retries the failed read")
+  rgn_must(sess.core.read_recovery.attend_failed.get(station + "\u{01}7").is_none(), "fresh chat subscription cleared attend_failed")
+  rgn_must(st.count("PUT", "/threads/7/read") == 1, "fresh chat subscription respects active 35s backoff")
+  h.rt.advance(35000)
+  rgn_settle(h, sess)
+  rgn_must(st.count("PUT", "/threads/7/read") == 2, "fresh chat subscription retries the failed read once backoff expires")
 }

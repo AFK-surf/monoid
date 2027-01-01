@@ -20,16 +20,16 @@ fn station_mark_change(name : String, payload : base_codec::Json) -> Option[Shar
       None => None
     }
   }
-  if name != "read" && name != "mentioned" && name != "hidden" && name != "muted" && name != "kept" && name != "dismiss" {
+  if name != "read" && name != "mentioned" && name != "hidden" && name != "muted" && name != "kept" && name != "dismiss" && name != "undismiss" {
     return None
   }
   let thread = match j_opt_u64(payload, "thread") { Some(t) => t.to_string(); None => return None }
-  if name == "read" || name == "mentioned" || name == "dismiss" {
+  if name == "read" || name == "mentioned" || name == "dismiss" || name == "undismiss" {
     return match j_opt_u64(payload, "n") {
       Some(n) => if name == "read" || name == "mentioned" {
         Some(SharedMarkChange::{ kind: name, key: thread, value: Some(n.to_string()) })
       } else {
-        Some(SharedMarkChange::{ kind: "dismissed", key: thread + ":" + n.to_string(), value: Some("1") })
+        Some(SharedMarkChange::{ kind: "dismissed", key: thread + ":" + n.to_string(), value: if name == "dismiss" { Some("1") } else { None } })
       }
       None => None
     }
@@ -40,10 +40,12 @@ fn station_mark_change(name : String, payload : base_codec::Json) -> Option[Shar
   }
 }
 
-fn write_station_mark(b : sql::Burst, station : String, change : SharedMarkChange) -> sql::SqlResult[SharedMarkChange] {
+fn write_station_mark(b : sql::Burst, station : String, change : SharedMarkChange, out_past : Option[Array[Bool]] = None) -> sql::SqlResult[SharedMarkChange] {
   if change.kind == "read" || change.kind == "mentioned" {
-    let previous = base_codec::parse_int64_str(read_shared_mark_in_burst(b, station, change.kind, change.key).unwrap_or("")).unwrap_or(0L)
+    let prev_opt = read_shared_mark_in_burst(b, station, change.kind, change.key)
+    let previous = base_codec::parse_int64_str(prev_opt.unwrap_or("")).unwrap_or(0L)
     let next = base_codec::parse_int64_str(change.value.unwrap_or("")).unwrap_or(0L)
+    if let Some(op) = out_past { if op.length() > 0 { op[0] = prev_opt.is_some() && previous >= next } }
     if previous >= next {
       return sql::SqlResult::Ok(SharedMarkChange::{ kind: change.kind, key: change.key, value: Some(previous.to_string()) })
     }
@@ -213,15 +215,17 @@ fn merged_read_floor_i64(floor : Map[Int64, Int], floor64 : Map[Int64, Int64]) -
   out
 }
 
-fn floor_station_reads(payload : base_codec::Json, floor : Map[Int64, Int], whole : Bool, threads : Array[Int64], floor64 : Map[Int64, Int64] = Map::new()) -> base_codec::Json {
-  let merged = merged_read_floor_i64(floor, floor64)
+fn floor_station_reads(payload : base_codec::Json, floor : Map[Int64, Int64], whole : Bool, threads : Array[Int64]) -> base_codec::Json {
+  let merged = floor
   if merged.length() == 0 { return payload }
   let wanted : Map[Int64, Int64] = Map::new()
-  for th in merged.keys() {
-    let mut ok = whole
-    for t in threads { if t == th { ok = true } }
-    if ok {
+  if whole {
+    for th in merged.keys() {
       match merged.get(th) { Some(n) => wanted.set(th, n); None => () }
+    }
+  } else {
+    for t in threads {
+      match merged.get(t) { Some(n) => wanted.set(t, n); None => () }
     }
   }
   if wanted.length() == 0 { return payload }
@@ -281,8 +285,8 @@ fn floor_station_reads(payload : base_codec::Json, floor : Map[Int64, Int], whol
 }
 
 /// Whether `floor_station_reads` of a whole answer takes any of its reads higher (so it is not what was kept of it).
-fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int64, Int], floor64 : Map[Int64, Int64] = Map::new()) -> Bool {
-  let merged = merged_read_floor_i64(floor, floor64)
+fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int64, Int64]) -> Bool {
+  let merged = floor
   if merged.length() == 0 { return false }
   let said : Map[Int64, Int64] = Map::new()
   match shared_field(payload, "reads") {
@@ -311,14 +315,11 @@ fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int64, Int], floor
 /// The viewer's mark `kind` of `key` as a shared row is made with it: a read asked here the station has not taken yet
 /// shows its rows read over what the station says meanwhile (`cc_read_asked.pion`), never written as its mark.
 fn StationEvents::shown_read_mark(self : StationEvents, kind : String, key : String, said : Option[String]) -> Option[String] {
-  if kind != "read" || (self.woke.reads_asked.length() == 0 && self.woke.reads_asked_i64.length() == 0) {
+  if kind != "read" || self.woke.reads_asked.length() == 0 {
     return said
   }
   let th = match base_codec::parse_int64_str(key) { Some(t) => t; None => return said }
-  let asked : Option[Int64] = match self.woke.reads_asked_i64.get(th) {
-    Some(v) => Some(v)
-    None => match self.woke.reads_asked.get(th) { Some(v) => Some(v.to_int64()); None => None }
-  }
+  let asked = self.woke.reads_asked.get(th)
   match (said, asked) {
     (Some(v), Some(n)) => if n > base_codec::parse_int64_str(v).unwrap_or(0L) { Some(n.to_string()) } else { said }
     (None, Some(n)) => Some(n.to_string())

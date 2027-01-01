@@ -144,116 +144,16 @@ pub fn pair_sheet(core : Core, r : core_bus::TypedLockPairing) -> Unit {
         _ => r
       }
     }
-    let places = fn() { shown().workspaces.items.to_array() }
-    let handover = fn() {
-      match shown().handover_vaults {
-        Some(vs) => vs.items.to_array()
-        None => []
-      }
-    }
-    let has_grants = fn() { shown().will_sign == Some(true) || !handover().is_empty() }
-    let person_text = fn() {
-      let s = shown()
-      let name_part = match s.name {
-        "" => s.email
-        n => n
-      }
-      if s.email != "" && s.email != name_part { name_part + " · " + s.email } else { name_part }
-    }
-    let has_meta = fn() {
-      let s = shown()
-      s.device_text != "" || person_text() != "" || s.device_code.unwrap_or("") != "" || s.build.unwrap_or("") != ""
-    }
     let code = fn() {
       match now() {
         Some(Some(x)) if accepted.get() => x.code
         _ => ""
       }
     }
+    let loc = "src/sfapp/settings/lock_prompts.pion@stillfail"
     v.box(fn(col) {
-      sf::style_node(col, fn() { pair_column() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      // Prominent requester + device + verification code block at top of body so variable-length identity details
-      // stay scannable and never stretch the dialog/sheet title.
-      col.show(has_meta, fn(m) {
-        sf::style_node(m, fn() { pair_meta_box().then(sf::panel_card_out_node(m)) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        m.show(fn() { shown().device_text != "" }, fn(dev) {
-          sf::words_node(dev, fn() { shown().device_text }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { person_text() != "" }, fn(line) {
-          sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          sf::words_node(line, fn() { tr("web-pages.security.pairRequester") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          sf::words_node(line, person_text, fn() { pair_meta_val }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { shown().device_code.unwrap_or("") != "" }, fn(line) {
-          sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          sf::words_node(line, fn() { tr("web-pages.security.pairDeviceCode") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          line.box(fn(code_box) {
-            code_box
-            .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(shown().device_code.unwrap_or(""), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            |> ignore
-          }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { shown().build.unwrap_or("") != "" }, fn(line) {
-          sf::words_node(line, fn() { fill("web-pages.security.pairBuild", [("build", shown().build.unwrap_or(""))]) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      sf::words_node(col, fn() { tr(if accepted.get() { "web-pages.security.pairCodeShown" } else { "web-pages.security.pairBody" }) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      |> ignore
-      // (asked into the person's own lock, no workspace's: said so)
-      col.show(fn() { places().is_empty() }, fn(p) {
-        sf::words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      col.show(fn() { !places().is_empty() }, fn(p) {
-        sf::style_node(p, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        sf::words_node(p, fn() { tr("web-pages.security.promptFor") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        p.each(places, fn(w) { w.id }, fn(line, w) {
-          let wv = fn() { w.get() }
-          // its mark before its name, its letter where it has none
-          sf::style_node(line, fn() { pair_place_line() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::workspace_badge_node(line, fn() { wv().name }, fn() { wv().emoji.unwrap_or("") }, fn() { wv().icon.unwrap_or("") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::words_node(line, fn() { wv().name }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        // (someone's first device in an upgraded workspace: the role approving lets them in as, the core's `roleText`,
-        // from where 申请访问 and the workspaces' marks start)
-        p.show(fn() { shown().role_text.unwrap_or("") != "" }, fn(r) {
-          sf::words_node(r, fn() { shown().role_text.unwrap_or("") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      // explicit grant scope: signing capability and vaults whose keys will be handed over automatically
-      col.show(has_grants, fn(g) {
-        sf::style_node(g, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        g.show(fn() { shown().will_sign == Some(true) }, fn(s) {
-          sf::words_node(s, fn() {
-            if shown().own_request == Some(true) { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
-          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        g.each(handover, fn(v) { v.id }, fn(row, v) {
-          let vv = fn() { v.get() }
-          sf::words_node(row, fn() {
-            let name = vv().name
-            let n = vv().items.to_string()
-            let ws_name = vv().workspace_name
-            let multi_ws = places().length() > 1 && ws_name != ""
-            let is_ws = vv().vault_scope == "workspace"
-            match (is_ws, multi_ws) {
-              (true, true) => fill("web-pages.security.pairGrantVaultWorkspaceIn", [("name", name), ("workspace", ws_name), ("n", n)])
-              (true, false) => fill("web-pages.security.pairGrantVaultWorkspace", [("name", name), ("n", n)])
-              (false, true) => fill("web-pages.security.pairGrantVaultPersonalIn", [("name", name), ("workspace", ws_name), ("n", n)])
-              (false, false) => fill("web-pages.security.pairGrantVaultPersonal", [("name", name), ("n", n)])
-            }
-          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      sf::style_node(col, fn() { ask_parts() }, loc=loc)
+      device_ask_node(col, fn() { ask_of_pairing(shown()) }, fn() { tr(if accepted.get() { "web-pages.security.pairCodeShown" } else { "web-pages.security.pairBody" }) })
       col.show(fn() { code() != "" }, fn(revealed) {
         sf::style_node(revealed, fn() { pair_column() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
         sf::code_display_node(revealed, code, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
@@ -273,6 +173,159 @@ pub fn pair_sheet(core : Core, r : core_bus::TypedLockPairing) -> Unit {
 /// without re-entering a 6-digit security code. Also callable from Settings › Security to reopen manually.
 pub fn open_pending_approval(core : Core, r : core_bus::TypedLockPendingApproval) -> Unit {
   pending_approval_sheet(core, r)
+}
+
+///|
+/// Which new device a sheet asks about and what approving it gives, as the core says it now: one showing this one's code
+/// (`pair_sheet`), one whose approval did not finish (`pending_approval_sheet`). A fact not said is "".
+struct DeviceAsk {
+  device : String
+  person : String
+  code : String
+  build : String
+  /// Until when it may be approved, of one that waits (a code's end is said under the code).
+  until : String
+  places : Array[core_bus::TypedLockPromptWorkspace]
+  vaults : Array[core_bus::TypedLockPromptVault]
+  signs : Bool
+  /// Where approving lets a person's first device in as a role, what role.
+  role : String
+}
+
+///|
+fn ask_of_pairing(r : core_bus::TypedLockPairing) -> DeviceAsk {
+  DeviceAsk::{
+    device: r.device_text,
+    person: ask_person(r.name, r.email),
+    code: r.device_code.unwrap_or(""),
+    build: r.build.unwrap_or(""),
+    until: "",
+    places: r.workspaces.items.to_array(),
+    vaults: ask_vaults(r.handover_vaults),
+    signs: r.will_sign == Some(true),
+    role: r.role_text.unwrap_or(""),
+  }
+}
+
+///|
+fn ask_of_pending(r : core_bus::TypedLockPendingApproval) -> DeviceAsk {
+  DeviceAsk::{
+    device: r.device_text,
+    person: ask_person(r.name, r.email),
+    code: r.device_code.unwrap_or(""),
+    build: "",
+    until: r.until_text,
+    places: r.workspaces.items.to_array(),
+    vaults: ask_vaults(r.handover_vaults),
+    signs: r.will_sign == Some(true),
+    role: r.role_text.unwrap_or(""),
+  }
+}
+
+///|
+fn ask_vaults(vaults : Option[core_bus::Rows[core_bus::TypedLockPromptVault]]) -> Array[core_bus::TypedLockPromptVault] {
+  match vaults {
+    Some(vs) => vs.items.to_array()
+    None => []
+  }
+}
+
+///|
+fn ask_person(name : String, email : String) -> String {
+  if name == "" || name == email {
+    email
+  } else if email == "" {
+    name
+  } else {
+    fill("web-pages.security.pairPerson", [("name", name), ("email", email)])
+  }
+}
+
+///|
+/// A vault whose key goes with the approval: whose it is, where, where there is more than one workspace, how much is in
+/// it.
+fn ask_vault_note(x : core_bus::TypedLockPromptVault, many_places : Bool) -> String {
+  let n = x.items.to_string()
+  match (x.vault_scope == "workspace", many_places && x.workspace_name != "") {
+    (true, true) => fill("web-pages.security.pairGrantVaultWorkspaceIn", [("workspace", x.workspace_name), ("n", n)])
+    (true, false) => fill("web-pages.security.pairGrantVaultWorkspace", [("n", n)])
+    (false, true) => fill("web-pages.security.pairGrantVaultPersonalIn", [("workspace", x.workspace_name), ("n", n)])
+    (false, false) => fill("web-pages.security.pairGrantVaultPersonal", [("n", n)])
+  }
+}
+
+///|
+/// A new device a sheet asks about, in `parent`: which it is and whose, to be told by, then `note`, then what it can do
+/// once approved. Each fact stands while the core says it, all of them after one column of labels.
+fn device_ask_node(parent : view::View, ask : () -> DeviceAsk, note : () -> String) -> Unit {
+  let loc = "src/sfapp/settings/lock_prompts.pion@stillfail"
+  // (in the language it is put up in, as its title)
+  let (whose, code, build, until) = signals::untracked(fn() {
+    (tr("web-pages.security.pairRequester"), tr("web-pages.security.pairDeviceCode"), tr("web-pages.security.pairBuild"), tr("web-pages.security.pendingExpires"))
+  })
+  let (enter, vaults, approve) = signals::untracked(fn() {
+    (tr("web-pages.security.pairCanEnter"), tr("web-pages.security.pairCanVault"), tr("web-pages.security.pairCanApprove"))
+  })
+  let list = fn(v : view::View, rows : (sf::FactsList) -> Unit) {
+    sf::facts_list_node(v, [whose, code, build, until, enter, vaults, approve], rows, least=ask_labels_w, small=true, loc=loc) |> ignore
+  }
+  let said = fn(facts : sf::FactsList, label : String, of : (DeviceAsk) -> String) {
+    sf::fact_row_node(facts, label, fn(v) {
+      sf::words_node(v, fn() { of(ask()) }, fn() { ask_fact }, loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+    }, show=fn() { of(ask()) != "" }, loc=loc)
+  }
+  parent.box(fn(m) {
+    sf::style_node(m, fn() { ask_part() }, loc=loc)
+    sf::words_node(m, fn() { ask().device }, fn() { ask_device }, loc=loc) |> ignore
+    list(m, fn(facts) {
+      said(facts, whose, fn(a) { a.person })
+      sf::fact_row_node(facts, code, fn(v) {
+        sf::runs_node(v, fn() { [text::span(ask().code, mono=true, bold=true)] }, fn() { ask_fact }, loc=loc) |> ignore
+      }, show=fn() { ask().code != "" }, loc=loc)
+      said(facts, build, fn(a) { a.build })
+      said(facts, until, fn(a) { a.until })
+    })
+  }, loc=loc)
+  |> ignore
+  sf::words_node(parent, note, fn() { pair_body }, loc=loc) |> ignore
+  let named = fn() {
+    let a = ask()
+    !a.places.is_empty() || !a.vaults.is_empty()
+  }
+  // (asked into the person's own lock, no workspace's: what it can do in a sentence)
+  parent.show(fn() { !named() }, fn(p) {
+    sf::words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_body }, loc=loc) |> ignore
+  }, loc=loc)
+  parent.show(named, fn(g) {
+    sf::style_node(g, fn() { ask_part() }, loc=loc)
+    sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { ask_can }, loc=loc) |> ignore
+    list(g, fn(facts) {
+      sf::fact_row_node(facts, enter, fn(v) {
+        v.box(fn(col) {
+          sf::style_node(col, fn() { ask_several() }, in_row=true, loc=loc)
+          col.each(fn() { ask().places }, fn(p) { p.id }, fn(line, p) {
+            // its mark before its name, its letter where it has none
+            sf::style_node(line, fn() { ask_place() }, loc=loc)
+            sf::workspace_badge_node(line, fn() { p.get().name }, fn() { p.get().emoji.unwrap_or("") }, fn() { p.get().icon.unwrap_or("") }, ask_place_mark, loc=loc)
+            sf::words_node(line, fn() { p.get().name }, fn() { ask_fact }, loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+          }, loc=loc)
+          col.show(fn() { ask().role != "" }, fn(r) { sf::words_node(r, fn() { ask().role }, fn() { pair_body }, loc=loc) |> ignore }, loc=loc)
+        }, loc=loc)
+        |> ignore
+      }, show=fn() { !ask().places.is_empty() }, loc=loc)
+      sf::fact_row_node(facts, vaults, fn(v) {
+        v.box(fn(col) {
+          sf::style_node(col, fn() { ask_several() }, in_row=true, loc=loc)
+          col.each(fn() { ask().vaults }, fn(x) { x.id }, fn(line, x) {
+            sf::words_node(line, fn() { x.get().name }, fn() { ask_fact }, loc=loc) |> ignore
+            sf::words_node(line, fn() { ask_vault_note(x.get(), ask().places.length() > 1) }, fn() { pair_body }, loc=loc) |> ignore
+          }, loc=loc)
+        }, loc=loc)
+        |> ignore
+      }, show=fn() { !ask().vaults.is_empty() }, loc=loc)
+      said(facts, approve, fn(a) { if a.signs { tr("web-pages.security.pairCanApproveWhat") } else { "" } })
+    })
+  }, loc=loc)
 }
 
 ///|
@@ -340,171 +393,24 @@ pub fn pending_approval_sheet(core : Core, r : core_bus::TypedLockPendingApprova
         _ => r
       }
     }
-    let places = fn() { shown().workspaces.items.to_array() }
-    let handover = fn() {
-      match shown().handover_vaults {
-        Some(vs) => vs.items.to_array()
-        None => []
-      }
-    }
-    let has_grants = fn() { shown().will_sign == Some(true) || !handover().is_empty() }
-    let person_text = fn() {
-      let s = shown()
-      let name_part = match s.name {
-        "" => s.email
-        n => n
-      }
-      if s.email != "" && s.email != name_part { name_part + " · " + s.email } else { name_part }
-    }
-    let has_meta = fn() {
-      let s = shown()
-      s.device_text != "" || person_text() != "" || s.device_code.unwrap_or("") != ""
-    }
+    let loc = "src/sfapp/settings/lock_prompts.pion@stillfail"
     v.box(fn(col) {
-      sf::style_node(col, fn() { pair_column() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      col.show(has_meta, fn(m) {
-        sf::style_node(m, fn() { pair_meta_box().then(sf::panel_card_out_node(m)) }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        m.show(fn() { shown().device_text != "" }, fn(dev) {
-          sf::words_node(dev, fn() { shown().device_text }, fn() { pair_device_hero }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { person_text() != "" }, fn(line) {
-          sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          sf::words_node(line, fn() { tr("web-pages.security.pairRequester") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          sf::words_node(line, person_text, fn() { pair_meta_val }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        m.show(fn() { shown().device_code.unwrap_or("") != "" }, fn(line) {
-          sf::style_node(line, fn() { pair_meta_kv() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          line.wraps(.Is(Some(2.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          sf::words_node(line, fn() { tr("web-pages.security.pairDeviceCode") }, fn() { pair_meta_key }, loc="src/sfapp/settings/lock_prompts.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-          line.box(fn(code_box) {
-            code_box
-            .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(shown().device_code.unwrap_or(""), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            |> ignore
-          }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      sf::words_node(col, fn() { tr(if shown().own_request == Some(true) { "web-pages.security.pendingBody" } else { "web-pages.security.pendingBodyOther" }) }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      |> ignore
-      col.show(fn() { places().is_empty() }, fn(p) {
-        sf::words_node(p, fn() { tr("web-pages.security.pairPersonal") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      col.show(fn() { !places().is_empty() }, fn(p) {
-        sf::style_node(p, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        sf::words_node(p, fn() { tr("web-pages.security.promptFor") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        p.each(places, fn(w) { w.id }, fn(line, w) {
-          let wv = fn() { w.get() }
-          sf::style_node(line, fn() { pair_place_line() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::workspace_badge_node(line, fn() { wv().name }, fn() { wv().emoji.unwrap_or("") }, fn() { wv().icon.unwrap_or("") }, pair_place_mark, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          sf::words_node(line, fn() { wv().name }, fn() { pair_place }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        p.show(fn() { shown().role_text.unwrap_or("") != "" }, fn(r) {
-          sf::words_node(r, fn() { shown().role_text.unwrap_or("") }, fn() { pair_body }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      col.show(has_grants, fn(g) {
-        sf::style_node(g, fn() { pair_places() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        sf::words_node(g, fn() { tr("web-pages.security.pairGrantHead") }, fn() { pair_places_head }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        g.show(fn() { shown().will_sign == Some(true) }, fn(s) {
-          sf::words_node(s, fn() {
-            if shown().own_request == Some(true) { tr("web-pages.security.pairGrantSignOwn") } else { tr("web-pages.security.pairGrantSign") }
-          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-        g.each(handover, fn(v) { v.id }, fn(row, v) {
-          let vv = fn() { v.get() }
-          sf::words_node(row, fn() {
-            let name = vv().name
-            let n = vv().items.to_string()
-            let ws_name = vv().workspace_name
-            let multi_ws = places().length() > 1 && ws_name != ""
-            let is_ws = vv().vault_scope == "workspace"
-            match (is_ws, multi_ws) {
-              (true, true) => fill("web-pages.security.pairGrantVaultWorkspaceIn", [("name", name), ("workspace", ws_name), ("n", n)])
-              (true, false) => fill("web-pages.security.pairGrantVaultWorkspace", [("name", name), ("n", n)])
-              (false, true) => fill("web-pages.security.pairGrantVaultPersonalIn", [("name", name), ("workspace", ws_name), ("n", n)])
-              (false, false) => fill("web-pages.security.pairGrantVaultPersonal", [("name", name), ("n", n)])
-            }
-          }, fn() { pair_grant_item }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      col.show(fn() { shown().until_text != "" }, fn(u) {
-        sf::words_node(u, fn() { shown().until_text }, fn() { pair_until }, loc="src/sfapp/settings/lock_prompts.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-    }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+      sf::style_node(col, fn() { ask_parts() }, loc=loc)
+      device_ask_node(col, fn() { ask_of_pending(shown()) }, fn() { tr(if shown().own_request == Some(true) { "web-pages.security.pendingBody" } else { "web-pages.security.pendingBodyOther" }) })
+    }, loc=loc)
     |> ignore
   })
 }
 
 ///|
-/// What the panel holds, 12 apart.
+/// The code, until when it holds and what it is for, 12 apart.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pair_column
 
 ///|
-/// Whose device it is and what.
+/// What the sheet says in sentences.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pair_body
-
-///|
-/// Concentric quiet verification card (`bg=A(Fg,O5)`, `card_radius`, `panel_card_in` from panel edges)
-/// for device name, requester, verification code, and client build.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_meta_box
-
-///|
-/// Requesting device name highlighted prominently inside the pairing verification card.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_device_hero
-
-///|
-/// Key-value row inside the pairing verification card (label + value separated by 8pt gap, wrapping cleanly).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_meta_kv
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_meta_key
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_meta_val
-
-///|
-/// Prominent verification code value inside the pairing verification card.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_code_val
-
-///|
-/// A granted capability or handed-over vault row under 批准后将授予.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_grant_item
-
-///|
-/// Where it asks to be let in: 申请访问 (13 muted), each workspace's name under it (16 semibold), 4 apart.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_places
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_places_head
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_place
-
-///|
-/// A workspace asked into: its mark 8 before its name, as tall as its words.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pair_place_line
-
-///|
-// moved to 00_init_order.pion: pair_place_mark
 
 ///|
 /// Until when the code holds, under it (13 muted, centred).

@@ -1,0 +1,633 @@
+// Focused `/events` second-way racing (`hub_second_way.pion`): when a station is actively focused (`station_focused`),
+// awake, and allows P2P fallback, an `/events` open stalled on the Hub past `SECOND_WAY_MS` races one P2P open; the
+// first valid HTTP response head (2xx or 426) wins and immediately cancels the loser without double-calling
+// `on_live`/`on_headers`/`on_piece`. Unfocused background stations, sleeping stations, and Hub-only org workspaces
+// never dial P2P. A P2P winner keeps the `fallen_back` / `hub_return` contract to hand back cleanly when Hub recovers.
+import "base_codec"
+import "effect"
+
+struct EvSwOpen {
+  path : String
+  headers : Array[(String, String)]
+  on_headers : (Array[(String, String)]) -> Unit
+  on_piece : (Bytes) -> Unit
+  done : effect::Deferred[Unit]
+  k : (effect::Exit[Unit]) -> Unit
+}
+
+struct EvSwRig {
+  h : FakeHub
+  station : Transport
+  focused : Array[Bool]
+  cred_epoch : Array[Int64]
+  p2p_opens : Array[EvSwOpen]
+  p2p_gone : Array[Int]
+  again : Array[String]
+  paths : Array[String]
+  lives : Array[Int]
+  heads : Array[Int]
+  pieces : Array[String]
+  fallbacks : Array[Int]
+  ended : Array[effect::Exit[Unit]]
+  mut pinged : Int
+  mut warmed : Bool
+}
+
+fn EvSwRig::new(
+  focused : Bool = true,
+  trust : Option[TrustPort] = None,
+  warm : Bool = true,
+) -> EvSwRig {
+  let h = FakeHub::new()
+  let focused_box = [focused]
+  let cred_box = [1L]
+  let p2p_opens : Array[EvSwOpen] = []
+  let p2p_gone = [0]
+  let again : Array[String] = []
+  let paths : Array[String] = []
+  let effective_trust = match trust {
+    Some(t) => Some(t)
+    None => Some(TrustPort::new(
+      "a",
+      "station",
+      fn() -> Bool { true },
+      cred_epoch=Some(fn() -> Int64 { cred_box[0] }),
+    ))
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(
+      path : String,
+      headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_piece : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      let done : effect::Deferred[Unit] = effect::Deferred::new()
+      p2p_opens.push(EvSwOpen::{ path, headers, on_headers, on_piece, done, k })
+      done.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        if ex is effect::Exit::Interrupted { p2p_gone[0] += 1 }
+        k(ex)
+      })
+    },
+  }
+  let station = Transport::new(
+    h.pool,
+    "a",
+    "station",
+    fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    h.station.mesh_transport,
+    h.station.mesh_streams,
+    es,
+    trust=effective_trust,
+    on_path=Some(fn(_hs, path) { paths.push(path) }),
+    on_again=fn(_hs, why) { again.push(why) },
+    station_focused=fn() -> Bool { focused_box[0] },
+  )
+  let r = EvSwRig::{
+    h,
+    station,
+    focused: focused_box,
+    cred_epoch: cred_box,
+    p2p_opens,
+    p2p_gone,
+    again,
+    paths,
+    lives: [0],
+    heads: [0],
+    pieces: [],
+    fallbacks: [0],
+    ended: [],
+    pinged: 0,
+    warmed: false,
+  }
+  if warm {
+    let w : Array[effect::Exit[HttpReply]] = []
+    let tr = station.transport()
+    let _ = h.rt.fork_quiet_named("warm", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.request_k)("GET", "/overview", [], Bytes::new(0), fn(ex) {
+        w.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+    h.welcome()
+    h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+    hub_must(hub_test_status(w, 0) == 200 && p2p_opens.length() == 0, "warmed over Hub")
+    r.warmed = true
+  }
+  r
+}
+
+fn EvSwRig::open_events(
+  self : EvSwRig,
+  path : String,
+  headers : Array[(String, String)] = [],
+  on_fallback_cb : () -> Unit = fn() -> Unit {},
+) -> effect::Fiber[Unit] {
+  let es = self.station.event_stream()
+  let open = match es.open_live_k {
+    Some(o) => o
+    None => panic("events second way: missing open_live_k")
+  }
+  let f = self.h.rt.fork_quiet_named("ev-sw", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    open(
+      path,
+      headers,
+      fn(_hs) { self.heads[0] += 1 },
+      fn(piece) { self.pieces.push(bytes_to_str(piece)) },
+      fn() -> Unit { self.lives[0] += 1 },
+      fn() -> Unit {
+        self.fallbacks[0] += 1
+        on_fallback_cb()
+      },
+      fn(ex : effect::Exit[Unit]) -> Unit {
+        self.ended.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  self.h.drain()
+  f
+}
+
+fn EvSwRig::pass(self : EvSwRig, ms : Int) -> Unit {
+  let mut left = ms
+  while left > 0 {
+    let step = if left > 250 { 250 } else { left }
+    self.h.rt.advance(step)
+    self.h.drain()
+    while self.pinged < self.h.text.length() {
+      let m = self.h.text[self.pinged]
+      self.pinged += 1
+      if j_str(m, "type") == "ping" && self.h.receive != 0L {
+        self.h.control("{\"type\":\"pong\",\"id\":\"" + j_str(m, "id") + "\"}")
+      }
+    }
+    left -= step
+  }
+}
+
+fn EvSwRig::life(self : EvSwRig, status : String, at : Int) -> Unit {
+  self.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"" + status + "\",\"at\":" + at.to_string() + "}")
+}
+
+fn EvSwRig::hub_events_count(self : EvSwRig) -> Int {
+  let mut n = 0
+  for i in 0..<self.h.sent.length() {
+    if self.h.sent[i].kind == HUB_OPEN && j_str(self.h.meta(i), "path").contains("/events") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn EvSwRig::last_hub_events_sid(self : EvSwRig) -> Int64 {
+  let mut sid = 0L
+  for i in 0..<self.h.sent.length() {
+    if self.h.sent[i].kind == HUB_OPEN && j_str(self.h.meta(i), "path").contains("/events") {
+      sid = self.h.sent[i].sid
+    }
+  }
+  sid
+}
+
+fn EvSwRig::resets(self : EvSwRig) -> Int {
+  let mut n = 0
+  for f in self.h.sent {
+    if f.kind == HUB_RST { n += 1 }
+  }
+  n
+}
+
+fn EvSwRig::hub_head(self : EvSwRig, status : Int, headers : String = "[]", flags : Int = HUB_SSE_PRIO) -> Unit {
+  self.h.frame(hub_test_res(self.last_hub_events_sid(), flags, "{\"status\":" + status.to_string() + ",\"headers\":" + headers + "}", Bytes::new(0)))
+}
+
+fn EvSwRig::hub_data(self : EvSwRig, body : String) -> Unit {
+  self.h.frame(hub_test_frame(HUB_DATA, self.last_hub_events_sid(), HUB_SSE_PRIO, body.to_bytes()))
+}
+
+fn EvSwRig::p2p_head(self : EvSwRig, i : Int, hs : Array[(String, String)] = []) -> Unit {
+  (self.p2p_opens[i].on_headers)(hs)
+  self.h.drain()
+}
+
+fn EvSwRig::p2p_piece(self : EvSwRig, i : Int, body : String) -> Unit {
+  (self.p2p_opens[i].on_piece)(body.to_bytes())
+  self.h.drain()
+}
+
+fn EvSwRig::p2p_fail(self : EvSwRig, i : Int, msg : String) -> Unit {
+  let _ = self.p2p_opens[i].done.fail(effect::EffectError::Custom(msg))
+  self.h.drain()
+}
+
+fn EvSwRig::p2p_end(self : EvSwRig, i : Int) -> Unit {
+  let _ = self.p2p_opens[i].done.succeed(())
+  self.h.drain()
+}
+
+test "events second way 1: focused station stalled on Hub >3s races P2P at 3s, P2P wins and cancels Hub" {
+  let r = EvSwRig::new(focused=true)
+  let _ = r.open_events("/events?since=5")
+  hub_must(r.hub_events_count() == 1 && r.p2p_opens.length() == 0, "starts on Hub alone")
+  r.pass(SECOND_WAY_MS - 250)
+  hub_must(r.p2p_opens.length() == 0 && r.resets() == 0, "still Hub alone before 3s")
+  r.pass(250)
+  hub_must(r.p2p_opens.length() == 1 && r.p2p_opens[0].path == "/events?since=5", "P2P started at 3s with same path")
+  hub_must(r.again == ["hub_slow"] && r.resets() == 0, "Hub still open while racing, recorded hub_slow")
+  r.pass(250)
+  r.p2p_head(0)
+  hub_must(r.heads[0] == 1 && r.lives[0] == 0 && r.fallbacks[0] == 1, "P2P won: headed once, not hub-live, fallback once")
+  hub_must(r.resets() == 1, "Hub stream cancelled immediately when P2P won: resets=" + r.resets().to_string())
+  hub_must(r.station.fallen_back.length() == 1 && r.station.hub_return.is_some(), "P2P winner registered for Hub return")
+  r.p2p_piece(0, "data: p2p\n\n")
+  hub_must(r.pieces == ["data: p2p\n\n"], "P2P piece delivered")
+  r.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(r.heads[0] == 1 && r.lives[0] == 0 && r.p2p_opens.length() == 1, "no duplicate head, live, or P2P open")
+  r.h.stop()
+}
+
+test "events second way 2: unfocused background station stalled 15s on Hub dials 0 P2P" {
+  let r = EvSwRig::new(focused=false)
+  let _ = r.open_events("/events?since=5")
+  hub_must(r.hub_events_count() == 1 && r.p2p_opens.length() == 0, "starts on Hub")
+  r.pass(15000)
+  hub_must(r.p2p_opens.length() == 0 && r.again.length() == 0 && r.resets() == 0, "0 P2P dials for background station at 15s")
+  hub_must(r.heads[0] == 0 && r.lives[0] == 0 && r.ended.length() == 0, "still waiting on Hub alone")
+  r.hub_head(200)
+  hub_must(r.lives[0] == 1 && r.heads[0] == 1 && r.p2p_opens.length() == 0, "Hub answers at 15s with 0 P2P dials")
+  r.h.stop()
+}
+
+test "events second way 3: sleeping station even when focused and hub-only org workspace dial 0 P2P" {
+  let r = EvSwRig::new(focused=true)
+  r.life("sleeping", 10)
+  let _ = r.open_events("/events?since=5")
+  r.pass(15000)
+  hub_must(r.p2p_opens.length() == 0 && r.hub_events_count() == 0 && r.heads[0] == 0 && r.lives[0] == 0, "sleeping focused station never dials P2P")
+  hub_must(r.ended.length() == 1 && r.ended[0] is effect::Exit::Failed(_), "sleeping station fails closed")
+  r.h.stop()
+
+  let org = EvSwRig::new(
+    focused=true,
+    trust=Some(TrustPort::new("a", "station", fn() -> Bool { true }, mode=fn() -> TrustMode { TrustMode::EnterpriseHubOnly })),
+  )
+  let _ = org.open_events("/events?since=5")
+  org.pass(15000)
+  hub_must(org.p2p_opens.length() == 0 && org.resets() == 0, "EnterpriseHubOnly never dials P2P even when focused")
+  org.h.stop()
+}
+
+test "events second way 4: Hub responding in 2s on focused station dials 0 P2P" {
+  let r = EvSwRig::new(focused=true)
+  let _ = r.open_events("/events?since=5")
+  r.pass(2000)
+  r.hub_head(200)
+  hub_must(r.lives[0] == 1 && r.heads[0] == 1 && r.fallbacks[0] == 0 && r.p2p_opens.length() == 0, "Hub won in 2s")
+  r.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(r.p2p_opens.length() == 0 && r.again.length() == 0 && r.lives[0] == 1 && r.heads[0] == 1, "still 0 P2P dials after 30s")
+  r.h.stop()
+}
+
+test "events second way 5: P2P starts at 3s but Hub answers at 4s, Hub wins, cancels P2P, single on_live/on_headers" {
+  let r = EvSwRig::new(focused=true)
+  let _ = r.open_events("/events?since=5")
+  r.pass(SECOND_WAY_MS)
+  hub_must(r.p2p_opens.length() == 1 && r.resets() == 0, "P2P started at 3s")
+  r.pass(1000)
+  r.hub_head(200)
+  hub_must(r.lives[0] == 1 && r.heads[0] == 1 && r.fallbacks[0] == 0, "Hub won at 4s")
+  hub_must(r.p2p_gone[0] == 1, "P2P loser cancelled immediately: gone=" + r.p2p_gone[0].to_string())
+  hub_must(r.station.fallen_back.length() == 0 && r.station.hub_return.is_none(), "no fallen_back leaked when Hub won")
+  // Late P2P head/piece/end must not double-call callbacks or end the Hub winner.
+  r.p2p_head(0)
+  r.p2p_piece(0, "data: stale-p2p\n\n")
+  r.p2p_end(0)
+  hub_must(r.lives[0] == 1 && r.heads[0] == 1 && r.fallbacks[0] == 0 && r.pieces.length() == 0 && r.ended.length() == 0, "late P2P callbacks ignored")
+  r.hub_data("data: hub\n\n")
+  hub_must(r.pieces == ["data: hub\n\n"], "Hub stream keeps delivering pieces")
+  r.h.stop()
+
+  // Also verify 426 from Hub beats P2P and cancels loser without calling on_headers/on_live.
+  let r426 = EvSwRig::new(focused=true)
+  let _ = r426.open_events("/events?since=5")
+  r426.pass(SECOND_WAY_MS)
+  hub_must(r426.p2p_opens.length() == 1, "P2P started at 3s for 426 case")
+  r426.pass(1000)
+  r426.hub_head(426, flags=HUB_SSE_PRIO | HUB_FIN)
+  hub_must(r426.p2p_gone[0] == 1 && r426.lives[0] == 0 && r426.heads[0] == 0, "Hub 426 wins and cancels P2P")
+  hub_must(r426.ended.length() == 1 && r426.ended[0] is effect::Exit::Failed(_), "Hub 426 reported as failure")
+  let e426 = match r426.ended[0] { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "" }
+  hub_must(e426.contains("426"), "expected 426 error, got " + e426)
+  r426.p2p_head(0)
+  hub_must(r426.heads[0] == 0 && r426.lives[0] == 0, "late P2P head ignored after Hub 426")
+  r426.h.stop()
+
+  // Also verify authoritative 401 (after attempt_k's single fresh-credential retry) cancels racing P2P and ignores late P2P head.
+  let r401 = EvSwRig::new(focused=true)
+  let _ = r401.open_events("/events?since=5")
+  r401.pass(SECOND_WAY_MS)
+  hub_must(r401.p2p_opens.length() == 1, "P2P started at 3s for 401 case")
+  r401.pass(1000)
+  r401.hub_head(401, flags=HUB_SSE_PRIO | HUB_FIN)
+  hub_must(r401.hub_events_count() == 2, "first 401 retried once with fresh credential")
+  r401.hub_head(401, flags=HUB_SSE_PRIO | HUB_FIN)
+  hub_must(r401.p2p_gone[0] == 1 && r401.lives[0] == 0 && r401.heads[0] == 0, "definitive Hub 401 wins and cancels P2P")
+  hub_must(r401.ended.length() == 1 && r401.ended[0] is effect::Exit::Failed(_), "Hub 401 reported as failure")
+  let e401 = match r401.ended[0] { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "" }
+  hub_must(e401.contains("401"), "expected 401 error, got " + e401)
+  r401.p2p_head(0)
+  hub_must(r401.heads[0] == 0 && r401.lives[0] == 0 && r401.station.fallen_back.length() == 0, "late P2P head ignored after Hub 401")
+  r401.h.stop()
+}
+
+test "events second way 6: after P2P wins, Hub recovery hands stream back cleanly with no duplicate stream" {
+  // Edge recovery (offline -> online).
+  let r = EvSwRig::new(focused=true)
+  let _ = r.open_events("/events?since=5")
+  r.pass(SECOND_WAY_MS)
+  r.p2p_head(0)
+  hub_must(r.heads[0] == 1 && r.resets() == 1 && r.station.fallen_back.length() == 1, "P2P won")
+  r.p2p_piece(0, "data: p2p-1\n\n")
+  r.life("offline", 10)
+  r.life("online", 11)
+  hub_must(r.p2p_gone[0] == 1 && r.ended.length() == 1 && r.ended[0] is effect::Exit::Succeeded(_), "P2P ended cleanly on Hub return edge")
+  hub_must(r.station.fallen_back.length() == 0 && r.station.hub_return.is_none(), "fallen_back and hub_return cleared")
+  hub_must(r.hub_events_count() == 1, "no hidden duplicate Hub open spawned by Transport")
+  // Reopening over recovered Hub connects over Hub once.
+  let _ = r.open_events("/events?since=6")
+  r.hub_head(200)
+  hub_must(r.hub_events_count() == 2 && r.lives[0] == 1 && r.heads[0] == 2 && r.p2p_opens.length() == 1, "reopened cleanly on Hub")
+  r.h.stop()
+
+  // Backoff recovery (Hub stays online for HUB_RETURN_MS).
+  let b = EvSwRig::new(focused=true)
+  let _ = b.open_events("/events?since=5")
+  b.pass(SECOND_WAY_MS)
+  b.p2p_head(0)
+  hub_must(b.station.fallen_back.length() == 1 && b.station.hub_return.is_some(), "backoff armed")
+  b.pass(HUB_RETURN_MS)
+  hub_must(b.p2p_gone[0] == 1 && b.ended.length() == 1 && b.ended[0] is effect::Exit::Succeeded(_), "P2P handed back after HUB_RETURN_MS")
+  hub_must(b.station.fallen_back.length() == 0 && b.station.hub_return.is_none(), "no leaked fallen_back or timer")
+  b.h.stop()
+}
+
+test "events second way 7: cred_epoch change or caller cancel interrupts both legs with zero callbacks or leaks" {
+  // 7a: caller cancels during active race.
+  let r = EvSwRig::new(focused=true)
+  let f = r.open_events("/events?since=5")
+  r.pass(SECOND_WAY_MS + 500)
+  hub_must(r.p2p_opens.length() == 1 && r.resets() == 0, "both legs racing")
+  f.interrupt()
+  r.h.drain()
+  hub_must(r.resets() == 1 && r.p2p_gone[0] == 1, "both legs interrupted on caller cancel")
+  hub_must(r.station.fallen_back.length() == 0 && r.station.hub_return.is_none(), "nothing leaked")
+  r.hub_head(200)
+  r.p2p_head(0)
+  r.p2p_piece(0, "data: late\n\n")
+  hub_must(r.lives[0] == 0 && r.heads[0] == 0 && r.pieces.length() == 0 && r.fallbacks[0] == 0, "zero callbacks after cancel")
+  r.h.stop()
+
+  // 7b: cred_epoch bumps before 3s timer fires.
+  let r2 = EvSwRig::new(focused=true)
+  let _ = r2.open_events("/events?since=5")
+  r2.pass(2000)
+  r2.cred_epoch[0] = 2L
+  r2.pass(1500)
+  hub_must(r2.p2p_opens.length() == 0, "no P2P dial after cred_epoch changed")
+  hub_must(r2.resets() == 1 && r2.ended.length() == 1 && r2.ended[0] is effect::Exit::Interrupted, "Hub leg interrupted on cred_epoch change")
+  hub_must(r2.lives[0] == 0 && r2.heads[0] == 0 && r2.fallbacks[0] == 0, "zero callbacks")
+  r2.h.stop()
+
+  // 7c: cred_epoch bumps while both Hub and P2P are racing.
+  let r3 = EvSwRig::new(focused=true)
+  let _ = r3.open_events("/events?since=5")
+  r3.pass(SECOND_WAY_MS + 500)
+  hub_must(r3.p2p_opens.length() == 1, "both racing")
+  r3.cred_epoch[0] = 2L
+  r3.p2p_head(0)
+  hub_must(r3.resets() == 1 && r3.p2p_gone[0] == 1, "both interrupted when cred_epoch changed before head")
+  hub_must(r3.lives[0] == 0 && r3.heads[0] == 0 && r3.fallbacks[0] == 0, "zero callbacks on stale cred_epoch head")
+  hub_must(r3.station.fallen_back.length() == 0 && r3.ended.length() == 1 && r3.ended[0] is effect::Exit::Interrupted, "clean Interrupted exit, zero leaks")
+  r3.h.stop()
+
+  // 7c2: cred_epoch bumps during race, then P2P returns authoritative 426 -> Interrupted (not Failed).
+  let r3b = EvSwRig::new(focused=true)
+  let _ = r3b.open_events("/events?since=5")
+  r3b.pass(SECOND_WAY_MS + 500)
+  r3b.cred_epoch[0] = 2L
+  r3b.p2p_fail(0, "events stream status 426: station_too_old")
+  hub_must(r3b.ended.length() == 1 && r3b.ended[0] is effect::Exit::Interrupted, "stale cred_epoch beats P2P 426")
+  hub_must(r3b.resets() == 1 && r3b.lives[0] == 0 && r3b.heads[0] == 0 && r3b.station.fallen_back.length() == 0, "zero callbacks or leaks")
+  r3b.h.stop()
+
+  // 7d: caller cancels after P2P has already won -> P2P cancelled, fallen_back & hub_return cleared.
+  let r4 = EvSwRig::new(focused=true)
+  let f4 = r4.open_events("/events?since=5")
+  r4.pass(SECOND_WAY_MS)
+  r4.p2p_head(0)
+  hub_must(r4.station.fallen_back.length() == 1 && r4.station.hub_return.is_some(), "P2P winner armed")
+  f4.interrupt()
+  r4.h.drain()
+  hub_must(r4.p2p_gone[0] == 1 && r4.station.fallen_back.length() == 0 && r4.station.hub_return.is_none(), "after P2P win cancel cleans up everything")
+  r4.p2p_piece(0, "data: late\n\n")
+  hub_must(r4.pieces.length() == 0, "zero late pieces after cancel")
+  r4.h.stop()
+}
+
+test "events second way 8: loser error never overwrites winner; both failing reports failure" {
+  // 8a: Hub wins, P2P fails late -> Hub stream stays alive.
+  let r1 = EvSwRig::new(focused=true)
+  let _ = r1.open_events("/events?since=5")
+  r1.pass(SECOND_WAY_MS)
+  r1.pass(1000)
+  r1.hub_head(200)
+  r1.p2p_fail(0, "link lost")
+  hub_must(r1.lives[0] == 1 && r1.heads[0] == 1 && r1.ended.length() == 0, "P2P failure did not overwrite Hub winner")
+  r1.hub_data("data: ok\n\n")
+  hub_must(r1.pieces == ["data: ok\n\n"], "Hub keeps streaming")
+  r1.h.stop()
+
+  // 8b: P2P fails early during race, Hub wins later.
+  let r2 = EvSwRig::new(focused=true)
+  let _ = r2.open_events("/events?since=5")
+  r2.pass(SECOND_WAY_MS + 250)
+  r2.p2p_fail(0, "link lost")
+  hub_must(r2.ended.length() == 0, "waits for Hub after P2P failed")
+  r2.hub_head(200)
+  hub_must(r2.lives[0] == 1 && r2.heads[0] == 1 && r2.ended.length() == 0, "Hub wins after P2P failed")
+  r2.h.stop()
+
+  // 8c: Hub returns 503 during race, P2P wins later, then closes cleanly with build header heard.
+  let r3 = EvSwRig::new(focused=true)
+  let _ = r3.open_events("/events?since=5")
+  r3.pass(SECOND_WAY_MS + 250)
+  r3.hub_head(503, flags=HUB_SSE_PRIO | HUB_FIN)
+  hub_must(r3.ended.length() == 0 && r3.lives[0] == 0 && r3.heads[0] == 0, "Hub 503 waits for P2P")
+  r3.p2p_head(0, hs=[(BUILD_HEADER, "0.1.18420")])
+  hub_must(r3.heads[0] == 1 && r3.lives[0] == 0 && r3.fallbacks[0] == 1 && r3.ended.length() == 0, "P2P wins after Hub 503")
+  hub_must(r3.station.said.build == Some(18420), "P2P win updates said.build")
+  r3.p2p_end(0)
+  hub_must(r3.ended.length() == 1 && r3.ended[0] is effect::Exit::Succeeded(_) && r3.station.fallen_back.length() == 0, "P2P winner closed cleanly")
+  r3.h.stop()
+
+  // 8d: Both fail -> reports failure cleanly with no leaks.
+  let r4 = EvSwRig::new(focused=true)
+  let _ = r4.open_events("/events?since=5")
+  r4.pass(SECOND_WAY_MS + 250)
+  r4.hub_head(503, flags=HUB_SSE_PRIO | HUB_FIN)
+  r4.p2p_fail(0, "link lost")
+  hub_must(r4.ended.length() == 1 && r4.ended[0] is effect::Exit::Failed(_), "both failed reported cleanly")
+  let e4 = match r4.ended[0] { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "" }
+  hub_must(e4.contains("503"), "expected 503 error, got " + e4)
+  hub_must(r4.lives[0] == 0 && r4.heads[0] == 0 && r4.station.fallen_back.length() == 0 && r4.station.hub_return.is_none(), "no spurious callbacks or leaks")
+  r4.h.stop()
+
+  // 8e: P2P fails first, then Hub 503 -> reports failure cleanly.
+  let r5 = EvSwRig::new(focused=true)
+  let _ = r5.open_events("/events?since=5")
+  r5.pass(SECOND_WAY_MS + 250)
+  r5.p2p_fail(0, "link lost")
+  r5.hub_head(503, flags=HUB_SSE_PRIO | HUB_FIN)
+  hub_must(r5.ended.length() == 1 && r5.ended[0] is effect::Exit::Failed(_), "P2P then Hub 503 reported cleanly")
+  let e5 = match r5.ended[0] { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "" }
+  hub_must(e5.contains("503"), "expected 503 error, got " + e5)
+  hub_must(r5.lives[0] == 0 && r5.heads[0] == 0 && r5.station.fallen_back.length() == 0, "no spurious callbacks or leaks")
+  r5.h.stop()
+
+  // 8f: P2P fails during race, then Hub hits timeout -> reports failure without launching a duplicate P2P dial.
+  let r6 = EvSwRig::new(focused=true)
+  let _ = r6.open_events("/events?since=5")
+  r6.pass(SECOND_WAY_MS + 250)
+  r6.p2p_fail(0, "link lost")
+  r6.pass(HUB_REQ_TIMEOUT_MS)
+  hub_must(r6.p2p_opens.length() == 1, "no duplicate P2P dial after P2P failed and Hub timed out")
+  hub_must(r6.ended.length() == 1 && r6.ended[0] is effect::Exit::Failed(_), "Hub timeout after P2P failure reported cleanly")
+  r6.h.stop()
+
+  // 8g: hub_fallback fires while second_started (Hub resets station_offline at 3.5s) -> no duplicate P2P dial,
+  // clean hub fiber completion, waits for racing P2P, and both-failed path leaves zero leaks.
+  let r7 = EvSwRig::new(focused=true)
+  let _ = r7.open_events("/events?since=5")
+  r7.pass(SECOND_WAY_MS + 500)
+  hub_must(r7.p2p_opens.length() == 1 && r7.ended.length() == 0, "P2P racing before Hub reset")
+  r7.h.frame(hub_test_frame(HUB_RST, r7.last_hub_events_sid(), HUB_SSE_PRIO, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  hub_must(r7.p2p_opens.length() == 1 && r7.ended.length() == 0, "hub_fallback with second_started waits for existing P2P")
+  r7.p2p_fail(0, "link lost")
+  hub_must(r7.ended.length() == 1 && r7.ended[0] is effect::Exit::Failed(_), "Hub station_offline + P2P failure reported cleanly")
+  let e7 = match r7.ended[0] { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "" }
+  hub_must(e7.contains(HUB_FALLBACK_OFFLINE), "expected station_offline error, got " + e7)
+  hub_must(r7.station.fallen_back.length() == 0 && r7.station.hub_return.is_none(), "no leaked fallen_back or hub_return")
+  r7.h.stop()
+
+  let r8 = EvSwRig::new(focused=true)
+  let _ = r8.open_events("/events?since=5")
+  r8.pass(SECOND_WAY_MS + 500)
+  r8.h.frame(hub_test_frame(HUB_RST, r8.last_hub_events_sid(), HUB_SSE_PRIO, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  hub_must(r8.p2p_opens.length() == 1 && r8.ended.length() == 0 && r8.fallbacks[0] == 1, "no duplicate P2P dial after Hub reset, on_fallback fired once")
+  r8.p2p_head(0)
+  hub_must(r8.heads[0] == 1 && r8.lives[0] == 0 && r8.fallbacks[0] == 1 && r8.ended.length() == 0, "existing P2P wins cleanly after Hub reset without double on_fallback")
+  r8.p2p_end(0)
+  hub_must(r8.ended.length() == 1 && r8.ended[0] is effect::Exit::Succeeded(_) && r8.station.fallen_back.length() == 0, "r8 winner closed cleanly")
+  r8.h.stop()
+
+  // 8h: P2P authoritative 403 and 426 immediately cancel Hub and preserve original error (no on_headers/on_live).
+  for err in ["events stream status 403", "events stream status 426: station_too_old"] {
+    let rp = EvSwRig::new(focused=true)
+    let _ = rp.open_events("/events?since=5")
+    rp.pass(SECOND_WAY_MS + 250)
+    hub_must(rp.p2p_opens.length() == 1 && rp.resets() == 0, "both racing before P2P HTTP error")
+    rp.p2p_fail(0, err)
+    hub_must(rp.resets() == 1 && rp.ended.length() == 1 && rp.ended[0] is effect::Exit::Failed(_), "P2P authoritative error cancels Hub: " + err)
+    let got = match rp.ended[0] { effect::Exit::Failed(e) => effect::effect_error_to_string(e); _ => "" }
+    hub_must(got.contains(err), "expected '" + err + "', got '" + got + "'")
+    hub_must(rp.heads[0] == 0 && rp.lives[0] == 0 && rp.station.fallen_back.length() == 0, "no callbacks or leaks on P2P authoritative error")
+    rp.p2p_head(0)
+    hub_must(rp.heads[0] == 0 && rp.lives[0] == 0, "late P2P head ignored after p2p_done")
+    rp.h.stop()
+  }
+
+  // 8i: 3.5s Hub RST(station_offline) then 4s client.life online triggers regain (cancels pending P2P, reopens Hub).
+  let rg = EvSwRig::new(focused=true)
+  let _ = rg.open_events("/events?since=5")
+  rg.pass(SECOND_WAY_MS + 500)
+  rg.h.frame(hub_test_frame(HUB_RST, rg.last_hub_events_sid(), HUB_SSE_PRIO, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  hub_must(rg.p2p_opens.length() == 1 && rg.fallbacks[0] == 1 && rg.station.fallen_back.length() == 1, "P2P armed in fallen_back after Hub RST")
+  rg.pass(500)
+  rg.life("online", 11)
+  hub_must(rg.p2p_gone[0] == 1 && rg.hub_events_count() == 2 && rg.ended.length() == 0, "regain cancels pending P2P and reopens Hub")
+  rg.hub_head(200)
+  hub_must(rg.lives[0] == 1 && rg.heads[0] == 1 && rg.paths[rg.paths.length() - 1] == "hub", "regained Hub stream live and recorded hub path")
+  rg.h.stop()
+
+  // 8i2: cred_epoch changed between RST(station_offline) and client.life online -> Interrupted, no second Hub /events.
+  let rg2 = EvSwRig::new(focused=true)
+  let _ = rg2.open_events("/events?since=5")
+  rg2.pass(SECOND_WAY_MS + 500)
+  rg2.h.frame(hub_test_frame(HUB_RST, rg2.last_hub_events_sid(), HUB_SSE_PRIO, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  rg2.cred_epoch[0] = 2L
+  rg2.pass(500)
+  rg2.life("online", 11)
+  hub_must(rg2.hub_events_count() == 1 && rg2.p2p_gone[0] == 1 && rg2.ended.length() == 1 && rg2.ended[0] is effect::Exit::Interrupted, "stale cred_epoch blocks regain Hub reopen")
+  rg2.h.stop()
+
+  // 8j: 3.5s Hub RST(unsupported) must not arm hub_return backoff even after P2P wins.
+  let ru = EvSwRig::new(focused=true)
+  let _ = ru.open_events("/events?since=5")
+  ru.pass(SECOND_WAY_MS + 500)
+  ru.h.frame(hub_test_frame(HUB_RST, ru.last_hub_events_sid(), HUB_SSE_PRIO, hub_number(HUB_UNSUPPORTED.to_int64(), 2)))
+  hub_must(ru.station.hub_return.is_none() && ru.fallbacks[0] == 1, "RST(unsupported) does not arm hub_return")
+  ru.p2p_head(0)
+  hub_must(ru.heads[0] == 1 && ru.fallbacks[0] == 1 && ru.station.hub_return.is_none(), "P2P wins without hub_return after unsupported")
+  ru.pass(HUB_RETURN_MS)
+  hub_must(ru.ended.length() == 0 && ru.p2p_gone[0] == 0, "P2P stays open past HUB_RETURN_MS when unsupported")
+  ru.p2p_end(0)
+  ru.h.stop()
+
+  // 8k: cred_epoch changed while ways.left waits, and inside on_fallback callback on P2P win, blocks old head.
+  let rl = EvSwRig::new(focused=true)
+  rl.life("offline", 10)
+  let _ = rl.open_events("/events?since=5")
+  hub_must(rl.p2p_opens.length() == 1 && rl.hub_events_count() == 0, "left to P2P while offline")
+  rl.cred_epoch[0] = 2L
+  rl.p2p_head(0, hs=[(BUILD_HEADER, "0.1.18421")])
+  hub_must(rl.heads[0] == 0 && rl.lives[0] == 0 && rl.station.said.build.is_none(), "ways.left drops head after cred_epoch change")
+  hub_must(rl.ended.length() == 1 && rl.ended[0] is effect::Exit::Interrupted && rl.station.fallen_back.length() == 0, "ways.left interrupts cleanly")
+  rl.h.stop()
+
+  let rf = EvSwRig::new(focused=true)
+  let _ = rf.open_events("/events?since=5", on_fallback_cb=fn() -> Unit { rf.cred_epoch[0] = 2L })
+  rf.pass(SECOND_WAY_MS)
+  rf.p2p_head(0, hs=[(BUILD_HEADER, "0.1.18422")])
+  hub_must(rf.fallbacks[0] == 1 && rf.heads[0] == 0 && rf.lives[0] == 0 && rf.station.said.build.is_none(), "cred_epoch bump inside on_fallback blocks P2P head")
+  hub_must(rf.ended.length() == 1 && rf.ended[0] is effect::Exit::Interrupted && rf.resets() == 1 && rf.p2p_gone[0] == 1 && rf.station.fallen_back.length() == 0, "clean Interrupted after on_fallback cred_epoch bump")
+  rf.h.stop()
+
+  // 8l: ways.left regains Hub and falls back a second time -> second on_fallback is not swallowed (fallbacks == 2).
+  let rlf = EvSwRig::new(focused=true)
+  rlf.life("offline", 10)
+  let _ = rlf.open_events("/events?since=5")
+  hub_must(rlf.fallbacks[0] == 1 && rlf.p2p_opens.length() == 1 && rlf.hub_events_count() == 0, "first fallback to P2P")
+  rlf.life("online", 11)
+  hub_must(rlf.hub_events_count() == 1 && rlf.p2p_gone[0] == 1, "regained Hub once")
+  rlf.h.frame(hub_test_frame(HUB_RST, rlf.last_hub_events_sid(), HUB_SSE_PRIO, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  hub_must(rlf.fallbacks[0] == 2 && rlf.p2p_opens.length() == 2, "second on_fallback fired after regain")
+  rlf.p2p_end(1)
+  hub_must(rlf.ended.length() == 1 && rlf.station.fallen_back.length() == 0, "clean finish after second fallback")
+  rlf.h.stop()
+
+  // 8m: ways.left regains after cred_epoch change -> Interrupted, no new Hub OPEN, P2P cancelled once, zero callbacks.
+  let rlm = EvSwRig::new(focused=true)
+  rlm.life("offline", 10)
+  let _ = rlm.open_events("/events?since=5")
+  hub_must(rlm.fallbacks[0] == 1 && rlm.p2p_opens.length() == 1 && rlm.hub_events_count() == 0, "first fallback to P2P")
+  rlm.cred_epoch[0] = 2L
+  rlm.life("online", 11)
+  hub_must(rlm.hub_events_count() == 0 && rlm.p2p_gone[0] == 1, "stale cred_epoch blocks regain Hub OPEN and cancels P2P once")
+  hub_must(rlm.lives[0] == 0 && rlm.heads[0] == 0 && rlm.station.fallen_back.length() == 0, "zero callbacks or leaks")
+  hub_must(rlm.ended.length() == 1 && rlm.ended[0] is effect::Exit::Interrupted, "single Interrupted exit")
+  rlm.h.stop()
+}

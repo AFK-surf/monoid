@@ -21,10 +21,7 @@ struct OpenedPackFill {
   entry_id : Int64
   stale : Map[String, Bool]
   db : sql::Sql
-  mut chat_gen : Int64
-  moved_gen : Int64
-  ws_gen : Int64
-  losses : Int64
+  guard_ : store::DbGuard
   key : Array[base_codec::Json]
   signature : String
   entry : OpenedKeptEntry
@@ -100,10 +97,10 @@ fn ClientCore::queue_opened_pack(self : ClientCore, entry : OpenedKeptEntry, id 
   let pending = self.opened_pack.pending
   let signature = match self.pack_signature(entry, false) { Some(s) => s; None => return }
   if pending.length() >= OPENED_KEPT_MAX && !pending.contains(entry.parent_key) { pending.remove(pending.keys()[0]) }
+  let guard_ = store::DbGuard::new(["chat", "moved", "workspace"], require_trusted=false)
+  let _ = guard_.settle(db)
   pending.set(entry.parent_key, OpenedPackFill::{
-    db, entry, signature, entry_id: entry.id, stale: Map::new(), key: pack_key(entry.station, id, lang, brand),
-    chat_gen: db.table_generation("chat"), moved_gen: db.table_generation("moved"),
-    ws_gen: db.table_generation("workspace"), losses: db.soon_rollback_count(),
+    db, entry, signature, entry_id: entry.id, stale: Map::new(), key: pack_key(entry.station, id, lang, brand), guard_,
   })
 }
 
@@ -121,13 +118,13 @@ fn OpenedPackPending::advance_over_chat_writes(
   let prefix = station + "\u{1}"
   for k in self.pending.keys() {
     let p = match self.pending.get(k) { Some(v) => v; None => continue }
-    if !physical_equal(p.db, db) || p.chat_gen != gen_before { continue }
+    if !physical_equal(p.db, db) || !p.guard_.same_epoch(db) || p.guard_.gen_at(0) != gen_before { continue }
     if station.length() > 0 && p.entry.dep_stations.contains(station) {
       if drop_station_all { continue }
       for tk in p.entry.dep_targets.named_by(prefix, touched_keys) { p.stale.set(tk, true) }
       if !pack_dirty_within_budget(p.stale.length(), p.entry.asked.length()) { continue }
     }
-    p.chat_gen = gen_after
+    let _ = p.guard_.carry(db, 0, gen_before, gen_after)
   }
 }
 
@@ -146,10 +143,9 @@ fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit
     let p = match self.pending.get(k) { Some(v) => v; None => continue }
     self.pending.remove(k)
     let entry = p.entry
-    if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.id != p.entry_id ||
-    db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
-    db.soon_rollback_count() != p.losses { continue }
-    if db.table_generation("workspace") != p.ws_gen {
+    if !physical_equal(p.db, db) || entry.dirty || entry.id != p.entry_id ||
+    !p.guard_.is_current_at(db, 0) || !p.guard_.is_current_at(db, 1) { continue }
+    if !p.guard_.is_current_at(db, 2) {
       match ws_ok { Some(check) if check(entry) => (); _ => continue }
     }
     let stale : Map[String, Bool] = Map::new()

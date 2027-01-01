@@ -668,3 +668,25 @@ test "readops_core::message_view and readops_views entry emit agyText when non-e
   assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "agyText"), base_codec::json_str("hello-agy")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "text"), base_codec::json_str("")))
 }
+
+test "push_last_stable_ids emits only non-empty ts and never emits client version tag as clientKey" {
+  let lv_empty = base_codec::json_obj([
+    ("ts", base_codec::json_str("")),
+    ("client", base_codec::json_str("desktop 0.1.19999")),
+  ])
+  let fields1 : Array[(String, base_codec::Json)] = []
+  push_last_stable_ids(fields1, lv_empty)
+  let o1 = base_codec::json_obj(fields1)
+  assert(base_codec::json_get(o1, "ts").is_none())
+  assert(base_codec::json_get(o1, "clientKey").is_none())
+
+  let lv_with_ts = base_codec::json_obj([
+    ("ts", base_codec::json_str("1700000000.000100")),
+    ("client", base_codec::json_str("desktop 0.1.19999")),
+  ])
+  let fields2 : Array[(String, base_codec::Json)] = []
+  push_last_stable_ids(fields2, lv_with_ts)
+  let o2 = base_codec::json_obj(fields2)
+  assert(base_codec::json_eq(readops_core::json_val_or_null(o2, "ts"), base_codec::json_str("1700000000.000100")))
+  assert(base_codec::json_get(o2, "clientKey").is_none())
+}

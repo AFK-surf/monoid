@@ -129,6 +129,23 @@ test "wire contract: every operation's id, point and top-level request and answe
   ck(!steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1")), ("turnId", Json::Int(1L))]), expected_input_id="t1:1", expected_turn_id="t1"), "non-string turnId rejected")
   ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1")), ("turnId", js("t1"))]), expected_input_id="t1:1", expected_turn_id="t1"), "matching turnId accepted")
   ck(steer_result_accepted(obj([("accepted", Json::Bool(true)), ("inputId", js("t1:1"))]), expected_input_id="t1:1", expected_turn_id="t1"), "omitted turnId accepted")
+  // OP_CONNECT_POST / OP_CONNECT_VERIFY / OP_CONNECT_MEDIA_DOWNLOAD return-field contracts (v1alpha1 + v1alpha2).
+  ck(check_connect_post_result(Json::Null) == Ok(("", "")), "connect post v1alpha1 null")
+  ck(check_connect_post_result(obj([])) == Ok(("", "")), "connect post empty object")
+  ck(check_connect_post_result(obj([("messageId", js("m1")), ("threadId", js("t1"))])) == Ok(("m1", "t1")), "connect post v1alpha2")
+  ck(check_connect_post_result(obj([("id", js("m2"))])) == Ok(("m2", "")), "connect post id fallback")
+  ck(check_connect_post_result(obj([("messageId", ji(1L))])) is Err(_), "connect post non-string messageId rejected")
+  ck(check_connect_verify_result(obj([("ok", Json::Bool(true)), ("botId", js("42")), ("botName", js("@b")), ("fingerprint", js("telegram:42")), ("detail", js(""))])) == Ok(true), "verify ok")
+  ck(check_connect_verify_result(obj([("ok", Json::Bool(false)), ("code", js("auth_failed"))])) == Ok(false), "verify false")
+  ck(check_connect_verify_result(obj([("botId", js("42"))])) is Err(_), "verify missing ok rejected")
+  ck(check_connect_verify_result(obj([("ok", js("true"))])) is Err(_), "verify non-bool ok rejected")
+  ck(check_connect_verify_result(obj([("ok", Json::Bool(true)), ("botId", ji(42L))])) is Err(_), "verify non-string botId rejected")
+  ck(check_connect_media_result(obj([("mediaHandle", js("h1")), ("size", ji(10L)), ("sha256", js("ab")), ("contentType", js("image/png"))]), 100L) == Ok(("h1", 10L, "ab", "image/png")), "media ok")
+  ck(check_connect_media_result(obj([("mediaHandle", js("h2"))]), 100L) == Ok(("h2", 0L, "", "application/octet-stream")), "media defaults")
+  ck(check_connect_media_result(obj([("size", ji(1L))]), 100L) is Err(_), "media missing handle rejected")
+  ck(check_connect_media_result(obj([("mediaHandle", js("h")), ("size", ji(101L))]), 100L) is Err(_), "media over maxBytes rejected")
+  ck(check_connect_media_result(obj([("mediaHandle", js("h")), ("size", ji(-1L))]), 100L) is Err(_), "media negative size rejected")
+  ck(check_connect_media_result(obj([("mediaHandle", js("h")), ("size", js("1"))]), 100L) is Err(_), "media non-int size rejected")
   ck(
     OP_ASYNC_COMPLETE == 0x00FF && OP_SCHED_FILTER == 0x0101 && OP_SCHED_SCORE == 0x0102 && OP_SCHED_DECIDE == 0x0103 && OP_UI_INIT == 0x0201 &&
     OP_UI_EVENT == 0x0202 &&

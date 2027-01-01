@@ -33,7 +33,7 @@ test "open topics: composer prefers active even with NULL client key and reads t
   ts_must(co_ran(sh, start, store::sql_chat_client_key_by_id(1)) == 1, "archive only on miss")
   let at = sh.ran.length()
   let topic = protocol::Topic::{ name: "composer", params: [("key", base_codec::json_str(st + ":both"))] }
-  ts_must(core.evaluate_composer_topic(5L, topic) is Some(protocol::CoreEvent::Value(_, _, _)), "composer answered")
+  ts_must(core.evaluate_composer_topic(5L, topic) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Composer(_))), "composer answered")
   ts_must(co_ran(sh, at, store::sql_chat_client_key_by_id(0)) == 1 && co_ran(sh, at, store::sql_moved_get()) == 1, "one alias and one route")
   ts_must(co_ran(sh, start, store::sql_chat_by_key()) == 0, "no chat document")
   let other = CF_WS + "/willow"

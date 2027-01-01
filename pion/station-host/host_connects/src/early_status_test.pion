@@ -1,0 +1,63 @@
+// Claude R4 P2 #2 regression test: socket events emitted before `register_channel`
+// must be buffered and replayed cleanly (preserving `StoppedAuth`, error detail, and `stops` signal).
+
+import "connects_proto"
+import "host_runtime"
+
+test "host_connects: early socket event before register_channel replays cleanly" (w : World) {
+  station_sys::set_world(w)
+  let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
+  let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
+  let screen_views = ScreenViews::new()
+  let simulator_types : Mutex[Map[String, SimDeviceType]] = Mutex::new(Map::new())
+  let data = station_sys::tmpdir() + "/early-status-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(data)
+  let handle = ConnectsHandle::{
+    state: Mutex::new(ChannelLinksState::new()),
+    browser,
+    browser_archives: Mutex::new(Map::new()),
+    running_browsers: Mutex::new([]),
+    data_dir: data,
+    hub_cmds: Channel::new(4),
+    drive: DriveHttpState::open(data, 0L),
+    screen_views,
+    simulator_debug: None,
+    simulator_types,
+    simulator_chrome_cache: Mutex::new(Map::new()),
+    simulators: SimulatorScreens::new(screen_views, None, simulator_types),
+    android_screens: None,
+    user_screens: UserBrowserScreens::load(data, false),
+    open_terminals: AtomicInt::new(0),
+    screen_service: None,
+    desktop_clipboard: false,
+    permission_watch: Mutex::new(None),
+    stops: Mutex::new(None),
+    watches: None,
+    people: PeopleNames::new(),
+  }
+  let marks : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
+  handle.tell_stops(marks)
+
+  // Early fatal error before `register_channel` is buffered and returns false (do not retry).
+  let r1 = handle.apply_socket_event("early-tg", SocketEvent::AuthFailed("early 401"))
+  debug_assert(!r1, "early AuthFailed returns false")
+
+  // Replaying on `register_channel` preserves StoppedAuth, detail, and fires `stops`.
+  handle.register_channel("early-tg", connects_proto::ConnectKind::Telegram, true, "tok", "")
+  let ov = handle.overviews_json()
+  debug_assert(ov.contains("\"id\":\"early-tg\""), "overview lists early-tg")
+  debug_assert(ov.contains("early 401"), "overview preserves early error detail")
+  debug_assert(marks.try_recv() == Ok(Some(true)), "stops channel notified on replayed AuthFailed")
+
+  // Unregistering clears buffered events and tombstones the id so dying-worker late events
+  // cannot pollute a subsequent `register_channel` with the same id.
+  let _ = handle.apply_socket_event("stale-tg", SocketEvent::TransientError("stale err"))
+  handle.unregister_channel("stale-tg")
+  let _ = handle.apply_socket_event("stale-tg", SocketEvent::AuthFailed("late dying err"))
+  handle.register_channel("stale-tg", connects_proto::ConnectKind::Telegram, true, "tok", "")
+  let ov2 = handle.overviews_json()
+  debug_assert(!ov2.contains("stale err"), "unregister cleared pending early event")
+  debug_assert(!ov2.contains("late dying err"), "late event after unregister dropped")
+  debug_assert(marks.try_recv() == Err(()), "no stops signal from dropped late event")
+  browser.stop()
+}

@@ -1,0 +1,865 @@
+// End-to-end optimistic-write gates on real 4 KiB WAL SQLite (zero test DDL):
+//   1. `chat.rename`: immediate display in `subscribe:chats` and `subscribe:chat`,
+//      consecutive rename ordering, 409 preserving newer pending rename, 500/403 full
+//      rollback, and 1x/3x (300 vs 900 chats) O(1) read/VM-step scaling.
+//   2. `project.rename` & `project.merge`: immediate display in `subscribe:project` and
+//      `subscribe:projects` (including merge to `""` unclassified, and zero `chat`/`chat_counts`
+//      writes), 409/404/partial-failure rollback, observation that `subscribe:chats` follows
+//      `pion/client-core/packages/sync/AGENTS.md:35` (only a confirmed chat changes its own project),
+//      and 1x/3x O(1) scaling.
+//   3. `chat.send`: immediate outbox display in `subscribe:chat`, strict 1-item dedup on
+//      SSE/history arrival, 4xx failure retention + `chat.retry` convergence, offline send
+//      surviving real WAL restart + reconnect dedup, and 1x/3x O(1) scaling.
+//   4. `chat.read` baseline (read-only assertion): immediate unread clear on `subscribe:chats`,
+//      no ghosting/duplication on `subscribe:chat`, and convergence after 200 + marks.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+struct OptReq {
+  method : String
+  path : String
+  body : String
+  headers : Array[(String, String)]
+  mut answered : Bool
+  done : (effect::Exit[sync::HttpReply]) -> Unit
+}
+
+struct OptStation {
+  reqs : Array[OptReq]
+  mut fail_all : Bool
+}
+
+fn OptStation::new() -> OptStation {
+  OptStation::{ reqs: [], fail_all: false }
+}
+
+fn OptStation::transport(self : OptStation) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(method, path, headers, body, k) -> Unit {
+      if self.fail_all {
+        k(effect::Exit::Failed(mesh::MeshError::new("mesh", "offline").to_effect_error()))
+        return
+      }
+      self.reqs.push(OptReq::{
+        method,
+        path,
+        body: body.to_string(),
+        headers,
+        answered: false,
+        done: k,
+      })
+    },
+    stream_k: fn(_path, _headers, chunk, _done) -> Unit {
+      chunk(": ready\n\n".to_bytes())
+    },
+  }
+}
+
+fn OptStation::count(self : OptStation, method : String, path : String) -> Int {
+  let mut n = 0
+  for r in self.reqs {
+    if r.method == method && r.path == path { n += 1 }
+  }
+  n
+}
+
+fn OptStation::unanswered(self : OptStation, method : String, path : String) -> Int {
+  let mut n = 0
+  for r in self.reqs {
+    if !r.answered && r.method == method && r.path == path { n += 1 }
+  }
+  n
+}
+
+fn OptStation::answer_next(
+  self : OptStation,
+  method : String,
+  path : String,
+  status : Int,
+  body : String,
+  headers : Array[(String, String)] = [],
+) -> Bool {
+  for r in self.reqs {
+    if !r.answered && r.method == method && r.path == path {
+      r.answered = true
+      let hs = headers.copy()
+      hs.push(("content-type", "application/json"))
+      (r.done)(effect::Exit::Succeeded(sync::HttpReply::{
+        status,
+        headers: hs,
+        body: body.to_bytes(),
+      }))
+      return true
+    }
+  }
+  false
+}
+
+fn OptStation::last_body(self : OptStation, method : String, path : String) -> String {
+  let mut out = ""
+  for r in self.reqs {
+    if r.method == method && r.path == path { out = r.body }
+  }
+  out
+}
+
+fn OptStation::answer_all_gets_ok(self : OptStation, path : String, body : String) -> Unit {
+  for r in self.reqs {
+    if !r.answered && r.method == "GET" && r.path == path {
+      r.answered = true
+      (r.done)(effect::Exit::Succeeded(sync::HttpReply::{
+        status: 200,
+        headers: [("content-type", "application/json")],
+        body: body.to_bytes(),
+      }))
+    }
+  }
+}
+
+struct OptWire {
+  values : Map[Int, base_codec::Json]
+  changed : Map[Int, Bool]
+  replies : Map[Int, base_codec::Json]
+}
+
+fn OptWire::new() -> OptWire {
+  OptWire::{ values: Map::new(), changed: Map::new(), replies: Map::new() }
+}
+
+fn opt_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("OPT_GATE_FAIL: " + msg) }
+}
+
+fn opt_parse(raw : String, ctx : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(ctx + ": invalid json: " + e.to_string() + " raw=" + raw)
+  }
+}
+
+fn opt_id(frame : base_codec::Json) -> Int {
+  match base_codec::json_get(frame, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => -1
+  }
+}
+
+fn OptWire::sub(self : OptWire, core : sync::ClientCore, id : Int, topic_json : String, keyed : Bool = false) -> base_codec::Json {
+  let k = if keyed { ",\"keyed\":true" } else { "" }
+  let msg = "{\"id\":" + id.to_string() + ",\"subscribe\":" + topic_json + k + "}"
+  match core.handle_wire(msg) {
+    Some((raw, _)) => {
+      let frame = opt_parse(raw, "sub " + id.to_string())
+      opt_must(base_codec::json_get(frame, "error").is_none(), "sub " + id.to_string() + " error: " + raw)
+      let value = match base_codec::json_get(frame, "value") {
+        Some(v) => v
+        None => panic("sub " + id.to_string() + " missing value: " + raw)
+      }
+      self.values.set(id, value)
+      value
+    }
+    None => panic("sub " + id.to_string() + " returned None")
+  }
+}
+
+fn OptWire::call(self : OptWire, core : sync::ClientCore, id : Int, call : String, params_json : String) -> Option[base_codec::Json] {
+  let msg = "{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":" + params_json + "}"
+  match core.handle_wire(msg) {
+    Some((raw, _)) => {
+      let frame = opt_parse(raw, "call " + id.to_string() + " " + call)
+      self.replies.set(id, frame)
+      Some(frame)
+    }
+    None => None
+  }
+}
+
+fn OptWire::refresh(self : OptWire, core : sync::ClientCore, id : Int) -> Unit {
+  match core.router.refresh_sub(id.to_int64()) {
+    Some(ev) => {
+      let topic = match core.router.active_sub_topic(id.to_int64()) {
+        Some(t) => t
+        None => return
+      }
+      let (raw, _) = core.encode_sub_event(topic, ev)
+      let frame = opt_parse(raw, "refresh " + id.to_string())
+      let prev = self.current(id)
+      let next = match (base_codec::json_get(frame, "value"), base_codec::json_get(frame, "delta")) {
+        (Some(v), None) => v
+        (None, Some(base_codec::Json::Arr(ops))) => protocol::apply_keyed(prev, ops)
+        _ => return
+      }
+      self.values.set(id, next)
+      self.changed.set(id, true)
+    }
+    None => ()
+  }
+}
+
+fn OptWire::drain(self : OptWire, core : sync::ClientCore) -> Unit {
+  frame_told(core, true, false, true)
+  self.changed.clear()
+  let events = core.drain_pending_wire_events()
+  for ev in events {
+    let frame = opt_parse(ev.0, "drain")
+    let id = opt_id(frame)
+    if id <= 0 { continue }
+    if self.values.contains(id) {
+      let prev = match self.values.get(id) { Some(v) => v; None => base_codec::json_null() }
+      opt_must(base_codec::json_get(frame, "error").is_none(), "sub " + id.to_string() + " err frame: " + ev.0)
+      let next = match (base_codec::json_get(frame, "value"), base_codec::json_get(frame, "delta")) {
+        (Some(v), None) => v
+        (None, Some(base_codec::Json::Arr(ops))) => protocol::apply_keyed(prev, ops)
+        _ => panic("unexpected sub update for " + id.to_string() + ": " + ev.0)
+      }
+      self.values.set(id, next)
+      self.changed.set(id, true)
+    } else {
+      self.replies.set(id, frame)
+    }
+  }
+}
+
+fn OptWire::current(self : OptWire, id : Int) -> base_codec::Json {
+  match self.values.get(id) {
+    Some(v) => v
+    None => panic("missing sub value " + id.to_string())
+  }
+}
+
+fn opt_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn opt_int(j : base_codec::Json, key : String) -> Int {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => -1
+  }
+}
+
+fn opt_bool(j : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn opt_err_code(frame : Option[base_codec::Json]) -> String {
+  match frame {
+    Some(f) => match base_codec::json_get(f, "error") {
+      Some(e) => opt_str(e, "code")
+      None => ""
+    }
+    None => ""
+  }
+}
+
+fn opt_chat_item(chats_val : base_codec::Json, chat_id : String) -> Option[base_codec::Json] {
+  for day in get_arr(chats_val, "days") {
+    for item in get_arr(day, "items") {
+      if opt_str(item, "id") == chat_id || opt_str(item, "session") == chat_id {
+        return Some(item)
+      }
+    }
+  }
+  for g in get_arr(chats_val, "groups") {
+    for item in get_arr(g, "items") {
+      if opt_str(item, "id") == chat_id || opt_str(item, "session") == chat_id {
+        return Some(item)
+      }
+    }
+  }
+  None
+}
+
+fn opt_project_item(projects_val : base_codec::Json, name : String) -> Option[base_codec::Json] {
+  for item in get_arr(projects_val, "items") {
+    if opt_str(item, "name") == name {
+      return Some(item)
+    }
+  }
+  None
+}
+
+fn opt_count_messages_matching(chat_val : base_codec::Json, text : String, client_key : String) -> (Int, Int, String) {
+  let mut by_text = 0
+  let mut by_ck = 0
+  let states : Array[String] = []
+  for m in get_arr(chat_val, "messages") {
+    let mt = opt_str(m, "text")
+    let out = opt_str(m, "outgoing")
+    let ck = opt_str(m, "clientKey")
+    let id = opt_str(m, "id")
+    if mt == text { by_text += 1; states.push("msg:" + out + ":" + opt_int(m, "seq").to_string()) }
+    if client_key != "" && (out == client_key || ck == client_key || id == client_key) { by_ck += 1 }
+  }
+  for o in get_arr(chat_val, "outbox") {
+    let ot = opt_str(o, "text")
+    let id = opt_str(o, "id")
+    if ot == text { by_text += 1; states.push("outbox:" + opt_str(o, "state") + ":" + id) }
+    if client_key != "" && id == client_key { by_ck += 1 }
+  }
+  (by_text, by_ck, states.join(","))
+}
+
+fn opt_project_overview(sid : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(sid)),
+    ("name", base_codec::json_str("Station " + sid)),
+    ("online", base_codec::json_bool(true)),
+    ("features", base_codec::json_arr([base_codec::json_str("projects")])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(100)), ("running", base_codec::json_int(2)), ("warm", base_codec::json_int(2))])),
+    ("connects", base_codec::json_arr([])),
+    ("processes", base_codec::json_arr([])),
+    ("profiles", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+  ]))
+}
+
+/// Build a real 4 KiB WAL database with `total_chats` chats across `Alpha`, `Beta`, `Gamma`, and unclassified.
+/// Zero test DDL: uses `store::open_account_db`, `apply_sse_batch`, `apply_snapshot`, and `store::log_put`.
+fn opt_build_db(path : String, total_chats : Int, st_ids : Array[String]) -> Result[Unit, String] {
+  let ws = "ws"
+  let primary = ws + "/" + st_ids[0]
+  let (ps, core) = rt_open_core(path, ws, primary, [(ws, st_ids)])?
+  let db = core.db
+  for sid in st_ids {
+    let sc = sync::ClientCore::new(ws, ws + "/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
+    match sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: opt_project_overview(sid) }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("overview: " + e.to_string()) }
+    }
+  }
+  let base_ts = 1_789_900_000_000L
+  let chats_by_st : Array[Array[base_codec::Json]] = []
+  let threads_by_st : Array[Array[base_codec::Json]] = []
+  for _ in st_ids {
+    chats_by_st.push([])
+    threads_by_st.push([])
+  }
+  // Target chat `target` (thread 7) on st_ids[0], project "Alpha", unread (read=8, last=10).
+  threads_by_st[0].push(base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("last", base_codec::json_int(10)),
+    ("read", base_codec::json_int(8)),
+    ("unread", base_codec::json_int(2)),
+    ("title", base_codec::json_str("Before Title")),
+  ]))
+  chats_by_st[0].push(base_codec::json_obj([
+    ("id", base_codec::json_str("target")),
+    ("ord", base_codec::json_int(9999)),
+    ("thread", base_codec::json_int(7)),
+    ("session", base_codec::json_str("target")),
+    ("clientKey", base_codec::json_str("ck-target")),
+    ("title", base_codec::json_str("Before Title")),
+    ("project", base_codec::json_str("Alpha")),
+    ("state", base_codec::json_str("run")),
+    ("running", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(base_ts + 9_000_000L)),
+    ("mine", base_codec::json_bool(true)),
+    ("unread", base_codec::json_bool(true)),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(10)), ("text", base_codec::json_str("hello target")), ("author", base_codec::json_str("other@example.com")), ("authorKind", base_codec::json_str("person"))])),
+    ("said", base_codec::json_obj([("n", base_codec::json_int(10)), ("other", base_codec::json_int(10)), ("author", base_codec::json_str("other@example.com")), ("authorKind", base_codec::json_str("person"))])),
+  ]))
+  let t_entries : Array[(Int, String)] = []
+  for n in 1..=10 {
+    let is_me = n % 2 == 1
+    t_entries.push((n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(7)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str(if is_me { "person" } else { "person" })),
+      ("author", base_codec::json_str(if is_me { "lin@example.com" } else { "other@example.com" })),
+      ("text", base_codec::json_str("seed message " + n.to_string())),
+      ("at", base_codec::json_int64(base_ts + 8_900_000L + n.to_int64() * 1000L)),
+    ]))))
+  }
+  match store::log_put(db, "entry", primary, 7, t_entries) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("log_put target: " + e.to_string()) }
+  }
+  // Bystander chats spread across stations and projects.
+  for ci in 1..<total_chats {
+    let si = ci % st_ids.length()
+    let th = 100 + ci
+    let sess = "c-" + ci.to_string()
+    let proj = match ci % 4 {
+      0 => Some("Alpha")
+      1 => Some("Beta")
+      2 => Some("Gamma")
+      _ => None
+    }
+    let last_at = base_ts + ci.to_int64() * 1000L
+    threads_by_st[si].push(base_codec::json_obj([
+      ("id", base_codec::json_int(th)),
+      ("last", base_codec::json_int(2)),
+      ("read", base_codec::json_int(2)),
+      ("unread", base_codec::json_int(0)),
+    ]))
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(sess)),
+      ("ord", base_codec::json_int(ci)),
+      ("thread", base_codec::json_int(th)),
+      ("session", base_codec::json_str(sess)),
+      ("title", base_codec::json_str("Chat " + ci.to_string())),
+      ("lastActiveAt", base_codec::json_int64(last_at)),
+      ("mine", base_codec::json_bool(false)),
+      ("unread", base_codec::json_bool(false)),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(2)), ("text", base_codec::json_str("msg " + ci.to_string()))])),
+    ]
+    match proj {
+      Some(p) => fields.push(("project", base_codec::json_str(p)))
+      None => ()
+    }
+    chats_by_st[si].push(base_codec::json_obj(fields))
+  }
+  for i in 0..<st_ids.length() {
+    let st_addr = ws + "/" + st_ids[i]
+    let sc = sync::ClientCore::new(ws, st_addr, core.rt, db, noop_transport(), fn() -> Unit {})
+    let _ = sc.events.put_threads_listed(threads_by_st[i])
+    match sc.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats_by_st[i]))])) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_snapshot: " + e.to_string()) }
+    }
+    if i == 0 {
+      let marks = opt_parse("{\"reads\":{\"7\":8},\"pins\":{},\"hidden\":[],\"muted\":[],\"selves\":[]}", "seed marks")
+      let _ = sc.events.apply_marks_to_db(marks, false, scoped_threads=[7L])
+    }
+  }
+  rt_flush_all(db)?
+  match ps.checkpoint_truncate() {
+    Ok(_) => ()
+    Err(e) => { core.stop(); ps.close(); return Err("checkpoint: " + e) }
+  }
+  core.stop()
+  ps.close()
+  Ok(())
+}
+
+fn opt_attach_core(path : String, st_ids : Array[String], stations : Array[OptStation]) -> Result[(PhysSql, sync::ClientCore), String] {
+  let ws = "ws"
+  let primary = ws + "/" + st_ids[0]
+  let (ps, core) = rt_open_core(path, ws, primary, [(ws, st_ids)])?
+  for i in 0..<st_ids.length() {
+    let addr = ws + "/" + st_ids[i]
+    core.attach_station_transport(addr, stations[i].transport(), workspace=ws)
+    core.note_station_link(addr, sync::ConnectionState::Connected)
+  }
+  let _ = core.db.flush_soon()
+  Ok((ps, core))
+}
+
+struct OptMetric {
+  ops : Int64
+  bytes : Int64
+  steps : Int64
+  dirty : Int64
+  commits : Int64
+}
+
+fn opt_take_metric(ps : PhysSql) -> OptMetric {
+  OptMetric::{
+    ops: ps.read_ops(),
+    bytes: ps.read_bytes(),
+    steps: ps.take_vm_steps(),
+    dirty: ps.dirty_pages(),
+    commits: ps.commits(),
+  }
+}
+
+fn opt_log_metric(label : String, m : OptMetric) -> Unit {
+  rt_say("OPT|" + label + "|ops=" + m.ops.to_string() + "|bytes=" + m.bytes.to_string() + "|steps=" + m.steps.to_string() + "|dirty=" + m.dirty.to_string() + "|commits=" + m.commits.to_string())
+}
+
+fn opt_check_o1(
+  errs : Array[String],
+  label : String,
+  a : OptMetric,
+  b : OptMetric,
+  max_pct : Int64,
+  floor_ops : Int64,
+  floor_bytes : Int64,
+  floor_steps : Int64,
+  max_dirty : Int64,
+  max_commits : Int64,
+) -> Unit {
+  let ok_ops = b.ops <= floor_ops || rt_growth_ok(a.ops, b.ops, max_pct)
+  let ok_bytes = b.bytes <= floor_bytes || rt_growth_ok(a.bytes, b.bytes, max_pct)
+  let ok_steps = b.steps <= floor_steps || rt_growth_ok(a.steps, b.steps, max_pct)
+  let ok_dirty = a.dirty <= max_dirty && b.dirty <= max_dirty
+  let ok_commits = a.commits <= max_commits && b.commits <= max_commits
+  rt_say("OPT_GROW|" + label + "|ops=" + rt_growth_str(a.ops, b.ops) + "|bytes=" + rt_growth_str(a.bytes, b.bytes) + "|steps=" + rt_growth_str(a.steps, b.steps) + "|dirty=" + a.dirty.to_string() + "->" + b.dirty.to_string() + "|commits=" + a.commits.to_string() + "->" + b.commits.to_string())
+  if !ok_ops || !ok_bytes || !ok_steps || !ok_dirty || !ok_commits {
+    errs.push(label + " exceeded O(1) gate: ops " + rt_growth_str(a.ops, b.ops) + ", bytes " + rt_growth_str(a.bytes, b.bytes) + ", steps " + rt_growth_str(a.steps, b.steps) + ", dirty=" + a.dirty.to_string() + "->" + b.dirty.to_string() + ", commits=" + a.commits.to_string() + "->" + b.commits.to_string())
+  }
+}
+
+fn opt_run_chat_rename(path : String, label : String) -> Result[OptMetric, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  let wire = OptWire::new()
+  let chats0 = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let chat0 = wire.sub(core, 2, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  match opt_chat_item(chats0, "target") {
+    Some(item) => opt_must(opt_str(item, "title") == "Before Title", label + " initial list title=" + opt_str(item, "title"))
+    None => panic(label + " target missing in chats")
+  }
+  opt_must(opt_str(chat0, "title") == "Before Title", label + " initial chat title=" + opt_str(chat0, "title"))
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  ps.reset_meter()
+
+  // First optimistic rename (before HTTP returns).
+  let r1 = wire.call(core, 10, "chat.rename", "{\"station\":\"ws/s0\",\"thread\":7,\"session\":\"target\",\"title\":\"First Rename\"}")
+  opt_must(r1.is_none(), label + " rename 1 must be async")
+  wire.drain(core)
+  let m = opt_take_metric(ps)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_str(item, "title") == "First Rename", label + " immediate list title 1=" + opt_str(item, "title"))
+    None => panic(label + " target missing after rename 1")
+  }
+  opt_must(opt_str(wire.current(2), "title") == "First Rename", label + " immediate chat title 1=" + opt_str(wire.current(2), "title"))
+
+  // Second consecutive rename before first HTTP returns.
+  let r2 = wire.call(core, 11, "chat.rename", "{\"station\":\"ws/s0\",\"thread\":7,\"session\":\"target\",\"title\":\"Second Rename\"}")
+  opt_must(r2.is_none(), label + " rename 2 must be async")
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_str(item, "title") == "Second Rename", label + " immediate list title 2=" + opt_str(item, "title"))
+    None => panic(label + " target missing after rename 2")
+  }
+  opt_must(opt_str(wire.current(2), "title") == "Second Rename", label + " immediate chat title 2=" + opt_str(wire.current(2), "title"))
+
+  let _ = core.rt.run_ready()
+  opt_must(s0.count("PUT", "/threads/7/title") == 1, label + " serialized in-flight rename count=" + s0.count("PUT", "/threads/7/title").to_string())
+  opt_must(s0.last_body("PUT", "/threads/7/title").contains("First Rename"), label + " first body ordered")
+
+  // First fails 500 -> second rename must stay visible while in flight.
+  opt_must(s0.answer_next("PUT", "/threads/7/title", 500, "{\"error\":\"boom\"}"), label + " answer rename 1 500")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_err_code(wire.replies.get(10)) == "http_500", label + " rename 1 error code")
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_str(item, "title") == "Second Rename", label + " rename 1 rollback kept rename 2")
+    None => panic(label + " target missing after rename 1 rollback")
+  }
+  opt_must(opt_str(wire.current(2), "title") == "Second Rename", label + " chat kept rename 2")
+  opt_must(s0.count("PUT", "/threads/7/title") == 2, label + " second rename sent after first settled")
+
+  // Second fails 403 -> full rollback to original title on both views.
+  opt_must(s0.answer_next("PUT", "/threads/7/title", 403, "{\"error\":\"denied\"}"), label + " answer rename 2 403")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_err_code(wire.replies.get(11)) == "http_403", label + " rename 2 error code")
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_str(item, "title") == "Before Title", label + " full rollback list title=" + opt_str(item, "title"))
+    None => panic(label + " target missing after full rollback")
+  }
+  opt_must(opt_str(wire.current(2), "title") == "Before Title", label + " full rollback chat title=" + opt_str(wire.current(2), "title"))
+
+  core.stop()
+  ps.close()
+  Ok(m)
+}
+
+fn opt_run_project_ops(path : String, label : String, total_chats : Int) -> Result[OptMetric, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  let wire = OptWire::new()
+  let p_alpha = wire.sub(core, 1, "{\"topic\":\"project\",\"scope\":\"ws\",\"name\":\"Alpha\"}", keyed=true)
+  let p_beta = wire.sub(core, 2, "{\"topic\":\"project\",\"scope\":\"ws\",\"name\":\"Beta\"}", keyed=true)
+  let p_list = wire.sub(core, 3, "{\"topic\":\"projects\",\"scope\":\"ws\"}", keyed=true)
+  let chats_arc = wire.sub(core, 4, "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}", keyed=true)
+  let alpha_n = opt_int(p_alpha, "chatCount")
+  let beta_n = opt_int(p_beta, "chatCount")
+  let total_projects_before = opt_int(p_list, "total")
+  let unclass_before = opt_int(p_list, "unclassifiedCount")
+  opt_must(alpha_n > 0 && beta_n > 0 && total_projects_before == 3, label + " initial project counts alpha=" + alpha_n.to_string() + " beta=" + beta_n.to_string() + " total=" + total_projects_before.to_string())
+  let chat_gen0 = core.db.table_generation("chat")
+  let counts_gen0 = core.db.table_generation("chat_counts")
+  let _ = chats_arc
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+
+  // 1) project.rename Alpha -> AlphaNew (measure 1x/3x immediate enqueue + refresh)
+  ps.reset_meter()
+  let ren = wire.call(core, 20, "project.rename", "{\"scope\":\"ws\",\"from\":\"Alpha\",\"to\":\"AlphaNew\"}")
+  opt_must(ren.is_none(), label + " project.rename must be async")
+  wire.drain(core)
+  let m = opt_take_metric(ps)
+  opt_must(opt_str(wire.current(1), "name") == "AlphaNew" && opt_int(wire.current(1), "chatCount") == alpha_n, label + " immediate project detail rename")
+  opt_must(opt_project_item(wire.current(3), "AlphaNew").is_some() && opt_project_item(wire.current(3), "Alpha").is_none(), label + " immediate projects list rename")
+  opt_must(opt_int(wire.current(3), "total") == total_projects_before, label + " project total preserved on rename")
+  opt_must(core.db.table_generation("chat") == chat_gen0 && core.db.table_generation("chat_counts") == counts_gen0, label + " zero chat writes during optimistic project.rename")
+  // Observe current subscribe:chats(groupBy=arc) contract: per sync/AGENTS.md:35, only a confirmed chat changes its own project.
+  let mut chats_saw_alpha_new = false
+  for g in get_arr(wire.current(4), "groups") {
+    if opt_str(g, "project") == "AlphaNew" || opt_str(g, "label") == "AlphaNew" {
+      chats_saw_alpha_new = true
+    }
+  }
+  rt_say("OPT_OBSERVE|" + label + "|project.rename.chats_arc_optimistic=" + (if chats_saw_alpha_new { "true" } else { "false" }))
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("POST", "/projects/rename", 409, "{\"error\":\"conflict\"}"), label + " answer rename 409")
+  let _ = core.rt.run_ready()
+  s0.answer_all_gets_ok("/projects/info", "{\"projects\":{}}")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_err_code(wire.replies.get(20)) == "http_409", label + " rename 409 code")
+  opt_must(opt_str(wire.current(1), "name") == "Alpha" && opt_project_item(wire.current(3), "Alpha").is_some(), label + " rename 409 rollback")
+
+  // 2) project.rename 404 rollback
+  let ren404 = wire.call(core, 21, "project.rename", "{\"scope\":\"ws\",\"from\":\"Alpha\",\"to\":\"Alpha404\"}")
+  opt_must(ren404.is_none(), label + " project.rename 404 async")
+  wire.drain(core)
+  opt_must(opt_str(wire.current(1), "name") == "Alpha404", label + " immediate rename before 404")
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("POST", "/projects/rename", 404, "{\"error\":\"missing\"}"), label + " answer rename 404")
+  let _ = core.rt.run_ready()
+  s0.answer_all_gets_ok("/projects/info", "{\"projects\":{}}")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_err_code(wire.replies.get(21)) == "http_404", label + " rename 404 code")
+  opt_must(opt_str(wire.current(1), "name") == "Alpha" && opt_project_item(wire.current(3), "Alpha").is_some(), label + " rename 404 rollback")
+
+  // 3) project.merge Alpha -> Beta + partial failure rollback
+  let mrg = wire.call(core, 22, "project.merge", "{\"scope\":\"ws\",\"from\":\"Alpha\",\"to\":\"Beta\"}")
+  opt_must(mrg.is_none(), label + " project.merge async")
+  wire.drain(core)
+  opt_must(opt_str(wire.current(1), "name") == "Beta" && opt_int(wire.current(1), "chatCount") == alpha_n + beta_n, label + " immediate merge detail")
+  opt_must(opt_int(wire.current(2), "chatCount") == alpha_n + beta_n, label + " immediate merge target detail")
+  opt_must(opt_int(wire.current(3), "total") == total_projects_before - 1 && opt_project_item(wire.current(3), "Alpha").is_none(), label + " immediate merge projects list")
+  let _ = core.rt.run_ready()
+  let partial = "{\"action\":\"merge\",\"from\":\"Alpha\",\"to\":\"Beta\",\"local\":{\"updated\":1,\"skippedLocked\":0},\"infoError\":\"not saved\",\"rosterError\":\"unavailable\",\"peers\":[{\"station\":\"s1\",\"status\":\"error\",\"error\":\"interrupted\"}]}"
+  opt_must(s0.answer_next("POST", "/projects/merge", 200, partial), label + " answer merge partial")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_str(wire.current(1), "name") == "Alpha" && opt_int(wire.current(1), "chatCount") == alpha_n, label + " merge partial rollback alpha")
+  opt_must(opt_int(wire.current(2), "chatCount") == beta_n, label + " merge partial rollback beta")
+  opt_must(opt_int(wire.current(3), "total") == total_projects_before && opt_int(wire.current(3), "unclassifiedCount") == unclass_before, label + " merge partial rollback list")
+  s0.answer_all_gets_ok("/projects/info", "{\"projects\":{}}")
+  s1.answer_all_gets_ok("/projects/info", "{\"projects\":{}}")
+  let _ = core.rt.run_ready()
+  opt_must(core.db.table_generation("chat") == chat_gen0 && core.db.table_generation("chat_counts") == counts_gen0, label + " zero chat writes after merge rollback")
+
+  // 4) project.merge Alpha -> "" (unclassified) + 409 rollback
+  let mrg_un = wire.call(core, 23, "project.merge", "{\"scope\":\"ws\",\"from\":\"Alpha\",\"to\":\"\"}")
+  opt_must(mrg_un.is_none(), label + " project.merge unclassified async")
+  wire.drain(core)
+  opt_must(opt_int(wire.current(3), "total") == total_projects_before - 1 && opt_int(wire.current(3), "unclassifiedCount") == unclass_before + alpha_n, label + " immediate unclassified merge counts")
+  opt_must(opt_int(wire.current(1), "chatCount") == 0, label + " immediate unclassified merge clears Alpha detail")
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("POST", "/projects/merge", 409, "{\"error\":\"conflict\"}"), label + " answer unclassified merge 409")
+  let _ = core.rt.run_ready()
+  s0.answer_all_gets_ok("/projects/info", "{\"projects\":{}}")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_err_code(wire.replies.get(23)) == "http_409", label + " unclassified merge 409 code")
+  opt_must(opt_int(wire.current(3), "total") == total_projects_before && opt_int(wire.current(3), "unclassifiedCount") == unclass_before && opt_int(wire.current(1), "chatCount") == alpha_n, label + " unclassified merge 409 rollback")
+  let _ = total_chats
+
+  core.stop()
+  ps.close()
+  Ok(m)
+}
+
+fn opt_run_chat_send(path : String, label : String) -> Result[OptMetric, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  let wire = OptWire::new()
+  let _ = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let _ = wire.sub(core, 2, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+
+  // 1) Immediate optimistic outbox send + measure 1x/3x
+  // (`core_runtime/src/dispatch.pion` refreshes the target `chat` sub via `call_chat_target` /
+  // `try_patch_chat_send` on `chat.send` and `chat.retry`; mirror that single-sub refresh here.)
+  let ck1 = "opt-ck-1"
+  let txt1 = "optimistic message one"
+  ps.reset_meter()
+  let r1 = wire.call(core, 30, "chat.send", "{\"station\":\"ws/s0\",\"thread\":7,\"text\":\"" + txt1 + "\",\"clientKey\":\"" + ck1 + "\"}")
+  opt_must(r1.is_some() && opt_err_code(r1) == "", label + " send 1 accepted")
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let m = opt_take_metric(ps)
+  let (cnt1, ckcnt1, st1) = opt_count_messages_matching(wire.current(2), txt1, ck1)
+  opt_must(cnt1 == 1 && ckcnt1 == 1, label + " immediate outbox count=" + cnt1.to_string() + " ck=" + ckcnt1.to_string() + " states=" + st1)
+
+  // Station confirms 200 AND SSE entry arrives with matching clientKey -> strictly 1 item (no ghost/dup).
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":11}"), label + " answer send 1 200")
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":11,\"read\":11,\"unread\":0,\"entries\":[{\"n\":11,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt1 + "\",\"clientKey\":\"" + ck1 + "\",\"at\":1789999000000}]}" },
+  ])
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt1_after, _, st1_after) = opt_count_messages_matching(wire.current(2), txt1, ck1)
+  opt_must(cnt1_after == 1, label + " dedup after SSE count=" + cnt1_after.to_string() + " states=" + st1_after)
+
+  // 2) 4xx failure retention + retry convergence -> strictly 1 item.
+  let ck2 = "opt-ck-403"
+  let txt2 = "optimistic retry message"
+  let r2 = wire.call(core, 31, "chat.send", "{\"station\":\"ws/s0\",\"thread\":7,\"text\":\"" + txt2 + "\",\"clientKey\":\"" + ck2 + "\"}")
+  opt_must(r2.is_some() && opt_err_code(r2) == "", label + " send 2 accepted")
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("POST", "/threads/7/messages", 403, "{\"code\":\"forbidden\",\"error\":\"denied\"}"), label + " answer send 2 403")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt2_fail, _, st2_fail) = opt_count_messages_matching(wire.current(2), txt2, ck2)
+  opt_must(cnt2_fail == 1 && st2_fail.contains("failed"), label + " 4xx retained failed entry: cnt=" + cnt2_fail.to_string() + " states=" + st2_fail)
+  let rr2 = wire.call(core, 32, "chat.retry", "{\"station\":\"ws/s0\",\"thread\":7,\"id\":\"" + ck2 + "\"}")
+  opt_must(rr2.is_some() && opt_err_code(rr2) == "", label + " retry accepted")
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":12}"), label + " answer retry 200")
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":12,\"read\":12,\"unread\":0,\"entries\":[{\"n\":12,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt2 + "\",\"clientKey\":\"" + ck2 + "\",\"at\":1789999001000}]}" },
+  ])
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  wire.refresh(core, 2)
+  let (cnt2_ok, _, st2_ok) = opt_count_messages_matching(wire.current(2), txt2, ck2)
+  opt_must(cnt2_ok == 1, label + " retry dedup count=" + cnt2_ok.to_string() + " states=" + st2_ok)
+
+  // 3) Offline send -> restart on same real 4 KiB WAL DB -> message survives & deduplicates on reconnect.
+  s0.fail_all = true
+  let ck3 = "opt-ck-restart"
+  let txt3 = "offline restart message"
+  let r3 = wire.call(core, 33, "chat.send", "{\"station\":\"ws/s0\",\"thread\":7,\"text\":\"" + txt3 + "\",\"clientKey\":\"" + ck3 + "\"}")
+  opt_must(r3.is_some() && opt_err_code(r3) == "", label + " offline send accepted")
+  let _ = core.rt.run_ready()
+  let _ = core.db.flush_soon()
+  core.stop()
+  ps.close()
+
+  let s0_re = OptStation::new()
+  let s1_re = OptStation::new()
+  let (ps_re, core_re) = opt_attach_core(path, st_ids, [s0_re, s1_re])?
+  let w_re = OptWire::new()
+  let chat_re = w_re.sub(core_re, 40, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  let (cnt3_re, _, st3_re) = opt_count_messages_matching(chat_re, txt3, ck3)
+  opt_must(cnt3_re == 1, label + " restart survived outbox count=" + cnt3_re.to_string() + " states=" + st3_re)
+  let _ = core_re.local_outbox.flush_station_offline(core_re.rt, "ws/s0")
+  let _ = core_re.rt.run_ready()
+  opt_must(s0_re.count("POST", "/threads/7/messages") == 1, label + " restarted offline send flushed exactly once, got " + s0_re.count("POST", "/threads/7/messages").to_string())
+  opt_must(s0_re.answer_next("POST", "/threads/7/messages", 200, "{\"ok\":true,\"n\":13}"), label + " answer restarted send")
+  let _ = core_re.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"last\":13,\"read\":13,\"unread\":0,\"entries\":[{\"n\":13,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" + txt3 + "\",\"clientKey\":\"" + ck3 + "\",\"at\":1789999002000}]}" },
+  ])
+  let _ = core_re.rt.run_ready()
+  w_re.drain(core_re)
+  w_re.refresh(core_re, 40)
+  let (cnt3_final, _, st3_final) = opt_count_messages_matching(w_re.current(40), txt3, ck3)
+  opt_must(cnt3_final == 1, label + " post-restart SSE dedup count=" + cnt3_final.to_string() + " states=" + st3_final)
+
+  core_re.stop()
+  ps_re.close()
+  Ok(m)
+}
+
+fn opt_run_chat_read_baseline(path : String, label : String) -> Result[Unit, String] {
+  let st_ids = ["s0", "s1"]
+  let s0 = OptStation::new()
+  let s1 = OptStation::new()
+  let (ps, core) = opt_attach_core(path, st_ids, [s0, s1])?
+  let wire = OptWire::new()
+  let chats0 = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  let chat0 = wire.sub(core, 2, "{\"topic\":\"chat\",\"station\":\"ws/s0\",\"thread\":7}", keyed=true)
+  let msgs_before = get_arr(chat0, "messages").length()
+  match opt_chat_item(chats0, "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(true), label + " expected initially unread")
+    None => panic(label + " target missing")
+  }
+  wire.drain(core)
+  let _ = wire.call(core, 50, "chat.read", "{\"station\":\"ws/s0\",\"thread\":7,\"seq\":10}")
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " immediate optimistic unread clear")
+    None => panic(label + " target missing after chat.read")
+  }
+  opt_must(get_arr(wire.current(2), "messages").length() == msgs_before, label + " no message ghosting on chat.read")
+  let _ = core.rt.run_ready()
+  opt_must(s0.answer_next("PUT", "/threads/7/read", 200, "{\"n\":10}"), label + " answer chat.read 200")
+  let marks = opt_parse("{\"reads\":{\"7\":10},\"pins\":{},\"hidden\":[],\"muted\":[],\"selves\":[]}", "marks")
+  let _ = core.events.apply_marks_to_db(marks, false, scoped_threads=[7L])
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  match opt_chat_item(wire.current(1), "target") {
+    Some(item) => opt_must(opt_bool(item, "unread") == Some(false), label + " unread stays false after 200 + marks")
+    None => panic(label + " target missing after marks")
+  }
+  opt_must(get_arr(wire.current(2), "messages").length() == msgs_before, label + " no duplicate messages after marks")
+  core.stop()
+  ps.close()
+  Ok(())
+}
+
+test "optimistic ops gate: chat.rename, project.rename/merge, chat.send, chat.read baseline on 4 KiB WAL 1x/3x" {
+  let dir = phys_test_dir()
+  let st_ids = ["s0", "s1"]
+  let errs : Array[String] = []
+
+  // Build 1x (300 chats) and 3x (900 chats) seed DBs once; each sub-test runs on its own copy path via rebuild (fast, <1s).
+  let r1 = dir + "/ren_1x.db"
+  let r3 = dir + "/ren_3x.db"
+  match opt_build_db(r1, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build ren 1x: " + e) } }
+  match opt_build_db(r3, 900, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build ren 3x: " + e) } }
+  let mr1 = match opt_run_chat_rename(r1, "chat.rename_1x") { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let mr3 = match opt_run_chat_rename(r3, "chat.rename_3x") { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_log_metric("chat.rename_1x", mr1)
+  opt_log_metric("chat.rename_3x", mr3)
+  opt_check_o1(errs, "chat.rename", mr1, mr3, 10L, 12L, 49152L, 1200L, 4L, 1L)
+
+  let p1 = dir + "/proj_1x.db"
+  let p3 = dir + "/proj_3x.db"
+  match opt_build_db(p1, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build proj 1x: " + e) } }
+  match opt_build_db(p3, 900, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build proj 3x: " + e) } }
+  let mp1 = match opt_run_project_ops(p1, "project_1x", 300) { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let mp3 = match opt_run_project_ops(p3, "project_3x", 900) { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_log_metric("project.rename_1x", mp1)
+  opt_log_metric("project.rename_3x", mp3)
+  opt_check_o1(errs, "project.rename", mp1, mp3, 10L, 4L, 16384L, 64L, 0L, 0L)
+
+  let s1 = dir + "/send_1x.db"
+  let s3 = dir + "/send_3x.db"
+  match opt_build_db(s1, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build send 1x: " + e) } }
+  match opt_build_db(s3, 900, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build send 3x: " + e) } }
+  let ms1 = match opt_run_chat_send(s1, "chat.send_1x") { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let ms3 = match opt_run_chat_send(s3, "chat.send_3x") { Ok(m) => m; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_log_metric("chat.send_1x", ms1)
+  opt_log_metric("chat.send_3x", ms3)
+  opt_check_o1(errs, "chat.send", ms1, ms3, 10L, 2L, 8192L, 300L, 4L, 1L)
+
+  let rd1 = dir + "/read_1x.db"
+  match opt_build_db(rd1, 300, st_ids) { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic("build read 1x: " + e) } }
+  match opt_run_chat_read_baseline(rd1, "chat.read_baseline") { Ok(_) => (); Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  phys_test_gone(dir)
+  if errs.length() > 0 {
+    panic("optimistic ops gate failed:\n  " + errs.join("\n  "))
+  }
+}

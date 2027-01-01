@@ -212,6 +212,7 @@ fn ClientCore::note_station_down(self : ClientCore, st : String, was : Option[St
       r.downs.now.set(st, StationDown::{ since: now, wall: self.choose.wall_now, updating, witnessed, tried_at: now, timer: None, late: false })
     }
   }
+  self.settle_parked_waiters_offline(st)
   self.watch_update_down(st)
 }
 

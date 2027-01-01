@@ -767,7 +767,12 @@ fn ClientCore::call_overlay_op(
       protocol::CoreEvent::Err(id, signed_out_error(self.lang))
     } else {
       match res {
-        Ok(v) => { if let Some(end) = folder_end { end(true) }; protocol::CoreEvent::Ok(id,v,None) }
+        Ok(v) => {
+          if let Some(end) = folder_end { end(true) }
+          // (a card let go of answers whether that can be taken back, `undo`: a list it is gone from has no page to say it)
+          let v = if op_kind == "decision.dismiss" && self.choose_overview(st_target) is Some(ov) && store::station_has_capability(ov, "undismiss") { j_set_field(v, "undo", base_codec::json_bool(true)) } else { v }
+          protocol::CoreEvent::Ok(id,v,None)
+        }
         Err(e) => {
           undo()
           if op_kind == "session.delete" {

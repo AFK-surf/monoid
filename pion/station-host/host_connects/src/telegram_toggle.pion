@@ -49,3 +49,76 @@ pub fn telegram_toggled(
   }
   telegram_answer_callback(w, stop, token, callback_id, toast)
 }
+
+/// Handles a parsed Telegram button press (`callback_query`) with full multi-select state tracking,
+/// localized toast feedback (`Choose an option first`, `Sent`, `Answered before`, rate-limit wait),
+/// keyboard clearing, and `editMessageText` keeping original text and formatting entities.
+/// Shared by the native worker (`telegram_live.pion`) and built-in plugin bridge (`builtin_telegram.pion`).
+pub fn telegram_handle_callback(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  connect_id : String,
+  token : String,
+  handle : Option[ConnectsHandle],
+  cb : station_connects::TgCallback,
+  deliver : (String) -> Bool,
+) -> Result[Unit, String] {
+  let words = host_upkeep::config_lang(w, data)
+  let chat_s = cb.chat.to_string()
+  let msg_s = cb.message.to_string()
+  let mut said = cb.label
+  match cb.multi {
+    Some(m) if cb.admitted => {
+      if telegram_was_answered(connect_id, chat_s, msg_s) {
+        telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
+        return Ok(())
+      }
+      match station_connects::tg_pick_step(m, telegram_picks_shown(connect_id, chat_s, msg_s, cb.user.id)) {
+        Keyboard(mask) => {
+          telegram_toggled(w, stop, token, words, connect_id, chat_s, msg_s, cb.id, cb.user.id, m, mask)
+          return Ok(())
+        }
+        Empty => {
+          telegram_answer_callback(w, stop, token, cb.id, words.tr("station.slack.chooseFirst", []))
+          return Ok(())
+        }
+        Answer(_, text) => said = Some(text)
+      }
+    }
+    _ => ()
+  }
+  let label = match said {
+    Some(l) if cb.admitted => l
+    _ => {
+      telegram_answer_callback(w, stop, token, cb.id, "")
+      return Ok(())
+    }
+  }
+  if telegram_was_answered(connect_id, chat_s, msg_s) {
+    telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
+    return Ok(())
+  }
+  telegram_note_person(data, connect_id, cb.user.id, cb.user.name, false, unsafe { hc_wall_ms() })
+  telegram_note_handle(connect_id, cb.user.id, cb.user.handle)
+  match handle { Some(h) => h.people.learn(connect_id, cb.user.id, cb.user.name); None => () }
+  if !deliver(label) {
+    return Err(tg_callback_refused(connect_id, "cb-" + cb.id))
+  }
+  if telegram_take_passed(connect_id, "cb-" + cb.id) {
+    telegram_answer_callback(w, stop, token, cb.id, "")
+    return Ok(())
+  }
+  if !telegram_claim_answered(connect_id, chat_s, msg_s) {
+    telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.answeredBefore", []))
+    return Ok(())
+  }
+  let who = match telegram_known_person(data, connect_id, cb.user.id) {
+    Some(n) if n != "" => n
+    _ => cb.user.name
+  }
+  telegram_answer_callback(w, stop, token, cb.id, words.tr("station.telegram.sent", []))
+  telegram_clear_keyboard(w, stop, token, chat_s, msg_s)
+  telegram_edit_answered(w, stop, token, chat_s, msg_s, cb.text, cb.entities, words.tr("station.telegram.answeredBy", [("name", who), ("answer", label)]))
+  Ok(())
+}

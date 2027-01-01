@@ -1,0 +1,90 @@
+import "base_codec"
+import "host_upkeep"
+import "parse_claude"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+let FB302_RAW : String = "the host's login has expired: the Claude login's renewal was refused (400)"
+let FB302_GRANT : String = "the host's login has expired: invalid_grant"
+let FB302_KEY : String = "station.share.loginExpired"
+
+fn fb302_code(key : String) -> String {
+  base_codec::json_stringify(station_ops::notice_code(key, args=[("why", station_ops::notice_code(FB302_KEY))], failed=true))
+}
+
+fn fb302_check(words : host_upkeep::Words, key : String, payload : (String, station_store::EntryNotice)) -> Unit {
+  let (text, entry) = payload
+  debug_assert(entry.notice == Some(fb302_code(key)), "unexpected notice: " + entry.notice.unwrap_or(""))
+  debug_assert(entry.profile == None, "the borrower cannot sign in on the host")
+  let why = words.tr(FB302_KEY, [])
+  debug_assert(text == "⚠️ " + words.tr(key, [("why", why)]), "unexpected text: " + text)
+  debug_assert(!text.contains("the host's login has expired"), "raw error: " + text)
+}
+
+test "fb302_borrowed_login_expired_copy: failed turns and compaction use the shared account notice" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let words = tn_words(lang)
+    for sample in [
+      ("other: " + FB302_RAW, TurnFailKind::Other),
+      (FB302_GRANT, TurnFailKind::Other),
+      (FB302_GRANT, TurnFailKind::Auth),
+      ("auth: " + FB302_GRANT, TurnFailKind::Auth),
+      ("  auth:   " + FB302_GRANT + "  ", TurnFailKind::Auth),
+    ] {
+      let (msg, kind) = sample
+      fb302_check(words, "station.notice.cannotStartWhy", failed_turn_notice_payload(msg, words=Some(words), kind=kind, profile=Some("shared")))
+      fb302_check(words, "station.notice.compactFailed", compact_failed_notice_payload(words, msg, kind))
+    }
+  }
+}
+
+test "fb302_borrowed_login_expired_copy: all translations stay clear of rate limits and overload" {
+  for translation in [("zh", "共享账号"), ("zh-TW", "共享帳號"), ("en", "shared account"), ("ja", "共有アカウント"), ("ko", "공유 계정")] {
+    let (lang, fragment) = translation
+    let msg = tn_words(lang).tr(FB302_KEY, [])
+    debug_assert(msg.contains(fragment), "missing translation for " + lang + ": " + msg)
+    let reason = station_drivers::failure_of(msg, station_drivers::FailureWords::empty())
+    debug_assert(!(reason is station_drivers::FailureReason::RateLimit) && !(reason is station_drivers::FailureReason::Overloaded), msg)
+    let result = parse_claude::classify_result(msg)
+    debug_assert(result != "rate_limit" && result != "overloaded", msg)
+  }
+}
+
+test "fb302_borrowed_login_expired_copy: local auth keeps its action and unrelated output stays unchanged" {
+  for msg in ["auth: 401", "401 Unauthorized", "the host's login has expired"] {
+    let (_, entry) = failed_turn_notice_payload(msg, kind=TurnFailKind::Auth, profile=Some("local"))
+    debug_assert(tn_key(entry) == "station.notice.auth" && entry.profile == Some("local"), msg)
+  }
+  for prefix in ["model: ", "exited: ", "rate_limit: ", "⚠️ ", "stderr: ", "other: auth: ", "auth: other: "] {
+    let msg = prefix + FB302_GRANT
+    let (text, entry) = failed_turn_notice_payload(msg)
+    debug_assert(!entry.notice.unwrap_or("").contains(FB302_KEY), msg)
+    if prefix == "⚠️ " { debug_assert(text == msg, text) }
+    let (_, compact) = compact_failed_notice_payload(tn_words("en"), msg, TurnFailKind::Other)
+    debug_assert(!compact.notice.unwrap_or("").contains(FB302_KEY), msg)
+  }
+}
+
+test "fb302_borrowed_login_expired_copy: finish records the diagnostic and posts only the localized notice" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, engine) = nr_setup("borrowed-login")
+  let key = "chat:example"
+  let _ = seed_session_thread(db, key, "workspace", "chat", "100.1")
+  r2_seed_turn(db, key, "turn", "shared", "message", 2000L)
+  let words = tn_words("zh")
+  match finish_turn_core(engine, db, key, "turn", Some(FB302_RAW), 2001L, fail_kind=TurnFailKind::Other, words=Some(words)) {
+    Ok(Some(_)) => ()
+    Ok(None) => panic("turn did not finish")
+    Err(e) => panic(e)
+  }
+  let row = ma_row(db, "SELECT t.detail,e.text,e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='turn' AND e.author_kind='station'")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(text_column(row, "detail") == "other: " + FB302_RAW, text_column(row, "detail"))
+  let text = text_column(row, "text")
+  debug_assert(text == "⚠️ " + words.tr("station.notice.cannotStartWhy", [("why", words.tr(FB302_KEY, []))]), text)
+  debug_assert(text_column(row, "notice") == fb302_code("station.notice.cannotStartWhy"), text_column(row, "notice"))
+}

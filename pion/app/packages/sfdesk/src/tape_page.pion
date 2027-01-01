@@ -393,7 +393,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         guard ws_id is Some((wid, _)) else { return }
         sfbase::record_entry_identity(k, wid)
         context_node(p)
-        p.lends(sf::pane_lent, true) |> ignore
+        p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
         let ws = fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }
         let told = fn(s : sf::PageSaid) { tape_bar_of(k).page_said.set(Some(s)) }
         let bar_ends = sf::BarEnds::{
@@ -417,13 +417,13 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         }
         // (实验性功能's remoteWorkspace off: its workbench beside the stations' list, as it was)
         p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
-          b.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+          b.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
           if on {
             sfpages::remote_arc_canvas_node(b, src, ws, tips, fn(c) {
               sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips)
-            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k))
+            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k))
           } else {
-            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, height=fn() { tape_room_now().panel_h }, shown=pane_shows(k), keep_screen=fn(st, sc) {
               side_screen_shown(src, st, sc) ||
               (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
             })
@@ -662,9 +662,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::workspace_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips)
     })
     .Setting(.Members) =>
-    made("members", fn(p, core, here, stint, told, _acts) {
+    made("members", fn(p, core, here, stint, told, acts) {
       context_node(p)
-      sfpages::members_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips)
+      sfpages::members_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.WsPlugins) =>
     made("ws-plugins", fn(p, core, here, _stint, told, _acts) {

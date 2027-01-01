@@ -1,0 +1,118 @@
+// Built-in Weixin plugin toggle and verified Wasm loader.
+// Enabled by default; set `STILLFAIL_WEIXIN_PLUGIN=0` or `false` to roll back to native
+// `weixin_worker`. Optional override via `STILLFAIL_WEIXIN_PLUGIN_WASM=<path>`; otherwise
+// decodes the embedded bytes from `builtin_weixin_wasm.pion` and verifies `BUILTIN_WX_WASM_SHA256`.
+
+import "base_codec"
+import "crypto"
+import "station_sys"
+
+struct WxWasmCache {
+  mut loaded : Bool
+  mut ok : Bool
+  mut bytes : ImmBytes
+  mut err : String
+}
+
+let BUILTIN_WX_WASM_CACHE : Mutex[WxWasmCache] = Mutex::new(WxWasmCache::{
+  loaded: false,
+  ok: false,
+  bytes: Bytes::new(0).to_imm(),
+  err: "",
+})
+
+pub fn weixin_plugin_enabled() -> Bool {
+  match station_sys::env_get("STILLFAIL_WEIXIN_PLUGIN") {
+    Some(v) => {
+      let t = v.trim()
+      t != "0" && t != "false" && t != "FALSE"
+    }
+    None => true
+  }
+}
+
+pub fn load_builtin_weixin_wasm() -> Result[Bytes, String] {
+  match station_sys::env_get("STILLFAIL_WEIXIN_PLUGIN_WASM") {
+    Some(p) if p.trim() != "" => {
+      let path = p.trim()
+      let bytes = match station_sys::read_file_strict(path) {
+        Ok(b) => b
+        Err(_) => return Err("cannot read STILLFAIL_WEIXIN_PLUGIN_WASM: " + path)
+      }
+      let got = crypto::sha256_hex(bytes)
+      if got != BUILTIN_WX_WASM_SHA256 {
+        return Err("builtin weixin wasm sha256 mismatch: got " + got + " expected " + BUILTIN_WX_WASM_SHA256)
+      }
+      return Ok(bytes)
+    }
+    _ => ()
+  }
+  let cached : Option[Result[ImmBytes, String]] = BUILTIN_WX_WASM_CACHE.with_lock(fn(c) {
+    if !c.loaded {
+      None
+    } else if c.ok {
+      Some(Ok(c.bytes))
+    } else {
+      Some(Err(c.err))
+    }
+  })
+  match cached {
+    Some(Ok(b)) => return Ok(b.to_bytes())
+    Some(Err(e)) => return Err(e)
+    None => ()
+  }
+  let res : Result[ImmBytes, String] = match base_codec::base64_decode(BUILTIN_WX_WASM_B64) {
+    Some(bytes) => {
+      let got = crypto::sha256_hex(bytes)
+      if got == BUILTIN_WX_WASM_SHA256 {
+        Ok(bytes.to_imm())
+      } else {
+        Err("embedded builtin weixin wasm sha256 mismatch: got " + got)
+      }
+    }
+    None => Err("embedded builtin weixin wasm base64 invalid")
+  }
+  BUILTIN_WX_WASM_CACHE.with_lock(fn(c) {
+    c.loaded = true
+    match res {
+      Ok(b) => {
+        c.ok = true
+        c.bytes = b
+        c.err = ""
+      }
+      Err(e) => {
+        c.ok = false
+        c.err = e
+      }
+    }
+  })
+  match res {
+    Ok(b) => Ok(b.to_bytes())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn weixin_plugin_active() -> Bool {
+  if !weixin_plugin_enabled() {
+    return false
+  }
+  match load_builtin_weixin_wasm() {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+/// Like `weixin_plugin_active()`, logging once when falling back to the native worker.
+pub fn weixin_plugin_active_with_log(w : World) -> Bool {
+  if !weixin_plugin_enabled() {
+    io_eprintln(w, "weixin: built-in plugin mode disabled by STILLFAIL_WEIXIN_PLUGIN; falling back to native worker")
+    return false
+  }
+  match load_builtin_weixin_wasm() {
+    Ok(_) => true
+    Err(why) => {
+      io_eprintln(w, "weixin: built-in plugin mode disabled (" + why + "); falling back to native worker")
+      false
+    }
+  }
+}

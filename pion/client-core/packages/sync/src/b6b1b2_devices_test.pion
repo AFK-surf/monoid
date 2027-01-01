@@ -1,3 +1,5 @@
+import "protocol"
+import "core_bus"
 import "base_codec"
 import "effect"
 import "form"
@@ -101,7 +103,7 @@ test "b6b1b2 lock-prompts: devices group by app with this device first and the m
   let _ = rt.run_ready()
   b6b1b2_cloud_must(station.reads.contains("/lock/devices"), "subscribing must fetch the station's device contacts")
 
-  let members = core.safe_mode_view_for(LW_WS).members_json
+  let members = match base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(core.safe_mode_view_for(LW_WS))), "members") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
   let mut alice = base_codec::json_null()
   let mut bob = base_codec::json_null()
   for member in members {

@@ -352,6 +352,10 @@ fn ClientCore::advance_untracked_chat_memos(
       None => (keys, true)
     }
     self.advance_opened_lists(st, list_keys, list_drop_all, db_span, gens, db_span.1 - db_span.0, deleted~, drop_raw_station=list_drop_all)
+  } else if archived && (match unread { Some(u) => u.archived.touched && (u.archived.all || u.archived.keys.length() == 0); None => false }) {
+    let k = self.opened_kept
+    for key in k.raw_rows.keys() { if st == "" || key.starts_with(st + "\u{0}") { k.raw_rows.remove(key) } }
+    for key in k.summaries.keys() { k.drop_summary(key) }
   }
 }
 

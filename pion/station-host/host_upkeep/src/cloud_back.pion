@@ -331,12 +331,10 @@ fn worker_archive(
     // has any while which it is in is not known)
     joined: fn() -> Option[Array[String]] { Some(full_workspaces(w, data)) },
     formerly: fn() -> Array[String] { formerly_of(data) },
-    backup: fn() -> station_replica::NormalizedBackupConfig {
-      backup_config(w, data)
-    },
+    backup: fn() -> station_replica::NormalizedBackupConfig { backup_config(w, data) },
     now: fn() -> Int64 { clock_now_ms(w) },
     send: fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      s3_send(w, stop, method, url, headers, b)
+      s3_send_settled(w, stop, if holder.length() > 0 { holder[0].store_stop } else { None }, method, url, headers, b)
     },
     abort_send: Some(fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       let send = fn(late : host_runtime::CancelToken) -> Result[station_replica::S3HttpResponse, String] { s3_send_abort(w, m, u, hs, b, late=late) }
@@ -348,7 +346,7 @@ fn worker_archive(
       let mbps = backup_config(w, data).upload_mbps
       refresh_upload_mbps(w, data)
       // (the rate read as each slice goes: a client kept across sweeps never holds the rate it was made with)
-      Some(s3_pace(Some(w), stop, upload_pace(), fn() { upload_mbps_live(data, mbps) }, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
+      Some(s3_pace(Some(w), stop, upload_pace(), fn() { upload_mbps_live(data, mbps) }, fn() -> Array[station_replica::RttSample] { upload_rtts() }, store=fn() { if holder.length() > 0 { holder[0].store_stop } else { None } }))
     },
     config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
       unsafe { upkeep_config_lock() }
@@ -386,6 +384,7 @@ fn worker_archive(
   })
   holder.push(archive)
   archive.retry_sleep = Some(fn(ms : Int) -> Bool { s3_pace_sleep(w, stop, ms.to_double()) })
+  archive.send_batch = Some(fn(reqs) { s3_send_batch(w, s3_effective_stop(stop, holder[0].store_stop), reqs) })
   archive
 }
 

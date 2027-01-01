@@ -301,7 +301,7 @@ fn ref_end_state(view : base_codec::Json, row : base_codec::Json, lang : String,
     if !heard { return view }
   }
 
-  if op_let_go(row) {
+  if op_let_go(row) && views::card_of_row(row).is_none() {
     for a in agents {
       if any_working {
         let key = a.key()

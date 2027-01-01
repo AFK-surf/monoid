@@ -14,7 +14,7 @@ import "ui"
 test "words sent while the agent works: nothing of the page over them on their way, pages kept as a device keeps them" {
   new_run()
   let src = sffixture::fixture("chat")
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/flight_seen_wbtest.mbt:14:11-14:100@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(phone_page_ms)

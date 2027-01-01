@@ -924,7 +924,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)
-      match j.ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+      match j.ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
       let _ = take_route_chosen_job(j.route_key)
       let _ = thread_route_finish(j.route_key)
     }

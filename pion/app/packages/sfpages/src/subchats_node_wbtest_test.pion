@@ -16,7 +16,7 @@ fn subchat_of(session : String, mark? : String, lead? : String, state_text? : St
   let archived = match archived { Some(v) => v, None => false }
 
   sfbase::OpenedChat::{
-    chat: sfbase::ChatRef::{ station: "ws1/st1", session: session, title: "子会话 " + session, station_name: "" },
+    chat: sfbase::ChatRef::{ station: "ws1/st1", session: session, title: "子会话 " + session, station_name: "", chat_id: "" },
     mark: mark,
     state_lead: lead,
     state_text: state_text,
@@ -370,7 +370,7 @@ test "a sub-chat with nothing to say of where it stands says its last message; a
 
 ///|
 test "a sub-chat's station mark stands at its first line's end and reads out its station's name" {
-  let with_station : sfbase::OpenedChat = sfbase::OpenedChat::{ ..subchat_told("st", tone="busy", mark="run", agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]), chat: sfbase::ChatRef::{ station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple" }, station_icon: "glyph:laptop:teal" }
+  let with_station : sfbase::OpenedChat = sfbase::OpenedChat::{ ..subchat_told("st", tone="busy", mark="run", agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]), chat: sfbase::ChatRef::{ station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple", chat_id: "" }, station_icon: "glyph:laptop:teal" }
   let plain = subchat_told("alone", tone="busy", mark="run")
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([with_station, plain])
   let t = subchats_tester_on(opened, 0)
@@ -388,9 +388,9 @@ test "a sub-chat's station mark stands at its first line's end and reads out its
 
 ///|
 test "a sub-chat on the station of the chat leading it shows no station mark" {
-  let on : sfbase::OpenedChat = sfbase::OpenedChat::{ ..subchat_told("st", tone="busy", mark="run"), chat: sfbase::ChatRef::{ station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple" }, station_icon: "glyph:laptop:teal" }
+  let on : sfbase::OpenedChat = sfbase::OpenedChat::{ ..subchat_told("st", tone="busy", mark="run"), chat: sfbase::ChatRef::{ station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple", chat_id: "" }, station_icon: "glyph:laptop:teal" }
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([on])
-  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/maple", session: "lead", title: "lead", station_name: "Maple" })
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/maple", session: "lead", title: "lead", station_name: "Maple", chat_id: "" })
   if !(shown(t, "st")) { panic("assertion failed: the row is shown") }
   if !(t.query(.Image, label="Maple") is Option::None) { panic("assertion failed: no station mark on the leading chat's station") }
 }
@@ -399,12 +399,12 @@ test "a sub-chat on the station of the chat leading it shows no station mark" {
 test "an ended sub-chat with nothing under its title keeps fixed two-line height and trailing-corner agent mark when last arrives" {
   let bare_item : sfbase::OpenedChat = sfbase::OpenedChat::{
     ..subchat_told("bare", lead="done", state_text=sf::t("core-views.present.done"), agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]),
-    chat: sfbase::ChatRef::{ station: "ws/maple", session: "bare", title: "子会话 bare", station_name: "Maple" },
+    chat: sfbase::ChatRef::{ station: "ws/maple", session: "bare", title: "子会话 bare", station_name: "Maple", chat_id: "" },
     station_icon: "glyph:laptop:teal",
   }
   let said_item = subchat_told("said", lead="done", state_text="已完成：都改好了", rest="都改好了")
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([bare_item, said_item])
-  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/oak", session: "lead", title: "lead", station_name: "Oak" })
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/oak", session: "lead", title: "lead", station_name: "Oak", chat_id: "" })
   let bare = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
   let said = collections::opt_unwrap(t.query(.Button, label="子会话 said")).rect
   if !((bare.3 - said.3).abs() <= 0.5) { panic("assertion failed: bare ended row must match two-line row height (\{bare.3} vs \{said.3})") }
@@ -775,7 +775,7 @@ test "subchats_counts_node stays quiet when title or state_text changes without 
   let w0 = tr.work()
   reads.v = 0
   opened.set([
-    sfbase::OpenedChat::{ ..subchat_told("r1", tone="busy", mark="run", state_text="step 2"), chat: sfbase::ChatRef::{ station: "ws1/st1", session: "r1", title: "Renamed", station_name: "" } },
+    sfbase::OpenedChat::{ ..subchat_told("r1", tone="busy", mark="run", state_text="step 2"), chat: sfbase::ChatRef::{ station: "ws1/st1", session: "r1", title: "Renamed", station_name: "", chat_id: "" } },
     subchat_told("d1", lead="done", state_text="summary"),
   ])
   t.run_for(ui::move_most_ms)

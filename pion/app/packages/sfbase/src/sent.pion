@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -182,33 +183,22 @@ pub fn file_key(a : Attachment) -> String {
 /// `composer.take`), as their row draws them until the core's has them (views.ts goingUp): an image or a video among
 /// the message's files, named by its upload (what its picture flies to: a video as a card here, its still had nowhere
 /// to land until the core's row came); any other a card saying how far (name, size, sent).
-fn going_up(going : Array[codec::Json]) -> (Array[codec::Json], Array[(String, Int, Int)]) {
-  let images : Array[codec::Json] = []
+fn going_up(going : Array[core_bus::TypedComposerFile]) -> (Array[Attachment], Array[(String, Int, Int)]) {
+  let images : Array[Attachment] = []
   let cards : Array[(String, Int, Int)] = []
   for u in going {
-    let s = Some(u)
-    if (match preview_kind(settings::text(s, "name")).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
-      let id = settings::text(s, "id")
-      let name = settings::text(s, "name")
-      let a : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(name)), ("path", codec::Json::String(upload_path(id))), ("size", codec::Json::Number(settings::number(s, "size"), Option::None)), ("upload", codec::Json::String(id))])
-      let mut w = settings::number(s, "width")
-      let mut h = settings::number(s, "height")
-      if !(w > 0.0 && h > 0.0) && id != "" {
-        match upload_known_size(id, name) {
-          Some((kw, kh)) => {
-            w = kw
-            h = kh
-          }
+    if (match preview_kind(u.name).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
+      let mut w = u.width.unwrap_or(0L).to_double()
+      let mut h = u.height.unwrap_or(0L).to_double()
+      if !(w > 0.0 && h > 0.0) && u.id != "" {
+        match upload_known_size(u.id, u.name) {
+          Some((kw, kh)) => { w = kw; h = kh }
           Option::None => ()
         }
       }
-      if w > 0.0 && h > 0.0 {
-        a.set("width", codec::Json::Number(w, Option::None))
-        a.set("height", codec::Json::Number(h, Option::None))
-      }
-      images.push(codec::Json::Object(a))
+      images.push(Attachment::{ name: u.name, path: upload_path(u.id), size: u.size.to_double(), width: w, height: h, thumbhash: "", owner: "", upload: u.id, duration: 0.0, frames: 0, held: false })
     } else {
-      cards.push((settings::text(s, "name"), settings::number(s, "size").to_int(), settings::number(s, "sent").to_int()))
+      cards.push((u.name, u.size.to_int(), u.sent.unwrap_or(0L).to_int()))
     }
   }
   (images, cards)
@@ -255,7 +245,7 @@ pub struct SentLook {
 /// (SentFrom), kept by its key before the row is in the list: whatever makes its row, at whatever moment, finds it there
 /// (2026-11-17: said after, by Enter as the composer's old view was built and nothing batched, the row's bubble was made
 /// first and came in at its place).
-pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Array[codec::Json], going? : Array[codec::Json], quotes? : Array[codec::Json], runs? : Option[codec::Json], from? : Option[SentFrom], now~ : Double) -> String {
+pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Array[Attachment], going? : Array[core_bus::TypedComposerFile], quotes? : Array[core_bus::TypedQuote], runs? : Option[codec::Json], from? : Option[SentFrom], now~ : Double) -> String {
   let going = match going { Some(x) => x, None => [] }
   let quotes = match quotes { Some(x) => x, None => [] }
   let runs = match runs { Some(x) => x, None => Option::None }
@@ -301,8 +291,8 @@ pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Arr
       id: id,
       text: words,
       words: runs,
-      attachments: collections::arr_map((collections::arr_concat(files, images)), attachment_of),
-      quotes: collections::arr_map(quotes, quote_of),
+      attachments: collections::arr_concat(files, images),
+      quotes: quotes,
       state: "sending",
       error: "",
       joined: joined,

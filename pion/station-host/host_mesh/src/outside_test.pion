@@ -269,7 +269,7 @@ test "presence: Plane::take_membership_token exposes membership_token in Plane::
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: load_ways_store("/membership-tok-a", OUT_ME, store, OUT_SECS, store.fs),
     ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/membership-tok-a"), cloud_entry: CloudEntryWatch::new(""),
-    hub: HubRuntime::new("", "", "", store.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    hub: HubRuntime::new("", "", "", store.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None,
   }
   match base_codec::json_get(p.rosters(OUT_SECS), "membership_token") {
     Some(base_codec::Json::Null) => ()
@@ -323,7 +323,7 @@ test "outside: outside_declared_as and Plane::request_head route same-ws peer wi
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
     ways: load_ways_store("/outside-declared-as", OUT_ME, store, OUT_SECS, store.fs),
     ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/outside-declared-as"), cloud_entry: CloudEntryWatch::new(""),
-    hub: HubRuntime::new("", "", "", store.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+    hub: HubRuntime::new("", "", "", store.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None,
   }
   let q_in = PeerQueue::new()
   let q_out = PeerQueue::new()

@@ -160,7 +160,7 @@ test "what an agent's post asks under it, in its row made once as nodes: asked, 
       let at = "\{state} at \{dmath::format_double_shortest(w)}"
       let m = ag_dec_msg(state)
       let src = dec_src(signals::signal(Option::None), [])
-      let t = dec_new(w, fn() { dec_view() }, fn(f, here) {
+      let t = dec_new(w, dec_still(), fn(f, here) {
         agent_said_node(f, src, here, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn() { m }) |> ignore
       })
       t.run_for(ui::move_most_ms)

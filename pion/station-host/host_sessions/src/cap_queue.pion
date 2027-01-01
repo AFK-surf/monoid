@@ -12,7 +12,7 @@ import "station_ops"
 
 enum QueuedAutoTurn {
   WaitingWake(Map[String, base_codec::Json], Int64)
-  ResumeWake(Int64, String, Bool, Option[PendingInput], String, Option[(String, Bool)])
+  ResumeWake(Int64, String, Bool, Option[PendingInput], String, Option[(String, Bool)], String)
 }
 
 struct CapPausedInfo {
@@ -704,7 +704,14 @@ fn cap_pause(
         told_rows(owner, [comma_session_row(key)])
       } else {
         // Not mirrored to external platforms, so `say_station_said` will not emit the thread row.
-        told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+        let change = match db.first("SELECT about_n FROM turns WHERE id=?1", [base_codec::json_str(info.turn)]) {
+          Ok(Some(r)) => {
+            let n = int_column(r, "about_n")
+            if n > 0L { station_thread_entry_change(db, thread_id, n) } else { comma_thread_row(sql_db::int64_to_json(thread_id)) }
+          }
+          _ => comma_thread_row(sql_db::int64_to_json(thread_id))
+        }
+        told_rows(owner, [comma_session_row(key), change])
       }
       Ok(CapEnqueueOutcome::ReusedNotice) => told_rows(owner, [comma_session_row(key)])
       _ => ()
@@ -902,13 +909,23 @@ fn drain_auto(s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, inten
   // (whether it goes on, and when, is what the store says now: cap_restart.pion)
   if info.turn != "" {
     let pause = match standing_pause(db, key) {
-      Ok(None) => { let _ = queue.remove(key); owner.release_slot(key); return }
+      Ok(None) => {
+        let _ = queue.remove(key)
+        owner.release_slot(key)
+        let _ = rollback_staged_afresh_if_idle(db, owner, key)
+        return
+      }
       Ok(stands) => stands
       Err(_) => return
     }
     match cap_goes_on_now(db, owner, key, pause) {
       Ok(Some(_)) => ()
-      Ok(None) => { info.queued_auto = None; owner.inbox_changed = true; return }
+      Ok(None) => {
+        info.queued_auto = None
+        owner.inbox_changed = true
+        let _ = rollback_staged_afresh_if_idle(db, owner, key)
+        return
+      }
       Err(_) => return
     }
   }

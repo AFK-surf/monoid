@@ -76,7 +76,7 @@ test "sfdesk side_tabs_node and history_head_node only subscribe pick(summary=tr
       }
     },
   }
-  let chat_ref = sfbase::ChatRef::{ station: "ws/s1", session: "c1", title: "Test", station_name: "S1" }
+  let chat_ref = sfbase::ChatRef::{ station: "ws/s1", session: "c1", title: "Test", station_name: "S1", chat_id: "" }
   let shown = signals::signal(true)
   let mk_agent = fn(key : String, label : String) -> codec::Json {
     sdps_obj([
@@ -266,7 +266,7 @@ test "history_head_node inside pick_kept cancels pending full pick wait when swi
       (base.leave)(name, params, reason)
     },
   }
-  let chat_ref = sfbase::ChatRef::{ station: "ws/s1", session: "c1", title: "Test", station_name: "S1" }
+  let chat_ref = sfbase::ChatRef::{ station: "ws/s1", session: "c1", title: "Test", station_name: "S1", chat_id: "" }
   let front = signals::signal("a1")
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)

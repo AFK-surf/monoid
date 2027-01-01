@@ -55,11 +55,6 @@ pub let CHAT_FIND_FILL : String = "chat_find fill"
 /// Its version (`meta` `kept chat_find`): another drops what was kept and marks every record again.
 pub let CHAT_FIND_MAKING : String = "3"
 
-/// The names `ensure_chat_find` checks (schema_open's snapshot reads their statements).
-pub fn chat_find_names() -> Array[String] {
-  ["chat_find", "chat_find_recent", "chat_find_gram", "chat_find_put", "chat_find_set", "chat_find_drop"]
-}
-
 /// The table, its index and triggers made where missing or not these (a version before: made again, every record
 /// marked again, `chat_find_fill` from its start). Marks no record itself: that goes in steps after the first views.
 /// `snapshot`: what `sqlite_master` and `meta` say of `chat_find_names` and `kept chat_find`.
@@ -707,18 +702,6 @@ pub fn chat_find_put(
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
-}
-
-/// `made` written under `key` and `gone` dropped, in the caller's transaction (a step of the register's).
-pub fn chat_find_put_part(
-  db : sql::Sql, key : String, made : Array[ChatFindMade], gone : Array[(String, String)],
-  prev : Map[String, ChatFindPrev] = Map::new(),
-) -> sql::SqlResult[Unit] {
-  chat_find_put_by(
-    fn(q : String, p : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool) -> sql::SqlResult[Unit] { db.query_each(q, p, on_row) },
-    fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) },
-    key, made, gone, prev,
-  )
 }
 
 /// Flags of a row: excluded where any a search asks to leave out is set.

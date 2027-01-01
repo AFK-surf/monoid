@@ -79,7 +79,8 @@ fn mar_setup(o : d::OpenOptions, isolated~ : Bool = false) -> Result[String,Stri
   }))
   let capabilities = [("image",b::json_bool(o.model_sees_images.unwrap_or(false))),("streaming",b::json_bool(true)),
     ("parallel_tool_calls",b::json_bool(true))]
-  if d::is_kimi_k3(model) { capabilities.push(("reasoning_content",b::json_bool(true))) }
+  let is_k3 = d::is_kimi_k3(model) || match catalog_alias_target(o.data_dir, model) { Some(t) => d::is_kimi_k3(t); None => false }
+  if is_k3 { capabilities.push(("reasoning_content",b::json_bool(true))) }
   exec.push(("capabilities",b::json_obj(capabilities)))
   let servers : Array[b::Json] = []
   if !o.text_only {

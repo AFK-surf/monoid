@@ -59,7 +59,7 @@ fn kept_rows_inst(line : String) -> String {
 fn kept_rows_open(mode : String, w : Double, h : Double) -> ui::Tester {
   new_run()
   let src = sffixture::fixture(mode)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let large = w >= 1000.0
   // (two ways of drawing compared: the corner rule is held where the chats' pictures are tested)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=if large { 0 } else { 2 }, corners_held=false, loc="src/sfapp/kept_rows_helpers_wbtest.mbt:58:11-58:134@stillfail")

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "monoid.connect.slack",
+  "version": "0.1.0",
+  "name": "Slack connect",
+  "summary": "Bridges chats to Slack workspaces over Socket Mode WebSocket and Web API.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "3b7ec5fcd089f9f36f084611c79c7f8041c3fbf695deee902ecca08907df2bcc", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "connect": {
+      "kind": "slack",
+      "identityMode": "claimed",
+      "label": "Slack",
+      "transports": ["ws"],
+      "capabilities": [
+        "threads",
+        "reply_to",
+        "edit",
+        "delete",
+        "typing",
+        "attachments_in",
+        "attachments_out",
+        "cards.options",
+        "cards.multiple",
+        "cards.text",
+        "cards.close",
+        "verify"
+      ]
+    }
+  },
+  "capabilities": {
+    "http": {
+      "outbound": [
+        "https://slack.com/*",
+        "https://*.slack.com/*",
+        "https://files.slack.com/*",
+        "https://*.slack-edge.com/*"
+      ],
+      "allowPrivateIp": false
+    },
+    "ws": {
+      "outbound": [
+        "wss://*.slack.com/*",
+        "wss://slack.com/*"
+      ],
+      "allowPrivateIp": false
+    },
+    "identityClaim": true,
+    "secrets": [
+      {
+        "key": "bot_token",
+        "label": "Slack bot token",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["slack.com", "files.slack.com"],
+          "header": "Authorization",
+          "prefix": "Bearer "
+        }
+      },
+      {
+        "key": "app_token",
+        "label": "Slack app-level token",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["slack.com"],
+          "header": "Authorization",
+          "prefix": "Bearer "
+        }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 100000000, "maxAsyncSteps": 16, "maxConcurrentOps": 12 }
+}

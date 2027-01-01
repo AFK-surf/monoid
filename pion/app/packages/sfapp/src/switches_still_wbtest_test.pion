@@ -43,6 +43,12 @@ import "view"
 // - a menu gone as its choice is pressed (switch_uncovered): only where all that comes back is what stood there before
 //   the menu opened, where it stood, and the opener itself in its place under its new name (what follows it in its line
 //   moved along by just as much as that name is wider);
+// - a pure trigger-pill recoil after a press that closed a `Dialog` (SwitchChange.recoil): only where `press()` itself
+//   started a non-Comma LiquidMorph close recoil (`sf::popover_close_recoil_active()`, `(start_at - from).abs() <= 0.5`),
+//   every frame between dialog close and the recoil run stayed pure (no core answer, later telling, clock tick, tree
+//   rebuild, or node come/gone), every frame of the recoil run kept the close morph active (or on its final
+//   `restore_trig()` frame), every changed node key (even sub-point) belonged to the closing trigger's `recoil_keys`
+//   with zero `came`/`gone`, and every visible node returned to its exact rest rect (`<= switch_sum_left`);
 // - the content a loading placeholder stood for, taking its place (switch_read): only where all of this holds: what
 //   goes is the placeholder and nothing else; what comes was told by a topic the press itself asked and nobody had been
 //   told before (kept already, a placeholder over it is a flash and counts); nothing of it was there as the press was
@@ -313,6 +319,7 @@ pub struct SwitchChange {
   priv what : Array[String]
   priv running : Bool
   priv read : Bool
+  priv recoil : Bool
   priv why : String
 }
 
@@ -491,6 +498,89 @@ fn switch_read(last : collections::OrderedMap[String, (Double, Double, Double, D
 }
 
 ///|
+/// Whether `a` and `b` hold the exact same visible nodes (outside `skip`) at the same places (switch_same_place).
+fn switch_same_places(a : collections::OrderedMap[String, (Double, Double, Double, Double)], b : collections::OrderedMap[String, (Double, Double, Double, Double)], skip : collections::OrderedMap[String, Bool]) -> Bool {
+  { let it = collections::ordered_map_iter_lazy(a); while true { match (it.next)() { Some((k, was)) => {
+    if collections::ordered_map_contains_mapkey(skip, k) { continue }
+    match collections::ordered_map_get_mapkey(b, k) {
+      Some(r) => if !switch_same_place(was, r) { return false }
+      Option::None => return false
+    }
+  }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(b); while true { match (it.next)() { Some((k, _)) => {
+    if collections::ordered_map_contains_mapkey(skip, k) { continue }
+    if !collections::ordered_map_contains_mapkey(a, k) { return false }
+  }, None => break } } }
+  true
+}
+
+///|
+/// Whether `r` matches `rr` within `tol` pt on all four rect coordinates.
+fn switch_rect_near(r : (Double, Double, Double, Double), rr : (Double, Double, Double, Double), tol : Double) -> Bool {
+  (r.0 - rr.0).abs() <= tol && (r.1 - rr.1).abs() <= tol && (r.2 - rr.2).abs() <= tol && (r.3 - rr.3).abs() <= tol
+}
+
+///|
+/// Whether any active non-Comma LiquidMorph close recoil started at `from` matches one of `recoil_ids`.
+fn switch_recoil_still_active(recoil_ids : Array[Int], from : Double) -> Bool {
+  if recoil_ids.is_empty() { return false }
+  for entry in sf::popover_close_recoil_active() {
+    if (entry.1 - from).abs() <= 0.5 && collections::arr_iter(recoil_ids).any(fn(id) { entry.0 == id }) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Collect the live rects of active close recoils in `recoil_ids` started at `from`.
+fn switch_recoil_rects_now(recoil_ids : Array[Int], from : Double) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  if recoil_ids.is_empty() { return out }
+  for entry in sf::popover_close_recoil_active() {
+    if (entry.1 - from).abs() <= 0.5 && collections::arr_iter(recoil_ids).any(fn(id) { entry.0 == id }) {
+      out.push(entry.2)
+    }
+  }
+  out
+}
+
+///|
+/// Collect keys in `rest` (outside `skip`) whose rects fall within `1.0` pt of any tracked closing trigger rect.
+fn switch_recoil_keys_of(rest : collections::OrderedMap[String, (Double, Double, Double, Double)], recoil_rects : Array[(Double, Double, Double, Double)], skip : collections::OrderedMap[String, Bool]) -> collections::OrderedMap[String, Bool] {
+  let keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  if recoil_rects.is_empty() { return keys }
+  let it = collections::ordered_map_iter_lazy(rest)
+  while true {
+    match (it.next)() {
+      Some((k, r)) => {
+        if !collections::ordered_map_contains_mapkey(skip, k) && collections::arr_iter(recoil_rects).any(fn(rr) { switch_rect_near(r, rr, 1.0) }) {
+          keys.set(k, true)
+        }
+      }
+      Option::None => break
+    }
+  }
+  keys
+}
+
+///|
+/// Whether a post-close run qualifies as the closing press's own trigger-pill recoil (exact truth-source gate).
+fn switch_recoil_only(
+  closed_at : Option[collections::OrderedMap[String, (Double, Double, Double, Double)]],
+  pressed : Bool,
+  recoil_ok : Bool,
+  here : collections::OrderedMap[String, (Double, Double, Double, Double)],
+  skip : collections::OrderedMap[String, Bool],
+) -> Bool {
+  if pressed || !recoil_ok { return false }
+  match closed_at {
+    Some(rest) => switch_same_places(rest, here, skip)
+    Option::None => false
+  }
+}
+
+///|
 /// What `t`'s screen does from the press `press` makes (at `from`) till it has had time to settle, `ms` late: each
 /// frame at 60, the moments it differs from the frame before by a named node moved, sized otherwise, come or gone
 /// (`skip`'s, the pressed control's own and what it opened, not counted); frames in a row that differ are one change,
@@ -509,6 +599,14 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
   switch_asked.clear()
   t.clock_came(from) |> ignore
   press()
+  // Capture only LiquidMorph close recoils initiated by THIS press (`(start_at - from).abs() <= 0.5`).
+  let recoil_ids : Array[Int] = []
+  for entry in sf::popover_close_recoil_active() {
+    if (entry.1 - from).abs() <= 0.5 {
+      recoil_ids.push(entry.0)
+    }
+  }
+  let mut recoil_active_prev = !recoil_ids.is_empty()
   let changes : Array[SwitchChange] = []
   let mut run_from = -1.0
   let mut run_to = 0.0
@@ -524,6 +622,12 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
   let mut run_why = ""
   // (whether the run is the press's own; the nodes whose numbers were seen running since the press)
   let mut run_pressed = false
+  let dialog_role = "\{invar_dbg_role(view::Role::Dialog)} "
+  let mut run_closed_dialog = false
+  let mut closed_dialog_at : Option[collections::OrderedMap[String, (Double, Double, Double, Double)]] = Option::None
+  let mut recoil_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut pure_before_recoil = false
+  let mut run_recoil_ok = false
   // (whether a frame of the run showed what was not there before the menu opened: switch_uncovered's)
   let run_strange = signals::ref_new(false)
   let counting : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -596,32 +700,56 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
       break
     }
     let here = switch_places(t)
+    let built_now = t.built_why()
+    let recoil_active_now = switch_recoil_still_active(recoil_ids, from)
     let what = []
     // (a named node still on its way by less than a point this frame: what moves goes on, never a change apart, to the
     // last crumb of its eased end (a part's way out rising its last hundredths of a point as it fades, let go of the
     // frame after: one change to its end, not one more as it goes); only what a layout's sums leave over is none)
     let mut going = false
+    let mut only_moved = true
+    let mut all_in_recoil_keys = true
+    let mut dialogs_after = 0
+    let mut dialogs_before = 0
     { let it = collections::ordered_map_iter_lazy(here); while true { match (it.next)() { Some((k, r)) => {
       if collections::ordered_map_contains_mapkey(skip, k) {
         continue
       }
+      if k.starts_with(dialog_role) { dialogs_after += 1 }
       match collections::ordered_map_get_mapkey(last, k) {
         Some(was) => {
           let step = collections::cmp_maximum(collections::cmp_maximum((r.0 - was.0).abs(), (r.1 - was.1).abs()), collections::cmp_maximum((r.2 - was.2).abs(), (r.3 - was.3).abs()))
+          if step > switch_sum_left && !collections::ordered_map_contains_mapkey(recoil_keys, k) {
+            all_in_recoil_keys = false
+          }
           if step > 1.0 {
             what.push("\{k} \{repr_tuple([dmath::format_double_shortest(was.0), dmath::format_double_shortest(was.1), dmath::format_double_shortest(was.2), dmath::format_double_shortest(was.3)])} -> \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}")
           } else if step > switch_sum_left {
             going = true
           }
         }
-        Option::None => what.push("\{k} came \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}")
+        Option::None => {
+          only_moved = false
+          all_in_recoil_keys = false
+          what.push("\{k} came \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}")
+        }
       }
     }, None => break } } }
     { let it = collections::ordered_map_iter_lazy(last); while true { match (it.next)() { Some((k, r)) => {
-      if !collections::ordered_map_contains_mapkey(skip, k) && !collections::ordered_map_contains_mapkey(here, k) {
+      if collections::ordered_map_contains_mapkey(skip, k) { continue }
+      if k.starts_with(dialog_role) { dialogs_before += 1 }
+      if !collections::ordered_map_contains_mapkey(here, k) {
+        only_moved = false
+        all_in_recoil_keys = false
         what.push("\{k} gone \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}")
       }
     }, None => break } } }
+    let frame_closed_dialog = dialogs_after < dialogs_before
+    let frame_pure = !first_told && !later && !clock && built_now == "" && only_moved
+    let recoil_frame_live = recoil_active_now || recoil_active_prev
+    if closed_dialog_at is Some(_) && run_from < 0.0 && what.length() == 0 {
+      pure_before_recoil = pure_before_recoil && frame_pure
+    }
     let now = t.time() - from
     if switch_reading(here) && !switch_reading(last) {
       reading_at = now
@@ -639,6 +767,8 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
     if what.length() > 0 {
       if run_from < 0.0 {
         run_pressed = pressed
+        run_closed_dialog = frame_closed_dialog
+        run_recoil_ok = !recoil_keys.is_empty() && pure_before_recoil && recoil_frame_live && only_moved && all_in_recoil_keys
         run_strange.v = false
         run_from = now
         run_bones = false
@@ -648,13 +778,16 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
         run_fresh = false
         run_kept = false
         run_why = (if pressed { "the press" } else if first_told { "a first answer" } else if later { "a later telling" } else if clock { "the clock" } else { "" }) +
-        " / built: " + t.built_why()
+        " / built: " + built_now
+      } else {
+        run_recoil_ok = run_recoil_ok && recoil_frame_live && only_moved && all_in_recoil_keys
       }
       if before is Some((was, own, choice)) {
         // (the menu itself, going, aside)
         let page = collections::ordered_map_from_array(collections::arr_filter(switch_nodes(here), fn(n) { collections::ordered_map_contains_mapkey(was, n.0) || !collections::ordered_map_contains_mapkey(skip, n.0) }))
         if !switch_uncovered(was, page, own, choice, closing=true) { run_strange.v = true }
       }
+      run_closed_dialog = run_closed_dialog || frame_closed_dialog
       run_to = now
       run_bones = run_bones || t.bones_drawn() > 0
       run_running = run_running && running
@@ -666,15 +799,24 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
         }
       }
     } else if run_from >= 0.0 && going {
+      run_recoil_ok = run_recoil_ok && recoil_frame_live && only_moved && all_in_recoil_keys
       run_to = now
     } else if run_from >= 0.0 {
-      changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, read: uncovered(run_pressed, last) || switch_read(run_last, last, at_press, run_fresh && !run_kept, reading_at >= sf::later_ms - 0.5), why: run_why })
+      let is_recoil = switch_recoil_only(closed_dialog_at, run_pressed, run_recoil_ok, last, skip)
+      changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, read: uncovered(run_pressed, last) || switch_read(run_last, last, at_press, run_fresh && !run_kept, reading_at >= sf::later_ms - 0.5), recoil: is_recoil, why: run_why })
+      if run_pressed && run_closed_dialog {
+        closed_dialog_at = Some(last)
+        recoil_keys = switch_recoil_keys_of(last, switch_recoil_rects_now(recoil_ids, from), skip)
+        pure_before_recoil = frame_pure
+      }
       run_from = -1.0
     }
+    recoil_active_prev = recoil_active_now
     last = here
   }
   if run_from >= 0.0 {
-    changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, read: uncovered(run_pressed, last) || switch_read(run_last, last, at_press, run_fresh && !run_kept, reading_at >= sf::later_ms - 0.5), why: run_why })
+    let is_recoil = switch_recoil_only(closed_dialog_at, run_pressed, run_recoil_ok, last, skip)
+    changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, read: uncovered(run_pressed, last) || switch_read(run_last, last, at_press, run_fresh && !run_kept, reading_at >= sf::later_ms - 0.5), recoil: is_recoil, why: run_why })
   }
   (from, changes)
 }
@@ -686,14 +828,15 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
 /// many times.
 fn switch_said(t : ui::Tester, at : String, row : String, from : Double, changes : Array[SwitchChange], found : collections::OrderedMap[String, Int]) -> Unit {
   let ways = collections::arr_filter(t.ways_set_out(), fn(w) { w.at > from + 0.5 && !w.made.contains("kit/toast_node.mbt") })
-  let counted = collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+  let counted = collections::arr_filter(changes, fn(c) { !c.running && !c.read && !c.recoil }).length()
   let running = collections::arr_filter(changes, fn(c) { c.running }).length()
   let said = collections::arr_map(changes, fn(c) {
     "+\{dmath::format_double_shortest(dmath::round_half_up(c.from))}" +
     (if c.to > c.from { "..\{dmath::format_double_shortest(dmath::round_half_up(c.to))}" } else { "" }) +
     (if c.bones { " bones" } else { "" }) +
     (if c.running { " running" } else { "" }) +
-    (if c.read { " read" } else { "" })
+    (if c.read { " read" } else { "" }) +
+    (if c.recoil { " recoil" } else { "" })
   })
   ui::log(("SWITCHES_PRESSED \{at}: \{ways.length()} ways, \{counted} changes, \{running} running \{said.join(" ")}").to_string())
   for w in ways {
@@ -981,7 +1124,7 @@ fn switch_read_counted(in_hand : Bool, lower : Bool, over? : Bool, waits? : Doub
     if wait <= 0.0 { state.set(1) }
     t.draw()
   }, collections::ordered_map_new(), switch_top(), wait + 100.0)
-  collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+  collections::arr_filter(changes, fn(c) { !c.running && !c.read && !c.recoil }).length()
 }
 
 ///|
@@ -1085,7 +1228,7 @@ fn switch_number_counted(told : Bool, beside : Bool) -> Int {
     tell(100.0, 2, true)
     tell(150.0, 3, false)
   }, collections::ordered_map_new(), switch_top(), 100.0)
-  collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+  collections::arr_filter(changes, fn(c) { !c.running && !c.read && !c.recoil }).length()
 }
 
 ///|
@@ -1150,7 +1293,7 @@ fn switch_menu_counted(at : Array[Double], flash? : Bool) -> Int {
     }
     t.draw()
   }, collections::ordered_map_new(), switch_top(), 200.0, before=(shut, "\{invar_dbg_role(view::Role::Button)} at: A", "B"))
-  collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+  collections::arr_filter(changes, fn(c) { !c.running && !c.read && !c.recoil }).length()
 }
 
 ///|
@@ -2791,6 +2934,51 @@ test "switches still: screen 319" {
 ///|
 test "switches still: screen 320" {
   switches_part(319, 320)
+}
+
+///|
+test "switches still: non-trigger bounce after closing a dialog still counts as 2 changes" {
+  sf::presenters_reset()
+  let open = signals::signal(true)
+  let bounce = signals::signal(0.0)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, finish=false, w=390.0, h=600.0, platform=2)
+  ui::set_view_app(fn(root) {
+    root.show(at_once=true, fn() { open.get() }, fn(d) {
+      d.width(.Is(Some(200.0))).height(.Is(Some(100.0))).says(.Is(Some(view::said(.Dialog, label="pick")))) |> ignore
+    })
+    root.box(fn(b) {
+      b.height(.Is(Some(40.0))).margin(.By(fn() { (0.0, bounce.get(), 0.0, 0.0) })).says(.Is(Some(view::said(.Button, label="trigger")))) |> ignore
+    })
+  })
+  t.draw()
+  // Case 1: no active LiquidMorph close recoil -> delayed zero-net-displacement bounce MUST count as 2 changes.
+  let (_, changes1) = switch_measure(t, fn() {
+    open.set(false)
+    ui::later_between_frames(100.0, "bounce out", fn() { bounce.set(12.0) })
+    ui::later_between_frames(100.0 + 1000.0 / 60.0, "bounce back", fn() { bounce.set(0.0) })
+    t.draw()
+  }, collections::ordered_map_new(), switch_top(), 200.0)
+  let counted1 = collections::arr_filter(changes1, fn(c) { !c.running && !c.read && !c.recoil }).length()
+  if counted1 != 2 { panic("non-recoil zero-net bounce after dialog close must count as 2 changes, got \{counted1}") }
+  // Case 2: boundary checks on switch_recoil_only and switch_recoil_keys_of.
+  let empty_skip : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let rest : collections::OrderedMap[String, (Double, Double, Double, Double)] = collections::ordered_map_from_array([
+    ("Button 全部", (400.0, 858.0, 88.0, 30.0)),
+    ("Button 其他", (306.0, 858.0, 88.0, 30.0)),
+  ])
+  let moved : collections::OrderedMap[String, (Double, Double, Double, Double)] = collections::ordered_map_from_array([
+    ("Button 全部", (401.3, 866.9, 85.4, 29.1)),
+    ("Button 其他", (306.0, 858.0, 88.0, 30.0)),
+  ])
+  let keys = switch_recoil_keys_of(rest, [(400.0, 858.0, 88.0, 30.0)], empty_skip)
+  if !collections::ordered_map_contains_mapkey(keys, "Button 全部") || collections::ordered_map_contains_mapkey(keys, "Button 其他") {
+    panic("switch_recoil_keys_of must match only trigger rect")
+  }
+  if !switch_recoil_only(Some(rest), false, true, rest, empty_skip) { panic("matching trigger recoil must be excluded") }
+  if switch_recoil_only(Option::None, false, true, rest, empty_skip) { panic("recoil without closed dialog must be counted") }
+  if switch_recoil_only(Some(rest), true, true, rest, empty_skip) { panic("press run must not be excluded as recoil") }
+  if switch_recoil_only(Some(rest), false, false, rest, empty_skip) { panic("unqualified recoil (outside key / impure / inactive morph) must be counted") }
+  if switch_recoil_only(Some(rest), false, true, moved, empty_skip) { panic("recoil leaving net displacement must be counted") }
 }
 
 ///|

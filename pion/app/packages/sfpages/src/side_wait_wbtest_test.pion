@@ -50,7 +50,7 @@ test "side_wait: a batch let go of (side_chat_reset) never runs, nor touches the
 test "side_ask as its send settles, before the asks put off run: after them, in the order asked" {
   side_chat_reset()
   let src = sffixture::fixture("chat")
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let draft = side_draft_key(r)
   let fresh = side_fresh_of(draft)
   let go = signals::signal(0)

@@ -319,6 +319,8 @@ extern "C" fn stq_budget_disarm(db : Int64) -> Int
 extern "C" fn stq_budget_by(db : Int64) -> Int
 extern "C" fn stq_budget_steps(db : Int64) -> Int64
 extern "C" fn stq_stop_on(db : Int64, word : Ptr) -> Int
+extern "C" fn stq_set_busy_timeout(db : Int64, ms : Int) -> Int
+extern "C" fn stq_waits_most(db : Int64, word : Ptr, ms : Int) -> Int
 extern "C" fn stq_word_store(word : Ptr, v : Int64) -> Unit
 extern "C" fn stq_word_load(word : Ptr) -> Int64
 extern "C" fn stq_set_waiting(word : Ptr) -> Unit
@@ -374,6 +376,7 @@ pub let OPEN_CREATE : Int = 4
 pub let OPEN_URI : Int = 64
 pub let OPEN_NO_MUTEX : Int = 32768
 pub let OPEN_FULLMUTEX : Int = 65536
+pub let OPEN_DERIVED : Int = 0x40000000
 
 pub let COL_INTEGER : Int = 1
 pub let COL_FLOAT : Int = 2
@@ -597,6 +600,19 @@ pub fn Db::budget_steps(self : Db) -> Int64 {
 /// Called by the connection's thread with no budget armed; the word is set from any thread (`word_store`).
 pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Int {
   stq_stop_on(self.handle, word)
+}
+
+/// Waits for another's lock up to `ms` from now on (0: not at all). No statement, as `PRAGMA busy_timeout` is: a stop word
+/// or a budget goes on looking at the waits, and it is set where the word was said too.
+pub fn Db::set_busy_timeout(self : Db, ms : Int) -> Bool {
+  unsafe { stq_set_busy_timeout(self.handle, ms) } == 0
+}
+
+/// Waits for others' locks `ms` in all from when `word` is above 0 on, one under way then too: with nothing left, a lock
+/// another holds is given up at once. Looked at as the connection waits, whatever it waits for. Called by its thread with
+/// no budget armed, the word set from any (`word_store`) and never freed; `None`: no such limit.
+pub unsafe fn Db::waits_most(self : Db, word : Option[Ptr], ms : Int) -> Bool {
+  stq_waits_most(self.handle, match word { Some(w) => w; None => ptr_null() }, ms) == 0
 }
 
 /// `word` set to `v`, atomically (any thread).
@@ -875,6 +891,17 @@ pub unsafe fn Stmt::column_blob_with(self : Stmt, index : Int, out_len : Ptr) ->
 /// Number of SQLite connections currently open in this process (single lock acquisition).
 pub fn open_conns() -> Int64 {
   unsafe { stq_table_use(0) }
+}
+
+/// Number of derived SQLite connections currently open, opening, or closing (in-flight reservation) in this process;
+/// may transiently exceed `open_conns()` while an open or close is in progress.
+pub fn derived_db_count() -> Int64 {
+  unsafe { stq_table_use(4) }
+}
+
+/// Peak number of derived SQLite connections held simultaneously (including in-flight open/close) in this process.
+pub fn derived_db_peak() -> Int64 {
+  unsafe { stq_table_use(5) }
 }
 
 /// The handle tables' use: connections open now and the most at once, statements prepared now and the most at once

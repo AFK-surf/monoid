@@ -1,0 +1,508 @@
+// Regression tests for switching models after rate_limit / limit failures:
+// - local idle limit:<model>: and limit:: retry immediately with GO_ON_AFTER_SPENT (or deliver pending input)
+// - pre-spawn resume failure (TerminalNotice) updates lastTurn instead of leaving stale quota errors
+// - cross-station model_change and exact_model manual handoffs continue on the target station (with or without intermediate reply)
+// - routed connect model_change handoff attaches goesOn when no triggeringMessages remain
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "quota_model_switch: local limit:<model>: and limit:: retry immediately on model switch and deliver pending" (w : World) {
+  station_sys::set_world(w)
+  for detail in ["limit:claude-opus-5-5: quota exceeded", "limit:: quota exceeded"] {
+    let dir = fo_temp("qms-local")
+    let key = "chat:qms-local"
+    let (db, owner) = cfgreg_setup(dir, key, "failed", detail, "NULL")
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 999999L, seconds: 300L })
+    owner.failed_input.set(key, "t-last")
+    let before = RunShown::{
+      runtime: "claude",
+      model: Some("claude-opus-5-5"),
+      effort: Some("medium"),
+      fast: None,
+      tui: false,
+      speed: None,
+      profile: "cc1",
+      account: Some("Claude Main"),
+      pinned: false,
+      context: None,
+    }
+    let after = RunShown::{ ..before, model: Some("claude-sonnet-5-5") }
+    let resumed : Array[(Int64, String)] = []
+    after_session_configured_with(
+      None,
+      db,
+      owner,
+      key,
+      ConfigureEffect::{ before, after, updated: true, afresh_only: false, by: "", afresh: None },
+      5000L,
+      on_resume=Some(fn(_ : Option[Scope], _srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+        resumed.push((tid, words))
+        true
+      }),
+    )
+    let notices = cfgreg_notices(db)
+    debug_assert(notices.length() == 1 && notices[0].1.contains("station.notice.runChanged"), detail + ": posts runChanged")
+    debug_assert(!owner.waiting.contains(key), detail + ": clears waiting timer")
+    debug_assert(!owner.failed_input.contains(key), detail + ": clears failed_input")
+    debug_assert(resumed.length() == 1 && resumed[0].0 == 1L && resumed[0].1 == station_drivers::GO_ON_AFTER_SPENT, detail + ": resumes with GO_ON_AFTER_SPENT")
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+
+  // With a pending person message queued, deliver_pending runs instead of GO_ON_AFTER_SPENT.
+  let dir = fo_temp("qms-deliver")
+  let key = "chat:qms-deliver"
+  let (db, owner) = cfgreg_setup(dir, key, "failed", "limit:claude-opus-5-5: quota exceeded", "NULL")
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 999999L, seconds: 300L })
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'m-1','message','person','lin@example.com','go on',4000);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'" + key + "',NULL);",
+    ).is_ok(),
+    "seed pending person message",
+  )
+  let before = RunShown::{
+    runtime: "claude",
+    model: Some("claude-opus-5-5"),
+    effort: Some("medium"),
+    fast: None,
+    tui: false,
+    speed: None,
+    profile: "cc1",
+    account: Some("Claude Main"),
+    pinned: false,
+    context: None,
+  }
+  let after = RunShown::{ ..before, model: Some("claude-sonnet-5-5") }
+  let delivered : Array[String] = []
+  let resumed : Array[String] = []
+  after_session_configured_with(
+    None,
+    db,
+    owner,
+    key,
+    ConfigureEffect::{ before, after, updated: true, afresh_only: false, by: "", afresh: None },
+    5000L,
+    on_deliver=Some(fn(_ : Option[Scope], k : String) -> Unit { delivered.push(k) }),
+    on_resume=Some(fn(_ : Option[Scope], _srow : Map[String, base_codec::Json], _tid : Int64, words : String) -> Bool {
+      resumed.push(words)
+      true
+    }),
+  )
+  debug_assert(delivered.length() == 1 && delivered[0] == key, "delivers queued message")
+  debug_assert(resumed.length() == 0, "does not duplicate with GO_ON_AFTER_SPENT when pending message waits")
+  debug_assert(!owner.waiting.contains(key), "clears waiting timer on deliver")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "quota_model_switch: post_retry_failure_notice updates stale rate_limit/limit turn when failed_turn is passed" (w : World) {
+  station_sys::set_world(w)
+  for old_detail in ["rate_limit: 429", "limit:claude-opus-5-5: quota exceeded"] {
+    let dir = fo_temp("qms-term")
+    let key = "chat:qms-term"
+    let (db, _owner) = cfgreg_setup(dir, key, "failed", old_detail, "'waiting'")
+    debug_assert(
+      db.run("UPDATE turns SET wait_seconds=300, wait_for='refill', wait_watch='w-1', need='quota' WHERE id='t-last'", []).is_ok(),
+      "seed waiting fields on stale quota turn",
+    )
+    // Without failed_turn, legacy behavior preserves old failed turn.
+    debug_assert(post_retry_failure_notice_at_checked(db, key, 1L, "noProfile: missing", 6000L).is_ok(), "legacy post ok")
+    let kept = match db.first("SELECT detail FROM turns WHERE id='t-last'", []) {
+      Ok(Some(r)) => text_column(r, "detail")
+      _ => ""
+    }
+    debug_assert(kept == old_detail, old_detail + ": empty failed_turn preserves existing detail")
+    // With failed_turn passed (as after_session_configured now does), lastTurn updates and clears stale waiting fields.
+    debug_assert(post_retry_failure_notice_at_checked(db, key, 1L, "take_login: expired", 7000L, failed_turn="t-last").is_ok(), "new post ok")
+    let updated = match db.first("SELECT outcome, detail, declared, wait_seconds, wait_for, wait_watch, need, COALESCE(about_n,0) AS an, COALESCE(about_ts,'') AS ats FROM turns WHERE id='t-last'", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing t-last")
+    }
+    let ud = text_column(updated, "detail")
+    debug_assert(text_column(updated, "outcome") == "failed", "still failed")
+    debug_assert(!ud.starts_with("rate_limit") && !ud.starts_with("limit:") && ud.contains("take_login: expired"), old_detail + ": replaced with new detail, got " + ud)
+    debug_assert(sql_db::row_val(updated, "declared") is Null, old_detail + ": declared cleared")
+    debug_assert(sql_db::row_val(updated, "wait_seconds") is Null, old_detail + ": wait_seconds cleared")
+    debug_assert(sql_db::row_val(updated, "wait_for") is Null, old_detail + ": wait_for cleared")
+    debug_assert(sql_db::row_val(updated, "wait_watch") is Null, old_detail + ": wait_watch cleared")
+    debug_assert(sql_db::row_val(updated, "need") is Null, old_detail + ": need cleared")
+    debug_assert(int_column(updated, "an") > 0L && text_column(updated, "ats") != "", old_detail + ": updated about_n/about_ts")
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "quota_model_switch: completed title turn after quota failure does not block retry or model_change handoff" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("qms-title")
+  let key = "chat:qms-title"
+  let (db, owner) = cfgreg_setup(dir, key, "failed", "limit:claude-opus-5-5: quota exceeded", "NULL")
+  debug_assert(
+    db.run(
+      "INSERT INTO turns(id,session_key,thread,profile,kind,started_at,ended_at,outcome) VALUES('t-title',?1,1,'cc1','title',3000,3500,'completed')",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed trailing completed title turn",
+  )
+  debug_assert(last_turn_is_quota_failed(db, key), "last_turn_is_quota_failed skips completed title turn")
+  let before = RunShown::{
+    runtime: "claude",
+    model: Some("claude-opus-5-5"),
+    effort: Some("medium"),
+    fast: None,
+    tui: false,
+    speed: None,
+    profile: "cc1",
+    account: Some("Claude Main"),
+    pinned: false,
+    context: None,
+  }
+  let after = RunShown::{ ..before, model: Some("claude-sonnet-5-5") }
+  let resumed : Array[(Int64, String)] = []
+  let failed_turn_cell : Array[String] = []
+  after_session_configured_with(
+    None,
+    db,
+    owner,
+    key,
+    ConfigureEffect::{ before, after, updated: true, afresh_only: false, by: "", afresh: None },
+    5000L,
+    out_failed_turn=Some(failed_turn_cell),
+    on_resume=Some(fn(_ : Option[Scope], _srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+      resumed.push((tid, words))
+      true
+    }),
+  )
+  debug_assert(resumed.length() == 1 && resumed[0].1 == station_drivers::GO_ON_AFTER_SPENT, "local switch retries past completed title turn")
+  debug_assert(failed_turn_cell.length() == 1 && failed_turn_cell[0] == "t-last", "out_failed_turn reports standing quota turn t-last")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "quota_model_switch: handoff_stands_by sets goesOn for model_change and exact_model manual switches after quota failure" (w : World) {
+  station_sys::set_world(w)
+  let spent = station_drivers::GO_ON_AFTER_SPENT
+  for detail in ["rate_limit: 429", "limit:claude-opus-5-5: quota exceeded"] {
+    let a = hsb_first("qms-hsb", "outcome='failed', detail='" + detail + "'")
+    // model_change sets goesOn and drops stale quota turn/letBe
+    let j_mc = match handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "model_change", 9000L) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(field(j_mc, "goesOn") == spent, detail + " model_change goesOn=" + field(j_mc, "goesOn"))
+    debug_assert(prop(j_mc, "turn") is Null && prop(j_mc, "letBe") is Null, detail + " model_change drops stale turn and letBe")
+    // manual with is_model_switch=true (switch_station with settings) sets goesOn and drops stale quota turn/letBe
+    let j_em = match handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "manual", 9000L, is_model_switch=true) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(field(j_em, "goesOn") == spent, detail + " manual exact_model goesOn=" + field(j_em, "goesOn"))
+    debug_assert(prop(j_em, "turn") is Null && prop(j_em, "letBe") is Null, detail + " manual exact_model drops stale turn and letBe")
+    // plain manual move (not model switch) stays "" and preserves turn
+    let j_plain = match handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "manual", 9000L) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(field(j_plain, "goesOn") == "", detail + " plain manual stays empty")
+    debug_assert(prop(j_plain, "turn") is Obj(_), detail + " plain manual keeps turn")
+    // when a later completed turn with declared state settled the message, goesOn stays ""
+    lr_run(a, hsb_done("t-later", "message", 7000, "'all_done'"))
+    let j_done = match handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "model_change", 9000L) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(field(j_done, "goesOn") == "", detail + " settled chat stays empty")
+    a.db.close()
+  }
+
+  // Native chat handoff with intermediate agent reply: target gets no re-queued user msg, wakes via goesOn, and does not inherit stale quota turn.
+  let a2 = hsb_first("qms-hsb-reply", "outcome='failed', detail='limit:claude-opus-5-5: quota exceeded'")
+  let b2 = hsb_other("qms-hsb-reply", 9000L)
+  host_runtime::cancel(b2.owner.stop)
+  // Mark message 3 answered by an agent message before failure, still no completed turn.
+  lr_run(a2, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) SELECT id,4,'a-4','message','agent',?1,'working on it',5500 FROM threads WHERE home=?1")
+  hsb_goes(w, a2, b2, 9000L, reason="model_change", resume=true)
+  debug_assert(hsb_waits(b2) == "", "answered user msg is not re-queued: " + hsb_waits(b2))
+  debug_assert(hsb_told(b2) == spent, "target wakes with GO_ON_AFTER_SPENT when no user msg waits: " + hsb_told(b2))
+  let stale_rows = match b2.db.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND outcome='failed' AND (detail LIKE 'rate_limit%' OR detail LIKE 'limit:%')", [base_codec::json_str(LR_KEY)]) {
+    Ok(Some(r)) => int_column(r, "c")
+    _ => -1L
+  }
+  debug_assert(stale_rows == 0L, "target turns table must not carry stale quota failure row, got " + stale_rows.to_string())
+  a2.db.close()
+  b2.db.close()
+
+  // Native chat handoff without intermediate agent reply: unanswered user msg is re-queued and no duplicate goesOn notice is pushed.
+  let a3 = hsb_first("qms-hsb-unanswered", "outcome='failed', detail='limit:claude-opus-5-5: quota exceeded'")
+  let b3 = hsb_other("qms-hsb-unanswered", 9000L)
+  host_runtime::cancel(b3.owner.stop)
+  hsb_goes(w, a3, b3, 9000L, reason="model_change", resume=true)
+  debug_assert(hsb_waits(b3) == "3", "unanswered user msg is re-queued: " + hsb_waits(b3))
+  debug_assert(hsb_told(b3) == "", "no duplicate GO_ON_AFTER_SPENT when user msg waits: " + hsb_told(b3))
+  a3.db.close()
+  b3.db.close()
+
+  // Exact-model manual switch with intermediate agent reply also wakes via goesOn.
+  let a4 = hsb_first("qms-hsb-exact", "outcome='failed', detail='rate_limit: 429'")
+  let b4 = hsb_other("qms-hsb-exact", 9000L)
+  host_runtime::cancel(b4.owner.stop)
+  lr_run(a4, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) SELECT id,4,'a-4','message','agent',?1,'working on it',5500 FROM threads WHERE home=?1")
+  hsb_goes(w, a4, b4, 9000L, reason="manual", resume=true)
+  debug_assert(hsb_told(b4) == "", "plain manual (exact_model=false) does not push goesOn: " + hsb_told(b4))
+  a4.db.close()
+  b4.db.close()
+}
+
+test "quota_model_switch: routed connect model_change sets goesOn on quota failure with no unanswered messages" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("qms-conn")
+  let key = "feishu:qms-conn"
+  let db = hr_open_db(dir)
+  csh_write_config(dir, true)
+  let owner = br_clock_owner(hs_owner(dir), ActorClock::new(9000L, 0L))
+  debug_assert(owner.notices.keep_in(db).is_ok(), "notices")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) " +
+      "VALUES('" + key + "','feishu-1','oc_1:om_1','claude','p1',0,'claude-opus-5-5','/w','tok',1,1,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'feishu:feishu-1','oc_1','om_1','" + key + "',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','feishu-1',1);" +
+      "INSERT INTO turns(id,session_key,thread,profile,kind,started_at,ended_at,outcome,detail) " +
+      "VALUES('t-1','" + key + "',1,'p1','message',5000,6000,'failed','limit:claude-opus-5-5: quota exceeded');",
+    ).is_ok(),
+    "seed connect session",
+  )
+  debug_assert(last_turn_is_quota_failed(db, key), "helper detects limit: failure")
+  let rec = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-mc-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("session", base_codec::json_str(key)),
+    ("targetSession", base_codec::json_str("feishu:qms-conn-b")),
+    ("to", base_codec::json_str("station-b")),
+    ("reason", base_codec::json_str("model_change")),
+    ("resumeUnanswered", base_codec::json_bool(true)),
+    ("state", base_codec::json_str("prepared")),
+    ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1"))])])),
+  ])
+  let going = match handoff_threads_go(db, owner, rec, 9000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(going, "goesOn") == station_drivers::GO_ON_AFTER_SPENT, "connect handoff sets goesOn: " + field(going, "goesOn"))
+  let req = handoff_threads_request(going)
+  debug_assert(field(req, "goesOn") == station_drivers::GO_ON_AFTER_SPENT, "activate request carries goesOn")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "quota_model_switch: P1 #1 rebind and post_retry_failure_notice refuse reuse across runChanged/accountChosen" (w : World) {
+  station_sys::set_world(w)
+  for sw_key in ["station.notice.runChanged", "station.notice.accountChosen"] {
+    let dir = fo_temp("qms-rebind")
+    let key = "chat:qms-rebind"
+    let (db, _owner) = cfgreg_setup(dir, key, "failed", "rate_limit: cap", "NULL")
+    let fail_code = station_ops::notice_code("station.notice.rateLimit", failed=true)
+    let fail_notice = station_store::EntryNotice::coded(fail_code)
+    let fail_text = "quota exhausted"
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let (n1, ts1) = station_says_in_tx(t, key, 1L, fail_text, 2000L, notice=Some(fail_notice))?
+        let _ = t.run("UPDATE turns SET about_thread=1, about_n=?1, about_ts=?2 WHERE id='t-last'", [sql_db::int64_to_json(n1), base_codec::json_str(ts1)])?
+        let sw_code = station_ops::notice_code(sw_key, args=[("was", base_codec::json_str("a")), ("now", base_codec::json_str("b"))])
+        let _ = station_says_in_tx(t, key, 1L, "switched", 3000L, notice=Some(station_store::EntryNotice::coded(sw_code)))?
+        Ok(())
+      }).is_ok(),
+      sw_key + ": seed notice and switch",
+    )
+    // A new turn failing with identical text/key MUST NOT rebind to seq 1 across the switch notice.
+    debug_assert(
+      db.run("INSERT INTO turns(id,session_key,thread,profile,kind,started_at,ended_at,outcome,detail) VALUES('t-b',?1,1,'cc2','message',4000,5000,'failed','rate_limit: cap')", [base_codec::json_str(key)]).is_ok(),
+      sw_key + ": seed model B turn",
+    )
+    let row_b = match db.first("SELECT * FROM turns WHERE id='t-b'", []) { Ok(Some(r)) => r; _ => panic("missing t-b") }
+    let reused = match rebind_failure_notice(db, key, "t-b", row_b, fail_text, fail_notice) { Ok(b) => b; Err(e) => panic(e.message) }
+    debug_assert(!reused, sw_key + ": rebind_failure_notice must not reuse seq 1 across switch notice")
+    // post_retry_failure_notice_in_tx duplicate lookup MUST also emit a new entry after the switch notice.
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        post_retry_failure_notice_in_tx(t, key, 1L, "other: boom", 6000L, failed_turn="t-last")
+      }).is_ok(),
+      sw_key + ": post_retry_failure_notice_in_tx ok",
+    )
+    let latest_n = match db.first("SELECT MAX(n) AS n FROM entries WHERE thread=1", []) { Ok(Some(r)) => int_column(r, "n"); _ => 0L }
+    debug_assert(latest_n == 3L, sw_key + ": expected new failure notice at n=3, got " + latest_n.to_string())
+    // Even with identical text as seq 1, post_retry_failure_notice_in_tx must emit a fresh entry (not reuse seq 1).
+    let dir2 = fo_temp("qms-rebind-dup")
+    let (db2, _o2) = cfgreg_setup(dir2, key, "failed", "rate_limit: cap", "NULL")
+    let (_, exact_notice) = failed_turn_notice_payload("boom", kind=TurnFailKind::Other)
+    let exact_text = { let (t, _) = failed_turn_notice_payload("boom", kind=TurnFailKind::Other); t }
+    debug_assert(
+      db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let (n1, ts1) = station_says_in_tx(t, key, 1L, exact_text, 2000L, notice=Some(exact_notice))?
+        let _ = t.run("UPDATE turns SET about_thread=1, about_n=?1, about_ts=?2 WHERE id='t-last'", [sql_db::int64_to_json(n1), base_codec::json_str(ts1)])?
+        let sw_code = station_ops::notice_code(sw_key, args=[("was", base_codec::json_str("a")), ("now", base_codec::json_str("b"))])
+        let _ = station_says_in_tx(t, key, 1L, "switched", 3000L, notice=Some(station_store::EntryNotice::coded(sw_code)))?
+        post_retry_failure_notice_in_tx(t, key, 1L, "boom", 4000L, failed_turn="t-retry")
+      }).is_ok(),
+      sw_key + ": duplicate test tx ok",
+    )
+    let latest_dup = match db2.first("SELECT MAX(n) AS n FROM entries WHERE thread=1", []) { Ok(Some(r)) => int_column(r, "n"); _ => 0L }
+    debug_assert(latest_dup == 3L, sw_key + ": duplicate lookup must not reuse seq 1 across switch notice, got " + latest_dup.to_string())
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    db2.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+  }
+}
+
+test "quota_model_switch: P1 #3 reassign_session skips title turn and accepts limit: switch to another profile" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("qms-reassign")
+  let key = "chat:qms-reassign"
+  let (db, owner) = cfgreg_setup(dir, key, "failed", "limit:claude-opus-5-5: quota exceeded", "NULL")
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'m-1','message','person','lin@example.com','hi',500);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'" + key + "',NULL);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,notice,at) VALUES(1,2,'m-2','message','station','station','quota','{\"key\":\"station.notice.rateLimit\",\"failed\":true}',2000);" +
+      "UPDATE turns SET about_thread=1, about_n=2, about_ts='m-2' WHERE id='t-last';" +
+      "INSERT INTO turns(id,session_key,thread,profile,kind,started_at,ended_at,outcome) VALUES('t-title','" + key + "',1,'cc1','title',2500,2600,'completed');",
+    ).is_ok(),
+    "seed limit + title + pending",
+  )
+  owner.failed_input.set(key, "1:1")
+  let held_mark = InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }
+  owner.failover.pending_held_stamps.set(key, PendingHeldStamp::{ turn: "t-last", marks: [held_mark] })
+  let batch = match waiting_batch(db, owner, key) { Ok(Some(b)) => b; _ => panic("expected pending batch") }
+  owner.failed_input.set(key, batch.newest())
+  let engine = r2_test_engine(dir, owner.events)
+  let res_cell : Array[Result[Unit, (Int, String)]] = []
+  scope(w, fn(s : Scope) -> Unit {
+    res_cell.push(reassign_session(w, s, engine, db, owner, key, "{\"thread\":1,\"seq\":2,\"profile\":\"cc2\"}"))
+  })
+  engine.close()
+  // Must NOT fail with 409 "notice is not the latest failed turn" or 409 "session has pending messages".
+  match res_cell[0] {
+    Err((409, msg)) => debug_assert(
+      !msg.contains("latest failed turn") && !msg.contains("pending messages"),
+      "P1 #3 reassign_session failed unexpectedly: " + msg,
+    )
+    _ => ()
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "quota_model_switch: P1 #4 async ResumeWake carries failed_turn and overwrites stale quota turn on TerminalNotice" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("qms-async-ft")
+  let key = "chat:qms-async-ft"
+  let (db, owner) = cfgreg_setup(dir, key, "failed", "limit:claude-opus-5-5: quota exceeded", "NULL")
+  debug_assert(db.run("UPDATE sessions SET profile='missing-prof', profile_pinned=1, ws=NULL WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "point to missing profile")
+  let engine = r2_test_engine(dir, owner.events)
+  // Trigger wake_auto directly with ResumeWake carrying failed_turn="t-last".
+  scope(w, fn(s : Scope) -> Unit {
+    wake_auto(w, s, engine, db, owner, key, ResumeWake(1L, station_drivers::GO_ON_AFTER_SPENT, false, None, "", None, "t-last"))
+  })
+  engine.close()
+  let notices = cfgreg_notices(db)
+  debug_assert(notices.length() >= 1, "P1 #4 wake_auto must reach TerminalNotice and post a notice")
+  let row = match db.first("SELECT outcome, COALESCE(detail,'') AS detail FROM turns WHERE id='t-last'", []) { Ok(Some(r)) => r; _ => panic("missing t-last") }
+  debug_assert(!text_column(row, "detail").starts_with("limit:"), "P1 #4 stale limit turn must be overwritten on async TerminalNotice, got " + text_column(row, "detail"))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "quota_model_switch: P1 #5 let_be=1 and stopped suppress goesOn; P1 #6 waiting then wake quota failure still goesOn" (w : World) {
+  station_sys::set_world(w)
+  let spent = station_drivers::GO_ON_AFTER_SPENT
+
+  // P1 #5a: turns.let_be = 1 stops goesOn in handoff_stands_by (even without cut_off_let_be row).
+  let a = hsb_first("qms-letbe", "outcome='failed', detail='limit:claude-opus-5-5: quota exceeded', let_be=1")
+  let j_lb = match handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "model_change", 9000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_lb, "goesOn") == "", "P1 #5 turns.let_be=1 must suppress goesOn, got " + field(j_lb, "goesOn"))
+  a.db.close()
+
+  // P1 #5b: routed connect handoff_threads_go also honors turns.let_be=1.
+  let dir = fo_temp("qms-conn-lb")
+  let key = "feishu:qms-conn-lb"
+  let db = hr_open_db(dir)
+  csh_write_config(dir, true)
+  let owner = br_clock_owner(hs_owner(dir), ActorClock::new(9000L, 0L))
+  debug_assert(owner.notices.keep_in(db).is_ok(), "notices")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('" + key + "','feishu-1','oc_1:om_1','claude','p1',0,'claude-opus-5-5','/w','tok',1,1,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'feishu:feishu-1','oc_1','om_1','" + key + "',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','feishu-1',1);" +
+      "INSERT INTO turns(id,session_key,thread,profile,kind,started_at,ended_at,outcome,detail,let_be) VALUES('t-1','" + key + "',1,'p1','message',5000,6000,'failed','rate_limit: 429',1);",
+    ).is_ok(),
+    "seed connect let_be",
+  )
+  let rec = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-lb-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("session", base_codec::json_str(key)),
+    ("targetSession", base_codec::json_str("feishu:qms-conn-lb-b")),
+    ("to", base_codec::json_str("station-b")),
+    ("reason", base_codec::json_str("model_change")),
+    ("resumeUnanswered", base_codec::json_bool(true)),
+    ("state", base_codec::json_str("prepared")),
+    ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1"))])])),
+  ])
+  let going_lb = match handoff_threads_go(db, owner, rec, 9000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(going_lb, "goesOn") == "", "P1 #5 connect let_be=1 must suppress goesOn")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+  // P1 #5c: target handoff_chat_activate_db must NOT wake by_itself when stopped=true.
+  let b_stop = hsb_other("qms-stop-act", 9000L)
+  let _ = csh_chat_seed_native(b_stop.db, b_stop.dir, LR_KEY, "coming:ws-1", 2)
+  debug_assert(b_stop.db.exec("CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, state TEXT NOT NULL, record TEXT) WITHOUT ROWID").is_ok(), "ensure handed_in")
+  match b_stop.db.run("INSERT OR REPLACE INTO handed_in(handoff,session,state,record) VALUES('h-stop',?1,?2,?3)", [base_codec::json_str(LR_KEY), base_codec::json_str(station_store::HANDED_STAGED), base_codec::json_str("{\"handoffId\":\"h-stop\",\"workspace\":\"ws-1\",\"here\":\"station-b\",\"origin\":{\"station\":\"station-a\"}}")]) {
+    Ok(_) => ()
+    Err(e) => panic("seed staged: " + e.message)
+  }
+  let stop_meta = base_codec::json_obj([("handoffId", base_codec::json_str("h-stop")), ("here", base_codec::json_str("station-b")), ("reason", base_codec::json_str("model_change")), ("receivedAt", base_codec::json_int(9000))])
+  let stop_said = base_codec::json_obj([
+    (HANDOFF_DELTAS[0], base_codec::json_arr([])),
+    (HANDOFF_DELTAS[1], base_codec::json_arr([])),
+    (HANDOFF_DELTAS[2], base_codec::json_arr([])),
+    (HANDOFF_DELTAS[3], base_codec::json_arr([])),
+    (HANDOFF_DELTAS[4], base_codec::json_obj([("messages", base_codec::json_arr([])), ("letters", base_codec::json_arr([]))])),
+    (HANDOFF_DELTAS[5], base_codec::json_bool(true)),
+    (HANDOFF_DELTAS[6], base_codec::json_obj([("goesOn", base_codec::json_str(spent))])),
+  ])
+  debug_assert(handoff_chat_activate_db(b_stop.db, LR_KEY, 2L, "ws-1", stop_meta, stop_said, now_ms=9000L, notices=b_stop.owner.notices).is_ok(), "activate stopped")
+  debug_assert(hsb_told(b_stop) == "", "P1 #5 stopped=true must NOT wake by_itself, got " + hsb_told(b_stop))
+  b_stop.db.close()
+
+  // P1 #6: Turn 1 completed with declared='waiting' (HANDOFF_DONE_WITH true), then Turn 2 wake hits quota failure -> goesOn STILL emitted!
+  let a_w = hsb_first("qms-wait-q", "outcome='completed', detail='', declared='waiting', ended_at=5500")
+  lr_run(a_w, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,thread,outcome,detail) SELECT 't-wake',?1,'message',6000,6500,id,'failed','limit:claude-opus-5-5: quota exceeded' FROM threads WHERE home=?1")
+  let j_w = match handoff_stands_by(a_w.db, a_w.owner, LR_KEY, 1L, "", "model_change", 9000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(field(j_w, "goesOn") == spent, "P1 #6 waiting completed then wake quota fail must still emit goesOn, got " + field(j_w, "goesOn"))
+  debug_assert(prop(j_w, "doneWith") is Bool(true), "P1 #6 doneWith stays true so answered msg is not redelivered")
+  a_w.db.close()
+}
+
+test "quota_model_switch: P1 #7 A -> B -> A clears A stale quota turn and target clearQuota clears existing row" (w : World) {
+  station_sys::set_world(w)
+  let a = hsb_first("qms-aba", "outcome='failed', detail='limit:claude-opus-5-5: quota exceeded', declared='waiting', wait_seconds=300")
+  let j_mc = match handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "model_change", 9000L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(prop(j_mc, "clearQuota") is Bool(true), "P1 #7 clearQuota set on drop_stale_quota")
+  // Simulate source commit transaction clearing A's stale quota turn (as handoff_chat_commit_source_db_deltas does).
+  debug_assert(handoff_step(a.db, fn(t : sql_db::Db) -> Result[Unit, String] { clear_stale_quota_turn_in_tx(t, LR_KEY) }).is_ok(), "clear source")
+  let a_row = match a.db.first("SELECT outcome, detail, declared, wait_seconds FROM turns WHERE id='t-1'", []) { Ok(Some(r)) => r; _ => panic("missing t-1 on A") }
+  debug_assert(text_column(a_row, "outcome") == "aborted" && text_column(a_row, "detail") == "other: model_switched", "P1 #7 A stale quota row neutralized")
+  debug_assert(sql_db::row_val(a_row, "declared") is Null && sql_db::row_val(a_row, "wait_seconds") is Null, "P1 #7 A wait fields cleared")
+  // When B (no turns) sends back to A, A has no stale quota row to resurrect.
+  let b = hsb_other("qms-aba", 9000L)
+  let j_back = match handoff_stands_by(b.db, b.owner, LR_KEY, 2L, "", "manual", 9500L) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(j_back is Null, "B has no turns")
+  let count_stale = match a.db.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND outcome='failed' AND (detail LIKE 'rate_limit%' OR detail LIKE 'limit:%')", [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(count_stale == 0L, "P1 #7 A->B->A must not resurrect stale quota failure row")
+  // Target-side handoff_stands_by_here also honors clearQuota: true when target already had a stale row.
+  let c = hsb_first("qms-aba-tgt", "outcome='failed', detail='rate_limit: 429'")
+  let c_res = handoff_step(c.db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    handoff_stands_by_here(t, LR_KEY, 1L, j_mc, 9000L)
+  })
+  debug_assert(c_res.is_ok(), "handoff_stands_by_here ok")
+  let c_stale = match c.db.first("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1 AND outcome='failed' AND (detail LIKE 'rate_limit%' OR detail LIKE 'limit:%')", [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(c_stale == 0L, "P1 #7 target clearQuota clears pre-existing stale quota failure row")
+  a.db.close()
+  b.db.close()
+  c.db.close()
+}

@@ -124,7 +124,7 @@ test "W27e: ClientCore W28a runtime topics, lock_corrupt, compact chat & auth.co
   let core = ClientCore::new("ws-1", "ws-1/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
   w27e_must(core.is_lock_corrupt(), "corrupt persisted lock detected")
   let sm = core.current_safe_mode_view()
-  w27e_must(sm.locked && sm.lock_corrupt, "project_safe_mode must stay locked when lock_corrupt=true")
+  w27e_must(sm.locked && !sm.signs && sm.me.unwrap_or(core_bus::TypedLockMe::empty()).state_text.is_some(), "project_safe_mode must stay locked when lock_corrupt=true")
 
   // `doing` topic reads live `core.doing`
   let did = core.doing.start("chat.rename", base_codec::json_obj([("station", base_codec::json_str("ws-1/st-1"))]), 1700000000000L)

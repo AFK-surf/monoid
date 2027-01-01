@@ -685,6 +685,227 @@ test "hang_summary_moved_laid_cpu_params reports nonzero cpu counts and omits ze
 }
 
 ///|
+test "hang_summary_moved_dominant_params reports each nonzero count under its own name" {
+  let names = ["mo8_dom_tree", "mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_msgs", "mo8_dom_other"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_dominant_params(all, (1, 2, 3, 4, 5))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_dominant_params(some, (0, 0, 3, 0, 0))
+  attr_is(some, "mo8_dom_paint", 3.0)
+  if some.length() != 1 {
+    panic("zero non-layout dominant-work counts must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in names {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang_summary_moved_cpu_params reports nonzero cpu counts and omits zeros" {
+  let both : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_cpu_params(both, (2, 5))
+  attr_is(both, "mo8_cpu_over_8", 2.0)
+  attr_is(both, "mo8_cpu_measured", 5.0)
+  if both.length() != 2 {
+    panic("expected exactly two mo8 cpu attrs")
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_cpu_params(some, (0, 3))
+  attr_is(some, "mo8_cpu_measured", 3.0)
+  if some.length() != 1 {
+    panic("zero mo8_cpu_over_8 must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in ["mo8_cpu_over_8", "mo8_cpu_measured"] {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang_summary_metric_params emits real invar mo8 telemetry and omits zero or unmeasured fields" {
+  let mo8_names = ["mo8_dom_tree", "mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_msgs", "mo8_dom_other", "mo8_cpu_over_8", "mo8_cpu_measured"]
+  let mlo8_names = ["mlo8_dom_tree", "mlo8_dom_glyph", "mlo8_dom_paint", "mlo8_dom_msgs", "mlo8_dom_other", "mlo8_cpu_over_8", "mlo8_cpu_measured"]
+  let work_off_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let cpu_on : signals::Ref[Bool] = signals::ref_new(true)
+  let cpu_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let tree_tick : signals::Signal[Int] = signals::signal(0)
+  let paint_tick : signals::Signal[Int] = signals::signal(0)
+  let layout_tick : signals::Signal[Int] = signals::signal(0)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::on_message("stillfail_mo8_heavy", fn(_, _) {
+    work_off_ms.v = work_off_ms.v + 12.0
+    cpu_ms.v = cpu_ms.v + 9.5
+  })
+  ui::on_message("stillfail_mo8_wait", fn(_, _) {
+    work_off_ms.v = work_off_ms.v + 11.0
+    cpu_ms.v = cpu_ms.v + 2.5
+  })
+  ui::on_message("stillfail_mo8_unmeasured", fn(_, _) {
+    work_off_ms.v = work_off_ms.v + 10.0
+  })
+  let saved_host = hostapi::host()
+  let prev_now = saved_host.now
+  let prev_cpu = saved_host.thread_cpu_ms
+  let install_clocks = fn() {
+    let h = hostapi::host()
+    let base_now = h.now
+    h.now = fn() { base_now() + work_off_ms.v }
+    h.thread_cpu_ms = fn() { if cpu_on.v { cpu_ms.v } else { -1.0 } }
+    hostapi::set_host(h)
+  }
+  let restore_clocks = fn() {
+    saved_host.now = prev_now
+    saved_host.thread_cpu_ms = prev_cpu
+    hostapi::set_host(saved_host)
+  }
+  let open_tester = fn() {
+    ui::set_work_clock(Option::None)
+    got.v = Option::None
+    let t = ui::Tester::tree(
+      fn(root) {
+        root.box(fn(b) {
+          b.box(fn(inner) {
+            inner.width(view::Live::By(fn() { Some(100.0 + (layout_tick.get() * 10).to_double()) })) |> ignore
+            inner.h(24.0) |> ignore
+            inner.words(view::Live::By(fn() {
+              let tt = tree_tick.get()
+              let _ = paint_tick.get()
+              if tt > 0 {
+                work_off_ms.v = work_off_ms.v + 12.0
+                cpu_ms.v = cpu_ms.v + 9.0
+              }
+              "fixed"
+            }))
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      begun=fn() {
+        ui::journal_shows("Chat")
+        ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+      },
+    )
+    install_clocks()
+    t.frame(ms=16.0)
+    t
+  }
+  let close_tester = fn(t : ui::Tester) -> ui::HangSummary {
+    work_off_ms.v = work_off_ms.v + 50.0
+    t.app_state(false, false)
+    ui::hang_summary_told(Option::None)
+    restore_clocks()
+    t.dispose()
+    match got.v {
+      Some(s) => s
+      Option::None => panic("expected real HangSummary flushed on app hide")
+    }
+  }
+
+  // Window 1: non-layout dragging slow frames covering tree + msgs dominant work,
+  // decidable CPU >= 8 ms, decidable CPU < 8 ms, and unmeasured CPU (-1.0).
+  tree_tick.set(0)
+  paint_tick.set(0)
+  layout_tick.set(0)
+  cpu_on.v = true
+  let t1 = open_tester()
+  // tree-dominant non-layout drag frame (CPU 9.0 ms >= 8 ms)
+  tree_tick.set(1)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.frame(ms=16.0)
+  tree_tick.set(0)
+  // reset tree_tick quietly without dragging before msgs frames
+  t1.frame(ms=16.0)
+  // msgs-dominant non-layout drag frame (CPU 9.5 ms >= 8 ms)
+  paint_tick.set(1)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.post("stillfail_mo8_heavy", "")
+  t1.frame(ms=16.0)
+  // msgs-dominant non-layout drag frame (CPU 2.5 ms < 8 ms)
+  paint_tick.set(2)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.post("stillfail_mo8_wait", "")
+  t1.frame(ms=16.0)
+  // msgs-dominant non-layout drag frame (CPU unmeasured)
+  cpu_on.v = false
+  paint_tick.set(3)
+  t1.touch_raw(1, 0, 20.0, 20.0, t1.time())
+  t1.post("stillfail_mo8_unmeasured", "")
+  t1.frame(ms=16.0)
+  let s1 = close_tester(t1)
+  if hang_bands_over_8(s1.moved) != 4 || hang_bands_over_8(s1.moved_laid) != 0 {
+    panic("expected 4 non-layout and 0 layout moved_over_8 frames, got \{hang_bands_over_8(s1.moved)} / \{hang_bands_over_8(s1.moved_laid)}")
+  }
+  let a1 = attrs_of(hang_summary_metric_params(s1, 12.0))
+  attr_is(a1, "mo8_dom_tree", 1.0)
+  attr_is(a1, "mo8_dom_msgs", 3.0)
+  attr_is(a1, "mo8_cpu_over_8", 2.0)
+  attr_is(a1, "mo8_cpu_measured", 3.0)
+  for k in ["mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_other"] {
+    if collections::ordered_map_get_mapkey(a1, k) is Some(_) {
+      panic(k + " must be omitted when zero")
+    }
+  }
+  for k in mlo8_names {
+    if collections::ordered_map_get_mapkey(a1, k) is Some(_) {
+      panic(k + " must be omitted when no layout drag frames occurred")
+    }
+  }
+
+  // Window 2: layout-only slow drag frame populates mlo8_* and omits every mo8_* field.
+  cpu_on.v = true
+  layout_tick.set(0)
+  let t2 = open_tester()
+  layout_tick.set(1)
+  t2.touch_raw(1, 0, 20.0, 20.0, t2.time())
+  t2.post("stillfail_mo8_heavy", "")
+  t2.frame(ms=16.0)
+  let s2 = close_tester(t2)
+  if hang_bands_over_8(s2.moved) != 0 || hang_bands_over_8(s2.moved_laid) != 1 {
+    panic("expected 0 non-layout and 1 layout moved_over_8 frames, got \{hang_bands_over_8(s2.moved)} / \{hang_bands_over_8(s2.moved_laid)}")
+  }
+  let a2 = attrs_of(hang_summary_metric_params(s2, 12.0))
+  attr_is(a2, "mlo8_cpu_over_8", 1.0)
+  attr_is(a2, "mlo8_cpu_measured", 1.0)
+  for k in mo8_names {
+    if collections::ordered_map_get_mapkey(a2, k) is Some(_) {
+      panic(k + " must be omitted for layout-only slow drag frames")
+    }
+  }
+
+  // Window 3: non-layout slow drag frame with unmeasured CPU omits mo8_cpu_over_8 and mo8_cpu_measured.
+  cpu_on.v = false
+  let t3 = open_tester()
+  paint_tick.set(4)
+  t3.touch_raw(1, 0, 20.0, 20.0, t3.time())
+  t3.post("stillfail_mo8_unmeasured", "")
+  t3.frame(ms=16.0)
+  let s3 = close_tester(t3)
+  if hang_bands_over_8(s3.moved) != 1 {
+    panic("expected 1 non-layout moved_over_8 frame, got \{hang_bands_over_8(s3.moved)}")
+  }
+  let a3 = attrs_of(hang_summary_metric_params(s3, 10.0))
+  attr_is(a3, "mo8_dom_msgs", 1.0)
+  for k in ["mo8_dom_tree", "mo8_dom_glyph", "mo8_dom_paint", "mo8_dom_other", "mo8_cpu_over_8", "mo8_cpu_measured"] {
+    if collections::ordered_map_get_mapkey(a3, k) is Some(_) {
+      panic(k + " must be omitted when zero or CPU is unmeasured")
+    }
+  }
+  ui::on_message("stillfail_mo8_heavy", fn(_, _) { })
+  ui::on_message("stillfail_mo8_wait", fn(_, _) { })
+  ui::on_message("stillfail_mo8_unmeasured", fn(_, _) { })
+}
+
+///|
 test "hang summary reports only positive full redraw counts under their own names" {
   let names = ["dmg_whole_first", "dmg_whole_frame", "dmg_whole_known", "dmg_whole_diff", "dmg_whole_list", "dmg_whole_rebind", "dmg_whole_light", "dmg_whole_capture"]
   let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -2056,4 +2277,302 @@ test "an unsent hang summary drains the slow drag effects too" {
   core::clear_wire_moving()
   core::set_drag_flush_scheduler(Option::None)
   core::serve_end()
+}
+
+///|
+test "hang summary omits nf and ts fields when empty and filters outliers, negatives, zeros, and blanks" {
+  let quiet = sealed_summary(0, 0.0, [])
+  if hang_summary_should_send(quiet) { panic("expected quiet window not to send") }
+  let empty_attrs = attrs_of(hang_summary_metric_params(quiet, 0.0))
+  for k in [
+    "nf_over_200", "nf_kind", "nf_ms", "nf_cpu_ms", "nf_wait_ms", "nf_note", "nf_note_ms", "nf_parts",
+    "ts_site", "ts_ms", "ts_made", "ts_let_go", "ts_changes",
+  ] {
+    if collections::ordered_map_contains_mapkey(empty_attrs, k) {
+      panic("empty summary must omit " + k)
+    }
+  }
+
+  // Outlier nf.ms omits all nf_* worst fields while preserving nf_over_200.
+  let outlier_nf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_nonframe_params(
+    outlier_nf,
+    1,
+    Some(ui::WorstNonFrame::{
+      kind: "messages",
+      ms: hang_outlier_ms + 1.0,
+      cpu_ms: 10.0,
+      wait_ms: 20.0,
+      note: "host/haptic",
+      note_ms: 15.0,
+      parts: [("host/haptic", 15.0)],
+    }),
+  )
+  attr_is(outlier_nf, "nf_over_200", 1.0)
+  for k in ["nf_kind", "nf_ms", "nf_cpu_ms", "nf_wait_ms", "nf_note", "nf_note_ms", "nf_parts"] {
+    if collections::ordered_map_contains_mapkey(outlier_nf, k) {
+      panic("outlier nf.ms must omit " + k)
+    }
+  }
+
+  // Valid nf.ms filters negative/outlier sub-fields and rounds parts to two decimals.
+  let partial_nf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_nonframe_params(
+    partial_nf,
+    2,
+    Some(ui::WorstNonFrame::{
+      kind: "touch-up",
+      ms: 215.346,
+      cpu_ms: -1.0,
+      wait_ms: hang_outlier_ms + 1.0,
+      note: "event/afters",
+      note_ms: hang_outlier_ms + 1.0,
+      parts: [
+        ("event/afters", 12.504),
+        ("bad/high", hang_outlier_ms + 1.0),
+        ("bad/neg", -2.0),
+        ("", 3.0),
+        ("host/haptic", 210.0),
+      ],
+    }),
+  )
+  attr_is(partial_nf, "nf_over_200", 2.0)
+  attr_is(partial_nf, "nf_ms", 215.35)
+  guard collections::ordered_map_get_mapkey(partial_nf, "nf_kind") == Some(codec::Json::String("touch-up")) else {
+    panic("missing nf_kind")
+  }
+  for k in ["nf_cpu_ms", "nf_wait_ms", "nf_note_ms"] {
+    if collections::ordered_map_contains_mapkey(partial_nf, k) {
+      panic("invalid nf field must be omitted: " + k)
+    }
+  }
+  guard collections::ordered_map_get_mapkey(partial_nf, "nf_note") == Some(codec::Json::String("event/afters")) else {
+    panic("missing nf_note")
+  }
+  guard collections::ordered_map_get_mapkey(partial_nf, "nf_parts") == Some(codec::Json::String("event/afters=12.5,host/haptic=210")) else {
+    panic("unexpected nf_parts formatting")
+  }
+
+  // Empty nf.note omits nf_note and nf_note_ms; all-filtered parts omits nf_parts.
+  let no_note_nf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_nonframe_params(
+    no_note_nf,
+    1,
+    Some(ui::WorstNonFrame::{
+      kind: "",
+      ms: 205.0,
+      cpu_ms: 12.344,
+      wait_ms: 192.656,
+      note: "",
+      note_ms: 10.0,
+      parts: [("bad/high", hang_outlier_ms + 5.0)],
+    }),
+  )
+  attr_is(no_note_nf, "nf_ms", 205.0)
+  attr_is(no_note_nf, "nf_cpu_ms", 12.34)
+  attr_is(no_note_nf, "nf_wait_ms", 192.66)
+  for k in ["nf_kind", "nf_note", "nf_note_ms", "nf_parts"] {
+    if collections::ordered_map_contains_mapkey(no_note_nf, k) {
+      panic("empty/filtered nf field must be omitted: " + k)
+    }
+  }
+
+  // tree_structures_worst outlier, zero, and blank omission.
+  let outlier_ts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_tree_struct_params(
+    outlier_ts,
+    Some(ui::WorstTreeStruct::{ site: "show foo.pion:1", ms: hang_outlier_ms + 1.0, made: 1, let_go: 2, changes: 3 }),
+  )
+  if outlier_ts.length() != 0 { panic("outlier ts.ms must omit all ts_* fields") }
+
+  let sparse_ts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_tree_struct_params(
+    sparse_ts,
+    Some(ui::WorstTreeStruct::{ site: "", ms: 8.126, made: 0, let_go: 0, changes: 0 }),
+  )
+  attr_is(sparse_ts, "ts_ms", 8.13)
+  if sparse_ts.length() != 1 { panic("blank/zero ts fields must be omitted") }
+
+  let full_ts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_tree_struct_params(
+    full_ts,
+    Some(ui::WorstTreeStruct::{ site: "show stillfail/src/reports.pion:10", ms: 4.5, made: 2, let_go: 1, changes: 3 }),
+  )
+  guard collections::ordered_map_get_mapkey(full_ts, "ts_site") == Some(codec::Json::String("show stillfail/src/reports.pion:10")) else {
+    panic("missing ts_site")
+  }
+  attr_is(full_ts, "ts_ms", 4.5)
+  attr_is(full_ts, "ts_made", 2.0)
+  attr_is(full_ts, "ts_let_go", 1.0)
+  attr_is(full_ts, "ts_changes", 3.0)
+}
+
+///|
+test "hang summary reports nonframe >=200ms and tree structures worst from real invar paths" {
+  let work_off_ms = signals::ref_new(0.0)
+  let cpu_ms = signals::ref_new(10.0)
+  let show_extra = signals::signal(false)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::on_message_said("stillfail_nf_ts_real", fn(_, _) {
+    hostapi::work_part(fn() { "event/afters" }, fn() {
+      work_off_ms.v = work_off_ms.v + 25.256
+      cpu_ms.v = cpu_ms.v + 10.0
+    })
+    hostapi::work_part(fn() { "host/haptic" }, fn() {
+      work_off_ms.v = work_off_ms.v + 210.0
+      cpu_ms.v = cpu_ms.v + 20.0
+    })
+    show_extra.set(true)
+    true
+  })
+  ui::set_work_clock(Option::None)
+  let saved_host = hostapi::host()
+  let prev_now = saved_host.now
+  let prev_cpu = saved_host.thread_cpu_ms
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b.show(
+          fn() { show_extra.get() },
+          fn(v) {
+            work_off_ms.v = work_off_ms.v + 12.5
+            v.words(view::Live::Is("extra")) |> ignore
+          },
+          loc="stillfail/src/reports.pion:10",
+        )
+        b.box(fn(c) { c.words(view::Live::Is("base")) |> ignore }) |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() {
+      let h = hostapi::host()
+      let base_now = h.now
+      h.now = fn() { base_now() + work_off_ms.v }
+      h.thread_cpu_ms = fn() { cpu_ms.v }
+      hostapi::set_host(h)
+      ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  t.post("stillfail_nf_ts_real", "")
+  t.frame(ms=16.0)
+  work_off_ms.v = work_off_ms.v + 50.0
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  ui::on_message_said("stillfail_nf_ts_real", fn(_, _) { false })
+  saved_host.now = prev_now
+  saved_host.thread_cpu_ms = prev_cpu
+  hostapi::set_host(saved_host)
+  t.dispose()
+  guard got.v is Some(s) else { panic("expected real HangSummary") }
+  if !hang_summary_should_send(s) { panic("expected should_send true") }
+  if s.nonframe_over_200() != 1 { panic("expected nonframe_over_200 == 1, got \{s.nonframe_over_200()}") }
+  let attrs = attrs_of(hang_summary_metric_params(s, 0.0))
+  attr_is(attrs, "nf_over_200", 1.0)
+  guard collections::ordered_map_get_mapkey(attrs, "nf_kind") == Some(codec::Json::String("messages")) else {
+    panic("expected nf_kind=messages")
+  }
+  attr_is(attrs, "nf_cpu_ms", 30.0)
+  guard collections::ordered_map_get_mapkey(attrs, "nf_note") == Some(codec::Json::String("host/haptic")) else {
+    panic("expected nf_note=host/haptic")
+  }
+  attr_is(attrs, "nf_note_ms", 210.0)
+  guard collections::ordered_map_get_mapkey(attrs, "nf_parts") is Some(codec::Json::String(parts)) && parts.contains("host/haptic=210") && parts.contains("event/afters=25.3") else {
+    panic("expected nf_parts to contain host/haptic=210 and event/afters=25.3")
+  }
+  guard collections::ordered_map_get_mapkey(attrs, "ts_site") == Some(codec::Json::String("show stillfail/src/reports.pion:10")) else {
+    panic("expected ts_site=show stillfail/src/reports.pion:10")
+  }
+  guard collections::ordered_map_get_mapkey(attrs, "ts_ms") is Some(codec::Json::Number(ts_ms, _)) && ts_ms >= 12.5 else {
+    panic("expected ts_ms >= 12.5")
+  }
+  guard collections::ordered_map_get_mapkey(attrs, "ts_made") is Some(codec::Json::Number(ts_made, _)) && ts_made >= 1.0 else {
+    panic("expected ts_made >= 1")
+  }
+}
+
+///|
+test "hang summary reports worst_parts from real invar HangSummary and omits when empty" {
+  let csv = hang_summary_parts_csv([
+    ("paint/view", 30.004),
+    ("bad/high", hang_outlier_ms + 1.0),
+    ("bad/neg", -1.0),
+    ("", 5.0),
+    ("paint/shape", 12.567),
+  ])
+  guard csv == "paint/view=30,paint/shape=12.57" else {
+    panic("unexpected hang_summary_parts_csv: " + csv)
+  }
+  guard hang_summary_parts_csv([("bad/high", hang_outlier_ms + 1.0), ("", 1.0)]) == "" else {
+    panic("expected empty hang_summary_parts_csv when all filtered")
+  }
+
+  let work_off_ms = signals::ref_new(0.0)
+  let tick = signals::signal(0)
+  let got : Array[ui::HangSummary] = []
+  ui::set_work_clock(Option::None)
+  let saved_host = hostapi::host()
+  let prev_now = saved_host.now
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b.box(fn(c) {
+          c.words(view::Live::By(fn() {
+            if tick.get() == 1 {
+              hostapi::work_part(fn() { "paint/view" }, fn() { work_off_ms.v = work_off_ms.v + 30.256 })
+              hostapi::work_part(fn() { "paint/shape" }, fn() { work_off_ms.v = work_off_ms.v + 12.5 })
+              "heavy"
+            } else {
+              "light"
+            }
+          }))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() {
+      let h = hostapi::host()
+      let base_now = h.now
+      h.now = fn() { base_now() + work_off_ms.v }
+      hostapi::set_host(h)
+      ui::set_work_clock(Some(fn() { base_now() + work_off_ms.v }))
+      ui::hang_summary_told(Some(fn(s) { got.push(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  // First window: frame with no work_part notes omits worst_parts.
+  work_off_ms.v = work_off_ms.v + 50.0
+  t.app_state(false, false)
+  // Second window: frame with work_part notes emits worst_parts.
+  t.app_state(true, true)
+  tick.set(1)
+  t.frame(ms=16.0)
+  work_off_ms.v = work_off_ms.v + 50.0
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  ui::set_work_clock(Option::None)
+  saved_host.now = prev_now
+  hostapi::set_host(saved_host)
+  t.dispose()
+
+  guard got.length() >= 2 else { panic("expected at least 2 summaries, got \{got.length()}") }
+  let empty_summary = got[0]
+  guard empty_summary.worst_frame_parts().is_empty() else {
+    panic("expected empty worst_frame_parts in first window")
+  }
+  let empty_attrs = attrs_of(hang_summary_metric_params(empty_summary, 0.0))
+  if collections::ordered_map_contains_mapkey(empty_attrs, "worst_parts") {
+    panic("empty worst_frame_parts must omit worst_parts")
+  }
+
+  let heavy_summary = got[got.length() - 1]
+  guard !heavy_summary.worst_frame_parts().is_empty() else {
+    panic("expected non-empty worst_frame_parts in heavy window (got_len=\{got.length()}, json=\{heavy_summary.json().stringify()})")
+  }
+  let heavy_attrs = attrs_of(hang_summary_metric_params(heavy_summary, 0.0))
+  guard collections::ordered_map_get_mapkey(heavy_attrs, "worst_parts") is Some(codec::Json::String(parts)) && parts.contains("paint/view=30.3") && parts.contains("paint/shape=12.5") else {
+    panic("expected worst_parts to contain paint/view=30.3 and paint/shape=12.5")
+  }
 }

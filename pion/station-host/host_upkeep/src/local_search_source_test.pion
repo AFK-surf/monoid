@@ -267,7 +267,7 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
   let fs_json_fields = search_summary_fields("tool", false, "file", ["manyhit"], clock_monotonic_us(), 0L, "miss", false, true, 0, deadline_truncated=true, trunc_kinds=(false, false, false, false, true), file_stats=Some(fs_st))
   match base_codec::json_get(base_codec::json_obj(fs_json_fields), "fileStats") {
     Some(Obj(kvs)) => {
-      debug_assert(kvs.length() == 10, "fileStats must have 10 keys")
+      debug_assert(kvs.length() == 12, "fileStats must have 12 keys")
       debug_assert(base_codec::json_get(base_codec::json_obj(kvs), "cut") is Some(Bool(true)), "fileStats.cut=true")
       debug_assert(base_codec::json_get(base_codec::json_obj(kvs), "hitVisitCap") is Some(Bool(false)), "fileStats.hitVisitCap=false")
     }

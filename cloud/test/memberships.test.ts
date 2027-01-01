@@ -73,7 +73,13 @@ async function connect(h: Harness, station: Station) {
 
 const directory = async (h: Harness) => {
   const directories: any = await h.mf.getDurableObjectNamespace("DIRECTORY", "api");
-  return directories.get(directories.idFromName("primary")) as { unsplitStations(marks?: boolean): Promise<string[]> };
+  return directories.get(directories.idFromName("primary")) as {
+    unsplitStations(marks?: boolean): Promise<string[]>;
+    sqlRows(query: string, ...args: unknown[]): Promise<any[]>;
+    sqlBatch(stmts: [string, ...unknown[]][]): Promise<null>;
+    setWorkspaceLimits(workspace: string, limits: { members?: number | null; stations?: number | null }): Promise<void>;
+    setMayCreate(sub: string, on: boolean): Promise<{ sub: string; may_create: boolean }>;
+  };
 };
 
 test("stations kept one row each, as before, are split into the machine and its workspace, once", async () => {
@@ -86,8 +92,7 @@ test("stations kept one row each, as before, are split into the machine and its 
     assert.equal((await enroll(h, y, await token(alice, home, "nas"))).status, 200);
     assert.equal((await alice("PATCH", `/v1/workspaces/${home}/stations/${x.id}`, { emoji: "🚀", icon: "glyph:rocket" })).status, 200);
     const before = await view(alice, home);
-    const admin = h.as(await h.login("alice"), "admin");
-    const listed = async () => (((await (await admin("GET", "/v1/admin/workspaces")).json()) as any).workspaces as any[]).find((w) => w.id === home).stations;
+    const listed = async () => ((await (await directory(h)).sqlRows("SELECT station, name, emoji, icon FROM station_members WHERE workspace = ? ORDER BY station", home)) as any[]);
     const listedBefore = await listed();
 
     // The table as it was, split again (twice: the second finds it split): the same stations, named and marked the same.
@@ -199,8 +204,7 @@ test("joining and leaving workspaces keeps their memberships; joining stops at t
     assert.equal((await enroll(h, y, late, true)).status, 200, "a third station can join the free workspace");
     // The free plan's three are its limit; a limit of its own lets one more in.
     assert.deepEqual(await enroll(h, extra, extraToken, true), { status: 429, body: { error: "too_many_stations" } });
-    const admin = h.as(await h.login("alice"), "admin");
-    assert.equal((await admin("POST", `/v1/admin/workspaces/${lab}/limits`, { members: 1, stations: 4 })).status, 200);
+    await (await directory(h)).setWorkspaceLimits(lab, { members: 1, stations: 4 });
     assert.equal((await enroll(h, extra, extraToken, true)).status, 200);
     assert.equal((await bob("DELETE", `/v1/workspaces/${lab}/stations/${extra.id}`)).status, 200);
     assert.deepEqual([await count(alice, home), await count(bob, lab)], [2, 3]);
@@ -353,14 +357,6 @@ test("notices and reports are of the workspace the station names, one it is in; 
     // One it is not in, or not a workspace at all.
     assert.deepEqual([(await notify(other)).status, (await notify("nope")).status], [403, 400]);
     assert.equal(sent.length, 0);
-
-    // Reports likewise: the console says the workspace, and the station's name there.
-    const report = (key: string, workspace?: string) => signed(h, x, "/v1/feedback", "stillfail-station-feedback-v1", { key, title: "t", body: "b", ...(workspace ? { workspace } : {}) });
-    assert.equal((await report("k1")).status, 201);
-    assert.equal((await report("k2", lab)).status, 201);
-    assert.equal((await report("k3", other)).status, 403);
-    const listed = ((await (await h.as(aliceTokens, "admin")("GET", "/v1/admin/feedback")).json()) as any).feedback;
-    assert.deepEqual(listed.map((f: any) => [f.number, f.workspace?.id, f.station?.name]), [[2, lab, "lab box"], [1, home, "willow"]]);
   } finally {
     await h.close();
   }
@@ -416,7 +412,7 @@ test("managers see minimal station_memberships on fresh GET alone; pushed frames
     const carol = h.as(carolTokens);
     const dave = h.as(daveTokens);
     // Admit bob to the standard plan so Lab can hold multiple owners.
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     const addRes = await alice("POST", `/v1/workspaces/${home}/members`, { role: "member", emails: ["carol@example.test"] });
@@ -534,7 +530,7 @@ test("queued outbox frames never carry station_memberships across demotion or re
     const erinTokens = await h.login("erin");
     const alice = h.as(aliceTokens);
     const bob = h.as(bobTokens);
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test", "erin@example.test"] })).status, 200);
@@ -598,10 +594,15 @@ test("stationMemberships handles more than 100 distinct peer workspaces without 
 
     const carol = h.as(await h.login("carol"));
     // Create 105 distinct peer workspaces (exceeding DO SQL's 100-parameter limit) and join the station to all of them.
+    const dir = await directory(h);
+    const carolSub = ((await (await carol("GET", "/v1/me")).json()) as any).user.sub as string;
+    const now = h.now();
     for (let i = 0; i < 105; i++) {
-      const res = await admin("POST", "/v1/admin/workspaces", { name: `Peer-${i}`, owners: ["carol@example.test"], members: 5, stations: 5 });
-      assert.equal(res.status, 200);
-      const wsId = ((await res.json()) as any).id as string;
+      const wsId = `01JPEER${String(i).padStart(19, "0")}`;
+      await dir.sqlBatch([
+        ["INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations) VALUES (?, ?, ?, ?, 5, 5)", wsId, `Peer-${i}`, carolSub, now],
+        ["INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", wsId, carolSub, now],
+      ]);
       assert.equal((await enroll(h, x, await token(carol, wsId, `box-${i}`), true)).status, 200);
     }
 
@@ -630,7 +631,7 @@ test("queued station_memberships patch never leaks peer owner email on retry aft
     await h.login("frank");
     const alice = h.as(aliceTokens);
     const bob = h.as(bobTokens);
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
@@ -681,7 +682,7 @@ test("setStationMode omits station_memberships in HTTP response, uses explicit c
     const alice = h.as(aliceTokens);
     const bob = h.as(bobTokens);
     const dave = h.as(daveTokens);
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
@@ -809,7 +810,7 @@ test("addMembers held while sending mail never returns stale peer owners after c
     const alice = h.as(aliceTokens);
     const bob = h.as(bobTokens);
     const dave = h.as(daveTokens);
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
@@ -855,7 +856,7 @@ test("opening events socket replaying buffered Account frames never leaks statio
     const alice = h.as(aliceTokens);
     const bob = h.as(bobTokens);
     const dave = h.as(daveTokens);
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
@@ -904,7 +905,7 @@ test("updating a missing, removed, or foreign-workspace station fails 404 withou
     const bobTokens = await h.login("bob");
     const alice = h.as(aliceTokens);
     const bob = h.as(bobTokens);
-    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    await (await directory(h)).setMayCreate(bobTokens.subject, true);
     const home = await create(alice, "Home");
     const lab = await create(bob, "Lab");
     const member = await key();

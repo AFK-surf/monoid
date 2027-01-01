@@ -3296,34 +3296,37 @@
   "web-pages.security.pairAccept": "承諾",
   "web-pages.security.pairAgain": "新しいコードを取得",
   "web-pages.security.pairBody": "申請者とデバイスを確認し、「承諾」を選ぶとセキュリティコードが表示されます。心当たりがない場合は「拒否」を選んでください。",
-  "web-pages.security.pairBuild": "クライアントバージョン {build}",
+  "web-pages.security.pairBuild": "バージョン",
+  "web-pages.security.pairCanApprove": "承認",
+  "web-pages.security.pairCanApproveWhat": "他のデバイスと重要な操作",
+  "web-pages.security.pairCanEnter": "開く",
+  "web-pages.security.pairCanVault": "保管庫を開く",
   "web-pages.security.pairChecking": "確認中",
   "web-pages.security.pairCodeShown": "下のセキュリティコードを新しいデバイスに入力してください。",
   "web-pages.security.pairDeny": "拒否",
-  "web-pages.security.pairDeviceCode": "デバイス確認コード",
+  "web-pages.security.pairDeviceCode": "確認コード",
   "web-pages.security.pairEnter": "信頼済みデバイスに表示されているセキュリティコードを入力してください",
   "web-pages.security.pairFinding": "信頼済みデバイスに接続中",
-  "web-pages.security.pairGrantHead": "承認すると付与される権限",
-  "web-pages.security.pairGrantSign": "申請元の端末が信頼済み端末になり、他の端末や操作を承認できます",
-  "web-pages.security.pairGrantSignOwn": "あなたの新しい端末が信頼済み端末になり、他の端末や操作を承認できます",
+  "web-pages.security.pairGrantHead": "承認後、このデバイスでできること",
   "web-pages.security.pairGrantVaultPersonal": {
-    "one": "個人キー保管庫「{name}」・{n} 件のシークレット",
-    "other": "個人キー保管庫「{name}」・{n} 件のシークレット"
+    "one": "個人キー保管庫、{n} 件のシークレット",
+    "other": "個人キー保管庫、{n} 件のシークレット"
   },
   "web-pages.security.pairGrantVaultPersonalIn": {
-    "one": "個人キー保管庫「{name}」（{workspace}）・{n} 件のシークレット",
-    "other": "個人キー保管庫「{name}」（{workspace}）・{n} 件のシークレット"
+    "one": "{workspace}の個人キー保管庫、{n} 件のシークレット",
+    "other": "{workspace}の個人キー保管庫、{n} 件のシークレット"
   },
   "web-pages.security.pairGrantVaultWorkspace": {
-    "one": "ワークスペース共有キー保管庫「{name}」・{n} 件のシークレット",
-    "other": "ワークスペース共有キー保管庫「{name}」・{n} 件のシークレット"
+    "one": "ワークスペース共有、{n} 件のシークレット",
+    "other": "ワークスペース共有、{n} 件のシークレット"
   },
   "web-pages.security.pairGrantVaultWorkspaceIn": {
-    "one": "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット",
-    "other": "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット"
+    "one": "{workspace}で共有、{n} 件のシークレット",
+    "other": "{workspace}で共有、{n} 件のシークレット"
   },
   "web-pages.security.pairNone": "オンラインの信頼済みデバイスが見つかりません。承認済みのデバイスで still.fail を開いてから再試行してください。",
   "web-pages.security.pairNote": "セキュリティコードはこのデバイスにのみ表示され、送信されることはありません",
+  "web-pages.security.pairPerson": "{name}、{email}",
   "web-pages.security.pairPersonal": "承認後、このデバイスでパソコンのタスクやスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認ができます。",
   "web-pages.security.pairRequester": "申請者",
   "web-pages.security.pairRetry": "届きませんか？再リクエスト",
@@ -3335,16 +3338,17 @@
   "web-pages.security.pendingApprove": "承認",
   "web-pages.security.pendingBody": "このデバイスのセキュリティコードはここで確認済みですが、承認が完了していません。ご自身のデバイスであれば「承認」を選んでください。セキュリティコードの再入力は不要です。",
   "web-pages.security.pendingBodyOther": "このデバイスのセキュリティコードはここで確認済みですが、承認が完了していません。申請者と権限を確認してから「承認」を選んでください。セキュリティコードの再入力は不要です。",
-  "web-pages.security.pendingDismiss": "無視",
+  "web-pages.security.pendingDismiss": "拒否",
+  "web-pages.security.pendingExpires": "有効期限",
   "web-pages.security.pendingNotKept": "承認しましたが、このデバイスに承認結果を保存できませんでした：{error}",
   "web-pages.security.pendingPartialFailed": "一部のワークスペースで承認が完了しませんでした。後で「設定 › セキュリティ」から続行できます：{error}",
   "web-pages.security.pendingTitle": "未完了のデバイス承認",
+  "web-pages.security.pendingUntil": "{time}有効",
   "web-pages.security.people": "メンバーとデバイス",
   "web-pages.security.peopleCount": {
     "one": "{n} 人",
     "other": "{n} 人"
   },
-  "web-pages.security.promptFor": "アクセス申請先",
   "web-pages.security.protected": "保護済み",
   "web-pages.security.recent": "新規",
   "web-pages.security.remove": "削除",
@@ -4540,9 +4544,9 @@
     "other": "{n} 人のメンバー"
   },
   "web-pages.vault.members.dialogTitle": "ワークスペースのキー保管庫メンバー",
-  "web-pages.vault.members.dismiss": "無視",
-  "web-pages.vault.members.dismissWhat": "参加申請の無視",
-  "web-pages.vault.members.dismissed": "参加申請を無視しました",
+  "web-pages.vault.members.dismiss": "拒否",
+  "web-pages.vault.members.dismissWhat": "参加申請の拒否",
+  "web-pages.vault.members.dismissed": "参加申請を拒否しました",
   "web-pages.vault.members.invite": "追加",
   "web-pages.vault.members.inviteWhat": "ワークスペースのキー保管庫への追加",
   "web-pages.vault.members.invitedKeyed": "追加してキーを付与しました",
@@ -4557,6 +4561,7 @@
   "web-pages.vault.members.requestsTitle": "参加申請",
   "web-pages.vault.members.saveWhat": "共有メンバーの保存",
   "web-pages.vault.members.saved": "共有メンバーを更新しました",
+  "web-pages.vault.members.sep": "、",
   "web-pages.vault.members.statusKeyed": "キー付与済み",
   "web-pages.vault.members.statusNoDevice": "キー保管庫の起動待ち",
   "web-pages.vault.members.statusPendingDevice": "デバイス承認待ち",
@@ -4786,8 +4791,8 @@
   "web-pages.workspace.gitIdentityUnset": "未設定 · このワークスペースの各 station のデフォルト git 設定を使用",
   "web-pages.workspace.gitIdentityValueRequired": "Git 名前または Git メールのどちらかを入力してください",
   "web-pages.workspace.ignore": "無視",
-  "web-pages.workspace.ignoreFailed": "無視できませんでした：{error}",
-  "web-pages.workspace.ignored": "招待を無視しました",
+  "web-pages.workspace.ignoreFailed": "辞退できませんでした：{error}",
+  "web-pages.workspace.ignored": "招待を辞退しました",
   "web-pages.workspace.invitations": "招待",
   "web-pages.workspace.invitedYou": "{inviter} があなたを「{name}」に招待しました",
   "web-pages.workspace.joined": "「{name}」に参加しました",

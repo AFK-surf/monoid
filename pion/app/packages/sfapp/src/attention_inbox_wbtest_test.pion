@@ -87,7 +87,7 @@ test "attention_inbox: desktop opens dual-pane inbox, one stream filtered by its
   sfdesk::wide.attention_ws.set("")
   t.run_for(ui::move_most_ms)
   if !(t.find("4") is Some(_)) { panic("expected bell badge 4 before dismiss") }
-  let dismiss_btn = collections::opt_unwrap(t.query(.Button, label="忽略故障")).rect
+  let dismiss_btn = collections::opt_unwrap(collections::arr_iter(t.all(.Button, label="忽略")).find_first(fn(b) { b.rect.1 + b.rect.3 < 60.0 })).rect
   t.tap(dismiss_btn.0 + dismiss_btn.2 / 2.0, dismiss_btn.1 + dismiss_btn.3 / 2.0)
   t.run_for(ui::move_most_ms)
   if !(t.find("夜里的备份") is Option::None) { panic("dismissed alert still listed; calls=" + collections::arr_map(calls, fn(c) { c.name }).join(",")) }

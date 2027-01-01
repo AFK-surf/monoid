@@ -18,11 +18,11 @@ test("the config names none of still.fail's hosts: every name and key is read fr
   const config = workerdConfig();
   assert.ok(config.includes('(name = "api", worker = (modules = [(name = "api.js", esModule = embed "workers/api.js"), (name = "rules.wasm", wasm = embed "workers/rules.wasm")]'));
   assert.doesNotMatch(config, /still\.fail|monoid\.build|youdid\.wtf|3720\.org|39\.105|cloudflareaccess/);
-  for (const name of ["PUBLIC_ORIGIN", "ADMIN_ORIGIN", "ORG_ORIGIN", "RELAY_URL", "AUTH_SIGNING_KEY", "GRANT_SIGNING_JWK", "OIDC_ISSUER", "EMAIL_FROM", "GCP_TELEMETRY", "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE", "MOVING"]) {
+  for (const name of ["PUBLIC_ORIGIN", "RELAY_URL", "AUTH_SIGNING_KEY", "GRANT_SIGNING_JWK", "OIDC_ISSUER", "EMAIL_FROM", "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY", "APNS_KEY_MORE", "MOVING"]) {
     assert.match(config, new RegExp(`\\(name = "${name}", fromEnvironment = "${name}"\\)`), name);
   }
   // Each of the API's Durable Objects, SQLite where its migration says so; the relay's own is not there (it is iroh-relay).
-  for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "TelemetryLimiter", "RelayLoad", "ServiceStatus"]) {
+  for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "ServiceStatus"]) {
     assert.match(config, new RegExp(`className = "${cls}", uniqueKey = "stillfail-cloud-${cls}", enableSql = true`), cls);
   }
   assert.doesNotMatch(config, /name = "org", worker|service = "org"/);
@@ -34,7 +34,7 @@ test("the config names none of still.fail's hosts: every name and key is read fr
 });
 
 test("the routes are the wrangler files' on the cloud's own hosts: the API's paths first, each site's host for the rest", () => {
-  const env = { PUBLIC_ORIGIN: "https://cloud.example", ADMIN_ORIGIN: "https://admin.cloud.example", PREVIEW_ORIGIN: "https://preview.cloud.example", ROUTES: routes() };
+  const env = { PUBLIC_ORIGIN: "https://cloud.example", PREVIEW_ORIGIN: "https://preview.cloud.example", ROUTES: routes() };
   const to = (url: string) => routeOf(env, new URL(url));
   assert.equal(to("https://cloud.example/v1/me"), "api");
   assert.equal(to("https://cloud.example/healthz"), "api");
@@ -47,13 +47,6 @@ test("the routes are the wrangler files' on the cloud's own hosts: the API's pat
   assert.equal(to("https://cloud.example/terms"), "web");
   assert.equal(to("https://cloud.example/w/1/s/2"), "web");
   assert.equal(to("https://cloud.example/invite"), "web");
-  assert.equal(to("https://admin.cloud.example/v1/admin/users"), "api");
-  assert.equal(to("https://admin.cloud.example/users"), "admin");
-  const org = { ...env, ORG_ORIGIN: "https://org.cloud.example" };
-  assert.equal(to(org.ORG_ORIGIN), null);
-  assert.equal(routeOf(org, new URL("/v1/orgs", org.ORG_ORIGIN)), "api");
-  assert.equal(routeOf(org, new URL("/v1/events", org.ORG_ORIGIN)), "api");
-  assert.equal(routeOf(org, new URL("/org_x/stations", org.ORG_ORIGIN)), null);
   assert.equal(to("https://preview.cloud.example/_stillfail/frame"), "preview");
   assert.equal(to("https://preview.cloud.example/v1/me"), "preview", "the preview host has no API");
   assert.equal(to("https://elsewhere.example/v1/me"), null);
@@ -62,12 +55,9 @@ test("the routes are the wrangler files' on the cloud's own hosts: the API's pat
 
 test("configured origin aliases reach their own API and site, without admitting other hosts or schemes", () => {
   const router = workerdConfig().split("\n").find((line) => line.includes('(name = "router", worker ='))!;
-  for (const name of ["PUBLIC_ORIGIN_ALIASES", "ADMIN_ORIGIN_ALIASES"]) {
-    assert.match(router, new RegExp(`\\(name = "${name}", fromEnvironment = "${name}"\\)`), name);
-  }
+  assert.match(router, /\(name = "PUBLIC_ORIGIN_ALIASES", fromEnvironment = "PUBLIC_ORIGIN_ALIASES"\)/);
   const env = {
     PUBLIC_ORIGIN: "https://cloud.example", PUBLIC_ORIGIN_ALIASES: " , https://old.example, https://older.example,, ",
-    ADMIN_ORIGIN: "https://admin.cloud.example", ADMIN_ORIGIN_ALIASES: " https://old-admin.example, ",
     PREVIEW_ORIGIN: "https://preview.cloud.example", ROUTES: routes(),
   };
   const to = (url: string) => routeOf(env, new URL(url));
@@ -78,8 +68,6 @@ test("configured origin aliases reach their own API and site, without admitting 
     assert.equal(to(`${origin}/w/1/s/2`), "web");
     assert.equal(to(`${origin}/sw.js`), "web");
   }
-  assert.equal(to("https://old-admin.example/v1/admin/users"), "api");
-  assert.equal(to("https://old-admin.example/users"), "admin");
   assert.equal(to("https://preview.cloud.example/v1/me"), "preview");
   assert.equal(to("https://old.example.evil.test/v1/me"), null);
   assert.equal(to("http://old.example/v1/me"), null);
@@ -93,7 +81,7 @@ function site(files: Record<string, string>, handling: StaticEnv["HANDLING"]): S
     const body = files[new URL(request.url).pathname];
     return body === undefined ? new Response(null, { status: 404 }) : new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": "application/octet-stream" } });
   } } as unknown as Fetcher;
-  return { FILES, SITE: "admin", HANDLING: handling, PUBLIC_ORIGIN: "https://cloud.example" };
+  return { FILES, SITE: "web", HANDLING: handling, PUBLIC_ORIGIN: "https://cloud.example" };
 }
 
 test("a site's files are served as Cloudflare's assets are: pages without .html, a directory's index, its _headers, what is missing as its wrangler file says", async () => {
@@ -133,12 +121,10 @@ test("selfhost static worker returns 400 on malformed percent-encoding and keeps
   const unused = { fetch: async () => new Response("unexpected", { status: 500 }) } as unknown as Fetcher;
   const routerEnv: RouterEnv = {
     PUBLIC_ORIGIN: "https://cloud.example",
-    ADMIN_ORIGIN: "https://admin.cloud.example",
     PREVIEW_ORIGIN: "https://preview.cloud.example",
     ROUTES: routes(),
     API: unused,
     WEB: { fetch: (r: Request) => selfhostStatic.fetch(r, webEnv) } as unknown as Fetcher,
-    ADMIN: unused,
     PREVIEW: { fetch: (r: Request) => selfhostStatic.fetch(r, previewEnv) } as unknown as Fetcher,
   };
 

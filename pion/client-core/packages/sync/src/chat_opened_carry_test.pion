@@ -158,11 +158,11 @@ test "chat_opened_carry: a read asked or told of a chat it opened keeps every on
   let held = core.opened_meta.held()
   om_must(held == 24, "held")
   // (read here at once: the leader's, then a sub-chat's)
-  match core.show_read_asked("ws/a", 7, 30) {
+  match core.show_read_asked("ws/a", 7L, 30L) {
     sql::SqlResult::Ok(true) => ()
     _ => panic("chat_opened_carry: read asked")
   }
-  match core.show_read_asked("ws/a", 102, 100) {
+  match core.show_read_asked("ws/a", 102L, 100L) {
     sql::SqlResult::Ok(true) => ()
     _ => panic("chat_opened_carry: read asked (sub)")
   }
@@ -233,6 +233,38 @@ test "chat_opened_carry: never carried where chat moved past the span, or of ano
   s.dispose()
 }
 
+test "chat_opened_carry: colliding db.id on independent shell never satisfies cache_stands or advance" {
+  let rt = effect::Runtime::new()
+  let s1 = sqlite_shell::SqliteShell::new(rt)
+  let (c1, _, _) = oc_open(rt, s1, "acct-oc-coll-1")
+  let s2 = sqlite_shell::SqliteShell::new(rt)
+  let c2 = om_core_again(rt, s2, "acct-oc-coll-2")
+  // Writes of no row level both tables: only the handle tells the two databases apart.
+  for t in ["chat", store::CHAT_OPENED_NAMED] {
+    while c1.db.table_generation(t) < c2.db.table_generation(t) { om_run(c1.db, "DELETE FROM " + t + " WHERE 0") }
+    while c2.db.table_generation(t) < c1.db.table_generation(t) { om_run(c2.db, "DELETE FROM " + t + " WHERE 0") }
+  }
+  let targets = [("ws/a", "sub-0")]
+  let m = c1.opened_meta
+  let got1 = onc_read(c1.db, targets, m)
+  om_must(c1.db.id == c2.db.id && !physical_equal(c1.db, c2.db) && m.cached() > 0 && m.cache_guard.is_current(c2.db), "only the handle differs")
+  // A span of c2's own that starts where c1's cache stands moves nothing of it.
+  let g = c2.db.table_generation("chat")
+  om_run(c2.db, "DELETE FROM chat WHERE 0")
+  m.advance_over_chat_writes(c2.db, "", Map::new(), g, g + 1L)
+  om_must(m.cache_guard.gen_at(0) == g, "advance ignores the other handle")
+  // c1 carries the same span of its own: level with c2 again, and warm.
+  om_run(c1.db, "DELETE FROM chat WHERE 0")
+  m.advance_over_chat_writes(c1.db, "", Map::new(), g, g + 1L)
+  om_must(m.cached() > 0 && m.cache_guard.is_current(c2.db), "level again")
+  let ran2 = s2.ran.length()
+  let got2 = onc_read(c2.db, targets, m)
+  om_must(s2.ran.length() > ran2, "other shell handle forced reread")
+  om_must(got2 == onc_read(c2.db, targets, store::OpenedMetaPending::new()) && got2 != got1, "c2's own rows")
+  s2.dispose()
+  s1.dispose()
+}
+
 // Read only the opened list. A held parent needs no query. A new id detects a rebuild
 // even if the metadata cache supplied every target without SQL.
 fn oc_expect(
@@ -277,11 +309,11 @@ test "chat_opened_carry: ask, undo, confirm and read keep the list and page, sub
     let id = entry.id
     let before = core.chat_gen_now()
     match action {
-      "ask" => match core.show_read_asked(CO_ST, 7, 30) {
+      "ask" => match core.show_read_asked(CO_ST, 7L, 30L) {
         sql::SqlResult::Ok(true) => ()
         _ => panic("ask")
       }
-      "undo" => om_must(core.undo_read_asked().length() == 1, "undo")
+      "undo" => om_must(match core.undo_read_asked() { sql::SqlResult::Ok(xs) => xs.length() == 1; sql::SqlResult::Err(_) => false }, "undo")
       "confirm" => match core.commit_thread_read(CO_ST, 102, 100, 0) {
         sql::SqlResult::Err(e) => panic(e.message)
         _ => ()

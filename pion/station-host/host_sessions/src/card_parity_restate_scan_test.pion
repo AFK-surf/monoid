@@ -313,7 +313,7 @@ test "parity(card-outbox-scan): card_scan_guard lifecycle, rowid/ts/schema inval
     "schema change invalidates scan3",
   )
   // busy_timeout yield: when other holds write lock, begin_card_edit_scan yields immediately & restores busy_timeout.
-  let _ = db.exec("PRAGMA busy_timeout=5000")
+  debug_assert(db.set_busy_timeout_ms(5000).is_ok(), "busy_timeout 5000")
   let _ = other.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("UPDATE threads SET title='locked' WHERE id=1", [])?
     let started = host_shim::wall_ms()

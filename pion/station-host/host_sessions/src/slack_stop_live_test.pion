@@ -143,13 +143,13 @@ test "parity(slack-stop): apply_slack_stop_in_db enforces bot isolation, retry o
 
 test "parity(slack-stop): cross-station forward defers ACK to peer RPC and receiver enforces slack_stops dedup" {
   // 1) Enqueue (Handled) MUST NOT ACK early; ForwardFailed sends false immediately; RPC failures map to false.
-  let ack_deferred : Channel[Bool] = Channel::new(1)
+  let ack_deferred : Channel[host_connects::InboundAck] = Channel::new(1)
   slack_stop_settle_forward_route(ConnectInboundRoute::Handled, Some(ack_deferred))
   debug_assert(ack_deferred.try_recv() is Err(_), "Handled route must defer ACK to on_done")
 
-  let ack_failed : Channel[Bool] = Channel::new(1)
+  let ack_failed : Channel[host_connects::InboundAck] = Channel::new(1)
   slack_stop_settle_forward_route(ConnectInboundRoute::ForwardFailed, Some(ack_failed))
-  debug_assert(ack_failed.try_recv() is Ok(Some(false)), "ForwardFailed immediately withholds ACK")
+  debug_assert(ack_failed.try_recv() is Ok(Some(host_connects::InboundAck::Refused)), "ForwardFailed immediately withholds ACK")
 
   debug_assert(!peer_connect_forward_ok(Err("rpc timeout")), "peer RPC error -> false")
   debug_assert(!peer_connect_forward_ok(Ok(base_codec::json_obj([("ok", base_codec::json_bool(false))]))), "peer ok:false -> false")

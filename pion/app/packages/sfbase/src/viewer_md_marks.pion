@@ -418,19 +418,11 @@ pub fn Viewer::md_notes(self : Viewer) -> Array[MdMark] {
   let whose = self.md_mark_whose()
   let out : Array[MdMark] = []
   for q in w.quotes.get() {
-    let mark = settings::text(Some(q), "mark")
-    guard settings::text(Some(q), "role") == "file" && mark.starts_with(whose) && out.length() < md_marks_most else { continue }
+    let mark = q.mark.unwrap_or("")
+    guard q.role.unwrap_or("") == "file" && mark.starts_with(whose) && out.length() < md_marks_most else { continue }
     match md_where_of(mark, from=utf16::len(whose)) {
       Some((blocks, at, lines, section)) =>
-      out.push(MdMark::{
-        id: settings::text(Some(q), "id"),
-        blocks: blocks,
-        at: at,
-        lines: lines,
-        section: section,
-        text: settings::text(Some(q), "text"),
-        comment: settings::text(Some(q), "comment"),
-      })
+      out.push(MdMark::{ id: q.id, blocks: blocks, at: at, lines: lines, section: section, text: q.text, comment: q.comment })
       Option::None => ()
     }
   }
@@ -456,8 +448,8 @@ fn Viewer::md_mark_picked(self : Viewer, p : ui::WordsPicked, from : Int, to : I
   let quotes = signals::untracked(fn() { w.quotes.get() })
   let mut id = ""
   for let mut i = quotes.length() - 1; i >= 0; i = i - 1 {
-    if settings::text(Some(quotes[i]), "mark") == mark {
-      id = settings::text(Some(quotes[i]), "id")
+    if quotes[i].mark == Some(mark) {
+      id = quotes[i].id
       break
     }
   }

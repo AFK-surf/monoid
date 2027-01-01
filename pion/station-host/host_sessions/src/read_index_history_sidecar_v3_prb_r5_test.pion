@@ -1,0 +1,238 @@
+// R5 regression tests for PR #18892:
+// - P1-1: wide single block (>4,096 unique grams) + 448 existing active_postings blocks + pinned
+//   reader snapshot keeps WAL <= 32 MiB and preserves direct in-memory chunk sealing.
+// - P1-2: cold-start sync_off `maybe_ckpt_after_seal` uses nowait and
+//   multi-tx bridge sealing aborts promptly via `each_row_args_while`.
+// - P2-2: delta step-level cumulative cap keeps a single delta step <= 1,024 blocks and sets
+//   `last_delta_partial_cap()`.
+
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn prb_r5_unique_grams_line(prefix : String, count : Int) -> String {
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let sb = StringBuilder::new()
+  sb.write_string(prefix)
+  for i in 0..<count {
+    let c0 = alpha.slice(i % 26, (i % 26) + 1)
+    let c1 = alpha.slice((i / 26) % 26, ((i / 26) % 26) + 1)
+    let c2 = alpha.slice((i / 676) % 26, ((i / 676) % 26) + 1)
+    let c3 = alpha.slice(((i * 7) + 3) % 26, (((i * 7) + 3) % 26) + 1)
+    sb.write_string(" ")
+    sb.write_string(c0 + c1 + c2 + c3 + c2 + c1 + c0)
+  }
+  sb.to_string()
+}
+
+test "history_sidecar_v3_prb_r5: P1-1 wide single block <=32MiB and direct seal restored" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let cap_bytes : Int64 = 32L * 1024L * 1024L
+  let dir = rhs_tmp("prb-r5-p11-wide")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  // Seed 448 unsealed blocks in active_postings (chunk 0, bids 1..448).
+  let fp_old = dir + "/old448.jsonl"
+  prb_write_dense(w, fp_old, 51, 448)
+  // Build 1 single-block file (16 entries, ~150 KiB) with > 4,096 distinct trigrams.
+  let fp_wide = dir + "/wide1.jsonl"
+  let wsb = StringBuilder::new()
+  for e in 0..<16 {
+    let tok = if e == 0 { "r5widehead" } else if e == 15 { "r5widetail" } else { "r5w" + e.to_string() }
+    wsb.write_string(rhs_make_line("2026-10-18T08:00:00Z", prb_r5_unique_grams_line(tok, 120)))
+  }
+  rhs_write(fp_wide, wsb.to_string())
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(fp_old, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx old448")
+  let hp = wr.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
+  let _ = pin.exec("BEGIN"); let _ = pin.exec("SELECT count(*) FROM meta")
+
+  let wr_res = wr.index_file(fp_wide, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
+  let wal_sz = prb_file_size(hp + "-wal")
+  debug_assert(wal_sz <= cap_bytes, "R5 P1-1 wide single block WAL exceeded 32 MiB: " + wal_sz.to_string())
+  let _ = pin.exec("ROLLBACK"); let _ = pin.close()
+  match wr_res {
+    Ok(_) => ()
+    Err("seal_checkpoint_busy") => {
+      let w2 = host_shim::wall_ms() + 60000L
+      debug_assert(wr.index_file(fp_wide, "claude", now_ms=w2, world=Some(w), wall_ms=w2).is_ok(), "R5 P1-1 resume wide1")
+    }
+    Err(e) => panic("R5 P1-1 unexpected err: " + e)
+  }
+  debug_assert(wr.seal_hot(wall_ms=wall).is_ok(), "seal_hot after wide1")
+
+  // Verify direct in-memory chunk sealing is restored for >= 512-block cold files.
+  // Write a sparse 600-block file (< 100k postings so all 600 blocks commit in one batch).
+  // old448 (448) + wide1 (1) = 449 blocks -> chunk 0 bridges [1..511], chunk 1 [512..1023] seals directly.
+  let ds0 = builders_search::history_sidecar_direct_seal_count()
+  let fp_big = dir + "/big600.jsonl"
+  let bsb = StringBuilder::new()
+  for b in 0..<600 {
+    for e in 0..<32 {
+      let tok = if b == 599 && e == 0 { "r5bigtail" } else { "r5bg" }
+      bsb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" + tok + "\"}]}}\n")
+    }
+  }
+  rhs_write(fp_big, bsb.to_string())
+  let w3 = host_shim::wall_ms() + 60000L
+  debug_assert(wr.index_file(fp_big, "claude", now_ms=w3, world=Some(w), wall_ms=w3).is_ok(), "idx big600")
+  let ds1 = builders_search::history_sidecar_direct_seal_count()
+  debug_assert(ds1 > ds0, "R5 P1-1 expected direct_seal_count to advance for 600-block cold file, before=" + ds0.to_string() + " after=" + ds1.to_string())
+  debug_assert(wr.seal_hot(wall_ms=w3).is_ok(), "seal_hot after big600")
+  wr.close()
+
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=w3) {
+    Ok(x) => x; Err(e) => panic("open rd: " + e)
+  }
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] { Err("unexpected_fb") }
+  for item in [(fp_wide, "r5widehead"), (fp_wide, "r5widetail"), (fp_old, "prbsh51b0"), (fp_big, "r5bigtail")] {
+    let (fp, tok) = item
+    match rd.collect_session_with_fallback(w, [(fp, "claude")], [tok], 10, no_fb, allow_full_verify=true, wall_ms=w3) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+        debug_assert(hs.length() == 1, "R5 P1-1 expected 1 hit for " + tok)
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(e) => panic("R5 P1-1 fallback for " + tok + ": " + e)
+    }
+  }
+  rd.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r5: P1-2 sync_off maybe_ckpt_after_seal nowait <=50ms and bridge cancel <=50ms" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r5-p12-nowait")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  // 1) Cold-start sync_off sealing triggers maybe_ckpt_after_seal -> nowait when reader pins snapshot.
+  // Use sparse blocks so multi-tx bridge sealing completes quickly even in debug builds.
+  let fp1 = dir + "/b500.jsonl"
+  let fp2 = dir + "/b20.jsonl"
+  let s1 = StringBuilder::new()
+  for b in 0..<500 {
+    for _ in 0..<32 {
+      s1.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"p12s" + b.to_string() + "\"}]}}\n")
+    }
+  }
+  rhs_write(fp1, s1.to_string())
+  let s2 = StringBuilder::new()
+  for _ in 0..<(20 * 32) {
+    s2.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"p12t\"}]}}\n")
+  }
+  rhs_write(fp2, s2.to_string())
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  // Explicitly enable synchronous=OFF (cold-start mode) so maybe_ckpt_after_seal uses nowait.
+  debug_assert(wr.set_synchronous_off().is_ok(), "set_synchronous_off")
+  debug_assert(wr.index_file(fp1, "claude", now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx b500")
+  let hp = wr.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
+  let _ = pin.exec("BEGIN"); let _ = pin.exec("SELECT count(*) FROM meta")
+
+  // 2) Bridge scan cancel via each_row_args_while aborts deterministically at the trigger poll.
+  let polls = [0]
+  let fired = [false]
+  let tx_cancel = Some(fn() -> Bool {
+    polls[0] = polls[0] + 1
+    if !fired[0] && polls[0] >= 5 {
+      fired[0] = true
+      return true
+    }
+    fired[0]
+  })
+  let br_res = wr.index_file(fp2, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_tx_cancelled=tx_cancel)
+  debug_assert(match br_res { Err("cancelled") => true; _ => false }, "R5 P1-2b expected Err(cancelled), polls=" + polls[0].to_string())
+  debug_assert(fired[0] && polls[0] >= 5 && polls[0] <= 6, "R5 P1-2b expected immediate bridge cancel at poll 5..6, got " + polls[0].to_string())
+
+  // Now allow bridge seal to complete while `pin` still holds snapshot -> maybe_ckpt_after_seal uses nowait (WAL non-empty, returns Ok).
+  let ck_res = wr.index_file(fp2, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
+  let ck_wal = prb_file_size(hp + "-wal")
+  let _ = pin.exec("ROLLBACK"); let _ = pin.close()
+  debug_assert(ck_res.is_ok(), "R5 P1-2a sync_off maybe_ckpt_after_seal must treat busy nowait as Ok, got " + match ck_res { Ok(_) => "ok"; Err(e) => e })
+  debug_assert(ck_wal > 0L, "R5 P1-2a expected non-empty WAL while snapshot pinned")
+
+  debug_assert(wr.seal_hot(wall_ms=wall).is_ok(), "seal_hot after pin released")
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb_r5: P2-2 delta step cumulative cap <=1024 blocks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r5-p22-delta")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let fp = dir + "/dcap.jsonl"
+  rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "r5dseed"))
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  debug_assert(wr.index_file(fp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "seed dcap")
+
+  // Append 1,200 blocks (38,400 lines): single delta step must stop at <= 1,024 blocks and flag partial cap.
+  let f = match fs::open(w, fp, fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, append: true, create: false }) {
+    Ok(x) => x; Err(e) => panic("append open: " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for b in 0..<1200 {
+    for e in 0..<32 {
+      sb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"r5d_" + b.to_string() + "_" + e.to_string() + "\"}]}}\n")
+    }
+    if (b & 63) == 63 {
+      let _ = fs::write_all(w, f, sb.to_string().to_bytes())
+      sb.reset()
+    }
+  }
+  if sb.to_string().length() > 0 {
+    let _ = fs::write_all(w, f, sb.to_string().to_bytes())
+  }
+  let _ = fs::close(w, f)
+
+  let w2 = host_shim::wall_ms() + 60000L
+  let added1 = match wr.index_file(fp, "claude", now_ms=w2, world=Some(w), trust_append_only=true, wall_ms=w2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => blks
+    Ok(_) => panic("P2-2 expected IndexedDelta")
+    Err(e) => panic("P2-2 delta step 1 err: " + e)
+  }
+  debug_assert(added1 > 0 && added1 <= 1024, "P2-2 delta step added " + added1.to_string() + " blocks (>1024)")
+  debug_assert(wr.last_delta_partial_cap(), "P2-2 expected last_delta_partial_cap() == true")
+
+  let mut caught_up = false
+  for _ in 0..<4 {
+    let w3 = host_shim::wall_ms() + 60000L
+    match wr.index_file(fp, "claude", now_ms=w3, world=Some(w), trust_append_only=true, wall_ms=w3) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, _)) => {
+        if !wr.last_delta_partial_cap() { caught_up = true; break }
+      }
+      Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => { caught_up = true; break }
+      Ok(_) => panic("P2-2 unexpected catch-up outcome")
+      Err(e) => panic("P2-2 catch-up err: " + e)
+    }
+  }
+  debug_assert(caught_up, "P2-2 delta tail did not catch up")
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}

@@ -28,7 +28,7 @@ fn nac_quota(now : Int64, five_pct : Int, week_pct : Int, week_resets_in_ms : In
     ],
     scoped: [],
     credits: None,
-    extra_usage: None,
+    extra_usage: None, pool_expiries: [], non_recurring: false,
     detail: None,
   }
 }
@@ -118,7 +118,7 @@ test "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow 
     } else {
       station_drivers::ProfileHealth::{
         check: Some(station_drivers::ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: now }),
-        quota: Some(station_drivers::ProfileQuota::{ state: "unsupported", checked_at: now, windows: [], scoped: [], credits: None, extra_usage: None, detail: None }),
+        quota: Some(station_drivers::ProfileQuota::{ state: "unsupported", checked_at: now, windows: [], scoped: [], credits: None, extra_usage: None, pool_expiries: [], non_recurring: false, detail: None }),
         spent: false,
         host_unreachable: false,
       }

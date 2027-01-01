@@ -1,0 +1,139 @@
+// Regression gate for `subscribe:workspaceMarks` on 4 KiB WAL SQLite with heavy marked chat payloads
+// (`agents`, `card`, `decision.message`, `last`). Verifies rowid `chat_marks_row` + nested slimming prevent
+// `WITHOUT ROWID` binary-search overflow amplification and keep cold reads bounded (zero test DDL).
+
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+test "heavy-payload workspaceMarks stays compact without WITHOUT ROWID overflow amplification" {
+  let dir = phys_test_dir()
+  let path = dir + "/marks_heavy.db"
+  let ws = "ws1"
+  let st_ids : Array[String] = []
+  for i in 0..<15 { st_ids.push("s" + i.to_string()) }
+  let wss = [(ws, st_ids)]
+  let (ps, core) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open: " + e) }
+  }
+  let db = core.db
+  match store::ensure_chat_indexes_later(db, fn(n : String) -> Bool { n == "chat_marks" }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic("chat_marks: " + e.to_string()) }
+  }
+  let st_cores : Array[sync::ClientCore] = []
+  for i in 0..<15 {
+    let sid = "s" + i.to_string()
+    let sc = sync::ClientCore::new(ws, "ws1/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
+    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_chat_overview(sid, i) }])
+    st_cores.push(sc)
+  }
+  let base_ts = 1_789_900_000_000L
+  let chats_by_st : Array[Array[base_codec::Json]] = []
+  let threads_by_st : Array[Array[base_codec::Json]] = []
+  for _ in 0..<15 {
+    chats_by_st.push([])
+    threads_by_st.push([])
+  }
+  // 80 waiting chats carrying ~10.6 KB each in fields inside MARKS_ROW_KEYS.
+  for i in 0..<80 {
+    let si = i % 15
+    let th = 1000 + i
+    let cid = "wait-" + i.to_string()
+    let last_at = base_ts + i.to_int64() * 1000L
+    threads_by_st[si].push(base_codec::json_obj([
+      ("id", base_codec::json_int(th)), ("surface", base_codec::json_str("chat")),
+      ("last", base_codec::json_int(40)), ("read", base_codec::json_int(38)), ("unread", base_codec::json_int(2)),
+    ]))
+    chats_by_st[si].push(base_codec::json_obj([
+      ("id", base_codec::json_str(cid)), ("ord", base_codec::json_int(i)),
+      ("thread", base_codec::json_int(th)), ("session", base_codec::json_str(cid)),
+      ("title", base_codec::json_str("Wait " + i.to_string())),
+      ("lastActiveAt", base_codec::json_int64(last_at)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(true)),
+      ("decision", base_codec::json_obj([
+        ("seq", base_codec::json_int(40)),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("title", base_codec::json_str("Confirm " + i.to_string())),
+          ("context", base_codec::json_str(perf_repeat_char("C", 1000))),
+          ("options", base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Go")), ("detail", base_codec::json_str(perf_repeat_char("O", 200)))]),
+            base_codec::json_obj([("label", base_codec::json_str("Hold")), ("detail", base_codec::json_str(perf_repeat_char("H", 200)))]),
+          ])),
+          ("assignee", base_codec::json_str("lin@example.com")),
+        ])),
+        ("message", base_codec::json_obj([
+          ("seq", base_codec::json_int(40)), ("authorKind", base_codec::json_str("agent")),
+          ("text", base_codec::json_str(perf_repeat_char("M", 2500))),
+        ])),
+      ])),
+      ("agents", base_codec::json_arr([
+        base_codec::json_obj([
+          ("key", base_codec::json_str("a-" + cid)), ("process", base_codec::json_str("cold")),
+          ("extra", base_codec::json_str(perf_repeat_char("A", 3000))),
+          ("lastTurn", base_codec::json_obj([
+            ("kind", base_codec::json_str("message")), ("outcome", base_codec::json_str("completed")),
+            ("declared", base_codec::json_str("block")), ("ending", base_codec::json_str("need_human")),
+            ("need", base_codec::json_str("Check plan")),
+            ("detail", base_codec::json_str(perf_repeat_char("D", 1200))),
+            ("startedAt", base_codec::json_int64(last_at - 5000L)), ("endedAt", base_codec::json_int64(last_at)),
+          ])),
+        ]),
+      ])),
+      ("last", base_codec::json_obj([
+        ("seq", base_codec::json_int(40)), ("authorKind", base_codec::json_str("agent")),
+        ("text", base_codec::json_str(perf_repeat_char("L", 1000))),
+      ])),
+    ]))
+  }
+  for si in 0..<15 {
+    let _ = st_cores[si].events.put_threads_listed(threads_by_st[si])
+    let _ = st_cores[si].events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats_by_st[si]))]))
+  }
+  let _ = rt_flush_all(db)
+  let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", "warm sum")
+  core.flush_all_md_stores()
+  let _ = store::station_page_documents(db, ws, "brief")
+  let _ = db.flush_soon()
+  let ddl = match db.all("SELECT sql FROM sqlite_master WHERE type='table' AND name='chat_marks_row'") {
+    sql::SqlResult::Ok(rs) => sql::col_text(rs[0], 0)
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); phys_test_gone(dir); panic(e.to_string()) }
+  }
+  if store::sql_has_without_rowid(ddl) {
+    core.stop(); ps.close(); phys_test_gone(dir); panic("chat_marks_row must not use WITHOUT ROWID: " + ddl)
+  }
+  let avg_len = perf_int_of(db, "SELECT CAST(avg(length(json)) AS INTEGER) FROM chat_marks_row WHERE station <> ?", "")
+  let _ = ps.checkpoint_truncate()
+  core.stop()
+  ps.close()
+
+  // Cold reopen summary=true: verify badge=80, compact rows, and bounded 4 KiB read ops (legacy WITHOUT ROWID read ~1800 ops / ~6 MB).
+  let (ps2, core2) = match rt_open_core(path, ws, "ws1/s0", wss) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("reopen: " + e) }
+  }
+  let _ = store::ensure_chat_indexes_later(core2.db, fn(n : String) -> Bool { n == "chat_marks" })
+  ps2.reset_meter()
+  let (resp, _) = match rt_wire_must(core2, "{\"id\":2,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", "cold sum") {
+    Ok(v) => v
+    Err(e) => { core2.stop(); ps2.close(); phys_test_gone(dir); panic("cold sum: " + e) }
+  }
+  let ops = ps2.read_ops()
+  let bytes = ps2.read_bytes()
+  let badge = match rt_parse_json(resp, "cold sum") {
+    Ok(j) => j_i(j_get(j, "value"), "badge")
+    Err(e) => { core2.stop(); ps2.close(); phys_test_gone(dir); panic(e) }
+  }
+  core2.stop()
+  ps2.close()
+  phys_test_gone(dir)
+  if badge != 80 { panic("expected badge=80, got " + badge.to_string()) }
+  if avg_len > 900 { panic("expected slim chat_marks_row avg <= 900 B, got " + avg_len.to_string()) }
+  if ops > 40L || bytes > 163840L {
+    panic("cold heavy workspaceMarks(summary=true) read too much: ops=" + ops.to_string() + " bytes=" + bytes.to_string())
+  }
+}

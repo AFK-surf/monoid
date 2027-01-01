@@ -101,7 +101,18 @@ struct ChatSubSnapshot {
 /// Record the resolved destination `(station, thread)` for an active `chat` subscription `id`.
 /// Updated on every `answer_chat_view` evaluation so moved chats and session-only subscriptions
 /// share one source of truth for `touched_threads` filtering and silent history backfill.
+fn ClientCore::clear_wide_sub_target(self : ClientCore, id : Int64) -> Unit {
+  if let Some((prev_st, prev_th)) = self.chat_sub_targets.wide_targets.get(id) {
+    self.chat_sub_targets.wide_targets.remove(id)
+    if !self.has_open_chat_sub_for_thread_i64(prev_st, prev_th) {
+      self.close_chat_open_slot_i64(prev_st, prev_th)
+    }
+  }
+}
+
 fn ClientCore::note_chat_sub_target(self : ClientCore, id : Int64, station : String, thread : Option[Int]) -> Unit {
+  // R23 P1-14: switching a subscription from wide to narrow always drops the stale wide target and slot.
+  self.clear_wide_sub_target(id)
   match self.chat_sub_snapshots.get(id) {
     Some(snap) if snap.station != station || snap.thread != thread => self.drop_chat_sub_snapshot(id)
     _ => ()
@@ -115,10 +126,56 @@ pub fn ClientCore::chat_sub_resolved_target(self : ClientCore, id : Int64) -> Op
   self.chat_sub_targets.get(id)
 }
 
+/// Lossless `Int64` variant covering both narrow and wide (`> Int32`) `chat` subscriptions.
+pub fn ClientCore::chat_sub_resolved_target_i64(self : ClientCore, id : Int64) -> Option[(String, Option[Int64])] {
+  match self.chat_sub_targets.wide_targets.get(id) {
+    Some((st, th64)) => Some((st, Some(th64)))
+    None => match self.chat_sub_targets.get(id) {
+      Some((st, Some(th))) => Some((st, Some(th.to_int64())))
+      Some((st, None)) => Some((st, None))
+      None => None
+    }
+  }
+}
+
 /// Whether any active `chat` subscription currently resolves to `(station, thread)`
 /// (fail-open if an active subscription on `station` has not yet resolved to a concrete thread).
 pub fn ClientCore::has_open_chat_sub_for_thread(self : ClientCore, station : String, thread : Int) -> Bool {
   self.chat_sub_targets.counts.open(station, thread) || self.snapshot_counts.open(station, thread)
+}
+
+fn ClientCore::note_chat_sub_target_i64(self : ClientCore, id : Int64, station : String, thread : Option[Int64]) -> Unit {
+  match thread {
+    Some(th64) if th64 > 2147483647L || th64 < -2147483648L => {
+      let prev_wide = self.chat_sub_targets.wide_targets.get(id)
+      // R24 P1-15: identical wide target must NOT clear itself or cancel its own open slot/request.
+      if prev_wide == Some((station, th64)) { return }
+      self.note_chat_sub_target(id, station, None)
+      if let Some((prev_st, prev_th)) = prev_wide {
+        if prev_st != station || prev_th != th64 {
+          if !self.has_open_chat_sub_for_thread_i64(prev_st, prev_th) {
+            self.close_chat_open_slot_i64(prev_st, prev_th)
+          }
+        }
+      }
+      self.chat_sub_targets.wide_targets.set(id, (station, th64))
+    }
+    Some(th64) => self.note_chat_sub_target(id, station, Some(th64.to_int()))
+    None => self.note_chat_sub_target(id, station, None)
+  }
+}
+
+/// Lossless `Int64` variant covering wide threads (`> Int32`) whose active subs live in `chat_sub_targets.wide_targets`.
+pub fn ClientCore::has_open_chat_sub_for_thread_i64(self : ClientCore, station : String, thread : Int64) -> Bool {
+  if thread >= -2147483648L && thread <= 2147483647L {
+    return self.has_open_chat_sub_for_thread(station, thread.to_int())
+  }
+  for id in self.chat_sub_targets.wide_targets.keys() {
+    if self.chat_sub_targets.wide_targets.get(id) == Some((station, thread)) {
+      return true
+    }
+  }
+  false
 }
 
 /// Snapshot `rows` (`chat.window`) once when a `chat` subscription opens and reuse it for every
@@ -225,12 +282,12 @@ pub fn ClientCore::chat_windows_let_go(self : ClientCore, topic : protocol::Topi
     }
     let st = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
     match topic.param("thread") {
-      Some(base_codec::Json::Num(n, _)) => {
-        let th = n.to_int()
+      Some(base_codec::Json::Num(n, repr)) => {
+        let th = base_codec::parse_int64_str(repr).unwrap_or(n.to_int64())
         if !self.chat_window_in_use(raw_st + ":t:" + th.to_string()) && !self.chat_window_in_use(st + ":t:" + th.to_string()) {
-          self.close_chat_open_slot(st, th)
+          self.close_chat_open_slot_i64(st, th)
           if raw_st != st {
-            self.close_chat_open_slot(raw_st, th)
+            self.close_chat_open_slot_i64(raw_st, th)
           }
         }
       }
@@ -241,9 +298,16 @@ pub fn ClientCore::chat_windows_let_go(self : ClientCore, topic : protocol::Topi
 
 /// Release the prior page on unsubscribe, subscription id reuse, or a change of destination.
 pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
+  let prev_wide = self.chat_sub_targets.wide_targets.get(id)
   let prev_target = self.chat_sub_targets.get(id)
   self.chat_sub_targets.remove(id)
   self.chat_row_dest_ws.remove(id)
+  if let Some((wst, wth)) = prev_wide {
+    if !self.has_open_chat_sub_for_thread_i64(wst, wth) {
+      self.read_recovery.wide_chat_windows.remove(rr_thread_key_i64(wst, wth))
+      self.close_chat_open_slot_i64(wst, wth)
+    }
+  }
   match self.chat_sub_snapshots.get(id) {
     None => match prev_target {
       Some((res_st, Some(res_th))) => if !self.has_open_chat_sub_for_thread(res_st, res_th) {

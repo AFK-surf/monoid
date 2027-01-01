@@ -1,0 +1,476 @@
+// Adversarial real-SQLite tests for jobs_sidecar descending prefix truncation and lossless continuation:
+// - cap=0 guards (empty allowed; unindexed_jobs or delta alone returns too_many_candidates).
+// - Dense high-hit fast path (limit=6 from top-50 prefix, byte-identical to full scan).
+// - Cross-floor lossless continuation (top-50 invisible/trigram false positives, hits below floor).
+// - 3-source interleaved truncation (posting + unindexed_jobs + delta).
+// - Cross-chunk Bitmap (0x02) / List (0x01) reverse decode, end_rowid cuts, corrupt guard, mid-prefix drift.
+// Uses shared `jse_*` helpers from `jobs_sidecar_e2e_test.pion`. Zero `sleep_ms`.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+
+test "jobs_sidecar e2e: dense prefix fast path, cross-floor continuation, and cap=0 guards" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("prefix-cont")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  jse_add_session(db, "s2", "other")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  let fid = sql_db::file_id_of(db_path)
+
+  // Seed empty sidecar first to test cap=0 with empty/unidx/delta alone.
+  let sc1 = jse_build_published(db, db_path, 1L)
+  let sr1 = match builders_search::open_jobs_sidecar_reader(sc1, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  match jse_query_cands(db, sr1, "absentzzz", 1000L, fid, 0) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      debug_assert(c.rowids.length() == 0 && c.truncated_below.is_none(), "cap=0 empty allowed")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("cap=0 empty unexpected: " + r)
+  }
+  // cap=0 with delta hit -> too_many_candidates.
+  debug_assert(
+    db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(10,'jd0','s1','deltacap','run deltacap','/w',NULL,'td0','exited',10,'')", []).is_ok(),
+    "seed delta cap0",
+  )
+  match jse_query_cands(db, sr1, "deltacap", 1000L, fid, 0) {
+    builders_search::JobsSidecarLookup::Fallback(r) => debug_assert(r == "too_many_candidates", "cap=0 delta: " + r)
+    _ => panic("cap=0 delta expected too_many_candidates")
+  }
+  // Rebuild with one unindexed row and no matching posting: cap=0 -> too_many_candidates.
+  debug_assert(
+    db.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(11,'ju0','s1','unidxonly','run unidxonly','/w',1.5,'tu0','exited',11,'')", []).is_ok(),
+    "seed unidx cap0",
+  )
+  sr1.close()
+  let sc2 = jse_build_published(db, db_path, 2L)
+  let sr2 = match builders_search::open_jobs_sidecar_reader(sc2, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  match jse_query_cands(db, sr2, "absentzzz", 1000L, fid, 0) {
+    builders_search::JobsSidecarLookup::Fallback(r) => debug_assert(r == "too_many_candidates", "cap=0 unidx: " + r)
+    _ => panic("cap=0 unidx expected too_many_candidates")
+  }
+  sr2.close()
+
+  // Seed 220 dense matches (visible) + 30 old visible + 30 newer invisible + 20 newest trigram false positives.
+  let ok = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<220 {
+        let rid = 100 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','denseneedle','run denseneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("dn-" + i.to_string()), base_codec::json_str("tdn-" + i.to_string())],
+        )?
+      }
+      for i in 0..<30 {
+        let rid = 500 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','crossneedle','run crossneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("cn-vis-" + i.to_string()), base_codec::json_str("tcv-" + i.to_string())],
+        )?
+      }
+      for i in 0..<30 {
+        let rid = 530 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s2','crossneedle','run crossneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("cn-hid-" + i.to_string()), base_codec::json_str("tch-" + i.to_string())],
+        )?
+      }
+      for i in 0..<20 {
+        let rid = 560 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','fp','cro ros oss ssn sne nee eed edl dle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("cn-fp-" + i.to_string()), base_codec::json_str("tcf-" + i.to_string())],
+        )?
+      }
+      // Non-matching tail anchor so deleting 530..579 keeps last_rowid intact.
+      let _ = t.run(
+        "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(600,'anchor-600','s1','quiet','echo anchor','/w',NULL,'ta-600','exited',600,'')",
+        [],
+      )?
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok.is_ok(), "seed dense & cross")
+  let sc3 = jse_build_published(db, db_path, 3L)
+  let sr3 = match builders_search::open_jobs_sidecar_reader(sc3, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+
+  // 1. High-density fast path: 220 matches, cap=50, limit=6.
+  let (d_nopf, _) = jse_run_bounded(db, dir, asker, "denseneedle", 6, false, None, fid)
+  let (d_base, _) = jse_run_bounded(db, dir, asker, "denseneedle", 6, true, None, fid)
+  let (d_sc, d_telem) = jse_run_bounded(db, dir, asker, "denseneedle", 6, true, Some(sr3), fid, jobs_candidate_cap=50)
+  debug_assert(d_nopf == d_base && d_base == d_sc, "dense limit=6 byte parity")
+  debug_assert(d_telem.0 == "hit_truncated" && d_telem.1 == 50 && !d_telem.3, "dense telem: " + d_telem.0)
+
+  // Deterministic clock expiry right after batch 1 verifies top-6 hits already come from the 50-row prefix.
+  let mut clock_now = 1000L
+  let client = builders_core::ShellClient::new()
+  let st_fast = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("denseneedle"), 6, 0,
+    prefilter=true, until_ms=Some(1500L), now_ms=fn() -> Int64 { clock_now },
+    jobs_sidecar_db=Some(sr3), jobs_candidate_cap=50, expected_main_file_id=fid,
+  )
+  debug_assert(st_fast.step(db, client) is builders_search::ReadStepResult::Yielded, "fast turn 1")
+  debug_assert(st_fast.step(db, client) is builders_search::ReadStepResult::Yielded, "fast turn 2 (prefix batch)")
+  clock_now = 2000L
+  let mut fast_done = false
+  for _ in 0..<3 {
+    match st_fast.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => { fast_done = true; break }
+      builders_search::ReadStepResult::Failed(e) => panic("fast failed: " + e)
+    }
+  }
+  debug_assert(fast_done, "fast stops immediately after prefix expiry")
+  let d_fast = st_fast.result_raw().join("|")
+  debug_assert(st_fast.jobs_sidecar_telemetry().0 == "hit_truncated", "fast status=hit_truncated")
+  debug_assert(st_fast.truncated_jobs, "fast clock expiry must set truncated_jobs=true")
+  for i in 214..<220 {
+    debug_assert(d_fast.contains("dn-" + i.to_string()), "fast missing dn-" + i.to_string() + ": " + d_fast)
+  }
+  debug_assert(!d_fast.contains("dn-213"), "fast should keep newest 6 hits only: " + d_fast)
+
+  // 2. Cross-floor lossless continuation: top 50 are invisible/false-positive; all 30 visible hits are < floor (530).
+  match jse_query_cands(db, sr3, "crossneedle", 1000L, fid, 50) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "cross50")
+      debug_assert(c.rowids.length() == 50 && c.truncated_below == Some(530L), "cross50 floor=530")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("cross50 fallback: " + r)
+  }
+  let (c_nopf, _) = jse_run_bounded(db, dir, asker, "crossneedle", 100, false, None, fid)
+  let (c_base, _) = jse_run_bounded(db, dir, asker, "crossneedle", 100, true, None, fid)
+  let st_cross = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("crossneedle"), 100, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sr3), jobs_candidate_cap=50, expected_main_file_id=fid,
+  )
+  let mut cross_yields = 0
+  for _ in 0..<200 {
+    match st_cross.step(db, client) {
+      builders_search::ReadStepResult::Yielded => cross_yields = cross_yields + 1
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("cross failed: " + e)
+    }
+  }
+  let c_sc = st_cross.result_raw().join("|")
+  debug_assert(cross_yields >= 2, "cross continuation must yield >= 2 times")
+  debug_assert(st_cross.jobs_sidecar_telemetry().0 == "hit_truncated", "cross status=hit_truncated")
+  debug_assert(c_nopf == c_base && c_base == c_sc, "cross continuation byte parity")
+  for i in 0..<30 {
+    debug_assert(c_sc.contains("cn-vis-" + i.to_string()), "cross missing cn-vis-" + i.to_string())
+  }
+  debug_assert(!c_sc.contains("cn-hid-") && !c_sc.contains("cn-fp-"), "cross no hidden or fp leaks")
+
+  // All 50 prefix candidate rows (530..579) deleted while tail anchor (600) remains intact.
+  debug_assert(db.run("DELETE FROM jobs WHERE rowid >= 530 AND rowid <= 579", []).is_ok(), "delete prefix candidates")
+  let (cd_nopf, _) = jse_run_bounded(db, dir, asker, "crossneedle", 100, false, None, fid)
+  let (cd_base, _) = jse_run_bounded(db, dir, asker, "crossneedle", 100, true, None, fid)
+  let (cd_sc, cd_telem) = jse_run_bounded(db, dir, asker, "crossneedle", 100, true, Some(sr3), fid, jobs_candidate_cap=50)
+  debug_assert(cd_telem.0 == "hit_truncated" && cd_telem.1 == 50, "deleted-prefix telem: " + cd_telem.0)
+  debug_assert(cd_nopf == cd_base && cd_base == cd_sc, "deleted-prefix continuation parity")
+  for i in 0..<30 {
+    debug_assert(cd_sc.contains("cn-vis-" + i.to_string()), "deleted-prefix missing cn-vis-" + i.to_string())
+  }
+  debug_assert(!cd_sc.contains("cn-hid-") && !cd_sc.contains("cn-fp-"), "deleted-prefix no leaks")
+
+  sr3.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar e2e: 3-source interleaved truncation (posting + unindexed_jobs + delta)" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("three-src")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  let fid = sql_db::file_id_of(db_path)
+
+  // (a) Posting-dominant with unindexed_jobs (even postings 100..220, odd unindexed 101..179; posting_floor > unidx_floor).
+  let ok1 = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<40 {
+        let rid = 101 + i * 2
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','mixneedle','run mixneedle','/w',12.5,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("mu-" + i.to_string()), base_codec::json_str("tmu-" + i.to_string())],
+        )?
+      }
+      for i in 0..<61 {
+        let rid = 100 + i * 2
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','mixneedle','run mixneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("mp-" + i.to_string()), base_codec::json_str("tmp-" + i.to_string())],
+        )?
+      }
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok1.is_ok(), "seed mix a")
+  let sc1 = jse_build_published(db, db_path, 1L)
+  let sr1 = match builders_search::open_jobs_sidecar_reader(sc1, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let want_a = jse_sql_rowids(db, "SELECT rowid FROM jobs WHERE rowid <= 500 ORDER BY rowid DESC LIMIT 20", [])
+  match jse_query_cands(db, sr1, "mixneedle", 500L, fid, 20) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "mix_a")
+      jse_assert_i64s_eq(c.rowids, want_a, "mix_a rowids")
+      debug_assert(c.truncated_below == Some(want_a[19]), "mix_a floor")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("mix_a fallback: " + r)
+  }
+  sr1.close()
+
+  // (b) Unindexed-dominant above postings (odd postings 299..317, even unindexed 300..358; unidx_floor > posting_floor).
+  let ok2 = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<10 {
+        let rid = 299 + i * 2
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','mixneedle','run mixneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("mp2-" + i.to_string()), base_codec::json_str("tmp2-" + i.to_string())],
+        )?
+      }
+      for i in 0..<30 {
+        let rid = 300 + i * 2
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','otherjob','run quiet','/w',7.5,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("mu2-" + i.to_string()), base_codec::json_str("tmu2-" + i.to_string())],
+        )?
+      }
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok2.is_ok(), "seed mix b")
+  let sc2 = jse_build_published(db, db_path, 2L)
+  let sr2 = match builders_search::open_jobs_sidecar_reader(sc2, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  let want_b = jse_sql_rowids(db, "SELECT rowid FROM jobs WHERE rowid <= 500 AND typeof(port) != 'null' AND rowid >= 300 ORDER BY rowid DESC LIMIT 20", [])
+  match jse_query_cands(db, sr2, "mixneedle", 500L, fid, 20) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "mix_b")
+      jse_assert_i64s_eq(c.rowids, want_b, "mix_b rowids")
+      debug_assert(c.truncated_below == Some(320L), "mix_b floor=320")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("mix_b fallback: " + r)
+  }
+
+  // (c) Add delta rows above last_rowid (358): mix of matching, non-matching, and unsafe-port delta rows.
+  let ok3 = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let match_rids = [360, 362, 365, 368, 370]
+      for r in match_rids {
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','mixneedle','run mixneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(r), base_codec::json_str("md-" + r.to_string()), base_codec::json_str("tmd-" + r.to_string())],
+        )?
+      }
+      let miss_rids = [361, 363, 364, 366, 367, 369]
+      for r in miss_rids {
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','skip','run skip','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(r), base_codec::json_str("ms-" + r.to_string()), base_codec::json_str("tms-" + r.to_string())],
+        )?
+      }
+      let _ = t.run(
+        "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(372,'md-372','s1','mixneedle','run mixneedle','/w',9.5,'tmd-372','exited',372,'')",
+        [],
+      )?
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok3.is_ok(), "seed delta c")
+  let truth_sql = "SELECT rowid FROM jobs WHERE rowid <= 500 AND (name LIKE '%mixneedle%' OR typeof(port) NOT IN ('null','integer')) ORDER BY rowid DESC LIMIT ?1"
+  let (base_mix, _) = jse_run_bounded(db, dir, asker, "mixneedle", 200, true, None, fid)
+  let (nopf_mix, _) = jse_run_bounded(db, dir, asker, "mixneedle", 200, false, None, fid)
+  debug_assert(base_mix == nopf_mix, "mix baseline parity")
+  for cap in [3, 12, 25, 40, 80] {
+    let want_c = jse_sql_rowids(db, truth_sql, [base_codec::json_int(cap)])
+    match jse_query_cands(db, sr2, "mixneedle", 500L, fid, cap) {
+      builders_search::JobsSidecarLookup::Candidates(c) => {
+        jse_assert_strict_desc(c.rowids, "mix_c_" + cap.to_string())
+        jse_assert_i64s_eq(c.rowids, want_c, "mix_c_" + cap.to_string())
+        debug_assert(c.truncated_below == Some(want_c[cap - 1]), "mix_c floor cap=" + cap.to_string())
+      }
+      builders_search::JobsSidecarLookup::Fallback(r) => panic("mix_c fallback cap=" + cap.to_string() + ": " + r)
+    }
+    let (got_c, tc) = jse_run_bounded(db, dir, asker, "mixneedle", 200, true, Some(sr2), fid, jobs_candidate_cap=cap)
+    debug_assert(tc.0 == "hit_truncated", "mix_c status=hit_truncated cap=" + cap.to_string())
+    debug_assert(got_c == base_mix, "mix_c parity cap=" + cap.to_string())
+  }
+
+  sr2.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}
+
+test "jobs_sidecar e2e: cross-chunk Bitmap/List reverse decode, end_rowid cut, corrupt guard, and mid-prefix drift" (w : World) {
+  station_sys::set_world(w)
+  let dir = jse_tmp("chunk-bmp")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  jse_init(db)
+  jse_add_session(db, "s1", "mine")
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  let fid = sql_db::file_id_of(db_path)
+
+  // Chunk 0: 320 rows -> Bitmap (0x02); Chunk 1: 20 rows -> List (0x01); Chunk 2: 320 rows -> Bitmap (0x02).
+  let ok = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<320 {
+        let rid = 1 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','bmpneedle','run bmpneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("c0-" + i.to_string()), base_codec::json_str("tc0-" + i.to_string())],
+        )?
+      }
+      for i in 0..<20 {
+        let rid = 4096 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','bmpneedle','run bmpneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("c1-" + i.to_string()), base_codec::json_str("tc1-" + i.to_string())],
+        )?
+      }
+      for i in 0..<320 {
+        let rid = 8192 + i
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1','bmpneedle','run bmpneedle','/w',NULL,?3,'exited',?1,'')",
+          [base_codec::json_int(rid), base_codec::json_str("c2-" + i.to_string()), base_codec::json_str("tc2-" + i.to_string())],
+        )?
+      }
+      Ok(())
+    },
+    fn(e) { e },
+  )
+  debug_assert(ok.is_ok(), "seed 3 chunks")
+  let sc_path = jse_build_published(db, db_path, 1L)
+  let sr = match builders_search::open_jobs_sidecar_reader(sc_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+
+  // Verify encoding tags directly so Bitmap/List paths are proven exercised.
+  let mut tag0 = ""
+  let mut tag1 = ""
+  let mut tag2 = ""
+  debug_assert(
+    sr.each_row("SELECT chunk, hex(substr(data,1,1)) FROM postings UNION ALL SELECT chunk, hex(substr(data,1,1)) FROM active_postings", [], fn(c : sql_db::RowCursor) -> Unit {
+      let ch = c.raw_i64(0)
+      let t = c.str(1)
+      if ch == 0L { tag0 = t }
+      if ch == 1L { tag1 = t }
+      if ch == 2L { tag2 = t }
+    }).is_ok(),
+    "inspect posting tags",
+  )
+  debug_assert(tag0 == "02" && tag1 == "01" && tag2 == "02", "expected 02/01/02 got " + tag0 + "/" + tag1 + "/" + tag2)
+
+  // end_rowid inside chunk 2 Bitmap.
+  let w2 = jse_sql_rowids(db, "SELECT rowid FROM jobs WHERE rowid <= 8400 ORDER BY rowid DESC LIMIT 50", [])
+  match jse_query_cands(db, sr, "bmpneedle", 8400L, fid, 50) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "chunk2_cut")
+      jse_assert_i64s_eq(c.rowids, w2, "chunk2_cut")
+      debug_assert(c.truncated_below == Some(8351L), "chunk2_cut floor")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("chunk2_cut fallback: " + r)
+  }
+  // end_rowid inside chunk 1 List, crossing down into chunk 0 Bitmap.
+  let w1 = jse_sql_rowids(db, "SELECT rowid FROM jobs WHERE rowid <= 4105 ORDER BY rowid DESC LIMIT 30", [])
+  match jse_query_cands(db, sr, "bmpneedle", 4105L, fid, 30) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "chunk1_to_0")
+      jse_assert_i64s_eq(c.rowids, w1, "chunk1_to_0")
+      debug_assert(c.truncated_below == Some(301L), "chunk1_to_0 floor")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("chunk1_to_0 fallback: " + r)
+  }
+  // Span all 3 chunks (chunk 2 Bitmap -> chunk 1 List -> chunk 0 Bitmap).
+  let w3 = jse_sql_rowids(db, "SELECT rowid FROM jobs WHERE rowid <= 8200 ORDER BY rowid DESC LIMIT 35", [])
+  match jse_query_cands(db, sr, "bmpneedle", 8200L, fid, 35) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "chunk2_1_0")
+      jse_assert_i64s_eq(c.rowids, w3, "chunk2_1_0")
+      debug_assert(c.truncated_below == Some(315L), "chunk2_1_0 floor")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("chunk2_1_0 fallback: " + r)
+  }
+
+  // Mid-prefix snapshot_changed: cap=80 (> 64 batch), mutate main DB after batch 1 of 64.
+  let db_writer = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (bmp_base, _) = jse_run_bounded(db, dir, asker, "bmpneedle", 1000, true, None, fid)
+  let (bmp_nopf, _) = jse_run_bounded(db, dir, asker, "bmpneedle", 1000, false, None, fid)
+  debug_assert(bmp_base == bmp_nopf, "bmp baseline parity")
+  // Drift-free multi-page tail continuation: cap=80 (2 sidecar batches), remaining 580 rows span tail pages & chunks.
+  let client = builders_core::ShellClient::new()
+  let st_cont = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("bmpneedle"), 1000, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sr), jobs_candidate_cap=80, expected_main_file_id=fid,
+  )
+  let mut cont_yields = 0
+  for _ in 0..<200 {
+    match st_cont.step(db, client) {
+      builders_search::ReadStepResult::Yielded => cont_yields = cont_yields + 1
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("bmp cont failed: " + e)
+    }
+  }
+  debug_assert(cont_yields >= 4, "bmp cont yields=" + cont_yields.to_string())
+  debug_assert(st_cont.jobs_sidecar_telemetry().0 == "hit_truncated" && st_cont.jobs_sidecar_telemetry().1 == 80, "bmp cont telemetry")
+  debug_assert(st_cont.result_raw().join("|") == bmp_base, "bmp cont exact parity")
+
+  // Mid-prefix snapshot_changed: cap=80 (> 64 batch), mutate main DB after batch 1 of 64.
+  let st_drift = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), asker, false, builders_search::terms("bmpneedle"), 1000, 0,
+    prefilter=true, until_ms=Some(9999999999999L), now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=Some(sr), jobs_candidate_cap=80, expected_main_file_id=fid,
+  )
+  debug_assert(st_drift.step(db, client) is builders_search::ReadStepResult::Yielded, "drift turn 1")
+  debug_assert(st_drift.step(db, client) is builders_search::ReadStepResult::Yielded, "drift turn 2 (batch 1 of 64)")
+  debug_assert(st_drift.jobs_sidecar_telemetry().0 == "hit_truncated", "drift active before mutation")
+  debug_assert(
+    db_writer.run(
+      "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(9000,'c3-new','s1','bmpneedle','run bmpneedle','/w',NULL,'tc3-new','exited',9000,'')",
+      [],
+    ).is_ok(),
+    "mid-prefix mutation",
+  )
+  for _ in 0..<200 {
+    match st_drift.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("mid-prefix drift failed: " + e)
+    }
+  }
+  debug_assert(st_drift.jobs_sidecar_telemetry().0 == "fallback:snapshot_changed", "mid-prefix drift telemetry")
+  debug_assert(st_drift.result_raw().join("|") == bmp_base, "mid-prefix drift exact parity")
+
+  // Corrupt chunk 0 Bitmap posting (below floor=8351) still returns corrupt_posting under truncation.
+  sr.close()
+  let sc_bad = match sql_db::Db::attach_isolated(sc_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(sc_bad.run("UPDATE postings SET data = X'01020304050607' WHERE chunk = 0", []).is_ok(), "corrupt chunk 0")
+  let _ = sc_bad.wal_checkpoint_truncate()
+  sc_bad.close()
+  let sr_bad = match builders_search::open_jobs_sidecar_reader(sc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  match jse_query_cands(db, sr_bad, "bmpneedle", 8400L, fid, 50) {
+    builders_search::JobsSidecarLookup::Fallback(r) => debug_assert(r == "corrupt_posting", "corrupt below-floor chunk 0: " + r)
+    _ => panic("expected corrupt_posting for corrupted chunk 0 below floor")
+  }
+
+  sr_bad.close()
+  db_writer.close()
+  db.close()
+  host_native::release_shell()
+  jse_cleanup(dir)
+}

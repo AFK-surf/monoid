@@ -17,7 +17,7 @@ fn tlt_quota(state : String, five : Option[Int], checked_at : Int64) -> station_
     }
     None => []
   }
-  station_drivers::ProfileQuota::{ state: state, windows: windows, scoped: [], credits: None, extra_usage: None, detail: None, checked_at: checked_at }
+  station_drivers::ProfileQuota::{ state: state, windows: windows, scoped: [], credits: None, extra_usage: None, pool_expiries: [], non_recurring: false, detail: None, checked_at: checked_at }
 }
 
 test "parity(claude-setup-token): the pool weighs a token login by what it was told, and one not told as half used" {

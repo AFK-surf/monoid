@@ -232,7 +232,7 @@ fn ClientCore::move_overviews(self : ClientCore, source : String, stations : Arr
     match hit {
       Some(Some(doc)) => out.set(st, doc)
       Some(None) => ()
-      None => match self.warm_overview_fields(st) {
+      None => match self.warm_overview_fields(st, promote_base=!self.db.verified_tables.contains("station_part")) {
         Some((_, fields)) => out.set(st, base_codec::json_obj(fields))
         None => missing.push(st)
       }

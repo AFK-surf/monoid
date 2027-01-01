@@ -24,6 +24,7 @@ import "builders_core"
 import "builders_search"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "sql_db"
 import "station_ops"
 import "station_sys"
@@ -136,7 +137,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.racy_evict_saw_in_scan = false
     state.legacy_v1_cleaned_fid = ""
     state.logged_cfg_err_sig = ""
-    state.pending_reseal = false
+    state.pending_reseal = false; state.pending_compact = false
     state.pending_cold_verify_id = 0L
     state.pending_cold_verify_after_ms = 0L
   }
@@ -297,7 +298,8 @@ fn ReadIndexBuilder::step_history_sidecar(
                 }
                 _ => ()
               }
-              let urgent_waiting = builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()
+              let mut retry_due = false; for it in state.racy_retry { if it.2 <= now { retry_due = true; break } }
+              let urgent_waiting = builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() || retry_due
               if (is_startup_seal_check || (state.scan_done && !urgent_waiting)) && now >= state.periodic_seal_cooldown_until_ms && now >= state.backoff_until_ms {
                 let t0 = read_now_us()
                 match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
@@ -362,15 +364,18 @@ fn ReadIndexBuilder::step_history_sidecar(
         if from_urgent || state.last_work_reason == "" {
           state.last_work_reason = if from_urgent { "urgent" } else { "retry" }
         }
-        match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, retry_attempts=retry_att, from_retry=!from_urgent, now_ms_fn=now_ms) {
+        let fg_y : Array[Bool] = [false]
+        match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, retry_attempts=retry_att, from_retry=!from_urgent, now_ms_fn=now_ms, fg_yielded=Some(fg_y), allow_fg_yield=!from_urgent) {
           Ok(true) => {
+            state.fg_yield_streak = 0
+            if state.backoff_until_ms > now { requeue(); return Ok(true) }
             if !self.is_history_cancelled() {
               let seal_reason = if from_urgent { "urgent" } else { "retry" }
               state.maybe_periodic_seal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, seal_reason, interval_ms=periodic_seal_interval_ms, wal_cap_bytes=periodic_seal_wal_cap_bytes)
             }
             return Ok(false)
           }
-          Ok(false) => return Ok(false)
+          Ok(false) => { if fg_y[0] { if !from_urgent { state.fg_yield_streak = state.fg_yield_streak + 1 }; requeue() }; return Ok(false) }
           Err(e) => {
             if is_step_busy(e) {
               requeue()
@@ -494,19 +499,26 @@ fn ReadIndexBuilder::step_history_sidecar(
       if state.scan_done || state.scan_path_idx >= state.scan_paths.length() {
         return Ok(false)
       }
+      if let Some(res) = self.maybe_compact_during_scan(wr, state, data, now, read_wall(), w_opt, log_fn, now_ms) { return res }
       let (fpath, rt) = state.scan_paths[state.scan_path_idx]
       state.scan_path_idx = state.scan_path_idx + 1
       if state.last_work_reason == "" {
         state.last_work_reason = "scan"
       }
-      match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, now_ms_fn=now_ms) {
+      let fg_y : Array[Bool] = [false]
+      match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, now_ms_fn=now_ms, fg_yielded=Some(fg_y)) {
         Ok(true) => {
+          state.fg_yield_streak = 0
+          if state.backoff_until_ms > now { if !state.scan_done && state.scan_path_idx > 0 { state.scan_path_idx = state.scan_path_idx - 1 }; return Ok(true) }
           if !self.is_history_cancelled() {
             state.maybe_periodic_seal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, "scan", interval_ms=periodic_seal_interval_ms, wal_cap_bytes=periodic_seal_wal_cap_bytes)
           }
           return Ok(false)
         }
-        Ok(false) => return Ok(false)
+        Ok(false) => {
+          if fg_y[0] { state.fg_yield_streak = state.fg_yield_streak + 1; if !state.scan_done && state.scan_path_idx > 0 { state.scan_path_idx = state.scan_path_idx - 1 } }
+          return Ok(false)
+        }
         Err(e) => {
           if is_step_busy(e) && !state.scan_done && state.scan_path_idx > 0 {
             state.scan_path_idx = state.scan_path_idx - 1
@@ -573,22 +585,24 @@ fn ReadIndexBuilder::step_history_sidecar(
         return Ok(false)
       }
       let _ = cleanup_orphan_v3_segments(data, main_db_path=db_path)
+      if self.history_fg_read_cancel_now(state, now_ms) { state.fg_yield_streak = state.fg_yield_streak + 1; return Ok(false) }
       if !(state.pending_cold_verify_id > 0L && now < state.pending_cold_verify_after_ms) && !self.is_history_cancelled() && self.fg_writes.load() == 0 {
         let stop_cb = fn() -> Bool { self.is_history_cancelled() }
+        let fg_hit : Array[Bool] = [false]
+        let fg_cb = fn() -> Bool { if self.history_fg_read_cancel_now(state, now_ms) { fg_hit[0] = true; true } else { false } }
         let cancel_cb = Some(fn() -> Bool { stop_cb() || self.fg_writes.load() > 0 })
-        match wr.compact_if_needed(wall_ms=read_wall(), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb) {
-          Ok(true) => {
-            let _ = wr.flush_pending_cleanup()
-            return Ok(false)
-          }
-          Ok(false) => ()
-          Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => return Ok(false)
+        match wr.compact_if_needed(wall_ms=read_wall(), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_fg_yield=Some(fg_cb)) {
+          Ok(true) => { state.fg_yield_streak = 0; let _ = wr.flush_pending_cleanup(); state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS; return Ok(false) }
+          Ok(false) => { if fg_hit[0] { state.fg_yield_streak = state.fg_yield_streak + 1 }; state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS && (stop_cb() || self.fg_writes.load() > 0 || state.compact_state.last_yielded_fg || state.compact_state.backoff_until_ms > now || state.compact_state.next_due_ms > now) }
+          Err(e) if is_history_interrupt_msg(e) || e == "deadline_exceeded" => { if fg_hit[0] { state.fg_yield_streak = state.fg_yield_streak + 1 }; state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS; return Ok(false) }
           Err(e) => {
             emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
             if wr.is_poisoned() || e.starts_with("cold_seg_corrupt:") {
               let _ = state.handle_v3_hot_error(data, now, w_opt, log_fn, e, wall_ms=read_wall(), stop_word=Some(self.stop_word), now_ms=Some(now_ms), deadline_ms=now + 15000L, is_cancelled=cancel_cb, is_stop_cancelled=Some(stop_cb))
               return Ok(false)
             }
+            state.pending_compact = wr.cold_count() > builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS
+            let _ = state.enter_backoff(now, w_opt, log_fn, e); return Ok(true)
           }
         }
       }
@@ -602,13 +616,14 @@ fn ReadIndexBuilder::step_history_sidecar(
           state.consecutive_rebuilds = 0
           state.backoff_until_ms = 0L
           state.logged_empty_fid = None
-          return Ok(state.pending_cold_verify_id == 0L || now < state.pending_cold_verify_after_ms)
+          let next_due = if state.compact_state.next_due_ms > state.compact_state.backoff_until_ms { state.compact_state.next_due_ms } else { state.compact_state.backoff_until_ms }
+          return Ok((!state.pending_compact || now < next_due) && (state.pending_cold_verify_id == 0L || now < state.pending_cold_verify_after_ms))
         }
         Err(e) => return state.handle_step_seal_error(data, e, now, read_wall(), w_opt, log_fn, Some(self.stop_word))
       }
     }
     None => {
-      if state.pending_reseal {
+      if state.pending_reseal || (state.pending_compact && now >= state.compact_state.backoff_until_ms && now >= state.compact_state.next_due_ms && now >= state.backoff_until_ms) {
         return Ok(match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? { Some(_) => false; None => state.backoff_until_ms > now })
       }
       if state.pending_cold_verify_id > 0L && now >= state.pending_cold_verify_after_ms {
@@ -619,14 +634,8 @@ fn ReadIndexBuilder::step_history_sidecar(
       }
       if !builders_search::has_history_v3_manifest(data) {
         match main_db_opt {
-          Some(d) => {
-            state.empty_main_dv = d.data_version().unwrap_or(-1L)
-            state.empty_main_tc = d.total_changes()
-          }
-          None => {
-            state.empty_main_dv = -1L
-            state.empty_main_tc = -1L
-          }
+          Some(d) => { state.empty_main_dv = d.data_version().unwrap_or(-1L); state.empty_main_tc = d.total_changes() }
+          None => { state.empty_main_dv = -1L; state.empty_main_tc = -1L }
         }
         if state.logged_empty_fid != Some(cur_fid) {
           state.logged_empty_fid = Some(cur_fid)
@@ -657,6 +666,8 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
   retry_attempts~ : Int = 0,
   from_retry~ : Bool = false,
   now_ms_fn~ : () -> Int64 = host_shim::now_ms,
+  fg_yielded~ : Option[Array[Bool]] = None,
+  allow_fg_yield~ : Bool = true,
 ) -> Result[Bool, builders_core::StepError] {
   let next_att = if from_retry { retry_attempts + 1 } else { 0 }
   let eff_force = force_rebuild || state.racy_retry_has_force_rebuild(fpath)
@@ -670,9 +681,14 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     }
   })
   let cancel_cb = Some(fn() -> Bool {
-    host_runtime::cancelled(self.stop) ||
-    host_runtime::cancelled(self.parent_stop) ||
-    self.fg_writes.load() > 0
+    if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) || self.fg_writes.load() > 0 {
+      return true
+    }
+    if allow_fg_yield && self.history_fg_read_cancel_now(state, now_ms_fn) {
+      match fg_yielded { Some(a) => a[0] = true; None => () }
+      return true
+    }
+    false
   })
   let pre_stamp = history_live_stamp_of(fpath)
   let res = wr.index_file(
@@ -684,7 +700,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     trust_append_only=true,
     wall_ms=wall,
     force_rebuild=eff_force,
-    is_cancelled=cancel_cb,
+    is_cancelled=cancel_cb, is_tx_cancelled=cancel_cb,
   )
   state.sync_active_from_writer(wr)
   match res {
@@ -736,18 +752,22 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     }
     Err(e) => {
       if is_history_interrupt_msg(e) || e == "deadline_exceeded" {
-        if self.is_history_cancelled() {
+        if self.is_history_cancelled() || match fg_yielded { Some(a) => a[0]; None => false } {
           return Ok(false)
         }
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
       }
-      if is_history_seal_busy_msg(e) {
-        let msg = if e.contains("is locked") { e } else { "database is locked: " + e }
-        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
+      if e == "seal_checkpoint_busy" {
+        state.backoff_until_ms = now_ms_fn() + HISTORY_SIDECAR_RACY_RETRY_MS; state.backoff_retry_scan = true
+        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked: " + e }))
       }
+      if e.starts_with("sql_retryable:") || builders_search::is_history_writer_resource_err(e) {
+        if wr.is_poisoned() && !history_sidecar_needs_rotate(e) && !e.starts_with("cold_seg_corrupt:") { wr.close_no_ckpt(); state.writer = None }
+        let _ = state.enter_backoff(now_ms_fn(), w_opt, log_fn, e); return Ok(true)
+      }
+      if is_history_seal_busy_msg(e) { return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: if e.contains("is locked") { e } else { "database is locked: " + e } })) }
       if e == "sidecar_closed" || (wr.is_poisoned() && !history_sidecar_needs_rotate(e) && !e.starts_with("cold_seg_corrupt:")) {
-        wr.close_no_ckpt()
-        state.writer = None
+        wr.close_no_ckpt(); state.writer = None
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: if e.contains("is locked") { e } else { "database is locked: " + e } }))
       }
       if e.starts_with("cold_seg_corrupt:") || wr.is_poisoned() || history_sidecar_needs_rotate(e) {

@@ -280,3 +280,55 @@ test "fb293_pr3: profile_is_billed_per_use and local_switch_candidates enforce b
   let u_empty_auth = local_usable_accounts([sub2], "", false, [], "claude", "claude-sonnet-4-6", "ws-a", "auth", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
   account_rules_must(u_empty_auth.own_ok, "empty own_profile retains own_ok=true on auth:")
 }
+
+test "poolExpiries step cached usage, respect partial expiry, and keep non-recurring windows from faking refill" {
+  // Partial expiry at 2000 (99% used, 1% left), full exhaustion at 3000, monthly reset at 5000.
+  let q_partial = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":99},{\"at\":3000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1000\"}}")
+  account_rules_must(!quota_exhausted(q_partial, "claude-opus-5-5", 1500.0), "usable before first expiry")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 1500.0) == Some(50.0), "50% left before first expiry")
+  account_rules_must(!quota_exhausted(q_partial, "claude-opus-5-5", 2000.0), "still usable with 1% left after partial expiry")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 2000.0) == Some(1.0), "partial expiry drops left percent to 1%")
+  account_rules_must(quota_refill_at(q_partial, "claude-opus-5-5", 2000.0) is None, "not exhausted at 99%")
+  account_rules_must(quota_exhausted(q_partial, "claude-opus-5-5", 3000.0), "exhausted once final supplemental bucket expires")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 3000.0) is None, "no left percent at 100%")
+  account_rules_must(quota_refill_at(q_partial, "claude-opus-5-5", 3000.0) == Some(5000.0), "refill points to monthly reset")
+  account_rules_must(!quota_exhausted(q_partial, "claude-opus-5-5", 5000.0), "recovers once recurring monthly window resets")
+  account_rules_must(quota_left_percent(q_partial, "claude-opus-5-5", 5000.0) == Some(100.0), "100% left on monthly reset")
+
+  // Exhausted non-recurring trial window never reports expiry as a refill time and stays exhausted past expiry.
+  let q_trial_spent = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"}}")
+  account_rules_must(quota_exhausted(q_trial_spent, "claude-opus-5-5", 1900.0), "exhausted trial before expiry")
+  account_rules_must(quota_refill_at(q_trial_spent, "claude-opus-5-5", 1900.0) is None, "exhausted trial expiry is not a refill time")
+  account_rules_must(quota_exhausted(q_trial_spent, "claude-opus-5-5", 2500.0), "exhausted trial stays exhausted past expiry")
+  account_rules_must(quota_refill_at(q_trial_spent, "claude-opus-5-5", 2500.0) is None, "expired trial has no refill")
+
+  // Active trial-only account expires at 2000 and stays exhausted rather than resetting to 0%.
+  let q_trial_active = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"trial\",\"usedPercent\":20,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"400 / 500\"}}")
+  account_rules_must(!quota_exhausted(q_trial_active, "claude-opus-5-5", 1500.0), "trial usable before expiry")
+  account_rules_must(quota_exhausted(q_trial_active, "claude-opus-5-5", 2000.0), "non-recurring trial exhausted at expiry")
+
+  // Overage credits keep account usable past poolExpiries.
+  let q_overage = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":67,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"500 / 1500\"}}")
+  account_rules_must(!quota_exhausted(q_overage, "claude-opus-5-5", 2000.0), "overage credits stay usable past poolExpiries")
+
+  // Shared transition/epoch/projection helpers: track both poolExpiries and recurring resetsAt, keep post-reset epoch distinct,
+  // and preserve intermediate exhaustion/recovery transitions (95% -> 100% -> 94% -> 100%).
+  account_rules_must(quota_next_transition_after_json(q_partial, 1500L) == 2000L, "next transition before first expiry is 2000")
+  account_rules_must(quota_next_transition_after_json(q_partial, 3000L) == 5000L, "next transition after last expiry is recurring monthly reset 5000")
+  account_rules_must(quota_next_transition_after_json(q_trial_spent, 2000L) == 0L, "non-recurring trial resetsAt is not a future reset transition")
+  let ep_pre = quota_pool_epoch_json(q_partial, 1500.0)
+  let ep_exp = quota_pool_epoch_json(q_partial, 3000.0)
+  let ep_rst = quota_pool_epoch_json(q_partial, 5000.0)
+  account_rules_must(ep_pre == 0 && ep_exp == 2 && ep_rst > 2 && ep_rst != ep_pre, "epochs distinguish pre-expiry, expired, and post-reset")
+  let q_bounce = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1000,\"usedPercent\":98},{\"at\":2000,\"usedPercent\":100},{\"at\":3000,\"usedPercent\":94},{\"at\":4000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":95,\"resetsAt\":9000,\"minutes\":43200}]}")
+  let proj = quota_project_borrow_expiries_json(q_bounce)
+  account_rules_must(proj.length() == 3, "borrow projection preserves 100 -> 0 -> 100 transitions and strips volatile 98%")
+  account_rules_must(ar_num(proj[0], "at") == Some(2000.0) && ar_num(proj[0], "usedPercent") == Some(100.0), "first transition at 2000 -> 100")
+  account_rules_must(ar_num(proj[1], "at") == Some(3000.0) && ar_num(proj[1], "usedPercent") == Some(0.0), "recovery transition at 3000 -> 0")
+  account_rules_must(ar_num(proj[2], "at") == Some(4000.0) && ar_num(proj[2], "usedPercent") == Some(100.0), "second exhaustion at 4000 -> 100")
+
+  // Regular snapshots without poolExpiries keep standard minute-bucket caching (no sub-minute transition or epoch churn).
+  let q_regular = ar_parse("{\"state\":\"ok\",\"windows\":[{\"kind\":\"primary\",\"usedPercent\":40,\"resetsAt\":5000,\"minutes\":300}]}")
+  account_rules_must(quota_next_transition_after_json(q_regular, 1500L) == 0L, "regular snapshot without poolExpiries has no sub-minute transition")
+  account_rules_must(quota_pool_epoch_json(q_regular, 1500.0) == 0 && quota_pool_epoch_json(q_regular, 5000.0) == 0, "regular snapshot without poolExpiries stays at epoch 0")
+}

@@ -4032,7 +4032,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
       `${jobName} must allow pion-ui-cold-cas success or skipped`,
     );
     assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, `${jobName} must skip CAS cache restore when prewarmed`);
-    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas/, `${jobName} must download pion-ui-cold-cas artifact`);
+    assert.match(block, /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*(?:\*download-cold-cas-run|&download-cold-cas-run bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-ui-cold-cas "\$RUNNER_TEMP\/cold-cas")/, `${jobName} must download pion-ui-cold-cas artifact`);
     assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
   }
 
@@ -4046,7 +4046,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(uiCheck, /id:\s*cas-cache\n\s+if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, "pion-ui-check must skip CAS cache restore when prewarmed");
   assert.match(
     uiCheck,
-    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
+    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*&download-cold-cas-run bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-ui-cold-cas "\$RUNNER_TEMP\/cold-cas"[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
     "pion-ui-check must download and unpack pion-ui-cold-cas before marking pion-ui-cas-start",
   );
   assert.match(
@@ -4285,7 +4285,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(coreTest, /id:\s*git-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
   assert.match(
     coreTest,
-    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-client-core-cold-cas/,
+    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*run:\s*bash scripts\/download-artifact\.sh "\$GITHUB_RUN_ID" pion-client-core-cold-cas "\$RUNNER_TEMP\/cold-core-cas"/,
   );
   assert.match(
     coreTest,
@@ -4361,7 +4361,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(host, new RegExp(`id:\\s*cas-cache\\n\\s*if:\\s*needs\\.${coldJob}\\.result != 'success'`), hostJob);
     assert.match(
       host,
-      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*uses:\\s*actions\\/download-artifact@v8[\\s\\S]*name:\\s*pion-app-host-win-${arch}-cold-cas`),
+      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*GH_TOKEN:\\s*\\$\\{\\{\\s*github\\.token\\s*\\}\\}[\\s\\S]*\\. \\.github/ensure-win-unzip\\.sh[\\s\\S]*bash scripts/download-artifact\\.sh "\\$GITHUB_RUN_ID" pion-app-host-win-${arch}-cold-cas "\\$RUNNER_TEMP/cold-win-cas"`),
       hostJob,
     );
     assert.match(host, new RegExp(`Unpack prewarmed cold Windows ${arch === "x64" ? "x64" : "ARM64"} CAS[\\s\\S]*cas`), hostJob);
@@ -4942,11 +4942,12 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
   assert.ok(parts.length > 0);
   assert.ok(!parts.includes("share"));
 
+  const ENTERPRISE_PARTS = new Set(["api", "admin"]);
   const deployParts = JSON.parse(execFileSync("python3", [
     "-c",
     'import importlib.util, json; s = importlib.util.spec_from_file_location("deploy", "cloud/deploy.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(list(m.PARTS)))',
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", env: { ...process.env, STILLFAIL_CLOUD: "" } })) as string[];
-  const known = new Set(deployParts);
+  const known = new Set([...deployParts, ...ENTERPRISE_PARTS]);
   for (const part of parts) assert.ok(known.has(part), `unknown default part in monoid.yml: ${part}`);
 
   const script = doc.jobs!.deploy!.steps!.find((s) => s.id === "parts")!.run!;
@@ -4969,7 +4970,7 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     assert.equal(ok.res.status, 0, ok.res.stderr);
     assert.equal(ok.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview\nhas_admin=true\n");
 
-    const all = run(deployParts.join(" "));
+    const all = run([...new Set([...deployParts, ...ENTERPRISE_PARTS])].join(" "));
     assert.equal(all.res.status, 0, all.res.stderr);
     assert.equal(all.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview status site site-beta\nhas_admin=true\n");
 
@@ -4987,6 +4988,38 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow step env blocks contain no duplicate keys", () => {
+  for (const name of ["pipeline", "deploy-enterprise", "monoid", "move-cloud", "contributions-cloud"]) {
+    const lines = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8").split(/\r?\n/);
+    let envIndent: number | null = null;
+    let seen = new Map<string, number>();
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (envIndent !== null) {
+        if (indent <= envIndent) {
+          envIndent = null;
+          seen = new Map();
+        } else {
+          const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(trimmed);
+          if (m) {
+            const key = m[1]!;
+            assert.equal(seen.has(key), false, `${name}.yml:${i + 1} duplicates env key ${key} (first defined at line ${seen.get(key)})`);
+            seen.set(key, i + 1);
+          }
+          continue;
+        }
+      }
+      if (/^env:\s*(#.*)?$/.test(trimmed)) {
+        envIndent = indent;
+        seen = new Map();
+      }
+    }
   }
 });
 

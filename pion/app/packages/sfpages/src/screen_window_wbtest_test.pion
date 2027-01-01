@@ -939,3 +939,177 @@ test "a composer's part kept for a send's flight by the same key and the same no
     }
   }
 }
+
+///|
+test "dual-window screen catcher ownership keeps surviving window working and blurs both catchers on control loss and revoke" {
+  let r = mouse_rig()
+  r.live(others=[])
+  let s = r.sess()
+  let u = r.ui()
+  let key = screen_key(s.station, s.screen)
+  let at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: s.station, screen: s.screen, title: "", until_gone: false }
+  let k0 = collections::opt_unwrap(u.catcher)
+  r.tap_at(0.5, 0.5)
+  if !ui::key_catcher_focused(k0) { panic("expected W0 catcher focused after W0 click") }
+  // Open a second in-process window rendering the same screen without handing off W0.
+  r.t.set_windows_in_process(true)
+  ui::set_window_tree(fn(wid, _) {
+    fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0), loc="src/sfpages/screen_window_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_window_wbtest_test.pion@stillfail") |> ignore
+      screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() {
+        root.at_moment(root.logic_at(), fn() { ui::window_close_here(wid) }, loc="src/sfpages/screen_window_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/screen_window_wbtest_test.pion@stillfail")
+    }
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  })
+  let wid1 = ui::window_open_here("screen-w1")
+  r.t.set_window_beside_size(wid1, rig_w, rig_h)
+  r.t.draw()
+  let k1 = collections::opt_unwrap(u.catcher)
+  if k0.tree_id() == k1.tree_id() { panic("expected distinct catcher trees for W0 and W1") }
+  // Clicking, middle-clicking, and right-clicking W0 while both windows are open focus W0's catcher, not W1's.
+  let (mx, my) = r.at(0.5, 0.5)
+  ui::key_catcher_focus_set(k0, false)
+  ui::key_catcher_focus_set(k1, false)
+  r.t.draw()
+  r.tap_at(0.5, 0.5)
+  if !ui::key_catcher_focused(k0) || ui::key_catcher_focused(k1) { panic("expected clicking W0 to focus only W0 catcher while W1 is open") }
+  ui::key_catcher_focus_set(k0, false)
+  r.t.draw()
+  r.t.button_down(mx, my, 3)
+  r.t.button_up(mx, my, 3)
+  r.t.draw()
+  if !ui::key_catcher_focused(k0) || ui::key_catcher_focused(k1) { panic("expected middle-click in W0 to focus only W0 catcher") }
+  ui::key_catcher_focus_set(k0, false)
+  r.t.draw()
+  r.t.right_click(mx, my)
+  r.t.draw()
+  if !ui::key_catcher_focused(k0) || ui::key_catcher_focused(k1) { panic("expected right-click in W0 to focus only W0 catcher") }
+  // deck_toggled and keys_tray_toggled in W0 only blur W0's catcher, leaving W1 focused.
+  ui::key_catcher_focus_set(k1, true)
+  r.t.draw()
+  deck_toggled(u)
+  r.t.draw()
+  if ui::key_catcher_focused(k0) || !ui::key_catcher_focused(k1) { panic("expected deck_toggled in W0 to leave W1 catcher focused") }
+  deck_toggled(u)
+  ui::key_catcher_focus_set(k0, true)
+  r.t.draw()
+  keys_tray_toggled(u)
+  r.t.draw()
+  if ui::key_catcher_focused(k0) || !ui::key_catcher_focused(k1) { panic("expected keys_tray_toggled in W0 to leave W1 catcher focused") }
+  keys_tray_toggled(u)
+  // u.typing stays true when W0 blurs while W1 is focused, then clears once both blur.
+  u.typing.set(true)
+  ui::key_catcher_focus_set(k0, true)
+  ui::key_catcher_focus_set(k1, true)
+  r.t.draw()
+  ui::key_catcher_focus_set(k0, false)
+  r.t.draw()
+  if !u.typing.get() { panic("expected u.typing to remain true while W1 catcher is still focused") }
+  ui::key_catcher_focus_set(k1, false)
+  r.t.draw()
+  if u.typing.get() { panic("expected u.typing to clear after both W0 and W1 catchers blur") }
+  // Control loss blurs both W0's and W1's catchers; regain auto-focuses both.
+  ui::key_catcher_focus_set(k0, true)
+  ui::key_catcher_focus_set(k1, true)
+  r.t.draw()
+  r.state("live", control=false, others=[])
+  r.t.draw()
+  if ui::key_catcher_focused(k0) || ui::key_catcher_focused(k1) { panic("expected control loss to blur both catchers") }
+  r.state("live", control=true, others=[])
+  r.t.draw()
+  if !ui::key_catcher_focused(k0) || !ui::key_catcher_focused(k1) { panic("expected control regain to auto-focus both catchers") }
+  // Closing W1 restores u.catcher to W0 and keeps surviving W0 catching.
+  r.t.close_window_beside(wid1)
+  r.t.draw()
+  match u.catcher {
+    Some(c) if c.tree_id() == k0.tree_id() && c.id() == k0.id() => ()
+    _ => panic("expected u.catcher restored to W0 catcher after W1 closes")
+  }
+  let pg : ScreenPage = ScreenPage::{
+    s: s,
+    u: u,
+    title: "",
+    close: fn() { },
+    leave: fn() { },
+    tips: sf::TipLayer::new(fn() { Option::None }),
+    in_tab: false,
+    own_bar: Option::None,
+    lone: false,
+    tab_pads: Option::None,
+    pane_width: Option::None,
+    on_window: Option::None,
+    beside: signals::signal(false),
+    by_device: signals::signal(false),
+  }
+  r.tap_at(0.5, 0.5)
+  if !pg.catching() { panic("expected surviving W0 pg.catching() true after W1 closes") }
+  // Re-open W2 and close W0 while W2 stays focused: W0 lookup must not fall back to W2.
+  let wid2 = ui::window_open_here("screen-w2")
+  r.t.set_window_beside_size(wid2, rig_w, rig_h)
+  r.t.draw()
+  let k2 = collections::opt_unwrap(u.catcher)
+  ui::key_catcher_focus_set(k0, true)
+  ui::key_catcher_focus_set(k2, true)
+  r.t.draw()
+  // keyboard_toggled in W0 blurs W0 without blurring W2.
+  keyboard_toggled(pg)
+  r.t.draw()
+  if ui::key_catcher_focused(k0) || !ui::key_catcher_focused(k2) { panic("expected W0 keyboard_toggled to toggle only W0 catcher") }
+  sfbase::app.nav.pop()
+  nav_rested(r.t)
+  if screen_catcher_for_window(u, 0) is Some(_) { panic("expected W0 lookup to return None while only W2 is mounted") }
+  if pg.catching() { panic("expected closed W0 pg.catching() false while W2 is focused") }
+  deck_toggled(u)
+  keys_tray_toggled(u)
+  keyboard_dismiss(pg)
+  r.t.draw()
+  if !ui::key_catcher_focused(k2) { panic("expected W0 actions not to blur surviving W2 catcher") }
+  r.t.close_window_beside(wid2)
+  r.t.draw()
+  // Fresh dual-window rig: screen_revoke_keys blurs BOTH focused catchers while keys are held, clears pasted_v, and sends zero packets.
+  let r2 = mouse_rig()
+  r2.live(others=[])
+  let s2 = r2.sess()
+  let u2 = r2.ui()
+  let key2 = screen_key(s2.station, s2.screen)
+  let at2 : sfbase::ScreenAt = sfbase::ScreenAt::{ station: s2.station, screen: s2.screen, title: "", until_gone: false }
+  let rk0 = collections::opt_unwrap(u2.catcher)
+  r2.t.set_windows_in_process(true)
+  ui::set_window_tree(fn(wid, _) {
+    fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0), loc="src/sfpages/screen_window_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_window_wbtest_test.pion@stillfail") |> ignore
+      screen_node(root, s2.src, at2, fn() { sf::no_frame }, on_close=fn() {
+        root.at_moment(root.logic_at(), fn() { ui::window_close_here(wid) }, loc="src/sfpages/screen_window_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/screen_window_wbtest_test.pion@stillfail")
+    }
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  })
+  let rwid1 = ui::window_open_here("screen-revoke-w1")
+  r2.t.set_window_beside_size(rwid1, rig_w, rig_h)
+  r2.t.draw()
+  let rk1 = collections::opt_unwrap(u2.catcher)
+  if !(u2.catchers.length() == 2 && rk0.tree_id() != rk1.tree_id()) { panic("expected two distinct catchers before revoke") }
+  ui::key_catcher_focus_set(rk0, true)
+  ui::key_catcher_focus_set(rk1, true)
+  r2.t.draw()
+  if !ui::key_catcher_focused(rk0) || !ui::key_catcher_focused(rk1) { panic("expected both catchers focused before revoke") }
+  r2.t.key(ui::key_code_left, mods=0)
+  r2.t.in_window(rwid1, fn() { r2.t.key(ui::key_code_right, mods=0) })
+  u2.pasted_v = true
+  let from = r2.inputs().length()
+  screen_revoke_keys([key2])
+  r2.t.draw()
+  if ui::key_catcher_focused(rk0) || ui::key_catcher_focused(rk1) { panic("expected revoke to blur both W0 and W1 catchers") }
+  if u2.pasted_v || !u2.down_with.is_empty() || !u2.catchers.is_empty() { panic("expected revoke to clear pasted_v, down_with, and catchers") }
+  if !(r2.inputs_since(from).length() == 0) { panic("expected revoke to send zero packets") }
+  r2.t.close_window_beside(rwid1)
+  r2.t.draw()
+  mouse_done(r2)
+}

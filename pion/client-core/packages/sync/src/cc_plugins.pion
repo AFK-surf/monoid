@@ -16,6 +16,7 @@
 // station alone (no epoch, nothing signed).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "lock"
 import "protocol"
@@ -274,16 +275,19 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  let wrap_plugin = fn(opt : Option[core_bus::TypedPluginView]) -> protocol::CoreEvent {
+    match opt {
+      Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Plugin(v))
+      None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+    }
+  }
   // (one built in is no station's)
   if topic.name == "plugin" && topic_text(topic, "station") == stt_builtin_station {
-    return Some(protocol::CoreEvent::Value(
-      id,
-      match self.plugin_builtin(topic_text(topic, "id")) {
-        Some(b) => plugin_value(stt_builtin_station, b.read, PluginsViewer::{ locked: false, can_write: false, can_sign: false }, b.entry.id)
-        None => base_codec::json_null()
-      },
-      None,
-    ))
+    let b_val = match self.plugin_builtin(topic_text(topic, "id")) {
+      Some(b) => plugin_value(stt_builtin_station, b.read, PluginsViewer::{ locked: false, can_write: false, can_sign: false }, b.entry.id)
+      None => None
+    }
+    return Some(wrap_plugin(b_val))
   }
   // (a station no longer the workspace's says nothing more of its plugins: what it said is let go of)
   let station_id = topic_text(topic, "station")
@@ -312,9 +316,9 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
       Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n <= 4294967295.0 { n.to_int64() } else { 0L }
       _ => 0L
     }
-    return Some(protocol::CoreEvent::Value(id, plugins_value(station, read, viewer, page), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Plugins(plugins_value(station, read, viewer, page))))
   }
-  Some(protocol::CoreEvent::Value(id, plugin_value(station, read, viewer, topic_text(topic, "id")), None))
+  Some(wrap_plugin(plugin_value(station, read, viewer, topic_text(topic, "id"))))
 }
 
 // ---- the calls ----

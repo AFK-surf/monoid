@@ -13,10 +13,12 @@ import "sql"
 fn null_unread_sql_pred(alias : String, has_mo : Bool = false) -> String {
   let j = alias + ".json"
   let json_unread = "(CASE WHEN json_valid(" + j + ") THEN (json_type(" + j + ", '$.unread') IS 'true') ELSE 0 END)"
-  let last_seq = "(CASE WHEN json_valid(" + j + ") THEN (CASE WHEN json_type(" + j + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + j + ", '$.last.seq')) = 'integer' THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE 0 END) ELSE 0 END)"
+  let last_seq = "(CASE WHEN json_valid(" + j + ") THEN (CASE WHEN json_type(" + j + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + j + ", '$.last.seq')) = 'integer' AND CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) > 0 THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE 0 END) ELSE 0 END)"
   let sm_fallback = "coalesce((SELECT " + last_seq + " > CAST(sm_rd.v AS INTEGER) FROM shared_mark AS sm_rd WHERE " + alias + ".thread IS NOT NULL AND sm_rd.station = " + alias + ".station AND sm_rd.kind = 'read' AND sm_rd.k = CAST(" + alias + ".thread AS TEXT) AND CAST(CAST(sm_rd.v AS INTEGER) AS TEXT) = sm_rd.v AND CAST(sm_rd.v AS INTEGER) >= 0), " + json_unread + ")"
+  // R21 P1-1: only positive `last.seq` compares against effective (pending or confirmed) read `mo.v`;
+  // missing/non-positive `last.seq` uses confirmed-only `mo.c` (`>= 0`: read; `-1`: no confirmed mem override -> `sm_fallback`; `-2`: masked -> `json_unread`).
   let core = if has_mo {
-    "(CASE WHEN mo.v IS NOT NULL THEN (CASE WHEN mo.v >= 0 THEN " + last_seq + " > mo.v ELSE " + json_unread + " END) ELSE " + sm_fallback + " END)"
+    "(CASE WHEN mo.v IS NOT NULL THEN (CASE WHEN " + last_seq + " > 0 THEN (CASE WHEN mo.v >= 0 THEN " + last_seq + " > mo.v ELSE " + json_unread + " END) ELSE (CASE WHEN mo.c >= 0 THEN 0 WHEN mo.c = -1 THEN " + sm_fallback + " ELSE " + json_unread + " END) END) ELSE " + sm_fallback + " END)"
   } else {
     sm_fallback
   }
@@ -25,13 +27,14 @@ fn null_unread_sql_pred(alias : String, has_mo : Bool = false) -> String {
 
 /// SQL-pushed `c.archived = 0 AND c.unread IS NULL` unread query:
 /// returns `(sql_count, sql_window_rows, has_any_null_candidate)`.
-/// `mem_overrides` carries deduplicated `(station, thread, eff_read_seq)` triples (`eff_read_seq = -1L` masks
-/// `shared_mark` to fall back to `json.unread`, matching `viewer_read_of_i64`).
+/// `mem_overrides` carries deduplicated `(station, thread, eff_read_seq, conf_read_seq)` tuples
+/// (`eff_read_seq = -1L` masks `shared_mark` to `json.unread`; `conf_read_seq`: `>= 0L` confirmed read,
+/// `-1L` no confirmed memory override -> fall back to `shared_mark`, `-2L` confirmed memory masked -> `json.unread`).
 pub fn query_chat_unread_null_window(
   db : sql::Sql,
   q : ChatWindowQuery,
   f : ChatListFilter,
-  mem_overrides : Array[(String, Int64, Int64)],
+  mem_overrides : Array[(String, Int64, Int64, Int64)],
   limit : Int,
 ) -> sql::SqlResult[(Int, Array[ChatWindowRow], Bool)] {
   if q.stations.length() == 0 {
@@ -95,12 +98,12 @@ pub fn query_chat_unread_null_window(
   }
   let jarr : Array[base_codec::Json] = []
   for mo in mem_overrides {
-    jarr.push(base_codec::json_arr([base_codec::json_str(mo.0), base_codec::json_int64(mo.1), base_codec::json_int64(mo.2)]))
+    jarr.push(base_codec::json_arr([base_codec::json_str(mo.0), base_codec::json_int64(mo.1), base_codec::json_int64(mo.2), base_codec::json_int64(mo.3)]))
   }
   let mo_params = base_params.copy()
   mo_params.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(jarr))))
   let mo_idx = mo_params.length().to_string()
-  let cte = "WITH mo(st, th, v) AS MATERIALIZED (SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS st, CAST(json_extract(value, '$[1]') AS INTEGER) AS th, CAST(json_extract(value, '$[2]') AS INTEGER) AS v FROM json_each(?" + mo_idx + ")) "
+  let cte = "WITH mo(st, th, v, c) AS MATERIALIZED (SELECT CAST(json_extract(value, '$[0]') AS TEXT) AS st, CAST(json_extract(value, '$[1]') AS INTEGER) AS th, CAST(json_extract(value, '$[2]') AS INTEGER) AS v, CAST(json_extract(value, '$[3]') AS INTEGER) AS c FROM json_each(?" + mo_idx + ")) "
   let from_mo = "chat AS c LEFT JOIN mo ON mo.st = c.station AND mo.th = c.thread"
   let pred = null_unread_sql_pred("c", has_mo=true)
   let count_sql = cte + "SELECT count(*) FROM " + from_mo + " WHERE " + base_where + " AND " + pred

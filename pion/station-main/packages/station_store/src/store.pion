@@ -1029,6 +1029,7 @@ pub fn insert_message_in_tx(
     }
     Err(e) => return Err(e)
   }
+  note_unconfirmed_connect_local_in_tx(t, msg.thread, next_n, false)?
   for i in 0..<deliver_to.length() {
     let _ = deliver_in_tx(t, msg.thread, next_n, deliver_to[i], msg.at)?
   }

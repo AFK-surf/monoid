@@ -90,6 +90,7 @@ struct SearchCorpusFile {
   archived_loaded : Bool
   overflow : Option[CorpusOverflow]
   by_thread : imm_map::ImmMap[Int64, CachedSearchThread]
+  live_threads : imm_map::ImmMap[Int64, Bool]
   members_by_thread : imm_map::ImmMap[Int64, ImmArray[CachedSearchMember]]
   sessions_by_key : imm_map::ImmMap[String, CachedSearchSession]
   total_bytes : Int
@@ -701,6 +702,53 @@ fn detect_words_mode(sp_db : sql_db::Db) -> Result[Int, readops_core::ReadError]
   }
 }
 
+fn load_sessions_by_keys(
+  sp_db : sql_db::Db,
+  keys : Array[String],
+  into : Map[String, CachedSearchSession],
+) -> Result[Map[String, Bool], readops_core::ReadError] {
+  let found_keys : Map[String, Bool] = Map::new()
+  if keys.length() == 0 {
+    return Ok(found_keys)
+  }
+  match sp_db.each_row(SEARCH_CORPUS_SESSIONS_OF_SQL, [readops_core::key_set_json(keys)], fn(cur : sql_db::RowCursor) -> Unit {
+    let k = own_str(readops_core::js_text(cur.json(0)))
+    found_keys.set(k, true)
+    into.set(k, build_cached_session(cur.json(1), cur.json(2), cur.json(3), cur.json(4), cur.json(5)))
+  }) {
+    Ok(_) => Ok(found_keys)
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
+fn push_missing_session_key(
+  key : String,
+  seen : Map[String, Bool],
+  already_loaded : imm_map::ImmMap[String, CachedSearchSession],
+  out : Array[String],
+) -> Unit {
+  if seen.contains(key) || already_loaded.contains(key) {
+    return
+  }
+  seen.set(key, true)
+  out.push(key)
+}
+
+fn collect_thread_session_keys(
+  t : CachedSearchThread,
+  members : ImmArray[CachedSearchMember],
+  seen : Map[String, Bool],
+  already_loaded : imm_map::ImmMap[String, CachedSearchSession],
+  out : Array[String],
+) -> Unit {
+  if let CachedAtom::Str(hk) = t.home {
+    push_missing_session_key(hk, seen, already_loaded, out)
+  }
+  for m in members {
+    push_missing_session_key(m.session_key, seen, already_loaded, out)
+  }
+}
+
 fn search_corpus_fill(
   sp_db : sql_db::Db,
   conn_id : Int64,
@@ -722,7 +770,7 @@ fn search_corpus_fill(
     proj_gen: pg, proj_ring: pring, conn: conn_id, dv, ext_token: own_ext_token(ext_token),
     checked_at_ms: now_ms, seq: SEARCH_CORPUS_SEQ.fetch_add(1), rev: SEARCH_CORPUS_REV.fetch_add(1),
     words_mode: mode, has_agy, archived_loaded: need_archived, overflow: None,
-    by_thread: imm_map::empty(), members_by_thread: imm_map::empty(), sessions_by_key: imm_map::empty(), total_bytes: 0,
+    by_thread: imm_map::empty(), live_threads: imm_map::empty(), members_by_thread: imm_map::empty(), sessions_by_key: imm_map::empty(), total_bytes: 0,
   }
   let tier = if need_archived { CORPUS_TIER_ALL } else { CORPUS_TIER_LIVE }
   let by_thread : Map[Int64, CachedSearchThread] = Map::new()
@@ -731,22 +779,45 @@ fn search_corpus_fill(
     CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{ ..empty, overflow: Some(reason) }))
     CorpusScan::Invalid => return Ok(None)
   }
-  let sessions_by_key : Map[String, CachedSearchSession] = Map::new()
-  match sp_db.each_row(SEARCH_CORPUS_SESSIONS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
-    let k = own_str(readops_core::js_text(cur.json(0)))
-    sessions_by_key.set(k, build_cached_session(cur.json(1), cur.json(2), cur.json(3), cur.json(4), cur.json(5)))
-  }) {
-    Ok(_) => ()
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
   let members_sql = if need_archived { SEARCH_MEMBERS_ALL_SQL } else { SEARCH_CORPUS_MEMBERS_LIVE_SQL }
   let members_by_thread = match search_corpus_members(sp_db, members_sql, [])? {
     Some(ms) => ms
     None => return Ok(None)
   }
+  let live_threads : Map[Int64, Bool] = Map::new()
+  let sessions_by_key : Map[String, CachedSearchSession] = Map::new()
+  if need_archived {
+    for tid in by_thread.keys() {
+      if let Some(t) = by_thread.get(tid) {
+        if t.hidden_at is CachedAtom::Null {
+          live_threads.set(tid, true)
+        }
+      }
+    }
+    match sp_db.each_row(SEARCH_CORPUS_SESSIONS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
+      let k = own_str(readops_core::js_text(cur.json(0)))
+      sessions_by_key.set(k, build_cached_session(cur.json(1), cur.json(2), cur.json(3), cur.json(4), cur.json(5)))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  } else {
+    let seen_sessions : Map[String, Bool] = Map::new()
+    let live_session_keys : Array[String] = []
+    let no_loaded : imm_map::ImmMap[String, CachedSearchSession] = imm_map::empty()
+    let nobody = no_members()
+    for tid in by_thread.keys() {
+      live_threads.set(tid, true)
+      if let Some(t) = by_thread.get(tid) {
+        collect_thread_session_keys(t, members_by_thread.get(tid).unwrap_or(nobody), seen_sessions, no_loaded, live_session_keys)
+      }
+    }
+    let _ = load_sessions_by_keys(sp_db, live_session_keys, sessions_by_key)?
+  }
   let _ = SEARCH_CORPUS_FILLS.fetch_add(1)
   Ok(Some(SearchCorpusFile::{
-    ..empty, by_thread: imm_map::take_imm(by_thread), members_by_thread: imm_map::take_imm(members_by_thread),
+    ..empty, by_thread: imm_map::take_imm(by_thread), live_threads: imm_map::take_imm(live_threads),
+    members_by_thread: imm_map::take_imm(members_by_thread),
     sessions_by_key: imm_map::take_imm(sessions_by_key), total_bytes,
   }))
 }
@@ -792,6 +863,30 @@ fn search_corpus_upgrade(
       copied_members.set(tid, ms)
     }
   }
+  let seen_sessions : Map[String, Bool] = Map::new()
+  let missing_sessions : Array[String] = []
+  let nobody = no_members()
+  for tid in copied.keys() {
+    if f.by_thread.contains(tid) {
+      continue
+    }
+    if let Some(t) = copied.get(tid) {
+      collect_thread_session_keys(t, hidden_members.get(tid).unwrap_or(nobody), seen_sessions, f.sessions_by_key, missing_sessions)
+    }
+  }
+  for tid in hidden_members.keys() {
+    if let Some(ms) = hidden_members.get(tid) {
+      for m in ms {
+        push_missing_session_key(m.session_key, seen_sessions, f.sessions_by_key, missing_sessions)
+      }
+    }
+  }
+  let mut next_sessions = f.sessions_by_key
+  if missing_sessions.length() > 0 {
+    let copied_sessions = f.sessions_by_key.to_map()
+    let _ = load_sessions_by_keys(sp_db, missing_sessions, copied_sessions)?
+    next_sessions = imm_map::take_imm(copied_sessions)
+  }
   Ok(UpgradeOutcome::Upgraded(SearchCorpusFile::{
     ..f,
     outflow_gen: og,
@@ -805,6 +900,7 @@ fn search_corpus_upgrade(
     archived_loaded: true,
     by_thread: imm_map::take_imm(copied),
     members_by_thread: imm_map::take_imm(copied_members),
+    sessions_by_key: next_sessions,
     total_bytes: next_bytes,
   }))
 }
@@ -824,7 +920,16 @@ fn search_corpus_refresh(
 ) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
   let mut next_members = f.members_by_thread
   let mut next_threads = f.by_thread
+  let mut next_live = f.live_threads
   let mut next_bytes = f.total_bytes
+  let seen_sessions : Map[String, Bool] = Map::new()
+  let sessions_to_load : Array[String] = []
+  for k in dirty_sessions {
+    if !seen_sessions.contains(k) {
+      seen_sessions.set(k, true)
+      sessions_to_load.push(k)
+    }
+  }
   if dirty_threads.length() > 0 {
     let copied = f.by_thread.to_map()
     let id_js : Array[base_codec::Json] = []
@@ -846,10 +951,23 @@ fn search_corpus_refresh(
       CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{
         ..f, outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
         proj_gen: pg, proj_ring: pring, checked_at_ms: checked_ms, overflow: Some(reason),
-        by_thread: imm_map::empty(), members_by_thread: imm_map::empty(), sessions_by_key: imm_map::empty(), total_bytes: 0,
+        by_thread: imm_map::empty(), live_threads: imm_map::empty(), members_by_thread: imm_map::empty(), sessions_by_key: imm_map::empty(), total_bytes: 0,
       }))
     }
     next_threads = imm_map::take_imm(copied)
+    let mut live_changed : Option[Map[Int64, Bool]] = None
+    for tid in dirty_threads {
+      let is_live = match next_threads.get(tid) {
+        Some(t) => t.hidden_at is CachedAtom::Null
+        None => false
+      }
+      if is_live != f.live_threads.contains(tid) {
+        let d = match live_changed { Some(d) => d; None => f.live_threads.to_map() }
+        live_changed = Some(d)
+        if is_live { d.set(tid, true) } else { d.remove(tid) }
+      }
+    }
+    match live_changed { Some(d) => next_live = imm_map::take_imm(d); None => () }
     let fresh = match search_corpus_members(sp_db, SEARCH_CORPUS_MEMBERS_OF_SQL, [ids_param])? {
       Some(ms) => ms
       None => return Ok(None)
@@ -862,6 +980,9 @@ fn search_corpus_refresh(
       } else {
         fresh.get(tid).unwrap_or(nobody)
       }
+      if let Some(t) = next_threads.get(tid) {
+        collect_thread_session_keys(t, ms, seen_sessions, f.sessions_by_key, sessions_to_load)
+      }
       if same_members(f.members_by_thread.get(tid).unwrap_or(nobody), ms) { continue }
       let d = match changed { Some(d) => d; None => f.members_by_thread.to_map() }
       changed = Some(d)
@@ -870,18 +991,10 @@ fn search_corpus_refresh(
     match changed { Some(d) => next_members = imm_map::take_imm(d); None => () }
   }
   let mut next_sessions = f.sessions_by_key
-  if dirty_sessions.length() > 0 {
+  if sessions_to_load.length() > 0 {
     let copied = f.sessions_by_key.to_map()
-    let found_keys : Map[String, Bool] = Map::new()
-    match sp_db.each_row(SEARCH_CORPUS_SESSIONS_OF_SQL, [readops_core::key_set_json(dirty_sessions)], fn(cur : sql_db::RowCursor) -> Unit {
-      let k = own_str(readops_core::js_text(cur.json(0)))
-      found_keys.set(k, true)
-      copied.set(k, build_cached_session(cur.json(1), cur.json(2), cur.json(3), cur.json(4), cur.json(5)))
-    }) {
-      Ok(_) => ()
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    for k in dirty_sessions {
+    let found_keys = load_sessions_by_keys(sp_db, sessions_to_load, copied)?
+    for k in sessions_to_load {
       if !found_keys.contains(k) {
         copied.remove(k)
       }
@@ -899,6 +1012,7 @@ fn search_corpus_refresh(
     checked_at_ms: checked_ms,
     rev: SEARCH_CORPUS_REV.fetch_add(1),
     by_thread: next_threads,
+    live_threads: next_live,
     members_by_thread: next_members,
     sessions_by_key: next_sessions,
     total_bytes: next_bytes,
@@ -1727,27 +1841,50 @@ fn corpus_matches_query(
 }
 
 // Who began the chats and sessions of `corpus`: one statement at most, none while no email had two accounts.
-fn corpus_begun(db : sql_db::Db, corpus : SearchCorpusFile) -> Result[readops_core::Begun, readops_core::ReadError] {
+fn corpus_begun(
+  db : sql_db::Db,
+  corpus : SearchCorpusFile,
+  project_mode : Int,
+  filter_project : Option[String],
+  archived_mode : Int,
+  ws_scope : Array[base_codec::Json],
+) -> Result[(readops_core::Accounts, readops_core::Begun), readops_core::ReadError] {
   let accounts = match readops_core::accounts_of(db) { Ok(a) => a; Err(e) => return Err(readops_core::map_sql_err(e)) }
   let sessions : Array[String] = []
   if accounts.shared() {
-    for tid in corpus.by_thread.keys() {
-      match corpus.by_thread.get(tid) {
-        Some(t) => match (t.created_by_lo, t.home.to_json()) {
-          (Some(e), base_codec::Json::Str(h)) if accounts.unsure(e) => sessions.push(h)
-          _ => ()
+    let seen : Map[String, Bool] = Map::new()
+    let nobody = no_members()
+    let thread_ids = if archived_mode == 1 { corpus.live_threads.keys() } else { corpus.by_thread.keys() }
+    for tid in thread_ids {
+      let t = match corpus.by_thread.get(tid) { Some(t) => t; None => continue }
+      if !corpus_matches_project(t, project_mode, filter_project) { continue }
+      let members = corpus.members_by_thread.get(tid).unwrap_or(nobody)
+      if !corpus_matches_archived(t, members, corpus.sessions_by_key, archived_mode) { continue }
+      if !corpus_matches_scope(t, members, corpus.sessions_by_key, ws_scope) { continue }
+      match (t.created_by_lo, t.home.to_json()) {
+        (Some(e), base_codec::Json::Str(h)) if accounts.unsure(e) && !seen.contains(h) => {
+          seen.set(h, true)
+          sessions.push(h)
         }
-        None => ()
+        _ => ()
       }
-    }
-    for key in corpus.sessions_by_key.keys() {
-      match corpus.sessions_by_key.get(key) {
-        Some(s) => match s.created_by_lo { Some(e) if accounts.unsure(e) => sessions.push(key); _ => () }
-        None => ()
+      for m in members {
+        if seen.contains(m.session_key) { continue }
+        match corpus.sessions_by_key.get(m.session_key) {
+          Some(s) => match s.created_by_lo {
+            Some(e) if accounts.unsure(e) => {
+              seen.set(m.session_key, true)
+              sessions.push(m.session_key)
+            }
+            _ => ()
+          }
+          None => ()
+        }
       }
     }
   }
-  accounts.begun(db, sessions)
+  let begun = accounts.begun(db, sessions)?
+  Ok((accounts, begun))
 }
 
 fn search_chat_list_cached(
@@ -1784,8 +1921,13 @@ fn search_chat_list_cached(
   let hits : Array[SearchRow] = []
   let found_first : Map[String, base_codec::Json] = Map::new()
   let has_space = query != "" && query.contains(" ")
-  let begun = if filter_creator is Some(_) { Some(corpus_begun(sp_db, corpus)?) } else { None }
-  for tid in corpus.by_thread.keys() {
+  let begun = if filter_creator is Some(_) {
+    Some(corpus_begun(sp_db, corpus, project_mode, filter_project, archived_mode, ws_scope)?)
+  } else {
+    None
+  }
+  let thread_ids = if archived_mode == 1 { corpus.live_threads.keys() } else { corpus.by_thread.keys() }
+  for tid in thread_ids {
     let t = match corpus.by_thread.get(tid) { Some(t) => t; None => continue }
     if !corpus_matches_project(t, project_mode, filter_project) {
       continue
@@ -1820,9 +1962,9 @@ fn search_chat_list_cached(
       None => ()
     }
     match (filter_creator, begun) {
-      (Some(want_creator), Some(begun)) => {
+      (Some(want_creator), Some((accounts, begun))) => {
         let mut matches_creator = match t.created_by_lo {
-          Some(cl) => begun.by(cl, t.created_at.to_json(), t.home.to_json()).contains(want_creator)
+          Some(cl) => begun.by(cl, t.created_at.to_json(), if accounts.unsure(cl) { t.home.to_json() } else { base_codec::json_null() }).contains(want_creator)
           None => false
         }
         if !matches_creator {
@@ -1919,7 +2061,7 @@ fn test_corpus_entry(
   SearchCorpusFile::{
     outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
     proj_gen: pg, proj_ring: pring, conn, dv, ext_token, checked_at_ms, seq, rev: seq,
-    words_mode: tag, has_agy: false, archived_loaded: true, overflow: None, by_thread: imm_map::empty(), members_by_thread: imm_map::empty(),
+    words_mode: tag, has_agy: false, archived_loaded: true, overflow: None, by_thread: imm_map::empty(), live_threads: imm_map::empty(), members_by_thread: imm_map::empty(),
     sessions_by_key: imm_map::empty(), total_bytes: 0,
   }
 }

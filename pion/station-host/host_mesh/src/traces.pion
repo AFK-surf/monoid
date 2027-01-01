@@ -619,135 +619,6 @@ pub fn post_cloud_traces_json(data : String, spans_json : String, version : Stri
   })
 }
 
-// Read only fixed, typed counters. Never stringify payload values or copy arbitrary keys.
-fn sync_trace_attrs(fields : base_codec::Json, failed : Bool) -> Array[(String, TraceAttr)] {
-  let attrs : Array[(String, TraceAttr)] = []
-  let keys = ["stillfail.sync.put.bytes_count", "stillfail.sync.put.inline_count"]
-  for phase in ["begin", "manifest", "base", "put", "commit", "abort"] {
-    keys.push("stillfail.sync." + phase + ".count")
-    keys.push("stillfail.sync." + phase + ".max_ms")
-  }
-  for key in keys {
-    match base_codec::json_get(fields, key) {
-      Some(Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => {
-        attrs.push((key, IntAttr(n.to_int64())))
-      }
-      _ => ()
-    }
-  }
-  if failed {
-    let phases = ["begin", "manifest", "base", "put", "commit", "local", "unknown"]
-    let errors = ["connection_timeout", "peer_timeout", "ambiguous_timeout", "timeout", "other"]
-    match base_codec::json_get(fields, "stillfail.sync.failure_stage") {
-      Some(Str(s)) if phases.contains(s) => attrs.push(("stillfail.sync.failure_stage", StrAttr(s)))
-      _ => ()
-    }
-    match base_codec::json_get(fields, "stillfail.sync.error") {
-      Some(Str(s)) if errors.contains(s) => attrs.push(("stillfail.sync.error", StrAttr(s)))
-      _ => ()
-    }
-  }
-  attrs
-}
-
-// `replica.level` (copies.ts `#level`, `#levelS3`), in the order the copies said them: only these enums, flags and
-// counts, each once, never a peer, workspace, bucket or error's words.
-fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
-  let attrs : Array[(String, TraceAttr)] = []
-  let pairs = match fields {
-    Obj(kvs) => kvs
-    _ => return attrs
-  }
-  let seen : Array[String] = []
-  for kv in pairs {
-    let key = kv.0
-    if seen.contains(key) { continue }
-    let attr : Option[TraceAttr] = match (key, kv.1) {
-      ("stillfail.target_kind", Str(v)) if v == "station" || v == "s3" => Some(StrAttr(v))
-      ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export", "live_retry"].contains(v) => Some(StrAttr(v))
-      ("error.type", Str(v)) if ["enoent", "network", "old", "other"].contains(v) => Some(StrAttr(v))
-      ("stillfail.not_lan", Bool(b)) => Some(BoolAttr(b))
-      ("stillfail.answers", Bool(b)) => Some(BoolAttr(b))
-      ("stillfail.refused_copies", Bool(b)) => Some(BoolAttr(b))
-      ("stillfail.missing", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Some(IntAttr(n.to_int64()))
-      _ => None
-    }
-    match attr {
-      Some(x) => { seen.push(key); attrs.push((key, x)) }
-      None => ()
-    }
-  }
-  attrs
-}
-
-// The attributes a session's spans (`turn.run`, `agent.open`) carry, and no other: a word of a kind the station made,
-// a count, a time or a model's name.
-fn session_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
-  let attrs : Array[(String, TraceAttr)] = []
-  let pairs = match fields {
-    Obj(kvs) => kvs
-    _ => return attrs
-  }
-  let seen : Array[String] = []
-  for kv in pairs {
-    let key = kv.0
-    if seen.contains(key) { continue }
-    let attr : Option[TraceAttr] = match (key, kv.1) {
-      ("stillfail.runtime", Str(v)) if v != "" && v.length() <= 32 => Some(StrAttr(v))
-      ("stillfail.model", Str(v)) if v != "" && v.length() <= 128 => Some(StrAttr(v))
-      ("stillfail.outcome", Str(v)) if ["done", "failed", "stopped", "cap"].contains(v) => Some(StrAttr(v))
-      ("stillfail.kind", Str(v)) if ["kick", "recover", "warm", "other"].contains(v) => Some(StrAttr(v))
-      ("error.type", Str(v)) if ["timeout", "abort", "cap", "auth", "model_unsupported", "missing", "spawn", "rpc"].contains(v) => Some(StrAttr(v))
-      ("stillfail.take_across", Bool(b)) => Some(BoolAttr(b))
-      ("stillfail.open_timeout", Bool(b)) => Some(BoolAttr(b))
-      ("stillfail.tools_count", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => Some(IntAttr(n.to_int64()))
-      ("stillfail.ttft_ms", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => Some(IntAttr(n.to_int64()))
-      _ => None
-    }
-    match attr {
-      Some(x) => { seen.push(key); attrs.push((key, x)) }
-      None => ()
-    }
-  }
-  attrs
-}
-
-/// A posted message's (`station.message`, host_sessions send_spans.pion): how long each part took and the names of the
-/// kinds it says, each from a list; anything else is left out.
-fn message_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
-  let attrs : Array[(String, TraceAttr)] = []
-  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
-  let seen : Array[String] = []
-  for kv in pairs {
-    let key = kv.0
-    if seen.contains(key) { continue }
-    seen.push(key)
-    match kv.1 {
-      Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && [
-        "http.response.status_code", "stillfail.queue_ms", "stillfail.prepare_ms", "stillfail.store_ms", "stillfail.answer_ms",
-        "stillfail.wait_ms", "stillfail.hold_ms", "stillfail.launch_ms", "stillfail.open_ms", "stillfail.ready_ms", "stillfail.first_ms",
-        "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms",
-      ].contains(key) => attrs.push((key, IntAttr(n.to_int64())))
-      Str(v) => {
-        let known = match key {
-          "stillfail.path" => ["direct", "relay", "hub", "local"]
-          "stillfail.outcome" => ["began", "steered", "silent", "failed", "stopped", "refused", "kept", "handover", "dropped"]
-          "stillfail.hold" => ["account", "login", "busy", "paused", "files", "server", "handoff", "retry", "other"]
-          "stillfail.hold_detail" => ["explicit_mismatch", "explicit_unselectable", "team_limit", "cap_queue", "slot_claim", "slot_capped", "explicit_slot_err", "explicit_lend_err", "explicit_login_refused"]
-          "stillfail.step" => ["admit", "prepare", "card", "store", "starting", "busy", "stopping"]
-          "stillfail.opening" => ["load", "new"]
-          "error.type" => ["busy", "readonly", "io", "corrupt", "full", "constraint", "unready", "other"]
-          "stillfail.runtime" => ["claude", "codex", "agy", "devin", "hermes", "kiro", "grok", "fx", "vibe", "acp", "dsh", "cursor", "copilot", "pi", "mar"]
-          _ => []
-        }
-        if known.contains(v) { attrs.push((key, StrAttr(v))) }
-      }
-      _ => ()
-    }
-  }
-  attrs
-}
-
 // A posted message's span under its sender's request: kept where it failed or was slow (`alwaysKeep`), and one in 16 of
 // the others by their trace's own id (`stillfail.sampled`), to hold the slow ones against.
 fn record_message_span(tr : Traces, payload : base_codec::Json, start_ms : Int64, end_ms : Int64, failed : Bool, always_keep : Bool) -> Unit {
@@ -764,8 +635,8 @@ fn record_message_span(tr : Traces, payload : base_codec::Json, start_ms : Int64
   )
 }
 
-/// #remote's terminal tasks and directory syncs, and the copies' `replica.level`, have separate attribute and
-/// sampling policies.
+/// #remote's terminal tasks and directory syncs, the copies' `replica.level`, the plane's
+/// `station.plane.slow_round`, and startup's `station.handover` have separate attribute and sampling policies.
 pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
   let tr = match traces {
     Some(t) if t.enabled && !t.closed => t
@@ -773,10 +644,14 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
   }
   let mut session = ""
   let mut message = false
+  let mut slow_round = false
+  let mut handover = false
   let (sync, level) = match base_codec::json_get(payload, "name") {
     Some(Str("station.task")) => (false, false)
     Some(Str(n)) if n == "turn.run" || n == "agent.open" => { session = n; (false, false) }
     Some(Str("station.message")) => { message = true; (false, false) }
+    Some(Str("station.plane.slow_round")) => { slow_round = true; (false, false) }
+    Some(Str("station.handover")) => { handover = true; (false, false) }
     Some(Str("station.task.sync")) => (true, false)
     Some(Str("replica.level")) => (false, true)
     _ => return
@@ -801,6 +676,19 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
   let slow_ms = match base_codec::json_get(payload, "slowMs") {
     Some(Num(n, _)) if n.is_finite() => n.to_int()
     _ => -1
+  }
+  if slow_round {
+    let eff_slow = if slow_ms >= 500 { slow_ms } else { 500 }
+    if end_ms - start_ms < eff_slow.to_int64() { return }
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.plane.slow_round", plane_slow_round_attrs(fields), false, always_keep=false, slow_ms=eff_slow)
+    return
+  }
+  if handover {
+    let eff_slow = if slow_ms >= 1000 { slow_ms } else { 1000 }
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.handover", handover_trace_attrs(fields), false, always_keep=false, slow_ms=eff_slow)
+    return
   }
   if level {
     let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())

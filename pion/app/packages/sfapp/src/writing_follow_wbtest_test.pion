@@ -719,7 +719,7 @@ test "a new chat becoming a chat lets go of the new draft" {
   t.frame()
   if !(sfbase::app.nav.top() == sfbase::Page::NewChat) { panic("assertion failed at writing_follow_wbtest.mbt:820: expected true") }
   if !(fresh.watched()) { panic("assertion failed at writing_follow_wbtest.mbt:821: expected true") }
-  sfbase::app.nav.become(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  sfbase::app.nav.become(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }))
   t.frame()
   if !(chat.watched()) { panic("assertion failed at writing_follow_wbtest.mbt:824: expected true") }
   if fresh.watched() { panic("assertion failed at writing_follow_wbtest.mbt:825: the new draft is no longer shown") }

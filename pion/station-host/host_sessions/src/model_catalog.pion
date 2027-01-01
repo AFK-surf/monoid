@@ -138,10 +138,32 @@ fn parse_catalog_prices(raw : Bytes) -> Option[ImmArray[CachedCatalogPrice]] {
     Err(_) => return None
   }
   let out : Array[CachedCatalogPrice] = []
+  let by_key : Map[String, CachedCatalogPrice] = Map::new()
   match base_codec::json_get(doc, "models") {
     Some(Obj(fs)) => {
       for pair in fs {
-        out.push(parse_cached_catalog_price(pair.0, pair.1))
+        let p = parse_cached_catalog_price(pair.0, pair.1)
+        out.push(p)
+        if !by_key.contains(pair.0) { by_key.set(pair.0, p) }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(doc, "aliases") {
+    Some(Obj(a_fs)) => {
+      for pair in a_fs {
+        if by_key.contains(pair.0) { continue }
+        match pair.1 {
+          Str(target) => match by_key.get(target) {
+            Some(tp) => {
+              let aliased = CachedCatalogPrice::{ ..tp, key: own_str(pair.0) }
+              out.push(aliased)
+              by_key.set(pair.0, aliased)
+            }
+            None => ()
+          }
+          _ => ()
+        }
       }
     }
     _ => ()
@@ -240,25 +262,16 @@ fn catalog_model_keys(models : base_codec::Json) -> Array[String] {
 }
 
 fn catalog_model_maker(models : base_codec::Json, model : String) -> String {
-  let direct = field(base_codec::json_get(models, model).unwrap_or(base_codec::json_null()), "maker")
-  if direct != "" { return direct }
-  let bare = station_sessions::base_model_key(model)
-  if bare != "" {
-    let by_bare = field(base_codec::json_get(models, bare).unwrap_or(base_codec::json_null()), "maker")
-    if by_bare != "" { return by_bare }
-    let (agy_base, agy_tier) = station_sessions::agy_base_model(bare)
-    if agy_tier.is_some() {
-      let by_agy = field(base_codec::json_get(models, agy_base).unwrap_or(base_codec::json_null()), "maker")
-      if by_agy != "" { return by_agy }
-    }
+  match catalog_entry_for(models, model) {
+    Some(entry) => field(entry, "maker")
+    None => ""
   }
-  ""
 }
 
 /// Returns enabled profiles whose saved check found a model from the same maker as any newly added catalog key.
 fn catalog_new_model_profiles(db : sql_db::Db, data : String, added_keys : Array[String]) -> Array[(String, base_codec::Json)] {
   if added_keys.length() == 0 { return [] }
-  let models = match read_saved_catalog_models(data) { Some(m) => m; None => return [] }
+  let models = match cloud_catalog_in(data) { Some(m) => m; None => return [] }
   let makers : Map[String, Bool] = Map::new()
   for k in added_keys {
     let m = catalog_model_maker(models, k)
@@ -377,10 +390,15 @@ fn fetch_model_catalog_with_get(
           if !before_set.contains(k) { added.push(k) }
         }
       }
-      let cat = base_codec::json_obj([
+      let cat_fields : Array[(String, base_codec::Json)] = [
         ("etag", base_codec::json_str(etag)),
         ("models", models),
-      ])
+      ]
+      match base_codec::json_get(j, "aliases") {
+        Some(Obj(a_fs)) if a_fs.length() > 0 => cat_fields.push(("aliases", base_codec::json_obj(a_fs)))
+        _ => ()
+      }
+      let cat = base_codec::json_obj(cat_fields)
       if station_sys::write_file_atomic(data + "/model-catalog.json", (base_codec::json_stringify(cat) + "\n").to_bytes()) {
         let repriced = reprice_unpriced_sessions(data)
         if repriced.length() > 0 {

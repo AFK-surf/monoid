@@ -524,22 +524,23 @@ test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, E
   let _ = (station_jobs::sys_fs().remove_dir_all)(base)
 }
 
-test "a handover keeps the job run each waiting notice carries: said beside its words (noticeRuns), its words as ever" {
+test "a handover keeps the job run each waiting notice carries, and the write its agent has it by: said beside its words (noticeRuns, noticeWrites), its words as ever" {
   let n = InboxNotices::new()
   n.pending.set("chat:j", [
     InboxNotice::{ id: 1L, at: 1L, text: "reflect says: tick", run: "r1", owes: None, kept: None },
     InboxNotice::{ id: 2L, at: 2L, text: "a job ended", run: "", owes: None, kept: None },
   ])
-  let told = pending_notices(n).get("chat:j").unwrap_or([])
+  let told = pending_notices(n, write_of=fn(key : String, id : Int64) { if key == "chat:j" && id == 2L { "vibe:1" } else { "" } }).get("chat:j").unwrap_or([])
   let snap = left_snapshot("chat:j", "claude", 0L, base_codec::json_null(), None, notices=told)
   let said = fn(f : String) -> String { match base_codec::json_get(snap, f) { Some(v) => base_codec::json_stringify(v); None => "" } }
   debug_assert(said("notices") == "[\"reflect says: tick\",\"a job ended\"]", said("notices"))
-  debug_assert(said("noticeRuns") == "[\"r1\",\"\"]", said("noticeRuns"))
+  debug_assert(said("noticeRuns") == "[\"r1\",\"\"]" && said("noticeWrites") == "[\"\",\"vibe:1\"]", said("noticeRuns") + said("noticeWrites"))
   let back = handed_notices([snap]).get("chat:j").unwrap_or([])
   debug_assert(back.length() == 2 && back[0].text == "reflect says: tick" && back[0].run == "r1" && back[0].at == 1L && back[1].text == "a job ended" && back[1].run == "" && back[1].at == 2L, "taken up with its run")
+  debug_assert(back[0].write == "" && back[1].write == "vibe:1", "and its write")
   // (a station from before says none: its words alone)
   let plain = left_snapshot("chat:k", "claude", 0L, base_codec::json_null(), None, notices=[handed_notice("a job ended")])
-  debug_assert(base_codec::json_get(plain, "noticeRuns") is None, "no runs said where none is carried")
+  debug_assert(base_codec::json_get(plain, "noticeRuns") is None && base_codec::json_get(plain, "noticeWrites") is None, "no runs or writes said where none is carried")
 }
 
 test "handover shutdown batches sessions and open turns across snapshot sources" (w : World) {

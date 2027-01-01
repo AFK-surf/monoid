@@ -136,3 +136,53 @@ pub fn project_pending_chat_row(
   let (_, is_pending, p_at, row) = pending_list_row(st_brief, briefs.length() > 1, key, pj, made, lang, now_ms)
   sql::SqlResult::Ok(Some((pending_row_unsent(row, pj, is_pending, lang), p_at)))
 }
+
+/// Filter pending rows for `station` in one batched lookup (cached on `memo.overlays.client_keys`
+/// under `["chat"]` `DbKeyedCache` when `trusted`). Avoids `sql_chat_by_client_key_any`'s double
+/// full-station scan per pending row on both cold opens and warm refreshes.
+fn pending_ready_for_station(
+  db : sql::Sql,
+  memo : RowsMemo,
+  trusted : Bool,
+  station : String,
+  pends : Array[store::PendingRow],
+  seen_client_keys : Map[String, Bool],
+  seen_rows : Map[String, Bool],
+) -> sql::SqlResult[Array[(store::PendingRow, base_codec::Json, Option[(String, Int)])]] {
+  let cands : Array[(store::PendingRow, base_codec::Json, Option[(String, Int)])] = []
+  if pends.length() == 0 { return sql::SqlResult::Ok(cands) }
+  let ck_cache = memo.overlays.client_keys
+  let ck_ok = trusted && ck_cache.settle(db)
+  let missing : Array[String] = []
+  let missing_seen : Map[String, Bool] = Map::new()
+  for pr in pends {
+    if seen_client_keys.get(station + "\u{01}" + pr.key).is_some() { continue }
+    let pj = parse_json_or_null(pr.json)
+    let made = pending_made_of(pj)
+    if pending_unshown(pj, made) { continue }
+    match made {
+      Some((ms, _)) => if seen_rows.get(memo_key(station, ms)).is_some() || chat_record_for_session_any(db, station, ms).is_some() { continue }
+      None => ()
+    }
+    let ck = memo_key(station, pr.key)
+    match (if ck_ok { ck_cache.get(ck) } else { None }) {
+      Some(true) => continue
+      Some(false) => ()
+      None => if !missing_seen.contains(pr.key) { missing_seen.set(pr.key, true); missing.push(pr.key) }
+    }
+    cands.push((pr, pj, made))
+  }
+  if missing.length() == 0 { return sql::SqlResult::Ok(cands) }
+  let found = match store::chat_client_keys_exist(db, station, missing) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  if ck_ok && ck_cache.is_current(db) {
+    for k in missing { ck_cache.put(memo_key(station, k), found.contains(k)) }
+  }
+  let out : Array[(store::PendingRow, base_codec::Json, Option[(String, Int)])] = []
+  for item in cands {
+    if !found.contains(item.0.key) { out.push(item) }
+  }
+  sql::SqlResult::Ok(out)
+}

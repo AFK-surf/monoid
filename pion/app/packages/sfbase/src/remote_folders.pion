@@ -88,7 +88,8 @@ pub fn remote_item_page(ws : String, item : core_bus::TypedRemoteItem) -> Page {
   if item.kind == "terminal" {
     Page::Terminal(TerminalAt::{ station, terminal: "new", watch: false, cwd: item.cwd })
   } else {
-    Page::Screen(ScreenAt::{ station, screen: item.screen, title: item.title, until_gone: false })
+    let title = if item.title == item.screen && screen_id_fallback_title(item.screen) is Some(_) { "" } else { item.title }
+    Page::Screen(ScreenAt::{ station, screen: item.screen, title: title, until_gone: false })
   }
 }
 
@@ -118,19 +119,27 @@ pub fn remote_cwd_same(kept : String, cwd : String) -> Bool {
 
 ///|
 /// What a page is called where it is written down or told a model (a bookmark's record, 一键整理): a terminal by its
-/// folder whole, so nothing kept or told is in the language of who kept it, nor two folders of one name one; else as it
-/// is shown.
+/// folder whole, and an untitled screen by its raw non-empty `at.screen`, so nothing kept or told is in the language of
+/// who kept it (and `ws_records`'s 1..160 char constraint holds), nor two folders of one name one; else as it is shown.
 pub fn remote_kept_title(p : Page) -> String {
   match p {
     Page::Terminal(at) if at.cwd != "" => at.cwd
+    Page::Screen(at) if at.title == "" && at.screen != "" => at.screen
     _ => remote_page_title(p)
   }
 }
 
 ///|
-/// What bookmark `item` is shown as: its title, a terminal's its name (a folder's whole path is what it was kept by).
+/// What bookmark `item` is shown as: its title, a terminal's its name (a folder's whole path is what it was kept by),
+/// and an untitled or raw-ID prefixed screen's its localized kind label in the viewer's language.
 pub fn remote_item_title(item : core_bus::TypedRemoteItem) -> String {
-  if item.kind == "terminal" && (item.title == "" || item.title == item.cwd) { settings::terminal_name(item.cwd) } else { item.title }
+  if item.kind == "terminal" && (item.title == "" || item.title == item.cwd) {
+    settings::terminal_name(item.cwd)
+  } else if item.kind == "screen" && (item.title == "" || item.title == item.screen) {
+    screen_id_fallback_title(item.screen).unwrap_or(item.title)
+  } else {
+    item.title
+  }
 }
 
 ///|

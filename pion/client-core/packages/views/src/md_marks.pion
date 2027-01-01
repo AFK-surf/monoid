@@ -8,46 +8,46 @@ import "base_codec"
 /// `("", 0, n)` (the `n`th formula) or `("", 1, n)` (the `n`th code span); what only looks like a mark is words.
 fn mm_pieces(s : String, tag : String) -> Array[(String, Int, Int)] {
   let out : Array[(String, Int, Int)] = []
-  let b = mm_bytes(s)
-  let t = mm_bytes(tag)
-  let tl = t.length()
+  let sn = s.length()
+  let tl = tag.length()
   let at_tag = fn(k : Int) -> Bool {
-    if k + tl > b.length() {
-      return false
-    }
+    if k + tl > sn { return false }
     for i in 0..<tl {
-      if b[k + i] != t[i] {
-        return false
-      }
+      if s.code_unit_at(k + i) != tag.code_unit_at(i) { return false }
     }
     true
   }
   let mut from = 0
   let mut k = 0
-  while k < b.length() {
+  while k < sn {
     // `$`, the tag, `m` or `c`, its number, the tag, `$`
-    if b[k] == 0x24 && at_tag(k + 1) && k + 1 + tl < b.length() && (b[k + 1 + tl] == 0x6d || b[k + 1 + tl] == 0x63) {
-      let kind = if b[k + 1 + tl] == 0x6d { 0 } else { 1 }
-      let mut j = k + 2 + tl
-      let mut n = 0
-      while j < b.length() && b[j] >= 0x30 && b[j] <= 0x39 && j - k < 16 + tl {
-        n = n * 10 + (b[j] - 0x30)
-        j += 1
-      }
-      if j > k + 2 + tl && at_tag(j) && j + tl < b.length() && b[j + tl] == 0x24 {
-        if k > from {
-          out.push((mm_str(b, from, k), -1, 0))
+    if s.code_unit_at(k) == 0x24 && at_tag(k + 1) && k + 1 + tl < sn {
+      let kind_ch = s.code_unit_at(k + 1 + tl)
+      if kind_ch == 0x6d || kind_ch == 0x63 {
+        let kind = if kind_ch == 0x6d { 0 } else { 1 }
+        let mut j = k + 2 + tl
+        let mut n = 0
+        while j < sn && j - k < 16 + tl {
+          let d = s.code_unit_at(j)
+          if d < 0x30 || d > 0x39 { break }
+          n = n * 10 + (d - 0x30)
+          j += 1
         }
-        out.push((mm_str(b, k, j + tl + 1), kind, n))
-        k = j + tl + 1
-        from = k
-        continue
+        if j > k + 2 + tl && at_tag(j) && j + tl < sn && s.code_unit_at(j + tl) == 0x24 {
+          if k > from {
+            out.push((s.slice(from, k), -1, 0))
+          }
+          out.push((s.slice(k, j + tl + 1), kind, n))
+          k = j + tl + 1
+          from = k
+          continue
+        }
       }
     }
     k += 1
   }
-  if from < b.length() {
-    out.push((mm_str(b, from, b.length()), -1, 0))
+  if from < sn {
+    out.push((s.slice(from, sn), -1, 0))
   }
   out
 }
@@ -127,12 +127,12 @@ fn md_push_words(ms : MdSpans, stack : Array[MdFrame], root : Array[base_codec::
 
 /// The backticks opening a code span as written.
 fn mm_ticks(written : String) -> String {
-  let b = mm_bytes(written)
+  let n = written.length()
   let mut k = 0
-  while k < b.length() && b[k] == 0x60 {
+  while k < n && written.code_unit_at(k) == 0x60 {
     k += 1
   }
-  mm_str(b, 0, k)
+  if k == n { written } else { written.slice(0, k) }
 }
 
 /// A code span's fields: its words (`content`), and the file it names (`pathAttrs`), each found where the span stands.
@@ -227,6 +227,14 @@ fn md_table_written(prep : MdPrep, k : Int, read : Array[Array[String]]) -> Arra
 
 /// Whether `s` is only white space, as JavaScript's `trim` leaves none of it.
 fn mm_white(s : String) -> Bool {
+  let n = s.length()
+  let mut has_non_ascii = false
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    if c >= 0x80 { has_non_ascii = true; break }
+    if c != 32 && !(c >= 9 && c <= 13) { return false }
+  }
+  if !has_non_ascii { return true }
   let u = words_units(s)
   for i in 0..<u.length() {
     if !words_space(u[i]) {

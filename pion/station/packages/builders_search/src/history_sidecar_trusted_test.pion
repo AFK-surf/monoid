@@ -9,7 +9,9 @@ fn hsct_expect(cond : Bool, msg : String) -> Unit {
 
 test "history_sidecar_trusted: writer cache and WAL passive checkpoint constants" {
   hsct_expect(HISTORY_WRITER_CACHE_KIB == 8192, "writer cache is 8 MiB")
-  hsct_expect(HISTORY_WAL_PASSIVE_CKPT_BYTES == 33554432L, "passive ckpt threshold is 32 MiB")
+  hsct_expect(HISTORY_WAL_PASSIVE_CKPT_BYTES == 16777216L, "passive ckpt threshold is 16 MiB")
+  hsct_expect(HISTORY_WAL_HARD_CAP_PRECHECK_BYTES == 20971520L, "hard cap precheck threshold is 20 MiB")
+  hsct_expect(HISTORY_WRITER_JOURNAL_SIZE_LIMIT == 33554432L, "writer journal size limit is 32 MiB")
   hsct_expect(HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES == 8388608L, "passive retry growth is 8 MiB")
   hsct_expect(HISTORY_WAL_PASSIVE_RETRY_COMMITS == 16, "passive retry commits is 16")
   hsct_expect(HISTORY_TRUSTED_PER_FID == 16, "trusted commit cap per fid is 16")

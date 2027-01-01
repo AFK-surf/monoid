@@ -38,7 +38,10 @@ test "slot reporting inherits the device clock and consent without sharing spans
   let rt = effect::Runtime::new()
   let dev = rs_core(rt, rs_open_db(rt, "device"), ResumedStation::new())
   let slot = rs_core(rt, rs_open_db(rt, "secondary"), ResumedStation::new())
+  dev.client_reports.app_run = "00000000000000aa"
+  slot.client_reports.app_run = "00000000000000bb"
   slot.init_client_reporting_from(dev)
+  ds_must(slot.client_app_run() == "00000000000000aa", "slot shares the device's app_run")
   ds_must(!slot.client_reports.enabled, "disabled by default")
   let now = [10L]
   let wall = rt.now()

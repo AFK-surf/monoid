@@ -68,7 +68,7 @@ fn pb_begin(watch : ProfileWatch, counts : collections::OrderedMap[String, Int])
   report
 }
 
-fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array[ProfileRow], stations : () -> Array[codec::Json], batch : ProfilesBatch, valid : () -> Bool, batch_message : (String) -> Unit) -> Unit {
+fn pb_results(v : view::View, here : () -> settings::Here, current : () -> Array[ProfileRow], stations : () -> Array[ShareStation], batch : ProfilesBatch, valid : () -> Bool, batch_message : (String) -> Unit) -> Unit {
   let latest = fn() { pb_reports.get(here().workspace) }
   v.show(at_once=true, fn() { latest() is Some(_) }, fn(container) {
     let title = sf::t("web-pages.profiles.bulk.report")
@@ -256,7 +256,7 @@ fn batch_each(core : settings::Core, calls : Array[(String, String, codec::Json)
         Some(r) => r.station == settings::text(Some(params), "station") && r.id == settings::text(Some(params), "id") &&
         (op != "profile.share" || r.can_share) && (op != "profile.delete" || !r.machine) &&
         (op != "profile.move" || (can_move_row(r) && collections::arr_iter((w.edit.stations)()).any(fn(st) {
-          settings::flag(Some(st), "online") && settings::text(Some(st), "id") == settings::text(Some(params), "to")
+          st.online && st.id == settings::text(Some(params), "to")
         })))
         None => false
       }

@@ -53,7 +53,7 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
               cw_say("OWN " + base_codec::json_stringify(base_codec::json_obj([
                 ("locked", base_codec::json_bool(locked)), ("phase", base_codec::json_str(phase)), ("own", account),
                 ("rigs", match rigs.own_device_count { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }),
-                ("vaults", pt_or_null(base_codec::json_get(vaults, "ownDeviceCount"))),
+                ("vaults", match vaults.own_device_count { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }),
               ])))
             }
           }
@@ -63,14 +63,14 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
             // statement the station says is no longer in force. None can change the account's devices.
             let state = match w.core.lock_effective { Some(e) => e; None => panic("no workspace lock") }
             w.core.lock_corrupt = true
-            emit("corrupt", pt_or_null(w.core.safe_mode_view_for(LW_WS).own))
+            emit("corrupt", pt_or_null(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(w.core.safe_mode_view_for(LW_WS))), "own")))
             w.core.lock_corrupt = false
             let _ = w.core.lock_refused_told(LW_WS, LW_ST, b6b1_left(Some(false)))
             for phase in ["left", "reopened"] {
               let off = phase == "reopened"
               w.core.lock_effective = Some(views::EffectiveLockState::{ ..state, moved: true, on: if off { "off" } else { "on" }, safe_mode: !off })
               lw_must(w.core.lock_left_approvers(LW_WS).is_some() && w.core.lock_reopened(LW_WS) == off, phase)
-              emit(phase, pt_or_null(w.core.safe_mode_view_for(LW_WS).own))
+              emit(phase, pt_or_null(base_codec::json_get(protocol::view_as_json(core_bus::TypedView::Lock(w.core.safe_mode_view_for(LW_WS))), "own")))
             }
           }
           if standing == "none" {
@@ -90,7 +90,8 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
         }
         let count = if standing == "member" { "1" } else { "" }
         let rigs_count = match rigs.own_device_count { Some(n) => n.to_string(), None => "" }
-        lw_must(rigs_count == count && pt_js(vaults, "ownDeviceCount") == count, scenario + ": count in both topics")
+        let vaults_count = match vaults.own_device_count { Some(n) => n.to_string(), None => "" }
+        lw_must(rigs_count == count && vaults_count == count, scenario + ": count in both topics")
         let devices = vj_arr(base_codec::json_get(own, "devices"))
         if standing == "member" {
           lw_must(devices.length() == 1 && pt_js(devices[0], "mine") == "true" && pt_js(devices[0], "removable") == "false", scenario + ": trusted app")
@@ -105,4 +106,75 @@ test "b6b2b own step follows safe mode, device kind, and personal standing" {
       }
     }
   }
+}
+
+// Migrated from views/src/lock_view_test.pion (project_vaults -> real sync::vaults_view): Law C.
+test "vaults_view Law C: locked, canSign, confirmText, and stateText match safe mode" {
+  let key = lw_seed(812)
+  let w = pr_world("w6b-law-c", key, true)
+  w.core.set_viewer("alice@example.com", device_kind="app")
+  let genesis = lw_genesis(lw_keys(), LW_WS)
+  match w.core.apply_lock_chain([genesis], lw_hash(genesis)) { Ok(_) => () Err(e) => panic(e) }
+  let sm_locked = w.core.safe_mode_view_for(LW_WS)
+  let vv1 = match w.core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+  lw_must(vv1.locked == sm_locked.locked && vv1.can_sign == sm_locked.signs, "locked & canSign follow safe mode")
+  // Unconfirmed device outside lock -> no dead-end stateText.
+  let w2 = pr_world("w6b-law-c-wait", lw_seed(813), true)
+  w2.core.set_viewer("bob@example.com", device_kind="app")
+  let vv2 = match w2.core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+  lw_must(vv2.state_text.is_none() || vv2.confirm_text.is_some() || !vv2.locked, "no dead-end stateText")
+  // Confirmed old personal lock with unsaid signer -> confirmText offered.
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "w6b-law-c-unsaid", st, VtHost::new())
+  let other = lw_person_genesis(lw_seed(814), "u-alice")
+  pl_pin(core, [other])
+  let vv3 = match core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+  lw_must(vv3.confirm_text.is_some() || vv3.can_sign, "unsaid signer offers confirm or signs")
+}
+
+// Migrated from views/src/views_test.pion (project_vaults -> real sync::vaults_view): private field stripping & plain.
+test "vaults_view strips encryptedBlob and never emits plain:true" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "w6b-strip", st, VtHost::new())
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let _ = vs_item(core, vid, "SECRET_VAL")
+  let vv = match core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+  let raw = core_bus::view_text(core_bus::TypedView::Vaults(vv)).1
+  lw_must(vv.vaults.items.length() == 1, "expected 1 vault row")
+  lw_must(vv.plain.is_none(), "plain must be absent")
+  lw_must(!raw.contains("encryptedBlob") && !raw.contains("\"plain\"") && !raw.contains("SECRET_VAL"), "private fields stripped")
+}
+
+// Migrated from views/src/workspace_downloads_profiles_i18n_test.pion (project_vaults -> real sync::vaults_view): 5 locales.
+test "vaults_view statusText follows catalog in five locales" {
+  let check_off = fn(lang : String, want : String) {
+    let w = pr_world("w6b-loc-" + lang, lw_seed(815), true)
+    w.core.lang = lang
+    let vv = match w.core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+    lw_must(vv.status_text == want, lang + " off expected " + want + ", got " + vv.status_text)
+  }
+  check_off("zh", "未开启")
+  check_off("zh-TW", "未開啟")
+  check_off("en", "Off")
+  check_off("ja", "オフ")
+  check_off("ko", "꺼짐")
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "w6b-loc-3", st, VtHost::new())
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let _ = vs_item(core, vid, "a")
+  let _ = vs_item(core, vid, "b")
+  let _ = vs_item(core, vid, "c")
+  core.lang = "zh"
+  let vzh = match core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+  lw_must(vzh.status_text == "3 条", "zh 3 items got " + vzh.status_text)
+  core.lang = "en"
+  let ven = match core.vaults_view(LW_WS) { Ok(v) => v Err(e) => panic(e.message) }
+  lw_must(ven.status_text == "3 items", "en 3 items got " + ven.status_text)
 }

@@ -7,17 +7,6 @@ import { appleAccount, appleAuthorizeUrl, appleConfigured, appleIdentity, appleN
 import { mailConfigured, sendCode } from "./mail";
 import { API_KEY_RATE } from "./limits";
 import { passwordAccounts, passwordIdentity } from "./password";
-import {
-  buildOrgOidcAuthorizationUrl,
-  canonicalOrgSsoCallbackUri,
-  exchangeOrgOidcCode,
-  newOrgOidcPkce,
-  orgSsoLoginRateKey,
-  orgSsoRateKey,
-  type OrgOidcAuthMethod,
-  type OrgOidcConfig,
-} from "./org-oidc";
-import { cloudEnterprise, type OrgSsoFinalizeResult, type OrgSsoLoginConfig } from "./enterprise";
 export { devicePage } from "./page";
 
 /** An Android app's package (its intent's scheme and package): letters, digits and underscores, dotted. */
@@ -33,7 +22,7 @@ import { DurableObject } from "cloudflare:workers";
 import { ulid } from "ulid";
 import type { Confirmed } from "./account";
 import type { Env } from "./env";
-import { CODE_TTL_SEC, HANDOVER_TTL_SEC, LOGIN_TTL_SEC, ORG_ID, REFRESH_RETRY_SEC, digest, googleIdentity, mailDomain, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
+import { CODE_TTL_SEC, HANDOVER_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, mailDomain, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
 import { IDENTITY_TOKEN_TYPE, lookupIdentityClient, signIdentityToken, validIdentityRedirect, type IdentityClient } from "./grants";
 
 type Attempt = {
@@ -105,86 +94,7 @@ type Attempt = {
   oidcOrigin?: string;
   /** AFK authorization_endpoint origin present in the last rendered page's CSP `form-action`. */
   afkOrigin?: string;
-  /** Enterprise org SSO step-up attempt (reuses LoginAttempt without altering Account Session/Claims). */
-  orgSso?: {
-    org: string;
-    gen: number;
-    sub: string;
-    sid: string;
-    issuer: string;
-    redirect: string;
-    verifier: string;
-    nonce: string;
-    purpose?: "verify" | "test";
-  };
-  /** One-step enterprise org SSO login state before callback completes. */
-  orgSsoLogin?: {
-    state: string;
-    org: string;
-    orgName: string;
-    label: string;
-    issuer: string;
-    gen: number;
-    domains: string[];
-    email?: string;
-    verifier: string;
-    nonce: string;
-  };
-  /** Verified IdP identity awaiting one-time email OTP binding for first-time company SSO login. */
-  pendingOrgSso?: {
-    org: string;
-    orgName: string;
-    label: string;
-    issuer: string;
-    gen: number;
-    oidcSub: string;
-    oidcEmail?: string;
-    domains: string[];
-    hintEmail?: string;
-    targetSub?: string;
-    targetEmail?: string;
-    targetName?: string;
-    targetPicture?: string;
-  };
-  /** Carried from callback/OTP completion to `exchange()`/`pollDevice()` for atomic post-create proof/link finalization. */
-  orgSsoGrant?: {
-    org: string;
-    gen: number;
-    issuer: string;
-    oidcSub: string;
-    oidcEmail?: string;
-    linkFirstTime: boolean;
-  };
 };
-
-/** Company SSO icon mark (18x18 building glyph), matching Apple/Google button mark geometry. */
-const ORG_SSO_MARK =
-  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 21v-4h6v4"/><path d="M8 7h.01M12 7h.01M16 7h.01M8 11h.01M12 11h.01M16 11h.01"/></svg>';
-
-function toOrgOidcConfig(env: Env, cfg: { issuer: string; clientId: string; clientSecret: string; authMethod: OrgOidcAuthMethod; scopes?: string }): OrgOidcConfig {
-  return {
-    issuer: cfg.issuer,
-    clientId: cfg.clientId,
-    clientSecret: cfg.clientSecret,
-    authMethod: cfg.authMethod,
-    ...(cfg.scopes?.trim() ? { scopes: cfg.scopes.trim() } : {}),
-    ...(env.ORG_SSO_ALLOW_LOOPBACK === "1" ? { allowInsecureLoopback: true } : {}),
-  };
-}
-
-function orgSsoRefusalMessage(lang: Lang, code: string): string {
-  if (code === "domain_not_allowed") return tr(lang, "cloud.login.orgSso.domainNotAllowed");
-  if (code === "not_org_member" || code === "member_suspended" || code === "account_blocked") return tr(lang, "cloud.login.orgSso.notMember");
-  if (code === "sso_identity_taken") return tr(lang, "cloud.login.orgSso.linkTaken");
-  if (code === "sso_identity_mismatch") return tr(lang, "cloud.login.orgSso.linkMismatch");
-  return tr(lang, "cloud.login.orgSso.refused");
-}
-
-function clearOrgSsoState(attempt: Attempt): void {
-  delete attempt.orgSsoLogin;
-  delete attempt.pendingOrgSso;
-  delete attempt.orgSsoGrant;
-}
 
 function emailDomainOf(email: string): string | undefined {
   const at = email.indexOf("@");
@@ -296,11 +206,6 @@ export class LoginAttempt extends DurableObject<Env> {
     // (its pages' and mails' words name its product)
     setCloud(env.PUBLIC_ORIGIN);
     this.#env = env;
-  }
-
-  /** Whether enterprise one-step org SSO login is enabled in this Durable Object (overridden by enterprise overlays because `cloudContext` ALS does not cross DO RPC boundaries). */
-  protected orgSsoEnabled(): boolean {
-    return cloudEnterprise().ssoEnabled === true;
   }
 
   /** `run` as answered on `origin` (this cloud's when unset): its links, cookie and Google client, its product's words. */
@@ -499,16 +404,6 @@ export class LoginAttempt extends DurableObject<Env> {
       return reply({ revoked: true });
     }));
   }
-  /** Fail-open probe so an older Directory during rolling deploys cannot break the sign-in page. */
-  private async safeHasOrgSsoLogin(): Promise<boolean> {
-    if (!this.orgSsoEnabled()) return false;
-    try {
-      return await this.env.DIRECTORY.getByName("primary").hasOrgSsoLogin();
-    } catch {
-      return false;
-    }
-  }
-
   async authorizeDevice(id: string, request: Request): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
@@ -519,13 +414,12 @@ export class LoginAttempt extends DurableObject<Env> {
         attempt.browserHash = await digest(browser);
         attempt.lang = lang;
         this.ctx.storage.kv.put("attempt", attempt);
-        const hasOrgSso = !attempt.identityClient && await this.safeHasOrgSsoLogin();
         if (afkPrimary(this.#env)) {
           const page = await this.renderDevicePage(lang, id, attempt, browser);
-          if (attempt.afkOrigin || (!this.hasOtherLoginMethods() && !hasOrgSso)) return page;
+          if (attempt.afkOrigin || !this.hasOtherLoginMethods()) return page;
           return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang), { afkFailed: true });
         }
-        if (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env) || hasOrgSso) return this.choosePage(lang, id, attempt, browser);
+        if (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env)) return this.choosePage(lang, id, attempt, browser);
         return this.renderDevicePage(lang, id, attempt, browser);
       }
       const browser = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
@@ -541,8 +435,7 @@ export class LoginAttempt extends DurableObject<Env> {
         try {
           response = await this.afk(id, attempt, browser);
         } catch {
-          const hasOrgSso = !attempt.identityClient && await this.safeHasOrgSsoLogin();
-          if (this.hasOtherLoginMethods() || hasOrgSso) {
+            if (this.hasOtherLoginMethods()) {
             return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang), { afkFailed: true, status: 503 });
           }
           return this.renderDevicePage(lang, id, attempt, browser, { afkFailed: true }, 503);
@@ -610,33 +503,8 @@ export class LoginAttempt extends DurableObject<Env> {
       const handover = attempt.handover && attempt.approvedBy !== undefined ? { approvedBy: attempt.approvedBy, issue: attempt.issue ?? 0 } : undefined;
       const result = attempt.identityClient
         ? await this.issueIdentityResponse(attempt)
-        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, handover, attempt.orgSsoGrant?.org);
+        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, handover);
       if (result.ok) {
-        if (!attempt.identityClient && attempt.orgSsoGrant) {
-          const g = attempt.orgSsoGrant;
-          let finalized: OrgSsoFinalizeResult;
-          try {
-            finalized = await this.env.DIRECTORY.getByName("primary").finalizeOrgSsoLogin({
-              org: g.org,
-              gen: g.gen,
-              issuer: g.issuer,
-              oidcSub: g.oidcSub,
-              ...(g.oidcEmail !== undefined ? { oidcEmail: g.oidcEmail } : {}),
-              sub: attempt.identity.sub,
-              sid: attempt.sessionId,
-              linkFirstTime: g.linkFirstTime,
-            });
-          } catch {
-            finalized = { ok: false, code: "sso_login_failed" };
-          }
-          if (!finalized.ok) {
-            await this.env.ACCOUNTS.getByName(attempt.identity.sub).discard(attempt.sessionId);
-            attempt.phase = "cancelled";
-            delete attempt.receipt;
-            this.ctx.storage.kv.put("attempt", attempt);
-            return reply({ error: finalized.code || "sso_login_failed" }, 401);
-          }
-        }
         const body = await result.json();
         const now = nowSeconds();
         attempt.receipt = await sealValue(this.env, body, now + (handover ? HANDOVER_TTL_SEC : REFRESH_RETRY_SEC));
@@ -655,7 +523,6 @@ export class LoginAttempt extends DurableObject<Env> {
     request: Request,
     provider?: "apple" | "afk",
     identity?: { clientId: string; nonce: string },
-    orgSsoOpts?: { config: OrgSsoLoginConfig | null; invalid?: boolean },
   ): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
@@ -667,13 +534,9 @@ export class LoginAttempt extends DurableObject<Env> {
       const browser = randomSecret();
       const reqUrl = new URL(request.url);
       const forceChoose = reqUrl.searchParams.get("choose") === "1";
-      const ssoEnabled = !client && this.orgSsoEnabled();
-      const directOrgSso = !provider && ssoEnabled ? (orgSsoOpts?.config ?? null) : null;
-      const invalidOrgSso = Boolean(!provider && !directOrgSso && orgSsoOpts?.invalid && ssoEnabled);
-      const directAfk = !directOrgSso && !invalidOrgSso && (provider === "afk" || (!provider && !forceChoose && afkPrimary(this.#env)));
+      const directAfk = provider === "afk" || (!provider && !forceChoose && afkPrimary(this.#env));
       const effectiveProvider = directAfk ? "afk" : provider;
-      const hasOrgSso = Boolean(directOrgSso || (!client && await this.safeHasOrgSsoLogin()));
-      const choosing = !effectiveProvider && !directOrgSso && (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env) || hasOrgSso || invalidOrgSso);
+      const choosing = !effectiveProvider && (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env));
       const attempt: Attempt = {
         ...params,
         browserHash: await digest(browser),
@@ -691,36 +554,7 @@ export class LoginAttempt extends DurableObject<Env> {
       }
       // Save a direct AFK or Org SSO attempt only once the browser has a redirect or a form it can use.
       let response: Response | undefined;
-      if (directOrgSso) {
-        const pkce = newOrgOidcPkce();
-        attempt.orgSsoLogin = {
-          state: id,
-          org: directOrgSso.org,
-          orgName: directOrgSso.orgName,
-          label: directOrgSso.label,
-          issuer: directOrgSso.issuer,
-          gen: directOrgSso.gen,
-          domains: directOrgSso.domains,
-          verifier: pkce.codeVerifier,
-          nonce: pkce.nonce,
-        };
-        try {
-          const authUrl = await buildOrgOidcAuthorizationUrl(toOrgOidcConfig(this.env, directOrgSso), {
-            redirectUri: canonicalOrgSsoCallbackUri(this.env),
-            state: id,
-            nonce: pkce.nonce,
-            codeVerifier: pkce.codeVerifier,
-          });
-          attempt.phase = "started";
-          response = redirect(authUrl, cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
-        } catch {
-          clearOrgSsoState(attempt);
-          attempt.phase = "choosing";
-          response = await this.choosePage(attempt.lang!, id, attempt, browser, "", tr(attempt.lang!, "cloud.login.orgSso.unavailable"));
-        }
-      } else if (invalidOrgSso) {
-        response = await this.choosePage(attempt.lang!, id, attempt, browser, "", tr(attempt.lang!, "cloud.login.orgSso.unavailable"));
-      } else if (effectiveProvider === "afk") {
+      if (effectiveProvider === "afk") {
         try {
           response = await this.afk(id, attempt, browser);
         } catch {
@@ -734,7 +568,7 @@ export class LoginAttempt extends DurableObject<Env> {
           }
         }
       }
-      if (!effectiveProvider && !choosing && !directOrgSso) {
+      if (!effectiveProvider && !choosing) {
         try {
           response = await this.google(id, attempt, browser);
         } catch {
@@ -883,7 +717,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const value = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
-      if (!attempt || attempt.orgSso || attempt.orgSsoLogin || attempt.pendingOrgSso || attempt.orgSsoGrant || attempt.provider !== provider || (attempt.origin && attempt.origin !== new URL(request.url).origin) || attempt.expires <= nowSeconds() || attempt.phase !== "started" || !validSecret(value) || (await digest(value)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
+      if (!attempt || attempt.provider !== provider || (attempt.origin && attempt.origin !== new URL(request.url).origin) || attempt.expires <= nowSeconds() || attempt.phase !== "started" || !validSecret(value) || (await digest(value)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
       // Consume before any external I/O; a repeated callback cannot replay Google.
       attempt.phase = "callback";
       this.ctx.storage.kv.put("attempt", attempt);
@@ -1091,6 +925,12 @@ export class LoginAttempt extends DurableObject<Env> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
     const sources = await this.resolveSources(options);
+    const returnOrigin = attempt.device ? undefined : returnSource(attempt.redirect);
+    const returnToParts = [
+      ...(sources.returnTo ? sources.returnTo.split(" ") : []),
+      ...(returnOrigin && returnOrigin !== this.#env.PUBLIC_ORIGIN && returnOrigin !== "https://accounts.google.com" ? [returnOrigin] : []),
+    ];
+    const returnTo = returnToParts.length ? Array.from(new Set(returnToParts)).join(" ") : undefined;
     this.trackOidcOrigin(attempt, sources.oidcOrigin);
     this.trackAfkOrigin(attempt, sources.afkOrigin);
     const oidcNotice = sources.oidcUnavailable ? this.providerUnavailable(lang) : undefined;
@@ -1098,10 +938,9 @@ export class LoginAttempt extends DurableObject<Env> {
     const hasProvider = providerConfigured(this.#env);
     const hasApple = appleConfigured(this.#env);
     const hasMail = mailConfigured(this.env);
-    const hasOrgSso = !client && await this.safeHasOrgSsoLogin();
     // Only where the operator set up an account for one (REVIEW_ACCOUNTS): anyone else's password is refused.
     const hasPassword = passwordAccounts(this.#env).length > 0;
-    const hasPostOauth = afkConfigured(this.#env) || (hasProvider && !sources.oidcUnavailable) || hasApple || hasOrgSso;
+    const hasPostOauth = afkConfigured(this.#env) || (hasProvider && !sources.oidcUnavailable) || hasApple;
     if (client) {
       const title = tr(lang, attempt.device ? "cloud.login.identity.deviceTitle" : "cloud.login.identity.title", { client: client.displayName });
       const deviceLabel = attempt.device ? tr(lang, "cloud.login.identity.deviceLabel", { name: `<strong>${escape(attempt.name)}</strong>` }) : undefined;
@@ -1132,7 +971,7 @@ export class LoginAttempt extends DurableObject<Env> {
           scopeFoot: this.identityScopeFoot(lang, client, true),
           legalOut: this.identityLegalOut(lang),
           cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-          returnTo: sources.returnTo,
+          returnTo,
           status: options.status,
         },
       );
@@ -1146,7 +985,6 @@ export class LoginAttempt extends DurableObject<Env> {
         ? [sources.oidcUnavailable ? `<a class="button secondary" href="${action}">${this.continueWith(lang)}</a>` : `<button class="secondary" name="via" value="google">${this.continueWith(lang)}</button>`]
         : []),
       ...(hasApple ? [`<button class="secondary" name="via" value="apple">${APPLE_MARK}${tr(lang, "cloud.login.apple.continue")}</button>`] : []),
-      ...(hasOrgSso ? [`<button class="secondary" name="via" value="org-sso-page">${ORG_SSO_MARK}${escape(tr(lang, "cloud.login.orgSso.open"))}</button>`] : []),
     ];
     const buttonsBlock = buttons.length
       ? (hasPostOauth ? `<form class="wide" method="post" action="${action}">${csrf}${buttons.join("")}</form>` : `<div class="actions">${buttons.join("")}</div>`) +
@@ -1167,7 +1005,7 @@ export class LoginAttempt extends DurableObject<Env> {
             (hasPassword ? `<p class="links"><button form="password" class="link">${tr(lang, "cloud.login.password.open")}</button></p><form id="password" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password-page"></form>` : "")) +
         `<p class="legal">${tr(lang, "cloud.login.choose.agree", { terms: legalLink(lang, "terms"), privacy: legalLink(lang, "privacy") })}</p>`,
       cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-      sources.returnTo,
+      returnTo,
       options.status,
     );
   }
@@ -1210,69 +1048,14 @@ export class LoginAttempt extends DurableObject<Env> {
     );
   }
 
-  /** Company SSO work email discovery page (`via=org-sso-page` / `via=org-sso`). */
-  private orgSsoEmailPage(lang: Lang, id: string, browser: string, email = "", error?: string): Response {
-    const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
-    const action = `/v1/auth/login/${id}`;
-    return devicePage(
-      lang,
-      tr(lang, "cloud.login.orgSso.title"),
-      `<p>${tr(lang, "cloud.login.orgSso.subtitle")}</p>` +
-        `<form class="wide" method="post" action="${action}">${csrf}<input type="email" name="email" value="${escape(email)}" placeholder="${escape(tr(lang, "cloud.login.orgSso.placeholder"))}" autocomplete="email" required maxlength="254" autofocus><button name="via" value="org-sso">${escape(tr(lang, "cloud.login.orgSso.submit"))}</button>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}</form>` +
-        `<p class="links"><button form="back" class="link">${escape(tr(lang, "cloud.login.orgSso.other"))}</button></p><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
-      cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-    );
-  }
-
-  /** Anti-phishing confirmation page before a top-level GET jump to the company IdP (zero `form-action` CSP risk). */
-  private orgSsoContinuePage(lang: Lang, id: string, attempt: Attempt, browser: string): Response {
-    const sso = attempt.orgSsoLogin!;
-    const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
-    const action = `/v1/auth/login/${id}`;
-    const labelEsc = escape(sso.label);
-    const meta = sso.email
-      ? tr(lang, "cloud.login.orgSso.continueMeta", { org: escape(sso.orgName), email: escape(sso.email) })
-      : escape(sso.orgName);
-    return devicePage(
-      lang,
-      tr(lang, "cloud.login.orgSso.continueTitle", { label: sso.label }),
-      `<p>${meta}</p>` +
-        `<div class="actions"><a class="button" href="/v1/auth/login/${id}/sso">${ORG_SSO_MARK}${tr(lang, "cloud.login.orgSso.continueBtn", { label: labelEsc })}</a></div>` +
-        `<p class="links"><button form="back" class="link">${escape(tr(lang, "cloud.login.orgSso.other"))}</button></p><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
-      cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-    );
-  }
-
-  /** First-time company SSO binding page asking for the user's company email to send a 6-digit OTP. */
-  private orgSsoLinkEmailPage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string): Response {
-    const pending = attempt.pendingOrgSso!;
-    const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
-    const action = `/v1/auth/login/${id}`;
-    const domains = pending.domains.join(", ");
-    const domain = email ? emailDomainOf(email.toLowerCase()) : undefined;
-    const prefill = domain && pending.domains.includes(domain) ? email : "";
-    return devicePage(
-      lang,
-      tr(lang, "cloud.login.orgSso.linkTitle", { label: pending.label }),
-      `<p>${tr(lang, "cloud.login.orgSso.linkSubtitle", { org: escape(pending.orgName), domains: escape(domains) })}</p>` +
-        `<form class="wide" method="post" action="${action}">${csrf}<input type="email" name="email" value="${escape(prefill)}" placeholder="${escape(tr(lang, "cloud.login.orgSso.linkPlaceholder"))}" autocomplete="email" required maxlength="254" autofocus><button name="via" value="org-sso-link-send">${escape(tr(lang, "cloud.login.orgSso.linkSubmit"))}</button>${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}</form>` +
-        `<p class="links"><button form="back" class="link">${escape(tr(lang, "cloud.login.orgSso.other"))}</button></p><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
-      cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-    );
-  }
-
-  /** The page that asks for the code sent to the attempt's email (plain email login, Apple or Org SSO linking): `error`
-   * a wrong or expired code's, `notice` what was just done (a new code sent, or why none was). 重新发送 counts down the
-   * seconds until another may be sent (RESEND_SEC; CSS alone, the page runs no script), dimmed until then. */
   private codePage(lang: Lang, id: string, attempt: Attempt, browser: string, error?: string, notice?: string): Response {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
     const linkingApple = Boolean(attempt.pendingApple);
-    const linkingSso = Boolean(attempt.pendingOrgSso);
-    const linking = linkingApple || linkingSso;
-    const titleKey = linkingApple ? "cloud.login.appleLink.title" : linkingSso ? "cloud.login.orgSsoLink.title" : "cloud.login.code.title";
-    const sentKey = linkingApple ? "cloud.login.appleLink.sent" : linkingSso ? "cloud.login.orgSsoLink.sent" : "cloud.login.code.sent";
-    const submitKey = linkingApple ? "cloud.login.appleLink.submit" : linkingSso ? "cloud.login.orgSsoLink.submit" : "cloud.login.code.submit";
+    const linking = linkingApple;
+    const titleKey = linkingApple ? "cloud.login.appleLink.title" : "cloud.login.code.title";
+    const sentKey = linkingApple ? "cloud.login.appleLink.sent" : "cloud.login.code.sent";
+    const submitKey = linkingApple ? "cloud.login.appleLink.submit" : "cloud.login.code.submit";
     const client = this.identityClientOf(attempt);
     const wait = Math.max(0, Math.min(RESEND_SEC, (attempt.mailSent ?? 0) + RESEND_SEC - nowSeconds()));
     const returnTo = attempt.device ? undefined : returnSource(attempt.redirect);
@@ -1331,17 +1114,13 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const lang = attempt?.lang ?? requestLang(request);
-      const ssoAllowed = !attempt?.identityClient && this.orgSsoEnabled();
-      const pendingCallback = Boolean(attempt && attempt.expires > nowSeconds() && attempt.phase === "started" && !attempt.orgSsoLogin);
+      const pendingCallback = Boolean(attempt && attempt.expires > nowSeconds() && attempt.phase === "started");
       const ended = (title = "cloud.login.ended.title") => endedPage(lang, title, attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, pendingCallback ? undefined : cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), attempt ? this.identityClientOf(attempt) : null);
-      const orgSsoStarted = Boolean(ssoAllowed && attempt?.orgSsoLogin && attempt.phase === "started");
-      if (!attempt || attempt.expires <= nowSeconds() || !(attempt.phase === "choosing" || attempt.phase === "code" || orgSsoStarted || (attempt.phase === "waiting" && attempt.device)) || !(afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env) || ssoAllowed)) return ended();
+      if (!attempt || attempt.expires <= nowSeconds() || !(attempt.phase === "choosing" || attempt.phase === "code" || (attempt.phase === "waiting" && attempt.device)) || !(afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env))) return ended();
       const browser = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
       if (request.method === "GET") {
         if (!validSecret(browser) || (await digest(browser)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
         if (attempt.phase === "code") return this.codePage(lang, id, attempt, browser);
-        if (ssoAllowed && attempt.orgSsoLogin) return this.orgSsoContinuePage(lang, id, attempt, browser);
-        if (ssoAllowed && attempt.pendingOrgSso) return this.orgSsoLinkEmailPage(lang, id, attempt, browser, attempt.pendingOrgSso.hintEmail ?? "");
         return this.choosePage(lang, id, attempt, browser);
       }
       let form: URLSearchParams;
@@ -1358,31 +1137,22 @@ export class LoginAttempt extends DurableObject<Env> {
       };
       const send = async (email: string, again = false): Promise<Response> => {
         const linkingApple = Boolean(attempt.pendingApple);
-        const linkingSso = Boolean(attempt.pendingOrgSso);
-        const orgSsoTarget = attempt.pendingOrgSso;
         const onFail = (message: string) =>
-          linkingApple || (linkingSso && again)
+          linkingApple
             ? this.codePage(lang, id, attempt, browser, message)
-            : linkingSso
-              ? this.orgSsoLinkEmailPage(lang, id, attempt, browser, email, message)
-              : this.choosePage(lang, id, attempt, browser, email, message);
-        // Per address (or org-scoped NAT bucket for org SSO link), and per email: nobody fills someone's inbox.
-        const rateOk = linkingSso && orgSsoTarget
-          ? await consumeOrgSsoLoginRate(this.env, orgSsoTarget.org, request)
-          : await consumeLoginRate(this.env, request);
+            : this.choosePage(lang, id, attempt, browser, email, message);
+        const rateOk = await consumeLoginRate(this.env, request);
         if (!rateOk || !(await this.env.LOGIN_LIMITS.getByName(await digest(`${this.env.AUTH_SIGNING_KEY}:email:${email.toLowerCase()}`)).consumeMail()))
           return onFail(tr(lang, "cloud.login.email.limited"));
         const code = newMailCode();
         try {
-          // A device's sign-in or third-party identity flow names the target in the mail so the user can tell what it authorizes.
           await sendCode(
             this.env,
             lang,
             email,
             code,
             this.mailClientName(attempt),
-            linkingApple ? "apple_link" : linkingSso ? "org_sso_link" : "login",
-            linkingSso ? orgSsoTarget?.orgName : undefined,
+            linkingApple ? "apple_link" : "login",
           );
         } catch (error) {
           console.error("login: no code sent", (error as { code?: string }).code ?? String(error));
@@ -1399,113 +1169,6 @@ export class LoginAttempt extends DurableObject<Env> {
         return this.codePage(lang, id, attempt, browser, undefined, again ? tr(lang, "cloud.login.code.resent", { email: `<strong>${escape(email)}</strong>` }) : undefined);
       };
       const via = form.get("via");
-      const canSwitchFromStarted = new Set(["back", "google", "afk", "apple", "email", "password-page", "password", "org-sso-page"]);
-      if (orgSsoStarted && !canSwitchFromStarted.has(via ?? "")) {
-        return this.orgSsoContinuePage(lang, id, attempt, browser);
-      }
-      if (via === "org-sso-page") {
-        if (!ssoAllowed) return this.choosePage(lang, id, attempt, browser);
-        clearOrgSsoState(attempt);
-        delete attempt.provider;
-        delete attempt.posted;
-        delete attempt.pendingApple;
-        delete attempt.email;
-        delete attempt.mailCode;
-        delete attempt.mailExpires;
-        delete attempt.mailSent;
-        delete attempt.tries;
-        attempt.phase = "choosing";
-        await save();
-        return this.orgSsoEmailPage(lang, id, browser);
-      }
-      if (via === "org-sso") {
-        if (!ssoAllowed) return this.choosePage(lang, id, attempt, browser);
-        const email = (form.get("email") ?? "").trim().toLowerCase();
-        const domain = EMAIL.test(email) ? emailDomainOf(email) : undefined;
-        if (!domain) return this.orgSsoEmailPage(lang, id, browser, email, tr(lang, "cloud.login.email.invalid"));
-        if (!(await consumeOrgSsoIpRate(this.env, request))) {
-          return this.orgSsoEmailPage(lang, id, browser, email, tr(lang, "cloud.login.email.limited"));
-        }
-        const cfg = await this.env.DIRECTORY.getByName("primary").lookupOrgSsoForLogin({ email });
-        if (!cfg) {
-          // Fake or unknown company email still charges the normal global IP bucket.
-          if (!(await consumeLoginRate(this.env, request))) return this.orgSsoEmailPage(lang, id, browser, email, tr(lang, "cloud.login.email.limited"));
-          return this.orgSsoEmailPage(lang, id, browser, email, tr(lang, "cloud.login.orgSso.notFound"));
-        }
-        if (!(await consumeOrgSsoLoginRate(this.env, cfg.org, request))) {
-          return this.orgSsoEmailPage(lang, id, browser, email, tr(lang, "cloud.login.email.limited"));
-        }
-        const pkce = newOrgOidcPkce();
-        clearOrgSsoState(attempt);
-        delete attempt.provider;
-        delete attempt.posted;
-        delete attempt.pendingApple;
-        delete attempt.email;
-        delete attempt.mailCode;
-        delete attempt.mailExpires;
-        delete attempt.mailSent;
-        delete attempt.tries;
-        attempt.phase = "choosing";
-        attempt.orgSsoLogin = {
-          state: id,
-          org: cfg.org,
-          orgName: cfg.orgName,
-          label: cfg.label,
-          issuer: cfg.issuer,
-          gen: cfg.gen,
-          domains: cfg.domains,
-          email,
-          verifier: pkce.codeVerifier,
-          nonce: pkce.nonce,
-        };
-        await save();
-        // NEVER 302 from POST to a third-party IdP origin (Chromium form-action CSP); render a top-level GET link.
-        return this.orgSsoContinuePage(lang, id, attempt, browser);
-      }
-      if (via === "org-sso-link-send") {
-        if (!ssoAllowed || !attempt.pendingOrgSso || attempt.phase !== "choosing" || !mailConfigured(this.env)) return this.choosePage(lang, id, attempt, browser);
-        const pending = attempt.pendingOrgSso;
-        const email = (form.get("email") ?? "").trim().toLowerCase();
-        const domain = EMAIL.test(email) ? emailDomainOf(email) : undefined;
-        if (!domain || !pending.domains.includes(domain)) {
-          return this.orgSsoLinkEmailPage(lang, id, attempt, browser, email, tr(lang, "cloud.login.orgSso.linkDomainInvalid", { domains: pending.domains.join(", ") }));
-        }
-        if (!(await consumeOrgSsoIpRate(this.env, request))) {
-          return this.orgSsoLinkEmailPage(lang, id, attempt, browser, email, tr(lang, "cloud.login.email.limited"));
-        }
-        const candidate = await this.env.DIRECTORY.getByName("primary").checkOrgSsoLinkCandidate({
-          org: pending.org,
-          gen: pending.gen,
-          issuer: pending.issuer,
-          oidcSub: pending.oidcSub,
-          email,
-        });
-        if (!candidate.ok) {
-          return this.orgSsoLinkEmailPage(lang, id, attempt, browser, email, orgSsoRefusalMessage(lang, candidate.code));
-        }
-        const nextTarget = candidate.existing
-          ? {
-              targetSub: candidate.targetSub,
-              targetEmail: candidate.targetEmail,
-              targetName: candidate.targetName,
-              targetPicture: candidate.targetPicture,
-            }
-          : {
-              targetSub: `em-${(await digest(candidate.targetEmail)).slice(0, 32)}`,
-              targetEmail: candidate.targetEmail,
-              targetName: "",
-              targetPicture: "",
-            };
-        Object.assign(pending, nextTarget);
-        const sent = await send(nextTarget.targetEmail);
-        if ((attempt.phase as Attempt["phase"]) !== "code") {
-          delete pending.targetSub;
-          delete pending.targetEmail;
-          delete pending.targetName;
-          delete pending.targetPicture;
-        }
-        return sent;
-      }
       if (via === "google" && providerConfigured(this.#env)) {
         let response: Response;
         try {
@@ -1520,7 +1183,6 @@ export class LoginAttempt extends DurableObject<Env> {
         delete attempt.provider;
         delete attempt.posted;
         delete attempt.pendingApple;
-        clearOrgSsoState(attempt);
         attempt.phase = "started";
         this.ctx.storage.kv.put("attempt", attempt);
         return response;
@@ -1538,7 +1200,6 @@ export class LoginAttempt extends DurableObject<Env> {
         }
         delete attempt.posted;
         delete attempt.pendingApple;
-        clearOrgSsoState(attempt);
         attempt.provider = "afk";
         attempt.phase = "started";
         this.ctx.storage.kv.put("attempt", attempt);
@@ -1547,18 +1208,16 @@ export class LoginAttempt extends DurableObject<Env> {
       if (via === "apple" && appleConfigured(this.#env)) {
         delete attempt.posted;
         delete attempt.pendingApple;
-        clearOrgSsoState(attempt);
         attempt.provider = "apple";
         attempt.phase = "started";
         this.ctx.storage.kv.put("attempt", attempt);
         return this.apple(id, attempt, browser);
       }
-      if (via === "back" || ((attempt.pendingApple || attempt.pendingOrgSso) && (via === "email" || via === "password" || via === "password-page"))) {
+      if (via === "back" || (attempt.pendingApple && (via === "email" || via === "password" || via === "password-page"))) {
         attempt.phase = "choosing";
         delete attempt.provider;
         delete attempt.posted;
         delete attempt.pendingApple;
-        clearOrgSsoState(attempt);
         delete attempt.email;
         delete attempt.mailCode;
         delete attempt.mailExpires;
@@ -1569,7 +1228,6 @@ export class LoginAttempt extends DurableObject<Env> {
       if (via === "email" && mailConfigured(this.env)) {
         const email = (form.get("email") ?? "").trim().toLowerCase();
         if (!EMAIL.test(email) || !email.split("@")[1]!.includes(".")) return this.choosePage(lang, id, attempt, browser, email, tr(lang, "cloud.login.email.invalid"));
-        clearOrgSsoState(attempt);
         return send(email);
       }
       if (via === "password-page" && passwordAccounts(this.#env).length > 0) return this.passwordPage(lang, id, attempt, browser, (form.get("email") ?? "").trim().slice(0, 254));
@@ -1580,7 +1238,6 @@ export class LoginAttempt extends DurableObject<Env> {
         const account = password.length <= 256 ? passwordAccounts(this.#env).find((a) => a.email.trim().toLowerCase() === email) : undefined;
         // Digests compared, as password.ts does: the time it takes says nothing of how much of it was right.
         if (!account || (await digest(password)) !== (await digest(account.password))) return this.passwordPage(lang, id, attempt, browser, email, true);
-        clearOrgSsoState(attempt);
         attempt.shared = true;
         const finish = await this.complete(id, attempt, await passwordIdentity(account));
         if (attempt.device) finish.searchParams.delete("state");
@@ -1622,55 +1279,6 @@ export class LoginAttempt extends DurableObject<Env> {
             name: pending.targetName || pending.name,
             picture: pending.targetPicture,
           };
-        } else if (attempt.pendingOrgSso) {
-          const pending = attempt.pendingOrgSso;
-          if (!ssoAllowed || !pending.targetSub || !pending.targetEmail || attempt.email.toLowerCase() !== pending.targetEmail.toLowerCase()) {
-            clearOrgSsoState(attempt);
-            attempt.phase = "cancelled";
-            await save();
-            return ended();
-          }
-          // Re-verify candidate after OTP so accounts created/suspended/linked while awaiting the code cannot collide.
-          const recheck = await this.env.DIRECTORY.getByName("primary").checkOrgSsoLinkCandidate({
-            org: pending.org,
-            gen: pending.gen,
-            issuer: pending.issuer,
-            oidcSub: pending.oidcSub,
-            email: attempt.email,
-          });
-          if (!recheck.ok) {
-            clearOrgSsoState(attempt);
-            attempt.phase = "choosing";
-            delete attempt.email;
-            delete attempt.mailCode;
-            delete attempt.mailExpires;
-            delete attempt.mailSent;
-            delete attempt.tries;
-            await save();
-            return this.choosePage(lang, id, attempt, browser, "", orgSsoRefusalMessage(lang, recheck.code));
-          }
-          identity = recheck.existing
-            ? {
-                sub: recheck.targetSub,
-                email: recheck.targetEmail,
-                name: recheck.targetName,
-                picture: recheck.targetPicture,
-              }
-            : {
-                sub: `em-${(await digest(recheck.targetEmail)).slice(0, 32)}`,
-                email: recheck.targetEmail,
-                name: "",
-                picture: "",
-              };
-          clearOrgSsoState(attempt);
-          attempt.orgSsoGrant = {
-            org: pending.org,
-            gen: pending.gen,
-            issuer: pending.issuer,
-            oidcSub: pending.oidcSub,
-            ...(pending.oidcEmail !== undefined ? { oidcEmail: pending.oidcEmail } : {}),
-            linkFirstTime: true,
-          };
         } else {
           identity = await this.emailIdentity(attempt.email, Boolean(attempt.identityClient));
         }
@@ -1682,276 +1290,11 @@ export class LoginAttempt extends DurableObject<Env> {
     }));
   }
 
-  /** Starts a single-use enterprise org SSO step-up attempt bound to `(org, gen, sub, sid, redirect)`. */
-  async beginOrgSso(
-    id: string,
-    input: { org: string; gen: number; sub: string; sid: string; issuer: string; redirect: string; verifier: string; nonce: string; purpose?: "verify" | "test" },
-    origin?: string,
-  ): Promise<Response> {
-    return this.ctx.blockConcurrencyWhile(() => this.#as(origin, async () => {
-      if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
-      if (
-        !validSecret(id) ||
-        !input.org ||
-        !Number.isInteger(input.gen) || input.gen < 1 ||
-        !input.sub ||
-        !input.sid ||
-        !input.issuer ||
-        !input.verifier ||
-        !input.nonce ||
-        !validRedirect(this.#env, input.redirect)
-      ) {
-        return reply({ error: "invalid_login" }, 400);
-      }
-      const expires = nowSeconds() + LOGIN_TTL_SEC;
-      const attempt: Attempt = {
-        redirect: input.redirect,
-        state: id,
-        challenge: "",
-        name: "",
-        browserHash: "",
-        nonce: input.nonce,
-        googleVerifier: input.verifier,
-        expires,
-        phase: "started",
-        origin: this.#env.PUBLIC_ORIGIN,
-        orgSso: {
-          org: input.org,
-          gen: input.gen,
-          sub: input.sub,
-          sid: input.sid,
-          issuer: input.issuer,
-          redirect: input.redirect,
-          verifier: input.verifier,
-          nonce: input.nonce,
-          ...(input.purpose ? { purpose: input.purpose } : {}),
-        },
-      };
-      this.ctx.storage.kv.put("attempt", attempt);
-      await this.ctx.storage.setAlarm(expires * 1000); // timer: a deadline, when the SSO step-up attempt expires and is deleted
-      return reply({ ok: true, state: id, expires_at: expires });
-    }));
-  }
-
-  /** Top-level GET redirect to the company IdP (`GET /v1/auth/login/:id/sso`). Supports back-button retry until callback consumes the attempt. */
-  async orgSsoGo(id: string, request: Request): Promise<Response> {
-    return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
-      if (!this.orgSsoEnabled()) return new Response("Not found", { status: 404 });
-      const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
-      const value = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
-      const lang = attempt?.lang ?? requestLang(request);
-      if (!attempt || attempt.expires <= nowSeconds()) {
-        if (validSecret(value)) {
-          return endedPage(lang, "cloud.login.ended.title", attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), attempt ? this.identityClientOf(attempt) : null);
-        }
-        return reply({ error: "invalid_login_state" }, 400);
-      }
-      if (
-        attempt.identityClient ||
-        !attempt.orgSsoLogin ||
-        (attempt.origin && attempt.origin !== new URL(request.url).origin) ||
-        !validSecret(value) ||
-        (await digest(value)) !== attempt.browserHash
-      ) {
-        return reply({ error: "invalid_login_state" }, 400);
-      }
-      if (attempt.phase !== "choosing" && attempt.phase !== "started") {
-        return endedPage(lang, "cloud.login.ended.title", !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), this.identityClientOf(attempt));
-      }
-      const saved = attempt.orgSsoLogin;
-      const cfg = await this.env.DIRECTORY.getByName("primary").lookupOrgSsoForLogin({ org: saved.org });
-      if (!cfg || cfg.gen !== saved.gen || cfg.issuer !== saved.issuer) {
-        clearOrgSsoState(attempt);
-        attempt.phase = "choosing";
-        this.ctx.storage.kv.put("attempt", attempt);
-        return this.choosePage(lang, id, attempt, value, "", tr(lang, "cloud.login.orgSso.unavailable"));
-      }
-      try {
-        const authUrl = await buildOrgOidcAuthorizationUrl(toOrgOidcConfig(this.env, cfg), {
-          redirectUri: canonicalOrgSsoCallbackUri(this.env),
-          state: id,
-          nonce: saved.nonce,
-          codeVerifier: saved.verifier,
-        });
-        attempt.phase = "started";
-        this.ctx.storage.kv.put("attempt", attempt);
-        return redirect(authUrl, cookie(this.#env.PUBLIC_ORIGIN, id, value, LOGIN_TTL_SEC));
-      } catch {
-        clearOrgSsoState(attempt);
-        attempt.phase = "choosing";
-        this.ctx.storage.kv.put("attempt", attempt);
-        return this.choosePage(lang, id, attempt, value, "", tr(lang, "cloud.login.orgSso.unavailable"));
-      }
-    }));
-  }
-
-  /** Same-site GET callback for one-step company SSO (`GET /v1/auth/sso/login/callback` or delegated from `/v1/auth/sso/callback`). */
-  async orgSsoLoginCallback(id: string, request: Request): Promise<Response> {
-    return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
-      if (!this.orgSsoEnabled()) return new Response("Not found", { status: 404 });
-      const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
-      const value = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
-      const lang = attempt?.lang ?? requestLang(request);
-      if (!attempt || attempt.expires <= nowSeconds()) {
-        if (validSecret(value)) {
-          return endedPage(lang, "cloud.login.ended.title", attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), attempt ? this.identityClientOf(attempt) : null);
-        }
-        return reply({ error: "invalid_login_state" }, 400);
-      }
-      if (
-        attempt.identityClient ||
-        !attempt.orgSsoLogin ||
-        (attempt.origin && attempt.origin !== new URL(request.url).origin) ||
-        !validSecret(value) ||
-        (await digest(value)) !== attempt.browserHash
-      ) {
-        return reply({ error: "invalid_login_state" }, 400);
-      }
-      if (attempt.phase !== "started") {
-        return endedPage(lang, "cloud.login.ended.title", !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), this.identityClientOf(attempt));
-      }
-      // Consume before any external I/O so callbacks cannot replay.
-      const saved = attempt.orgSsoLogin;
-      attempt.phase = "callback";
-      this.ctx.storage.kv.put("attempt", attempt);
-      const url = new URL(request.url);
-      const fallbackToChoose = async (message: string): Promise<Response> => {
-        clearOrgSsoState(attempt);
-        attempt.phase = "choosing";
-        this.ctx.storage.kv.put("attempt", attempt);
-        return this.choosePage(lang, id, attempt, value, "", message);
-      };
-      const code = url.searchParams.get("code");
-      const iss = url.searchParams.get("iss");
-      if (url.searchParams.has("error") || !code || code.length > 4096) {
-        return fallbackToChoose(tr(lang, "cloud.login.orgSso.refused"));
-      }
-      try {
-        const dir = this.env.DIRECTORY.getByName("primary");
-        const cfg = await dir.lookupOrgSsoForLogin({ org: saved.org });
-        if (!cfg || cfg.gen !== saved.gen || cfg.issuer !== saved.issuer) {
-          return fallbackToChoose(tr(lang, "cloud.login.orgSso.unavailable"));
-        }
-        const claims = await exchangeOrgOidcCode(toOrgOidcConfig(this.env, cfg), {
-          code,
-          state: id,
-          expectedState: id,
-          iss,
-          redirectUri: canonicalOrgSsoCallbackUri(this.env),
-          nonce: saved.nonce,
-          codeVerifier: saved.verifier,
-        });
-        const resolved = await dir.resolveOrgSsoLogin({
-          org: cfg.org,
-          gen: cfg.gen,
-          issuer: cfg.issuer,
-          oidcSub: claims.sub,
-          ...(claims.email !== undefined ? { oidcEmail: claims.email } : {}),
-        });
-        if (resolved.status === "linked") {
-          clearOrgSsoState(attempt);
-          attempt.orgSsoGrant = {
-            org: cfg.org,
-            gen: cfg.gen,
-            issuer: cfg.issuer,
-            oidcSub: claims.sub,
-            ...(claims.email !== undefined ? { oidcEmail: claims.email } : {}),
-            linkFirstTime: false,
-          };
-          // Never pass EmailProof on bound one-step logins so domain auto-join never fires.
-          const finish = await this.complete(id, attempt, resolved.identity);
-          if (attempt.device) finish.searchParams.delete("state");
-          return redirect(finish.toString(), cookie(this.#env.PUBLIC_ORIGIN, id, "", 0));
-        }
-        if (resolved.status === "not_linked") {
-          if (!mailConfigured(this.env)) {
-            return fallbackToChoose(tr(lang, "cloud.login.orgSso.noMail"));
-          }
-          const resolvedHint = (resolved.hintEmail ?? "").trim().toLowerCase();
-          const savedHint = (saved.email ?? "").trim().toLowerCase();
-          const savedDom = savedHint && EMAIL.test(savedHint) ? emailDomainOf(savedHint) : undefined;
-          const hintEmail = resolvedHint || (savedDom && resolved.domains.includes(savedDom) ? savedHint : undefined);
-          clearOrgSsoState(attempt);
-          attempt.pendingOrgSso = {
-            org: cfg.org,
-            orgName: resolved.orgName,
-            label: resolved.label,
-            issuer: cfg.issuer,
-            gen: cfg.gen,
-            oidcSub: claims.sub,
-            ...(claims.email !== undefined ? { oidcEmail: claims.email } : {}),
-            domains: resolved.domains,
-            ...(hintEmail ? { hintEmail } : {}),
-          };
-          attempt.phase = "choosing";
-          this.ctx.storage.kv.put("attempt", attempt);
-          // PRG 303 to /v1/auth/login/:id so refreshing the binding page stays on a valid login URL.
-          return new Response(null, {
-            status: 303,
-            headers: {
-              location: `/v1/auth/login/${id}`,
-              "set-cookie": cookie(this.#env.PUBLIC_ORIGIN, id, value, LOGIN_TTL_SEC),
-              "cache-control": "no-store",
-              "referrer-policy": "no-referrer",
-            },
-          });
-        }
-        return fallbackToChoose(orgSsoRefusalMessage(lang, resolved.code));
-      } catch {
-        return fallbackToChoose(tr(lang, "cloud.login.orgSso.unavailable"));
-      }
-    }));
-  }
-
-  /** Non-consuming read for `GET /v1/auth/sso/callback` so step-up finish and one-step login callback stay single-use. */
-  async peekOrgSso(state: string): Promise<
-    | { kind: "step_up"; org: string; redirect: string; issuer: string }
-    | { kind: "login"; origin: string }
-    | null
-  > {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
-      if (!attempt || attempt.phase !== "started" || attempt.expires <= nowSeconds()) return null;
-      if (attempt.orgSso && attempt.state === state) {
-        return { kind: "step_up" as const, org: attempt.orgSso.org, redirect: attempt.orgSso.redirect, issuer: attempt.orgSso.issuer };
-      }
-      if (attempt.orgSsoLogin && attempt.orgSsoLogin.state === state && !attempt.identityClient) {
-        return { kind: "login" as const, origin: attempt.origin ?? this.#env.PUBLIC_ORIGIN };
-      }
-      return null;
-    });
-  }
-
-  /** Atomically consumes an org SSO step-up attempt only when `(state, org, sub, sid)` (and optional `redirect`) all match.
-   * Distinguishes `expired` (stop retrying) from `mismatch` (leaves the record intact for the owning session). */
-  async takeOrgSso(input: { state: string; org: string; sub: string; sid: string; redirect?: string }): Promise<
-    | { ok: true; record: NonNullable<Attempt["orgSso"]> }
-    | { ok: false; reason: "expired" | "mismatch" }
-  > {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
-      if (!attempt?.orgSso || attempt.state !== input.state || attempt.phase !== "started" || attempt.expires <= nowSeconds()) {
-        return { ok: false as const, reason: "expired" as const };
-      }
-      const sso = attempt.orgSso;
-      if (sso.org !== input.org || sso.sub !== input.sub || sso.sid !== input.sid) {
-        return { ok: false as const, reason: "mismatch" as const };
-      }
-      if (input.redirect !== undefined && sso.redirect !== input.redirect) {
-        return { ok: false as const, reason: "mismatch" as const };
-      }
-      attempt.phase = "used";
-      this.ctx.storage.kv.put("attempt", attempt);
-      return { ok: true as const, record: { ...sso } };
-    });
-  }
-
   async exchange(secret: string, verifier: string, redirectUri: string): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(this.#kept(), async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       if (
         !attempt ||
-        attempt.orgSso ||
         attempt.device ||
         attempt.phase !== "complete" ||
         attempt.expires <= nowSeconds() ||
@@ -1967,29 +1310,7 @@ export class LoginAttempt extends DurableObject<Env> {
       attempt.phase = "used";
       this.ctx.storage.kv.put("attempt", attempt);
       if (attempt.identityClient) return this.issueIdentityResponse(attempt);
-      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, undefined, attempt.orgSsoGrant?.org);
-      if (result.ok && attempt.orgSsoGrant) {
-        const g = attempt.orgSsoGrant;
-        let finalized: OrgSsoFinalizeResult;
-        try {
-          finalized = await this.env.DIRECTORY.getByName("primary").finalizeOrgSsoLogin({
-            org: g.org,
-            gen: g.gen,
-            issuer: g.issuer,
-            oidcSub: g.oidcSub,
-            ...(g.oidcEmail !== undefined ? { oidcEmail: g.oidcEmail } : {}),
-            sub: attempt.identity.sub,
-            sid: attempt.sessionId,
-            linkFirstTime: g.linkFirstTime,
-          });
-        } catch {
-          finalized = { ok: false, code: "sso_login_failed" };
-        }
-        if (!finalized.ok) {
-          await this.env.ACCOUNTS.getByName(attempt.identity.sub).discard(attempt.sessionId);
-          return reply({ error: finalized.code || "sso_login_failed" }, 401);
-        }
-      }
+      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
       return result;
     }));
   }
@@ -2048,14 +1369,6 @@ export class LoginLimiter extends DurableObject<Env> {
     this.ctx.storage.kv.put(key, next);
     await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000); // timer: daily cleanup deadline for org SSO login rate-limit bucket
     return true;
-  }
-  /** One-step company SSO login bucket per `(org, ip)`: 60/min, 1000/day, scaled by `LOGIN_LIMIT_TIMES`. */
-  async consumeOrgSsoLogin(): Promise<boolean> {
-    return this.#consumeScaledBucket("sso_login_limits", 60, 1000);
-  }
-  /** Pre-lookup IP discovery/probe bucket (`:sso-ip:`): 600/min, 10000/day, scaled by `LOGIN_LIMIT_TIMES`. */
-  async consumeOrgSsoIp(): Promise<boolean> {
-    return this.#consumeScaledBucket("sso_ip_limits", 600, 10000);
   }
   /** One code sent to an email, this object keyed by its salted hash: 5 an hour, 10 a day. */
   async consumeMail(): Promise<boolean> {
@@ -2138,10 +1451,8 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
   const callback = url.searchParams.get("redirect_uri") ?? "";
   const rawClientId = url.searchParams.get("client_id");
   const rawNonce = url.searchParams.get("nonce");
-  const rawOrg = url.searchParams.get("org");
   let identity: { clientId: string; nonce: string } | undefined;
   if (rawClientId !== null || rawNonce !== null) {
-    if (cloudEnterprise().ssoEnabled === true && rawOrg !== null) return reply({ error: "invalid_login" }, 400);
     const client = lookupIdentityClient(rawClientId);
     if (!client || !validSecret(rawNonce) || !validIdentityRedirect(client, callback)) return reply({ error: "invalid_login" }, 400);
     identity = { clientId: client.id, nonce: rawNonce };
@@ -2149,19 +1460,7 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
     return reply({ error: "invalid_login" }, 400);
   }
   if (!validSecret(state) || !validSecret(challenge) || url.searchParams.get("code_challenge_method") !== "S256") return reply({ error: "invalid_login" }, 400);
-  let orgSsoCfg: OrgSsoLoginConfig | null = null;
-  let orgSsoInvalid = false;
-  if (rawOrg !== null && !provider && !identity && cloudEnterprise().ssoEnabled === true) {
-    if (!(await consumeOrgSsoIpRate(env, request))) return limited();
-    if (ORG_ID.test(rawOrg)) {
-      orgSsoCfg = await env.DIRECTORY.getByName("primary").lookupOrgSsoForLogin({ org: rawOrg });
-    }
-    if (!orgSsoCfg) orgSsoInvalid = true;
-  }
-  const allowed = orgSsoCfg
-    ? await consumeOrgSsoLoginRate(env, orgSsoCfg.org, request)
-    : await consumeLoginRate(env, request);
-  if (!allowed) return limited();
+  if (!(await consumeLoginRate(env, request))) return limited();
   const id = randomSecret();
   const name = (url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80);
   return env.LOGINS.getByName(id).start(
@@ -2170,7 +1469,6 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
     request,
     provider,
     identity,
-    orgSsoCfg || orgSsoInvalid ? { config: orgSsoCfg, invalid: orgSsoInvalid } : undefined,
   );
 }
 
@@ -2179,19 +1477,3 @@ export async function consumeLoginRate(env: Env, request: Request): Promise<bool
   return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:${ip}`)).consume();
 }
 
-/** Pre-lookup IP discovery/probe bucket (600/min, 10000/day scaled by `LOGIN_LIMIT_TIMES`) charged before hitting `DIRECTORY`. */
-export async function consumeOrgSsoIpRate(env: Env, request: Request): Promise<boolean> {
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:sso-ip:${ip}`)).consumeOrgSsoIp();
-}
-
-/** Per-`(org, ip)` bucket for corporate NATs signing into a verified SSO org without bypassing the 10/min global cap. */
-export async function consumeOrgSsoLoginRate(env: Env, org: string, request: Request): Promise<boolean> {
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(orgSsoLoginRateKey(env.AUTH_SIGNING_KEY, org, ip))).consumeOrgSsoLogin();
-}
-
-/** Per-`(org, sub)` rate bucket so employees behind a shared corporate NAT do not exhaust each other's SSO quota. */
-export async function consumeOrgSsoRate(env: Env, org: string, sub: string): Promise<boolean> {
-  return env.LOGIN_LIMITS.getByName(await digest(orgSsoRateKey(env.AUTH_SIGNING_KEY, org, sub))).consume();
-}

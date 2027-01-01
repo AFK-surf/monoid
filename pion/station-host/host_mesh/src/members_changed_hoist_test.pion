@@ -1,0 +1,673 @@
+import "base_codec"
+import "crypto"
+import "form"
+import "host_runtime"
+import "host_shim"
+import "lock"
+import "mesh_door"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_rules_bridge"
+
+struct MchCounts {
+  w1_lock_reads : AtomicInt
+  w2_lock_reads : AtomicInt
+  w1_pending_exists : AtomicInt
+  w1_pending_reads : AtomicInt
+  w2_pending_exists : AtomicInt
+  w2_pending_reads : AtomicInt
+  off_reads : AtomicInt
+}
+
+fn mch_counts() -> MchCounts {
+  MchCounts::{
+    w1_lock_reads: AtomicInt::new(0),
+    w2_lock_reads: AtomicInt::new(0),
+    w1_pending_exists: AtomicInt::new(0),
+    w1_pending_reads: AtomicInt::new(0),
+    w2_pending_exists: AtomicInt::new(0),
+    w2_pending_reads: AtomicInt::new(0),
+    off_reads: AtomicInt::new(0),
+  }
+}
+
+fn mch_reset(c : MchCounts) -> Unit {
+  c.w1_lock_reads.store(0)
+  c.w2_lock_reads.store(0)
+  c.w1_pending_exists.store(0)
+  c.w1_pending_reads.store(0)
+  c.w2_pending_exists.store(0)
+  c.w2_pending_reads.store(0)
+  c.off_reads.store(0)
+}
+
+fn mch_peer_id(tag : Int) -> String {
+  let s = tag.to_string()
+  let sb = StringBuilder::new()
+  for _ in 0..<(64 - s.length()) { sb.write_string("0") }
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn mch_peer_objs(ids : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for pid in ids {
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(pid)),
+      ("name", base_codec::json_str("p-" + pid.slice(58, 64))),
+      ("ips", base_codec::json_arr([])),
+    ]))
+  }
+  out
+}
+
+fn mch_cloud_doc(
+  self_id : String,
+  w1_peers : Array[String],
+  w2_peers : Array[String],
+  rigs : Array[base_codec::Json],
+  inbound_ctrls : Array[base_codec::Json],
+  controlled_ws : Array[base_codec::Json],
+  locked~ : Bool = true,
+  org_agent~ : Bool = false,
+  is_rig~ : Bool = false,
+) -> String {
+  let joined = [
+    base_codec::json_obj([
+      ("workspace", base_codec::json_str("w2")),
+      ("workspace_name", base_codec::json_str("Team w2")),
+      ("name", base_codec::json_str("self")),
+      ("locked", base_codec::json_bool(locked)),
+      ("peers", base_codec::json_arr(mch_peer_objs(w2_peers))),
+      ("revocations", base_codec::json_arr([])),
+    ]),
+  ]
+  let mut q_fields = [
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str(self_id)),
+    ("workspace", base_codec::json_str("w1")),
+    ("workspace_name", base_codec::json_str("Team w1")),
+    ("name", base_codec::json_str("self")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("stillfail_relays", base_codec::json_arr([])),
+    ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+    ("locked", base_codec::json_bool(locked)),
+    ("peers", base_codec::json_arr(mch_peer_objs(w1_peers))),
+    ("rigs", base_codec::json_arr(rigs)),
+    ("inbound_controllers", base_codec::json_arr(inbound_ctrls)),
+    ("controlled_workspaces", base_codec::json_arr(controlled_ws)),
+    ("revocations", base_codec::json_arr([])),
+    ("joined", base_codec::json_arr(joined)),
+  ]
+  if org_agent {
+    q_fields.push(("org", base_codec::json_obj([
+      ("managed", base_codec::json_bool(true)),
+      ("mode", base_codec::json_str("agent")),
+    ])))
+  }
+  if is_rig {
+    q_fields.push(("rig", base_codec::json_obj([
+      ("owner", base_codec::json_str("alice")),
+      ("person", base_codec::json_str(mch_peer_id(99))),
+    ])))
+  }
+  base_codec::json_stringify(base_codec::json_obj(q_fields))
+}
+
+fn mch_plane(
+  fs : FaultFs,
+  self_id : String,
+  w1_peers : Array[String],
+  w2_peers : Array[String],
+  rigs~ : Array[base_codec::Json] = [],
+  inbound_ctrls~ : Array[base_codec::Json] = [],
+  controlled_ws~ : Array[base_codec::Json] = [],
+  locked~ : Bool = true,
+  org_agent~ : Bool = false,
+  is_rig~ : Bool = false,
+) -> (Plane, MchCounts) {
+  fs.files.set("/d/mesh/cloud.json", mch_cloud_doc(self_id, w1_peers, w2_peers, rigs, inbound_ctrls, controlled_ws, locked=locked, org_agent=org_agent, is_rig=is_rig))
+  let raw_fs = fs.as_fs()
+  let w1_lock = "/d/mesh/lock.json"
+  let w2_lock = station_cloud::joined_lock_path("/d", "w2")
+  let w1_pending = station_cloud::pending_lock_path("/d")
+  let w2_pending = station_cloud::joined_pending_path("/d", "w2")
+  let counts = mch_counts()
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if path == w1_pending { let _ = counts.w1_pending_exists.fetch_add(1) }
+      if path == w2_pending { let _ = counts.w2_pending_exists.fetch_add(1) }
+      (raw_fs.exists)(path)
+    },
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == w1_lock { let _ = counts.w1_lock_reads.fetch_add(1) }
+      if path == w2_lock { let _ = counts.w2_lock_reads.fetch_add(1) }
+      if path == w1_pending { let _ = counts.w1_pending_reads.fetch_add(1) }
+      if path == w2_pending { let _ = counts.w2_pending_reads.fetch_add(1) }
+      if path.ends_with(".off") { let _ = counts.off_reads.fetch_add(1) }
+      (raw_fs.read_text)(path)
+    },
+  }
+  let store = station_cloud::CloudStore::open("/d", counted_fs)
+  store.peers_current = true
+  let p = Plane::{
+    hub: HubRuntime::new("/d", "", "", store.fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None, disk_writer: None,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: self_id }),
+    version: "0.1.0",
+    serial: 0L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d", self_id, store, 100L, counted_fs),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new("/d"),
+    cloud_entry: CloudEntryWatch::new("/d"),
+  }
+  (p, counts)
+}
+
+fn mch_sign_form(ws : String, seq : Int64, prev : Option[String], kind : String, body : String, seed : Bytes) -> (String, form::Json) {
+  let (h, raw) = match sign_lock_entry_json(ws, seq, prev, kind, body, seed) { Ok(x) => x; Err(e) => panic("sign: " + e) }
+  let j = match form::parse_json(raw) { Ok(v) => v; Err(e) => panic("parse: " + e) }
+  (h, j)
+}
+
+fn mch_bind_person_entry(ws : String, seq : Int64, prev : String, sub : String, pin : String, owner_seed : Bytes) -> (String, form::Json) {
+  let body = "{\"sub\":\"" + sub + "\",\"person\":\"" + pin + "\"}"
+  mch_sign_form(ws, seq, Some(prev), "person", body, owner_seed)
+}
+
+fn mch_person_chain(sub : String, dev_seed : Bytes, label : String) -> (String, String, Array[form::Json]) {
+  let (key_id, base_hex) = device_of(dev_seed)
+  let body = "{\"sub\":\"" + sub + "\",\"device\":{\"key\":\"" + key_id + "\",\"id\":\"" + base_hex + "\",\"label\":\"" + label + "\"}}"
+  let (h0, e0) = mch_sign_form("person:" + sub, 0L, None, "genesis", body, dev_seed)
+  (h0, base_hex, [e0])
+}
+
+fn mch_proof(ws : String, dev_seed : Bytes, endpoint : String) -> String {
+  match crypto::ed25519_sign(dev_seed, endpoint_signed_bytes(ws, endpoint)) {
+    Ok(s) => base_codec::hex_encode(s)
+    Err(_) => panic("proof sign")
+  }
+}
+
+fn mch_pooled_conn(conn : Int64, ws : String, peer : String) -> PooledConn {
+  PooledConn::{
+    key: pool_key(ws, peer, false),
+    peer: peer,
+    workspace: ws,
+    outside: false,
+    conn: conn,
+    in_flight: 0,
+    idle_since: 0L,
+    last_heard: 0L,
+    closed_call_id: 0L,
+    check_call_id: 0L,
+    check_older: false,
+    stopping: false,
+    gone: false,
+    closed_heard: false,
+    front_closed_queued: false,
+    waiting_close: [],
+    pending_probe: [],
+  }
+}
+
+fn mch_duplex(conn : Int64, sid : Int64, ws : String, peer : String, full_peer : Bool) -> MemberDuplex {
+  let in_box : host_runtime::Mailbox[DuplexIn] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+  MemberDuplex::{
+    conn: conn,
+    sid: sid,
+    key: ws + "\u{0}" + peer,
+    is_peer: true,
+    full_peer: full_peer,
+    in_box: in_box,
+    cancel: host_runtime::CancelToken::new(),
+    plane_done: Channel::new(1),
+    in_inflight: 0,
+    in_reading: false,
+    in_eof: false,
+    out_queue: station_common::FifoQueue::new(),
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: false,
+    out_finished: false,
+    draining: false,
+    drain_bytes: 0,
+    app_released: false,
+    closed: false,
+  }
+}
+
+fn mch_person_door(conn : Int64, sub : String, ws : String, home : Bool, named : String, dev_seed : Bytes, base_hex : String, exp : Int64, valid_proof~ : Bool = true) -> Door {
+  let ep = "ep-" + conn.to_string()
+  let sig = if valid_proof { mch_proof(ws, dev_seed, ep) } else { times("0", 128) }
+  let viewer = Viewer::{
+    managed_by_org: false, org_mode: "", no_download: false,
+    sub: sub, email: sub + "@example.com", name: sub, role: named,
+    workspace: ws, device: ep, home: home,
+    lock_base: Some(base_hex), lock_proof: Some(sig),
+  }
+  Door::{
+    conn: conn, device: ep, state: mesh_door::DoorConn::new(conn),
+    control: 1L, writing: false, queue: station_common::FifoQueue::new(),
+    viewer: Some(viewer), lock_id: None, named: named, exp: exp, iat: 10L, sid: "s-" + conn.to_string(),
+  }
+}
+
+fn mch_setup_locked(n_peers : Int, n_doors : Int) -> (Plane, MchCounts, Array[String], Array[String], Bytes, String, Int64) {
+  let now = 1700004000L
+  let self_id = mch_peer_id(1)
+  let owner_s = lp_seed(4401)
+  let owner_pk = lp_pub_hex(owner_s)
+  let grant_s = lp_seed(4402)
+  let alice_dev_s = lp_seed(4403)
+  let (alice_pin, alice_base, alice_chain) = mch_person_chain("alice", alice_dev_s, "Phone")
+  let bob_dev_s = lp_seed(4404)
+  let bob_ws_s = lp_seed(4405)
+  let bob_ws_pk = lp_pub_hex(bob_ws_s)
+  let (bob_pin, bob_base, bob_chain) = mch_person_chain("bob", bob_dev_s, "BobPhone")
+
+  let w1_peers : Array[String] = []
+  let w2_peers : Array[String] = []
+  let w1_stations : Array[String] = [self_id]
+  let w2_stations : Array[String] = [self_id]
+  for i in 0..<n_peers {
+    let p1 = mch_peer_id(100 + i)
+    let p2 = mch_peer_id(200 + i)
+    w1_peers.push(p1)
+    w2_peers.push(p2)
+    w1_stations.push(p1)
+    w2_stations.push(p2)
+  }
+  let (p, counts) = mch_plane(FaultFs::new(), self_id, w1_peers, w2_peers)
+  let g1 = lmh_genesis_with_keys(
+    "w1",
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk), lrp_device_j(bob_ws_pk, "bob", "ed25519:" + bob_ws_pk)],
+    w1_stations,
+    lmh_jwk_set("k-mch-1", grant_s),
+    owner_s,
+  )
+  let g1_h = match lock::entry_hash(g1, mesh_lock_crypto()) { Ok(h) => h; Err(e) => panic(lock::error_msg(e)) }
+  let (h1a, bind1a) = mch_bind_person_entry("w1", 1L, g1_h, "alice", alice_pin, owner_s)
+  let (_, bind1b) = mch_bind_person_entry("w1", 2L, h1a, "bob", bob_pin, bob_ws_s)
+  match p.client.store.take_lock([g1, bind1a, bind1b], Some(now.to_double())) {
+    Ok(_) => ()
+    Err(e) => panic("take_lock w1: " + e)
+  }
+  let g2 = lmh_genesis_with_keys(
+    "w2",
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "member")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk), lrp_device_j(bob_ws_pk, "bob", "ed25519:" + bob_ws_pk)],
+    w2_stations,
+    lmh_jwk_set("k-mch-2", grant_s),
+    owner_s,
+  )
+  let g2_h = match lock::entry_hash(g2, mesh_lock_crypto()) { Ok(h) => h; Err(e) => panic(lock::error_msg(e)) }
+  let (h2a, bind2a) = mch_bind_person_entry("w2", 1L, g2_h, "alice", alice_pin, owner_s)
+  let (_, bind2b) = mch_bind_person_entry("w2", 2L, h2a, "bob", bob_pin, bob_ws_s)
+  match p.client.store.take_lock([g2, bind2a, bind2b], Some(now.to_double()), ws=Some("w2")) {
+    Ok(_) => ()
+    Err(e) => panic("take_lock w2: " + e)
+  }
+  p.client.store.set_person_chains([(alice_pin, alice_chain), (bob_pin, bob_chain)])
+
+  for i in 0..<n_peers {
+    let p1 = w1_peers[i]
+    let p2 = w2_peers[i]
+    let out_c = (1000 + i).to_int64()
+    let pc = mch_pooled_conn(out_c, "w1", p1)
+    p.net.pool.conns.set(pc.key, pc)
+    p.net.pool.by_conn.set(out_c, pc)
+    let in_c = (2000 + i).to_int64()
+    p.net.pool.inbound.set(in_c, InboundConn::{ conn: in_c, peer: p2, outsider: false, accept_call_id: 0L, in_flight: 0, idle_since: 0L })
+    if i % 2 == 0 {
+      let tok = (3000 + i).to_int64()
+      let ws = if i % 4 == 0 { "w1" } else { "w2" }
+      let peer = if i % 4 == 0 { p1 } else { p2 }
+      p.members.duplex.set(tok, mch_duplex(in_c, tok, ws, peer, i % 4 == 0))
+      p.forwards.conns.set((4000 + i).to_int64(), peer)
+      let pump = Pump::{ workspace: ws, peer: peer, tcp: 1L, stream: tok, conn: in_c, local: 0, served: true, up: false, down: false, failed: "" }
+      p.forwards.calls.set((5000 + i).to_int64(), ForwardCall::UpRead(pump))
+    }
+  }
+  for i in 0..<n_doors {
+    let conn = (6000 + i).to_int64()
+    let home = i % 2 == 0
+    let ws = if home { "w1" } else { "w2" }
+    p.members.doors.set(conn, mch_person_door(conn, "bob", ws, home, "owner", bob_dev_s, bob_base, now + 1000L))
+  }
+  (p, counts, w1_peers, w2_peers, alice_dev_s, alice_base, now)
+}
+
+test "members_changed hoist: lock.json reads stay constant O(workspaces) from N=2 to N=24 across pool, duplex, forwards, and doors" {
+  let (pa, ca, _, _, _, _, now_a) = mch_setup_locked(2, 2)
+  mch_reset(ca)
+  pa.members_changed(now_a)
+
+  let (pb, cb, _, _, _, _, now_b) = mch_setup_locked(24, 12)
+  mch_reset(cb)
+  pb.members_changed(now_b)
+
+  debug_assert(pa.members.doors.length() == 2 && pb.members.doors.length() == 12, "all valid personal-lock doors stay open")
+  debug_assert(pa.net.pool.conns.length() == 2 && pb.net.pool.conns.length() == 24, "all outbound pool conns stay open")
+  debug_assert(pa.net.pool.inbound.length() == 2 && pb.net.pool.inbound.length() == 24, "all inbound pool conns stay open")
+  debug_assert(pa.members.duplex.length() == 1 && pb.members.duplex.length() == 12, "all duplex tunnels stay open")
+  debug_assert(pa.forwards.conns.length() == 1 && pb.forwards.conns.length() == 12, "all forward conns stay open")
+  debug_assert(pa.forwards.calls.length() == 1 && pb.forwards.calls.length() == 12, "all forward calls stay open")
+
+  debug_assert(
+    ca.w1_lock_reads.load() == cb.w1_lock_reads.load(),
+    "w1 lock.json reads must not grow with N: N=2 -> " + ca.w1_lock_reads.load().to_string() + ", N=24 -> " + cb.w1_lock_reads.load().to_string(),
+  )
+  debug_assert(
+    ca.w2_lock_reads.load() == cb.w2_lock_reads.load(),
+    "w2 locks/w2.json reads must not grow with N: N=2 -> " + ca.w2_lock_reads.load().to_string() + ", N=24 -> " + cb.w2_lock_reads.load().to_string(),
+  )
+  debug_assert(
+    ca.w1_pending_exists.load() == cb.w1_pending_exists.load() && ca.w2_pending_exists.load() == cb.w2_pending_exists.load(),
+    "pending exists counts stay O(workspaces)",
+  )
+  debug_assert(cb.w1_lock_reads.load() == 1, "w1 lock.json read exactly once across 24 peers/12 duplex/12 forwards/12 doors: " + cb.w1_lock_reads.load().to_string())
+  debug_assert(cb.w2_lock_reads.load() == 1, "w2 locks/w2.json read exactly once across 24 peers/12 duplex/12 forwards/12 doors: " + cb.w2_lock_reads.load().to_string())
+  for conn in pb.members.doors.keys() {
+    let d = pb.members.doors[conn]
+    let v = match d.viewer { Some(x) => x; None => panic("missing viewer") }
+    let want_role = if v.workspace == "w1" { "admin" } else { "member" }
+    debug_assert(v.role == want_role, "personal-lock role downgraded to min(lock, named): got " + v.role + ", want " + want_role)
+    debug_assert(d.lock_id.is_some(), "door.lock_id populated")
+  }
+}
+
+test "members_changed hoist: personal_role caches person_chain and fold_person per distinct (pin, sub)" {
+  let now = 1700004100L
+  let owner_s = lp_seed(4501)
+  let owner_pk = lp_pub_hex(owner_s)
+  let grant_s = lp_seed(4502)
+  let alice_s = lp_seed(4503)
+  let bob_s = lp_seed(4504)
+  let (alice_pin, alice_base, alice_chain) = mch_person_chain("alice", alice_s, "AlicePhone")
+  let (bob_pin, bob_base, bob_chain) = mch_person_chain("bob", bob_s, "BobPhone")
+  let bob_ws_s = lp_seed(4506)
+  let bob_ws_pk = lp_pub_hex(bob_ws_s)
+  let carol_ws_s = lp_seed(4507)
+  let carol_ws_pk = lp_pub_hex(carol_ws_s)
+  let g = lmh_genesis_with_keys(
+    "w1",
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin"), lrp_member_j("carol", "member")],
+    [
+      lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk),
+      lrp_device_j(bob_ws_pk, "bob", "ed25519:" + bob_ws_pk),
+      lrp_device_j(carol_ws_pk, "carol", "ed25519:" + carol_ws_pk),
+    ],
+    [mch_peer_id(1)],
+    lmh_jwk_set("k-mch-p", grant_s),
+    owner_s,
+  )
+  let carol_s = lp_seed(4505)
+  let (carol_pin, carol_base, carol_chain) = mch_person_chain("carol", carol_s, "CarolPhone")
+  let g_h = match lock::entry_hash(g, mesh_lock_crypto()) { Ok(h) => h; Err(e) => panic(lock::error_msg(e)) }
+  let (h1, bind_a) = mch_bind_person_entry("w1", 1L, g_h, "alice", alice_pin, owner_s)
+  let (h2, bind_b) = mch_bind_person_entry("w1", 2L, h1, "bob", bob_pin, bob_ws_s)
+  let (_, bind_c) = mch_bind_person_entry("w1", 3L, h2, "carol", carol_pin, carol_ws_s)
+  let store = station_cloud::CloudStore::open("/p", FaultFs::new().as_fs())
+  match store.take_lock([g, bind_a, bind_b, bind_c], Some(now.to_double())) { Ok(_) => (); Err(e) => panic(e) }
+  store.set_person_chains([(alice_pin, alice_chain), (bob_pin, bob_chain), (carol_pin, carol_chain)])
+  let st = match store.locked(now.to_double()) { Some(l) => match l.state { Some(s) => s; None => panic("no state") }; None => panic("no lock") }
+
+  // 10 doors sharing 1 pin -> 1 person_chain + 1 fold_person (vs 10 + 10 uncached).
+  let rc1 = RecheckCache::new(store, mch_peer_id(1), now)
+  for i in 0..<10 {
+    let d = mch_person_door((10 + i).to_int64(), "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
+    let v = match d.viewer { Some(x) => x; None => panic("viewer") }
+    let kept = person_kept(Map::new())
+    match personal_role(store, st, v, "owner", None, kept, now, cache=Some(rc1)) {
+      Ok(role) => debug_assert(role == "admin" && kept.lock_id == Some(bob_base), "bob door admitted and downgraded")
+      Err((why, _)) => panic("bob door refused: " + why)
+    }
+  }
+  debug_assert(rc1.person_chain_calls == 1 && rc1.person_fold_calls == 1, "10 doors same pin: 1 chain + 1 fold, got " + rc1.person_chain_calls.to_string() + "/" + rc1.person_fold_calls.to_string())
+
+  // 10 doors across 2 distinct pins -> 2 person_chain + 2 fold_person.
+  let rc2 = RecheckCache::new(store, mch_peer_id(1), now)
+  for i in 0..<10 {
+    let is_b = i < 5
+    let d = if is_b {
+      mch_person_door((30 + i).to_int64(), "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
+    } else {
+      mch_person_door((30 + i).to_int64(), "carol", "w1", true, "admin", carol_s, carol_base, now + 1000L)
+    }
+    let v = match d.viewer { Some(x) => x; None => panic("viewer") }
+    let kept = person_kept(Map::new())
+    match personal_role(store, st, v, d.named, None, kept, now, cache=Some(rc2)) {
+      Ok(role) => {
+        let want_role = if is_b { "admin" } else { "member" }
+        let want_id = if is_b { bob_base } else { carol_base }
+        debug_assert(role == want_role && kept.lock_id == Some(want_id), "role/lock_id mismatch")
+      }
+      Err((why, _)) => panic("door refused: " + why)
+    }
+  }
+  debug_assert(rc2.person_chain_calls == 2 && rc2.person_fold_calls == 2, "10 doors 2 pins: 2 chain + 2 fold, got " + rc2.person_chain_calls.to_string() + "/" + rc2.person_fold_calls.to_string())
+
+  // Forged proof, wrong base, or missing membership in another workspace still rejected even with warm cache.
+  let bad_proof_d = mch_person_door(99L, "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L, valid_proof=false)
+  let bad_v = match bad_proof_d.viewer { Some(x) => x; None => panic("viewer") }
+  debug_assert(personal_role(store, st, bad_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)).is_err(), "forged proof refused with warm cache")
+  debug_assert(personal_role(store, st, Viewer::{ ..bad_v, lock_base: Some(alice_base), lock_proof: Some(mch_proof("w1", alice_s, bad_v.device)) }, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)).is_err(), "wrong device base refused with warm cache")
+
+  let g_other = lmh_genesis_with_keys(
+    "w2",
+    [lrp_member_j("alice", "owner")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk)],
+    [mch_peer_id(1)],
+    lmh_jwk_set("k-mch-o", grant_s),
+    owner_s,
+  )
+  let st_other = match lock::fold([g_other], None, mesh_lock_crypto()) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
+  let bob_ok_d = mch_person_door(100L, "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
+  let bob_ok_v = match bob_ok_d.viewer { Some(x) => x; None => panic("viewer") }
+  debug_assert(admit_person_cached(st_other, Viewer::{ ..bob_ok_v, workspace: "w2" }, bob_chain, bob_pin, mesh_lock_crypto(), rc1).is_err(), "non-member refused even when (pin, sub) cached")
+
+  // Cross-workspace proof replay MUST be rejected even when (bob_pin, "bob") is warm in rc1;
+  // a fresh proof signed for w2 passes on the same warm cache without extra chain/fold calls.
+  let g_w2_bound = lmh_genesis_with_keys(
+    "w2",
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk), lrp_device_j(bob_ws_pk, "bob", "ed25519:" + bob_ws_pk)],
+    [mch_peer_id(1)],
+    lmh_jwk_set("k-mch-w2b", grant_s),
+    owner_s,
+  )
+  let g_w2_h = match lock::entry_hash(g_w2_bound, mesh_lock_crypto()) { Ok(h) => h; Err(e) => panic(lock::error_msg(e)) }
+  let (_, bind_w2_b) = mch_bind_person_entry("w2", 1L, g_w2_h, "bob", bob_pin, bob_ws_s)
+  let st_w2 = match lock::fold([g_w2_bound, bind_w2_b], None, mesh_lock_crypto()) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
+  let replayed_w2_v = Viewer::{ ..bob_ok_v, workspace: "w2", home: false }
+  debug_assert(personal_role(store, st_w2, replayed_w2_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)).is_err(), "w1 proof replayed on bound w2 must be refused even with warm cache")
+  let valid_w2_v = Viewer::{ ..replayed_w2_v, lock_proof: Some(mch_proof("w2", bob_s, replayed_w2_v.device)) }
+  debug_assert(personal_role(store, st_w2, valid_w2_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)) is Ok("admin"), "valid w2 proof accepted on warm cache")
+  debug_assert(rc1.person_chain_calls == 1 && rc1.person_fold_calls == 1, "cross-workspace proof checks reused warm cache: " + rc1.person_chain_calls.to_string() + "/" + rc1.person_fold_calls.to_string())
+
+  // Quarantine MUST reject even while store still holds valid bob_chain and rc1 is warm (fails if held.is_none() guard is removed).
+  let q_warm : Map[String, Array[form::Json]] = Map::new()
+  q_warm.set(bob_pin, bob_chain)
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(q_warm), now, cache=Some(rc1)).is_err(), "quarantined pin refused even with valid chain and warm cache")
+
+  // Retired personal lock MUST be refused and reuse cached chain/fold across doors.
+  let (_, e_ret) = mch_sign_form("person:bob", 1L, Some(bob_pin), "chain.retire", "{\"by\":\"device\"}", bob_s)
+  store.set_person_chains([(bob_pin, [bob_chain[0], e_ret])])
+  let rc_ret = RecheckCache::new(store, mch_peer_id(1), now)
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_ret)).is_err(), "retired personal lock refused (door 1)")
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_ret)).is_err(), "retired personal lock refused (door 2)")
+  debug_assert(rc_ret.person_chain_calls == 1 && rc_ret.person_fold_calls == 1, "retired personal lock cached 1/1")
+
+  // device.remove and missing chain close personal-lock doors immediately.
+  let (bob_key, _) = device_of(bob_s)
+  let (k2, b2) = device_of(alice_s)
+  let (h_add, e_add) = mch_sign_form("person:bob", 1L, Some(bob_pin), "device", "{\"key\":\"" + k2 + "\",\"id\":\"" + b2 + "\",\"label\":\"Backup\"}", bob_s)
+  let (_, e_rm) = mch_sign_form("person:bob", 2L, Some(h_add), "device.remove", "{\"key\":\"" + bob_key + "\"}", alice_s)
+  store.set_person_chains([(bob_pin, [bob_chain[0], e_add, e_rm])])
+  let rc_rm = RecheckCache::new(store, mch_peer_id(1), now)
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_rm)).is_err(), "removed device refused")
+
+  store.set_person_chains([])
+  let rc_miss = RecheckCache::new(store, mch_peer_id(1), now)
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_miss)).is_err(), "missing personal chain refused")
+  let _ = alice_pin
+}
+
+test "members_changed hoist: eviction on roster removal, pending lock, removed_at, and peer_known parity for edge peers" {
+  let (p, counts, w1_peers, w2_peers, _, _, now) = mch_setup_locked(2, 2)
+  let removed_peer = w1_peers[1]
+  let outsider = mch_peer_id(999)
+  p.net.pool.inbound.set(9001L, InboundConn::{ conn: 9001L, peer: outsider, outsider: true, accept_call_id: 0L, in_flight: 0, idle_since: 0L })
+  let rig_id = mch_peer_id(501)
+  let ctrl_id = mch_peer_id(502)
+  let target_id = mch_peer_id(503)
+  let fs = FaultFs::new()
+  let rigs = [base_codec::json_obj([("id", base_codec::json_str(rig_id)), ("name", base_codec::json_str("r1")), ("owner", base_codec::json_str("alice")), ("owner_email", base_codec::json_str("alice@example.com")), ("owner_name", base_codec::json_str("Alice"))])]
+  let ctrls = [base_codec::json_obj([("id", base_codec::json_str(ctrl_id)), ("name", base_codec::json_str("ctrl")), ("workspace", base_codec::json_str("ws-ctrl"))])]
+  let cws = [base_codec::json_obj([("workspace", base_codec::json_str("ws-c")), ("name", base_codec::json_str("C")), ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(target_id)), ("name", base_codec::json_str("tgt"))])]))])]
+  let (pe, _) = mch_plane(fs, mch_peer_id(1), [w1_peers[0]], w2_peers, rigs=rigs, inbound_ctrls=ctrls, controlled_ws=cws, locked=false, org_agent=true)
+  let rc_edge = RecheckCache::new(pe.client.store, mch_peer_id(1), now)
+  for cand in [w1_peers[0], rig_id, ctrl_id, target_id, outsider, removed_peer] {
+    let base = peer_known_in(pe.client.store, mch_peer_id(1), cand, now)
+    let cached = peer_known_in(pe.client.store, mch_peer_id(1), cand, now, cache=Some(rc_edge))
+    debug_assert(base == cached, "peer_known parity mismatch for " + cand)
+  }
+  debug_assert(rc_edge.peer_known(w1_peers[0]) && rc_edge.peer_known(rig_id) && rc_edge.peer_known(ctrl_id) && rc_edge.peer_known(target_id), "valid edge peers known")
+  debug_assert(!rc_edge.peer_known(outsider) && !rc_edge.peer_known(removed_peer), "outsider and removed peer not known")
+
+  // Drop w1_peers[1] from home roster -> outbound pool conn, duplex, forward conn & call evicted.
+  p.client.store.commit_home_roster(Some("w1"), Some(mch_peer_objs([w1_peers[0]])), None, (now + 1L).to_double())
+  let dup_removed = 7001L
+  p.members.duplex.set(dup_removed, mch_duplex(9002L, dup_removed, "w1", removed_peer, true))
+  p.forwards.conns.set(9003L, removed_peer)
+  let pump_removed = Pump::{ workspace: "w1", peer: removed_peer, tcp: 1L, stream: dup_removed, conn: 9002L, local: 0, served: true, up: false, down: false, failed: "" }
+  p.forwards.calls.set(9004L, ForwardCall::UpRead(pump_removed))
+  p.members_changed(now + 1L)
+  debug_assert(!p.net.pool.conns.contains(pool_key("w1", removed_peer, false)), "removed peer outbound pool conn evicted")
+  debug_assert(p.net.pool.conns.contains(pool_key("w1", w1_peers[0], false)), "remaining w1 peer outbound pool conn kept")
+  debug_assert(!p.members.duplex.contains(dup_removed), "removed peer duplex tunnel cut")
+  debug_assert(!p.forwards.conns.contains(9003L), "removed peer forward conn closed")
+  debug_assert(pump_removed.failed != "", "removed peer forward pump cut")
+  debug_assert(p.net.pool.inbound.contains(9001L), "outsider kept while station not removed")
+
+  // Pending lock on w1 evicts w1 pool/duplex/forward peer access via waiting_for_lock while keeping w2 conns alive;
+  // an already-pinned w1 lock.json still governs member doors in lock_role_in (unchanged baseline behavior).
+  let _ = (p.client.store.fs.write_private_text)(station_cloud::pending_lock_path("/d"), "{\"hash\":\"pending\"}")
+  mch_reset(counts)
+  p.members_changed(now + 2L)
+  debug_assert(!p.net.pool.conns.contains(pool_key("w1", w1_peers[0], false)), "pending lock evicts w1 outbound pool conn")
+  debug_assert(!p.members.duplex.contains(3000L), "pending lock cuts w1 duplex tunnel")
+  debug_assert(p.net.pool.inbound.length() == 3, "2 w2 inbound conns + 1 outsider survive w1 pending lock: " + p.net.pool.inbound.length().to_string())
+  debug_assert(p.members.doors.length() == 2, "already-pinned w1 and w2 doors keep pinned-lock admission")
+  debug_assert(match p.forwards.calls.get(5000L) { Some(UpRead(pp)) => pp.failed != ""; _ => false }, "pending lock cuts w1 forward pump")
+  debug_assert(counts.w1_lock_reads.load() == 0 && counts.w2_lock_reads.load() == 1, "pending lock short-circuits w1 lock.json and reads w2 once: " + counts.w1_lock_reads.load().to_string() + "/" + counts.w2_lock_reads.load().to_string())
+
+  // Verify removed_at closes everything including outsiders and w2.
+  match p.client.store.state { Some(s) => s.removed_at = Some(1L); None => panic("state") }
+  p.members_changed(now + 3L)
+  debug_assert(p.members.doors.length() == 0 && p.net.pool.inbound.length() == 0 && p.net.pool.conns.length() == 0 && p.members.duplex.length() == 0 && p.forwards.conns.length() == 0, "removed station closes all doors, pool conns, duplex, and forwards")
+}
+
+fn mch_off_plane(n_peers : Int) -> (Plane, MchCounts, Array[String], Int64) {
+  let now = 1700004200L
+  let self_id = mch_peer_id(1)
+  let owner_s = lp_seed(4601)
+  let owner_pk = lp_pub_hex(owner_s)
+  let grant_s = lp_seed(4602)
+  let peers : Array[String] = []
+  let stations : Array[String] = [self_id]
+  for i in 0..<n_peers {
+    let pid = mch_peer_id(700 + i)
+    peers.push(pid)
+    stations.push(pid)
+  }
+  let (p, counts) = mch_plane(FaultFs::new(), self_id, peers, [])
+  let g = lmh_genesis_with_keys(
+    "w1",
+    [lrp_member_j("alice", "owner")],
+    [lrp_device_j(owner_pk, "alice", "ed25519:" + owner_pk)],
+    stations,
+    lmh_jwk_set("k-mch-off", grant_s),
+    owner_s,
+  )
+  let g_h = match lock::entry_hash(g, mesh_lock_crypto()) { Ok(h) => h; Err(e) => panic(lock::error_msg(e)) }
+  let (_, dis) = mch_sign_form("w1", 1L, Some(g_h), "disable", "{}", owner_s)
+  debug_assert(p.client.store.keep_lock([g], Some(now.to_double()), ws=None, fork=false).is_ok(), "keep_lock genesis")
+  debug_assert(p.client.store.keep_lock([dis], Some((now + 1L).to_double()), ws=None, fork=false).is_ok(), "keep_lock disable")
+  (p, counts, peers, now + 2L)
+}
+
+test "members_changed hoist: short-circuit invariants and constant .off reads across N=2 vs N=12" {
+  // P1-1: eligible_peer_http for an unknown ws reads zero lock/pending files and does not populate joined_locks.
+  let (p, counts, w1_peers, _, _, _, now) = mch_setup_locked(2, 0)
+  mch_reset(counts)
+  debug_assert(eligible_peer_http(p.client.store, "unknown-ws", w1_peers[0], now).is_none(), "unknown ws refused")
+  debug_assert(counts.w1_lock_reads.load() == 0 && counts.w2_lock_reads.load() == 0 && counts.w1_pending_exists.load() == 0 && counts.w2_pending_exists.load() == 0, "eligible_peer_http unknown-ws zero lock/pending reads")
+  debug_assert(!p.client.store.joined_locks.contains("unknown-ws"), "unknown-ws not cached in joined_locks")
+
+  // P1-2: rigs_info_of on a restricted/rig workspace skips waiting_for_lock with cache=None.
+  let (rig_p, rig_c) = mch_plane(FaultFs::new(), mch_peer_id(1), [w1_peers[0]], [], locked=false, is_rig=true)
+  mch_reset(rig_c)
+  let (radm, rwait) = rigs_info_of(rig_p.client.store, "w1", now)
+  debug_assert(radm.length() == 0 && rwait.length() == 0, "rig workspace returns no child rigs")
+  debug_assert(rig_c.w1_lock_reads.load() == 0 && rig_c.w1_pending_exists.load() == 0, "rigs_info_of short-circuits restricted ws before waiting_for_lock")
+
+  // P2-1a: rig_self_rigs_info on a non-rig full workspace skips ws_admitted and does not pollute caches.
+  let rc_nr = RecheckCache::new(p.client.store, mch_peer_id(1), now)
+  let m_w1 = match p.client.store.membership("w1", now.to_double()) { Some(m) => m; None => panic("w1 membership") }
+  mch_reset(counts)
+  let (sa, sw) = rig_self_rigs_info(p.client.store, m_w1, mch_peer_id(1), now, cache=Some(rc_nr))
+  debug_assert(sa.length() == 0 && sw.length() == 0, "non-rig ws returns empty sibling rigs")
+  debug_assert(counts.w1_lock_reads.load() == 0 && !rc_nr.ws_waiting.contains("w1") && !rc_nr.rig_self_rigs.contains("w1"), "non-rig ws skips ws_admitted and cache write")
+
+  // P2-1b: outside_still with q.answer.is_some() and unreachable peer skips store.membership with cache=None.
+  let q_out = exchange_for(mch_peer_id(888), "w2", Bytes::new(0), None, None, Some(Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }), -1L, Read, 1000L)
+  mch_reset(counts)
+  debug_assert(!outside_still(p.client.store, Reaches::new(), q_out, now), "unreachable outside exchange rejected")
+  debug_assert(counts.w2_pending_reads.load() == 0 && counts.w2_lock_reads.load() == 0, "outside_still short-circuits store.membership when !ok")
+
+  // P2-2: .off reads stay constant O(workspaces) from N=2 to N=12 with exact peer_known parity.
+  let (po2, co2, peers2, now2) = mch_off_plane(2)
+  let rc_o2 = RecheckCache::new(po2.client.store, mch_peer_id(1), now2)
+  mch_reset(co2)
+  for pid in peers2 { debug_assert(rc_o2.peer_known(pid), "off peer known (N=2)") }
+  debug_assert(!rc_o2.peer_known(mch_peer_id(999)), "non-off peer unknown (N=2)")
+
+  let (po12, co12, peers12, now12) = mch_off_plane(12)
+  let rc_o12 = RecheckCache::new(po12.client.store, mch_peer_id(1), now12)
+  mch_reset(co12)
+  for pid in peers12 { debug_assert(rc_o12.peer_known(pid), "off peer known (N=12)") }
+  debug_assert(!rc_o12.peer_known(mch_peer_id(999)), "non-off peer unknown (N=12)")
+  debug_assert(co2.off_reads.load() == co12.off_reads.load() && co12.off_reads.load() == 2, "off_reads constant O(workspaces)=2 for N=2 vs N=12, got " + co2.off_reads.load().to_string() + "/" + co12.off_reads.load().to_string())
+  debug_assert(peer_known_in(po12.client.store, mch_peer_id(1), peers12[0], now12) == rc_o12.peer_known(peers12[0]), "off peer_known parity (present)")
+  debug_assert(peer_known_in(po12.client.store, mch_peer_id(1), mch_peer_id(999), now12) == rc_o12.peer_known(mch_peer_id(999)), "off peer_known parity (absent)")
+}

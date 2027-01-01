@@ -457,13 +457,13 @@ test "only a region refusal routes the profile action to the station environment
   let auth = ncc_msg(1, "login failure", code="{\"key\":\"station.notice.auth\",\"failed\":true}", extra=profile)
   // Older stations sent these words verbatim, without a notice code.
   for example in [
-    ("en", "The provider doesn't serve this station's region: set a proxy"),
-    ("zh", "模型服务不支持此 station 所在地区：设置代理"), // non-ui: legacy station input
-    ("zh-TW", "模型服務不支援此 station 所在地區：設定代理伺服器"), // non-ui: legacy station input
-    ("ja", "モデルサービスがこの station の地域に対応していません：プロキシを設定してください"), // non-ui: legacy station input
-    ("ko", "모델 서비스가 이 station의 지역을 지원하지 않습니다: 프록시 설정"), // non-ui: legacy station input
+    ("en", "The provider doesn't serve this station's region: set a proxy", "View profile"),
+    ("zh", "模型服务不支持此 station 所在地区：设置代理", "查看 Profile"), // non-ui: legacy station input
+    ("zh-TW", "模型服務不支援此 station 所在地區：設定代理伺服器", "查看 Profile"), // non-ui: legacy station input
+    ("ja", "モデルサービスがこの station の地域に対応していません：プロキシを設定してください", "Profile を確認"), // non-ui: legacy station input
+    ("ko", "모델 서비스가 이 station의 지역을 지원하지 않습니다: 프록시 설정", "프로필 보기"), // non-ui: legacy station input
   ] {
-    let (lang, words) = example
+    let (lang, words, profile_label) = example
     let proxy = ncc_notice(ncc_chat([refused], lang)[0])
     ncc_must(j_str(proxy, "proxyAction") != "" && j_str(proxy, "profileAction") == "", "missing proxy action in " + lang)
     let bare = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}")
@@ -475,6 +475,6 @@ test "only a region refusal routes the profile action to the station environment
       ncc_must(base_codec::json_get(notice, "linkAt") is None, "legacy profile link in " + lang)
     }
     let login = ncc_notice(ncc_chat([auth], lang)[0])
-    ncc_must(j_str(login, "proxyAction") == "" && j_str(login, "profileAction") != "", "misrouted sign-in in " + lang)
+    ncc_must(j_str(login, "proxyAction") == "" && j_str(login, "profileAction") == profile_label, "wrong profile action in " + lang)
   }
 }

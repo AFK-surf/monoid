@@ -403,6 +403,18 @@ test "archive_restoring_count semantics: dedup, filters, tag changes, and leavin
   )
   ari_must(c_alpha == 1, "alpha expected 1, got " + c_alpha.to_string())
 
+  // Duplicate, empty, and non-text tags in JSON match chat_tag's deduplicated non-empty text rows (unmade row too).
+  ari_run(db, "INSERT INTO chat(station,id,archived,ord,thread,session,mine,led,project,archived_at,archived_mark,title,json) VALUES('s1','dup1',1,7,16,'kdup',1,0,'alpha',1005,1,'Dup','{\"tags\":[\"dup\",\"dup\",\"\",123,\"ok\"]}')")
+  let gp_dup : Map[String, Int] = Map::new()
+  let gt_dup : Map[String, Int] = Map::new()
+  let c_dup = ari_ok(
+    archive_restoring_count(db, "s1", ([], ["kdup"]), include_subchats=true, leaving=Some((gp_dup, gt_dup))),
+    "dup leaving",
+  )
+  ari_must(c_dup == 1, "dup count expected 1, got " + c_dup.to_string())
+  ari_must(gt_dup.get("dup").unwrap_or(0) == 1 && gt_dup.get("ok").unwrap_or(0) == 1 && gt_dup.get("").unwrap_or(0) == 0, "dup tags deduplicated via chat_tag")
+  ari_must(ari_plan(db, "SELECT id, project, (SELECT json_group_array(tag) FROM chat_tag WHERE station = chat.station AND archived = 1 AND id = chat.id) FROM chat WHERE station = ? AND archived = 1 AND id = ? AND archived_mark = 1", [base_codec::json_str("s1"), base_codec::json_str("dup1")]).contains("COVERING INDEX chat_tag_row"), "leaving tags subquery uses COVERING INDEX chat_tag_row")
+
   db.close()
   sh.dispose()
 }

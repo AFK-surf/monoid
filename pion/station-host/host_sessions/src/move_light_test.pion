@@ -336,10 +336,10 @@ test "a hand-over cancelled while its first station is asked keeps its record, a
     connect: "slack-1", known_id: "slack-1", known_origin: "st-a", connect_host: "st-a", hub_connect_id: "",
     described_json: "{}", title: "cp1", created_by: "u", runtime: "claude", model: "opus", effort: "", speed: "",
     fast: None, tui: None, agy_file_input: None, context: "", workspace_path: "/w", origin_link: "", origin_message_count: 1L,
-    threads: ImmArray::from_array([]), owed: "[]",
+    threads: ImmArray::from_array([]), native_threads: ImmArray::from_array([]), home_ws: "", owed: "[]",
     candidates: ImmArray::from_array([("st-b", "B"), ("st-c", "C")]),
     now_ms: 1000L, stop: p1_tok, plane: None, box,
-    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", jobs_block: "",
+    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "", jobs_block: "", resume_unanswered: false,
   }
   let p1_desc = base_codec::json_obj([
     ("sessionHandoff", base_codec::json_bool(true)),

@@ -1167,6 +1167,10 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let left_lease = if previous.is_none() && tui { claude_left_lease(w,owner,runners,id,profile_id,text_column(row,"ws"),said) } else { None }
   // (one kept with no turn to run is held to these as its next turn comes)
   let usable = fn() -> Bool {
+    // A runner can outlive its agent to replay the end of an unfinished turn.
+    // Only a live agent can take a new prompt.
+    let agent = pid_of(json_under(runners, id + ".json"), "pid")
+    if agent > 1 && host_upkeep::process_over(agent) { return false }
     left_only || ((had == tuned || set_to is Some(_)) && match left_lease { Some(l) => !station_drivers::credential_lease_needs_eviction(l,clock_now_ms(w),host_upkeep::CLAUDE_TOKEN_MARGIN_MS); None => true })
   }
   let adopted = match resolve_left_runner_from(

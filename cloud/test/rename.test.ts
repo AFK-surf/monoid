@@ -29,7 +29,6 @@ test("each host's old name serves the same: static sites, the API, the relay, th
       assert.deepEqual([page.status, page.headers.get("location")], [302, `${h.origin}${path}`], path);
     }
     assert.deepEqual(await text(await h.fetchOld("main", "/sw.js")), [200, "// the notifications' worker"]);
-    assert.deepEqual(await text(await h.fetchOld("admin", "/codes")), [200, "<title>still.fail 管理后台</title>"]);
     assert.deepEqual(await text(await h.fetchOld("preview", "/_stillfail/frame")), [200, "<title>still.fail preview</title>"]);
     assert.equal(((await (await h.fetchOld("main", "/healthz")).json()) as { service: string }).service, "stillfail-cloud");
     assert.equal(((await (await h.fetchOld("main", "/ping")).json()) as { service: string }).service, "stillfail-relay");
@@ -38,13 +37,12 @@ test("each host's old name serves the same: static sites, the API, the relay, th
     assert.match(installer.headers.get("content-type") ?? "", /shellscript/);
     await installer.text();
 
-    // A signed-in account's calls, on the old host and the old console host.
+    // A signed-in account's calls, on the old host.
     const tokens = await h.login("alice");
     const me = await h.fetchOld("main", "/v1/me", { headers: { authorization: `Bearer ${tokens.access_token}` } });
     assert.equal(me.status, 200);
     assert.equal(((await me.json()) as { relay_url: string }).relay_url, h.origin, "what the cloud hands out is on the new host");
-    assert.equal((await h.fetchOld("admin", "/v1/admin/me", { headers: { authorization: `Bearer ${tokens.access_token}` } })).status, 200);
-    assert.equal((await h.fetchOld("admin", "/v1/workspaces", { headers: { authorization: `Bearer ${tokens.access_token}` } })).status, 404, "the old console host is a console host");
+    assert.equal((await h.fetchOld("admin", "/v1/workspaces", { headers: { authorization: `Bearer ${tokens.access_token}` } })).status, 421, "the old console host serves no user API");
     // Links made on either host are on the new one.
     const alice = h.as(tokens);
     const w = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string }).id;
@@ -71,26 +69,22 @@ test("signing in on an old host goes on to the new one, which Google calls back,
   try {
     const callback = `${h.oldOrigin}/auth/callback`;
     const start = new URLSearchParams({ state: "s".repeat(43), redirect_uri: callback, code_challenge: "c".repeat(43), code_challenge_method: "S256" });
-    for (const on of ["main", "admin"] as const) {
-      const moved = await h.fetchOld(on, `/v1/auth/google/start?${start}`, { redirect: "manual" });
-      assert.equal(moved.status, 302, on);
-      assert.equal(moved.headers.get("location"), `${h.origin}/v1/auth/google/start?${start}`, on);
-      assert.equal(moved.headers.get("set-cookie"), null, on);
-    }
+    const moved = await h.fetchOld("main", `/v1/auth/google/start?${start}`, { redirect: "manual" });
+    assert.equal(moved.status, 302);
+    assert.equal(moved.headers.get("location"), `${h.origin}/v1/auth/google/start?${start}`);
+    assert.equal(moved.headers.get("set-cookie"), null);
     // A device's sign-in page, as a device from before the move linked to it.
     const device = "d".repeat(43);
     const page = await h.fetchOld("main", `/v1/auth/device/${device}`, { redirect: "manual" });
     assert.deepEqual([page.status, page.headers.get("location")], [302, `${h.origin}/v1/auth/device/${device}`]);
 
-    // The whole way, for the web app on the old host and for the old console.
-    for (const back of [callback, `${h.oldAdminOrigin}/auth/callback`]) {
-      const flow = await h.begin("alice", undefined, back);
-      assert.equal(flow.google.searchParams.get("redirect_uri"), `${h.origin}/v1/auth/google/callback`);
-      const { redirect, code } = await h.complete(flow);
-      assert.equal(`${redirect.origin}${redirect.pathname}`, back);
-      const exchanged = await h.fetchOld(back.startsWith(h.oldAdminOrigin) ? "admin" : "main", "/v1/auth/token", { method: "POST", headers: json, body: JSON.stringify({ code, code_verifier: flow.verifier, redirect_uri: back }) });
-      assert.equal(exchanged.status, 200, back);
-    }
+    // The whole way, for the web app on the old host.
+    const flow = await h.begin("alice", undefined, callback);
+    assert.equal(flow.google.searchParams.get("redirect_uri"), `${h.origin}/v1/auth/google/callback`);
+    const { redirect, code } = await h.complete(flow);
+    assert.equal(`${redirect.origin}${redirect.pathname}`, callback);
+    const exchanged = await h.fetchOld("main", "/v1/auth/token", { method: "POST", headers: json, body: JSON.stringify({ code, code_verifier: flow.verifier, redirect_uri: callback }) });
+    assert.equal(exchanged.status, 200);
   } finally {
     await h.close();
   }

@@ -66,6 +66,9 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
   "chat_find_set",
   "chat_find_drop",
   "chat_opened_named_drop_upd_v2",
+  "chat_opened_named",
+  "chat_opened_pack",
+  "chat_marks_row",
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM main.sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
@@ -130,6 +133,15 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
   if name == "entry_edit" {
     return Some(if typ == "index" && tbl_name == "entry" && sql_entry_edit_current(raw_sql) { "match" } else { "drift" })
   }
+  let lower_name = ascii_lower_preserve(name)
+  if lower_name == STATION_MADE_NAME {
+    if typ != "index" { return None }
+    return Some(if ascii_lower_eq(tbl_name, "station") && ro_index_ddl_compatible(STATION_MADE_NAME, raw_sql) { "match" } else { "drift" })
+  }
+  if lower_name == STATION_PART_BRIEF_NAME {
+    if typ != "index" { return None }
+    return Some(if ascii_lower_eq(tbl_name, "station_part") && ro_index_ddl_compatible(STATION_PART_BRIEF_NAME, raw_sql) { "match" } else { "drift" })
+  }
   if name == "said_put" {
     return Some(if ddl_has_all(raw_sql, SAID_PUT_CURRENT) { "match" } else { "drift" })
   }
@@ -190,9 +202,13 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         match schema_object_state(typ, tbl_name, name, raw_sql) {
           None => ()
           Some(stmt) => {
-            names.set(name, true)
-            if stmt != "" || name == CHAT_COUNTS_REMAKE {
-              station_triggers.set(name, stmt)
+            let key = if typ == "index" {
+              let lower = ascii_lower_preserve(name)
+              if lower == STATION_MADE_NAME || lower == STATION_PART_BRIEF_NAME { lower } else { name }
+            } else { name }
+            names.set(key, true)
+            if stmt != "" || key == CHAT_COUNTS_REMAKE {
+              station_triggers.set(key, stmt)
             } else if typ == "index" && ascii_lower_eq(tbl_name, "chat") {
               let lower = ascii_lower_preserve(name)
               if lower == "chat_running" || lower == "chat_desk" {
@@ -237,6 +253,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.verified_tables.set(SESSION_JOB_META_NAME, true)
       db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, idx_ok)
     }
+    if names.contains("shared_sidecar") { db.verified_tables.set("shared_sidecar", true) }
+    if station_triggers.get(STATION_MADE_NAME) != Some("match") { db.indexes_later.set(STATION_MADE_NAME, true) }
+    if station_triggers.get(STATION_PART_BRIEF_NAME) != Some("match") { db.indexes_later.set(STATION_PART_BRIEF_NAME, true) }
     db.set_read_only(true)
     return sql::SqlResult::Ok(())
   }
@@ -401,6 +420,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  db.verified_tables.set("shared_mark", true)
+  db.verified_tables.set("shared_sidecar", true)
   if missing(["thread_digest", "thread_digest_drop_ins", "thread_digest_drop_upd", "thread_digest_drop_del"]) {
     match ensure_thread_digest(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -416,7 +437,40 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   // (a cache alone: where it cannot be made the opened lists read `chat` as before, `chat_named_many`)
-  if missing([CHAT_OPENED_NAMED, "chat_opened_named_id", "chat_opened_named_drop_ins", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]) || (!names.contains("chat_opened_named_drop_upd") && !names.contains("chat_opened_named_drop_upd_v2")) {
+  let named_missing = missing([CHAT_OPENED_NAMED, "chat_opened_named_id", "chat_opened_named_drop_ins", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]) || (!names.contains("chat_opened_named_drop_upd") && !names.contains("chat_opened_named_drop_upd_v2"))
+  let named_legacy_wo = !db.is_read_only() && names.contains(CHAT_OPENED_NAMED) && sql_has_without_rowid(station_triggers.get(CHAT_OPENED_NAMED).unwrap_or(""))
+  let pack_missing = missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"])
+  let pack_legacy_wo = !db.is_read_only() && names.contains(CHAT_OPENED_PACK) && sql_has_without_rowid(station_triggers.get(CHAT_OPENED_PACK).unwrap_or(""))
+  let has_edge = names.contains("chat_opened_edge")
+  let mut pack_rebuilt = false
+  if named_legacy_wo {
+    // Rebuilding `chat_opened_named` drops `chat_opened_named_id` and any `chat_opened_pack_edge_*` triggers on it,
+    // and emptying it without clearing `chat_opened_pack`/`chat_opened_edge` would leave stale edges behind.
+    let named_trig_ok = !named_missing && !names.contains("chat_opened_named_drop_upd") && spaced(station_triggers.get("chat_opened_named_drop_upd_v2").unwrap_or("")) == spaced(sql_chat_opened_named_drop_upd().replace(" IF NOT EXISTS", "").replace("END;", "END"))
+    let mut ddl = if named_missing {
+      "DROP TABLE IF EXISTS chat_opened_named;\n" + sql_ensure_chat_opened_named()
+    } else {
+      sql_rebuild_chat_opened_named()
+    }
+    if !named_missing && !named_trig_ok {
+      ddl = ddl + "\nDROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\nDROP TRIGGER IF EXISTS chat_opened_named_drop_upd_v2;\n" + sql_chat_opened_named_drop_upd()
+    }
+    if names.contains(CHAT_OPENED_PACK) {
+      if pack_legacy_wo {
+        ddl = ddl + "\n" + sql_rebuild_chat_opened_pack()
+      } else {
+        ddl = ddl + "\nDELETE FROM chat_opened_pack;"
+      }
+    }
+    if has_edge {
+      ddl = ddl + "\nDELETE FROM chat_opened_edge;\n" + sql_create_chat_opened_pack_edge_triggers()
+    }
+    if (sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) })) is sql::SqlResult::Ok(_) {
+      db.verified_tables.set(CHAT_OPENED_NAMED, true)
+      if names.contains(CHAT_OPENED_PACK) && pack_legacy_wo { pack_rebuilt = true }
+      if !pack_missing { db.verified_tables.set(CHAT_OPENED_PACK, true) }
+    }
+  } else if named_missing {
     let _ = ensure_chat_opened_named(db)
   } else if !names.contains("chat_opened_named_drop_upd") && spaced(station_triggers.get("chat_opened_named_drop_upd_v2").unwrap_or("")) == spaced(sql_chat_opened_named_drop_upd().replace(" IF NOT EXISTS", "").replace("END;", "END")) {
     db.verified_tables.set(CHAT_OPENED_NAMED, true)
@@ -434,8 +488,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   } else {
     db.verified_tables.set(CHAT_LINKED_META, true)
   }
-  if db.verified_tables.contains(CHAT_OPENED_NAMED) {
-    if missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]) {
+  if db.verified_tables.contains(CHAT_OPENED_NAMED) && !db.verified_tables.contains(CHAT_OPENED_PACK) {
+    if pack_legacy_wo && !pack_rebuilt {
+      let mut ddl = sql_rebuild_chat_opened_pack()
+      if has_edge { ddl = ddl + "\nDELETE FROM chat_opened_edge;" }
+      if pack_missing { ddl = ddl + "\n" + sql_ensure_chat_opened_pack() }
+      if (sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) })) is sql::SqlResult::Ok(_) {
+        db.verified_tables.set(CHAT_OPENED_PACK, true)
+      }
+    } else if pack_missing {
       let _ = install_optional_table(db, CHAT_OPENED_PACK, sql_ensure_chat_opened_pack())
     } else {
       db.verified_tables.set(CHAT_OPENED_PACK, true)
@@ -444,7 +505,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if !db.verified_tables.contains(WS_CHAT_REF_TABLE) {
     let _ = install_optional_table(db, WS_CHAT_REF_TABLE, WS_CHAT_REF_DDL)
   }
-  if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) } else { ensure_chat_marks_row(db) }
+  if marks_row_ready(names) {
+    if !db.is_read_only() && sql_has_without_rowid(station_triggers.get(CHAT_MARKS_ROW).unwrap_or("")) {
+      rebuild_chat_marks_row(db)
+    } else {
+      db.verified_tables.set(CHAT_MARKS_ROW, true)
+    }
+  } else {
+    ensure_chat_marks_row(db)
+  }
   if station_triggers.get("chat_marks") == Some("match") { db.verified_tables.set("chat_marks", true) }
   if missing(["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"]) {
     // Best-effort like `core-ts` `openDetail`: if disk is full, fall back to inline `session.detail`.
@@ -554,8 +623,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   // (`station_kind_addr_confirmed`: made now of an empty `station`, else after the first views (`log.index`), since
   // making it reads every overview whole, past its JSON to `confirmed`; reads go by `station_kind_address` till then)
-  if !names.contains(STATION_CONFIRMED_NAME) && table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1") {
-    let _ = db.exec(STATION_CONFIRMED)
+  let need_confirmed = !names.contains(STATION_CONFIRMED_NAME)
+  let mut station_checked = false
+  let mut station_empty = false
+  if need_confirmed {
+    station_empty = table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1")
+    station_checked = true
+    if station_empty {
+      let _ = db.exec(STATION_CONFIRMED)
+    }
   }
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
   // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
@@ -596,6 +672,28 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   match ensure_station_parts(db, names, station_triggers) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => db.verified_tables.set("station_part", true)
+  }
+  // Built after `ensure_station_parts` so legacy empty DBs already have `station.made`.
+  match station_triggers.get(STATION_MADE_NAME) {
+    Some("match") => ()
+    Some(_) => db.indexes_later.set(STATION_MADE_NAME, true)
+    None => {
+      if !station_checked {
+        station_empty = table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1")
+      }
+      if !station_empty || db.exec(STATION_MADE) is sql::SqlResult::Err(_) || !index_matches_canonical_ok(db, STATION_MADE_NAME, "station") {
+        db.indexes_later.set(STATION_MADE_NAME, true)
+      }
+    }
+  }
+  match station_triggers.get(STATION_PART_BRIEF_NAME) {
+    Some("match") => ()
+    Some(_) => db.indexes_later.set(STATION_PART_BRIEF_NAME, true)
+    None => {
+      if !table_is_empty(db, "SELECT 1 FROM station_part WHERE address >= '' LIMIT 1") || db.exec(STATION_PART_BRIEF) is sql::SqlResult::Err(_) || !index_matches_canonical_ok(db, STATION_PART_BRIEF_NAME, "station_part") {
+        db.indexes_later.set(STATION_PART_BRIEF_NAME, true)
+      }
+    }
   }
   let install = missing(["chat_opened", "chat_drop_opened"]) || station_triggers.get("chat_drop_opened") == Some("drift")
   let pending = station_triggers.get("chat_opened_split_done") != Some("1")
@@ -656,6 +754,20 @@ fn table_is_empty(db : sql::Sql, q : String) -> Bool {
   }
 }
 
+fn index_matches_canonical_ok(db : sql::Sql, name : String, owner : String) -> Bool {
+  match db.all(
+    "SELECT tbl_name, sql FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE = ?1 LIMIT 1",
+    params=[base_codec::json_str(name)],
+  ) {
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 { return false }
+      let tbl = ascii_lower_preserve(sql::col_text(rows[0], 0))
+      tbl == owner && ro_index_ddl_compatible(name, sql::col_text(rows[0], 1))
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
 fn sql_budget_small_indexes() -> String {
   "CREATE INDEX IF NOT EXISTS session_active_list ON session(station, coalesce(last_active, 0) DESC, ord) WHERE listed = 1;" +
   "CREATE INDEX IF NOT EXISTS log_use_evicted ON log_use(kind, station, id) WHERE evicted = 1;" +
@@ -668,6 +780,16 @@ fn sql_budget_small_indexes() -> String {
 /// (an overview's runs to megabytes of overflow pages). Of `station_kind_address`'s columns first, it serves its reads.
 pub let STATION_CONFIRMED_NAME : String = "station_kind_addr_confirmed"
 pub let STATION_CONFIRMED : String = "CREATE INDEX IF NOT EXISTS station_kind_addr_confirmed ON station (kind, address, confirmed)"
+
+/// Partial covering index for split-writer `station.made IN (2,-2)` lookups (`ITEMS_MADE_*_SQL`) so reading
+/// `made` never pulls `station.json` overflow pages and never alters query plans for non-partial `(kind, address)` reads.
+pub let STATION_MADE_NAME : String = "station_overview_addr_made"
+pub let STATION_MADE : String = "CREATE INDEX IF NOT EXISTS station_overview_addr_made ON station (address, made) WHERE kind='overview' AND made IN (2,-2)"
+
+/// Partial covering index for `station_part.brief` and `brief_rev` (`kept_profiles_stmt`) so warm reads never pull
+/// `station_part`'s wide preceding columns (`part`, `row`, `connects`, `settings`, `origin`, `alerts`).
+pub let STATION_PART_BRIEF_NAME : String = "station_part_brief"
+pub let STATION_PART_BRIEF : String = "CREATE INDEX IF NOT EXISTS station_part_brief ON station_part (address, brief_rev, brief) WHERE brief IS NOT NULL AND brief_rev IS NOT NULL"
 
 pub fn sql_drop_chat_session_order() -> String {
   "DROP INDEX IF EXISTS main.chat_session_order"

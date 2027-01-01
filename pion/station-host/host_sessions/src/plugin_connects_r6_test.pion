@@ -84,13 +84,13 @@ test "R6 #3: keep_for_awaited and arrived_awaited preserve card_choices (multi, 
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
     from_bot: false, open_thread_id: "", message_position: "", card_choices: ["A", "B"],
   }
-  let ack1 : Channel[Bool] = Channel::new(1)
+  let ack1 : Channel[host_connects::InboundAck] = Channel::new(1)
   r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, ack: Some(ack1) }), "keep multi")
-  let ack2 : Channel[Bool] = Channel::new(1)
+  let ack2 : Channel[host_connects::InboundAck] = Channel::new(1)
   r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, thread_ts: "th-2", message_ts: "m-2", text: "Paris, France", card_choices: ["Paris, France"], ack: Some(ack2) }), "keep comma")
-  let ack3 : Channel[Bool] = Channel::new(1)
+  let ack3 : Channel[host_connects::InboundAck] = Channel::new(1)
   r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, thread_ts: "th-3", message_ts: "m-3", text: "Single", card_choices: ["Single"], ack: Some(ack3) }), "keep single")
-  let ack4 : Channel[Bool] = Channel::new(1)
+  let ack4 : Channel[host_connects::InboundAck] = Channel::new(1)
   r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, thread_ts: "th-4", message_ts: "m-4", text: "[\"Paris\",\"London\"]", card_choices: [], ack: Some(ack4) }), "keep json literal")
 
   let db = r6_db()

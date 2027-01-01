@@ -1820,25 +1820,26 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // theirs yet, the request as the core says it then: nothing first (chat-phone-none). Granted on the phone (-linked-,
     // -step-): lent to the chat's station as the card says it holds the phone (fixture_phone_lend)
     "lock" | "adbShare" | "rigs" | "vaults" if approval_chat(f.mode) => approval_topic(f, name)
-    "adbShare" if f.mode.starts_with("chat-phone") =>
-    Some(codec::Json::Object(collections::ordered_map_from_array([("sharing", codec::Json::False), ("phase", codec::Json::String("off")), ("tunnels", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("on", (if (f.mode != "chat-phone-off" && f.mode != "chat-phone-step-off") { codec::Json::True } else { codec::Json::False })), ("lends", fixture_phone_lend(f.mode)), ("pairPort", if f.mode == "chat-phone-step-code" { codec::Json::Number(37115.0, Option::None) } else { codec::Json::Null }), ("personal", if f.mode == "chat-phone-multi" {
-      // (two accounts signed in here: another's lock has this device on it; the workspace's account, u1, is to be
-      // approved on its own, a trusted device of theirs showing the code once it asks)
-      codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s-work")), ("email", codec::Json::String("lin@work.example")), ("standing", codec::Json::String("member")), ("devices", codec::Json::Array([]))])), codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("standing", codec::Json::String("outside")), ("devices", codec::Json::Array([])), ("pair", if fix_phone_join.v {
-        codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("code")), ("devices", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("untilText", codec::Json::String("14:05 前有效")), ("showing", codec::Json::Array([codec::Json::String("MacBook Pro")]))]))
+    "adbShare" if f.mode.starts_with("chat-phone") => {
+      let z = codec::Json::Number(0.0, Option::None)
+      let e = codec::Json::String("")
+      Some(codec::Json::Object(collections::ordered_map_from_array([("sharing", codec::Json::False), ("phase", codec::Json::String("off")), ("tunnels", z), ("on", (if (f.mode != "chat-phone-off" && f.mode != "chat-phone-step-off") { codec::Json::True } else { codec::Json::False })), ("lends", fixture_phone_lend(f.mode)), ("pairPort", if f.mode == "chat-phone-step-code" { codec::Json::Number(37115.0, Option::None) } else { codec::Json::Null }), ("personal", if f.mode == "chat-phone-multi" {
+        codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s-work")), ("email", codec::Json::String("lin@work.example")), ("standing", codec::Json::String("member")), ("devices", codec::Json::Array([]))])), codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("standing", codec::Json::String("outside")), ("devices", codec::Json::Array([])), ("pair", if fix_phone_join.v {
+          codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("code")), ("devices", codec::Json::Number(1.0, Option::None)), ("untilText", codec::Json::String("14:05 前有效")), ("showing", codec::Json::Array([codec::Json::String("MacBook Pro")]))]))
+        } else {
+          codec::Json::Null
+        })]))])
       } else {
-        codec::Json::Null
-      })]))])
-    } else {
-      codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s")), ("email", codec::Json::String("lin@example.com")), ("standing", match f.mode {
-        "chat-phone-none" => codec::Json::String("none")
-        _ => codec::Json::String("member")
-      }), ("devices", codec::Json::Array([]))]))])
-    }), ("grants", match f.mode {
-      "chat-phone-multi" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("u1")), ("join", codec::Json::True)]))])
-      "chat-phone-none" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("p-1")), ("status", codec::Json::String("pending")), ("sub", codec::Json::String("s"))]))])
-      _ => codec::Json::Array([])
-    })])))
+        codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("s")), ("email", codec::Json::String("lin@example.com")), ("standing", match f.mode {
+          "chat-phone-none" => codec::Json::String("none")
+          _ => codec::Json::String("member")
+        }), ("devices", codec::Json::Array([]))]))])
+      }), ("grants", match f.mode {
+        "chat-phone-multi" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", e), ("id", codec::Json::String("p-1")), ("session", e), ("chat", e), ("reason", e), ("status", codec::Json::String("pending")), ("at", z), ("sub", codec::Json::String("u1")), ("join", codec::Json::True)]))])
+        "chat-phone-none" => codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", e), ("id", codec::Json::String("p-1")), ("session", e), ("chat", e), ("reason", e), ("status", codec::Json::String("pending")), ("at", z), ("sub", codec::Json::String("s"))]))])
+        _ => codec::Json::Array([])
+      })])))
+    }
     // the workspace's rigs (its stations that only run tasks) as a request's card for one goes by: on an app whose device is on its person's own
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     // the workspace's rigs (its stations that only run tasks) as a request's card for one goes by: on an app whose device is on its person's own

@@ -23,10 +23,11 @@ type Part = { name: string; entries: string[]; keys: string[]; alias?: Record<st
 const parts: Part[] = [
   // cloud's worker (cloud/wrangler.jsonc `main`)
   { name: "cloud's api", entries: ["cloud/src/index.ts"], keys: ["api"] },
-  // cloud's static Workers (cloud/wrangler.web-beta.jsonc, wrangler.admin.jsonc, wrangler.preview.jsonc `main`), each
+  // cloud's relay (cloud/wrangler.relay.jsonc `main`)
+  { name: "the relay", entries: ["cloud/relay/relay-worker.ts"], keys: ["relay", "bundle"] },
+  // cloud's static Workers (cloud/wrangler.web-beta.jsonc, wrangler.preview.jsonc `main`), each
   // checked by deploy.py --dry-run (pipeline.yml's bundle)
   { name: "the web's Worker", entries: ["cloud/src/web.ts"], keys: ["web-beta", "bundle"] },
-  { name: "the admin's Worker", entries: ["cloud/src/admin-web.ts"], keys: ["admin", "bundle"] },
   { name: "the preview host", entries: ["cloud/src/preview.ts"], keys: ["preview", "bundle"] },
   // (bundled by cloud/build-static.ts into the preview host's annotate.js)
   { name: "the preview's annotate bundle", entries: ["web/src/annotate/frame.ts"], keys: ["preview", "bundle"] },
@@ -354,7 +355,7 @@ const [keyMap, ruleMap] = await Promise.all([
   runPlanByClass(
     keys,
     deploying,
-    `parts="\${static[*]-}"; echo "api=$api station=$station tui=$tui android_beta=$android_beta mac_beta=$mac_beta win_beta=$win_beta bundle=$bundle static=\${parts// /,}"`,
+    `parts="\${static[*]-}"; echo "api=$api relay=$relay station=$station tui=$tui android_beta=$android_beta mac_beta=$mac_beta win_beta=$win_beta bundle=$bundle static=\${parts// /,}"`,
     [...patterns],
     keySigs,
   ),

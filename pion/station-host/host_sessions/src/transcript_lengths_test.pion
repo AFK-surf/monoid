@@ -13,7 +13,7 @@ import "station_sys"
 
 fn take_length_read(g : TranscriptLengthsGatherer, key~ : String = "s") -> Int64 {
   mtw_assert(g.reader.wake.try_recv() is Ok(Some(true)), "one reader wake")
-  let batch = g.reader.drain_pending(clear_wake=true)
+  let batch = g.reader.take_pending(clear_wake=true).0
   mtw_assert(batch.length() == 1 && batch[0].0 == key, "one read for " + key)
   mtw_assert(g.reader.wake.try_recv() is Err(_), "no extra wake")
   batch[0].1
@@ -49,7 +49,7 @@ test "live step reads share a deadline and write on completion" (w : World) {
   let ver = take_length_read(g)
   g.request_live_step_refresh("s", 30001L)
   mtw_assert(g.apply_read(db, "s", ver, 2L, 30002L), "new step keeps the read valid")
-  mtw_assert(sql == 4 && writes == 2 && mtw_read_lengths(reader).get("s") == Some(2L), "commit at deadline in four statements")
+  mtw_assert(sql == 2 && writes == 2 && mtw_read_lengths(reader).get("s") == Some(2L), "commit at deadline in two statements")
   mtw_assert(g.delay(30001L) == Some(30000L), "next step has its own deadline")
   g.tick(db, 60001L)
   mtw_assert(reader.run("BEGIN IMMEDIATE", []).is_ok(), "hold writer lock")

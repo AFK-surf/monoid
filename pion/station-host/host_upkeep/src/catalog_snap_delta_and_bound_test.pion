@@ -1,0 +1,509 @@
+// Deterministic zero-sleep regression tests for sparse Catalog snapshot delta overlay
+// (`snap_edits`), bounded `compact` / `delete_batch` / `rebase` leaf caches, `PreparedSweep`
+// reuse, and sparse `seal_prewrite` simulation (`sim_edits`).
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn sdb_b_prefix_46(k : String) -> String {
+  let r = catalog_route(k)
+  if r.starts_with("B0") || r.starts_with("B1") { r.slice(0, 3) } else { r.slice(0, 2) }
+}
+
+// Expands B* into 46 disjoint leaf pages (`B00..B0f`, `B10..B1f`, `B2..Bf`) preserving all rows.
+fn sdb_expand_46_b_pages(cat : Catalog, now : Int64) -> Array[String] {
+  let existing = cat.pages.keys()
+  let kept : Map[String, String] = Map::new()
+  let kept_a : Map[String, String] = Map::new()
+  for p in existing {
+    if p == "" || p.starts_with("B") {
+      let rows = live_ok(cat.page(p))
+      for k in rows.keys() {
+        if catalog_family(k) == "A" { kept_a.set(k, rows[k]) } else { kept.set(k, rows[k]) }
+      }
+      cat.retired.set(cat.path(cat.pages[p]), true)
+      cat.remove_page(p)
+    }
+  }
+  cat.loaded.clear()
+  if kept_a.length() > 0 {
+    let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", kept_a)))
+    cat.set_page("A", live_ok(cat.write_page("P1", a_wire)))
+  }
+  let buckets : Map[String, Map[String, String]] = Map::new()
+  let prefixes : Array[String] = []
+  for i in 0..<16 {
+    let p0 = "B0" + lcs_hex1(i)
+    buckets.set(p0, Map::new())
+    prefixes.push(p0)
+  }
+  for i in 0..<16 {
+    let p1 = "B1" + lcs_hex1(i)
+    buckets.set(p1, Map::new())
+    prefixes.push(p1)
+  }
+  for i in 2..<16 {
+    let pi = "B" + lcs_hex1(i)
+    buckets.set(pi, Map::new())
+    prefixes.push(pi)
+  }
+  for k in kept.keys() {
+    let pfx = sdb_b_prefix_46(k)
+    buckets[pfx].set(k, kept[k])
+  }
+  for pfx in prefixes {
+    let wire = live_ok(catalog_pack_page(catalog_encode("P1", buckets[pfx])))
+    let pid = live_ok(cat.write_page("P1", wire))
+    cat.set_page(pfx, pid)
+  }
+  cat.root_dirty = true
+  live_ok(cat.commit([], now))
+  prefixes
+}
+
+fn sdb_orphan_in_bucket46(cat : Catalog, pfx : String, tag : String) -> String {
+  let mut idx = 0
+  while true {
+    let h = crypto::sha256_hex((tag + "-" + pfx + "-" + idx.to_string()).to_bytes())
+    idx += 1
+    let cand = cat.base + "/objects/cas/" + h + ".enc"
+    if sdb_b_prefix_46("z:" + cand) == pfx { return cand }
+  }
+  ""
+}
+
+fn sdb_put_orphan46(rig : CaRig, cat : Catalog, pfx : String, tag : String) -> String {
+  let path = sdb_orphan_in_bucket46(cat, pfx, tag)
+  live_ok(ca_s3_put(cat.client, path, ("sdb-" + tag + "-" + pfx).to_bytes()))
+  path
+}
+
+test "T-DeltaOverlay: sparse snap_edits covers set, overwrite, delete, revert, scan, clone, split, empty-page, and commit" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let cloud = rig.cloud()
+  let seed = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let mut ks : Array[String] = []
+  let mut i0 = 0
+  for _ in 0..<4 {
+    let (k, nxt) = w10e_find_b_key("B2", "sdb-delta-b2", i0)
+    i0 = nxt
+    ks.push(k)
+  }
+  ks.sort()
+  let (k_empty, _) = w10e_find_b_key("B3", "sdb-delta-b3-empty", 0)
+  let (k_a, _) = w10e_find_b_key("B4", "sdb-delta-b4", 0)
+  // Clear pre-existing fixture keys in B3 so deleting k_empty leaves B3 genuinely empty.
+  let b3_existing = live_ok(seed.page("B3")).keys()
+  for bk in b3_existing { live_ok(seed.set(bk, None)) }
+  live_ok(seed.set(ks[0], Some("v0")))
+  live_ok(seed.set(ks[1], Some("v1")))
+  live_ok(seed.set(ks[2], Some("v2")))
+  live_ok(seed.set(k_empty, Some("only")))
+  live_ok(seed.set(k_a, Some("a0")))
+  live_ok(seed.commit([], rig.now_ref[0]))
+
+  let base = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  base.loaded_limit = 64
+  let _ = live_ok(base.page("B2"))
+  let _ = live_ok(base.page("B3"))
+  let _ = live_ok(base.page("B4"))
+  let b2_ref = base.loaded["B2"]
+  let b3_ref = base.loaded["B3"]
+  let snap = base.clone_readonly_snapshot()
+
+  // Overwrite, add, delete, and revert back to base value.
+  live_ok(snap.set(ks[0], Some("v0-new")))
+  live_ok(snap.set(ks[1], None))
+  live_ok(snap.set(ks[2], Some("v2-tmp")))
+  live_ok(snap.set(ks[2], Some("v2")))
+  live_ok(snap.set(ks[3], Some("v3-add")))
+  live_ok(snap.set(k_empty, None))
+
+  debug_assert(physical_equal(snap.loaded["B2"], b2_ref), "B2 loaded map never replaced")
+  debug_assert(physical_equal(snap.loaded["B3"], b3_ref), "B3 loaded map never replaced")
+  debug_assert(snap.loaded["B2"].get(ks[0]) == Some("v0") && snap.loaded["B2"].get(ks[1]) == Some("v1"), "base B2 untouched")
+  debug_assert(live_ok(snap.get(ks[0])) == Some("v0-new"), "overwrite visible via get")
+  debug_assert(live_ok(snap.get(ks[1])).is_none(), "delete visible via get")
+  debug_assert(live_ok(snap.get(ks[2])) == Some("v2"), "reverted key matches base")
+  debug_assert(live_ok(snap.get(ks[3])) == Some("v3-add"), "added key visible via get")
+  debug_assert(snap.snap_edits["B2"].length() == 3, "reverted key dropped from snap_edits")
+  debug_assert(live_ok(snap.snapshot_leaf_is_empty("B3")) == Some(true), "emptied leaf detected zero-copy")
+  debug_assert(live_ok(snap.snapshot_leaf_is_empty("B2")) == Some(false), "non-empty leaf detected zero-copy")
+
+  // `scan` without `after`: sees merged overlay and excludes deleted keys.
+  let no_after : Map[String, String] = Map::new()
+  live_ok(snap.scan("f:", fn(k, v) { no_after.set(k, v); Ok(()) }))
+  debug_assert(no_after.get(ks[0]) == Some("v0-new") && !no_after.contains(ks[1]) && no_after.get(ks[3]) == Some("v3-add") && !no_after.contains(k_empty), "scan without after matches overlay")
+
+  // `scan` with `after` pagination and `stop()` early exit.
+  let paged : Array[String] = []
+  live_ok(snap.scan("f:", fn(k, v) {
+    paged.push(k + "=" + v)
+    Ok(())
+  }, after=Some(ks[0])))
+  let mut saw_k1 = false
+  let mut saw_k2 = false
+  let mut saw_k3 = false
+  for item in paged {
+    if item.starts_with(ks[1] + "=") { saw_k1 = true }
+    if item.starts_with(ks[2] + "=") { saw_k2 = true }
+    if item.starts_with(ks[3] + "=") { saw_k3 = true }
+  }
+  debug_assert(!saw_k1 && saw_k2 && saw_k3, "scan with after respects deletions and additions")
+  let stopped_seen : Array[String] = []
+  live_ok(snap.scan("f:", fn(k, _) {
+    stopped_seen.push(k)
+    Ok(())
+  }, after=Some(""), stop=fn() { stopped_seen.length() >= 1 }))
+  debug_assert(stopped_seen.length() == 1, "scan stop() stops early")
+
+  // Clone from dirty snapshot isolates snap_edits while keeping read-only loaded shared.
+  let snap_b = snap.clone_readonly_snapshot()
+  debug_assert(physical_equal(snap_b.loaded["B2"], b2_ref), "cloned snapshot shares read-only base")
+  live_ok(snap_b.set(ks[0], Some("v0-branch-b")))
+  debug_assert(live_ok(snap.get(ks[0])) == Some("v0-new") && live_ok(snap_b.get(ks[0])) == Some("v0-branch-b"), "dirty clone isolates snap_edits")
+  snap_b.release_caches()
+
+  // Prewrite dirty leaves (including emptied B3) + prewrite root + commit hit 100%.
+  let uploaded : Array[String] = []
+  let pw_leaves = live_ok(snap.prewrite_dirty_leaves(fn(p) { uploaded.push(p) }, fn() { false }))
+  debug_assert(pw_leaves.contains("B2") && !pw_leaves.contains("B3"), "empty B3 skipped in prewrite_dirty_leaves")
+  let pw_root = live_ok(snap.prewrite_root(pw_leaves, fn(p) { uploaded.push(p) }, fn() { false }))
+  debug_assert(pw_root.is_some(), "prewrite_root succeeded with empty B3")
+  debug_assert(physical_equal(snap.loaded["B2"], b2_ref) && physical_equal(snap.loaded["B3"], b3_ref), "prewrite never mutates snap.loaded")
+
+  // Verify `live_check_stored_refs` sees deleted/added `f:` keys in snapshot overlay.
+  let mut has_missing_f = false
+  let chk_del : Map[String, Bool] = Map::new()
+  chk_del.set(ks[1].slice(2, ks[1].length()), true)
+  match live_check_stored_refs(snap, chk_del) {
+    Err(_) => has_missing_f = true
+    Ok(_) => ()
+  }
+  debug_assert(has_missing_f, "live_check_stored_refs sees deleted f: key in snap_edits")
+
+  let commit_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  commit_cat.loaded_limit = 64
+  live_ok(commit_cat.set(ks[0], Some("v0-new")))
+  live_ok(commit_cat.set(ks[1], None))
+  live_ok(commit_cat.set(ks[3], Some("v3-add")))
+  live_ok(commit_cat.set(k_empty, None))
+  live_ok(commit_cat.commit([], rig.now_ref[0] + 1L, prewritten=Some(pw_leaves), prewritten_root=pw_root))
+  debug_assert(commit_cat.last_stats.pw_hit == 1 && commit_cat.last_stats.pw_miss == 0 && commit_cat.last_stats.pw_root == "hit",
+    "commit adopted prewritten leaf & root: " + commit_cat.commit_detail())
+
+  // Split path on snapshot still leaves snap.loaded untouched.
+  let sp_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let sp_snap = sp_cat.clone_readonly_snapshot()
+  let _ = live_ok(sp_snap.page("B4"))
+  let b4_ref = sp_snap.loaded["B4"]
+  let sb = StringBuilder::new()
+  for _ in 0..<44000 { sb.write_string("q") }
+  let pad = sb.to_string()
+  let mut si = 0
+  for n in 0..<100 {
+    let (sk, nxt) = w10e_find_b_key("B4", "sdb-delta-split-b4", si)
+    si = nxt
+    live_ok(sp_snap.set(sk, Some(pad + n.to_string())))
+  }
+  let sp_leaves = live_ok(sp_snap.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
+  debug_assert(sp_leaves.contains("B4") && sp_leaves["B4"].children.length() >= 2, "B4 split produced >=2 children")
+  debug_assert(physical_equal(sp_snap.loaded["B4"], b4_ref) && sp_snap.loaded["B4"].get(k_a) == Some("a0"), "split leaves read-only base intact")
+  sp_snap.release_caches()
+  sp_cat.release_caches()
+  snap.release_caches()
+  base.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "T-CompactBoundedLeaves: 46+ B pages bound warm caches, reuse PreparedSweep, handle cursor, contention, watermark, and legacy head" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let prefixes = sdb_expand_46_b_pages(seed_cat, rig.now_ref[0])
+  debug_assert(prefixes.length() == 46, "expanded to 46 B* pages")
+
+  // Part 1: !sweep compact on 47-page catalog (46 B* + A).
+  let mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm_ns = live_ok(dcu_warm_compact(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod0, allow_yield=false))
+  debug_assert(warm_ns.bounded_leaves, "!sweep sets bounded_leaves")
+  match (warm_ns.cat, warm_ns.snap) {
+    (Some(wc), Some(ws)) => {
+      debug_assert(wc.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT, "!sweep warm.cat bounded: " + wc.loaded.length().to_string())
+      debug_assert(ws.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT + ws.dirty.length(), "!sweep warm.snap bounded: " + ws.loaded.length().to_string())
+      debug_assert(ws.snap_edits.length() == 0, "!sweep snap_edits cleared")
+      wc.release_caches(); ws.release_caches()
+    }
+    _ => panic("expected warm_ns cat & snap")
+  }
+  dcu_delete_paths_best_effort(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, warm_ns.cat, warm_ns.all_uploaded)
+
+  // Part 2: sweep=true with 20 orphans (> SWEEP_MAX_DIRTY_PAGES=16) across 2 incremental passes.
+  let o_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let orphans : Array[String] = []
+  for i in 0..<20 {
+    orphans.push(sdb_put_orphan46(rig, o_cat, prefixes[i], "sdb-sw"))
+  }
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, sweep_cursor=''")
+  let mod1 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm_sw = live_ok(dcu_warm_compact(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod1, allow_yield=false))
+  debug_assert(warm_sw.bounded_leaves && warm_sw.prepared_sweep.is_some() && warm_sw.mark_verified, "sweep captures PreparedSweep")
+  match (warm_sw.cat, warm_sw.snap) {
+    (Some(wc), Some(ws)) => {
+      debug_assert(wc.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT, "sweep warm.cat bounded: " + wc.loaded.length().to_string())
+      debug_assert(ws.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT + ws.dirty.length(), "sweep warm.snap bounded: " + ws.loaded.length().to_string())
+      debug_assert(ws.snap_edits.length() == 0, "sweep snap_edits cleared")
+      wc.release_caches(); ws.release_caches()
+    }
+    _ => panic("expected warm_sw cat & snap")
+  }
+
+  // Unit fail-closed checks on dcu_select_prepared_sweep (watermark mismatch, legacy head, cursor mismatch).
+  let sel_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  sel_cat.loaded_limit = DCU_LOADED_LIMIT
+  sel_cat.ensure_warm_loaded_capacity()
+  for p in match warm_sw.prepared_sweep { Some(ps) => ps.sweep_edits.keys(); None => [] } {
+    let _ = live_ok(sel_cat.page(p))
+  }
+  let ms = ArchiveMarkStats::new()
+  debug_assert(live_ok(dcu_select_prepared_sweep(rig.db, sel_cat, false, false, true, false, warm_sw.prelisted, true, warm_sw.receipts_watermark, warm_sw.prepared_sweep, "", ms)).is_some(), "PreparedSweep baseline accepted")
+  debug_assert(live_ok(dcu_select_prepared_sweep(rig.db, sel_cat, false, false, true, false, warm_sw.prelisted, true, "bad-watermark", warm_sw.prepared_sweep, "", ms)).is_none(), "watermark mismatch rejected")
+  debug_assert(live_ok(dcu_select_prepared_sweep(rig.db, sel_cat, false, false, true, false, warm_sw.prelisted, true, warm_sw.receipts_watermark, warm_sw.prepared_sweep, "B09", ms)).is_none(), "cursor mismatch rejected")
+  let v1_key = dcu_put_legacy_head(sel_cat, "lgy-00009999", Some("legacy-sweep".to_bytes()))
+  let v1_h = station_replica::s3_known_base(sel_cat.sink.prefix, sel_cat.key, "ws", CA_ORIGIN) + "head/lgy-00009999.enc"
+  debug_assert(live_ok(dcu_select_prepared_sweep(rig.db, sel_cat, false, false, true, false, warm_sw.prelisted, true, warm_sw.receipts_watermark, warm_sw.prepared_sweep, "", ms)).is_none(), "legacy v1 head rejected")
+  let _ = rig.bucket.objects.remove(v1_key)
+  let _ = rig.bucket.objects.remove(v1_h)
+  dcu_delete_paths_best_effort(rig.cloud(), rig.db, t, "ws", CA_ORIGIN, warm_sw.cat, warm_sw.all_uploaded)
+
+  // Run full sweep compact batch 1 (partial, <=16 dirty sweep pages + dirty bundle) and batch 2 (completes cursor + swept_at).
+  let mut locked_cold_gets = 0
+  let cur_root_ref : Array[String] = [""]
+  let refresh_root = fn() -> String {
+    let c = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+    let r = match c.state { Some(s) => s.root.unwrap_or(""); None => "" }
+    c.release_caches()
+    r
+  }
+  let base_send = rig.bucket.send("kept")
+  cur_root_ref[0] = refresh_root()
+  let spy2 = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 && method == "GET" && !url.contains("list-type=2") {
+      let key = dcu_url_key("kept", url)
+      if key.contains("/idx/") {
+        let id = dcu_idx_id(key)
+        if id != cur_root_ref[0] { locked_cold_gets += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  live_ok(spy2.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  let mid_cursor = live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(mid_cursor != "", "batch 1 recorded incremental sweep cursor")
+  cur_root_ref[0] = refresh_root()
+  live_ok(spy2.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  let end_cursor = live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(end_cursor == "", "batch 2 cleared cursor after full sweep")
+  // Advance past 24h and verify orphans retire cleanly.
+  rig.now_ref[0] = rig.now_ref[0] + 86400001L
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, sweep_cursor=''")
+  cur_root_ref[0] = refresh_root()
+  live_ok(spy2.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  cur_root_ref[0] = refresh_root()
+  live_ok(spy2.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  let mut left = 0
+  for op in orphans { if rig.bucket.objects.contains(op) { left += 1 } }
+  debug_assert(left == 0, "all 20 aged orphans retired and deleted, left=" + left.to_string())
+  debug_assert(locked_cold_gets == 0, "compact sweep locked cold leaf GETs must be 0, got " + locked_cold_gets.to_string())
+
+  // Concurrent mod_seq change on a real due dirty bundle retries via contended_bounded with 0 locked leaf GETs.
+  let c_seed = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let dead_a = "sdb-cb-dead-a".to_bytes()
+  let live_a = "sdb-cb-live-a".to_bytes()
+  let dead_a_sha = crypto::sha256_hex(dead_a)
+  let live_a_sha = crypto::sha256_hex(live_a)
+  live_ok(c_seed.stage_small(live_a_sha, live_a.length(), "live-s", fn() { Ok(live_a) }))
+  live_ok(c_seed.stage_small(dead_a_sha, dead_a.length(), "live-s", fn() { Ok(dead_a) }))
+  live_ok(c_seed.set("f:" + live_a_sha, Some("1")))
+  live_ok(c_seed.set("f:" + dead_a_sha, Some("1")))
+  live_ok(c_seed.commit([], rig.now_ref[0]))
+  let c_rel = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(c_rel.set("f:" + dead_a_sha, None))
+  live_ok(c_rel.release_cas(dead_a_sha))
+  live_ok(c_rel.commit([], rig.now_ref[0]))
+  let c_age = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for row in live_ok(c_age.entries("d:")) {
+    let dp = row.1.split(" ")
+    live_ok(c_age.set(row.0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
+  }
+  live_ok(c_age.commit([], rig.now_ref[0]))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+  let injected : Array[Bool] = [false]
+  let mut contend_leaf_gets = 0
+  let contend_root = refresh_root()
+  let base_send2 = rig.bucket.send("kept")
+  let contend_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !injected[0] && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected[0] = true
+      catalog_note_mod(t, "ws", CA_ORIGIN)
+    }
+    if catalog_write_locks_held() > 0 && method == "GET" && key.contains("/idx/") && !url.contains("list-type=2") && dcu_idx_id(key) != contend_root {
+      contend_leaf_gets += 1
+    }
+    base_send2(method, url, headers, body)
+  }, fn() {})
+  live_ok(contend_cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected[0], "contended_bounded test must inject mod_seq change before locked fence GET")
+  debug_assert(contend_leaf_gets == 0, "contended_bounded retry must keep locked leaf_gets=0, got " + contend_leaf_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no write lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "T-RebaseBoundedLeaves: live_rebase_prewrite_loop bounds fresh.cat.loaded across 46 rotated pages" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("sdb-rebase-bound")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let seed = w10j4_open(lvl.client, pin_ref)
+  let prefixes = sdb_expand_46_b_pages(seed, 1700000000000L)
+  debug_assert(prefixes.length() == 46, "expected 46 B* pages")
+
+  let files : Map[String, Int64] = Map::new()
+  let meta : Map[String, station_replica::FileMeta] = Map::new()
+  let verified_cas : Map[String, String] = Map::new()
+  let verified_c_pages : Map[String, String] = Map::new()
+  let setup_cat = w10j4_open(lvl.client, pin_ref)
+  setup_cat.loaded_limit = 64
+  for i in 0..<32 {
+    let payload = ("sdb-rebase-chunk-" + i.to_string()).to_bytes()
+    let h = crypto::sha256_hex(payload)
+    let p = setup_cat.allocate("cas")
+    let sealed = live_ok(station_replica::sfb1_seal(setup_cat.key, setup_cat.ctx("cas/" + h), payload, live_ok(ca_nonce())))
+    let proof = live_ok(catalog_s3(setup_cat.client.put_tracked(p, sealed)))
+    live_ok(setup_cat.uploaded(p, proof))
+    live_ok(setup_cat.set("c:" + h, Some(p)))
+    live_ok(setup_cat.set("f:" + h, Some("1")))
+    files.set(h, payload.length().to_int64())
+    meta.set(h, station_replica::FileMeta::{ orig_sha256: h, orig_size: payload.length().to_int64(), stored_sha256: h, stored_size: payload.length().to_int64(), codec: "raw" })
+    verified_cas.set(h, p)
+  }
+  live_ok(setup_cat.commit([], 1700000000001L))
+  // Record stale page ids so every single key forces a fresh `cat.get("c:" + h)` across >16 B* pages.
+  for h in verified_cas.keys() { verified_c_pages.set(h, "stale-page-id") }
+
+  let c0 = w10j4_open(lvl.client, pin_ref)
+  let v0 = live_ok(LiveView::new(lvl.client, "w1", ORIGIN, c0))
+  let head = w8b_make_head(2L, files, [S3_BATCH])
+  let init_plan = LivePlan::{
+    ..lpr_r2_plan(c0, v0, mod_seq=catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq=catalog_sweep_seq(rig.target, "w1", ORIGIN), sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)),
+    heads: live_ok(v0.all_heads()),
+    meta: meta,
+    verified_cas: verified_cas,
+    verified_c_pages: verified_c_pages,
+  }
+  let stager = live_ok(LiveStagedPass::new(v0))
+  let carry = LiveCarry::new()
+  let res = live_ok(live_rebase_prewrite_loop(
+    lvl, head, true, Map::new(), Map::new(), false,
+    fn() { Ok(w10j4_open(lvl.client, pin_ref)) }, None,
+    init_plan, live_empty_prewrite(), stager, carry, Map::new(), None, None,
+  ))
+  match res {
+    Converged(plan, pw, _) => {
+      debug_assert(plan.cat.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT,
+        "fresh.cat.loaded must remain <= 16 after live_verify_contended_deps, got " + plan.cat.loaded.length().to_string())
+      if let Some(sp) = pw.snap { sp.release_caches() }
+      plan.cat.release_caches()
+    }
+    AbortToRetry(_, pw, reason) => {
+      if let Some(sp) = pw.snap { sp.release_caches() }
+      panic("expected Converged, got AbortToRetry reason=" + reason)
+    }
+  }
+  brd_rm_rf(rig.root)
+}
+
+test "T-SealDeltaPrewrite: seal_prewrite sparse sim_edits matches seal_commit_pass with 0 locked idx IO" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, _, _) = w7a_seed_multi_leaf(rig, t)
+  let locked_idx_puts : Array[String] = []
+  let locked_idx_gets : Array[String] = []
+  let unlocked_idx_puts : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if key.contains("/idx/") && !url.contains("list-type=2") {
+      if method == "PUT" {
+        if catalog_write_locks_held() > 0 { locked_idx_puts.push(key) } else { unlocked_idx_puts.push(key) }
+      } else if method == "GET" && catalog_write_locks_held() > 0 {
+        locked_idx_gets.push(key)
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let (receipts, took) = live_ok(cloud.seal_batch_taking(rig.db, t, "ws", anchors))
+  debug_assert(receipts.length() == anchors.length() && took == anchors.length(), "all staged anchors committed")
+  debug_assert(locked_idx_puts.length() == 0, "0 locked /idx/ PUTs, got " + locked_idx_puts.length().to_string())
+  debug_assert(locked_idx_gets.length() == 0, "0 locked /idx/ GETs, got " + locked_idx_gets.length().to_string())
+  debug_assert(unlocked_idx_puts.length() >= 14, "expected >=14 unlocked prewritten /idx/ PUTs")
+  debug_assert(catalog_write_locks_held() == 0, "no write lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "T-DeletePreparedEdits: dcu_warm_delete_batch bounds leaves, uses dirty_edits, and fails closed on mismatch" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, r1, r2, _, _, jobs) = dbpr_seed_withdraw_rig(rig)
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let _ = sdb_expand_46_b_pages(seed_cat, rig.now_ref[0])
+
+  let cloud = rig.cloud()
+  let warm = live_ok(dcu_warm_delete_batch(cloud, rig.db, t, "ws", CA_ORIGIN, jobs, catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  let plan = match warm.prepared { Some(p) => p; None => panic("expected DeletePreparedMark") }
+  debug_assert(plan.dirty_edits.length() > 0, "expected sparse dirty_edits")
+  match (warm.cat, warm.snap) {
+    (Some(wc), Some(ws)) => {
+      debug_assert(wc.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT, "delete warm.cat bounded: " + wc.loaded.length().to_string())
+      debug_assert(ws.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT + ws.dirty.length(), "delete warm.snap bounded: " + ws.loaded.length().to_string())
+      debug_assert(ws.snap_edits.length() == 0, "delete snap_edits cleared")
+    }
+    _ => panic("expected delete warm cat & snap")
+  }
+  // Fail-closed checks: receipt_digest mismatch and injected legacy v1 head return Ok(None).
+  let sel_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let failed_m : Map[Int64, String] = Map::new()
+  let texts_m : Map[String, String] = Map::new()
+  let ready_m = live_ok(sel_cat.ready_deletes(jobs, failed_m, texts_m))
+  let ms = ArchiveMarkStats::new()
+  for p in plan.dirty_edits.keys() { let _ = live_ok(sel_cat.page(p)) }
+  debug_assert(live_ok(dcu_select_prepared_mark(rig.db, sel_cat, false, false, warm.prepared, ready_m, failed_m, warm.prewritten, warm.prewritten_root, fn() { rig.now_ref[0] }, ms)).is_some(), "baseline accepted")
+  let orig_sha = r2.manifest_sha256
+  cb_run(rig.db, "UPDATE cloud_archives SET manifest_sha256='" + crypto::sha256_hex("bad-rec".to_bytes()) + "' WHERE archive_id='" + r2.archive_id + "'")
+  debug_assert(live_ok(dcu_select_prepared_mark(rig.db, sel_cat, false, false, warm.prepared, ready_m, failed_m, warm.prewritten, warm.prewritten_root, fn() { rig.now_ref[0] }, ms)).is_none(), "receipt mismatch rejected")
+  cb_run(rig.db, "UPDATE cloud_archives SET manifest_sha256='" + orig_sha + "' WHERE archive_id='" + r2.archive_id + "'")
+  let v1_k = dcu_put_legacy_head(sel_cat, "lgy-00009998", Some("bad-head".to_bytes()))
+  let v1_h = station_replica::s3_known_base(sel_cat.sink.prefix, sel_cat.key, "ws", CA_ORIGIN) + "head/lgy-00009998.enc"
+  debug_assert(live_ok(dcu_select_prepared_mark(rig.db, sel_cat, false, false, warm.prepared, ready_m, failed_m, warm.prewritten, warm.prewritten_root, fn() { rig.now_ref[0] }, ms)).is_none(), "expected_heads mismatch rejected")
+  let _ = rig.bucket.objects.remove(v1_k)
+  let _ = rig.bucket.objects.remove(v1_h)
+  let _ = r1
+  dbpr_cleanup_warm(cloud, rig, t, warm)
+
+  let stats = dbpr_new_stats()
+  live_ok(cloud.delete_batch(rig.db, jobs, Map::new(), stats_out=Some(stats)))
+  debug_assert(stats.reuse_pw && stats.pw_hit > 0 && stats.pw_miss == 0 && stats.pw_root == "hit" && stats.leaf_gets == 0,
+    "delete_batch reused dirty_edits with 0 leaf GETs: " + stats.mark_detail + " " + stats.commit_detail)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

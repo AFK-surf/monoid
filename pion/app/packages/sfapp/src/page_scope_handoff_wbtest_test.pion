@@ -21,7 +21,7 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
   let calls : Array[(String, codec::Json)] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sffixture::fixture("chat")
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let raw = sfbase::chat_params(chat)
   let params = sfbase::core_topic_params("chat", raw)
   let which = fn(name : String, p : collections::OrderedMap[String, codec::Json]) {

@@ -480,13 +480,13 @@ fn live_precheck_releases(
   if stop() { return Err(S3_STOPPED) }
   let refresh = fn() -> Result[(Catalog, Int), String] {
     let fresh = match open_plan {
-      Some(f) => { let init = f()?; init.cat.loaded_limit = LIVE_LOADED_LIMIT; init.cat.ensure_warm_loaded_capacity(); init.cat.opened_limit = CATALOG_WARM_OPENED_LIMIT; init.cat.seed_unchanged_leaves(plan.cat); init.cat.seed_packs(plan.cat); (init.cat, init.mod_seq) }
+      Some(f) => { let init = f()?; init.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT; init.cat.opened_limit = CATALOG_WARM_OPENED_LIMIT; init.cat.seed_packs(plan.cat); (init.cat, init.mod_seq) }
       None => s3_step("fence",fn() {
         with_catalog_write_lock(level.client.target,head.workspace,head.origin,stop,
           fn() -> Result[(Catalog, Int), String] {
             let c = s3_step("catalog",open_catalog)?
-            c.loaded_limit = LIVE_LOADED_LIMIT; c.ensure_warm_loaded_capacity(); c.opened_limit = CATALOG_WARM_OPENED_LIMIT
-            c.seed_unchanged_leaves(plan.cat); c.seed_packs(plan.cat)
+            c.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT; c.opened_limit = CATALOG_WARM_OPENED_LIMIT
+            c.seed_packs(plan.cat)
             Ok((c, catalog_mod_seq(level.client.target,head.workspace,head.origin)))
           },op="live_publish_refresh")
       })?

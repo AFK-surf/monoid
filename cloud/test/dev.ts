@@ -100,8 +100,6 @@ if (Number(process.env.SEED) > 0) {
 if (process.env.SEED === "console") {
   const directories: any = await h.mf.getDurableObjectNamespace("DIRECTORY", "api");
   await directories.get(directories.idFromName("primary")).seedConsole({ sub: aliceTokens.subject, email: aliceTokens.email });
-  const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
-  await loads.get(loads.idFromName("primary")).seedLoad(process.env.RELAY ?? "http://127.0.0.1:3340");
 }
 // What dist/releases holds goes into the Worker's bucket too, for what the API reads of it: the changelog
 // (changelog.json, `node scripts/changelog.ts`) and what each part has out (station.json, android/latest.json, web.json…).

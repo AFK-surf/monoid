@@ -131,15 +131,47 @@ struct OpenFirstRound {
   span : ClientSpan
 }
 
+/// Clamp `stillfail.round_cause` to the fixed attribution enum.
+fn normalize_round_cause(cause : String) -> String {
+  match cause {
+    "no_since" => "no_since"
+    "no_resumed_hdr" => "no_resumed_hdr"
+    "event_missed" => "event_missed"
+    "another" => "another"
+    "confirm_released" => "confirm_released"
+    "owes" => "owes"
+    _ => "other"
+  }
+}
+
 /// `#roundBegins`: a first round begins as the station's stream opens after the device was away; one still under way
 /// is said as cut.
-fn ClientReports::first_round_begins(r : ClientReports, st : String, resumed : Bool) -> Unit {
+fn ClientReports::first_round_begins(r : ClientReports, st : String, resumed : Bool, cause : String = "other") -> Unit {
   r.first_round_ends(st, true)
   if !r.enabled || r.consent() == Some(false) {
     return
   }
+  let now_ms = r.clock.now()
+  let gap_s = match r.prev_round_at.get(st) {
+    Some(prev) => if now_ms >= prev { (now_ms - prev) / 1000L } else { 0L }
+    None => -1L
+  }
+  if !r.prev_round_at.contains(st) && r.prev_round_at.length() >= 128 {
+    let keys = r.prev_round_at.keys()
+    let mut victim = keys[0]
+    for key in keys {
+      if !r.first_rounds.contains(key) {
+        victim = key
+        break
+      }
+    }
+    r.prev_round_at.remove(victim)
+  }
+  r.prev_round_at.set(st, now_ms)
   let span = r.start_span("station.first_round", 1)
   span.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  span.put("stillfail.round_cause", base_codec::json_str(normalize_round_cause(cause)))
+  span.put("stillfail.prev_round_gap_s", base_codec::json_int64(gap_s))
   r.first_rounds.set(st, OpenFirstRound::{ round: FirstRound::new(resumed), span })
 }
 
@@ -208,7 +240,7 @@ fn ClientReports::note_station_build(r : ClientReports, st : String, build : Str
 }
 
 fn ClientReports::drop_stations(r : ClientReports, stations : Array[String]) -> Unit {
-  for st in stations { r.station_builds.remove(st) }
+  for st in stations { r.station_builds.remove(st); r.prev_round_at.remove(st) }
 }
 
 /// `#roundOver`: its first round is over once nothing is caught up on there (`catching` none again).

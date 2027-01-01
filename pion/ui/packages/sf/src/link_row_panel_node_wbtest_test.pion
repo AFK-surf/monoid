@@ -46,7 +46,11 @@ fn panel_link_rows(at : (Int, Double, Double), pressed : Bool, listed? : Bool) -
       }
       panel_nodes("去哪里", from=from, tall=if listed { 0.8 } else { 0.0 }, hugs=listed, fn(v, _) {
         if listed {
-          panel_list_node(v, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i) { node_link_row(b, i, tally) }, est=60.0, loc="src/controls/link_row_panel_node_wbtest.mbt:54:9-54:117@ui") |> ignore
+          panel_list_node(v, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i_fn) {
+            let s0 = link_rows[signals::untracked(i_fn)]
+            let s = fn() { link_rows[i_fn()] }
+            link_row_node(b, fn() { s().title }, fn() { tally("new " + signals::untracked(fn() { s().title })) }, note=fn() { s().note }, value=fn() { s().value }, lead=if s0.lead { .LeadLine(fn(l) { icon_node(l, "folder", 20.0, .By(fn() { theme().p.muted }), loc="src/controls/link_row_panel_node_wbtest.mbt:34:39-34:97@ui") |> ignore }) } else { .NoLead }, loc="src/controls/link_row_panel_node_wbtest.mbt:28:3-35:4@ui")
+          }, shape=fn(i) { if link_rows[i].lead { 1 } else { 0 } }, est=60.0, loc="src/controls/link_row_panel_node_wbtest.mbt:54:9-54:117@ui") |> ignore
         } else {
           for i in 0..<n {
             node_link_row(v, i, tally)

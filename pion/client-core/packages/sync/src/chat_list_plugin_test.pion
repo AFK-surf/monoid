@@ -490,12 +490,11 @@ test "chat_list_plugin: plugins_view emits chatListViews only when granted and n
     installed_epoch: 1L,
     approval_sig: None,
   }
-  let got = pv_chat_list_views_json(entry)
+  let got = pv_slot_views(pv_obj_of(entry.manifest_json), pv_granted_of(entry.granted_caps), "chat_list", PLUGIN_CHAT_LIST_ROW_VIEWS)
   clpt_must(got.length() == 1, "one chatListView")
-  let txt = base_codec::json_stringify(got[0])
-  clpt_must(txt.contains("\"id\":\"status_board\"") && txt.contains("\"title\":\"Status Board\"") && txt.contains("\"icon\":\"boxes\""), "chatListView shape: " + txt)
+  clpt_must(got[0].id == "status_board" && got[0].title == "Status Board" && got[0].icon == Some("boxes"), "chatListView shape")
   let ungranted = reg::InstalledPlugin::{ ..entry, granted_caps: "[]" }
-  clpt_must(pv_chat_list_views_json(ungranted).length() == 0, "omitted when ungranted")
+  clpt_must(pv_slot_views(pv_obj_of(ungranted.manifest_json), pv_granted_of(ungranted.granted_caps), "chat_list", PLUGIN_CHAT_LIST_ROW_VIEWS).length() == 0, "omitted when ungranted")
 }
 
 test "chat_list_plugin: real station row shape (people, opener, waiting, alert/failed/block)" {

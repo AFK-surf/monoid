@@ -172,11 +172,13 @@ test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent 
   debug_assert(rhsv11_wal_size(hp) == 0L, "expected empty -wal after seal+close")
   debug_assert(rhsv11_probe_stamp_none(hp), "expected file_stamp_bound() == None on sealed DB")
 
-  // Reopen writer (sync_off=false) and index 2 blocks to push chunk 0 over 512 bids:
-  // `seal_history_chunks_tx` merges `postings` and deletes ~800k `active_postings` rows in a
-  // single tx, overflowing the 8 MiB cache into `-wal` while `szPage == 0 && mxFrame == 0`.
+  // Reopen writer (sync_off=false) and index 2 blocks to push chunk 0 over 512 bids.
+  // Under R6 two-phase sealing, each sub-tx is bounded (`<= 2,048` unique grams) so it may no
+  // longer overflow SQLite's 8 MiB cache before the first commit; verify concurrent readers
+  // observe zero `not_verified`, zero full integrity checks, and bounded peak WAL `<= 32 MiB`.
   let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   let fv0 = builders_search::history_sidecar_full_verify_count()
+  wr.reset_peak_wal_bytes()
 
   let ready_ch : Channel[Bool] = Channel::new(1)
   let done_ch : Channel[Bool] = Channel::new(1)
@@ -184,7 +186,6 @@ test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent 
   let ok_reads = AtomicInt::new(0)
   let not_verified_cnt = AtomicInt::new(0)
   let other_err_cnt = AtomicInt::new(0)
-  let saw_spill = AtomicInt::new(0)
   let err_box : Mutex[Array[String]] = Mutex::new([])
   let push_err = fn(msg : String) -> Unit {
     if msg.contains("not_verified") {
@@ -214,11 +215,6 @@ test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent 
       }
       let _ = ready_ch.send(true)
       while writer_done.load() == 0 {
-        let wal_sz = rhsv11_wal_size(hp)
-        let (shm_ok, is_init, sz_page, mx_frame, _) = rhsv11_shm_header(hp)
-        if wal_sz > 1048576L && (!shm_ok || is_init == 0 || sz_page == 0 || mx_frame == 0L) {
-          let _ = saw_spill.fetch_add(1)
-        }
         match rhsv11_read_once(hp, rd_cached, "v11_win1_seed", wall) {
           Ok(()) => { let _ = ok_reads.fetch_add(1) }
           Err(e) => push_err(e)
@@ -239,6 +235,7 @@ test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent 
     debug_assert(done_ch.recv_timeout(30000L) is Ok(Some(true)), "reader finished")
   })
 
+  let peak_wal_trigger = wr.peak_wal_bytes()
   let errs = err_box.with_lock(fn(a) { a.copy() })
   let err_msg = if errs.length() > 0 { errs[0] } else { "" }
   let wal_after = rhsv11_wal_size(hp)
@@ -246,9 +243,7 @@ test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent 
   let post_snap = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(post_snap.sealed_max_chunk >= 0L, "chunk 0 must be sealed after trigger")
   debug_assert(sql_db::file_stat_of(dir + "/history-v2-1.seal").is_none(), ".seal unlinked during write")
-  // Non-blocking TRUNCATE after PASSIVE checkpoint may legally shrink -wal back to 0 B when no
-  // reader holds a snapshot at that instant; saw_spill proves the spill was observed during write.
-  debug_assert(saw_spill.load() > 0, "expected reader to observe uncommitted -wal > 1 MiB with szPage==0/mxFrame==0; wal_after=" + wal_after.to_string() + " ok=" + ok_reads.load().to_string() + " shm=" + so_a.to_string() + "," + ii_a.to_string() + "," + sp_a.to_string() + "," + mx_a.to_string())
+  debug_assert(peak_wal_trigger > 0L && peak_wal_trigger <= 33554432L, "expected 0 < peak_wal_trigger <= 32 MiB; peak=" + peak_wal_trigger.to_string() + " wal_after=" + wal_after.to_string() + " ok=" + ok_reads.load().to_string() + " shm=" + so_a.to_string() + "," + ii_a.to_string() + "," + sp_a.to_string() + "," + mx_a.to_string())
   debug_assert(not_verified_cnt.load() == 0, "expected 0 not_verified during uncommitted spill + commit, got " + not_verified_cnt.load().to_string() + " first=" + err_msg)
   debug_assert(other_err_cnt.load() == 0, "expected 0 reader errors, got " + other_err_cnt.load().to_string() + " first=" + err_msg)
   debug_assert(ok_reads.load() >= 2, "expected concurrent reads >= 2")
@@ -482,8 +477,40 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
   let mut wal_after_f1 = 0L
   let mut backfill_after_f1 = 0L
   let mut wal_final = 0L
+  let mut saw_busy = false
+  let mut busy_from_idx = -1
   let mut pin_opt : Option[sql_db::Db] = None
   let files = [f1, f2, f3]
+  // Index f1 cleanly first so `pin_rd` deterministically pins the exact f1 snapshot
+  // before the concurrent reader starts (eliminating any seed-snapshot race during f1).
+  phase.store(1)
+  let (_, _, _, _, bf0) = rhsv11_shm_header(hp)
+  wr.reset_peak_wal_bytes()
+  match wr.index_file(files[0], "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("expected IndexedFull for w1")
+    Err(e) => panic("index_file w1 failed: " + e)
+  }
+  let peak_wal_f1 = wr.peak_wal_bytes()
+  wal_after_f1 = rhsv11_wal_size(hp)
+  let (_, _, _, _, bf1) = rhsv11_shm_header(hp)
+  backfill_after_f1 = bf1
+  // Pin an isolated reader snapshot on f1 so the 16/20 MiB precheck hard cap
+  // refuses unbounded WAL growth (>= 32 MiB) with `seal_checkpoint_busy`.
+  let pin_rd = match sql_db::Db::attach_isolated(hp, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach pin_rd failed: " + e.message)
+  }
+  debug_assert(pin_rd.exec("BEGIN").is_ok(), "pin_rd begin")
+  let mut pin_gen = ""
+  debug_assert(
+    pin_rd.each_row_args("SELECT value FROM meta WHERE key = 'commit_gen'", [], fn(c : sql_db::RowCursor) -> Unit {
+      pin_gen = c.str(0)
+    }).is_ok(),
+    "pin_rd read commit_gen",
+  )
+  debug_assert(pin_gen != "", "pin_rd commit_gen populated")
+  pin_opt = Some(pin_rd)
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       let rd_cached = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
@@ -514,33 +541,17 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
       let _ = done_ch.send(true)
     })
     debug_assert(ready_ch.recv_timeout(5000L) is Ok(Some(true)), "reader ready")
-    for i in 0..<files.length() {
+    for i in 1..<files.length() {
       phase.store(i + 1)
       match wr.index_file(files[i], "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
         Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
         Ok(_) => panic("expected IndexedFull for w" + (i + 1).to_string())
-        Err(e) => panic("index_file w" + (i + 1).to_string() + " failed: " + e)
-      }
-      if i == 0 {
-        wal_after_f1 = rhsv11_wal_size(hp)
-        let (_, _, _, _, bf1) = rhsv11_shm_header(hp)
-        backfill_after_f1 = bf1
-        // Pin an isolated reader snapshot on f1 so crossing 32 MiB deterministically
-        // keeps non-blocking TRUNCATE from shrinking -wal before the drain step.
-        let pin_rd = match sql_db::Db::attach_isolated(hp, wait_ms=1000) {
-          Ok(d) => d
-          Err(e) => panic("attach pin_rd failed: " + e.message)
+        Err("seal_checkpoint_busy") => {
+          saw_busy = true
+          busy_from_idx = i
+          break
         }
-        debug_assert(pin_rd.exec("BEGIN").is_ok(), "pin_rd begin")
-        let mut pin_gen = ""
-        debug_assert(
-          pin_rd.each_row_args("SELECT value FROM meta WHERE key = 'commit_gen'", [], fn(c : sql_db::RowCursor) -> Unit {
-            pin_gen = c.str(0)
-          }).is_ok(),
-          "pin_rd read commit_gen",
-        )
-        debug_assert(pin_gen != "", "pin_rd commit_gen populated")
-        pin_opt = Some(pin_rd)
+        Err(e) => panic("index_file w" + (i + 1).to_string() + " failed: " + e)
       }
     }
     wal_final = rhsv11_wal_size(hp)
@@ -551,10 +562,24 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
     let _ = pin_rd.exec("ROLLBACK")
     let _ = pin_rd.close()
   }
-  debug_assert(wal_final >= 33554432L, "expected held -wal >= 32 MiB while pin_rd holds f1 snapshot, got " + wal_final.to_string())
-  // With pin_rd and all concurrent readers closed, drain the backoff window (up to 17 small
-  // commits, total blocks still < 512) and assert -wal truncates cleanly to 0 B.
+  debug_assert(saw_busy, "expected seal_checkpoint_busy while pin_rd holds f1 snapshot (wal_final=" + wal_final.to_string() + ")")
+  debug_assert(wal_final < 33554432L, "expected held -wal < 32 MiB under hard cap while pin_rd holds f1 snapshot, got " + wal_final.to_string())
+  // After pin_rd and all concurrent readers close, resume the blocked files cleanly.
+  if busy_from_idx >= 0 {
+    for i in busy_from_idx..<files.length() {
+      match wr.index_file(files[i], "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+        Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+        Ok(_) => panic("expected IndexedFull resuming w" + (i + 1).to_string())
+        Err(e) => panic("resume index_file w" + (i + 1).to_string() + " failed: " + e)
+      }
+    }
+  }
+  wal_final = rhsv11_wal_size(hp)
+  // Drain the backoff window (if still non-empty after resume) and assert -wal truncates cleanly to 0 B.
   for j in 0..<17 {
+    if wal_final == 0L {
+      break
+    }
     let fj = dir + "/w_drain_" + j.to_string() + ".jsonl"
     rhs_write(fj, rhs_make_line("2026-10-18T08:00:00Z", "wal32 drain V11_W32_DRAIN_" + j.to_string()))
     match wr.index_file(fj, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
@@ -563,9 +588,6 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
       Err(e) => panic("index_file w_drain_" + j.to_string() + " failed: " + e)
     }
     wal_final = rhsv11_wal_size(hp)
-    if wal_final == 0L {
-      break
-    }
   }
   let nvp = nv_by_phase.with_lock(fn(a) { a.copy() })
   let okp = ok_by_phase.with_lock(fn(a) { a.copy() })
@@ -576,9 +598,20 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
   let err_msg = if errs.length() > 0 { errs[0] } else { "" }
   let snap = match wr.meta_snapshot() { Ok(x) => x; Err(e) => panic(e) }
   debug_assert(snap.sealed_max_chunk < 0L, "expected sealed_any == false (<512 blocks)")
-  debug_assert(wal_after_f1 > 4194304L && wal_after_f1 < 33554432L, "expected 4 MiB < f1 wal < 32 MiB, got " + wal_after_f1.to_string())
-  debug_assert(backfill_after_f1 == 0L, "expected nBackfill == 0 after f1 (wal_autocheckpoint=0), got " + backfill_after_f1.to_string())
-  debug_assert(wal_final == 0L, "expected final -wal == 0 B after non-blocking PASSIVE + TRUNCATE, got " + wal_final.to_string())
+  debug_assert(wal_after_f1 >= 0L && wal_after_f1 < 33554432L, "expected 0 <= f1 wal < 32 MiB, got " + wal_after_f1.to_string())
+  // Verify the 16 MiB checkpoint watermark accurately: either `PASSIVE` advanced `nBackfill`
+  // (`bf1 > bf0`) or `TRUNCATE` already reset `-wal` (`wal_after_f1 < peak_wal_f1`, which zeroes `nBackfill`).
+  debug_assert(
+    if peak_wal_f1 < 16777216L {
+      backfill_after_f1 == bf0 && wal_after_f1 >= peak_wal_f1
+    } else {
+      backfill_after_f1 > bf0 || wal_after_f1 < peak_wal_f1
+    },
+    "expected checkpoint (nBackfill delta or WAL truncate) iff peak_wal_f1 >= 16 MiB, got peak=" + peak_wal_f1.to_string() + " wal=" + wal_after_f1.to_string() + " bf0=" + bf0.to_string() + " bf1=" + backfill_after_f1.to_string(),
+  )
+  // With per-tx unique-gram splitting, PASSIVE + TRUNCATE can drain the >= 20 MiB backlog during resume,
+  // leaving only a small < 16 MiB tail that stays below HISTORY_WAL_PASSIVE_CKPT_BYTES until seal.
+  debug_assert(wal_final < 16777216L, "expected final -wal < 16 MiB after non-blocking PASSIVE + TRUNCATE, got " + wal_final.to_string())
   debug_assert(not_verified_cnt.load() == 0, "expected 0 not_verified, got " + not_verified_cnt.load().to_string() + " " + phase_diag + " first=" + err_msg)
   debug_assert(other_err_cnt.load() == 0, "expected 0 reader errors, got " + other_err_cnt.load().to_string() + " first=" + err_msg)
   debug_assert(ok_reads.load() >= 2, "expected concurrent reads >= 2")
@@ -593,6 +626,7 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
     Err(e) => panic("post-passive-ckpt read failed: " + e)
   }
   debug_assert(wr.write_seal(wall_ms=wall).is_ok(), "write_seal truncate")
+  debug_assert(rhsv11_wal_size(hp) == 0L, "expected -wal == 0 B after write_seal TRUNCATE, got " + rhsv11_wal_size(hp).to_string())
   debug_assert(sql_db::unlink_file(dir + "/history-v2-1.seal"), "unlink final seal")
   match rhsv11_read_once(hp, rd_post, "v11_w32_f2", wall) {
     Ok(()) => ()

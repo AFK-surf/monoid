@@ -518,15 +518,15 @@ fn signin_manual_open(core : settings::Core, station : String, ask : core_bus::T
         col.show(at_once=true, fn() { found().is_empty() }, fn(e) {
           sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }, loc="src/sfpages/signin_card.pion@stillfail") |> ignore
         }, loc="src/sfpages/signin_card.pion@stillfail")
-        sf::panel_list_node(col, found, est=signin_pick_row_est, at_once=true, fn(row, k) {
-          let l = all[k]
+        sf::panel_list_node(col, found, est=signin_pick_row_est, at_once=true, fn(row, k_fn) {
+          let l_of = fn() { all[k_fn()] }
           // (a login of no name says its account in its place, one of neither a dash: never a blank row)
-          let label = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
-          let note = if l.title == "" { "" } else { l.username }
-          sf::choice_row_node(row, fn() { label }, fn() { staged != "" && l.id == staged }, note=fn() { note }, press=fn() {
+          let label = fn() { let l = l_of(); if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" } }
+          let note = fn() { let l = l_of(); if l.title == "" { "" } else { l.username } }
+          sf::choice_row_node(row, label, fn() { staged != "" && l_of().id == staged }, note=note, press=fn() {
             // (taken to confirm only while the card still waits for one, of the plugin as it is now; else the dialog goes)
             if signals::untracked(still) && signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
-              chosen.set(Some(l))
+              chosen.set(Some(signals::untracked(l_of)))
             } else {
               close()
             }

@@ -30,10 +30,16 @@ pub fn dialog_foot_rows_node(parent : view::View, style : ui::Style, body : (vie
 
 ///|
 /// How far a dialog's foot rows reach out past its words, where what it holds is nodes (foot_rows_out's): from its side
-/// (dialog_pad) to where a capsule a wide row high stands concentric with its corner, and across the room its column
-/// stands in from its padding (its words' line: panel_words less dialog_pad, column_in_now's there).
+/// (dialog_pad) to where a wide row's ground stands (dialog_row_in).
 fn foot_rows_out_node() -> Double {
-  dialog_pad - paint::capsule_in(dialog_r, desk_row_least()) + (panel_words - dialog_pad)
+  dialog_pad() - dialog_row_in(desk_row_least())
+}
+
+///|
+/// How far in from the sides and the foot of a dialog the ground of a row `row_h` high at its foot stands: where a
+/// capsule that high is concentric with its corner; in Comma's look, where a row is none, with every row's of a panel.
+fn dialog_row_in(row_h : Double) -> Double {
+  if comma_look_now() { panel_rows_in() } else { paint::capsule_in(dialog_r, row_h) }
 }
 
 ///|
@@ -52,7 +58,7 @@ pub fn dialog_foot_choices_node(parent : view::View, body : (view::View) -> Unit
     return
   }
   parent.box(made_for=loc, fn(b) {
-    style_node(b, fn() { ui::style(w=.Full, gap=.S4, mb=room(foot_choices_in(at) - dialog_pad)) }, loc="src/controls/dialog_foot_rows_node.pion@ui")
+    style_node(b, fn() { ui::style(w=.Full, gap=.S4, mb=room(foot_choices_in(at) - dialog_pad())) }, loc="src/controls/dialog_foot_rows_node.pion@ui")
     b.lends(foot_choices_lent, true) |> ignore
     body(b)
   }, loc="src/controls/dialog_foot_rows_node.pion@ui")

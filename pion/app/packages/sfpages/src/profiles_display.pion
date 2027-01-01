@@ -26,7 +26,7 @@ fn pm_field_title(field : String) -> String {
   }
 }
 
-fn pm_values(row : ProfileRow, field : String, sts : Array[codec::Json]) -> Array[(String, String)] {
+fn pm_values(row : ProfileRow, field : String, sts : Array[ShareStation]) -> Array[(String, String)] {
   match field {
     "provider" => {
       [(row.group, first_said(row.group_title, row.group))]
@@ -58,7 +58,7 @@ fn pm_values(row : ProfileRow, field : String, sts : Array[codec::Json]) -> Arra
   }
 }
 
-fn pm_matches(row : ProfileRow, query : String, filters : Array[PmFilter], sts : Array[codec::Json]) -> Bool {
+fn pm_matches(row : ProfileRow, query : String, filters : Array[PmFilter], sts : Array[ShareStation]) -> Bool {
   if query != "" {
     let hay = [row.title, row.name, row.email, pm_station_name(sts, row.station)]
     for pair in label_pairs(row.labels) {

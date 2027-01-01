@@ -1,6 +1,7 @@
 {
   "status": {
     "DELETE /lock/device-keys": { "viewer": 403, "member": 403 },
+    "DELETE /threads/:p/dismissed": { "viewer": 400, "member": 400 },
     "GET /link/rooms": { "viewer": 200, "member": 200 },
     "GET /lock": { "viewer": 200, "member": 200 },
     "GET /lock/bodies": { "viewer": 200, "member": 200 },
@@ -57,6 +58,7 @@
     "POST /scheduling/simulate": { "viewer": 400, "member": 400 },
     "POST /sessions/:p/handoff": { "viewer": 403, "member": 409 },
     "POST /sessions/:p/left-jobs/:p/control": { "viewer": 403, "member": 400 },
+    "POST /sessions/:p/stations": { "viewer": 403, "member": 400 },
     "POST /sessions/handoff-batch": { "viewer": 403, "member": 202 },
     "POST /sessions/unlock-auto": { "viewer": 403, "member": 200 },
     "POST /threads/:p/suggest": { "viewer": 403, "member": 200 },
@@ -69,6 +71,7 @@
     "PUT /station-mark": { "viewer": 403, "member": 403 }
   },
   "viewer_may": {
+    "DELETE /threads/:p/dismissed": "Their own mark: a card they let go of, asked of them again",
     "POST /lock/given": "A read: the lock entries and bodies kept under the hashes sent",
     "POST /mesh/leaf": "Joins the member's own device to the mesh scope they may read",
     "POST /scheduling/explain": "A read: what the policy would decide, changing nothing",

@@ -34,7 +34,7 @@ fn desk_composer_tester(calls : Array[Made], pointing? : ui::Pointing, platform?
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     (base.call_bytes)(name, params, bytes, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   // (the chat's composer made as nodes (sfpages' chat_composer_node)
   // drawn on its own in the window, over what the presenters show)
   sf::set_words(sfbase::fill)
@@ -166,7 +166,7 @@ test "desk composer: Enter in a quote's comment keeps the comment and goes back 
     // (the core has what its line holds, told every frame it differs: emptied, it would say "")
     let w = sfbase::writing(src, "ws1/st1:s-c1")
     if !(w.quotes.get().length() == 1) { panic("assert_eq failed at desk_composer_wbtest.mbt:166") }
-    if !(settings::text(Some(w.quotes.get()[0]), "comment") == "这里要对齐") { panic("assert_eq failed at desk_composer_wbtest.mbt:167") }
+    if !(w.quotes.get()[0].comment == "这里要对齐") { panic("assert_eq failed at desk_composer_wbtest.mbt:167") }
     if !(composer_focused()) { panic("assertion failed at desk_composer_wbtest.mbt:168: expected true") }
     if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at desk_composer_wbtest.mbt:169") }
   })
@@ -419,8 +419,8 @@ test "desk composer: words pasted at once past the core's bound go as a file of 
     let files = sfbase::writing(src, "ws1/st1:s-c1").files.get()
     if !(files.length() == 1) { panic("assert_eq failed at desk_composer_wbtest.mbt:421") }
     let one = files[0]
-    if !(settings::text(Some(one), "name").starts_with("pasted-text-")) { panic("assertion failed at desk_composer_wbtest.mbt:423: expected true") }
-    if !(settings::text(settings::field(Some(one), "pasted"), "preview") == "发布前要核对的条目") { panic("assert_eq failed at desk_composer_wbtest.mbt:424") }
+    if !(one.name.starts_with("pasted-text-")) { panic("assertion failed at desk_composer_wbtest.mbt:423: expected true") }
+    if !((match one.pasted { Some(p) => p.preview; Option::None => "" }) == "发布前要核对的条目") { panic("assert_eq failed at desk_composer_wbtest.mbt:424") }
     // its card: what they begin with and how many, not the file's name
     t.frame()
     if !(t.find("发布前要核对的条目") is Some(_)) { panic("assertion failed at desk_composer_wbtest.mbt:427: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
@@ -486,7 +486,7 @@ test "desk composer: a file up after the page last heard of it goes once as Ente
         t.frame()
         let drawn = sfbase::writing(src, "ws1/st1:s-c1").files.get()
         if !(drawn.length() == 1) { panic("assert_eq failed at desk_composer_wbtest.mbt:482") }
-        if !(settings::field(Some(drawn[0]), "done") is Option::None) { panic("assertion failed at desk_composer_wbtest.mbt:483: expected true") }
+        if !(drawn[0].done is Option::None) { panic("assertion failed at desk_composer_wbtest.mbt:483: expected true") }
         t.enter()
         t.frame()
         let sends = named(calls, "chat.send")
@@ -516,11 +516,11 @@ test "desk composer: the same file picked or pasted again while it is in the dra
     sfbase::writing_add(src, w, "ws1/st1", "build.log", "abc".to_bytes())
     sfbase::writing_add(src, w, "ws1/st1", "build.log", "abcd".to_bytes())
     t.frame()
-    let names = fn() { collections::arr_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) { settings::text(Some(f), "name") }) }
+    let names = fn() { collections::arr_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) { f.name }) }
     if !(names() == ["照片.png", "录屏.mov", "照片2.png", "build.log", "build.log"]) { panic("assert_eq failed at desk_composer_wbtest.mbt:511") }
     if !(named(calls, "composer.add").length() == 5) { panic("assert_eq failed at desk_composer_wbtest.mbt:512") }
     // taken out, the same goes in again
-    let photo = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").files.get()[0]), "id")
+    let photo = sfbase::writing(src, "ws1/st1:s-c1").files.get()[0].id
     sfbase::writing_remove(src, sfbase::writing(src, "ws1/st1:s-c1"), photo)
     t.frame()
     sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", "照片.png", png_head())
@@ -569,8 +569,8 @@ test "desk composer: an image or a video sent while it goes up is among its mess
         before.set("uploading", codec::Json::True)
         heard.set(Some(sfbase::Topic::{ value: Some(codec::Json::Object(before)), error: Option::None, version: now.version + 1 }))
         t.frame()
-        let id = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").files.get()[0]), "id")
-        let clip = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").files.get()[1]), "id")
+        let id = sfbase::writing(src, "ws1/st1:s-c1").files.get()[0].id
+        let clip = sfbase::writing(src, "ws1/st1:s-c1").files.get()[1].id
         t.enter()
         t.frame()
         // in the list from the frame it is sent (sent_local), as the core's outbox will have it (views.ts goingUp)
@@ -945,7 +945,7 @@ test "a chat's composer growing a line as it is typed in keeps its send whole on
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=400.0, h=800.0, platform=2, pointing=.Finger, loc="src/sfapp/desk_composer_wbtest.mbt:949:13-949:119@stillfail")
     t.run_for(ui::move_most_ms)
@@ -1087,7 +1087,7 @@ test "desk composer: where 抄送 copies to is said just before send in either s
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat-cc")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/desk_composer_wbtest.mbt:1091:13-1091:119@stillfail")
     t.run_for(ui::move_most_ms)
@@ -1394,7 +1394,7 @@ fn desk_over_composer_tester(over_h : Option[Double], collapsed? : Bool) -> ui::
   let collapsed = collapsed.unwrap_or(false)
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sf::set_words(sfbase::fill)
   ui::Tester::new(fn(c) {
     sf::set_words(sfbase::fill)

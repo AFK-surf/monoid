@@ -69,7 +69,11 @@ fn sign_in_env(
   let unset : Array[String] = []
   let ci = station_drivers::env_is_case_insensitive(os)
   host_upkeep::account_env_over(station, keep(agent_env_of(cfg)), keep(own_proxy), set, unset, case_insensitive=ci)
-  let out = host_upkeep::env_completed(station, set, unset, case_insensitive=ci)
+  let out = if proxied {
+    host_upkeep::env_completed(station, set, unset, case_insensitive=ci)
+  } else {
+    keep(host_upkeep::env_completed(station, set, unset, case_insensitive=ci))
+  }
   if data != "" {
     host_upkeep::apply_own_nodes_to_env(out, "", data, os, arch)
   }

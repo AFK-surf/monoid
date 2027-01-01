@@ -194,9 +194,6 @@ fn sql_has_internal_semicolon(sql : String) -> Bool {
   false
 }
 
-// The statement that begins a write transaction, waiting for the lock on the store.
-fn takes_write_lock(sql : String) -> Bool { sql == "BEGIN IMMEDIATE" }
-
 /// Whether `sql` begins a transaction (`BEGIN ...` or top-level `SAVEPOINT ...`), case-insensitive.
 fn is_begin_or_savepoint_word(sql : String) -> Bool {
   let (w0, _) = tg_next_word(sql, 0)
@@ -346,17 +343,9 @@ pub struct Db {
   mut timing_clock : Option[() -> Int64]
   mut timing_global : Bool
   mut timing_label : String
-  /// What is left (ms) of all this connection may wait for others' locks (`lock_waits_most`), -1 with no such bound.
-  mut lock_left : Int64
-  /// When that bound begins (`clock_monotonic_us`, 0 not yet), and how long it is (ms); None once it began.
-  mut lock_from : Option[(() -> Int64, Int64)]
-  mut lock_began_us : Int64
   /// How long (ms) this connection waits for another's lock, as `open_db` and `set_busy_timeout_ms` left it: known here,
   /// for a statement asking SQLite would be one more on every connection it is asked on.
   mut busy_ms : Int
-  /// What SQLite's layer puts back as a stop word or a budget that waits is let go of (`stq_stop_on`,
-  /// `stq_budget_arm`), -1 with neither.
-  mut busy_held : Int
   /// What `sqlite_master` holds, kept across reads while SQLite's schema cookie stays as it was (schema.pion).
   schema : SchemaKnown
   /// Whether a table has a column (`has_column`, keyed `table.column`), kept as `schema` is, under `cols_cookie`.
@@ -946,6 +935,68 @@ fn Db::errmsg(self : Db) -> String {
   decode_utf8_lossy_bytes(self.raw.errmsg_bytes())
 }
 
+fn is_memory_db_path(path : String) -> Bool {
+  if path == ":memory:" {
+    return true
+  }
+  if !path.starts_with("file:") {
+    return false
+  }
+  let n = path.length()
+  for i in 0..<n {
+    let cu = path.code_unit_at(i)
+    if cu == 0 || cu == 37 {
+      return false
+    }
+  }
+  let mut end = n
+  for i in 5..<n {
+    if path.code_unit_at(i) == 35 {
+      end = i
+      break
+    }
+  }
+  let mut qpos = -1
+  for i in 5..<end {
+    if path.code_unit_at(i) == 63 {
+      qpos = i
+      break
+    }
+  }
+  let target = if qpos >= 0 { path.slice(5, qpos) } else { path.slice(5, end) }
+  if target == ":memory:" {
+    return true
+  }
+  let mut last_mode : Option[String] = None
+  if qpos >= 0 {
+    let mut start = qpos + 1
+    let mut i = start
+    while i <= end {
+      if i == end || path.code_unit_at(i) == 38 {
+        let part = path.slice(start, i)
+        let pn = part.length()
+        let mut eq = -1
+        for j in 0..<pn {
+          if part.code_unit_at(j) == 61 {
+            eq = j
+            break
+          }
+        }
+        if eq >= 0 && part.slice(0, eq) == "mode" {
+          last_mode = Some(part.slice(eq + 1, pn))
+        }
+        start = i + 1
+      }
+      i += 1
+    }
+  }
+  last_mode == Some("memory")
+}
+
+fn derived_open_flag(path : String, derived : Bool) -> Int {
+  if derived && !is_memory_db_path(path) { sqlite_ffi::OPEN_DERIVED } else { 0 }
+}
+
 // `kept`: an open connection to use and the key of the file it is on. It serves only where that is the file at `path`
 // both before and after: replaced since it was taken, it is closed and the one there now opened.
 fn open_db(
@@ -954,6 +1005,7 @@ fn open_db(
   wait_ms : Int,
   kept~ : Option[(sqlite_ffi::Db, String)] = None,
   stat_path~ : String = "",
+  derived~ : Bool = false,
 ) -> Result[Db, SqlError] {
   let id_path = if stat_path != "" { stat_path } else { path }
   let key_before = file_stamp_key_for_path(id_path)
@@ -962,7 +1014,7 @@ fn open_db(
       let lost_dms = file_open_conns_begin_close(key, no_ckpt_on_close=NO_CKPT_ON_CLOSE_ALL.load() != 0)
       let _ = raw.close()
       file_open_conns_end_close(key, lost_dms)
-      return open_db(path, extra_flags, wait_ms, stat_path=stat_path)
+      return open_db(path, extra_flags, wait_ms, stat_path=stat_path, derived=derived)
     }
     None => ()
   }
@@ -972,7 +1024,8 @@ fn open_db(
   } else {
     sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   }
-  let flags = extra_flags | base_flags
+  let derived_flag = derived_open_flag(path, derived)
+  let flags = extra_flags | base_flags | derived_flag
   let no_ckpt_before = NO_CKPT_ON_CLOSE_ALL.load() != 0
   let opened = match kept { Some((d, _)) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
   let initial_raw = match opened {
@@ -995,7 +1048,7 @@ fn open_db(
           let _ = initial_raw.close()
         }
       }
-      return open_db(path, extra_flags, wait_ms)
+      return open_db(path, extra_flags, wait_ms, derived=derived)
     }
     let k = if key_before == key_after { key_after } else { None }
     (initial_raw, k)
@@ -1017,7 +1070,7 @@ fn open_db(
       None => {
         let _ = initial_raw.close()
         let re_before = file_stamp_key_for_path(path)
-        match sqlite_ffi::Db::open(path, base_flags, busy_timeout_ms=wait_ms) {
+        match sqlite_ffi::Db::open(path, base_flags | derived_flag, busy_timeout_ms=wait_ms) {
           Ok(reopened) => {
             let re_after = file_stamp_key_for_path(path)
             let k = match re_before {
@@ -1063,11 +1116,7 @@ fn open_db(
     timing_clock: None,
     timing_global: false,
     timing_label: "",
-    lock_left: -1L,
-    lock_from: None,
-    lock_began_us: 0L,
     busy_ms: wait_ms,
-    busy_held: -1,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -1253,53 +1302,6 @@ fn run_wal_checkpoint_truncate_steps(
   (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
-fn run_wal_checkpoint_truncate_nowait_steps(
-  closed : Bool,
-  pre_stopped : Bool,
-  bad_tx_state : Bool,
-  prev_ms : Int,
-  has_stop : Bool,
-  is_stopped : () -> Bool,
-  switch_zero : () -> Bool,
-  run_tracked : (() -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult,
-  run_native : () -> sqlite_ffi::CheckpointResult,
-  restore_busy : () -> Unit,
-  restore_stop : () -> Unit,
-) -> (Int, Int, Int) {
-  if closed {
-    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
-  }
-  if pre_stopped {
-    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
-  }
-  if bad_tx_state {
-    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
-  }
-  let need_switch = prev_ms != 0 || has_stop
-  if need_switch && !switch_zero() {
-    return (sqlite_ffi::SQLITE_BUSY, -1, -1)
-  }
-  let res = run_tracked(fn() -> sqlite_ffi::CheckpointResult {
-    if is_stopped() {
-      return sqlite_ffi::CheckpointResult::{
-        rc: sqlite_ffi::SQLITE_INTERRUPT,
-        log_frames: -1,
-        checkpointed_frames: -1,
-      }
-    }
-    run_native()
-  })
-  if need_switch {
-    if prev_ms != 0 {
-      restore_busy()
-    }
-    if has_stop {
-      restore_stop()
-    }
-  }
-  (res.rc, res.log_frames, res.checkpointed_frames)
-}
-
 /// Checkpoints and truncates the WAL file (`SQLITE_CHECKPOINT_TRUNCATE`).
 /// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`
 /// while concurrent or external changes fail closed without reopening replaced paths.
@@ -1318,35 +1320,20 @@ pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
   )
 }
 
-/// Checkpoints and truncates the WAL file without waiting for busy locks (`busy_timeout = 0`).
-/// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`.
-/// Switches `busy_timeout` directly on `self.raw` because `stq_wal_checkpoint_hard` clamps
-/// non-positive timeouts to `1000` ms, without mutating `self.brief` or notifying `observer`.
+/// `wal_checkpoint_truncate` waiting for no other's lock, outside any transaction or budget: no setting of the
+/// connection's (`brief` and the observer as they were).
 pub fn Db::wal_checkpoint_truncate_nowait(self : Db) -> (Int, Int, Int) {
   if self.closed {
     return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
   }
-  let prev_ms = self.busy_ms
-  let saved_stop = self.stop_word
-  run_wal_checkpoint_truncate_nowait_steps(
-    false,
-    self.sticky || self.stop_said(),
-    self.armed || self.strict_armed || !self.autocommit(),
-    prev_ms,
-    saved_stop.is_some(),
-    fn() -> Bool { self.stop_said() },
-    fn() -> Bool { self.raw.exec(busy_pragma(0)).is_ok() },
-    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
-      self.with_tracked_wal_truncate(body)
-    },
-    fn() -> sqlite_ffi::CheckpointResult { self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE) },
-    fn() -> Unit { let _ = self.raw.exec(busy_pragma(self.lock_most(prev_ms))) },
-    fn() -> Unit {
-      if let Some(w) = saved_stop {
-        let _ = unsafe { self.raw.stop_on(w) }
-      }
-    },
-  )
+  if !self.sticky && !self.stop_said() && (self.armed || self.strict_armed || !self.autocommit()) {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  let before = self.busy_ms
+  self.waits(0)
+  let out = self.wal_checkpoint_truncate()
+  self.waits(before)
+  out
 }
 
 /// Brackets `body` with handle-bound stamp reads for a tracked WAL truncate on this open handle.
@@ -1383,15 +1370,15 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 
 /// Only for separate files whose writes cannot change any shared main-database answer.
 /// All writers of that file must use the same isolation policy.
-pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  let db = open_db(path, 0, wait_ms)?
+pub fn Db::attach_isolated(path : String, wait_ms : Int = 250, derived~ : Bool = true) -> Result[Db, SqlError] {
+  let db = open_db(path, 0, wait_ms, derived=derived)?
   db.isolated_shared_writes = true
   Ok(db)
 }
 
 /// Opens an existing separate file strictly read-only (`SQLITE_OPEN_READONLY`), isolated from main-DB caches.
 pub fn Db::attach_readonly_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms)?
+  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms, derived=true)?
   db.isolated_shared_writes = true
   db.query_only = true
   Ok(db)
@@ -1433,17 +1420,17 @@ pub fn Db::attach_readonly_immutable_isolated(path : String, wait_ms : Int = 250
   } else {
     "file:" + sqlite_uri_encode_path(norm) + "?immutable=1"
   }
-  let db = open_db(uri, sqlite_ffi::OPEN_READONLY, wait_ms, stat_path=path)?
+  let db = open_db(uri, sqlite_ffi::OPEN_READONLY, wait_ms, stat_path=path, derived=true)?
   db.isolated_shared_writes = true
   db.query_only = true
   Ok(db)
 }
 
 /// Create or reopen a separate file, invalidating only its own schema and file stamp.
-pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+pub fn Db::create_isolated(path : String, wait_ms : Int = 250, derived~ : Bool = true) -> Result[Db, SqlError] {
   let pre_id = file_stamp_key_for_path(path)
   drop_brief(path=path)
-  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
+  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms, derived=derived)?
   db.isolated_shared_writes = true
   shared_schema_forget_path_with_id(path, pre_id)
   file_stamp_forget_path_with_id(path, pre_id)
@@ -1580,11 +1567,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     timing_clock: None,
     timing_global: false,
     timing_label: "",
-    lock_left: -1L,
-    lock_from: None,
-    lock_began_us: 0L,
     busy_ms: 0,
-    busy_held: -1,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -2028,21 +2011,26 @@ pub fn stop_word_from_id(id : Int64) -> Ptr {
   word
 }
 
-/// `word` said (any thread): every connection stopped on it gives up what it runs and waits for.
-pub unsafe fn stop_word_say(word : Ptr) -> Unit {
-  sqlite_ffi::word_store(word, 1L)
+/// `word` said (any thread), and when (`at`, above 0) for whoever asks (`stop_word_when`): every connection stopped on it
+/// gives up what it runs and waits for.
+pub unsafe fn stop_word_say(word : Ptr, at~ : Int64 = 1L) -> Unit {
+  sqlite_ffi::word_store(word, at)
 }
 
 /// Whether `word` was said.
 pub unsafe fn stop_word_said(word : Ptr) -> Bool {
-  sqlite_ffi::word_load(word) > 0L
+  stop_word_when(word) > 0L
+}
+
+/// When `word` was said, as it was said with it (`stop_word_say`); 0 where it was not.
+pub unsafe fn stop_word_when(word : Ptr) -> Int64 {
+  sqlite_ffi::word_load(word)
 }
 
 /// `sqlite_ffi::Db::stop_on`: while `word` is above 0 every statement here fails and every wait for a lock gives up (a
 /// `*_within` call ends `Out`, `by` "stop"). Called by the connection's thread outside any `*_within` call.
 pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
   if self.raw.stop_on(word) != 0 { return false }
-  if self.stop_word is None { self.busy_held = self.busy_ms }
   self.stop_word = Some(word)
   true
 }
@@ -2052,8 +2040,16 @@ pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
 pub fn Db::stop_off(self : Db) -> Bool {
   if !self.raw.stop_off() { return false }
   self.stop_word = None
-  self.busy_back()
   true
+}
+
+/// From when `word` (`stop_word`) is said on, this connection waits for others' locks `ms` in all, one wait after another
+/// and one under way then too, however long it waits for one: with nothing left, what finds the store locked fails at
+/// once. For what many writes in a row may not hold up (a stop), where a lock may stay for as long as its holder likes.
+/// SQLite's layer looks at it as it waits, so nothing done on the connection goes round it. `None`: no such limit. Called
+/// by the connection's thread outside any `*_within` call.
+pub unsafe fn Db::lock_waits_most(self : Db, ms : Int, word : Option[Ptr]) -> Bool {
+  self.raw.waits_most(word, ms)
 }
 
 /// Whether the word this connection was stopped on was said: a statement is not begun then (`exec`, `prepared`).
@@ -2064,6 +2060,16 @@ pub fn Db::stop_said(self : Db) -> Bool {
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
 pub fn table_use() -> (Int64, Int64, Int64, Int64) {
   sqlite_ffi::table_use()
+}
+
+/// `sqlite_ffi::derived_db_count`: derived connections now (incl. in-flight open/close).
+pub fn derived_db_count() -> Int64 {
+  sqlite_ffi::derived_db_count()
+}
+
+/// `sqlite_ffi::derived_db_peak`: peak derived connections held at once (incl. in-flight open/close).
+pub fn derived_db_peak() -> Int64 {
+  sqlite_ffi::derived_db_peak()
 }
 
 /// `sqlite_ffi::memory_used`: the bytes SQLite's allocator holds now, the whole process's.
@@ -2601,6 +2607,16 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
 /// table, so neither a table's generation nor the process's shared write generations move (`Db::exec` takes a statement
 /// naming no table as a write to every one, and every cache of the process kept by them would be let go).
 fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
+  self.setting(sql)?
+  match self.raw.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
+  }
+}
+
+/// What a setting of this connection (`sql`) is before SQLite has it: refused once closed or stopped, no longer one to
+/// keep for another job, told the query observer.
+fn Db::setting(self : Db, sql : String) -> Result[Unit, SqlError] {
   if self.closed {
     return Err(sql_error(21, "pragma on a closed connection"))
   }
@@ -2614,10 +2630,7 @@ fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
   }
-  match self.raw.exec(sql) {
-    Ok(_) => Ok(())
-    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
-  }
+  Ok(())
 }
 
 /// A long-lived read connection's page cache and temporary b-trees (`READ_CONN_PRAGMAS`), and with `query_only` its
@@ -2669,11 +2682,25 @@ pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
     return Err(sql_error(1, "busy timeout must not be below 0 ms"))
   }
-  // (nor longer than is left of `lock_waits_most`: a step that waited for less puts back what it found)
-  let most = self.lock_most(ms)
-  self.conn_pragmas(busy_pragma(most))?
-  self.busy_ms = most
+  self.setting("PRAGMA busy_timeout = " + ms.to_string())?
+  self.waits(ms)
   Ok(())
+}
+
+// The wait for another's lock from now on. No statement of this connection's: its observer, meter and clock are told
+// nothing, and a stop word, a budget or a limit on all its waits goes on looking at them.
+fn Db::waits(self : Db, ms : Int) -> Unit {
+  if self.raw.set_busy_timeout(ms) { self.busy_ms = ms }
+}
+
+/// Runs `body` waiting for another's lock up to `ms`, then waits as before, whatever came meanwhile: a stop word said
+/// refuses `body`'s statements, never the wait put back. An error where `body` was not run: closed, or stopped already.
+pub fn Db::waiting_ms[T](self : Db, ms : Int, body : () -> T) -> Result[T, SqlError] {
+  let before = self.busy_ms
+  self.set_busy_timeout_ms(ms)?
+  let res = body()
+  self.waits(before)
+  Ok(res)
 }
 
 /// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.
@@ -2754,6 +2781,11 @@ pub fn Db::set_temp_store_memory(self : Db) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA temp_store = MEMORY")
 }
 
+/// Keeps temporary tables and b-trees on disk (`PRAGMA temp_store = FILE`), moving no write generation.
+pub fn Db::set_temp_store_file(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA temp_store = FILE")
+}
+
 /// Sets memory-mapped I/O size in bytes (`PRAGMA mmap_size`, 0 disables), moving no write generation.
 pub fn Db::set_mmap_size(self : Db, bytes : Int64) -> Result[Unit, SqlError] {
   if bytes < 0L {
@@ -2779,10 +2811,9 @@ pub fn Db::set_store_open_pragmas(
     return Err(sql_error(1, "invalid store connection settings"))
   }
   let pre = file_stamp_read(self.path)
-  let most = self.lock_most(wait_ms)
+  self.set_busy_timeout_ms(wait_ms)?
   let out = self.conn_pragmas(
-    busy_pragma(most) +
-    "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
+    "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;" +
     " PRAGMA cache_size = -" +
     cache_kib.to_string() +
     "; PRAGMA wal_autocheckpoint = " +
@@ -2792,7 +2823,6 @@ pub fn Db::set_store_open_pragmas(
     ";",
   )
   if out is Ok(_) {
-    self.busy_ms = most
     let post = file_stamp_read(self.path)
     file_stamp_keep_wal_noop_or_forget(self.path, pre, post)
   }
@@ -3768,6 +3798,15 @@ pub fn RowCursor::i64(self : RowCursor, index : Int, fallback : Int64) -> Int64 
 
 pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
   if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT { decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }) } else { "" }
+}
+
+/// Reads a TEXT column verbatim without lossy UTF-8 replacement (for raw POSIX paths).
+pub fn RowCursor::raw_str(self : RowCursor, index : Int) -> String {
+  if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT {
+    (unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }).to_string()
+  } else {
+    ""
+  }
 }
 
 pub fn RowCursor::opt_str(self : RowCursor, index : Int) -> Option[String] {

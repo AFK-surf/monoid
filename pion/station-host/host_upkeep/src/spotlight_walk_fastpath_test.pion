@@ -10,26 +10,9 @@ import "proc"
 import "station_common"
 import "station_sys"
 
-fn swfp_count_open_fds(w : World) -> Option[Int] {
-  let os = station_sys::os_name()
-  let fd_dir = if os == "linux" {
-    "/proc/self/fd"
-  } else if os == "darwin" {
-    "/dev/fd"
-  } else {
-    return None
-  }
-  match fs::open_dir(w, fd_dir) {
-    Ok(d) => {
-      let n = match fs::dir_read_dir_meta(w, d) {
-        Ok(xs) => Some(xs.length())
-        Err(_) => None
-      }
-      let _ = fs::dir_close(w, d)
-      n
-    }
-    Err(_) => None
-  }
+fn swfp_count_open_fds(_w : World) -> Option[Int] {
+  let n = host_shim::open_fd_count()
+  if n >= 0 { Some(n) } else { None }
 }
 
 fn swfp_assert(cond : Bool, msg : String) -> Unit {

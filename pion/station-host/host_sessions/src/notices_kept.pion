@@ -4,7 +4,8 @@
 // or this station went with it. Then what the agent itself kept decides, as for any message (written_ids.pion), and
 // where that cannot be told, whether it said anything since (opener_owed.pion `owed_given_over`).
 // - What a chat's leader is owed is kept apart (job_runs `opener_owed.pion`), never here.
-// - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings.
+// - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings. The process that it
+//   is handed to keeps it all the same.
 // - A row nobody named as unread (`take_up_notices`) as the station starts may have been read just before: it says so.
 // - A station from before knows no such row: it is told the notices in the hand-over's own words, as ever. One that
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
@@ -27,6 +28,7 @@ let KEPT_HANDED_MOST : Int = 3
 
 // A hand-over names the row beside the notice's words, where a job's run is named (`noticeRuns`).
 let KEPT_RUN : String = "kept:"
+let KEPT_LACKED : String = "kept:0"
 
 // Max row IDs loaded per `SELECT ... WHERE id IN (...)` batch when lazily fetching notice text.
 let LOAD_TEXT_CHUNK : Int = 500
@@ -80,14 +82,20 @@ fn kept_ids(rows : Array[Int64]) -> String {
   "(" + ids.join(",") + ")"
 }
 
-// How a hand-over names it ("": the store lacks it, its words say it alone).
-fn KeptNotice::named(self : KeptNotice) -> String { if self.row > 0L { KEPT_RUN + self.row.to_string() } else { "" } }
+// How a hand-over names it. `KEPT_LACKED`: the store lacks it, its words say it alone.
+fn KeptNotice::named(self : KeptNotice) -> String { KEPT_RUN + self.row.to_string() }
 
 // Those of them the store has.
 fn kept_rows(notes : Array[InboxNotice]) -> Array[Int64] {
   let out : Array[Int64] = []
   for n in notes { if n.kept is Some(k) && k.row > 0L { out.push(k.row) } }
   out
+}
+
+// Whether it has yet to take some that are kept there.
+fn lacks_rows(notes : Array[InboxNotice]) -> Bool {
+  for n in notes { if n.kept is Some(k) && k.row == 0L { return true } }
+  false
 }
 
 fn InboxNotice::said(self : InboxNotice) -> String {
@@ -112,8 +120,11 @@ fn InboxNotices::ensure_meta_index(self : InboxNotices, db : sql_db::Db, wait_ms
 /// From here on its notices are kept in `db`. What it had there is taken up: those that wait, and those handed to a turn,
 /// whose end says what came of them (`kept_look`).
 /// `stops`: what a hand-over says of when chats were stopped (`stops_to_hand`), known before any is told anything here.
-fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> Result[Unit, sql_db::SqlError] {
+/// `let_go`: the rows it says are no more (`gone_to_hand`).
+fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[base_codec::Json] = [], let_go~ : Array[base_codec::Json] = []) -> Result[Unit, sql_db::SqlError] {
   self.stops_known(db, stops)
+  let no_more : Map[Int64, Bool] = Map::new()
+  for x in let_go { if x is Num(row, _) { no_more.set(row.to_int64(), true) } }
   // (a store locked as it was opened may lack it yet)
   if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
   let gone : Array[Int64] = []
@@ -122,6 +133,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()
   let tmp_given : Map[String, Array[InboxNotice]] = Map::new()
   let need_text : Array[(String, KeptNotice, InboxNotice)] = []
+  let unread : Array[InboxNotice] = []
   let mut tmp_serial = self.serial
   let mut tmp_kepts = self.kepts
   let gone_expr = "(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session))"
@@ -129,7 +141,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   let sql = "SELECT n.id,n.session,n.at,n.run,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.session, n.id"
   db.each_row(sql, [], fn(r : sql_db::RowCursor) -> Unit {
     let row = r.i64(0, 0L)
-    if r.i64(11, 0L) != 0L { gone.push(row); return }
+    if r.i64(11, 0L) != 0L || no_more.contains(row) { gone.push(row); return }
     meta_rows.push(KeptMetaRow::{
       row,
       key: r.opt_str(1).unwrap_or(""),
@@ -145,8 +157,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
       unheard: r.i64(10, 0L) != 0L,
     })
   })?
-  // Restore global `n.id` order before assigning in-memory IDs (`serial`, `kepts`, `dropped`)
-  // so cross-session handover fields like `vibeWrittenInputs[].noticesUpto` stay exact.
+  // Restore global `n.id` order before assigning in-memory IDs (`serial`, `kepts`, `dropped`): the order they were told in.
   gone.sort()
   sched_core::stable_sort(meta_rows, fn(a : KeptMetaRow, b : KeptMetaRow) -> Int {
     if a.row < b.row { -1 } else if a.row > b.row { 1 } else { 0 }
@@ -172,6 +183,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
       need_text.push((m.key, kept, note))
     } else {
       notes_of(tmp_given, m.key).push(note)
+      if m.written { unread.push(note) }
     }
   }
   // Step 2: batch-fetch `text` only for non-gone pending rows before committing any staged state.
@@ -220,6 +232,8 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   self.kepts = tmp_kepts
   self.store = Some(db)
   self.taken_up = self.serial
+  // (the words of those that a turn was written say whether its chat lets go of them, `unread_here`: not read now, they are then)
+  let _ = self.load_kept_texts(db, unread, now=false)
   // Read-only schema check: never call `try_now_db` / `PRAGMA busy_timeout` inside `keep_in`,
   // because startup still holds `db.stop_on(...)` until `actor.pion` calls `db.stop_off()`.
   self.meta_index_ready = db.has_schema("index", STATION_NOTICES_META_INDEX) is Ok(true)
@@ -284,7 +298,7 @@ fn InboxNotices::owe_save(self : InboxNotices, key : String, n : InboxNotice) ->
 
 fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
   let left : Array[(String, InboxNotice)] = []
-  for u in self.unsaved { if !(u.1.kept is Some(had) && had.id == k.id) { left.push(u) } }
+  for u in self.unsaved { if !(u.1.kept is Some(had) && had.id == k.id) { left.push(u) } else if k.has_run(u.1) { self.unbound.push((u.0, u.1.run, k.turn, k.given_at)) } }
   self.unsaved = left
   if k.row > 0L { self.dropped.push(k.row); k.row = 0L }
 }
@@ -317,28 +331,46 @@ fn TryAgain::delay(self : TryAgain, now_mono_ms : Int64) -> Int64 {
 /// What the store lacks of them, written to it: tried once, a lock waited for `wait_ms`. Refused, all of it is owed still.
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
 fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L, ensure_index~ : Bool = true) -> Unit {
-  let db = match self.store { Some(db) => db; None => return }
-  if self.unsaved.length() + self.dropped.length() > 0 {
+  // (what a leader is owed is told to it whether it keeps these or not)
+  let db = match self.store { Some(db) => db; None => match self.unsaved_had { Some(db) => db; None => return } }
+  let taken = fn(writes : () -> Result[Unit, sql_db::SqlError]) -> Bool {
+    match station_store::try_now_db(db, writes, wait_ms=wait_ms.to_int()) {
+      Ok(_) => { self.save_again.taken(); true }
+      Err(e) => { self.save_again.refused(due, "the store took no change, tried again: " + e.message); false }
+    }
+  }
+  if self.owes_store() {
     let rows : Array[Int64] = []
-    let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    if !taken(fn() -> Result[Unit, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
-        for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
+        // (a turn that went with its chat has none)
+        for b in self.unbound { if t.first("SELECT 1 FROM turns WHERE id=?1", [base_codec::json_str(b.2)])?.is_some() { runs_bound_in_tx(t, b.0, [b.1], b.2, b.3)? } }
+        for u in self.unsaved { if u.1.kept is Some(k) {
+          rows.push(kept_put(t, u.0, u.1, k)?)
+          if k.has_run(u.1) { runs_bound_in_tx(t, u.0, [u.1.run], k.turn, k.given_at)? }
+        } }
         Ok(())
       })
-    }, wait_ms=wait_ms.to_int())
-    if let Err(e) = done { self.save_again.refused(due, "the store took no change, tried again: " + e.message); return }
+    }) { return }
     for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
     self.unsaved = []
     self.dropped = []
-    self.save_again.taken()
+    self.unbound = []
+  }
+  // (and what a leader is owed that a turn has: owed_written.pion)
+  if self.unsaved_had.is_some() {
+    if !taken(fn() -> Result[Unit, sql_db::SqlError] { self.save_had(db) }) { return }
+    self.unsaved_had = None
   }
   if ensure_index && !self.defer_optional_ddl { self.ensure_meta_index(db) }
 }
 
+fn InboxNotices::owes_store(self : InboxNotices) -> Bool { self.unsaved.length() + self.dropped.length() + self.unbound.length() > 0 }
+
 /// How long until what the store refused is tried again (-1: nothing is owed).
 fn InboxNotices::save_delay(self : InboxNotices, now_mono_ms : Int64) -> Int64 {
-  if self.unsaved.length() + self.dropped.length() == 0 { -1L } else { self.save_again.delay(now_mono_ms) }
+  if !self.owes_store() && self.unsaved_had.is_none() { -1L } else { self.save_again.delay(now_mono_ms) }
 }
 
 /// `notes` are let go of: not kept.
@@ -442,39 +474,29 @@ fn split_notice_runs(runs : Array[String]) -> (Array[String], Array[String]) {
   (local, remote)
 }
 
-/// Its agent said in `turn` that it read those written under `name`: that turn's, as if handed to it.
-fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
-  let read : Array[InboxNotice] = []
-  let runs : Array[String] = []
-  for n in self.given.get(key).unwrap_or([]) {
-    if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { read.push(n); if n.run != "" { runs.push(n.run) } }
-  }
-  if read.length() == 0 { return Ok(()) }
-  let saved_name = if numbered { "" } else { name }
-  let rows = kept_rows(read)
+// Whether the run that `n`, kept as `self`, tells of is its turn's: it was given that, not only written it.
+fn KeptNotice::has_run(self : KeptNotice, n : InboxNotice) -> Bool { n.run != "" && self.turn != "" && !self.written }
+
+// The runs `runs` that notices of `key` tell of are bound to `turn`, which has those.
+fn runs_bound_in_tx(t : sql_db::Db, key : String, runs : Array[String], turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let (local_runs, remote_runs) = split_notice_runs(runs)
-  let saved = rows.length() > 0 || remote_runs.length() > 0 || local_runs.length() > 0
-  if saved {
-    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      if rows.length() > 0 { kept_given_in_tx(t, rows, turn, saved_name, at)? }
-      if remote_runs.length() > 0 { bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)? }
-      job_runs::job_runs_bind_turn(job_runs::RunsDb::of(t), local_runs, turn, at)?
-      Ok(())
-    })?
-  }
-  for n in read {
-    if n.kept is Some(k) {
-      k.to(turn, saved_name, at)
-      if !saved || k.row == 0L { self.owe_save(key, n) }
-    }
+  bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)?
+  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(t), local_runs, turn, at)
+}
+
+/// Its agent said in `turn` that it read those written under `name`: that turn's, as if handed to it, and so are the runs that
+/// they tell of (`save_kept`).
+fn InboxNotices::kept_read_named(self : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Unit {
+  for n in self.given.get(key).unwrap_or([]) {
+    if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { k.to(turn, if numbered { "" } else { name }, at); self.owe_save(key, n) }
   }
   self.save_kept()
-  Ok(())
 }
 
 // Lazily loads `text` from `station_notices` in batched `IN (...)` queries for notices with `text_loaded == false`.
 // Returns `(ready, missing, had_err)`: unloaded rows whose DB query failed remain unloaded and are omitted from both lists.
-fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : Array[InboxNotice]) -> (Array[InboxNotice], Array[InboxNotice], Bool) {
+// `now` false: as `keep_in` reads, which holds the station's stop on `db` (no `PRAGMA busy_timeout`).
+fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : Array[InboxNotice], now~ : Bool = true) -> (Array[InboxNotice], Array[InboxNotice], Bool) {
   let _ = self
   let ready : Array[InboxNotice] = []
   let missing : Array[InboxNotice] = []
@@ -499,13 +521,14 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : A
       if !seen.contains(row) { seen.set(row, true); ids.push(row) }
     }
     let sql = "SELECT id, text FROM station_notices WHERE id IN " + kept_ids(ids)
-    let loaded = station_store::try_now_db(db, fn() -> Result[Map[Int64, String], sql_db::SqlError] {
+    let read = fn() -> Result[Map[Int64, String], sql_db::SqlError] {
       let found : Map[Int64, String] = Map::new()
       db.each_row(sql, [], fn(r : sql_db::RowCursor) -> Unit {
         found.set(r.i64(0, 0L), r.opt_str(1).unwrap_or(""))
       })?
       Ok(found)
-    }, wait_ms=0)
+    }
+    let loaded = if now { station_store::try_now_db(db, read, wait_ms=0) } else { read() }
     match loaded {
       Ok(found) => {
         for i in offset..<end {
@@ -640,7 +663,12 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
       let k = match n.kept { Some(k) if k.turn != "" => k; _ => continue }
       match went(k, held) {
         GivenWaits | GivenNone => continue
-        GivenRead => { over.push(n); continue }
+        GivenRead => {
+          // (that turn has the run that it tells of, though the store took no note that it was read: `drop_kept`)
+          if k.written { k.to(k.turn, k.name, k.given_at); self.owe_save(key, n) }
+          over.push(n)
+          continue
+        }
         GivenUnread(_) if k.tries >= KEPT_HANDED_MOST => {
           over.push(n)
           match host_shim::world() { Some(w) => io_eprintln(w, key + " is not told a station notice again: its agent went " + k.tries.to_string() + " times before it read it"); None => () }
@@ -678,24 +706,77 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
   self.drop_notes(notes)
 }
 
-/// The process before said that `text`, told at `at`, which `run` names, was not read: told as new. False: none here is
-/// that one.
-fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, at : Int64) -> Bool {
-  if run == "" { return false }
-  // (its turn, which goes on here, says it)
-  for n in self.given.get(key).unwrap_or([]) { if n.run_said() == run { return true } }
-  for n in self.pending.get(key).unwrap_or([]) {
-    let k = match n.kept { Some(k) => k; None => continue }
-    if n.run_said() != run { continue }
-    k.again = false
-    n.at = at
-    // (a call's answer that came as the station stopped, in its row's place)
-    if n.run == "" { k.call = false; k.text_loaded = true; n.text = text }
-    self.owe_save(key, n)
-    self.save_kept()
-    return true
+// The one kept here for session `key` that a hand-over names `run`, and whether a turn has it. Those that the store lacked
+// have no name of their own.
+fn InboxNotices::kept_named(self : InboxNotices, key : String, run : String) -> Option[(InboxNotice, KeptNotice, Bool)] {
+  if run == KEPT_LACKED { return None }
+  for given in [true, false] {
+    for n in (if given { self.given } else { self.pending }).get(key).unwrap_or([]) { if n.kept is Some(k) && n.run_said() == run { return Some((n, k, given)) } }
   }
-  false
+  None
+}
+
+/// The process before said that `text`, told at `at`, which `run` names, was not read: told as new, or (`again`) as one that
+/// may have been. False: none here is that one.
+fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, at : Int64, again~ : Bool = false) -> Bool {
+  let (n, k, given) = match self.kept_named(key, run) { Some(x) => x; None => return false }
+  // (its turn, which goes on here, says it)
+  if given { return true }
+  k.again = again
+  n.at = at
+  // (a call's answer that came as the station stopped, in its row's place)
+  if n.run == "" { k.call = false; k.text_loaded = true; n.text = text }
+  self.owe_save(key, n)
+  self.save_kept()
+  true
+}
+
+/// `x`, which the process before told session `key`, as it stands: its agent has it by the write `x.write` into `turn`, which
+/// goes on here, and has yet to read it.
+fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotice, turn : String, at : Int64) -> InboxNotice {
+  // (where none is kept here, the next process finds its row by the name it came with)
+  let run = if x.run.starts_with(KEPT_RUN) && self.store.is_some() { "" } else { x.run }
+  self.serial += 1L
+  let note = InboxNotice::{ id: self.serial, at: x.at, text: x.text, run, owes: None, kept: None }
+  if self.store.is_none() { return note }
+  let k = match self.kept_named(key, x.run) {
+    Some((n, k, given)) => { notes_less(if given { self.given } else { self.pending }, key, [n]); k }
+    // (in memory alone there)
+    None => self.kept_new()
+  }
+  let again = InboxNotice::{ ..note, kept: Some(k) }
+  k.text_loaded = true
+  if !k.written || k.turn != turn || k.name != x.write {
+    // (the store took no note that it was written)
+    k.again = false
+    k.to(turn, x.write, at, written=true)
+    self.owe_save(key, again)
+  }
+  again
+}
+
+/// What `key`'s agent has yet to read: what waits here, and of before the station was killed what it was written, or is told again
+/// as that is looked at next (`kept_look`). `read`: with what it was given to read. Not one whose words cannot be read.
+fn InboxNotices::unread_here(self : InboxNotices, key : String, read~ : Bool = false) -> Array[InboxNotice] {
+  let notes = self.snapshot_through(key, self.serial)
+  for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && (read || k.written || k.turn == "") { notes.push(n) } }
+  match self.store { Some(db) => self.load_kept_texts(db, notes).0; None => notes }
+}
+
+/// `notes` of `key` are told no more. True: the store has yet to let go of some (`save_kept`).
+fn InboxNotices::let_go(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Bool {
+  if notes.length() == 0 { return false }
+  for of in [self.pending, self.given] { notes_less(of, key, notes) }
+  let mut kept = false
+  for n in notes { if n.kept is Some(k) { kept = true; self.drop_kept(k) } }
+  kept
+}
+
+/// The rows that the store has yet to let go of, for the next process to do it (`keep_in`).
+fn InboxNotices::gone_to_hand(self : InboxNotices) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for row in self.dropped { rows.push(sql_db::int64_to_json(row)) }
+  rows
 }
 
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.

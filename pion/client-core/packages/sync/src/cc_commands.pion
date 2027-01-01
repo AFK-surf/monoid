@@ -208,12 +208,14 @@ pub fn ClientCore::set_viewer(
   }
   if viewer_changed {
     self.events.set_viewer_email(next_me)
+    self.events.viewer_id = next_sub
     self.events.set_viewer_selves(next_selves)
     let eks = self.extra_events.keys()
     for i in 0..<eks.length() {
       match self.extra_events.get(eks[i]) {
         Some(ev) => {
           ev.set_viewer_email(next_me)
+          ev.viewer_id = next_sub
           ev.set_viewer_selves(next_selves)
         }
         None => ()
@@ -509,14 +511,14 @@ pub fn ClientCore::station_briefs_for_scope(
   shown
 }
 
-/// Project unified `views::SafeModeView` for this workspace (zero 「个人锁」 leakage).
-pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeView {
+/// Project unified `core_bus::TypedLockView` for this workspace (zero 「个人锁」 leakage).
+pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> core_bus::TypedLockView {
   self.safe_mode_view_for(self.workspace)
 }
 
 /// The `lock` topic's view of workspace `ws`: its lock as held here (restored on demand, as `held_lock_of`), its
 /// stations, the viewer's role there, and this device. Only the workspace in view keeps pending entries.
-pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::SafeModeView {
+pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> core_bus::TypedLockView {
   // (what is kept beside the person's own lock read as the page is first shown, its failed rows among it: told as read)
   self.personal_load_shown()
   // (a moved lock's state made again where the clock left what it stood for, `inForceOf`'s `goodFor`)

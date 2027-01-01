@@ -306,7 +306,7 @@ fn btw_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, c
       _ => (base.call)(name, params, done)
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_ref_told_wbtest.mbt:304:11-304:89@stillfail")
   t.run_for(ui::move_most_ms)
   (t, src)
@@ -315,7 +315,7 @@ fn btw_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, c
 ///|
 /// The chat `/btw` is typed in.
 fn btw_parent() -> sfbase::ChatRef {
-  sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 }
 
 ///|
@@ -403,7 +403,7 @@ test "/btw with question opens the side chat and sends it immediately with curre
       if sf::layout(w) is sf::Layout::Small {
         if !(t.find("侧边对话") is Some(_)) { panic("\{name} \{typed}: side sheet open") }
       } else {
-        let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+        let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "", chat_id: "" })
         if !(sfdesk::side_now(src, btw_parent()) == ([tab], tab)) { panic("\{name} \{typed}: side panel switched to created side chat") }
       }
     }

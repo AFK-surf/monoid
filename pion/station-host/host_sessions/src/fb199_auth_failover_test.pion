@@ -311,7 +311,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
       deferred:false, resolved_runtime:"", choice: None, token: tok_chk, key: "s-chk", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no usable subscription account on target station", failure_reason: "", turn: "t-chk", error_msg: "Failed to authenticate: OAuth token revoked",
-      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,allow_active_jobs_leave: false})
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,allow_active_jobs_leave: false, exact_model: false})
   })
   debug_assert(started == ["or"] && fo_session_profile(db, "s-chk") == "or", "native chat falls back to OpenRouter after subscription handoff fails")
   debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-chk") && !owner.failover.handoff_in_flight.contains("s-chk"), "parked run and flight cleared")
@@ -357,7 +357,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
       deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", failure_reason: "", turn: "t-stop", error_msg: "401 OAuth token revoked",
-      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,allow_active_jobs_leave: false})
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,allow_active_jobs_leave: false, exact_model: false})
   })
   debug_assert(started.length() == 2 && fo_session_profile(db, "s-stop") == "a", "stopped auth turn never resumes on OpenRouter")
   debug_assert(hs_turn_end(db, "t-stop") == ("aborted", "other: stopped"), "stopped auth turn ends as aborted")
@@ -384,7 +384,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
       deferred:false, resolved_runtime:"", choice: None, token: tok_any, key: "s-any", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", failure_reason: "", turn: "t-any", error_msg: "401 OAuth token revoked",
-      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false})
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false, exact_model: false})
   })
   debug_assert(hs_turn_end(db, "t-any").0 == "failed", "failed subscription_only=false auth handoff ends turn as failed")
   debug_assert(owner.failover.handoff_failed_at.contains("s-any"), "failed AuthHandoffAny records handoff cooldown")
@@ -408,7 +408,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
       deferred:false, resolved_runtime:"", choice: None, token: tok_any_stop, key: "s-any-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", failure_reason: "", turn: "t-any-stop", error_msg: "401 OAuth token revoked",
-      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false})
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false, exact_model: false})
   })
   debug_assert(hs_turn_end(db, "t-any-stop") == ("aborted", "other: stopped"), "stopped AuthHandoffAny ends as aborted/stopped")
   debug_assert(!owner.failover.handoff_failed_at.contains("s-any-stop"), "a stopped AuthHandoffAny did not fail: no cooldown")

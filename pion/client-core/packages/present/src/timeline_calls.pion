@@ -39,13 +39,16 @@ fn TimelineActivity::start(self : TimelineActivity, entry : base_codec::Json, at
   if own { self.has_call = true }
   if key.length() > 0 { self.waits.set(key, at) }
 
+  let is_mcp = tool.starts_with("MCP Tool ")
+  let tname = if is_mcp { "" } else { tool_name(tool) }
+
   // hist_pair groups consecutive *calls*, even across a user or a result.
   // A bare exec alone has no fold. Only a matching child can transfer
   // the outer result to a step, possibly changing a later call's status.
   if self.script.length() > 0 && key.starts_with(self.script) {
     calls.fallback = true
   } else {
-    self.script = if key.length() > 0 && !key.contains("#") && tool_name(tool) == "exec" && act_args(text).is_none() {
+    self.script = if key.length() > 0 && !key.contains("#") && !is_mcp && tname == "exec" && act_args(text).is_none() {
       key + "#"
     } else { "" }
   }
@@ -63,7 +66,27 @@ fn TimelineActivity::start(self : TimelineActivity, entry : base_codec::Json, at
   // from reaching the one before it.
   calls.last = Some(call)
   if !own || done { return }
-  match call_class(tool, text) {
+  let class = if is_mcp {
+    call_class(tool, text)
+  } else if tname == "chat_post" {
+    CallClass::Post
+  } else if tname == "chat_state" {
+    CallClass::State
+  } else if tname == "ToolSearch" || tname == "search_tool" {
+    CallClass::Load
+  } else if always_important(tname) {
+    CallClass::Important
+  } else {
+    let kind = activity_kind(tname, None, true)
+    if kind != "" {
+      if kind == "edit" || kind == "agent" { CallClass::Important } else { CallClass::Other }
+    } else if important_call_with(tname, act_args(text)) {
+      CallClass::Important
+    } else {
+      CallClass::Other
+    }
+  }
+  match class {
     CallClass::Post => calls.posts.push(call)
     CallClass::State => ()
     CallClass::Load => calls.loading.push(call)

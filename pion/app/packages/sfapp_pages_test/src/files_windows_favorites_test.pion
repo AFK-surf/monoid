@@ -27,7 +27,7 @@ test "a backslash at the end of a Unix folder's name keeps favorites distinct" {
 
 ///|
 test "a Unix folder's title keeps a trailing backslash" {
-  let st = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("overview", codec::Json::Object(collections::ordered_map_from_array([("drive", codec::Json::Object(collections::ordered_map_from_array([("anywhere", codec::Json::True), ("home", codec::Json::String("/Users/lin"))])))])))])))
+  let st = sfbase::DvStation::{ ..sfbase::dv_station_empty("ws1/st1"), anywhere: true, home: "/Users/lin" }
   let at : sfbase::DriveAt = sfbase::DriveAt::{ station: "ws1/st1", root: Some("/Users/lin/project\\"), path: "" }
   if !(sfpages::folder_name(st, at) == "project\\") { panic("assert_eq failed at files_windows_favorites_test.mbt:27") }
 }

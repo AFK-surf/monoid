@@ -4,9 +4,13 @@
 // - wait-pool handler for `POST /connects/plugin/verify`
 
 import "base_codec"
+import "host_connects"
 import "host_plugins"
 import "host_runtime"
+import "nodepath"
 import "plugin_proto" as proto
+import "sql_db"
+import "station_sys"
 
 // ---- host automatic card fallback (transport copy only) ----
 
@@ -82,6 +86,124 @@ pub fn plugin_card_supported(card_json : String, is_v2 : Bool, caps : Array[Stri
 }
 
 // ---- v1alpha2 outbound wrappers ----
+
+/// Stages outbound file paths into `media_dir` and returns `(descriptors, created_handles)`.
+/// On any failure (read, cap exceeded, write, finish), rolls back every handle created earlier in the batch (P1-10).
+pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[String], max_dir_bytes~ : Int64 = MAX_PLUGIN_MEDIA_DIR_BYTES) -> Result[(Array[String], Array[String]), String] {
+  if staged_files.length() == 0 {
+    return Ok(([], []))
+  }
+  let descs : Array[String] = []
+  let handles : Array[String] = []
+  for path in staged_files {
+    let bytes = match station_sys::read_file_strict_capped(path, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+      Ok(b) => b
+      Err(station_sys::StrictReadErr::TooLarge) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err("attachment exceeds maximum connect media size")
+      }
+      Err(_) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err("attachment cannot be read")
+      }
+    }
+    let byte_len = bytes.length().to_int64()
+    if !plugin_media_quota_reserve(media_dir, byte_len, max_dir_bytes) {
+      release_staged_media_handles(media_dir, handles)
+      return Err("plugin media staging quota exceeded")
+    }
+    let ct = guess_media_mime(path)
+    let name = nodepath::basename(peer_path_sep(), path)
+    let committed_lock : Array[Bool] = [false]
+    let hooks = host_plugins::disk_media_hooks(media_dir, commit_lock=Some(fn(do_rename) { committed_lock[0] = true; plugin_media_quota_commit(media_dir, byte_len, do_rename) }))
+    let writer = match (hooks.begin_stage)(ct) {
+      Ok(w) => w
+      Err(pe) => {
+        plugin_media_quota_unreserve(media_dir, byte_len)
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
+    }
+    match (writer.write)(bytes) {
+      Ok(_) => ()
+      Err(pe) => {
+        (writer.abort)()
+        plugin_media_quota_unreserve(media_dir, byte_len)
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
+    }
+    let (handle, size, sha256) = match (writer.finish)() {
+      Ok(x) => x
+      Err(pe) => {
+        (writer.abort)()
+        if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
+    }
+    if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
+    handles.push(handle)
+    let desc = base_codec::json_obj([
+      ("fileId", base_codec::json_str(handle)),
+      ("mediaHandle", base_codec::json_str(handle)),
+      ("name", base_codec::json_str(name)),
+      ("mime", base_codec::json_str(ct)),
+      ("size", sql_db::int64_to_json(size)),
+      ("sha256", base_codec::json_str(sha256)),
+    ])
+    descs.push(base_codec::json_stringify(desc))
+  }
+  Ok((descs, handles))
+}
+
+/// Stages outbound file paths into `media_dir` using `host_plugins::disk_media_hooks`, returning serialized JSON
+/// descriptors containing only `mediaHandle`/`name`/`mime`/`size`/`sha256` (zero raw host paths).
+pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) -> Result[Array[String], String] {
+  match stage_outbound_media_tracked(media_dir, staged_files) {
+    Ok((descs, _)) => Ok(descs)
+    Err(e) => Err(e)
+  }
+}
+
+/// Enqueues a best-effort route/refusal notice onto a running plugin driver's inbox without blocking on its reply.
+/// Avoids deadlocks when triggered from the actor or driver path and never stalls event loops for 35s.
+fn plugin_connect_notice_enqueue(
+  ws : String,
+  connect_id : String,
+  channel : String,
+  thread_id : String,
+  text : String,
+  data~ : String = "",
+  surface~ : String = "",
+) -> Result[Unit, String] {
+  let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
+    Some(x) => x
+    None => match plugin_target_by_connect(data, ws, connect_id) { Some(x) => x; None => return Err("not a plugin's connect") }
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  if !is_v2 {
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    run.inbox.post(channel, text, "", reply)
+    return Ok(())
+  }
+  let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
+  let req = host_plugins::ConnectPostReq::{
+    channel,
+    thread_id: send_thread,
+    reply_to: "",
+    text,
+    card: "",
+    attachments: [].to_imm(),
+  }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  run.inbox.post_v2(req, reply)
+  Ok(())
+}
 
 /// Dispatches an outbound post through a running plugin driver (v2 when `is_v2`, else v1alpha1 `inbox.post`).
 /// Returns `(message_id, thread_id)`.
@@ -263,7 +385,7 @@ fn plugin_connect_card_v2(
     return Ok(())
   }
   let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
-  let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name }
+  let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name, body_text: "", body_v2: false }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   run.inbox.card_v2(req, reply)
   match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
@@ -305,22 +427,122 @@ fn merge_plugin_secret_ref_str(config_json : String, sref : String) -> String {
 
 fn normalize_plugin_verify_response(j : proto::Json) -> base_codec::Json {
   // Fail closed per contract when boolean `ok` is missing or non-boolean (P2-05).
+  let has_bool_ok = proto::jget(j, "ok") is Some(proto::Json::Bool(_))
   let ok = match proto::jget(j, "ok") {
     Some(proto::Json::Bool(b)) => b
     _ => false
   }
-  let detail = match (proto::jget(j, "ok"), proto::jstr_or(j, "detail", "")) {
-    (Some(proto::Json::Bool(_)), d) => d
-    (_, "") => "verify response missing boolean ok field"
-    (_, d) => d
+  // Support canonical v1alpha2 top-level fields, with fallback to legacy `account.{id,name}` and `message`.
+  let acct = proto::jget(j, "account").unwrap_or(proto::Json::Null)
+  let bot_id = {
+    let s = proto::jstr_or(j, "botId", "")
+    if s != "" { s } else { proto::jstr_or(acct, "id", "") }
+  }
+  let bot_name = {
+    let s = proto::jstr_or(j, "botName", "")
+    if s != "" { s } else { proto::jstr_or(acct, "name", "") }
+  }
+  let raw_detail = {
+    let d = proto::jstr_or(j, "detail", "")
+    if d != "" { d } else { proto::jstr_or(j, "message", "") }
+  }
+  let detail = if has_bool_ok {
+    raw_detail
+  } else if raw_detail == "" {
+    "verify response missing boolean ok field"
+  } else {
+    raw_detail
   }
   base_codec::json_obj([
     ("ok", base_codec::json_bool(ok)),
-    ("botId", base_codec::json_str(proto::jstr_or(j, "botId", ""))),
-    ("botName", base_codec::json_str(proto::jstr_or(j, "botName", ""))),
+    ("botId", base_codec::json_str(bot_id)),
+    ("botName", base_codec::json_str(bot_name)),
     ("team", base_codec::json_str(proto::jstr_or(j, "team", ""))),
+    ("fingerprint", base_codec::json_str(proto::jstr_or(j, "fingerprint", ""))),
     ("detail", base_codec::json_str(detail)),
+    ("code", base_codec::json_str(proto::jstr_or(j, "code", ""))),
   ])
+}
+
+/// Resolves `config`, `secretRef`, and local `secrets` for `POST /connects/plugin/verify` using the exact same
+/// inheritance and patch rules as `plugin_entry` / `apply_connect_config_patch` and `run_plugin_connect`.
+fn resolve_plugin_verify_inputs(
+  data : String,
+  ws : String,
+  home : String,
+  plugin_id : String,
+  input : base_codec::Json,
+) -> Result[(base_codec::Json, String, Map[String, String]), Refusal] {
+  let connect_id = {
+    let cid = trimmed(input, "connectId")
+    if cid != "" { cid } else { trimmed(input, "id") }
+  }
+  let mut matched_cfg : Option[host_connects::LiveConnectConfig] = None
+  if connect_id != "" && data != "" {
+    if let Ok(Some(c)) = host_connects::find_connect_by_kind_id_strict(data, "plugin", connect_id) {
+      let c_ws = if c.workspace != "" { c.workspace } else { home }
+      if c.plugin_id == plugin_id && c_ws == ws {
+        matched_cfg = Some(c)
+      }
+    }
+  }
+  let cfg_json = match base_codec::json_get(input, "config") {
+    Some(Obj(fs)) => base_codec::json_obj(fs)
+    Some(Null) => base_codec::json_obj([])
+    Some(_) => return Err(refusal(400, "config must be an object"))
+    None =>
+    match matched_cfg {
+      Some(c) if c.plugin_config_json != "" =>
+      match base_codec::json_parse(c.plugin_config_json) {
+        Ok(Obj(fs)) => base_codec::json_obj(fs)
+        _ => base_codec::json_obj([])
+      }
+      _ => base_codec::json_obj([])
+    }
+  }
+  let sref = match base_codec::json_get(input, "secretRef") {
+    Some(Str(s)) => s.trim()
+    Some(Null) => ""
+    Some(_) => return Err(refusal(400, "secretRef must be a string or null"))
+    None =>
+    match matched_cfg {
+      Some(c) => c.plugin_secret_ref
+      None => ""
+    }
+  }
+  if !host_plugins::is_valid_secret_ref(sref) {
+    return Err(refusal(400, "secretRef contains invalid characters"))
+  }
+  let old_secrets_fs : Array[(String, base_codec::Json)] = []
+  let mut local_secrets : Map[String, String] = Map::new()
+  match matched_cfg {
+    Some(c) => {
+      local_secrets = c.plugin_secrets.copy()
+      for k in host_connects::sorted_plugin_secret_keys(c.plugin_secrets) {
+        old_secrets_fs.push((k, base_codec::json_str(c.plugin_secrets.get(k).unwrap_or(""))))
+      }
+    }
+    None => ()
+  }
+  match base_codec::json_get(input, "secrets") {
+    None => ()
+    Some(pv) =>
+    match host_connects::merge_plugin_secrets_patch(base_codec::json_obj(old_secrets_fs), pv) {
+      Ok(Obj(mfs)) => {
+        let next : Map[String, String] = Map::new()
+        for kv in mfs {
+          match kv.1 {
+            Str(v) if v != "" => next.set(kv.0, v)
+            _ => ()
+          }
+        }
+        local_secrets = next
+      }
+      Ok(_) => local_secrets = Map::new()
+      Err(e) => return Err(refusal(400, e))
+    }
+  }
+  Ok((cfg_json, sref, local_secrets))
 }
 
 /// Wait-pool handler for `POST /connects/plugin/verify`. Never blocks the sessions actor.
@@ -351,12 +573,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   if !exists {
     return Err(refusal(404, "unknown connect plugin " + plugin_id))
   }
-  let cfg_json = match prop(input, "config") {
-    Obj(fs) => base_codec::json_obj(fs)
-    Null => base_codec::json_obj([])
-    _ => return Err(refusal(400, "config must be an object"))
-  }
-  let sref = trimmed(input, "secretRef")
+  let (cfg_json, sref, local_secrets) = resolve_plugin_verify_inputs(job.data, ws, asker.home, plugin_id, input)?
   let cfg_with_ref = merge_plugin_secret_ref_obj(cfg_json, sref)
   let proto_cfg = match codec_to_proto_json(cfg_with_ref) {
     Ok(j) => j
@@ -365,7 +582,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   let locale = if trimmed(input, "locale") != "" { trimmed(input, "locale") } else { job.call.lang }
   let hard = host_runtime::CancelToken::new()
   let wake = host_runtime::subscribe(hard)
-  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () })
+  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () }, secret_ref=sref, local_secrets=local_secrets)
   let _ = wire_unused
   let out = tools.connect_verify(ws, policy, plugin_id, proto_cfg, locale, env)
   if wake >= 0 {
@@ -382,7 +599,9 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
         ("botId", base_codec::json_str("")),
         ("botName", base_codec::json_str("")),
         ("team", base_codec::json_str("")),
+        ("fingerprint", base_codec::json_str("")),
         ("detail", base_codec::json_str(e)),
+        ("code", base_codec::json_str("verify_failed")),
       ]), "", false))
     }
   }

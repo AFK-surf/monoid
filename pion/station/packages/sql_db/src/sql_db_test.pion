@@ -4023,76 +4023,21 @@ test "file_open_conns_end_close late_no_ckpt marks risk without unbalancing clos
   clear_file_stamp_cache()
 }
 
-test "wal_checkpoint_truncate_nowait and truncate abort before native call when stop_word fires after timeout switch and stamp read" {
-  // Case 1: nowait enters UNSAID -> switches busy_timeout=0 -> pre-stamp step sets stopped=true
-  // -> native checkpoint is NEVER called, returns (SQLITE_INTERRUPT, -1, -1), AND restores busy_timeout + stop handler!
-  let events : Array[String] = []
+test "wal_checkpoint_truncate aborts before the native call when its stop word is said after the stamp read" {
   let stopped : Array[Bool] = [false]
-  let cur_bt : Array[Int] = [1234]
-  let stop_armed : Array[Bool] = [true]
   let native_calls : Array[Int] = [0]
-  let (rc_nw, log_nw, ckpt_nw) = run_wal_checkpoint_truncate_nowait_steps(
+  let (rc_tr, _, _) = run_wal_checkpoint_truncate_steps(
     false,
     stopped[0],
-    false,
-    1234,
-    true,
     fn() -> Bool { stopped[0] },
-    fn() -> Bool {
-      cur_bt[0] = 0
-      stop_armed[0] = false
-      events.push("busy:0")
-      true
-    },
     fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
-      expect(cur_bt[0] == 0 && !stop_armed[0], "busy_timeout=0 before pre-stamp read")
       stopped[0] = true
-      events.push("stamp:pre_set_stop")
-      let r = body()
-      events.push("stamp:post")
-      r
+      body()
     },
     fn() -> sqlite_ffi::CheckpointResult {
       native_calls[0] = native_calls[0] + 1
       sqlite_ffi::CheckpointResult::{ rc: 0, log_frames: 0, checkpointed_frames: 0 }
     },
-    fn() -> Unit {
-      cur_bt[0] = 1234
-      events.push("busy:1234")
-    },
-    fn() -> Unit {
-      stop_armed[0] = true
-      events.push("stop:rearm")
-    },
   )
-  expect(rc_nw == sqlite_ffi::SQLITE_INTERRUPT && log_nw == -1 && ckpt_nw == -1, "nowait mid-stop returns SQLITE_INTERRUPT")
-  expect(native_calls[0] == 0, "nowait mid-stop must never invoke native wal_checkpoint")
-  expect(cur_bt[0] == 1234 && stop_armed[0], "nowait mid-stop restores busy_timeout and stop handler immediately")
-  expect(
-    events.length() == 5 &&
-    events[0] == "busy:0" &&
-    events[1] == "stamp:pre_set_stop" &&
-    events[2] == "stamp:post" &&
-    events[3] == "busy:1234" &&
-    events[4] == "stop:rearm",
-    "exact mid-stop step sequence",
-  )
-
-  // Case 2: regular truncate enters UNSAID -> pre-stamp step sets stopped=true -> skips native checkpoint.
-  let stopped2 : Array[Bool] = [false]
-  let native_calls2 : Array[Int] = [0]
-  let (rc_tr, _, _) = run_wal_checkpoint_truncate_steps(
-    false,
-    stopped2[0],
-    fn() -> Bool { stopped2[0] },
-    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
-      stopped2[0] = true
-      body()
-    },
-    fn() -> sqlite_ffi::CheckpointResult {
-      native_calls2[0] = native_calls2[0] + 1
-      sqlite_ffi::CheckpointResult::{ rc: 0, log_frames: 0, checkpointed_frames: 0 }
-    },
-  )
-  expect(rc_tr == sqlite_ffi::SQLITE_INTERRUPT && native_calls2[0] == 0, "truncate mid-stop skips native checkpoint")
+  expect(rc_tr == sqlite_ffi::SQLITE_INTERRUPT && native_calls[0] == 0, "truncate mid-stop skips native checkpoint")
 }

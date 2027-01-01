@@ -50,7 +50,7 @@ fn wpt_desk(fps : Double) -> ui::Tester {
   wpt_last.v = Option::None
   let src = sffixture::fixture("chat-info")
   wpt_src.v = Some(src)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0)
   t.set_frame_period(1000.0 / fps)
   t.set_window_opens(true)
@@ -364,7 +364,7 @@ test "web page: moved back from its window while other pages cover it, it comes 
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     // another page over it on the stack
-    let other : sfbase::Page = .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" })
+    let other : sfbase::Page = .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" })
     sfbase::open_page_over(other)
     wpt_settle(t)
     wpt_check(sfbase::app.nav.top() == other, at + ": covered")
@@ -387,7 +387,7 @@ test "web page: on a phone, one bar at its foot in a thumb's reach (its way back
       let (w, h, words) = size
       sfapp::new_run()
       let src = sffixture::fixture("chat-info")
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=1)
       t.set_frame_period(1000.0 / fps)
       t.set_font_scale(words)
@@ -770,7 +770,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     wpt_last.v = Option::None
     let src = sffixture::fixture("chat-info")
     wpt_src.v = Some(src)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=3)
     t.set_frame_period(1000.0 / fps)
     t.set_window_opens(true)
@@ -827,7 +827,7 @@ test "web page: inline browser close button sits beside window controls (left on
     wpt_last.v = Option::None
     let src_mac = sffixture::fixture("chat-info")
     wpt_src.v = Some(src_mac)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let t_mac = ui::Tester::new(fn(c) { sfapp::view(c, src_mac) }, tree=sfapp::app_tree(src_mac), w=1440.0, h=900.0, platform=1)
     t_mac.set_frame_period(1000.0 / fps)
     t_mac.set_window_inset(true)
@@ -860,7 +860,7 @@ test "web page: inline browser close button sits beside window controls (left on
       wpt_last.v = Option::None
       let src_win = sffixture::fixture("chat-info")
       wpt_src.v = Some(src_win)
-      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
       let t_win = ui::Tester::new(fn(c) { sfapp::view(c, src_win) }, tree=sfapp::app_tree(src_win), w=1440.0, h=900.0, platform=p_id)
       t_win.set_frame_period(1000.0 / fps)
       t_win.set_window_inset(true)
@@ -917,7 +917,7 @@ test "web page: tapped http(s) links route to system browser by default while op
 // the page side by side; the same view over the whole window and in a window of its own, handed whole.
 
 ///|
-let wpt_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+let wpt_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
 
 ///|
 /// The desktop app over the made-up core's chat at `fps`, on `platform`, a link tapped there beside it.
@@ -1254,7 +1254,7 @@ test "web page: two chats tapping one address each hold a page of their own; one
   wpt_settle(t)
   let first = wpt_tab_took()
   let first_at = wpt_at()
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" }
   sfbase::open_chat(other)
   wpt_settle(t)
   sfbase::open_link_in_app(wpt_url)
@@ -1350,7 +1350,7 @@ test "web page: one chat's tab in a window of its own; another chat tapping the 
   wpt_window(t)
   wpt_settle(t)
   let wid = t.windows_beside()[0].0
-  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" }
   sfbase::open_chat(other)
   wpt_settle(t)
   sfbase::open_link_in_app(wpt_url)
@@ -1427,7 +1427,7 @@ test "web page: pages beside a chat are this run's alone: never asked of the cor
   // its account leaving: every chat's of it gone, this one's not in view too
   sfbase::open_link_in_app("https://example.com/four")
   wpt_settle(t)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "", chat_id: "" })
   wpt_settle(t)
   sfbase::open_link_in_app("https://example.com/five")
   wpt_settle(t)
@@ -1562,7 +1562,7 @@ test "web page: wide fullscreen page and side tab clear status bar top inset wit
   wpt_last.v = Option::None
   let src = sffixture::fixture("chat-info")
   wpt_src.v = Some(src)
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=768.0, h=1024.0, platform=1)
   t.set_frame_period(1000.0 / 60.0)
   t.run_for(ui::move_most_ms)
@@ -1606,7 +1606,7 @@ test "web page: wide fullscreen page and side tab clear status bar top inset wit
     wpt_last.v = Option::None
     let dsrc = sffixture::fixture("chat-info")
     wpt_src.v = Some(dsrc)
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     let td = ui::Tester::new(fn(c) { sfapp::view(c, dsrc) }, tree=sfapp::app_tree(dsrc), w=1440.0, h=900.0, platform=pf)
     td.set_frame_period(1000.0 / 60.0)
     td.set_window_opens(true)

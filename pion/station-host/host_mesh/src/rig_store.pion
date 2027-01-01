@@ -14,11 +14,15 @@ import "station_store"
 
 pub let RIG_NOT_GIVEN : String = station_mesh::NOT_GIVEN
 
-fn read_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : String) -> Result[Option[form::Json], String] {
-  match read_persisted_rig_adds_for_ws(store, ws) {
-    Ok(m) => match m.get(rig) {
+fn read_persisted_rig_add_and_pin(
+  store : station_cloud::CloudStore,
+  ws : String,
+  rig : String,
+) -> Result[Option[(form::Json, Option[String])], String] {
+  match read_persisted_rig_adds_and_pins_for_ws(store, ws) {
+    Ok((rows, pins)) => match rows.get(rig) {
       Some(raw) if raw != "" => match form::parse_json(raw) {
-        Ok(v) => Ok(Some(v))
+        Ok(v) => Ok(Some((v, pins.get(rig))))
         Err(_) => Ok(None)
       }
       _ => Ok(None)
@@ -27,23 +31,19 @@ fn read_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : 
   }
 }
 
+fn read_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : String) -> Result[Option[form::Json], String] {
+  match read_persisted_rig_add_and_pin(store, ws, rig) {
+    Ok(Some((v, _))) => Ok(Some(v))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 fn read_persisted_rig_add_pin(store : station_cloud::CloudStore, ws : String, rig : String) -> Option[String] {
-  let db_path = store.data + store.sep + "stillfail.db"
-  if !(store.fs.exists)(db_path) { return None }
-  let db = match sql_db::Db::attach(db_path, 250) {
-    Ok(d) => d
-    Err(_) => return None
+  match read_persisted_rig_adds_and_pins_for_ws(store, ws) {
+    Ok((_, pins)) => pins.get(rig)
+    Err(_) => None
   }
-  let _ = db.set_query_only(true)
-  let res = match db.first("SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2 LIMIT 1", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
-    Ok(Some(row)) => match sql_db::row_val(row, "pin") {
-      Str(raw) if raw != "" => Some(raw)
-      _ => None
-    }
-    _ => None
-  }
-  let _ = db.close()
-  res
 }
 
 fn write_persisted_rig_add(
@@ -153,13 +153,19 @@ pub fn take_rig_add_in_store(
 /// Returns `(admitted_rigs, waiting_rigs)` for workspace `ws` on a full station.
 /// Unlocked workspaces admit all listed rigs; locked workspaces admit only rigs verified by
 /// `station_rig::RigAdds::holds` (including persisted `rig_adds` rows in `stillfail.db`).
-fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
+fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
+  match cache {
+    Some(rc) => match rc.rigs_info.get(ws) { Some(v) => return v; None => () }
+    None => ()
+  }
   let self_id = match store.state { Some(s) => s.station; None => return ([], []) }
-  for m in store.memberships(secs.to_double()) {
+  let ms = match cache { Some(rc) => rc.all_memberships(); None => store.memberships(secs.to_double()) }
+  let mut out : (Array[station_cloud::Rig], Array[station_cloud::Rig]) = ([], [])
+  for m in ms {
     if m.workspace != ws { continue }
-    if m.is_restricted() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) {
-      return ([], [])
-    }
+    if m.is_restricted() { break }
+    let wait = match cache { Some(rc) => rc.waiting(ws); None => waiting_for_lock(store, ws, secs) }
+    if wait || (m.locked && store.chain(ws=Some(ws)).is_none()) { break }
     let eff_lock = store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) })
     let admitted : Array[station_cloud::Rig] = []
     let waiting : Array[station_cloud::Rig] = []
@@ -183,9 +189,11 @@ fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) ->
       }
       None => ()
     }
-    return (admitted, waiting)
+    out = (admitted, waiting)
+    break
   }
-  ([], [])
+  match cache { Some(rc) => rc.rigs_info.set(ws, out); None => () }
+  out
 }
 
 fn collect_rig_ips_into(out : Map[String, Array[String]], rigs_val : Option[base_codec::Json]) -> Unit {
@@ -513,6 +521,14 @@ pub fn drop_rig_add_if_matches_in_store(
   Ok(dropped)
 }
 
+fn person_chain_genesis_sub(chain : Array[form::Json]) -> Option[String] {
+  if chain.length() == 0 { return None }
+  match form::json_field(form::json_field(Some(chain[0]), "body"), "sub") {
+    Some(form::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
 /// Find the owner's personal lock chain kept in `CloudStore` that contains `sig_key`, preferring `bound_genesis`
 /// and falling back across all of `owner`'s kept personal logs (1:1 with Node `rigs/module.ts` `chainForRigAdd`).
 pub fn chain_for_rig_add_in_store(
@@ -524,19 +540,28 @@ pub fn chain_for_rig_add_in_store(
   if owner == "" || sig_key == "" { return None }
   let matches = fn(chain : Array[form::Json]) -> Bool {
     if chain.length() == 0 { return false }
+    // `lock::fold_person` rejects any chain whose genesis `body.sub != owner`; skip early without hashing/verifying.
+    match person_chain_genesis_sub(chain) {
+      Some(s) if s != owner => return false
+      _ => ()
+    }
     match station_rules_bridge::person_fold(chain, owner, verify_fn=store.verify_fn) {
       Ok(pf) => !pf.retired && pf.devices.contains(sig_key)
       Err(_) => false
     }
   }
-  match bound_genesis {
+  let skipped_bound = match bound_genesis {
     Some(bg) if bg != "" => match store.person_chain_by_genesis(bg) {
-      Some(c) if matches(c) => return Some(c)
-      _ => ()
+      Some(c) => {
+        if matches(c) { return Some(c) }
+        bg
+      }
+      None => ""
     }
-    _ => ()
+    _ => ""
   }
   for i in 0..<store.person_chains.length() {
+    if skipped_bound != "" && store.person_chains[i].0 == skipped_bound { continue }
     let c = store.person_chains[i].1
     if matches(c) { return Some(c) }
   }
@@ -575,11 +600,11 @@ pub fn build_rig_add_recovery_payload_in_store(
   rig_owner : String,
   now_secs : Int64,
 ) -> Result[Option[String], String] {
-  let held = match read_persisted_rig_add(store, ws, rig_id)? {
-    Some(v) => v
+  let (held, raw_pin_opt) = match read_persisted_rig_add_and_pin(store, ws, rig_id)? {
+    Some(pair) => pair
     None => return Ok(None)
   }
-  let pin_opt : Option[form::Json] = match read_persisted_rig_add_pin(store, ws, rig_id) {
+  let pin_opt : Option[form::Json] = match raw_pin_opt {
     Some(raw) if raw != "" => match form::parse_json(raw) { Ok(v) => Some(v); Err(_) => None }
     _ => None
   }

@@ -99,6 +99,7 @@ struct PluginPendingCleanup {
   max_serial : Int
   pending_ops : ImmArray[String]
   clear_moving_on_exit : Bool
+  remove_spool : Bool
 }
 
 let PLUGIN_PENDING_CLEANUPS : Mutex[Map[String, PluginPendingCleanup]] = Mutex::new(Map::new())
@@ -465,7 +466,14 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
           }
           n
         })
-        if !newer_alive { cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id) }
+        if !newer_alive {
+          cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id)
+          if p.remove_spool {
+            plugin_inbound_spool_remove(p.data, p.ws, plugin_connect_id(p.plugin_id, p.instance_id))
+          } else {
+            host_runtime::log_out("plugins: keeping inbound spool for yielded instance " + p.instance_id + "\n")
+          }
+        }
         if p.clear_moving_on_exit { host_upkeep::finish_moving_connect(p.data, p.instance_id) }
         for op_id in p.pending_ops {
           if op_id != "" { let _ = plugin_move_pause_release_op(op_id) }
@@ -491,10 +499,11 @@ struct PluginDeleteCleanupPlan {
   op_id : String
   max_serial : Int
   runs : ImmArray[PluginConnectRun]
+  remove_spool : Bool
 }
 
-/// Synchronously snapshots target generation serials and acquires a pause token before deleting config (P1-04).
-fn begin_plugin_delete_cleanup(_w : World, data : String, ws : String, plugin_id : String, instance_id : String) -> PluginDeleteCleanupPlan {
+/// Synchronously snapshots target generation serials and acquires a pause token before deleting or yielding config (P1-04).
+fn begin_plugin_delete_cleanup(_w : World, data : String, ws : String, plugin_id : String, instance_id : String, remove_spool~ : Bool = true) -> PluginDeleteCleanupPlan {
   let prefix = plugin_connect_prefix(ws, plugin_id, instance_id)
   let op_id = plugin_pause_op_id("del")
   plugin_move_pause_register_sync(op_id, [instance_id].to_imm())
@@ -515,7 +524,7 @@ fn begin_plugin_delete_cleanup(_w : World, data : String, ws : String, plugin_id
       }
     }
   })
-  PluginDeleteCleanupPlan::{ data, ws, plugin_id, instance_id, prefix, op_id, max_serial, runs: runs.to_imm() }
+  PluginDeleteCleanupPlan::{ data, ws, plugin_id, instance_id, prefix, op_id, max_serial, runs: runs.to_imm(), remove_spool }
 }
 
 fn abort_plugin_delete_cleanup(plan : PluginDeleteCleanupPlan) -> Unit {
@@ -545,11 +554,12 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
               if plan.op_id != "" && !ops.contains(plan.op_id) { ops.push(plan.op_id) }
               let max_s = if plan.max_serial > prev.max_serial { plan.max_serial } else { prev.max_serial }
               let clear_mv = prev.clear_moving_on_exit || clear_moving_on_exit
-              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: max_s, pending_ops: ops.to_imm(), clear_moving_on_exit: clear_mv })
+              let rm_spool = prev.remove_spool || plan.remove_spool
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: max_s, pending_ops: ops.to_imm(), clear_moving_on_exit: clear_mv, remove_spool: rm_spool })
             }
             None => {
               let ops = if plan.op_id != "" { [plan.op_id].to_imm() } else { [].to_imm() }
-              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: plan.max_serial, pending_ops: ops, clear_moving_on_exit })
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: plan.max_serial, pending_ops: ops, clear_moving_on_exit, remove_spool: plan.remove_spool })
             }
           }
         })
@@ -571,7 +581,14 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
     }
     n
   })
-  if !newer_alive { cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id) }
+  if !newer_alive {
+    cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id)
+    if plan.remove_spool {
+      plugin_inbound_spool_remove(plan.data, plan.ws, plugin_connect_id(plan.plugin_id, plan.instance_id))
+    } else {
+      io_eprintln(w, "plugins: keeping inbound spool for yielded instance " + plan.instance_id)
+    }
+  }
   let (prev_ops, prev_clear_mv) = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
     match m.get(plan.prefix) {
       Some(prev) => { let _ = m.remove(plan.prefix); (prev.pending_ops.to_array(), prev.clear_moving_on_exit) }
@@ -656,7 +673,7 @@ fn plugin_connect_may_run(data : String, here : String, ws : String, id : String
     if host_upkeep::connect_move_pending(data, instance_id) { return false }
     return host_upkeep::connect_local_activation_blocked(data, here, home, instance_id).is_none()
   }
-  !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here
+  !paused.contains(plugin_connect_key(ws, id, "")) && !host_upkeep::plugin_has_explicit_instance(data, ws, id) && host_upkeep::plugin_connect_holder(data, ws, id) == here
 }
 
 fn plugin_connects_running() -> Array[String] {
@@ -718,7 +735,20 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
     }
     out
   })
-  drained_within(w, all, budget_ms=budget_ms)
+  let until = clock_monotonic_us() / 1000L + budget_ms
+  for r in all {
+    plugin_connect_state_stopping(r.serial)
+    host_runtime::cancel(r.stop)
+    r.inbox.nudge()
+  }
+  let tg_runs = BUILTIN_TG_REGISTRY.collect_all()
+  let wx_runs = collect_all_builtin_wx_runs()
+  let left_p = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+  drained_within(w, all, budget_ms=left_p)
+  let left_tg = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+  let _ = BUILTIN_TG_REGISTRY.drained_in(tg_runs, left_tg)
+  let left_wx = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
+  let _ = drained_builtin_wx_in(wx_runs, left_wx)
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }

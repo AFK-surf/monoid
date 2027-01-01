@@ -157,6 +157,8 @@ fn standing_ways(n : sfbase::Message, state : String, goes_on : Bool) -> Array[S
     ()
   } else if n.notice_compact_session != "" {
     ways.push(.Call(sf::t("web-pages.chat.compact"), "session.compact", n.notice_compact_session))
+  } else if n.notice_afresh_session != "" {
+    ways.push(.Call(sf::t("web-main.chat.afresh"), "session.clear", n.notice_afresh_session))
   } else if n.notice_again_session != "" {
     let words = if state == "slot" { "web-main.chat.standing.jump" } else if goes_on { "web-pages.profiles.retryNow" } else { "common.retry" }
     ways.push(.Call(sf::t(words), "session.retry", n.notice_again_session))
@@ -349,12 +351,17 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
     match a {
       .Call(words, call, session) => {
         guard signals::untracked(m) is Some(n) else { return }
-        sfbase::act(src, words, key_of(call, session), call, settings::obj([
+        let fields : Array[(String, codec::Json)] = [
           ("station", settings::str(station)),
           ("key", settings::str(session)),
           ("thread", codec::Json::Number(n.thread, Option::None)),
           ("seq", codec::Json::Number(n.notice_last_seq, Option::None)),
-        ]), ok=fn(_) {
+        ]
+        if call == "session.clear" {
+          fields.push(("readBack", codec::Json::True))
+          fields.push(("continue", codec::Json::True))
+        }
+        sfbase::act(src, words, key_of(call, session), call, settings::obj(fields), ok=fn(_) {
           // (stopped: the switch is not offered again for the turn the person let go of)
           match signals::untracked(sw_of) {
             Some(sw) if call == "session.cancelRetry" => dismiss(sw)

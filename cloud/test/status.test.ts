@@ -47,19 +47,7 @@ test("the status page's numbers: what the cron found of each service, a failure 
     await cron();
     // The page checks run in parallel; either request can reach the mock first.
     assert.deepEqual([...asked].sort(), ["HEAD https://share.test/", "HEAD https://site.test/"]);
-    // The first of a relay's failures is not counted as down either.
-    // still.fail's own relay's counters come from the same cron; Beijing's have not come.
-    const own = new URL(h.origin).host;
-    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "up", 北京: "up" });
-    await cron();
-    assert.equal(states(await status()).北京, "down");
-
-    const load = "relayserver_bytes_sent_total 1\n";
-    assert.equal((await h.fetch("/v1/relays/load", { method: "POST", headers: { "x-stillfail-relay": beijing, "cf-connecting-ip": "203.0.113.7" }, body: load })).status, 200);
-    await cron();
-    const up = await status();
-    assert.equal(states(up).北京, "up");
-    assert.equal(up.services.find((s) => s.name === "北京")!.relay, beijing);
+    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up" });
 
     // One failed check is often the check's own line; the second in a row is not.
     share = 502;
@@ -68,8 +56,8 @@ test("the status page's numbers: what the cron found of each service, a failure 
     await cron();
     const down = await status();
     assert.equal(states(down).share, "down");
-    // Today is the last day; three of its five checks passed.
-    assert.equal(down.services.find((s) => s.id === "share")!.days.at(-1), 0.6);
+    // Today is the last day; one of its three checks passed.
+    assert.equal(down.services.find((s) => s.id === "share")!.days.at(-1), 1 / 3);
     assert.equal(down.services.find((s) => s.id === "site")!.days.at(-1), 1);
 
     share = 200;
@@ -313,7 +301,7 @@ test("a pipeline's token stands with GitHub's clock a little ahead, and GitHub's
   }
 });
 
-test("status checks survive RelayLoad errors, isolate degraded from consecutive down failures, bound day windows, and ignore malformed incident entries", async () => {
+test("SERVICE_STATUS isolates degraded from consecutive down failures, bounds day windows, and ignores malformed incident entries", async () => {
   const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const beijing = "https://203.0.113.7";
@@ -330,26 +318,9 @@ test("status checks survive RelayLoad errors, isolate degraded from consecutive 
     },
   });
   try {
-    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
-    await bucket.put("station.json", "{}");
-    const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
-    const cron = async () => assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: EVERY_MINUTE_ONLY })).outcome, "ok");
     const status = async () => (await (await h.fetch("/v1/status")).json()) as Status & { incidents: unknown[] };
-    const states = (s: Status) => Object.fromEntries(s.services.map((v) => [v.name ?? v.id, v.state]));
-    const own = new URL(h.origin).host;
 
-    // 1. RelayLoad.lastSampled throwing must not abort checkServices or drop page/API/releases checks.
-    const loads = await h.object("RELAY_LOAD", "primary");
-    await loads.sqlRows("ALTER TABLE samples RENAME TO samples_bak");
-    await cron();
-    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "unknown", 北京: "unknown" });
-
-    // Once RelayLoad recovers, relays are checked and recorded normally again.
-    await loads.sqlRows("ALTER TABLE samples_bak RENAME TO samples");
-    await cron();
-    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "up", 北京: "up" });
-
-    // 2. A degraded check must stay degraded on the first failure, flip to down on the 2nd consecutive failure,
+    // 1. A degraded check must stay degraded on the first failure, flip to down on the 2nd consecutive failure,
     //    and return to up only on an actual up sample.
     const statusNs = (await h.mf.getDurableObjectNamespace("SERVICE_STATUS", "api")) as unknown as {
       idFromName(name: string): unknown;
@@ -378,14 +349,14 @@ test("status checks survive RelayLoad errors, isolate degraded from consecutive 
     await statusDo.record([{ id: relayId, found: "up" }]);
     assert.equal((await statusDo.view([relayId]))[0]!.state, "up");
 
-    // 3. Future-dated rows (e.g., clock stepped backward) must never expand days past DAYS (30).
+    // 2. Future-dated rows (e.g., clock stepped backward) must never expand days past DAYS (30).
     assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 * 86_400 }) })).status, 200);
     await statusDo.record([{ id: "api", found: "up" }]);
     assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: -2 * 86_400 }) })).status, 200);
     const bounded = (await statusDo.view(["api"]))[0]!;
     assert.equal(bounded.days.length, 30);
 
-    // 4. Null/non-object entries in incidents or labels, or non-integer issue numbers, are ignored instead of returning 500.
+    // 3. Null/non-object entries in incidents or labels, or non-integer issue numbers, are ignored instead of returning 500.
     const token = await new SignJWT({
       repository: "o/r",
       repository_id: "42",

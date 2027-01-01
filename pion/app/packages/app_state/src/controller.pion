@@ -28,7 +28,7 @@ pub enum MessageRole {
 }
 
 pub struct ChatMessage {
-  pub entry_n : Int
+  pub entry_n : Int64
   pub client_key : Option[String]
   pub role : MessageRole
   pub author : String
@@ -51,7 +51,7 @@ pub enum DecisionState {
 pub struct AppController {
   pub core : sync::ClientCore
   pub chats_sig : signals::Signal[Array[ChatSummary]]
-  pub active_thread_sig : signals::Signal[Int]
+  pub active_thread_sig : signals::Signal[Int64]
   pub active_title_sig : signals::Signal[String]
   pub messages_sig : signals::Signal[Array[ChatMessage]]
   pub connection_sig : signals::Signal[String]
@@ -108,7 +108,7 @@ fn role_of_author_kind(kind : String) -> MessageRole {
 
 fn entry_to_message(e : store::Entry, client_key : Option[String]) -> ChatMessage {
   ChatMessage::{
-    entry_n: e.n,
+    entry_n: e.n.to_int64(),
     client_key: client_key,
     role: role_of_author_kind(e.author_kind),
     author: if e.author.length() > 0 { e.author } else { "Agent" },
@@ -141,7 +141,7 @@ pub fn AppController::new(
       initial_chats,
       same=fn(_a : Array[ChatSummary], _b : Array[ChatSummary]) -> Bool { false },
     ),
-    active_thread_sig: signals::signal(init_thread),
+    active_thread_sig: signals::signal(init_thread.to_int64()),
     active_title_sig: signals::signal(init_title),
     messages_sig: signals::signal_by(
       [],
@@ -175,7 +175,7 @@ fn AppController::bump(self : AppController) -> Unit {
 }
 
 fn AppController::refresh_active_title(self : AppController) -> Unit {
-  let th = self.active_thread_sig.untracked()
+  let th = self.active_thread_sig.untracked().to_int()
   let chats = self.chats_sig.untracked()
   for c in chats {
     if c.thread == th {
@@ -210,7 +210,7 @@ pub fn AppController::stop_live(self : AppController) -> Unit {
 /// Cold-open `thread` from local SQLite only (0 SQL writes, 0 network requests)
 /// and immediately populate first-frame signals.
 pub fn AppController::open_initial(self : AppController, thread : Int, now : Int64) -> Bool {
-  self.active_thread_sig.set(thread)
+  self.active_thread_sig.set(thread.to_int64())
   self.refresh_active_title()
   match self.core.cold_open_chat(thread, now) {
     sql::SqlResult::Ok(v) => {
@@ -266,7 +266,7 @@ pub fn AppController::send_text(
   }
   self.send_seq += 1
   let ck = "ck-app-\{self.send_seq}"
-  let th = self.active_thread_sig.untracked()
+  let th = self.active_thread_sig.untracked().to_int()
   let _ = self.core.send_message(th, ck, author, trimmed, self.core.rt.now())
   ck
 }
@@ -349,7 +349,7 @@ fn AppController::reconcile_outbox_queued(
   ck : String,
   text : String,
 ) -> Unit {
-  if thread != self.active_thread_sig.untracked() {
+  if thread.to_int64() != self.active_thread_sig.untracked() {
     return
   }
   let cur = self.messages_sig.untracked()
@@ -368,7 +368,7 @@ fn AppController::reconcile_outbox_queued(
   }
   if !found {
     next.push(ChatMessage::{
-      entry_n: 0,
+      entry_n: 0L,
       client_key: Some(ck),
       role: MessageRole::Person,
       author: "Alice",
@@ -381,9 +381,9 @@ fn AppController::reconcile_outbox_queued(
 
 fn AppController::reconcile_outbox_resolved(
   self : AppController,
-  thread : Int,
+  thread : Int64,
   ck : String,
-  assigned_n : Int,
+  assigned_n : Int64,
 ) -> Unit {
   if thread != self.active_thread_sig.untracked() {
     return
@@ -417,7 +417,7 @@ fn AppController::reconcile_entry_added(
   entry : store::Entry,
   ck_opt : Option[String],
 ) -> Unit {
-  if thread != self.active_thread_sig.untracked() {
+  if thread.to_int64() != self.active_thread_sig.untracked() {
     return
   }
   let cur = self.messages_sig.untracked()
@@ -428,10 +428,10 @@ fn AppController::reconcile_entry_added(
       (Some(a), Some(b)) => a == b
       _ => false
     }
-    let same_n = entry.n > 0 && m.entry_n == entry.n
+    let same_n = entry.n > 0 && m.entry_n == entry.n.to_int64()
     if !replaced && (same_ck || same_n) {
       next.push(ChatMessage::{
-        entry_n: entry.n,
+        entry_n: entry.n.to_int64(),
         client_key: ck_opt,
         role: role_of_author_kind(entry.author_kind),
         author: if entry.author.length() > 0 { entry.author } else { m.author },
@@ -525,8 +525,8 @@ pub fn AppController::drain_core_events(self : AppController) -> Unit {
         self.reconcile_entry_added(th, entry, ck_opt)
         sync::CoreEvent::OutboxQueued(_st, th, ck, text) =>
         self.reconcile_outbox_queued(th, ck, text)
-        sync::CoreEvent::OutboxResolved(_st, th, ck, assigned_n) =>
-        self.reconcile_outbox_resolved(th, ck, assigned_n)
+        sync::CoreEvent::OutboxResolved(_st, th64, ck, assigned_n) =>
+        self.reconcile_outbox_resolved(th64, ck, assigned_n)
         sync::CoreEvent::OverlayApplied(_st, _target, _kind) => ()
         sync::CoreEvent::OverlayRolledBack(_st, target, kind, code, recovery) =>
         self.rollback_chat_overlay(target, kind, code, recovery)

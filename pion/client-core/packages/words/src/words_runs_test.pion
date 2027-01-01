@@ -1,0 +1,200 @@
+// Equivalence and fast-path tests for `drawn_words_json` and `words_runs_json_str`:
+// every corpus string must match `base_codec::json_stringify(drawn_words(words_units(text), draft, origin~))` byte-for-byte
+// across `draft=false/true` and cloud/non-cloud origins.
+
+import "base_codec"
+
+fn wrt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("words_runs_test failed: " + msg)
+  }
+}
+
+let WRT_ORIGINS : Array[String] = ["", "https://app.still.fail", "https://corp.example", "http://localhost:5173"]
+
+fn wrt_check_eq(text : String, draft : Bool, origin : String) -> Unit {
+  let expected = base_codec::json_stringify(drawn_words(words_units(text), draft, origin~))
+  let got_json = drawn_words_json(text, draft, origin~)
+  wrt_must(
+    got_json == expected,
+    "drawn_words_json mismatch (draft=" + draft.to_string() + ", origin=" + origin + ") text=" +
+    base_codec::json_stringify(base_codec::json_str(text)) + " got=" + got_json + " want=" + expected,
+  )
+  let got_runs = words_runs_json_str(words_runs_of(text, draft, origin~))
+  wrt_must(
+    got_runs == expected,
+    "words_runs_json_str mismatch (draft=" + draft.to_string() + ", origin=" + origin + ") text=" +
+    base_codec::json_stringify(base_codec::json_str(text)) + " got=" + got_runs + " want=" + expected,
+  )
+}
+
+test "drawn_words_json matches drawn_words byte-for-byte across plain, escaped, unicode, markdown, link, and mark corpora" {
+  let cases : Array[String] = [
+    // Empty and plain ASCII
+    "",
+    "ok",
+    "hello world",
+    "Fix #123 - ok",
+    "2026-12-31 done",
+    "100ms is fine",
+    "1234567890. too many digits",
+    "time: 10:00",
+    "feat(foo): bar",
+    "-no-space",
+    "   ",
+    "a + b = c; d & e | f",
+    // CJK, mixed, emoji, surrogate pairs
+    "看一下这个 PR",
+    "你好，世界！",
+    "注意：这里有中文冒号",
+    "👍",
+    "a🚀b🎉c",
+    "👨‍👩‍👧‍👦 family",
+    "café naïve résumé",
+    "中文 English 123 mixed",
+    // JSON escaping: quotes, backslash, control chars, U+2028/U+2029
+    "\"quoted\" and \\backslash\\",
+    "line1\nline2\r\nline3\rline4\tend",
+    "ctrl \u{00}\u{01}\u{07}\u{08}\u{0b}\u{0c}\u{0e}\u{1f} end",
+    "sep\u{2028}next\u{2029}last",
+    "sep\u{2028}- item",
+    "sep\u{2029}1. item",
+    "sep\u{2028}  2) item",
+    "sep\u{2028}plain",
+    "\\\"",
+    // Markdown marks: emphasis, strike, inline code, fences
+    "*italic*",
+    "**bold**",
+    "***both***",
+    "_under_",
+    "__double__",
+    "~~strike~~",
+    "`code`",
+    "` padded `",
+    "`   `",
+    "foo_bar_baz",
+    "a*b*c",
+    "unclosed * and _ and ~ and `",
+    "```js\nconst x = 1;\n```",
+    "```js\r\nconst x = 1;\r\n```",
+    "~~~\nhello\n~~~",
+    "```\n",
+    "a **b _c_ ~~d~~ `e`** f",
+    "(*em*) 「_em_」 【__b__】",
+    // Lists (leading spaces, bullet, numbered, edge digit lengths, multiline)
+    "- a",
+    "- a\n- b\n1. c",
+    "1. first",
+    "1) paren",
+    "  - nested",
+    "   12. deep",
+    "999999999. max",
+    "1000000000. over",
+    "- ",
+    "-   ",
+    "\r\n- item",
+    "\r- item",
+    "plain\n- item\nplain",
+    "plain\n* star",
+    "plain\n1. a\n2. b\n\n**end**",
+    // Bare URLs (case folding, trailing punctuation, brackets, ellipsis, non-http schemes)
+    "http://example.com",
+    "https://example.com/a?b=1#c",
+    "HTTPS://EXAMPLE.COM/path",
+    "see (https://example.com).",
+    "Http://x.y,",
+    "check [https://example.com/a]!",
+    "https://example.com/foo(bar)",
+    "https://example.com/truncated…",
+    "ftp://example.com/file",
+    "ahttp://attached.example.com",
+    "http://",
+    "http://.invalid",
+    "https://a.b; https://c.d?",
+    "plain text with :// alone",
+    "mix 中文 https://example.com/路径?a=1 结束",
+    // Markdown ref links, cloud/non-cloud origins, escaped links, mailto
+    "[title](/chats/abc)",
+    "[D1](https://app.still.fail/o/ws/st/c)",
+    "[D1](https://corp.example/o/ws/st/c)",
+    "[D1](https://evil.example/o/ws/st/c)",
+    "[s](/w/ws/s/st)",
+    "\\[title](/chats/abc)",
+    "\\[title](https://example.com)",
+    "\\\\[title](/chats/abc)",
+    "[@alice](mailto:alice@example.com)",
+    "![@alice](mailto:alice@example.com)",
+    "[@a](mailto:bad",
+    "[broken](",
+    "[empty]()",
+    // Composer marks (draft=true vs draft=false)
+    "@[mark]",
+    "hi @[Foo Bar] bye",
+    "@[]",
+    "@[unclosed",
+    "@[a\nb]",
+    "@[x](mailto:x@y.com)",
+    "@[a] and **b** and [c](/chats/1) and https://example.com",
+    "- @[item] `code` ~~del~~",
+    // Multiline combined message
+    "Heading\n- first item with **bold** and `x = 1`\n- second item https://example.com/doc.\n  1. sub\n```sh\necho \"hi\"\n```",
+  ]
+  for text in cases {
+    for draft in [false, true] {
+      for origin in WRT_ORIGINS {
+        wrt_check_eq(text, draft, origin)
+      }
+    }
+  }
+}
+
+test "wr_is_plain_run classifies plain vs triggered messages conservatively" {
+  let plain : Array[String] = [
+    "ok",
+    "看一下这个 PR",
+    "Fix #123 - ok",
+    "2026-12-31 done",
+    "1234567890. not a list",
+    "time: 10:00",
+    "👍🚀",
+    "\"quoted\" \\slash\n\t\r\u{00}\u{1f}",
+    "sep\u{2028}plain\u{2029}text",
+    "-nospace",
+  ]
+  for s in plain {
+    wrt_must(wr_is_plain_run(s), "expected plain fast path for: " + s)
+  }
+  let slow : Array[String] = [
+    "a*b",
+    "a_b",
+    "a~b",
+    "a`b",
+    "a[b",
+    "http://a",
+    "a://b",
+    "- item",
+    "  - item",
+    "1. item",
+    "1) item",
+    "\n- item",
+    "\r- item",
+    "\u{2028}- item",
+    "\u{2029}1. item",
+    "@[mark]",
+    "[t](/chats/1)",
+  ]
+  for s in slow {
+    wrt_must(!wr_is_plain_run(s), "expected slow path for: " + s)
+  }
+}
+
+test "words_styles_of and draft_styles still collect styles after collect_styles flag" {
+  let text = "- **bold** `code` ~~del~~"
+  let styles = words_styles_of(text, false)
+  wrt_must(styles.length() > 0, "words_styles_of must remain non-empty")
+  let ds = base_codec::json_stringify(draft_styles(words_units(text)))
+  wrt_must(ds.contains("\"li\":true"), "draft_styles must include li")
+  wrt_must(ds.contains("\"b\":true"), "draft_styles must include b")
+  wrt_must(ds.contains("\"code\":true"), "draft_styles must include code")
+  wrt_must(ds.contains("\"s\":true"), "draft_styles must include s")
+}

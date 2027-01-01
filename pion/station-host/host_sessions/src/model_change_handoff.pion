@@ -506,6 +506,19 @@ fn model_change_local_usable(w : World, db : sql_db::Db, owner : TurnOwner, ws :
   select_profile_with_config(Some(w),db,owner,cfg,optional(home),now,rt,model,Some(ws),[],[],true,uncapped=true,moving=false,speed=field(target,"speed"),snap=Some(ProfileStatusSnapshot::load(db))).is_ok()
 }
 
+fn last_turn_is_quota_failed(db : sql_db::Db, key : String) -> Bool {
+  match db.first(
+    "SELECT outcome, COALESCE(detail,'') AS detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => {
+      let detail = text_column(r, "detail")
+      text_column(r, "outcome") == "failed" && (detail.starts_with("rate_limit") || detail.starts_with("limit:"))
+    }
+    _ => false
+  }
+}
+
 fn bad_fast(args : base_codec::Json) -> Bool {
   match base_codec::json_get(args,"fast") { None | Some(Null) | Some(Bool(_)) => false; _ => true }
 }
@@ -580,7 +593,8 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   let defer_transfer = infer && owner.active.contains(key)
   let active_turn_id = match owner.active.get(key) { Some(r) if defer_transfer => r.turn; _ => "" }
   let done = HandoffReply::ModelChange(dest,base_codec::json_stringify(c),by)
-  match try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",now,active_turn_id,"",TurnFailKind::Other,Some(done),change=Some(c),active_turn~,defer_transfer~,infer_runtime~) {
+  let resume_unanswered = !active_turn && !defer_transfer && last_turn_is_quota_failed(db, key)
+  match try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",now,active_turn_id,"",TurnFailKind::Other,Some(done),change=Some(c),active_turn~,defer_transfer~,infer_runtime~,resume_unanswered~) {
     Ok(_) => {
       if defer_transfer { owner.failover.model_probe.set(key,(active_turn_id,active_turn_id)) }
       None

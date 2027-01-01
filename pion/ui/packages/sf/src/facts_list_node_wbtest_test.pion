@@ -95,3 +95,21 @@ test "a facts list: a value of several lines starts at its row's top, its label 
   if !(vh > lh * 1.5) { panic("assertion failed at facts_list_node_wbtest.mbt:87: \{dmath::format_double_shortest(vh)} \{dmath::format_double_shortest(lh)}") }
   if !((ly - vy).abs() <= 1.0) { panic("assertion failed at facts_list_node_wbtest.mbt:88: \{dmath::format_double_shortest(ly)} \{dmath::format_double_shortest(vy)}") }
 }
+
+///|
+test "a small facts list: its rows no higher than their words, a value on its label's line, all past the widest label" {
+  let t = u5_case(fn(root) {
+    facts_list_node(root, ["来源", "核对码"], small=true, least=40.0, fn(list) {
+      fact_row_node(list, "来源", fn(v) { words_node(v, fn() { "Slack" }, fn() { fact_small_label_words }) |> ignore })
+      fact_row_node(list, "核对码", fn(v) { words_node(v, fn() { "K7M-4PX" }, fn() { fact_small_label_words }) |> ignore })
+    })
+    |> ignore
+  })
+  let at = fn(words : String) { collections::opt_unwrap(t.rect_of(words)) }
+  let (source, slack, code, said) = (at("来源"), at("Slack"), at("核对码"), at("K7M-4PX"))
+  if source.1 != slack.1 || code.1 != said.1 { panic("a value off its label's line: \{source.1} \{slack.1}, \{code.1} \{said.1}") }
+  if slack.0 != said.0 || slack.0 < code.0 + code.2 { panic("the values not in one column past the widest label: \{slack.0} \{said.0}, \{code.0 + code.2}") }
+  let apart = code.1 - (source.1 + source.3)
+  if apart < 0.0 || code.1 - source.1 >= fact_row_h { panic("rows \{code.1 - source.1} from one to the next") }
+  if !(t.audit() == []) { panic(t.audit().join(" | ")) }
+}

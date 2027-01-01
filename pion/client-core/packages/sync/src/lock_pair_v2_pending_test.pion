@@ -551,7 +551,7 @@ test "pair pendingApprovals: approved from what was kept while the new device st
   let states : Array[String] = []
   let state = fn() -> String {
     match w.fresh.personal_pair_state() {
-      Some(j) => match pair_jstr(j, "state") { Some(s) => s; None => "?" }
+      Some(tp) => tp.state
       None => "-"
     }
   }

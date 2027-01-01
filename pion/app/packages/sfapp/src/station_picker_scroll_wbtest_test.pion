@@ -1,0 +1,623 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+fn sp_bench_station_json(i : Int, tick : Int, offline? : Bool) -> codec::Json {
+  let is_offline = offline.unwrap_or(false)
+  let id = "st-\{i + 1}"
+  let name = "Station-\{i + 1}"
+  let cpu = 15 + ((i * 7 + tick * 3) % 75)
+  let mem = 20 + ((i * 11 + tick * 5) % 70)
+  let disk = 30 + ((i * 13) % 60)
+  let running = (i + tick) % 5
+  let mk_meter = fn(label : String, short : String, pct : Int, big : String, unit : String) {
+    let lvl = if pct >= 85 { "red" } else if pct >= 70 { "amber" } else { "normal" }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("label", codec::Json::String(label)),
+      ("short", codec::Json::String(short)),
+      ("percent", codec::Json::Number(pct.to_double(), None)),
+      ("left", codec::Json::Number((100 - pct).to_double(), None)),
+      ("level", codec::Json::String(lvl)),
+      ("value", codec::Json::String("\{pct}%")),
+      ("remaining", codec::Json::String("\{100 - pct}%")),
+      ("big", codec::Json::String(big)),
+      ("unit", codec::Json::String(unit)),
+      ("title", codec::Json::String(label)),
+      ("total", codec::Json::String("")),
+    ]))
+  }
+  let m_cpu = mk_meter("CPU", "CPU", cpu, cpu.to_string(), "%")
+  let m_mem = mk_meter("内存", "内存", mem, "\{16 + i}.4", "GB")
+  let m_disk = mk_meter("磁盘", "磁盘", disk, "\{200 + i * 10}", "GB")
+  let managed = i % 3 == 0
+  let fields : Array[(String, codec::Json)] = [
+    ("id", codec::Json::String(id)),
+    ("station", codec::Json::String("ws1/" + id)),
+    ("name", codec::Json::String(name)),
+    ("emoji", codec::Json::String("")),
+    ("icon", codec::Json::String("")),
+    ("online", if is_offline { codec::Json::False } else { codec::Json::True }),
+    ("mode", codec::Json::String("chat")),
+    ("summary", codec::Json::String(if is_offline { "离线" } else { "在线" })),
+    ("consoleManaged", if managed { codec::Json::True } else { codec::Json::False }),
+    ("consoleOnly", codec::Json::False),
+    ("acceptAutoChats", codec::Json::True),
+    ("overview", codec::Json::Object(collections::ordered_map_from_array([
+      ("counts", codec::Json::Object(collections::ordered_map_from_array([
+        ("sessions", codec::Json::Number((10 + i).to_double(), None)),
+        ("running", codec::Json::Number(running.to_double(), None)),
+        ("warm", codec::Json::Number(1.0, None)),
+      ]))),
+    ]))),
+    ("host", codec::Json::Object(collections::ordered_map_from_array([
+      ("identity", codec::Json::String("box-\{i + 1}")),
+      ("os", codec::Json::String("linux")),
+      ("meters", if is_offline { codec::Json::Array([]) } else { codec::Json::Array([m_cpu, m_mem, m_disk]) }),
+      ("egressText", codec::Json::String("")),
+    ]))),
+  ]
+  codec::Json::Object(collections::ordered_map_from_array(fields))
+}
+
+fn sp_bench_station_row(i : Int, tick : Int) -> core_bus::TypedStationRow {
+  let id = "st-\{i + 1}"
+  let name = "Station-\{i + 1}"
+  let cpu = 15 + ((i * 7 + tick * 3) % 75)
+  let mem = 20 + ((i * 11 + tick * 5) % 70)
+  let disk = 30 + ((i * 13) % 60)
+  let running = (i + tick) % 5
+  let mk_m = fn(label : String, short : String, pct : Int, big : String, unit : String) {
+    let lvl = if pct >= 85 { "red" } else if pct >= 70 { "amber" } else { "normal" }
+    core_bus::TypedMeter::{
+      label, short, percent: pct.to_int64(), left: (100 - pct).to_int64(), level: lvl,
+      value: "\{pct}%", remaining: "\{100 - pct}%", big, unit, title: label, title_short: None,
+      total: "", total_short: None, note: None,
+    }
+  }
+  let ov = Some(core_bus::TypedOverviewRow::{
+    viewer: None,
+    counts: Some(core_bus::TypedCounts::{ sessions: (10 + i).to_int64(), running: running.to_int64(), warm: 1L }),
+    disk: None, drive: None, features: None,
+  })
+  let host = Some(core_bus::TypedHostRow::{
+    identity: "box-\{i + 1}",
+    os: "linux",
+    meters: core_bus::Rows::of([
+      mk_m("CPU", "CPU", cpu, cpu.to_string(), "%"),
+      mk_m("内存", "内存", mem, "\{16 + i}.4", "GB"),
+      mk_m("磁盘", "磁盘", disk, "\{200 + i * 10}", "GB"),
+    ]),
+    egress_text: "",
+  })
+  core_bus::TypedStationRow::{
+    ..settings::station_row_sample("ws1/" + id, name, online=true, overview=ov),
+    id,
+    host,
+    console_managed: Some(i % 3 == 0),
+    accept_auto_chats: true,
+    summary: "在线",
+  }
+}
+
+fn sp_bench_newchat(count : Int, tick : Int, restricted : Bool, offline_idx? : Int) -> codec::Json {
+  let off_i = offline_idx.unwrap_or(-1)
+  let list : Array[codec::Json] = []
+  for i in 0..<count {
+    list.push(sp_bench_station_json(i, tick, offline=i == off_i))
+  }
+  let fields : Array[(String, codec::Json)] = [
+    ("kept", codec::Json::String("st-1")),
+    ("stations", codec::Json::Array(list)),
+    ("any", codec::Json::True),
+    ("station", list[0]),
+    ("model", codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("claude-sonnet-4")),
+      ("label", codec::Json::String("Claude Sonnet 4")),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("runtime", codec::Json::String("claude")),
+    ("waiting", codec::Json::False),
+    ("pick", codec::Json::Null),
+    ("preset", codec::Json::String(if restricted { "p-demo" } else { "" })),
+    ("presetName", codec::Json::String(if restricted { "Demo Preset" } else { "" })),
+    ("presetStations", if restricted { codec::Json::True } else { codec::Json::False }),
+    ("presetOwn", codec::Json::True),
+    ("presetNarrowed", codec::Json::False),
+    ("presetStation", codec::Json::String(if restricted { "ws1/st-1" } else { "" })),
+    ("presetModel", codec::Json::False),
+    ("presets", codec::Json::Array([])),
+    ("presetMarks", codec::Json::Array([])),
+    ("autoStation", codec::Json::False),
+    ("stationMode", codec::Json::String("station")),
+    ("stationLabels", codec::Json::Null),
+    ("selectedStations", codec::Json::Array([])),
+    ("autoPoolCount", codec::Json::Number(count.to_double(), None)),
+  ]
+  codec::Json::Object(collections::ordered_map_from_array(fields))
+}
+
+fn sp_bench_open(count : Int, restricted : Bool, w : Double, h : Double, platform : Int, scale : Double, tick : signals::Signal[Int], offline_idx? : signals::Signal[Int], picked_ids? : Array[String], corners_held? : Bool) -> (ui::Tester, signals::Ref[Int], signals::Ref[Int], signals::Ref[Int], () -> Unit) {
+  new_run()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  let base = sffixture::fixture("newchat-station-many")
+  let st_head : codec::Json = codec::Json::Array([])
+  let was_typed = sfbase::chats_typed_lookup.v
+  let cur_tick_typed = signals::ref_new(-1)
+  let cached_typed : signals::Ref[Option[core_bus::TypedView]] = signals::ref_new(None)
+  let stations_typed_reads = signals::ref_new(0)
+  let newchat_reads = signals::ref_new(0)
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, st_head) {
+      stations_typed_reads.v = stations_typed_reads.v + 1
+      let tk = signals::untracked(fn() { tick.get() })
+      if cur_tick_typed.v != tk || cached_typed.v is None {
+        let rows : Array[core_bus::TypedStationRow] = []
+        for i in 0..<count { rows.push(sp_bench_station_row(i, tk)) }
+        cached_typed.v = Some(core_bus::TypedView::Stations(core_bus::Rows::of(rows)))
+        cur_tick_typed.v = tk
+      }
+      cached_typed.v
+    } else {
+      was_typed(v)
+    }
+  }
+  let st_net_reads = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "newChat" {
+        newchat_reads.v = newchat_reads.v + 1
+        let tk = tick.get()
+        let off = match offline_idx { Some(s) => s.get(); None => -1 }
+        return sfbase::Topic::{ value: Some(sp_bench_newchat(count, tk, restricted, offline_idx=off)), error: None, version: tk + 1 + (if off >= 0 { 100 + off } else { 0 }) }
+      }
+      if name == "stations" {
+        let tk = tick.get()
+        return sfbase::Topic::{ value: Some(st_head), error: None, version: tk + 1 }
+      }
+      if name == "stationNet" {
+        st_net_reads.v = st_net_reads.v + 1
+        let j = codec::Json::Object(collections::ordered_map_from_array([
+          ("via", codec::Json::String("direct")),
+          ("path", codec::Json::String("直连")),
+          ("rtt", codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String("28 ms")),
+            ("level", codec::Json::String("normal")),
+          ]))),
+        ]))
+        return sfbase::Topic::{ value: Some(j), error: None, version: 1 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+    call: fn(name, params, done) {
+      if name == "newChat.pick" {
+        match picked_ids {
+          Some(out) => {
+            let sid = settings::text(Some(params), "station")
+            if sid != "" { out.push(sid) }
+          }
+          None => ()
+        }
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  let t = ui::Tester::new(
+    fn(c) { view(c, src) },
+    tree=app_tree(src),
+    w=w,
+    h=h,
+    scale=scale,
+    platform=platform,
+    env=[("STILLFAIL_LOOK", "comma")],
+    corners_held=corners_held.unwrap_or(true),
+    loc="src/sfapp/station_picker_scroll_wbtest_test.pion:180@stillfail",
+  )
+  t.set_frame_period(1000.0 / 120.0)
+  open_mode("newchat-station-many")
+  t.draw()
+  presented_rested(t)
+  t.run_for(ui::move_most_ms)
+  (t, st_net_reads, stations_typed_reads, newchat_reads, fn() { sfbase::chats_typed_lookup.v = was_typed })
+}
+
+test "station picker scroll reuse: narrow 351x805 Android Comma + wide 1280x800" {
+  let tick = signals::signal(0)
+  let (t, _, st_r, _, restore1) = sp_bench_open(16, true, 351.0, 805.0, 2, 3.25, tick)
+  let mut list_y = 500.0
+  let mut list_x = 175.0
+  match t.rect_of("Station-2") {
+    Some((x, y, rw, rh)) => {
+      list_x = x + rw / 2.0
+      list_y = y + rh / 2.0
+    }
+    None => { restore1(); panic("Station-2 not visible after opening picker") }
+  }
+  // Verify initial live CPU reading on Station-1 (i=0, tick=0 => 15%)
+  if t.find("CPU 15%") is Option::None {
+    restore1()
+    panic("Station-1 initial CPU 15% not visible")
+  }
+  // Warm pool with one scroll down + back to top before measuring steady scroll
+  for _ in 0..<12 {
+    t.wheel(list_x, list_y, 60.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if t.find("Station-16") is Option::None {
+    restore1()
+    panic("Station-16 not visible after scrolling to bottom")
+  }
+  // Station-16 (i=15, tick=0 => cpu = 15 + (15*7)%75 = 45%)
+  if t.find("CPU 45%") is Option::None {
+    restore1()
+    panic("recycled row at bottom did not refresh CPU meter for Station-16 (expected CPU 45%)")
+  }
+  for _ in 0..<12 {
+    t.wheel(list_x, list_y, -60.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if t.find("Station-1") is Option::None {
+    restore1()
+    panic("Station-1 not visible after scrolling back to top")
+  }
+  // Steady scroll down then up across populated pool: must be exact 0 made / 0 gone
+  let st_a0 = st_r.v
+  t.tree_frames_from_now()
+  for _ in 0..<12 {
+    t.wheel(list_x, list_y, 60.0)
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<12 {
+    t.wheel(list_x, list_y, -60.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let st_a_d = st_r.v - st_a0
+  let f_a = t.tree_frames()
+  let a_made = collections::arr_fold(f_a, 0, fn(n, f) { n + f.made })
+  let a_gone = collections::arr_fold(f_a, 0, fn(n, f) { n + f.let_go })
+  if st_a_d != 0 {
+    restore1()
+    panic("narrow scroll triggered typed stations read: st_typed_d=\{st_a_d}")
+  }
+  if a_made != 0 || a_gone != 0 {
+    restore1()
+    panic("narrow steady scroll allocated or freed nodes: made=\{a_made} gone=\{a_gone}")
+  }
+
+  // Test A2: Android touch drag prefetch warm-up, then steady touch drag must be 0 made / 0 gone
+  // (stay within the scrollable body past `head` so neither `head` height crossing invar's spare_most=4 nor edge overscroll triggers)
+  t.drag(list_x, list_y + 100.0, list_x, list_y - 180.0)
+  t.run_for(ui::move_most_ms)
+  t.tree_frames_from_now()
+  t.drag(list_x, list_y + 60.0, list_x, list_y - 60.0)
+  t.run_for(ui::move_most_ms)
+  let d1_frames = t.tree_frames()
+  t.tree_frames_from_now()
+  t.drag(list_x, list_y - 60.0, list_x, list_y + 60.0)
+  t.run_for(ui::move_most_ms)
+  let d2_frames = t.tree_frames()
+  let d1_m = collections::arr_fold(d1_frames, 0, fn(n, f) { n + f.made })
+  let d1_g = collections::arr_fold(d1_frames, 0, fn(n, f) { n + f.let_go })
+  let d2_m = collections::arr_fold(d2_frames, 0, fn(n, f) { n + f.made })
+  let d2_g = collections::arr_fold(d2_frames, 0, fn(n, f) { n + f.let_go })
+  let drag_steady_made = d1_m + d2_m
+  let drag_steady_gone = d1_g + d2_g
+  if drag_steady_made != 0 || drag_steady_gone != 0 {
+    restore1()
+    panic("narrow steady touch drag after warm-up allocated or freed nodes: d1=(\{d1_m}/\{d1_g}) d2=(\{d2_m}/\{d2_g})")
+  }
+
+  // Return to top before Test B so Station-1 is visible for the live CPU meter assertion
+  t.wheel(list_x, list_y, -1000.0)
+  t.run_for(ui::move_most_ms)
+
+  // Test B: Push 5 metric-only newChat updates while drawer is open
+  let st_b0 = st_r.v
+  t.tree_frames_from_now()
+  for step in 1..=5 {
+    tick.set(step)
+    t.frame()
+  }
+  let st_b_d = st_r.v - st_b0
+  let f_b = t.tree_frames()
+  let b_made = collections::arr_fold(f_b, 0, fn(n, f) { n + f.made })
+  let b_gone = collections::arr_fold(f_b, 0, fn(n, f) { n + f.let_go })
+  if b_made != 0 || b_gone != 0 {
+    restore1()
+    panic("metric ticks rebuilt row nodes: made=\{b_made} gone=\{b_gone}")
+  }
+  if st_b_d != 0 {
+    restore1()
+    panic("restricted metric ticks read typed stations: st_typed_d=\{st_b_d}")
+  }
+  // Live metric update must refresh Station-1 in place (tick=5 => cpu = 15 + 15 = 30%)
+  if t.find("CPU 30%") is Option::None {
+    restore1()
+    panic("Station-1 live CPU meter did not update to CPU 30% on tick=5")
+  }
+  restore1()
+
+  // Test B2: Unrestricted preset, separate newChat tick vs stations tick
+  let nc_tick2 = signals::signal(0)
+  let st_tick2 = signals::signal(0)
+  let base2 = sffixture::fixture("newchat-station-many")
+  let st_head2 : codec::Json = codec::Json::Array([])
+  let was_typed2 = sfbase::chats_typed_lookup.v
+  let restore2 = fn() { sfbase::chats_typed_lookup.v = was_typed2 }
+  let st_reads2 = signals::ref_new(0)
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, st_head2) {
+      st_reads2.v += 1
+      let tk = signals::untracked(fn() { st_tick2.get() })
+      let rows : Array[core_bus::TypedStationRow] = []
+      for i in 0..<16 { rows.push(sp_bench_station_row(i, tk)) }
+      Some(core_bus::TypedView::Stations(core_bus::Rows::of(rows)))
+    } else {
+      was_typed2(v)
+    }
+  }
+  let src2 = sfbase::Source::{
+    ..base2,
+    topic_read: fn(name, params) {
+      if name == "newChat" {
+        let tk = nc_tick2.get()
+        return sfbase::Topic::{ value: Some(sp_bench_newchat(16, tk, false)), error: None, version: tk + 1 }
+      }
+      if name == "stations" {
+        let tk = st_tick2.get()
+        return sfbase::Topic::{ value: Some(st_head2), error: None, version: tk + 1 }
+      }
+      if name == "stationNet" {
+        let j = codec::Json::Object(collections::ordered_map_from_array([
+          ("via", codec::Json::String("direct")),
+          ("path", codec::Json::String("直连")),
+          ("rtt", codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String("28 ms")),
+            ("level", codec::Json::String("normal")),
+          ]))),
+        ]))
+        return sfbase::Topic::{ value: Some(j), error: None, version: 1 }
+      }
+      base2.topic(name, params).get().snapshot()
+    },
+  }
+  new_run()
+  sf::presenters_reset()
+  sf::set_comma_look(true)
+  let t2 = ui::Tester::new(
+    fn(c) { view(c, src2) },
+    tree=app_tree(src2),
+    w=351.0, h=805.0, scale=3.25, platform=2,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/station_picker_scroll_wbtest_test.pion:300@stillfail",
+  )
+  open_mode("newchat-station-many")
+  t2.draw()
+  presented_rested(t2)
+  t2.run_for(ui::move_most_ms)
+  // Pure newChat metric ticks must NOT re-read typed stations topic
+  let st_nc0 = st_reads2.v
+  for step in 1..=5 {
+    nc_tick2.set(step)
+    t2.frame()
+  }
+  let st_nc_only_d = st_reads2.v - st_nc0
+  if st_nc_only_d != 0 {
+    restore2()
+    panic("newChat-only ticks re-read typed stations topic: st_typed_d=\{st_nc_only_d}")
+  }
+  // Stations topic updates must read typed view at most once per version (memoized across all 4 consumers)
+  let st_s0 = st_reads2.v
+  for step in 1..=5 {
+    st_tick2.set(step)
+    t2.frame()
+  }
+  let st_s_d = st_reads2.v - st_s0
+  if st_s_d > 5 {
+    restore2()
+    panic("stations ticks read typed view more than once per version: st_typed_d=\{st_s_d}")
+  }
+  restore2()
+
+  // Test D: Wide 1280x800 table scroll reuse (exact 0 made / 0 gone steady)
+  let (tw, _, _, _, restore_w) = sp_bench_open(16, true, 1280.0, 800.0, 0, 2.0, tick)
+  let mut wx = 640.0
+  let mut wy = 400.0
+  match tw.rect_of("Station-2") {
+    Some((x, y, rw, rh)) => {
+      wx = x + rw / 2.0
+      wy = y + rh / 2.0
+    }
+    None => { restore_w(); panic("wide Station-2 not visible") }
+  }
+  // Warm pool once
+  for _ in 0..<8 {
+    tw.wheel(wx, wy, 60.0)
+    tw.run_for(ui::move_most_ms)
+  }
+  if tw.find("Station-16") is Option::None {
+    restore_w()
+    panic("wide Station-16 not visible after scrolling to bottom")
+  }
+  for _ in 0..<8 {
+    tw.wheel(wx, wy, -60.0)
+    tw.run_for(ui::move_most_ms)
+  }
+  tw.tree_frames_from_now()
+  for _ in 0..<8 {
+    tw.wheel(wx, wy, 60.0)
+    tw.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<8 {
+    tw.wheel(wx, wy, -60.0)
+    tw.run_for(ui::move_most_ms)
+  }
+  let f_d = tw.tree_frames()
+  let d_made = collections::arr_fold(f_d, 0, fn(n, f) { n + f.made })
+  let d_gone = collections::arr_fold(f_d, 0, fn(n, f) { n + f.let_go })
+  restore_w()
+  if d_made != 0 || d_gone != 0 {
+    panic("wide steady scroll allocated or freed nodes: made=\{d_made} gone=\{d_gone}")
+  }
+}
+
+test "station picker reuse correctness: search rebind, click target, multi-select, offline transition, head keyboard reveal" {
+  // 1. Scroll down to Station-16, click it -> must dispatch pick_new for st-16 (not stale st-1)
+  {
+    let tick = signals::signal(0)
+    let picked_ids : Array[String] = []
+    let (t, _, _, _, restore) = sp_bench_open(16, true, 351.0, 805.0, 2, 3.25, tick, picked_ids=picked_ids)
+    let (lx, ly, rw, rh) = collections::opt_unwrap(t.rect_of("Station-2"))
+    for _ in 0..<12 {
+      t.wheel(lx + rw / 2.0, ly + rh / 2.0, 60.0)
+      t.run_for(ui::move_most_ms)
+    }
+    if t.find("Station-16") is Option::None {
+      restore()
+      panic("Station-16 not visible after scrolling")
+    }
+    t.click(.Button, label="Station-16")
+    t.run_for(ui::move_most_ms)
+    restore()
+    if picked_ids != ["st-16"] {
+      panic("recycled row dispatched wrong pick_new station id: expected [st-16], got \{picked_ids.join(",")}")
+    }
+  }
+  // 2. Search filter rebinds recycled row to Station-14, then clearing shows Station-1 again
+  // (corners_held=false: pre-existing sp_compact_row radius 14 vs sheet corner 38 when filtered to 1 row)
+  {
+    let tick = signals::signal(0)
+    let (t, _, _, _, restore) = sp_bench_open(16, true, 351.0, 805.0, 2, 3.25, tick, corners_held=false)
+    let sf_rect = t.get(.TextField).rect
+    t.tap(sf_rect.0 + sf_rect.2 / 2.0, sf_rect.1 + sf_rect.3 / 2.0)
+    t.type_text("Station-14")
+    t.run_for(ui::move_most_ms)
+    if t.find("Station-14") is Option::None {
+      restore()
+      panic("search did not show Station-14 in recycled row")
+    }
+    let has_stale = collections::arr_iter(t.words()).any(fn(w) { w.5 > 0.0 && (w.0 == "Station-1" || w.0 == "Station-2") })
+    if has_stale {
+      restore()
+      panic("stale row remained visible after searching Station-14")
+    }
+    let clr = t.get(.Button, label=panel_search_clear_label()).rect
+    t.tap(clr.0 + clr.2 / 2.0, clr.1 + clr.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let ok_top = t.find("Station-1") is Some(_)
+    restore()
+    if !ok_top {
+      panic("Station-1 did not reappear after clearing search")
+    }
+  }
+  // 3. Multi-select toggle shows checkboxes and keeps rows selectable across scroll
+  {
+    let tick = signals::signal(0)
+    let (t, _, _, _, restore) = sp_bench_open(16, true, 351.0, 805.0, 2, 3.25, tick)
+    t.click(.Button, label="多选")
+    t.run_for(ui::move_most_ms)
+    let (lx, ly, rw, rh) = collections::opt_unwrap(t.rect_of("Station-2"))
+    for _ in 0..<12 {
+      t.wheel(lx + rw / 2.0, ly + rh / 2.0, 60.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label="Station-16")
+    t.run_for(ui::move_most_ms)
+    let checked16 = collections::arr_iter(t.semantics()).any(fn(n) { n.role == .Button && n.label == "Station-16" && n.check is Some(view::Check::On) })
+    restore()
+    if !checked16 {
+      panic("Station-16 checkbox did not toggle on in multi-select mode")
+    }
+  }
+  // 4. Online -> offline transition on console-managed Station-4 drops meters and shows 离线
+  {
+    let tick = signals::signal(0)
+    let off = signals::signal(-1)
+    let (t, _, _, _, restore) = sp_bench_open(16, true, 351.0, 805.0, 2, 3.25, tick, offline_idx=off)
+    // Station-4 is i=3, tick=0 => cpu = 15 + 21 = 36%
+    if t.find("CPU 36%") is Option::None {
+      restore()
+      panic("Station-4 online CPU 36% not visible before going offline")
+    }
+    off.set(3)
+    t.run_for(ui::move_most_ms)
+    let has_offline = t.find("离线") is Some(_)
+    let stale_cpu = t.find("CPU 36%") is Some(_)
+    // Verify offline managed Station-4's console mark stays opaque (opacity >= 0.99, not dimmed to 0.45)
+    let mark_label = sf::t("web-pages.stations.consoleMachine")
+    let row4 = collections::arr_iter(t.semantics()).find_first(fn(n) { n.role == .Button && n.label == "Station-4" })
+    let mut found_mark = false
+    let mut mark_alpha_ok = false
+    let mut diag = ""
+    match row4 {
+      Some(btn) => {
+        let (rx, ry, rw, rh) = btn.rect
+        let imgs = collections::arr_filter_map(t.all(.Image, label=mark_label), fn(n) {
+          let (mx, my, mw, mh) = n.rect
+          if mx >= rx - 1.0 && mx + mw <= rx + rw + 1.0 && my >= ry - 1.0 && my + mh <= ry + rh + 1.0 {
+            Some(n)
+          } else { Option::None }
+        })
+        if imgs.length() > 0 {
+          found_mark = true
+          let (mx, my, mw, mh) = imgs[0].rect
+          let drawn = collections::arr_filter(t.drawn_order(), fn(d) {
+            d.1 >= mx - 1.0 && d.1 + d.3 <= mx + mw + 1.0 && d.2 >= my - 1.0 && d.2 + d.4 <= my + mh + 1.0
+          })
+          mark_alpha_ok = drawn.length() > 0 && collections::arr_iter(drawn).all(fn(d) { d.5 >= 0.99 })
+          let dstr = collections::arr_map(drawn, fn(d) { "k\{d.0}:a\{d.5}" }).join(",")
+          diag = "mark=\{mx},\{my},\{mw}x\{mh} drawn=[\{dstr}]"
+        } else {
+          // Fallback: check drawn instances right of Station-4 label text inside the button rect
+          let name_r = t.rect_of("Station-4")
+          match name_r {
+            Some((tx, ty, tw, th)) => {
+              let drawn = collections::arr_filter(t.drawn_order(), fn(d) {
+                d.1 >= tx + tw - 1.0 && d.1 <= tx + tw + 30.0 && d.2 >= ty - 4.0 && d.2 + d.4 <= ty + th + 6.0 && d.3 >= 8.0 && d.3 <= 20.0
+              })
+              found_mark = drawn.length() > 0
+              mark_alpha_ok = drawn.length() > 0 && collections::arr_iter(drawn).all(fn(d) { d.5 >= 0.99 })
+              let dstr = collections::arr_map(drawn, fn(d) { "k\{d.0}@\{d.1},\{d.2},\{d.3}x\{d.4}:a\{d.5}" }).join(",")
+              diag = "btn=\{rx},\{ry},\{rw}x\{rh} name=\{tx},\{ty},\{tw}x\{th} drawn=[\{dstr}]"
+            }
+            Option::None => ()
+          }
+        }
+      }
+      Option::None => ()
+    }
+    restore()
+    if !has_offline || stale_cpu {
+      panic("Station-4 offline transition failed: offline=\{has_offline} stale_cpu=\{stale_cpu}")
+    }
+    if !found_mark || !mark_alpha_ok {
+      panic("Station-4 offline console mark missing or dimmed: found=\{found_mark} alpha_ok=\{mark_alpha_ok} diag=\{diag}")
+    }
+  }
+  // 5. With restricted preset head bar, keyboard Down navigation to Station-16 reveals bottom row in view
+  {
+    let tick = signals::signal(0)
+    let (t, _, _, _, restore) = sp_bench_open(16, true, 351.0, 805.0, 2, 3.25, tick)
+    let sf_rect = t.get(.TextField).rect
+    t.tap(sf_rect.0 + sf_rect.2 / 2.0, sf_rect.1 + sf_rect.3 / 2.0)
+    for _ in 0..<15 {
+      t.key(ui::key_code_down)
+      t.frame()
+    }
+    t.run_for(ui::move_most_ms)
+    let bot = t.rect_of("Station-16")
+    restore()
+    match bot {
+      Some((_, y, _, h)) if h > 0.0 && y + h <= 805.0 + 1.0 => ()
+      _ => panic("keyboard navigation with head constraint bar did not reveal Station-16 in viewport")
+    }
+  }
+}

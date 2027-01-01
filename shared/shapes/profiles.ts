@@ -761,6 +761,11 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["label", "String", { said: true }],
     ["value", "String", { said: true }],
   ], { doc: "One key-value diagnostic line explaining why reasoning effort levels are unavailable." }),
+  StationScopeView: struct([
+    ["auto", "bool"],
+    ["stations", vec("String")],
+    ["stationLabels", opt(map("String")), { skipNone: true }],
+  ], { doc: "Which stations an existing native chat may automatically switch among." }),
   PickView: struct([
     ["fastAvailable", opt("bool")],
     ["fastUnavailable", opt("bool"), { doc: "An open MAR chat was set to Fast on an account or station that no longer runs it: show the speed control with Fast disabled so the person can switch to Standard." }],
@@ -821,6 +826,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["runtimesMissing", opt(vec("RuntimeKind")), { skipNone: true, doc: "Those of `runtimes` the station has not installed (its overview's `updates`): offered greyed, with a way to\nits settings to install them. Omitted when none." }],
     ["unrunnable", opt("u32"), { skipNone: true, doc: "How many of its models none of whose runtimes is installed on the station: left out of `options`, or listed\nthere marked `unrunnable` after `pick.set {showUnrunnable:true}` (reset each time the panel opens). Omitted when none." }],
     ["showUnrunnable", opt("bool"), { skipNone: true, doc: "Those models are listed (`pick.set {showUnrunnable:true}`). Omitted when not." }],
+    ["stationScope", opt("StationScopeView"), { skipNone: true, doc: "Automatic station switching scope for an existing native chat." }],
+    ["stationScopeWritable", opt("bool"), { skipNone: true, doc: "Whether the station supports editing stationScope via POST /sessions/:key/stations." }],
   ], { doc: "A model control (the `pick` topic): what runs it now (`value`), what is picked in its panel so far (`draft`,\nuntil `pick.save`), and what they say. An account kept to that does not run the model picked gives way to the\nstation's pick, said so (`dropped`, `force`)." }),
   ContextLevel: struct([
     ["id", "String", { doc: "Its tokens in digits; \"\" the model's whole window." }],

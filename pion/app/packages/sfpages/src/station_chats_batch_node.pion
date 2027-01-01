@@ -75,21 +75,15 @@ fn batch_peer_options(core : settings::Core, address : String) -> Array[BatchPee
       Option::None => ""
     }
   }
-  match raw {
-    Some(codec::Json::Array(list)) => {
-      for x in list {
-        let s = Some(x)
-        let st_addr = settings::text(s, "station")
-        let id = settings::text(s, "id")
-        let online = settings::flag(s, "online")
-        let mode = settings::text(s, "mode")
-        if online && mode != "tasks" && settings::station_switches_chats(s) && id != "" && st_addr != address && id != self_id {
-          let name = settings::text(s, "name")
-          out.push(BatchPeerOption::{ id: id, name: if name != "" { name } else { id } })
+  match sfbase::stations_view_of(raw) {
+    Some(list) => {
+      for s in list {
+        if s.online && settings::station_row_is_work(s) && settings::station_row_has(s, "scheduling") && s.id != "" && s.station != address && s.id != self_id {
+          out.push(BatchPeerOption::{ id: s.id, name: if s.name != "" { s.name } else { s.id } })
         }
       }
     }
-    _ => ()
+    None => ()
   }
   out
 }
@@ -358,6 +352,8 @@ fn station_chats_batch_rows(v : view::View, st : BatchChatsState) -> Unit {
       .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
       |> ignore
       sf::style_node(bar, fn() { ui::css("w=Full") }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+      // (in Comma's look its first key's words on the line of the panel's words, its ground out past it)
+      sf::on_words_line_node(bar, by=ui::Space::S2_5.px())
       sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectAll") }, fn() { select_by(fn(_) { true }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
       sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectLocked") }, fn() { select_by(fn(r) { !r.station_auto }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
       sf::button_node(bar, fn() { sf::t("web-main.station.batchChats.selectStuck") }, fn() { select_by(fn(r) { r.stuck }) }, tone=.Ghost, compact=true, disabled=actions_running, loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore

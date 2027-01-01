@@ -86,7 +86,8 @@ fn cha_transport(gets : Array[String], last : Array[Int], read : Int, tag : Stri
       if path == "/changed/shared" || path == "/batch" { ok(k, 404, "{\"error\":\"no route POST\"}"); return }
       // (the background sweep held, so what is read of the chat is its opening's)
       if path == "/threads?archived=0&page=" { return }
-      ok(k, 200, if path.starts_with("/chats?marks=1") { "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}" } else { "[]" })
+      let reads = if read > 0 { "{\"7\":" + read.to_string() + "}" } else { "{}" }
+      ok(k, 200, if path.starts_with("/chats?marks=1") { "{\"reads\":" + reads + ",\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}" } else { "[]" })
     },
     stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
   }

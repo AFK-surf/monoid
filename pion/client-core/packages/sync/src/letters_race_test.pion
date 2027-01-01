@@ -22,7 +22,7 @@ fn GapRig::catching(self : GapRig) -> Unit {
   link.catching = Some(HistoryCatching::{
     epoch: 1, tallied: true, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new(),
   })
-  let slot = ChatOpenSlot::new(1L, OR_ST, 11)
+  let slot = ChatOpenSlot::new(1L, OR_ST, 11L)
   self.core.chat_open_sync.insert_slot(OR_ST, cos_slot_key(OR_ST, 11), slot)
   self.core.maybe_prioritize_catching_thread(OR_ST, 11, slot, false)
   self.tick(1)

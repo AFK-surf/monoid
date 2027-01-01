@@ -111,7 +111,7 @@ fn pc_allowed_of_station(db : sql::Sql, address : String) -> sql::SqlResult[Map[
 /// that allows none as `[]`, so no count reads it again alone.
 fn pc_allowed_of_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, Array[String]]] {
   let out : Map[String, Array[String]] = Map::new()
-  let q = "SELECT a.address, a.pid, a.station FROM pc_share_allow a JOIN (SELECT json_extract(value, '$[0]') AS address, json_extract(value, '$[1]') AS pid FROM json_each(?)) k ON a.address = k.address AND a.pid = k.pid ORDER BY a.address, a.pid, a.station"
+  let q = "SELECT a.address, a.pid, a.station FROM (SELECT json_extract(value, '$[0]') AS address, json_extract(value, '$[1]') AS pid FROM json_each(?)) k CROSS JOIN pc_share_allow a ON a.address = k.address AND a.pid = k.pid ORDER BY a.address, a.pid, a.station"
   let mut i = 0
   while i < pairs.length() {
     let batch : Array[base_codec::Json] = []

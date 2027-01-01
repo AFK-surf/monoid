@@ -413,20 +413,65 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json, caps : ba
 // with session/set_model, the effort's levels asked of `_kiro.dev/commands/options` and set with its `execute`; an effort
 // option said with no model option is set as config options are). A model set by its option goes alone: its effort is
 // chosen once its answer says the options the model has (`followed`).
+fn kiro_offered_models(models : base_codec::Json) -> Array[String] {
+  let out = agy_offered(models)
+  match prop(models, "availableModelIds") {
+    Arr(xs) => {
+      for x in xs {
+        match x { Str(id) if id.trim() != "" && !out.contains(id) => out.push(id); _ => () }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn kiro_resolve_model(asked : String, offered : Array[String]) -> String {
+  if asked == "" || offered.length() == 0 { return asked }
+  if offered.contains(asked) { return asked }
+  let want = station_sessions::model_key(asked)
+  let mut matched = ""
+  for m in offered {
+    if station_sessions::model_key(m) == want {
+      if matched != "" && matched != m { return asked }
+      matched = m
+    }
+  }
+  if matched != "" { return matched }
+  let base = station_sessions::base_model_key(asked)
+  if base != want {
+    for m in offered {
+      if station_sessions::model_key(m) == base {
+        if matched != "" && matched != m { return asked }
+        matched = m
+      }
+    }
+    if matched != "" { return matched }
+  }
+  asked
+}
+
 fn kiro_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk] {
   run.absorb(prop(res,"configOptions"))
   let current = field(prop(res,"models"),"currentModelId").trim()
   match station_drivers::kiro_option(run.options,"model") {
     Some(picker) => {
-      if run.model == "" { run.model = field(picker,"currentValue") }
-      if run.asked != "" && field(picker,"currentValue") != run.asked { return [acp_set_option(sid,field(picker,"id"),run.asked,sets_model=true)] }
-      return kiro_thought(run,sid,field(picker,"currentValue"))
+      let current_value = field(picker,"currentValue").trim()
+      let choices = station_drivers::kiro_choices(picker)
+      if current_value != "" && !choices.contains(current_value) { choices.push(current_value) }
+      let resolved = kiro_resolve_model(run.asked, choices)
+      if resolved != "" { run.model = resolved } else if run.model == "" { run.model = current_value }
+      if resolved != "" && current_value != resolved { return [acp_set_option(sid,field(picker,"id"),resolved,sets_model=true)] }
+      return kiro_thought(run,sid,current_value)
     }
     None => ()
   }
-  if run.model == "" { run.model = current }
+  let offered = kiro_offered_models(prop(res,"models"))
+  if current != "" && !offered.contains(current) { offered.push(current) }
+  let resolved = kiro_resolve_model(run.asked, offered)
+  if resolved != "" { run.model = resolved } else if run.model == "" { run.model = current }
   let out : Array[AcpAsk] = []
-  if run.asked != "" && current != run.asked { out.push(acp_set_model(sid,run.asked)) }
+  if resolved != "" && current != resolved { out.push(acp_set_model(sid,resolved)) }
   // (an effort option with no model's beside it set as it stands; else its levels asked of the commands)
   if station_drivers::kiro_option(run.options,"thought_level").is_some() {
     for ask in kiro_thought(run,sid,current) { out.push(ask) }

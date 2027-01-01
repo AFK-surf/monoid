@@ -80,3 +80,43 @@ test "a provider's own smaller limits hold on its route alone" (w : World) {
     Err(_) => panic("missing provider-models.json")
   }
 }
+
+test "cloud catalog aliases resolve provider-specific IDs without partial provider-models shadowing" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("provider-catalog-aliases")
+  let fw = "https://api.fireworks.ai/inference/v1"
+  let id = "accounts/fireworks/routers/kimi-k3p2-flash-flex"
+  // Cloud catalog has canonical kimi-k3.2-flash + alias kimi-k3p2-flash-flex -> kimi-k3.2-flash.
+  let cloud = "{\"etag\":\"a1\",\"models\":{\"kimi-k3.2-flash\":{\"maker\":\"moonshotai\",\"makerName\":\"Moonshot AI\",\"family\":\"Kimi\",\"input\":[\"text\",\"image\",\"video\"],\"context\":262144,\"output\":262144,\"cost\":{\"input\":0.3,\"output\":1.2,\"cacheRead\":0.006,\"cacheWrite\":0.3}},\"kimi-k3.1-pro\":{\"maker\":\"moonshotai\",\"context\":1048576,\"output\":1048576}},\"aliases\":{\"kimi-k3p2-flash-flex\":\"kimi-k3.2-flash\",\"kimi-latest\":\"kimi-k3.1-pro\"}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cloud.to_bytes()), "write cloud catalog")
+
+  // 1. Before provider-models.json exists, alias resolves capacity, vision, price, maker, and context window.
+  debug_assert(capacity_at(dir, id, Some(fw)) == (Some(262144), Some(262144)), "cloud alias capacity without provider-models")
+  debug_assert(catalog_sees_images_for(dir, id) == Some(true), "cloud alias vision")
+  match catalog_price4_for(w, dir, id) {
+    Some((i, o, cr, cw)) => debug_assert(i == 0.3 && o == 1.2 && cr == 0.006 && cw == 0.3, "cloud alias pricing")
+    None => panic("missing cloud alias pricing")
+  }
+  let prof = base_codec::json_obj([("models", base_codec::json_arr([base_codec::json_str(id)]))])
+  let makers = catalog_model_makers(dir, [prof])
+  debug_assert(field(prop(makers, id), "maker") == "moonshotai" && field(prop(makers, id), "family") == "Kimi", "cloud alias maker")
+  let caps = prop(catalog_context_caps(dir, [prof]), "windows")
+  debug_assert(base_codec::json_eq(prop(caps, id), base_codec::json_int(262144)), "cloud alias overview window")
+  debug_assert(context_window(dir, id, base_codec::json_int(128000)) == Some(262144), "cloud alias context_window")
+
+  // 2. Fireworks /v1/models lists kimi-k3p2-flash-flex with supports_image_input=true and NO context_length/output.
+  // Partial provider-models.json entry must merge under canonical cloud entry, never shadowing context/output/cost/maker.
+  learn_provider_model_facts(dir, "{\"data\":[{\"id\":\"" + id + "\",\"supports_image_input\":true}]}", true, at=[Some(fw)])
+  debug_assert(capacity_at(dir, id, Some(fw)) == (Some(262144), Some(262144)), "partial provider entry does not shadow cloud alias")
+  debug_assert(catalog_sees_images_for(dir, id) == Some(true), "vision kept after partial provider merge")
+  match catalog_price4_for(w, dir, id) {
+    Some((i, o, _, _)) => debug_assert(i == 0.3 && o == 1.2, "cloud alias price kept over partial provider entry")
+    None => panic("missing cloud alias price after partial provider merge")
+  }
+
+  // 3. A provider advertising a smaller context limit on an aliased model still clamps on its route alone.
+  let small_url = "https://small.example/v1"
+  learn_provider_model_facts(dir, "{\"data\":[{\"id\":\"accounts/fireworks/models/kimi-latest\",\"context_length\":131072}]}", true, at=[Some(small_url)])
+  debug_assert(capacity_at(dir, "accounts/fireworks/models/kimi-latest", Some(small_url)) == (Some(131072), Some(1048576)), "smaller provider limit clamps aliased model")
+  debug_assert(capacity_at(dir, "accounts/fireworks/models/kimi-latest", Some(fw)) == (Some(1048576), Some(1048576)), "other route keeps canonical cloud limit")
+}

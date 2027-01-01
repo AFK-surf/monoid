@@ -16,7 +16,9 @@ import "utf16"
 /// What is picked for a new chat in the made-up workspace, and in the model control's panel.
 pub struct NewFix {
   pub mut station : String
-  pub mut auto_station : Bool
+  pub mut all_stations : Bool
+  pub mut station_labels : Option[codec::Json]
+  pub mut selected_stations : Array[String]
   pub mut model : String
   pub mut runtime : String
   pub mut effort : String
@@ -324,6 +326,10 @@ pub fn fix_preset_one(id : String) -> Option[codec::Json] {
     let at = if settings::text(Some(d), "station") == "" { home } else { settings::text(Some(d), "station") }
     codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String(settings::text(Some(d), "path"))), ("repo", codec::Json::String(settings::text(Some(d), "repo"))), ("station", codec::Json::String(at)), ("stationName", codec::Json::String(name_of(at)))]))
   }))), ("instructions", codec::Json::String(settings::text(one, "instructions"))), ("autoStation", (if settings::flag(one, "autoStation") { codec::Json::True } else { codec::Json::False })), ("station", codec::Json::String(settings::text(one, "station"))), ("stations", codec::Json::Array(settings::items(one, "stations"))), ("whose", codec::Json::String(if mine { "我" } else { settings::text(one, "whose") }))])
+  match settings::field(one, "stationLabels") {
+    Option::Some(ls) if (match ls { .Object(_) => true, _ => false }) => out.set("stationLabels", ls)
+    _ => ()
+  }
   match settings::field(one, "model") {
     Option::Some(m) if (match m { .Object(_) => true, _ => false }) => out.set("model", m)
     _ => ()
@@ -413,18 +419,18 @@ pub fn fix_station(id : String) -> codec::Json {
   }
   match id {
     "st2" => {
-      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop")), ("summary", codec::Json::String("空闲 · Apple M4 · 16 GB · macOS 26")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("host", fix_host("maple", "darwin", "arm64", "Apple M4", [fix_meter("CPU", 91, "ok", "91", "%"), fix_meter("内存", 9, "red", "1.4", "GB"), fix_meter("磁盘", 12, "amber", "28", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(0.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]
+      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("icon", codec::Json::String("glyph:laptop")), ("summary", codec::Json::String("空闲 · Apple M4 · 16 GB · macOS 26")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("labels", fix_station_labels_of("st2")), ("host", fix_host("maple", "darwin", "arm64", "Apple M4", [fix_meter("CPU", 91, "ok", "91", "%"), fix_meter("内存", 9, "red", "1.4", "GB"), fix_meter("磁盘", 12, "amber", "28", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(0.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]
       if new_fix.station_console_only {
         pairs.push(("consoleManaged", codec::Json::True))
       }
       codec::Json::Object(collections::ordered_map_from_array(pairs))
     }
     "st3" => {
-      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st3")), ("id", codec::Json::String("st3")), ("name", codec::Json::String("Cedar")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("1 个 agent 正在运行 · Linux")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("consoleManaged", codec::Json::True), ("profileMode", codec::Json::String("console_only")), ("host", fix_host("cedar", "linux", "x64", "AMD EPYC", [fix_meter("CPU", 80, "ok", "80", "%"), fix_meter("内存", 55, "ok", "18.0", "GB"), fix_meter("磁盘", 60, "ok", "240", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(1.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]
+      let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st3")), ("id", codec::Json::String("st3")), ("name", codec::Json::String("Cedar")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("1 个 agent 正在运行 · Linux")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("labels", fix_station_labels_of("st3")), ("consoleManaged", codec::Json::True), ("profileMode", codec::Json::String("console_only")), ("host", fix_host("cedar", "linux", "x64", "AMD EPYC", [fix_meter("CPU", 80, "ok", "80", "%"), fix_meter("内存", 55, "ok", "18.0", "GB"), fix_meter("磁盘", 60, "ok", "240", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(1.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]
       codec::Json::Object(collections::ordered_map_from_array(pairs))
     }
     _ =>
-    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", if new_fix.unmarked { codec::Json::String("") } else { codec::Json::String("glyph:desktop") }), ("summary", codec::Json::String("2 个 agent 正在运行 · Apple M1 Pro · 32 GB · macOS 26")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("host", fix_host("willow", "darwin", "arm64", "Apple M1 Pro", [fix_meter("CPU", 72, "ok", "72", "%"), fix_meter("内存", 18, "amber", "5.8", "GB"), fix_meter("磁盘", 41, "ok", "380", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(2.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]))
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", if new_fix.unmarked { codec::Json::String("") } else { codec::Json::String("glyph:desktop") }), ("summary", codec::Json::String("2 个 agent 正在运行 · Apple M1 Pro · 32 GB · macOS 26")), ("stateText", codec::Json::String("")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True), ("labels", fix_station_labels_of("st1")), ("host", fix_host("willow", "darwin", "arm64", "Apple M1 Pro", [fix_meter("CPU", 72, "ok", "72", "%"), fix_meter("内存", 18, "amber", "5.8", "GB"), fix_meter("磁盘", 41, "ok", "380", "GB")])), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(2.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))])))]))
   }
 }
 
@@ -480,7 +486,7 @@ fn newchat_station_rows(rows : Array[codec::Json]) -> Array[codec::Json] {
       Some(codec::Json::Object(o)) => o.copy()
       _ => collections::ordered_map_from_array([("stateText", codec::Json::String(""))])
     }
-    for k in ["station", "id", "name", "icon", "summary", "online", "acceptAutoChats", "consoleManaged"] {
+    for k in ["station", "id", "name", "icon", "summary", "online", "acceptAutoChats", "labels", "consoleManaged", "profileMode"] {
       match settings::field(Some(one), k) {
         Some(v) => m.set(k, v)
         Option::None => ()
@@ -499,8 +505,22 @@ fn newchat_station_rows(rows : Array[codec::Json]) -> Array[codec::Json] {
 
 ///|
 /// Helper to build one station entry for `newchat-station-many`.
+fn fix_station_labels_of(id : String) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = match id {
+    "st1" => [("工作区白名单", codec::Json::String("true")), ("region", codec::Json::String("shanghai"))]
+    "st2" => [("工作区白名单", codec::Json::String("true")), ("region", codec::Json::String("tokyo"))]
+    "st3" => [("region", codec::Json::String("tokyo")), ("gpu", codec::Json::String("true"))]
+    "st4" | "st5" | "st9" => [("build", codec::Json::String("true")), ("region", codec::Json::String("shanghai"))]
+    "st6" | "st8" => [("gpu", codec::Json::String("true")), ("region", codec::Json::String("tokyo"))]
+    "st7" | "st10" => [("工作区白名单", codec::Json::String("true")), ("region", codec::Json::String("tokyo"))]
+    "st11" => [("build", codec::Json::String("true")), ("region", codec::Json::String("eu"))]
+    _ => [("region", codec::Json::String("tokyo"))]
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
 fn fix_many_one(id : String, name : String, icon : String, online : Bool, summary : String, running : Int, meters : Array[codec::Json]) -> codec::Json {
-  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/" + id)), ("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("icon", codec::Json::String(icon)), ("summary", codec::Json::String(summary)), ("online", (if online { codec::Json::True } else { codec::Json::False })), ("acceptAutoChats", (if online { codec::Json::True } else { codec::Json::False })), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array(meters))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(running.to_double(), Option::None))])))])))]
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/" + id)), ("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("icon", codec::Json::String(icon)), ("summary", codec::Json::String(summary)), ("online", (if online { codec::Json::True } else { codec::Json::False })), ("acceptAutoChats", (if online { codec::Json::True } else { codec::Json::False })), ("labels", fix_station_labels_of(id)), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array(meters))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(running.to_double(), Option::None))])))])))]
   if new_fix.station_console_only && id == "st2" {
     pairs.push(("consoleManaged", codec::Json::True))
   } else if new_fix.station_console_only && id == "st10" {
@@ -1244,7 +1264,25 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     }
   }
   let model_bound = n.preset != "" && n.model_bound
-  codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String(n.station)), ("stations", if n.preset != "" && n.bound {
+  let pool_rows = if n.station_many { fix_station_many() } else if n.station_console_only { [fix_station("st1"), fix_station("st2"), fix_station("st3")] } else { [fix_station("st1"), fix_station("st2")] }
+  let pool_cnt = match n.station_labels {
+    Some(codec::Json::Object(want)) => {
+      let mut cnt = 0
+      for row in pool_rows {
+        if !settings::flag(Some(row), "online") { continue }
+        let have = settings::field(Some(row), "labels")
+        let mut ok = true
+        for k in want.keys() {
+          if settings::field(have, k) != want.get(k) { ok = false; break }
+        }
+        if ok { cnt += 1 }
+      }
+      cnt
+    }
+    _ => if n.selected_stations.length() >= 2 { n.selected_stations.length() } else if n.station_many { 11 } else { 2 }
+  }
+  let labels_empty = n.station_labels is Some(_) && pool_cnt == 0
+  let fields : Array[(String, codec::Json)] = [("kept", codec::Json::String(n.station)), ("stations", if n.preset != "" && n.bound {
     codec::Json::Array([lend(fix_station(n.station))])
   } else if model_bound {
     // the one it is on, and those that run the preset's model (Willow)
@@ -1259,11 +1297,17 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     codec::Json::Array([lend(fix_station("st1")), lend(fix_station("st2")), lend(fix_station("st3"))])
   } else {
     codec::Json::Array([lend(fix_station("st1")), lend(fix_station("st2"))])
-  }), ("presetModel", (if (n.preset != "" && (n.bound || n.model_bound)) { codec::Json::True } else { codec::Json::False })), ("problem", if model_bound && n.station != "st1" {
+  }), ("presetModel", (if (n.preset != "" && (n.bound || n.model_bound)) { codec::Json::True } else { codec::Json::False })), ("problem", if labels_empty {
+    codec::Json::String("当前没有匹配所选标签的在线 station。")
+  } else if model_bound && n.station != "st1" {
     codec::Json::String("Maple 上没有预设「still.fail 开发」的模型 Claude Opus 5.5：请换到有它的 station，或编辑预设、选「不用预设」")
   } else {
     codec::Json::Null
-  }), ("presetStations", (if (n.preset != "" && n.bound) { codec::Json::True } else { codec::Json::False })), ("autoStation", (if n.auto_station { codec::Json::True } else { codec::Json::False })), ("autoPoolCount", codec::Json::Number(if n.station_many { 11.0 } else { 2.0 }, Option::None)), ("any", codec::Json::True), ("station", lend(fix_station(n.station))), ("model", fix_model(n.model)), ("runtime", codec::Json::String(n.runtime)), ("waiting", codec::Json::False), ("pick", fix_pick_face(acp=f.mode == "newchat-model-acp")), ("preset", codec::Json::String(n.preset)), ("presets", codec::Json::Array(collections::arr_map(n.presets, fn(p) {
+  }), ("presetStations", (if (n.preset != "" && n.bound) { codec::Json::True } else { codec::Json::False })), ("autoStation", (if n.all_stations || n.station_labels is Some(_) || n.selected_stations.length() >= 2 { codec::Json::True } else { codec::Json::False })), ("stationMode", codec::Json::String(if n.station_labels is Some(_) { "labels" } else if n.selected_stations.length() >= 2 { "stations" } else if n.all_stations { "all" } else { "station" })), ("stationLabels", match n.station_labels { Some(ls) => ls, None => codec::Json::Null }), ("selectedStations", codec::Json::Array(collections::arr_map(n.selected_stations, fn(id) { codec::Json::String(id) }))), ("autoPoolCount", codec::Json::Number(pool_cnt.to_double(), Option::None))]
+  if labels_empty {
+    fields.push(("blocked", codec::Json::String("labels_empty")))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(collections::arr_concat(fields, [("any", codec::Json::True), ("station", if labels_empty { codec::Json::Null } else { lend(fix_station(n.station)) }), ("model", fix_model(n.model)), ("runtime", codec::Json::String(n.runtime)), ("waiting", codec::Json::False), ("pick", fix_pick_face(acp=f.mode == "newchat-model-acp")), ("preset", codec::Json::String(n.preset)), ("presets", codec::Json::Array(collections::arr_map(n.presets, fn(p) {
     fix_preset_row_meta(p, ({ let pairs : Array[(String, codec::Json)] = [("id", settings::field(Some(p), "id").unwrap_or(codec::Json::String(""))), ("name", settings::field(Some(p), "name").unwrap_or(codec::Json::String(""))), ("station", codec::Json::String(settings::text(Some(fix_station(n.station)), "station"))), ("stationName", codec::Json::String(settings::text(Some(fix_station(n.station)), "name")))]; collections::ordered_map_from_array(pairs) }))
   }))), ("presetMarks", if n.preset == "" {
     codec::Json::Array([])
@@ -1296,7 +1340,7 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     }
 
     name
-  }))]))
+  }))])))
 }
 
 ///|
@@ -1372,13 +1416,35 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
   }
   match name {
     "newChat.pick" => {
-      if settings::flag(p, "autoStation") {
-        n.auto_station = true
-      } else {
-        take("station", fn(s) {
-          n.auto_station = false
-          n.station = s
-        })
+      match settings::field(p, "stationLabels") {
+        Some(codec::Json::Object(m)) if m.length() > 0 => {
+          n.all_stations = false
+          n.station_labels = Some(codec::Json::Object(m))
+          n.selected_stations = []
+        }
+        _ => match settings::field(p, "stations") {
+          Some(codec::Json::Array(xs)) if xs.length() >= 2 => {
+            n.all_stations = false
+            n.station_labels = Option::None
+            n.selected_stations = collections::arr_filter_map(xs, fn(x) { match x { codec::Json::String(s) if s != "" => Some(s), _ => Option::None } })
+          }
+          _ => if settings::flag(p, "allStations") {
+            n.all_stations = true
+            n.station_labels = Option::None
+            n.selected_stations = []
+          } else if settings::flag(p, "autoStation") {
+            n.all_stations = false
+            n.station_labels = Some(codec::Json::Object(collections::ordered_map_from_array([("工作区白名单", codec::Json::String("true"))])))
+            n.selected_stations = []
+          } else {
+            take("station", fn(s) {
+              n.all_stations = false
+              n.station_labels = Option::None
+              n.selected_stations = []
+              n.station = s
+            })
+          }
+        }
       }
       take("model", fn(s) {
         n.model = s
@@ -1410,7 +1476,24 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           Option::Some(i) => utf16::substr(d, start=i + 1, end=utf16::len(d))
           Option::None => d
         }
-      }), "")
+      }), settings::text(p, "instructions"))
+      let made = match made {
+        codec::Json::Object(m) => {
+          let o = m.copy()
+          match settings::field(p, "stationLabels") {
+            Some(codec::Json::Object(ls)) if ls.length() > 0 => o.set("stationLabels", codec::Json::Object(ls))
+            _ => match settings::field(p, "stations") {
+              Some(codec::Json::Array(xs)) if xs.length() == 1 => o.set("station", xs[0])
+              Some(codec::Json::Array(xs)) if xs.length() >= 2 => o.set("stations", codec::Json::Array(xs))
+              _ => if settings::flag(p, "autoStation") {
+                o.set("stationLabels", codec::Json::Object(collections::ordered_map_from_array([("工作区白名单", codec::Json::String("true"))])))
+              }
+            }
+          }
+          codec::Json::Object(o)
+        }
+        other => other
+      }
       collections::arr_retain(n.presets, fn(x) { settings::field(Some(x), "id") != Some(codec::Json::String(id)) })
 
       n.presets.push(made)

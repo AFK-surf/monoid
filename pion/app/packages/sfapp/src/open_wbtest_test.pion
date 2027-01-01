@@ -10,7 +10,7 @@ import "ui"
 fn open_tester(w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase::Source, sfbase::ChatRef) {
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/open_wbtest.mbt:11:11-11:89@stillfail")
   t.run_for(ui::move_most_ms)

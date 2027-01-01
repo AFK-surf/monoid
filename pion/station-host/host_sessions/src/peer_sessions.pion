@@ -43,7 +43,7 @@ let PEER_CHAT_READS : ImmArray[String] = ["session.list","session.read","session
 let PEER_CHAT_WRITES : ImmArray[String] = [
   "session.open","session.create","session.create.preset","session.create.speed","session.create.preset.speed","session.create.preset.tui",
   "session.archive","session.notice","session.notice.owed","session.left","session.configure","thread.classify",
-  "session.handoff","session.handoff.activate","session.handoff.abort",
+  "session.handoff","session.handoff.rows","session.handoff.activate","session.handoff.abort",
   "session.handoff.chat.prepare","session.handoff.chat.rows","session.handoff.chat.activate","session.handoff.chat.status",
   LEFT_JOB_NOTICE_METHOD,LEFT_JOB_WAKE_DONE_METHOD,LEFT_JOBS_LIST_METHOD,LEFT_JOBS_CONTROL_METHOD,HANDOFF_MOVE_POST_METHOD,
 ]
@@ -119,6 +119,16 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
         }
       }
     }
+    "session.handoff.rows" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match handoff_handle_connect_rows(self.db, owner, self.data, req.peer, ws, request, owner.wall_ms(w)) {
+          Ok(v) => Ok(v)
+          Err(e) => Err(reject(e))
+        }
+      }
+    }
     "session.handoff.activate" => {
       if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
@@ -127,6 +137,13 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
           Ok(v) => {
             self.notified = true
             let target_key = field(v, "session")
+            if prop(v, "preserved") is Bool(true) {
+              let tids : Array[Int64] = []
+              for tv in values(prop(v, "threads")) {
+                match tv { Num(n, _) => tids.push(n.to_int64()); _ => () }
+              }
+              handoff_connect_emit_activated_events(self.db, self, target_key, ws, field(cloud, "workspace"), prop(v, "clearedMoved") is Bool(true), tids)
+            }
             match deliver_pending(w, s, engine, self.db, owner, only_keys=if target_key != "" { Some([target_key]) } else { None }) {
               Err(e) => io_eprintln(w, e)
               _ => ()

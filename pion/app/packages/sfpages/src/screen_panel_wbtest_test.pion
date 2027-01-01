@@ -2577,11 +2577,15 @@ test "an address on a terminal's screen: 在远程浏览器中打开 is offered 
       screen_done(t)
     }
     let t = asked_of(said_last(switch_screens(true, true)), phone)
+    if collections::arr_any(calls, fn(c) { c.0 != "terminal.resize" }) { panic("unexpected pre-tap calls: " + collections::arr_map(calls, fn(c) { c.0 }).join(",")) }
+    calls.clear()
     t.tap_text(open_there)
     t.run_for(ui::move_most_ms)
-    if sfbase::toast_words() != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) || !calls.is_empty() { panic("not answered in this run: " + sfbase::toast_words()) }
+    if sfbase::toast_words() != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) || !calls.is_empty() { panic("not answered in this run: " + sfbase::toast_words() + " calls=" + collections::arr_map(calls, fn(c) { c.0 }).join(",")) }
     screen_done(t)
     let t = asked_of(switch_screens(true, true), phone)
+    if collections::arr_any(calls, fn(c) { c.0 != "terminal.resize" }) { panic("unexpected pre-tap calls: " + collections::arr_map(calls, fn(c) { c.0 }).join(",")) }
+    calls.clear()
     t.tap_text(open_there)
     t.run_for(ui::move_most_ms)
     if !(calls.length() == 1 && calls[0].0 == "screen.openBrowser" && settings::text(Some(calls[0].1), "url") == url) { panic("a tab on the address: " + collections::arr_map(calls, fn(c) { c.0 }).join(", ")) }

@@ -372,17 +372,16 @@ fn hub_new_open(src : sfbase::Source, core : settings::Core, here : settings::He
 
 /// The stations of the workspace a connect's new conversations may start on, in their order: bare id, name, online.
 fn hub_route_stations(core : settings::Core, here : settings::Here) -> Array[(String, String, Bool)] {
-  let all = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(rows)) => rows
-    _ => []
-  }
   let out : Array[(String, String, Bool)] = []
-  for row in all {
-    let item = Some(row)
-    let id = cd_station_id(settings::text(item, "station"))
-    if id != "" && settings::text(item, "mode") != "tasks" {
-      out.push((id, settings::text(item, "name"), settings::flag(item, "online")))
-    }
+  match settings::stations_rows_of(core, here) {
+    Some(rows) =>
+    { for row in rows {
+      let id = cd_station_id(row.station)
+      if id != "" && settings::station_row_is_work(row) {
+        out.push((id, row.name, row.online))
+      }
+    } }
+    None => ()
   }
   out
 }
@@ -391,16 +390,16 @@ fn hub_route_stations(core : settings::Core, here : settings::Here) -> Array[(St
 fn hub_auto_count(core : settings::Core, here : settings::Here) -> (Int, Int) {
   let mut n = 0
   let mut online = 0
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(rows)) => {
+  match settings::stations_rows_of(core, here) {
+    Some(rows) => {
       for row in rows {
-        if settings::flag(Some(row), "acceptAutoChats") && settings::text(Some(row), "mode") != "tasks" {
+        if row.accept_auto_chats && settings::station_row_is_work(row) {
           n += 1
-          if settings::flag(Some(row), "online") { online += 1 }
+          if row.online { online += 1 }
         }
       }
     }
-    _ => ()
+    None => ()
   }
   (n, online)
 }
@@ -480,6 +479,7 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
             // (its panel opened as it is made where a fixture's mode asks it, once)
             let ask = hub_model_asked.v
             hub_model_asked.v = false
+            sf::on_words_line_node(q, by=ui::Space::S2_5.px())
             model_triple_node(q, d.src, hub_pick_station(d.here), hub_draft_of(d, route), ask_open=ask)
           }
           2 => {

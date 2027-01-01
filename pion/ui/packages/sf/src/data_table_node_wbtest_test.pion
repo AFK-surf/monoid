@@ -58,13 +58,10 @@ test "data_table_node Card virtual_rows: hugs few rows, scrolls internally on ma
         dt.empty(fn(em) {
           words_node(em, fn() { "Empty table" }, fn() { desk_muted }, loc="src/controls/data_table_node_wbtest.mbt:62:11-62:70@ui") |> ignore
         })
-        dt.virtual_rows(fn() { keys.get() }, fn(r, k) {
-          r.cell(fn(c) { words_node(c, fn() { "row-" + k }, fn() { theme().rows.title }, loc="src/controls/data_table_node_wbtest.mbt:67:28-67:91@ui") |> ignore }, loc="src/controls/data_table_node_wbtest.mbt:67:13-67:104@ui")
-          r.cell(fn(c) { words_node(c, fn() { k }, fn() { desk_muted }, loc="src/controls/data_table_node_wbtest.mbt:69:23-69:69@ui") |> ignore }, width=fn() { Some(100.0) }, align=ColAlign::End, loc="src/controls/data_table_node_wbtest.mbt:68:13-72:14@ui")
-        }, est=44.0, reused=fn(_) { Some(0) }, make_reused=fn(r, _, k_fn) {
+        dt.virtual_rows(fn() { keys.get() }, fn(r, k_fn) {
           r.cell(fn(c) { words_node(c, fn() { "row-" + k_fn() }, fn() { theme().rows.title }, loc="src/controls/data_table_node_wbtest.mbt:77:28-77:96@ui") |> ignore }, loc="src/controls/data_table_node_wbtest.mbt:77:13-77:109@ui")
           r.cell(fn(c) { words_node(c, k_fn, fn() { desk_muted }, loc="src/controls/data_table_node_wbtest.mbt:79:23-79:63@ui") |> ignore }, width=fn() { Some(100.0) }, align=ColAlign::End, loc="src/controls/data_table_node_wbtest.mbt:78:13-82:14@ui")
-        }, loc="src/controls/data_table_node_wbtest.mbt:64:9-84:10@ui")
+        }, est=44.0, loc="src/controls/data_table_node_wbtest.mbt:64:9-84:10@ui")
       }, loc="src/controls/data_table_node_wbtest.mbt:44:7-85:9@ui")
       |> ignore
     }, loc="src/controls/data_table_node_wbtest.mbt:42:5-87:7@ui")
@@ -140,9 +137,7 @@ fn dt_filter_table(count : Int, next : Int, replace_all~ : Bool = false) -> (ui:
           made.v += 1
           r.cell(fn(c) { words_node(c, key, fn() { desk_muted }) |> ignore })
         }
-        dt.virtual_rows(fn() { keys.get() }, fn(r, k) { row(r, fn() { k }) }, est=44.0,
-          reused=fn(_) { if replace_all { Some(0) } else { None } },
-          make_reused=fn(r, _, key) { row(r, key) })
+        dt.virtual_rows(fn() { keys.get() }, row, est=44.0, reuses=fn(_) { replace_all })
       }) |> ignore
     }) |> ignore
     presented_nodes(root)
@@ -249,7 +244,7 @@ test "page_fixed_node lends max_width on Wide and delegates to narrow_page_node 
       s.wide_body(fn(body) {
         data_table_node(body, fn(dt) {
           dt.head(fn(h) { h.col(fn() { "Column A" }, loc="src/controls/data_table_node_wbtest.mbt:179:29-179:55@ui") })
-          dt.virtual_rows(fn() { collections::arr_makei(20, fn(i) { "item-" + i.to_string() }) }, fn(r, k) { r.cell(fn(c) { words_node(c, fn() { k }, fn() { theme().rows.title }, loc="src/controls/data_table_node_wbtest.mbt:182:41-182:95@ui") |> ignore }, loc="src/controls/data_table_node_wbtest.mbt:182:26-182:108@ui") }, loc="src/controls/data_table_node_wbtest.mbt:180:13-183:14@ui")
+          dt.virtual_rows(fn() { collections::arr_makei(20, fn(i) { "item-" + i.to_string() }) }, fn(r, k) { r.cell(fn(c) { words_node(c, k, fn() { theme().rows.title }, loc="src/controls/data_table_node_wbtest.mbt:182:41-182:95@ui") |> ignore }, loc="src/controls/data_table_node_wbtest.mbt:182:26-182:108@ui") }, loc="src/controls/data_table_node_wbtest.mbt:180:13-183:14@ui")
         }, loc="src/controls/data_table_node_wbtest.mbt:178:11-184:13@ui")
         |> ignore
       })
@@ -282,17 +277,18 @@ test "data_table_node group_header renders non-hoverable section headers alongsi
           words_node(g, fn() { if k_fn() == "g/a" { "Group Alpha" } else { "Group Beta" } }, fn() { theme().chat_list.heading_words }, loc="src/controls/data_table_node_wbtest.mbt:221:13-225:14@ui")
           |> ignore
         })
-        dt.virtual_rows(fn() { keys.get() }, fn(r, k) { r.cell(fn(c) { words_node(c, fn() { "item-" + k }, fn() { theme().rows.title }, loc="src/controls/data_table_node_wbtest.mbt:231:37-231:101@ui") |> ignore }, loc="src/controls/data_table_node_wbtest.mbt:231:22-231:114@ui") }, est=44.0, reused=fn(_) { Some(0) }, make_reused=fn(r, kind, k_fn) {
-          seen_kinds.push(kind)
+        dt.virtual_rows(fn() { keys.get() }, fn(r, k_fn) {
+          seen_kinds.push(r.view().reused_kind().unwrap_or(0))
           r.cell(fn(c) { words_node(c, fn() { "item-" + k_fn() }, fn() { theme().rows.title }, loc="src/controls/data_table_node_wbtest.mbt:237:28-237:97@ui") |> ignore }, loc="src/controls/data_table_node_wbtest.mbt:237:13-237:110@ui")
-        }, loc="src/controls/data_table_node_wbtest.mbt:229:9-239:10@ui")
+        }, est=44.0, shape=fn(_) { 0 }, loc="src/controls/data_table_node_wbtest.mbt:229:9-239:10@ui")
       }, loc="src/controls/data_table_node_wbtest.mbt:216:7-240:9@ui")
       |> ignore
     }, loc="src/controls/data_table_node_wbtest.mbt:214:5-242:7@ui")
     |> ignore
   })
   t.draw()
-  if !(seen_kinds.length() > 0 && collections::arr_iter(seen_kinds).all(fn(k) { k == 0 })) { panic("assertion failed at data_table_node_wbtest.mbt:246: caller kind must be preserved as 0") }
+  // group_header reserves bucket 0; caller data rows shift to bucket 1 automatically
+  if !(seen_kinds.length() > 0 && collections::arr_iter(seen_kinds).all(fn(k) { k == 1 })) { panic("assertion failed at data_table_node_wbtest.mbt:246: caller data rows must be isolated from group header bucket 0") }
   let ga = collections::opt_unwrap(t.find("Group Alpha"))
   let r1 = collections::opt_unwrap(t.find("item-r/1"))
   let gb = collections::opt_unwrap(t.find("Group Beta"))
@@ -301,4 +297,55 @@ test "data_table_node group_header renders non-hoverable section headers alongsi
   // Single header divider only (no extra dividers between groups or rows)
   let rule_divs = collections::arr_filter(t.boxes_held(), fn(b) { (b.h - rule_w).abs() < 0.1 && b.bg == rule_color() })
   if !(rule_divs.length() == 1) { panic("assert_eq failed at data_table_node_wbtest.mbt:254: expected only the single header divider, got \{rule_divs.length()}") }
+}
+
+///|
+test "data_table_node virtual_rows reuses rows across scroll and refreshes text and press target" {
+  let keys : Array[String] = collections::arr_makei(30, fn(i) { "acct-\{i + 1}" })
+  let built : signals::Ref[Int] = signals::ref_new(0)
+  let picked : signals::Ref[String] = signals::ref_new("")
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(.Is(Some(640.0))).height(.Is(Some(260.0))) |> ignore
+      data_table_node(col, max_height=fn() { 260.0 }, fn(dt) {
+        dt.head(fn(h) { h.col(fn() { "Account" }) })
+        dt.virtual_rows(fn() { keys }, est=44.0, at_once=true, fn(r, k_fn) {
+          built.v += 1
+          r.cell(fn(c) {
+            button_node(c, fn() { "row:" + k_fn() }, fn() { picked.v = signals::untracked(k_fn) }, loc="src/controls/data_table_node_wbtest.pion@ui") |> ignore
+          })
+        })
+      }) |> ignore
+    }) |> ignore
+  }, w=640.0, h=260.0, platform=0, loc="src/controls/data_table_node_wbtest.pion@ui")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  for _ in 0..<10 {
+    t.wheel(320.0, 140.0, 140.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let after_down = built.v
+  for _ in 0..<10 {
+    t.wheel(320.0, 140.0, -140.0)
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<10 {
+    t.wheel(320.0, 140.0, 140.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if built.v != after_down {
+    panic("data_table_node kept allocating rows on steady scroll: after_down=\{after_down} after_steady=\{built.v}")
+  }
+  if after_down >= 15 {
+    panic("data_table_node did not reuse rows across 30 items: built=\{after_down}")
+  }
+  if t.find("row:acct-30") is Option::None {
+    panic("data_table_node recycled row did not refresh text to row:acct-30")
+  }
+  t.click(.Button, label="row:acct-30")
+  t.run_for(ui::move_most_ms)
+  if picked.v != "acct-30" {
+    panic("data_table_node recycled row fired stale press target: expected acct-30, got \{picked.v}")
+  }
 }

@@ -152,3 +152,45 @@ Hourly at `:17 UTC` (when `GCP_TELEMETRY` is configured and the cloud is not for
   - `stillfail.origin`
   - `stillfail.classic.users_total`, `stillfail.classic.users_enabled`, `stillfail.classic.users_active_7d`, `stillfail.classic.users_enabled_active_7d`
   - `stillfail.classic.switch.{agentClickModel,autoScroll,composerOpen,escStop,instantReply,modelInstant,stopOnEmpty,workingStop}`
+
+## Station plane slow-round telemetry
+
+When a station's `Plane` main loop round takes at least `PRESENCE_SLOW_ROUND_MS` (500 ms), it emits a zero-PII OTLP internal span `station.plane.slow_round` through the sessions actor's existing `Traces` pipeline (non-blocking `try_send`, fail-open when full, never creating a second OTLP client or thread). A 5-second monotonic cooldown rate-limits consecutive slow rounds while counting suppressed rounds in `stillfail.suppressed` (the first slow round is emitted immediately, and subsequent suppressed rounds roll into the next emitted span).
+
+`traces.pion` (`plane_slow_round_attrs`) enforces strict closed allowlists and drops unknown, duplicate, out-of-range, negative, or fractional fields; `record_trace_payload` also enforces the 500 ms duration floor regardless of `alwaysKeep`:
+
+- Phase totals (ms): `stillfail.total_ms`, `stillfail.dispatch_ms`, `stillfail.disk_poll_ms`, `stillfail.sync_ticks_ms`, `stillfail.mesh_tick_ms`, `stillfail.tick_ms`, `stillfail.front_drain_ms`, `stillfail.hub_tick_ms`, `stillfail.publish_ms`, `stillfail.maintenance_ms`, `stillfail.burst_ms`, and `stillfail.top_phase` (`dispatch|disk_poll|sync_ticks|mesh_tick|tick|front_drain|hub_tick|publish|maintenance|burst`).
+- `front_drain` breakdown: `stillfail.front_drain_count`, `stillfail.front_drain_max_ms`, and `stillfail.front_drain_top` (closed handler enum: `none|tools_alpn|mesh_op|leaf_attach|enroll|rescue|peer|relay_sample|relay|peer_relays|storms|peer_rtt|meter_path|gate|forward|member|member:cred|member:accept|member:read|member:zstd|member:duplex|member:other|presence|presence:open|presence:send|presence:state|presence:frame|presence:pong|presence:other`; legacy `member` and `presence` retained for backward compatibility).
+- `hub_tick` breakdown: `stillfail.hub_tick_max_ms` and `stillfail.hub_tick_top` (closed sub-phase enum: `none|sync_marks|sync_records|peer_tick|sched_tick|connector_asks|connector_streams|answers_tick|expire_members|sync_carried|on_change|machine_tick|describe|key_load|ws_open|rescue_tick`).
+- `burst` breakdown: `stillfail.burst_count`, `stillfail.burst_max_ms`, and `stillfail.burst_top` (closed `PlaneMessage` variant enum or `none`; `Completion` completions emit `Completion:hub:{open,token,send,challenge,welcome,sync,event,in,put,ctrl,conn_stream,stream,read,codec}`, `Completion:front`, `Completion:tools_alpn`, `Completion:member:{cred,accept,read,zstd,duplex,other}`, `Completion:presence:{open,send,state,frame,pong,other}`, or `Completion:peer`, with endpoint handlers other than `tools_alpn`/`member`/`presence` folded into `Completion:peer`, and legacy `Completion`, `Completion:hub`, `Completion:member`, and `Completion:presence` retained for backward compatibility).
+- Lifecycle and throttling: `stillfail.uptime_ms` (measured from `Plane` main loop start), `stillfail.handover` (boolean: `true` while the outgoing process is handing over or during the first 60 s after a takeover, `false` in steady state), and `stillfail.suppressed` (also counts slow rounds dropped when the bounded trace channel is full).
+- Scope: only full stations emit this span; task-only (`rig`) stations do not wire `on_trace` into `run_presence`.
+- Contains no paths, emails, session keys, message text, device names, peer IDs, workspace IDs, or IP addresses.
+
+Post-release Cloud Trace queries:
+- Identify dominant slow-loop stages after station updates: filter `span.name = "station.plane.slow_round"`, group by `service.version`, `stillfail.handover`, `stillfail.top_phase`, `stillfail.front_drain_top`, `stillfail.hub_tick_top`, and `stillfail.burst_top`.
+- Track total impacted rounds: sum `1 + stillfail.suppressed` (note: excludes trailing suppressed rounds that have not yet been flushed by a subsequent emitted span) and chart p50/p95 of `stillfail.total_ms`, `stillfail.front_drain_count`, and `stillfail.uptime_ms`.
+
+## Station handover startup telemetry
+
+When a full station finishes startup initialization and is about to enter the `Plane` main loop (`run_presence_in`), it emits one zero-PII OTLP internal span `station.handover` through the sessions actor's existing `Traces` pipeline (non-blocking `try_send`, fail-open when the bounded mailbox is full). `host_sessions::run` does not read its mailbox until after `Traces` is initialized, so payloads sent after `wait_session_ready` wait in the mailbox instead of being dropped.
+
+`traces_attrs.pion` (`handover_trace_attrs`) enforces a strict closed allowlist and drops duplicate, unknown, string, negative, fractional, or out-of-range (`> 9007199254740991`) fields. `record_trace_payload` floors `slow_ms` at `1000` ms (`build_handover_trace_payload` emits `slowMs: 1000` for handovers and `5000` for cold starts) and passes `always_keep=false` to `Traces::record_internal` (in default `tail_only=true` mode, durations `>= eff_slow` are always kept and shorter durations are dropped; when `telemetry.traces: true` disables `tail_only`, all durations are kept):
+
+- Booleans: `stillfail.handover` (`control.took_over != 0`), `stillfail.fresh_schema`, `stillfail.counts_ready`.
+- Stage timings (exact non-negative integers, ms, monotonic deltas clamped to `>= 0`):
+  - `stillfail.wait_owner_ms`: `acquire(...)` (waiting for the outgoing owner to release the run lock).
+  - `stillfail.schema_ms`: post-lock setup and `open_schema_for_launcher`.
+  - `stillfail.actors_ms`: `public_id` and `with_actors_in` up to `serve_doors` entry.
+  - `stillfail.setup_ms`: `serve_doors` setup before spawning the sessions actor.
+  - `stillfail.sessions_ready_ms`: `wait_session_ready` duration.
+  - `stillfail.prewarm_ms`: `prewarm_session_counts` duration.
+  - `stillfail.cloud_store_ms`: `CloudStore::open` inside `run_presence_in`.
+  - `stillfail.hub_init_ms`: remaining `run_presence_in` setup between `CloudStore::open` and entering the main loop (`ways`, `HubRuntime`, relay load, front/gate start, opening inbox).
+  - `stillfail.presence_init_ms`: total `run_presence_in` initialization (`started_ms - t_p0`).
+  - `stillfail.total_ms`: total elapsed time from before `acquire(...)` to entering the `Plane` main loop.
+- Scope: only full stations pass `startup` to `run_presence`; task-only (`rig`) stations do not emit this span.
+- Contains no paths, emails, session keys, message text, device names, peer IDs, workspace IDs, or IP addresses.
+
+Post-release Cloud Trace queries:
+- Break down handover downtime during updates: filter `span.name = "station.handover"` and `stillfail.handover = true`, group by `service.version`, and chart p50/p95 of `stillfail.total_ms`, `stillfail.wait_owner_ms`, `stillfail.schema_ms`, `stillfail.actors_ms`, `stillfail.setup_ms`, `stillfail.sessions_ready_ms`, `stillfail.prewarm_ms`, `stillfail.cloud_store_ms`, `stillfail.hub_init_ms`, and `stillfail.presence_init_ms`.

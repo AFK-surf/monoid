@@ -1,0 +1,376 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+import "station_sys"
+
+fn PlaneDiskGate::new() -> PlaneDiskGate {
+  PlaneDiskGate::{
+    block_mask: AtomicInt::new(0), fail_mask: AtomicInt::new(0), fail_once_mask: AtomicInt::new(0),
+    entered: Channel::new(32), completed: Channel::new(32), release: Channel::new(32),
+    trust_writes: AtomicInt::new(0), peers_writes: AtomicInt::new(0), relay_writes: AtomicInt::new(0),
+    mesh_relay_writes: AtomicInt::new(0), presence_writes: AtomicInt::new(0),
+  }
+}
+
+fn PlaneDiskWriter::flush_and_stop(self : PlaneDiskWriter, drop_presence : Bool = true) -> Array[String] {
+  self.begin_stop(drop_presence=drop_presence)
+  self.wait_stopped()
+}
+
+fn pdw_tmp(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-mesh-pdw-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
+  debug_assert(station_sys::mkdir_p(dir + "/rescue"), "mkdir rescue")
+  dir
+}
+
+fn pdw_rm(path : String) -> Unit { let _ = station_sys::unlink(path) }
+fn pdw_rmdir(path : String) -> Unit { let _ = station_sys::rmdir(path) }
+
+fn pdw_cleanup(dir : String) -> Unit {
+  pdw_rm(dir + "/rescue/trust.json")
+  pdw_rm(dir + "/rescue/trust.json.bak")
+  pdw_rm(dir + "/rescue/peers.json")
+  pdw_rm(dir + "/rescue/relay-token")
+  pdw_rm(dir + "/rescue/node_id")
+  pdw_rm(dir + "/run/presence.json")
+  pdw_rm(dir + "/mesh/relay-token.json")
+  pdw_rm(dir + "/mesh/cloud.json")
+  pdw_rm(dir + "/config.json")
+  pdw_rmdir(dir + "/rescue")
+  pdw_rmdir(dir + "/run")
+  pdw_rmdir(dir + "/mesh")
+  pdw_rmdir(dir)
+}
+
+fn pdw_cloud_json(self_id : String, peer_id : String, removed_field : String = "") -> String {
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"" + self_id + "\",\"workspace\":\"w1\",\"workspace_name\":\"W\",\"name\":\"alpha\"," +
+  removed_field +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + peer_id + "\",\"name\":\"beta\",\"ips\":[]}],\"revocations\":[]}"
+}
+
+fn pdw_trust_json(station_id : String, updated_at : Int64, empty : Bool = false) -> String {
+  let ws = if empty { "[]" } else { "[{\"id\":\"w1\",\"rig\":false,\"safeMode\":false,\"allowedPeers\":[],\"relays\":[],\"disabledRelays\":[]}]" }
+  "{\"v\":1,\"stationId\":\"" + station_id + "\",\"updatedAt\":" + updated_at.to_string() + ",\"workspaces\":" + ws + ",\"oursOff\":false}\n"
+}
+
+fn pdw_plane_with_writer(data_dir : String, self_key : station_cloud::StationKey, peer_id : String, dw : PlaneDiskWriter, removed_field : String = "") -> Plane {
+  let fs = FaultFs::new()
+  let base = rsf_plane(fs, pdw_cloud_json(self_key.id, peer_id, removed_field=removed_field), self_key, data_dir)
+  Plane::{ ..base, disk_writer: Some(dw) }
+}
+
+fn pdw_assert_mode_if_posix(path : String, want : Int, label : String) -> Unit {
+  match station_sys::lstat_raw(path) {
+    Some(raw) => {
+      let parts = raw.split("|")
+      if parts.length() >= 7 {
+        match parts[6].to_int() {
+          Some(m) => debug_assert((m & 511) == want, label + " got " + (m & 511).to_string())
+          None => panic(label + " unparseable mode")
+        }
+      }
+    }
+    None => panic(label + " missing file")
+  }
+}
+
+test "plane disk writer: mesh/relay-token.json coalesces v1->v2->v3 into 1 write with mode 0600" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("mesh-relay-coalesce")
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_rescue_peers(dir + "/rescue", "{\"peers\":[]}\n")
+    match gate.entered.recv_timeout(5000L) {
+      Ok(Some(b)) if b == SLOT_PEERS => ()
+      _ => panic("worker did not reach peers gate")
+    }
+    for v in [1, 2, 3] {
+      dw.submit_mesh_relay_token(dir, station_cloud::relay_token_file_text("tok-v" + v.to_string(), (WR_SECS + v.to_int64() * 100L)))
+    }
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "no stop failures expected")
+  })
+
+  debug_assert(gate.mesh_relay_writes.load() == 1, "mesh relay token coalesced v1->v2->v3 into 1 write")
+  let want = station_cloud::relay_token_file_text("tok-v3", WR_SECS + 300L)
+  debug_assert(rescue_file_capped(dir + "/mesh/relay-token.json").unwrap_or("") == want, "latest mesh relay token won")
+  pdw_assert_mode_if_posix(dir + "/mesh/relay-token.json", 384, "mesh/relay-token.json mode 0600")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: non-blocking submit coalesces v1->v2->v3 across all 4 slots" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("coalesce")
+  let rescue_dir = dir + "/rescue"
+  let presence_path = dir + "/run/presence.json"
+  let self_key = rescue_parity_key(0x51)
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_rescue_peers(rescue_dir, "{\"peers\":[{\"id\":\"p0\"}]}\n")
+    match gate.entered.recv_timeout(5000L) {
+      Ok(Some(b)) if b == SLOT_PEERS => ()
+      _ => panic("worker did not reach peers gate")
+    }
+    debug_assert(station_sys::write_file_atomic(rescue_dir + "/trust.json", pdw_trust_json(self_key.id, 1000L).to_bytes(), mode=384), "seed trust")
+    for v in [1, 2, 3] {
+      dw.submit_rescue_trust(rescue_dir, pdw_trust_json(self_key.id, (v * 1000).to_int64()), false)
+      dw.submit_rescue_peers(rescue_dir, "{\"peers\":[{\"id\":\"p" + v.to_string() + "\"}]}\n")
+      dw.submit_rescue_relay_token(rescue_dir, "tok-v" + v.to_string())
+      dw.submit_presence(presence_path, "{\"v\":" + v.to_string() + "}\n")
+    }
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    let fails = dw.flush_and_stop(drop_presence=false)
+    debug_assert(fails.length() == 0, "no stop failures expected")
+  })
+
+  debug_assert(gate.trust_writes.load() == 1, "trust coalesced v1->v2->v3 into 1 write")
+  debug_assert(gate.peers_writes.load() == 2, "peers wrote p0 + coalesced p3")
+  debug_assert(gate.relay_writes.load() == 1, "relay coalesced v1->v2->v3 into 1 write")
+  debug_assert(gate.presence_writes.load() == 1, "presence coalesced v1->v2->v3 into 1 write")
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json").unwrap_or("").contains("3000"), "latest trust won")
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json.bak").unwrap_or("").contains("1000"), "previous valid trust rotated to .bak")
+  debug_assert(rescue_file_capped(rescue_dir + "/peers.json").unwrap_or("") == "{\"peers\":[{\"id\":\"p3\"}]}\n", "latest peers won")
+  debug_assert(rescue_file_capped(rescue_dir + "/relay-token").unwrap_or("") == "tok-v3\n", "latest relay-token won")
+  debug_assert(rescue_file_capped(presence_path).unwrap_or("") == "{\"v\":3}\n", "latest presence won")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: drop_presence and handed_over prevent presence.json writes while flushing trust.json" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("race")
+  let rescue_dir = dir + "/rescue"
+  let presence_path = dir + "/run/presence.json"
+  let self_key = rescue_parity_key(0x52)
+
+  let gate_a = PlaneDiskGate::new()
+  gate_a.block_mask.store(SLOT_PEERS)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate_a))
+    dw.submit_rescue_peers(rescue_dir, "{\"peers\":[]}\n")
+    match gate_a.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_PEERS => (); _ => panic("peers gate") }
+    dw.submit_presence(presence_path, "{\"ok\":true}\n")
+    dw.submit_rescue_trust(rescue_dir, pdw_trust_json(self_key.id, 5000L), false)
+    dw.begin_stop(drop_presence=true)
+    gate_a.block_mask.store(0)
+    let _ = gate_a.release.send(())
+    let _ = dw.wait_stopped()
+  })
+  debug_assert(gate_a.presence_writes.load() == 0, "queued presence dropped on stop")
+  debug_assert(station_sys::lstat_raw(presence_path) is None, "presence.json not written")
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json").unwrap_or("").contains("5000"), "trust.json still flushed on stop")
+
+  let gate_b = PlaneDiskGate::new()
+  gate_b.block_mask.store(SLOT_PRESENCE)
+  let retired_b = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, retired_b, gate=Some(gate_b))
+    dw.submit_presence(presence_path, "{\"ok\":true}\n")
+    match gate_b.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_PRESENCE => (); _ => panic("presence gate") }
+    retired_b.store(2)
+    dw.submit_rescue_trust(rescue_dir, pdw_trust_json(self_key.id, 6000L), false)
+    gate_b.block_mask.store(0)
+    let _ = gate_b.release.send(())
+    let _ = dw.flush_and_stop(drop_presence=false)
+  })
+  debug_assert(gate_b.presence_writes.load() == 0, "handed_over blocks in-flight presence write")
+  debug_assert(station_sys::lstat_raw(presence_path) is None, "presence.json not written after handover")
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json").unwrap_or("").contains("6000"), "trust.json still flushed after handover")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: P0 stop drains slots queued during empty-wait, wait_stopped is idempotent, late submits rejected" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("p0-drain")
+  let rescue_dir = dir + "/rescue"
+  let self_key = rescue_parity_key(0x57)
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_EMPTY_WAIT)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let _ = dw.wake.try_send(())
+    match gate.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_EMPTY_WAIT => (); _ => panic("empty wait gate") }
+    dw.submit_rescue_trust(rescue_dir, pdw_trust_json(self_key.id, 7000L, empty=true), true)
+    dw.submit_rescue_peers(rescue_dir, "{\"peers\":[{\"id\":\"final\"}]}\n")
+    dw.begin_stop(drop_presence=true)
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    let fails1 = dw.wait_stopped()
+    let fails2 = dw.wait_stopped()
+    debug_assert(fails1.length() == 0 && fails2.length() == 0, "wait_stopped idempotent with no failures")
+    dw.submit_rescue_relay_token(rescue_dir, "late-tok")
+    dw.submit_rescue_trust(rescue_dir, pdw_trust_json(self_key.id, 9999L), false)
+    dw.submit_presence(dir + "/run/presence.json", "{\"late\":true}\n")
+  })
+
+  let t = rescue_file_capped(rescue_dir + "/trust.json").unwrap_or("")
+  let bak = rescue_file_capped(rescue_dir + "/trust.json.bak").unwrap_or("")
+  debug_assert(t.contains("\"workspaces\":[]") && bak == t, "empty trust + bak drained before exit")
+  debug_assert(rescue_file_capped(rescue_dir + "/peers.json").unwrap_or("").contains("final"), "peers drained before exit")
+  debug_assert(station_sys::lstat_raw(rescue_dir + "/relay-token") is None, "late relay rejected")
+  debug_assert(station_sys::lstat_raw(dir + "/run/presence.json") is None, "late presence rejected")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: P0 newer empty clear E2 supersedes failed E1+B without resurrecting B" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("p0-e2")
+  let rescue_dir = dir + "/rescue"
+  let self_key = rescue_parity_key(0x66)
+  let e1 = pdw_trust_json(self_key.id, 1001L, empty=true)
+  let snap_b = pdw_trust_json(self_key.id, 2002L)
+  let e2 = pdw_trust_json(self_key.id, 3003L, empty=true)
+
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_rescue_peers(rescue_dir, "{\"peers\":[]}\n")
+    match gate.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_PEERS => (); _ => panic("peers gate") }
+    // Queue E1 + B together, then switch gate to pause on trust and fail E1 once.
+    dw.submit_rescue_trust(rescue_dir, e1, true)
+    dw.submit_rescue_trust(rescue_dir, snap_b, false)
+    gate.block_mask.store(SLOT_TRUST)
+    gate.fail_once_mask.store(SLOT_TRUST)
+    let _ = gate.release.send(())
+    match gate.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_TRUST => (); _ => panic("trust E1 gate") }
+    // While E1 is paused, submit newer empty clear E2.
+    dw.submit_rescue_trust(rescue_dir, e2, true)
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    // Wait for E1 failure completion to be recorded before stopping.
+    match gate.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_PEERS => (); _ => panic("peers done") }
+    match gate.completed.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_TRUST => (); _ => panic("E1 failed done") }
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "E2 flushed cleanly with no failures")
+  })
+
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json").unwrap_or("") == e2, "trust.json is E2, never B")
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json.bak").unwrap_or("") == e2, "trust.json.bak is E2, never B")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: P1-1 empty-workspace trust clear runs before newer non-empty snapshot" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("p1-clear")
+  let rescue_dir = dir + "/rescue"
+  let self_key = rescue_parity_key(0x58)
+  let snap_a = pdw_trust_json(self_key.id, 1001L)
+  let snap_empty = pdw_trust_json(self_key.id, 2002L, empty=true)
+  let snap_b = pdw_trust_json(self_key.id, 3003L)
+  debug_assert(station_sys::write_file_atomic(rescue_dir + "/trust.json", snap_a.to_bytes(), mode=384), "seed A")
+
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    dw.submit_rescue_peers(rescue_dir, "{\"peers\":[]}\n")
+    match gate.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_PEERS => (); _ => panic("peers gate") }
+    dw.submit_rescue_trust(rescue_dir, snap_empty, true)
+    dw.submit_rescue_trust(rescue_dir, snap_b, false)
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "clear + B flushed cleanly")
+  })
+
+  debug_assert(rescue_file_capped(rescue_dir + "/trust.json").unwrap_or("") == snap_b, "trust.json is B")
+  let bak = rescue_file_capped(rescue_dir + "/trust.json.bak").unwrap_or("")
+  debug_assert(bak == snap_empty && !bak.contains("1001"), "trust.json.bak is empty clear, never stale A")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: P1-6 endpoint shutdown completes while slow disk writer is still blocked" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("p1-6-stop")
+  let self_key = rescue_parity_key(0x59)
+  let peer_key = rescue_parity_key(0x5a)
+  let presence_path = dir + "/run/presence.json"
+  debug_assert(station_sys::write_file_atomic(presence_path, "{\"up\":true}\n".to_bytes(), mode=384), "seed presence")
+  let gate = PlaneDiskGate::new()
+  gate.block_mask.store(SLOT_PEERS)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let p = pdw_plane_with_writer(dir, self_key, peer_key.id, dw)
+    dw.submit_rescue_peers(dir + "/rescue", "{\"peers\":[]}\n")
+    match gate.entered.recv_timeout(5000L) { Ok(Some(b)) if b == SLOT_PEERS => (); _ => panic("peers gate") }
+
+    p.rescue_trust_changed(1000L)
+    p.rescue_stop_all(WR_SECS)
+    p.begin_stop_disk_writer(drop_presence=true)
+    let _ = p.inbox.input.try_send(PlaneMessage::Completion(99L, "", "{}", None))
+    p.leave_endpoint(p.inbox, 99L, p.client.store.fs, fn() -> Int64 { 1000L }, waited=true)
+    debug_assert(station_sys::lstat_raw(dir + "/rescue/trust.json") is None, "trust not yet flushed while writer paused")
+    gate.block_mask.store(0)
+    let _ = gate.release.send(())
+    p.wait_disk_writer_stopped()
+    p.inbox.remove_presence(host_native::cloud_files(w), presence_path)
+  })
+
+  debug_assert(station_sys::lstat_raw(presence_path) is None, "presence removed after writer stopped")
+  debug_assert(station_cloud::is_valid_rescue_trust_json(rescue_file_capped(dir + "/rescue/trust.json").unwrap_or("")), "trust flushed on stop")
+  pdw_cleanup(dir)
+}
+
+test "plane disk writer: run_presence_in writes presence while running and flushes trust on stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("e2e")
+  let self_key = rescue_parity_key(0x55)
+  let self_seed = host_runtime::shared_bytes(self_key.seed)
+  let self_id = self_key.id
+  let peer_key = rescue_parity_key(0x56)
+  let cfg_path = dir + "/config.json"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", pdw_cloud_json(self_id, peer_key.id).to_bytes()), "write cloud.json")
+  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"cloudEntry\":\"http://bad.invalid\"}\n".to_bytes()), "write bad cloudEntry")
+  let inbox = PlaneInbox::new()
+  let gate = PlaneDiskGate::new()
+  let fake_now = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { owner_thread(s, "presence_pdw_test", fn(ps : Scope) -> Unit {
+      run_presence_in(
+        w, ps, dir, "0.1.20240", host_native::cloud_files(w),
+        station_cloud::StationKey::{ seed: host_runtime::local_bytes(self_seed), id: self_id },
+        inbox, None, "", fn() -> Int { 0 }, fn() -> Int64 { fake_now.load().to_int64() },
+        true, None, None, async_disk=true, disk_gate=Some(gate), cfg_path_override=cfg_path,
+      )
+    }) })
+    let mut saw_presence = false
+    while !saw_presence {
+      match gate.completed.recv_timeout(5000L) {
+        Ok(Some(b)) if b == SLOT_PRESENCE => saw_presence = true
+        Ok(Some(_)) => ()
+        _ => panic("presence.json was not written while running")
+      }
+    }
+    let pres_raw = rescue_file_capped(dir + "/run/presence.json").unwrap_or("")
+    debug_assert(pres_raw.contains("cloudEntry"), "presence.json reports cloudEntry error: " + pres_raw)
+    debug_assert(station_sys::lstat_raw(dir + "/rescue/trust.json") is None, "trust.json still debounced before stop")
+    inbox.stop(5000L)
+  })
+
+  debug_assert(station_sys::lstat_raw(dir + "/run/presence.json") is None, "no leftover presence.json after stop")
+  let trust_raw = rescue_file_capped(dir + "/rescue/trust.json").unwrap_or("")
+  debug_assert(station_cloud::is_valid_rescue_trust_json(trust_raw), "trust.json flushed on stop")
+  debug_assert(trust_raw.contains(peer_key.id), "trust.json has peer id")
+  pdw_assert_mode_if_posix(dir + "/rescue/trust.json", 384, "trust.json mode 0600")
+  pdw_assert_mode_if_posix(dir + "/rescue", 448, "rescue dir mode 0700")
+  pdw_cleanup(dir)
+}

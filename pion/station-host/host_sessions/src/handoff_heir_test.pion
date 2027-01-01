@@ -81,7 +81,8 @@ fn HhStations::goes(self : HhStations, w : World, from : String, to : String, ke
   let (db, dir, owner) = self.of(from)
   let now = from + " to " + to
   match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, self.now, "", "", TurnFailKind::Other, None) { Ok(_) => (); Err(e) => panic(now + ": " + e) }
-  let job = match hk_next_job(owner) { Some(HandoffPoolJob::Start(j)) => CrossStationHandoffJob::{ ..j, candidates: ImmArray::from_array([(to, to)]) }; _ => panic(now + ": no job") }
+  // Legacy heirloom-chain tests target peers without `sessionConnectHandoffHistory`, so run the worker on the automatic fallback path.
+  let job = match hk_next_job(owner) { Some(HandoffPoolJob::Start(j)) => CrossStationHandoffJob::{ ..j, reason: "rate_limit", explicit_to: to, candidates: ImmArray::from_array([(to, to)]) }; _ => panic(now + ": no job") }
   let routes = self.routes()
   let out = execute_cross_station_handoff_with(
     job,

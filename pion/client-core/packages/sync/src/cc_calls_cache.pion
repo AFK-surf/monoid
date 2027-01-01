@@ -1087,12 +1087,12 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
 /// subscription leaving lets it go, and made anew as it is answered: its latest read from its station) and told
 /// (`refresh_open_chat_subs`), never left on what is gone, blank at its end. TS station/topics.ts `forgotten`.
 pub fn ClientCore::chat_open_forgotten(self : ClientCore, at : (String) -> Bool, thread : Option[Int]) -> Unit {
-  let gone : Array[(String, Int)] = []
+  let gone : Array[(String, Int64)] = []
   for key in self.chat_open_sync.slots.keys() {
     match self.chat_open_sync.slots.get(key) {
       Some(s) => {
         let of_it = match thread {
-          Some(t) => t == s.thread
+          Some(t) => t.to_int64() == s.thread
           None => true
         }
         if of_it && at(s.station) {
@@ -1103,7 +1103,12 @@ pub fn ClientCore::chat_open_forgotten(self : ClientCore, at : (String) -> Bool,
     }
   }
   for g in gone {
-    self.close_chat_open_slot(g.0, g.1)
-    self.refresh_open_chat_subs(g.0, g.1)
+    let key = cos_slot_key_i64(g.0, g.1)
+    if let Some(s) = self.chat_open_sync.remove_slot(g.0, key) {
+      s.cancel_all()
+      self.sync_page_waiting_hook(g.0)
+      self.inbox_carry_resume()
+    }
+    if g.1 >= -2147483648L && g.1 <= 2147483647L { self.refresh_open_chat_subs(g.0, g.1.to_int()) }
   }
 }

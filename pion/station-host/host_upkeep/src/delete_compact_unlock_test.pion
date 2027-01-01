@@ -45,10 +45,12 @@ fn dcu_seed_split_fixture(
   let t = seed_cloud.targets(true)[0]
   let seed_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
 
-  // Build one stored chunk per `B0..Bf` nibble (2 per nibble = 32 chunks) so unordered
-  // `live_roots` traversal thrashes the default 8-page leaf cache across all 16 `B*` pages.
+  // Keep two live chunks per B leaf. For a dirty bundle with a sweep, also release
+  // one item per leaf. Then bundle_matches reads all 16 bases before the snapshot,
+  // regardless of where the old and new bundle paths land.
   let hex_digits = "0123456789abcdef"
   let counts : Map[String, Int] = Map::new()
+  let released = [orphan_sha]
   let b_hashes : Array[String] = []
   let files_map : Map[String, Int64] = Map::new()
   let meta_map : Map[String, station_replica::FileMeta] = Map::new()
@@ -58,6 +60,12 @@ fn dcu_seed_split_fixture(
     idx += 1
     let h = crypto::sha256_hex(payload)
     let bp = catalog_route("c:" + h).slice(0, 2)
+    if with_dirty_bundle && with_sweep_orphan && !counts.contains(bp) {
+      counts.set(bp, 0)
+      live_ok(seed_cat.stage_small(h, payload.length(), "live-s", fn() { Ok(payload) }))
+      released.push(h)
+      continue
+    }
     let n = counts.get(bp).unwrap_or(0)
     if n >= 2 { continue }
     counts.set(bp, n + 1)
@@ -102,7 +110,7 @@ fn dcu_seed_split_fixture(
     live_ok(seed_cat.stage_small(shared_sha, shared_small.length(), "live-s", fn() { Ok(shared_small) }))
     live_ok(seed_cat.stage_small(orphan_sha, orphan_small.length(), "live-s", fn() { Ok(orphan_small) }))
     live_ok(seed_cat.set("f:" + shared_sha, Some("1")))
-    live_ok(seed_cat.set("f:" + orphan_sha, Some("1")))
+    for h in released { live_ok(seed_cat.set("f:" + h, Some("1"))) }
   }
 
   live_ok(seed_cat.commit([], 1000L))
@@ -130,9 +138,11 @@ fn dcu_seed_split_fixture(
     ca_round_must(shared_loc != "" && shared_loc == orphan_loc, "shared & orphan in one bundle")
     let fields = shared_loc.split(" ")
     old_pack_path = mark_cat.base + "/objects/bundle/" + fields[0] + ".enc"
-    // Release orphan_small and keep shared_small so bundle is marked dirty (`d:<id>`).
-    live_ok(mark_cat.set("f:" + orphan_sha, None))
-    live_ok(mark_cat.release_cas(orphan_sha))
+    // Keep shared_small so the bundle gets a dirty marker (`d:<id>`).
+    for h in released {
+      live_ok(mark_cat.set("f:" + h, None))
+      live_ok(mark_cat.release_cas(h))
+    }
     live_ok(mark_cat.commit([], 1000L + 2L * CLOUD_DAY_MS))
     // Backdate `d:<id>` past 20 hours (72000000 ms) so non-force compact treats it as due.
     let d_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
