@@ -24,8 +24,14 @@ fn sav_record(kind : Int, body : Bytes) -> Bytes {
   out
 }
 
+/// The view's info and its pads' state, in one write as the Helper sends them (ScreenView.swift `opened`).
 fn sav_info(fd : Int) -> Unit {
-  sav_write(fd, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"encoder\":\"JPEG, quality 0.8\"}".to_bytes()))
+  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"encoder\":\"JPEG, quality 0.8\",\"fence\":true}".to_bytes())
+  let pads = sav_record(4, "{\"pads\":[]}".to_bytes())
+  let both = Bytes::new(info.length() + pads.length())
+  info.blit_to(both, 0, 0, info.length())
+  pads.blit_to(both, 0, info.length(), pads.length())
+  sav_write(fd, both)
 }
 
 fn sav_config(fd : Int) -> Unit {
@@ -169,7 +175,7 @@ fn sav_fenced(fd : Int, id : String) -> Unit {
 test "a kept simulator view's fences go on counting across calls, and one said back late retires it" (w : World) {
   let (mine, helper) = sav_pair()
   let stop = host_runtime::CancelToken::new()
-  sav_write(helper, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}".to_bytes()))
+  sav_info(helper)
   let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
   sav_fenced(helper, "fence-1")
   let first = view.with_frames(w, fn(frames : DesktopFrames) { frames.settle() })
@@ -186,5 +192,62 @@ test "a kept simulator view's fences go on counting across calls, and one said b
   view.close()
   let (asked, ended) = sav_drain_to_end(helper)
   debug_assert(ended && asked > 0, "the view's end closes its socket")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a simulator view whose pads came with its info, whole or in two writes, is kept and answers its picture" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  // Whole, in the same write as the info.
+  let (mine, helper) = sav_pair()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.reusable() && view.settle(w), "the pads after the info are read as the next call's, not left half read")
+  sav_config(helper)
+  sav_picture(helper, 7)
+  debug_assert(match view.with_frames(w, fn(frames : DesktopFrames) { frames.picture() }) { Ok(p) => p.jpeg[2].to_int() == 7; Err(_) => false }, "its first picture")
+  debug_assert(view.reusable() && view.settle(w), "and it is taken again")
+  view.close()
+  unsafe { hc_unix_close(helper) }
+  // The pads' record cut in two: its first part with the info, the rest before the next call.
+  let (mine2, helper2) = sav_pair()
+  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}".to_bytes())
+  let pads = sav_record(4, "{\"pads\":[]}".to_bytes())
+  let first = Bytes::new(info.length() + 7)
+  info.blit_to(first, 0, 0, info.length())
+  pads.blit_to(first, 0, info.length(), 7)
+  sav_write(helper2, first)
+  let view2 = match SimulatorAgentView::on_socket(w, stop, mine2) { Ok(v) => v; Err(e) => panic(e) }
+  sav_write(helper2, pads.slice(7, pads.length()))
+  debug_assert(view2.settle(w), "the rest of the pads' record is read from where the open left off")
+  sav_config(helper2)
+  sav_picture(helper2, 8)
+  debug_assert(match view2.with_frames(w, fn(frames : DesktopFrames) { frames.picture() }) { Ok(p) => p.jpeg[2].to_int() == 8; Err(_) => false }, "its picture, in step with the records")
+  debug_assert(view2.reusable(), "kept")
+  view2.close()
+  unsafe { hc_unix_close(helper2) }
+}
+
+test "a simulator view of a Helper from before fences is never kept" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_write(helper, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\"}".to_bytes()))
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.alive() && !view.reusable(), "open, used once, not kept")
+  view.close()
+  let (_, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "closed")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a kept simulator view's resync is a fence said back, and a fence not said back retires it" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  sav_fenced(helper, "fence-1")
+  debug_assert(view.resync(w), "a fence said back starts a new batch")
+  sav_write(helper, sav_record(4, "{\"fenced\":\"fence-2\",\"error\":\"the simulator was taken from another view\"}".to_bytes()))
+  debug_assert(!view.resync(w) && !view.reusable(), "a fence said back with an error retires the view")
+  view.close()
   unsafe { hc_unix_close(helper) }
 }

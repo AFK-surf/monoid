@@ -87,11 +87,12 @@ fn[T] computer_simulator_run(
   computer_views : ComputerViews,
   session : String,
   screen : String,
+  acting : Bool,
   open : () -> Result[host_connects::SimulatorAgentView, String],
   use : (host_connects::DesktopFrames) -> Result[T, String],
 ) -> Result[T, String] {
   let reused = match computer_views.checkout_simulator(session, screen, clock_now_ms(w)) {
-    Some(v) if v.settle(w) => Some(v)
+    Some(v) if v.settle(w) && (!acting || v.resync(w)) => Some(v)
     Some(v) => {
       computer_views.checkin_simulator(session, screen, v, clock_now_ms(w), drop=true)
       None

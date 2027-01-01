@@ -23,6 +23,8 @@ struct SimulatorAgentSize {
   mut config : String
   mut fence_ok : Bool
   mut fences : Int
+  /// What was read past the last whole record a call took (the Helper sends its view's info and pads at once).
+  mut tail : String
 }
 
 pub struct SimulatorAgentView {
@@ -50,7 +52,7 @@ pub fn SimulatorAgentView::on_socket(w : World, stop : host_runtime::CancelToken
     fd,
     abort_token,
     stop: host_runtime::CancelToken::any(stop, abort_token),
-    size: Mutex::new(SimulatorAgentSize::{ width: 0, height: 0, config: "", fence_ok: false, fences: 0 }),
+    size: Mutex::new(SimulatorAgentSize::{ width: 0, height: 0, config: "", fence_ok: false, fences: 0, tail: "" }),
     closed: AtomicInt::new(0),
     spent: AtomicInt::new(0),
   }
@@ -61,6 +63,10 @@ pub fn SimulatorAgentView::on_socket(w : World, stop : host_runtime::CancelToken
   if opened is Err(e) {
     view.close()
     return Err(e)
+  }
+  if !view.alive() || view.spent.load() != 0 {
+    view.close()
+    return Err("the simulator's view did not open cleanly")
   }
   Ok(view)
 }
@@ -122,7 +128,9 @@ pub fn[T] SimulatorAgentView::with_frames(self : SimulatorAgentView, w : World, 
   let read = fn(wait : Int) -> Result[Option[Bytes], String] { read_helper_screen(w, reactor, fd, wait) }
   let input = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
   let frames = DesktopFrames::{ ..desktop_pipe(stop, Simulator(input), agent_picture_options(), "jpeg", read, write), source_fd: fd, nonblock_read: true }
-  let (width, height, config, fence_ok, fences) = self.size.with_lock(fn(s) { (s.width, s.height, s.config, s.fence_ok, s.fences) })
+  let (width, height, config, fence_ok, fences, tail) = self.size.with_lock(fn(s) { (s.width, s.height, s.config, s.fence_ok, s.fences, s.tail) })
+  frames.buffer = tail.to_bytes()
+  frames.at = 0
   frames.width = width
   frames.height = height
   frames.config = config
@@ -130,14 +138,17 @@ pub fn[T] SimulatorAgentView::with_frames(self : SimulatorAgentView, w : World, 
   frames.fences = fences
   let used = use(frames)
   let (nw, nh, nc, nf, nn) = (frames.width, frames.height, frames.config, frames.fence_ok, frames.fences)
+  let rest = frames.buffer.slice(frames.at, frames.buffer.length()).to_string()
   self.size.with_lock(fn(s) {
     s.width = nw
     s.height = nh
     s.config = nc
     s.fence_ok = nf
     s.fences = nn
+    s.tail = rest
   })
-  if frames.closed || frames.asked || frames.pending is Some(_) || frames.filled != 0 || frames.at != frames.buffer.length() || frames.unreleased.length() > 0 || input.held != 0 {
+  // (bytes past the last whole record are kept for the next call: `tail`; a record begun and not whole is not)
+  if frames.closed || frames.asked || frames.pending is Some(_) || frames.filled != 0 || frames.unreleased.length() > 0 || input.held != 0 {
     self.spent.store(1)
   }
   reactor.close(w)
@@ -148,9 +159,21 @@ pub fn SimulatorAgentView::alive(self : SimulatorAgentView) -> Bool {
   self.closed.load() == 0 && !host_runtime::cancelled(self.stop)
 }
 
-/// Whether the next call may take this view as it is: open, and its last call left nothing asked, half read or held.
+/// Whether the next call may take this view as it is: open, its Helper says fences back, and its last call left nothing
+/// asked, half read or held. A Helper from before fences is never kept: it stops what it was still doing (a slow paste's
+/// ⌘V) only as its view closes, as each call's own view did.
 pub fn SimulatorAgentView::reusable(self : SimulatorAgentView) -> Bool {
-  self.alive() && self.spent.load() == 0
+  self.alive() && self.spent.load() == 0 && self.size.with_lock(fn(s) { s.fence_ok })
+}
+
+/// A new batch for the Helper before a kept view's input: a fence said back (DesktopFrames::settle) counts the input
+/// others gave the simulator since, as a new view would, so a person's or another chat's input between two calls does
+/// not refuse this one's (the call's own gate asks whether a person drove since its last screenshot). False, the view
+/// not to be used, where the Helper did not say it back.
+pub fn SimulatorAgentView::resync(self : SimulatorAgentView, w : World) -> Bool {
+  let fenced = self.with_frames(w, fn(frames : DesktopFrames) { frames.settle() })
+  if fenced != Ok(Some(true)) { self.spent.store(1) }
+  self.reusable()
 }
 
 /// What the Helper said since the view's last call, read without waiting; false (the view is not to be used) where it
