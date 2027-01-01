@@ -3304,38 +3304,113 @@ test "w38d lock: keyed delta avoids lock/v fallback on list changes, keeps sensi
   rv_must(vbump_ev is Some(CoreEvent::Value(2L, _, _)), "lock vaultGen bump emits full Value")
 }
 
-test "w38d view_as_json_from reuses unchanged History and Lock Json pointers with byte parity" {
-  // History: 64 items with md ASTs, update live/phase, 1 item, and append + live.
+test "w38d view_as_json_from reuses unchanged History and Lock Json pointers with exact parity" {
+  // History: 64 items with md ASTs, update live/phase, 1 item, md-only change, and append + live.
   let hv0 = core_bus::TypedView::History(rv_mk_history_view(64, -1, "", "p0"))
   let hj0 = view_as_json(hv0)
   let hv1 = core_bus::TypedView::History(rv_mk_history_view(64, -1, "streaming...", "p1"))
   let hj1 = view_as_json_from(Some((hv0, hj0)), hv1)
-  rv_must(json_equal(hj1, view_as_json(hv1)), "history head-only update matches fresh")
+  rv_must(json_equal(hj1, view_as_json(hv1)), "history head-only update semantic parity")
+  rv_must(base_codec::json_stringify(hj1) == base_codec::json_stringify(view_as_json(hv1)), "history head-only update byte parity")
   guard base_codec::json_get(hj0, "items") is Some(base_codec::Json::Arr(hi0)) && base_codec::json_get(hj1, "items") is Some(base_codec::Json::Arr(hi1)) else { panic("history items") }
   let mut h_reused = 0
   for i in 0..<64 { if physical_equal(hi0[i], hi1[i]) { h_reused += 1 } }
   rv_must(h_reused == 64, "history head-only update must reuse 64/64 item pointers, got " + h_reused.to_string())
   let hv2 = core_bus::TypedView::History(rv_mk_history_view(64, 63, "streaming...", "p1"))
   let hj2 = view_as_json_from(Some((hv1, hj1)), hv2)
-  rv_must(json_equal(hj2, view_as_json(hv2)), "history 1-item update matches fresh")
+  rv_must(base_codec::json_stringify(hj2) == base_codec::json_stringify(view_as_json(hv2)), "history 1-item update byte parity")
   guard base_codec::json_get(hj2, "items") is Some(base_codec::Json::Arr(hi2)) else { panic("history items 2") }
   let mut h_reused2 = 0
   for i in 0..<64 { if physical_equal(hi1[i], hi2[i]) { h_reused2 += 1 } }
   rv_must(h_reused2 == 63 && !physical_equal(hi1[63], hi2[63]), "history 1-item update must reuse 63/64 pointers, got " + h_reused2.to_string())
+  // md-only change with identical text must NOT reuse the stale cached Json pointer.
+  let hv2_raw = rv_mk_history_view(64, 63, "streaming...", "p1")
+  let md_items = hv2_raw.items.items.to_array()
+  guard md_items[10].body is core_bus::TypedHistoryBody::Text(tb10) else { panic("expected text body") }
+  md_items[10] = core_bus::TypedHistoryItem::{
+    ..md_items[10],
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ ..tb10, md: core_bus::TypedMd::{ raw: "[[\"p\",[\"Changed md only.\"]]]" } }),
+  }
+  let hv_md = core_bus::TypedView::History(core_bus::TypedHistoryView::{ ..hv2_raw, items: core_bus::Rows::of(md_items) })
+  let hj_md = view_as_json_from(Some((hv2, hj2)), hv_md)
+  rv_must(base_codec::json_stringify(hj_md) == base_codec::json_stringify(view_as_json(hv_md)), "history md-only change byte parity")
+  guard base_codec::json_get(hj_md, "items") is Some(base_codec::Json::Arr(hi_md)) else { panic("history md items") }
+  rv_must(!physical_equal(hi2[10], hi_md[10]) && physical_equal(hi2[0], hi_md[0]), "history md-only change replaces item 10 only")
   let hv3 = core_bus::TypedView::History(rv_mk_history_view(65, -1, "done", "p2"))
   let hj3 = view_as_json_from(Some((hv0, hj0)), hv3)
-  rv_must(json_equal(hj3, view_as_json(hv3)), "history append+live matches fresh")
+  rv_must(base_codec::json_stringify(hj3) == base_codec::json_stringify(view_as_json(hv3)), "history append+live byte parity")
   guard base_codec::json_get(hj3, "items") is Some(base_codec::Json::Arr(hi3)) else { panic("history items 3") }
   let mut h_reused3 = 0
   for i in 0..<64 { if physical_equal(hi0[i], hi3[i]) { h_reused3 += 1 } }
   rv_must(h_reused3 == 64 && hi3.length() == 65, "history append+live must reuse 64/64 existing pointers")
-  // Lock: 12 stations, 16 members, 4 devices/member; update 1 station, 1 nested device, and optional transitions.
+  // Deep nested md boundary (exact depths 126..130 + 60-layer quote): history_item_to_json and
+  // view_as_json_from must match whole-page view_text / view_as_json byte-for-byte.
+  for layers in [121, 122, 123, 124, 125] {
+    let mut exact_md = "0"
+    for _ in 0..<layers { exact_md = "[" + exact_md + "]" }
+    let exact_it = core_bus::TypedHistoryItem::{
+      key: "e" + layers.to_string(),
+      entries: core_bus::Rows::of([1L]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+        text: "exact",
+        md: core_bus::TypedMd::{ raw: exact_md },
+        line: "exact",
+        subagent: false,
+      }),
+      turn: None,
+      work: None,
+    }
+    let exact_view = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+      items: core_bus::Rows::of([exact_it]),
+      live: core_bus::Rows::of([]),
+      phase: None,
+      usage: None, usage_line: None, edge: "", empty: false, loaded: true, more: None, failed: None, older: None,
+    })
+    let whole_e = view_as_json(exact_view)
+    let from_e = view_as_json_from(Some((hv0, hj0)), exact_view)
+    rv_must(base_codec::json_stringify(from_e) == base_codec::json_stringify(whole_e), "history exact depth=" + (layers + 5).to_string() + " byte parity")
+    // Reverse direction: uncompacted deep view -> shallow view also matches fresh byte-for-byte.
+    let back_e = view_as_json_from(Some((exact_view, whole_e)), hv0)
+    rv_must(base_codec::json_stringify(back_e) == base_codec::json_stringify(hj0), "history exact depth=" + (layers + 5).to_string() + " reverse byte parity")
+    // Direct standalone item encoder matches items[0] inside whole-page view_as_json.
+    guard base_codec::json_get(whole_e, "items") is Some(base_codec::Json::Arr(ei)) && ei.length() == 1 else { panic("exact items") }
+    rv_must(core_bus::history_item_to_json(exact_it) == base_codec::json_stringify(ei[0]), "history_item_to_json exact depth=" + (layers + 5).to_string() + " parity")
+  }
+  for layers in [60, 61, 62, 63] {
+    let mut deep_md = "[\"leaf\"]"
+    for _ in 0..<layers { deep_md = "[[\"quote\",[" + deep_md + "]]]" }
+    let deep_it = core_bus::TypedHistoryItem::{
+      key: "d" + layers.to_string(),
+      entries: core_bus::Rows::of([1L]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+        text: "deep",
+        md: core_bus::TypedMd::{ raw: deep_md },
+        line: "deep",
+        subagent: false,
+      }),
+      turn: None,
+      work: None,
+    }
+    let deep_view = core_bus::TypedView::History(core_bus::TypedHistoryView::{
+      items: core_bus::Rows::of([deep_it]),
+      live: core_bus::Rows::of([]),
+      phase: None,
+      usage: None, usage_line: None, edge: "", empty: false, loaded: true, more: None, failed: None, older: None,
+    })
+    let whole_j = view_as_json(deep_view)
+    let from_j = view_as_json_from(Some((hv0, hj0)), deep_view)
+    rv_must(base_codec::json_stringify(from_j) == base_codec::json_stringify(whole_j), "history deep md layers=" + layers.to_string() + " byte parity")
+    let back_j = view_as_json_from(Some((deep_view, whole_j)), hv0)
+    rv_must(base_codec::json_stringify(back_j) == base_codec::json_stringify(hj0), "history deep md layers=" + layers.to_string() + " reverse byte parity")
+  }
+  // Lock: 12 stations, 16 members, 4 devices/member; update 1 station, 1 nested device, reorder, and optional transitions.
   let lv0_raw = rv_mk_lock_view(12, 16, 4, -1, -1, -1, false, false, 1)
   let lv0 = core_bus::TypedView::Lock(lv0_raw)
   let lj0 = view_as_json(lv0)
   let lv1 = core_bus::TypedView::Lock(rv_mk_lock_view(12, 16, 4, 3, -1, -1, false, false, 1))
   let lj1 = view_as_json_from(Some((lv0, lj0)), lv1)
-  rv_must(json_equal(lj1, view_as_json(lv1)), "lock 1-station update matches fresh")
+  rv_must(json_equal(lj1, view_as_json(lv1)), "lock 1-station update semantic parity")
+  rv_must(base_codec::json_stringify(lj1) == base_codec::json_stringify(view_as_json(lv1)), "lock 1-station update byte parity")
   guard base_codec::json_get(lj0, "stations") is Some(base_codec::Json::Arr(ls0)) && base_codec::json_get(lj1, "stations") is Some(base_codec::Json::Arr(ls1)) else { panic("lock stations") }
   guard base_codec::json_get(lj0, "members") is Some(base_codec::Json::Arr(lm0)) && base_codec::json_get(lj1, "members") is Some(base_codec::Json::Arr(lm1)) else { panic("lock members") }
   let mut st_reused = 0
@@ -3346,7 +3421,7 @@ test "w38d view_as_json_from reuses unchanged History and Lock Json pointers wit
   rv_must(mem_reused == 16, "lock station update must reuse 16/16 members, got " + mem_reused.to_string())
   let lv2 = core_bus::TypedView::Lock(rv_mk_lock_view(12, 16, 4, -1, 10, 2, false, false, 1))
   let lj2 = view_as_json_from(Some((lv0, lj0)), lv2)
-  rv_must(json_equal(lj2, view_as_json(lv2)), "lock 1-device update matches fresh")
+  rv_must(base_codec::json_stringify(lj2) == base_codec::json_stringify(view_as_json(lv2)), "lock 1-device update byte parity")
   guard base_codec::json_get(lj2, "members") is Some(base_codec::Json::Arr(lm2)) else { panic("lock members 2") }
   let mut mem_reused2 = 0
   for i in 0..<16 { if physical_equal(lm0[i], lm2[i]) { mem_reused2 += 1 } }
@@ -3359,11 +3434,19 @@ test "w38d view_as_json_from reuses unchanged History and Lock Json pointers wit
   let mut dev_reused = 0
   for i in 0..<4 { if physical_equal(ld0[i], ld2[i]) { dev_reused += 1 } }
   rv_must(dev_reused == 3 && !physical_equal(ld0[2], ld2[2]), "lock nested device update must reuse 3/4 devices, got " + dev_reused.to_string())
+  // Reordered stations/members preserve exact output and reuse unchanged member pointers by key.
+  let rev_st = lv0_raw.stations.items.to_array()
+  let rev_mem = lv0_raw.members.items.to_array()
+  let tmp_s = rev_st[0]; rev_st[0] = rev_st[1]; rev_st[1] = tmp_s
+  let tmp_m = rev_mem[0]; rev_mem[0] = rev_mem[1]; rev_mem[1] = tmp_m
+  let lv_rev = core_bus::TypedView::Lock(core_bus::TypedLockView::{ ..lv0_raw, stations: core_bus::Rows::of(rev_st), members: core_bus::Rows::of(rev_mem) })
+  let lj_rev = view_as_json_from(Some((lv0, lj0)), lv_rev)
+  rv_must(base_codec::json_stringify(lj_rev) == base_codec::json_stringify(view_as_json(lv_rev)), "lock reorder byte parity")
   // Optional field transitions: waiting_people None->Some->None and own Some->None->Some preserve byte parity.
   let wp = core_bus::TypedLockWaitingPerson::{ base: "b1", sub: "u9", name_text: "Pat", email: "pat@example.com", meta_text: "waiting" }
   let lv_wp = core_bus::TypedView::Lock(core_bus::TypedLockView::{ ..lv0_raw, waiting_people: Some(core_bus::Rows::of([wp])), own: None })
   let lj_wp = view_as_json_from(Some((lv0, lj0)), lv_wp)
-  rv_must(json_equal(lj_wp, view_as_json(lv_wp)), "lock waiting_people None->Some & own Some->None matches fresh")
+  rv_must(base_codec::json_stringify(lj_wp) == base_codec::json_stringify(view_as_json(lv_wp)), "lock waiting_people None->Some & own Some->None byte parity")
   let lj_back = view_as_json_from(Some((lv_wp, lj_wp)), lv0)
-  rv_must(json_equal(lj_back, view_as_json(lv0)), "lock waiting_people Some->None & own None->Some matches fresh")
+  rv_must(base_codec::json_stringify(lj_back) == base_codec::json_stringify(view_as_json(lv0)), "lock waiting_people Some->None & own None->Some byte parity")
 }

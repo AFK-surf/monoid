@@ -216,42 +216,60 @@ fn chat_wire_json(sub : RuntimeSub, v : core_bus::TypedChatView) -> base_codec::
   base_codec::Json::Obj(obj)
 }
 
-/// Reuse unchanged `TypedChatMessage` pointers from `prev` (matching index, prepend/append shift, or lazy `ts` map
-/// on sliding windows and mid-list edits) so native `TypedMessages` and `chat_wire_msgs` stay O(changed).
+/// Reuse unchanged `TypedChatMessage` pointers from `prev` (stripping common prefix/suffix first with zero map
+/// allocation, then lazy `ts` map on sliding windows and mid-list edits) so native `TypedMessages` and `chat_wire_msgs` stay O(changed).
 fn reuse_chat_msgs(prev : Option[core_bus::TypedChatView], now_view : core_bus::TypedChatView) -> core_bus::TypedChatView {
   guard prev is Some(pv) && pv.messages.items.length() > 0 else { return now_view }
   let pm = pv.messages.items
   let nm = now_view.messages.items
-  let shift = nm.length() - pm.length()
+  let plen = pm.length()
+  let nlen = nm.length()
+  if nlen == 0 { return now_view }
   let mut reused : Option[Array[core_bus::TypedChatMessage]] = None
-  let mut prev_map : Option[Map[String, core_bus::TypedChatMessage]] = None
-  for i, m in nm {
-    let hit = if i < pm.length() && (physical_equal(pm[i], m) || pm[i] == m) {
-      Some(pm[i])
-    } else if shift != 0 && i - shift >= 0 && i - shift < pm.length() && (physical_equal(pm[i - shift], m) || pm[i - shift] == m) {
-      Some(pm[i - shift])
-    } else if m.ts.length() > 0 {
-      let mp = match prev_map {
-        Some(existing) => existing
-        None => {
-          let built : Map[String, core_bus::TypedChatMessage] = Map::new()
-          for p in pm {
-            if p.ts.length() > 0 { built.set(p.ts, p) }
+  let mut pre = 0
+  let max_pre = if plen < nlen { plen } else { nlen }
+  while pre < max_pre && (physical_equal(pm[pre], nm[pre]) || pm[pre] == nm[pre]) {
+    if !physical_equal(pm[pre], nm[pre]) {
+      let arr = match reused { Some(a) => a; None => { let a = nm.to_array(); reused = Some(a); a } }
+      arr[pre] = pm[pre]
+    }
+    pre += 1
+  }
+  let mut suf = 0
+  let max_suf = if plen - pre < nlen - pre { plen - pre } else { nlen - pre }
+  while suf < max_suf && (physical_equal(pm[plen - 1 - suf], nm[nlen - 1 - suf]) || pm[plen - 1 - suf] == nm[nlen - 1 - suf]) {
+    let pi = plen - 1 - suf
+    let ni = nlen - 1 - suf
+    if !physical_equal(pm[pi], nm[ni]) {
+      let arr = match reused { Some(a) => a; None => { let a = nm.to_array(); reused = Some(a); a } }
+      arr[ni] = pm[pi]
+    }
+    suf += 1
+  }
+  let p_end = plen - suf
+  let n_end = nlen - suf
+  let mid_old = p_end - pre
+  let mid_new = n_end - pre
+  // Only build a ts lookup map when both unmatched middle slices are non-empty and not a single 1-to-1 edit.
+  if mid_old > 0 && mid_new > 0 && !(mid_old == 1 && mid_new == 1) {
+    let ts_map : Map[String, core_bus::TypedChatMessage] = Map::new()
+    for i in pre..<p_end {
+      let p = pm[i]
+      if p.ts.length() > 0 && !ts_map.contains(p.ts) { ts_map.set(p.ts, p) }
+    }
+    for i in pre..<n_end {
+      let m = nm[i]
+      if m.ts.length() > 0 {
+        match ts_map.get(m.ts) {
+          Some(p) if physical_equal(p, m) || p == m => {
+            if !physical_equal(p, m) {
+              let arr = match reused { Some(a) => a; None => { let a = nm.to_array(); reused = Some(a); a } }
+              arr[i] = p
+            }
           }
-          prev_map = Some(built)
-          built
+          _ => ()
         }
       }
-      match mp.get(m.ts) {
-        Some(p) if physical_equal(p, m) || p == m => Some(p)
-        _ => None
-      }
-    } else {
-      None
-    }
-    if hit is Some(p) && !physical_equal(p, m) {
-      let arr = match reused { Some(a) => a; None => { let a = nm.to_array(); reused = Some(a); a } }
-      arr[i] = p
     }
   }
   match reused {

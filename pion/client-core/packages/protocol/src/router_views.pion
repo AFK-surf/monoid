@@ -341,9 +341,22 @@ fn rv_history_as_json_from(
   if physical_equal(pv, nv) { return pj }
   let fresh = fn() { view_as_json(core_bus::TypedView::History(nv)) }
   guard pj is base_codec::Json::Obj(pf) else { return fresh() }
+  for f in pf {
+    if f.1 is base_codec::Json::Null { return fresh() }
+  }
   let ii = obj_find_key(pf, "items")
   guard ii >= 0 else { return fresh() }
-  guard rv_rows_from(pf[ii].1, pv.items, nv.items, fn(it) { it.key }, core_bus::history_item_to_json) is Some(items_j) else {
+  let overflow = [false]
+  let enc = fn(it : core_bus::TypedHistoryItem) -> String {
+    match core_bus::history_item_to_json_opt(it) {
+      Some(s) => s
+      None => {
+        overflow[0] = true
+        ""
+      }
+    }
+  }
+  guard rv_rows_from(pf[ii].1, pv.items, nv.items, fn(it) { it.key }, enc) is Some(items_j) && !overflow[0] else {
     return fresh()
   }
   if core_bus::typed_history_same(core_bus::TypedHistoryView::{ ..nv, items: pv.items }, pv) {

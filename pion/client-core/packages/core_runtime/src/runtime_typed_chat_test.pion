@@ -323,6 +323,44 @@ test "reuse_chat_msgs preserves unchanged message pointers across fresh decodes 
   rtch_must(physical_equal(reused4.messages.items[0], snap.messages.items[0]), "mid insert prefix reused")
   rtch_must(physical_equal(reused4.messages.items[2], snap.messages.items[1]), "mid insert suffix 1 reused")
   rtch_must(physical_equal(reused4.messages.items[3], snap.messages.items[2]), "mid insert suffix 2 reused")
+  // Single middle in-place edit (prefix + suffix leave 1-to-1 middle; zero map alloc).
+  let mid_edit = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of([
+    core_bus::TypedChatMessage::{ ..fms[0] },
+    core_bus::TypedChatMessage::{ ..fms[1], text: "msg2 edited" },
+    core_bus::TypedChatMessage::{ ..fms[2] },
+  ]) }
+  let reused_edit = reuse_chat_msgs(Some(snap), mid_edit)
+  rtch_must(physical_equal(reused_edit.messages.items[0], snap.messages.items[0]) && physical_equal(reused_edit.messages.items[2], snap.messages.items[2]), "mid edit prefix/suffix reused")
+  rtch_must(!physical_equal(reused_edit.messages.items[1], snap.messages.items[1]) && reused_edit.messages.items[1].text == "msg2 edited", "mid edit replaced")
+  // Negative shift (drop first message) and middle deletion.
+  let neg_shift = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of([
+    core_bus::TypedChatMessage::{ ..fms[1] },
+    core_bus::TypedChatMessage::{ ..fms[2] },
+  ]) }
+  let reused_neg = reuse_chat_msgs(Some(snap), neg_shift)
+  rtch_must(physical_equal(reused_neg.messages.items[0], snap.messages.items[1]) && physical_equal(reused_neg.messages.items[1], snap.messages.items[2]), "negative shift reused")
+  let mid_del = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of([
+    core_bus::TypedChatMessage::{ ..fms[0] },
+    core_bus::TypedChatMessage::{ ..fms[2] },
+  ]) }
+  let reused_del = reuse_chat_msgs(Some(snap), mid_del)
+  rtch_must(physical_equal(reused_del.messages.items[0], snap.messages.items[0]) && physical_equal(reused_del.messages.items[1], snap.messages.items[2]), "mid delete reused")
+  // Empty ts & duplicate ts & same-ts changed content.
+  let e0 = core_bus::TypedChatMessage::{ ..fms[0], seq: 10L, ts: "", text: "empty-a" }
+  let e1 = core_bus::TypedChatMessage::{ ..fms[1], seq: 11L, ts: "", text: "empty-b" }
+  let d0 = core_bus::TypedChatMessage::{ ..fms[2], seq: 12L, ts: "dup-ts", text: "dup-1" }
+  let d1 = core_bus::TypedChatMessage::{ ..fms[2], seq: 13L, ts: "dup-ts", text: "dup-2" }
+  let base_edge = core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of([e0, e1, d0, d1]) }
+  let next_edge = core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of([
+    core_bus::TypedChatMessage::{ ..e1, text: "empty-b-changed" },
+    core_bus::TypedChatMessage::{ ..d0, text: "dup-1-changed" },
+    core_bus::TypedChatMessage::{ ..d1 },
+    core_bus::TypedChatMessage::{ ..e0, seq: 14L, ts: "fresh-ts", text: "new" },
+  ]) }
+  let reused_edge = reuse_chat_msgs(Some(base_edge), next_edge)
+  rtch_must(!physical_equal(reused_edge.messages.items[0], e1) && reused_edge.messages.items[0].text == "empty-b-changed", "empty ts changed not reused")
+  rtch_must(!physical_equal(reused_edge.messages.items[1], d0) && reused_edge.messages.items[1].text == "dup-1-changed", "same-ts changed content not reused")
+  rtch_must(reused_edge.messages.items[2].text == "dup-2", "dup ts preserved")
   core_bus::disable()
 }
 
