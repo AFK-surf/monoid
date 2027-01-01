@@ -1437,26 +1437,3 @@ test "a phone can turn push off again after another account takes over and chang
   sl_must(number(refreshed) == number(again), "changing the preview keeps the order")
   sl_must(number(last) > number(refreshed), "turning push off again removes the registration")
 }
-
-test "multi-account prefs.set otherWorkspaces=off disconnects primary extra workspace even after secondary writes back" {
-  let h = Harness::new()
-  let p = sl_account("personal")
-  let c = sl_account("company")
-  let dev = sl_session(h, p, [p, c])
-  let _company = sl_open(h, dev, c.sub)
-  sl_me_came(h, dev, p, [SL_WP, SL_WS], [SL_STP, SL_STS])
-  sl_me_came(h, _company, c, [SL_WC], [SL_STC])
-  let _ = reconcile_station_autodial(dev)
-  sl_must(linked(dev, SL_WP, SL_STP) && linked(dev, SL_WS, SL_STS), "primary connected A and B before prefs.set")
-  // Warm primary's last_reconciled_prefs_ws with A+B linked while otherWorkspaces is on.
-  send(h, dev, "{\"id\":2401,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + SL_WP + "\"}}")
-  sl_must(emitted("\"id\":2401,\"ok\"") == 1, emitted_text())
-  sl_must(linked(dev, SL_WP, SL_STP) && linked(dev, SL_WS, SL_STS), "primary still connected A and B")
-  let runs_before = dev.autodial_runs
-  send(h, dev, "{\"id\":2402,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
-  sl_must(emitted("\"id\":2402,\"ok\"") == 1, emitted_text())
-  let _ = h.rt.run_ready()
-  sl_must(dev.autodial_runs > runs_before, "primary must run reconcile_station_autodial despite secondary writeback")
-  sl_must(!dev.core.other_workspaces_on(), "otherWorkspaces is off on primary")
-  sl_must(linked(dev, SL_WP, SL_STP) && !linked(dev, SL_WS, SL_STS), "primary kept A and disconnected B")
-}

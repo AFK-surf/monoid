@@ -271,16 +271,6 @@ fn pst_wal_session(name : String, dir : String, n_threads : Int) -> (Harness, sq
   (h, sqlite, sess)
 }
 
-fn pst_timed_send(h : Harness, sess : RuntimeSession, json : String, t0 : Int64) -> Unit {
-  let steps = sess.telemetry.steps
-  steps.turn_begin()
-  unsafe { pion_rt_test_set_mono_us(t0) }
-  unsafe { pion_rt_test_set_mono_step(1_000L) }
-  send(h, sess, json)
-  unsafe { pion_rt_test_set_mono_step(0L) }
-  unsafe { pion_rt_test_set_mono_us(0L) }
-}
-
 fn pst_steps_since(sq : sqlite_shell::SqliteShell, from : Int) -> Int64 {
   let mut total = 0L
   for i in from..<sq.ran_steps.length() {
@@ -289,170 +279,20 @@ fn pst_steps_since(sq : sqlite_shell::SqliteShell, from : Int) -> Int64 {
   total
 }
 
+fn pst_count_sql(sq : sqlite_shell::SqliteShell, from : Int, sql_text : String) -> Int {
+  let mut n = 0
+  for i in from..<sq.ran.length() {
+    if sq.ran[i] == sql_text {
+      n += 1
+    }
+  }
+  n
+}
+
 fn pst_assert_ok(id : Int, label : String) -> Unit {
   let needle = "\"id\":" + id.to_string() + ","
   let err = "\"id\":" + id.to_string() + ",\"error\":"
   pst_must(emitted(needle) == 1 && emitted(err) == 0, label + " must succeed")
-}
-
-test "prefs steps: real 4KiB WAL dispatch skips unchanged reconcile_ws, runs real switches, and stays safe after savepoint rollback" {
-  let dir = pst_wal_dir()
-  let (h, sq, sess) = pst_wal_session("pst-idem", dir, 0)
-  // Real change 1: set workspace=IT_WS1 and otherWorkspaces=off -> reconcile_ws MUST run.
-  let r0 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":601,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\"}}", 10_000L)
-  pst_assert_ok(601, "prefs 601")
-  pst_must(sess.autodial_runs > r0, "601 must run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "601 real otherWorkspaces=off must run prefs:reconcile_ws")
-  pst_must(!sess.core.other_workspaces_on(), "601 turned otherWorkspaces off")
-  pst_must(sess.core.linked_workspaces() == [IT_WS1], "601 linked only WS1")
-
-  // Unchanged workspace repeat -> reconcile_ws MUST skip (-1L) and autodial_runs stays flat.
-  let r1 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":602,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}", 20_000L)
-  pst_assert_ok(602, "prefs 602")
-  pst_must(sess.autodial_runs == r1, "602 unchanged workspace must not run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "602 unchanged workspace must skip prefs:reconcile_ws")
-
-  // Unchanged otherWorkspaces=off repeat -> reconcile_ws MUST skip (-1L).
-  pst_timed_send(h, sess, "{\"id\":603,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 30_000L)
-  pst_assert_ok(603, "prefs 603")
-  pst_must(sess.autodial_runs == r1, "603 unchanged otherWorkspaces=off must not run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "603 unchanged otherWorkspaces=off must skip prefs:reconcile_ws")
-
-  // Real change 2: workspace=IT_WS2 while otherWorkspaces=off -> reconcile_ws MUST run.
-  let r2 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":604,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}", 40_000L)
-  pst_assert_ok(604, "prefs 604")
-  pst_must(sess.autodial_runs > r2, "604 must run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "604 real workspace switch must run prefs:reconcile_ws")
-  pst_must(sess.core.linked_workspaces() == [IT_WS2], "604 linked only WS2")
-
-  // Real change 3: otherWorkspaces=null (back to on) -> reconcile_ws MUST run and link both workspaces.
-  let r3 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":605,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 50_000L)
-  pst_assert_ok(605, "prefs 605")
-  pst_must(sess.autodial_runs > r3, "605 must run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "605 real otherWorkspaces=null must run prefs:reconcile_ws")
-  pst_must(sess.core.other_workspaces_on(), "605 turned otherWorkspaces on")
-  pst_must(sess.core.linked_workspaces() == [IT_WS1, IT_WS2], "605 linked both workspaces")
-
-  // Unchanged otherWorkspaces=null repeat -> reconcile_ws MUST skip (-1L).
-  let r4 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":606,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 60_000L)
-  pst_assert_ok(606, "prefs 606")
-  pst_must(sess.autodial_runs == r4, "606 unchanged otherWorkspaces=null must not run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "606 unchanged otherWorkspaces=null must skip prefs:reconcile_ws")
-
-  // Savepoint rollback safety: mutate prefs inside savepoint, roll back, confirm subsequent prefs.set reads committed state.
-  let _ = sess.db.flush_soon()
-  pst_must(sess.db.exec("SAVEPOINT sp_pst_rb") is sql::SqlResult::Ok(_), "begin savepoint")
-  pst_must(store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS2 + "\",\"otherWorkspaces\":\"off\"}") is sql::SqlResult::Ok(_), "mutate in savepoint")
-  pst_must(sess.db.exec("ROLLBACK TO sp_pst_rb; RELEASE sp_pst_rb") is sql::SqlResult::Ok(_), "rollback savepoint")
-  // Committed state is still otherWorkspaces=on, so setting null skips, setting off MUST run!
-  pst_timed_send(h, sess, "{\"id\":607,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 70_000L)
-  pst_assert_ok(607, "prefs 607")
-  pst_must(sess.autodial_runs == r4, "607 post-rollback unchanged null skips autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") == -1L, "607 post-rollback unchanged null skips reconcile_ws")
-  let r5 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":608,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 80_000L)
-  pst_assert_ok(608, "prefs 608")
-  pst_must(sess.autodial_runs > r5, "608 post-rollback real change runs autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "608 post-rollback real change on->off must run reconcile_ws")
-  pst_must(!sess.core.other_workspaces_on() && sess.core.linked_workspaces() == [IT_WS2], "608 state updated after rollback")
-
-  // P1-3: fail_commits=1 rolls back a deferred prefs.set commit; a subsequent SAME-VALUE retry ("off")
-  // MUST still reconcile (fails if rollback_gen invalidation is removed).
-  let _ = sess.db.flush_soon()
-  pst_timed_send(h, sess, "{\"id\":609,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}", 90_000L)
-  pst_assert_ok(609, "prefs 609")
-  let _ = sess.db.flush_soon()
-  pst_must(sess.last_reconciled_prefs_ws.is_some(), "609 locked snapshot before rollback")
-  let rb_before = sess.db.soon_rollback_count()
-  sq.fail_commits = 1
-  pst_timed_send(h, sess, "{\"id\":610,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 100_000L)
-  pst_assert_ok(610, "prefs 610")
-  let _ = sess.db.flush_soon()
-  pst_must(sess.db.soon_rollback_count() > rb_before, "fail_commits=1 must bump soon_rollback_count")
-  pst_must(sess.core.other_workspaces_on(), "rollback restored otherWorkspaces=on")
-  let r6 = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":611,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}", 110_000L)
-  pst_assert_ok(611, "prefs 611")
-  pst_must(sess.autodial_runs > r6, "611 same-value off retry after commit rollback must re-run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "611 same-value off retry must run prefs:reconcile_ws")
-  pst_must(!sess.core.other_workspaces_on() && sess.core.linked_workspaces() == [IT_WS2], "611 applied off and linked only WS2 after rollback retry")
-
-  stop_runtime_session(sess)
-  sq.dispose()
-  set_current_session(None)
-  pst_wal_cleanup(dir)
-}
-
-test "prefs steps: capture_prefs_ws_snapshot fails open on me SQL error" {
-  let dir = pst_wal_dir()
-  let path = dir + "/account.db"
-  let db_name = "account-pst-me-err"
-  let base = Harness::new()
-  let sq = sqlite_shell::SqliteShell::new(base.rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sq.keep_wal_file(db_name, path)
-  let fail_me = [0]
-  let ref_sh : Array[shell::Shell] = []
-  let spy_sh = shell::Shell::stood_in(base.rt, fn(id, op, a, b) {
-    let target = if op.starts_with("sql.") { sq.sh } else { base.sh }
-    target.call_k(op, a, fn(ex) {
-      match ex {
-        effect::Exit::Succeeded(ans) => ref_sh[0].answer(id, ans.json, bytes=ans.bytes)
-        _ => ()
-      }
-    }, bytes=b)
-  }, fn(op, a) {
-    if op == "sql.all" && fail_me[0] > 0 {
-      let sql_text = opt_str_param(a, "sql").unwrap_or("")
-      let ps = match base_codec::json_get(a, "params") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-      if sql_text == store::sql_account_doc_one() && ps.length() >= 1 && (match ps[0] { base_codec::Json::Str("me") => true; _ => false }) {
-        fail_me[0] -= 1
-        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: database is locked" })
-      }
-    }
-    if op.starts_with("sql.") { sq.sh.ask(op, a) } else { base.sh.ask(op, a) }
-  }, fn(n) { Bytes::new(n) })
-  ref_sh.push(spy_sh)
-  let h = Harness::{ ..base, sh: spy_sh }
-  let db = match open_checked_account_db(h.sh, db_name) {
-    Ok((d, false)) => d
-    Ok((_, true)) => panic("unexpected rebuilt db")
-    Err(e) => panic("open db: " + e)
-  }
-  let sess = signed_in_db(h, db, false)
-  let _ = store::upsert_workspace(db, IT_WS1, workspace_json(IT_WS1, [IT_ST1]), confirmed=Some(1000L))
-  let me_raw = "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"workspaces\":[{\"id\":\"" + IT_WS1 + "\",\"name\":\"WS1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1}]}"
-  match base_codec::json_parse(me_raw) {
-    Ok(mj) => match sync::parse_cloud_me_strict(mj) {
-      Ok(me) => pst_must(sess.core.commit_cloud_me(me, req_seq=sess.core.membership.next_cloud_seq()) is Ok(true), "commit me")
-      Err(e) => panic("parse me: " + e)
-    }
-    Err(e) => panic("parse me json: " + e)
-  }
-  set_current_session(Some(sess))
-  // Warm last_reconciled_prefs_ws.
-  pst_timed_send(h, sess, "{\"id\":651,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\"}}", 10_000L)
-  pst_assert_ok(651, "prefs 651")
-  pst_must(sess.last_reconciled_prefs_ws.is_some(), "warmed last_reconciled_prefs_ws")
-  // Fail `me` read on next same-value prefs.set -> must fail open (run reconcile, not treat Err as []).
-  sess.db.invalidate_caches()
-  fail_me[0] = 1
-  let runs_before = sess.autodial_runs
-  pst_timed_send(h, sess, "{\"id\":652,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}", 20_000L)
-  pst_assert_ok(652, "prefs 652")
-  pst_must(fail_me[0] == 0, "me fault fired")
-  pst_must(sess.autodial_runs > runs_before, "me read error must fail open and run reconcile_station_autodial")
-  pst_must(fcst_step_us(sess.telemetry.steps, "prefs", "reconcile_ws") > 0L, "me read error must run prefs:reconcile_ws")
-  pst_must(sess.last_reconciled_prefs_ws.is_none(), "me fault round must leave last_reconciled_prefs_ws empty")
-  stop_runtime_session(sess)
-  sq.dispose()
-  set_current_session(None)
-  pst_wal_cleanup(dir)
 }
 
 fn pst_send_sync(sess : RuntimeSession, json : String, t0 : Int64) -> Unit {
@@ -487,11 +327,17 @@ test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss an
   pst_send_sync(s1, "{\"id\":703,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 120_000L)
   pst_assert_ok(703, "focus 703")
   let _ = h1.rt.run_ready()
-  // Negative control: queue a background SQL task and verify foreground sync return point excludes it.
+  // Negative control: queue a background SQL task that executes a unique uncached SQL statement
+  // and verify the foreground sync return point excludes it.
+  let probe_sql = "SELECT 'pst_bg_probe_sql'"
   let bg_ran = [0]
+  let bg_ok = [false]
   let _ = h1.rt.fork_quiet_named("pst-bg-probe", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     bg_ran[0] = 1
-    let _ = store::get_account_doc(s1.db, "me")
+    match s1.db.all(probe_sql) {
+      sql::SqlResult::Ok(_) => bg_ok[0] = true
+      sql::SqlResult::Err(_) => bg_ok[0] = false
+    }
     fk(effect::Exit::Succeeded(()))
   })
   // Measure `other` separately at 300 real threads (synchronous return point, no run_ready).
@@ -500,11 +346,13 @@ test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss an
   pst_send_sync(s1, "{\"id\":704,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 130_000L)
   pst_assert_ok(704, "focus 704")
   pst_must(bg_ran[0] == 0, "sync return point excluded queued background SQL task")
+  pst_must(pst_count_sql(sq1, other_sql_from1, probe_sql) == 0, "sync return point excluded background probe SQL from sq1.ran")
   pst_must(fcst_step_us(s1.telemetry.steps, "focus", "autodial") == -1L, "300 other must skip focus:autodial")
   let other_sql_n1 = sq1.ran.length() - other_sql_from1
   let other_steps1 = pst_steps_since(sq1, other_steps_from1)
   let _ = h1.rt.run_ready()
-  pst_must(bg_ran[0] == 1, "background SQL task ran only during run_ready")
+  pst_must(bg_ran[0] == 1 && bg_ok[0], "background SQL task ran during run_ready and returned Ok")
+  pst_must(pst_count_sql(sq1, other_sql_from1, probe_sql) == 1, "background probe SQL executed exactly once in sq1.ran during run_ready")
   // Measure `chat_switch` separately at 300 real threads (synchronous return point, no run_ready).
   let chat_sql_from1 = sq1.ran.length()
   let chat_steps_from1 = sq1.ran_steps.length()

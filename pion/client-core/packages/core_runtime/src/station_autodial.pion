@@ -79,26 +79,18 @@ fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit
 /// those this linked that it no longer lists. Returns how many it dialled. `frame_alone`: inside a message whose drain
 /// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
 fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
-  reconcile_station_autodial_complete(sess, frame_alone=frame_alone).0
-}
-
-/// Reconcile cloud-listed stations, returning `(dialled, targets_complete)`.
-/// Always clears `sess.last_reconciled_prefs_ws` so any reconcile outside `prefs.set` (or any incomplete read)
-/// invalidates the cached snapshot until a full, error-free `prefs.set` reconcile finishes.
-fn reconcile_station_autodial_complete(sess : RuntimeSession, frame_alone : Bool = false) -> (Int, Bool) {
-  sess.last_reconciled_prefs_ws = None
-  if sess.core.push_only || sess.core.handover_sync_blocked { return (0, false) }
+  if sess.core.push_only || sess.core.handover_sync_blocked { return 0 }
   if sess.core.attend_shown_now() { sess.autodial_paused_hidden = false }
   sess.autodial_runs += 1
   if !autodial_enabled(sess) {
-    return (0, reconcile_hub_routes_complete(sess))
+    reconcile_hub_routes(sess)
+    return 0
   }
   // (whose each workspace is, kept for a later start whose earlier account is not read yet: `recomputeOwners`; read
   // once, what its Hub sockets and stations go by too)
   let owners = keep_runtime_workspace_owners(sess)
-  let hub_complete = reconcile_hub_routes_complete(sess, owners=Some(owners))
-  let (raw_targets, targets_complete) = sess.core.autodial_targets_with_status()
-  let targets = slot_owned_targets(sess, raw_targets, owners)
+  reconcile_hub_routes(sess, owners=Some(owners))
+  let targets = slot_owned_targets(sess, sess.core.autodial_targets(), owners)
   let wanted : Map[String, Bool] = Map::new()
   let by_workspace : Map[String, Array[String]] = Map::new()
   let ws_full : Map[String, Bool] = Map::new()
@@ -203,7 +195,7 @@ fn reconcile_station_autodial_complete(sess : RuntimeSession, frame_alone : Bool
     // (one the host connected itself since, `station.connect`, is the host's: forgotten here, never let go)
     if sess.desired_mesh_stations.get(mine[i]).is_some() {
       sess.autodialed.remove(mine[i])
-    } else if targets_complete && wanted.get(mine[i]).is_none() {
+    } else if wanted.get(mine[i]).is_none() {
       let_go_autodialed(sess, mine[i])
     }
   }
@@ -273,7 +265,7 @@ fn reconcile_station_autodial_complete(sess : RuntimeSession, frame_alone : Bool
   // (one waiting that is no longer listed waits for nothing)
   let waiting = sess.autodial_waiting.keys()
   for i in 0..<waiting.length() {
-    if targets_complete && wanted.get(waiting[i]).is_none() {
+    if wanted.get(waiting[i]).is_none() {
       sess.autodial_waiting.remove(waiting[i])
       waits_moved = true
     }
@@ -295,7 +287,7 @@ fn reconcile_station_autodial_complete(sess : RuntimeSession, frame_alone : Bool
       let _ = drain_and_emit(sess)
     }
   }
-  (dialled, hub_complete && targets_complete)
+  dialled
 }
 
 /// The stations of the workspaces `sess`'s account owns among those signed in here (`cloud.ts`: only a workspace's
@@ -434,7 +426,6 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
     return false
   }
   sess.autodial_waiting.remove(canon)
-  sess.last_reconciled_prefs_ws = None
   // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
   if !sess.core.attend_shown_now() {
     sess.autodial_paused_hidden = true
@@ -445,10 +436,7 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
     sess.core.dialed_changed()
     return false
   }
-  let targets = match targets_opt {
-    Some(ts) => ts
-    None => sess.core.autodial_targets_with_status().0
-  }
+  let targets = match targets_opt { Some(ts) => ts; None => sess.core.autodial_targets() }
   let mut found : Option[sync::AutodialTarget] = None
   for i in 0..<targets.length() {
     match sess.core.membership.bind_station_checked(targets[i].workspace, targets[i].address) {
@@ -483,7 +471,6 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
 /// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials,
 /// and what waited for them to be dialed is let go of too, never told they were (no read of them sent as it stops).
 fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
-  sess.last_reconciled_prefs_ws = None
   sess.autodial_paused_hidden = false
   sess.autodial_waiting.clear()
   sess.autodial_wait_turn += 1
@@ -494,9 +481,8 @@ fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
 /// workspace no longer waits is dialed at once, its first `OTHER_WORKSPACE_DELAY_MS` too (`link.ts` `focusChanged`).
 /// `frame_alone` (`client.focus`): those dialed together, their bindings kept once and one drain saying the frame alone
 /// after the last, what their links set going left to the wake after the message (`drain_frame_alone`).
-/// Returns whether target enumeration completed without SQL read errors.
-fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Bool {
-  if sess.autodial_waiting.length() == 0 { return true }
+fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
+  if sess.autodial_waiting.length() == 0 { return }
   let waiting = sess.autodial_waiting.keys()
   let ready : Array[(String, Int)] = []
   for canon in waiting {
@@ -505,9 +491,8 @@ fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Bo
     if sess.core.workspace_later(ws) { continue }
     match sess.autodial_waiting.get(canon) { Some(turn) => ready.push((canon, turn)); None => () }
   }
-  if ready.length() == 0 { return true }
-  sess.last_reconciled_prefs_ws = None
-  let (targets, targets_complete) = sess.core.autodial_targets_with_status()
+  if ready.length() == 0 { return }
+  let targets = sess.core.autodial_targets()
   let ways_of : Map[String, (Array[String], Array[String])] = Map::new()
   let addrs : Array[String] = []
   for r in ready { addrs.push(r.0) }
@@ -523,7 +508,6 @@ fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Bo
     sess.core.host_wants_again_all()
     drain_frame_alone(sess)
   }
-  targets_complete
 }
 
 /// `ws`'s stations known now (its view committed): those to wait behind the workspace in view said to wait before
