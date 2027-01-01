@@ -97,6 +97,8 @@ EXPECTED_VARS = {
     "POP_SKEW_MS": "300000",
     "ALLOW_TEST_HOOKS": "false",
     "AFK_ISSUER": "https://auth.afk.surf",
+    "STREAM_ORIGIN": "https://monoid.stream",
+    "STREAM_TENANT_ID": "0e90b93b-2cdf-4685-a758-8ef8abdd5fff",
 }
 
 EXPECTED_ROUTES = [
@@ -986,15 +988,18 @@ def check_link_monoid_build(
     )
 
 
-def run_wrangler(args: list[str], *, cwd: Path, env: dict[str, str]) -> str:
+def run_wrangler(args: list[str], *, cwd: Path, env: dict[str, str], redact: tuple[str, ...] = ()) -> str:
     if not WRANGLER_BIN.is_file() or not os.access(WRANGLER_BIN, os.X_OK):
         fail(f"pinned wrangler binary not found or not executable: {WRANGLER_BIN}")
     cmd = [str(WRANGLER_BIN), *args]
     for attempt in range(3):
         done = subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True)
-        if done.returncode == 0:
-            return done.stdout + done.stderr
         combined = done.stdout + done.stderr
+        for secret in redact:
+            if secret:
+                combined = combined.replace(secret, "[REDACTED]")
+        if done.returncode == 0:
+            return combined
         if not CLOUDFLARE_FAILED_RE.search(combined) or attempt == 2:
             print(combined, file=sys.stderr, flush=True)
             fail(f"wrangler {' '.join(args)} exited with status {done.returncode}")
@@ -1076,10 +1081,16 @@ def main(argv: list[str] | None = None) -> int:
             print("=== Rendered Wrangler config (dry-run, no account_id) ===", flush=True)
             print(json.dumps(rendered, indent=2), flush=True)
 
-            # Never pass Cloudflare credentials to wrangler during dry-run.
+            # Never pass Cloudflare credentials or stream tokens to wrangler during dry-run.
             dry_env = {
                 k: v for k, v in os.environ.items()
-                if k not in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL")
+                if k not in (
+                    "CLOUDFLARE_API_TOKEN",
+                    "CLOUDFLARE_ACCOUNT_ID",
+                    "CLOUDFLARE_API_KEY",
+                    "CLOUDFLARE_EMAIL",
+                    "STREAM_API_TOKEN",
+                )
             }
             out_dir = staging_dir / "wrangler-out"
             print("=== Running pinned wrangler deploy --dry-run ===", flush=True)
@@ -1094,6 +1105,10 @@ def main(argv: list[str] | None = None) -> int:
         token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
         if not token:
             fail("CLOUDFLARE_API_TOKEN is required for deployment (pass --dry-run for local verification)")
+        stream_origin = EXPECTED_VARS.get("STREAM_ORIGIN", "").strip()
+        stream_api_token = os.environ.get("STREAM_API_TOKEN", "").strip()
+        if stream_origin and not stream_api_token:
+            fail("STREAM_API_TOKEN is required when STREAM_ORIGIN is configured")
 
         print("=== Pre-deploy checks on app.monoid.build ===", flush=True)
         pre_jwks_sha256 = check_app_monoid_build()
@@ -1114,12 +1129,33 @@ def main(argv: list[str] | None = None) -> int:
             fh.write("\n")
 
         deploy_env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k != "STREAM_API_TOKEN"},
             "CLOUDFLARE_API_TOKEN": token,
             "CLOUDFLARE_ACCOUNT_ID": account_id,
         }
+        if stream_origin:
+            secrets_path = staging_dir / "secrets.json"
+            try:
+                sec_fd = os.open(secrets_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(sec_fd, "w", encoding="utf-8") as fh:
+                    json.dump({"STREAM_API_TOKEN": stream_api_token}, fh)
+                    fh.write("\n")
+                print(f"=== Syncing secrets for {WORKER_NAME} ===", flush=True)
+                run_wrangler(
+                    ["secret", "bulk", str(secrets_path), "--config", str(local_cfg)],
+                    cwd=staging_dir,
+                    env=deploy_env,
+                    redact=(stream_api_token,),
+                )
+            finally:
+                secrets_path.unlink(missing_ok=True)
         print(f"=== Deploying {WORKER_NAME} to {CUSTOM_DOMAIN} ===", flush=True)
-        wrangler_out = run_wrangler(["deploy", "--config", str(local_cfg)], cwd=staging_dir, env=deploy_env)
+        wrangler_out = run_wrangler(
+            ["deploy", "--config", str(local_cfg)],
+            cwd=staging_dir,
+            env=deploy_env,
+            redact=(stream_api_token,),
+        )
         print(wrangler_out, end="" if wrangler_out.endswith("\n") else "\n", flush=True)
 
         print("=== Post-deploy checks ===", flush=True)
