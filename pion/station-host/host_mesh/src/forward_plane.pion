@@ -756,41 +756,42 @@ fn Plane::refuse_served(self : Plane, s : Served, status : Int, why : String) ->
 }
 
 // Each stream has its own workspace, even on a shared control connection.
-fn Plane::recheck_forwards(self : Plane, secs : Int64, cache~ : Option[RecheckCache] = None) -> Unit {
+fn Plane::recheck_forwards(self : Plane, secs : Int64) -> Unit {
   let store = self.client.store
   if !store.peers_current && !store.removed() { return }
-  let snap = match cache { Some(c) => c; None => RecheckCache::new(store, self.client.key.id, secs) }
-  // A controlled workspace's goes whole as the control ends, its port here too; one still opening opens nothing.
-  let ended = fn(f : Forward) -> Bool { f.controlled && !controller_forward(store, f.workspace, f.station, secs, false) }
-  let gone : Array[Int] = []
-  for local in self.forwards.by_local.keys() {
-    match self.forwards.by_local.get(local) { Some(f) if ended(f) => gone.push(local); _ => () }
-  }
-  for local in gone { self.shut(local) }
-  for pid in self.forwards.pending.keys() {
-    match self.forwards.pending.get(pid) { Some(f) if ended(f) => f.cancelled = true; _ => () }
-  }
-  for id in self.forwards.calls.keys() {
-    match self.forwards.calls.get(id) {
-      Some(UpRead(p)) | Some(UpWrite(p)) | Some(DownRead(p)) | Some(DownWrite(p)) => {
-        if p.failed != "" || forward_allowed_cached(store, p.workspace, p.peer, secs, p.served, Some(snap)) { continue }
-        p.failed = "forward access withdrawn"
-        p.up = true
-        p.down = true
-        let _ = self.issue(mesh_door::direct_istream_reset(p.stream, 0))
-        self.pump_over(p)
-      }
-      Some(Serving(s)) if !s.gone && (s.stage is SOpen || s.stage is SAnswer) => {
-        if forward_allowed_cached(store, served_workspace(s), s.peer, secs, true, Some(snap)) { continue }
-        if s.stage is SOpen { s.gone = true } else { let _ = self.forwards.calls.remove(id) }
-        self.end_served(s)
-      }
-      Some(Tunneling(t)) if !t.gone => {
-        if forward_allowed_cached(store, t.workspace, t.peer, secs, false, Some(snap)) { continue }
-        if t.stage is TConnect && t.conn < 0L { t.gone = true } else { let _ = self.forwards.calls.remove(id) }
-        self.end_tunnel(t, "forward access withdrawn")
-      }
-      _ => ()
+  store.with_read_pass(secs.to_double(), fn() -> Unit {
+    // A controlled workspace's goes whole as the control ends, its port here too; one still opening opens nothing.
+    let ended = fn(f : Forward) -> Bool { f.controlled && !controller_forward(store, f.workspace, f.station, secs, false) }
+    let gone : Array[Int] = []
+    for local in self.forwards.by_local.keys() {
+      match self.forwards.by_local.get(local) { Some(f) if ended(f) => gone.push(local); _ => () }
     }
-  }
+    for local in gone { self.shut(local) }
+    for pid in self.forwards.pending.keys() {
+      match self.forwards.pending.get(pid) { Some(f) if ended(f) => f.cancelled = true; _ => () }
+    }
+    for id in self.forwards.calls.keys() {
+      match self.forwards.calls.get(id) {
+        Some(UpRead(p)) | Some(UpWrite(p)) | Some(DownRead(p)) | Some(DownWrite(p)) => {
+          if p.failed != "" || forward_allowed(store, p.workspace, p.peer, secs, p.served) { continue }
+          p.failed = "forward access withdrawn"
+          p.up = true
+          p.down = true
+          let _ = self.issue(mesh_door::direct_istream_reset(p.stream, 0))
+          self.pump_over(p)
+        }
+        Some(Serving(s)) if !s.gone && (s.stage is SOpen || s.stage is SAnswer) => {
+          if forward_allowed(store, served_workspace(s), s.peer, secs, true) { continue }
+          if s.stage is SOpen { s.gone = true } else { let _ = self.forwards.calls.remove(id) }
+          self.end_served(s)
+        }
+        Some(Tunneling(t)) if !t.gone => {
+          if forward_allowed(store, t.workspace, t.peer, secs, false) { continue }
+          if t.stage is TConnect && t.conn < 0L { t.gone = true } else { let _ = self.forwards.calls.remove(id) }
+          self.end_tunnel(t, "forward access withdrawn")
+        }
+        _ => ()
+      }
+    }
+  })
 }

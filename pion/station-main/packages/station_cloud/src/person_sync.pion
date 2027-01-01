@@ -41,10 +41,12 @@ pub struct PersonLockRetries {
   /// Per kept root, the cloud head and local head a whole read (`after: -1`) was last asked for, how many were asked
   /// for that local head, and when the last was (ms).
   pub mut whole : Map[String, (String, String, Int, Int64)]
+  /// Roots whose `person_lock` reply arrived inside a burst before `person-chains.json` flushed.
+  pub mut pending_cancel_roots : Array[(String, String)]
 }
 
 pub fn PersonLockRetries::new() -> PersonLockRetries {
-  PersonLockRetries::{ entries: Map::new(), armed_count: 0, whole: Map::new() }
+  PersonLockRetries::{ entries: Map::new(), armed_count: 0, whole: Map::new(), pending_cancel_roots: [] }
 }
 
 /// person-sync.ts `PersonLockRetries.wholeOnce`: whether a whole read of kept root `root` may be asked for the cloud's
@@ -94,6 +96,21 @@ pub fn PersonLockRetries::clear(self : PersonLockRetries) -> Unit {
   self.entries = Map::new()
   self.armed_count = 0
   self.whole = Map::new()
+  self.pending_cancel_roots = []
+}
+
+pub fn PersonLockRetries::defer_cancel_root(self : PersonLockRetries, sub : String, root : String) -> Unit {
+  self.pending_cancel_roots.push((sub, root))
+}
+
+pub fn PersonLockRetries::finish_deferred_cancels(self : PersonLockRetries, persisted : Bool) -> Unit {
+  let pending = self.pending_cancel_roots
+  self.pending_cancel_roots = []
+  if persisted {
+    for i in 0..<pending.length() {
+      self.cancel_root(pending[i].0, pending[i].1)
+    }
+  }
 }
 
 pub fn PersonLockRetries::cancel_root(self : PersonLockRetries, sub : String, root : String) -> Unit {
@@ -453,9 +470,19 @@ pub fn persist_person_chain_update(
     }
   }
 
+  if store.defer_person_chains_save && store.person_chains_rollback.is_none() {
+    store.person_chains_rollback = Some((prev_chains, prev_heard, prev_aside))
+  }
   store.set_person_chains(next_chains)
   store.person_chains_heard = person_sync_rebuild_map(next_heard_entries)
   store.person_chains_aside = person_sync_rebuild_map(next_aside_entries)
+  if store.defer_person_chains_save {
+    store.pending_person_chains_save = true
+    if changed {
+      store.pending_person_chains_refilter = true
+    }
+    return Ok(true)
+  }
   match store.save_person_chains() {
     Ok(_) => {
       if changed {
@@ -924,7 +951,7 @@ pub fn handle_person_lock_frame(
     kept_before,
     raw_entries,
     fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
-      station_rules_bridge::person_chain(all, genesis, verify_fn=store.verify_fn)
+      station_rules_bridge::person_chain(all, genesis, verify_fn=Some(store.cached_verify_fn()))
     },
     pre_fn=Some(fn(e : form::Json) -> Option[String] {
       match form::json_field(Some(e), "ws") {
@@ -964,11 +991,12 @@ pub fn handle_person_lock_frame(
     return PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), reply_root, whole }
   }
 
-  let before_moved = moved_workspace_snapshot(store, now_secs)
   let first_kept = had_entries.length() == 0
+  let track_moved = took.moved || first_kept
+  let before_moved = if track_moved { moved_workspace_snapshot(store, now_secs) } else { [] }
   match persist_person_chain_update(store, genesis, took.kept.entries, took.kept.aside, heard_ws, took.changed, now_secs) {
     Ok(_) => {
-      if took.moved || first_kept {
+      if track_moved {
         let after_moved = moved_workspace_snapshot(store, now_secs)
         let moved_changed : Array[String] = []
         for mi in 0..<after_moved.length() {

@@ -189,20 +189,21 @@ fn Plane::members_changed(self : Plane, secs : Int64, refresh_rescue~ : Bool = t
   if refresh_rescue {
     self.rescue_trust_changed(clock_monotonic_us() / 1000L)
   }
-  let snap = RecheckCache::new(self.client.store, self.client.key.id, secs)
-  if self.members.doors.length() > 0 {
-    for conn in self.members.doors.keys() {
-      let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
-      if door.viewer.is_none() { continue }
-      match self.member_gone(door, secs, recheck_cache=Some(snap)) {
-        mesh_door::StreamGuardVerdict::Close(code, reason) => self.member_close(door, code, reason)
-        _ => ()
+  self.client.store.with_read_pass(secs.to_double(), fn() -> Unit {
+    if self.members.doors.length() > 0 {
+      for conn in self.members.doors.keys() {
+        let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
+        if door.viewer.is_none() { continue }
+        match self.member_gone(door, secs) {
+          mesh_door::StreamGuardVerdict::Close(code, reason) => self.member_close(door, code, reason)
+          _ => ()
+        }
       }
     }
-  }
-  self.peer_duplex_check(secs, cache=Some(snap))
-  self.recheck_forwards(secs, cache=Some(snap))
-  self.peer_exchanges_check(secs, cache=Some(snap))
+    self.peer_duplex_check(secs)
+    self.recheck_forwards(secs)
+    self.peer_exchanges_check(secs)
+  })
   self.tell_plane_locks(secs)
   self.ask_needed_person_locks(secs)
   self.look_lock_events(secs)

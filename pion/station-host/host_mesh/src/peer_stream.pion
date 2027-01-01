@@ -702,56 +702,59 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
 
 // Checks all in-flight peer exchanges against current membership/lock state; immediately cancels and tears down any
 // exchange whose peer was revoked or whose workspace was left, releasing temp files, fds, gate watches, and budgets.
-fn Plane::peer_exchanges_check(self : Plane, secs : Int64, cache~ : Option[RecheckCache] = None) -> Unit {
+fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   let store = self.client.store
-  let snap = match cache { Some(c) => c; None => RecheckCache::new(store, self.client.key.id, secs) }
-  // (kept by the very rule its connections are let in by: a second list of it here missed the admitted rigs, and each
-  // change of the members cut them)
-  let still_any = fn(peer : String) -> Bool { snap.still_any_peer(peer) }
-  let revoked = fn(q : Exchange) -> Bool {
-    // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
-    if q.outside { return !outside_still(store, self.inbox.reach, q, secs, cache=Some(snap)) }
-    if q.outsider && q.workspace == "" { return snap.removed }
-    if q.workspace != "" {
-      if q.allow_lock_off {
-        snap.removed || (snap.peers_current && !peer_exchange_eligible_ok(store, self.client.key.id, q.workspace, q.peer, secs, true, cache=Some(snap)) && !(q.bootstrap_peer && bootstrap_waiting_peer(store, self.client.key.id, q.workspace, q.peer, secs)))
-      } else if !snap.peers_current {
-        snap.removed || (!q.bootstrap_peer && snap.membership_of(q.workspace).is_none())
+  let removed = store.removed()
+  let peers_current = store.peers_current
+  store.with_read_pass(secs.to_double(), fn() -> Unit {
+    // (kept by the very rule its connections are let in by: a second list of it here missed the admitted rigs, and each
+    // change of the members cut them)
+    let still_any = fn(peer : String) -> Bool { !removed && (!peers_current || peer_known_in(store, self.client.key.id, peer, secs)) }
+    let revoked = fn(q : Exchange) -> Bool {
+      // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
+      if q.outside { return !outside_still(store, self.inbox.reach, q, secs) }
+      if q.outsider && q.workspace == "" { return removed }
+      if q.workspace != "" {
+        if q.allow_lock_off {
+          removed || (peers_current && !peer_exchange_eligible_ok(store, self.client.key.id, q.workspace, q.peer, secs, true) && !(q.bootstrap_peer && bootstrap_waiting_peer(store, self.client.key.id, q.workspace, q.peer, secs)))
+        } else if !peers_current {
+          removed || (!q.bootstrap_peer && store.membership(q.workspace, secs.to_double()).is_none())
+        } else {
+          removed || !exchange_admitted(store, self.client.key.id, q, secs)
+        }
       } else {
-        snap.removed || !exchange_admitted(store, self.client.key.id, q, secs, cache=Some(snap))
+        !still_any(q.peer)
       }
-    } else {
-      !still_any(q.peer)
     }
-  }
-  for id in self.net.active.keys() {
-    let q = match self.net.active.get(id) { Some(v) => v; None => continue }
-    if q.pooled && q.stage is Connect { continue }
-    if q.stage is End || ((q.stage is Reply || q.stage is ReplyBody) && !q.outside_reply_ok) { continue }
-    if q.stage is Handle {
-      if q.outside && revoked(q) { match q.req_cancelled { Some(flag) => flag.store(1); None => () } }
-      continue
+    for id in self.net.active.keys() {
+      let q = match self.net.active.get(id) { Some(v) => v; None => continue }
+      if q.pooled && q.stage is Connect { continue }
+      if q.stage is End || ((q.stage is Reply || q.stage is ReplyBody) && !q.outside_reply_ok) { continue }
+      if q.stage is Handle {
+        if q.outside && revoked(q) { match q.req_cancelled { Some(flag) => flag.store(1); None => () } }
+        continue
+      }
+      if !revoked(q) { continue }
+      q.body = None
+      q.cancel_reason = "peer membership changed"
+      host_runtime::cancel(q.cancel)
+      // Retain a late-connect slot until completion so its arriving native handle is always closed.
+      if q.stage is Connect && q.connection < 0L {
+        q.let_go()
+        match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; deliver(reply, Err("peer membership changed")) }; None => () }
+        continue
+      }
+      self.remove_active(q)
+      self.end_exchange(q, Err("peer membership changed"), 0L)
     }
-    if !revoked(q) { continue }
-    q.body = None
-    q.cancel_reason = "peer membership changed"
-    host_runtime::cancel(q.cancel)
-    // Retain a late-connect slot until completion so its arriving native handle is always closed.
-    if q.stage is Connect && q.connection < 0L {
-      q.let_go()
-      match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; deliver(reply, Err("peer membership changed")) }; None => () }
-      continue
+    for tok in self.net.waiting.keys() {
+      let q = match self.net.waiting.get(tok) { Some(v) => v; None => continue }
+      if q.stage is Handle && (q.outside || q.inbound_controller || q.controlled_target) && revoked(q) {
+        match q.req_cancelled { Some(flag) => flag.store(1); None => () }
+      }
     }
-    self.remove_active(q)
-    self.end_exchange(q, Err("peer membership changed"), 0L)
-  }
-  for tok in self.net.waiting.keys() {
-    let q = match self.net.waiting.get(tok) { Some(v) => v; None => continue }
-    if q.stage is Handle && (q.outside || q.inbound_controller || q.controlled_target) && revoked(q) {
-      match q.req_cancelled { Some(flag) => flag.store(1); None => () }
-    }
-  }
-  self.pool_check_revocations(revoked, still_any)
+    self.pool_check_revocations(revoked, still_any)
+  })
 }
 
 fn Plane::end_close_ask(self : Plane, q : Exchange, now : Int64) -> Unit {

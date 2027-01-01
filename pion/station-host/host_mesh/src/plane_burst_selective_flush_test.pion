@@ -257,16 +257,28 @@ test "selective burst flush: state-dependent messages flush both dirty sets befo
           let _ = p.take_message_kind(w, p.client.store, PlaneMessage::WaysRelays("w1", "list", "", "alice", Reply::{ queue: rq_reply, token: 2L, wake: 0L }), 2002L, 1700000000L)
         }
       }
-      debug_assert(c.cloud_writes.load() == 1, name + ": cloud.json flushed immediately")
+      if name == "CommitRigDue" {
+        // CommitRigDue runs sync store.save_state() immediately after queueing an unconfirmed async write,
+        // so it must persist to fs itself (never falsely skip) and supersede the stale async slot.
+        debug_assert(c.cloud_writes.load() == 1, name + ": sync save_state wrote while async unconfirmed")
+      } else {
+        debug_assert(c.cloud_writes.load() == 0, name + ": cloud.json offloaded to PlaneDiskWriter")
+      }
       debug_assert(c.cfg_reads.load() == 1, name + ": hub_on_change ran immediately")
       debug_assert(!p.presence_frame_dirty, name + ": presence_frame_dirty cleared")
       debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, name + ": hub dirty flags cleared")
-      debug_assert(pbc_persisted_state(dir, fs).name == "before-" + name, name + ": disk reflects pre-barrier frame")
       debug_assert(pbc_drain_count(rq) >= 1, name + ": rosters notified")
       p.in_burst = false
       let fails = dw.flush_and_stop(drop_presence=true)
       debug_assert(fails.length() == 0, name + ": writer stopped cleanly")
+      if name == "CommitRigDue" {
+        debug_assert(pbc_persisted_state(dir, fs).name == "before-" + name, name + ": fs reflects pre-barrier frame")
+      }
     })
+    if name != "CommitRigDue" {
+      debug_assert(gate.cloud_state_writes.load() == 1, name + ": cloud.json written once by PlaneDiskWriter")
+      debug_assert(rescue_file_capped(dir + "/mesh/cloud.json").unwrap_or("").contains("\"name\":\"before-" + name + "\""), name + ": disk reflects pre-barrier frame")
+    }
     debug_assert(gate.station_marks_writes.load() == 1, name + ": marks submitted once")
     debug_assert(gate.ways_writes.load() == 1, name + ": ways submitted once")
     pdw_cleanup(dir)
@@ -397,12 +409,13 @@ test "selective burst flush: Stop flushes both dirty sets at burst exit and clas
     p.flush_presence_frame_dirty(2001L, 1700000000L)
     p.flush_hub_sync_dirty()
     debug_assert(ended is BurstEnd::BurstStopped(_), "burst stopped on Stop")
-    debug_assert(c.cloud_writes.load() == 1 && !p.presence_frame_dirty, "presence flushed on Stop")
+    debug_assert(c.cloud_writes.load() == 0 && !p.presence_frame_dirty, "presence flushed via PlaneDiskWriter on Stop")
     debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "hub flushed on Stop")
-    debug_assert(pbc_persisted_state(dir, fs).name == "before-stop", "cloud.json persisted before-stop")
     let fails = dw.flush_and_stop(drop_presence=true)
     debug_assert(fails.length() == 0, "writer stopped cleanly")
   })
+  debug_assert(gate.cloud_state_writes.load() == 1, "cloud.json persisted once on Stop")
+  debug_assert(rescue_file_capped(dir + "/mesh/cloud.json").unwrap_or("").contains("\"name\":\"before-stop\""), "cloud.json persisted before-stop")
   debug_assert(gate.station_marks_writes.load() == 1 && gate.ways_writes.load() == 1, "marks and ways persisted on Stop")
   pdw_cleanup(dir)
 }
@@ -582,14 +595,15 @@ test "selective burst flush: MeshOp skips all flushes and Ask* flushes carried o
     debug_assert(hsbc_drain_count(rq) == 1, "hub burst end fires rosters_changed once")
     debug_assert(hsbc_same_strings(hsbc_mem_pending(ml), ["w1"]), "memory latch notified once on burst end")
     p.flush_presence_frame_dirty(4010L, 1700000000L)
-    debug_assert(c.cloud_writes.load() == 1, "cloud.json written once at burst end")
+    debug_assert(c.cloud_writes.load() == 0, "cloud.json offloaded to PlaneDiskWriter at burst end")
     debug_assert(c.cfg_reads.load() == 1, "config.json read once at burst end")
     debug_assert(pbc_drain_count(rq) == 1, "presence burst end fires rosters_changed once")
     debug_assert(!p.presence_frame_dirty && !p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "all dirty flags cleared at burst end")
-    debug_assert(pbc_persisted_state(dir, fs).name == "moa-live", "persisted state is moa-live")
     let fails = dw.flush_and_stop(drop_presence=true)
     debug_assert(fails.length() == 0, "disk writer stopped cleanly")
   })
+  debug_assert(gate.cloud_state_writes.load() == 1, "cloud.json written once at burst end")
+  debug_assert(rescue_file_capped(dir + "/mesh/cloud.json").unwrap_or("").contains("\"name\":\"moa-live\""), "persisted state is moa-live")
   debug_assert(gate.station_marks_writes.load() == 1, "marks written once at burst end")
   debug_assert(gate.ways_writes.load() == 1, "ways written once at burst end")
   pdw_cleanup(dir)

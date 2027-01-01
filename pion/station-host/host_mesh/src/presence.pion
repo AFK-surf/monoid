@@ -638,6 +638,7 @@ fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs 
   let res = store.switch_to_monoid_origin(origin)
   match res {
     Ok(true) => {
+      self.supersede_pending_cloud_state()
       self.hub_on_change(now, secs)
       self.ways_cloud_changed(now, secs)
       if self.opening != 0L {
@@ -709,7 +710,28 @@ fn Plane::take_membership_token(self : Plane, token : String, expires_at : Int64
 
 fn Plane::flush_presence_frame_dirty(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.client.store.defer_save_state = false
-  let _ = self.client.store.flush_deferred_save_state()
+  self.client.store.defer_person_chains_save = false
+  self.drain_cloud_state_written()
+  if self.client.store.pending_save_state {
+    match self.disk_writer {
+      Some(dw) => {
+        match self.client.store.take_deferred_save_state_snapshot() {
+          Some(spec) => dw.submit_cloud_state(spec)
+          None => {
+            if self.client.store.flush_deferred_save_state().is_ok() { self.supersede_pending_cloud_state() }
+          }
+        }
+      }
+      None => { let _ = self.client.store.flush_deferred_save_state() }
+    }
+  }
+  match self.client.store.flush_deferred_person_chains_save(secs.to_double()) {
+    Ok(_) => self.person_lock_retries.finish_deferred_cancels(true)
+    Err(e) => {
+      self.person_lock_retries.finish_deferred_cancels(false)
+      self.said.push("WARN lock: failed to flush deferred person chains: " + e)
+    }
+  }
   if self.presence_frame_dirty {
     self.presence_frame_dirty = false
     let use_secs = if self.presence_frame_dirty_secs > secs {
@@ -729,7 +751,7 @@ fn Plane::flush_presence_frame_dirty(self : Plane, now : Int64, secs : Int64) ->
 }
 
 fn Plane::flush_if_presence_dirty(self : Plane, now : Int64, secs : Int64) -> Unit {
-  if self.presence_frame_dirty || self.client.store.pending_save_state {
+  if self.presence_frame_dirty || self.client.store.pending_save_state || self.client.store.pending_person_chains_save {
     self.flush_presence_frame_dirty(now, secs)
   }
 }
@@ -771,6 +793,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.person_lock_retries.clear()
   self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudClosed)
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
+  self.supersede_pending_cloud_state()
   if phase is station_cloud::PresencePhase::Removed {
     self.client.clear_roster_grace()
     self.client.store.peers_current = false
@@ -819,6 +842,7 @@ fn Plane::send_next(self : Plane,id : Int) -> Unit {
 }
 
 fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
+  self.poll_cloud_state_writer(now)
   if self.retire_tick(now,secs) || self.dark_wake_tick(now,secs) { return }
   if now<self.next || self.opening!=0L { return }
   match self.client.ws_handle {
@@ -891,6 +915,7 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
       Ok(id) => {
         self.opening=0L; self.tools.ws_gen = self.tools.ws_gen + 1L
         self.client.on_open(id,secs)
+        self.supersede_pending_cloud_state()
         let (due, _, _) = self.inbox.schedule_due.lock()
         self.inbox.schedule_due.set((due, -1L, false))
         self.inbox.schedule_due.unlock()
@@ -939,10 +964,12 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
         let defer_save = frame != "pong" && self.in_burst
         if defer_save {
           self.client.store.defer_save_state = true
+          self.client.store.defer_person_chains_save = true
         }
         let applied=self.client.on_text_frame(frame,secs)
         if defer_save {
           self.client.store.defer_save_state = false
+          self.client.store.defer_person_chains_save = false
         }
         match applied.cloud_said {
           Some(station_cloud::CloudSaid::Release) => {
@@ -982,7 +1009,13 @@ fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone
           None => ()
         }
         match applied.person_reply_root {
-          Some((sub, root)) => self.person_lock_retries.cancel_root(sub, root)
+          Some((sub, root)) => {
+            if self.client.store.pending_person_chains_save || self.in_burst {
+              self.person_lock_retries.defer_cancel_root(sub, root)
+            } else {
+              self.person_lock_retries.cancel_root(sub, root)
+            }
+          }
           None => ()
         }
         // (the cloud's head none of this station's entries of that log: its whole asked once, person-sync.ts
@@ -1380,7 +1413,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.in_burst = false
     let flush_now = clock_ms()
     let flush_secs = clock_now_ms(w) / 1000L
-    let fp_dirty = p.presence_frame_dirty || p.client.store.pending_save_state
+    let fp_dirty = p.presence_frame_dirty || p.client.store.pending_save_state || p.client.store.pending_person_chains_save
     p.flush_presence_frame_dirty(flush_now, flush_secs)
     if fp_dirty { burst_stat.record("FlushPresence", clock_ms() - flush_now) }
     let fh_dirty = p.hub.sync_marks_dirty || p.hub.sync_ways_dirty || p.hub.sync_carried_dirty || p.hub.sync_carried_rosters_dirty || p.hub.sync_notify_memory.length() > 0

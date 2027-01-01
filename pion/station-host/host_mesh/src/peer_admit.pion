@@ -43,11 +43,8 @@ fn admitted_full_membership(store : station_cloud::CloudStore, ws : String, secs
   }
 }
 
-fn eligible_ok(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
-  match cache {
-    Some(rc) => rc.eligible_in_ws_ok(ws, id)
-    None => eligible(store, ws, id, secs).is_some()
-  }
+fn eligible_ok(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
+  eligible(store, ws, id, secs).is_some()
 }
 
 fn eligible(store : station_cloud::CloudStore,ws : String,id : String,secs : Int64) -> Option[base_codec::Json] {
@@ -194,7 +191,7 @@ fn accepts_controlled_notification(store : station_cloud::CloudStore, ws : Strin
 }
 
 /// Whether `q`'s station may still answer it: as it was admitted when asked, a rig only where it was let ask one.
-fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
   if q.inbound_controller {
     return inbound_controller_peer(store, q.workspace, q.peer, secs).is_some() && (q.method == "" || inbound_controller_method(q.method))
   }
@@ -204,19 +201,19 @@ fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Ex
   if q.inbound_controller_notify {
     return inbound_controller_peer(store, q.workspace, q.peer, secs).is_some()
   }
-  peer_exchange_eligible_ok(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off, cache=cache) ||
+  peer_exchange_eligible_ok(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off) ||
   (q.allow_moved_offered && moved_offered_peer(store, self_id, q.workspace, q.peer, secs).is_some()) ||
   (q.bootstrap_peer && (q.method == "" || bootstrap_person_method(q.method) || (q.allow_rig && store.rig_in(q.workspace).is_some() && (q.method == "rig.added" || q.method == "rig.proof"))) && bootstrap_waiting_peer(store, self_id, q.workspace, q.peer, secs)) ||
-  rig_exchange_allowed(store, self_id, q, secs, cache=cache)
+  rig_exchange_allowed(store, self_id, q, secs)
 }
 
-fn rig_exchange_allowed(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn rig_exchange_allowed(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
   if !q.allow_rig { return false }
-  if rig_peer(store, q.workspace, q.peer, secs, cache=cache).is_some() { return true }
-  if eligible_rig_peer(store, q.workspace, q.peer, secs, cache=cache).is_some() {
-    return q.method == "" || store.rig_in(q.workspace).is_some() || restricted_method(store, q.workspace, secs, q.method, cache=cache)
+  if rig_peer(store, q.workspace, q.peer, secs).is_some() { return true }
+  if eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() {
+    return q.method == "" || store.rig_in(q.workspace).is_some() || restricted_method(store, q.workspace, secs, q.method)
   }
-  q.bootstrap_peer && (bootstrap_rig_pinning_peer(store, self_id, q.workspace, q.peer, secs, cache=cache) || waiting_rig_peer(store, q.workspace, q.peer, secs, cache=cache).is_some())
+  q.bootstrap_peer && (bootstrap_rig_pinning_peer(store, self_id, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some())
 }
 
 fn may_notify(store : station_cloud::CloudStore, ws : String, method : String, secs : Int64) -> Bool {
@@ -282,23 +279,23 @@ fn resolve_ask_target(store : station_cloud::CloudStore, self_id : String, wante
 }
 
 /// The admitted rigs of `ws` this station sends work to (single source of truth with `rigs_info_of` + `RigAdds::holds`).
-fn rigs_of(store : station_cloud::CloudStore, ws : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Array[String] {
-  let (admitted, _) = rigs_info_of(store, ws, secs, cache=cache)
+fn rigs_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Array[String] {
+  let (admitted, _) = rigs_info_of(store, ws, secs)
   let out : Array[String] = []
   for r in admitted { out.push(r.id) }
   out
 }
 
 /// A rig of `ws` asked as a station is (peer.ts: `rigOf`), for what it answers a station alone (`ways.*`, tasks).
-fn rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Option[base_codec::Json] {
-  if !store.peers_current || store.removed() || !rigs_of(store, ws, secs, cache=cache).contains(id) { return None }
+fn rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
+  if !store.peers_current || store.removed() || !rigs_of(store, ws, secs).contains(id) { return None }
   Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
 }
 
 /// A rig listed in `rigsWaiting` of a locked workspace, reachable solely for outbound `rig.proof` verification.
-fn waiting_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Option[base_codec::Json] {
+fn waiting_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
-  let (_, waiting) = rigs_info_of(store, ws, secs, cache=cache)
+  let (_, waiting) = rigs_info_of(store, ws, secs)
   for r in waiting {
     if r.id == id { return Some(base_codec::json_obj([("id", base_codec::json_str(id))])) }
   }
@@ -306,11 +303,10 @@ fn waiting_rig_peer(store : station_cloud::CloudStore, ws : String, id : String,
 }
 
 /// A workspace peer admitted to send `stillfail/station/2` rig RPCs to this rig in `ws`.
-fn eligible_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Option[base_codec::Json] {
+fn eligible_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
-  let ms = match cache { Some(rc) => rc.all_memberships(); None => store.memberships(secs.to_double()) }
-  for m in ms {
-    if m.workspace != ws || !m.is_restricted() || (match cache { Some(rc) => rc.waiting(ws); None => waiting_for_lock(store, ws, secs) }) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws || !m.is_restricted() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
     }
@@ -366,7 +362,7 @@ fn bootstrap_waiting_peer(store : station_cloud::CloudStore, self_id : String, w
 /// Control-plane peer allowed to bring `rig.added`/`rig.proof` to a home or joined rig while its lock is
 /// unpinned, pending (`mesh/lock-pending.json`), or missing its chain (never while `syncing_moved`, so removed
 /// moved-workspace peers cannot bypass `bootstrap_waiting_peer`).
-fn bootstrap_rig_pinning_peer(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn bootstrap_rig_pinning_peer(store : station_cloud::CloudStore, self_id : String, ws : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() || store.rig_in(ws).is_none() || !plane_peer_in(store, self_id, ws, id) { return false }
   let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
   let now_d = secs.to_double()
@@ -375,8 +371,8 @@ fn bootstrap_rig_pinning_peer(store : station_cloud::CloudStore, self_id : Strin
     let left = store.left_out(ws, now_d)
     if left == Some("unpinned") || left == Some("pending") { return true }
   }
-  if (match cache { Some(rc) => rc.waiting(ws); None => waiting_for_lock(store, ws, secs) }) { return true }
-  match (match cache { Some(rc) => rc.membership_of(ws); None => store.membership(ws, now_d) }) {
+  if waiting_for_lock(store, ws, secs) { return true }
+  match store.membership(ws, now_d) {
     Some(m) => m.locked && store.chain(ws=Some(ws)).is_none()
     None => false
   }
@@ -384,14 +380,14 @@ fn bootstrap_rig_pinning_peer(store : station_cloud::CloudStore, self_id : Strin
 
 /// Whether `id` may reach this station in any home or joined workspace solely for bootstrap sync (inspecting
 /// `store.state` directly so unfiltered control-plane peers and `left_out` joined rigs are not dropped).
-fn bootstrap_peer_any(store : station_cloud::CloudStore, self_id : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn bootstrap_peer_any(store : station_cloud::CloudStore, self_id : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() || id == "" || id == self_id { return false }
   let st = match store.state { Some(s) => s; None => return false }
   if st.workspace == "" { return false }
-  if bootstrap_waiting_peer(store, self_id, st.workspace, id, secs) || bootstrap_rig_pinning_peer(store, self_id, st.workspace, id, secs, cache=cache) { return true }
+  if bootstrap_waiting_peer(store, self_id, st.workspace, id, secs) || bootstrap_rig_pinning_peer(store, self_id, st.workspace, id, secs) { return true }
   for j in st.joined {
     if j.workspace == "" || j.workspace == st.workspace { continue }
-    if bootstrap_waiting_peer(store, self_id, j.workspace, id, secs) || bootstrap_rig_pinning_peer(store, self_id, j.workspace, id, secs, cache=cache) {
+    if bootstrap_waiting_peer(store, self_id, j.workspace, id, secs) || bootstrap_rig_pinning_peer(store, self_id, j.workspace, id, secs) {
       return true
     }
   }
@@ -447,52 +443,43 @@ pub fn org_serves_oneway(store : station_cloud::CloudStore) -> Bool {
   mode == "" || mode == "compute"
 }
 
-fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int64, method : String, cache~ : Option[RecheckCache] = None) -> Bool {
-  match (match cache { Some(rc) => rc.membership_of(ws); None => store.membership(ws, secs.to_double()) }) {
+fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int64, method : String) -> Bool {
+  match store.membership(ws, secs.to_double()) {
     Some(m) if m.is_oneway() => org_oneway_admitted(store, m) && org_oneway_method(m.vault_allow, method)
     Some(m) if m.rig.is_some() => is_rig_allowed_rpc_method(method)
     _ => false
   }
 }
 
-fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.managed_by_org() || !store.reached { return false }
-  match (match cache { Some(rc) => rc.membership_of(ws); None => store.membership(ws, secs.to_double()) }) {
-    Some(m) if m.is_oneway() && org_oneway_admitted(store, m) => eligible_rig_peer(store, ws, id, secs, cache=cache).is_some()
+  match store.membership(ws, secs.to_double()) {
+    Some(m) if m.is_oneway() && org_oneway_admitted(store, m) => eligible_rig_peer(store, ws, id, secs).is_some()
     _ => false
   }
 }
 
-fn org_forward_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn org_forward_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() { return false }
-  let (rigs, _) = rigs_info_of(store, ws, secs, cache=cache)
+  let (rigs, _) = rigs_info_of(store, ws, secs)
   for r in rigs { if r.id == id && r.managed == Some("org") { return true } }
   false
 }
 
 /// An admitted non-org tasks-only rig of `ws` on a full station (never an org oneway compute node).
-fn normal_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn normal_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() { return false }
-  let (rigs, _) = rigs_info_of(store, ws, secs, cache=cache)
+  let (rigs, _) = rigs_info_of(store, ws, secs)
   for r in rigs { if r.id == id && r.managed.is_none() { return true } }
   false
 }
 
 /// Admitted sibling rigs of a normal (non-oneway) tasks-only rig in `ws`.
-fn rig_self_rigs_info(store : station_cloud::CloudStore, m : station_cloud::Membership, self_id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
+fn rig_self_rigs_info(store : station_cloud::CloudStore, m : station_cloud::Membership, self_id : String, secs : Int64) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
   let admitted : Array[station_cloud::Rig] = []
   let waiting : Array[station_cloud::Rig] = []
   if m.rig.is_none() || m.is_oneway() { return (admitted, waiting) }
-  match cache {
-    Some(rc) => match rc.rig_self_rigs.get(m.workspace) {
-      Some(v) => return v
-      None => ()
-    }
-    None => ()
-  }
-  let ok = match cache { Some(rc) => rc.ws_admitted(m); None => workspace_admitted(store, m, secs) }
-  if !ok {
-    match cache { Some(rc) => rc.rig_self_rigs.set(m.workspace, (admitted, waiting)); None => () }
+  if !workspace_admitted(store, m, secs) {
     return (admitted, waiting)
   }
   match m.rigs {
@@ -516,22 +503,19 @@ fn rig_self_rigs_info(store : station_cloud::CloudStore, m : station_cloud::Memb
     }
     None => ()
   }
-  match cache { Some(rc) => rc.rig_self_rigs.set(m.workspace, (admitted, waiting)); None => () }
   (admitted, waiting)
 }
 
 /// On a normal (non-oneway) tasks-only rig, admits full stations and admitted non-org rigs in `ws`.
-fn rig_self_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
+fn rig_self_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
   if !store.peers_current || store.removed() { return false }
   let self_id = match store.state { Some(s) => s.station; None => return false }
   if id == "" || id == self_id { return false }
-  let ms = match cache { Some(rc) => rc.all_memberships(); None => store.memberships(secs.to_double()) }
-  for m in ms {
+  for m in store.memberships(secs.to_double()) {
     if m.workspace != ws || m.rig.is_none() || m.is_oneway() { continue }
-    let ok = match cache { Some(rc) => rc.ws_admitted(m); None => workspace_admitted(store, m, secs) }
-    if !ok { return false }
+    if !workspace_admitted(store, m, secs) { return false }
     if eligible_in_membership(m, id).is_some() { return true }
-    let (admitted, _) = rig_self_rigs_info(store, m, self_id, secs, cache=cache)
+    let (admitted, _) = rig_self_rigs_info(store, m, self_id, secs)
     for r in admitted { if r.id == id { return true } }
     return false
   }
@@ -540,10 +524,30 @@ fn rig_self_forward_peer(store : station_cloud::CloudStore, ws : String, id : St
 
 /// Bidirectional TCP and HTTP/WS admission on `stillfail/http/1` for full stations and admitted non-org rigs.
 /// Never admits org oneway compute nodes (those remain inbound-TCP-only via `org_oneway_forward_peer`).
-fn peer_http_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
-  eligible_ok(store, ws, peer, secs, cache=cache) ||
-  normal_rig_peer(store, ws, peer, secs, cache=cache) ||
-  rig_self_forward_peer(store, ws, peer, secs, cache=cache)
+fn peer_http_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64) -> Bool {
+  eligible_ok(store, ws, peer, secs) ||
+  normal_rig_peer(store, ws, peer, secs) ||
+  rig_self_forward_peer(store, ws, peer, secs)
+}
+
+fn peer_known_in(store : station_cloud::CloudStore, self_id : String, id : String, secs : Int64) -> Bool {
+  if store.peers_current && !store.removed() {
+    for m in store.full_memberships(secs.to_double()) {
+      if (eligible_in_membership(m, id).is_some() && workspace_admitted(store, m, secs)) || rig_peer(store, m.workspace, id, secs).is_some() {
+        return true
+      }
+    }
+  }
+  for m in store.memberships(secs.to_double()) {
+    if eligible_rig_peer(store, m.workspace, id, secs).is_some() { return true }
+  }
+  match store.home() {
+    Some(h) if inbound_controller_peer(store, h, id, secs).is_some() => return true
+    _ => ()
+  }
+  if controlled_target_peer(store, None, id, secs).is_some() { return true }
+  if peer_has_off_eligible(store, self_id, id) { return true }
+  bootstrap_peer_any(store, self_id, id, secs)
 }
 
 fn accepts_rig_notification(store : station_cloud::CloudStore, ws : String, peer : String, method : String, secs : Int64) -> Bool {
