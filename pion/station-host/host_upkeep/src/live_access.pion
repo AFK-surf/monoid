@@ -414,6 +414,9 @@ fn catalog_try_upgrade_ro_locked(
   ro_cat.released.length() != 0 || ro_cat.in_place_dirty.length() != 0 {
     return Ok(None)
   }
+  if ro_cat.access.is_some() || ro_cat.read.is_none() || ro_cat.pending.length() != 0 || ro_cat.snap_edits.length() != 0 {
+    return Ok(None)
+  }
   let access = catalog_access(db, t, ws, origin, owner, formerly, backup)?
   if !same_catalog_pin(access.pin, Some(s.pin)) { return Ok(None) }
   let guarded = after_open_locked(ro_cat, access)?

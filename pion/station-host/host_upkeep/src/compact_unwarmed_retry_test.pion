@@ -129,7 +129,6 @@ test "hotfix5: compact retries unlocked when concurrent write flips sweep withou
   let mut injected = false
   let mut in_side = false
   let mut inj_root = ""
-  let mut r1_lock = false
   let mut r2 = false
   let mut r1_lists = 0
   let mut r1_idx_puts = 0
@@ -159,7 +158,6 @@ test "hotfix5: compact retries unlocked when concurrent write flips sweep withou
       let pfx = if is_list { ca_query_param(url, "prefix").unwrap_or("") } else { "" }
       let counted_list = is_list && (pfx.ends_with("/idx/") || pfx.ends_with("/objects/"))
       if !r2 {
-        r1_lock = true
         if counted_list { r1_lists += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
         if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
@@ -226,7 +224,6 @@ test "hotfix5: compact does not retry when non-contended or when v:pending is se
   let _ = hf5_reset_non_due_dirty(rig_nc, t_nc)
   cb_run(rig_nc.db, "UPDATE cloud_catalog_upkeep SET pending_legacy=1")
   let mut nc_inj = false
-  let mut nc_was_locked = false
   let mut nc_entries = 0
   let base_nc = rig_nc.bucket.send("kept")
   let cloud_nc_base = esu_cloud_with_hooks(rig_nc, fn(method, url, headers, body) {
@@ -358,32 +355,24 @@ test "hotfix5: compact retries when a second dirty bundle flips due while bundle
   let dp = d_val_b.split(" ")
   let due_val_b = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
   let bundles_before = archive_bundle_keys(rig.bucket.objects)
+  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
 
+  let mut saw_c1_put = false
   let mut injected = false
   let mut in_side = false
-  let mut r1_lock = false
   let mut r2 = false
+  let mut r1_lock_fence_gets = 0
+  let mut r1_lock_new_root_gets = 0
   let mut r1_bundle_io = 0
   let mut r1_idx_puts = 0
   let mut r2_bundle_io = 0
   let mut r2_idx_puts = 0
+  let mut inj_root = ""
   let r1_bundles : Array[String] = []
   let r1_pw_puts : Array[String] = []
   let all_pw_puts : Array[String] = []
   let base_send = rig.bucket.send("kept")
-  let probe_puts = AtomicInt::new(0)
-  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
-    let key = dcu_url_key("kept", url)
-    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { let _ = probe_puts.fetch_add(1) }
-    base_send(method, url, headers, body)
-  }, fn() {})
-  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
-  let target_put = probe_puts.load()
-  if let Some(wc) = probe_warm.cat { wc.release_caches() }
-  if let Some(sp) = probe_warm.snap { sp.release_caches() }
-  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
-  let mut r1_idx_seen = 0
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     if !in_side && injected && !r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { r2 = true }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
@@ -391,25 +380,13 @@ test "hotfix5: compact retries when a second dirty bundle flips due while bundle
       if w8b_is_idx_enc(key) {
         if !r2 { r1_pw_puts.push(key) }
         all_pw_puts.push(key)
-        let resp = base_send(method, url, headers, body)
-        if !injected {
-          r1_idx_seen += 1
-          if r1_idx_seen == target_put {
-            injected = true
-            in_side = true
-            let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-            let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-            live_ok(sc.set(d_key_b, Some(due_val_b)))
-            live_ok(sc.commit([], rig.now_ref[0]))
-            in_side = false
-          }
-        }
-        return resp
+        if !saw_c1_put && w10j7_is_c1(cat_key, body) { saw_c1_put = true }
       }
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !r2 {
-        r1_lock = true
+        if method == "GET" && key.ends_with("/fence.enc") { r1_lock_fence_gets += 1 }
+        if method == "GET" && inj_root != "" && dcu_idx_id(key) == inj_root { r1_lock_new_root_gets += 1 }
         if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
       } else {
@@ -419,10 +396,32 @@ test "hotfix5: compact retries when a second dirty bundle flips due while bundle
     }
     base_send(method, url, headers, body)
   }, fn() {})
+  // Inject in the first locked backup callback (after warm C1 PUT completed) so archive_gc.pion:359 sees
+  // uncontended, enters open_or_upgrade_catalog -> fallback reread, and hits the `unwarmed_dirty` branch.
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side && !injected && saw_c1_put && catalog_write_locks_held() > 0 {
+        injected = true
+        in_side = true
+        let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+        let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        live_ok(sc.set(d_key_b, Some(due_val_b)))
+        live_ok(sc.commit([], rig.now_ref[0]))
+        let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
+        in_side = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(injected && r2 && r1_bundles.length() >= 1,
+  debug_assert(saw_c1_put && injected && r2 && r1_bundles.length() >= 1,
     "1->2 due dirty flip must trigger Round 2 after warming bundle A: r1_bundles=" + r1_bundles.length().to_string())
+  debug_assert(r1_lock_fence_gets == 1 && r1_lock_new_root_gets == 1,
+    "r1 must enter open_or_upgrade_catalog fallback and reach unwarmed_dirty (not pre-open contended_bounded): fence=" +
+    r1_lock_fence_gets.to_string() + " root=" + r1_lock_new_root_gets.to_string())
   debug_assert(r1_bundle_io == 0 && r1_idx_puts == 0,
     "r1 must bail with 0 bundle/idx I/O: b=" + r1_bundle_io.to_string() + " put=" + r1_idx_puts.to_string())
   debug_assert(r2_bundle_io == 0 && r2_idx_puts == 0,
@@ -456,32 +455,24 @@ test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist
   let dp = d_val.split(" ")
   let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
   let bundles_before = archive_bundle_keys(rig.bucket.objects)
+  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
 
   let mut saw_prelist = false
+  let mut saw_c1_put = false
   let mut injected = false
   let mut in_side = false
-  let mut r1_lock = false
   let mut r2 = false
+  let mut r1_lock_fence_gets = 0
+  let mut r1_lock_new_root_gets = 0
   let mut r1_bundle_io = 0
   let mut r1_idx_puts = 0
   let mut r2_bundle_io = 0
   let mut r2_idx_puts = 0
+  let mut inj_root = ""
   let r1_pw_puts : Array[String] = []
   let all_pw_puts : Array[String] = []
   let base_send = rig.bucket.send("kept")
-  let probe_puts = AtomicInt::new(0)
-  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
-    let key = dcu_url_key("kept", url)
-    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { let _ = probe_puts.fetch_add(1) }
-    base_send(method, url, headers, body)
-  }, fn() {})
-  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
-  let target_put = probe_puts.load()
-  if let Some(wc) = probe_warm.cat { wc.release_caches() }
-  if let Some(sp) = probe_warm.snap { sp.release_caches() }
-  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
-  let mut r1_idx_seen = 0
-  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let cloud_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     if !in_side && injected && !r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { r2 = true }
     if !in_side && catalog_write_locks_held() == 0 {
@@ -489,27 +480,13 @@ test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist
       if method == "PUT" && w8b_is_idx_enc(key) {
         if !r2 { r1_pw_puts.push(key) }
         all_pw_puts.push(key)
-        let resp = base_send(method, url, headers, body)
-        if !injected {
-          r1_idx_seen += 1
-          if r1_idx_seen == target_put {
-            // Flip `d:` from 0 -> 1 and set `swept_at=now` right after warm-up so locked `sweep=false` isolates `has_unwarmed_dirty`.
-            injected = true
-            in_side = true
-            let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-            let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
-            live_ok(sc.set(d_key, Some(due_val)))
-            live_ok(sc.commit([], rig.now_ref[0]))
-            cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
-            in_side = false
-          }
-        }
-        return resp
+        if !saw_c1_put && w10j7_is_c1(cat_key, body) { saw_c1_put = true }
       }
     }
     if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !r2 {
-        r1_lock = true
+        if method == "GET" && key.ends_with("/fence.enc") { r1_lock_fence_gets += 1 }
+        if method == "GET" && inj_root != "" && dcu_idx_id(key) == inj_root { r1_lock_new_root_gets += 1 }
         if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
       } else {
@@ -519,9 +496,33 @@ test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist
     }
     base_send(method, url, headers, body)
   }, fn() {})
+  // Inject in the first locked backup callback (after warm C1 PUT completed) so archive_gc.pion:359 sees
+  // uncontended, enters open_or_upgrade_catalog -> fallback reread, and hits the `unwarmed_dirty` branch.
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !in_side && !injected && saw_c1_put && catalog_write_locks_held() > 0 {
+        // Flip `d:` from 0 -> 1 and set `swept_at=now` so locked `sweep=false` isolates `has_unwarmed_dirty`.
+        injected = true
+        in_side = true
+        let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+        let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        live_ok(sc.set(d_key, Some(due_val)))
+        live_ok(sc.commit([], rig.now_ref[0]))
+        let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
+        cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+        in_side = false
+      }
+      (cloud_base.cfg.backup)()
+    },
+  })
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(saw_prelist && injected && r2, "isolated 0->1 dirty flip with snap+prelist must retry")
+  debug_assert(saw_prelist && saw_c1_put && injected && r2, "isolated 0->1 dirty flip with snap+prelist must retry")
+  debug_assert(r1_lock_fence_gets == 1 && r1_lock_new_root_gets == 1,
+    "r1 must enter open_or_upgrade_catalog fallback and reach unwarmed_dirty (not pre-open contended_bounded): fence=" +
+    r1_lock_fence_gets.to_string() + " root=" + r1_lock_new_root_gets.to_string())
   debug_assert(r1_bundle_io == 0 && r1_idx_puts == 0,
     "r1 must bail with 0 bundle/idx I/O: b=" + r1_bundle_io.to_string() + " put=" + r1_idx_puts.to_string())
   debug_assert(r2_bundle_io == 0 && r2_idx_puts == 0,

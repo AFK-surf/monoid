@@ -252,29 +252,28 @@ test "T-R2CompactMarkMissAndForceAttempt3: mark_miss_bounded and force attempt 3
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
   let root_id = r2_root_id(rig.cloud(), rig, t)
   let mut wm_mutated = false
-  let mut lock_checks = 0
+  let mut rounds = 0
   let mut locked_leaf_gets = 0
   let base_send = rig.bucket.send("kept")
   let spy_base = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if catalog_write_locks_held() > 0 && method == "GET" && w10b_is_idx_leaf(key, root_id) { locked_leaf_gets += 1 }
+    let locked = catalog_write_locks_held() > 0
+    if !locked && method == "GET" && key.ends_with("/fence.enc") { rounds += 1 }
+    if locked && method == "GET" && w10b_is_idx_leaf(key, root_id) { locked_leaf_gets += 1 }
     base_send(method, url, headers, body)
   }, fn() {})
   let spy = ca_archive(CloudArchiveConfig::{
     ..spy_base.cfg,
     backup: fn() -> station_replica::NormalizedBackupConfig {
-      if catalog_write_locks_held() > 0 {
-        lock_checks += 1
-        if !wm_mutated {
-          wm_mutated = true
-          cb_run(rig.db, "UPDATE cloud_archives SET rowid = rowid + 1000 WHERE archive_id='" + r2.archive_id + "'")
-        }
+      if catalog_write_locks_held() > 0 && !wm_mutated {
+        wm_mutated = true
+        cb_run(rig.db, "UPDATE cloud_archives SET rowid = rowid + 1000 WHERE archive_id='" + r2.archive_id + "'")
       }
       (spy_base.cfg.backup)()
     },
   })
   live_ok(spy.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(wm_mutated && lock_checks >= 2, "watermark mutation injected and retried, lock_checks=" + lock_checks.to_string())
+  debug_assert(wm_mutated && rounds >= 2, "watermark mutation injected and retried, rounds=" + rounds.to_string())
   debug_assert(locked_leaf_gets == 0, "mark_miss_bounded retry must keep locked leaf_gets=0, got " + locked_leaf_gets.to_string())
   rig.db.close()
   ca_cleanup(rig.root)

@@ -733,7 +733,9 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     self.sweep_retired_objects.clear()
     self.sweep_retired_wildcard = false
     let t_fence0 = clock_monotonic_us() / 1000L
-    let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
+    let fence_res = self.fence.commit(state,a.owner,root,events)
+    if fence_res.is_err() { catalog_note_mod(self.client.target, self.ws, self.origin) }
+    let next = catalog_s3(fence_res)?
     self.last_stats.fence_ms = clock_monotonic_us() / 1000L - t_fence0
     (self.stage_pending)(pending)
     (a.save)(next.pin,false)?

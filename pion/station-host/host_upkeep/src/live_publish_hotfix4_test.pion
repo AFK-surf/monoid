@@ -451,7 +451,6 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   let mut d_idx_seen = 0
   let mut d_side = false
   let mut d_inj_root = ""
-  let mut d_r1_lock = false
   let mut d_r2 = false
   let mut d_r1_leaf_gets = 0
   let mut d_r1_idx_puts = 0
@@ -461,7 +460,7 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   let mut d_markers : Array[(String, String)] = []
   let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !d_side && d_r1_lock && !d_r2 && catalog_write_locks_held() == 0 { d_r2 = true }
+    if !d_side && d_inj && !d_r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { d_r2 = true }
     if !d_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       if !d_inj {
         d_idx_seen += 1
@@ -485,7 +484,6 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
     }
     if !d_side && d_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !d_r2 {
-        d_r1_lock = true
         if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_inj_root { d_r1_leaf_gets += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { d_r1_idx_puts += 1 }
       } else if method == "PUT" && w8b_is_idx_enc(key) {
@@ -548,7 +546,6 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
   let mut c_idx_seen = 0
   let mut c_side = false
   let mut c_inj_root = ""
-  let mut c_r1_lock = false
   let mut c_r2 = false
   let mut c_r1_leaf_gets = 0
   let mut c_r1_bundle_gets = 0
@@ -587,7 +584,6 @@ test "hotfix4: seal, delete, and compact retry on prewrite_aborted" (w : World) 
     }
     if !c_side && c_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !c_r2 {
-        c_r1_lock = true
         if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != c_inj_root { c_r1_leaf_gets += 1 }
         if method == "GET" && key.contains("/objects/bundle/") { c_r1_bundle_gets += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { c_r1_idx_puts += 1 }
@@ -657,7 +653,6 @@ test "hotfix4: pre-prewrite warm failure retries unlocked when contended and val
   let mut side = false
   let mut mutated = false
   let mut inj_root = ""
-  let mut r1_lock = false
   let mut r2 = false
   let mut r1_lists = 0
   let mut r1_leaf_gets = 0
@@ -673,7 +668,6 @@ test "hotfix4: pre-prewrite warm failure retries unlocked when contended and val
     }
     if !side && inj && catalog_write_locks_held() > 0 {
       if !r2 {
-        r1_lock = true
         if url.contains("list-type=2") { r1_lists += 1 }
         if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != inj_root { r1_leaf_gets += 1 }
         if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
