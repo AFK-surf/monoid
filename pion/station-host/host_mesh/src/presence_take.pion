@@ -67,6 +67,9 @@ fn Plane::take_completion(self : Plane, w : World, id : Int64, error : String, j
   if id != self.reading || self.reading == 0L {
     self.flush_if_presence_dirty(at, wall)
   }
+  if id != self.hub.reading || self.hub.reading == 0L {
+    self.flush_hub_sync_dirty()
+  }
   let d = host_shim::ShellDone::{ id: id, error: error, json: json, bytes: match raw { Some(b) => Some(b.to_bytes()); None => None } }
   let hub_kind = self.hub_completed_kind(d, at, wall)
   let kind = if hub_kind != "" {
@@ -84,6 +87,7 @@ fn Plane::take_message_kind(self : Plane, w : World, store : station_cloud::Clou
     Completion(id, error, json, raw) => (false, self.take_completion(w, id, error, json, raw, proc_scope=proc_scope))
     other => {
       self.flush_if_presence_dirty(now, secs)
+      self.flush_hub_sync_dirty()
       let kind = plane_message_name(other)
       (self.take_message(w, store, other, now, secs, proc_scope=proc_scope), kind)
     }
@@ -97,7 +101,10 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
       let _ = p.take_completion(w, id, error, json, raw, proc_scope=proc_scope)
       return false
     }
-    _ => p.flush_if_presence_dirty(now, secs)
+    _ => {
+      p.flush_if_presence_dirty(now, secs)
+      p.flush_hub_sync_dirty()
+    }
   }
   match msg {
     Stop(_) | ProbeWake | Completion(_, _, _, _) => ()

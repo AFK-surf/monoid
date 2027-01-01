@@ -135,6 +135,13 @@ struct HubRuntime {
   idle_ms : Int64
   clock_ms : Option[() -> Int64]
   mut inbox_db_ms : Int64
+  mut sync_carried_dirty : Bool
+  mut sync_carried_dirty_secs : Int64
+  mut sync_notify_memory : Array[String]
+  mut sync_ways_dirty : Bool
+  mut sync_ways_dirty_now : Int64
+  mut sync_ways_dirty_secs : Int64
+  mut sync_marks_dirty : Bool
 }
 
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
@@ -155,6 +162,9 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L,
+    sync_carried_dirty: false, sync_carried_dirty_secs: 0L, sync_notify_memory: [],
+    sync_ways_dirty: false, sync_ways_dirty_now: 0L, sync_ways_dirty_secs: 0L,
+    sync_marks_dirty: false,
   }
 }
 
@@ -358,7 +368,61 @@ fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec:
   self.serial
 }
 
+fn Plane::flush_hub_sync_marks_and_ways(self : Plane) -> Unit {
+  let h = self.hub
+  if h.sync_marks_dirty {
+    h.sync_marks_dirty = false
+    match self.disk_writer {
+      Some(dw) => {
+        let change : Array[(String, base_codec::Json)] = []
+        for id in h.marks.keys() { change.push((id, h.marks[id])) }
+        let body = base_codec::json_stringify(base_codec::json_obj(change))
+        dw.submit_station_marks(h.data + "/mesh/station-marks.json", body + "\n")
+      }
+      None => ()
+    }
+  }
+  if h.sync_ways_dirty {
+    h.sync_ways_dirty = false
+    let now = h.sync_ways_dirty_now
+    let secs = h.sync_ways_dirty_secs
+    h.sync_ways_dirty_now = 0L
+    h.sync_ways_dirty_secs = 0L
+    match self.disk_writer {
+      Some(dw) => dw.submit_ways(
+        ways_file_path(self.tools.data_dir),
+        base_codec::json_stringify(self.ways.to_json()),
+      )
+      None => ()
+    }
+    self.mark_ways_sync_dirty()
+    self.sync_ways_look(now, secs)
+    self.tell_ways_cloud(secs)
+    self.sync_bound_relays(secs)
+    self.rescue_trust_changed(now)
+  }
+}
+
+fn Plane::flush_hub_sync_dirty(self : Plane) -> Unit {
+  self.flush_hub_sync_marks_and_ways()
+  let h = self.hub
+  if h.sync_carried_dirty || h.sync_notify_memory.length() > 0 {
+    let carried_dirty = h.sync_carried_dirty
+    let secs = h.sync_carried_dirty_secs
+    h.sync_carried_dirty = false
+    h.sync_carried_dirty_secs = 0L
+    // Publish carried before waking memory_actor so it always observes newly synced workspaces.
+    if carried_dirty && self.hub_sync_carried(secs) { self.rosters_changed() }
+    if h.sync_notify_memory.length() > 0 {
+      let notify = h.sync_notify_memory
+      h.sync_notify_memory = []
+      for ws in notify { self.hub_notify_memory(ws) }
+    }
+  }
+}
+
 fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
+  self.flush_hub_sync_dirty()
   self.mark_marks_sync_dirty()
   // (a peer back on the roster is asked at once; the records' backoffs stand)
   self.hub.records.dirty = true
@@ -491,6 +555,10 @@ fn hub_retry_delay(backoff : Int64, station : String) -> Int64 {
 }
 
 fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
+  self.flush_hub_sync_marks_and_ways()
+  self.hub.sync_carried_dirty = false
+  self.hub.sync_carried_dirty_secs = 0L
+  self.hub.sync_notify_memory = []
   self.inbox.set_hub_connectors(false)
   let h = self.hub
   if h.handle.is_some() && why != "station stopping" && why != "station handing over" && why != "Hub configuration changed" && why != "asleep" && why != "reconnecting" {
@@ -550,6 +618,7 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 fn Plane::hub_tick_timed(self : Plane, now : Int64, secs : Int64, clock_ms : () -> Int64) -> SlowItemStat {
   let stat = SlowItemStat::new()
   if self.inbox.presence_retired() || self.inbox.is_dark_wake() { return stat }
+  self.flush_hub_sync_dirty()
   let mut t0 = clock_ms()
   self.sync_marks_tick(now, secs)
   let mut t1 = clock_ms(); stat.record("sync_marks", t1 - t0); t0 = t1
@@ -771,6 +840,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
 fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> String {
   let h = self.hub
   if d.id == h.opening {
+    self.flush_hub_sync_dirty()
     h.opening = 0L
     let stale = h.stale_open || self.inbox.presence_retired() || self.inbox.is_dark_wake()
     h.stale_open = false
@@ -789,6 +859,7 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
     return "hub:open"
   }
   if d.id == h.obtaining {
+    self.flush_hub_sync_dirty()
     h.obtaining = 0L
     if self.inbox.presence_retired() { return "hub:token" }
     let answer = match station_http::decode_fetch_done(d) {
@@ -813,6 +884,7 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
     return "hub:token"
   }
   if d.id == h.sending {
+    self.flush_hub_sync_dirty()
     h.sending = 0L
     if self.inbox.presence_retired() {
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
@@ -836,21 +908,32 @@ fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64
       Ok(Text(t)) => {
         let inp = h.machine.text(t, now)
         let k = hub_input_kind(inp)
+        match inp {
+          Refused(_, _) | Dropped(_) => ()
+          _ => if k != "hub:sync" { self.flush_hub_sync_dirty() }
+        }
         self.hub_input(inp, now, secs)
         k
       }
       Ok(Binary(b)) => {
         let inp = h.machine.binary(b, now)
         let k = hub_input_kind(inp)
+        match inp {
+          Refused(_, _) | Dropped(_) => ()
+          _ => if k != "hub:sync" { self.flush_hub_sync_dirty() }
+        }
         self.hub_input(inp, now, secs)
         k
       }
       Ok(Closed(_, why)) => { self.hub_disconnect(now, secs, why); "hub:read" }
       Err(e) => { self.hub_disconnect(now, secs, e.message); "hub:read" }
-      _ => "hub:read"
+      _ => { self.flush_hub_sync_dirty(); "hub:read" }
     }
     match h.handle { Some(id) => h.reading = self.call("ws.next", socket_arg(id)); None => () }
     return kind
+  }
+  if d.id != 0L && (h.encoders_opening.contains(d.id) || d.id == h.packing || h.unpacking.contains(d.id)) {
+    self.flush_hub_sync_dirty()
   }
   if self.hub_codec_done(d, now, secs) { "hub:codec" } else { "" }
 }

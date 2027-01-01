@@ -202,11 +202,21 @@ fn Plane::commit_batched_ways(
 ) -> Unit {
   match self.disk_writer {
     Some(dw) => {
-      dw.submit_ways(
-        ways_file_path(self.tools.data_dir),
-        base_codec::json_stringify(self.ways.to_json()),
-      )
-      self.ways_changed(ws, now, secs)
+      if self.in_burst {
+        self.clear_ways_sync_retries(ws)
+        self.tell_ways_members(ws)
+        self.hub_publish_ways(ws)
+        let h = self.hub
+        if !h.sync_ways_dirty || now > h.sync_ways_dirty_now { h.sync_ways_dirty_now = now }
+        if !h.sync_ways_dirty || secs > h.sync_ways_dirty_secs { h.sync_ways_dirty_secs = secs }
+        h.sync_ways_dirty = true
+      } else {
+        dw.submit_ways(
+          ways_file_path(self.tools.data_dir),
+          base_codec::json_stringify(self.ways.to_json()),
+        )
+        self.ways_changed(ws, now, secs)
+      }
     }
     None => match self.save_ways() {
       Ok(_) => self.ways_changed(ws, now, secs)

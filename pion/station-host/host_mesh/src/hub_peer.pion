@@ -555,13 +555,23 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         _ => ()
       }
       self.hub_take_records_batch(ws, record_items, publish=false)
-      let _ = self.hub_commit_marks(pending_marks, ws, admitted_peers=admitted_peers_opt)
+      let _ = self.hub_commit_marks(pending_marks, ws, admitted_peers=admitted_peers_opt, defer_disk=self.in_burst)
       if hub_reset || seq > prev_head { self.hub.heads.set(ws, seq) }
       // Publish readiness only after the whole snapshot, including an empty one.
       let first = !self.hub.memory_loaded.contains(ws)
       self.hub.memory_loaded.set(ws, true)
-      if self.hub_sync_carried(secs) { self.rosters_changed() }
-      if first || mem_changed { self.hub_notify_memory(ws) }
+      if self.in_burst {
+        if !self.hub.sync_carried_dirty || secs > self.hub.sync_carried_dirty_secs {
+          self.hub.sync_carried_dirty_secs = secs
+        }
+        self.hub.sync_carried_dirty = true
+        if (first || mem_changed) && !self.hub.sync_notify_memory.contains(ws) {
+          self.hub.sync_notify_memory.push(ws)
+        }
+      } else {
+        if self.hub_sync_carried(secs) { self.rosters_changed() }
+        if first || mem_changed { self.hub_notify_memory(ws) }
+      }
       // (what the hub keeps of the records is known now: this station's rows it lacks put to it)
       self.records_publish(ws)
     }
