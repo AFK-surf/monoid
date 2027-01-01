@@ -1,0 +1,141 @@
+// Real-SQLite regression tests for deduplicated triggers in `entry_media` / `entry_person`
+// and `SEARCH_CHAT_NOT_PENDING` filtering across `search_listed` query paths.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn essd_ok[T](r : sql::SqlResult[T], label : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("entry_search_sql_dedup: " + label + ": " + e.message)
+  }
+}
+
+fn essd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("entry_search_sql_dedup: " + msg)
+  }
+}
+
+fn essd_hit_ids(hits : Array[store::SearchChatHit]) -> String {
+  let out : Array[String] = []
+  for h in hits {
+    out.push(h.id)
+  }
+  out.sort()
+  out.join(",")
+}
+
+fn essd_msg_chat_ids(hits : Array[store::ListedMessage]) -> String {
+  let out : Array[String] = []
+  for h in hits {
+    out.push(h.chat_id)
+  }
+  out.sort()
+  out.join(",")
+}
+
+test "entry_media triggers maintain picture messages and edit projections on real SQLite" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("essd-media")
+  let db = essd_ok(store::open_account_db(sh.sh, "essd-media"), "open").db
+  essd_ok(db.exec(
+    "INSERT INTO entry(station,thread,n,json) VALUES " +
+    "('ws/a',1,1,'{\"kind\":\"message\",\"authorKind\":\"person\",\"attachments\":[{\"name\":\"photo.png\"}]}')," +
+    "('ws/a',1,2,'{\"kind\":\"message\",\"authorKind\":\"person\",\"attachments\":[{\"name\":\"notes.txt\"}]}')," +
+    "('ws/a',1,3,'{\"kind\":\"edit\",\"target\":1,\"text\":\"clear\"}')," +
+    "('ws/a',1,4,'{\"kind\":\"edit\",\"target\":1,\"text\":\"att\",\"attachments\":[{\"name\":\"b.webp\"}]}')," +
+    "('ws/a',1,5,'{\"kind\":\"message\",\"authorKind\":\"station\",\"attachments\":[{\"name\":\"x.png\"}]}')",
+  ), "insert entries")
+  let rows = essd_ok(db.all("SELECT n, media FROM entry_media WHERE station='ws/a' AND thread=1 ORDER BY n", params=[]), "select initial")
+  essd_must(rows.length() == 3, "expected 3 initial rows, got " + rows.length().to_string())
+  essd_must(sql::col_int(rows[0], 0) == 1 && rows[0][1] is base_codec::Json::Null, "n=1 picture message NULL projection")
+  essd_must(sql::col_int(rows[1], 0) == 3 && sql::col_text(rows[1], 1).contains("\"v\":2") && sql::col_text(rows[1], 1).contains("\"target\":1"), "n=3 edit projected")
+  essd_must(sql::col_int(rows[2], 0) == 4 && rows[2][1] is base_codec::Json::Null, "n=4 attachment edit NULL projection")
+
+  // UPDATE trigger (`entry_media_set`): non-picture becomes picture, picture becomes non-picture.
+  essd_ok(db.exec(
+    "UPDATE entry SET json = '{\"kind\":\"message\",\"authorKind\":\"person\",\"attachments\":[{\"name\":\"u.jpg\"}]}' WHERE station='ws/a' AND thread=1 AND n=2",
+  ), "update n=2 to picture")
+  essd_ok(db.exec(
+    "UPDATE entry SET json = '{\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"plain\"}' WHERE station='ws/a' AND thread=1 AND n=1",
+  ), "update n=1 to plain")
+  let after_upd = essd_ok(db.all("SELECT n FROM entry_media WHERE station='ws/a' AND thread=1 ORDER BY n", params=[]), "select after update")
+  essd_must(after_upd.length() == 3 && sql::col_int(after_upd[0], 0) == 2 && sql::col_int(after_upd[1], 0) == 3 && sql::col_int(after_upd[2], 0) == 4, "after update rows")
+
+  // DELETE trigger (`entry_media_drop`).
+  essd_ok(db.exec("DELETE FROM entry WHERE station='ws/a' AND thread=1 AND n=3"), "delete n=3")
+  let after_del = essd_ok(db.all("SELECT n FROM entry_media WHERE station='ws/a' AND thread=1 ORDER BY n", params=[]), "select after delete")
+  essd_must(after_del.length() == 2 && sql::col_int(after_del[0], 0) == 2 && sql::col_int(after_del[1], 0) == 4, "after delete rows")
+
+  db.close()
+  sh.dispose()
+}
+
+test "entry_person triggers preserve storage classes on insert, update, and delete" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("essd-person")
+  let db = essd_ok(store::open_account_db(sh.sh, "essd-person"), "open").db
+  essd_ok(db.exec(
+    "INSERT INTO entry(station,thread,n,json) VALUES " +
+    "('ws/a',2,1,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":100,\"author\":\"lin\",\"fromBot\":false}')," +
+    "('ws/a',2,2,'{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":200.5,\"author\":\"ann\"}')," +
+    "('ws/a',2,3,'{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":300,\"author\":\"ag\"}')",
+  ), "insert entries")
+  let rows = essd_ok(db.all("SELECT n, at, typeof(at), author, typeof(from_bot) FROM entry_person_row WHERE station='ws/a' AND thread=2 ORDER BY n", params=[]), "select initial")
+  essd_must(rows.length() == 2, "expected 2 person rows, got " + rows.length().to_string())
+  essd_must(sql::col_int(rows[0], 0) == 1 && sql::col_text(rows[0], 2) == "integer" && sql::col_text(rows[0], 3) == "lin", "n=1 row")
+  essd_must(sql::col_int(rows[1], 0) == 2 && sql::col_text(rows[1], 2) == "real" && sql::col_text(rows[1], 4) == "null", "n=2 row")
+
+  // UPDATE trigger (`entry_person_set`): agent becomes person, person becomes agent.
+  essd_ok(db.exec("UPDATE entry SET json='{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":301,\"author\":\"cy\"}' WHERE station='ws/a' AND thread=2 AND n=3"), "promote n=3")
+  essd_ok(db.exec("UPDATE entry SET json='{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":101,\"author\":\"ag\"}' WHERE station='ws/a' AND thread=2 AND n=1"), "demote n=1")
+  let after_upd = essd_ok(db.all("SELECT n, author FROM entry_person_row WHERE station='ws/a' AND thread=2 ORDER BY n", params=[]), "select after update")
+  essd_must(after_upd.length() == 2 && sql::col_int(after_upd[0], 0) == 2 && sql::col_int(after_upd[1], 0) == 3 && sql::col_text(after_upd[1], 1) == "cy", "after update person rows")
+
+  // DELETE trigger (`entry_person_drop`).
+  essd_ok(db.exec("DELETE FROM entry WHERE station='ws/a' AND thread=2 AND n=2"), "delete n=2")
+  let after_del = essd_ok(db.all("SELECT n FROM entry_person_row WHERE station='ws/a' AND thread=2 ORDER BY n", params=[]), "select after delete")
+  essd_must(after_del.length() == 1 && sql::col_int(after_del[0], 0) == 3, "after delete person rows")
+
+  db.close()
+  sh.dispose()
+}
+
+test "search_listed paths exclude pending=1 and keep pending=0, null, and absent" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("essd-search")
+  let db = essd_ok(store::open_account_db(sh.sh, "essd-search"), "open").db
+  let st = "ws/s1"
+  essd_ok(db.exec(
+    "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,hidden,led,project,json) VALUES " +
+    "('ws/s1','c-abs',0,1,1,'c-abs',400,1,0,0,'proj','{\"id\":\"c-abs\",\"project\":\"proj\"}')," +
+    "('ws/s1','c-zero',0,2,2,'c-zero',300,1,0,0,'proj','{\"id\":\"c-zero\",\"project\":\"proj\",\"pending\":0}')," +
+    "('ws/s1','c-null',0,3,3,'c-null',200,0,0,0,'proj','{\"id\":\"c-null\",\"project\":\"proj\",\"pending\":null}')," +
+    "('ws/s1','c-pend',0,4,4,'c-pend',100,1,0,0,'proj','{\"id\":\"c-pend\",\"project\":\"proj\",\"pending\":1}')",
+  ), "insert chats")
+  let want_all = "c-abs,c-null,c-zero"
+  let want_mine = "c-abs,c-zero"
+
+  essd_must(essd_hit_ids(essd_ok(store::search_listed_chat_page(db, st, "", "", 20), "listed page")) == want_all, "listed_chat_page")
+  essd_must(essd_hit_ids(essd_ok(store::search_listed_recent(db, [st], "", 20), "listed recent")) == want_all, "listed_recent")
+  essd_must(essd_hit_ids(essd_ok(store::search_listed_recent(db, [st], "", 20, mine_only=true), "listed recent mine")) == want_mine, "listed_recent mine")
+  essd_must(essd_hit_ids(essd_ok(store::search_listed_recent(db, [st], "", 20, project=Some("proj"), mine_only=true), "listed recent proj mine")) == want_mine, "listed_recent proj mine")
+  essd_must(essd_hit_ids(essd_ok(store::search_picker_recent(db, [st], "", 20), "picker recent")) == want_all, "picker_recent")
+  essd_must(essd_hit_ids(essd_ok(store::search_picker_recent(db, [st], "", 20, mine_only=true), "picker recent mine")) == want_mine, "picker_recent mine")
+  essd_must(essd_hit_ids(essd_ok(store::search_share_recent(db, [st], 20), "share recent")) == want_all, "share_recent")
+
+  essd_ok(db.exec(
+    "INSERT INTO said(station,thread,seq,n,at,text) VALUES " +
+    "('ws/s1',1,1,1,400,'kilo needle'),('ws/s1',2,1,1,300,'kilo needle')," +
+    "('ws/s1',3,1,1,200,'kilo needle'),('ws/s1',4,1,1,100,'kilo needle')",
+  ), "insert said")
+  // Fast SQL path (`post_filter = None`).
+  essd_must(essd_msg_chat_ids(essd_ok(store::search_listed_messages(db, [st], ["needle"], "", 20), "msgs fast")) == want_all, "search_listed_messages fast")
+  // Candidate + hydrate path (`post_filter = Some(...)` with ASCII 'k'/'i' forces candidate cursor + hydrate).
+  essd_must(essd_msg_chat_ids(essd_ok(store::search_listed_messages(db, [st], ["kilo"], "", 20, post_filter=Some(fn(s : String) -> Bool { s.contains("needle") })), "msgs post")) == want_all, "search_listed_messages candidate+hydrate")
+
+  db.close()
+  sh.dispose()
+}

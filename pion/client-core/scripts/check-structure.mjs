@@ -469,7 +469,7 @@ const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
 const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 30: drop-only ratchets for SQLite `json_extract(` and `json_type(` occurrences in production `client-core` files.
-const R30_JSON_EXTRACT_TOTAL = 415;
+const R30_JSON_EXTRACT_TOTAL = 394;
 const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/cache_usage.pion": 1,
   "packages/store/src/chat_apart_filter.pion": 3,
@@ -493,8 +493,8 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/connect_sessions.pion": 6,
   "packages/store/src/detail_jobs.pion": 1,
   "packages/store/src/elsewhere_reads.pion": 5,
-  "packages/store/src/entry_media.pion": 3,
-  "packages/store/src/entry_person.pion": 15,
+  "packages/store/src/entry_media.pion": 1,
+  "packages/store/src/entry_person.pion": 5,
   "packages/store/src/history_reads.pion": 1,
   "packages/store/src/inbox_items.pion": 3,
   "packages/store/src/job_open_text.pion": 2,
@@ -511,7 +511,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/store/src/person_answered.pion": 6,
   "packages/store/src/said_walk.pion": 5,
   "packages/store/src/schema.pion": 25,
-  "packages/store/src/search_listed.pion": 17,
+  "packages/store/src/search_listed.pion": 8,
   "packages/store/src/session_agent_reads.pion": 3,
   "packages/store/src/session_detail_meta.pion": 5,
   "packages/store/src/session_job.pion": 4,
@@ -545,7 +545,7 @@ const R30_JSON_EXTRACT_MOST = {
   "packages/views/src/marks_cold.pion": 2,
   "packages/views/src/marks_kept.pion": 4,
 };
-const R30_JSON_TYPE_TOTAL = 234;
+const R30_JSON_TYPE_TOTAL = 222;
 const R30_JSON_TYPE_MOST = {
   "packages/core_runtime/src/former_records.pion": 1,
   "packages/store/src/cache_usage.pion": 1,
@@ -557,7 +557,7 @@ const R30_JSON_TYPE_MOST = {
   "packages/store/src/connect_sessions.pion": 3,
   "packages/store/src/detail_jobs.pion": 2,
   "packages/store/src/elsewhere_reads.pion": 5,
-  "packages/store/src/entry_media.pion": 18,
+  "packages/store/src/entry_media.pion": 6,
   "packages/store/src/history_reads.pion": 1,
   "packages/store/src/kept_rows.pion": 3,
   "packages/store/src/maint_gen.pion": 9,
