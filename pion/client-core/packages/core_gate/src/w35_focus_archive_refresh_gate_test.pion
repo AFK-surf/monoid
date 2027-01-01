@@ -1,0 +1,380 @@
+// Permanent Wave 35 Lane C real 4 KiB WAL gate:
+//   1. `chat.archive` (`refresh:chats:overlay`) on 300 & 900 chats (flat, flat+arc, and after unrelated chat write):
+//      in `resolve_overlaid_kept_ids`, skips the two `json_each` session/thread index queries when every active
+//      row on a station with changing entries is already matched by row id (`unmarked == 0`), while keeping
+//      `kept_listed_payloads` unchanged so matched rows bypass `chat_row` in a single query.
+//      Asserts O(1) SQL count, flat & arc `ops`/`vm_steps` ratchets, external write effect, and exact
+//      full-list parity against an independent cold recomputation in both optimistic and 403 rollback states.
+//   2. `client.focus` / `history_focus` across 20 real stations (`history.links == 20`, `marks_wanted == 20`)
+//      with committed `me`/`prefs`: verifies `ws0`/`ws1` mark-priority switching and cold `account_doc`
+//      (`prefs`/`me`) cold read count (`1 <= doc_sql <= 2`; cached after first read by row/json caches, hoisted outside the loop in `history_focus_moved`) on the first empty-workspace transition after clearing
+//      both `row_caches` and `json_caches`.
+// Zero test DDL: uses `w34_build_db` / `rt_open_core` / `apply_snapshot` and production APIs/DML only.
+
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+fn w35_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
+}
+
+fn w35_build_multi_ws(path : String, ws_list : Array[String], stations_per_ws : Int, chats_per_st : Int) -> Result[Array[String], String] {
+  let groups : Array[(String, Array[String])] = []
+  let all_addrs : Array[String] = []
+  for ws in ws_list {
+    let ids : Array[String] = []
+    for i in 0..<stations_per_ws {
+      let sid = "s" + i.to_string()
+      ids.push(sid)
+      all_addrs.push(ws + "/" + sid)
+    }
+    groups.push((ws, ids))
+  }
+  let (ps, core) = rt_open_core(path, ws_list[0], ws_list[0] + "/s0", groups)?
+  let db = core.db
+  let rt = core.rt
+  let base_ts = 1_789_000_000_000L
+  let projects = ["proj-a", "proj-b", "proj-c", "proj-d", ""]
+  let folders = ["folder-1", "folder-2"]
+  for wi in 0..<ws_list.length() {
+    let ws = ws_list[wi]
+    for si in 0..<stations_per_ws {
+      let addr = ws + "/s" + si.to_string()
+      let sc = sync::ClientCore::new(ws, addr, rt, db, noop_transport(), fn() -> Unit {})
+      sc.set_viewer("lin@example.com", sub="u-lin", role="owner")
+      let chats : Array[base_codec::Json] = []
+      let threads : Array[base_codec::Json] = []
+      for ci in 0..<chats_per_st {
+        let gid = (wi * 100 + si) * 1000 + ci
+        let th = 1000 + gid
+        let cid = "c-" + wi.to_string() + "-" + si.to_string() + "-" + ci.to_string()
+        let proj = projects[(ci + si) % projects.length()]
+        let unread = (ci % 4) == 0
+        let mine = (ci % 3) != 2
+        let stamp = base_ts + gid.to_int64() * 1000L
+        let pairs : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(cid)),
+          ("session", base_codec::json_str(cid)),
+          ("thread", base_codec::json_int(th)),
+          ("title", base_codec::json_str("Chat " + cid)),
+          ("project", base_codec::json_str(proj)),
+          ("mine", base_codec::json_bool(mine)),
+          ("unread", base_codec::json_bool(unread)),
+          ("createdAt", base_codec::json_int64(stamp - 500L)),
+          ("lastActiveAt", base_codec::json_int64(stamp)),
+          ("agents", base_codec::json_arr([base_codec::json_obj([
+            ("key", base_codec::json_str(cid)),
+            ("process", base_codec::json_str(if ci % 5 == 0 { "running" } else { "cold" })),
+          ])])),
+        ]
+        if ci % 2 == 0 {
+          pairs.push(("pinFolder", base_codec::json_str(folders[ci % folders.length()])))
+          pairs.push(("pinFolderAt", base_codec::json_int64(stamp)))
+        }
+        chats.push(base_codec::json_obj(pairs))
+        threads.push(base_codec::json_obj([
+          ("id", base_codec::json_int(th)),
+          ("surface", base_codec::json_str("chat")),
+          ("title", base_codec::json_str("Thread " + cid)),
+          ("last", base_codec::json_int(if unread { 4 } else { 2 })),
+          ("read", base_codec::json_int(2)),
+        ]))
+      }
+      if let Some(ev) = sc.station_events(addr) {
+        let _ = ev.apply_snapshot(base_codec::json_arr(chats))
+        for tj in threads { let _ = ev.put_thread_one(tj) }
+      }
+    }
+  }
+  let _ = store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true })
+  for ws in ws_list {
+    let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\"}}", "warm flat " + ws)?
+    core.rows_memo.flush_listed(db)
+    let _ = rt_wire_must(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\",\"groupBy\":\"arc\"}}", "warm arc " + ws)?
+    core.rows_memo.flush_listed(db)
+  }
+  let _ = db.flush_soon()
+  let _ = ps.checkpoint_truncate()?
+  core.stop()
+  ps.close()
+  Ok(all_addrs)
+}
+
+fn w35_item_line(prefix : String, item : base_codec::Json) -> String {
+  let st = opt_str(item, "station")
+  let id = opt_str(item, "id")
+  let sess = opt_str(item, "session")
+  let th = match base_codec::json_get(item, "thread") {
+    Some(base_codec::Json::Num(_, raw)) => raw
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let pinned = match opt_bool(item, "pinned") { Some(true) => "1"; _ => "0" }
+  let title = opt_str(item, "title")
+  let unread = match opt_bool(item, "unread") { Some(true) => "1"; _ => "0" }
+  let arch = match opt_bool(item, "archived") { Some(true) => "1"; _ => "0" }
+  prefix + ":" + st + "|" + id + "|" + sess + "|" + th + "|" + pinned + "|" + title + "|" + unread + "|" + arch
+}
+
+fn w35_list_digest(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for day in get_arr(v, "days") {
+    let ago = opt_int(day, "daysAgo").to_string()
+    let lbl = opt_str(day, "label")
+    for item in get_arr(day, "items") {
+      out.push(w35_item_line("d:" + ago + "/" + lbl, item))
+    }
+  }
+  for g in get_arr(v, "groups") {
+    let gname = opt_str(g, "key")
+    for item in get_arr(g, "items") {
+      out.push(w35_item_line("g:" + gname, item))
+    }
+  }
+  out.join("\n")
+}
+
+fn w35_cold_digest(core : sync::ClientCore, use_arc : Bool) -> String {
+  let cold = sync::ClientCore::new("ws", "ws/s0", core.rt, core.db, noop_transport(), fn() -> Unit {})
+  cold.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let sub = if use_arc { "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}" } else { "{\"topic\":\"chats\",\"scope\":\"ws\"}" }
+  let cw = OptWire::new()
+  let cold_v = cw.sub(cold, 1, sub, keyed=true)
+  cw.drain(cold)
+  w35_list_digest(cold_v)
+}
+
+fn w35_measure_archive(path : String, st_ids : Array[String], label : String, use_arc : Bool, ext_write : Bool) -> Result[(Int, Int, Int64, Int64, Int64), String] {
+  let sts : Array[OptStation] = []
+  for _ in 0..<st_ids.length() { sts.push(OptStation::new()) }
+  let (ps, core) = w34_attach(path, st_ids, sts)?
+  core.start()
+  let wire = OptWire::new()
+  let sub1 = wire.sub(core, 1, "{\"topic\":\"chats\",\"scope\":\"ws\"}", keyed=true)
+  opt_must(opt_chat_item(sub1, "c-0-2").is_some(), label + " target must exist")
+  if use_arc {
+    let _ = wire.sub(core, 2, "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}", keyed=true)
+  }
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+  let mut ext_id = ""
+  let mut ext_want_unread = true
+  if ext_write {
+    let pick_ext = fn(xs : Array[base_codec::Json]) -> Unit {
+      if ext_id.length() > 0 { return }
+      for item in xs {
+        let id = opt_str(item, "id")
+        let st = opt_str(item, "station")
+        if id.length() > 0 && st.length() > 0 && st != "ws/s0" {
+          ext_id = id
+          let cur_u = opt_bool(item, "unread") is Some(true)
+          ext_want_unread = !cur_u
+          let next_u = if ext_want_unread { "1" } else { "0" }
+          let upd = core.db.run("UPDATE chat SET unread = " + next_u + " WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(id)])
+          opt_must(upd is sql::SqlResult::Ok(1), label + " external write must update 1 row on " + st + "/" + id)
+          return
+        }
+      }
+    }
+    for day in get_arr(wire.current(1), "days") { pick_ext(get_arr(day, "items")) }
+    if ext_id.length() == 0 {
+      for gr in get_arr(wire.current(1), "groups") { pick_ext(get_arr(gr, "items")) }
+    }
+    opt_must(ext_id.length() > 0, label + " must find non-s0 row in flat list")
+  }
+  let pre_flat = w35_list_digest(wire.current(1))
+  opt_must(pre_flat.length() > 0, label + " pre_flat must be non-empty")
+  if use_arc {
+    opt_must(w35_list_digest(wire.current(2)).length() > 0, label + " pre_arc must be non-empty")
+  }
+  let sql_n = [0]
+  let ov_sql_n = [0]
+  let chg_sql_n = [0]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    sql_n[0] += 1
+    if q.contains("FROM changing") { chg_sql_n[0] += 1 }
+    if q.contains("INDEXED BY chat_session") && q.contains("json_each") { ov_sql_n[0] += 1 }
+    if q.contains("INDEXED BY chat_thread") && q.contains("json_each") { ov_sql_n[0] += 1 }
+  }, fn() -> Unit {
+    let _ = wire.call(core, 10, "chat.archive", "{\"station\":\"ws/s0\",\"session\":\"c-0-2\",\"thread\":1002,\"archived\":true}")
+    wire.drain(core)
+  })
+  let wall_us = store::md_now_us() - t0
+  let steps = ps.take_vm_steps()
+  let ops = ps.read_ops()
+  opt_must(chg_sql_n[0] == 0, label + " 0 FROM changing")
+  opt_must(opt_chat_item(wire.current(1), "c-0-2").is_none(), label + " hidden immediately")
+  if use_arc {
+    opt_must(opt_chat_item(wire.current(2), "c-0-2").is_none(), label + " hidden in arc immediately")
+  }
+  if ext_write {
+    match opt_chat_item(wire.current(1), ext_id) {
+      Some(item) => opt_must((opt_bool(item, "unread") is Some(true)) == ext_want_unread, label + " external write unread toggle must reflect in flat list")
+      None => opt_must(false, label + " " + ext_id + " must exist in flat list")
+    }
+  }
+  // Exact full-list parity against an independent cold recomputation (optimistic state)
+  opt_must(w35_list_digest(wire.current(1)) == w35_cold_digest(core, false), label + " optimistic flat list must match cold recomputation exactly")
+  if use_arc {
+    opt_must(w35_list_digest(wire.current(2)) == w35_cold_digest(core, true), label + " optimistic arc list must match cold recomputation exactly")
+  }
+  // 403 rollback + exact full-list parity against cold recomputation
+  let _ = core.rt.run_ready()
+  opt_must(sts[0].answer_next("POST", "/threads/1002/archive", 403, "{\"error\":\"denied\"}"), label + " answer 403")
+  let _ = core.rt.run_ready()
+  wire.drain(core)
+  opt_must(opt_chat_item(wire.current(1), "c-0-2").is_some(), label + " restored after 403")
+  if use_arc {
+    opt_must(opt_chat_item(wire.current(2), "c-0-2").is_some(), label + " restored in arc after 403")
+  }
+  if ext_write {
+    match opt_chat_item(wire.current(1), ext_id) {
+      Some(item) => opt_must((opt_bool(item, "unread") is Some(true)) == ext_want_unread, label + " external write preserved after 403 rollback")
+      None => opt_must(false, label + " " + ext_id + " missing after 403 rollback")
+    }
+  }
+  opt_must(w35_list_digest(wire.current(1)) == w35_cold_digest(core, false), label + " rollback flat list must match cold recomputation exactly")
+  if use_arc {
+    opt_must(w35_list_digest(wire.current(2)) == w35_cold_digest(core, true), label + " rollback arc list must match cold recomputation exactly")
+  }
+  w35_say("W35|" + label + "|sql_n=" + sql_n[0].to_string() + "|ov_sql=" + ov_sql_n[0].to_string() + "|chg_sql=" + chg_sql_n[0].to_string() + "|steps=" + steps.to_string() + "|ops=" + ops.to_string() + "|us=" + wall_us.to_string())
+  core.stop()
+  ps.close()
+  Ok((sql_n[0], ov_sql_n[0], steps, ops, wall_us))
+}
+
+test "w35_archive_overlay_skips_redundant_resolve_sqls_and_scales_o1" {
+  let dir = phys_test_dir()
+  let p1 = dir + "/w35_1x.db"
+  let p3 = dir + "/w35_3x.db"
+  let st1 = match w34_build_db(p1, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let st3 = match w34_build_db(p3, 15, 60) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+
+  let (n1, ov1, s1, o1, _) = match w35_measure_archive(p1, st1, "archive_flat_300", false, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (n3, ov3, s3, o3, _) = match w35_measure_archive(p3, st3, "archive_flat_900", false, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (na1, ova1, sa1, oa1, _) = match w35_measure_archive(p1, st1, "archive_flat_arc_300", true, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (na3, ova3, sa3, oa3, _) = match w35_measure_archive(p3, st3, "archive_flat_arc_900", true, false) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (_, ove1, _, _, _) = match w35_measure_archive(p1, st1, "archive_ext_flat_300", false, true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let (_, ovea1, _, _, _) = match w35_measure_archive(p1, st1, "archive_ext_flat_arc_300", true, true) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  opt_must(n1 == n3 && na1 == na3 && ov1 == ov3 && ova1 == ova3, "archive sql_n/ov_sql must stay O(1)")
+  opt_must(ov1 == 1 && ova1 == 2, "archive resolve_overlaid_kept_ids skipped (expected ov_sql=1/2, got " + ov1.to_string() + "/" + ova1.to_string() + ")")
+  opt_must(ove1 == 3 && ovea1 == 4, "archive ext_write ov_sql expected 3/4, got " + ove1.to_string() + "/" + ovea1.to_string())
+  opt_must(n1 <= 15 && n3 <= 15, "archive_flat sql_n ratchet <=15, got " + n1.to_string() + "/" + n3.to_string())
+  opt_must(na1 <= 20 && na3 <= 20, "archive_flat_arc sql_n ratchet <=20, got " + na1.to_string() + "/" + na3.to_string())
+  opt_must(o1 <= 11L && o3 <= 11L, "archive_flat ops ratchet <=11, got " + o1.to_string() + "/" + o3.to_string())
+  opt_must(oa1 <= 11L && oa3 <= 11L, "archive_flat_arc ops ratchet <=11, got " + oa1.to_string() + "/" + oa3.to_string())
+  opt_must(rt_growth_ok(s1, s3, 10L), "archive flat vm_steps grew >10%: " + rt_growth_str(s1, s3))
+  opt_must(rt_growth_ok(sa1, sa3, 10L), "archive flat_arc vm_steps grew >10%: " + rt_growth_str(sa1, sa3))
+  phys_test_gone(dir)
+}
+
+test "w35_multi_ws_history_focus_and_marks_hoisting" {
+  let dir = phys_test_dir()
+  let ws0 = "01J00000000000000000000000"
+  let ws1 = "01J00000000000000000000001"
+  let pm = dir + "/w35_m.db"
+  let _ = match w35_build_multi_ws(pm, [ws0, ws1], 10, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let groups : Array[(String, Array[String])] = []
+  let ids0 : Array[String] = []
+  let ids1 : Array[String] = []
+  for i in 0..<10 { ids0.push("s" + i.to_string()); ids1.push("s" + i.to_string()) }
+  groups.push((ws0, ids0))
+  groups.push((ws1, ids1))
+  let (psm, corem) = match rt_open_core(pm, ws0, ws0 + "/s0", groups) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let _ = store::ensure_chat_indexes_later(corem.db, fn(_ : String) -> Bool { true })
+  corem.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let me_raw = "{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"workspaces\":[{\"id\":\"" + ws0 + "\",\"name\":\"ws0\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":10,\"members\":1},{\"id\":\"" + ws1 + "\",\"name\":\"ws1\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":10,\"members\":1}]}"
+  match base_codec::json_parse(me_raw) {
+    Ok(mj) => match sync::parse_cloud_me_strict(mj) {
+      Ok(me) => {
+        let committed = corem.commit_cloud_me(me, req_seq=corem.membership.next_cloud_seq())
+        opt_must(committed is Ok(true), "commit_cloud_me must succeed")
+      }
+      Err(e) => { phys_test_gone(dir); panic(e) }
+    }
+    Err(e) => { phys_test_gone(dir); panic(e) }
+  }
+  for i in 0..<10 {
+    corem.attach_station_transport(ws0 + "/s" + i.to_string(), noop_transport(), workspace=ws0)
+    corem.attach_station_transport(ws1 + "/s" + i.to_string(), noop_transport(), workspace=ws1)
+  }
+  corem.set_online(true)
+  corem.start()
+  let wm = OptWire::new()
+  let prefs_rep = wm.call(corem, 10, "prefs.set", "{\"workspace\":\"" + ws0 + "\"}")
+  wm.drain(corem)
+  let prefs_rep_s = match prefs_rep { Some(r) => base_codec::json_stringify(r), None => "None" }
+  opt_must(prefs_rep is Some(r) && base_codec::json_get(r, "ok").is_some() && base_codec::json_get(r, "err").is_none(), "prefs.set workspace must succeed: got " + prefs_rep_s)
+  opt_must(match store::get_device_prefs(corem.db) { sql::SqlResult::Ok(p) => opt_str(p, "workspace") == ws0, _ => false }, "prefs.workspace must round-trip in SQLite")
+  for i in 0..<10 {
+    let a0 = ws0 + "/s" + i.to_string()
+    let a1 = ws1 + "/s" + i.to_string()
+    corem.history_start(a0)
+    corem.history_start(a1)
+    if let Some(ev) = corem.station_events(a0) {
+      let _ = ev.apply_sse_batch([wire::Event::{ name: "chat-mark", data: "{\"thread\":1000,\"read\":3}", id: Some("m0-" + i.to_string()) }])
+    }
+    if let Some(ev) = corem.station_events(a1) {
+      let _ = ev.apply_sse_batch([wire::Event::{ name: "chat-mark", data: "{\"thread\":101000,\"read\":3}", id: Some("m1-" + i.to_string()) }])
+    }
+  }
+  let _ = corem.rt.run_ready()
+  opt_must(corem.history.links.length() == 20, "expected 20 real history links, got " + corem.history.links.length().to_string())
+  opt_must(corem.marks_wanted.length() == 20, "expected 20 real marks_wanted entries, got " + corem.marks_wanted.length().to_string())
+
+  let assert_ws_marks = fn(expect_ws0 : Bool, tag : String) -> Unit {
+    for i in 0..<10 {
+      let a0 = ws0 + "/s" + i.to_string()
+      let a1 = ws1 + "/s" + i.to_string()
+      match corem.station_sync(a0) {
+        Some(sy) => opt_must(sy.marks_raised() == expect_ws0, tag + " " + a0 + " marks_raised mismatch")
+        None => opt_must(false, tag + " missing sync for " + a0)
+      }
+      match corem.station_sync(a1) {
+        Some(sy) => opt_must(sy.marks_raised() == !expect_ws0, tag + " " + a1 + " marks_raised mismatch")
+        None => opt_must(false, tag + " missing sync for " + a1)
+      }
+    }
+  }
+
+  let f_ws0 = opt_parse("{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws0 + "\",\"chat\":{\"station\":\"" + ws0 + "/s0\",\"thread\":1002,\"session\":\"c-0-0-2\"}}", "f_ws0")
+  let f_ws1 = opt_parse("{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws1 + "\",\"chat\":{\"station\":\"" + ws1 + "/s0\",\"thread\":101002,\"session\":\"c-1-0-2\"}}", "f_ws1")
+  let f_empty = opt_parse("{\"visible\":false,\"focused\":false,\"workspace\":\"\",\"chat\":null}", "f_empty")
+
+  corem.history_focus(f_ws0, defer_marks_push=true)
+  assert_ws_marks(true, "focus_ws0")
+  corem.history_focus(f_ws1, defer_marks_push=true)
+  assert_ws_marks(false, "focus_ws1")
+
+  // First transition into empty workspace with BOTH row_caches and json_caches cleared:
+  // cold prefs + me reads must hit SQLite once each (1 <= doc_sql <= 2); row/json caches prevent repeat SQL even per station, while hoisting removes 39x in-memory cache/JSON/history_owns scans.
+  corem.db.row_caches.clear()
+  corem.db.json_caches.clear()
+  let mv_sql = [0]
+  let mv_doc_sql = [0]
+  psm.reset_meter()
+  let tmv = store::md_now_us()
+  let _ = corem.db.with_read_trace(fn(q : String) -> Unit {
+    mv_sql[0] += 1
+    if q.contains("account_doc") { mv_doc_sql[0] += 1 }
+  }, fn() -> Unit {
+    corem.history_focus(f_empty, defer_marks_push=true)
+  })
+  let mv_us = store::md_now_us() - tmv
+  let mv_st = psm.take_vm_steps()
+  let mv_ops = psm.read_ops()
+  opt_must(corem.focus_workspaces().length() == 0, "empty focus must clear focus_workspaces")
+  assert_ws_marks(true, "fallback_to_prefs_ws0")
+  opt_must(mv_doc_sql[0] >= 1 && mv_doc_sql[0] <= 2, "cold history_focus(empty) must issue 1..2 account_doc reads, got " + mv_doc_sql[0].to_string())
+  w35_say("W35|history_focus_empty_cold_20st|sql_n=" + mv_sql[0].to_string() + "|doc_sql=" + mv_doc_sql[0].to_string() + "|links=20|marks=20|steps=" + mv_st.to_string() + "|ops=" + mv_ops.to_string() + "|us=" + mv_us.to_string())
+
+  corem.stop()
+  psm.close()
+  phys_test_gone(dir)
+}

@@ -464,21 +464,30 @@ fn resolve_overlaid_kept_ids(
 ) -> Map[String, Bool] {
   let ids : Map[String, Bool] = Map::new()
   if changing_id_map.length() == 0 && changing_th_map.length() == 0 { return ids }
-  let seen : Map[String, Bool] = Map::new()
-  let sessions : Array[base_codec::Json] = []
-  let threads : Array[base_codec::Json] = []
+  let need_st : Map[String, Bool] = Map::new()
+  let mut unmarked = 0
   for wr in keys {
     if wr.archived != 0 { continue }
     if row_id_has_changing_overlay(wr.station, wr.id, changing_id_map) {
       ids.set(memo_key(wr.station, wr.id), true)
+      continue
     }
-    if seen.contains(wr.station) { continue }
-    seen.set(wr.station, true)
-    let station = base_codec::json_str(wr.station)
-    if let Some(m) = changing_id_map.get(wr.station) {
+    if changing_id_map.contains(wr.station) || changing_th_map.contains(wr.station) {
+      unmarked += 1
+      need_st.set(wr.station, true)
+    }
+  }
+  // Skip the session/thread index queries when every active row on a station
+  // with changing entries is already matched by row id.
+  if unmarked == 0 { return ids }
+  let sessions : Array[base_codec::Json] = []
+  let threads : Array[base_codec::Json] = []
+  for st in need_st.keys() {
+    let station = base_codec::json_str(st)
+    if let Some(m) = changing_id_map.get(st) {
       for key in m.keys() { sessions.push(base_codec::json_arr([station, base_codec::json_str(key)])) }
     }
-    if let Some(m) = changing_th_map.get(wr.station) {
+    if let Some(m) = changing_th_map.get(st) {
       for th in m.keys() { threads.push(base_codec::json_arr([station, base_codec::json_int64(th)])) }
     }
   }
