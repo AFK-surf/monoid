@@ -1,0 +1,123 @@
+import "base_codec"
+
+test "readops_core card_compat: capability matrix, images, reply_hint, options/text/system cards, and edit preservation" {
+  let full_hdrs = base_codec::json_obj([("stillfail-card-types", base_codec::json_str("options,questions,text,login"))])
+  let c_full = card_compat_from_headers(full_hdrs, "en")
+  if !c_full.is_full() || c_full.scope_key() != "" { panic("full client must have empty scope_key") }
+
+  let old_hdrs = base_codec::json_obj([("stillfail-build", base_codec::json_str("0.1.19868"))])
+  let c_old = card_compat_from_headers(old_hdrs, "en")
+  if c_old.is_full() || !c_old.supports_options || c_old.supports_questions || !c_old.supports_text {
+    panic("0.1.19868 must support options+text, not questions")
+  }
+  if c_old.scope_key() != "c:101:en" { panic("unexpected scope_key: " + c_old.scope_key()) }
+
+  // P2 #1: keep_images=true preserves ![alt](file.png); keep_images=false replaces with [alt].
+  let q_card = match base_codec::json_parse(
+    "{\"type\":\"questions\",\"title\":\"Review\",\"context\":\"See ![diagram](arch.png)\",\"assignee\":\"lin@example.com\",\"assigneeText\":\"Waiting on you\",\"questions\":[{\"question\":\"Ship?\",\"context\":\"Diff ![shot](diff.png)\",\"options\":[{\"label\":\"Yes\",\"recommended\":true},{\"label\":\"No\"}]}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse q_card")
+  }
+  let words_en = card_fallback_words("en")
+  let ext_fmt = format_questions_card_fallback(q_card, None, words_en, keep_images=false, include_reply_hint=true).unwrap_or("")
+  if ext_fmt.contains("![diagram](arch.png)") || !ext_fmt.contains("[diagram]") || !ext_fmt.contains("[shot]") {
+    panic("external fallback must strip markdown images: " + ext_fmt)
+  }
+  if !ext_fmt.contains(words_en.reply_hint) { panic("external fallback must include reply_hint") }
+
+  let native_fmt = format_questions_card_fallback(q_card, None, words_en, keep_images=true, include_reply_hint=false).unwrap_or("")
+  if !native_fmt.contains("![diagram](arch.png)") || !native_fmt.contains("![shot](diff.png)") {
+    panic("native fallback must preserve markdown images: " + native_fmt)
+  }
+  if native_fmt.contains(words_en.reply_hint) {
+    panic("text-card fallback must omit reply_hint from body: " + native_fmt)
+  }
+
+  // P2 #2: same-page edit preserves formatted questions idempotently.
+  let entry1 = base_codec::json_obj([
+    ("seq", base_codec::json_int(10)),
+    ("kind", base_codec::json_str("message")),
+    ("text", base_codec::json_str("Intro")),
+    ("card", q_card),
+  ])
+  let edit1 = base_codec::json_obj([
+    ("seq", base_codec::json_int(11)),
+    ("kind", base_codec::json_str("edit")),
+    ("target", base_codec::json_int(10)),
+    ("text", base_codec::json_str("Updated intro")),
+  ])
+  let proj = project_entries_cards([entry1, edit1], c_old)
+  let e1_text = cc_str(proj[0], "text")
+  let e2_text = cc_str(proj[1], "text")
+  if !e1_text.contains("Ship?") || !e1_text.contains("![diagram](arch.png)") || e1_text.contains(words_en.reply_hint) {
+    panic("entry1 degraded text mismatch: " + e1_text)
+  }
+  if cc_str(json_val_or_null(proj[0], "card"), "type") != "text" { panic("entry1 card must be text") }
+  if !e2_text.contains("Updated intro") || !e2_text.contains("Ship?") {
+    panic("same-page edit must preserve formatted questions: " + e2_text)
+  }
+  // Idempotent second pass on edit + entry.
+  let proj2 = project_entries_cards(proj, c_old)
+  if base_codec::json_stringify(proj2[0]) != base_codec::json_stringify(proj[0]) ||
+  base_codec::json_stringify(proj2[1]) != base_codec::json_stringify(proj[1]) {
+    panic("project_entries_cards must be strictly idempotent")
+  }
+
+  // P2 #3: options-only/text-only/login system card negotiation.
+  let c_text_only = card_compat_from_headers(base_codec::json_obj([("stillfail-card-types", base_codec::json_str("text,login"))]), "en")
+  let opt_card = match base_codec::json_parse("{\"type\":\"options\",\"title\":\"Pick\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\",\"recommended\":true}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse opt_card")
+  }
+  let opt_entry = base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("Choose")), ("card", opt_card)])
+  let opt_proj = project_entry_card(opt_entry, c_text_only)
+  if cc_str(json_val_or_null(opt_proj, "card"), "type") != "text" || !cc_str(opt_proj, "text").contains("- A") {
+    panic("options card must degrade to text card when options unsupported")
+  }
+
+  let c_opts_only = card_compat_from_headers(base_codec::json_obj([("stillfail-card-types", base_codec::json_str("options,login"))]), "en")
+  let txt_card = base_codec::json_obj([("type", base_codec::json_str("text")), ("title", base_codec::json_str("Note")), ("context", base_codec::json_str("Explain why"))])
+  let txt_entry = base_codec::json_obj([("seq", base_codec::json_int(2)), ("text", base_codec::json_str("Reply")), ("card", txt_card)])
+  let txt_proj = project_entry_card(txt_entry, c_opts_only)
+  if json_val(txt_proj, "card").is_some() || !cc_str(txt_proj, "text").contains("**Note**") || !cc_str(txt_proj, "text").contains("Explain why") {
+    panic("text card must strip card and keep header when text unsupported")
+  }
+  let login_card = base_codec::json_obj([("type", base_codec::json_str("login")), ("login", base_codec::json_str("l1"))])
+  let login_entry = base_codec::json_obj([("seq", base_codec::json_int(3)), ("text", base_codec::json_str("Sign in")), ("card", login_card)])
+  let login_proj = project_entry_card(login_entry, c_opts_only)
+  if cc_str(json_val_or_null(login_proj, "card"), "type") != "login" {
+    panic("login system card must never be degraded")
+  }
+
+  // P1 #1: project_shared_row_cards before shared_slim_row + shared_scope isolation.
+  let shared_row = base_codec::json_obj([
+    ("id", base_codec::json_str("c1")),
+    ("thread", base_codec::json_int(7)),
+    ("card", base_codec::json_obj([
+      ("seq", base_codec::json_int(10)),
+      ("dismissed", base_codec::json_bool(false)),
+      ("card", q_card),
+      ("message", base_codec::json_obj([("text", base_codec::json_str("Intro")), ("card", q_card), ("ts", base_codec::json_str("10.1"))])),
+    ])),
+    ("decision", base_codec::json_obj([
+      ("seq", base_codec::json_int(10)),
+      ("dismissed", base_codec::json_bool(false)),
+      ("message", base_codec::json_obj([("text", base_codec::json_str("Intro")), ("ts", base_codec::json_str("10.1"))])),
+    ])),
+  ])
+  let fingerprint = fn(v : base_codec::Json) -> String { digest_with(v, test_fmt_num) }
+  let row_old = shared_slim_row_with(project_shared_row_cards(shared_row, c_old), fingerprint)
+  let row_card = json_val_or_null(row_old, "card")
+  if cc_str(json_val_or_null(row_card, "card"), "type") != "text" { panic("shared row card must degrade to text") }
+  if !cc_str(json_val_or_null(row_card, "message"), "text").contains("Ship?") { panic("shared row message.text must contain formatted question") }
+  if json_val(row_old, "decision").is_some() { panic("slim must drop matching decision after card projection") }
+
+  let row_notext = project_shared_row_cards(shared_row, c_opts_only)
+  if json_val(row_notext, "card").is_some() || json_val(row_notext, "decision").is_some() {
+    panic("when text unsupported, shared row must strip card and matching decision")
+  }
+  if shared_scope("zh", "claude", true, card_scope=c_old.scope_key()) == shared_scope("zh", "claude", true, card_scope=c_full.scope_key()) {
+    panic("shared_scope must isolate legacy and full card capabilities")
+  }
+}

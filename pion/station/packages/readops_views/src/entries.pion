@@ -999,7 +999,8 @@ pub fn thread_entries(
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
     let views = entry_views(db, known, thread, window, false)?
-    return Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(views)), ("seq", seq)]))
+    let projected = project_thread_entry_views(db, thread, ask, args, views)?
+    return Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(projected)), ("seq", seq)]))
   }
   let rows = match (p.after, p.from, p.to) {
     // (`n + 1` wraps at i64::MAX, as a release build's does)
@@ -1046,7 +1047,90 @@ pub fn thread_entries(
     Ok(vs) => vs
     Err(e) => return Err(e)
   }
-  Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(views))]))
+  let projected = project_thread_entry_views(db, thread, ask, args, views)?
+  Ok(base_codec::json_obj([("last", last), ("entries", base_codec::json_arr(projected))]))
+}
+
+fn project_thread_entry_views(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  ask : base_codec::Json,
+  args : base_codec::Json,
+  views : Array[base_codec::Json],
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  let lang = match builders_core::json_get_last(ask, "lang") {
+    Some(base_codec::Json::Str(s)) if s != "" => s
+    _ => "en"
+  }
+  let compat = readops_core::card_compat_from_args(args, default_lang=lang)
+  if compat.is_full() { return Ok(views) }
+  let on_page : Map[Int64, Bool] = Map::new()
+  for v in views {
+    match readops_core::json_val(v, "seq") {
+      Some(base_codec::Json::Num(n, _)) => on_page.set(n.to_int64(), true)
+      _ => match readops_core::json_val(v, "n") {
+        Some(base_codec::Json::Num(n, _)) => on_page.set(n.to_int64(), true)
+        _ => ()
+      }
+    }
+  }
+  let target_cards : Map[Int64, base_codec::Json] = Map::new()
+  for v in views {
+    match readops_core::json_val(v, "kind") {
+      Some(base_codec::Json::Str("edit")) => ()
+      _ => continue
+    }
+    match readops_core::json_val(v, "card") {
+      Some(base_codec::Json::Obj(_)) => continue
+      _ => ()
+    }
+    let txt = match readops_core::json_val(v, "text") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if txt.trim() == "" { continue }
+    match readops_core::json_val(v, "target") {
+      Some(base_codec::Json::Num(t, _)) => {
+        let tid = t.to_int64()
+        if on_page.contains(tid) || target_cards.contains(tid) { continue }
+        match readops_core::one(db, "SELECT card FROM entries WHERE thread = ? AND n = ? LIMIT 1", [thread, int_text(tid)])? {
+          Some(row) => match readops_core::field(row, "card") {
+            base_codec::Json::Str(raw) if raw != "" => match base_codec::json_parse(raw) {
+              base_codec::JsonParseResult::Ok(c) => target_cards.set(tid, c)
+              _ => ()
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(readops_core::project_entries_cards(views, compat, target_cards=target_cards))
+}
+
+/// Wire views for a single entry `seq` and all `edit` entries targeting `seq` in `thread_id`,
+/// reusing `entry_views` 1:1 with `thread_entries` for SSE active-card refresh frames.
+pub fn thread_entry_and_edits(
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  data : String,
+  sep : String,
+  ask : base_codec::Json,
+  thread_id : Int64,
+  seq : Int64,
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  let known = readops_core::Known::of(db, client, data, sep, ask)
+  let thread = sql_db::int64_to_json(thread_id)
+  let rows = match db.all(
+    "SELECT * FROM entries WHERE thread = ? AND (n = CAST(? AS INTEGER) OR (kind = 'edit' AND target = CAST(? AS INTEGER))) ORDER BY n",
+    [thread, int_text(seq), int_text(seq)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  entry_views(db, known, thread, rows, false)
 }
 
 /// views.ts `letters`.

@@ -273,8 +273,9 @@ test "4H-24 builds: every request says this core's build, a station too old is r
     })
   }
   let expected_runtimes = present::supported_runtimes_header()
+  let expected_card_types = present::supported_card_types_header()
   ask("/chats")
-  rq_must(heads[0] == [("stillfail-build", "0.1.0"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a host that said none: 0.1.0 + runtime/service/shared-slim headers")
+  rq_must(heads[0] == [("stillfail-build", "0.1.0"), ("stillfail-runtimes", expected_runtimes), ("stillfail-card-types", expected_card_types), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a host that said none: 0.1.0 + runtime/card-types/service/shared-slim headers")
   rq_must(got[0].status == 426, "a station too old refused")
   let e = station_http_error("en", got[0].status, got[0].body)
   rq_must(e.code == "station_too_old" && e.message == i18n::tr("en", "station.core.stationTooOld"), "in the person's words")
@@ -282,12 +283,12 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   rq_must(zh.message == i18n::tr("zh", "station.core.stationTooOld") && zh.message != e.message, "each language its own")
   own.build = "0.1.9100"
   ask("/overview")
-  rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
+  rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-card-types", expected_card_types), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
   answer_build[0] = "0.1.16370"
   ask("/chats")
   rq_must(got[2].status == 200 && bytes_to_str(got[2].body) == "{}", "new enough: as it said")
   (tr.stream_k)("/events", [("accept", "text/event-stream")], fn(_c : Bytes) -> Unit { () }, fn(_ex : effect::Exit[Unit]) -> Unit { () })
-  rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a stream says it too")
+  rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-card-types", expected_card_types), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a stream says it too")
   // (read as it comes: its head and body the refusal's, nothing of the station's own body, the read let go of at
   // once though its body would go on for good)
   let cut = [0]

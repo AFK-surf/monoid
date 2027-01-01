@@ -51,6 +51,84 @@ test "chat card mend: an open page can answer a multi-select card without anothe
   sh.dispose()
 }
 
+test "chat card mend: an open page mends an unknown non-system card without another event" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_put(core, card_mend_old(9))
+  let unk_said = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Review matrix\",\"card\":{\"type\":\"matrix\",\"title\":\"Deploy Matrix\",\"context\":\"Pick region\",\"assignee\":\"lin@example.com\"},\"at\":1010}"
+  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), unk_said])
+  ch_must(ac_card(core, 1, 10).starts_with("true/"), "unknown card alone cannot authorize until shared row arrives")
+  ac_settle(core)
+  let _ = ac_card(core, 2, 10)
+  ac_settle(core)
+  ch_must(remote.count("GET", CARD_READ) == 1, "one scoped read for the missing unknown-card row")
+  let unk_row = card_mend_row().replace("\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]", "\"type\":\"matrix\",\"title\":\"Deploy Matrix\",\"context\":\"Pick region\",\"assignee\":\"lin@example.com\"")
+  card_mend_reply(remote, unk_row)
+  let _ = rt.run_ready()
+  let tally = overlay_test_take(core, core.drain_frame())
+  ch_must(tally.chat && tally.commit && tally.threads.contains(chat_thread_key(ch_st("st1"), 7)), "the original page is notified for unknown card")
+  let shown = ac_card(core, 3, 10)
+  ch_must(shown == "false/absent asks=10", "unknown card enters pending state after scoped mend: " + shown)
+  core.stop()
+  sh.dispose()
+}
+
+test "card compat P1 #1 & #2: legacy cached blank questions card heals in place via SSE thread, decision.reply posts, reconnect is idempotent, and upgrade restores native card" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  let q_card = "{\"type\":\"questions\",\"title\":\"Deploy\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
+  let t_card = "{\"type\":\"text\",\"assignee\":\"lin@example.com\",\"placeholder\":\"Reply with answers\"}"
+  let cached_q_entry = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Confirm\",\"card\":" + q_card + ",\"at\":1010}"
+  let healed_t_entry = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Confirm\\n\\n**Deploy**\\n\\n1. Proceed? (single choice)\\n   - Yes\\n   - No\",\"card\":" + t_card + ",\"at\":1010}"
+
+  // 1. Pre-cache blank questions card + legacy degraded shared row (P1 #1).
+  let degraded_row = card_mend_row().replace(
+    "\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]",
+    "\"type\":\"text\",\"assignee\":\"lin@example.com\",\"placeholder\":\"Reply with answers\"",
+  )
+  ac_put(core, degraded_row)
+  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), cached_q_entry])
+  let _ = ac_card(core, 1, 10)
+  ac_settle(core)
+
+  // 2. SSE open delivers id-less event: thread with degraded type: "text" at same seq 10 -> in-place replace.
+  oe_echo(core, [healed_t_entry])
+  ac_settle(core)
+  let _ = core.drain_frame()
+  // Re-receiving identical frame on reconnect is a zero-write no-op.
+  oe_echo(core, [healed_t_entry])
+  ac_settle(core)
+  let tally_noop = overlay_test_take(core, core.drain_frame())
+  ch_must(!tally_noop.commit, "identical SSE refresh on reconnect must not write disk again")
+
+  // 3. decision.reply succeeds via row_asked_card and sends POST /threads/7/messages (no reply_in_chat refusal).
+  let _ = ch_ok(core, 2, "decision.reply", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":10,\"text\":\"1. Yes\"}")
+  ac_settle(core)
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "decision.reply must post message after degraded shared row + healed entry")
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  ac_settle(core)
+
+  // 4. After client upgrades to support questions, SSE open delivers native type: "questions" at seq 10 -> restores in place on disk.
+  let _ = core.drain_frame()
+  oe_echo(core, [cached_q_entry])
+  ac_settle(core)
+  let raw_after = match db.all("SELECT json FROM entry WHERE thread = 7 AND n = 10 LIMIT 1", []) {
+    Ok(rows) if rows.length() == 1 && rows[0].length() == 1 => match rows[0][0] {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    _ => ""
+  }
+  ch_must(raw_after.contains("\"type\":\"questions\""), "upgraded SSE open must replace degraded text card back to native questions card on disk: " + raw_after)
+
+  core.stop()
+  sh.dispose()
+}
+
 test "chat card mend: a closed page, a new link or a newer row rejects a late card" {
   for change in ["close", "link", "withdraw", "replace", "new message card", "answer"] {
     let rt = effect::Runtime::new()

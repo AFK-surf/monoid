@@ -250,6 +250,7 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
   opening.write_string(first)
   self.opening_live(client, opening)
   let mut opening_wire = project_sse_piece(compat, opening.to_string())
+  opening_wire = self.opening_active_questions(ask.viewer, compat, opening_wire)
   let mut omitted_live = false
   if opening_wire.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
     let fallback = StringBuilder::new()
@@ -516,6 +517,30 @@ fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
   self.tell_live(session, live_clear(session))
 }
 
+// Appends id-less `event: thread` frames for active non-archived `questions` cards visible to `viewer`
+// so legacy clients heal previously cached blank cards in place and upgraded clients restore native cards.
+fn MemberEvents::opening_active_questions(self : MemberEvents, viewer : host_mesh::Viewer, compat : RuntimeCompat, opening_wire : String) -> String {
+  if self.shared.active_questions.length() == 0 { return opening_wire }
+  let mut bytes = opening_wire.to_bytes().length()
+  if bytes >= EVENTS_STREAM_FRAME_MAX { return opening_wire }
+  let sb = StringBuilder::new()
+  sb.write_string(opening_wire)
+  let mut count = 0
+  for id in self.shared.active_questions.keys() {
+    if count >= 16 { break }
+    let entry = match self.shared.active_questions.get(id) { Some(e) => e; None => continue }
+    if !sees_ws(viewer, entry.ws) { continue }
+    let raw_frame = "event: thread\ndata: {\"id\":" + entry.thread_id.to_string() + ",\"entries\":" + entry.entries_json + "}\n\n"
+    let piece = if compat.full { raw_frame } else { project_sse_piece(compat, raw_frame) }
+    let piece_bytes = piece.to_bytes().length()
+    if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX { break }
+    sb.write_string(piece)
+    bytes += piece_bytes
+    count += 1
+  }
+  if count == 0 { opening_wire } else { sb.to_string() }
+}
+
 // Nothing of session `key` in flight (`#live`'s `{type:"clear"}`, its `key` beside it).
 fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}" }
 
@@ -532,9 +557,11 @@ fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::V
     let mut bytes = preamble.to_bytes().length() + replay_end.to_bytes().length()
     let replay = StringBuilder::new()
     let slim = match base_codec::json_parse(headers) { Ok(h) => header_ci_opt(h, "stillfail-shared-slim") == Some("1"); _ => false }
+    let compat = runtime_compat_from_headers(headers)
     for e in self.log.after(since.unwrap_or("")) {
       if self.replays(viewer,lang,e) {
-        let piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
+        let mut piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
+        if !compat.full { piece = project_sse_piece(compat, piece) }
         let piece_bytes = piece.to_bytes().length()
         if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX {
           resumes = false
@@ -763,6 +790,17 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
   let same_members : Array[Int64] = []
   let compact_members : Array[Int64] = []
   let mut compact = ""
+  let edit_targets : Map[Int64, base_codec::Json] = Map::new()
+  if name == "thread" && self.shared.active_questions.length() > 0 && logged.text.contains("\"kind\":\"edit\"") {
+    let tid = match prop(data, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+    if tid > 0L {
+      for qid in self.shared.active_questions.keys() {
+        if let Some(aq) = self.shared.active_questions.get(qid) {
+          if aq.thread_id == tid { edit_targets.set(aq.seq, aq.card_json) }
+        }
+      }
+    }
+  }
   for token in self.clients.keys() {
     let c = self.clients[token]
     if !self.reaches(c.ask.viewer,c.lang,to) { continue }
@@ -770,6 +808,7 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
     if slim && compact == "" { compact = slim_shared_frame(logged.text, Some(data)) }
     let frame = if slim { compact } else { logged.text }
     let piece = if c.compat.full { frame } else { project_sse_piece(c.compat, frame) }
+    let piece = if edit_targets.length() > 0 && !c.compat.card.is_full() { project_sse_piece(c.compat, frame, target_cards=edit_targets) } else { piece }
     if piece != frame { let _ = c.ask.try_more(piece, false) }
     else if slim { compact_members.push(token) }
     else { same_members.push(token) }

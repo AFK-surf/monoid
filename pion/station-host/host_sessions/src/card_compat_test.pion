@@ -26,8 +26,8 @@ fn cc_take_told_with_headers(inbox : host_mesh::PlaneInbox) -> (Int, String, Str
 test "card-compat: legacy 0.1.19868 degrades questions card to text card and is strictly idempotent" {
   let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}"
   let compat = runtime_compat_from_headers(old_hdrs)
-  debug_assert(!compat.supports_questions, "0.1.19868 must not support questions")
-  debug_assert(compat.supports_text, "0.1.19868 supports text")
+  debug_assert(!compat.card.supports_questions, "0.1.19868 must not support questions")
+  debug_assert(compat.card.supports_text, "0.1.19868 supports text")
   debug_assert(!compat.full, "legacy card client must not be full")
 
   // 1. GET /threads/1/entries
@@ -78,8 +78,8 @@ test "card-compat: 0.1.20459, dev builds, bare headers, and explicit stillfail-c
 
   // 2. Dev build 0.1.0 (< 1000) and bare {} keep native questions card.
   let dev_hdrs = "{\"stillfail-build\":\"0.1.0\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\"}"
-  debug_assert(runtime_compat_from_headers(dev_hdrs).supports_questions, "dev build supports questions")
-  debug_assert(runtime_compat_from_headers("{}").supports_questions, "bare headers support questions")
+  debug_assert(runtime_compat_from_headers(dev_hdrs).card.supports_questions, "dev build supports questions")
+  debug_assert(runtime_compat_from_headers("{}").card.supports_questions, "bare headers support questions")
 
   // 3. Explicit stillfail-card-types with questions keeps native card even on old build number.
   let cap_full = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\"}"
@@ -163,4 +163,165 @@ test "card-compat: real SQLite NDJSON batch_line_at degrades outbound only while
     }
     _ => panic("expected DB row")
   }
+}
+
+test "card-compat P1 #1 & P2 #2: sharedChats/changed/shared ETag parity, slim, SSE chat-shared, and cross-page edit lookup" (w : World) {
+  let f = app_fixture(w, "card-compat-shared-p1")
+  debug_assert(station_store::install_card_post_index(f.db).is_ok(), "install_card_post_index")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Deploy\",\"context\":\"See ![shot](a.png)\",\"assignee\":\"lin@example.com\",\"assigneeText\":\"Waiting on you\",\"questions\":[{\"question\":\"Ship now?\",\"options\":[{\"label\":\"Yes\",\"recommended\":true},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,10,'10.1','message','agent','s-1','Check this',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert questions entry 10",
+  )
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,11,'11.1','edit','agent','s-1',10,'Updated intro',1001)",
+      [],
+    ).is_ok(),
+    "insert cross-page edit entry 11",
+  )
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let conn = ReadConn::of(f.db)
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_hdrs = "{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-shared-slim\":\"1\",\"stillfail-lang\":\"en\"}"
+  let new_hdrs = "{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-shared-slim\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"en\"}"
+
+  // 1. Cross-page GET /threads/1/entries?after=10 only returns seq 11 (edit), yet preserves formatted questions from seq 10.
+  let cross_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/threads/1/entries", "after=10", now) {
+    Some(r) => r
+    None => panic("expected entries reply")
+  }
+  debug_assert(cross_r.status == 200, "cross-page entries 200: " + cross_r.body)
+  debug_assert(cross_r.body.contains("Updated intro") && cross_r.body.contains("Ship now?") && cross_r.body.contains("![shot](a.png)"), "cross-page edit must carry formatted question and preserve image: " + cross_r.body)
+
+  // 2. GET /chats?shared=1 (slim) and POST /changed/shared produce identical ETag for old client, distinct from new client.
+  let shared_old_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/chats", "shared=1", now) {
+    Some(r) => r
+    None => panic("expected shared old reply")
+  }
+  debug_assert(shared_old_r.status == 200 && shared_old_r.body.contains("\"type\":\"text\"") && shared_old_r.body.contains("Ship now?"), "old shared row must degrade to text card: " + shared_old_r.body)
+  let old_heads = rc_json(old_hdrs)
+  let rt_csv = readops_core::sorted_runtimes_csv(client_runtimes(old_heads))
+  let old_card_scope = readops_core::card_compat_from_headers(old_heads, "en").scope_key()
+  let get_etag_old = readops_core::s1a_etag("shared", viewer_json(viewer), readops_core::shared_scope("en", rt_csv, true, card_scope=old_card_scope), shared_old_r.body)
+
+  let changed_etags : Array[String] = []
+  let changed_old_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/changed/shared", "", now, changed=Some("{\"held\":{}}"), etag_out=Some(changed_etags)) {
+    Some(r) => r
+    None => panic("expected changed/shared reply")
+  }
+  debug_assert(changed_old_r.status == 200 && changed_etags.length() == 1, "changed/shared returns shared_etag")
+  debug_assert(changed_etags[0] == get_etag_old, "GET /chats?shared=1 and POST /changed/shared ETags must match: " + changed_etags[0] + " vs " + get_etag_old)
+
+  // Passing the projected row's digest back in `held` yields zero rows returned (digest parity).
+  let first_row = match rc_json(shared_old_r.body) { Arr(rs) if rs.length() > 0 => rs[0]; _ => panic("expected shared rows") }
+  let row_id = field(first_row, "id")
+  let row_dig = readops_core::digest(first_row)
+  let held_body = "{\"held\":{" + base_codec::json_stringify(base_codec::json_str(row_id)) + ":" + base_codec::json_stringify(base_codec::json_str(row_dig)) + "}}"
+  let dedup_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, old_hdrs, "/changed/shared", "", now, changed=Some(held_body)) {
+    Some(r) => r
+    None => panic("expected dedup changed/shared")
+  }
+  match prop(rc_json(dedup_r.body), "rows") {
+    Arr(rs) => debug_assert(rs.length() == 0, "held digest must deduplicate projected shared row: " + dedup_r.body)
+    _ => panic("expected rows array")
+  }
+
+  // Modern client gets native questions card and distinct ETag.
+  let shared_new_r = match member_read_view_at(conn, f.dir, Map::new(), viewer, new_hdrs, "/chats", "shared=1", now) {
+    Some(r) => r
+    None => panic("expected shared new reply")
+  }
+  debug_assert(shared_new_r.body.contains("\"type\":\"questions\""), "modern client keeps native questions shared row")
+  let get_etag_new = readops_core::s1a_etag("shared", viewer_json(viewer), readops_core::shared_scope("en", rt_csv, true, card_scope=""), shared_new_r.body)
+  debug_assert(get_etag_old != get_etag_new, "old and new shared ETags must be distinct")
+
+  // 3. SSE chat-shared frame projection degrades questions to text for old client.
+  let sse_shared = "id: ev.50\nevent: chat-shared\ndata: " + base_codec::json_stringify(first_row).replace("\"type\":\"text\"", "\"type\":\"questions\"") + "\n\n"
+  let sse_old = project_sse_piece(runtime_compat_from_headers(old_hdrs), "id: ev.51\nevent: chat-shared\ndata: {\"id\":\"c1\",\"card\":{\"seq\":10,\"card\":" + card_json + ",\"message\":{\"text\":\"Check this\"}}}\n\n")
+  let _ = sse_shared
+  debug_assert(sse_old.contains("\"type\":\"text\"") && sse_old.contains("Ship now?"), "SSE chat-shared must degrade for old client: " + sse_old)
+}
+
+test "card-compat P1 #2: active questions SSE open heals legacy clients, restores upgraded clients, and clears when settled" (w : World) {
+  let f = app_fixture(w, "card-compat-sse-heal")
+  debug_assert(station_store::install_card_post_index(f.db).is_ok(), "install_card_post_index")
+  let now = 1700000000000L
+  let card_json = "{\"type\":\"questions\",\"title\":\"Deploy\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,10,'10.1','message','agent','s-1','Confirm',?1,1000)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert active questions entry",
+  )
+  let ev = open_member_events(f.dir, f.db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  let conn = ReadConn::of(f.db)
+
+  // Execute real SharedOfJob on ReadConn to populate active_questions.
+  let req_box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic(e) }
+  let done_ch : Channel[SharedOfDone] = Channel::new(4)
+  let job = SharedOfJob::{
+    dirty_gen: 1L,
+    data: f.dir,
+    db_path: f.dir + "/stillfail.db",
+    names: ImmArray::new(),
+    sessions: ImmArray::new(),
+    threads: ImmArray::new(),
+    whole: true,
+    seq: 1L,
+    is_baseline: true,
+    box: req_box,
+    reply: done_ch,
+    cancel: host_runtime::CancelToken::new(),
+  }
+  ev.shared.seq = 1L
+  ev.shared.reading = true
+  job.execute(conn, now)
+  let done = match done_ch.recv() { Some(d) => d; None => panic("expected SharedOfDone") }
+  ev.shared_read_done(done, fn(_) { None }, fn(_) { () })
+  debug_assert(ev.shared.active_questions.length() == 1, "active_questions must track 1 active questions card")
+
+  let viewer_ws1 = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer_ws2 = host_mesh::Viewer::{ ..viewer_ws1, workspace: "ws2", home: false }
+  let full_rts = KNOWN_RUNTIME_KINDS.to_array().join(",")
+  let old_compat = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.19868\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-lang\":\"en\"}")
+  let new_compat = runtime_compat_from_headers("{\"stillfail-build\":\"0.1.20460\",\"stillfail-runtimes\":\"" + full_rts + "\",\"stillfail-profile-services\":\"1\",\"stillfail-card-types\":\"options,questions,text,login\",\"stillfail-lang\":\"en\"}")
+
+  // Legacy client gets id-less event: thread with degraded text card.
+  let out_old = ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n")
+  debug_assert(out_old.contains("event: thread\ndata: ") && !out_old.contains("\nid: "), "id-less thread refresh frame")
+  debug_assert(out_old.contains("\"type\":\"text\"") && out_old.contains("Proceed?"), "legacy SSE open heals to text card: " + out_old)
+
+  // Modern/upgraded client gets id-less event: thread with native questions card.
+  let out_new = ev.opening_active_questions(viewer_ws1, new_compat, "retry: 3000\n\n")
+  debug_assert(out_new.contains("\"type\":\"questions\""), "upgraded SSE open restores native questions card: " + out_new)
+
+  // Other workspace viewer gets zero extra frames.
+  let out_other = ev.opening_active_questions(viewer_ws2, old_compat, "retry: 3000\n\n")
+  debug_assert(out_other == "retry: 3000\n\n", "other workspace must not see ws1 active questions")
+
+  // Once a person replies (settling the card), subsequent SharedOfJob clears active_questions.
+  debug_assert(
+    f.db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,11,'11.1','message','person','lin@example.com','Yes',1002)",
+      [],
+    ).is_ok(),
+    "insert reply settling card",
+  )
+  let done_ch2 : Channel[SharedOfDone] = Channel::new(4)
+  let job2 = SharedOfJob::{ ..job, seq: 2L, is_baseline: false, reply: done_ch2 }
+  ev.shared.seq = 2L
+  ev.shared.reading = true
+  job2.execute(conn, now + 1000L)
+  let done2 = match done_ch2.recv() { Some(d) => d; None => panic("expected SharedOfDone 2") }
+  ev.shared_read_done(done2, fn(_) { None }, fn(_) { () })
+  debug_assert(ev.shared.active_questions.length() == 0, "settled questions card must be evicted from active_questions")
+  debug_assert(ev.opening_active_questions(viewer_ws1, old_compat, "retry: 3000\n\n") == "retry: 3000\n\n", "no active questions emits zero bytes")
 }

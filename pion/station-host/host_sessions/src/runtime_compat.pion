@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_upkeep"
 import "http"
+import "readops_core"
 import "station_common"
 import "station_ops"
 
@@ -20,9 +21,7 @@ let FRAME_BYTES_KEPT : Int = 4194304
 struct RuntimeCompat {
   supported : Array[String]
   supports_services : Bool
-  supports_questions : Bool
-  supports_text : Bool
-  lang : String
+  card : readops_core::CardCompat
   full : Bool
   shared_slim : Bool
   vocabulary : String
@@ -71,8 +70,8 @@ fn runtime_compat_from_headers(headers_json : String) -> RuntimeCompat {
   }
   let supported = client_runtimes(heads)
   let supports_services = client_profile_services(heads)
-  let (supports_questions, supports_text) = client_card_types(heads)
   let lang = station_ops::core_lang_of(headers_json)
+  let card = readops_core::card_compat_from_headers(heads, lang)
   let mut all_known = true
   for k in KNOWN_RUNTIME_KINDS {
     if !supported.contains(k) {
@@ -80,19 +79,17 @@ fn runtime_compat_from_headers(headers_json : String) -> RuntimeCompat {
       break
     }
   }
-  let cards_full = supports_questions && supports_text
+  let cards_full = card.is_full()
   let sorted = supported.copy()
   sorted.sort()
   let mut vocab = sorted.join(",") + "|" + (if supports_services { "1" } else { "0" })
   if !cards_full {
-    vocab = vocab + "|c:" + (if supports_questions { "1" } else { "0" }) + (if supports_text { "1" } else { "0" }) + ":" + lang
+    vocab = vocab + "|" + card.scope_key()
   }
   RuntimeCompat::{
     supported: supported,
     supports_services: supports_services,
-    supports_questions: supports_questions,
-    supports_text: supports_text,
-    lang: lang,
+    card: card,
     full: all_known && supports_services && cards_full,
     shared_slim: header_ci_opt(heads, "stillfail-shared-slim") == Some("1"),
     vocabulary: vocab,
@@ -284,26 +281,28 @@ fn project_overview_obj(v : base_codec::Json, compat : RuntimeCompat) -> base_co
   base_codec::json_obj(out)
 }
 
-fn project_entries_obj(v : base_codec::Json, compat : RuntimeCompat) -> base_codec::Json {
+fn project_entries_obj(v : base_codec::Json, compat : RuntimeCompat, target_cards~ : Map[Int64, base_codec::Json] = Map::new()) -> base_codec::Json {
   if !is_obj(v) { return v }
   match prop(v, "entries") {
     Arr(items) => {
       let mapped : Array[base_codec::Json] = []
       for item in items {
         if is_obj(item) {
-          let mut cur = match prop(item, "authorRuntime") {
+          let cur = match prop(item, "authorRuntime") {
             Str(rt) if !compat_has_runtime(compat, rt) => without_key(item, "authorRuntime")
             _ => item
-          }
-          if !compat.supports_questions {
-            cur = project_entry_card(cur, compat)
           }
           mapped.push(cur)
         } else {
           mapped.push(item)
         }
       }
-      with_key(v, "entries", base_codec::json_arr(mapped))
+      let out_items = if compat.card.is_full() {
+        mapped
+      } else {
+        readops_core::project_entries_cards(mapped, compat.card, target_cards=target_cards)
+      }
+      with_key(v, "entries", base_codec::json_arr(out_items))
     }
     _ => v
   }
@@ -601,7 +600,7 @@ fn runtime_compatible_reply(
   let is_sessions = path == "/sessions"
   let is_session_detail = is_single_segment_under(path, "/sessions/")
   let is_threads = path == "/threads" || is_single_segment_under(path, "/threads/")
-  let is_chats = path == "/chats"
+  let is_chats = path == "/chats" || path == "/changed/shared" || path == "/changed/chats"
   let named = r.body.contains(IDENTITY_NEEDLE)
   if !is_overview && !is_sessions && !is_session_detail && !is_threads && !is_chats && !account && !entries && !named {
     return r
@@ -611,6 +610,8 @@ fn runtime_compatible_reply(
   let mut view = raw
   if entries {
     view = project_entries_obj(raw, compat)
+  } else if is_chats && !compat.card.is_full() {
+    view = readops_core::project_shared_list_cards(raw, compat.card)
   } else if account && is_obj(raw) {
     let ov = prop(raw, "overview")
     if !(ov is Null) {
@@ -662,7 +663,7 @@ fn sse_event_name_of(text : String) -> Option[String] {
 
 fn sse_frame_needs_projection(text : String) -> Bool {
   match sse_event_name_of(text) {
-    Some("overview") | Some("overview-patch") | Some("session") | Some("thread") => true
+    Some("overview") | Some("overview-patch") | Some("session") | Some("thread") | Some("chat-shared") => true
     _ => text.contains(IDENTITY_NEEDLE)
   }
 }
@@ -681,12 +682,16 @@ fn sse_splice_frame(lines : Array[String], ev_idx : Int, data_idx : Int, omit_se
   out.join("\n")
 }
 
-fn sse_project_payload(event : String, raw_data : String, named : Bool, compat : RuntimeCompat) -> (Bool, String) {
+fn sse_project_payload(event : String, raw_data : String, named : Bool, compat : RuntimeCompat, target_cards~ : Map[Int64, base_codec::Json] = Map::new()) -> (Bool, String) {
   let value = match base_codec::json_parse(raw_data) { Ok(j) => j; Err(_) => return (false, raw_data) }
   let mut omit_session = false
   let mut view = value
   if event == "thread" {
-    view = project_entries_obj(value, compat)
+    view = project_entries_obj(value, compat, target_cards=target_cards)
+  } else if event == "chat-shared" {
+    if !compat.card.is_full() {
+      view = readops_core::project_shared_row_cards(value, compat.card)
+    }
   } else if event == "overview-patch" {
     view = project_overview_patch_obj(value, compat)
   } else if event == "overview" {
@@ -706,7 +711,7 @@ fn sse_project_payload(event : String, raw_data : String, named : Bool, compat :
 
 /// Projects a single SSE frame (without trailing `\n\n`), caching by `(vocabulary, event, rawData)`
 /// so identical payloads with different `id:` lines parse once while preserving each frame's `id:`.
-fn sse_frame_once(compat : RuntimeCompat, frame_text : String) -> String {
+fn sse_frame_once(compat : RuntimeCompat, frame_text : String, target_cards~ : Map[Int64, base_codec::Json] = Map::new()) -> String {
   if compat.full || !sse_frame_needs_projection(frame_text) {
     return frame_text + "\n\n"
   }
@@ -725,6 +730,11 @@ fn sse_frame_once(compat : RuntimeCompat, frame_text : String) -> String {
   if data_idx < 0 { return frame_text + "\n\n" }
   let event = if ev_idx >= 0 { lines[ev_idx].slice(7, lines[ev_idx].length()) } else { "" }
   let raw_data = lines[data_idx].slice(6, lines[data_idx].length())
+  if target_cards.length() > 0 && event == "thread" {
+    let named = raw_data.contains(IDENTITY_NEEDLE)
+    let (omit_session, projected_data) = sse_project_payload(event, raw_data, named, compat, target_cards=target_cards)
+    return sse_splice_frame(lines, ev_idx, data_idx, omit_session, projected_data) + "\n\n"
+  }
   let cache_key = compat.vocabulary + "\u{0}" + event + "\u{0}" + raw_data
   SSE_FRAME_CACHE.with_lock(fn(cache) {
     match cache.entries.get(cache_key) {
@@ -766,12 +776,12 @@ fn sse_frame_once(compat : RuntimeCompat, frame_text : String) -> String {
 }
 
 /// Projects a piece containing one or more `\n\n`-terminated SSE frames for `compat`.
-fn project_sse_piece(compat : RuntimeCompat, text : String) -> String {
+fn project_sse_piece(compat : RuntimeCompat, text : String, target_cards~ : Map[Int64, base_codec::Json] = Map::new()) -> String {
   if compat.full { return text }
   let first = text.index_of("\n\n")
   if first >= 0 && first == text.length() - 2 {
     return if sse_frame_needs_projection(text) {
-      sse_frame_once(compat, text.slice(0, first))
+      sse_frame_once(compat, text.slice(0, first), target_cards=target_cards)
     } else {
       text
     }
@@ -781,11 +791,11 @@ fn project_sse_piece(compat : RuntimeCompat, text : String) -> String {
   let sb = StringBuilder::new()
   let frames = text.split("\n\n")
   let last = frames.length() - 1
-  for i in 0..<last { sb.write_string(sse_frame_once(compat, frames[i])) }
+  for i in 0..<last { sb.write_string(sse_frame_once(compat, frames[i], target_cards=target_cards)) }
   // (what stands after the last frame's end: none, or one not ended yet)
   let tail = frames[last]
   if sse_frame_needs_projection(tail) {
-    let proj = sse_frame_once(compat, tail)
+    let proj = sse_frame_once(compat, tail, target_cards=target_cards)
     sb.write_string(proj.slice(0, proj.length() - 2))
   } else {
     sb.write_string(tail)

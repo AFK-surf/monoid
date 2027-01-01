@@ -1,182 +1,33 @@
 import "base_codec"
-import "host_mesh"
 import "host_upkeep"
-import "http"
+import "readops_core"
 
-// Client card capability negotiation (`stillfail-card-types` + legacy `stillfail-build` floor)
-// and shared `type: "questions"` Markdown fallback formatter used by both external connects
-// (`connect_thread_post.pion`) and outbound member wire projection (`runtime_compat.pion`).
+// Thin adapter bridging `host_sessions` (`host_upkeep::Words`) to the single-source-of-truth
+// card capability negotiation and fallback formatting in `readops_core/src/card_compat.pion`.
 
-// First build that introduced the multi-question decision card (`type: "questions"`, PR #18605, commit 596478a0db).
-// Verified via `git rev-list --count 596478a0db` == 19892.
-let QUESTIONS_CARD_FIRST_BUILD : Int64 = 19892L
-
-/// Parses `(supports_questions, supports_text)` from request headers.
-/// Clients sending a non-empty `stillfail-card-types` header advertise their exact supported types.
-/// Older clients without that header fall back to `stillfail-build`: counted releases below
-/// `QUESTIONS_CARD_FIRST_BUILD` (e.g. stable `0.1.19868`) do not support `questions` but do support `text`.
-fn client_card_types(headers : base_codec::Json) -> (Bool, Bool) {
-  match header_ci_opt(headers, "stillfail-card-types") {
-    Some(raw) if raw.trim() != "" => {
-      let mut has_questions = false
-      let mut has_text = false
-      for part in raw.split(",") {
-        let k = http::ascii_lower(part.trim())
-        if k == "questions" { has_questions = true }
-        if k == "text" { has_text = true }
-      }
-      (has_questions, has_text)
-    }
-    _ => match header_ci_opt(headers, "stillfail-build") {
-      Some(b_raw) => match host_mesh::parse_build_number(b_raw) {
-        Some(b) if b >= 1000L && b < QUESTIONS_CARD_FIRST_BUILD => (false, true)
-        _ => (true, true)
-      }
-      None => (true, true)
-    }
+fn host_card_fallback_words(words : host_upkeep::Words) -> readops_core::CardFallbackWords {
+  readops_core::CardFallbackWords::{
+    single: words.tr("station.questions.single", []),
+    multiple: words.tr("station.questions.multiple", []),
+    optional: words.tr("station.questions.optional", []),
+    allow_text: words.tr("station.questions.allowText", []),
+    recommended: words.tr("station.questions.recommended", []),
+    reply_hint: words.tr("station.questions.replyHint", []),
   }
 }
 
-/// Formats a `type: "questions"` card into localized numbered Markdown text, deduplicating quotes
-/// already present in `quotes_raw`. Shared single source of truth for external connects and
-/// outbound legacy-client wire degradation.
 fn format_questions_card_fallback(
   card : base_codec::Json,
   quotes_raw : Option[String],
   words : host_upkeep::Words,
+  keep_images~ : Bool = false,
+  include_reply_hint~ : Bool = true,
 ) -> Option[String] {
-  if field(card, "type") != "questions" {
-    return None
-  }
-  let qs = match prop(card, "questions") {
-    Arr(xs) if xs.length() > 0 => xs
-    _ => return None
-  }
-  let single_tag = words.tr("station.questions.single", [])
-  let multi_tag = words.tr("station.questions.multiple", [])
-  let optional_tag = words.tr("station.questions.optional", [])
-  let note_tag = words.tr("station.questions.allowText", [])
-  let rec_tag = words.tr("station.questions.recommended", [])
-  let reply_hint = words.tr("station.questions.replyHint", [])
-  let lines : Array[String] = []
-  let seen_quotes : Map[String, Bool] = Map::new()
-  let title = field(card, "title").trim()
-  let ctx = clean_external_md_images(field(card, "context").trim())
-  let quote_line = card_quote_fallback_line(card, quotes_raw)
-  if field(prop(card, "quote"), "text").trim() != "" {
-    if let Some(dk) = quote_dedup_key(prop(card, "quote")) {
-      seen_quotes.set(dk, true)
-    }
-  }
-  if title != "" { lines.push("**" + title + "**") }
-  if ctx != "" { lines.push(ctx) }
-  if quote_line != "" { lines.push(quote_line) }
-  if title != "" || ctx != "" || quote_line != "" { lines.push("") }
-  for qi in 0..<qs.length() {
-    let q = qs[qi]
-    let q_text = field(q, "question").trim()
-    let is_multi = prop(q, "multiple") is Bool(true)
-    let is_opt = prop(q, "optional") is Bool(true)
-    let allow_text = prop(q, "allowText") is Bool(true)
-    let tags : Array[String] = [if is_multi { multi_tag } else { single_tag }]
-    if is_opt { tags.push(optional_tag) }
-    if allow_text { tags.push(note_tag) }
-    lines.push((qi + 1).to_string() + ". " + q_text + " (" + tags.join(" · ") + ")")
-    let q_ctx = clean_external_md_images(field(q, "context").trim())
-    if q_ctx != "" {
-      let mut q_fence : Option[(Int, Int)] = None
-      for cl in q_ctx.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
-        match q_fence {
-          Some((fc, flen)) => {
-            if ext_md_fence_close(cl, fc, flen) { q_fence = None }
-            lines.push("   " + cl)
-            continue
-          }
-          None => match ext_md_fence_open(cl) {
-            Some(f) => {
-              q_fence = Some(f)
-              lines.push("   " + cl)
-              continue
-            }
-            None => ()
-          }
-        }
-        if cl.trim() != "" { lines.push("   " + cl) }
-      }
-    }
-    let q_quote = prop(q, "quote")
-    if q_quote is Obj(_) {
-      let dk = quote_dedup_key(q_quote)
-      let dup = match dk {
-        Some(key) => seen_quotes.contains(key) || quotes_raw_contains_quote(quotes_raw, q_quote)
-        None => false
-      }
-      if !dup {
-        let q_line = format_external_quote_line(q_quote)
-        if q_line != "" {
-          lines.push("   " + q_line)
-          if let Some(key) = dk { seen_quotes.set(key, true) }
-        }
-      }
-    }
-    let opts = match prop(q, "options") { Arr(xs) => xs; _ => [] }
-    let ordered : Array[base_codec::Json] = []
-    if is_multi {
-      for o in opts { ordered.push(o) }
-    } else {
-      for o in opts { if !(prop(o, "recommended") is Bool(true)) { ordered.push(o) } }
-      for o in opts { if prop(o, "recommended") is Bool(true) { ordered.push(o) } }
-    }
-    for o in ordered {
-      let label = field(o, "label").trim()
-      let detail = field(o, "detail").trim()
-      let rec = if prop(o, "recommended") is Bool(true) { " (" + rec_tag + ")" } else { "" }
-      let suffix = if detail != "" { " — " + detail } else { "" }
-      lines.push("   - " + label + rec + suffix)
-    }
-  }
-  lines.push("")
-  lines.push(reply_hint)
-  Some(lines.join("\n"))
-}
-
-/// Outbound-only degradation for a single thread entry whose `card` is `type: "questions"` when
-/// `!compat.supports_questions`. Strictly idempotent: once degraded to `type: "text"` (or stripped),
-/// subsequent passes see `type != "questions"` and return `item` unchanged.
-fn project_entry_card(item : base_codec::Json, compat : RuntimeCompat) -> base_codec::Json {
-  if compat.supports_questions { return item }
-  let card = prop(item, "card")
-  if !is_obj(card) || field(card, "type") != "questions" {
-    return item
-  }
-  let quotes_raw = match prop(item, "quotes") {
-    Arr(xs) if xs.length() > 0 => Some(base_codec::json_stringify(base_codec::json_arr(xs)))
-    _ => None
-  }
-  let words = host_upkeep::words_for(compat.lang)
-  let block = match format_questions_card_fallback(card, quotes_raw, words) {
-    Some(b) => b
-    None => return item
-  }
-  let orig_text = field(item, "text")
-  let new_text = if orig_text.trim() == "" { block } else { orig_text + "\n\n" + block }
-  let out = with_key(item, "text", base_codec::json_str(new_text))
-  if compat.supports_text {
-    let reply_hint = words.tr("station.questions.replyHint", [])
-    let card_fields : Array[(String, base_codec::Json)] = [
-      ("type", base_codec::json_str("text")),
-      ("placeholder", base_codec::json_str(reply_hint)),
-    ]
-    match base_codec::json_get(card, "assignee") {
-      Some(a) if !(a is Null) => card_fields.push(("assignee", a))
-      _ => ()
-    }
-    match base_codec::json_get(card, "assigneeText") {
-      Some(at) if !(at is Null) => card_fields.push(("assigneeText", at))
-      _ => ()
-    }
-    with_key(out, "card", base_codec::json_obj(card_fields))
-  } else {
-    without_key(out, "card")
-  }
+  readops_core::format_questions_card_fallback(
+    card,
+    quotes_raw,
+    host_card_fallback_words(words),
+    keep_images=keep_images,
+    include_reply_hint=include_reply_hint,
+  )
 }
