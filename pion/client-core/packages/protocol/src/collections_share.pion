@@ -123,7 +123,7 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
   // ones before are copied from it then)
   let mut out : Option[Array[base_codec::Json]] = None
   let mut equal = old.length() == items.length()
-  if !equal { out = Some(share_items_before(old, start)) }
+  if !equal { out = Some(share_items_before(old, start, items.length())) }
   for i in start..<end_new {
     work.shared += 1
     // (where in `old` the item was, -1 where it was not)
@@ -142,7 +142,7 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
     let kept = if j >= 0 { share_node(old[j], src[j], items[i], item_spec, work) } else { items[i] }
     if equal && !physical_equal(old[i], kept) {
       equal = false
-      out = Some(share_items_before(old, i))
+      out = Some(share_items_before(old, i, items.length()))
     }
     match out {
       Some(xs) => xs.push(kept)
@@ -150,7 +150,7 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
     }
   }
   if equal { return prev }
-  let xs = match out { Some(xs) => xs; None => share_items_before(old, end_new) }
+  let xs = match out { Some(xs) => xs; None => share_items_before(old, end_new, items.length()) }
   for i in end_old..<old.length() { xs.push(old[i]) }
   base_codec::json_arr(xs)
 }
@@ -244,9 +244,9 @@ fn share_obj(prev : base_codec::Json, old : Array[(String, base_codec::Json)], s
   }
 }
 
-/// `old`'s first `n` items, in a new array.
-fn share_items_before(old : Array[base_codec::Json], n : Int) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = Array::with_capacity(n + 8)
+/// `old`'s first `n` items, in a new array sized for `cap` items total.
+fn share_items_before(old : Array[base_codec::Json], n : Int, cap : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(if cap > n { cap } else { n })
   for i in 0..<n { out.push(old[i]) }
   out
 }

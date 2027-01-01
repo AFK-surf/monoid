@@ -1047,3 +1047,138 @@ test "cow_keyed_run: R2 regression suite (fields alias, dup drop run, warmed mis
   ]
   kr_check_ref("pure-patch-then-switch", ab_old, ops_switch) |> ignore
 }
+
+///|
+test "sensitive lock 32+ 3-level nested keyed delta never enters global keyed_ats and teardown clears cache" {
+  keyed_ats_clear()
+  let sent : Array[String] = []
+  let c = Client::new(fn(s) { sent.push(s) })
+  c.sensitive(fn(name, _) { name == "lock" })
+  let sub = c.subscribe("lock")
+  let id = sub.id
+  // Seed non-sensitive baseline check later; first ensure lock sub gets a 3-level 32+ nested value.
+  let mk_dev = fn(di : Int, label : String) -> codec::Json {
+    kr_op_obj([
+      ("id", codec::Json::String("d\{di}")),
+      ("label", codec::Json::String(label)),
+      ("nameText", codec::Json::String("Device \{di}")),
+    ])
+  }
+  let mk_group = fn(gi : Int, dev_n : Int) -> codec::Json {
+    kr_op_obj([
+      ("appText", codec::Json::String("App\{gi}")),
+      ("devices", codec::Json::Array(collections::arr_makei(dev_n, fn(di) { mk_dev(di, "ok") }))),
+    ])
+  }
+  let members = collections::arr_makei(36, fn(mi) {
+    let gn = if mi == 5 { 34 } else { 2 }
+    let groups = collections::arr_makei(gn, fn(gi) {
+      let dn = if mi == 5 && gi == 1 { 34 } else { 2 }
+      mk_group(gi, dn)
+    })
+    kr_op_obj([
+      ("sub", codec::Json::String("u\{mi}")),
+      ("nameText", codec::Json::String("Member \{mi}")),
+      ("email", codec::Json::String("m\{mi}@example.com")),
+      ("groups", codec::Json::Array(groups)),
+    ])
+  })
+  let lock_val = kr_op_obj([("members", codec::Json::Array(members))])
+  let first_msg = kr_op_obj([
+    ("id", codec::Json::Number(id.to_double(), Option::None)),
+    ("value", lock_val),
+  ])
+  c.receive_json(first_msg)
+  // Also attach a KeyedField listener on `members` to verify KeyedField::take_ops passes cache_keyed=false.
+  let _ = sub.keyed("members", ["sub"])
+  let sub_key = codec::Json::Array([codec::Json::String("sub")])
+  let app_key = codec::Json::Array([codec::Json::String("appText")])
+  let id_key = codec::Json::Array([codec::Json::String("id")])
+  let dev_ops : Array[codec::Json] = [
+    kr_op_obj([
+      ("path", codec::Json::Array([codec::Json::String("devices")])),
+      ("key", id_key),
+      ("patch", codec::Json::String("d33")),
+      ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("label")])), ("set", codec::Json::String("revoked"))])])),
+    ]),
+  ]
+  let grp_ops : Array[codec::Json] = [
+    kr_op_obj([
+      ("path", codec::Json::Array([codec::Json::String("groups")])),
+      ("key", app_key),
+      ("patch", codec::Json::String("App1")),
+      ("ops", codec::Json::Array(dev_ops)),
+    ]),
+  ]
+  let delta_ops : Array[codec::Json] = [
+    kr_op_obj([
+      ("path", codec::Json::Array([codec::Json::String("members")])),
+      ("key", sub_key),
+      ("patch", codec::Json::String("u5")),
+      ("ops", codec::Json::Array(grp_ops)),
+    ]),
+    kr_op_obj([
+      ("path", codec::Json::Array([codec::Json::String("members")])),
+      ("key", sub_key),
+      ("patch", codec::Json::String("u35")),
+      ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("nameText")])), ("set", codec::Json::String("Updated 35"))])])),
+    ]),
+  ]
+  c.receive_json(kr_op_obj([
+    ("id", codec::Json::Number(id.to_double(), Option::None)),
+    ("delta", codec::Json::Array(delta_ops)),
+  ]))
+  // Verify the 3-level nested patch actually applied.
+  guard sub.value is Some(codec::Json::Object(lm)) &&
+  collections::ordered_map_get_mapkey(lm, "members") is Some(codec::Json::Array(m_arr)) &&
+  m_arr[5] is codec::Json::Object(m5) &&
+  collections::ordered_map_get_mapkey(m5, "groups") is Some(codec::Json::Array(g_arr)) &&
+  g_arr[1] is codec::Json::Object(g1) &&
+  collections::ordered_map_get_mapkey(g1, "devices") is Some(codec::Json::Array(d_arr)) &&
+  d_arr[33] is codec::Json::Object(d33) &&
+  collections::ordered_map_get_mapkey(d33, "label") == Some(codec::Json::String("revoked")) else {
+    panic("3-level nested lock keyed patch did not apply")
+  }
+  // Zero hits in global keyed_ats for all 3 levels (and keyed_ats itself stays empty).
+  if keyed_at_lookup(m_arr, [codec::Json::String("sub")]) is Some(_) { panic("lock members leaked into keyed_ats") }
+  if keyed_at_lookup(g_arr, [codec::Json::String("appText")]) is Some(_) { panic("lock groups leaked into keyed_ats") }
+  if keyed_at_lookup(d_arr, [codec::Json::String("id")]) is Some(_) { panic("lock devices leaked into keyed_ats") }
+  if keyed_ats.length() != 0 { panic("keyed_ats must stay empty for sensitive lock deltas, got " + keyed_ats.length().to_string()) }
+  // Also test unsubscribe + reset clearing a populated non-sensitive keyed_ats entry.
+  let pub_sub = c.subscribe("chats")
+  let pub_items = kr_mk_items(40)
+  c.receive_json(kr_op_obj([
+    ("id", codec::Json::Number(pub_sub.id.to_double(), Option::None)),
+    ("value", kr_op_obj([("items", codec::Json::Array(pub_items))])),
+  ]))
+  c.receive_json(kr_op_obj([
+    ("id", codec::Json::Number(pub_sub.id.to_double(), Option::None)),
+    ("delta", codec::Json::Array([
+      kr_op_obj([
+        ("path", codec::Json::Array([codec::Json::String("items")])),
+        ("key", id_key),
+        ("patch", codec::Json::String("k1")),
+        ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(9.0, Option::None))])])),
+      ]),
+    ])),
+  ]))
+  if keyed_ats.length() == 0 { panic("expected non-sensitive topic to still use keyed_ats") }
+  // Unsubscribing the sensitive lock sub defensively clears keyed_ats.
+  c.unsubscribe(sub)
+  if keyed_ats.length() != 0 { panic("sensitive unsubscribe must clear keyed_ats") }
+  // Re-populate non-sensitive keyed_ats and verify reset() clears it too.
+  c.receive_json(kr_op_obj([
+    ("id", codec::Json::Number(pub_sub.id.to_double(), Option::None)),
+    ("delta", codec::Json::Array([
+      kr_op_obj([
+        ("path", codec::Json::Array([codec::Json::String("items")])),
+        ("key", id_key),
+        ("patch", codec::Json::String("k2")),
+        ("ops", codec::Json::Array([kr_op_obj([("path", codec::Json::Array([codec::Json::String("v")])), ("set", codec::Json::Number(10.0, Option::None))])])),
+      ]),
+    ])),
+  ]))
+  if keyed_ats.length() == 0 { panic("expected non-sensitive topic to repopulate keyed_ats") }
+  c.reset()
+  if keyed_ats.length() != 0 { panic("Client::reset must clear keyed_ats") }
+}

@@ -313,3 +313,14 @@ pub fn typed_history_same(a : TypedHistoryView, b : TypedHistoryView) -> Bool {
     a.failed == b.failed &&
     a.older == b.older)
 }
+
+/// Encode a single `TypedHistoryItem` matching `view_text(TypedView::History(_))` (preserving `"md"` fields
+/// and starting at depth 2 to match `items[i]` inside the page envelope).
+pub fn history_item_to_json(it : TypedHistoryItem) -> String {
+  strip_null_fields(json::to_string(it), keep_md_in_content=true, depth=2)
+}
+
+/// Same as `history_item_to_json`, returning `None` if compaction fails open (e.g. nesting depth > 128).
+pub fn history_item_to_json_opt(it : TypedHistoryItem) -> Option[String] {
+  strip_null_fields_opt(json::to_string(it), keep_md_in_content=true, depth=2)
+}

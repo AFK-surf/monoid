@@ -925,3 +925,77 @@ test "rejoin consecutive restarts stay batched and retention stays scoped per So
   if app_is(src) == SignedIn { panic("reset must clear all retention readers") }
   off3()
 }
+
+///|
+test "production wire_core_client keeps sensitive chatListPluginData 32+ hostRows out of global keyed_ats" {
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let c = core::Client::new(fn(_) { })
+  c.reset()
+  let src = signal_client_source(c)
+  let off = wire_core_client(c, src)
+  let plugin_sub = c.subscribe("chatListPluginData")
+  let rows = collections::arr_makei(36, fn(i) {
+    obj([
+      ("station", codec::Json::String("st-\{i % 4}")),
+      ("id", codec::Json::String("chat-\{i}")),
+      ("title", codec::Json::String("Row \{i}")),
+    ])
+  })
+  c.receive_json(obj([
+    ("id", codec::Json::Number(plugin_sub.id.to_double(), Option::None)),
+    ("value", obj([("hostRows", codec::Json::Array(rows))])),
+  ]))
+  let _ = plugin_sub.keyed("hostRows", ["station", "id"])
+  let key_fields : Array[codec::Json] = [codec::Json::String("station"), codec::Json::String("id")]
+  let key_json = codec::Json::Array(key_fields)
+  c.receive_json(obj([
+    ("id", codec::Json::Number(plugin_sub.id.to_double(), Option::None)),
+    ("delta", codec::Json::Array([
+      obj([
+        ("path", codec::Json::Array([codec::Json::String("hostRows")])),
+        ("key", key_json),
+        ("patch", codec::Json::Array([codec::Json::String("st-1"), codec::Json::String("chat-33")])),
+        ("ops", codec::Json::Array([
+          obj([("path", codec::Json::Array([codec::Json::String("title")])), ("set", codec::Json::String("Patched 33"))]),
+        ])),
+      ]),
+    ])),
+  ]))
+  guard plugin_sub.value is Some(codec::Json::Object(vm)) &&
+  collections::ordered_map_get_mapkey(vm, "hostRows") is Some(codec::Json::Array(r_arr)) &&
+  r_arr[33] is codec::Json::Object(r33) &&
+  collections::ordered_map_get_mapkey(r33, "title") == Some(codec::Json::String("Patched 33")) else {
+    panic("chatListPluginData hostRows patch did not apply")
+  }
+  if core::keyed_at_has(r_arr, key_fields) { panic("chatListPluginData hostRows leaked into global keyed_ats") }
+  if core::keyed_ats_len() != 0 { panic("global keyed_ats must remain empty after sensitive chatListPluginData delta") }
+  // Seed non-sensitive chats delta, then verify unsubscribing sensitive chatListPluginData clears keyed_ats.
+  let chats_sub = c.subscribe("chats")
+  let c_items = collections::arr_makei(36, fn(i) {
+    obj([("id", codec::Json::String("c-\{i}")), ("n", codec::Json::Number(i.to_double(), Option::None))])
+  })
+  c.receive_json(obj([
+    ("id", codec::Json::Number(chats_sub.id.to_double(), Option::None)),
+    ("value", obj([("items", codec::Json::Array(c_items))])),
+  ]))
+  c.receive_json(obj([
+    ("id", codec::Json::Number(chats_sub.id.to_double(), Option::None)),
+    ("delta", codec::Json::Array([
+      obj([
+        ("path", codec::Json::Array([codec::Json::String("items")])),
+        ("key", codec::Json::Array([codec::Json::String("id")])),
+        ("patch", codec::Json::String("c-5")),
+        ("ops", codec::Json::Array([
+          obj([("path", codec::Json::Array([codec::Json::String("n")])), ("set", codec::Json::Number(99.0, Option::None))]),
+        ])),
+      ]),
+    ])),
+  ]))
+  if core::keyed_ats_len() == 0 { panic("expected non-sensitive chats delta to populate keyed_ats") }
+  c.unsubscribe(plugin_sub)
+  if core::keyed_ats_len() != 0 { panic("unsubscribing sensitive chatListPluginData must clear keyed_ats") }
+  off()
+  c.reset()
+}
