@@ -19,6 +19,7 @@ struct RigAddsWsEntry {
   at_ms : Int64
   seq : Int
   rows : ImmArray[(String, String)]
+  pins : ImmArray[(String, String)]
 }
 
 struct RigAddsFile {
@@ -81,8 +82,16 @@ fn rig_adds_cache_ws_count(db_path : String) -> Int {
   n
 }
 
-fn rig_adds_cache_put(db_path : String, ws : String, gen : Int, now_ms : Int64, rows : Map[String, String]) -> Unit {
+fn rig_adds_cache_put(
+  db_path : String,
+  ws : String,
+  gen : Int,
+  now_ms : Int64,
+  rows : Map[String, String],
+  pins : Map[String, String],
+) -> Unit {
   let stored = rig_adds_pairs(rows)
+  let stored_pins = rig_adds_pairs(pins)
   let seq = RIG_ADDS_SEQ.fetch_add(1)
   RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit {
     match m.get(db_path) {
@@ -103,7 +112,7 @@ fn rig_adds_cache_put(db_path : String, ws : String, gen : Int, now_ms : Int64, 
             None => ()
           }
         }
-        file.by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: now_ms, seq, rows: stored })
+        file.by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: now_ms, seq, rows: stored, pins: stored_pins })
         file.seq = seq
       }
       _ => {
@@ -124,11 +133,110 @@ fn rig_adds_cache_put(db_path : String, ws : String, gen : Int, now_ms : Int64, 
           }
         }
         let by_ws : Map[String, RigAddsWsEntry] = Map::new()
-        by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: now_ms, seq, rows: stored })
+        by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: now_ms, seq, rows: stored, pins: stored_pins })
         m.set(rig_adds_own_str(db_path), RigAddsFile::{ gen, seq, by_ws: move by_ws })
       }
     }
   })
+}
+
+// The adds and pins kept for `ws` in the store, by rig; `Err` while the store cannot be read (no rig is held on it).
+// Legacy DBs created before the `pin` column existed fall back to `(rig, body)` with empty `pins`.
+fn read_persisted_rig_adds_and_pins_for_ws_at(
+  store : station_cloud::CloudStore,
+  ws : String,
+  now_ms : Int64,
+) -> Result[(Map[String, String], Map[String, String]), String] {
+  let db_path = store.data + store.sep + "stillfail.db"
+  if !(store.fs.exists)(db_path) { return Ok((Map::new(), Map::new())) }
+  let cache_on = RIG_ADDS_OFF.load() == 0
+  let gen0 = if cache_on { sql_db::rig_adds_cache_gen() } else { None }
+  match gen0 {
+    Some(g) => {
+      let mut hit : Option[(ImmArray[(String, String)], ImmArray[(String, String)])] = None
+      RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit {
+        match m.get(db_path) {
+          Some(file) if file.gen == g => match file.by_ws.get(ws) {
+            Some(entry) if now_ms >= entry.at_ms && now_ms - entry.at_ms < RIG_ADDS_RECHECK_MS => {
+              let seq = RIG_ADDS_SEQ.fetch_add(1)
+              file.by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: entry.at_ms, seq, rows: entry.rows, pins: entry.pins })
+              file.seq = seq
+              hit = Some((entry.rows, entry.pins))
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      })
+      match hit {
+        Some((rows, pins)) => {
+          let _ = RIG_ADDS_HITS.fetch_add(1)
+          let kept : Map[String, String] = Map::new()
+          for kv in rows { kept.set(rig_adds_own_str(kv.0), rig_adds_own_str(kv.1)) }
+          let kept_pins : Map[String, String] = Map::new()
+          for kv in pins { kept_pins.set(rig_adds_own_str(kv.0), rig_adds_own_str(kv.1)) }
+          return Ok((kept, kept_pins))
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let _ = RIG_ADDS_MISSES.fetch_add(1)
+  let db = match sql_db::Db::attach(db_path, 250) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let _ = db.set_query_only(true)
+  let load_rows = fn(sql : String, with_pin : Bool) -> Result[(Map[String, String], Map[String, String]), String] {
+    let out : Map[String, String] = Map::new()
+    let pins : Map[String, String] = Map::new()
+    match db.all(sql, [base_codec::json_str(ws)]) {
+      Ok(rows) => {
+        for row in rows {
+          match (sql_db::row_val(row, "rig"), sql_db::row_val(row, "body")) {
+            (Str(rig), Str(body)) if body != "" => out.set(rig, body)
+            _ => ()
+          }
+          if with_pin {
+            match (sql_db::row_val(row, "rig"), sql_db::row_val(row, "pin")) {
+              (Str(rig), Str(pin)) if pin != "" => pins.set(rig, pin)
+              _ => ()
+            }
+          }
+        }
+        Ok((out, pins))
+      }
+      Err(e) => Err(e.message)
+    }
+  }
+  let res = match load_rows("SELECT rig, body, pin FROM rig_adds WHERE ws = ?1", true) {
+    Ok(loaded) => Ok(loaded)
+    Err(msg) if msg.contains("no such table") => Ok((Map::new(), Map::new()))
+    Err(msg) if msg.contains("no such column") => {
+      match load_rows("SELECT rig, body FROM rig_adds WHERE ws = ?1", false) {
+        Ok(loaded) => Ok(loaded)
+        Err(msg2) if msg2.contains("no such table") => Ok((Map::new(), Map::new()))
+        Err(msg2) => Err(msg2)
+      }
+    }
+    Err(msg) => Err(msg)
+  }
+  let _ = db.close()
+  match (res, gen0) {
+    (Ok((loaded, loaded_pins)), Some(g)) if cache_on && sql_db::rig_adds_cache_gen() == Some(g) => {
+      rig_adds_cache_put(db_path, ws, g, now_ms, loaded, loaded_pins)
+    }
+    _ => ()
+  }
+  res
+}
+
+fn read_persisted_rig_adds_and_pins_for_ws(
+  store : station_cloud::CloudStore,
+  ws : String,
+) -> Result[(Map[String, String], Map[String, String]), String] {
+  read_persisted_rig_adds_and_pins_for_ws_at(store, ws, host_shim::now_ms())
 }
 
 // The adds kept for `ws` in the store, by rig; `Err` while the store cannot be read (no rig is held on it).
@@ -137,66 +245,10 @@ fn read_persisted_rig_adds_for_ws_at(
   ws : String,
   now_ms : Int64,
 ) -> Result[Map[String, String], String] {
-  let db_path = store.data + store.sep + "stillfail.db"
-  if !(store.fs.exists)(db_path) { return Ok(Map::new()) }
-  let cache_on = RIG_ADDS_OFF.load() == 0
-  let gen0 = if cache_on { sql_db::rig_adds_cache_gen() } else { None }
-  match gen0 {
-    Some(g) => {
-      let mut hit : Option[ImmArray[(String, String)]] = None
-      RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit {
-        match m.get(db_path) {
-          Some(file) if file.gen == g => match file.by_ws.get(ws) {
-            Some(entry) if now_ms >= entry.at_ms && now_ms - entry.at_ms < RIG_ADDS_RECHECK_MS => {
-              let seq = RIG_ADDS_SEQ.fetch_add(1)
-              file.by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: entry.at_ms, seq, rows: entry.rows })
-              file.seq = seq
-              hit = Some(entry.rows)
-            }
-            _ => ()
-          }
-          _ => ()
-        }
-      })
-      match hit {
-        Some(rows) => {
-          let _ = RIG_ADDS_HITS.fetch_add(1)
-          let kept : Map[String, String] = Map::new()
-          for kv in rows { kept.set(rig_adds_own_str(kv.0), rig_adds_own_str(kv.1)) }
-          return Ok(kept)
-        }
-        None => ()
-      }
-    }
-    None => ()
+  match read_persisted_rig_adds_and_pins_for_ws_at(store, ws, now_ms) {
+    Ok((rows, _)) => Ok(rows)
+    Err(e) => Err(e)
   }
-  let _ = RIG_ADDS_MISSES.fetch_add(1)
-  let out : Map[String, String] = Map::new()
-  let db = match sql_db::Db::attach(db_path, 250) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
-  }
-  let _ = db.set_query_only(true)
-  let res = match db.all("SELECT rig, body FROM rig_adds WHERE ws = ?1", [base_codec::json_str(ws)]) {
-    Ok(rows) => {
-      for row in rows {
-        match (sql_db::row_val(row, "rig"), sql_db::row_val(row, "body")) {
-          (Str(rig), Str(body)) if body != "" => out.set(rig, body)
-          _ => ()
-        }
-      }
-      Ok(out)
-    }
-    Err(e) => if e.message.contains("no such table") { Ok(out) } else { Err(e.message) }
-  }
-  let _ = db.close()
-  match (res, gen0) {
-    (Ok(loaded), Some(g)) if cache_on && sql_db::rig_adds_cache_gen() == Some(g) => {
-      rig_adds_cache_put(db_path, ws, g, now_ms, loaded)
-    }
-    _ => ()
-  }
-  res
 }
 
 fn read_persisted_rig_adds_for_ws(store : station_cloud::CloudStore, ws : String) -> Result[Map[String, String], String] {
