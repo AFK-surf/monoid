@@ -120,9 +120,14 @@ fn SealStagedPass::prewrite_dirty_leaves(
   self : SealStagedPass,
   arch : CloudArchive,
   carry : SealCarry,
+  reuse_leaves : Option[Map[String, PrewrittenLeaf]] = None,
 ) -> Result[Unit, String] {
   let sim_adopted : Array[String] = []
   let mut saw_unverified_conflict = false
+  self.saw_unverified_conflict = false
+  self.prepared = None
+  self.prewritten_root = None
+  self.prewritten_leaves.clear()
   let snap = self.cat_snapshot.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
   let work_res = fn() -> Result[Unit, String] {
     for c in self.cas_order {
@@ -203,8 +208,14 @@ fn SealStagedPass::prewrite_dirty_leaves(
     }
 
     let mut leaf_put_err : Option[String] = None
+    let mut early_stopped = false
     let mod_changed = fn() -> Bool {
-      catalog_mod_seq(self.t, self.ws, self.origin) != self.snapshot_mod_seq
+      if catalog_mod_seq(self.t, self.ws, self.origin) != self.snapshot_mod_seq {
+        early_stopped = true
+        true
+      } else {
+        false
+      }
     }
     let empty_map : Map[String, PrewrittenEmptyLeaf] = Map::new()
     let leaves = self.wrap_stale(snap.prewrite_dirty_leaves(
@@ -214,12 +225,16 @@ fn SealStagedPass::prewrite_dirty_leaves(
       before_put=arch.cfg.yield_asks,
       on_abort=fn() { self.prewrite_aborted = true },
       on_abort_err=fn(e : String) { if leaf_put_err.is_none() { leaf_put_err = Some(e) } },
+      should_abort=mod_changed,
+      reuse_leaves=reuse_leaves,
       forbid_remote_reload=mod_changed,
       empty_out=Some(empty_map),
     ))?
+    if early_stopped { self.prewrite_aborted = true }
     if let Some(pe) = leaf_put_err {
       if !mod_changed() { return Err(pe) }
     }
+    self.saw_unverified_conflict = saw_unverified_conflict
     for p in leaves.keys() { self.prewritten_leaves.set(p, leaves[p]) }
     if !self.prewrite_aborted && !saw_unverified_conflict && !mod_changed() {
       let mut root_put_err : Option[String] = None

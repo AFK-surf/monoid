@@ -588,48 +588,48 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   lpu_verify_all(level_l.client, live_head)
   w8d_assert_no_orphan_idx(lpu_open(plain_l), rig_l.bucket.objects_in(rig_l.target.bucket), l_pw_puts, "cap live")
 
-  // 2) seal_batch_taking hits SEAL_MAX_COMMIT_RETRIES then falls back and commits.
+  // 2) seal_batch_taking hits rebase/retry cap then yields catalog_busy (0 locked leaf GETs / 0 locked /idx/ PUTs).
   let rig_s = CaRig::new()
   let t_s = rig_s.cloud().targets(true)[0]
   let (anchors_s, _, _) = w7a_seed_multi_leaf(rig_s, t_s)
   let base_s = rig_s.bucket.send("kept")
-  let mut s_armed = true
-  let mut s_saw_pw = false
   let mut s_side = false
   let mut s_muts = 0
+  let mut s_locked_leaf_gets = 0
+  let mut s_locked_idx_puts = 0
+  let mut s_last_root_id = ""
   let s_pw_puts : Array[String] = []
   let cloud_s = sbu_custom_cloud(rig_s, fn(method, url, h, body) {
     let key = sbu_key_from_url("kept", url)
-    if !s_side && catalog_write_locks_held() > 0 && s_saw_pw {
-      s_saw_pw = false
-      s_armed = true
+    if !s_side && catalog_write_locks_held() > 0 {
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != s_last_root_id { s_locked_leaf_gets += 1 }
+      if method == "PUT" && w8b_is_idx_enc(key) { s_locked_idx_puts += 1 }
     }
     if !s_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       s_pw_puts.push(key)
       let resp = base_s(method, url, h, body)
-      if s_armed {
-        s_armed = false
-        s_saw_pw = true
-        s_muts += 1
-        s_side = true
-        let r = with_catalog_write_lock(t_s, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
-          let side = rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN)?
-          let _ = w8d_mutate_buckets(side, cap_buckets, "cap-s-" + s_muts.to_string(), rig_s.now_ref[0])
-          Ok(())
-        }, try_only=true, op="cap_s_mut")
-        s_side = false
-        debug_assert(r.is_ok(), "cap seal mut ok")
-      }
+      s_muts += 1
+      s_side = true
+      let r = with_catalog_write_lock(t_s, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let side = rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN)?
+        let _ = w8d_mutate_buckets(side, cap_buckets, "cap-s-" + s_muts.to_string(), rig_s.now_ref[0])
+        s_last_root_id = match side.state { Some(st) => st.root.unwrap_or(""); None => "" }
+        Ok(())
+      }, try_only=true, op="cap_s_mut")
+      s_side = false
+      debug_assert(r.is_ok(), "cap seal mut ok")
       return resp
     }
     base_s(method, url, h, body)
   })
-  let (rs_s, _) = match cloud_s.seal_batch_taking(rig_s.db, t_s, "ws", anchors_s) {
-    Ok(v) => v
-    Err(e) => panic("capped seal_batch failed: " + e)
+  match cloud_s.seal_batch_taking(rig_s.db, t_s, "ws", anchors_s) {
+    Err(e) => debug_assert(e == catalog_busy, "exhausted seal_batch_taking must yield catalog_busy, got " + e)
+    Ok(_) => panic("exhausted seal_batch_taking must yield catalog_busy")
   }
-  debug_assert(rs_s.length() == 12 && s_muts == SEAL_MAX_COMMIT_RETRIES + 1,
-    "expected seal cap rounds=" + (SEAL_MAX_COMMIT_RETRIES + 1).to_string() + ", got " + s_muts.to_string())
+  debug_assert(s_muts >= SEAL_MAX_PREWRITE_REBASES + 1,
+    "expected seal cap rounds>=" + (SEAL_MAX_PREWRITE_REBASES + 1).to_string() + ", got " + s_muts.to_string())
+  debug_assert(s_locked_leaf_gets == 0 && s_locked_idx_puts == 0,
+    "exhausted seal must do 0 locked bulk S3 I/O, got leaf_gets=" + s_locked_leaf_gets.to_string() + " idx_puts=" + s_locked_idx_puts.to_string())
   w8d_assert_no_orphan_idx(live_ok(rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN)), rig_s.bucket.objects, s_pw_puts, "cap seal")
   rig_s.db.close()
   ca_cleanup(rig_s.root)

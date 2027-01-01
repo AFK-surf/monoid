@@ -634,8 +634,6 @@ test "seal locked before_publish final check aborts and cleans up in-lock pages"
   let mut committed_side = false
   let mut side_ok = false
   let mut side_err = ""
-  let mut in_side = false
-  let mut idx_seen = 0
   let mut locked_idx_puts = 0
   let mut cancelled = false
   let uploaded : Map[String, Bool] = Map::new()
@@ -645,24 +643,8 @@ test "seal locked before_publish final check aborts and cleans up in-lock pages"
       let prefix = "http://127.0.0.1:9000/kept/"
       let path = if method == "PUT" { ca_unquote(url.slice(prefix.length(), url.length())) } else { "" }
       let locked = catalog_write_locks_held() > 0
-      if !in_side && method == "PUT" && path.contains("/idx/") && !locked {
-        idx_seen = idx_seen + 1
-        if idx_seen == 2 && !committed_side {
-          // Advance catalog_mod_seq and C1 root right before the prewritten root lands so commit writes under lock.
-          committed_side = true
-          in_side = true
-          match esu_commit_live_head(rig, plain_cloud, target, esu_gen_id(99), rig.now_ref[0] + 5000L) {
-            Ok(rid) => side_ok = rid != ""
-            Err(e) => side_err = e
-          }
-          in_side = false
-          for p in rig.bucket.objects.keys() {
-            if !uploaded.contains(p) { post_side_paths.push(p) }
-          }
-        }
-      }
       let resp = (cfg.send)(method, url, headers, body)?
-      if !in_side && method == "PUT" && resp.status == 200 && (path.contains("/objects/") || path.contains("/idx/")) {
+      if method == "PUT" && resp.status == 200 && (path.contains("/objects/") || path.contains("/idx/")) {
         uploaded.set(path, true)
         if locked && path.contains("/idx/") {
           locked_idx_puts = locked_idx_puts + 1
@@ -675,9 +657,28 @@ test "seal locked before_publish final check aborts and cleans up in-lock pages"
       Ok(resp)
     },
   })
-  let result = archive.seal(db, "s1", target.id)
+  // Commit an unrelated live head first so its objects must survive cleanup, then run single-writer
+  // fallback (contended=false, round_swept=true) so commit writes /idx/ under lock before before_publish fires.
+  committed_side = true
+  match esu_commit_live_head(rig, plain_cloud, target, esu_gen_id(99), rig.now_ref[0] + 5000L) {
+    Ok(rid) => side_ok = rid != ""
+    Err(e) => side_err = e
+  }
+  for p in rig.bucket.objects.keys() {
+    if !uploaded.contains(p) { post_side_paths.push(p) }
+  }
+  let cat = live_ok(archive.catalog(db, target, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: cat, mod_seq: catalog_mod_seq(target, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(target, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [Some(cat)]
+  let stager = live_ok(seal_run_stage(archive, plan, db, target, "ws", ["s1"], carry, None, last_cat))
+  catalog_note_sweep(target, "ws", CA_ORIGIN)
+  let result = with_catalog_write_lock(target, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(archive, db, target, "ws", plan, stager, carry, allow_contended_retry=false)
+  }, op="p0_before_publish_fb")
   if cancelled { cloud_deleting_end("s1") }
-  debug_assert(committed_side && side_ok, "side commit ran during unlocked prewrite (err=" + side_err + ")")
+  let _ = seal_delete_paths_best_effort(archive, db, target, "ws", last_cat[0], carry.all_paths)
+  debug_assert(committed_side && side_ok, "side commit ran before single-writer fallback (err=" + side_err + ")")
   debug_assert(cancelled && locked_idx_puts >= 1, "before_publish fired after locked /idx/ PUT, puts=" + locked_idx_puts.to_string())
   match result {
     Err(e) => debug_assert(e == "Conversation changed during seal", "expected before_publish abort, got " + e)

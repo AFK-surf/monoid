@@ -146,6 +146,7 @@ struct SealStagedPass {
   verified_sweep_paths : Map[String, Int64]
   mut verified_sweep_seq : Option[Int]
   mut prewrite_aborted : Bool
+  mut saw_unverified_conflict : Bool
   staged_archives : Array[SealStagedArchive]
   mut took : Int
   mut attachment_budget : Int
@@ -195,6 +196,7 @@ fn SealStagedPass::new(
     verified_sweep_paths: Map::new(),
     verified_sweep_seq: None,
     prewrite_aborted: false,
+    saw_unverified_conflict: false,
     staged_archives: [],
     took: 0,
     attachment_budget: 8388608,
