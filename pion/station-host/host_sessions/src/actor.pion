@@ -219,19 +219,9 @@ fn report_starting_phase(w : World, control_fd : Int, phase : String) -> Unit {
   let _ = tcp_write(w, control_fd, "{\"starting\":\"" + phase + "\"}\n")
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "", store_changes : Option[PendingStoreChanges] = None, handover_flag : Option[AtomicInt] = None, shutdown_began : Option[Int64] = None, mcp_lane : Option[McpLane] = None, garden_chat : Option[host_upkeep::GardenChatSync] = None, cmft_carry : Option[CmftCarry] = None, ready_tok : Option[host_runtime::CancelToken] = None, startup_db_stop : Option[Int64] = None, on_serving : Option[host_runtime::WaitChan[Bool]] = None, availability~ : Option[HandoverAvailability] = None) -> Result[Unit,String] {
-  let serving_closed = AtomicInt::new(0)
-  let signal_serving = fn(ok : Bool) -> Unit {
-    if let Some(ch) = on_serving {
-      if serving_closed.fetch_add(1) == 0 {
-        if ok { let _ = ch.send(true) }
-        ch.close()
-      }
-    }
-  }
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "", store_changes : Option[PendingStoreChanges] = None, handover_flag : Option[AtomicInt] = None, shutdown_began : Option[Int64] = None, mcp_lane : Option[McpLane] = None, garden_chat : Option[host_upkeep::GardenChatSync] = None, cmft_carry : Option[CmftCarry] = None, ready_tok : Option[host_runtime::CancelToken] = None, startup_db_stop : Option[Int64] = None, availability~ : Option[HandoverAvailability] = None) -> Result[Unit,String] {
   let signal_ready = fn(ok : Bool) -> Unit {
     let _ = ready.send(ok)
-    if !ok { signal_serving(false) }
     if let Some(rt) = ready_tok { host_runtime::cancel(rt) }
   }
   let db_path = data + "/stillfail.db"
@@ -504,7 +494,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let made = move_local_kinds(w, data, logins)
       for id in take_local_logins(w, data, logins) { made.push(id) }
       for id in made { profiles.after_machine_made(w, id) }
-      if made.length() > 0 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+      if made.length() > 0 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }
     }
     // (what the starts read of a local Claude login let go of as its logical generation moves: claude_handed.pion)
     owner.borrow.login_gens = profiles.tokens.login_gens
@@ -565,7 +555,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone(),plugins~,vault~)
     // (what a stall within an overview, the accounts' round or the share actor's words was on: actor_watch.pion)
     let phase = fn(p : Int) -> Unit { watch.at_phase(p) }
-    let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }, phase~)
+    let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }, phase~)
     let auto_timer = AutoArchiveTimer::new()
     let archive_interval = ArchiveInterval::new()
     let config_file = data + "/config.json"
@@ -1085,7 +1075,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if now_console_only { retire_withdrawn_profiles_from_disk(w, db, owner) }
         }
         if url_changed || tick_changed || mode_changed {
-          publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~)
+          publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() }))
         }
         // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
         profiles.pool_login_publish(owner.borrow.share_events)
@@ -1577,7 +1567,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   continue
                 }
                 Some(Gone(token)) => {
-                  remoting.events.overviews.resume_cache.invalidate()
+                  // Stream disconnect only drops subscriptions/waiters (never overview-visible state), so keep resume_cache warm.
                   let _ = actor_member_stream_note(
                     host_mesh::MemberNote::Gone(token),
                     remoting.batches,
@@ -1724,7 +1714,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             remoting.events.overviews.resume_cache.invalidate()
             let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes, db=Some(db), owner=Some(owner))
             if handled {
-              if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
+              if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }
             } else {
               match station_sys::decode_sys_event(bytes) {
                 Some(ev) => {
@@ -1738,14 +1728,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(_, _)) => {
             // (the store's changes another thread kept, told as the store's are: its mailbox full, it was woken all the
             // same, store_changes.pion)
+            let mut store_changed = false
             match store_changes {
-              Some(p) => { let rows = p.take(); if rows.length() > 0 { remoting.store_told(rows, admin, copies) } }
+              Some(p) => { let rows = p.take(); if rows.length() > 0 { store_changed = true; remoting.store_told(rows, admin, copies) } }
               None => ()
             }
             take_slack_asks(slack_hooks, waits,plane)
             let due = [false]
             let taken = take_actor_request(owner, box, data, fn() -> Unit { due[0] = true }, replays=Some(replays), mcp_lane=mcp_lane)
-            if !(taken is Some(SharedOfRead(_))) { remoting.events.overviews.resume_cache.invalidate() }
+            if store_changed || due[0] || match taken { Some(req) => !actor_request_keeps_resume_cache(req); None => true } {
+              remoting.events.overviews.resume_cache.invalidate()
+            }
             if due[0] { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             match taken { Some(req) => watch.at_request(request_name(req)); None => () }
             match taken {
@@ -1963,12 +1956,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   now_serve,
                   expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor, waits),
                 )
-                publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~)
+                publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() }))
                 identity_looks.ask("", None)
                 // (what waits in the store, then the waits that are over, a step a round from here on)
                 catch_up.begin(owner.mono_ms())
                 if let Some(p) = plane { let _ = p.mark_serving() }
-                signal_serving(true)
               }
               // (a pause's end: what the paused connects took before it is in the store now)
               Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => finish_pause_marker(pausing, ev.connect_id, ev.kind == "drained")
@@ -2410,22 +2402,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   PostLogin(body) => {
                     let rep = profile_logins.start_login(body, words=Some(host_upkeep::config_lang(w, data)))
-                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
+                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }
                     rep
                   }
                   DeleteLogin(id) => {
                     let rep = profile_logins.drop_login(id)
-                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
+                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }
                     rep
                   }
                   SubmitLoginCode(id, body) => {
                     let (rep, changed) = profile_logins.submit_code(id, body)
-                    if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
+                    if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }
                     rep
                   }
                   PoolLogin(kind, id, body, too_large, left) => {
                     let rep = profiles.pool_login_route(host_upkeep::config_lang(w, data), owner.borrow.share_events, kind, id, body, too_large, req_left=left)
-                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }
+                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() })) }
                     profiles.pool_login_publish(owner.borrow.share_events)
                     rep
                   }
@@ -2961,7 +2953,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     engine_closed = true
   })
   unregister_read_status_procs(data, status_gen)
-  signal_serving(false)
   if !engine_closed {
     engine_failed = engine.app.host.flags.failed
     set_active_read_cancel(None)
