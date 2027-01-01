@@ -242,7 +242,7 @@ fn team_onboarding_cold(ws_id : String, mode : TobColdMode) -> Option[TeamOnboar
         let now = fn() { team_onboarding_step(src, core, w, st) }
         let on = TobPage::{
           src, core, w, st, step: signals::signal(signals::untracked(now)),
-          page: v, invite: ui::Field::new(), redeeming: signals::signal(false), unlocked: signals::signal(false), invite_error: signals::signal(""),
+          page: v, invite: ui::Field::new(), redeeming: signals::signal(false), unlocked: signals::signal(false), invite_seq: signals::ref_new(0), invite_error: signals::signal(("", false)),
         }
         on.follows(v, now)
         v.takes_back(fn() { on.close() }) |> ignore
@@ -729,7 +729,8 @@ struct TobPage {
   invite : ui::Field
   redeeming : signals::Signal[Bool]
   unlocked : signals::Signal[Bool]
-  invite_error : signals::Signal[String]
+  invite_seq : signals::Ref[Int]
+  invite_error : signals::Signal[(String, Bool)]
 }
 
 /// What the page's button does.
@@ -892,31 +893,35 @@ fn TobPage::redeem(self : TobPage) -> Unit {
   if self.step.untracked() != tob_invite || self.redeeming.untracked() || self.unlocked.untracked() { return }
   let code = signals::untracked(fn() { utf16::trim(self.invite.text(), chars=" \n\t\r") })
   if code == "" { return }
-  self.invite_error.set("")
+  self.invite_seq.v += 1
+  let seq = self.invite_seq.v
+  let pending = fn() { self.invite_seq.v == seq && self.step.untracked() == tob_invite && self.redeeming.untracked() }
+  self.invite_error.set(("", false))
   self.redeeming.set(true)
   (self.core.call)("workspace.redeem", settings::obj([
     ("account", settings::str(self.here().sub)), ("workspace", settings::str(self.w.id)), ("code", settings::str(code)),
   ]), fn(r) {
-    if self.step.untracked() != tob_invite || self.unlocked.untracked() { return }
+    if !pending() { return }
     if r is Ok(_) {
-      // A failed list refresh after a successful write must leave the same code retryable.
-      ui::after(self.page, 10000.0, fn() {
-        if self.step.untracked() == tob_invite && self.redeeming.untracked() {
-          self.redeeming.set(false)
-          self.invite_error.set("web-main.onboarding.inviteNetwork")
-        }
+      // The core has reread the list. Give the view one short turn to receive it before offering a retry.
+      ui::after(self.page, 400.0, fn() {
+        if !pending() { return }
+        self.redeeming.set(false)
+        self.invite_error.set((sf::t("web-main.onboarding.inviteNetwork"), false))
       }, later=true) |> ignore
     } else if r is Err(e) {
-      let key = match settings::text(Some(e), "code") {
-        "invite_code_invalid" => "web-main.onboarding.inviteInvalid"
-        "invite_code_used" => "web-main.onboarding.inviteUsed"
-        "invite_code_expired" => "web-main.onboarding.inviteExpired"
-        _ => "web-main.onboarding.inviteNetwork"
+      let error = match settings::text(Some(e), "code") {
+        "invite_code_invalid" => (sf::t("web-main.onboarding.inviteInvalid"), true)
+        "invite_code_used" => (sf::t("web-main.onboarding.inviteUsed"), true)
+        "invite_code_expired" => (sf::t("web-main.onboarding.inviteExpired"), true)
+        "host" | "network_error" | "offline" | "timeout" => (sf::t("web-main.onboarding.inviteNetwork"), false)
+        _ => (settings::error_text(e), false)
       }
       self.redeeming.set(false)
-      self.invite_error.set(key)
-      if ui::pointing() is .Mouse && key != "web-main.onboarding.inviteNetwork" {
+      self.invite_error.set(error)
+      if ui::pointing() is .Mouse && error.1 {
         signals::after_flush(fn() {
+          if self.invite_seq.v != seq || self.step.untracked() != tob_invite { return }
           self.invite.focus()
           self.invite.pick(0, utf16::len(self.invite.text()))
         })
@@ -1226,8 +1231,8 @@ fn TobPage::join_refused(self : TobPage, e : codec::Json) -> Unit {
 fn TobPage::note(self : TobPage) -> (String, Bool) {
   let st = self.st
   if self.step.get() == tob_invite {
-    let error = self.invite_error.get()
-    if error != "" { return (sf::t(error), true) }
+    let error = self.invite_error.get().0
+    if error != "" { return (error, true) }
     return (sf::t("web-main.onboarding.inviteHint", args=[("app", sf::product())]), false)
   }
   match self.step.get() {
@@ -1268,13 +1273,13 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
     if to == 0 || to == was { return }
     if to == tob_invite || to == tob_invite_member {
       self.invite.set("")
-      self.invite_error.set("")
+      self.invite_error.set(("", false))
       self.redeeming.set(false)
       self.unlocked.set(false)
     }
     if was == tob_invite && to > 0 {
       let tick = self.redeeming.untracked() && !ui::reduced_motion()
-      self.invite_error.set("")
+      self.invite_error.set(("", false))
       self.unlocked.set(true)
       self.redeeming.set(false)
       let advance = fn() {

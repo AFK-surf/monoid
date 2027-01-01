@@ -208,7 +208,7 @@ fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
       .lies_along(.By(fn() { if (f.h)() < (if step == 2 { 740.0 } else { 640.0 }) { .Start } else { .Middle } }))
       |> ignore
       if f.up.v { tob_comes(c) }
-      if step != 0 { tob_cards_node(c, tob_card_step(step), self.card()) }
+      if step != 0 { tob_cards_node(c, step, self.card()) }
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
@@ -390,7 +390,9 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
       r.margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
       sf::link_node(r, fn() { sf::t(if copied.get() { "common.copied" } else { "web-main.onboarding.inviteCopy" }) }, fn() {
         sfbase::copy_then(sfbase::browser_link_origin() + sfbase::onboarding_path(self.w.id), fn() { copied.set(true) })
-      }, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      .min_height(.Is(if f.near { Some(44.0) } else { None }))
+      |> ignore
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
   }
   if step == 1 { self.name_node(b) }
@@ -425,28 +427,41 @@ fn tob_reading_node(b : view::View) -> Unit {
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
 
+/// Only a complete ASCII code, with optional separators from mail, may submit on paste.
+fn tob_pasted_invite(text : String) -> Option[String] {
+  let out = StringBuilder()
+  let mut n = 0
+  let mut at = 0
+  while at < text.length() {
+    let (ch, next) = utf16::cursor_step(text, at)
+    at = next
+    match ch {
+      ' ' | '\t' | '\r' | '\n' | '\u{00a0}' | '-' | '–' | '—' => continue
+      _ => if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) { return None }
+    }
+    if n == 12 { return None }
+    if n == 4 || n == 8 { out.write_char('-') }
+    out.write_char(ch)
+    n += 1
+  }
+  if n == 12 { Some(utf16::to_upper(out.to_string())) } else { None }
+}
+
 /// Keep exactly what was typed. Only a paste of a whole code submits by itself.
 fn TobPage::invite_node(self : TobPage, b : view::View) -> Unit {
   b.box(fn(at) {
     at.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
     sf::field_node(at, fn() { sf::t("web-pages.cloud.inviteCode") }, fn(slot) {
-      let invalid = fn() { self.invite_error.get() != "" && self.invite_error.get() != "web-main.onboarding.inviteNetwork" }
-      slot.box(fn(box) {
-        sf::input_node(box, self.invite, placeholder="XXXX-XXXX-XXXX", label=signals::untracked(fn() { sf::t("web-pages.cloud.inviteCode") }),
-          disabled=fn() { self.redeeming.get() || self.unlocked.get() },
-          invalid=invalid,
-          submitted=fn(_) { self.redeem() }, edit=fn(change) {
-            if change.was == change.now { return }
-            self.invite_error.set("")
-            if change.by is .Pasted && utf16::len(change.now.replace("-", "").replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")) == 12 {
-              self.redeem()
-            }
-        }) |> ignore
-        // The default skin keeps its neutral input edge even for an invalid field.
-        box.show(invalid, at_once=true, fn(outline) {
-          outline.over(.Is(true)).points(.Is(false)).radius(.By(sf::field_round)).edge(.By(fn() { (1.0, ui::tree_theme().color(.Danger)) })) |> ignore
-        }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-      }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+      sf::input_node(slot, self.invite, placeholder="XXXX-XXXX-XXXX", label=signals::untracked(fn() { sf::t("web-pages.cloud.inviteCode") }),
+        disabled=fn() { self.redeeming.get() || self.unlocked.get() },
+        invalid=fn() { self.invite_error.get().1 },
+        submitted=fn(_) { self.redeem() }, edit=fn(change) {
+          if change.was != change.now { self.invite_error.set(("", false)) }
+          if change.by is .Pasted && tob_pasted_invite(change.now) is Some(code) {
+            self.invite.set(code)
+            self.redeem()
+          }
+      }) |> ignore
       if signals::untracked(ui::pointing) is .Mouse { signals::after_flush(fn() { self.invite.focus() }) }
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
