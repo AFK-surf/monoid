@@ -114,6 +114,8 @@ fn back_to_nested(at : (Int, Double, Double)) -> Unit {
   t.tap_text("新建")
   t.run_for(ui::move_most_ms)
   if !(panel_depth() == 2) { panic("assert_eq failed at presenters_back_to_wbtest.mbt:150") }
+  // (the step that shows each time the dialog is the one on top: gone on from and come back to, never the same)
+  let steps = [panel_step()]
   // First round: 2 -> 3 -> 4 -> back to 2
   t.tap_text("添加目录")
   t.run_for(ui::move_most_ms)
@@ -126,6 +128,7 @@ fn back_to_nested(at : (Int, Double, Double)) -> Unit {
   t.run_for(ui::move_most_ms)
   if !(presenting()) { panic("assertion failed at presenters_back_to_wbtest.mbt:161: expected true") }
   if !(panel_depth() == 2) { panic("assert_eq failed at presenters_back_to_wbtest.mbt:162") }
+  steps.push(panel_step())
   if !(t.find("表单的内容") is Some(_)) { panic("assertion failed at presenters_back_to_wbtest.mbt:163: \{repr_array(collections::arr_map(collections::arr_map(t.text_runs(), fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
   if !(t.find("添加的内容") is Option::None && t.find("浏览的内容") is Option::None && t.find("面板的内容") is Option::None) { panic("assertion failed at presenters_back_to_wbtest.mbt:164: \{repr_array(collections::arr_map(collections::arr_map(t.text_runs(), fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
   if !(said == ["fourth gone", "third gone"]) { panic("assert_eq failed at presenters_back_to_wbtest.mbt:165") }
@@ -137,6 +140,7 @@ fn back_to_nested(at : (Int, Double, Double)) -> Unit {
   t.tap_text("选择文件夹")
   t.run_for(ui::move_most_ms)
   if !(panel_depth() == 2) { panic("assert_eq failed at presenters_back_to_wbtest.mbt:173") }
+  steps.push(panel_step())
   if !(t.find("表单的内容") is Some(_)) { panic("assertion failed at presenters_back_to_wbtest.mbt:174: \{repr_array(collections::arr_map(collections::arr_map(t.text_runs(), fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
   // Back from depth 2 returns to depth 1, then closes everything
   if at.0 == 2 {
@@ -155,6 +159,8 @@ fn back_to_nested(at : (Int, Double, Double)) -> Unit {
   t.run_for(ui::move_most_ms)
   if !(!presenting()) { panic("assertion failed at presenters_back_to_wbtest.mbt:190: expected true") }
   if !(panel_depth() == 0) { panic("assert_eq failed at presenters_back_to_wbtest.mbt:191") }
+  if steps.contains(Option::None) || steps[0] == steps[1] || steps[1] == steps[2] || steps[0] == steps[2] { panic("the dialog come back to is taken for the step it was") }
+  if panel_step() is Some(_) { panic("a step shows with nothing open") }
 }
 
 ///|
