@@ -199,12 +199,6 @@ fn codex_fresh_preface(state : CodexState, turn : ThreadTurn) -> String {
   acp_resume_lost_from_disk(input.data, input.key) + "\n\n"
 }
 
-// `Request::CodedNotice`: said in the turn's thread, once.
-fn coded_turn_notice(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, word : String) -> Unit {
-  let coded = station_store::EntryNotice::coded(station_ops::notice_code(word))
-  let _ = turn_notice(w, db, key, turn, host_upkeep::config_lang(w, owner.data).tr(word, []), notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=owner.data)
-}
-
 // A tool of the station's failed as out of reach on a turn: told the actor, which gives the agent its state's turn again
 // (nudge.pion), and the thread is loaded again before it.
 fn codex_heard_tools_lost(state : CodexState, turn : ThreadTurn, method : String, params : base_codec::Json) -> Unit {

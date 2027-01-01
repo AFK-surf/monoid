@@ -1181,9 +1181,8 @@ fn afresh_continue_session(
       return Err((409, "session has pending messages"))
     }
   }
-  let notice = "station.notice.afreshContinuing"
-  let said = host_upkeep::config_lang(w, owner.data).tr(notice, [])
-  let staged = stage_afresh_context(db, owner, key, left, empty, notice=notice, said=said, is_auto=false)?
+  let said = host_upkeep::config_lang(w, owner.data).tr("station.notice.afreshContinuing", [])
+  let staged = stage_afresh_context(db, owner, key, left, empty, said=said)?
   owner.failover.staged_afresh.set(key, staged)
   match retry_failed_checked(w, s, e, db, owner, key, raw_body) {
     Ok(RetryFailedOutcome::Started) => {

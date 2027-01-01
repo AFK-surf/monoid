@@ -1301,17 +1301,7 @@ fn handle_context_afresh_ended(
   if turn_is_title(db, key, run.turn) { return false }
   if !session_has_prior_work_turns(db, key, run.turn) { return false }
   if is_external_plugin_session(db, key) { return false }
-  let words = match w_opt {
-    Some(w) => host_upkeep::config_lang(w, owner.data)
-    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-  }
-  let notice = "station.notice.afreshContinuing"
-  let said = words.tr(notice, [])
-  let staged = match stage_afresh_context(
-    db, owner, key, left, "",
-    notice=notice, said=said,
-    is_auto=true, auto_turn=run.turn, auto_error_msg=error_msg, auto_has_prompt=run.prompt.trim() != "",
-  ) {
+  let staged = match stage_afresh_context(db, owner, key, left, "", is_auto=true, auto_turn=run.turn, auto_error_msg=error_msg, auto_has_prompt=run.prompt.trim() != "") {
     Ok(st) => st
     Err(_) => return false
   }

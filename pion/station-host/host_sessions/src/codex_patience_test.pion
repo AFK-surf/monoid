@@ -24,8 +24,6 @@ struct CpRig {
   worked : Array[String]
   // Turns told their words were given, and ended, in the order it was said.
   told : Array[String]
-  // Words told by their key: turn, key.
-  coded : Array[(String, String)]
   // What became of its steers, each by its number.
   steers : Array[String]
   logs : Array[String]
@@ -53,7 +51,7 @@ fn cp_rig() -> CpRig {
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let sessions = cns_mailbox()
   let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
-  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], told: [], coded: [], steers: [], logs: [], ms: 1000L }
+  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], told: [], steers: [], logs: [], ms: 1000L }
 }
 
 // The loop run on `rig` for `steps` idle reads, `tick(n)` at the n-th, each `step(n)` ms after the one before. `answer`
@@ -62,7 +60,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
   let mut n = 0
   let hear = fn() -> Unit {
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); WordsOut(_, turn) => rig.told.push("out " + turn); TurnGone(_, turn) => rig.told.push("gone " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); SteerReceipt(_, _, seq, receipt) => rig.steers.push(wo_receipt(seq, receipt)); Read(_, _) => rig.steers.push("0 echo"); _ => () }
+      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); WordsOut(_, turn) => rig.told.push("out " + turn); TurnGone(_, turn) => rig.told.push("gone " + turn); Worked(_, turn) => rig.worked.push(turn); SteerReceipt(_, _, seq, receipt) => rig.steers.push(wo_receipt(seq, receipt)); Read(_, _) => rig.steers.push("0 echo"); _ => () }
     }
   }
   let io = AgentIo::{
@@ -177,18 +175,8 @@ test "patience: a turn that never answers is interrupted as its late answer come
   debug_assert(at_late > 0 && !rig.state.waits.strays.contains("thr-1"), "its thread may be used again")
   debug_assert(rig.told.contains("gone a-1"), "told that it is over")
   debug_assert(rig.end_of("b-1").is_none() && rig.end_of("a-2").is_none(), "the other turns go on")
-  debug_assert(rig.coded == [("a-2", "station.notice.afreshContinuing")], "told of its new context, once")
-
-  // (in the thread it is kept by its key, and said in the station's language)
-  let (dir, db, owner, engine) = cp_store("afresh")
-  fo_seed_session(db, "k", "codex", "a", 0, "NULL", "m")
-  r2_seed_turn(db, "k", "t1", "a", "message", 10L)
-  coded_turn_notice(w, db, owner, "k", "t1", rig.coded[0].1)
-  let rows = fo_notices(db, "k")
-  debug_assert(rows.length() == 1 && rows[0].1.contains("station.notice.afreshContinuing") && rows[0].0 != "" && !rows[0].0.contains("did not confirm") && !rows[0].0.contains("station.notice"), "the row in the thread")
-  engine.close()
-  db.close()
-  nce_rm(dir)
+  let asked = base_codec::json_stringify(rig.asks("turn/start")[2].1)
+  debug_assert(asked.contains("thr-3") && asked.contains("This is a new conversation. Read session_history"), "its agent is told to read back: " + asked)
 }
 
 test "patience: no compaction while its last turn may be at work, the session left in its thread" (w : World) {
@@ -210,7 +198,7 @@ test "patience: no compaction while its last turn may be at work, the session le
   })
   debug_assert(rig.end_of("a-2") is Some((CODEX_THREAD_LEFT, _)), "refused, with why")
   debug_assert(rig.asks("thread/start").length() == 2 && rig.asks("thread/compact/start").length() == 0, "no new thread is made to compact")
-  debug_assert(rig.coded.length() == 0 && rig.state.waits.strays.contains("thr-1"), "its next message is the one to go on afresh")
+  debug_assert(rig.state.waits.strays.contains("thr-1"), "its next message is the one to go on afresh")
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
   let (said, _) = compact_failed_notice_payload(words, CODEX_THREAD_LEFT, TurnFailKind::Other)
   debug_assert(said.contains("暂无上下文") && !said.contains("Codex"), "said in the person's words: " + said)
@@ -394,7 +382,6 @@ test "patience: a thread whose turn may be at work on an app-server being replac
     if n == 35 {
       let next = next_on("a-2")
       debug_assert(next.asks("thread/resume").length() == 0 && next.asks("thread/start").length() == 1 && next.asks("turn/start").length() == 1, "gone on with in a new thread")
-      debug_assert(next.coded == [("a-2", "station.notice.afreshContinuing")], "and says so, once")
       let compact = cp_rig()
       compact.account.follows(rig.account)
       let (t, _, _) = cx_make_turn("", "chat:a", "a-3", "thr-1", "{}", user_line("/compact"), true, compact.sessions)
@@ -407,7 +394,7 @@ test "patience: a thread whose turn may be at work on an app-server being replac
       let gone = rig.asks("thread/unsubscribe")
       debug_assert(gone.length() == 1 && field(gone[0].1, "threadId") == "thr-1", "let go of once it ended")
       let next = next_on("a-4")
-      debug_assert(next.asks("thread/resume").length() == 1 && next.asks("thread/start").length() == 0 && next.coded.length() == 0, "then it is resumed as ever")
+      debug_assert(next.asks("thread/resume").length() == 1 && next.asks("thread/start").length() == 0, "then it is resumed as ever")
     }
   })
   debug_assert(rig.end_of("b-1").is_none(), "the turn beside it goes on")

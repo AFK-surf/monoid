@@ -79,7 +79,7 @@ test "context afresh: non-compacting runtime and request-body-too-large rotate o
   )
   debug_assert(launched.length() == 1 && launched[0].0 == "" && launched[0].1 == "t-cp-1:continue rendering", "relaunched with cleared runtime_session_id and opening prompt")
   debug_assert(owner.read_back.get("s-cp") == Some(true), "read_back armed for new conversation")
-  debug_assert(ca_afresh_notices(db, "s-cp") == 1, "afreshContinuing notice posted")
+  debug_assert(ca_afresh_notices(db, "s-cp") == 0, "its chat told nothing: it goes on by itself")
   debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-cp") == 1, "ContextAfresh guard armed")
 
   // 2. A second consecutive context failure in the same turn chain must NOT loop, even if a new runtime_session_id opened.
@@ -453,7 +453,7 @@ test "context afresh: deferred borrow/hold commit and rollback, full state resto
   let committed = match commit_staged_afresh_if_any(db, owner, "s-def-ok", now + 500L, w_opt=None) { Ok(b) => b; Err(e) => panic(e) }
   debug_assert(committed && !owner.failover.staged_afresh.contains("s-def-ok"), "deferred commit clears staged_afresh")
   debug_assert(ca_compactions(db, "s-def-ok") == "", "deferred commit clears compactions")
-  debug_assert(ca_afresh_notices(db, "s-def-ok") == 1, "deferred commit posts afreshContinuing notice")
+  debug_assert(ca_afresh_notices(db, "s-def-ok") == 0, "its chat told nothing of a deferred commit either")
   debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-def-ok") == 1, "deferred commit arms ContextAfresh=1")
 
   // 3. P1-2: afresh_continue_session returns Err((409, ...)) and rolls back when retry_failed_checked returns TerminalNotice.
@@ -490,15 +490,14 @@ test "context afresh: deferred borrow/hold commit and rollback, full state resto
     prev_held_said: Some("held-err"),
     prev_handed_unread: "",
     prev_written_ids: [],
-    notice: "station.notice.afreshContinuing",
-    said: "afresh",
+    said: "",
     is_auto: true,
     auto_turn: "t-err",
     auto_error_msg: "400 request body too large",
     auto_has_prompt: true,
   }
   owner.read_back.set("s-err", true)
-  let commit_err = commit_afresh_context(closed_db, owner, "s-err", bad_stage, "station.notice.afreshContinuing", "afresh", now)
+  let commit_err = commit_afresh_context(closed_db, owner, "s-err", bad_stage, now)
   debug_assert(commit_err.is_err(), "commit_afresh_context propagates db.tx error")
   debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-err") == 0, "failed commit does not arm ContextAfresh")
   let rb_err = rollback_afresh_context(closed_db, owner, "s-err", bad_stage)
@@ -603,7 +602,7 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
   debug_assert(fb_tried.length() == 2 && fb_tried[0] == "gr1" && fb_tried[1] == "gr2", "fallback launched on gr2 after gr1 auth failure")
   debug_assert(!owner.failover.staged_afresh.contains("s-r3-fb"), "staged_afresh committed via fallback launch")
   debug_assert(ca_compactions(db, "s-r3-fb") == "", "compactions cleared on fallback launch commit")
-  debug_assert(ca_afresh_notices(db, "s-r3-fb") == 1, "afreshContinuing notice posted once on fallback commit")
+  debug_assert(ca_afresh_notices(db, "s-r3-fb") == 0, "its chat told nothing on fallback commit")
   debug_assert(owner.retries.count_of(RetryCountKind::ContextAfresh, "s-r3-fb") == 1, "ContextAfresh armed on fallback commit")
 
   // 1b. P1: real resume_deferred_failover -> unrecoverable failure rolls back staged_afresh cleanly.
@@ -638,7 +637,7 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
   rpf_insert_session(db, dir, "s-r3-park", 99L, "cc-ok", 1)
   debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-park', compactions='[8000]' WHERE key='s-r3-park'").is_ok(), "seed park session")
   debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-park','s-r3-park','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',99,'cc-ok',99,2)").is_ok(), "seed failed turn for park")
-  let staged_park = match stage_afresh_context(db, owner, "s-r3-park", "rs-r3-park", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  let staged_park = match stage_afresh_context(db, owner, "s-r3-park", "rs-r3-park", "", said="going on afresh") { Ok(st) => st; Err((_, e)) => panic(e) }
   owner.failover.staged_afresh.set("s-r3-park", staged_park)
   debug_assert(park_for_login(owner, "cc-ok", "s-r3-park", "", ParkedRetry("s-r3-park", "{\"readBack\":true,\"continue\":true,\"thread\":99,\"seq\":2}")), "park ParkedRetry")
   debug_assert(has_pending_afresh_launch(owner, "s-r3-park"), "has_pending_afresh_launch sees ParkedRetry")
@@ -647,7 +646,7 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
   // 2b. P1: real ParkedRetry abandon -> replay_parked rolls back staged_afresh cleanly.
   rpf_insert_session(db, dir, "s-r3-park-ab", 100L, "cc-ok", 1)
   debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-park-ab', compactions='[8100]' WHERE key='s-r3-park-ab'").is_ok(), "seed park-ab session")
-  let staged_park_ab = match stage_afresh_context(db, owner, "s-r3-park-ab", "rs-r3-park-ab", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  let staged_park_ab = match stage_afresh_context(db, owner, "s-r3-park-ab", "rs-r3-park-ab", "", said="going on afresh") { Ok(st) => st; Err((_, e)) => panic(e) }
   owner.failover.staged_afresh.set("s-r3-park-ab", staged_park_ab)
   debug_assert(db.exec("UPDATE sessions SET archived_at=" + now.to_string() + " WHERE key='s-r3-park-ab'").is_ok(), "archive park-ab")
   debug_assert(park_for_login(owner, "cc-ok", "s-r3-park-ab", "", ParkedRetry("s-r3-park-ab", "{\"readBack\":true,\"continue\":true,\"thread\":100,\"seq\":2}")), "park abandoned ParkedRetry")
@@ -657,10 +656,20 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
   debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-wait', compactions='[8500]' WHERE key='s-r3-wait'").is_ok(), "seed wait session")
   debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-wait','s-r3-wait','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',101,'cc-ok',101,2)").is_ok(), "seed failed turn for wait")
   let wait_row = match db.first("SELECT * FROM sessions WHERE key='s-r3-wait'", []) { Ok(Some(r)) => r; _ => panic("wait row") }
-  let staged_wait = match stage_afresh_context(db, owner, "s-r3-wait", "rs-r3-wait", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  let staged_wait = match stage_afresh_context(db, owner, "s-r3-wait", "rs-r3-wait", "", said="going on afresh") { Ok(st) => st; Err((_, e)) => panic(e) }
   owner.failover.staged_afresh.set("s-r3-wait", staged_wait)
+
+  // 2d. A person's own press (a fresh context and go on): done, and said in the chat.
+  rpf_insert_session(db, dir, "s-r3-press", 102L, "cc-ok", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='rs-r3-press' WHERE key='s-r3-press'").is_ok(), "seed pressed session")
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile,about_thread,about_n) VALUES('t-r3-press','s-r3-press','message'," + now.to_string() + "," + (now + 100L).to_string() + ",'failed','context: 400 request body too large',102,'cc-ok',102,2)").is_ok(), "seed failed turn for press")
   scope(w, fn(s : Scope) -> Unit {
     bpr_launcher(s, launches, launched)
+    let pressed = afresh_continue_session(w, s, engine, db, owner, "s-r3-press", "{\"readBack\":true,\"continue\":true,\"thread\":102,\"seq\":2}", "en")
+    debug_assert(pressed is Ok(_) && ca_rs_id(db, "s-r3-press") == "" && ca_afresh_notices(db, "s-r3-press") == 1, "a person's own press goes on afresh, and its chat is told")
+    let _ = owner.active.remove("s-r3-press")
+    owner.unclaim("s-r3-press")
+    debug_assert(db.exec("UPDATE sessions SET running=0 WHERE key='s-r3-press'").is_ok(), "its slot is free again")
     // First replay ParkedRetry items (s-r3-park launches & commits; s-r3-park-ab fails & rolls back).
     replay_parked(w, s, engine, db, owner, "cc-ok")
     debug_assert(!owner.failover.staged_afresh.contains("s-r3-park"), "ParkedRetry replay commits staged_afresh")
@@ -681,7 +690,7 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
     launches.close()
   })
   let went = bpr_launched(launched)
-  debug_assert(went.length() == 2, "both ParkedRetry and cap_queue ResumeWake launched: " + went.join(","))
+  debug_assert(went.length() == 3, "the press, ParkedRetry and cap_queue ResumeWake launched: " + went.join(","))
   debug_assert(!owner.failover.staged_afresh.contains("s-r3-wait"), "staged_afresh committed automatically on wake_auto launch")
   debug_assert(ca_rs_id(db, "s-r3-wait") == "", "runtime_session_id cleared after wake_auto commit")
   debug_assert(ca_compactions(db, "s-r3-wait") == "", "compactions cleared after wake_auto commit")
@@ -689,7 +698,7 @@ test "context afresh round 3: canonical launch commit across Waiting/deferred fa
 
   // 3. P1: real drain_due_waits rolls back staged_afresh when a waiting session is archived/abandoned.
   ca_seed_with_history(db, "s-r3-ab", "grok", "gr1", "grok-4", "rs-r3-ab", now)
-  let staged_ab = match stage_afresh_context(db, owner, "s-r3-ab", "rs-r3-ab", "") { Ok(st) => st; Err((_, e)) => panic(e) }
+  let staged_ab = match stage_afresh_context(db, owner, "s-r3-ab", "rs-r3-ab", "", said="going on afresh") { Ok(st) => st; Err((_, e)) => panic(e) }
   owner.failover.staged_afresh.set("s-r3-ab", staged_ab)
   debug_assert(db.exec("UPDATE sessions SET archived_at=" + now.to_string() + " WHERE key='s-r3-ab'").is_ok(), "archive waiting session")
   owner.waiting.set("s-r3-ab", WaitingTimer::{ due_mono_ms: 500L, seconds: 5L })
