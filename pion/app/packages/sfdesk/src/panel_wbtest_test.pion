@@ -458,16 +458,34 @@ test "window_side terminal switches cleanly across side-by-side 721x769 and draw
     }
   }
   let tab = station_tab_key("terminal", "ws1/st1", screen="term-wside")
+  let prefs = codec::Json::Object(collections::ordered_map_from_array([
+    ("workspace", codec::Json::String("ws1")),
+  ]))
+  let spaces = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("loaded", codec::Json::True),
+      ("account", codec::Json::Object(collections::ordered_map_from_array([
+        ("email", codec::Json::String("lin@example.com")),
+      ]))),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("家")),
+        ])),
+      ])),
+    ])),
+  ])
   let base = sfbase::made_source(topic=fn(name, _params) {
-    if name == "chat" {
-      Some(codec::Json::Object(collections::ordered_map_from_array([
+    match name {
+      "chat" => Some(codec::Json::Object(collections::ordered_map_from_array([
         ("tabs", codec::Json::Object(collections::ordered_map_from_array([
           ("open", codec::Json::Array([codec::Json::String(tab)])),
           ("shown", codec::Json::String(tab)),
         ]))),
       ])))
-    } else {
-      Option::None
+      "prefs" => Some(prefs)
+      "workspaces" => Some(spaces)
+      _ => Option::None
     }
   })
   let src = sfbase::Source::{
@@ -504,7 +522,7 @@ test "window_side terminal switches cleanly across side-by-side 721x769 and draw
     },
   }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-w1", title: "Window", station_name: "Willow", chat_id: "" }
-  let side = signals::signal(([tab], tab))
+  let side = signals::signal(([], ""))
   let tips = sf::TipLayer::new(fn() { Option::None })
   let t = ui::Tester::tree(fn(root) {
     sf::set_comma_look(true)
@@ -513,38 +531,74 @@ test "window_side terminal switches cleanly across side-by-side 721x769 and draw
     root.box(fn(page) { page.grow(.Is(1.0), loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/panel_wbtest_test.pion@stillfail") |> ignore
     window_side_node(root, src, r, side, tips)
   }, w=721.0, h=769.0, dark=false, platform=0, corners_held=false, loc="src/sfdesk/panel_wbtest_test.pion@stillfail")
+  t.draw()
+  side.set(([tab], tab))
   t.run_for(ui::move_most_ms)
-  let mut fail = ""
-  if recorded.is_empty() {
-    fail = "window_side 721x769: missing initial terminal.view"
+  let want_cells = fn(w : Double, h : Double) -> (Int, Int) {
+    let (cw, _, _) = ui::terminal_grid_metrics(12.5)
+    let raw_c = if cw > 0.0 { ((w - 2.0 * 14.0) / cw).to_int() } else { 80 }
+    let raw_r = ((h - 42.0 - 2.0 * 10.0) / 19.0).to_int()
+    (if raw_c < 20 { 20 } else { raw_c }, if raw_r < 6 { 6 } else { raw_r })
+  }
+  let drawer_spec = sf::DrawerSpec::default()
+  let drawer_corner_room = if ui::window_keys_own_now() { 0.0 } else { drawer_key_room() }
+  let drawer_bar_down = if drawer_corner_room > 0.0 {
+    drawer_corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
   } else {
+    0.0
+  }
+  let drawer_w_at = fn(win_w : Double) { sf::dmin(side_over_w, sf::dmax(0.0, win_w - 2.0 * drawer_spec.inset)) }
+  let side_term_h = sf::dmax(0.0, 769.0 - side_bar_h(false))
+  let drawer_term_h = sf::dmax(0.0, 769.0 - 2.0 * drawer_spec.inset - drawer_bar_down - side_bar_h(false))
+  let (want_721_c, want_721_r) = want_cells(side_width(721.0) - 1.0, side_term_h)
+  let (want_720_c, want_720_r) = want_cells(drawer_w_at(720.0) - 1.0, drawer_term_h)
+  let (want_420_c, want_420_r) = want_cells(drawer_w_at(420.0) - 1.0, drawer_term_h)
+  let (want_1100_c, want_1100_r) = want_cells(side_width(1100.0) - 1.0, side_term_h)
+  let fails : Array[String] = []
+  if !(sfbase::workspace_in_view(src).0 is Some(_)) {
+    fails.push("workspace_in_view(src) returned None; pane_w_at would fall back to ww")
+  }
+  if recorded.is_empty() {
+    fails.push("window_side 721x769: missing initial terminal.view")
+  } else {
+    let first = recorded[0]
     let init = recorded[recorded.length() - 1]
+    if first.0 != "view" || first.1 != want_721_c || first.2 != want_721_r {
+      fails.push("window_side 721x769 first view mismatch: got \{first.0}:\{first.1}x\{first.2} want=view:\{want_721_c}x\{want_721_r}")
+    }
+    if init.1 != want_721_c || init.2 != want_721_r {
+      fails.push("window_side 721x769 side-by-side initial \{init.0}:\{init.1}x\{init.2} want=\{want_721_c}x\{want_721_r}")
+    }
     let before_drawer = recorded.length()
     t.resize(720.0, 769.0)
     t.run_for(ui::move_most_ms)
     let drawer = recorded[recorded.length() - 1]
-    let drawer_spec = sf::DrawerSpec::default()
-    let drawer_corner_room = if ui::window_keys_own_now() { 0.0 } else { drawer_key_room() }
-    let drawer_bar_down = if drawer_corner_room > 0.0 {
-      drawer_corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
-    } else {
-      0.0
+    if recorded.length() <= before_drawer || drawer.0 != "resize" || drawer.1 != want_720_c || drawer.2 != want_720_r || drawer.1 <= init.1 {
+      fails.push("window_side 721->720 drawer resize mismatch: count \{before_drawer}->\{recorded.length()} init=\{init.1}x\{init.2} last=\{drawer.0}:\{drawer.1}x\{drawer.2} want=\{want_720_c}x\{want_720_r}")
     }
-    let drawer_term_h = sf::dmax(0.0, 769.0 - 2.0 * drawer_spec.inset - drawer_bar_down - side_bar_h(false))
-    let raw_drawer_rows = ((drawer_term_h - 42.0 - 20.0) / 19.0).to_int()
-    let want_drawer_rows = if raw_drawer_rows < 6 { 6 } else { raw_drawer_rows }
-    if recorded.length() <= before_drawer || drawer.0 != "resize" || (drawer.1 == init.1 && drawer.2 == init.2) || drawer.2 != want_drawer_rows {
-      fail = "window_side 721->720 drawer did not send expected terminal.resize: count \{before_drawer}->\{recorded.length()} init=\{init.1}x\{init.2} last=\{drawer.0}:\{drawer.1}x\{drawer.2} want_rows=\{want_drawer_rows} term_h=\{drawer_term_h}"
-    } else {
-      let before_back = recorded.length()
-      t.resize(721.0, 769.0)
-      t.run_for(ui::move_most_ms)
-      let back = recorded[recorded.length() - 1]
-      if recorded.length() <= before_back || back.0 != "resize" || back.1 != init.1 || back.2 != init.2 {
-        fail = "window_side 720->721 side did not restore \{init.1}x\{init.2}: count \{before_back}->\{recorded.length()} last=\{back.0}:\{back.1}x\{back.2}"
-      }
+    let before_narrow = recorded.length()
+    t.resize(420.0, 769.0)
+    t.run_for(ui::move_most_ms)
+    let narrow = recorded[recorded.length() - 1]
+    if recorded.length() <= before_narrow || narrow.0 != "resize" || narrow.1 != want_420_c || narrow.2 != want_420_r {
+      fails.push("window_side 720->420 narrow drawer resize mismatch: count \{before_narrow}->\{recorded.length()} last=\{narrow.0}:\{narrow.1}x\{narrow.2} want=\{want_420_c}x\{want_420_r}")
+    }
+    let before_back = recorded.length()
+    t.resize(721.0, 769.0)
+    t.run_for(ui::move_most_ms)
+    let back = recorded[recorded.length() - 1]
+    if recorded.length() <= before_back || back.0 != "resize" || back.1 != init.1 || back.2 != init.2 {
+      fails.push("window_side 420->721 side did not restore \{init.1}x\{init.2}: count \{before_back}->\{recorded.length()} last=\{back.0}:\{back.1}x\{back.2}")
+    }
+    let before_wide = recorded.length()
+    t.resize(1100.0, 769.0)
+    t.run_for(ui::move_most_ms)
+    let wide = recorded[recorded.length() - 1]
+    if recorded.length() <= before_wide || wide.0 != "resize" || wide.1 != want_1100_c || wide.2 != want_1100_r {
+      fails.push("window_side 721->1100 wide side-by-side resize mismatch: count \{before_wide}->\{recorded.length()} last=\{wide.0}:\{wide.1}x\{wide.2} want=\{want_1100_c}x\{want_1100_r}")
     }
   }
+  let fail = fails.join(" | ")
   t.dispose()
   sf::set_comma_look(prev_comma)
   reset()
