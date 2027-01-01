@@ -247,3 +247,27 @@ test("methods called after close() fail cleanly with SqlError instead of derefer
     assert.throws(op, (err: unknown) => err instanceof SqlError && /closed/i.test(err.message));
   }
 });
+
+test("WasmSql checks deadline budgets every 50 VM steps so cold scans preempt promptly", () => {
+  const sql = fresh();
+  try {
+    sql.exec("CREATE TABLE job (station TEXT, id TEXT, open INT, json TEXT)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 600; i++) sql.run("INSERT INTO job VALUES ('ws/a', ?, 1, 'x')", [`j${i}`]);
+    sql.exec("COMMIT");
+
+    let nowMs = 1000;
+    const origNow = performance.now.bind(performance);
+    performance.now = () => nowMs;
+    try {
+      // Advance past deadline on the very first progress callback by passing ms=0.
+      const res = sql.allWithin({ steps: 2_000_000, ms: 0 }, "SELECT rowid, station, id FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid LIMIT 64");
+      assert.ok("preempted" in res && res.preempted.by === "ms");
+      assert.equal(res.preempted.steps, 50);
+    } finally {
+      performance.now = origNow;
+    }
+  } finally {
+    sql.close();
+  }
+});
