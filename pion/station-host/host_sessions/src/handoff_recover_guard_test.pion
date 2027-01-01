@@ -1,0 +1,405 @@
+// Deterministic zero-sleep tests for PR-2: earliest handoff recover deadline (no premature doubling
+// or early-reentry pushback), unified handoff timers delay (non-spin while running), tri-state
+// `HandoffUnlinkResult`, `handoffId` mismatch 409 before finalize, `activate_gen` orphan guard,
+// `-1L`-only recovery release, and `handoff_outgoing` skipping unparseable files.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "handoff_recover_guard: backoff, early reentry with full pool, and unified timers delay" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("hrg-backoff")
+  let db = sw_db(dir)
+  da_ok(station_store::ensure_job_runs(db), "ensure_job_runs")
+  let owner = hs_owner(dir)
+
+  // First arm from 0L sets base backoff (2s) and deadline = now + 2s.
+  handoff_schedule_recover_backoff(owner, 1000L)
+  debug_assert(owner.failover.handoff_recover_backoff_ms == HANDOFF_RECOVER_BASE_MS, "first backoff is base")
+  debug_assert(owner.failover.handoff_recover_next_mono == 1000L + HANDOFF_RECOVER_BASE_MS, "first deadline set")
+
+  // Concurrent failures before retry fires keep both earlier deadline and current backoff_ms.
+  handoff_schedule_recover_backoff(owner, 1500L)
+  handoff_schedule_recover_backoff(owner, 1800L)
+  debug_assert(owner.failover.handoff_recover_backoff_ms == HANDOFF_RECOVER_BASE_MS, "concurrent failures must not double backoff_ms")
+  debug_assert(owner.failover.handoff_recover_next_mono == 1000L + HANDOFF_RECOVER_BASE_MS, "earlier deadline preserved")
+
+  // Strictly earlier candidate replaces a later non-zero deadline and updates backoff_ms together.
+  owner.failover.handoff_recover_backoff_ms = 0L
+  owner.failover.handoff_recover_next_mono = 50000L
+  handoff_schedule_recover_backoff(owner, 1000L)
+  debug_assert(owner.failover.handoff_recover_backoff_ms == HANDOFF_RECOVER_BASE_MS, "earlier candidate updates backoff_ms")
+  debug_assert(owner.failover.handoff_recover_next_mono == 1000L + HANDOFF_RECOVER_BASE_MS, "earlier candidate lowers deadline")
+
+  // Immediate retry sentinel (1L) preserves both 1L and backoff_ms.
+  owner.failover.handoff_recover_next_mono = 1L
+  handoff_schedule_recover_backoff(owner, 2000L)
+  debug_assert(owner.failover.handoff_recover_backoff_ms == HANDOFF_RECOVER_BASE_MS, "sentinel 1L keeps backoff_ms")
+  debug_assert(owner.failover.handoff_recover_next_mono == 1L, "sentinel 1L preserved")
+
+  // Exponential growth caps at HANDOFF_RECOVER_MAX_MS (60s).
+  owner.failover.handoff_recover_next_mono = 0L
+  owner.failover.handoff_recover_backoff_ms = HANDOFF_RECOVER_MAX_MS
+  handoff_schedule_recover_backoff(owner, 5000L)
+  debug_assert(owner.failover.handoff_recover_backoff_ms == HANDOFF_RECOVER_MAX_MS, "backoff caps at max")
+  debug_assert(owner.failover.handoff_recover_next_mono == 5000L + HANDOFF_RECOVER_MAX_MS, "capped deadline uses max")
+
+  // P1 #2: Early reentry into maybe_submit_handoff_recover with a full pool preserves deadline & backoff.
+  let sk = "chat:hrg-early"
+  let _ = csh_chat_seed_native(db, dir, sk, "ws-1", 0)
+  debug_assert(handoff_write_json(handoff_out_path(dir, sk), csh_went(sk, "h-early", "there", "om_1", [])), "write out")
+  let full_pool = WaitPool::new(1, 1)
+  debug_assert(full_pool.submit(Job::HandoffWork(HandoffPoolJob::Recover(HandoffRecoverJob::{
+    data: dir, here: "st-a", moves: ImmArray::from_array([]), stop: owner.stop, plane: host_mesh::PlaneInbox::new(), box: owner.box,
+  }))), "fill pool")
+  owner.failover.handoff_pool = Some(full_pool)
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  owner.failover.handoff_recover_running = false
+  owner.failover.handoff_recover_next_mono = 3000L
+  owner.failover.handoff_recover_backoff_ms = 2000L
+  maybe_submit_handoff_recover(db, owner, "st-a", 2999L)
+  debug_assert(owner.failover.handoff_recover_next_mono == 3000L, "early full-pool call keeps deadline 3000")
+  debug_assert(owner.failover.handoff_recover_backoff_ms == 2000L, "early full-pool call keeps backoff 2000")
+  maybe_submit_handoff_recover(db, owner, "st-a", 3000L)
+  debug_assert(owner.failover.handoff_recover_next_mono == 7000L, "due full-pool call advances deadline to 7000")
+  debug_assert(owner.failover.handoff_recover_backoff_ms == 4000L, "due full-pool call doubles backoff to 4000")
+
+  // P2 #4: Unified handoff_timers_delay_ms covers recover, sweep, and batch retry on one clock.
+  owner.failover.handoff_recover_running = false
+  owner.failover.handoff_recover_next_mono = 0L
+  owner.failover.handoff_sweep_next_mono = 0L
+  owner.failover.handoff_batch_retry_next_mono = 500L
+  debug_assert(handoff_timers_delay_ms(owner, 1000L) == -1L, "idle with empty batch queue is -1L")
+  owner.failover.handoff_recover_next_mono = 3200L
+  debug_assert(handoff_timers_delay_ms(owner, 1000L) == 2200L, "future recover exact delta")
+  owner.failover.handoff_recover_next_mono = 1L
+  debug_assert(handoff_timers_delay_ms(owner, 5000L) == 0L, "expired recover returns 0L")
+  // While running=true, recover suppresses spin yet sweep still wakes precisely at 2000L.
+  owner.failover.handoff_recover_running = true
+  owner.failover.handoff_sweep_next_mono = 7000L
+  debug_assert(handoff_timers_delay_ms(owner, 5000L) == 2000L, "running suppresses recover spin while honoring sweep")
+  owner.failover.handoff_sweep_next_mono = 0L
+  debug_assert(handoff_timers_delay_ms(owner, 5000L) == -1L, "running with no other timer returns -1L")
+  owner.failover.handoff_batch_queue.push(BatchHandoffItem::{ key: sk, ws: "ws-1", to: "st-b", unlock_auto: true, resume_unanswered: false, home: true })
+  owner.failover.handoff_batch_retry_next_mono = 6200L
+  debug_assert(handoff_timers_delay_ms(owner, 5000L) == 1200L, "queued batch retry honored")
+
+  db.close()
+  occ_rm(dir)
+}
+
+test "handoff_recover_guard: tri-state unlink_if_id and handoff_outgoing skips corrupt files" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("hrg-unlink")
+  let owner = hs_owner(dir)
+  let path = handoff_out_path(dir, "s-unlink")
+
+  // Absent file returns Removed (no-op).
+  debug_assert(handoff_unlink_if_id(path, "hid-1") is HandoffUnlinkResult::Removed, "absent path is Removed")
+
+  // Empty expected id returns Failed without unlinking even when disk omits handoffId.
+  debug_assert(handoff_write_json(path, base_codec::json_obj([("session", base_codec::json_str("s-unlink"))])), "write record without id")
+  debug_assert(handoff_unlink_if_id(path, "") is HandoffUnlinkResult::Failed, "empty expected id is Failed")
+  debug_assert(handoff_read_json(path).is_some(), "record without id retained")
+
+  // Corrupt JSON returns Failed without unlinking, and handoff_outgoing skips it (P2 #3).
+  debug_assert(station_sys::write_file_mode(path, "{bad-json".to_bytes(), 384, false), "write corrupt file")
+  debug_assert(handoff_unlink_if_id(path, "hid-1") is HandoffUnlinkResult::Failed, "corrupt file is Failed")
+  let (found, whole) = handoff_outgoing(owner)
+  debug_assert(found.length() == 0 && whole, "outgoing skips corrupt file cleanly")
+  debug_assert(station_sys::read_file_strict(path) is Ok(_), "corrupt file retained by both unlink_if_id and handoff_outgoing")
+
+  // Valid JSON with mismatched handoffId returns DifferentId and keeps newer file.
+  debug_assert(handoff_write_json(path, base_codec::json_obj([("handoffId", base_codec::json_str("hid-new"))])), "write new record")
+  debug_assert(handoff_unlink_if_id(path, "hid-old") is HandoffUnlinkResult::DifferentId, "mismatched id is DifferentId")
+  debug_assert(handoff_record(path) is Ok(Some(r)) && field(r, "handoffId") == "hid-new", "new record preserved")
+
+  // Matching handoffId unlinks and returns Removed.
+  debug_assert(handoff_unlink_if_id(path, "hid-new") is HandoffUnlinkResult::Removed, "matching id is Removed")
+  debug_assert(handoff_record(path) is Ok(None), "file gone after matching unlink")
+
+  occ_rm(dir)
+}
+
+test "handoff_recover_guard: stale receipts, mismatch 409 before finalize, and activate_gen orphan guard" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("hrg-stale")
+  let db = sw_db(dir)
+  da_ok(station_store::ensure_job_runs(db), "ensure_job_runs")
+  csh_chat_seed_profile_ok(db)
+  let pool = h202_make_pool()
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let eng = r2_test_engine(dir, owner.events)
+  let admin = match host_runtime::Mailbox::new(16) { Ok(m) => m; Err(e) => panic(e) }
+  let box_m = match host_runtime::Mailbox::new(16) { Ok(m) => m; Err(e) => panic(e) }
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let remoting = open_remoting(w, eng, dir, dir, 0, db, jobs, owner.notices, Some(plane), box_m, admin, None)
+
+  let sk = "chat:hrg-live"
+  let tid = csh_chat_seed_native(db, dir, sk, "ws-1", 0)
+  let out_f = handoff_out_path(dir, sk)
+  let new_rec = base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")),
+    ("handoffId", base_codec::json_str("hid-gen2")),
+    ("session", base_codec::json_str(sk)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("to", base_codec::json_str("station-b")),
+    ("state", base_codec::json_str("activating")),
+    ("deltaEntries", base_codec::json_arr([])),
+    ("deltaDeliveries", base_codec::json_arr([])),
+  ])
+  debug_assert(handoff_write_json(out_f, new_rec), "seed gen2 out file")
+
+  let cancel_new = host_runtime::CancelToken::new()
+  let run_new = r2_make_run("a", "t-gen2", ["a"])
+  owner.failover.handoff_in_flight.set(sk, 200L)
+  owner.failover.handoff_active_jobs.set(sk, true)
+  owner.failover.handoff_probing.set(sk, 200L)
+  owner.failover.handoff_cancels.set(sk, (200L, cancel_new))
+  owner.failover.handoff_stages.set(sk, HandoffStage::{ stage: "activating", done: 1, total: 2, to_name: "B" })
+  owner.failover.handoff_rate_limit_runs.set(sk, HandoffParkedRun::{ token: 200L, run: run_new, leaving_id: "", tried: [], on_start: None })
+  owner.failover.handoff_activate_gen.set(sk, "hid-gen2")
+
+  let check_gen2_intact = fn(label : String) -> Unit {
+    debug_assert(owner.failover.handoff_in_flight.get(sk) == Some(200L), label + ": in_flight intact")
+    debug_assert(owner.failover.handoff_active_jobs.contains(sk), label + ": active_jobs intact")
+    debug_assert(owner.failover.handoff_probing.get(sk) == Some(200L), label + ": probing intact")
+    debug_assert(match owner.failover.handoff_cancels.get(sk) { Some((t, _)) => t == 200L; None => false }, label + ": cancels intact")
+    debug_assert(owner.failover.handoff_stages.contains(sk), label + ": stages intact")
+    debug_assert(match owner.failover.handoff_rate_limit_runs.get(sk) { Some(p) => p.token == 200L; None => false }, label + ": parked run intact")
+    debug_assert(owner.failover.handoff_activate_gen.get(sk) == Some("hid-gen2"), label + ": activate_gen intact")
+    debug_assert(handoff_record(out_f) is Ok(Some(r)) && field(r, "handoffId") == "hid-gen2", label + ": gen2 out file intact")
+  }
+
+  // 1) Stale run done / chat prepared / chat activate return 409 and preserve gen2.
+  let ch_run : Channel[host_http::Reply] = Channel::new(2)
+  let stale_run = CrossStationHandoffOutcome::{
+    deferred: false, resolved_runtime: "", choice: None, token: 100L, key: sk, ws: "ws-1", reason: "manual",
+    ok: false, retain_in_flight: false, to: "station-b", to_name: "B", target_session: "", target_link: "",
+    handoff_id: "hid-gen1", error: "old failure", failure_reason: "", threads: ImmArray::from_array([]),
+    record: "", turn: "", error_msg: "", fail_kind: TurnFailKind::Other,
+    pending_reply: Some(HandoffReply::ManualMove(host_http::Pending::waiting(ch_run))), subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, stale_run) })
+  match ch_run.try_recv() { Ok(Some(r)) => debug_assert(r.status == 409, "stale run returns 409"); _ => panic("missing reply") }
+  check_gen2_intact("stale run done")
+
+  let ch_prep : Channel[host_http::Reply] = Channel::new(2)
+  let stale_prep = NativeChatHandoffOutcome::{
+    deferred: false, resolved_runtime: "", choice: None, token: 100L, key: sk, ws: "ws-1", home_ws: "ws-1", reason: "manual",
+    ok: false, to: "station-b", to_name: "B", thread_a: tid, thread_b: 99L, target_link: "",
+    handoff_id: "hid-gen1", exported_max_n: 0L, exported_max_letter_n: 0L, error: "old failure",
+    failure_reason: "", turn: "", error_msg: "", fail_kind: TurnFailKind::Other,
+    pending_reply: Some(HandoffReply::ManualMove(host_http::Pending::waiting(ch_prep))),
+    subscription_only: false, allow_active_jobs_leave: false, exact_model: false,
+  }
+  scope(w, fn(s : Scope) -> Unit { handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, stale_prep) })
+  match ch_prep.try_recv() { Ok(Some(r)) => debug_assert(r.status == 409, "stale chat prepared returns 409"); _ => panic("missing reply") }
+  check_gen2_intact("stale chat prepared")
+
+  let ch_act : Channel[host_http::Reply] = Channel::new(2)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, sk, "ws-1", "ws-1", "station-b", tid, 99L, "", true, Some(HandoffWaiter::Http(host_http::Pending::waiting(ch_act))), 100L, handoff_id="hid-gen1")
+  match ch_act.try_recv() { Ok(Some(r)) => debug_assert(r.status == 409, "stale chat activate returns 409"); _ => panic("missing reply") }
+  check_gen2_intact("stale chat activate")
+
+  // 2) Stale handoffId in call_off / threads_call_off / release / connect activate_done keeps gen2 out file.
+  handoff_call_off(owner, sk, "ws-1", "", "")
+  let _ = handoff_threads_call_off(owner, sk, "ws-1", "station-b", "hid-gen1", 2000L)
+  handle_handoff_activate_done(owner, dir, sk, "hid-gen1", true)
+  let _ = handoff_release(owner, sk, handoff_id="hid-gen1", only_recover_token=true)
+  check_gen2_intact("stale id helpers")
+
+  // 3) P2 #1 & R4 P2 #2: Matching token with old handoff_id returns 409 before finalizing DB and keeps batch_active[sk].
+  owner.failover.handoff_batch_active.set(sk, 200L)
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at,handoff) VALUES(?1,'station-b','ws-1',?2,99,2000,'hid-gen2')", [base_codec::json_str(sk), sql_db::int64_to_json(tid)]).is_ok(), "seed handed_over")
+  let ch_mismatch : Channel[host_http::Reply] = Channel::new(2)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, sk, "ws-1", "ws-1", "station-b", tid, 99L, "https://still.fail/t", true, Some(HandoffWaiter::Http(host_http::Pending::waiting(ch_mismatch))), 200L, handoff_id="hid-gen1")
+  match ch_mismatch.try_recv() { Ok(Some(r)) => debug_assert(r.status == 409, "mismatched disk handoffId returns 409"); _ => panic("missing mismatch reply") }
+  check_gen2_intact("mismatch disk handoffId")
+  debug_assert(owner.failover.handoff_batch_active.get(sk) == Some(200L), "mismatch 409 preserves batch_active[sk]")
+  debug_assert(match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(sk)]) { Ok(Some(r)) => text_column(r, "ws") == "ws-1"; _ => false }, "mismatch leaves sessions.ws unchanged")
+
+  // 4) Matching token and handoffId finalize and clean up normally.
+  let ch_ok : Channel[host_http::Reply] = Channel::new(2)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, sk, "ws-1", "ws-1", "station-b", tid, 99L, "https://still.fail/t", true, Some(HandoffWaiter::Http(host_http::Pending::waiting(ch_ok))), 200L, handoff_id="hid-gen2")
+  match ch_ok.try_recv() { Ok(Some(r)) => debug_assert(r.status == 200, "matching activate returns 200"); _ => panic("missing ok reply") }
+  debug_assert(!owner.failover.handoff_in_flight.contains(sk) && !owner.failover.handoff_active_jobs.contains(sk) && handoff_record(out_f) is Ok(None), "matching activate cleaned up")
+
+  // 5) P2 #2: Active handoff_activate_gen protects active_jobs & stage; true orphan cleans both.
+  owner.failover.handoff_active_jobs.set(sk, true)
+  owner.failover.handoff_stages.set(sk, HandoffStage::{ stage: "activating", done: 1, total: 2, to_name: "B" })
+  owner.failover.handoff_activate_gen.set(sk, "hid-gen3")
+  let stale_orphan = CrossStationHandoffOutcome::{ ..stale_run, pending_reply: None }
+  scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, stale_orphan) })
+  debug_assert(owner.failover.handoff_active_jobs.contains(sk) && owner.failover.handoff_stages.contains(sk), "activate_gen protects active_jobs and stage")
+  let _ = owner.failover.handoff_activate_gen.remove(sk)
+  scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, stale_orphan) })
+  debug_assert(!owner.failover.handoff_active_jobs.contains(sk) && !owner.failover.handoff_stages.contains(sk), "true orphan cleaned")
+
+  // R5 P1 #1: handle_native_chat_activate_done read Err(_) returns 503, clears active_jobs & batch_active,
+  // keeps in_flight & stage, arms backoff, and recovers once file is readable again.
+  let sk_503 = "chat:hrg-503"
+  let tid_503 = csh_chat_seed_native(db, dir, sk_503, "ws-1", 0)
+  let out_503 = handoff_out_path(dir, sk_503)
+  let rec_503 = with_key(csh_went(sk_503, "h-503", "there", "om_503", []), "kind", base_codec::json_str("chat"))
+  debug_assert(handoff_write_json(out_503, rec_503), "write out_503")
+  let read_503_again = hn_unread(out_503)
+  let ok_pool_503 = WaitPool::new(1, 2)
+  owner.failover.handoff_pool = Some(ok_pool_503)
+  owner.failover.handoff_recover_running = false
+  owner.failover.handoff_in_flight.set(sk_503, 300L)
+  owner.failover.handoff_active_jobs.set(sk_503, true)
+  owner.failover.handoff_batch_active.set(sk_503, 300L)
+  owner.failover.handoff_stages.set(sk_503, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "B" })
+  owner.failover.handoff_recover_next_mono = 0L
+  owner.failover.handoff_recover_backoff_ms = 0L
+  let ch_503 : Channel[host_http::Reply] = Channel::new(2)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, sk_503, "ws-1", "ws-1", "station-b", tid_503, 99L, "", true, Some(HandoffWaiter::Http(host_http::Pending::waiting(ch_503))), 300L, handoff_id="h-503")
+  match ch_503.try_recv() { Ok(Some(r)) => debug_assert(r.status == 503, "read Err returns 503"); _ => panic("missing 503 reply") }
+  debug_assert(!owner.failover.handoff_active_jobs.contains(sk_503) && !owner.failover.handoff_batch_active.contains(sk_503), "503 clears active_jobs and batch_active")
+  debug_assert(owner.failover.handoff_in_flight.get(sk_503) == Some(300L) && owner.failover.handoff_stages.contains(sk_503), "503 keeps in_flight and stage")
+  debug_assert(owner.failover.handoff_recover_next_mono > 0L, "503 arms recovery backoff")
+  read_503_again()
+  let due_503 = owner.failover.handoff_recover_next_mono
+  maybe_submit_handoff_recover(db, owner, "st-a", due_503)
+  debug_assert(owner.failover.handoff_recover_running || !owner.failover.handoff_in_flight.contains(sk_503), "503 recovery proceeds once readable")
+  owner.failover.handoff_recover_running = false
+  let _ = model_pool_take(ok_pool_503)
+  let _ = station_sys::unlink(out_503)
+
+  eng.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "handoff_recover_guard: old aborted and vanished records preserve -42L reservation without waking" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("hrg-res")
+  let db = sw_db(dir)
+  da_ok(station_store::ensure_job_runs(db), "ensure_job_runs")
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let sk = "chat:hrg-res"
+  let tid = csh_chat_seed_native(db, dir, sk, "ws-1", 0)
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,1,?2)", [sql_db::int64_to_json(tid), base_codec::json_str(sk)]).is_ok(), "seed pending delivery")
+
+  // Both vanished file (Ok(None)) and old aborted record must keep -42L, stage, and inbox_changed=false.
+  owner.failover.handoff_in_flight.set(sk, -42L)
+  owner.failover.handoff_stages.set(sk, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "B" })
+  owner.inbox_changed = false
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([(sk, "h-gone")]), ImmArray::from_array([]), 0)
+  })
+  debug_assert(owner.failover.handoff_in_flight.get(sk) == Some(-42L) && owner.failover.handoff_stages.contains(sk) && !owner.inbox_changed, "Ok(None) preserves -42L and stage")
+
+  let old_aborted = with_key(csh_went(sk, "h-old", "there", "om_1", []), "kind", base_codec::json_str("chat"))
+  debug_assert(handoff_write_json(handoff_out_path(dir, sk), old_aborted), "write old aborted record")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([]), ImmArray::from_array([(sk, "h-old")]), 0)
+  })
+  debug_assert(owner.failover.handoff_in_flight.get(sk) == Some(-42L) && owner.failover.handoff_stages.contains(sk) && !owner.inbox_changed, "aborted preserves -42L and stage without waking")
+  debug_assert(!owner.active.contains(sk) && handoff_record(handoff_out_path(dir, sk)) is Ok(None), "old aborted file cleaned without waking deliver_pending")
+
+  // When -1L owns key, aborted releases and clears stage normally.
+  owner.failover.handoff_in_flight.set(sk, -1L)
+  debug_assert(handoff_write_json(handoff_out_path(dir, sk), old_aborted), "rewrite old aborted record")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([]), ImmArray::from_array([(sk, "h-old")]), 0)
+  })
+  debug_assert(!owner.failover.handoff_in_flight.contains(sk) && !owner.failover.handoff_stages.contains(sk) && owner.inbox_changed, "-1L aborted releases normally")
+
+  // R4 P1 #2: Partial scan failure (whole=false) with another session submitted (asked=true) keeps retry deadline armed.
+  // Uses hn_unread (directory replacement) rather than chmod(0) so it stays deterministic regardless of uid/permissions.
+  let sk_a = "chat:hrg-unreadable"
+  let sk_b = "chat:hrg-submit"
+  let _ = csh_chat_seed_native(db, dir, sk_a, "ws-1", 0)
+  let _ = csh_chat_seed_native(db, dir, sk_b, "ws-1", 0)
+  let out_a = handoff_out_path(dir, sk_a)
+  let out_b = handoff_out_path(dir, sk_b)
+  debug_assert(handoff_write_json(out_a, with_key(csh_went(sk_a, "h-a", "there", "om_a", []), "kind", base_codec::json_str("chat"))), "write out_a")
+  debug_assert(handoff_write_json(out_b, csh_went(sk_b, "h-b", "there", "om_b", [])), "write out_b")
+  let read_a_again = hn_unread(out_a)
+  let ok_pool = WaitPool::new(1, 2)
+  owner.failover.handoff_pool = Some(ok_pool)
+  owner.failover.handoff_recover_running = false
+  owner.failover.handoff_recover_next_mono = 0L
+  owner.failover.handoff_recover_backoff_ms = 0L
+  maybe_submit_handoff_recover(db, owner, "st-a", 1000L)
+  let submitted = match model_pool_take(ok_pool) { Some(Job::HandoffWork(HandoffPoolJob::Recover(j))) => j; _ => panic("expected B recover job") }
+  debug_assert(submitted.moves.length() == 1 && submitted.moves[0].contains(sk_b), "first scan submits B only")
+  debug_assert(owner.failover.handoff_recover_running && owner.failover.handoff_recover_next_mono > 0L, "whole=false && asked=true keeps A deadline")
+  scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([]), ImmArray::from_array([]), 0) })
+  debug_assert(!owner.failover.handoff_recover_running && owner.failover.handoff_recover_next_mono > 0L, "after B completes, A retry deadline remains armed")
+  read_a_again()
+  let _ = station_sys::unlink(out_a)
+  let _ = station_sys::unlink(out_b)
+
+  // R5 P1 #3: completed with no handed_over and old H1 out file protects -42L and stage without waking;
+  // check_handoff_move_ready_reply rejects -1L and accepts -2L.
+  let sk_cmp = "chat:hrg-cmp-res"
+  let _ = csh_chat_seed_native(db, dir, sk_cmp, "ws-1", 0)
+  let out_cmp = handoff_out_path(dir, sk_cmp)
+  debug_assert(handoff_write_json(out_cmp, with_key(csh_went(sk_cmp, "h-cmp-old", "there", "om_c", []), "kind", base_codec::json_str("chat"))), "write H1 out")
+  owner.failover.handoff_in_flight.set(sk_cmp, -42L)
+  owner.failover.handoff_stages.set(sk_cmp, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "B" })
+  owner.inbox_changed = false
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([(sk_cmp, "h-cmp-old")]), ImmArray::from_array([]), 0)
+  })
+  debug_assert(owner.failover.handoff_in_flight.get(sk_cmp) == Some(-42L) && owner.failover.handoff_stages.contains(sk_cmp) && !owner.inbox_changed, "completed protects -42L and stage without waking")
+  debug_assert(handoff_record(out_cmp) is Ok(None), "completed removed old H1 out file")
+  let sk_tok = "chat:hrg-tok-bound"
+  let _ = csh_chat_seed_native(db, dir, sk_tok, "ws-1", 0)
+  debug_assert(check_handoff_move_ready_reply(w, db, owner, sk_tok, "ws-1", -1L).status != 200, "move ready rejects -1L")
+  debug_assert(!owner.failover.handoff_in_flight.contains(sk_tok), "rejected -1L does not reserve")
+  debug_assert(check_handoff_move_ready_reply(w, db, owner, sk_tok, "ws-1", -2L).status == 200, "move ready accepts -2L")
+  debug_assert(owner.failover.handoff_in_flight.get(sk_tok) == Some(-2L), "accepted -2L reserved")
+
+  // R4 P1 #2 (move reserve): handoff_take_up_outgoing Ok(None) never clears -42L reservation or stage.
+  let sk_res = "chat:hrg-takeup-res"
+  let _ = csh_chat_seed_native(db, dir, sk_res, "ws-1", 0)
+  let out_res = handoff_out_path(dir, sk_res)
+  let old_res_rec = with_key(with_key(csh_went(sk_res, "h-res-old", "there", "om_r", []), "kind", base_codec::json_str("chat")), HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true))
+  debug_assert(handoff_write_json(out_res, old_res_rec), "write old uncommitted chat record")
+  owner.failover.handoff_in_flight.set(sk_res, -42L)
+  owner.failover.handoff_stages.set(sk_res, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "B" })
+  let (_, _) = handoff_take_up_outgoing(db, owner)
+  debug_assert(owner.failover.handoff_in_flight.get(sk_res) == Some(-42L) && owner.failover.handoff_stages.contains(sk_res), "take_up Ok(None) preserves -42L and stage")
+  debug_assert(new_handoff_move_reserve_token() <= -2L, "move reserve token strictly <= -2L")
+
+  eng.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "handoff_recover_guard: connect first-write failure never deadlocks positive token" (w : World) {
+  station_sys::set_world(w)
+  let m = hg_move("hrg-prep")
+  let owner = hs_owner(m.dir)
+  let eng = r2_test_engine(m.dir, owner.events)
+  ho_happens(m.store.db, owner, "1 ( 2b")
+  let job = m.job(w, owner)
+  let out_path = handoff_out_path(m.dir, job.key)
+  debug_assert(station_sys::mkdir_p(out_path), "block out_path with directory")
+  let out = execute_cross_station_handoff_with(
+    job,
+    fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { m.asked(w, req) },
+    fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+    read_fn=Some(m.routes().read),
+  )
+  debug_assert(!out.ok && !out.retain_in_flight && out.to == "" && out.handoff_id != "", "first-write failure returns non-retaining local cleanup outcome")
+  let _ = m.done(w, eng, owner, out)
+  debug_assert(!owner.failover.handoff_in_flight.contains(job.key) && !owner.failover.handoff_active_jobs.contains(job.key), "first-write failure clears in_flight and active_jobs")
+  debug_assert(owner.failover.handoff_recover_next_mono > 0L, "failed unlink arms recovery backoff")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(out_path)
+  owner.failover.handoff_recover_running = false
+  maybe_submit_handoff_recover(m.store.db, owner, "st1", owner.failover.handoff_recover_next_mono)
+  debug_assert(owner.failover.handoff_recover_next_mono == 0L && owner.failover.handoff_recover_backoff_ms == 0L && !owner.failover.handoff_recover_running, "clean scan clears backoff with no deadlock")
+  eng.close()
+  m.end()
+}
