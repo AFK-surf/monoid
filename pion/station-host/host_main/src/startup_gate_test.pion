@@ -214,3 +214,63 @@ test "startup_gate: run_serving_bg_fanout waits for on_serving, cancels immediat
     on_serv_5.close()
   })
 }
+
+test "startup_gate: run_serving_bg_fanout fires on_settle on success and non-cancelled abort only" (w : World) {
+  let on_serv_ok : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let tok_ok = host_runtime::CancelToken::new()
+  let pg_ok = PresenceReadyGate::new()
+  let sg_ok = PresenceReadyGate::new()
+  let settled_ok : Channel[Bool] = Channel::new(1)
+  pg_ok.settle(true)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(
+        pg_ok, on_serv_ok, tok_ok, sg_ok,
+        grace_ms=fn() { 0L },
+        on_settle=fn() { let _ = settled_ok.send(sg_ok.ready.load() == 1) },
+      )
+    })
+    debug_assert(on_serv_ok.send(true), "send on_serv_ok")
+    debug_assert(match settled_ok.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "on_settle ran after settle(true)")
+    on_serv_ok.close()
+  })
+
+  // Abort without token cancellation (e.g. presence gate failed) MUST invoke on_settle so sessions wakes.
+  let on_serv_abort : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let tok_abort = host_runtime::CancelToken::new()
+  let pg_abort = PresenceReadyGate::new()
+  let sg_abort = PresenceReadyGate::new()
+  let settled_abort : Channel[Bool] = Channel::new(1)
+  pg_abort.settle(false)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(
+        pg_abort, on_serv_abort, tok_abort, sg_abort,
+        grace_ms=fn() { 0L },
+        on_settle=fn() { let _ = settled_abort.send(sg_abort.ready.load() == 2) },
+      )
+    })
+    debug_assert(!sg_abort.wait(tok_abort), "aborted gate returns false")
+    debug_assert(match settled_abort.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "on_settle ran after non-cancelled abort")
+  })
+
+  // Abort WITH token cancellation MUST NOT invoke on_settle.
+  let on_serv_cancel : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let tok_cancel = host_runtime::CancelToken::new()
+  let pg_cancel = PresenceReadyGate::new()
+  let sg_cancel = PresenceReadyGate::new()
+  let settled_cancel = AtomicInt::new(0)
+  pg_cancel.settle(false)
+  host_runtime::cancel(tok_cancel)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_serving_bg_fanout(
+        pg_cancel, on_serv_cancel, tok_cancel, sg_cancel,
+        grace_ms=fn() { 0L },
+        on_settle=fn() { let _ = settled_cancel.fetch_add(1) },
+      )
+    })
+    debug_assert(!sg_cancel.wait(tok_cancel), "cancelled gate returns false")
+  })
+  debug_assert(settled_cancel.load() == 0, "on_settle not called when token is cancelled")
+}

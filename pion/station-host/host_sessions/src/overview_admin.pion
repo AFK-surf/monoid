@@ -549,6 +549,7 @@ fn publish_overview(
     spent.mark("placed")
     let seed_seq0 = sql_db::file_stamp_commit_seq()
     let seed_changes0 = db.total_changes()
+    let seed_stamp0 = resume_overview_stamp(data)
     let seed_mono = match now_mono { Some(f) => f(); None => owner.mono_ms() }
     let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails), phase~)
     spent.mark("shared")
@@ -584,8 +585,8 @@ fn publish_overview(
           view
         }, now=Some(owner.wall_ms(w)))
         spent.mark("told")
-        if !has_pending_status() && sql_db::file_stamp_commit_seq() == seed_seq0 && db.total_changes() == seed_changes0 {
-          me.overviews.resume_cache.seed_batch(batch, seed_mono, seed_seq0, seed_changes0)
+        if !has_pending_status() && sql_db::file_stamp_commit_seq() == seed_seq0 && db.total_changes() == seed_changes0 && seed_stamp0.is_some() && resume_overview_stamp(data) == seed_stamp0 {
+          me.overviews.resume_cache.seed_batch(batch, seed_mono, seed_seq0, seed_changes0, data=data, stamp=seed_stamp0)
         }
         let now = clock_monotonic_us() / 1000L
         match me.overviews.sources.told((me.overviews.source)(), now, now - from, sql_db::thread_cpu_ns() / 1000000L - cpu_from) {

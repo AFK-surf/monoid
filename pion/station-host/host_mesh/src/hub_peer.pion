@@ -612,7 +612,13 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         if first || mem_changed { self.hub_notify_memory(ws) }
       }
       // (what the hub keeps of the records is known now: this station's rows it lacks put to it)
-      self.records_publish(ws)
+      if self.in_burst {
+        if self.records_ready_for_ws(ws) {
+          self.hub.records.publish_pending.set(ws, true)
+        }
+      } else {
+        self.records_publish(ws)
+      }
       match self.hub.sync_inflight {
         Some((iws, iid, _)) if iws == ws && iid == hub_text(frame, "id") => {
           self.hub.sync_inflight = None

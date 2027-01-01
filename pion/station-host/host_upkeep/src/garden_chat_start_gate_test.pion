@@ -1,0 +1,63 @@
+// Zero-sleep deterministic unit tests for `GardenChatSync::start_ready` handover gating.
+import "host_runtime"
+import "station_cloud"
+import "station_jobs"
+import "station_sys"
+
+test "garden_chat_start_gate: wait_start_ready respects None, ready, abort, and cancel" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/sf-gc-gate-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base), "mkdir base")
+
+  // Case 1: abort (ready=2, done cancelled) exits cleanly without creating any DB files.
+  let stop_1 = host_runtime::CancelToken::new()
+  let ready_1 = AtomicInt::new(2)
+  let done_1 = host_runtime::CancelToken::new()
+  host_runtime::cancel(done_1)
+  scope(w, fn(s : Scope) -> Unit {
+    let sync = GardenChatSync::start_with_debounce(w, s, base + "/abort", stop_1, 0L, start_ready=Some((ready_1, done_1)))
+    let _ = sync
+  })
+  debug_assert(station_sys::lstat_raw(base + "/abort/garden/chat-sync.db").is_none(), "abort must not create chat-sync.db")
+
+  // Case 2: stop cancelled while pending exits cleanly without hanging or touching disk.
+  let stop_2 = host_runtime::CancelToken::new()
+  let ready_2 = AtomicInt::new(0)
+  let done_2 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let sync = GardenChatSync::start_with_debounce(w, s, base + "/cancel", stop_2, 0L, start_ready=Some((ready_2, done_2)))
+    sync.mark_session_dirty("chat:buffered")
+    host_runtime::cancel(stop_2)
+    sync.stop()
+  })
+  debug_assert(station_sys::lstat_raw(base + "/cancel/garden/chat-sync.db").is_none(), "cancel must not create chat-sync.db")
+
+  // Case 3: pending gate blocks DB open until ready=1 and done fires, while buffering dirty/moved state,
+  // then actually opens chat-sync.db once settled before shutdown.
+  let data_3 = base + "/open"
+  debug_assert(station_sys::mkdir_p(data_3), "mkdir data_3")
+  let stop_3 = host_runtime::CancelToken::new()
+  let ready_3 = AtomicInt::new(0)
+  let done_3 = host_runtime::CancelToken::new()
+  let db_ready_3 : Channel[Bool] = Channel::new(1)
+  let sync_3_box : Array[GardenChatSync] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let sync = GardenChatSync::start_with_debounce(w, s, data_3, stop_3, 0L, start_ready=Some((ready_3, done_3)), on_db_ready=Some(db_ready_3))
+    sync_3_box.push(sync)
+    sync.sync_bindings("ws-1", [("ws-1", station_cloud::CloudGarden::{ origin: "https://garden.example.com", tenant_slug: "t1", handle: "h1", token: "tok", files: false })])
+    sync.mark_session_dirty("chat:early")
+    let buffered = sync.state.with_lock(fn(st) { st.dirty_sessions.contains("chat:early") && st.bindings.length() == 1 })
+    debug_assert(buffered, "dirty session and binding buffered while start_ready pending")
+    debug_assert(station_sys::lstat_raw(data_3 + "/garden/chat-sync.db").is_none(), "db untouched while gate pending")
+    ready_3.store(1)
+    host_runtime::cancel(done_3)
+    debug_assert(match db_ready_3.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "worker opened chat-sync.db after gate settled")
+    debug_assert(station_sys::lstat_raw(data_3 + "/garden/chat-sync.db").is_some(), "chat-sync.db exists on disk after gate settled")
+    let still_buffered = sync.state.with_lock(fn(st) { st.bindings.length() == 1 && st.dirty_sessions.contains("chat:early") })
+    debug_assert(still_buffered, "buffered binding and dirty session preserved across gate wait")
+    host_runtime::cancel(stop_3)
+    sync.stop()
+  })
+  debug_assert(sync_3_box.length() == 1, "started cleanly")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(base)
+}

@@ -1,0 +1,50 @@
+// Zero-sleep deterministic tests for deferring `records_publish` during `in_burst` `state.sync.ok`.
+import "base_codec"
+import "station_sys"
+
+test "records: state.sync.ok defers records_publish to publish_pending during in_burst and publishes immediately outside burst" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(151, 152, "hub-sync-burst-defer")
+  p.hub.handle = Some(2)
+  p.hub.sending = 2L
+  p.hub.announced = [WSR_WS]
+  wsr_seed_merge(p, 5, "fb-", "peer-1", 100L)
+  p.hub.machine.welcomed = true
+  p.hub.machine.records = true
+  let _ = hp_drain_outbox(p)
+
+  // Inside burst: state.sync.ok must NOT call records_publish synchronously; it queues publish_pending.
+  p.in_burst = true
+  let sync_frame = base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("workspace", base_codec::json_str(WSR_WS)),
+    ("headSeq", base_codec::json_int64(1L)),
+    ("items", base_codec::json_arr([])),
+  ])
+  p.hub_peer_frame(sync_frame, 1000L, 1000L)
+  wsr_must(wsr_record_puts(p).length() == 0, "no synchronous state.put during in_burst")
+  wsr_must(p.hub.records.publish_pending.contains(WSR_WS), "publish_pending queued during in_burst")
+
+  // After burst ends: sync_records_tick flushes pending publish identically.
+  p.in_burst = false
+  p.sync_records_tick(1001L, 1001L)
+  let puts_after = wsr_record_puts(p)
+  wsr_must(puts_after.length() == 5, "all 5 local rows published after burst, got " + puts_after.length().to_string())
+
+  // Outside burst: state.sync.ok publishes synchronously as before.
+  let p2 = wsr_plane(153, 154, "hub-sync-no-burst")
+  p2.hub.handle = Some(2)
+  p2.hub.sending = 2L
+  p2.hub.announced = [WSR_WS]
+  wsr_seed_merge(p2, 3, "fn-", "peer-2", 100L)
+  p2.hub.machine.welcomed = true
+  p2.hub.machine.records = true
+  let _ = hp_drain_outbox(p2)
+  p2.in_burst = false
+  p2.hub_peer_frame(sync_frame, 2000L, 2000L)
+  let puts_sync = wsr_record_puts(p2)
+  wsr_must(puts_sync.length() == 3, "outside burst publishes immediately, got " + puts_sync.length().to_string())
+
+  p.hub.records.store.close()
+  p2.hub.records.store.close()
+}
