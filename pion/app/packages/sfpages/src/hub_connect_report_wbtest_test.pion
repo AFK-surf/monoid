@@ -252,7 +252,7 @@ test "team onboarding: its connector's page says at its top what it was put to, 
       ("not taken", cr_page(work=cr_waits("retryable")), [cr_t("untaken"), cr_t("untakenNote"), sf::t("common.retry")], [
         (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")]), channels, looks,
       ]),
-      ("not taken, its channels not known", cr_page(work=cr_work(but=[("status", settings::str("retryable")), ("reportThreadTs", settings::str("")), ("signalChannels", cr_channels([]))])), [cr_t("untaken"), cr_t("untakenNote")], [
+      ("not taken, saved destination without public channels", cr_page(work=cr_work(but=[("status", settings::str("retryable")), ("reportThreadTs", settings::str("")), ("signalChannels", cr_channels([]))])), [cr_t("untaken"), cr_t("untakenNote"), sf::t("common.retry")], [
         (cr_t("channel"), ["#amu", cr_t("invited", n="2")], [cr_t("open")]), (cr_t("channels"), [cr_t("hears")], []), looks,
       ]),
     ] {
@@ -321,10 +321,7 @@ test "team onboarding: a brief asked for again and not taken says why, and may b
     for i in 0..<2 {
       t.click(.Button, label=sf::t("common.retry"))
       t.run_for(ui::move_most_ms)
-      cr_asked(asked, "joinChannels", [
-        ("channelIds", codec::Json::Array([settings::str("C02"), settings::str("C06")])), ("startOnboarding", codec::Json::True), ("proactiveLoop", codec::Json::False), ("reportId", settings::str("onb_1")),
-        ("recipientEmail", settings::str("lin@example.com")),
-      ], "`" + says + "`")
+      cr_asked(asked, "joinChannels", [], "`" + says + "`")
       cr_answer(t, asked, i, said)
       if asked.length() != i + 1 || to_toast().0 != says { panic("`" + says + "`: said `" + to_toast().0 + "`") }
     }
@@ -349,7 +346,7 @@ test "team onboarding: its table leads to its channel and its first post in Slac
     t.click(.Link, label=cr_t("open"))
     t.click(.Link, label=cr_t("post"))
     if t.opened() != ["https://slack.com/app_redirect?channel=C10", "https://slack.com/archives/C10/p1798740005123456"] { panic(at + t.opened().join(" ")) }
-    cr_told(t, page, cr_page(main=cr_chat("ws1/st1", "s-main", "First brief", "Running", "now"), work=cr_ready()))
+    cr_told(t, page, cr_page(main=cr_chat("ws1/st1", "s-main", "First brief", "Running", "now"), work=cr_ready(answered=true)))
     cr_looked_at(t, at + "its chat there")
     t.click(.Link, label=cr_t("chat"))
     t.run_for(ui::move_most_ms)
@@ -489,14 +486,14 @@ test "team onboarding: the report arrives on the page, its choice leads to the m
     t.click(.Link, label=cr_t("inSlack"))
     if t.opened() != ["https://acme.slack.com/docs/T1/F1", "https://slack.com/archives/C10/p1798740012123456?thread_ts=1798740005.123456"] { panic(t.opened().join(" ")) }
     if !cr_says(t).contains("Progress") || cr_says(t).contains("After the table") { panic("missing table or extra closing text") }
-    if !cr_says(t).contains(cr_t("answer")) { panic("missing choice") }
+    if !cr_says(t).contains(cr_t("answer")) || cr_says(t).contains(cr_t("chat")) { panic("expected a single choice link") }
     t.click(.Link, label=cr_t("answer"))
     t.run_for(ui::move_most_ms)
     if cr_chat_open() != "ws1/st1 s-main" { panic("choice opened a different chat") }
   }
 }
 
-fn cr_ready(four~ : Bool = false) -> codec::Json {
+fn cr_ready(answered~ : Bool = false, four~ : Bool = false) -> codec::Json {
   let el = fn(tag : String, kids : Array[codec::Json]) { codec::Json::Array([settings::str(tag), codec::Json::Array(kids)]) }
   let cell = fn(text : String) { el("td", [settings::str(text)]) }
   let lead = if four { "Review the schedule." } else { "Review the release." }
@@ -515,7 +512,7 @@ fn cr_ready(four~ : Bool = false) -> codec::Json {
     ("md", tree),
     ("state", settings::str("ready")), ("text", settings::str(lead)),
     ("time", settings::str("today")), ("ts", settings::str("1798740012.123456")),
-    ("asks", settings::obj([("title", settings::str("What should I follow up on first?"))])),
+    ("asks", if answered { codec::Json::Null } else { settings::obj([("title", settings::str("What should I follow up on first?"))]) }),
     ("canvasUrl", settings::str("https://acme.slack.com/docs/T1/F1")),
   ]))])
 }
@@ -538,5 +535,42 @@ test "team onboarding: a destination, an unavailable station and a late report s
   if cr_says(t).contains(sf::t("common.retry")) { panic("a member can retry") }
   let empty = settings::obj([("state", settings::str("ready")), ("text", settings::str("All clear.")), ("time", settings::str("today"))])
   cr_told(t, page, cr_page(main=main, work=cr_work(but=[("brief", empty)])))
-  if cr_says(t).contains(cr_t("silent")) || cr_says(t).contains(cr_t("answer")) || cr_says(t).contains(cr_t("canvas")) { panic(cw_words(t)) }
+  if !cr_says(t).contains(cr_t("chat")) || cr_says(t).contains(cr_t("silent")) || cr_says(t).contains(cr_t("answer")) || cr_says(t).contains(cr_t("canvas")) { panic(cw_words(t)) }
+}
+
+test "hub report waits during application and does not claim to be reading a cold thread" {
+  sf::set_words(sfbase::fill)
+  let page = signals::signal(cr_page(work=cr_waits("applying")))
+  let t = cr_open(page, now=signals::ref_new(58000.0))
+  if !cr_says(t).contains(cr_t("preparing")) { panic(cw_words(t)) }
+  t.run_for(3100.0)
+  if !cr_says(t).contains(cr_t("untaken")) { panic(cw_words(t)) }
+  let loading = settings::obj([("state", settings::str("loading"))])
+  signals::batch(fn() { page.set(cr_page(work=cr_work(but=[("brief", loading)]))) })
+  t.run_for(150.0)
+  if t.find(cr_t("title")).is_some() || t.find(cr_t("readingNote")).is_some() || t.find(cr_t("fetching")).is_some() || t.find(cr_t("untaken")).is_some() { panic(cw_words(t)) }
+  t.run_for(250.0)
+  if !cr_says(t).contains(cr_t("fetching")) { panic(cw_words(t)) }
+  let main = cr_chat("ws1/st1", "s-main", "Main", "Running", "now")
+  let ask = settings::obj([("state", settings::str("ready")), ("text", settings::str("Done.")), ("asks", settings::obj([("title", settings::str(""))]))])
+  cr_told(t, page, cr_page(main=main, work=cr_work(but=[("brief", ask)])))
+  let next = sf::t("web-pages.connect.report.next", args=[("name", "Amu")])
+  if !cr_says(t).contains(next) || !cr_says(t).contains(cr_t("answer")) || cr_says(t).contains(cr_t("chat")) { panic(cw_words(t)) }
+}
+
+test "hub report resumes a saved choice and forces a silent delivery without a failure toast" {
+  sf::set_words(sfbase::fill)
+  for work in [cr_waits("retryable"), cr_direct(), cr_work()] {
+    let asked : Array[CrAsked] = []
+    let t = cr_open(signals::signal(cr_page(work=work)), asked=asked, now=signals::ref_new(602000.0))
+    t.click(.Button, label=sf::t("common.retry"))
+    t.frame()
+    if settings::text(Some(work), "status") == "retryable" {
+      cr_asked(asked, "joinChannels", [], "saved destination")
+    } else {
+      if !settings::flag(Some(asked[0].params), "forceOnboarding") { panic(asked[0].params.stringify()) }
+    }
+    cr_answer(t, asked, 0, Ok(settings::obj([("status", settings::str("choosing"))])))
+    if to_toast().0 != "" { panic(to_toast().0) }
+  }
 }

@@ -172,7 +172,7 @@ test "hub brief stops before the next person and ignores other agents" {
   ]
   guard hub_brief_message(entries, "10.000001", "a") is Some((first, Some(title))) && j_str(first, "text") == "brief" && title == "Next?" else { panic("first report") }
   entries.push((5, "{\"kind\":\"edit\",\"target\":3,\"text\":\"updated\",\"card\":{\"type\":\"options\",\"title\":\"Next?\",\"answered\":true}}"))
-  guard hub_brief_message(entries, "9.999999", "a") is None else { panic("crossed a person") }
+  guard hub_brief_message(entries, "9.999999", "a") is Some((early, None)) && j_str(early, "text") == "updated" else { panic("an early note hid the brief") }
   guard hub_brief_message(entries, "10.000001", "a") is Some((updated, None)) && j_str(updated, "text") == "updated" else { panic("lost edit") }
   entries.push((6, "{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"12.000000\"}"))
   entries.push((7, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"ts\":\"13.000000\",\"text\":\"later\"}"))
@@ -192,6 +192,14 @@ test "hub brief reads a cold reporting thread without marking it read" {
   hub_must(j_str(cold, "state") == "loading", base_codec::json_stringify(cold))
   let path = entries_path(7, TRead::Range(1, ENTRIES_PAGE, false))
   hub_must(r.station.count("GET", path) == 1, "fetch the missing prefix once")
+  r.station.answer("GET", path, 503, "{}")
+  r.h.drain()
+  for _ in 0..<2 {
+    r.core.page_thread_changed(ch_st("st1"), 7)
+    let _ = r.core.refresh_dirty_pages("connect")
+    r.h.drain()
+  }
+  hub_must(r.station.count("GET", path) == 2, "retry a failed page once")
   let url = "https://acme.slack.com/docs/T1/F1"
   let reply = "{\"kind\":\"message\",\"thread\":7,\"n\":2,\"ts\":\"11.000001\",\"at\":11000,\"authorKind\":\"agent\",\"author\":\"main\",\"text\":\"Summary [Canvas](" + url + ")\"}"
   r.station.answer("GET", path, 200, "{\"last\":2,\"entries\":[{\"kind\":\"message\",\"thread\":7,\"n\":1,\"ts\":\"10.000001\",\"authorKind\":\"person\"}," + reply + "]}")
@@ -209,5 +217,46 @@ test "hub brief accepts the destination question before a report has an id" {
   let r = hcc_rig("acct-choosing", "single-session", settings=",\"onboarding\":{\"status\":\"choosing\",\"mode\":\"ask_dm\"}")
   let o = present::cj_at(r.page(1), "onboarding")
   hub_must(j_str(o, "status") == "choosing" && j_str(o, "mode") == "ask_dm", base_codec::json_stringify(o))
+  r.over()
+}
+
+test "hub brief keeps an untitled choice after an early human note" {
+  for card in [
+    "{\"type\":\"options\",\"options\":[{\"label\":\"Follow up\",\"recommended\":true},{\"label\":\"Wait\"}]}",
+    "{\"type\":\"questions\",\"questions\":[{\"question\":\"Next?\"}]}",
+  ] {
+    let e = HubExchange::new()
+    let person = cst_parse("{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"12.000000\"}")
+    e.read(1, person, "10.000000", "a")
+    e.read(2, cst_parse("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Report\",\"ts\":\"13.000000\",\"card\":" + card + "}"), "10.000000", "a")
+    guard e.message() is Some((_, Some(""))) else { panic("missing untitled choice") }
+    e.read(3, cst_parse("{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"14.000000\"}"), "10.000000", "a")
+    guard e.message() is Some((_, None)) else { panic("already answered") }
+  }
+}
+
+test "hub brief retries a failed detail and waits for activity after an empty one" {
+  let r = hcc_rig("acct-brief-detail", "single-session", settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"mode\":\"dm\",\"reportChannelId\":\"D1\",\"reportThreadTs\":\"10.000001\"}")
+  let lists = fn(n : Int) { r.lists("st1", [("main", HCC_ID, n, ",\"scope\":\"all\"")]) }
+  lists(50)
+  let path = "/sessions/main?turns=0&jobs=now"
+  let refresh = fn() {
+    r.core.chat_page_reads.deps.changed(page_session(ch_st("st1"), "main"))
+    let _ = r.core.refresh_dirty_pages("connect")
+    r.h.drain()
+  }
+  let _ = r.page(1)
+  r.station.answer("GET", path, 503, "{}")
+  r.h.drain()
+  refresh()
+  hub_must(r.station.count("GET", path) == 2, "retry after a failure")
+  r.station.answer("GET", path, 200, "{\"key\":\"main\",\"threads\":[]}")
+  r.h.drain()
+  refresh()
+  hub_must(r.station.count("GET", path) == 2, "detail reply triggered another read")
+  lists(51)
+  refresh()
+  refresh()
+  hub_must(r.station.count("GET", path) == 3, "new activity should retry once")
   r.over()
 }

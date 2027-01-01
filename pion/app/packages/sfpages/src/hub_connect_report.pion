@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "motion"
 import "settings"
 import "sf"
 import "signals"
@@ -44,6 +43,7 @@ let hub_fact_untaken : ui::TextStyle = ui::text_style(color=.WarnInk)
 /// The first post and the first reply are separate milestones.
 #derive(Eq)
 enum HubBrief {
+  Quiet
   OnItsWay
   Choosing
   Reading
@@ -86,8 +86,10 @@ fn hub_report_node(b : view::View, core : settings::Core, here : () -> settings:
       refused: signals::signal(0L),
     }
     r.watches(v)
-    sf::section_node(v, fn() { sf::t("web-pages.connect.report.title") }, fn(sec) {
-      sf::group_node(sec, fn(g) { r.report_node(g) }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+    v.show(fn() { r.brief() != .Quiet }, at_once=true, fn(shown) {
+      sf::section_node(shown, fn() { sf::t("web-pages.connect.report.title") }, fn(sec) {
+        sf::group_node(sec, fn(g) { r.report_node(g) }, loc="src/sfpages/hub_connect_report.pion@stillfail")
+      }, loc="src/sfpages/hub_connect_report.pion@stillfail")
     }, loc="src/sfpages/hub_connect_report.pion@stillfail")
     sf::section_node(v, fn() { sf::t("web-pages.connect.report.duty") }, fn(sec) {
       sf::group_node(sec, fn(g) { r.facts_node(g) }, loc="src/sfpages/hub_connect_report.pion@stillfail")
@@ -139,11 +141,11 @@ fn HubReport::brief(self : HubReport) -> HubBrief {
         let state = match o.brief { Some(b) => b.state; None => "none" }
         if state == "ready" { return HubBrief::Ready }
         if state == "away" { return HubBrief::Away }
-        if state == "loading" && !self.fetching.get() { return HubBrief::Reading }
+        if state == "loading" { return if self.fetching.get() { HubBrief::Loading } else { HubBrief::Quiet } }
         if self.late.get() || (self.chat() is Some(b) && b.tone == "red") { return HubBrief::Silent }
-        if state == "loading" { HubBrief::Loading } else { HubBrief::Reading }
+        HubBrief::Reading
       }
-      "pending" if !self.late.get() => HubBrief::OnItsWay
+      "pending" | "applying" if !self.late.get() => HubBrief::OnItsWay
       _ => HubBrief::Untaken
     }
   })
@@ -178,7 +180,7 @@ fn HubReport::watches(self : HubReport, v : view::View) -> Unit {
   v.reacts(fn() -> Option[Double] {
     self.of(Option::None, fn(o) {
       if o.triggered_at <= 0L { return Option::None }
-      if o.status == "pending" { return Some(o.triggered_at.to_double() + hub_brief_due_ms) }
+      if o.status == "pending" || o.status == "applying" { return Some(o.triggered_at.to_double() + hub_brief_due_ms) }
       if o.status == "delivered" && !(o.brief is Some(b) && b.state == "ready") { return Some(o.triggered_at.to_double() + 600000.0) }
       Option::None
     })
@@ -237,10 +239,14 @@ fn HubReport::patrols(self : HubReport, on : Bool) -> Unit {
   })
 }
 
-/// Puts it to the same work once more, going on with the record there is: its channels, where it reports, whether it looks
-/// for itself.
-fn HubReport::again(self : HubReport) -> Unit {
-  guard signals::untracked(fn() { self.of(Option::None, fn(o) { Some(o) }) }) is Some(o) else { return }
+/// Whether the Hub already has the destination it should retry.
+fn hub_resume_choice(o : core_bus::TypedConnectOnboarding) -> Bool {
+  o.status == "retryable" && (o.mode == "dm" || o.report_channel_id != "")
+}
+
+fn HubReport::retry_params(self : HubReport, o : core_bus::TypedConnectOnboarding) -> Array[(String, codec::Json)] {
+  // An empty joinChannels request resumes the destination already saved by the Hub.
+  if hub_resume_choice(o) { return [] }
   let ids : Array[codec::Json] = []
   for ch in o.signal_channels.items { ids.push(settings::str(ch.id)) }
   let params : Array[(String, codec::Json)] = [
@@ -249,6 +255,7 @@ fn HubReport::again(self : HubReport) -> Unit {
     ("proactiveLoop", hub_bool(o.proactive_loop)),
     ("reportId", settings::str(o.report_id)),
   ]
+  if o.status == "delivered" { params.push(("forceOnboarding", codec::Json::True)) }
   if o.mode == "public_channel" && o.report_channel_id != "" {
     params.push(("reportChannel", settings::obj([
       ("mode", settings::str("existing")),
@@ -258,11 +265,16 @@ fn HubReport::again(self : HubReport) -> Unit {
   }
   let email = utf16::trim(signals::untracked(self.here).email, chars=" \t\n")
   if email != "" { params.push(("recipientEmail", settings::str(email))) }
-  self.asks("joinChannels", params, self.asking, fn(r) {
+  params
+}
+
+fn HubReport::again(self : HubReport) -> Unit {
+  guard signals::untracked(fn() { self.of(Option::None, fn(o) { Some(o) }) }) is Some(o) else { return }
+  self.asks("joinChannels", self.retry_params(o), self.asking, fn(r) {
     match r {
       // (or taken since: the record says so next)
       Ok(said) =>
-      if !settings::flag(Some(said), "onboardingTriggered") && settings::text(Some(said), "reason") != "already_queued" {
+      if settings::text(Some(said), "status") != "choosing" && !settings::flag(Some(said), "onboardingTriggered") && settings::text(Some(said), "reason") != "already_queued" {
         (self.core.say)(sf::t("web-main.onboarding.stationFailed"))
       }
       Err(e) => self.says_refused(e)
@@ -427,7 +439,7 @@ fn HubReport::headline(self : HubReport) -> String {
     }
     .Silent => sf::t("web-pages.connect.report.silent")
     .Untaken => sf::t("web-pages.connect.report.untaken")
-    .Ready => ""
+    .Quiet | .Ready => ""
   }
 }
 
@@ -450,7 +462,6 @@ struct HubBriefBody {
   tree : Option[codec::Json]
   intro : Array[codec::Json]
   table : Bool
-  fit : Bool
 }
 
 fn HubReport::body(self : HubReport) -> Option[HubBriefBody] {
@@ -459,16 +470,10 @@ fn HubReport::body(self : HubReport) -> Option[HubBriefBody] {
   let lead : Array[codec::Json] = []
   let mut table = false
   let mut before_canvas = true
-  let mut fit = false
   if tree is Some(codec::Json::Array(nodes)) {
     for node in nodes {
       if node is codec::Json::Array(parts) && parts.length() > 1 && parts[0] == codec::Json::String("table") {
         table = true
-        if parts[1] is codec::Json::Array(rows) && rows.length() > 0 &&
-        rows[0] is codec::Json::Array(head) && head.length() > 1 &&
-        head[1] is codec::Json::Array(cells) {
-          fit = cells.length() <= 3
-        }
         break
       }
       if b.canvas_url is Some(url) && node.stringify().contains(url) { before_canvas = false }
@@ -476,7 +481,7 @@ fn HubReport::body(self : HubReport) -> Option[HubBriefBody] {
     }
   }
   let intro = if !table && before_canvas && lead.length() > 3 { collections::array_slice_clamp(lead, 0, 3) } else { lead }
-  Some(HubBriefBody::{ words, tree, intro, table, fit })
+  Some(HubBriefBody::{ words, tree, intro, table })
 }
 
 fn HubReport::report_node(self : HubReport, g : view::View) -> Unit {
@@ -486,14 +491,21 @@ fn HubReport::report_node(self : HubReport, g : view::View) -> Unit {
   let link = fn(url : String) { (self.core.open_link)(url) }
   let failed = fn() { self.brief() == .Untaken || self.brief() == .Silent }
   let open = fn() { cd_open_chat(self.core, "hub", signals::untracked(fn() { self.chat() })) }
-  let question = fn() { if self.reply() is Some(b) && b.asks is Some(q) { q.title } else { "" } }
+  let choice = fn() { ready() && self.reply() is Some(b) && b.asks.is_some() && self.chat().is_some() }
+  let question = fn() {
+    if self.reply() is Some(b) && b.asks is Some(q) && q.title != "" {
+      sf::t("web-pages.connect.report.asks", args=[("name", self.name()), ("title", q.title)])
+    } else {
+      sf::t("web-pages.connect.report.next", args=[("name", self.name())])
+    }
+  }
   let canvas = fn() { match self.reply() { Some(b) => b.canvas_url.unwrap_or(""); None => "" } }
   let slack = fn() { self.post_link() != "" && (ready() || self.brief() == .Reading || self.brief() == .Loading || self.brief() == .Away) }
-  let retry = fn() { failed() && self.admin() && self.of(false, fn(o) { o.signal_channels.items.length() > 0 }) }
-  let chat = fn() { (ready() || self.brief() == .Silent) && self.chat().is_some() }
+  let retry = fn() { failed() && self.admin() && self.of(false, fn(o) { hub_resume_choice(o) || o.signal_channels.items.length() > 0 }) }
+  let chat = fn() { ((ready() && !choice()) || self.brief() == .Silent) && self.chat().is_some() }
   sf::item_row_node(g, fn(row) {
     row.box(fn(t) {
-      t.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(if self.wide { 12.0 } else { 28.0 })) |> ignore
+      t.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(if self.wide { 12.0 } else { 2.0 * hub_fact_finger })) |> ignore
       t.box(fn(content) {
         // Let a wide table scroll up to the card edge inside the fold.
         content.margin(.Is((-22.0, 0.0, -22.0, 0.0))).gap(.Is(8.0)) |> ignore
@@ -524,17 +536,17 @@ fn HubReport::report_node(self : HubReport, g : view::View) -> Unit {
             sf::markdown_node(lead, fn() { text }, nodes?=nodes, on_link=link, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
           }, loc="src/sfpages/hub_connect_report.pion@stillfail")
         }, loc="src/sfpages/hub_connect_report.pion@stillfail")
-        let more = fn() { ready() && ((body.get() is Some(b) && b.table) || question() != "") }
-        sf::fold_part_node(content, more, way=motion::tween(200.0, ease=.Move), fn(report) {
+        let more = fn() { ready() && ((body.get() is Some(b) && b.table) || choice()) }
+        sf::fold_part_node(content, more, fn(report) {
           report.gap(.Is(if self.wide { 8.0 } else { 16.0 })).padding(.Is((22.0, 0.0, 22.0, 0.0))) |> ignore
           report.pick(words, fn(table, text) {
             guard body.get() is Some(b) && b.table else { return }
-            sf::table_node(table, fn() { text }, tree=fn() { b.tree }, fill=b.fit, bleed=22.0, on_link=link, loc="src/sfpages/hub_connect_report.pion@stillfail")
+            sf::table_node(table, fn() { text }, tree=fn() { b.tree }, bleed=22.0, copy=false, on_link=link, loc="src/sfpages/hub_connect_report.pion@stillfail")
           }, loc="src/sfpages/hub_connect_report.pion@stillfail")
-          report.show(fn() { question() != "" && self.chat().is_some() }, at_once=true, fn(q) {
-            q.gap(.Is(16.0)).padding(.Is((0.0, 4.0, 0.0, if self.wide { 4.0 } else { hub_fact_finger }))) |> ignore
+          report.show(choice, at_once=true, fn(q) {
+            q.gap(.Is(16.0)).padding(.Is((0.0, 4.0, 0.0, 0.0))) |> ignore
             if self.wide { q.row(.Is(true)).lines_up(.Is(Some(.Start))) |> ignore }
-            sf::words_node(q, fn() { sf::t("web-pages.connect.report.asks", args=[("name", self.name()), ("title", question())]) }, fn() { self.says_look() }, loc="src/sfpages/hub_connect_report.pion@stillfail").grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            sf::words_node(q, question, fn() { self.says_look() }, loc="src/sfpages/hub_connect_report.pion@stillfail").grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
             q.box(fn(end) {
               end.row(.Is(true)).lies_along(.Is(.End)) |> ignore
               self.act_node(end, fn() { sf::t("web-pages.connect.report.answer") }, open, chevron=true)
@@ -542,8 +554,8 @@ fn HubReport::report_node(self : HubReport, g : view::View) -> Unit {
           }, loc="src/sfpages/hub_connect_report.pion@stillfail")
         }, loc="src/sfpages/hub_connect_report.pion@stillfail")
       }, loc="src/sfpages/hub_connect_report.pion@stillfail") |> ignore
-      t.show(fn() { chat() || slack() || retry() }, at_once=true, fn(foot) {
-        foot.row(.Is(true)).gap(.Is(16.0)).wraps(.Is(Some(28.0))) |> ignore
+      t.show(fn() { chat() || slack() || retry() || (ready() && canvas() != "") }, at_once=true, fn(foot) {
+        foot.row(.Is(true)).gap(.Is(16.0)).wraps(.Is(Some(28.0)), reverse=true) |> ignore
         foot.show(fn() { slack() || (ready() && canvas() != "") }, at_once=true, fn(links) {
           links.row(.Is(true)).gap(.Is(16.0)).wraps(.Is(Some(28.0)), reverse=true) |> ignore
           self.end_node(links, fn() { ready() && canvas() != "" }, fn(at) {

@@ -416,7 +416,7 @@ fn ClientCore::hub_connect_rows(self : ClientCore, ws : String) -> Array[core_bu
 fn hub_connect_onboarding(row : base_codec::Json) -> Option[core_bus::TypedConnectOnboarding] {
   let said = hub_field(hub_field(row, "settings"), "onboarding")
   let report_id = j_str(said, "reportId")
-  if report_id == "" && j_str(said, "status") != "choosing" { return None }
+  if report_id == "" && !["choosing", "applying"].contains(j_str(said, "status")) { return None }
   let signal : Array[core_bus::TypedOnboardingChannel] = []
   for c in present::cj_arr(said, "signalChannels") { signal.push(core_bus::TypedOnboardingChannel::{ id: j_str(c, "id"), name: j_str(c, "name") }) }
   Some(core_bus::TypedConnectOnboarding::{
@@ -505,7 +505,7 @@ fn ClientCore::evaluate_hub_connect(self : ClientCore, id : Int64, topic : proto
 /// not read this run, or of `only`, whose stream just opened.
 fn ClientCore::hub_connect_shown_lists(self : ClientCore, topic : protocol::Topic, only : Option[String] = None) -> Unit {
   if topic.name != "connect" { return }
-  self.hub_connects.brief_reads.remove(protocol::topic_key(topic))
+  if only.is_some() { self.hub_connects.brief_reads.remove(protocol::topic_key(topic)) }
   let ws = topic_scope(self, topic)
   let wanted = match only {
     Some(st) => if self.membership.station_workspace(st, fallback_ws=self.workspace) == ws { [st] } else { [] }

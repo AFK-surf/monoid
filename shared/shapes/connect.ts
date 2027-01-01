@@ -341,7 +341,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
   ConnectOnboarding: struct([
     ["brief", opt("OnboardingBrief"), { skipNone: true }],
     ["reportId", "String"],
-    ["status", "String", { doc: "`choosing`, `pending`, `delivered` (a station took it, its first post stands) or `retryable`." }],
+    ["status", "String", { doc: "`choosing`, `applying`, `pending`, `delivered` (a station took it, its first post stands) or `retryable`." }],
     ["triggeredAt", "i64", { client: "I54" }],
     ["mode", "String", { doc: "`ask_dm` during selection, `public_channel`, or `dm` where it reports to one person." }],
     ["reportChannelId", "String"],

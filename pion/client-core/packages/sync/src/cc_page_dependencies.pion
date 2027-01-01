@@ -204,6 +204,10 @@ fn ClientCore::evaluate_page_subscription(self : ClientCore, id : Int64, topic :
   }
   let session = if topic.param("session").is_some() { topic_text(topic, "session") } else { topic_text(topic, "key") }
   let page = PageReader::{ id, epoch: self.account_epoch, name: topic.name, keys: Map::new(), overview: Map::new(), immediate: thread.is_none() }
+  // Clear stale reads before the first evaluation. The shown hook runs after it.
+  if topic.name == "connect" && deps.subscribers.get(id).is_none() {
+    self.hub_connects.brief_reads.remove(protocol::topic_key(topic))
+  }
   deps.dirty.remove(id)
   deps.forget(id)
   deps.subscribers.set(id, page)

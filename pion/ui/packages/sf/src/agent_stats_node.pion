@@ -275,11 +275,11 @@ pub fn fold_look_node(inner : view::View, open : () -> Double) -> Unit {
 ///|
 /// What a control folds open and shut under it in `parent` (an accordion's panel, a group's choices, a job's notices):
 /// what `make` makes while `open()`, nothing of it in `parent` while shut (no room kept in a column's gaps). As it is
-/// made open, whole at once; opened later its room opens from none to its height (by default a Move of fold_far, the same however
+/// made open, whole at once; opened later its room opens from none to its height (a Move of fold_far, the same however
 /// tall it is and both ways, cut to the room it has so far) while what it holds comes into focus (fold_look_node), and
 /// it closes the same way back, let go once shut; closing, what it holds takes no press and is read out no more. Where
 /// an answer says so, not a press (a list's row taken for another item's), it stands as that one does at once.
-pub fn fold_part_node(parent : view::View, open : () -> Bool, make : (view::View) -> Unit, way? : motion::Spec, loc~ : String = "") -> Unit {
+pub fn fold_part_node(parent : view::View, open : () -> Bool, make : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let share = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
   let closing = signals::signal(false)
   let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -291,7 +291,7 @@ pub fn fold_part_node(parent : view::View, open : () -> Bool, make : (view::View
       share.put(if on { 1.0 } else { 0.0 }, loc="src/controls/agent_stats_node.pion@ui")
       return
     }
-    share.go(parent, if on { 1.0 } else { 0.0 }, way.unwrap_or(motion::moved(points=fold_far)), loc="src/controls/agent_stats_node.pion@ui")
+    share.go(parent, if on { 1.0 } else { 0.0 }, motion::moved(points=fold_far), loc="src/controls/agent_stats_node.pion@ui")
     closing.set(!on)
     if !on {
       stop.v = parent.at_moment(share.end(), fn() { closing.set(false) }, loc="src/controls/agent_stats_node.pion@ui")

@@ -39,7 +39,7 @@ fn HubExchange::read(self : HubExchange, n : Int, e : base_codec::Json, root : S
   }
   if self.answered || kind != "message" || !hub_after(j_str(e, "ts"), root) || j_bool(e, "letter") { return }
   let author = j_str(e, "authorKind")
-  if author == "person" && !j_bool(e, "fromBot") { self.answered = true }
+  if self.last.is_some() && author == "person" && !j_bool(e, "fromBot") { self.answered = true }
   if author == "agent" && j_str(e, "author") == session && j_str(e, "text") != "" {
     self.last = Some(e)
     self.seq = n
@@ -49,7 +49,7 @@ fn HubExchange::read(self : HubExchange, n : Int, e : base_codec::Json, root : S
 fn HubExchange::message(self : HubExchange) -> Option[(base_codec::Json, Option[String])] {
   guard self.last is Some(msg) && j_str(msg, "text") != "" else { return None }
   let card = hub_field(msg, "card")
-  let ask = if !self.answered && j_str(card, "type") == "options" && !j_bool(card, "answered") && !j_bool(card, "withdrawn") { views::card_explicit_title(card) } else { None }
+  let ask = if !self.answered && ["options", "questions"].contains(j_str(card, "type")) && !j_bool(card, "answered") && !j_bool(card, "withdrawn") { Some(views::card_explicit_title(card).unwrap_or("")) } else { None }
   Some((msg, ask))
 }
 
@@ -75,9 +75,13 @@ fn ClientCore::hub_brief(self : ClientCore, topic : protocol::Topic, bound : cor
   self.page_read_target(st, None, Some(key))
   let page = protocol::topic_key(topic)
   let asked = self.hub_connects.brief_reads
+  let prefix = tk(st, key) + ":" + o.report_id + ":" + o.report_channel_id + ":" + o.report_thread_ts + ":"
+  let forget = fn(path : String) {
+    if asked.get(page) == Some(prefix + path) { asked.remove(page) }
+  }
   let once = fn(path : String) -> Bool {
     if !online || self.chat_page_reads.deps.reading.is_none() || !self.station_read_open(st) { return false }
-    let request = tk(st, key) + ":" + o.report_id + ":" + o.report_thread_ts + ":" + path
+    let request = prefix + path
     if asked.get(page) == Some(request) { return false }
     asked.set(page, request)
     true
@@ -110,7 +114,13 @@ fn ClientCore::hub_brief(self : ClientCore, topic : protocol::Topic, bound : cor
       // opening the chat, changing attention or advancing a read mark.
       let path = entries_path(th, TRead::Range(held + 1, end, false))
       if !j_bool(thread, "cloudEvicted") && once(path) {
-        let _ = self.read_entries_page_k(st, th, path, fn(_) { self.page_thread_changed(st, th) }, quiet=true)
+        let _ = self.read_entries_page_k(st, th, path, fn(result) {
+          // A failure permits the next change to retry. Do not trigger that change here.
+          match result {
+            Err(_) => forget(path)
+            Ok(_) => self.page_thread_changed(st, th)
+          }
+        }, quiet=true)
       }
       return waiting
     }
@@ -128,6 +138,15 @@ fn ClientCore::hub_brief(self : ClientCore, topic : protocol::Topic, bound : cor
       asks: match title { Some(t) => Some(core_bus::TypedOnboardingAsk::{ title: t }); None => None },
     }
   }
-  if once("detail") { self.session_detail_read(st, key) }
+  // A successful detail may predate the new thread. Its own page notification
+  // must not start a loop. Read again when the session actually advances.
+  let activity = match store::session_summary(self.db, st, key) {
+    Some(s) => j_int64(s, "lastActiveAt").to_string() + ":" + j_int64(s, "turns").to_string() + ":" + j_str(s, "status")
+    None => ""
+  }
+  let detail = "detail:" + activity
+  if self.transcripts.detail_reading.get(tk(st, key)).is_none() && once(detail) {
+    self.session_detail_read(st, key, on_failure=fn() { forget(detail) })
+  }
   waiting
 }
