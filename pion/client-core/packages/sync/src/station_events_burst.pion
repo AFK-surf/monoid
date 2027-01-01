@@ -900,6 +900,9 @@ fn finish_chat_change(
           None => false
         }
       } else { false }
+      if writes > 0 && existing.is_some() && b.db.verified_tables.contains("chat_clp_installed") {
+        if clp_mark_dirty_one(b, station, archived, cid) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
       if writes > 0 && store::sync_chat_marks_row(b, station, cid, archived, is_led, tone, asks, last_active, unread, clean) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       match hot {
         Some(h) => {

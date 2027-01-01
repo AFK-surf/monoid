@@ -52,24 +52,28 @@ let SCHEMA_SPACED_SQL_SET : Map[String, Bool] = build_pair_sql_set([SCHEMA_SPACE
 let SCHEMA_CHAT_INDEX_SET : Map[String, Bool] = build_name_set(chat_schema_indexes())
 let SCHEMA_INDEX_NAME_SET : Map[String, Bool] = build_schema_index_names()
 let SCHEMA_CHAT_TRIGGER_SET : Map[String, Bool] = build_group_name_set([chat_tag_triggers()])
-let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
-  "station_overview_profiles",
-  "chat_opened",
-  "letter",
-  "md_kept",
-  "md_kept_used",
-  "md_kept_of",
-  "chat_find",
-  "chat_find_recent",
-  "chat_find_gram",
-  "chat_find_put",
-  "chat_find_set",
-  "chat_find_drop",
-  "chat_opened_named_drop_upd_v2",
-  "chat_opened_named",
-  "chat_opened_pack",
-  "chat_marks_row",
-])
+let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = {
+  let out = build_name_set([
+    "station_overview_profiles",
+    "chat_opened",
+    "letter",
+    "md_kept",
+    "md_kept_used",
+    "md_kept_of",
+    "chat_find",
+    "chat_find_recent",
+    "chat_find_gram",
+    "chat_find_put",
+    "chat_find_set",
+    "chat_find_drop",
+    "chat_opened_named_drop_upd_v2",
+    "chat_opened_named",
+    "chat_opened_pack",
+    "chat_marks_row",
+  ])
+  for n in chat_clp_raw_sql_names() { out.set(n, true) }
+  out
+}
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM main.sqlite_master WHERE type IN ('table', 'index', 'trigger', 'view') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
 "UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','entry_person_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept chat_gpus_row','kept station_model_head','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
@@ -937,6 +941,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   ensure_kept_rows(db, station_triggers)
   // (what finds each chat, beside it: made in steps after the first views, `chat_find.pion`)
   ensure_chat_find(db, station_triggers)
+  note_chat_clp_open(db, names, station_triggers)
   // (this core's own kept accounts: a full disk still serves every page but an account's, which waits)
   match ensure_pc_accounts(db, names, station_triggers.get("kept pc_accounts")) {
     sql::SqlResult::Ok(_) => db.verified_tables.set("pc_dirty", true)

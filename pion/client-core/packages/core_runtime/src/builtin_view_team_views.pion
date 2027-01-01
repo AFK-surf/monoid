@@ -1,0 +1,61 @@
+// `pion/plugin_sdk/examples/view_team_views` (built-in team multi-view plugin) as the pinned toolchain builds it
+// (`pion/plugin_sdk/scripts/examples.sh`: its `view_team_views.wasm`, as `builtin_view_team_views.wasm` beside this file)
+// and its committed `manifest.json`: a `views.chat_list` plugin this app carries built in (builtin_view.pion). Written
+// again whenever the example is stamped again (`pion/plugin_sdk/AGENTS.md`); `pion/plugin_sdk/scripts/check-app-fixture.py`
+// (its ci.sh) holds both to the example byte for byte.
+
+/// Its `manifest.json`.
+pub let view_team_views_manifest : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.team-views",
+#|  "version": "0.1.0",
+#|  "name": "Team views",
+#|  "summary": "Board, list, and interactive timeline views over workspace chats.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": {
+#|    "views.chat_list": "v1alpha2"
+#|  },
+#|  "wasm": {
+#|    "file": "plugin.wasm",
+#|    "sha256": "240081f6bcf2cbd5f7b152ea58a5251144652d62ce4bb1f09afb8e845917debe",
+#|    "profile": "core1+bulk+signext"
+#|  },
+#|  "contributes": {
+#|    "views": [
+#|      {
+#|        "id": "team_board",
+#|        "title": "Team Views",
+#|        "slot": "chat_list",
+#|        "icon": "chart"
+#|      }
+#|    ]
+#|  },
+#|  "capabilities": {
+#|    "workspaceRead": [
+#|      "chats.meta",
+#|      "stations.meta",
+#|      "members.public"
+#|    ],
+#|    "uiActions": [
+#|      "chat.open",
+#|      "chat.pin",
+#|      "chat.archive",
+#|      "chat.new",
+#|      "chat.set_tags"
+#|    ]
+#|  },
+#|  "limits": {
+#|    "maxMemoryPages": 64,
+#|    "fuelPerCall": 10000000,
+#|    "maxAsyncSteps": 1,
+#|    "maxConcurrentOps": 1
+#|  }
+#|}
+
+let view_team_views_wasm_data : ImmBytes = include_bytes("builtin_view_team_views.wasm")
+
+/// Its module.
+pub fn view_team_views_wasm() -> Bytes {
+  view_team_views_wasm_data.to_bytes()
+}

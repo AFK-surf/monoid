@@ -1,0 +1,814 @@
+// On-demand portable SQLite projection (`chat_clp_state`, `chat_clp_meta`,
+// `chat_clp_person`, `chat_clp_tag`, `chat_clp_span`, `chat_clp_gram`) and stepped `chat.clp` background maintenance for `views.chat_list`.
+// Never installed or backfilled inside `open_account_db`; never creates indexes on pre-populated `chat` or `chat_tag`.
+// Zero FTS5, zero `INSERT OR REPLACE` (R20), `chat_clp_meta` and `chat_clp_state` are normal rowid tables (R21).
+// Triggers write a single uniform minimal dirty placeholder (`gram_dirty = 1`), matching `chat_find`'s
+// `OLD.made IS NEW.made` pattern; `chat.clp` steps refresh at most `n` rows per transaction using pure set-SQL.
+// Position series `1..1536` is generated via an inline recursive CTE so first install writes only 1 row.
+
+import "shell"
+import "sql"
+import "store"
+
+fn clp_tag_exists_sql(
+  db : sql::Sql,
+  tags : Array[String],
+  tag_all : Bool,
+  params : Array[sql::SqlParam],
+) -> String {
+  if tags.length() == 0 {
+    return ""
+  }
+  if tag_all {
+    let sb = StringBuilder::new()
+    for t in tags {
+      let idx = params.length() + 1
+      params.push(sql::SqlParam::Text(t))
+      sb.write_string(" AND EXISTS (SELECT 1 FROM chat_tag AS t WHERE t.tag = ?")
+      sb.write_string(idx.to_string())
+      sb.write_string(" AND t.archived = c.archived AND t.station = c.station AND t.id = c.id)")
+    }
+    sb.to_string()
+  } else {
+    let marks : Array[String] = []
+    for t in tags {
+      let idx = params.length() + 1
+      params.push(sql::SqlParam::Text(t))
+      marks.push("?" + idx.to_string())
+    }
+    let idx_hint = if db.indexes_later.contains("chat_tag_row") { "" } else { " INDEXED BY chat_tag_row" }
+    " AND EXISTS (SELECT 1 FROM chat_tag AS t" + idx_hint +
+    " WHERE t.station = c.station AND t.archived = c.archived AND t.id = c.id AND t.tag IN (" +
+    marks.join(",") + "))"
+  }
+}
+
+/// Drop legacy v1–v7 `chat_clp_*` triggers, indexes (including V7 `chat_tag` partials), and projection tables (never touches `chat` or `chat_tag`).
+fn sql_drop_chat_clp() -> String {
+  "DROP TRIGGER IF EXISTS chat_clp_ins;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_upd;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_upd_flags;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_upd_vis;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_upd_person;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_upd_json;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_upd_key;\n" +
+  "DROP TRIGGER IF EXISTS chat_clp_del;\n" +
+  "DROP INDEX IF EXISTS chat_clp_meta_status;\n" +
+  "DROP INDEX IF EXISTS chat_clp_meta_span;\n" +
+  "DROP INDEX IF EXISTS chat_clp_tag_cand;\n" +
+  "DROP INDEX IF EXISTS chat_clp_tag_cand_mine;\n" +
+  "DROP TABLE IF EXISTS chat_clp_span;\n" +
+  "DROP TABLE IF EXISTS chat_clp_tag;\n" +
+  "DROP TABLE IF EXISTS chat_clp_gram;\n" +
+  "DROP TABLE IF EXISTS chat_clp_person;\n" +
+  "DROP TABLE IF EXISTS chat_clp_meta;\n" +
+  "DROP TABLE IF EXISTS chat_clp_pos;\n" +
+  "DROP TABLE IF EXISTS chat_clp_state;"
+}
+
+fn sql_clp_mine_expr(row : String) -> String {
+  row + ".mine IS 1"
+}
+
+fn sql_clp_unread_expr(row : String) -> String {
+  "ifnull(" + row + ".unread,0)>0"
+}
+
+fn sql_clp_vis_expr(row : String) -> String {
+  let j = row + ".json"
+  "NOT(" + row + ".hidden IS 1 OR " + row + ".led IS 1 OR(" + row + ".archived=1 AND " + row + ".archived_mark IS NOT 1 AND iif(json_valid(" + j + "),substr(" + j + "->'$.archived',1,1)IS NOT'{',1))OR iif(json_valid(" + j + "),(" + j + "->'$.hidden')IS'true'OR(" + j + "->'$.opener.led')IS'true',0))"
+}
+
+fn sql_clp_minify(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut in_q = false
+  let mut prev_sp = false
+  let mut prev_delim = true
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int()
+    if in_q {
+      sb.write_char(c.unsafe_to_char())
+      if c == 39 { in_q = false }
+      prev_sp = false
+      prev_delim = false
+      continue
+    }
+    if c == 39 {
+      if prev_sp && !prev_delim { sb.write_char(' ') }
+      sb.write_char('\'')
+      in_q = true
+      prev_sp = false
+      prev_delim = false
+    } else if c == 10 || c == 13 || c == 9 || c == 32 {
+      prev_sp = true
+    } else {
+      let is_delim = c == 40 || c == 41 || c == 44 || c == 61 || c == 62
+      if prev_sp && !prev_delim && !is_delim {
+        sb.write_char(' ')
+      }
+      sb.write_char(c.unsafe_to_char())
+      prev_sp = false
+      prev_delim = is_delim
+    }
+  }
+  sb.to_string()
+}
+
+fn sql_clp_uniform_dirty_reset_cols() -> String {
+  "status='done',mine=0,unread=0,archived_mark=0,search_text='',gram_dirty=1,search_overflow=0"
+}
+
+fn sql_clp_dirty_upsert(row : String) -> String {
+  "INSERT INTO chat_clp_meta(station,archived,id,gram_dirty)VALUES(" + row + ".station," + row + ".archived," + row + ".id,1)" +
+  "ON CONFLICT(station,archived,id)DO UPDATE SET " + sql_clp_uniform_dirty_reset_cols() + " WHERE gram_dirty=0;"
+}
+
+fn sql_clp_delete_key(row : String) -> String {
+  let k = "(station,archived,id)=(" + row + ".station," + row + ".archived," + row + ".id);"
+  "DELETE FROM chat_clp_gram WHERE " + k +
+  "DELETE FROM chat_clp_person WHERE " + k +
+  "DELETE FROM chat_clp_tag WHERE " + k +
+  "DELETE FROM chat_clp_span WHERE " + k +
+  "DELETE FROM chat_clp_meta WHERE " + k
+}
+
+/// DDL creating v8 `chat_clp_state`, `chat_clp_meta`, `chat_clp_person`, `chat_clp_tag`,
+/// `chat_clp_span`, `chat_clp_gram`, visibility/unread/station partial indexes (zero indexes
+/// created on pre-populated `chat` or `chat_tag`), and uniform dirty-marking + sync triggers.
+fn sql_ensure_chat_clp() -> String {
+  let la_new = sql_clp_minify(store::sql_chat_clp_last_active_expr("NEW"))
+  let st_new = sql_clp_minify(store::sql_chat_clp_status_expr("NEW"))
+  let mine_new = sql_clp_mine_expr("NEW")
+  let unread_new = sql_clp_unread_expr("NEW")
+  let k_new = "(station,archived,id)=(NEW.station,NEW.archived,NEW.id)"
+  let vis_sel = "ifnull((SELECT NOT(hidden OR led OR(archived AND NOT archived_mark))FROM chat_clp_meta WHERE " + k_new + "),0)"
+  "CREATE TABLE IF NOT EXISTS chat_clp_state(id INTEGER PRIMARY KEY CHECK(id=1),version INT,ready INT,cursor_rowid INT);\n" +
+  "CREATE TABLE IF NOT EXISTS chat_clp_meta(station TEXT,archived INT,id TEXT,status TEXT DEFAULT'done',created_at INT DEFAULT 0,last_active INT DEFAULT 0,archived_at INT DEFAULT 0,pinned_at INT,ord REAL DEFAULT 0,mine INT DEFAULT 0,hidden INT DEFAULT 0,led INT DEFAULT 0,unread INT DEFAULT 0,watched INT DEFAULT 0,archived_mark INT DEFAULT 0,search_text TEXT DEFAULT'',gram_dirty INT DEFAULT 0,search_overflow INT DEFAULT 0,PRIMARY KEY(station,archived,id));\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_list ON chat_clp_meta(archived,hidden,led,pinned_at DESC,last_active DESC,station,ord,id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_active ON chat_clp_meta(archived,hidden,led,status,station,mine,id)WHERE status IN('need_human','working','waiting');\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_dirty ON chat_clp_meta(gram_dirty,archived,station,id)WHERE gram_dirty=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_overflow ON chat_clp_meta(search_overflow,archived,station,id)WHERE search_overflow=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_station ON chat_clp_meta(archived,hidden,led,station,pinned_at DESC,last_active DESC,ord,id,mine,archived_mark);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_time ON chat_clp_meta(archived,hidden,led,last_active DESC, created_at,station,id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_unread ON chat_clp_meta(archived,hidden,led,pinned_at DESC,last_active DESC,station,ord,id)WHERE unread = 1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_created ON chat_clp_meta(archived,hidden,led,created_at DESC,station,ord,id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_created_asc ON chat_clp_meta(archived,hidden,led,created_at ASC,station,ord,id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_st_unread ON chat_clp_meta(archived,hidden,led,station,pinned_at DESC,last_active DESC,ord,id)WHERE unread=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_st_created ON chat_clp_meta(archived,hidden,led,station,created_at DESC,id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_st_time ON chat_clp_meta(archived,hidden,led,station,last_active DESC,created_at,id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_working ON chat_clp_meta(archived,hidden,led,station,created_at DESC,id)WHERE status='working';\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_mine ON chat_clp_meta(archived,hidden,led,pinned_at DESC,last_active DESC,station,ord,id,archived_mark)WHERE mine=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_st_mine ON chat_clp_meta(archived,hidden,led,station,archived_mark,id)WHERE mine=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_mine_unread ON chat_clp_meta(archived,hidden,led,station,pinned_at DESC,last_active DESC,ord,id)WHERE mine=1 AND unread=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_meta_arch_st ON chat_clp_meta(station,id)WHERE archived=1 AND hidden=0 AND led=0 AND archived_mark=1;\n" +
+  "CREATE TABLE IF NOT EXISTS chat_clp_person(station TEXT,archived INT,id TEXT,person_id TEXT,vis INT,mine INT,unread INT,PRIMARY KEY(station,archived,id,person_id));\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_person_pid ON chat_clp_person(person_id,archived,station,id)WHERE vis=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_person_cand ON chat_clp_person(archived,person_id,station,id)WHERE vis=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_person_cand_mine ON chat_clp_person(archived,person_id,station,id)WHERE vis=1 AND mine=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_person_unread ON chat_clp_person(person_id,archived,station,id)WHERE vis=1 AND unread=1;\n" +
+  "CREATE TABLE IF NOT EXISTS chat_clp_tag(station TEXT,archived INT,id TEXT,tag TEXT,vis INT,mine INT,unread INT,PRIMARY KEY(station,archived,id,tag));\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_tag_cand ON chat_clp_tag(archived,tag,station,id)WHERE vis=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_tag_cand_mine ON chat_clp_tag(archived,tag,station,id)WHERE vis=1 AND mine=1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_tag_unread ON chat_clp_tag(archived,tag,station,id)WHERE vis=1 AND unread=1;\n" +
+  "CREATE TABLE IF NOT EXISTS chat_clp_span(archived INT,lvl INT,idx INT,station TEXT,id TEXT,PRIMARY KEY(archived,lvl,idx,station,id))WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_span_row ON chat_clp_span(station,archived,id);\n" +
+  "CREATE TABLE IF NOT EXISTS chat_clp_gram(gram TEXT,archived INT,station TEXT,id TEXT,PRIMARY KEY(gram,archived,station,id))WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_clp_gram_row ON chat_clp_gram(station,archived,id);\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_clp_ins AFTER INSERT ON chat BEGIN " + sql_clp_dirty_upsert("NEW") + "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_clp_upd_flags AFTER UPDATE OF ord,unread,watched,running,waiting,asks,tone,state,pinned_at,last_active,archived_at ON chat" +
+  " WHEN(OLD.station,OLD.archived,OLD.id)IS(NEW.station,NEW.archived,NEW.id)AND(OLD.json IS NEW.json OR OLD.made IS NOT NEW.made)" +
+  "BEGIN UPDATE chat_clp_meta SET unread=" + unread_new + " WHERE " + k_new + " AND gram_dirty=0 AND OLD.unread IS NOT NEW.unread;" +
+  "UPDATE chat_clp_tag SET unread=" + unread_new + " WHERE " + k_new + " AND OLD.unread IS NOT NEW.unread;" +
+  "UPDATE chat_clp_person SET unread=" + unread_new + " WHERE " + k_new + " AND OLD.unread IS NOT NEW.unread;" +
+  "UPDATE chat_clp_meta SET " +
+  "status=iif((OLD.asks,OLD.tone,OLD.state,OLD.running,OLD.waiting,OLD.watched)IS(NEW.asks,NEW.tone,NEW.state,NEW.running,NEW.waiting,NEW.watched),status," + st_new + ")," +
+  "last_active=iif(OLD.last_active IS NEW.last_active,last_active," + la_new + ")," +
+  "gram_dirty=iif(OLD.last_active IS NOT NEW.last_active AND(created_at=last_active OR(NEW.last_active/86400000<>OLD.last_active/86400000 AND max(NEW.last_active,OLD.last_active)/86400000-created_at/86400000>=1)),1,gram_dirty)," +
+  "archived_at=ifnull(NEW.archived_at,0),pinned_at=NEW.pinned_at,ord=NEW.ord,watched=NEW.watched IS 1 " +
+  "WHERE " + k_new + " AND gram_dirty=0 " +
+  "AND(OLD.ord,OLD.watched,OLD.running,OLD.waiting,OLD.asks,OLD.tone,OLD.state,OLD.pinned_at,OLD.last_active,OLD.archived_at)IS NOT(NEW.ord,NEW.watched,NEW.running,NEW.waiting,NEW.asks,NEW.tone,NEW.state,NEW.pinned_at,NEW.last_active,NEW.archived_at);END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_clp_upd_vis AFTER UPDATE OF hidden,led,mine,archived_mark ON chat" +
+  " WHEN(OLD.station,OLD.archived,OLD.id)IS(NEW.station,NEW.archived,NEW.id)AND(OLD.json IS NEW.json OR OLD.made IS NOT NEW.made)" +
+  "AND(OLD.hidden,OLD.led,OLD.mine,OLD.archived_mark)IS NOT(NEW.hidden,NEW.led,NEW.mine,NEW.archived_mark)" +
+  "BEGIN UPDATE chat_clp_meta SET mine=" + mine_new + "," +
+  "hidden=iif(OLD.hidden IS NEW.hidden,hidden,NEW.hidden IS 1 OR iif(json_valid(NEW.json),(NEW.json->'$.hidden')IS'true',0))," +
+  "led=iif(OLD.led IS NEW.led,led,NEW.led IS 1 OR iif(json_valid(NEW.json),(NEW.json->'$.opener.led')IS'true',0))," +
+  "archived_mark=iif(OLD.archived_mark IS NEW.archived_mark,archived_mark,NEW.archived_mark IS 1 OR iif(json_valid(NEW.json),substr(NEW.json->'$.archived',1,1)IS'{',0))," +
+  "gram_dirty=iif((OLD.hidden,OLD.led,OLD.archived_mark)IS(NEW.hidden,NEW.led,NEW.archived_mark)OR NEW.hidden IS 1 OR NEW.led IS 1 OR last_active/86400000-created_at/86400000<1,gram_dirty,1)" +
+  "WHERE " + k_new + " AND gram_dirty=0;" +
+  "UPDATE chat_clp_person SET vis=" + vis_sel + ",mine=" + mine_new + " WHERE " + k_new + ";" +
+  "UPDATE chat_clp_tag SET vis=" + vis_sel + ",mine=" + mine_new + " WHERE " + k_new + ";" +
+  "DELETE FROM chat_clp_span WHERE " + k_new + " AND(OLD.hidden,OLD.led,OLD.archived_mark)IS NOT(NEW.hidden,NEW.led,NEW.archived_mark);END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_clp_upd_json AFTER UPDATE OF json ON chat" +
+  " WHEN(OLD.station,OLD.archived,OLD.id)IS(NEW.station,NEW.archived,NEW.id)AND OLD.made IS NEW.made AND OLD.json IS NOT NEW.json" +
+  " BEGIN UPDATE chat_clp_meta SET " + sql_clp_uniform_dirty_reset_cols() +
+  " WHERE " + k_new + " AND gram_dirty=0;END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_clp_upd_key AFTER UPDATE OF station,archived,id ON chat" +
+  " WHEN(OLD.station,OLD.archived,OLD.id)IS NOT(NEW.station,NEW.archived,NEW.id)" +
+  "BEGIN " + sql_clp_delete_key("OLD") + sql_clp_dirty_upsert("NEW") + "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_clp_del AFTER DELETE ON chat BEGIN " + sql_clp_delete_key("OLD") + "END;"
+}
+
+fn clp_objects_state(db : sql::Sql) -> (Bool, Bool) {
+  if db.verified_tables.contains("chat_clp_objects_ok") {
+    return (true, false)
+  }
+  let found : Map[String, Int] = Map::new()
+  match store::rows_typed(
+    db,
+    "SELECT name, CASE " +
+    "WHEN name = 'chat_clp_state' THEN instr(coalesce(sql, ''), 'cursor_rowid') " +
+    "WHEN name = 'chat_clp_meta' THEN CASE WHEN instr(coalesce(sql, ''), 'span_cls') = 0 THEN 1 ELSE 0 END " +
+    "WHEN name = 'chat_clp_person' THEN instr(coalesce(sql, ''), 'unread') " +
+    "WHEN name = 'chat_clp_tag' THEN instr(coalesce(sql, ''), 'unread') " +
+    "WHEN name = 'chat_clp_span' THEN instr(coalesce(sql, ''), 'lvl') " +
+    "WHEN name = 'chat_clp_upd_flags' THEN instr(coalesce(sql, ''), 'chat_clp_tag') " +
+    "WHEN name = 'chat_clp_upd_vis' THEN instr(coalesce(sql, ''), 'chat_clp_span') " +
+    "WHEN name = 'chat_clp_upd_json' THEN instr(coalesce(sql, ''), 'OLD.made IS NEW.made') " +
+    "WHEN name = 'chat_clp_meta_dirty' THEN instr(coalesce(sql, ''), '(gram_dirty,archived,station,id)') " +
+    "WHEN name = 'chat_clp_meta_overflow' THEN instr(coalesce(sql, ''), '(search_overflow,archived,station,id)') " +
+    "WHEN name = 'chat_clp_meta_station' THEN instr(coalesce(sql, ''), 'pinned_at DESC') " +
+    "WHEN name = 'chat_clp_meta_time' THEN instr(coalesce(sql, ''), 'last_active DESC, created_at') " +
+    "WHEN name = 'chat_clp_meta_unread' THEN instr(coalesce(sql, ''), 'WHERE unread = 1') " +
+    "WHEN name = 'chat_clp_meta_created' THEN instr(coalesce(sql, ''), 'created_at DESC') " +
+    "WHEN name = 'chat_clp_meta_created_asc' THEN instr(coalesce(sql, ''), 'created_at ASC') " +
+    "WHEN name = 'chat_clp_meta_working' THEN instr(coalesce(sql, ''), 'station,created_at DESC') " +
+    "WHEN name = 'chat_clp_person_pid' THEN instr(coalesce(sql, ''), 'WHERE vis=1') " +
+    "WHEN name = 'chat_clp_person_cand' THEN instr(coalesce(sql, ''), 'WHERE vis=1') " +
+    "WHEN name = 'chat_clp_person_cand_mine' THEN instr(coalesce(sql, ''), 'WHERE vis=1 AND mine=1') " +
+    "WHEN name = 'chat_clp_person_unread' THEN instr(coalesce(sql, ''), 'WHERE vis=1 AND unread=1') " +
+    "WHEN name = 'chat_clp_tag_cand' THEN CASE WHEN tbl_name = 'chat_clp_tag' THEN instr(coalesce(sql, ''), 'WHERE vis=1') ELSE 0 END " +
+    "WHEN name = 'chat_clp_tag_cand_mine' THEN CASE WHEN tbl_name = 'chat_clp_tag' THEN instr(coalesce(sql, ''), 'WHERE vis=1 AND mine=1') ELSE 0 END " +
+    "WHEN name = 'chat_clp_tag_unread' THEN CASE WHEN tbl_name = 'chat_clp_tag' THEN instr(coalesce(sql, ''), 'WHERE vis=1 AND unread=1') ELSE 0 END " +
+    "ELSE 1 END " +
+    "FROM main.sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name GLOB 'chat_clp_*'",
+    [],
+    fn(r : sql::SqlRow) -> (String, Int) { (r.col_text(0), r.col_int(1)) },
+  ) {
+    sql::SqlResult::Ok(xs) => { for pair in xs { found.set(pair.0, pair.1) } }
+    sql::SqlResult::Err(_) => return (false, true)
+  }
+  let has_legacy = found.contains("chat_clp_upd") || found.contains("chat_clp_upd_person") || found.contains("chat_clp_pos") || found.contains("chat_clp_meta_status") || found.contains("chat_clp_meta_span")
+  let mut all_ok = true
+  for nm in store::chat_clp_names() {
+    match found.get(nm) {
+      Some(ok) if ok > 0 => ()
+      _ => {
+        all_ok = false
+        break
+      }
+    }
+  }
+  if all_ok && !has_legacy {
+    db.verified_tables.set("chat_clp_objects_ok", true)
+  }
+  (all_ok, has_legacy)
+}
+
+fn clp_state_row(db : sql::Sql) -> Option[(Int, Int, Int64)] {
+  match store::row_typed(
+    db,
+    "SELECT version, ready, cursor_rowid FROM chat_clp_state WHERE id = 1",
+    [],
+    fn(r : sql::SqlRow) -> (Int, Int, Int64) { (r.col_int(0), r.col_int(1), r.col_int64(2)) },
+  ) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// Read-only check verifying v7 `chat_clp_*` schema objects exist and `chat_clp_state` is ready.
+fn is_chat_clp_ready(db : sql::Sql) -> Bool {
+  let (all_ok, has_legacy) = clp_objects_state(db)
+  if !all_ok || has_legacy {
+    return false
+  }
+  match clp_state_row(db) {
+    Some((ver, ready, _)) => ver == store::CHAT_CLP_SCHEMA_VERSION && ready == 1
+    None => {
+      db.verified_tables.remove("chat_clp_objects_ok")
+      false
+    }
+  }
+}
+
+/// Read-only O(1) check via `chat_clp_meta_dirty` whether any row awaits `chat.clp` refresh.
+fn has_chat_clp_dirty(db : sql::Sql) -> Bool {
+  match store::rows_typed(
+    db,
+    "SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_dirty WHERE gram_dirty = 1 LIMIT 1",
+    [],
+    fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+  ) {
+    sql::SqlResult::Ok(xs) => xs.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Read-only O(1) check via `chat_clp_meta_dirty` whether any row in `(archived, addrs)` awaits `chat.clp` refresh.
+fn has_chat_clp_dirty_in_scope(db : sql::Sql, archived : Int, addrs : Array[String]) -> Bool {
+  if addrs.length() == 0 {
+    return false
+  }
+  let params : Array[sql::SqlParam] = [sql::SqlParam::Int(archived)]
+  let st_sql = clp_station_in_sql("station", addrs, params)
+  match store::rows_typed(
+    db,
+    "SELECT 1 FROM chat_clp_meta INDEXED BY chat_clp_meta_dirty WHERE gram_dirty = 1 AND archived = ?1 AND " + st_sql + " LIMIT 1",
+    params,
+    fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+  ) {
+    sql::SqlResult::Ok(xs) => xs.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+let SQL_CLP_MARK_DIRTY_ONE : String =
+"UPDATE chat_clp_meta SET " + sql_clp_uniform_dirty_reset_cols() +
+" WHERE station = ?1 AND archived = ?2 AND id = ?3 AND gram_dirty = 0"
+
+/// Mark one `chat_clp_meta` row to the uniform minimal dirty state when this core updates `chat`
+/// with a `made` flip that bypasses `chat_clp_upd_json` (`OLD.made IS NEW.made`).
+fn clp_mark_dirty_one(b : sql::Burst, station : String, archived : Int, id : String) -> sql::SqlResult[Unit] {
+  match b.run_typed(
+    SQL_CLP_MARK_DIRTY_ONE,
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)],
+  ) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn clp_has_any_object(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match store::rows_typed(
+    db,
+    "SELECT 1 FROM main.sqlite_master WHERE name GLOB 'chat_clp_*' LIMIT 1",
+    [],
+    fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+  ) {
+    sql::SqlResult::Ok(xs) => sql::SqlResult::Ok(xs.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Install clean v8 `chat_clp_*` DDL ONLY when zero `chat_clp_*` objects exist (zero backfill).
+/// When any legacy v4–v7 (or incomplete) `chat_clp_*` object already exists, perform zero DDL/writes
+/// on the foreground path and return `Ok(false)` so `chat.clp` drains and upgrades in bounded steps.
+fn ensure_chat_clp_ddl_only(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.is_read_only() {
+    return sql::SqlResult::Ok(false)
+  }
+  let (all_ok, has_legacy) = clp_objects_state(db)
+  if all_ok && !has_legacy {
+    match clp_state_row(db) {
+      Some((ver, ready, _)) if ver == store::CHAT_CLP_SCHEMA_VERSION => {
+        db.verified_tables.set("chat_clp_installed", true)
+        return sql::SqlResult::Ok(ready == 1)
+      }
+      _ => ()
+    }
+  }
+  match clp_has_any_object(db) {
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(false)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => ()
+  }
+  let ddl = sql_ensure_chat_clp()
+  let res = db.install_optional(fn() -> sql::SqlResult[Unit] {
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.exec(ddl) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      let ready_init = "INSERT INTO chat_clp_state (id, version, ready, cursor_rowid) VALUES (1, " +
+      store::CHAT_CLP_SCHEMA_VERSION.to_string() +
+      ", CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0 LIMIT 1) THEN 0 ELSE 1 END, 0) " +
+      "ON CONFLICT(id) DO UPDATE SET version = excluded.version, ready = excluded.ready, cursor_rowid = 0 " +
+      "WHERE chat_clp_state.version IS NOT excluded.version OR chat_clp_state.ready IS NOT excluded.ready OR chat_clp_state.cursor_rowid IS NOT 0"
+      match b.run_typed(ready_init, params=[]) {
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+    })
+  })
+  match res {
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("chat_clp_installed", true)
+      db.verified_tables.set("chat_clp_objects_ok", true)
+      match clp_state_row(db) {
+        Some((_, ready, _)) => sql::SqlResult::Ok(ready == 1)
+        None => sql::SqlResult::Ok(false)
+      }
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn sql_clp_batch_subquery() -> String {
+  "SELECT station, archived, id FROM chat_clp_meta INDEXED BY chat_clp_meta_dirty WHERE gram_dirty = 1 ORDER BY archived, station, id LIMIT ?1"
+}
+
+fn sql_clp_flush_dirty_batch_stmts() -> Array[String] {
+  let batch = sql_clp_batch_subquery()
+  let j = "c.json"
+  let id_of = store::sql_chat_clp_person_id_of
+  let people_expr = "coalesce((SELECT group_concat(cp.person_id, ' ') FROM chat_clp_person AS cp WHERE cp.station = c.station AND cp.archived = c.archived AND cp.id = c.id), '')"
+  let st_expr = store::sql_chat_clp_search_text_expr_with_people("c", people_expr)
+  let ov_cap = store::CHAT_CLP_MAX_GRAM_POS.to_string()
+  [
+    // 1) Drop stale person, tag, span, and gram rows for batch keys.
+    "DELETE FROM chat_clp_person WHERE (station, archived, id) IN (" + batch + ")",
+    "DELETE FROM chat_clp_tag WHERE (station, archived, id) IN (" + batch + ")",
+    "DELETE FROM chat_clp_span WHERE (station, archived, id) IN (" + batch + ")",
+    "DELETE FROM chat_clp_gram WHERE (station, archived, id) IN (" + batch + ")",
+    // 2) Re-insert creator/people/participants from chat.json for batch keys, syncing `vis`, `mine`, and `unread`.
+    "INSERT INTO chat_clp_person (station, archived, id, person_id, vis, mine, unread) " +
+    "SELECT DISTINCT station, archived, id, pid, vis, mine, unread FROM (" +
+    "SELECT c.station, c.archived, c.id, CASE substr(" + j + " -> '$.creator', 1, 1) WHEN '\"' THEN " + j + " ->> '$.creator' WHEN '{' THEN " + id_of(j + " -> '$.creator'") + " END AS pid, " +
+    sql_clp_vis_expr("c") + " AS vis, " + sql_clp_mine_expr("c") + " AS mine, " + sql_clp_unread_expr("c") + " AS unread " +
+    "FROM (" + batch + ") AS b JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id WHERE json_valid(" + j + ")" +
+    ") WHERE pid IS NOT NULL AND pid <> '' ON CONFLICT (station, archived, id, person_id) DO NOTHING",
+    "INSERT INTO chat_clp_person (station, archived, id, person_id, vis, mine, unread) " +
+    "SELECT DISTINCT station, archived, id, pid, vis, mine, unread FROM (" +
+    "SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid, " +
+    sql_clp_vis_expr("c") + " AS vis, " + sql_clp_mine_expr("c") + " AS mine, " + sql_clp_unread_expr("c") + " AS unread " +
+    "FROM (" + batch + ") AS b CROSS JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id " +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.people', 1, 1) IS '[' THEN c.json ELSE '{\"people\":[]}' END, '$.people') AS p" +
+    ") WHERE pid IS NOT NULL AND pid <> '' ON CONFLICT (station, archived, id, person_id) DO NOTHING",
+    "INSERT INTO chat_clp_person (station, archived, id, person_id, vis, mine, unread) " +
+    "SELECT DISTINCT station, archived, id, pid, vis, mine, unread FROM (" +
+    "SELECT c.station, c.archived, c.id, CASE p.type WHEN 'text' THEN p.value WHEN 'object' THEN " + id_of("p.value") + " END AS pid, " +
+    sql_clp_vis_expr("c") + " AS vis, " + sql_clp_mine_expr("c") + " AS mine, " + sql_clp_unread_expr("c") + " AS unread " +
+    "FROM (" + batch + ") AS b CROSS JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id " +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.participants', 1, 1) IS '[' THEN c.json ELSE '{\"participants\":[]}' END, '$.participants') AS p" +
+    ") WHERE pid IS NOT NULL AND pid <> '' ON CONFLICT (station, archived, id, person_id) DO NOTHING",
+    // 3) Re-insert tags from chat.json `$.tags` into owned `chat_clp_tag` table, syncing `vis`, `mine`, and `unread`.
+    "INSERT INTO chat_clp_tag (station, archived, id, tag, vis, mine, unread) " +
+    "SELECT DISTINCT c.station, c.archived, c.id, jt.value, " +
+    sql_clp_vis_expr("c") + ", " + sql_clp_mine_expr("c") + ", " + sql_clp_unread_expr("c") + " " +
+    "FROM (" + batch + ") AS b CROSS JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id " +
+    "CROSS JOIN json_each(CASE WHEN json_valid(c.json) AND substr(c.json -> '$.tags', 1, 1) IS '[' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS jt " +
+    "WHERE jt.type = 'text' AND jt.value <> '' ON CONFLICT (station, archived, id, tag) DO NOTHING",
+    // 4) Update meta columns + search_text + search_overflow (> 1536) via UPDATE ... FROM.
+    "UPDATE chat_clp_meta SET " +
+    "status = src.status, created_at = src.created_at, last_active = src.last_active, " +
+    "archived_at = src.archived_at, pinned_at = src.pinned_at, ord = src.ord, " +
+    "mine = src.mine, hidden = src.hidden, led = src.led, unread = src.unread, " +
+    "watched = src.watched, archived_mark = src.archived_mark, search_text = src.st, " +
+    "search_overflow = CASE WHEN length(src.st) > " + ov_cap + " THEN 1 ELSE 0 END " +
+    "FROM (SELECT c.station, c.archived, c.id, " +
+    store::sql_chat_clp_status_expr("c") + " AS status, " +
+    store::sql_chat_clp_created_at_expr("c") + " AS created_at, " +
+    store::sql_chat_clp_last_active_expr("c") + " AS last_active, " +
+    "coalesce(c.archived_at, 0) AS archived_at, c.pinned_at AS pinned_at, coalesce(c.ord, 0) AS ord, " +
+    "CASE WHEN coalesce(c.mine, 0) = 1 THEN 1 ELSE 0 END AS mine, " +
+    "CASE WHEN coalesce(c.hidden, 0) = 1 OR (json_valid(" + j + ") AND (" + j + " -> '$.hidden') IS 'true') THEN 1 ELSE 0 END AS hidden, " +
+    "CASE WHEN coalesce(c.led, 0) = 1 OR (json_valid(" + j + ") AND (" + j + " -> '$.opener.led') IS 'true') THEN 1 ELSE 0 END AS led, " +
+    "CASE WHEN coalesce(c.unread, 0) > 0 THEN 1 ELSE 0 END AS unread, " +
+    "CASE WHEN coalesce(c.watched, 0) = 1 THEN 1 ELSE 0 END AS watched, " +
+    "CASE WHEN coalesce(c.archived_mark, 0) = 1 OR (json_valid(" + j + ") AND substr(" + j + " -> '$.archived', 1, 1) IS '{') THEN 1 ELSE 0 END AS archived_mark, " +
+    st_expr + " AS st " +
+    "FROM (" + batch + ") AS b JOIN chat AS c ON c.station = b.station AND c.archived = b.archived AND c.id = b.id) AS src " +
+    "WHERE chat_clp_meta.station = src.station AND chat_clp_meta.archived = src.archived AND chat_clp_meta.id = src.id",
+    // 5) Insert exact binary segment-tree UTC-day nodes `[d0+1, d1]` (`lvl = 0..17`) for visible multi-day rows.
+    "WITH RECURSIVE walk(station, archived, id, lvl, lo, hi) AS (" +
+    "SELECT m.station, m.archived, m.id, 0, CASE WHEN m.created_at < 0 THEN 0 ELSE m.created_at / 86400000 + 1 END, m.last_active / 86400000 " +
+    "FROM chat_clp_meta AS m WHERE (m.station, m.archived, m.id) IN (" + batch + ") " +
+    "AND m.hidden = 0 AND m.led = 0 AND (m.archived = 0 OR m.archived_mark = 1) " +
+    "AND m.last_active / 86400000 >= (CASE WHEN m.created_at < 0 THEN 0 ELSE m.created_at / 86400000 + 1 END) " +
+    "UNION ALL " +
+    "SELECT station, archived, id, lvl + 1, (lo + (lo & 1)) >> 1, (hi - (1 - (hi & 1))) >> 1 " +
+    "FROM walk WHERE lvl < 17 AND ((lo + (lo & 1)) >> 1) <= ((hi - (1 - (hi & 1))) >> 1)) " +
+    "INSERT INTO chat_clp_span (archived, lvl, idx, station, id) " +
+    "SELECT archived, lvl, lo, station, id FROM walk WHERE (lo & 1) = 1 " +
+    "UNION ALL SELECT archived, lvl, hi, station, id FROM walk WHERE (hi & 1) = 0 AND (lo < hi OR (lo & 1) = 0) " +
+    "ON CONFLICT (archived, lvl, idx, station, id) DO NOTHING",
+    // 5) Insert 2-grams over positions 1..1536 using an inline recursive CTE.
+    "WITH RECURSIVE p(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM p WHERE i < " + ov_cap + ") " +
+    "INSERT INTO chat_clp_gram (gram, archived, station, id) " +
+    "SELECT DISTINCT substr(m.search_text, p.i, 2), m.archived, m.station, m.id " +
+    "FROM (SELECT station, archived, id, search_text FROM chat_clp_meta INDEXED BY chat_clp_meta_dirty WHERE gram_dirty = 1 ORDER BY archived, station, id LIMIT ?1) AS m " +
+    "JOIN p ON p.i < length(m.search_text) " +
+    "WHERE substr(m.search_text, p.i, 1) > ' ' AND substr(m.search_text, p.i + 1, 1) > ' ' " +
+    "ON CONFLICT (gram, archived, station, id) DO NOTHING",
+    // 6) Insert non-ASCII 1-grams over positions 1..1536 using an inline recursive CTE.
+    "WITH RECURSIVE p(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM p WHERE i < " + ov_cap + ") " +
+    "INSERT INTO chat_clp_gram (gram, archived, station, id) " +
+    "SELECT DISTINCT substr(m.search_text, p.i, 1), m.archived, m.station, m.id " +
+    "FROM (SELECT station, archived, id, search_text FROM chat_clp_meta INDEXED BY chat_clp_meta_dirty WHERE gram_dirty = 1 ORDER BY archived, station, id LIMIT ?1) AS m " +
+    "JOIN p ON p.i <= length(m.search_text) " +
+    "WHERE unicode(substr(m.search_text, p.i, 1)) > 127 " +
+    "ON CONFLICT (gram, archived, station, id) DO NOTHING",
+    // 7) Clear gram_dirty = 0 for rows still present in chat.
+    "UPDATE chat_clp_meta SET gram_dirty = 0 WHERE (station, archived, id) IN (" + batch + ") " +
+    "AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = chat_clp_meta.station AND c.archived = chat_clp_meta.archived AND c.id = chat_clp_meta.id)",
+    // 8) Drop any orphan dirty meta rows whose chat row was deleted outside triggers.
+    "DELETE FROM chat_clp_meta WHERE (station, archived, id) IN (" + batch + ") " +
+    "AND NOT EXISTS (SELECT 1 FROM chat AS c WHERE c.station = chat_clp_meta.station AND c.archived = chat_clp_meta.archived AND c.id = chat_clp_meta.id)",
+  ]
+}
+
+let CLP_FLUSH_BATCH_STMTS : Array[String] = sql_clp_flush_dirty_batch_stmts()
+
+/// Enqueue `chat.clp` background maintenance on writable databases when not already pending.
+fn ClientCore::maint_chat_clp(self : ClientCore) -> Unit {
+  if self.db.is_read_only() {
+    return
+  }
+  self.maint_add(maint_task("chat.clp", MaintJob::ChatClp))
+}
+
+fn clp_quote_ident(name : String) -> String {
+  "\"" + name.replace("\"", "\"\"") + "\""
+}
+
+/// One bounded step to drop legacy triggers, drain legacy `chat_clp_*` rows without relying on
+/// `rowid`, and once all legacy tables are empty install clean v8 DDL.
+fn clp_legacy_upgrade_step(db : sql::Sql, b : Option[sql::Budget], limit : Int) -> store::MaintStepped {
+  let mut installed_now = false
+  let w = store::maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let trigs = match store::rows_typed(
+      d,
+      "SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND name GLOB 'chat_clp_*'",
+      [],
+      fn(r : sql::SqlRow) -> String { r.col_text(0) },
+    ) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if trigs.length() > 0 {
+      for nm in trigs {
+        match d.exec("DROP TRIGGER IF EXISTS " + clp_quote_ident(nm)) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      let has_state = match store::rows_typed(
+        d,
+        "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'chat_clp_state' LIMIT 1",
+        [],
+        fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+      ) {
+        sql::SqlResult::Ok(xs) => xs.length() > 0
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if has_state {
+        match d.run_typed("UPDATE chat_clp_state SET ready = 0 WHERE id = 1 AND ready IS NOT 0", params=[]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      return sql::SqlResult::Ok(true)
+    }
+    let existing_tbls : Map[String, Bool] = Map::new()
+    match store::rows_typed(
+      d,
+      "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name IN ('chat_clp_gram','chat_clp_span','chat_clp_tag','chat_clp_person','chat_clp_meta')",
+      [],
+      fn(r : sql::SqlRow) -> String { r.col_text(0) },
+    ) {
+      sql::SqlResult::Ok(xs) => {
+        for nm in xs {
+          existing_tbls.set(nm, true)
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    let drain_specs : Array[(String, String, Int)] = [
+      ("chat_clp_gram", "DELETE FROM chat_clp_gram WHERE (gram, archived, station, id) IN (SELECT gram, archived, station, id FROM chat_clp_gram LIMIT ?1)", limit * 16),
+      ("chat_clp_span", "DELETE FROM chat_clp_span WHERE (archived, lvl, idx, station, id) IN (SELECT archived, lvl, idx, station, id FROM chat_clp_span LIMIT ?1)", limit * 4),
+      ("chat_clp_tag", "DELETE FROM chat_clp_tag WHERE (station, archived, id, tag) IN (SELECT station, archived, id, tag FROM chat_clp_tag LIMIT ?1)", limit),
+      ("chat_clp_person", "DELETE FROM chat_clp_person WHERE (station, archived, id, person_id) IN (SELECT station, archived, id, person_id FROM chat_clp_person LIMIT ?1)", limit),
+      ("chat_clp_meta", "DELETE FROM chat_clp_meta WHERE (station, archived, id) IN (SELECT station, archived, id FROM chat_clp_meta LIMIT ?1)", limit),
+    ]
+    for spec in drain_specs {
+      if !existing_tbls.contains(spec.0) {
+        continue
+      }
+      match d.run_typed(spec.1, params=[sql::SqlParam::Int(spec.2)]) {
+        sql::SqlResult::Ok(chg) if chg > 0 => return sql::SqlResult::Ok(true)
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    let ddl = sql_drop_chat_clp() + "\n" + sql_ensure_chat_clp()
+    match d.exec(ddl) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    let ready_init = "INSERT INTO chat_clp_state (id, version, ready, cursor_rowid) VALUES (1, " +
+    store::CHAT_CLP_SCHEMA_VERSION.to_string() +
+    ", CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0 LIMIT 1) THEN 0 ELSE 1 END, 0) " +
+    "ON CONFLICT(id) DO UPDATE SET version = excluded.version, ready = excluded.ready, cursor_rowid = 0 " +
+    "WHERE chat_clp_state.version IS NOT excluded.version OR chat_clp_state.ready IS NOT excluded.ready OR chat_clp_state.cursor_rowid IS NOT 0"
+    match d.run_typed(ready_init, params=[]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    installed_now = true
+    sql::SqlResult::Ok(true)
+  })
+  match w {
+    sql::Within::Done(more) => {
+      if installed_now {
+        db.verified_tables.set("chat_clp_installed", true)
+        db.verified_tables.set("chat_clp_objects_ok", true)
+      }
+      store::MaintStepped::More(more)
+    }
+    sql::Within::Out(_) => store::MaintStepped::Out
+    sql::Within::Refused(why) => store::MaintStepped::Refused(why)
+    sql::Within::Failed(e) => store::maint_failed(e)
+  }
+}
+
+/// One bounded set-SQL step of `chat.clp` (at most `n` rows per transaction/savepoint,
+/// zero dirty keys read into Pion). Returns `More(true)` while upgrade, backfill, or dirty rows remain.
+fn ClientCore::chat_clp_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
+  let db = self.db
+  if db.is_read_only() {
+    return store::MaintStepped::More(false)
+  }
+  let limit = if n < 1 { 1 } else { n }
+  if !db.verified_tables.contains("chat_clp_installed") {
+    let (all_ok, has_legacy) = clp_objects_state(db)
+    if all_ok && !has_legacy {
+      match clp_state_row(db) {
+        Some((ver, _, _)) if ver == store::CHAT_CLP_SCHEMA_VERSION => {
+          db.verified_tables.set("chat_clp_installed", true)
+        }
+        _ => ()
+      }
+    }
+  }
+  if !db.verified_tables.contains("chat_clp_installed") {
+    match clp_has_any_object(db) {
+      sql::SqlResult::Err(e) => return store::maint_failed(e)
+      sql::SqlResult::Ok(true) => return clp_legacy_upgrade_step(db, b, limit)
+      sql::SqlResult::Ok(false) =>
+      match ensure_chat_clp_ddl_only(db) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return store::maint_failed(e)
+      }
+    }
+  }
+  let w = store::maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let (ver, ready, cursor) = match clp_state_row(d) {
+      Some(s) => s
+      None => (0, 0, 0L)
+    }
+    if ver != store::CHAT_CLP_SCHEMA_VERSION {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "chat_clp version mismatch" })
+    }
+    let mut more_chat = false
+    if ready == 0 {
+      let step = match store::row_typed(
+        d,
+        "SELECT max(rowid), count(*) FROM (SELECT rowid FROM chat WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2)",
+        [sql::SqlParam::Int64(cursor), sql::SqlParam::Int(limit)],
+        fn(r : sql::SqlRow) -> (Int64, Int) { (r.col_opt_int64(0).unwrap_or(cursor), r.col_int(1)) },
+      ) {
+        sql::SqlResult::Ok(Some(pair)) => pair
+        sql::SqlResult::Ok(None) => (cursor, 0)
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if step.1 > 0 {
+        let seed_sql =
+        "INSERT INTO chat_clp_meta (station, archived, id, status, created_at, last_active, archived_at, pinned_at, ord, mine, hidden, led, unread, watched, archived_mark, search_text, gram_dirty, search_overflow) " +
+        "SELECT c.station, c.archived, c.id, 'done', 0, 0, 0, NULL, 0, 0, 0, 0, 0, 0, 0, '', 1, 0 " +
+        "FROM chat AS c WHERE c.rowid > ?1 AND c.rowid <= ?2 " +
+        "ON CONFLICT (station, archived, id) DO NOTHING"
+        match d.run_typed(seed_sql, params=[sql::SqlParam::Int64(cursor), sql::SqlParam::Int64(step.0)]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        match d.run_typed("UPDATE chat_clp_state SET cursor_rowid = ?1 WHERE id = 1", params=[sql::SqlParam::Int64(step.0)]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        more_chat = step.1 >= limit
+      }
+    }
+    let dirty_before = has_chat_clp_dirty(d)
+    if dirty_before {
+      let lim_param = [sql::SqlParam::Int(limit)]
+      for stmt in CLP_FLUSH_BATCH_STMTS {
+        match d.run_typed(stmt, params=lim_param) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+    }
+    let dirty_after = has_chat_clp_dirty(d)
+    if ready == 0 && !more_chat && !dirty_after {
+      match d.run_typed("UPDATE chat_clp_state SET version = ?1, ready = 1 WHERE id = 1", params=[sql::SqlParam::Int(store::CHAT_CLP_SCHEMA_VERSION)]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      return sql::SqlResult::Ok(false)
+    }
+    sql::SqlResult::Ok(more_chat || dirty_after)
+  })
+  match w {
+    sql::Within::Done(more) => store::MaintStepped::More(more)
+    sql::Within::Out(_) => store::MaintStepped::Out
+    sql::Within::Refused(why) => store::MaintStepped::Refused(why)
+    sql::Within::Failed(e) => store::maint_failed(e)
+  }
+}
+
+/// Exact 4-branch bilateral time-interval union (`?1=archived, ?2=since_ms, ?3=until_ms`)
+/// with optional intraday branch 3b when `since_ms` is past UTC midnight.
+/// Uses exact binary segment-tree ancestor lookup (`lvl=0..17`) in `chat_clp_span` covering `[d0+1, d1]`
+/// so pre-window and post-window unrelated chats scan 0 rows; `explicit_station=true` stays strictly station-isolated.
+fn clp_time_interval_union_sql(
+  q : Clp2Query,
+  stations : Array[String],
+  explicit_station : Bool,
+  now_ms : Int64,
+  for_probe : Bool,
+  params : Array[sql::SqlParam],
+) -> String {
+  let joiner = if for_probe { " UNION ALL " } else { " UNION " }
+  let q0 = if q.since_ms > 0L { q.since_ms / 86400000L } else { 0L }
+  let s_floor_ms = q0 * 86400000L
+  let c_idx = if explicit_station { "chat_clp_meta_st_created" } else { "chat_clp_meta_created" }
+  let t_idx = if explicit_station { "chat_clp_meta_st_time" } else { "chat_clp_meta_time" }
+  let b1_st = if explicit_station { " AND " + clp_station_in_sql("station", stations, params) } else { "" }
+  let b3_st = if explicit_station { " AND " + clp_station_in_sql("sp.station", stations, params) } else { "" }
+  let anc_vals : Array[String] = []
+  for lvl in 0..<18 {
+    anc_vals.push("(" + lvl.to_string() + "," + (q0 >> lvl).to_string() + ")")
+  }
+  let parts : Array[String] = [
+    "SELECT station, archived, id FROM chat_clp_meta INDEXED BY " + c_idx + " WHERE archived = ?1 AND hidden = 0 AND led = 0" + b1_st + " AND created_at >= ?2 AND created_at <= ?3",
+    "SELECT station, archived, id FROM chat_clp_meta INDEXED BY " + t_idx + " WHERE archived = ?1 AND hidden = 0 AND led = 0" + b1_st + " AND last_active >= ?2 AND last_active <= ?3 AND created_at < ?2",
+    "SELECT sp.station, sp.archived, sp.id FROM (VALUES " + anc_vals.join(",") + ") AS anc CROSS JOIN chat_clp_span AS sp ON sp.archived = ?1 AND sp.lvl = anc.column1 AND sp.idx = anc.column2" + b3_st,
+  ]
+  if q.since_ms > s_floor_ms {
+    parts.push("SELECT station, archived, id FROM chat_clp_meta INDEXED BY " + c_idx + " WHERE archived = ?1 AND hidden = 0 AND led = 0" + b1_st + " AND created_at >= " + s_floor_ms.to_string() + " AND created_at < ?2 AND last_active > ?3")
+  }
+  if now_ms >= q.since_ms {
+    let b4_st = if explicit_station || stations.length() <= CLP_MAX_IN_STATIONS { " AND " + clp_station_in_sql("station", stations, params) } else { "" }
+    parts.push("SELECT station, archived, id FROM chat_clp_meta INDEXED BY chat_clp_meta_working WHERE archived = ?1 AND hidden = 0 AND led = 0 AND status = 'working'" + b4_st + " AND created_at <= ?3")
+  }
+  parts.join(joiner)
+}
+
+/// Non-index-order drivers that must already read all matching keys before sorting, so `COUNT(*) OVER()`
+/// merges total counting into the first page query without touching index-order `LIMIT` early-stop paths.
+fn clp_is_window_count_driver(mode : Int) -> Bool {
+  mode == CLP_DRIVE_TAG || mode == CLP_DRIVE_TAG_UNREAD ||
+  mode == CLP_DRIVE_PERSON || mode == CLP_DRIVE_PERSON_UNREAD ||
+  mode == CLP_DRIVE_ACTIVE || mode == CLP_DRIVE_TIME_INTERVAL ||
+  mode == CLP_DRIVE_GRAM
+}
+
+fn clp_can_window_count(q : Clp2Query, driver : ClpDriver, mine_forced : Bool) -> Bool {
+  let is_archived = q.q_scope == "archived"
+  let sat_list_fallback = (driver.mode == CLP_DRIVE_TAG || driver.mode == CLP_DRIVE_PERSON) &&
+  driver.cnt >= CLP_DRIVE_PROBE_LIMIT && (q.sort == "active_desc" || q.sort == "active") &&
+  !is_archived && q.stations.length() == 0 && !mine_forced
+  q.sort != "unread_first" && clp_is_window_count_driver(driver.mode) && !sat_list_fallback
+}
+
+/// Read the first page of keys together with `COUNT(*) OVER()` for the 7 non-index-order drivers.
+fn clp_read_keys_meta_with_total(
+  db : sql::Sql,
+  stations : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs : ClpHostSearchPlan,
+  driver : ClpDriver,
+  lim : Int,
+  off : Int,
+  now_ms : Int64,
+) -> sql::SqlResult[(Array[ClpKeyRow], Option[Int])] {
+  if stations.length() == 0 || lim <= 0 || driver.mode == CLP_DRIVE_IMPOSSIBLE {
+    return sql::SqlResult::Ok(([], Some(0)))
+  }
+  let is_archived = q.q_scope == "archived"
+  let active_ok = q.needs_human || q.active_only
+  let (from_sql, where_sql, params, st_pos) = clp_meta_query_parts_pos(db, stations, q, mine_forced, hs, driver, now_ms, active_ok, false)
+  params.push(sql::SqlParam::Int(lim))
+  let li = params.length().to_string()
+  params.push(sql::SqlParam::Int(off))
+  let oi = params.length().to_string()
+  let st_expr = clp_station_col_sql("m.station", stations, st_pos)
+  let base_map = clp_key_row_mapper(stations)
+  let stmt = "SELECT " + st_expr + ", m.archived, m.id, m.pinned_at, m.last_active, m.created_at, m.archived_at, m.unread, m.ord, COUNT(*) OVER() AS total_cnt " +
+  from_sql + " " + where_sql + clp_meta_order_sql(q.sort, is_archived) + " LIMIT ?" + li + " OFFSET ?" + oi
+  match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (ClpKeyRow, Int) { (base_map(r), r.col_int(9)) }) {
+    sql::SqlResult::Ok(pairs) => {
+      let keys : Array[ClpKeyRow] = []
+      let mut total_opt : Option[Int] = None
+      for p in pairs {
+        keys.push(p.0)
+        if total_opt is None { total_opt = Some(p.1) }
+      }
+      sql::SqlResult::Ok((keys, total_opt))
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

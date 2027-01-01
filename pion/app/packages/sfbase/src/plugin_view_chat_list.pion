@@ -173,17 +173,78 @@ pub fn take_new_chat_prefill() -> Option[PluginNewChatPrefill] {
   got
 }
 
+fn pv_chat_list_is_v1alpha2(v : PluginView) -> Bool {
+  match v.manifest {
+    Some(m) =>
+    proto::api_version_cmp(
+      proto::api_version_of(m, "views.chat_list"),
+      proto::SurfaceApiVersion::{ major: 1L, minor: 0L, stage: proto::ApiStage::Alpha, pre: 2L },
+    ) >= 0
+    Option::None => false
+  }
+}
+
+fn pv_strip_cursor_from_query(q : proto::Json) -> proto::Json {
+  pv_strip_cursor(q)
+}
+
+fn pv_query_cursor_str(q : proto::Json) -> String {
+  match q {
+    proto::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "cursor" {
+          if f.1 is proto::Json::Str(s) { return s }
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+fn pv_parse_hs_offset(cur : String) -> Int {
+  if !cur.starts_with("hs:") {
+    return 0
+  }
+  let rest = cur.split(":")
+  if rest.length() != 2 {
+    return 0
+  }
+  match pv_parse_int64_dec(rest[1]) {
+    Some(n) if n >= 0L && n < 2147483647L => n.to_int()
+    _ => 0
+  }
+}
+
 ///|
 /// Build the `chatListPluginData` topic query parameters for a `chat_list` plugin view.
-pub fn plugin_chat_list_data_asked(v : PluginView, max_bytes~ : Int = 15360) -> (String, collections::OrderedMap[String, codec::Json]) {
+pub fn plugin_chat_list_data_asked(
+  v : PluginView,
+  max_bytes~ : Int = 15360,
+  host_search~ : String = "",
+  query_override~ : Option[proto::Json] = Option::None,
+) -> (String, collections::OrderedMap[String, codec::Json]) {
   let clamped = if max_bytes < 256 { 256 } else if max_bytes > 15360 { 15360 } else { max_bytes }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("scope", codec::Json::String(v.ws)),
     ("maxBytes", codec::Json::Number(clamped.to_double(), Option::None)),
   ])
-  let q_codec = pv_codec(v.data_query)
+  let base_q = query_override.unwrap_or(v.data_query)
+  let hs = host_search.trim()
+  let eff_q = if hs != "" && pv_query_cursor_str(base_q).starts_with("hs:") {
+    pv_strip_cursor_from_query(base_q)
+  } else {
+    base_q
+  }
+  let q_codec = pv_codec(eff_q)
   if q_codec is codec::Json::Object(qo) && qo.length() > 0 {
     params.set("query", q_codec)
+  }
+  if hs != "" && pv_chat_list_is_v1alpha2(v) {
+    params.set("hostSearch", codec::Json::String(hs))
+  }
+  if pv_chat_list_is_v1alpha2(v) {
+    params.set("includeSummary", codec::Json::True)
   }
   let has_read = fn(cap_scope : String) -> Bool {
     match v.manifest {
@@ -294,9 +355,27 @@ fn pv_authorized_chats_sig(m : collections::OrderedMap[String, ChatItem]) -> Str
         sig_buf.write_string(if item.unread { "1" } else { "0" })
         sig_buf.write_string(if item.pinned == Some(true) { "1" } else { "0" })
         sig_buf.write_char('\u{1}')
+        sig_buf.write_string(if item.archived { "1" } else { "0" })
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.ago)
+        sig_buf.write_char('\u{1}')
         sig_buf.write_string(item.station_name)
         sig_buf.write_char('\u{1}')
         sig_buf.write_string(item.people_text)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.plugin_state)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.people_ids.join(","))
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.people_names.join(","))
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.people.length().to_string())
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.decision_text.unwrap_or(""))
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.state_text.unwrap_or(""))
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.last.unwrap_or(""))
         sig_buf.write_char('\u{1}')
         for tg in item.tags {
           sig_buf.write_string(tg.length().to_string())
@@ -385,7 +464,23 @@ fn plugin_view_rebuild_authorized_chats(v : PluginView) -> Unit {
       if item.hidden == Some(true) {
         pv_record_hidden_item(hidden_keys, item)
       } else {
-        next.set(k, item)
+        let merged = match collections::ordered_map_get_mapkey(v.host_rows, k) {
+          Some(hr) => {
+            let next_last = if item.decision_text is Option::None && item.state_text is Option::None && item.last is Option::None {
+              hr.last
+            } else {
+              item.last
+            }
+            let next_pst = if item.plugin_state == "" { hr.plugin_state } else { item.plugin_state }
+            if next_last != item.last || next_pst != item.plugin_state {
+              ChatItem::{ ..item, last: next_last, plugin_state: next_pst }
+            } else {
+              item
+            }
+          }
+          Option::None => item
+        }
+        next.set(k, merged)
       }
       None => break
     }
@@ -823,15 +918,87 @@ struct ClpDecoded {
   fields : Array[(String, proto::Json)]
   host_rows : Array[ChatItem]
   qfp : String
+  snap_ver : Int64
   row_cursors : Array[String]
   start_offset : Int
+  host_search_applied : Bool
+  truncated : Bool
+  next_cursor : String
+}
+
+fn pv_proto_field(fs : Array[(String, proto::Json)], name : String) -> Option[proto::Json] {
+  for pair in fs {
+    if pair.0 == name {
+      return Some(pair.1)
+    }
+  }
+  Option::None
+}
+
+fn pv_proto_str(fs : Array[(String, proto::Json)], name : String) -> String {
+  match pv_proto_field(fs, name) {
+    Some(proto::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn pv_proto_int(fs : Array[(String, proto::Json)], name : String, def : Int) -> Int {
+  match pv_proto_field(fs, name) {
+    Some(proto::Json::Int(n)) => n.to_int()
+    Some(proto::Json::Num(ns)) =>
+    match pv_parse_int64_dec(ns) {
+      Some(n) => n.to_int()
+      Option::None => def
+    }
+    _ => def
+  }
+}
+
+fn pv_proto_arr(fs : Array[(String, proto::Json)], name : String) -> Array[proto::Json] {
+  match pv_proto_field(fs, name) {
+    Some(proto::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+fn pv_clp_page_flags(fs : Array[(String, proto::Json)]) -> (Bool, String) {
+  match pv_proto_field(fs, "page") {
+    Some(proto::Json::Obj(pfs)) => {
+      let trunc = match pv_proto_field(pfs, "truncated") {
+        Some(proto::Json::Bool(b)) => b
+        _ => false
+      }
+      (trunc, pv_proto_str(pfs, "cursor"))
+    }
+    _ => (false, "")
+  }
+}
+
+fn pv_attach_plugin_states(wire_fs : Array[(String, proto::Json)], host_rows : Array[ChatItem]) -> Unit {
+  if host_rows.length() == 0 {
+    return
+  }
+  let chats = pv_proto_arr(wire_fs, "chats")
+  if chats.length() != host_rows.length() {
+    return
+  }
+  for i in 0..<host_rows.length() {
+    if host_rows[i].plugin_state == "" {
+      if chats[i] is proto::Json::Obj(cfs) {
+        let st = pv_proto_str(cfs, "st")
+        if st != "" {
+          host_rows[i] = ChatItem::{ ..host_rows[i], plugin_state: st }
+        }
+      }
+    }
+  }
 }
 
 ///|
 /// Decode a `chatListPluginData` topic value into Wasm-bound `proto::Json` fields (strictly whitelisting
 /// public contract fields, nested objects, and value types per `wire.pion`), validating `page`, `p`/`t`
 /// index bounds, and 1:1 `rowCursors` alignment with `hostRows`.
-fn pv_clp_decode(data_val : codec::Json) -> Result[ClpDecoded, String] {
+fn pv_clp_decode(data_val : codec::Json, strip_summary~ : Bool = false) -> Result[ClpDecoded, String] {
   match chat_list_plugin_data_of(Some(data_val)) {
     Some(tv) => {
       let host_rows : Array[ChatItem] = match tv.hostRows {
@@ -850,20 +1017,27 @@ fn pv_clp_decode(data_val : codec::Json) -> Result[ClpDecoded, String] {
         Option::None => []
       }
       let qfp = tv.qfp.unwrap_or("")
+      let snap_ver = tv.snapVer.unwrap_or(0L)
       let start_offset = tv.startOffset.unwrap_or(0)
+      let host_search_applied = tv.hostSearchApplied.unwrap_or(false)
       let wire_only = core_bus::TypedChatListPluginDataView::{
         ..tv,
+        summary: if strip_summary { Option::None } else { tv.summary },
         hostRows: Option::None,
         qfp: Option::None,
+        snapVer: Option::None,
         rowCursors: Option::None,
         startOffset: Option::None,
+        hostSearchApplied: Option::None,
       }
       let text = core_bus::view_text(core_bus::TypedView::ChatListPluginData(wire_only)).1
       match proto::parse_json(text) {
         Ok(proto::Json::Obj(fs)) => {
-          let wire_fs = pv_sanitize_clp_fields(fs, require_all=true)?
-          let locked_qfp = pv_validate_clp_envelope(wire_fs, qfp, has_rc, row_cursors, host_rows)?
-          Ok(ClpDecoded::{ fields: wire_fs, host_rows, qfp: locked_qfp, row_cursors, start_offset })
+          let wire_fs = pv_sanitize_clp_fields(fs, require_all=true, include_summary=!strip_summary)?
+          let locked_qfp = pv_validate_clp_envelope(wire_fs, qfp, has_rc, row_cursors, host_rows, allow_v2_cursor=!strip_summary)?
+          pv_attach_plugin_states(wire_fs, host_rows)
+          let (truncated, next_cursor) = pv_clp_page_flags(wire_fs)
+          Ok(ClpDecoded::{ fields: wire_fs, host_rows, qfp: locked_qfp, snap_ver, row_cursors, start_offset, host_search_applied, truncated, next_cursor })
         }
         _ => Err("invalid typed chatListPluginData")
       }
@@ -877,7 +1051,9 @@ fn pv_clp_decode(data_val : codec::Json) -> Result[ClpDecoded, String] {
           let row_cursors : Array[String] = []
           let mut has_rc = false
           let mut qfp = ""
+          let mut snap_ver = 0L
           let mut start_offset = 0
+          let mut host_search_applied = false
           for f in fs {
             match f.0 {
               "hostRows" =>
@@ -913,6 +1089,16 @@ fn pv_clp_decode(data_val : codec::Json) -> Result[ClpDecoded, String] {
                 proto::Json::Null => ()
                 _ => return Err("invalid qfp")
               }
+              "snapVer" =>
+              match f.1 {
+                proto::Json::Int(n) => snap_ver = n
+                proto::Json::Num(ns) =>
+                match pv_parse_int64_dec(ns) {
+                  Some(n) => snap_ver = n
+                  Option::None => ()
+                }
+                _ => ()
+              }
               "startOffset" =>
               match f.1 {
                 proto::Json::Int(n) => start_offset = n.to_int()
@@ -923,18 +1109,518 @@ fn pv_clp_decode(data_val : codec::Json) -> Result[ClpDecoded, String] {
                 }
                 _ => ()
               }
+              "hostSearchApplied" =>
+              match f.1 {
+                proto::Json::Bool(b) => host_search_applied = b
+                _ => ()
+              }
               _ => ()
             }
           }
-          let wire_fs = pv_sanitize_clp_fields(fs, require_all=true)?
-          let locked_qfp = pv_validate_clp_envelope(wire_fs, qfp, has_rc, row_cursors, host_rows)?
-          Ok(ClpDecoded::{ fields: wire_fs, host_rows, qfp: locked_qfp, row_cursors, start_offset })
+          let wire_fs = pv_sanitize_clp_fields(fs, require_all=true, include_summary=!strip_summary)?
+          let locked_qfp = pv_validate_clp_envelope(wire_fs, qfp, has_rc, row_cursors, host_rows, allow_v2_cursor=!strip_summary)?
+          pv_attach_plugin_states(wire_fs, host_rows)
+          let (truncated, next_cursor) = pv_clp_page_flags(wire_fs)
+          Ok(ClpDecoded::{ fields: wire_fs, host_rows, qfp: locked_qfp, snap_ver, row_cursors, start_offset, host_search_applied, truncated, next_cursor })
         }
         _ => Err("invalid chatListPluginData object")
       }
       _ => Err("invalid chatListPluginData object")
     }
   }
+}
+
+fn pv_clp_page_info(data_val : codec::Json) -> (Bool, Bool, String) {
+  match chat_list_plugin_data_of(Some(data_val)) {
+    Some(tv) => (tv.hostSearchApplied.unwrap_or(false), tv.page.truncated, tv.page.cursor.unwrap_or(""))
+    Option::None =>
+    match pv_clp_decode(data_val, strip_summary=false) {
+      Ok(dec) => (dec.host_search_applied, dec.truncated, dec.next_cursor)
+      Err(_) => (false, false, "")
+    }
+  }
+}
+
+fn pv_raw_host_rows_of(data_val : codec::Json) -> collections::OrderedMap[String, proto::Json] {
+  let out : collections::OrderedMap[String, proto::Json] = collections::ordered_map_new()
+  match chat_list_plugin_data_of(Some(data_val)) {
+    Some(tv) =>
+    match tv.hostRows {
+      Some(rs) => {
+        for hr in rs.items {
+          let key_id = if hr.session != "" { hr.session } else { hr.id }
+          let full_k = hr.station + "/" + key_id
+          match proto::parse_json(core_bus::chat_item_to_json(hr)) {
+            Ok(j) => out.set(full_k, j)
+            Err(_) => ()
+          }
+        }
+      }
+      Option::None => ()
+    }
+    Option::None =>
+    match data_val {
+      codec::Json::Object(_) =>
+      match proto::parse_json(data_val.stringify()) {
+        Ok(proto::Json::Obj(fs)) => {
+          for x in pv_proto_arr(fs, "hostRows") {
+            if x is proto::Json::Obj(hfs) {
+              let k0 = pv_proto_str(hfs, "key")
+              let st = pv_proto_str(hfs, "station")
+              let sess = pv_proto_str(hfs, "session")
+              let hid = pv_proto_str(hfs, "id")
+              let key_id = if sess != "" { sess } else { hid }
+              let fk = if st != "" && key_id != "" { st + "/" + key_id } else { k0 }
+              if fk != "" {
+                out.set(fk, x)
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+struct PvHsEntry {
+  key : String
+  chat_fs : Array[(String, proto::Json)]
+  st_id : String
+  st_obj : Option[proto::Json]
+  p_ids : Array[String]
+  p_objs : Array[(String, proto::Json)]
+  t_names : Array[String]
+  folder_id : String
+  folder_obj : Option[proto::Json]
+  raw_hr : Option[proto::Json]
+  st_name : String
+  plugin_state : String
+  match_item : ChatItem
+}
+
+fn pv_host_search_fallback(
+  src : Source,
+  dname : String,
+  base_params : collections::OrderedMap[String, codec::Json],
+  max_bytes : Int,
+  search_q : String,
+  hs_offset : Int,
+) -> Option[codec::Json] {
+  let max_pages = 20
+  let max_rows = 1000
+  let seen_cursors : Array[String] = []
+  let seen_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let matched : Array[PvHsEntry] = []
+  let mut policy_json : proto::Json = proto::obj([("mineOnly", proto::Json::Bool(false)), ("canWrite", proto::Json::Bool(true))])
+  let mut cur = ""
+  let mut pages = 0
+  let mut collected = 0
+  let mut capped = false
+  let mut saw_any = false
+  let q_people : Array[String] = []
+  let q_states : Array[String] = []
+  let q_stations : Array[String] = []
+  match collections::ordered_map_get_mapkey(base_params, "query") {
+    Some(codec::Json::Object(qo)) => {
+      match collections::ordered_map_get_mapkey(qo, "people") {
+        Some(codec::Json::Array(xs)) => { for x in xs { if x is codec::Json::String(s) && s != "" { q_people.push(s) } } }
+        _ => ()
+      }
+      match collections::ordered_map_get_mapkey(qo, "states") {
+        Some(codec::Json::Array(xs)) => { for x in xs { if x is codec::Json::String(s) && s != "" { q_states.push(s) } } }
+        _ => ()
+      }
+      match collections::ordered_map_get_mapkey(qo, "stations") {
+        Some(codec::Json::Array(xs)) => { for x in xs { if x is codec::Json::String(s) && s != "" { q_stations.push(s) } } }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  while pages < max_pages && collected < max_rows {
+    if cur != "" {
+      if seen_cursors.contains(cur) {
+        break
+      }
+      seen_cursors.push(cur)
+    }
+    let req_params = base_params.copy()
+    if cur != "" {
+      match collections::ordered_map_get_mapkey(req_params, "query") {
+        Some(codec::Json::Object(qo)) => {
+          let next_qo = qo.copy()
+          next_qo.set("cursor", codec::Json::String(cur))
+          req_params.set("query", codec::Json::Object(next_qo))
+        }
+        _ => {
+          req_params.set("query", codec::Json::Object(collections::ordered_map_from_array([("cursor", codec::Json::String(cur))])))
+        }
+      }
+    } else {
+      match collections::ordered_map_get_mapkey(req_params, "query") {
+        Some(codec::Json::Object(qo)) => {
+          let next_qo = qo.copy()
+          next_qo.remove("cursor")
+          if next_qo.length() > 0 {
+            req_params.set("query", codec::Json::Object(next_qo))
+          } else {
+            req_params.remove("query")
+          }
+        }
+        _ => ()
+      }
+    }
+    let ts = src.topic(dname, req_params).untracked()
+    guard ts.value is Some(page_val) else { return Option::None }
+    let dec = match pv_clp_decode(page_val, strip_summary=false) {
+      Ok(d) => d
+      Err(_) => return Option::None
+    }
+    if pages == 0 && dec.host_search_applied {
+      return Option::None
+    }
+    saw_any = true
+    pages += 1
+    if pages == 1 {
+      match pv_proto_field(dec.fields, "policy") {
+        Some(p) => policy_json = p
+        Option::None => ()
+      }
+    }
+    let st_arr = pv_proto_arr(dec.fields, "stations")
+    let pp_arr = pv_proto_arr(dec.fields, "people")
+    let tg_arr = pv_proto_arr(dec.fields, "tags")
+    let fd_arr = pv_proto_arr(dec.fields, "folders")
+    let fd_by_id : collections::OrderedMap[String, proto::Json] = collections::ordered_map_new()
+    for fd in fd_arr {
+      if fd is proto::Json::Obj(ffs) {
+        let fid = pv_proto_str(ffs, "id")
+        if fid != "" { fd_by_id.set(fid, fd) }
+      }
+    }
+    let hr_by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+    for hr in dec.host_rows {
+      let key_id = if hr.session != "" { hr.session } else { hr.id }
+      if key_id != "" {
+        hr_by_key.set(hr.station + "/" + key_id, hr)
+      }
+    }
+    let raw_hrs = pv_raw_host_rows_of(page_val)
+    for c in pv_proto_arr(dec.fields, "chats") {
+      if collected >= max_rows {
+        capped = true
+        break
+      }
+      guard c is proto::Json::Obj(cfs) else { continue }
+      let k = pv_proto_str(cfs, "k")
+      if k == "" || collections::ordered_map_contains_mapkey(seen_keys, k) {
+        continue
+      }
+      seen_keys.set(k, true)
+      collected += 1
+      let s_idx = pv_proto_int(cfs, "s", -1)
+      let (st_id, st_name, st_obj) = if s_idx >= 0 && s_idx < st_arr.length() {
+        match st_arr[s_idx] {
+          proto::Json::Obj(sfs) => (pv_proto_str(sfs, "id"), pv_proto_str(sfs, "name"), Some(st_arr[s_idx]))
+          _ => ("", "", Option::None)
+        }
+      } else {
+        ("", "", Option::None)
+      }
+      let p_ids : Array[String] = []
+      let p_objs : Array[(String, proto::Json)] = []
+      let p_names : Array[String] = []
+      for pv_i in pv_proto_arr(cfs, "p") {
+        let pi = match pv_i {
+          proto::Json::Int(n) => n.to_int()
+          _ => -1
+        }
+        if pi >= 0 && pi < pp_arr.length() {
+          if pp_arr[pi] is proto::Json::Obj(pfs) {
+            let pid = pv_proto_str(pfs, "id")
+            let pname = pv_proto_str(pfs, "name")
+            if pid != "" {
+              p_ids.push(pid)
+              p_objs.push((pid, pp_arr[pi]))
+              p_names.push(if pname != "" { pname } else { pid })
+            }
+          }
+        }
+      }
+      let t_names : Array[String] = []
+      for tv_i in pv_proto_arr(cfs, "t") {
+        let ti = match tv_i {
+          proto::Json::Int(n) => n.to_int()
+          _ => -1
+        }
+        if ti >= 0 && ti < tg_arr.length() {
+          if tg_arr[ti] is proto::Json::Str(ts_name) && ts_name != "" {
+            t_names.push(ts_name)
+          }
+        }
+      }
+      let fid = pv_proto_str(cfs, "f")
+      let fd_obj = if fid != "" { collections::ordered_map_get_mapkey(fd_by_id, fid) } else { Option::None }
+      let raw_hr = collections::ordered_map_get_mapkey(raw_hrs, k)
+      let match_item = match collections::ordered_map_get_mapkey(hr_by_key, k) {
+        Some(item) => item
+        Option::None => {
+          let ppl : Array[Person] = []
+          for idx in 0..<p_ids.length() {
+            ppl.push(Person::{ id: p_ids[idx], email: "", name: p_names[idx], display: p_names[idx], picture: "", mine: false })
+          }
+          ChatItem::{
+            ..chat_item(codec::Json::Null),
+            title: pv_proto_str(cfs, "title"),
+            station_name: st_name,
+            people: ppl,
+            people_ids: p_ids.copy(),
+            people_names: p_names,
+            tags: t_names.copy(),
+            plugin_state: pv_proto_str(cfs, "st"),
+          }
+        }
+      }
+      if q_people.length() > 0 {
+        let mut ph = false
+        for pid in p_ids { if q_people.contains(pid) { ph = true; break } }
+        if !ph { continue }
+      }
+      if q_states.length() > 0 && !q_states.contains(pv_proto_str(cfs, "st")) {
+        continue
+      }
+      if q_stations.length() > 0 {
+        let mut sh = q_stations.contains(st_id)
+        if !sh {
+          for qs in q_stations {
+            if qs != "" && k.starts_with(qs + "/") { sh = true; break }
+          }
+        }
+        if !sh { continue }
+      }
+      if !viz_chat_matches_search(match_item, search_q) {
+        continue
+      }
+      matched.push(PvHsEntry::{
+        key: k,
+        chat_fs: cfs,
+        st_id,
+        st_obj,
+        p_ids,
+        p_objs,
+        t_names,
+        folder_id: fid,
+        folder_obj: fd_obj,
+        raw_hr,
+        st_name,
+        plugin_state: pv_proto_str(cfs, "st"),
+        match_item,
+      })
+    }
+    if !dec.truncated || dec.next_cursor == "" {
+      break
+    }
+    if pages >= max_pages || collected >= max_rows {
+      capped = true
+      break
+    }
+    cur = dec.next_cursor
+  }
+  if !saw_any {
+    return Option::None
+  }
+  let mut need_n = 0
+  let tag_order : Array[String] = []
+  let tag_chats : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let tag_people : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  for e in matched {
+    let st = e.plugin_state
+    if st == "need_human" {
+      need_n += 1
+    }
+    if st == "working" || st == "need_human" || st == "waiting" {
+      let pids = if e.p_ids.length() > 0 { e.p_ids } else { e.match_item.people_ids }
+      if pids.length() > 0 {
+        for tg in e.t_names {
+          let prev_c = collections::ordered_map_get_mapkey(tag_chats, tg).unwrap_or(0)
+          if prev_c == 0 {
+            tag_order.push(tg)
+            tag_people.set(tg, [])
+          }
+          tag_chats.set(tg, prev_c + 1)
+          match collections::ordered_map_get_mapkey(tag_people, tg) {
+            Some(ps) => {
+              for pid in pids {
+                if !ps.contains(pid) { ps.push(pid) }
+              }
+            }
+            Option::None => ()
+          }
+        }
+      }
+    }
+  }
+  let ptags_json : Array[proto::Json] = []
+  for tg in tag_order {
+    if ptags_json.length() >= 16 { break }
+    let cc = collections::ordered_map_get_mapkey(tag_chats, tg).unwrap_or(0)
+    let pc = match collections::ordered_map_get_mapkey(tag_people, tg) {
+      Some(ps) => ps.length()
+      Option::None => 0
+    }
+    if cc >= 2 && pc >= 2 {
+      ptags_json.push(proto::obj([
+        ("tag", proto::js(tg)),
+        ("people", proto::ji(pc.to_int64())),
+        ("chats", proto::ji(cc.to_int64())),
+      ]))
+    }
+  }
+  let sum_fields : Array[(String, proto::Json)] = [
+    ("needsHuman", proto::ji(need_n.to_int64())),
+    ("parallelTags", proto::Json::Arr(ptags_json)),
+  ]
+  if capped {
+    sum_fields.push(("partial", proto::Json::Bool(true)))
+  }
+  let sum_json = proto::obj(sum_fields)
+  let total_m = matched.length()
+  let start = if hs_offset >= 0 && hs_offset < total_m { hs_offset } else { 0 }
+  let out_stations : Array[proto::Json] = []
+  let st_map : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let out_people : Array[proto::Json] = []
+  let pp_map : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let out_tags : Array[String] = []
+  let tg_map : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let out_folders : Array[proto::Json] = []
+  let fd_map : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let out_chats : Array[proto::Json] = []
+  let out_hrs : Array[proto::Json] = []
+  let mut next_idx = start
+  let build_wire = fn(trunc : Bool, nc : String) -> Array[(String, proto::Json)] {
+    let ts_j : Array[proto::Json] = []
+    for tg in out_tags { ts_j.push(proto::js(tg)) }
+    let pf : Array[(String, proto::Json)] = [
+      ("total", proto::ji(total_m.to_int64())),
+      ("truncated", proto::Json::Bool(trunc)),
+    ]
+    if trunc && nc != "" { pf.push(("cursor", proto::js(nc))) }
+    [
+      ("stations", proto::Json::Arr(out_stations.copy())),
+      ("people", proto::Json::Arr(out_people.copy())),
+      ("tags", proto::Json::Arr(ts_j)),
+      ("folders", proto::Json::Arr(out_folders.copy())),
+      ("chats", proto::Json::Arr(out_chats.copy())),
+      ("page", proto::obj(pf)),
+      ("policy", policy_json),
+      ("summary", sum_json),
+    ]
+  }
+  while next_idx < total_m {
+    let e = matched[next_idx]
+    let st_before = out_stations.length()
+    let pp_before = out_people.length()
+    let tg_before = out_tags.length()
+    let fd_before = out_folders.length()
+    let s_ref = match e.st_obj {
+      Some(so) if e.st_id != "" =>
+      match collections::ordered_map_get_mapkey(st_map, e.st_id) {
+        Some(idx) => idx
+        Option::None => {
+          let idx = out_stations.length()
+          out_stations.push(so)
+          st_map.set(e.st_id, idx)
+          idx
+        }
+      }
+      _ => -1
+    }
+    let p_refs : Array[proto::Json] = []
+    for pair in e.p_objs {
+      let idx = match collections::ordered_map_get_mapkey(pp_map, pair.0) {
+        Some(i) => i
+        Option::None => {
+          let i = out_people.length()
+          out_people.push(pair.1)
+          pp_map.set(pair.0, i)
+          i
+        }
+      }
+      p_refs.push(proto::ji(idx.to_int64()))
+    }
+    let t_refs : Array[proto::Json] = []
+    for tg in e.t_names {
+      let idx = match collections::ordered_map_get_mapkey(tg_map, tg) {
+        Some(i) => i
+        Option::None => {
+          let i = out_tags.length()
+          out_tags.push(tg)
+          tg_map.set(tg, i)
+          i
+        }
+      }
+      t_refs.push(proto::ji(idx.to_int64()))
+    }
+    match e.folder_obj {
+      Some(fo) if e.folder_id != "" && !collections::ordered_map_contains_mapkey(fd_map, e.folder_id) => {
+        let i = out_folders.length()
+        out_folders.push(fo)
+        fd_map.set(e.folder_id, i)
+      }
+      _ => ()
+    }
+    let next_cfs : Array[(String, proto::Json)] = []
+    for f in e.chat_fs {
+      if f.0 == "s" { next_cfs.push(("s", proto::ji(s_ref.to_int64()))) }
+      else if f.0 == "p" { next_cfs.push(("p", proto::Json::Arr(p_refs))) }
+      else if f.0 == "t" { next_cfs.push(("t", proto::Json::Arr(t_refs))) }
+      else { next_cfs.push(f) }
+    }
+    out_chats.push(proto::Json::Obj(next_cfs))
+    let probe_trunc = next_idx + 1 < total_m
+    let probe_cur = if probe_trunc { "hs:" + (next_idx + 1).to_string() } else { "" }
+    let wire_bytes = proto::json_text(proto::obj(build_wire(probe_trunc, probe_cur))).to_bytes().length()
+    if wire_bytes > max_bytes && out_chats.length() > 1 {
+      out_chats.pop() |> ignore
+      while out_stations.length() > st_before {
+        out_stations.pop() |> ignore
+        st_map.remove(e.st_id)
+      }
+      while out_people.length() > pp_before {
+        match out_people.pop() {
+          Some(proto::Json::Obj(pfs)) => pp_map.remove(pv_proto_str(pfs, "id"))
+          _ => ()
+        }
+      }
+      while out_tags.length() > tg_before {
+        match out_tags.pop() {
+          Some(tg) => tg_map.remove(tg)
+          Option::None => ()
+        }
+      }
+      while out_folders.length() > fd_before {
+        match out_folders.pop() {
+          Some(proto::Json::Obj(ffs)) => fd_map.remove(pv_proto_str(ffs, "id"))
+          _ => ()
+        }
+      }
+      break
+    }
+    match e.raw_hr {
+      Some(hrj) => out_hrs.push(hrj)
+      Option::None => ()
+    }
+    next_idx += 1
+  }
+  let final_trunc = next_idx < total_m
+  let final_cur = if final_trunc { "hs:" + next_idx.to_string() } else { "" }
+  let out_fields = build_wire(final_trunc, final_cur)
+  out_fields.push(("hostRows", proto::Json::Arr(out_hrs)))
+  out_fields.push(("hostSearchApplied", proto::Json::Bool(true)))
+  Some(pv_codec(proto::obj(out_fields)))
 }
 
 ///|
@@ -962,6 +1648,10 @@ fn pv_adjust_trimmed_cursor(
   dropped : Int,
   kept : Int,
   row_cursors : Array[String],
+  allow_v2_cursor~ : Bool = false,
+  qfp~ : String = "",
+  snap_ver~ : Int64 = 0L,
+  start_offset~ : Int = 0,
 ) -> Option[String] {
   if dropped <= 0 {
     return old
@@ -972,13 +1662,40 @@ fn pv_adjust_trimmed_cursor(
       return Some(cur)
     }
   }
+  if allow_v2_cursor && row_cursors.length() == 0 {
+    match old {
+      Some(c) if c.starts_with("hs:") => {
+        let next_off = start_offset + kept
+        return if next_off >= 0 { Some("hs:" + next_off.to_string()) } else { Option::None }
+      }
+      Some(c) if c.starts_with("c1:") => {
+        if qfp != "" {
+          let next_off = start_offset + kept
+          return if next_off >= 0 { Some("c1:" + qfp + ":" + snap_ver.to_string() + ":" + next_off.to_string()) } else { Option::None }
+        }
+        let parts = c.split(":")
+        if parts.length() == 4 {
+          match pv_parse_int64_dec(parts[3]) {
+            Some(off) => {
+              let next_off = off - dropped.to_int64()
+              if next_off > 0L {
+                return Some(parts[0] + ":" + parts[1] + ":" + parts[2] + ":" + next_off.to_string())
+              }
+            }
+            Option::None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
   Option::None
 }
 
 ///|
 /// Check whether the complete `OP_UI_DATA` envelope (including `rev`, `nowMs`, `layout`, `selectedChat`,
 /// and `state`) fits `CHAT_LIST_WINDOW_MAX_BYTES`, trimming trailing `chats` and selecting `page.cursor`
-/// from `row_cursors` (`k2:` keyset cursors).
+/// from `row_cursors` (`k2:` keyset cursors; or `c1:`/`hs:` for `v1alpha2` when `row_cursors` is absent).
 /// Returns `Err` instead of emitting an oversized payload or a zero-progress empty window.
 fn pv_fit_ui_data(
   fields : Array[(String, proto::Json)],
@@ -986,6 +1703,9 @@ fn pv_fit_ui_data(
   qfp~ : String = "",
   host_rows~ : Array[ChatItem] = [],
   require_host_rows~ : Bool = false,
+  allow_v2_cursor~ : Bool = false,
+  snap_ver~ : Int64 = 0L,
+  start_offset~ : Int = 0,
 ) -> Result[Array[(String, proto::Json)], String] {
   let max_b = proto::CHAT_LIST_WINDOW_MAX_BYTES
   let text_len = fn(fs : Array[(String, proto::Json)]) -> Int {
@@ -1040,7 +1760,7 @@ fn pv_fit_ui_data(
           let next_p : Array[(String, proto::Json)] = []
           let mut saw_t = false
           let mut saw_c = false
-          let adj = pv_adjust_trimmed_cursor(old_cursor, orig_len - kept, kept, row_cursors)
+          let adj = pv_adjust_trimmed_cursor(old_cursor, orig_len - kept, kept, row_cursors, allow_v2_cursor=allow_v2_cursor, qfp=qfp, snap_ver=snap_ver, start_offset=start_offset)
           for pf in pfs {
             if pf.0 == "truncated" {
               next_p.push(("truncated", proto::Json::Bool(true)))
@@ -1074,13 +1794,20 @@ fn pv_fit_ui_data(
     return Err("OP_UI_DATA exceeds " + max_b.to_string() + " bytes")
   }
   if kept < orig_len {
-    match fields[chats_idx].1 {
-      proto::Json::Arr(xs) => pv_validate_trim_alignment(xs, row_cursors, host_rows, qfp, require_host_rows)?
-      _ => return Err("OP_UI_DATA trim invalid chats")
-    }
-    match pv_adjust_trimmed_cursor(old_cursor, orig_len - kept, kept, row_cursors) {
-      Some(nc) if pv_valid_k2_cursor(nc, qfp, "") => ()
-      _ => return Err("OP_UI_DATA trim missing valid k2 cursor")
+    if row_cursors.length() > 0 || !allow_v2_cursor {
+      match fields[chats_idx].1 {
+        proto::Json::Arr(xs) => pv_validate_trim_alignment(xs, row_cursors, host_rows, qfp, require_host_rows)?
+        _ => return Err("OP_UI_DATA trim invalid chats")
+      }
+      match pv_adjust_trimmed_cursor(old_cursor, orig_len - kept, kept, row_cursors) {
+        Some(nc) if pv_valid_k2_cursor(nc, qfp, "") => ()
+        _ => return Err("OP_UI_DATA trim missing valid k2 cursor")
+      }
+    } else {
+      match pv_adjust_trimmed_cursor(old_cursor, orig_len - kept, kept, row_cursors, allow_v2_cursor=true, qfp=qfp, snap_ver=snap_ver, start_offset=start_offset) {
+        Some(nc) if pv_is_valid_v2_cursor(nc, qfp) => ()
+        _ => return Err("OP_UI_DATA trim missing valid v2 cursor")
+      }
     }
   }
   Ok(out)
@@ -1122,7 +1849,8 @@ pub fn plugin_view_push_data(
     PluginViewState::Live => ()
     _ => return Ok(())
   }
-  let decoded = pv_clp_decode(data_val)?
+  let is_v2 = pv_chat_list_is_v1alpha2(v)
+  let decoded = pv_clp_decode(data_val, strip_summary=!is_v2)?
   v.host_rows.clear()
   for hr in decoded.host_rows {
     let key_id = if hr.session != "" { hr.session } else { hr.id }
@@ -1158,7 +1886,7 @@ pub fn plugin_view_push_data(
     fields.push(("selectedChat", proto::js(selected)))
   }
   fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
-  let bounded = pv_fit_ui_data(fields, row_cursors=decoded.row_cursors, qfp=decoded.qfp, host_rows=decoded.host_rows, require_host_rows=true)?
+  let bounded = pv_fit_ui_data(fields, row_cursors=decoded.row_cursors, qfp=decoded.qfp, host_rows=decoded.host_rows, require_host_rows=true, allow_v2_cursor=is_v2, snap_ver=decoded.snap_ver, start_offset=decoded.start_offset)?
   v.data_rev = next_rev
   let prev_query_ver = v.data_query_ver.untracked()
   let res = pv_run(v, proto::OP_UI_DATA, bounded, 0)
@@ -1473,8 +2201,11 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
 }
 
 ///|
-/// Whether `place` (`plugin:<id>/<view>`) is a full-width `chat_list` plugin view in workspace `ws`.
+/// Whether `place` (`plugin:<id>/<view>` or `plugin:builtin/<id>/<view>`) is a full-width `chat_list` plugin view in workspace `ws`.
 pub fn plugin_place_is_chat_list(src : Source, ws : String, place : String) -> Bool {
+  if builtin_chat_list_place(place) is Some(_) {
+    return ui::platform() != 4 && plugins_on(ws)
+  }
   match plugin_ready_row(src, ws, place) {
     Some((row, vid)) => plugin_slot_icon(row.chat_list_views, vid) is Some(_)
     None => false

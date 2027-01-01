@@ -93,8 +93,8 @@ test "plugin view api: OP_UI_INIT tells the view the API both speak and what thi
 
 test "widget contract: views.sidebar_applet v1alpha1's node types and their keys, frozen" {
   let golden = [
-    "show: cond gap", "col|column|widget|stack|vstack: align gap", "row|controls|hstack: align gap justify wrap",
-    "grid: cols gap", "card: badge badge_tone observedAt observed_at source subtitle title tone",
+    "show: cond gap", "col|column|widget|stack|vstack: align gap", "row|controls|hstack: align gap hostSearch justify wrap",
+    "grid: cols gap", "card: badge badge_tone borderless flat observedAt observed_at source subtitle title tone",
     "stat|metric|kpi: delta label note spark title tone unit value",
     "text|p|h1|h2|h3|label: bold color label mono muted size small text tone value weight",
     "badge|pill: color label text tone", "dot|status: color label text tone", "callout|alert|banner: body text title tone",
@@ -105,20 +105,20 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "tabs: active beside bind height id items items[].id items[].label items[].title key min_height options state_key",
     "details|collapse|accordion: bind id key label note open state_key subtitle title",
     "switch|toggle|check|checkbox: bind checked disabled key label note state_key subtitle title value",
-    "button|action|btn: action args bind busy by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
+    "button|action|btn: action args ariaLabel bind busy by call event followUp follow_up hostToggle icon id inc into key label max min openUrl open_url popover popoverId popoverWidth prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
     "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
     "spark|sparkline: color height tone values width", "svg: height shapes shapes[].chatKey shapes[].id svg texts viewBox width xml", "divider|sep|hr: ",
     "slider: bind disabled key label max min state_key step unit value",
     "stepper: bind disabled key label max min state_key step unit value",
     "segmented: bind items items[].id items[].label items[].value key label options options[].id options[].label options[].value state_key value",
     "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
-    "range_bar|timeline: highlight_overlap items label lanes lanes[].chatKey lanes[].color lanes[].detail lanes[].end lanes[].id lanes[].label lanes[].start lanes[].tone lanes[].value_text max min now overlap rows ticks title unit",
+    "range_bar|timeline: axisPosition groupTitle highlight_overlap items label lanes lanes[].chatKey lanes[].color lanes[].detail lanes[].end lanes[].group lanes[].id lanes[].label lanes[].start lanes[].tone lanes[].value_text max min now overlap rows ticks title unit",
     "link: detail href label subtitle title url",
     "rows: items items[].children items[].detail items[].icon items[].id items[].meta items[].meta[].icon items[].meta[].text items[].meta[].tone items[].note items[].open items[].openUrl items[].stats items[].stats[].text items[].stats[].tone items[].title items[].tone",
     "patch: patch", "pages: items items[].children items[].title items[].width",
     "scroll: axis minWidth min_width",
-    "lanes: colMinWidth col_min_width columns columns[].badge columns[].children columns[].count columns[].id columns[].title columns[].tone gap",
-    "chat_section: emptyText empty_text keys variant",
+    "lanes: colMinWidth col_min_width columns columns[].addAction columns[].alert columns[].alertAction columns[].alertValue columns[].badge columns[].children columns[].count columns[].dropAction columns[].dropValue columns[].emptyText columns[].id columns[].title columns[].tone gap layout menuActions showEmpty showSummary tags",
+    "chat_section: emptyText empty_text keys menuActions showSummary tags variant",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -152,6 +152,7 @@ fn pva_render(node : codec::Json) -> String {
   for d in tt.drawn() {
     out.push(d.words + "@" + d.x.to_int().to_string() + "," + d.y.to_int().to_string() + "," + d.w.to_int().to_string() + "x" + d.h.to_int().to_string() + "/" + d.ground.to_string())
   }
+  ui::run_let_go()
   plugin_views_clear()
   out.join(";")
 }
@@ -1521,4 +1522,109 @@ test "plugin_view r18: P1-2 chat.mark_read preserves exact Int64 last.seq across
       plugin_views_clear()
     }
   }
+}
+
+test "chat_list v1alpha2: c1 cursor trimming, summary strip, hostSearchApplied, and hostSearch param gating" {
+  let make_chat = fn(i : Int) -> proto::Json {
+    proto::obj([
+      ("k", proto::js("ws1/st1/s-v2-" + i.to_string())),
+      ("s", proto::ji(0L)),
+      ("st", proto::js("working")),
+      ("p", proto::Json::Arr([])),
+      ("t", proto::Json::Arr([])),
+      ("ca", proto::ji(1000L)),
+      ("at", proto::ji(2000L)),
+      ("u", proto::Json::Bool(false)),
+      ("m", proto::Json::Bool(true)),
+      ("pin", proto::Json::Bool(false)),
+      ("title", proto::js("V2 padding chat title " + i.to_string() + " xxxxxxxxxxxxxxxxxx")),
+    ])
+  }
+  let rows : Array[proto::Json] = []
+  for i in 0..<200 { rows.push(make_chat(i)) }
+  let big_fields : Array[(String, proto::Json)] = [
+    ("rev", proto::ji(1L)),
+    ("nowMs", proto::ji(1700000000000L)),
+    ("stations", proto::Json::Arr([])),
+    ("people", proto::Json::Arr([])),
+    ("tags", proto::Json::Arr([])),
+    ("folders", proto::Json::Arr([])),
+    ("chats", proto::Json::Arr(rows)),
+    ("page", proto::obj([("total", proto::ji(200L)), ("truncated", proto::Json::Bool(true)), ("cursor", proto::js("c1:deadbeef:7:200"))])),
+    ("policy", proto::obj([("mineOnly", proto::Json::Bool(false)), ("canWrite", proto::Json::Bool(true))])),
+  ]
+  match pv_fit_ui_data(big_fields, qfp="deadbeef", snap_ver=7L, start_offset=10, allow_v2_cursor=true) {
+    Ok(out) => {
+      let bytes = proto::json_text(proto::obj(out)).to_bytes().length()
+      pvt_must(bytes <= proto::CHAT_LIST_WINDOW_MAX_BYTES, "v2 fitted <= 16384 B, got " + bytes.to_string())
+      let mut kept = -1
+      let mut cur = ""
+      let mut trunc = false
+      for f in out {
+        if f.0 == "chats" { if f.1 is proto::Json::Arr(xs) { kept = xs.length() } }
+        else if f.0 == "page" {
+          if f.1 is proto::Json::Obj(pfs) {
+            for pf in pfs {
+              if pf.0 == "truncated" && pf.1 is proto::Json::Bool(b) { trunc = b }
+              if pf.0 == "cursor" && pf.1 is proto::Json::Str(s) { cur = s }
+            }
+          }
+        }
+      }
+      pvt_must(trunc && kept > 0 && kept < 200, "v2 trimmed rows: " + kept.to_string())
+      pvt_must(cur == "c1:deadbeef:7:" + (10 + kept).to_string(), "v2 cursor adjusted: " + cur)
+    }
+    Err(e) => panic("expected v2 fit Ok, got Err: " + e)
+  }
+  // v1alpha1 must reject c1 cursor trimming
+  match pv_fit_ui_data(big_fields, qfp="deadbeef", snap_ver=7L, start_offset=10, allow_v2_cursor=false) {
+    Ok(_) => panic("v1alpha1 must reject c1 cursor trimming")
+    Err(_) => ()
+  }
+  let raw_with_host = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"summary\":{\"needsHuman\":1,\"parallelTags\":[]},\"hostSearchApplied\":true,\"qfp\":\"abcd1234\",\"snapVer\":9,\"startOffset\":10,\"hostRows\":[{\"id\":\"arc\",\"session\":\"s-arc\",\"title\":\"Archived Row\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"state\":\"done\",\"tone\":\"\",\"pinned\":false,\"archived\":true,\"tags\":[\"rel\"],\"peopleText\":\"\",\"time\":{\"lastActiveAt\":{\"ago\":\"2h\",\"full\":\"2h\"}},\"last\":{\"seq\":12,\"preview\":\"\"}}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_with_host")
+  }
+  match pv_clp_decode(raw_with_host, strip_summary=true) {
+    Ok(dec) => {
+      let mut saw_sum = false
+      for f in dec.fields {
+        pvt_must(f.0 != "hostRows" && f.0 != "qfp" && f.0 != "snapVer" && f.0 != "startOffset" && f.0 != "hostSearchApplied", "host-only leaked: " + f.0)
+        if f.0 == "summary" { saw_sum = true }
+      }
+      pvt_must(!saw_sum, "strip_summary=true must strip summary")
+      pvt_must(dec.host_search_applied && dec.host_rows.length() == 1 && dec.snap_ver == 9L && dec.start_offset == 10, "meta parsed")
+    }
+    Err(e) => panic("pv_clp_decode strip_summary=true failed: " + e)
+  }
+  match pv_clp_decode(raw_with_host, strip_summary=false) {
+    Ok(dec) => {
+      let mut saw_sum = false
+      for f in dec.fields {
+        pvt_must(f.0 != "hostSearchApplied", "hostSearchApplied always stripped")
+        if f.0 == "summary" { saw_sum = true }
+      }
+      pvt_must(saw_sum, "strip_summary=false keeps summary")
+    }
+    Err(e) => panic("pv_clp_decode strip_summary=false failed: " + e)
+  }
+  let z64_v = "0000000000000000000000000000000000000000000000000000000000000000"
+  let mk_v_api = fn(id : String, api_frag : String) -> PluginView {
+    let pv = plugin_view_of("ws1", "st1", id, "b")
+    if api_frag != "" {
+      let txt = "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"" + id + "\",\"name\":\"T\",\"version\":\"0.1.0\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + z64_v + "\"},\"apiVersions\":{\"views.chat_list\":\"" + api_frag + "\"},\"contributes\":{\"views\":[{\"id\":\"b\",\"title\":\"B\",\"slot\":\"chat_list\"}]}}"
+      pv.manifest = match proto::parse_manifest(txt) { Ok(m) => Some(m), Err(_) => panic("manifest parse " + api_frag) }
+    }
+    pv
+  }
+  let v_undef = mk_v_api("example.api-none", "")
+  let v_a1 = mk_v_api("example.api-a1", "v1alpha1")
+  let v_a2 = mk_v_api("example.api-a2", "v1alpha2")
+  pvt_must(!pv_chat_list_is_v1alpha2(v_undef) && !pv_chat_list_is_v1alpha2(v_a1) && pv_chat_list_is_v1alpha2(v_a2), "pv_chat_list_is_v1alpha2")
+  let (_, qp_a1) = plugin_chat_list_data_asked(v_a1, host_search="Synthetic")
+  pvt_must(collections::ordered_map_get_mapkey(qp_a1, "hostSearch").is_none(), "v1alpha1 must not send hostSearch")
+  let (_, qp_a2) = plugin_chat_list_data_asked(v_a2, host_search="Synthetic")
+  pvt_must(collections::ordered_map_get_mapkey(qp_a2, "hostSearch") == Some(codec::Json::String("Synthetic")), "v1alpha2 sends top-level hostSearch")
+  pvt_must(collections::ordered_map_get_mapkey(qp_a2, "query").is_none(), "hostSearch never injected into query")
+  plugin_views_clear()
 }

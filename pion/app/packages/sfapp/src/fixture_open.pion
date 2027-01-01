@@ -1027,6 +1027,11 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode.starts_with("plugin-view-chat-list") {
     // (a workspace plugin's full-width chat_list view: board, calendar, and gantt over normalized OP_UI_DATA)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-chat-list/status_board"))
+  } else if mode.starts_with("plugin-view-team-views") {
+    // (the built-in team multi-view chat_list plugin: board, calendar, gantt, and workload overlap radar)
+    // Align fixture clock to Friday 2026-09-25 14:00 UTC before the first OP_UI_DATA request.
+    sfbase::plugin_view_clock.v = fn() { 1_790_344_800_000L }
+    sfbase::app.nav.replace(.Place("plugin:builtin/monoid.team-views/team_board"))
   } else if mode == "place-stations-overview" || mode.starts_with("place-stations-overview-fleet") {
     // (-fleet: a workspace of real size, settings' fleet_fixture.pion)
     sfbase::app.nav.replace(.Place("stations"))

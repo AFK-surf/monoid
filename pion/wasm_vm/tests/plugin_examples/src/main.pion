@@ -980,6 +980,308 @@ fn Run::view_chat_list(self : Run) -> Unit {
   io_println(self.world, "\{name}\tinvokes \{total_invokes}\tmost fuel \{peak_fuel} of \{manifest.limits.fuel_per_call}\tmemory \{max_mem_pages} pages\tlogs \{total_logs}")
 }
 
+fn Run::view_team_views(self : Run) -> Unit {
+  let name = "view_team_views"
+  let text = self.manifest(name)
+  let manifest = match proto::parse_manifest(text) {
+    Ok(m) => m
+    Err(_) => panic(name + ": manifest.json is not valid")
+  }
+  let base_ms = 1798416000000L // 2026-12-28T00:00:00Z (Monday)
+  let mut total_invokes = 0
+  let mut peak_fuel = 0L
+  let mut max_mem_pages = 0L
+  let mut total_logs = 0
+  let record = fn(label : String, g : Guest) -> Unit {
+    let used = g.fuel - g.inst.fuel_remaining()
+    io_println(self.world, "  fuel\t\{name}\t\{label}\t\{used}")
+    if used > peak_fuel {
+      peak_fuel = used
+    }
+  }
+  let track = fn(g : Guest) -> Unit {
+    total_invokes += g.invokes
+    if g.fuel_most > peak_fuel {
+      peak_fuel = g.fuel_most
+    }
+    let pages = g.inst.memory_size() / 65536L
+    if pages > max_mem_pages {
+      max_mem_pages = pages
+    }
+    total_logs += g.logs.length()
+  }
+
+  // Scenario 1: 3 modes (board/list/gantt) x 4 groupBy (tag/person/state/site) + policy.mineOnly
+  let g1 = self.load(name, manifest)
+  let r0 = g1.invoke(proto::OP_UI_INIT, "{\"state\":{},\"locale\":\"zh\",\"hostApi\":\"v1alpha1\",\"capabilities\":[\"ui.tree\",\"ui.patch_state\",\"ui.query\"],\"nowMs\":" + base_ms.to_string() + "}")
+  let (_, t0n, p0n, _) = ui_effects_of_result(r0)
+  self.ck(t0n == 1 && p0n == 1 && r0.contains("\"groupBy\":\"state\"") && r0.contains("\"focus\":\"active\"") && r0.contains("\"sortBy\":\"active\"") && r0.contains("\"activeOnly\":true") && r0.contains("\"locale\":\"zh\""), name + ": init defaults to board:state:active zh")
+  let d16 = bench_dict_json(16, 4, 3, 3, base_ms)
+  let r_board = g1.invoke(proto::OP_UI_DATA, "{\"rev\":1," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"tag\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_board.contains("\"type\":\"lanes\"") && r_board.contains("\"layout\":\"board\"") && r_board.contains("\"dropAction\":\"move_tag\"") && r_board.contains("#t0") && r_board.contains("\"addAction\":\"new_tag:") && !r_board.contains("·"), name + ": tag board clean, zero middle dots")
+  let r_list = g1.invoke(proto::OP_UI_DATA, "{\"rev\":2," + d16 + ",\"state\":{\"mode\":\"list\",\"groupBy\":\"state\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_list.contains("\"layout\":\"list\"") && r_list.contains("\"id\":\"state:need_human\""), name + ": state list")
+  let r_bper = g1.invoke(proto::OP_UI_DATA, "{\"rev\":3," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"person\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_bper.contains("\"type\":\"lanes\"") && r_bper.contains("\"addAction\":\"new_chat\"") && !r_bper.contains("\"alertAction\":\"parallel_focus\""), name + ": person board")
+  let r_wait = g1.invoke(proto::OP_UI_DATA, "{\"rev\":8," + d16 + ",\"state\":{\"mode\":\"board\",\"focus\":\"waiting\",\"sortBy\":\"oldest\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_wait.contains("wsub_all") && r_wait.contains("wsub_mine") && r_wait.contains("wsub_others"), name + ": waiting triage sub-filters")
+  let r_ev_w = g1.invoke(proto::OP_UI_EVENT, "{\"event\":{\"type\":\"change\",\"key\":\"focus\",\"value\":\"waiting\",\"state\":{\"mode\":\"board\",\"qMode\":\"board\"}},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_ev_w.contains("\"sortBy\":\"oldest\"") && r_ev_w.contains("\"sort\":\"active_asc\"") && r_ev_w.contains("\"needsHuman\":true"), name + ": waiting auto-sorts oldest/active_asc")
+  let r_site = g1.invoke(proto::OP_UI_DATA, "{\"rev\":4," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"site\",\"locale\":\"zh\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_site.contains("\"id\":\"site:st_0\""), name + ": site board")
+  let r_gan = g1.invoke(proto::OP_UI_DATA, "{\"rev\":5," + d16 + ",\"state\":{\"mode\":\"gantt\",\"groupBy\":\"tag\",\"locale\":\"zh\"},\"nowMs\":" + (base_ms + 172800000L).to_string() + "}")
+  self.ck(r_gan.contains("\"type\":\"range_bar\"") && r_gan.contains("\"axisPosition\":\"top\"") && r_gan.contains("\"groupTitle\":\"话题\"") && r_gan.contains("\"group\":\"#t") && r_gan.contains("\"now\":"), name + ": gantt tag top axis")
+  let r_ganp = g1.invoke(proto::OP_UI_DATA, "{\"rev\":6," + d16 + ",\"state\":{\"mode\":\"gantt\",\"groupBy\":\"person\",\"locale\":\"zh\"},\"nowMs\":" + (base_ms + 172800000L).to_string() + "}")
+  self.ck(r_ganp.contains("\"axisPosition\":\"top\"") && r_ganp.contains("\"groupTitle\":\"成员\"") && r_ganp.contains("\"highlight_overlap\":false"), name + ": gantt person top axis")
+  let r_lk = g1.invoke(proto::OP_UI_DATA, "{\"rev\":7," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"tag\",\"locale\":\"zh\"},\"policy\":{\"mineOnly\":true},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_lk.contains("filter_mine_locked"), name + ": policy.mineOnly locked")
+  track(g1)
+
+  // Scenario 2: Worst-case 16 KiB CJK + surrogate-pair window across all 3 modes x groupBy (< 8.5M fuel)
+  let modes = [
+    ("board", "tag"),
+    ("board", "person"),
+    ("list", "tag"),
+    ("list", "state"),
+    ("gantt", "tag"),
+    ("gantt", "person"),
+  ]
+  for pair in modes {
+    let (m, gb) = pair
+    let gm = self.load(name, manifest)
+    let req = bench_surrogate_window_req(m, gb, base_ms)
+    self.ck(req.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES && req.length() > proto::CHAT_LIST_WINDOW_MAX_BYTES - 512, name + ": 16KiB fixture fills window (" + m + ":" + gb + ")")
+    match gm.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let (_, tn, _, _) = ui_effects_of_result(res)
+        let used = gm.fuel - gm.inst.fuel_remaining()
+        self.ck(tn == 1 && used < 8500000L, name + ": 16KiB worst-case " + m + ":" + gb + " ok (" + used.to_string() + " fuel)")
+        record("worst-16k:" + m + ":" + gb, gm)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\tworst-16k:" + m + ":" + gb + "\t" + t)
+        self.ck(false, name + ": 16KiB worst-case " + m + ":" + gb + " trapped: " + t)
+      }
+    }
+    track(gm)
+  }
+
+  // Scenario 2b: Multi-tag / 16x16 / large-dict 31x31 overlap worst-case 16 KiB (< 8.5M fuel)
+  let multi_cases = [
+    ("full16tag-16k:board:tag", "board", "tag", 16, 2, 1, false),
+    ("full16x16-16k:board:tag", "board", "tag", 16, 16, 16, false),
+    ("full31x31-16k:board:tag", "board", "tag", 31, 31, 16, false),
+    ("full31x31-16k:gantt:tag", "gantt", "tag", 31, 31, 16, false),
+  ]
+  for mc in multi_cases {
+    let (label, m, gb, nt, np, ppc, zts) = mc
+    let ga = self.load(name, manifest)
+    let req = bench_multitag_16k_req(m, gb, nt, np, ppc, zts, base_ms)
+    match ga.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let (_, tn, _, _) = ui_effects_of_result(res)
+        let used = ga.fuel - ga.inst.fuel_remaining()
+        self.ck(tn == 1 && used < 8500000L, name + ": " + label + " ok (" + used.to_string() + " fuel)")
+        record(label, ga)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\t" + label + "\t" + t)
+        self.ck(false, name + ": " + label + " trapped: " + t)
+      }
+    }
+    track(ga)
+  }
+
+  // Scenario 2c: Harsh 62 people x 63 tags, 44 working chats, 24 people & 3 tags/chat (~15.3 KiB + padded ~16 KiB)
+  let large_62x63 = fn(mode : String, pad_to_16k : Bool) -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("{\"rev\":99,\"stations\":[{\"id\":\"s0\",\"name\":\"Willow\"}],\"people\":[")
+    for p in 0..<62 {
+      if p > 0 { sb.write_string(",") }
+      sb.write_string("{\"id\":\"p")
+      sb.write_string(p.to_string())
+      sb.write_string("\",\"name\":\"P")
+      sb.write_string(p.to_string())
+      sb.write_string("\"}")
+    }
+    sb.write_string("],\"tags\":[")
+    for t in 0..<63 {
+      if t > 0 { sb.write_string(",") }
+      sb.write_string("\"t")
+      sb.write_string(t.to_string())
+      sb.write_string("\"")
+    }
+    sb.write_string("],\"chats\":[")
+    for i in 0..<44 {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"k\":\"c")
+      sb.write_string(i.to_string())
+      sb.write_string("\",\"s\":0,\"st\":\"working\",\"p\":[")
+      for j in 0..<24 {
+        if j > 0 { sb.write_string(",") }
+        sb.write_string(((i * 3 + j) % 62).to_string())
+      }
+      sb.write_string("],\"t\":[")
+      for j in 0..<3 {
+        if j > 0 { sb.write_string(",") }
+        sb.write_string(((i * 5 + j) % 63).to_string())
+      }
+      sb.write_string("],\"ca\":")
+      sb.write_string(base_ms.to_string())
+      sb.write_string(",\"at\":")
+      sb.write_string((base_ms + 3600000L).to_string())
+      sb.write_string("}")
+    }
+    let tail = "],\"state\":{\"mode\":\"" + mode + "\",\"groupBy\":\"tag\"},\"nowMs\":" + (base_ms + 7200000L).to_string() + "}"
+    sb.write_string(tail)
+    let raw = sb.to_string()
+    if !pad_to_16k || raw.length() >= proto::CHAT_LIST_WINDOW_MAX_BYTES {
+      raw
+    } else {
+      let psb = StringBuilder::new()
+      psb.write_string(raw)
+      for _ in 0..<(proto::CHAT_LIST_WINDOW_MAX_BYTES - raw.length()) {
+        psb.write_string(" ")
+      }
+      psb.to_string()
+    }
+  }
+  for hc in [("62x63:board:tag", "board", false), ("62x63-16k:board:tag", "board", true), ("62x63-16k:gantt:tag", "gantt", true)] {
+    let (label, m, padded) = hc
+    let gh = self.load(name, manifest)
+    let req = large_62x63(m, padded)
+    self.ck(req.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES, name + ": " + label + " fits <=16KiB (" + req.length().to_string() + "B)")
+    match gh.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let (_, tn, _, _) = ui_effects_of_result(res)
+        let used = gh.fuel - gh.inst.fuel_remaining()
+        self.ck(tn == 1 && used < 8500000L, name + ": " + label + " ok (" + used.to_string() + " fuel)")
+        record(label, gh)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\t" + label + "\t" + t)
+        self.ck(false, name + ": " + label + " trapped: " + t)
+      }
+    }
+    track(gh)
+  }
+
+  // Scenario 2d: SQLite-shaped high-member-count windows (220 people / 380 people in board, < 8.5M fuel)
+  let sql_member_220 = fn() -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("{\"rev\":101,\"stations\":[{\"id\":\"s0\",\"name\":\"Willow\"}],\"people\":[")
+    for p in 0..<220 {
+      if p > 0 { sb.write_string(",") }
+      sb.write_string("{\"id\":\"p")
+      sb.write_string(p.to_string())
+      sb.write_string("\",\"name\":\"P")
+      sb.write_string(p.to_string())
+      sb.write_string("\"}")
+    }
+    sb.write_string("],\"tags\":[\"t0\",\"t1\",\"t2\"],\"chats\":[")
+    for i in 0..<14 {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"k\":\"c")
+      sb.write_string(i.to_string())
+      sb.write_string("\",\"s\":0,\"st\":\"working\",\"p\":[")
+      let start_p = if i == 0 { 0 } else { 110 }
+      for j in 0..<110 {
+        if j > 0 { sb.write_string(",") }
+        sb.write_string((start_p + j).to_string())
+      }
+      sb.write_string("],\"t\":[")
+      sb.write_string((i % 3).to_string())
+      sb.write_string("],\"ca\":")
+      sb.write_string(base_ms.to_string())
+      sb.write_string(",\"at\":")
+      sb.write_string((base_ms + 3600000L).to_string())
+      sb.write_string("}")
+    }
+    sb.write_string("],\"state\":{\"mode\":\"board\",\"groupBy\":\"tag\"},\"nowMs\":")
+    sb.write_string((base_ms + 7200000L).to_string())
+    sb.write_string("}")
+    sb.to_string()
+  }
+  let sql_member_380 = fn() -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("{\"rev\":102,\"stations\":[{\"id\":\"s0\",\"name\":\"Willow\"}],\"people\":[")
+    for p in 0..<380 {
+      if p > 0 { sb.write_string(",") }
+      sb.write_string("{\"id\":\"p")
+      sb.write_string(p.to_string())
+      sb.write_string("\",\"name\":\"P")
+      sb.write_string(p.to_string())
+      sb.write_string("\"}")
+    }
+    sb.write_string("],\"tags\":[\"t0\",\"t1\",\"t2\"],\"chats\":[")
+    for i in 0..<10 {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"k\":\"c")
+      sb.write_string(i.to_string())
+      sb.write_string("\",\"s\":0,\"st\":\"working\",\"p\":[")
+      let g = i % 6
+      let start_p = g * 63
+      let end_p = if g == 5 { 380 } else { start_p + 63 }
+      for p in start_p..<end_p {
+        if p > start_p { sb.write_string(",") }
+        sb.write_string(p.to_string())
+      }
+      sb.write_string("],\"t\":[")
+      sb.write_string((i % 3).to_string())
+      sb.write_string("],\"ca\":")
+      sb.write_string(base_ms.to_string())
+      sb.write_string(",\"at\":")
+      sb.write_string((base_ms + 3600000L).to_string())
+      sb.write_string("}")
+    }
+    sb.write_string("],\"state\":{\"mode\":\"board\",\"groupBy\":\"tag\"},\"nowMs\":")
+    sb.write_string((base_ms + 7200000L).to_string())
+    sb.write_string("}")
+    sb.to_string()
+  }
+  for sc in [("sql-member-220-2", sql_member_220()), ("sql-member-380-6", sql_member_380())] {
+    let (label, req) = sc
+    let gs_m = self.load(name, manifest)
+    self.ck(req.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES, name + ": " + label + " fits <=16KiB (" + req.length().to_string() + "B)")
+    match gs_m.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let (_, tn, _, _) = ui_effects_of_result(res)
+        let used = gs_m.fuel - gs_m.inst.fuel_remaining()
+        self.ck(tn == 1 && used < 8500000L, name + ": " + label + " ok (" + used.to_string() + " fuel)")
+        record(label, gs_m)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\t" + label + "\t" + t)
+        self.ck(false, name + ": " + label + " trapped: " + t)
+      }
+    }
+    track(gs_m)
+  }
+
+  // Scenario 3: 1,500 short chats rejected < 500k fuel, > 16 KiB rejected < 100k fuel
+  let gs = self.load(name, manifest)
+  let r_short = gs.invoke(proto::OP_UI_DATA, bench_short_chats_req(1500, "board", "tag"))
+  let used_short = gs.fuel - gs.inst.fuel_remaining()
+  self.ck(r_short.contains("payload_too_large") && used_short < 500000L, name + ": 1500 short chats rejected <500k (" + used_short.to_string() + " fuel)")
+  record("reject-1500:board", gs)
+  track(gs)
+
+  let g5 = self.load(name, manifest)
+  let pad = StringBuilder::new()
+  for _ in 0..<(proto::CHAT_LIST_WINDOW_MAX_BYTES + 1) {
+    pad.write_string(" ")
+  }
+  let r_big = g5.invoke(proto::OP_UI_DATA, pad.to_string())
+  let used_big = g5.fuel - g5.inst.fuel_remaining()
+  self.ck(r_big.contains("payload_too_large") && used_big < 100000L, name + ": >16 KiB rejected O(1) (" + used_big.to_string() + " fuel)")
+  record("reject-gt16k", g5)
+  track(g5)
+
+  self.ck(peak_fuel < manifest.limits.fuel_per_call, name + ": overall peak fuel " + peak_fuel.to_string() + " < " + manifest.limits.fuel_per_call.to_string())
+  self.ck(max_mem_pages <= manifest.limits.max_memory_pages, name + ": memory within limit")
+  io_println(self.world, "\{name}\tinvokes \{total_invokes}\tmost fuel \{peak_fuel} of \{manifest.limits.fuel_per_call}\tmemory \{max_mem_pages} pages\tlogs \{total_logs}")
+}
+
 fn main(world : World) -> Int {
   let argv = world_args(world)
   if argv.length() != 3 {
@@ -993,6 +1295,7 @@ fn main(world : World) -> Int {
   run.runtime_acp()
   run.runtime_http_sse()
   run.view_chat_list()
+  run.view_team_views()
   for f in run.failures {
     io_println(world, "FAIL\t" + f)
   }

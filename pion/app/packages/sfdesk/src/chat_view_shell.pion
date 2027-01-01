@@ -296,16 +296,49 @@ fn chat_view_host_shell(
   view_id : String,
   stint : () -> Int,
   is_builtin~ : Bool = false,
+  of? : String,
 ) -> Unit {
-  let place = "plugin:" + id + "/" + view_id
+  let place = match of {
+    Some(o) if o != "" => "plugin:" + o + "/" + id + "/" + view_id
+    _ => "plugin:" + id + "/" + view_id
+  }
   let bound_view_ref : signals::Ref[Option[sfbase::PluginView]] = signals::ref_new(Option::None)
   let bound_view_ver : signals::Signal[Int] = signals::signal(0)
   let bound_install_gen : signals::Ref[Int] = signals::ref_new(-1)
   let bound_entry : signals::Ref[String] = signals::ref_new("")
+  let my_layout_owner : signals::Ref[(String, Int)] = signals::ref_new(("", 0))
+  let pin_x_ref : signals::Ref[() -> Double] = signals::ref_new(fn() { 0.0 })
+  let pin_w_ref : signals::Ref[() -> Double] = signals::ref_new(fn() { 0.0 })
+  let clear_owned_layout = fn(old_v : sfbase::PluginView) {
+    let (ok, oseq) = my_layout_owner.v
+    if oseq != 0 && ok == old_v.key && old_v.host_layout_owner == oseq {
+      old_v.host_layout_owner = 0
+      if old_v.host_layout_w.untracked() != 0 { old_v.host_layout_w.set(0) }
+      if old_v.host_layout_h.untracked() != 0 { old_v.host_layout_h.set(0) }
+      old_v.store.chat_ui.pin_x = fn() { 0.0 }
+      old_v.store.chat_ui.pin_w = fn() { 0.0 }
+      my_layout_owner.v = ("", 0)
+    }
+  }
   let set_bound_view = fn(ov : Option[sfbase::PluginView]) {
+    let next_key = match ov {
+      Some(nv) => nv.key
+      Option::None => ""
+    }
+    match bound_view_ref.v {
+      Some(old_v) if old_v.key != next_key => clear_owned_layout(old_v)
+      _ => ()
+    }
     bound_view_ref.v = ov
     match ov {
       Some(v) => {
+        if my_layout_owner.v.0 != v.key || my_layout_owner.v.1 == 0 {
+          v.host_layout_owner_seq += 1
+          my_layout_owner.v = (v.key, v.host_layout_owner_seq)
+        }
+        v.host_layout_owner = my_layout_owner.v.1
+        v.store.chat_ui.pin_x = pin_x_ref.v
+        v.store.chat_ui.pin_w = pin_w_ref.v
         bound_install_gen.v = v.install_gen.untracked()
         bound_entry.v = sfbase::plugin_view_entry(v)
       }
@@ -629,6 +662,45 @@ fn chat_view_host_shell(
       _ => Option::None
     }
   }
+  let vis_w_live = fn() -> Double {
+    let w = width()
+    if wide_room() && split_ref_get() is Some(_) {
+      let bw = match split_handle.v {
+        Some(h) => (h.beside_w)()
+        Option::None => sfbase::board_chat_w_of(src)
+      }
+      w - bw - sf::handle_out
+    } else {
+      w
+    }
+  }
+  pin_x_ref.v = fn() -> Double {
+    let cw = content_w.get()
+    if cw <= 0.0 {
+      return 0.0
+    }
+    let x = sf::dmax(0.0, across.drawn(s.tree))
+    let vw = vis_w_live()
+    let body_inner = sf::dmax(0.0, sf::dmax(width(), cw + 32.0) - 32.0)
+    if x <= 0.5 && body_inner <= vw - 32.0 + 0.5 {
+      return 0.0
+    }
+    sf::dclamp(x, 0.0, body_inner)
+  }
+  pin_w_ref.v = fn() -> Double {
+    let cw = content_w.get()
+    if cw <= 0.0 {
+      return 0.0
+    }
+    let x = sf::dmax(0.0, across.drawn(s.tree))
+    let vw = vis_w_live()
+    let body_inner = sf::dmax(0.0, sf::dmax(width(), cw + 32.0) - 32.0)
+    if x <= 0.5 && body_inner <= vw - 32.0 + 0.5 {
+      return 0.0
+    }
+    let px = sf::dclamp(x, 0.0, body_inner)
+    sf::dclamp(vw - 32.0, 0.0, sf::dmax(0.0, body_inner - px))
+  }
   let split_ref_untracked = fn() -> Option[sfbase::ChatRef] {
     match bound_view_ref.v {
       Some(v) if v.detail_confirmed.untracked() && v.state.untracked() is sfbase::PluginViewState::Live => v.kept_split.untracked()
@@ -888,6 +960,13 @@ fn chat_view_host_shell(
       Some(v) => {
         let cw = sf::dmax(0.0, width()).to_int()
         let ch = sf::dmax(0.0, s.window_h()).to_int()
+        if my_layout_owner.v.0 != v.key || my_layout_owner.v.1 == 0 {
+          v.host_layout_owner_seq += 1
+          my_layout_owner.v = (v.key, v.host_layout_owner_seq)
+        }
+        v.host_layout_owner = my_layout_owner.v.1
+        v.store.chat_ui.pin_x = pin_x_ref.v
+        v.store.chat_ui.pin_w = pin_w_ref.v
         if v.host_layout_w.untracked() != cw { v.host_layout_w.set(cw) }
         if v.host_layout_h.untracked() != ch { v.host_layout_h.set(ch) }
       }
@@ -1029,11 +1108,30 @@ fn chat_view_host_shell(
   }, can=has_split)
   |> ignore
   s.on_action("frame.escape", fn(_) {
+    if side_escape_blocked() || sfpages::any_composer_composing() {
+      return false
+    }
+    match bound_view_ref.v {
+      Some(v) if active() && sfbase::viz_chat_escape_overlay(v.store.chat_ui) => return true
+      _ => ()
+    }
+    chat_view_escape(src, s.window_w(), split_ref_untracked(), active, clear_split)
+  }, can=fn() {
     if side_escape_blocked() {
       return false
     }
-    chat_view_escape(src, s.window_w(), split_ref_untracked(), active, clear_split)
-  }, can=fn() { has_split() && !side_escape_blocked() })
+    if has_split() {
+      return true
+    }
+    if !active() {
+      return false
+    }
+    let _ = bound_view_ver.get()
+    match bound_view_ref.v {
+      Some(v) => sfbase::viz_chat_overlay_open(v.store.chat_ui)
+      Option::None => false
+    }
+  })
   |> ignore
   let prev_geom = signals::ref_new((signals::untracked(width), signals::untracked(wide_room), signals::untracked(fn() { split_ref_get() is Some(_) })))
   s.reacts(fn() { (s.window_w(), s.window_h()) }, fn(wh) {
@@ -1105,13 +1203,13 @@ fn chat_view_host_shell(
     fn(held, handle) {
       split_handle.v = Some(handle)
       held.box(fn(body) {
-        // Keep full container width when Side Peek opens while expanding to carry wide multi-column `lanes`
-        // inside the single outer horizontal scroll container (no nested `Scroll::across()`).
+        // Keep full container width for `lanes` boards when Side Peek opens so boards never reflow;
+        // for list/timeline views (`content_w <= 0.0`), follow live left-pane width to avoid clipping.
         body
         .width(.By(fn() {
           let w = width()
           let cw = content_w.get()
-          Some(if cw > 0.0 { sf::dmax(w, cw + 32.0) } else { w })
+          Some(if cw > 0.0 { sf::dmax(w, cw + 32.0) } else { sf::dmax(0.0, vis_w_live()) })
         }), loc="src/sfdesk/chat_view_shell.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfdesk/chat_view_shell.pion@stillfail")
         .min_height(.Is(Some(0.0)), loc="src/sfdesk/chat_view_shell.pion@stillfail")
@@ -1125,6 +1223,7 @@ fn chat_view_host_shell(
             fn() { ws },
             id,
             view_id,
+            of?=of,
             external_scroll_x=true,
             on_fallback=go_native,
             on_new_chat=new_chat,

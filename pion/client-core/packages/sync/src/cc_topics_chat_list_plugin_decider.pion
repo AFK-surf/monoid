@@ -1,0 +1,451 @@
+// Viewer-decider classification helpers for `views.chat_list` (`v1alpha2`) `need_human` rows.
+// Reads minimal JSON fragments via SQLite `->` (zero `json_extract(`/`json_type(` calls) and
+// delegates the decision rule exclusively to `views::chat_needs_viewer`.
+
+import "base_codec"
+import "sql"
+import "store"
+import "views"
+
+let CLP_DECIDER_SUMMARY_CAP : Int = 500
+let CLP_DECIDER_SCAN_BATCH : Int = 256
+
+fn clp_decider_map_key(station : String, archived : Int, id : String) -> String {
+  station + "\u{0}" + archived.to_string() + "\u{0}" + id
+}
+
+fn clp_parse_opt_json(raw : Option[String]) -> Option[base_codec::Json] {
+  match raw {
+    Some(s) if s.length() > 0 && s != "null" =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+fn clp_sql_is_sys_card(ok : String, pfx : String) -> String {
+  "CASE WHEN " + ok + " AND (" +
+  "substr(c.json -> '" + pfx + ".vault', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".adb', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".rig', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".signin', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".password', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".plugin', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".enroll', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".folderOrganize', 1, 1) IS '{'" +
+  ") THEN 1 ELSE 0 END"
+}
+
+fn clp_build_card_body(
+  is_obj : Int,
+  typ : Option[String],
+  assignee : Option[String],
+  is_sys : Int,
+) -> Option[base_codec::Json] {
+  if is_obj != 1 { return None }
+  let fs : Array[(String, base_codec::Json)] = []
+  match clp_parse_opt_json(typ) {
+    Some(t) => fs.push(("type", t))
+    None => ()
+  }
+  match clp_parse_opt_json(assignee) {
+    Some(a) => fs.push(("assignee", a))
+    None => ()
+  }
+  if is_sys == 1 {
+    fs.push(("vault", base_codec::json_obj([])))
+  }
+  Some(base_codec::json_obj(fs))
+}
+
+fn clp_build_decider_mini_row(
+  card_seq : Option[String],
+  card_is_obj : Int,
+  card_type : Option[String],
+  card_assignee : Option[String],
+  card_is_sys : Int,
+  dec_seq : Option[String],
+  dec_is_obj : Int,
+  dec_type : Option[String],
+  dec_assignee : Option[String],
+  dec_is_sys : Int,
+  dec_has_opts : Int,
+  need_seq : Option[String],
+  need_decider : Option[String],
+  need_has_msg : Int,
+  creator_str : Option[String],
+  creator_email : Option[String],
+  creator_id : Option[String],
+  opener_led : Int,
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  match (clp_parse_opt_json(card_seq), clp_build_card_body(card_is_obj, card_type, card_assignee, card_is_sys)) {
+    (Some(sq), Some(cb)) => fs.push(("card", base_codec::json_obj([("seq", sq), ("card", cb)])))
+    _ => ()
+  }
+  match clp_parse_opt_json(dec_seq) {
+    Some(sq) => {
+      let dfs : Array[(String, base_codec::Json)] = [("seq", sq)]
+      match clp_build_card_body(dec_is_obj, dec_type, dec_assignee, dec_is_sys) {
+        Some(db) => dfs.push(("card", db))
+        None => if dec_has_opts == 1 { dfs.push(("options", base_codec::json_arr([]))) }
+      }
+      fs.push(("decision", base_codec::json_obj(dfs)))
+    }
+    None => ()
+  }
+  match clp_parse_opt_json(need_seq) {
+    Some(sq) if need_has_msg == 1 => {
+      let nfs : Array[(String, base_codec::Json)] = [("seq", sq), ("message", base_codec::json_obj([]))]
+      match clp_parse_opt_json(need_decider) {
+        Some(d) => nfs.push(("decider", d))
+        None => ()
+      }
+      fs.push(("need", base_codec::json_obj(nfs)))
+    }
+    _ => ()
+  }
+  match clp_parse_opt_json(creator_str) {
+    Some(cr) => fs.push(("creator", cr))
+    None => {
+      let cfs : Array[(String, base_codec::Json)] = []
+      match clp_parse_opt_json(creator_email) {
+        Some(em) => cfs.push(("email", em))
+        None => ()
+      }
+      match clp_parse_opt_json(creator_id) {
+        Some(cid) => cfs.push(("id", cid))
+        None => ()
+      }
+      if cfs.length() > 0 { fs.push(("creator", base_codec::json_obj(cfs))) }
+    }
+  }
+  if opener_led == 1 {
+    fs.push(("opener", base_codec::json_obj([("led", base_codec::json_bool(true))])))
+  }
+  base_codec::json_obj(fs)
+}
+
+/// Evaluate `views::chat_needs_viewer` for `keys` in batched SQLite `->` queries (<= `CLP_DECIDER_SCAN_BATCH` per call)
+/// reading only the minimal fields required for decision ownership and record results into `out`.
+fn clp_fetch_decider_map(
+  db : sql::Sql,
+  keys : Array[(String, Int, String)],
+  me : base_codec::Json,
+  members : () -> views::Members,
+  out : Map[String, Bool],
+) -> sql::SqlResult[(Int, Int)] {
+  if keys.length() == 0 {
+    return sql::SqlResult::Ok((0, 0))
+  }
+  let missing : Array[(String, Int, String)] = []
+  for k in keys {
+    let mk = clp_decider_map_key(k.0, k.1, k.2)
+    if !out.contains(mk) {
+      missing.push(k)
+    }
+  }
+  let j = "c.json"
+  let ok = "json_valid(" + j + ")"
+  let mut off = 0
+  while off < missing.length() {
+    let end = if off + CLP_DECIDER_SCAN_BATCH < missing.length() { off + CLP_DECIDER_SCAN_BATCH } else { missing.length() }
+    let chunk : Array[(String, Int, String)] = Array::with_capacity(end - off)
+    for i in off..<end { chunk.push(missing[i]) }
+    let params : Array[sql::SqlParam] = []
+    let stmt = clp_dedup_keys_cte(chunk, params) +
+    " SELECT k.ord," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.card.seq' END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.card.card', 1, 1) IS '{' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card.type' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card.assignee' END," +
+    " " + clp_sql_is_sys_card(ok, "$.card.card") + "," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.seq' END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.decision.card', 1, 1) IS '{' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card.type' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card.assignee' END," +
+    " " + clp_sql_is_sys_card(ok, "$.decision.card") + "," +
+    " CASE WHEN " + ok + " AND (" + j + " -> '$.decision.options') IS NOT NULL AND (" + j + " -> '$.decision.options') <> 'null' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.need.seq' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.need.decider' END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.need.message', 1, 1) IS '{' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.creator', 1, 1) IS '\"' THEN " + j + " -> '$.creator' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.creator.email' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.creator.id' END," +
+    " CASE WHEN " + ok + " AND (" + j + " -> '$.opener.led') IS 'true' THEN 1 ELSE 0 END" +
+    " FROM kfull AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id" +
+    " ORDER BY k.ord"
+    let rows = match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (Int, Bool) {
+      let row_json = clp_build_decider_mini_row(
+        r.col_opt_text(1),
+        r.col_int(2),
+        r.col_opt_text(3),
+        r.col_opt_text(4),
+        r.col_int(5),
+        r.col_opt_text(6),
+        r.col_int(7),
+        r.col_opt_text(8),
+        r.col_opt_text(9),
+        r.col_int(10),
+        r.col_int(11),
+        r.col_opt_text(12),
+        r.col_opt_text(13),
+        r.col_int(14),
+        r.col_opt_text(15),
+        r.col_opt_text(16),
+        r.col_opt_text(17),
+        r.col_int(18),
+      )
+      (r.col_int(0), views::chat_needs_viewer(row_json, me, members))
+    }) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for pair in rows {
+      if pair.0 >= 0 && pair.0 < chunk.length() {
+        let mk = clp_decider_map_key(chunk[pair.0].0, chunk[pair.0].1, chunk[pair.0].2)
+        out.set(mk, pair.1)
+      }
+    }
+    off = end
+  }
+  let mut needs_me = 0
+  let mut needs_others = 0
+  for k in keys {
+    let mk = clp_decider_map_key(k.0, k.1, k.2)
+    if out.get(mk).unwrap_or(true) {
+      needs_me += 1
+    } else {
+      needs_others += 1
+    }
+  }
+  sql::SqlResult::Ok((needs_me, needs_others))
+}
+
+fn clp_filter_keys_by_decider(
+  keys : Array[ClpKeyRow],
+  dm_map : Map[String, Bool],
+  decider : String,
+) -> Array[ClpKeyRow] {
+  if decider.length() == 0 {
+    return keys
+  }
+  let want_me = decider == "me"
+  let out : Array[ClpKeyRow] = []
+  for kr in keys {
+    let mk = clp_decider_map_key(kr.station, kr.archived, kr.id)
+    if dm_map.get(mk).unwrap_or(true) == want_me {
+      out.push(kr)
+    }
+  }
+  out
+}
+
+fn clp_slice_keys(keys : Array[ClpKeyRow], start : Int, lim : Int) -> Array[ClpKeyRow] {
+  if start >= keys.length() || lim <= 0 {
+    return []
+  }
+  let end = if start + lim < keys.length() { start + lim } else { keys.length() }
+  let out : Array[ClpKeyRow] = Array::with_capacity(end - start)
+  for i in start..<end {
+    out.push(keys[i])
+  }
+  out
+}
+
+fn clp_merge_sorted_keys(
+  a : Array[ClpKeyRow],
+  b : Array[ClpKeyRow],
+  sort : String,
+  is_archived : Bool,
+) -> Array[ClpKeyRow] {
+  let out : Array[ClpKeyRow] = Array::with_capacity(a.length() + b.length())
+  let mut i = 0
+  let mut j = 0
+  while i < a.length() && j < b.length() {
+    if clp_key_cmp(b[j], a[i], sort, is_archived) <= 0 {
+      out.push(b[j])
+      j += 1
+    } else {
+      out.push(a[i])
+      i += 1
+    }
+  }
+  while i < a.length() { out.push(a[i]); i += 1 }
+  while j < b.length() { out.push(b[j]); j += 1 }
+  out
+}
+
+fn clp_resolve_need_human_deciders(
+  db : sql::Sql,
+  query_addresses : Array[String],
+  q : Clp2Query,
+  mine_forced : Bool,
+  hs_opt : Option[ClpHostSearchPlan],
+  driver_opt : Option[ClpDriver],
+  station_names : Map[String, String],
+  member_names : Map[String, String],
+  now_ms : Int64,
+  use_canonical : Bool,
+  use_dirty_merge : Bool,
+  clean_possible : Bool,
+  total_raw : Int,
+  base_sum : core_bus::TypedClpSummary,
+  me : base_codec::Json,
+  members : () -> views::Members,
+  dm_map : Map[String, Bool],
+) -> sql::SqlResult[(Array[ClpKeyRow], core_bus::TypedClpSummary, Bool)] {
+  let is_archived = q.q_scope == "archived"
+  let partial = base_sum.partial.unwrap_or(false)
+  if total_raw <= 0 {
+    let s = if partial { base_sum } else { core_bus::TypedClpSummary::{ ..base_sum, needsMe: Some(0), needsOthers: Some(0) } }
+    return sql::SqlResult::Ok(([], s, true))
+  }
+  if total_raw <= CLP_DECIDER_SUMMARY_CAP {
+    let all_keys = if use_canonical {
+      match clp_legacy_keys(db, query_addresses, q, mine_forced, station_names, member_names, now_ms, total_raw, 0) {
+        sql::SqlResult::Ok(xs) => xs
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    } else if use_dirty_merge {
+      let clean_ks = if clean_possible {
+        match (hs_opt, driver_opt) {
+          (Some(hs), Some(drv)) =>
+          match clp_read_keys_meta(db, query_addresses, q, mine_forced, hs, drv, total_raw, 0, now_ms, exclude_dirty=true) {
+            sql::SqlResult::Ok(xs) => xs
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+          _ => []
+        }
+      } else {
+        []
+      }
+      let dirty_ks = match clp_dirty_keys_page(db, query_addresses, q, mine_forced, station_names, member_names, now_ms, total_raw, 0) {
+        sql::SqlResult::Ok(xs) => xs
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      clp_merge_sorted_keys(clean_ks, dirty_ks, q.sort, is_archived)
+    } else {
+      match (hs_opt, driver_opt) {
+        (Some(hs), Some(drv)) =>
+        match clp_read_keys_meta(db, query_addresses, q, mine_forced, hs, drv, total_raw, 0, now_ms) {
+          sql::SqlResult::Ok(xs) => xs
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        _ => []
+      }
+    }
+    let tuples : Array[(String, Int, String)] = Array::with_capacity(all_keys.length())
+    for kr in all_keys { tuples.push((kr.station, kr.archived, kr.id)) }
+    let (n_me, n_oth) = match clp_fetch_decider_map(db, tuples, me, members, dm_map) {
+      sql::SqlResult::Ok(pair) => pair
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    let sum_out = if partial {
+      base_sum
+    } else {
+      core_bus::TypedClpSummary::{ ..base_sum, needsMe: Some(n_me), needsOthers: Some(n_oth) }
+    }
+    return sql::SqlResult::Ok((clp_filter_keys_by_decider(all_keys, dm_map, q.decider), sum_out, true))
+  }
+  if q.decider.length() == 0 {
+    return sql::SqlResult::Ok(([], base_sum, false))
+  }
+  let want_me = q.decider == "me"
+  let matched : Array[ClpKeyRow] = []
+  let filter_batch = fn(batch : Array[ClpKeyRow]) -> sql::SqlResult[Unit] {
+    if batch.length() == 0 { return sql::SqlResult::Ok(()) }
+    let ts : Array[(String, Int, String)] = Array::with_capacity(batch.length())
+    for kr in batch { ts.push((kr.station, kr.archived, kr.id)) }
+    match clp_fetch_decider_map(db, ts, me, members, dm_map) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for kr in batch {
+      if dm_map.get(clp_decider_map_key(kr.station, kr.archived, kr.id)).unwrap_or(true) == want_me {
+        matched.push(kr)
+      }
+    }
+    sql::SqlResult::Ok(())
+  }
+  if use_canonical {
+    let mut off = 0
+    while true {
+      let xs = match clp_legacy_keys(db, query_addresses, q, mine_forced, station_names, member_names, now_ms, CLP_DECIDER_SCAN_BATCH, off) {
+        sql::SqlResult::Ok(ys) => ys
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if xs.length() == 0 { break }
+      off += xs.length()
+      match filter_batch(xs) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if xs.length() < CLP_DECIDER_SCAN_BATCH { break }
+    }
+  } else if use_dirty_merge {
+    let mut c_off = 0
+    let mut c_more = clean_possible
+    let mut c_buf : Array[ClpKeyRow] = []
+    let mut c_pos = 0
+    let mut d_off = 0
+    let mut d_more = true
+    let mut d_buf : Array[ClpKeyRow] = []
+    let mut d_pos = 0
+    while true {
+      let batch : Array[ClpKeyRow] = []
+      while batch.length() < CLP_DECIDER_SCAN_BATCH {
+        if c_pos >= c_buf.length() && c_more {
+          match (hs_opt, driver_opt) {
+            (Some(hs), Some(drv)) =>
+            match clp_read_keys_meta(db, query_addresses, q, mine_forced, hs, drv, CLP_DECIDER_SCAN_BATCH, c_off, now_ms, exclude_dirty=true) {
+              sql::SqlResult::Ok(ys) => { c_off += ys.length(); if ys.length() < CLP_DECIDER_SCAN_BATCH { c_more = false }; c_buf = ys; c_pos = 0 }
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            }
+            _ => c_more = false
+          }
+        }
+        if d_pos >= d_buf.length() && d_more {
+          match clp_dirty_keys_page(db, query_addresses, q, mine_forced, station_names, member_names, now_ms, CLP_DECIDER_SCAN_BATCH, d_off) {
+            sql::SqlResult::Ok(ys) => { d_off += ys.length(); if ys.length() < CLP_DECIDER_SCAN_BATCH { d_more = false }; d_buf = ys; d_pos = 0 }
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        }
+        let hc = c_pos < c_buf.length()
+        let hd = d_pos < d_buf.length()
+        if !hc && !hd { break }
+        else if hc && !hd { batch.push(c_buf[c_pos]); c_pos += 1 }
+        else if !hc && hd { batch.push(d_buf[d_pos]); d_pos += 1 }
+        else if clp_key_cmp(d_buf[d_pos], c_buf[c_pos], q.sort, is_archived) <= 0 { batch.push(d_buf[d_pos]); d_pos += 1 }
+        else { batch.push(c_buf[c_pos]); c_pos += 1 }
+      }
+      if batch.length() == 0 { break }
+      match filter_batch(batch) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+  } else {
+    let mut off = 0
+    while true {
+      let xs = match (hs_opt, driver_opt) {
+        (Some(hs), Some(drv)) =>
+        match clp_read_keys_meta(db, query_addresses, q, mine_forced, hs, drv, CLP_DECIDER_SCAN_BATCH, off, now_ms) {
+          sql::SqlResult::Ok(ys) => ys
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        _ => []
+      }
+      if xs.length() == 0 { break }
+      off += xs.length()
+      match filter_batch(xs) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      if xs.length() < CLP_DECIDER_SCAN_BATCH { break }
+    }
+  }
+  sql::SqlResult::Ok((matched, base_sum, true))
+}

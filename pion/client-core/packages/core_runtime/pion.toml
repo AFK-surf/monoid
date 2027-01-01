@@ -57,6 +57,7 @@ wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_v
 # No plugin with a view is built into a browser's core: nobody signs in to a service there (src/builtin_view_web.pion)
 "src/builtin_view.pion" = ["native"]
 "src/builtin_view_github.pion" = ["native"]
+"src/builtin_view_team_views.pion" = ["native"]
 "src/builtin_view_web.pion" = ["wasm32", "wasm"]
 "src/plugin_stt_wire_native.pion" = ["native"]
 "src/plugin_stt_wire_web.pion" = ["wasm32", "wasm"]
