@@ -203,6 +203,7 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
         "EnrollReply", "EnrollWatchPush", "EnrollWatchClose", "RescueTarget", "RescueDial",
         "ToolResult", "ToolProcessStarted", "OrgRpcResult", "ToolMemberAsk", "LocalAsk",
         "DeviceAdmitDone", "RigTried", "SendCloudFrame", "SetRigRevokeSink", "ProbeWake",
+        "FlushPresence", "FlushHubSync", "FlushLeafScope",
       ].contains(v) => Some(StrAttr(v))
       _ => None
     }
