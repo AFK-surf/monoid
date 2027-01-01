@@ -5,7 +5,8 @@
 // tail deletions (`OLD.rowid >= COALESCE(MAX(rowid), 0)`), and fires `UPDATE` only when
 // `rowid`, `name`, `command`, `cwd`, or `port` actually changes. Normal job inserts,
 // non-tail `job_ttl_prune` deletes, and state/ended_at/pgid/run_count/next_run_at/summary
-// updates execute 0 trigger writes.
+// updates execute 0 trigger writes. Monotonic `started_at` increases (or `real` values)
+// upsert per-subchunk watermarks into `search_jobs_sidecar_at_bumps` without bumping `epoch`.
 
 import "sql_db"
 
@@ -15,7 +16,9 @@ pub let JOBS_SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_jobs_sidecar_epoch_
 pub let JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_update"
 pub let JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER : String = "search_jobs_sidecar_epoch_jobs_update_started_at"
 pub let JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE : String = "search_jobs_sidecar_started_at_installed"
-pub let JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL : String = "CREATE TRIGGER search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END"
+pub let JOBS_SIDECAR_AT_BUMPS_TABLE : String = "search_jobs_sidecar_at_bumps"
+pub let JOBS_SIDECAR_AT_BUMPS_TABLE_SQL : String = "CREATE TABLE search_jobs_sidecar_at_bumps (subchunk INTEGER PRIMARY KEY, max_at INTEGER NOT NULL, unprunable INTEGER NOT NULL)"
+pub let JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL : String = "CREATE TRIGGER search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at AND NEW.rowid >= 0 AND (typeof(NEW.started_at) = 'real' OR (typeof(NEW.started_at) = 'integer' AND (typeof(OLD.started_at) != 'integer' OR NEW.started_at > OLD.started_at))) BEGIN INSERT INTO search_jobs_sidecar_at_bumps(subchunk, max_at, unprunable) VALUES (NEW.rowid >> 8, CASE WHEN typeof(NEW.started_at) = 'integer' THEN NEW.started_at ELSE 0 END, CASE WHEN typeof(NEW.started_at) = 'integer' THEN 0 ELSE 1 END) ON CONFLICT(subchunk) DO UPDATE SET max_at = CASE WHEN excluded.unprunable = 0 AND excluded.max_at > search_jobs_sidecar_at_bumps.max_at THEN excluded.max_at ELSE search_jobs_sidecar_at_bumps.max_at END, unprunable = CASE WHEN excluded.unprunable != 0 THEN 1 ELSE search_jobs_sidecar_at_bumps.unprunable END; END"
 
 fn is_jobs_started_at_token(s : String) -> Bool {
   if s.length() != 16 { return false }
@@ -48,32 +51,48 @@ pub fn read_jobs_started_at_installed_token(main_db : sql_db::Db) -> Result[Opti
   if bad { Ok(None) } else { Ok(tok) }
 }
 
-/// Returns whether the canonical v3 `jobs.started_at` update epoch trigger is installed.
+/// Returns whether the canonical v3 `jobs.started_at` watermark trigger and `at_bumps` table
+/// are installed without a shadowing view.
 pub fn has_jobs_sidecar_started_at_update_trigger(main_db : sql_db::Db) -> Result[Bool, String] {
-  match main_db.sqlite_master_sql("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER) {
-    Ok(Some(sql)) => Ok(sql == JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL)
+  let trig_ok = match main_db.sqlite_master_sql("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER) {
+    Ok(Some(sql)) => sql == JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  if !trig_ok {
+    return Ok(false)
+  }
+  match main_db.has_schema("view", JOBS_SIDECAR_AT_BUMPS_TABLE) {
+    Ok(true) => return Ok(false)
+    Ok(false) => ()
+    Err(e) => return Err(e.message)
+  }
+  match main_db.sqlite_master_sql("table", JOBS_SIDECAR_AT_BUMPS_TABLE) {
+    Ok(Some(sql)) => Ok(sql == JOBS_SIDECAR_AT_BUMPS_TABLE_SQL)
     Ok(None) => Ok(false)
     Err(e) => Err(e.message)
   }
 }
 
 /// Atomically installs `search_jobs_sidecar_epoch`, its tail-only `DELETE`, searchable-column
-/// `UPDATE`, and canonical `UPDATE OF started_at` triggers on `jobs` (plus the
-/// `search_jobs_sidecar_started_at_installed` marker table carrying a random 64-bit hex token)
-/// without altering `station_store::init_schema` or bumping `schema_version` on already-upgraded
-/// databases. First-time installation of `UPDATE OF started_at` on a healthy legacy v2 DB
-/// preserves `search_jobs_sidecar_epoch.epoch` so online v2 indexes keep serving during v3 builds;
-/// once the marker table exists, a missing token or missing/tampered `UPDATE OF started_at`
-/// trigger rotates the token and bumps `epoch` on reinstall. Fast path performs zero writes.
+/// `UPDATE`, and canonical `UPDATE OF started_at` watermark trigger on `jobs` (plus
+/// `search_jobs_sidecar_at_bumps` and the `search_jobs_sidecar_started_at_installed` marker table
+/// carrying a random 64-bit hex token) without altering `station_store::init_schema` or bumping
+/// `schema_version` on already-upgraded databases. First-time installation on a healthy legacy v2
+/// DB preserves `search_jobs_sidecar_epoch.epoch` so online v2 indexes keep serving during v3
+/// builds; once the marker table exists, a missing token, missing/tampered `at_bumps` table, or
+/// legacy/tampered `UPDATE OF started_at` trigger migrates in place, rotates the token once, and
+/// bumps `epoch` once. Fast path performs zero writes.
 pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
   match main_db.has_schemas([
     ("table", JOBS_SIDECAR_EPOCH_TABLE),
     ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
     ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
     ("table", JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE),
+    ("table", JOBS_SIDECAR_AT_BUMPS_TABLE),
     ("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER),
   ]) {
-    Ok(xs) if xs.length() == 5 && xs[0] && xs[1] && xs[2] && xs[3] && xs[4] => {
+    Ok(xs) if xs.length() == 6 && xs[0] && xs[1] && xs[2] && xs[3] && xs[4] && xs[5] => {
       let trig_ok = match has_jobs_sidecar_started_at_update_trigger(main_db) {
         Ok(v) => v
         Err(_) => false
@@ -98,12 +117,20 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
       ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
       ("trigger", JOBS_SIDECAR_EPOCH_UPDATE_TRIGGER),
       ("table", JOBS_SIDECAR_STARTED_AT_INSTALLED_TABLE),
+      ("table", JOBS_SIDECAR_AT_BUMPS_TABLE),
+      ("view", JOBS_SIDECAR_AT_BUMPS_TABLE),
     ])?
-    let has_table = pre.length() == 4 && pre[0]
-    let has_del = pre.length() == 4 && pre[1]
-    let has_upd = pre.length() == 4 && pre[2]
-    let has_at_tbl = pre.length() == 4 && pre[3]
+    let has_table = pre.length() == 6 && pre[0]
+    let has_del = pre.length() == 6 && pre[1]
+    let has_upd = pre.length() == 6 && pre[2]
+    let has_at_tbl = pre.length() == 6 && pre[3]
+    let has_at_bumps_tbl = pre.length() == 6 && pre[4]
+    let has_at_bumps_view = pre.length() == 6 && pre[5]
     let at_token_opt = if has_at_tbl { read_jobs_started_at_installed_token(tx)? } else { None }
+    let valid_at_bumps = !has_at_bumps_view && has_at_bumps_tbl && match tx.sqlite_master_sql("table", JOBS_SIDECAR_AT_BUMPS_TABLE)? {
+      Some(sql) => sql == JOBS_SIDECAR_AT_BUMPS_TABLE_SQL
+      None => false
+    }
     let valid_upd_at = match tx.sqlite_master_sql("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER)? {
       Some(sql) => sql == JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER_SQL
       None => false
@@ -120,18 +147,28 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update AFTER UPDATE OF rowid, _rowid_, oid, name, command, cwd, port ON jobs WHEN OLD.rowid IS NOT NEW.rowid OR OLD.name IS NOT NEW.name OR OLD.command IS NOT NEW.command OR OLD.cwd IS NOT NEW.cwd OR OLD.port IS NOT NEW.port BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
     )?;
+    if !valid_at_bumps {
+      if has_at_bumps_view {
+        tx.exec("DROP VIEW IF EXISTS search_jobs_sidecar_at_bumps")?;
+      } else if has_at_bumps_tbl {
+        tx.exec("DROP TABLE IF EXISTS search_jobs_sidecar_at_bumps")?;
+      }
+      tx.exec(
+        "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_at_bumps (subchunk INTEGER PRIMARY KEY, max_at INTEGER NOT NULL, unprunable INTEGER NOT NULL)",
+      )?;
+    }
     if !valid_upd_at {
       tx.exec(
         "DROP TRIGGER IF EXISTS search_jobs_sidecar_epoch_jobs_update_started_at",
       )?;
       tx.exec(
-        "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+        "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_update_started_at AFTER UPDATE OF started_at ON jobs WHEN OLD.started_at IS NOT NEW.started_at AND NEW.rowid >= 0 AND (typeof(NEW.started_at) = 'real' OR (typeof(NEW.started_at) = 'integer' AND (typeof(OLD.started_at) != 'integer' OR NEW.started_at > OLD.started_at))) BEGIN INSERT INTO search_jobs_sidecar_at_bumps(subchunk, max_at, unprunable) VALUES (NEW.rowid >> 8, CASE WHEN typeof(NEW.started_at) = 'integer' THEN NEW.started_at ELSE 0 END, CASE WHEN typeof(NEW.started_at) = 'integer' THEN 0 ELSE 1 END) ON CONFLICT(subchunk) DO UPDATE SET max_at = CASE WHEN excluded.unprunable = 0 AND excluded.max_at > search_jobs_sidecar_at_bumps.max_at THEN excluded.max_at ELSE search_jobs_sidecar_at_bumps.max_at END, unprunable = CASE WHEN excluded.unprunable != 0 THEN 1 ELSE search_jobs_sidecar_at_bumps.unprunable END; END",
       )?;
     }
     tx.exec(
       "CREATE TABLE IF NOT EXISTS search_jobs_sidecar_started_at_installed (id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL)",
     )?;
-    let need_rotate = has_at_tbl && (!valid_upd_at || at_token_opt.is_none())
+    let need_rotate = has_at_tbl && (!valid_upd_at || !valid_at_bumps || at_token_opt.is_none())
     if need_rotate {
       tx.exec("DELETE FROM search_jobs_sidecar_started_at_installed WHERE id = 1")?;
       tx.exec("INSERT INTO search_jobs_sidecar_started_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
