@@ -7,7 +7,10 @@ struct SimulatorInput {
   temporary : Map[String,Int]
 }
 
-fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json) -> Array[base_codec::Json] {
+/// `release`: the event is a held input's release (a view's hand-over, an agent's hold let go), which may come through a
+/// view that never saw its press: a finger's lift is then written as it is (the Helper's `end` is a lift, nothing where
+/// no finger is down), never dropped, or the hold would be counted let go with nothing sent.
+fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json, release~ : Bool = false) -> Array[base_codec::Json] {
   let kind = tab_string(event,"kind")
   let x = member_num(event,"x").unwrap_or(0.0)
   let y = member_num(event,"y").unwrap_or(0.0)
@@ -15,6 +18,9 @@ fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json) -> A
     "pointer" => {
       let left = (station_common::json_int_field(event,"buttons").unwrap_or(0)&1) != 0
       let action = if self.edge < 0 {
+        if release && kind == "up" && !left {
+          return [base_codec::json_obj([input_word("op","touch"),input_word("type","end"),input_num("x",x),input_num("y",y)])]
+        }
         if kind != "down" || !left { return [] }
         self.edge = if y >= 0.97 { 3 } else if y <= 0.02 { 2 } else { 0 }
         "begin"
@@ -31,8 +37,15 @@ fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json) -> A
         [base_codec::json_obj([input_word("op","scroll"),input_num("x",x),input_num("y",y),input_num("dx",dx),input_num("dy",dy)])]
       }
     }
-    "key" => self.key(tab_string(event,"code"),kind == "down",station_common::json_int_field(event,"mods").unwrap_or(0)&15,event)
-    "text" => [base_codec::json_obj([input_word("op","paste"),input_word("text",tab_string(event,"text"))])]
+    "key" => {
+      // (a key a cut-short write left down, let go by its usage: desktop_frames.pion `DesktopFrames::take_unreleased`)
+      let usage = station_common::json_int_field(event,"usage").unwrap_or(0)
+      if release && kind == "up" && usage > 0 { return [simulator_key(false,usage)] }
+      self.key(tab_string(event,"code"),kind == "down",station_common::json_int_field(event,"mods").unwrap_or(0)&15,event)
+    }
+    "text" => if base_codec::json_get(event,"paste") is Some(Bool(true)) {
+      [base_codec::json_obj([input_word("op","paste"),input_word("text",tab_string(event,"text"))])]
+    } else { self.text(tab_string(event,"text")) }
     "pose" => [base_codec::json_obj([input_word("op","pose"),input_word("name",tab_string(event,"name"))])]
     "button" => {
       match simulator_button_fields(event) {
@@ -108,6 +121,60 @@ fn SimulatorInput::key(self : SimulatorInput, code : String, down : Bool, mods :
     }
   }
   out
+}
+
+/// Typed text as a US keyboard types it (the Node station's sim-input.ts `#text`): each character its key, pressed and
+/// let go, with a left shift round it where it needs one and none is held; any character with no key there (beyond
+/// ASCII, a control character) has the whole text pasted instead, decided before any key is given.
+fn SimulatorInput::text(self : SimulatorInput, text : String) -> Array[base_codec::Json] {
+  if text == "" { return [] }
+  let keys : Array[(Int,Bool)] = []
+  for i in 0..<text.length() {
+    match simulator_typed(text.code_unit_at(i)) {
+      Some(key) => keys.push(key)
+      None => return [base_codec::json_obj([input_word("op","paste"),input_word("text",text)])]
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for key in keys {
+    let (usage,shift) = key
+    let press = shift && (self.held & 8) == 0
+    if press { out.push(simulator_key(true,225)) }
+    out.push(simulator_key(true,usage))
+    out.push(simulator_key(false,usage))
+    if press { out.push(simulator_key(false,225)) }
+  }
+  out
+}
+
+/// Whether a simulator types all of `text` as keys (`SimulatorInput::text`), none of it pasted.
+pub fn simulator_text_as_keys(text : String) -> Bool {
+  for i in 0..<text.length() { if simulator_typed(text.code_unit_at(i)) is None { return false } }
+  true
+}
+
+/// The US keyboard key (USB HID usage) typing an ASCII character, and whether with shift.
+fn simulator_typed(c : Int) -> Option[(Int,Bool)] {
+  if c >= 97 && c <= 122 { return Some((c-93,false)) }
+  if c >= 65 && c <= 90 { return Some((c-61,true)) }
+  match c {
+    32 => Some((44,false))
+    10 => Some((40,false))
+    9 => Some((43,false))
+    _ => {
+      let rows = [("1234567890","!@#$%^&*()",30),("-=[]\\","_+{}|",45),(";'`,./",":\"~<>?",51)]
+      for row in rows {
+        let (plain,shifted,first) = row
+        for i in 0..<plain.length() {
+          if plain.code_unit_at(i) == c { return Some((first+i,false)) }
+        }
+        for i in 0..<shifted.length() {
+          if shifted.code_unit_at(i) == c { return Some((first+i,true)) }
+        }
+      }
+      None
+    }
+  }
 }
 
 fn simulator_usage(code : String) -> Int {

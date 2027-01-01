@@ -157,6 +157,8 @@ pub fn ClientCore::set_event_sink(
   self.event_sink = Some(sink)
 }
 
+pub fn ClientCore::has_sub_event_sink(self : ClientCore) -> Bool { self.sub_event_sink.is_some() }
+
 /// Register the host's sink of a subscription's frames by topic (`core_runtime`'s typed `jobLog`), offered each first.
 pub fn ClientCore::set_sub_event_sink(self : ClientCore, sink : (protocol::Topic, protocol::CoreEvent, protocol::WireOutGen) -> Bool) -> Unit {
   self.sub_event_sink = Some(sink)
@@ -195,7 +197,12 @@ pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev :
     return
   }
   match self.event_sink {
-    Some(sink) => if sink(ev, Some(gen)) { return }
+    Some(sink) => {
+      self.chats_windows.emitting_page_seq = self.topic_page_seq(topic, view=match ev { protocol::CoreEvent::View(_, v) => Some(v); _ => None }, sub_id=ev_sub_id(ev))
+      let taken = sink(ev, Some(gen))
+      self.chats_windows.emitting_page_seq = 0L
+      if taken { return }
+    }
     None => ()
   }
   let (json, bytes) = self.encode_sub_event(topic, ev)

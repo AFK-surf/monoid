@@ -703,6 +703,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         grace_ms=fn() -> Int64 {
           if plane_took_over.load() != 0 && !is_test_host { SERVING_BG_HANDOVER_GRACE_MS } else { 0L }
         },
+        on_settle=fn() -> Unit { host_sessions::wake() },
       )
       tracker.leave("serving_bg_gate")
     })
@@ -874,7 +875,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       }
       tracker.leave("resources_pressure")
     })
-    let garden_chat = host_upkeep::GardenChatSync::start(w,loose,data,token,memory=Some(upkeep.memory))
+    let garden_chat = host_upkeep::GardenChatSync::start(w,loose,data,token,memory=Some(upkeep.memory),start_ready=Some(serving_bg_gate.pair()))
     let social_wake_tx : Channel[host_upkeep::GsAgentWake] = Channel::new(64)
     let social_push_tx : Channel[host_upkeep::GsHumanPush] = Channel::new(32)
     let garden_social = host_upkeep::GardenSocialSync::start(w, loose, data, station_id, token, social_wake_tx, social_push_tx)
@@ -1072,7 +1073,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       if !station_sys::keep_thread_priority() {
         host_upkeep::station_log_warn(w, "sessions", "the sessions thread shares the CPU with the agents' builds")
       }
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began=Some(shutdown_began),mcp_lane=Some(mcp_lane),garden_chat=Some(garden_chat),cmft_carry=Some(frame_tokens),ready_tok=Some(session_ready_tok),startup_db_stop=Some(startup_db_stop_id),availability=Some(handover_avail)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began=Some(shutdown_began),mcp_lane=Some(mcp_lane),garden_chat=Some(garden_chat),cmft_carry=Some(frame_tokens),ready_tok=Some(session_ready_tok),startup_db_stop=Some(startup_db_stop_id),availability=Some(handover_avail),serving_bg_gate=Some(serving_bg_gate.pair())) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }

@@ -10,6 +10,7 @@ fn tell_password_changes(w : World, s : Scope, engine : SessionEngine, db : sql_
       let mut pw_woke = false
       let queued = pw.events.drain()
       if queued.length() > 0 {
+        events.overviews.resume_cache.invalidate()
         card_worker.wake(now)
       }
       for ev in queued {
@@ -43,13 +44,20 @@ fn tell_password_changes(w : World, s : Scope, engine : SessionEngine, db : sql_
 // (the requests changed read on the actor's own connection: no other opened, nothing waited on)
 fn tell_vault_browser_changes(events : MemberEvents, vault : Option[host_vault::VaultDoor], db : sql_db::Db) -> Unit {
   if let Some(door) = vault {
-    for event in door.actor.take_browser_changes(db=Some(db)) {
+    let changes = door.actor.take_browser_changes(db=Some(db))
+    if changes.length() > 0 {
+      events.overviews.resume_cache.invalidate()
+    }
+    for event in changes {
       events.tell(event.name,event.data,event.to,Some(event.key))
     }
   }
 }
 
 fn tell_terminal_changes(events : MemberEvents, items : Array[(String,String)]) -> Unit {
+  if items.length() > 0 {
+    events.overviews.resume_cache.invalidate()
+  }
   for item in items {
     let (ws, body) = item
     let data_j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))]) }

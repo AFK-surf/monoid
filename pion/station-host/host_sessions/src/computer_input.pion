@@ -8,6 +8,11 @@ struct ComputerPipe {
   picture : () -> Result[host_connects::DesktopPicture,String]
   input : (base_codec::Json,base_codec::Json,base_codec::Json,String,String,Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String]
   release_holds : () -> Result[Unit,String]
+  /// How many input events so far reached the device's transport (a write begun, whether or not it got through). One
+  /// refused before it is sent (a person driving, a control handed over, the view gone) adds none, nor one the screen
+  /// takes nothing for (a touch screen's pointer moving with no finger down): `computer_pixels_run_pipe` tells an
+  /// action that may have done something on the screen from one that certainly did nothing by it.
+  entered : () -> Int
 }
 
 fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views : Option[host_connects::ScreenViews], screen : String, start_gen : Int = -1, start_view_id : String = "") -> ComputerPipe {
@@ -15,10 +20,23 @@ fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views :
     let m = match base_codec::json_parse(rm) { Ok(j) => j; Err(_) => base_codec::json_null() }
     let l = match base_codec::json_parse(rl) { Ok(j) => j; Err(_) => base_codec::json_null() }
     let p = match base_codec::json_parse(rp) { Ok(j) => j; Err(_) => base_codec::json_null() }
-    pipe.input(m, l, p)
+    pipe.release_input(m, l, p)
   }
   let target = pipe.release_target()
   let gen = start_gen
+  let entered = AtomicInt::new(0)
+  let send = fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
+    match pipe.input_count(mac, linux, portal) {
+      Ok(n) => {
+        if n > 0 { let _ = entered.fetch_add(1) }
+        Ok(())
+      }
+      Err(e) => {
+        let _ = entered.fetch_add(1)
+        Err(e)
+      }
+    }
+  }
   ComputerPipe::{
     picture: fn() -> Result[host_connects::DesktopPicture,String] { pipe.picture() },
     input: fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json, hold_tag : String, release_tag : String, release : Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String] {
@@ -28,26 +46,29 @@ fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views :
             Some((rm, rl, rp)) => Some((base_codec::json_stringify(rm), base_codec::json_stringify(rl), base_codec::json_stringify(rp)))
             None => None
           }
-          v.agent_input(w, screen, hold_tag, release_tag, fn() -> Result[Unit,String] { pipe.input(mac, linux, portal) }, hold_rel, emit_release, target=target, expected_gen=gen, expected_view_id=start_view_id)
+          v.agent_input(w, screen, hold_tag, release_tag, fn() -> Result[Unit,String] { send(mac, linux, portal) }, hold_rel, emit_release, target=target, expected_gen=gen, expected_view_id=start_view_id, unreleased=Some(fn() -> Array[(String,String,String)] { pipe.take_unreleased() }))
         }
-        None => pipe.input(mac, linux, portal)
+        None => send(mac, linux, portal)
       }
     },
     release_holds: fn() -> Result[Unit,String] {
       match views { Some(v) => v.agent_release_holds(w, screen, emit_release); None => Ok(()) }
     },
+    entered: fn() -> Int { entered.load() },
   }
 }
 
 fn computer_pipe_browser(w : World, connects : host_connects::ConnectsHandle, browser : host_connects::BrowserAgentSession, start_gen : Int = -1, start_view_id : String = "") -> ComputerPipe {
   let gen = start_gen
+  let entered = AtomicInt::new(0)
   ComputerPipe::{
     picture: fn() -> Result[host_connects::DesktopPicture,String] { browser.picture(w) },
     input: fn(_ : base_codec::Json, _ : base_codec::Json, portal : base_codec::Json, hold_tag : String, release_tag : String, release : Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String] {
       let rp : Option[base_codec::Json] = match release { Some((_, _, p)) => Some(p); None => None }
-      browser.input(w, connects, portal, hold_tag=hold_tag, release_tag=release_tag, release_portal=rp, expected_gen=gen, expected_view_id=start_view_id)
+      browser.input(w, connects, portal, hold_tag=hold_tag, release_tag=release_tag, release_portal=rp, expected_gen=gen, expected_view_id=start_view_id, entered=Some(entered))
     },
     release_holds: fn() -> Result[Unit,String] { browser.release_holds(w, connects) },
+    entered: fn() -> Int { entered.load() },
   }
 }
 

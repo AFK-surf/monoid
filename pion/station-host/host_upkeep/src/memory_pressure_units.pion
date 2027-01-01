@@ -184,15 +184,17 @@ fn save_paused_commands(path : String, pids : Array[Int]) -> Unit {
 }
 
 fn normalize_orphan_root(root : String) -> Option[String] {
-  let mut s = root.trim()
-  while s.length() > 1 && (s.ends_with("/") || s.ends_with("\\")) {
+  // Only Unix supplies process working directories. Blanks and backslashes are name bytes.
+  let mut s = root
+  while s.length() > 1 && s.ends_with("/") {
     s = s.slice(0, s.length() - 1)
   }
-  if s == "" || s == "/" || s == "\\" { return None }
+  if s == "" || s == "/" { return None }
   Some(s)
 }
 
 fn orphan_roots_for(data : String) -> Array[String] {
+  if station_sys::os_name() == "win32" { return [] } // production_cwds has no Windows source.
   let out : Array[String] = []
   let add = fn(p : String) -> Unit {
     if p != "" && !out.contains(p) { out.push(p) }
@@ -244,11 +246,12 @@ fn resolve_unit_sessions(
 }
 
 fn within_orphan_root(dir : String, root : String) -> Bool {
-  dir == root || dir.starts_with(root + "/") || dir.starts_with(root + "\\")
+  dir == root || dir.starts_with(root + "/")
 }
 
 struct DetachedCandidates {
   candidates : Array[Int]
+  members : Array[Int]
   protected_pids : Map[Int, Bool]
 }
 
@@ -348,7 +351,17 @@ fn detached_orphan_candidates(
   let candidates : Array[Int] = []
   let cap = if scored.length() < max_candidates { scored.length() } else { max_candidates }
   for i in 0..<cap { candidates.push(scored[i].0) }
-  DetachedCandidates::{ candidates: candidates, protected_pids: protected_pids }
+  // A small descendant can belong to a candidate without qualifying for its
+  // own cwd lookup. Sample only the selected trees, once per PID.
+  let members : Array[Int] = []
+  if candidates.length() > 0 {
+    let taken : Map[Int, Bool] = Map::new()
+    for k in protected_pids.keys() { taken.set(k, true) }
+    for root in candidates {
+      for pid in oom_subtree(root, by_pid, children, taken) { members.push(pid) }
+    }
+  }
+  DetachedCandidates::{ candidates: candidates, members: members, protected_pids: protected_pids }
 }
 
 // The root identifies the same command across samples. Name the largest process and show its own PID.
@@ -412,15 +425,7 @@ fn detached_orphan_units(
   let owners : Map[String, Option[String]] = Map::new()
   for pid in matched_order {
     if has_matched_ancestor(pid) { continue }
-    let pids : Array[Int] = []
-    let stack : Array[Int] = [pid]
-    while stack.length() > 0 {
-      let cur = match stack.pop() { Some(v) => v; None => break }
-      if taken.contains(cur) || !by_pid.contains(cur) { continue }
-      taken.set(cur, true)
-      pids.push(cur)
-      match children.get(cur) { Some(cs) => { for c in cs { stack.push(c) } }; None => () }
-    }
+    let pids = oom_subtree(pid, by_pid, children, taken)
     if pids.length() == 0 { continue }
     let (total, label) = command_usage(pids, by_pid, true)
     let dir = cwds.get(pid).unwrap_or("")
@@ -450,16 +455,18 @@ fn pressure_units_of(
   jobs : Array[(String, String, Int, String)],
   agents : Array[RunnerSeen],
   self_pid : Int,
-  remembered : Map[Int, (Option[String], String, String)],
+  remembered : Map[Int, (Option[String], PressureProcess)],
+  start : (Int) -> Option[Int64],
 ) -> Array[PressureUnit] {
   let (by_pid, children) = proc_tree_of(table)
   let claimed : Map[Int, Bool] = Map::new()
+  claimed.set(1, true)
   claimed.set(self_pid, true)
   for a in agents {
     if a.pid > 0 { claimed.set(a.pid, true) }
     if a.runner > 0 { claimed.set(a.runner, true) }
   }
-  let collect_subtree = fn(roots : Array[Int]) -> Array[Int] {
+  let collect_subtree = fn(roots : Array[Int], orphan : Bool) -> Array[Int] {
     let out : Array[Int] = []
     let stack : Array[Int] = []
     for r in roots { stack.push(r) }
@@ -468,28 +475,40 @@ fn pressure_units_of(
       if claimed.contains(cur) || !by_pid.contains(cur) { continue }
       claimed.set(cur, true)
       out.push(cur)
-      match children.get(cur) { Some(cs) => { for c in cs { stack.push(c) } }; None => () }
+      let kids = match children.get(cur) { Some(cs) => cs; None => continue }
+      for c in kids {
+        // A remembered tree has no live runner to confirm its links. Require
+        // ordered native values (e.g. Linux ticks) without the runner's 1 s slack.
+        if orphan {
+          match (start(cur), start(c)) {
+            (Some(p), Some(at)) if at >= p => ()
+            _ => continue
+          }
+        }
+        stack.push(c)
+      }
     }
     out
   }
   let units : Array[PressureUnit] = []
   for j in jobs {
     let (jid, sess, pgid, label) = j
+    if pgid <= 1 { continue }
     let roots : Array[Int] = []
     for p in table { if p.pgid == pgid { roots.push(p.pid) } }
-    let pids = collect_subtree(roots)
+    let pids = collect_subtree(roots, false)
     if pids.length() == 0 { continue }
     let mut total = 0L
     for id in pids { total = total + (match by_pid.get(id) { Some(p) => p.bytes; None => 0L }) }
     units.push(PressureUnit::{ key: "job:" + jid, session: Some(sess), job: Some(jid), label: label, pids: pids, bytes: total, orphan: false })
   }
   for a in agents {
-    if a.pid <= 0 { continue }
+    if a.pid <= 1 { continue }
     match children.get(a.pid) {
       Some(kids) => {
         for kid in kids {
           if claimed.contains(kid) { continue }
-          let pids = collect_subtree([kid])
+          let pids = collect_subtree([kid], false)
           if pids.length() == 0 { continue }
           let (total, label) = command_usage(pids, by_pid, false)
           units.push(PressureUnit::{
@@ -506,15 +525,16 @@ fn pressure_units_of(
       None => ()
     }
   }
-  // Left-behind remembered processes: merge each remembered subtree under its topmost remembered ancestor (`left(proc.ppid)`),
-  // regardless of PID ordering in `table`.
-  let is_rem_left = fn(pid : Int) -> Bool {
-    if claimed.contains(pid) { return false }
+  // Drop stale ownership before looking for orphan roots or inheriting a session.
+  // A different process can have the same PID and run the same command.
+  for pid in remembered.keys() {
     match (by_pid.get(pid), remembered.get(pid)) {
-      (Some(pr), Some((_, cmd, _))) => cmd == pr.command
-      _ => false
+      (Some(pr), Some((_, old))) if old.command == pr.command && start(pid) == Some(old.start) => ()
+      _ => { let _ = remembered.remove(pid) }
     }
   }
+  // Merge remembered subtrees under the topmost remembered ancestor, in any PID order.
+  let is_rem_left = fn(pid : Int) -> Bool { !claimed.contains(pid) && remembered.contains(pid) }
   let has_rem_ancestor = fn(pid : Int) -> Bool {
     let seen : Map[Int, Bool] = Map::new()
     seen.set(pid, true)
@@ -528,12 +548,12 @@ fn pressure_units_of(
   }
   for p in table {
     if !is_rem_left(p.pid) || has_rem_ancestor(p.pid) { continue }
-    let pids = collect_subtree([p.pid])
+    let pids = collect_subtree([p.pid], true)
     if pids.length() == 0 { continue }
     let (total, label) = command_usage(pids, by_pid, true)
     let mut eff_sess : Option[String] = None
     for id in pids {
-      match remembered.get(id) { Some((Some(s), _, _)) => { eff_sess = Some(s); break }; _ => () }
+      match remembered.get(id) { Some((Some(s), _)) => { eff_sess = Some(s); break }; _ => () }
     }
     units.push(PressureUnit::{
       key: "orphan:" + p.pid.to_string(),

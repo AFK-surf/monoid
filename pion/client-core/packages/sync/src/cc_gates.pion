@@ -264,42 +264,101 @@ fn ClientCore::lookup_thread_for_session(self : ClientCore, station : String, sk
   views::bound_thread_for_session(self.db, station, sk)
 }
 
+let FOCUS_MOVED_CACHE_MAX : Int = 256
+
+fn ClientCore::focus_moved_cache_get(self : ClientCore, key : String) -> Option[Option[store::ChatLocationI64]] {
+  if self.db.is_closed() || self.db.in_savepoint() || self.in_outer_tx() {
+    return None
+  }
+  match self.read_recovery.focus_moved_cache {
+    Some((g, m)) if g.is_current(self.db) => m.get(key)
+    _ => None
+  }
+}
+
+fn ClientCore::focus_moved_cache_put(self : ClientCore, key : String, loc : Option[store::ChatLocationI64]) -> Unit {
+  if self.db.is_closed() || self.db.in_savepoint() || self.in_outer_tx() {
+    return
+  }
+  let m = match self.read_recovery.focus_moved_cache {
+    Some((g, existing)) if g.is_current(self.db) => {
+      if existing.length() >= FOCUS_MOVED_CACHE_MAX { existing.clear() }
+      existing
+    }
+    _ => {
+      let g = store::DbGuard::new(["moved"], require_trusted=false)
+      if g.settle(self.db) == store::DbSettle::Unusable || !g.is_current(self.db) { return }
+      let fresh : Map[String, Option[store::ChatLocationI64]] = Map::new()
+      self.read_recovery.focus_moved_cache = Some((g, fresh))
+      fresh
+    }
+  }
+  m.set(key, loc)
+}
+
 /// Resolve moved chat destination losslessly as `Int64`.
 pub fn ClientCore::resolve_moved_chat_target_i64(
   self : ClientCore,
   st : String,
   thread : Option[Int64],
   session : Option[String],
+  session_threads : Option[Map[String, Option[Int64]]] = None,
 ) -> (String, Option[Int64], Option[String]) {
   let mut cur_st = st
   let mut cur_th = thread
   let mut cur_sess = session
   match session {
     Some(sk) if sk.length() > 0 => {
-      match store::resolve_chat_now_i64(self.db, cur_st, sk) {
-        sql::SqlResult::Ok(Some(loc)) => {
+      let ck = "s\u{01}" + cur_st + "\u{01}" + sk
+      let loc_opt = match self.focus_moved_cache_get(ck) {
+        Some(hit) => hit
+        None => match store::resolve_chat_now_i64(self.db, cur_st, sk) {
+          sql::SqlResult::Ok(v) => { self.focus_moved_cache_put(ck, v); v }
+          sql::SqlResult::Err(_) => None
+        }
+      }
+      match loc_opt {
+        Some(loc) => {
           cur_st = loc.station
           cur_sess = Some(loc.session)
           cur_th = match loc.thread {
             Some(mt) => Some(mt)
-            None => if self.can_read_station(loc.station) { self.lookup_thread_for_session_i64(loc.station, loc.session) } else { None }
+            None => if self.can_read_station(loc.station) {
+              match session_threads {
+                Some(cache) => self.lookup_thread_for_session_cached(cache, loc.station, loc.session)
+                None => self.lookup_thread_for_session_i64(loc.station, loc.session)
+              }
+            } else { None }
           }
         }
-        _ => ()
+        None => ()
       }
     }
     _ => match thread {
       Some(th) if th > 0L => {
-        match store::resolve_chat_now_by_thread_i64(self.db, cur_st, th) {
-          sql::SqlResult::Ok(Some(loc)) => {
+        let ck = "t\u{01}" + cur_st + "\u{01}" + th.to_string()
+        let loc_opt = match self.focus_moved_cache_get(ck) {
+          Some(hit) => hit
+          None => match store::resolve_chat_now_by_thread_i64(self.db, cur_st, th) {
+            sql::SqlResult::Ok(v) => { self.focus_moved_cache_put(ck, v); v }
+            sql::SqlResult::Err(_) => None
+          }
+        }
+        match loc_opt {
+          Some(loc) => {
             cur_st = loc.station
             if loc.session.length() > 0 { cur_sess = Some(loc.session) }
             cur_th = match loc.thread {
               Some(mt) => Some(mt)
-              None => if self.can_read_station(loc.station) { self.lookup_thread_for_session_i64(loc.station, loc.session) } else { None }
+              None => if self.can_read_station(loc.station) {
+                match session_threads {
+                  Some(cache) => self.lookup_thread_for_session_cached(cache, loc.station, loc.session)
+                  None => self.lookup_thread_for_session_i64(loc.station, loc.session)
+                }
+              } else { None }
             }
           }
-          _ => ()
+          None => ()
         }
       }
       _ => ()

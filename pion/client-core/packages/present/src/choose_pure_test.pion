@@ -149,6 +149,31 @@ test "provider efforts: MAR needs a level on each account and Pi respects an emp
   cpt_must(subset_efforts(cj_arr(cj_at(options[0], "accounts"), "pi"), "pi").is_empty(), "an empty list also counts in a subset")
 }
 
+test "provider efforts: Fireworks catalog levels stay aligned across MAR, Pi, and CC" {
+  let flex = "accounts/fireworks/routers/kimi-k3p2-flash-flex"
+  let k3 = "accounts/fireworks/models/kimi-k3"
+  let k2 = "accounts/fireworks/models/kimi-k2"
+  let full = "[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]"
+  let subset = "[\"low\",\"high\",\"max\"]"
+  let empty = "[]"
+  let map_json = "{\"" + flex + "\":" + full + ",\"" + k3 + "\":" + subset + ",\"" + k2 + "\":" + empty + "}"
+  let profile = "{\"id\":\"fw\",\"runtimes\":[\"mar\",\"pi\",\"claude\"],\"models\":[\"" + flex + "\",\"" + k3 + "\",\"" + k2 + "\"],\"check\":{\"modelEfforts\":{\"mar\":" + map_json + ",\"pi\":" + map_json + ",\"claude\":" + map_json + "}}}"
+  let options = station_models(cpj("{\"profiles\":[" + profile + "]}"), 0L, "en")
+  for case in [
+    (flex, ["low", "medium", "high", "xhigh", "max"]),
+    (k3, ["low", "high", "max"]),
+    (k2, []),
+  ] {
+    let (model, levels) = case
+    let opt = match option_of(options, Some(model), "en") { Some(o) => o; None => panic("missing " + model) }
+    let efforts = cj_at(opt, "efforts")
+    let want = ch_str_arr(levels)
+    for rt in ["mar", "pi", "claude"] {
+      cpt_must(cj_eq(cj_at(efforts, rt), want), model + " " + rt + " efforts: " + base_codec::json_stringify(efforts))
+    }
+  }
+}
+
 test "a choice resolved: speed kept where its runtime has one; accounts' levels; context steps" {
   let options = cpj_arr("[{\"model\":\"gpt-6-astra\",\"runtimes\":[\"codex\",\"claude\",\"dsh\"],\"efforts\":{},\"accounts\":{}}]")
   cpt_must(resolve_choice(options, cpj("{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"fast\":false}"), "zh").fast == Some(false), "false kept")

@@ -593,10 +593,10 @@ test "P2-2b R3 P1: pause_connects_with_plugins and connect_move_paused refuse ex
     fn() {
       let ok_box : Mutex[Array[Bool]] = Mutex::new([])
       scope(w, fn(sc : Scope) -> Unit {
-        let pausing : Map[String, Channel[Bool]] = Map::new()
+        let pausing : Map[String, host_runtime::WaitChan[Bool]] = Map::new()
         let reload = host_connects::ConnectsCtlQueue::new()
         let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
-        let reply : Channel[Bool] = Channel::new(1)
+        let reply : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
         let op_id = plugin_pause_op_id("r3-mv")
         pause_connects_with_plugins(w, sc, data, ws, pausing, reload, inbound, op_id, [cid].to_imm(), reply)
         // Simulate ConnectsCtl::Pause finishing ok so only plugin_move_drain decides.
@@ -604,7 +604,7 @@ test "P2-2b R3 P1: pause_connects_with_plugins and connect_move_paused refuse ex
         let marker = match inbound.recv_timeout(3000L) { Ok(Some(e)) => e; _ => panic("missing drain marker") }
         c5_ck(marker.kind == "undrained", "non-empty spool must emit undrained, got " + marker.kind)
         finish_pause_marker(pausing, op_id, marker.kind == "drained")
-        let ok = match reply.recv_timeout(1000L) { Ok(Some(b)) => b; _ => panic("missing pause reply") }
+        let ok = match reply.recv_until(host_runtime::CancelToken::new(), 1000L) { Got(b) => b; _ => panic("missing pause reply") }
         let _ = plugin_move_pause_release_op(op_id)
         ok_box.with_lock(fn(xs) { xs.push(ok) })
       })

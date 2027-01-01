@@ -290,4 +290,9 @@ test "memberships: a list the TypeScript core kept beside an older view never hi
   mb_workspace(core, 4, mb_cloud_list())
   let both = mb_value(core, 4, OPS_WS + "/st1")
   mb_must(both.contains("External Lab") && !both.contains("Gone Lab"), "the view's own list first: " + both)
+  // when station_memberships is already absent, committing a full read does not open a soon_tx
+  let _ = store::delete_workspace_pref(core.db, OPS_WS, "station_memberships")
+  let _ = core.db.flush_soon()
+  core.memberships_workspace_committed(OPS_WS)
+  mb_must(!core.db.has_soon_open(), "no soon_tx opened when station_memberships is absent")
 }

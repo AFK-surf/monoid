@@ -119,7 +119,7 @@ test "a struct on the core's bus: the very one, kept and shown again" {
   let s = c.subscribe("usageWorkload")
   let view = vw_view("负载", 5L)
   let send = fn(kind : core_bus::CoreFrameKind) {
-    vw_took(c, core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: Option::None }))
+    vw_took(c, core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: Option::None, page_seq: 0L }))
   }
   send(core_bus::CoreFrameKind::Typed(s.id.to_int64(), view))
   guard s.value is Some(v) && typed_of(v) is Some(got) && core_bus::same_view(Some(got), Some(view)) else { panic("another struct") }

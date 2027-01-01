@@ -231,8 +231,11 @@ pub fn drop_workspace_sql_plan(
   plan
 }
 
+let STATION_DELETE_WHERE : String = "DELETE FROM station WHERE address "
 let META_DELETE_RANGE_SQL : String = "DELETE FROM meta WHERE key >= ? AND key < ?"
 let RM_DELETE_JSON_PREFIX : String = "DELETE FROM meta WHERE key >= 'rm:' AND key < 'rm;' AND json_valid(value) AND "
+let RM_JSON_SS : String = "json_extract(value, '$.ss')"
+let RM_JSON_DS : String = "json_extract(value, '$.ds')"
 
 fn append_meta_prefix_delete(plan : Array[(String, Array[base_codec::Json])], lo : String, hi : String) -> Unit {
   plan.push((META_DELETE_RANGE_SQL, [base_codec::json_str(lo), base_codec::json_str(hi)]))
@@ -245,10 +248,10 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   let has_edge = optional_tables.contains("chat_opened_edge")
   let has_pack_was = optional_tables.contains("chat_opened_pack_was")
   let has_edge_was = optional_tables.contains("chat_opened_edge_was")
-  plan.push(("DELETE FROM station WHERE address = ?", value))
+  plan.push((STATION_DELETE_WHERE + "= ?", value))
   append_meta_prefix_delete(plan, "read-asked:" + station + "\u{01}", "read-asked:" + station + "\u{02}")
   append_meta_prefix_delete(plan, "rm:" + station + "\u{0}", "rm:" + station + "\u{01}")
-  plan.push((RM_DELETE_JSON_PREFIX + "(json_extract(value, '$.ss') = ? OR json_extract(value, '$.ds') = ?)", [base_codec::json_str(station), base_codec::json_str(station)]))
+  plan.push((RM_DELETE_JSON_PREFIX + "(" + RM_JSON_SS + " = ? OR " + RM_JSON_DS + " = ?)", [base_codec::json_str(station), base_codec::json_str(station)]))
   for table in tables { plan.push(("DELETE FROM " + table + " WHERE station = ?", value)) }
   if has_pack {
     if has_edge {
@@ -299,19 +302,284 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
   }
 }
 
+/// Maximum stations processed per batched forget chunk. Keeps `3 * chunk` bind parameters
+/// well below SQLite's historical 999 variable limit and OR-chain depth well below 1,000.
+let FORGET_STATION_CHUNK_SIZE : Int = 100
+
+fn sql_placeholders(count : Int) -> String {
+  let parts : Array[String] = []
+  for _ in 0..<count { parts.push("?") }
+  parts.join(", ")
+}
+
+fn drop_json_strs(items : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for item in items { out.push(base_codec::json_str(item)) }
+  out
+}
+
+fn ws_sig_match_any_sql(in_ph : String) -> String {
+  "(NOT json_valid(ws_sig) OR substr(ltrim(ws_sig, char(32,9,10,13)), 1, 1) <> '[' OR EXISTS (SELECT 1 FROM json_each(ws_sig) AS j WHERE j.type <> 'array' OR NOT EXISTS (SELECT 1 FROM json_each(j.value) AS k WHERE k.key = 0 AND k.type = 'text') OR EXISTS (SELECT 1 FROM json_each(j.value) AS k WHERE k.key = 0 AND k.type = 'text' AND k.value IN (" + in_ph + "))))"
+}
+
+fn append_pack_edge_drop_batch(
+  plan : Array[(String, Array[base_codec::Json])],
+  present : Map[String, Bool],
+  pack_tbl : String,
+  edge_tbl : String,
+  tag : String,
+  has_pack : Bool,
+  has_edge : Bool,
+  chunk_params : Array[base_codec::Json],
+  in_ph : String,
+  ne_params : Array[base_codec::Json],
+  ne_ph : String,
+) -> Unit {
+  let pack_any = has_pack && present.contains(tag + "_pack")
+  let pack_par = pack_any && present.contains(tag + "_pack_par")
+  let edge_sub = has_edge && present.contains(tag + "_edge_sub")
+  let edge_par = has_edge && present.contains(tag + "_edge_par")
+  if has_pack {
+    if has_edge {
+      if pack_any {
+        let ws_sig_cond = if ne_params.length() > 0 { ws_sig_match_any_sql(ne_ph) } else { "" }
+        if ws_sig_cond.length() > 0 {
+          plan.push((
+            "DELETE FROM " + edge_tbl + " WHERE (parent_station, parent_id) IN (SELECT parent_station, parent_id FROM " + pack_tbl + " WHERE " + ws_sig_cond + ")",
+            ne_params,
+          ))
+        }
+        let p_conds : Array[String] = []
+        let p_params : Array[base_codec::Json] = []
+        if edge_sub {
+          p_conds.push("(parent_station, parent_id) IN (SELECT parent_station, parent_id FROM " + edge_tbl + " WHERE sub_station IN (" + in_ph + "))")
+          for p in chunk_params { p_params.push(p) }
+        }
+        if pack_par {
+          p_conds.push("parent_station IN (" + in_ph + ")")
+          for p in chunk_params { p_params.push(p) }
+        }
+        if ws_sig_cond.length() > 0 {
+          p_conds.push(ws_sig_cond)
+          for p in ne_params { p_params.push(p) }
+        }
+        if p_conds.length() > 0 {
+          plan.push(("DELETE FROM " + pack_tbl + " WHERE " + p_conds.join(" OR "), p_params))
+        }
+      }
+      let e_conds : Array[String] = []
+      let e_params : Array[base_codec::Json] = []
+      if edge_sub {
+        e_conds.push("(parent_station, parent_id) IN (SELECT parent_station, parent_id FROM " + edge_tbl + " WHERE sub_station IN (" + in_ph + "))")
+        for p in chunk_params { e_params.push(p) }
+      }
+      if edge_par {
+        e_conds.push("parent_station IN (" + in_ph + ")")
+        for p in chunk_params { e_params.push(p) }
+      }
+      if e_conds.length() > 0 {
+        plan.push(("DELETE FROM " + edge_tbl + " WHERE " + e_conds.join(" OR "), e_params))
+      }
+    } else if pack_any {
+      plan.push(("DELETE FROM " + pack_tbl, []))
+    }
+  } else if has_edge {
+    if edge_sub && edge_par {
+      let both : Array[base_codec::Json] = []
+      for p in chunk_params { both.push(p) }
+      for p in chunk_params { both.push(p) }
+      plan.push(("DELETE FROM " + edge_tbl + " WHERE sub_station IN (" + in_ph + ") OR parent_station IN (" + in_ph + ")", both))
+    } else if edge_sub {
+      plan.push(("DELETE FROM " + edge_tbl + " WHERE sub_station IN (" + in_ph + ")", chunk_params))
+    } else if edge_par {
+      plan.push(("DELETE FROM " + edge_tbl + " WHERE parent_station IN (" + in_ph + ")", chunk_params))
+    }
+  }
+}
+
+fn forget_stations_presence_sql(
+  chunk_len : Int,
+  tables : Array[String],
+  simple_opt : Array[String],
+  has_profile_pace : Bool,
+  has_pack : Bool,
+  has_edge : Bool,
+  has_pack_was : Bool,
+  has_edge_was : Bool,
+  check_legacy_ra : Bool,
+) -> String {
+  let vals : Array[String] = []
+  for _ in 0..<chunk_len { vals.push("(?)") }
+  let arms : Array[String] = []
+  arms.push("SELECT 'station' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN station AS t WHERE t.address = s.st LIMIT 1)")
+  arms.push("SELECT 'meta_ra' WHERE EXISTS (SELECT 1 FROM meta WHERE key >= 'read-asked:' AND key < 'read-asked;')")
+  arms.push("SELECT 'meta_rm' WHERE EXISTS (SELECT 1 FROM meta WHERE key >= 'rm:' AND key < 'rm;')")
+  if check_legacy_ra {
+    arms.push("SELECT 'meta_ra_legacy' WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'read-asked')")
+  }
+  for table in tables {
+    arms.push("SELECT 't:" + table + "' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN " + table + " AS t WHERE t.station = s.st LIMIT 1)")
+  }
+  for table in simple_opt {
+    if table == "log_use" {
+      // `log_use` PK is `(kind, station, id)`; avoid CROSS JOIN rescanning it per station.
+      arms.push("SELECT 'o:" + table + "' WHERE EXISTS (SELECT 1 FROM log_use WHERE station IN (SELECT st FROM s) LIMIT 1)")
+    } else {
+      arms.push("SELECT 'o:" + table + "' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN " + table + " AS t WHERE t.station = s.st LIMIT 1)")
+    }
+  }
+  if has_profile_pace {
+    arms.push("SELECT 'profile_pace' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN profile_pace AS t WHERE t.address = s.st LIMIT 1)")
+  }
+  if has_pack {
+    arms.push("SELECT 'live_pack' WHERE EXISTS (SELECT 1 FROM chat_opened_pack LIMIT 1)")
+    arms.push("SELECT 'live_pack_par' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN chat_opened_pack AS t WHERE t.parent_station = s.st LIMIT 1)")
+  }
+  if has_edge {
+    arms.push("SELECT 'live_edge_sub' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN chat_opened_edge AS t WHERE t.sub_station = s.st LIMIT 1)")
+    arms.push("SELECT 'live_edge_par' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN chat_opened_edge AS t WHERE t.parent_station = s.st LIMIT 1)")
+  }
+  if has_pack_was {
+    arms.push("SELECT 'was_pack' WHERE EXISTS (SELECT 1 FROM chat_opened_pack_was LIMIT 1)")
+    arms.push("SELECT 'was_pack_par' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN chat_opened_pack_was AS t WHERE t.parent_station = s.st LIMIT 1)")
+  }
+  if has_edge_was {
+    arms.push("SELECT 'was_edge_sub' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN chat_opened_edge_was AS t WHERE t.sub_station = s.st LIMIT 1)")
+    arms.push("SELECT 'was_edge_par' WHERE EXISTS (SELECT 1 FROM s CROSS JOIN chat_opened_edge_was AS t WHERE t.parent_station = s.st LIMIT 1)")
+  }
+  "WITH s(st) AS (VALUES " + vals.join(", ") + ") " + arms.join(" UNION ALL ")
+}
+
 fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_tables : Array[String]) -> sql::SqlResult[Unit] {
-  let plan : Array[(String, Array[base_codec::Json])] = []
+  let unique : Array[String] = []
+  let unique_set : Map[String, Bool] = Map::new()
+  for station in stations {
+    if !unique_set.contains(station) {
+      unique_set.set(station, true)
+      unique.push(station)
+    }
+  }
+  if unique.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
   let tables = drop_workspace_station_tables()
   // A moved chat's old link still needs its redirect after the source station is gone.
   // A workspace's records and notices are the workspace's, no station's: they stay while it does.
-  let kept : Array[String] = []
+  let simple_opt : Array[String] = []
+  let simple_seen : Map[String, Bool] = Map::new()
+  let mut has_profile_pace = false
+  let mut has_pack = false
+  let mut has_edge = false
+  let mut has_pack_was = false
+  let mut has_edge_was = false
   for table in optional_tables {
-    if table != "moved" && !table_of_ws(table) { kept.push(table) }
+    if table == "moved" || table_of_ws(table) {
+      continue
+    } else if table == "profile_pace" {
+      has_profile_pace = true
+    } else if table == "chat_opened_pack" {
+      has_pack = true
+    } else if table == "chat_opened_edge" {
+      has_edge = true
+    } else if table == "chat_opened_pack_was" {
+      has_pack_was = true
+    } else if table == "chat_opened_edge_was" {
+      has_edge_was = true
+    } else {
+      push_unique_str(simple_opt, simple_seen, table)
+    }
   }
-  for station in stations { append_station_drop(plan, station, tables, kept) }
-  match run_drop_plan_in_burst(b, plan) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => read_asked_purge_legacy_in_burst(b, fn(st : String) -> Bool { stations.contains(st) })
+  let mut has_legacy_ra = false
+  let mut off = 0
+  while off < unique.length() {
+    let end = if off + FORGET_STATION_CHUNK_SIZE < unique.length() { off + FORGET_STATION_CHUNK_SIZE } else { unique.length() }
+    let chunk : Array[String] = []
+    let ne_chunk : Array[String] = []
+    for i in off..<end {
+      let st = unique[i]
+      chunk.push(st)
+      if st != "" { ne_chunk.push(st) }
+    }
+    let chunk_params = drop_json_strs(chunk)
+    let probe_sql = forget_stations_presence_sql(
+      chunk.length(),
+      tables,
+      simple_opt,
+      has_profile_pace,
+      has_pack,
+      has_edge,
+      has_pack_was,
+      has_edge_was,
+      off == 0,
+    )
+    let present : Map[String, Bool] = Map::new()
+    match b.all(probe_sql, params=chunk_params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows { present.set(sql::col_text(r, 0), true) }
+      }
+    }
+    if off == 0 && present.contains("meta_ra_legacy") {
+      has_legacy_ra = true
+    }
+    let in_ph = sql_placeholders(chunk.length())
+    let ne_params = drop_json_strs(ne_chunk)
+    let ne_ph = sql_placeholders(ne_chunk.length())
+    let plan : Array[(String, Array[base_codec::Json])] = []
+    if present.contains("station") {
+      plan.push((STATION_DELETE_WHERE + "IN (" + in_ph + ")", chunk_params))
+    }
+    if present.contains("meta_ra") {
+      let ra_conds : Array[String] = []
+      let ra_params : Array[base_codec::Json] = []
+      for st in chunk {
+        ra_conds.push("(key >= ? AND key < ?)")
+        ra_params.push(base_codec::json_str("read-asked:" + st + "\u{01}"))
+        ra_params.push(base_codec::json_str("read-asked:" + st + "\u{02}"))
+      }
+      plan.push(("DELETE FROM meta WHERE " + ra_conds.join(" OR "), ra_params))
+    }
+    if present.contains("meta_rm") {
+      let rm_conds : Array[String] = []
+      let rm_params : Array[base_codec::Json] = []
+      for st in chunk {
+        rm_conds.push("(key >= ? AND key < ?)")
+        rm_params.push(base_codec::json_str("rm:" + st + "\u{0}"))
+        rm_params.push(base_codec::json_str("rm:" + st + "\u{01}"))
+      }
+      plan.push(("DELETE FROM meta WHERE " + rm_conds.join(" OR "), rm_params))
+      let rm_json_params : Array[base_codec::Json] = []
+      for p in chunk_params { rm_json_params.push(p) }
+      for p in chunk_params { rm_json_params.push(p) }
+      plan.push((RM_DELETE_JSON_PREFIX + "(" + RM_JSON_SS + " IN (" + in_ph + ") OR " + RM_JSON_DS + " IN (" + in_ph + "))", rm_json_params))
+    }
+    for table in tables {
+      // `DELETE FROM entry` fires `said_drop`, which can insert an edit back into an initially empty `said`.
+      if present.contains("t:" + table) || (table == "said" && present.contains("t:entry")) {
+        plan.push(("DELETE FROM " + table + " WHERE station IN (" + in_ph + ")", chunk_params))
+      }
+    }
+    append_pack_edge_drop_batch(plan, present, "chat_opened_pack", "chat_opened_edge", "live", has_pack, has_edge, chunk_params, in_ph, ne_params, ne_ph)
+    append_pack_edge_drop_batch(plan, present, "chat_opened_pack_was", "chat_opened_edge_was", "was", has_pack_was, has_edge_was, chunk_params, in_ph, ne_params, ne_ph)
+    for table in simple_opt {
+      if present.contains("o:" + table) {
+        plan.push(("DELETE FROM " + table + " WHERE station IN (" + in_ph + ")", chunk_params))
+      }
+    }
+    if has_profile_pace && present.contains("profile_pace") {
+      plan.push(("DELETE FROM profile_pace WHERE address IN (" + in_ph + ")", chunk_params))
+    }
+    if plan.length() > 0 {
+      if run_drop_plan_in_burst(b, plan) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    off = end
+  }
+  if has_legacy_ra {
+    read_asked_purge_legacy_in_burst(b, fn(st : String) -> Bool { unique_set.contains(st) })
+  } else {
+    sql::SqlResult::Ok(())
   }
 }
 

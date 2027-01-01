@@ -38,7 +38,7 @@ fn apply_runtime_cloud_patch(sess : RuntimeSession, cs : sync::CloudSync, sub : 
         if changed {
           rebind_default_if_placeholder(sess, ws)
           cloud_committed_told(sess, [ws])
-          let _ = reconcile_station_autodial(sess)
+          let _ = reconcile_station_autodial(sess, prune_connected=true)
         }
         true
       }
@@ -250,7 +250,7 @@ fn wire_live_cloud_sync(
           sess.core.memberships_workspace_committed(ws.id, same_rev_hint=cs.take_memberships_hint(ws.id))
           rebind_default_if_placeholder(sess, ws.id)
           cloud_committed_told(sess, [ws.id])
-          let _ = reconcile_station_autodial(sess)
+          let _ = reconcile_station_autodial(sess, prune_connected=true)
           // (a workspace its account came back to, said by its view before its `/v1/me`: who owns it decided again,
           // the pages waiting for its owner taken up by it)
           if slot_dev(sess).slots.waiting.length() > 0 {

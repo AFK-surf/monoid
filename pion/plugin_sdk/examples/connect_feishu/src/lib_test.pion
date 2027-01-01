@@ -571,4 +571,33 @@ test "connect_feishu: R4 P1-1 (held A+B emit id tracking) and P1-2 (post mention
   ck(proto::jbool(proto::jget(bot_md_other, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(true), "R5 P1-2 @Bot\\nmd(新会话)@Other fresh=true")
   let bold_fresh = parse_post("bfresh", "{\"title\":\"\",\"content\":[[{\"tag\":\"at\",\"user_id\":\"@_user_1\",\"user_name\":\"Bot\"}],[{\"tag\":\"text\",\"text\":\"\\u65b0\\u4f1a\\u8bdd\",\"style\":[\"bold\"]}]]}")
   ck(proto::jbool(proto::jget(bold_fresh, "meta").unwrap_or(proto::Json::Null), "fresh") == Some(false), "R5 P1-2 **新会话** fresh=false")
+
+  // R3 P2-1: reconnect start() preserves valid unexpired token for same base_url/app_id,
+  // clears on expiry / appId / base_url change, and send_message_step refreshes when empty.
+  ST.base_url = "https://open.feishu.cn"
+  ST.app_id = "cli_keep"
+  ST.tenant_token = "tok_keep"
+  ST.token_expire_ms = 50000L
+  let keep_ctx = sdk::Ctx::{
+    now_ms: 10000L,
+    config: proto::obj([("appId", proto::js("cli_keep"))]),
+    request: proto::obj([]),
+  }
+  let _ = start(keep_ctx)
+  ck(ST.tenant_token == "tok_keep" && ST.token_expire_ms == 50000L, "R3 P2-1 reconnect preserves valid token")
+  let _ = start(sdk::Ctx::{ ..keep_ctx, now_ms: 50000L })
+  ck(ST.tenant_token == "" && ST.token_expire_ms == 0L, "R3 P2-1 expired token cleared on start")
+  ST.tenant_token = "tok_keep2"
+  ST.token_expire_ms = 90000L
+  let _ = start(sdk::Ctx::{ ..keep_ctx, config: proto::obj([("appId", proto::js("cli_other"))]) })
+  ck(ST.tenant_token == "", "R3 P2-1 appId change clears token")
+  ST.app_id = "cli_keep"
+  ST.base_url = "https://open.feishu.cn"
+  ST.tenant_token = "tok_keep3"
+  ST.token_expire_ms = 90000L
+  let _ = start(sdk::Ctx::{ ..keep_ctx, config: proto::obj([("appId", proto::js("cli_keep")), ("domain", proto::js("lark"))]) })
+  ck(ST.tenant_token == "", "R3 P2-1 base_url change clears token")
+  ST.tenant_token = ""
+  let empty_tok_res = send_message_step(sdk::effects())
+  ck(match empty_tok_res { proto::InvokeResult::Pending(_, "post_tok") => true; _ => false }, "R3 P2-1 empty token triggers post_tok before sending")
 }

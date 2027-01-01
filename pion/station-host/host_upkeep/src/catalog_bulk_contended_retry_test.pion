@@ -419,7 +419,6 @@ test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked an
   let mut c_inj = false
   let mut c_side = false
   let mut c_inj_root = ""
-  let mut c_r1_lock = false
   let mut c_r2 = false
   let mut c_r1_leaf_gets = 0
   let mut c_r1_bundle_gets = 0
@@ -432,7 +431,7 @@ test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked an
   let mut c_markers : Array[(String, String)] = []
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if !c_side && c_r1_lock && !c_r2 && catalog_write_locks_held() == 0 { c_r2 = true }
+    if !c_side && c_inj && !c_r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { c_r2 = true }
     if !c_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if !c_r2 && key.contains("/objects/bundle/") { c_r1_bundles.push(key) }
       if w8b_is_idx_enc(key) {
@@ -456,7 +455,6 @@ test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked an
     }
     if !c_side && c_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !c_r2 {
-        c_r1_lock = true
         if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != c_inj_root { c_r1_leaf_gets += 1 }
         if method == "GET" && key.contains("/objects/bundle/") { c_r1_bundle_gets += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { c_r1_idx_puts += 1 }
@@ -492,7 +490,6 @@ test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked an
   let mut d_inj = false
   let mut d_side = false
   let mut d_inj_root = ""
-  let mut d_r1_lock = false
   let mut d_r2 = false
   let mut d_r1_leaf_gets = 0
   let mut d_r1_idx_puts = 0
@@ -502,7 +499,7 @@ test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked an
   let mut d_markers : Array[(String, String)] = []
   let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if !d_side && d_r1_lock && !d_r2 && catalog_write_locks_held() == 0 { d_r2 = true }
+    if !d_side && d_inj && !d_r2 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") { d_r2 = true }
     if !d_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d_pw_puts.push(key)
       let resp = base_d(method, url, headers, body)
@@ -523,7 +520,6 @@ test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked an
     }
     if !d_side && d_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
       if !d_r2 {
-        d_r1_lock = true
         if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_inj_root { d_r1_leaf_gets += 1 }
         if method == "PUT" && w8b_is_idx_enc(key) { d_r1_idx_puts += 1 }
       } else {
@@ -647,7 +643,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   let c_pw_puts : Array[String] = []
   let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !c_side && catalog_write_locks_held() > 0 && c_saw_pw {
+    if !c_side && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") && c_saw_pw {
       c_saw_pw = false
       c_armed = true
     }
@@ -691,7 +687,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   let d_pw_puts : Array[String] = []
   let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !d_side && catalog_write_locks_held() > 0 && d_saw_pw {
+    if !d_side && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") && d_saw_pw {
       d_saw_pw = false
       d_armed = true
     }

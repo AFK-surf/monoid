@@ -819,7 +819,7 @@ pub fn project_chats(
   let groups_first = need_totals && (store_filter.tag.is_none() || !db.verified_tables.contains("chat_counts"))
   let apart_cache = if need_totals && store_filter.tag.is_none() && db.verified_tables.contains("chat_counts") { Some(store::ChatApartScanCache::new()) } else { None }
   if groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~, collapsed=personal_collapsed && !filter.group_by_project && fails_gone_by_station.length() == 0) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }

@@ -23,6 +23,7 @@ struct InternalHttpReq {
   body : String
   timeout_ms : Int
   most : Int
+  want_head : Bool
 }
 
 fn internal_http_parse_int_range(v : Option[base_codec::Json], fallback : Int, min_v : Int, max_v : Int, name : String) -> Result[Int, String] {
@@ -118,16 +119,26 @@ fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
     INTERNAL_HTTP_MOST_MAX,
     "most",
   )?
-  Ok(InternalHttpReq::{ method, url, headers, body, timeout_ms, most })
+  let want_head = match base_codec::json_get(doc, "wantHead") {
+    None | Some(Null) => false
+    Some(Bool(b)) => b
+    _ => return Err("wantHead must be a boolean")
+  }
+  Ok(InternalHttpReq::{ method, url, headers, body, timeout_ms, most, want_head })
 }
 
-fn encode_internal_http_ok(status : Int, body : String, etag : String) -> String {
-  base_codec::json_stringify(base_codec::json_obj([
+fn encode_internal_http_ok(status : Int, body : String, etag : String, head~ : Option[String] = None) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
     ("ok", base_codec::json_bool(true)),
     ("status", base_codec::json_int(status)),
     ("body", base_codec::json_str(body)),
     ("etag", base_codec::json_str(etag)),
-  ]))
+  ]
+  match head {
+    Some(h) => fields.push(("head", base_codec::json_str(h)))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 fn encode_internal_http_err(err : String) -> String {
@@ -141,6 +152,22 @@ fn execute_internal_http_json(w : World, raw_json : String) -> String {
   let req = match parse_internal_http_req(raw_json) {
     Ok(r) => r
     Err(e) => return encode_internal_http_err(e)
+  }
+  if req.want_head {
+    return match host_connects::http_request_head_cancel_proxy(
+      w,
+      host_runtime::CancelToken::new(),
+      req.method,
+      req.url,
+      req.headers,
+      req.body,
+      req.timeout_ms,
+      host_connects::HttpProxyMode::ExplicitDirect,
+      most=req.most,
+    ) {
+      Ok((status, body, head)) => encode_internal_http_ok(status, body, "", head=Some(head))
+      Err(e) => encode_internal_http_err(e)
+    }
   }
   match host_connects::http_request_cancel_proxy(
     w,

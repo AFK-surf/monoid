@@ -1,0 +1,128 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+
+// Each screen's own lock for `computer` (ComputerPixelsJob::run): a screen's actions one at a time whichever session
+// asks, another screen's never waited for, a wait's sleep under no lock, and the lock given back however an action ends.
+
+fn csl_job(locks : KeyedLocks, views : host_connects::ScreenViews, cv : ComputerViews, session : String, screen : String, action : String, args : base_codec::Json, stop : host_runtime::CancelToken, ch : Channel[host_http::Reply]) -> ComputerPixelsJob {
+  ComputerPixelsJob::{
+    helper: None,
+    connects: None,
+    data: "/tmp/nonexistent-stillfail-db",
+    assets: "",
+    session,
+    screen,
+    action,
+    args: base_codec::json_stringify(args),
+    stop,
+    operating: locks,
+    views: Some(views),
+    computer_views: cv,
+    name: "agent: " + session,
+    call_epoch: cv.session_epoch(session),
+    rid: "1",
+    done: host_http::Pending::waiting(ch),
+  }
+}
+
+fn csl_body(ch : Channel[host_http::Reply], what : String) -> String {
+  match ch.recv_timeout(5000L) {
+    Ok(Some(rep)) => rep.body.to_string()
+    _ => {
+      debug_assert(false, "no answer for " + what)
+      ""
+    }
+  }
+}
+
+/// Whether `screen`'s lock is free now (taken and given back at once if so).
+fn csl_free(locks : KeyedLocks, screen : String) -> Bool {
+  match locks.try_acquire(screen) {
+    None => {
+      locks.release(screen)
+      true
+    }
+    Some(_) => false
+  }
+}
+
+test "computer screen locks: another screen runs while one is busy, one screen's actions wait their turn, and the lock comes back on every way out" (w : World) {
+  let locks = KeyedLocks::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen_a = "simulator:CSL-A"
+  let screen_b = "simulator:CSL-B"
+  let click = base_codec::json_obj([("x", base_codec::json_num(10.0)), ("y", base_codec::json_num(10.0)), ("screenshot", base_codec::json_bool(false))])
+  let holding : Channel[Bool] = Channel::new(1)
+  let go : Channel[Bool] = Channel::new(1)
+  let order : Mutex[Array[String]] = Mutex::new([])
+  let b_reply : Channel[host_http::Reply] = Channel::new(1)
+  let a2_reply : Channel[host_http::Reply] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    // Session 1 is in the middle of an action on screen A (its input and follow-up wait hold A's lock).
+    spawn(s, fn() -> Unit {
+      locks.acquire(screen_a)
+      order.with_lock(fn(o) { o.push("a1 in") })
+      let _ = holding.send(true)
+      let _ = go.recv()
+      order.with_lock(fn(o) { o.push("a1 out") })
+      locks.release(screen_a)
+    })
+    let _ = holding.recv()
+    // Session 2 on screen B is answered meanwhile: B never waits for A.
+    spawn(s, fn() -> Unit { csl_job(locks, views, cv, "s2", screen_b, "screenshot", base_codec::json_obj([]), host_runtime::CancelToken::new(), b_reply).run(w) })
+    let body_b = csl_body(b_reply, "screen B while A is busy")
+    debug_assert(body_b.contains("no screen simulator:CSL-B"), "B ran to its own end: " + body_b)
+    debug_assert(csl_free(locks, screen_b), "B's lock given back after its error")
+    debug_assert(!csl_free(locks, screen_a), "A still held by session 1")
+    // Session 3 on screen A waits for session 1 to finish.
+    spawn(s, fn() -> Unit {
+      csl_job(locks, views, cv, "s3", screen_a, "screenshot", base_codec::json_obj([]), host_runtime::CancelToken::new(), a2_reply).run(w)
+      order.with_lock(fn(o) { o.push("a3 done") })
+    })
+    debug_assert(!(a2_reply.try_recv() is Ok(Some(_))), "screen A's second action did not run while the first held it")
+    let _ = go.send(true)
+    let body_a = csl_body(a2_reply, "screen A's second action")
+    debug_assert(body_a.contains("no screen simulator:CSL-A"), "A's second action ran after: " + body_a)
+  })
+  order.with_lock(fn(o) {
+    debug_assert(o.length() == 3 && o[0] == "a1 in" && o[1] == "a1 out" && o[2] == "a3 done", "one at a time on A: " + o.join(", "))
+  })
+  debug_assert(csl_free(locks, screen_a), "A's lock given back after its second action's error")
+
+  // A refusal before anything is done (an uncertain screen's blind retry) gives the lock back too.
+  cv.mark_uncertain("s4", screen_a)
+  let refused : Channel[host_http::Reply] = Channel::new(1)
+  csl_job(locks, views, cv, "s4", screen_a, "click", click, host_runtime::CancelToken::new(), refused).run(w)
+  debug_assert(csl_body(refused, "blind retry").contains("interrupted mid-action"), "refused as uncertain")
+  debug_assert(csl_free(locks, screen_a), "A's lock given back after a refusal")
+}
+
+test "computer screen locks: a wait's sleep holds no screen, its own nor another" (w : World) {
+  let locks = KeyedLocks::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen_a = "simulator:CSL-WAIT-A"
+  let screen_b = "simulator:CSL-WAIT-B"
+  let wait_stop = host_runtime::CancelToken::new()
+  let waited : Channel[host_http::Reply] = Channel::new(1)
+  let b_reply : Channel[host_http::Reply] = Channel::new(1)
+  // Screen A is held by another session's action throughout.
+  locks.acquire(screen_a)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      csl_job(locks, views, cv, "s1", screen_a, "wait", base_codec::json_obj([("ms", base_codec::json_num(30000.0))]), wait_stop, waited).run(w)
+    })
+    // Another screen is answered while the wait sleeps.
+    spawn(s, fn() -> Unit { csl_job(locks, views, cv, "s2", screen_b, "screenshot", base_codec::json_obj([]), host_runtime::CancelToken::new(), b_reply).run(w) })
+    debug_assert(csl_body(b_reply, "screen B during a wait").contains("no screen simulator:CSL-WAIT-B"), "B answered during A's wait")
+    debug_assert(!(waited.try_recv() is Ok(Some(_))), "the 30 s wait is still sleeping")
+    // The wait ends (its station stopping) and is answered though A's lock was never free: it slept under none.
+    host_runtime::cancel(wait_stop)
+    debug_assert(csl_body(waited, "the stopped wait").contains("station stopping"), "the wait answered without A's lock")
+  })
+  locks.release(screen_a)
+  debug_assert(csl_free(locks, screen_a) && csl_free(locks, screen_b), "no lock left held")
+}

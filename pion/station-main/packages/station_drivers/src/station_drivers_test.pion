@@ -81,6 +81,7 @@ fn make_profile(
     direct_quota: false,
     third_party_models: false,
     claude_artifacts: true,
+    claude_disable_subagents: false,
     priority: None,
     managed: false,
   }
@@ -152,6 +153,7 @@ fn make_opts(
     git_identity: None,
     host_skills_off: [],
     force_disable_claude_artifacts: false,
+    force_disable_claude_subagents: false,
     self_exe: None,
   }
 }
@@ -2383,4 +2385,98 @@ test "Kiro poolExpiries drive overage notice epoch, refill ETA, and partial-expi
   expect(profile_usable(h_partial, 1798750000000L), "1% remaining base stays usable")
   expect(quota_used_max(partial_q, 1798750000000L) == 99, "partial expiry reports 99% used")
   expect(!quota_has_headroom(partial_q, 1798750000000L), "99% used after partial expiry has no headroom")
+}
+
+fn claude_disallowed_arg(spec : DriverLaunchSpec) -> Option[String] {
+  let args = spec.args
+  let mut i = 0
+  while i + 1 < args.length() {
+    if args[i] == "--disallowedTools" { return Some(args[i + 1]) }
+    i += 1
+  }
+  None
+}
+
+test "claude profile claude_disable_subagents appends Agent and Task to --disallowedTools without breaking bare launches" {
+  let base_list = station_common::join_strings(claude_disallowed_tools(), ",")
+  let with_subagents = base_list + ",Agent,Task"
+  let p_default = make_profile(
+    "cc-sub-default",
+    Some(RuntimeKind::Claude),
+    "/tmp/cc-sub",
+    true,
+    false,
+    None,
+    AccessKind::Subscription,
+    "",
+    None,
+    None,
+    [],
+    None,
+  )
+  let opts_ours = make_opts(
+    "s-sub-ours",
+    p_default,
+    "/tmp/ws",
+    "http://127.0.0.1:4321/mcp",
+    "tok-1",
+    None,
+    None,
+    None,
+    None,
+    false,
+    "Follow workspace rules.",
+    false,
+    [],
+    None,
+    None,
+    None,
+  )
+
+  // Default (claude_disable_subagents=false): keeps original disallowedTools without Agent/Task.
+  let spec_default = match build_claude_launch(opts_ours) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_default) == Some(base_list), "default ours keeps original disallowedTools")
+  expect(!claude_spec_disables_subagents(spec_default), "default does not disable subagents")
+
+  let spec_term_default = match build_claude_launch(OpenOptions::{ ..opts_ours, instructions: "" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_term_default) is None, "default !ours omits --disallowedTools")
+  expect(!claude_spec_disables_subagents(spec_term_default), "default !ours does not disable subagents")
+
+  // Profile claude_disable_subagents=true: appends Agent,Task for ours (-p and TUI) and !ours.
+  let p_disabled = Profile::{ ..p_default, claude_disable_subagents: true }
+  let spec_ours_dis = match build_claude_launch(OpenOptions::{ ..opts_ours, profile: p_disabled }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_ours_dis) == Some(with_subagents), "ours appends Agent,Task")
+  expect(claude_spec_disables_subagents(spec_ours_dis), "spec reports subagents disabled")
+
+  let spec_tui_dis = match build_claude_launch(OpenOptions::{ ..opts_ours, profile: p_disabled, tui: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_tui_dis) == Some(with_subagents), "TUI appends Agent,Task")
+
+  let spec_term_dis = match build_claude_launch(OpenOptions::{ ..opts_ours, profile: p_disabled, instructions: "" }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_term_dis) == Some("Agent,Task"), "!ours passes Agent,Task")
+  expect(claude_spec_disables_subagents(spec_term_dis), "!ours reports subagents disabled")
+
+  // force_disable_claude_subagents=true also works on default profile for both ours and !ours.
+  let spec_forced_ours = match build_claude_launch(OpenOptions::{ ..opts_ours, force_disable_claude_subagents: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_forced_ours) == Some(with_subagents), "forced ours appends Agent,Task")
+  let spec_forced_term = match build_claude_launch(OpenOptions::{ ..opts_ours, instructions: "", force_disable_claude_subagents: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_forced_term) == Some("Agent,Task"), "forced !ours passes Agent,Task")
+
+  // bare=true (no_local_tools or text_only): never adds Agent,Task or conflicts with --allowedTools.
+  let spec_no_local = match build_claude_launch(OpenOptions::{ ..opts_ours, profile: p_disabled, instructions: "", no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_no_local) is None, "no_local_tools omits --disallowedTools when !ours")
+  let spec_no_local_ours = match build_claude_launch(OpenOptions::{ ..opts_ours, profile: p_disabled, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_no_local_ours) == Some(base_list), "no_local_tools bare launch does not append Agent,Task")
+  let spec_text_only = match build_claude_launch(OpenOptions::{ ..opts_ours, profile: p_disabled, instructions: "", text_only: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(claude_disallowed_arg(spec_text_only) is None, "text_only omits --disallowedTools")
+
+  // check_config validates claudeDisableSubagents as optional boolean.
+  let ok_true = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc-1\",\"claudeDisableSubagents\":true}]}") { Ok(v) => v; Err(e) => panic(e) }
+  expect(check_config(ok_true, []).is_ok(), "check_config accepts claudeDisableSubagents:true")
+  let ok_false = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc-1\",\"claudeDisableSubagents\":false}]}") { Ok(v) => v; Err(e) => panic(e) }
+  expect(check_config(ok_false, []).is_ok(), "check_config accepts claudeDisableSubagents:false")
+  for bad in ["\"true\"", "1", "[]", "{}"] {
+    let raw = "{\"profiles\":[{\"id\":\"cc-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc-1\",\"claudeDisableSubagents\":" + bad + "}]}"
+    let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+    expect(check_config(parsed, []).is_err(), "check_config rejects claudeDisableSubagents=" + bad)
+  }
 }

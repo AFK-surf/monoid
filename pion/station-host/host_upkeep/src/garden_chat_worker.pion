@@ -61,7 +61,25 @@ fn gc_wait_wake(self : GardenChatSync, wait_ms : Int64, station_db : sql_db::Db,
   )
 }
 
+fn GardenChatSync::wait_start_ready(self : GardenChatSync) -> Bool {
+  match self.start_ready {
+    None => !host_runtime::cancelled(self.stop) && self.stopped.load() == 0
+    Some((ready, done)) => {
+      if ready.load() == 1 {
+        return !host_runtime::cancelled(self.stop) && self.stopped.load() == 0
+      }
+      if host_runtime::cancelled(self.stop) || self.stopped.load() != 0 || host_runtime::cancelled(done) {
+        return ready.load() == 1 && !host_runtime::cancelled(self.stop) && self.stopped.load() == 0
+      }
+      let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+      let _ = never.recv_unless(host_runtime::CancelToken::any(self.stop, done))
+      ready.load() == 1 && !host_runtime::cancelled(self.stop) && self.stopped.load() == 0
+    }
+  }
+}
+
 fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
+  if !self.wait_start_ready() { return }
   let stop_ptr = Some(gc_stop_word_at(self.stop_word))
   let mut station_opt : Option[sql_db::Db] = None
   let mut sync_opt : Option[sql_db::Db] = None
@@ -74,6 +92,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let watches_cache = GcWatchesCache::new()
   let mut retry_rr_idx = 0
   let mut backfill_rr_idx = 0
+  let mut db_ready_sent = false
   let close_dbs = fn() -> Unit {
     match sync_opt { Some(d) => d.close(); None => () }
     match station_opt { Some(d) => d.close(); None => () }
@@ -139,7 +158,15 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
     }
     if sync_opt.is_none() {
       match gc_open_sync_db(self.data, stop_ptr) {
-        Ok(d) => sync_opt = Some(d)
+        Ok(d) => {
+          sync_opt = Some(d)
+          if !db_ready_sent {
+            db_ready_sent = true
+            if let Some(ch) = self.on_db_ready {
+              let _ = ch.try_send(true)
+            }
+          }
+        }
         Err(_) => {
           // timer: retry opening chat-sync.db after transient I/O error.
           let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)

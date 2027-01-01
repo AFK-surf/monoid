@@ -2268,7 +2268,7 @@ test "trusted devices: native typed rigs frame reports pending and offline on re
     let want = if reachable { "Pending" } else { "Offline" }
     guard core_bus::view_read("rigs", v.stringify()) is Some(view) else { panic("view_read") }
     let kind = core_bus::CoreFrameKind::Typed(sub.id.to_int64(), view)
-    let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
     guard core::receive_said(mark, Option::None) && sub.value is Some(head) else { panic("no frame") }
     guard sfbase::rigs_view_of(Some(head)) is Some(vv) else { panic("lookup") }
     guard vv.rigs.items[0].requests.items[0].id == r.request && vv.rigs.items[0].reached == Some(reachable) else { panic("wrong typed row") }

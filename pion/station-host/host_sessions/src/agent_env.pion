@@ -715,6 +715,23 @@ pub fn profile_http_request(
   profile_http_request_with(w, stop, data, method, url, headers, body, timeout_ms, profile_id=profile_id, proxy_url=proxy_url, most=most)
 }
 
+/// As `profile_http_request`, returning `(status, body, resp_headers)` across default, proxy, bound, and cage routes.
+pub fn profile_http_request_head(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  profile_id~ : String = "",
+  proxy_url~ : Option[String] = None,
+  most~ : Int = 16 * 1024 * 1024,
+) -> Result[(Int, String, String), String] {
+  profile_http_request_with(w, stop, data, method, url, headers, body, timeout_ms, profile_id=profile_id, proxy_url=proxy_url, most=most, want_head=true)
+}
+
 /// `profile_http_request` as the account logic takes its transport: (method, url, headers, body) -> (status, body).
 fn account_http(
   w : World,

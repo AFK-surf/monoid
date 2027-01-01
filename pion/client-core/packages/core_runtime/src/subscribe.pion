@@ -24,6 +24,7 @@ fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_co
   // (what goes next goes whole; what was read of its rows let go of with its value)
   sub.last_view = None
   sub.wire_from = None
+  sub.wire_lazy = false
   if v is None {
     sub.chat_wire_msgs.clear()
     sub.chat_wire_head = None
@@ -36,16 +37,11 @@ fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_co
 /// What runtime subscription `fid` holds for one asked `from` it (`store.ts` `#firstFrom`'s `other`); none where
 /// `fid` is not the runtime's.
 fn runtime_from_base(sess : RuntimeSession, fid : Int64) -> Option[protocol::FromBase] {
-  match sess.runtime_subs.get(fid) {
-    Some(s) => Some(protocol::FromBase::{
-      topic: s.topic,
-      keyed: s.keyed,
-      value: s.last_val,
-      auth_gen: s.auth_gen,
-      vault_gen: s.vault_gen,
-    })
-    None => None
-  }
+  guard sess.runtime_subs.get(fid) is Some(s) else { return None }
+  materialize_wire_chat(s)
+  Some(protocol::FromBase::{
+    topic: s.topic, keyed: s.keyed, value: s.last_val, auth_gen: s.auth_gen, vault_gen: s.vault_gen,
+  })
 }
 
 fn runtime_current(sess : RuntimeSession, sub : RuntimeSub) -> Bool {
@@ -332,9 +328,11 @@ fn runtime_subscribe(
         vault_gen: vg,
         asked: if waiting { Some((have, from_id)) } else { None },
         last_view: None,
+        last_page_seq: 0L,
         wire_from: None,
         chat_wire_msgs: [],
         chat_wire_head: None,
+        wire_lazy: false,
       }
       let ev = runtime_wire_view(sub, ev)
       let val_opt : Option[base_codec::Json] = match ev {
@@ -489,6 +487,7 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
         let (ag, vg) = runtime_gens(sess, removed.topic)
         let same_gen = removed.auth_gen == ag && removed.vault_gen == vg
         if allow_keep && same_gen {
+          if removed.wire_lazy { materialize_wire_chat(removed) }
           match (removed.last_val, removed.last_view) {
             (Some(last), _) => {
               // kept without what is never kept, told by that kept value's token (`sanitizeKeptValue`)

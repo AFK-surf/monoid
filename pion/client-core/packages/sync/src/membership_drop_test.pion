@@ -396,3 +396,153 @@ test "workspace drop R5: empty pack_was keeps 1000 unrelated edge_was rows on un
   db.close()
   s.dispose()
 }
+
+fn md_steps_sum(s : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut total = 0L
+  for i in from..<s.ran_steps.length() { total += s.ran_steps[i] }
+  total
+}
+
+fn md_seed_sparse_station(db : sql::Sql, st : String) -> Unit {
+  for row in [
+    "station(address,kind,json) VALUES(?,'overview','{}')",
+    "chat(station,id,archived,ord,json) VALUES(?,'c',0,0,'{}')",
+    "thread(station,id,json) VALUES(?,1,'{}')",
+    "entry VALUES(?,1,1,'{}')",
+  ] {
+    let _ = pcb_ok(db.run("INSERT INTO " + row, params=[base_codec::json_str(st)]))
+  }
+}
+
+test "forget_stations_in_burst SQL gate: sparse, dense, moved, and bulk chunking on 4KiB WAL" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let path = wci_tmpdir() + "/drop-sql-gate-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file("drop-test", path)
+  let db = pcb_ok(store::open_account_db(s.sh, "drop-test")).db
+  prb_exec(db, FILE_KEPT_DDL)
+  let _ = pcb_ok(store::ensure_md_kept(db))
+  let _ = pcb_ok(store::ensure_slack_said(db))
+  let _ = pcb_ok(store::ensure_slack_who(db))
+  for ddl in store::WS_RECORDS_TABLES { prb_exec(db, ddl) }
+  prb_exec(db, store::WS_CHAT_REF_DDL)
+  prb_exec(db, store::INBOX_ITEM_DDL)
+  prb_exec(db, store::STATION_HEARD_DDL)
+  prb_exec(db, store::NOTICE_ITEM_DDL)
+  prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
+  prb_exec(db, "CREATE TABLE chat_opened_named_was (station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL, json TEXT, PRIMARY KEY (station, req_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_named_was_id ON chat_opened_named_was (station, id)")
+  prb_exec(db, "CREATE TABLE chat_opened_pack_was (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL, moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL, targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_pack_was_at ON chat_opened_pack_was (updated_at)")
+  prb_exec(db, "CREATE TABLE chat_opened_edge_was (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_edge_was_parent ON chat_opened_edge_was (parent_station, parent_id)")
+  prb_exec(db, "CREATE TABLE letter_was " + store::LETTER_COLUMNS)
+  membership_must(sql::col_int(pcb_ok(db.all("PRAGMA page_size"))[0], 0) == 4096, "4KiB page_size")
+  membership_must(sql::col_text(pcb_ok(db.all("PRAGMA journal_mode"))[0], 0) == "wal", "WAL mode")
+  let opt = pcb_ok(detect_existing_optional_tables(db))
+
+  // 1) Keep unrelated station intact across all runs.
+  drop_seed_station(db, "ws/keep")
+  // 2) Single station leaving (sparse: 4 tables + optional md_kept/file_kept/letter, moved preserved).
+  md_seed_sparse_station(db, "ws/s1")
+  prb_exec(db, "INSERT INTO md_kept VALUES('ws/s1','k','o',1,1,'{}')")
+  prb_exec(db, "INSERT INTO file_kept VALUES('ws/s1','s','n','k','t',1,1,'x')")
+  prb_exec(db, "INSERT INTO letter VALUES('ws/s1',1,1,'{}')")
+  prb_exec(db, "INSERT INTO moved(station,session,there_station) VALUES('ws/s1','sess-s1','ws/keep')")
+  let a0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/s1"], opt)
+  }))
+  let a1 = s.ran.length()
+  membership_must(a1 - a0 <= 18, "1-sparse sql <= 18, got " + (a1 - a0).to_string())
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/s1'") == 0, "s1 chat gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM station WHERE address = 'ws/s1'") == 0, "s1 station gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM md_kept WHERE station = 'ws/s1'") == 0, "s1 md_kept gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM file_kept WHERE station = 'ws/s1'") == 0, "s1 file_kept gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM letter WHERE station = 'ws/s1'") == 0, "s1 letter gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM moved WHERE station = 'ws/s1'") == 1, "s1 moved preserved")
+
+  // 3) Three stations leaving (sparse: 4 tables populated + optional md_kept on one, moved preserved).
+  for st in ["ws/d1", "ws/d2", "ws/d3"] { md_seed_sparse_station(db, st) }
+  prb_exec(db, "INSERT INTO md_kept VALUES('ws/d2','k','o',1,1,'{}')")
+  prb_exec(db, "INSERT INTO moved(station,session,there_station) VALUES('ws/d2','sess-m','ws/keep')")
+  let b0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/d1", "ws/d2", "ws/d3"], opt)
+  }))
+  let b1 = s.ran.length()
+  membership_must(b1 - b0 <= 20, "3-sparse sql <= 20, got " + (b1 - b0).to_string())
+  for st in ["ws/d1", "ws/d2", "ws/d3"] {
+    membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = '" + st + "'") == 0, st + " chat gone")
+    membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = '" + st + "'") == 0, st + " entry gone")
+  }
+  membership_must(prb_count(db, "SELECT count(*) FROM md_kept WHERE station = 'ws/d2'") == 0, "d2 md_kept gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM moved WHERE station = 'ws/d2'") == 1, "moved row preserved")
+
+  // 4) Three stations leaving (all tables populated + moved preserved + cross-ws pack/edge).
+  for st in ["ws/f1", "ws/f2", "ws/f3"] { drop_seed_station(db, st) }
+  prb_exec(db, "INSERT INTO chat_opened_pack VALUES('ws/keep','p-f2','zh','monoid',0,'[[\"ws/f2\",true,true,true]]','[]','[]','[]','[]','[]',1)")
+  prb_exec(db, "INSERT INTO chat_opened_edge VALUES('ws/keep','rf2','ws/keep','p-f2',0)")
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES(?, '{}')", params=[base_codec::json_str("read-asked:ws/f1\u{01}1")]))
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES(?, '{\"ss\":\"ws/f3\"}')", params=[base_codec::json_str("rm:ws/f3\u{00}1")]))
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES(?, '{\"ss\":\"ws/keep\",\"ds\":\"ws/f2\"}')", params=[base_codec::json_str("rm:ws/keep\u{00}9")]))
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES('read-asked', ?)", params=[base_codec::json_str("[[\"ws/f1\",1],[\"ws/keep\",2]]")]))
+  let c0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/f1", "ws/f2", "ws/f3"], opt)
+  }))
+  let c1 = s.ran.length()
+  membership_must(c1 - c0 <= 55, "3-dense sql <= 55, got " + (c1 - c0).to_string())
+  for tbl in ["station", "profile_pace"] {
+    membership_must(prb_count(db, "SELECT count(*) FROM " + tbl + " WHERE address IN ('ws/f1','ws/f2','ws/f3')") == 0, tbl + " cleared")
+  }
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-f2'") == 0, "ws_sig pack cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-f2'") == 0, "ws_sig edge cleared")
+  membership_must(sql::col_int(pcb_ok(db.all("SELECT count(*) FROM meta WHERE key = ?", params=[base_codec::json_str("read-asked:ws/f1\u{01}1")]))[0], 0) == 0, "read-asked prefix cleared")
+  membership_must(sql::col_int(pcb_ok(db.all("SELECT count(*) FROM meta WHERE key = ?", params=[base_codec::json_str("rm:ws/f3\u{00}1")]))[0], 0) == 0, "rm prefix cleared")
+  membership_must(sql::col_int(pcb_ok(db.all("SELECT count(*) FROM meta WHERE key = ?", params=[base_codec::json_str("rm:ws/keep\u{00}9")]))[0], 0) == 0, "rm ds json cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM moved WHERE station IN ('ws/f1','ws/f2','ws/f3')") == 3, "dense moved rows preserved")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/keep'") == 1, "keep chat intact")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_station = 'ws/keep' AND parent_id = 'p'") == 1, "keep pack intact")
+  membership_must(prb_count(db, "SELECT count(*) FROM meta WHERE key = 'read-asked' AND value = '[[\"ws/keep\",2]]'") == 1, "legacy read-asked kept ws/keep")
+
+  // 5) Bulk 250 stations leaving (exceeds single chunk; verifies SQLite bind-parameter safety).
+  let bulk : Array[String] = []
+  for i in 0..<250 {
+    let st = "ws/b" + i.to_string()
+    bulk.push(st)
+    if i % 25 == 0 { md_seed_sparse_station(db, st) }
+  }
+  let d0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, bulk, opt)
+  }))
+  let d1 = s.ran.length()
+  membership_must(d1 - d0 <= 50, "250-bulk sql <= 50, got " + (d1 - d0).to_string())
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station LIKE 'ws/b%'") == 0, "bulk chats gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/keep'") == 1, "ws/keep survives bulk")
+
+  // 6) P1 regression: empty `said` with `entry` message + edit must not leave rows inserted by `said_drop`.
+  let _ = pcb_ok(db.run("INSERT INTO entry VALUES('ws/said-trig', 1, 1, '{\"kind\":\"message\",\"text\":\"original\"}')"))
+  let _ = pcb_ok(db.run("INSERT INTO entry VALUES('ws/said-trig', 1, 2, '{\"kind\":\"edit\",\"target\":1.0,\"text\":\"edited\"}')"))
+  let _ = pcb_ok(db.run("DELETE FROM said WHERE station = 'ws/said-trig'"))
+  membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = 'ws/said-trig'") == 2, "precondition: 2 entry rows")
+  membership_must(prb_count(db, "SELECT count(*) FROM said WHERE station = 'ws/said-trig'") == 0, "precondition: empty said")
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/said-trig"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = 'ws/said-trig'") == 0, "said-trig entry cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM said WHERE station = 'ws/said-trig'") == 0, "said_drop edit row cleared")
+
+  // 7) P2-1 regression: forgetting empty station "" cleans station='' and legacy read-asked entry.
+  let _ = pcb_ok(db.run("INSERT INTO station(address,kind,json) VALUES('','overview','{}')"))
+  let _ = pcb_ok(db.run("INSERT OR REPLACE INTO meta VALUES('read-asked', ?)", params=[base_codec::json_str("[[\"\",1],[\"ws/keep\",2]]")]))
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, [""], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM station WHERE address = ''") == 0, "empty station cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM meta WHERE key = 'read-asked' AND value = '[[\"ws/keep\",2]]'") == 1, "legacy read-asked cleared empty station")
+
+  db.close()
+  irt_wal_end(s, path)
+}

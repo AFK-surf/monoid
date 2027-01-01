@@ -13,6 +13,7 @@ use std::{
 };
 
 use libc::{c_int, c_uint};
+use windows_sys::Win32::NetworkManagement::IpHelper;
 use windows_sys::Win32::Networking::WinSock;
 
 use crate::{
@@ -446,6 +447,139 @@ fn is_unsupported_error(e: &io::Error) -> bool {
 }
 
 fn send(state: &UdpSocketState, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+    let result = send_with_source_fallback(
+        transmit,
+        state.pktinfo_v4_enabled.load(Ordering::Relaxed),
+        |packet| send_msg(state, &socket, packet),
+        |destination, requested| default_ipv4_source_matches(&socket, destination, requested),
+    );
+    if let Err(err) = &result {
+        handle_gso_send_error(state, err, transmit);
+    }
+    result
+}
+
+fn handle_gso_send_error(state: &UdpSocketState, err: &io::Error, transmit: &Transmit<'_>) {
+    if err.kind() == io::ErrorKind::InvalidInput && transmit.segment_size.is_some() {
+        // GSO send failed. Some older versions of Windows report GSO support but
+        // fail on sending. Disable GSO for future sends. Existing GSO transmits may
+        // already be in the pipeline, so we need to tolerate additional failures.
+        if state.max_gso_segments().get() > 1 {
+            crate::log::info!("WSASendMsg failed with {err}; halting segmentation offload");
+            state.max_gso_segments.store(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn ipv4_addr(ip: IpAddr) -> Option<Ipv4Addr> {
+    match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    }
+}
+
+// stillfail: Windows 11 (e.g. Build 26200 on multi-homed WLAN + virtual/Wintun adapters,
+// quinn-rs/quinn#2957) can reject WSASendMsg when an IPv4 IP_PKTINFO control message is
+// attached on a wildcard-bound UDP socket, even when the requested source IP matches the
+// route's own local address: single datagrams fail with WSAEINVAL (10022) and GSO bursts
+// (UDP_SEND_MSG_SIZE) fail with WSAEHOSTUNREACH (10065). Retry once without IP_PKTINFO only
+// when the socket binding or a fresh GetBestRoute2 lookup (honoring IP_UNICAST_IF) confirms
+// the OS selects the same source IP, preserving payload, destination, ECN, and GSO metadata.
+fn send_with_source_fallback(
+    transmit: &Transmit<'_>,
+    pktinfo_v4_enabled: bool,
+    mut send: impl FnMut(&Transmit<'_>) -> io::Result<()>,
+    default_source_matches: impl FnOnce(Ipv4Addr, Ipv4Addr) -> bool,
+) -> io::Result<()> {
+    match send(transmit) {
+        Err(error)
+            if pktinfo_v4_enabled
+                && matches!(
+                    error.raw_os_error(),
+                    Some(WinSock::WSAEINVAL | WinSock::WSAEHOSTUNREACH)
+                ) =>
+        {
+            if let (Some(IpAddr::V4(requested)), Some(destination)) =
+                (transmit.src_ip, ipv4_addr(transmit.destination.ip()))
+                && default_source_matches(destination, requested)
+            {
+                let packet = Transmit {
+                    destination: transmit.destination,
+                    ecn: transmit.ecn,
+                    contents: transmit.contents,
+                    segment_size: transmit.segment_size,
+                    src_ip: None,
+                };
+                return send(&packet);
+            }
+            Err(error)
+        }
+        result => result,
+    }
+}
+
+fn default_ipv4_source_matches(
+    socket: &UdpSockRef<'_>,
+    destination: Ipv4Addr,
+    requested: Ipv4Addr,
+) -> bool {
+    let Ok(local) = socket.0.local_addr() else {
+        return false;
+    };
+    if let Some(local) = local.as_socket_ipv4() {
+        if !local.ip().is_unspecified() {
+            return *local.ip() == requested;
+        }
+    } else if let Some(local) = local.as_socket_ipv6() {
+        if let Some(local_v4) = local.ip().to_ipv4_mapped() {
+            return local_v4 == requested;
+        }
+        if !local.ip().is_unspecified() {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // SAFETY: all pointers refer to writable, correctly sized local storage.
+    // Query IP_UNICAST_IF so the route lookup honors any explicit outgoing interface on the socket.
+    unsafe {
+        let mut interface = 0_u32;
+        let mut len = size_of_val(&interface) as i32;
+        if WinSock::getsockopt(
+            socket.0.as_raw_socket() as _,
+            WinSock::IPPROTO_IP,
+            WinSock::IP_UNICAST_IF,
+            &mut interface as *mut _ as _,
+            &mut len,
+        ) != 0
+        {
+            return false;
+        }
+        let mut dest: WinSock::SOCKADDR_INET = mem::zeroed();
+        dest.Ipv4.sin_family = WinSock::AF_INET;
+        dest.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(destination.octets());
+        let mut route: IpHelper::MIB_IPFORWARD_ROW2 = mem::zeroed();
+        let mut source: WinSock::SOCKADDR_INET = mem::zeroed();
+        // Unlike setsockopt, getsockopt returns IP_UNICAST_IF in host byte order.
+        if IpHelper::GetBestRoute2(
+            ptr::null(),
+            interface,
+            ptr::null(),
+            &dest,
+            0,
+            &mut route,
+            &mut source,
+        ) != 0
+        {
+            return false;
+        }
+        source.si_family == WinSock::AF_INET
+            && Ipv4Addr::from(source.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()) == requested
+    }
+}
+
+fn send_msg(state: &UdpSocketState, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     // we cannot use [`socket2::sendmsg()`] and [`socket2::MsgHdr`] as we do not have access
     // to the inner field which holds the WSAMSG
     let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
@@ -539,19 +673,7 @@ fn send(state: &UdpSocketState, socket: UdpSockRef<'_>, transmit: &Transmit<'_>)
 
     match rc {
         0 => Ok(()),
-        _ => {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::InvalidInput && transmit.segment_size.is_some() {
-                // GSO send failed. Some older versions of Windows report GSO support but
-                // fail on sending. Disable GSO for future sends. Existing GSO transmits may
-                // already be in the pipeline, so we need to tolerate additional failures.
-                if state.max_gso_segments().get() > 1 {
-                    crate::log::info!("WSASendMsg failed with {err}; halting segmentation offload");
-                    state.max_gso_segments.store(1, Ordering::Relaxed);
-                }
-            }
-            Err(err)
-        }
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
@@ -723,3 +845,195 @@ static MAX_GSO_SEGMENTS: LazyLock<usize> = LazyLock::new(|| {
         Err(_) => 1,
     }
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_source_retries_once_without_changing_the_datagram() {
+        let packet = Transmit {
+            destination: "192.0.2.2:4433".parse().unwrap(),
+            src_ip: Some("192.0.2.1".parse().unwrap()),
+            ecn: Some(EcnCodepoint::Ect0),
+            segment_size: Some(1200),
+            contents: &[7; 2400],
+        };
+        for code in [WinSock::WSAEINVAL, WinSock::WSAEHOSTUNREACH] {
+            let mut calls = 0;
+            let error = send_with_source_fallback(
+                &packet,
+                true,
+                |sent| {
+                    calls += 1;
+                    assert_eq!(sent.destination, packet.destination);
+                    assert_eq!(sent.contents.as_ptr(), packet.contents.as_ptr());
+                    assert_eq!(sent.contents.len(), packet.contents.len());
+                    assert_eq!(sent.ecn, packet.ecn);
+                    assert_eq!(sent.segment_size, packet.segment_size);
+                    assert_eq!(sent.src_ip, if calls == 1 { packet.src_ip } else { None });
+                    Err(io::Error::from_raw_os_error(code))
+                },
+                |dst, req| {
+                    assert_eq!(dst, Ipv4Addr::new(192, 0, 2, 2));
+                    assert_eq!(req, Ipv4Addr::new(192, 0, 2, 1));
+                    true
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, 2, "a failed retry must not loop or report success");
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+    }
+
+    #[test]
+    fn fallback_requires_redundant_source_pktinfo_and_matching_error() {
+        let packet = Transmit {
+            destination: "127.0.0.1:4433".parse().unwrap(),
+            src_ip: Some(Ipv4Addr::LOCALHOST.into()),
+            ecn: None,
+            segment_size: None,
+            contents: b"hello",
+        };
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        assert!(default_ipv4_source_matches(
+            &(&socket).into(),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+        ));
+        assert!(!default_ipv4_source_matches(
+            &(&socket).into(),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(192, 0, 2, 1),
+        ));
+
+        let bound = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(default_ipv4_source_matches(
+            &(&bound).into(),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+        ));
+        assert!(!default_ipv4_source_matches(
+            &(&bound).into(),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::new(192, 0, 2, 1),
+        ));
+
+        let dual = socket2::Socket::new(
+            socket2::Domain::IPV6,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::UDP),
+        )
+        .unwrap();
+        dual.set_only_v6(false).unwrap();
+        dual.bind(&"[::]:0".parse::<std::net::SocketAddr>().unwrap().into())
+            .unwrap();
+        let dual: std::net::UdpSocket = dual.into();
+        assert!(default_ipv4_source_matches(
+            &(&dual).into(),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+        ));
+
+        let destination = socket2::SockAddr::from(packet.destination);
+        let mut interface = 0_u32;
+        assert_eq!(
+            unsafe { IpHelper::GetBestInterfaceEx(destination.as_ptr().cast(), &mut interface) },
+            0
+        );
+        assert_ne!(interface, 0);
+        set_socket_option(
+            &socket,
+            WinSock::IPPROTO_IP,
+            WinSock::IP_UNICAST_IF,
+            interface.to_be(),
+        )
+        .unwrap();
+        assert!(default_ipv4_source_matches(
+            &(&socket).into(),
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+        ));
+
+        for (code, pktinfo_enabled, same_source) in [
+            (WinSock::WSAEINVAL, true, false),
+            (WinSock::WSAEHOSTUNREACH, true, false),
+            (WinSock::WSAEINVAL, false, true),
+            (WinSock::WSAEHOSTUNREACH, false, true),
+            (WinSock::WSAEWOULDBLOCK, true, true),
+            (WinSock::WSAENETUNREACH, true, true),
+            (WinSock::WSAEADDRNOTAVAIL, true, true),
+        ] {
+            let mut calls = 0;
+            let error = send_with_source_fallback(
+                &packet,
+                pktinfo_enabled,
+                |_| {
+                    calls += 1;
+                    Err(io::Error::from_raw_os_error(code))
+                },
+                |_, _| same_source,
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1, "must preserve source selection and other errors");
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+
+        send_with_source_fallback(&packet, true, |_| Ok(()), |_, _| {
+            panic!("no route lookup on success")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn gso_stays_enabled_when_source_fallback_recovers() {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let state = UdpSocketState::new((&socket).into()).unwrap();
+        state.max_gso_segments.store(64, Ordering::Relaxed);
+
+        let packet = Transmit {
+            destination: "192.0.2.2:4433".parse().unwrap(),
+            src_ip: Some("192.0.2.1".parse().unwrap()),
+            ecn: None,
+            segment_size: Some(1200),
+            contents: &[7; 2400],
+        };
+
+        for code in [WinSock::WSAEINVAL, WinSock::WSAEHOSTUNREACH] {
+            let mut calls = 0;
+            let res = send_with_source_fallback(
+                &packet,
+                true,
+                |sent| {
+                    calls += 1;
+                    if sent.src_ip.is_some() {
+                        Err(io::Error::from_raw_os_error(code))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_, _| true,
+            );
+            if let Err(err) = &res {
+                handle_gso_send_error(&state, err, &packet);
+            }
+            assert!(res.is_ok());
+            assert_eq!(calls, 2);
+            assert_eq!(state.max_gso_segments().get(), 64);
+        }
+
+        // If the retry also fails with WSAEINVAL, GSO is halted.
+        let res = send_with_source_fallback(
+            &packet,
+            true,
+            |_| Err(io::Error::from_raw_os_error(WinSock::WSAEINVAL)),
+            |_, _| true,
+        );
+        if let Err(err) = &res {
+            handle_gso_send_error(&state, err, &packet);
+        }
+        assert!(res.is_err());
+        assert_eq!(state.max_gso_segments().get(), 1);
+    }
+}
+

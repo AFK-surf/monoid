@@ -1,0 +1,225 @@
+// Zero-PII slow-round telemetry for the sessions actor main loop (`station.actor.slow_round`).
+// Threshold is 1000ms (zero allocation below threshold), rate-limited to at most one span
+// per 5s with a `suppressed` counter, and restricted strictly to closed enums and integers.
+
+import "base_codec"
+import "host_mesh"
+
+let ACTOR_SLOW_ROUND_MS : Int64 = 1000L
+let ACTOR_SLOW_ROUND_COOLDOWN_MS : Int64 = 5000L
+
+let ACTOR_REQ_SERVING : Int = -1
+let ACTOR_REQ_PUBLISH_OVERVIEW : Int = -2
+let ACTOR_REQ_PLATFORM_USERS_FOUND : Int = -3
+let ACTOR_REQ_STORE_CHANGED : Int = -4
+let ACTOR_REQ_PROFILED : Int = -5
+let ACTOR_REQ_CATALOG_REPRICED : Int = -6
+let ACTOR_REQ_OTHER : Int = -7
+
+fn actor_slow_round_step_name(step : Int) -> String {
+  if step == STEP_MESH { "mesh" }
+  else if step == STEP_SYSTEM { "system" }
+  else if step == STEP_REQUEST { "request" }
+  else if step == STEP_SHELL { "shell" }
+  else { "round" }
+}
+
+fn actor_slow_round_req_code(name : String) -> Int {
+  match name {
+    "Serving" => ACTOR_REQ_SERVING
+    "PublishOverview" => ACTOR_REQ_PUBLISH_OVERVIEW
+    "PlatformUsersFound" => ACTOR_REQ_PLATFORM_USERS_FOUND
+    "StoreChanged" => ACTOR_REQ_STORE_CHANGED
+    "Profiled" => ACTOR_REQ_PROFILED
+    "CatalogRepriced" => ACTOR_REQ_CATALOG_REPRICED
+    _ => ACTOR_REQ_OTHER
+  }
+}
+
+fn actor_slow_round_sub_label(step : Int, sub_id : Int) -> String {
+  if sub_id == 0 { return "none" }
+  if sub_id < 0 {
+    return match sub_id {
+      -1 => "Serving"
+      -2 => "PublishOverview"
+      -3 => "PlatformUsersFound"
+      -4 => "StoreChanged"
+      -5 => "Profiled"
+      -6 => "CatalogRepriced"
+      _ => "Other"
+    }
+  }
+  let name = sub_step_name(step, sub_id)
+  if name == "" { "none" } else { name }
+}
+
+struct ActorSlowRoundLimiter {
+  mut last_sent_ms : Int64
+  mut suppressed : Int
+}
+
+fn ActorSlowRoundLimiter::new() -> ActorSlowRoundLimiter {
+  ActorSlowRoundLimiter::{ last_sent_ms: -1L, suppressed: 0 }
+}
+
+fn ActorSlowRoundLimiter::take(self : ActorSlowRoundLimiter, total_ms : Int64, now_ms : Int64) -> Option[Int] {
+  if total_ms < ACTOR_SLOW_ROUND_MS { return None }
+  if self.last_sent_ms < 0L || now_ms - self.last_sent_ms >= ACTOR_SLOW_ROUND_COOLDOWN_MS {
+    let suppressed = self.suppressed
+    self.last_sent_ms = now_ms
+    self.suppressed = 0
+    return Some(suppressed)
+  }
+  self.suppressed += 1
+  None
+}
+
+struct ActorSlowRoundTimer {
+  mut active : Bool
+  mut step : Int
+  mut started_ms : Int64
+  mut sub_started_ms : Int64
+  mut cur_sub_id : Int
+  mut top_sub_id : Int
+  mut top_sub_ms : Int64
+  mut members_taken : Int
+  mut members_rem : Int
+  limiter : ActorSlowRoundLimiter
+}
+
+fn ActorSlowRoundTimer::new() -> ActorSlowRoundTimer {
+  ActorSlowRoundTimer::{
+    active: false,
+    step: STEP_ROUND,
+    started_ms: 0L,
+    sub_started_ms: 0L,
+    cur_sub_id: 0,
+    top_sub_id: 0,
+    top_sub_ms: 0L,
+    members_taken: 0,
+    members_rem: 0,
+    limiter: ActorSlowRoundLimiter::new(),
+  }
+}
+
+fn ActorSlowRoundTimer::begin_step(self : ActorSlowRoundTimer, step : Int, now_ms : Int64) -> Unit {
+  self.active = true
+  self.step = step
+  self.started_ms = now_ms
+  self.sub_started_ms = now_ms
+  self.cur_sub_id = 0
+  self.top_sub_id = 0
+  self.top_sub_ms = 0L
+  self.members_taken = 0
+  self.members_rem = 0
+}
+
+fn ActorSlowRoundTimer::close_cur_sub(self : ActorSlowRoundTimer, now_ms : Int64) -> Unit {
+  if self.cur_sub_id == 0 { return }
+  let dur = if now_ms > self.sub_started_ms { now_ms - self.sub_started_ms } else { 0L }
+  if dur >= self.top_sub_ms {
+    self.top_sub_ms = dur
+    self.top_sub_id = self.cur_sub_id
+  }
+}
+
+fn ActorSlowRoundTimer::mark_sub(self : ActorSlowRoundTimer, sub_id : Int, now_ms : Int64) -> Unit {
+  if !self.active { return }
+  self.close_cur_sub(now_ms)
+  self.cur_sub_id = sub_id
+  self.sub_started_ms = now_ms
+}
+
+fn ActorSlowRoundTimer::mark_request(self : ActorSlowRoundTimer, req_name : String, now_ms : Int64) -> Unit {
+  self.mark_sub(actor_slow_round_req_code(req_name), now_ms)
+}
+
+fn ActorSlowRoundTimer::note_members(self : ActorSlowRoundTimer, taken : Int, rem : Int) -> Unit {
+  if !self.active { return }
+  self.members_taken = if taken < 0 { 0 } else { taken }
+  self.members_rem = if rem < 0 { 0 } else { rem }
+}
+
+fn actor_slow_round_payload(
+  wall_ms : Int64,
+  total_ms : Int64,
+  step : Int,
+  top_sub_id : Int,
+  top_sub_ms : Int64,
+  members_taken : Int,
+  members_rem : Int,
+  uptime_ms : Int64,
+  handover : Bool,
+  serving : Bool,
+  bg_ready : Bool,
+  suppressed : Int,
+) -> Option[base_codec::Json] {
+  if total_ms < ACTOR_SLOW_ROUND_MS { return None }
+  let total = if total_ms < 0L { 0L } else { total_ms }
+  let end_ms = if wall_ms < total { total } else { wall_ms }
+  let start_ms = end_ms - total
+  let eff_sub_ms = if top_sub_ms < 0L { 0L } else { top_sub_ms }
+  let eff_uptime = if uptime_ms < 0L { 0L } else { uptime_ms }
+  let eff_suppressed = if suppressed < 0 { 0 } else { suppressed }
+  Some(base_codec::json_obj([
+    ("name", base_codec::json_str("station.actor.slow_round")),
+    ("startMs", base_codec::json_int64(start_ms)),
+    ("endMs", base_codec::json_int64(end_ms)),
+    ("failed", base_codec::json_bool(false)),
+    ("slowMs", base_codec::json_int64(ACTOR_SLOW_ROUND_MS)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.total_ms", base_codec::json_int64(total)),
+      ("stillfail.handover", base_codec::json_bool(handover)),
+      ("stillfail.uptime_ms", base_codec::json_int64(eff_uptime)),
+      ("stillfail.suppressed", base_codec::json_int(eff_suppressed)),
+      ("stillfail.serving", base_codec::json_bool(serving)),
+      ("stillfail.bg_ready", base_codec::json_bool(bg_ready)),
+      ("stillfail.step", base_codec::json_str(actor_slow_round_step_name(step))),
+      ("stillfail.top_sub", base_codec::json_str(actor_slow_round_sub_label(step, top_sub_id))),
+      ("stillfail.top_sub_ms", base_codec::json_int64(eff_sub_ms)),
+      ("stillfail.members_taken", base_codec::json_int(if members_taken < 0 { 0 } else { members_taken })),
+      ("stillfail.members_rem", base_codec::json_int(if members_rem < 0 { 0 } else { members_rem })),
+    ])),
+  ]))
+}
+
+fn ActorSlowRoundTimer::finish_and_emit(
+  self : ActorSlowRoundTimer,
+  traces : Option[host_mesh::Traces],
+  now_ms : Int64,
+  wall_ms : Int64,
+  uptime_ms : Int64,
+  handover : Bool,
+  serving : Bool,
+  bg_ready : Bool,
+) -> Bool {
+  if !self.active { return false }
+  self.active = false
+  let total_ms = if now_ms > self.started_ms { now_ms - self.started_ms } else { 0L }
+  if total_ms < ACTOR_SLOW_ROUND_MS { return false }
+  self.close_cur_sub(now_ms)
+  let suppressed = match self.limiter.take(total_ms, now_ms) {
+    Some(n) => n
+    None => return false
+  }
+  match actor_slow_round_payload(
+    wall_ms,
+    total_ms,
+    self.step,
+    self.top_sub_id,
+    self.top_sub_ms,
+    self.members_taken,
+    self.members_rem,
+    uptime_ms,
+    handover,
+    serving,
+    bg_ready,
+    suppressed,
+  ) {
+    Some(payload) => {
+      host_mesh::record_trace_payload(traces, payload)
+      true
+    }
+    None => false
+  }
+}

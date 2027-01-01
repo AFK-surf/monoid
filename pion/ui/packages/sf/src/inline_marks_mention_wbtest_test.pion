@@ -15,6 +15,7 @@ fn mm_register() -> Unit {
   let v = fn(layers : Array[pixels::VectorPath]) { pixels::Vector::{ w: 24.0, h: 24.0, layers } }
   register_drawables(collections::ordered_map_from_array([
     ("maker_anthropic", v([mm_layer("M 2 2 H 22 V 22 H 2 Z M 8 8 H 16 V 16 H 8 Z", true)])),
+    ("maker_kimi", v([mm_layer("M 4 4 H 20 V 20 H 4 Z", false)])),
     ("maker_gemini", v([mm_layer("M 12 1 L 23 12 L 12 23 L 1 12 Z", false)])),
     ("maker_hermes", v([pixels::VectorPath::{ d: "M6,4v16M18,4v16M6,12h12", fill: 0x00000000L, stroke: 0x000000FFL, width: 2.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }])),
     ("stillfail_mark", v([mm_layer("M 0 0 H 24 V 24 H 0 Z", false), mm_layer("M 6 8 H 9 V 11 H 6 Z", false), mm_layer("M 15 8 H 18 V 11 H 15 Z", false)])),
@@ -134,6 +135,15 @@ test "mention_maker_drawing: a mark drawn as a stroke filled as its outline, clo
   }
   mm_must(mention_maker_key("", "future-rt") == "stillfail_mark" && mention_maker_key("", "claude") == "maker_anthropic" && mention_maker_key("anthropic", "claude") == "maker_anthropic", "keys by what is drawn")
   mm_must(mention_maker_key("", "mar") == "stillfail_mark" && mention_maker_key("", "hermes") == "maker_hermes", "mar's and hermes's keys")
+  mm_must(mention_maker_key("kimi", "mar") == "maker_kimi" && mention_maker_key("anthropic", "mar") == "maker_anthropic", "known maker on mar uses its own key")
+  mm_must(mention_maker_key("unknown-maker", "mar") == "stillfail_mark", "unknown maker on mar falls back to stillfail_mark")
+  match (mention_maker_drawing("kimi", "mar"), mention_maker_drawing("kimi", ""), mention_maker_drawing("anthropic", "mar"), mention_maker_drawing("anthropic", "claude"), mention_monoid_drawing()) {
+    (Some(km), Some(k), Some(am), Some(a), Some(m)) => {
+      mm_must(km == k && km != m, "kimi on mar draws kimi's mark, not stillfail_mark")
+      mm_must(am == a && am != m, "anthropic on mar draws anthropic's mark, not stillfail_mark")
+    }
+    _ => panic("mention marks: none drawn")
+  }
   register_drawables(prev)
 }
 

@@ -21,7 +21,7 @@ test "memory-watch production wiring: assemble_process_watch_callbacks + drive_p
 
   // P1-4 + P1-7: test real `assemble_process_watch_callbacks` + `drive_process_watch` with a cancelled station token.
   let h = ProcessWatchHandle::new(8)
-  let lp = WatchLoop::new()
+  let lp = WatchLoop::new(mp_start)
   let station_token = host_runtime::CancelToken::new()
   let mut cur_pressure : Option[String] = Some("high")
   let mut close_succeeds = false
@@ -111,7 +111,7 @@ test "memory-watch production wiring: assemble_process_watch_callbacks + drive_p
   // Step 5 (P2): If pressure_updates queue is full when `normal` recovery arrives, `ever_pressed` must NOT
   // be cleared; once drained, the next `normal` look delivers `Some("normal")` so queue pressure never sticks at `high`.
   let h2 = ProcessWatchHandle::new(8)
-  let lp2 = WatchLoop::new()
+  let lp2 = WatchLoop::new(mp_start)
   let mut p2 : Option[String] = Some("high")
   let ports2 = PressureWirePorts::{
     ..ports,
@@ -164,7 +164,7 @@ test "memory-watch production wiring: start_process_watch_loop invokes on_seen s
   let _ = station_sys::mkdir_p(root + "/run")
   let paused_file = root + "/run/paused-commands.json"
   let h = ProcessWatchHandle::new(8)
-  let lp = WatchLoop::new()
+  let lp = WatchLoop::new(mp_start)
   let resumed_on_close : Array[Array[Int]] = []
   let ports = PressureWirePorts::{
     read_pressure: fn() -> (Option[String], Int64) { (Some("high"), 64L * TEST_GIB) },
@@ -228,7 +228,7 @@ test "memory-watch production wiring: scope oom_kill increment routes StationNot
   let scope_path = "/user.slice/user-1000.slice/user@1000.service/stillfail.slice/stillfail-agents.slice/run-wire.scope"
   let mut oom_count = 0L
   let h = ProcessWatchHandle::new(8)
-  let lp = WatchLoop::new()
+  let lp = WatchLoop::new(mp_start)
   let ports = PressureWirePorts::{
     read_pressure: fn() -> (Option[String], Int64) { (Some("normal"), 32L * TEST_GIB) },
     cwds_fn: fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) },

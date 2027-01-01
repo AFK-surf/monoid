@@ -227,8 +227,8 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
     Ok(p) => p
     Err(_) => return launch
   }
-  let (updated, _) = match commit_account_switch_tx(db, owner, key, profile, next.id, now) {
-    Some(pair) => pair
+  let updated = match commit_account_switch_tx(db, owner, key, profile, next.id, now) {
+    Some(row) => row
     None => return launch
   }
   owner.borrow.release_slot(key)

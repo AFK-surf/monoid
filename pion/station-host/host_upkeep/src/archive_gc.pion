@@ -146,10 +146,14 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       let mut del_skip_reason = "none"
       let del_mark_stats = ArchiveMarkStats::new()
       del_mark_stats.pw_abort = warm.abort_reason
-      let mut del_cat : Option[Catalog] = None
+      let mut del_cat : Option[Catalog] = None; let mut upgraded_warm = false
       let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
-        let cat = self.catalog(db,t,first.ws,origin)?
-        del_cat = Some(cat)
+        if catalog_mod_seq(t,first.ws,origin) != mod_seq0 && warm.prewrite_aborted {
+          del_skip_reason = if attempt < 2 { "prewrite_aborted" } else { "prewrite_aborted_exhausted" }
+          return Err(if attempt < 2 { DCU_RETRY_PREWRITE } else { catalog_busy })
+        }
+        let (cat, did_upgrade) = self.open_or_upgrade_catalog(db,t,first.ws,origin,warm.cat,mod_seq0,sweep_seq0)?
+        upgraded_warm = did_upgrade; del_cat = Some(cat)
         let contended = dcu_catalog_changed(t,first.ws,origin,mod_seq0,warm.cat,cat)
         if let Some((reason, busy_on_exhaust)) = dcu_delete_retry_skip_reason(contended, warm, cat, attempt) {
           del_skip_reason = reason
@@ -161,11 +165,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
         let mut warm_seeded = false
         let seed_warm = fn() -> Unit {
-          if warm_seeded { return }
-          warm_seeded = true
-          cat.loaded_limit = DCU_LOADED_LIMIT; cat.ensure_warm_loaded_capacity()
-          if let Some(wc) = warm.cat { cat.seed_unchanged_leaves(wc); cat.seed_packs(wc); wc.release_caches() }
-          if let Some(sp) = warm.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true); sp.release_caches() }
+          if !warm_seeded { warm_seeded = true; dcu_seed_warm(cat, warm.cat, warm.snap, upgraded_warm) }
         }
         if let Some(wc) = warm.cat { if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin } }
         let run = fn() -> Result[Unit,String] {
@@ -261,7 +261,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         }
         None => Ok(())
       }
-      if let Some(wc) = warm.cat { wc.release_caches() }
+      if !upgraded_warm { if let Some(wc) = warm.cat { wc.release_caches() } }
       if let Some(sp) = warm.snap { sp.release_caches() }
       let cleanup_paths = match lock_res {
         Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
@@ -343,9 +343,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         let adopted_uploads : Array[String] = []
         let unpublished_pages : Array[String] = []
         let mut commit_uncertain = false
-        let mut locked_cat : Option[Catalog] = None
-        let mut swept_ok = false
-        let mut sweep_partial = false
+        let mut locked_cat : Option[Catalog] = None; let mut upgraded_warm = false
+        let mut swept_ok = false; let mut sweep_partial = false
         let sweep_next_cursor : Array[String] = [""]
         let mut cmp_open_ms = 0L; let mut cmp_mark_ms = 0L; let mut cmp_compact_ms = 0L
         let mut cmp_contended = false; let mut cmp_pending = false; let mut cmp_skip_reason = "none"
@@ -353,11 +352,16 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         cmp_mark_stats.pw_abort = warm.abort_reason
         let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
           cmp_contended = catalog_mod_seq(t, pair.0, pair.1) != mod_seq0
+          if cmp_contended && warm.prewrite_aborted {
+            cmp_skip_reason = if attempt < 3 { "prewrite_aborted" } else { "prewrite_aborted_exhausted" }
+            return Err(if attempt < 3 { DCU_RETRY_PREWRITE } else { DCU_YIELD_BUSY })
+          }
+          if cmp_contended && warm.bounded_leaves && attempt < 3 { cmp_skip_reason = "contended_bounded"; return Err(DCU_RETRY_PREWRITE) }
           let t_open0 = clock_monotonic_us() / 1000L
-          let cat_res = self.catalog(db,t,pair.0,pair.1)
+          let cat_res = self.open_or_upgrade_catalog(db,t,pair.0,pair.1,warm.cat,mod_seq0,sweep_seq0)
           cmp_open_ms = clock_monotonic_us() / 1000L - t_open0
-          let cat = cat_res?
-          locked_cat = Some(cat)
+          let (cat, did_upgrade) = cat_res?
+          upgraded_warm = did_upgrade; locked_cat = Some(cat)
           cmp_contended = dcu_catalog_changed(t, pair.0, pair.1, mod_seq0, warm.cat, cat)
           let stale_pw = catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN
           if (cmp_contended && warm.prewrite_aborted) || stale_pw {
@@ -370,12 +374,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
           cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
           if let Some(wc) = warm.cat { if wc.drained_previous_pin != "" { cat.drained_previous_pin = wc.drained_previous_pin } }
-          let seed_warm = fn() -> Unit {
-            cat.loaded_limit = DCU_LOADED_LIMIT
-            cat.ensure_warm_loaded_capacity()
-            if let Some(wc) = warm.cat { cat.seed_unchanged_leaves(wc); cat.seed_packs(wc); wc.release_caches() }
-            if let Some(sp) = warm.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true); sp.release_caches() }
-          }
+          let seed_warm = fn() -> Unit { dcu_seed_warm(cat, warm.cat, warm.snap, upgraded_warm) }
           let run = fn() -> Result[Unit,String] {
             let pending = cat.root_rows.contains("v:pending")
             cmp_pending = pending
@@ -508,7 +507,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           }
           None => Ok(())
         }
-        if let Some(wc) = warm.cat { wc.release_caches() }
+        if !upgraded_warm { if let Some(wc) = warm.cat { wc.release_caches() } }
         if let Some(sp) = warm.snap { sp.release_caches() }
         let cleanup_paths = match result {
           Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)

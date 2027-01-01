@@ -202,7 +202,7 @@ test "a login signed in anew, or what every process starts with changed, leaves 
     let f = rch_fixture(w, "login")
     let mailbox : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
     let box = match mailbox { Ok(m) => m; Err(e) => panic(e) }
-    f.owner.warm_put(f.key, WarmRunner::{ id: "claude-1", stamp: "turn-1", signature: "sig", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false })
+    f.owner.warm_put(f.key, WarmRunner::{ id: "claude-1", stamp: "turn-1", signature: "sig", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, claude_disable_subagents: false,recycle_on_end: false, is_takeover: false })
     if all { every_changed(f.owner) } else { profile_login_changed(f.db, f.owner, "cc") }
     f.said(1, "and the tests")
     debug_assert(f.steered() is Some(_) && !host_runtime::cancelled(f.owner.warm[f.key].stop), "it goes on, and is given it")

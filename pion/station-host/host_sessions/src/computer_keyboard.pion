@@ -114,33 +114,54 @@ fn physical_key(pipe : ComputerPipe, code : String, down : Bool, flags : Int, do
   }
 }
 
-fn desktop_text(pipe : ComputerPipe,text : String) -> Result[Unit,String] {
+/// `paste`: a simulator pastes the text whatever it holds (`SimulatorInput::convert`), never typing it as keys.
+fn desktop_text(pipe : ComputerPipe,text : String,paste~ : Bool = false) -> Result[Unit,String] {
   let op = base_codec::json_obj([text_pair("op","text"),text_pair("text",text)])
-  (pipe.input)(op,op,base_codec::json_obj([text_pair("t","text"),text_pair("text",text)]),"","",None)
+  let portal = [text_pair("t","text"),text_pair("text",text)]
+  if paste { portal.push(("paste",base_codec::json_bool(true))) }
+  (pipe.input)(op,op,base_codec::json_obj(portal),"","",None)
 }
 
-fn desktop_type(pipe : ComputerPipe, args : base_codec::Json) -> Result[String,String] {
+/// A simulator's pasted text goes in pieces of at most this many bytes, so each stays well inside a screen packet
+/// (host_runtime `Stream::enqueue`'s 64 KiB) however much JSON escaping grows it.
+let SIMULATOR_PASTE_BYTES : Int = 8000
+
+/// `text` in pieces of at most `most` bytes, cut only between UTF-8 characters.
+fn utf8_pieces(text : String, most : Int) -> Array[String] {
+  let out : Array[String] = []
+  let mut at = 0
+  while at < text.length() {
+    let mut end = if text.length()-at > most { at+most } else { text.length() }
+    while end > at && end < text.length() && (text.code_unit_at(end) & 0xC0) == 0x80 { end -= 1 }
+    if end == at { end = if text.length()-at > most { at+most } else { text.length() } }
+    out.push(text.slice(at,end))
+    at = end
+  }
+  out
+}
+
+/// `simulator`: the screen is an iOS simulator, which types text as US keys (Enter for a line's end) only when all of
+/// it has keys, and otherwise pastes all of it, decided for the whole text before anything is sent: no key, no Enter,
+/// goes ahead of a paste.
+fn desktop_type(pipe : ComputerPipe, args : base_codec::Json, simulator~ : Bool = false) -> Result[String,String] {
   let text = field(args,"text")
   if text == "" { return Err("type: text is required") }
-  let lines = text.replace("\r\n","\n").replace("\r","\n").split("\n")
+  let said = "Typed "+tree_quoted(if text.length() > 80 { utf8_prefix_bytes(text, 80) + "…" } else { text })+"."
+  let flat = text.replace("\r\n","\n").replace("\r","\n")
+  if simulator {
+    let keys = host_connects::simulator_text_as_keys(flat)
+    for piece in utf8_pieces(flat, if keys { 1000 } else { SIMULATOR_PASTE_BYTES }) { desktop_text(pipe,piece,paste=!keys)? }
+    return Ok(said)
+  }
+  let lines = flat.split("\n")
   for i in 0..<lines.length() {
     if i > 0 {
       physical_key(pipe,"Enter",true,0)?
       physical_key(pipe,"Enter",false,0)?
     }
-    let line = lines[i]
-    let mut at = 0
-    while at < line.length() {
-      let mut end = if line.length()-at > 1000 { at+1000 } else { line.length() }
-      while end > at && end < line.length() && (line.code_unit_at(end) & 0xC0) == 0x80 {
-        end -= 1
-      }
-      if end == at { end = if line.length()-at > 1000 { at+1000 } else { line.length() } }
-      desktop_text(pipe,line.slice(at,end))?
-      at = end
-    }
+    for piece in utf8_pieces(lines[i], 1000) { desktop_text(pipe,piece)? }
   }
-  Ok("Typed "+tree_quoted(if text.length() > 80 { utf8_prefix_bytes(text, 80) + "…" } else { text })+".")
+  Ok(said)
 }
 
 fn keyboard_combo(raw : String, extra : Array[String]) -> Result[(String,Array[(String,Int)],String),String] {

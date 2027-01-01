@@ -61,7 +61,7 @@ test "billed switch: an account the station takes for a chat is told of where it
   // (a person's own choice, and a switch that no longer fits)
   let (owner, heard) = bsw_owner(dir)
   fo_seed_session(db, "chosen", "claude", "a", 0, "NULL", "opus")
-  debug_assert(commit_account_switch_tx_checked(db, owner, "chosen", "a", "or", 100L) is AccountSwitchCommit::SwitchCommitted(_, _), "chosen")
+  debug_assert(commit_account_switch_tx_checked(db, owner, "chosen", "a", "or", 100L) is AccountSwitchCommit::SwitchCommitted(_), "chosen")
   debug_assert(commit_account_switch_tx(db, owner, "chosen", "a", "or", 200L) is None && heard.length() == 0, "heard: " + heard.join(" "))
   store.close()
   jno_rm_dir(dir)

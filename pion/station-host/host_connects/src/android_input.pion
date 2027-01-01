@@ -144,6 +144,11 @@ fn AndroidInput::messages(self : AndroidInput, doc : base_codec::Json, width : I
   match tab_string(doc,"t") {
     "pointer" => {
       let left = (station_common::json_int_field(doc,"buttons").unwrap_or(0) & 1) != 0
+      // A held input's release (screen_release_marked) through a view that never saw its press lifts the finger as it is,
+      // never nothing: nothing written would have its hold counted let go.
+      if !self.finger && kind == "up" && !left && screen_input_is_release(doc) {
+        return [android_touch(1,member_num(doc,"x").unwrap_or(0.0),member_num(doc,"y").unwrap_or(0.0),width,height)]
+      }
       if !self.finger && (kind != "down" || !left) { return [] }
       let action = if !self.finger { 0 } else if left && kind != "up" { 2 } else { 1 }
       self.finger = action != 1

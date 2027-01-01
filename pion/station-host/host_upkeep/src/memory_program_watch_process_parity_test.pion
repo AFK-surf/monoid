@@ -248,7 +248,7 @@ test "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing
     Err(e) => panic("seed jobs: " + e.message)
   }
   // Verify load_running_jobs populates exact Job and Service (with port) labels.
-  let (loaded_jobs, jobs_info) = match load_running_jobs(db) {
+  let (loaded_jobs, jobs_info) = match load_running_jobs_with(db, fn() { () }, fn(_) { None }) {
     Ok(v) => v
     Err(e) => panic("load_running_jobs: " + e.message)
   }

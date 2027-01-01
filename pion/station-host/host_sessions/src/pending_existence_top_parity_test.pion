@@ -63,7 +63,7 @@ fn pe_mk_warm(id : String) -> WarmRunner {
     no_local_tools: false,
     lease: None,
     claude_artifacts: true,
-    recycle_on_end: false,
+    claude_disable_subagents: false,recycle_on_end: false,
     is_takeover: false,
   }
 }

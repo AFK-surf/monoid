@@ -557,7 +557,7 @@ test "parity(fb39 & fb68): auth_failure_outcome short-circuits on dead/pinned, s
   // 3) Unpinned session switches to healthy cc2 when cc is confirmed login/restricted.
   fo_seed_session(db, "s-unpin", "claude", "cc", 0, "NULL", "opus")
   let restricted = "API Error: Your account can't receive replies from Claude right now. Anthropic Verification Portal"
-  debug_assert((match auth_failure_outcome(None, db, owner, "s-unpin", "cc", "input", restricted, now) { AuthSwitched(id, _, _) => id == "cc2"; _ => false }), "unpinned switches to cc2")
+  debug_assert((match auth_failure_outcome(None, db, owner, "s-unpin", "cc", "input", restricted, now) { AuthSwitched(id, _) => id == "cc2"; _ => false }), "unpinned switches to cc2")
   debug_assert(seen_reasons[1] == restricted, "restricted reason passed to recheck")
 
   // 4) Restricted (blocked) quota is excluded by select_profile_at.

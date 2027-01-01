@@ -418,8 +418,12 @@ pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
   if !left && unheld(text, bytes) {
     return
   }
-  if !left && drag_defer_try(text, bytes) {
-    return
+  if !left {
+    match drag_defer_try(text, bytes) {
+      .Deferred => return
+      .Bypass(frame) => { receive_frame(frame, if perf_counts() { ffi_now() } else { -1.0 }); return }
+      .Proceed => ()
+    }
   }
   let t0 = if perf_counts() { ffi_now() } else { -1.0 }
   receive_taken(text, bytes, t0)
@@ -644,18 +648,17 @@ fn parse_wire_json(text : String, topic : String = "") -> Option[codec::Json] {
 fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
   match parsed_left.v {
     Some((t, m, n)) if physical_equal(t, text) => {
+      let ps = parsed_left_page_seq.v
       parsed_left.v = Option::None
-      receive_msg(m, bytes, text, t0, size=n)
+      parsed_left_page_seq.v = 0L
+      receive_msg(m, bytes, text, t0, size=n, page_seq=ps)
       return
     }
     _ => ()
   }
   // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
   if is_bus_mark(text) {
-    match bus_take_sized(text) {
-      Some((m, n)) => receive_msg(m, bytes, text, t0, size=n)
-      Option::None => ()
-    }
+    if bus_take_frame(text) is Some(frame) { let (m, n, ps) = bus_frame_decode(frame); receive_msg(m, bytes, text, t0, size=n, page_seq=ps) }
     return
   }
   let began = hostapi::work_began()
@@ -673,11 +676,11 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
 ///|
 /// Message `msg` (read of `text`, "" for a frame of the core's bus kept unread) taken, timed (work_noted) and counted
 /// where `t0` is not below 0.
-fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double, size? : Int) -> Unit {
+fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double, size? : Int, page_seq~ : Int64 = 0L) -> Unit {
   let began = hostapi::work_began()
   let what = client.perf_name(msg)
   drag_delta_base(msg)
-  take(msg, bytes)
+  client.incoming_page_seq = page_seq; take(msg, bytes); client.incoming_page_seq = 0L
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("apply", what, ms)
@@ -691,15 +694,19 @@ fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Dou
 ///|
 /// A frame of the core's bus kept unread (one that waited for a drag to stop) taken as receive_taken takes a message:
 /// read, applied and timed.
-fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
+fn bus_frame_decode(frame : core_bus::CoreBusFrame) -> (codec::Json, Int, Int64) {
+  let ps = frame.page_seq
   let began = hostapi::work_began()
   let (msg, n) = bus_frame_read(frame)
   let ms = work_long(began)
-  if ms >= 0.0 {
-    work_noted("decode", client.perf_name_seen(msg), ms)
-  }
+  if ms >= 0.0 { work_noted("decode", client.perf_name_seen(msg), ms) }
+  (msg, n, ps)
+}
+
+fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
+  let (msg, n, ps) = bus_frame_decode(frame)
   // (none waits with bytes beside it: drag_defer_try)
-  receive_msg(msg, Option::None, "", t0, size=n)
+  receive_msg(msg, Option::None, "", t0, size=n, page_seq=ps)
 }
 
 ///|
@@ -1047,17 +1054,16 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
     return true
   }
   // (a topic's change already shown, while a finger drags: kept unread till it stops, drag_defer.pion)
-  if drag_defer_try(text, bytes) {
-    return true
+  match drag_defer_try(text, bytes) {
+    .Deferred => return true
+    .Bypass(frame) => { let t0 = if perf_counts() { ffi_now() } else { -1.0 }; let (m, n, ps) = bus_frame_decode(frame); return receive_said_msg(text, m, bytes, t0, size=n, page_seq=ps) }
+    .Proceed => ()
   }
   let counts = perf_counts()
   let t0 = if counts { ffi_now() } else { -1.0 }
   // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
   if is_bus_mark(text) {
-    return match bus_take_sized(text) {
-      Some((m, n)) => receive_said_msg(text, m, bytes, t0, size=n)
-      Option::None => true
-    }
+    return match bus_take_frame(text) { Some(f) => { let (m, n, ps) = bus_frame_decode(f); receive_said_msg(text, m, bytes, t0, size=n, page_seq=ps) }; Option::None => true }
   }
   // (how long it took, parsed and taken, by what it was, for a hang it is in: work_noted; one left for `receive` is
   // taken there, its parse said here)
@@ -1082,14 +1088,14 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
 ///|
 /// receive_said's, of message `text` read as `msg` (`bytes` beside it): taken as it comes where it may be, else left
 /// for `receive`, read.
-fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double, size? : Int) -> Bool {
+fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double, size? : Int, page_seq~ : Int64 = 0L) -> Bool {
   let len = size.unwrap_or(wire_byte_len(text))
   match msg {
     codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "app_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
       let what = client.perf_name(msg)
       drag_delta_base(msg)
-      take(msg, bytes)
+      client.incoming_page_seq = page_seq; take(msg, bytes); client.incoming_page_seq = 0L
       let ms = work_long(began)
       if ms >= 0.0 {
         work_noted("apply", what, ms)
@@ -1102,6 +1108,7 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
     _ => {
       // (left for `receive`, which reads it no second time, with how long it is: a bus frame's marker is not)
       parsed_left.v = Some((text, msg, len))
+      parsed_left_page_seq.v = page_seq
       false
     }
   }

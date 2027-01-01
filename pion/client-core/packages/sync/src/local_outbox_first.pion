@@ -182,51 +182,76 @@ fn LocalOutbox::load_first_send(self : LocalOutbox, station : String, session : 
   }
 }
 
-fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread : Option[Int], session : Option[String], listed : Option[views::ListedChatRead] = None, held : Option[ChatOpenHeld] = None) -> Array[FirstChatSends] {
+pub struct FirstKeysCache {
+  keys : Array[String]
+  starter : Option[String]
+  own_surface : Bool
+}
+
+fn ClientCore::first_sends_for_chat(self : ClientCore, station : String, thread : Option[Int], session : Option[String], listed : Option[views::ListedChatRead] = None, held : Option[ChatOpenHeld] = None, cached_first_keys : Option[FirstKeysCache] = None, out_first_keys : Option[Array[FirstKeysCache]] = None) -> Array[FirstChatSends] {
   let local = self.local_outbox
   let keys : Array[String] = []
   let mut starter : Option[String] = None
   let mut own_surface = true
-  match (session, thread) {
-    (Some(sk), _) => keys.push(sk)
-    (None, Some(th)) => {
-      match self.page_thread(station, th, held~) {
-        Some((row, parsed)) => match parsed {
-          Some(j) => {
-            let surface = proto_str(j, "surface").unwrap_or(row.surface.unwrap_or("chat"))
-            own_surface = is_own_surface(Some(surface))
-            let named = proto_str(j, "session")
-            if let Some(sk) = named { keys.push(sk) }
-            starter = row.first_member
-            for agent in present::cj_arr(j, "sessions") {
-              let sk = j_str(agent, "session", fallback=j_str(agent, "key"))
-              if sk != "" {
-                if starter.is_none() { starter = Some(sk) }
-                if !keys.contains(sk) { keys.push(sk) }
+  let skip_first_load = cached_first_keys.is_some()
+  if let Some(cks) = cached_first_keys {
+    for sk in cks.keys { keys.push(sk) }
+    starter = cks.starter
+    own_surface = cks.own_surface
+  } else {
+    match (session, thread) {
+      (Some(sk), _) => keys.push(sk)
+      (None, Some(th)) => {
+        match self.page_thread(station, th, held~) {
+          Some((row, parsed)) => match parsed {
+            Some(j) => {
+              let surface = proto_str(j, "surface").unwrap_or(row.surface.unwrap_or("chat"))
+              own_surface = is_own_surface(Some(surface))
+              let named = proto_str(j, "session")
+              if let Some(sk) = named { keys.push(sk) }
+              starter = row.first_member
+              for agent in present::cj_arr(j, "sessions") {
+                let sk = j_str(agent, "session", fallback=j_str(agent, "key"))
+                if sk != "" {
+                  if starter.is_none() { starter = Some(sk) }
+                  if !keys.contains(sk) { keys.push(sk) }
+                }
               }
+              if starter.is_none() { starter = named }
             }
-            if starter.is_none() { starter = named }
+            _ => ()
           }
           _ => ()
         }
-        _ => ()
+        match self.lookup_session_for_thread(station, th, listed~) {
+          Some(sk) if !keys.contains(sk) => keys.push(sk)
+          _ => ()
+        }
       }
-      match self.lookup_session_for_thread(station, th, listed~) {
-        Some(sk) if !keys.contains(sk) => keys.push(sk)
-        _ => ()
-      }
+      _ => ()
     }
-    _ => ()
   }
   let found : Array[FirstChatSends] = []
+  let mut all_loads_ok = true
   for sk in keys {
-    let _ = local.load_first_send(station, sk)
+    if !skip_first_load {
+      match local.load_first_send(station, sk) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(_) => { all_loads_ok = false }
+      }
+    }
     match local.first_sends.get(first_sends_key(station, sk)) {
       Some(first) if session.is_some() || first.thread == thread => found.push(first)
       // A joined session may also have a first queue of its own. Only resolve ownership for queues that exist.
       Some(first) if first.thread.is_none() && own_surface && (starter.is_none() || starter == Some(sk)) &&
       self.lookup_thread_for_session(station, sk) == thread => found.push(first)
       _ => ()
+    }
+  }
+  if all_loads_ok {
+    match out_first_keys {
+      Some(out) => out.push(FirstKeysCache::{ keys, starter, own_surface })
+      None => ()
     }
   }
   found

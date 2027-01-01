@@ -627,14 +627,18 @@ fn reasoning_common(lists : Array[Array[String]], runtime : String) -> Array[Str
   if lists.length() == 0 {
     return reasoning_available(runtime, None, base_codec::Json::Null)
   }
-  let mut levels : Array[String] = []
-  for i in 0..<lists[0].length() {
-    levels.push(lists[0][i])
-  }
+  let mut levels = lists[0].copy()
   for j in 1..<lists.length() {
+    if levels.length() == 0 { break }
+    let other = lists[j]
+    let mut all_in = true
+    for i in 0..<levels.length() {
+      if !ch_has(other, levels[i]) { all_in = false; break }
+    }
+    if all_in { continue }
     let next : Array[String] = []
     for i in 0..<levels.length() {
-      if ch_has(lists[j], levels[i]) {
+      if ch_has(other, levels[i]) {
         next.push(levels[i])
       }
     }
@@ -1002,7 +1006,22 @@ fn plan_name(plan : String, runtime : Option[String]) -> String {
 
 /// `present.ts` `profilePlanText`: the subscription tier as the account named it most recently.
 pub fn profile_plan_text(p : base_codec::Json, lang : String) -> String {
-  if cj_text(cj_at(p, "access"), "kind") != Some("subscription") {
+  let access = cj_at(p, "access")
+  let kind = cj_text(access, "kind")
+  if kind == Some("api-provider") && cj_text(access, "provider") == Some("fireworks") {
+    let quota = legacy_codex_quota(p, lang)
+    let check = cj_at(p, "check")
+    let state = cj_string(check, "state")
+    let can_show_quota_plan = !cj_is_obj(check) || state == Some("ok") || state == Some("unknown")
+    if !can_show_quota_plan || cj_string(quota, "state") != Some("ok") {
+      return ""
+    }
+    return match known_plan(cj_get(quota, "plan")) {
+      Some(x) => plan_name(x, None)
+      None => ""
+    }
+  }
+  if kind != Some("subscription") {
     return ""
   }
   let quota = legacy_codex_quota(p, lang)

@@ -1,0 +1,144 @@
+// Simulate PID reuse without starting, pausing or terminating any OS process.
+fn mp_sample(
+  watch : MemoryPressureWatch,
+  table : Array[WatchedProc],
+  now : Int64,
+  level : String,
+  signal : (Int, Int) -> Unit,
+  tell : (PressureUnit, String) -> Unit = fn(_, _) { () },
+) -> Array[Int] {
+  let scored : Array[Int] = []
+  watch.step(
+    now, Some(level), table, 32L * TEST_GIB, [], [RunnerSeen::{ runner: 19, pid: 20, session: Some("s") }], 10, [],
+    fn(_) { None }, fn(_) { None }, fn() { None },
+    fn(pids) { for pid in pids { scored.push(pid) } },
+    signal, None, fn(_) { () }, fn(_) { () }, tell, fn(_) { () }, fn(_, _) { () },
+  )
+  mp_sort_ints(scored)
+}
+
+test "pressure escalates only for the same processes that received TERM" {
+  let table = [
+    mp_proc(20, 19, 20, 1L, "agent"),
+    mp_proc(21, 20, 21, 1L, "sh"),
+    mp_proc(22, 21, 21, 30L, "worker"),
+    mp_proc(23, 22, 21, 1L, "helper"),
+    mp_proc(24, 23, 21, 1L, "unreadable"),
+    mp_proc(500, 1, 500, 90L, "unrelated"),
+  ]
+  let starts : Map[Int, Int64] = Map::new()
+  for pid in [21, 22, 23] { starts.set(pid, pid.to_int64()) }
+  let watch = MemoryPressureWatch::new(fn(pid) {
+    debug_assert(pid >= 21 && pid <= 24, "only sample the command")
+    starts.get(pid)
+  })
+  let signals : Array[(Int, Int)] = []
+  let signal = fn(pid : Int, sig : Int) -> Unit {
+    signals.push((pid, sig))
+    // The process may exit as soon as TERM arrives. A post-signal lookup would
+    // capture the replacement's identity.
+    if pid == 22 && sig == SIGTERM_NUM { starts.set(22, 1022L) }
+  }
+  let scored = mp_sample(watch, table, 1000L, "critical", signal)
+  debug_assert(scored == [21, 22, 23, 24], "live tree includes the unreadable child")
+  debug_assert(signals == [(21, SIGTERM_NUM), (22, SIGTERM_NUM), (23, SIGTERM_NUM)], "no TERM for an unreadable PID")
+  let _ = starts.remove(23)
+  starts.set(24, 1024L)
+  let due = 1000L + STOP_GRACE_MS
+  watch.flush_due_kills(due - 1L, signal)
+  debug_assert(signals.length() == 3 && watch.next_kill_due() == due, "keep the whole grace period")
+  watch.flush_due_kills(due, signal)
+  debug_assert(signals.length() == 4 && signals[3] == (21, SIGKILL_NUM), "skip reused, gone and unverifiable PIDs")
+  debug_assert(watch.next_kill_due() == -1L && watch.stopping.length() == 0, "retire the pending unit")
+}
+
+test "pressure schedules no escalation if it cannot identify any command process" {
+  let watch = MemoryPressureWatch::new(fn(_) { None })
+  let table = [mp_proc(20, 19, 20, 1L, "agent"), mp_proc(21, 20, 21, 30L, "worker")]
+  let _ = mp_sample(
+    watch, table, 1000L, "critical", fn(_, _) { panic("cannot identify the target") },
+    fn(_, msg) { debug_assert(!msg.contains("stopped your"), "no false stop notice") },
+  )
+  debug_assert(watch.next_kill_due() == -1L && watch.stopping.length() == 0, "no pending or stuck unit")
+}
+
+test "pressure checks a detached root and its descendants across a working directory lookup" {
+  let table = [mp_proc(30, 1, 30, 30L, "worker"), mp_proc(31, 30, 30, 1L, "helper"), mp_proc(99, 1, 99, 1L, "other")]
+  let cwds : Map[Int, String] = Map::new()
+  cwds.set(30, "/data/sessions/chat")
+  for changed in [30, 31, 0] {
+    let mut looked = false
+    let watch = MemoryPressureWatch::new(fn(pid) {
+      debug_assert(pid != 99, "only sample candidate trees")
+      if changed == 0 && pid == 30 { None } else if looked && changed == pid { Some(101L) } else { Some(100L) }
+    })
+    let signal = fn(_ : Int, _ : Int) -> Unit { panic("do not signal an uncertain tree") }
+    watch.step(
+      1000L, Some("high"), table, 32L * TEST_GIB, [], [], 10, ["/data/sessions"],
+      fn(pids) { debug_assert(pids == [30], "only the root needs a cwd"); looked = true; Some(cwds) }, fn(_) { Some("s") }, fn() { None },
+      fn(_) { panic("do not score an uncertain tree") }, signal, None, fn(_) { () }, fn(_) { () },
+      fn(_, _) { panic("do not attribute an uncertain tree") }, fn(_) { () }, fn(_, _) { () },
+    )
+    debug_assert(looked && watch.remembered.length() == 0 && watch.next_kill_due() == -1L, "skip the whole tree")
+    debug_assert(!watch.non_orphan.contains(30), "check again on the next look")
+  }
+}
+
+test "pressure forgets a recycled command even when its executable is unchanged" {
+  let mut at = 100L
+  let watch = MemoryPressureWatch::new(fn(pid) {
+    if pid == 30 { Some(at) } else { panic("the unrelated subtree must stay out of the sample") }
+  })
+  let signals : Array[(Int, Int)] = []
+  let signal = fn(pid : Int, sig : Int) -> Unit { signals.push((pid, sig)) }
+  let original = [mp_proc(20, 19, 20, 1L, "agent"), mp_proc(30, 20, 30, 30L, "worker")]
+  debug_assert(mp_sample(watch, original, 1000L, "normal", signal) == [30], "remember the command")
+  at = 101L
+  let unrelated = [mp_proc(30, 1, 30, 30L, "worker"), mp_proc(31, 30, 30, 50L, "game")]
+  debug_assert(mp_sample(watch, unrelated, 2000L, "high", signal).length() == 0, "no orphan or OOM score")
+  debug_assert(signals.length() == 0 && !watch.remembered.contains(30), "never stop the replacement")
+}
+
+test "a remembered command cannot adopt an older or unreadable tree by its Windows creator PID" {
+  let watch = MemoryPressureWatch::new(fn(pid) {
+    match pid { 40 => Some(10L); 41 => None; 42 => panic("do not follow an unreadable creator"); _ => Some(50L) }
+  })
+  let signals : Array[(Int, Int)] = []
+  let signal = fn(pid : Int, sig : Int) -> Unit { signals.push((pid, sig)) }
+  let _ = mp_sample(watch, [mp_proc(30, 20, 30, 30L, "worker")], 1000L, "normal", signal)
+  let table = [
+    mp_proc(30, 1, 30, 30L, "worker"), mp_proc(40, 30, 40, 90L, "game"),
+    mp_proc(41, 30, 41, 1L, "launcher"), mp_proc(42, 41, 42, 90L, "renderer"),
+  ]
+  debug_assert(mp_sample(watch, table, 2000L, "high", signal) == [30], "the original worker is still a left-behind command")
+  debug_assert(signals == [(30, SIGTERM_NUM)], "only that worker is stopped")
+}
+
+test "a paused PID reused by the same program is neither resumed nor stopped with the old command" {
+  let mut at = 100L
+  let watch = MemoryPressureWatch::new(fn(pid) { if pid == 41 { Some(at) } else { mp_start(pid) } })
+  let signals : Array[(Int, Int)] = []
+  let signal = fn(pid : Int, sig : Int) -> Unit { signals.push((pid, sig)) }
+  let table = [
+    mp_proc(20, 19, 20, 1L, "agent"),
+    mp_proc(30, 20, 30, 30L, "worker"),
+    mp_proc(40, 20, 40, 40L, "worker"),
+    mp_proc(41, 40, 40, 1L, "helper"),
+  ]
+  let _ = mp_sample(watch, table, 1000L, "high", signal)
+  debug_assert(signals == [(40, SIGSTOP_NUM), (41, SIGSTOP_NUM)], "second command pauses")
+  signals.clear()
+  at = 101L
+  let _ = mp_sample(watch, [table[0], table[2], mp_proc(41, 1, 41, 90L, "helper")], 2000L, "critical", signal)
+  watch.flush_due_kills(2000L + STOP_GRACE_MS, signal)
+  debug_assert(signals == [(40, SIGTERM_NUM), (40, SIGCONT_NUM), (40, SIGKILL_NUM)], "skip recycled helper at every stage")
+}
+
+test "cwd matching keeps a backslash sibling and an out-of-range lsof PID outside the session" {
+  let cwds = parse_lsof_cwds("p40\nfcwd\nn/data/sessions\\other\np4294967336\nfcwd\nn/data/sessions/chat\n")
+  let table = [mp_proc(40, 1, 40, 30L, "worker")]
+  debug_assert(cwds.get(40) == Some("/data/sessions\\other"), "no truncated PID overwrites the path")
+  debug_assert(detached_orphan_units(table, Map::new(), cwds, ["/data/sessions"], fn(_) { None }).length() == 0, "no Unix prefix collision")
+  cwds.set(40, "/data/sessions/game")
+  debug_assert(detached_orphan_units(table, Map::new(), cwds, ["/data/sessions\\", "/data/sessions "], fn(_) { None }).length() == 0, "keep the complete Unix root")
+}

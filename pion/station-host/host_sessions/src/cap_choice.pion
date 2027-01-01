@@ -366,7 +366,7 @@ fn apply_cap_choice(
           SlotRefused => ()
           SlotGranted => {
             match commit_account_switch_tx_checked(db, owner, key, info.profile_id, next, now) {
-              AccountSwitchCommit::SwitchCommitted(updated, _) => {
+              AccountSwitchCommit::SwitchCommitted(updated) => {
                 for c in updated.keys() { row.set(c, updated[c]) }
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                 let _ = owner.failover.cap_queue.remove(key)

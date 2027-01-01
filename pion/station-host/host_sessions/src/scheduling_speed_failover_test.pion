@@ -271,7 +271,7 @@ test "auth failover never replaces an Ultrafast account with a plain subscriptio
     jno_must_run(db, "UPDATE sessions SET profile_pinned=0,profiles='[\"plain\",\"quick\"]' WHERE key='chat'", [])
     if !enabled { jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"codexUltrafastModels\":[]}' WHERE profile='quick'", []) }
     match auth_failure_outcome(Some(w), db, owner, "chat", "key", "message", "401 Unauthorized", SCHED_PLACE_T_NOW, tried=["key"]) {
-      AuthSwitched(id, _, _) => sched_must(enabled && id == "quick", id)
+      AuthSwitched(id, _) => sched_must(enabled && id == "quick", id)
       _ => sched_must(!enabled, "missed the compatible account")
     }
     sched_must(text_column(cap_row(db), "profile") == (if enabled { "quick" } else { "key" }), "stored account")

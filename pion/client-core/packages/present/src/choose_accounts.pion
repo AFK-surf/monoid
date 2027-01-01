@@ -216,6 +216,7 @@ pub fn runnable_names(overview : base_codec::Json, session : base_codec::Json) -
 }
 
 struct ModelAccount {
+  id : String
   profile : base_codec::Json
   raw_quota : base_codec::Json
   catalog : base_codec::Json
@@ -224,6 +225,8 @@ struct ModelAccount {
   models : Array[String]
   tier : Int
   priority : Double
+  may_be_spent : Bool
+  has_pool_expiries : Bool
   grouped : Bool
   scopes : Array[Array[String]]
   // Precomputed account-level invariants shared across every model line of this profile.
@@ -248,6 +251,68 @@ fn model_account_order(a : ModelAccount, b : ModelAccount) -> Int {
   if a.priority == b.priority { 0 } else if a.priority < b.priority { -1 } else { 1 }
 }
 
+fn window_list_has_full(wins : Array[base_codec::Json]) -> Bool {
+  for i in 0..<wins.length() {
+    match cj_num(wins[i], "usedPercent") {
+      Some(u) if u >= 100.0 => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Fast spent check over raw windows without cloning `quota` or `windows` when `poolExpiries` is absent.
+fn spent_until_raw_windows(wins : Array[base_codec::Json], m_key : String, has_group_scope : Bool, scoped : Array[base_codec::Json], now : Int64) -> Option[Double] {
+  let group_want = if m_key.starts_with("gemini") || m_key.starts_with("gemma") { "gemini" } else { "3p" }
+  let now_f = now.to_double()
+  let mut any = false
+  let mut max = 0.0
+  let check_win = fn(w : base_codec::Json) -> Unit {
+    match cj_num(w, "usedPercent") {
+      Some(u) if u >= 100.0 => {
+        let non_rec = quota_window_non_recurring(w)
+        let r = cj_num(w, "resetsAt")
+        if !non_rec {
+          match r {
+            Some(rv) if rv <= now_f => return
+            _ => ()
+          }
+        }
+        any = true
+        let at = if non_rec { CH_FOREVER } else { match r { Some(rv) => rv; None => CH_FOREVER } }
+        if at > max { max = at }
+      }
+      _ => ()
+    }
+  }
+  for i in 0..<wins.length() {
+    let w = wins[i]
+    if has_group_scope {
+      match cj_get(w, "scope") {
+        None | Some(base_codec::Json::Null) => check_win(w)
+        Some(base_codec::Json::Str(s)) if s == group_want => check_win(w)
+        _ => ()
+      }
+    } else {
+      check_win(w)
+    }
+  }
+  if scoped.length() > 0 && m_key.length() > 0 {
+    let words = model_words(m_key)
+    if words.length() > 0 {
+      for i in 0..<scoped.length() {
+        let sw = model_words(match cj_string(scoped[i], "scope") { Some(s) => s; None => "" })
+        let mut all = sw.length() > 0
+        for j in 0..<sw.length() {
+          if !ch_has(words, sw[j]) { all = false; break }
+        }
+        if all { check_win(scoped[i]) }
+      }
+    }
+  }
+  if any { Some(max) } else { None }
+}
+
 fn ModelAccount::make_line(self : ModelAccount, quota : base_codec::Json, spent_at : Option[Double], now : Int64, lang : String) -> base_codec::Json {
   build_profile_line(
     self.id_json,
@@ -268,16 +333,22 @@ fn ModelAccount::make_line(self : ModelAccount, quota : base_codec::Json, spent_
 
 fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
   match self.base {
-    Some((spent_at, quota, Some(line))) => (spent_at, if lines { line } else { base_codec::Json::Null })
-    Some((spent_at, quota, None)) => {
+    Some((spent_at, _, Some(line))) => (spent_at, if lines { line } else { base_codec::Json::Null })
+    Some((spent_at, cached_quota, None)) => {
       if !lines { return (spent_at, base_codec::Json::Null) }
+      let quota = if cj_none(cached_quota) && !cj_none(self.raw_quota) { quota_for(self.raw_quota, None) } else { cached_quota }
       let line = self.make_line(quota, spent_at, now, lang)
       self.base = Some((spent_at, quota, Some(line)))
       (spent_at, line)
     }
     None => {
+      if !lines && !self.has_pool_expiries {
+        let spent_at = if self.may_be_spent { spent_until_raw_windows(cj_arr(self.raw_quota, "windows"), "", false, [], now) } else { None }
+        self.base = Some((spent_at, base_codec::Json::Null, None))
+        return (spent_at, base_codec::Json::Null)
+      }
       let quota = quota_for(self.raw_quota, None)
-      let spent_at = spent_until(quota, now)
+      let spent_at = if self.may_be_spent { spent_until(quota, now) } else { None }
       if lines {
         let line = self.make_line(quota, spent_at, now, lang)
         self.base = Some((spent_at, quota, Some(line)))
@@ -293,18 +364,26 @@ fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String,
 fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None, ui_fields : Bool = true) -> ModelAccount {
   let sub = models_subscription(p)
   let q = profile_quota(p)
+  let has_pool_expiries = cj_get(q, "poolExpiries").is_some()
+  let ok_not_over = cj_string(q, "state") == Some("ok") && !overage_credits(q)
+  let raw_wins = if ok_not_over || ui_fields { cj_arr(q, "windows") } else { [] }
+  let raw_scoped = if ok_not_over || ui_fields { cj_arr(q, "scoped") } else { [] }
+  let may_be_spent = ok_not_over && (has_pool_expiries || window_list_has_full(raw_wins) || window_list_has_full(raw_scoped))
   let mut grouped = false
-  for w in cj_arr(q, "windows") {
-    let s = cj_string(w, "scope")
-    if s == Some("gemini") || s == Some("3p") { grouped = true }
-  }
   let scopes : Array[Array[String]] = []
-  for w in cj_arr(q, "scoped") {
-    let words = model_words(cj_string(w, "scope").unwrap_or(""))
-    if words.length() > 0 { scopes.push(words) }
+  if ui_fields || may_be_spent {
+    for w in raw_wins {
+      let s = cj_string(w, "scope")
+      if s == Some("gemini") || s == Some("3p") { grouped = true; break }
+    }
+    for w in raw_scoped {
+      let words = model_words(cj_string(w, "scope").unwrap_or(""))
+      if words.length() > 0 { scopes.push(words) }
+    }
   }
+  let id = match cj_string(p, "id") { Some(s) => s; None => "" }
   let null_j = base_codec::Json::Null
-  let id_json = if ui_fields { base_codec::json_str(match cj_string(p, "id") { Some(s) => s; None => "" }) } else { null_j }
+  let id_json = if ui_fields { base_codec::json_str(id) } else { null_j }
   let name_json = if ui_fields { base_codec::json_str(profile_name_of(p)) } else { null_j }
   let kind_json = if ui_fields { cj_opt_str(cj_string(cj_at(p, "access"), "kind")) } else { null_j }
   let runtime_json = if ui_fields { cj_opt_str(cj_text(p, "runtime")) } else { null_j }
@@ -316,9 +395,11 @@ fn model_account(p : base_codec::Json, rts : Array[String], models : Array[Strin
     None
   }
   ModelAccount::{
+    id,
     efforts: EffortIndex::{ keys, by_runtime: Map::new() },
     profile: p, raw_quota: q, catalog: cj_at(cj_at(p, "check"), "modelEfforts"), rts, models,
     tier: if sub { 0 } else { 1 }, priority: if sub { 0.0 } else { models_key_prio(p) },
+    may_be_spent, has_pool_expiries,
     grouped, scopes,
     id_json,
     name_json,
@@ -338,6 +419,9 @@ fn model_account(p : base_codec::Json, rts : Array[String], models : Array[Strin
 
 /// Without a matching scope, quota_for returns the account windows alone. Efforts still depend on the runtime and model.
 fn ModelAccount::allowance(self : ModelAccount, m : String, keys : Map[String, String], words : Map[String, Array[String]], now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
+  if !lines && !self.may_be_spent {
+    return (None, base_codec::Json::Null)
+  }
   if self.scopes.length() == 0 {
     if !self.grouped {
       return self.base_allowance(now, lang, lines)
@@ -347,15 +431,21 @@ fn ModelAccount::allowance(self : ModelAccount, m : String, keys : Map[String, S
     let cached = if is_gemini { self.group_gemini } else { self.group_3p }
     match cached {
       Some((spent_at, _, Some(line))) => return (spent_at, if lines { line } else { base_codec::Json::Null })
-      Some((spent_at, quota, None)) => {
+      Some((spent_at, cached_quota, None)) => {
         if !lines { return (spent_at, base_codec::Json::Null) }
+        let quota = if cj_none(cached_quota) && !cj_none(self.raw_quota) { quota_for(self.raw_quota, Some(m)) } else { cached_quota }
         let line = self.make_line(quota, spent_at, now, lang)
         if is_gemini { self.group_gemini = Some((spent_at, quota, Some(line))) } else { self.group_3p = Some((spent_at, quota, Some(line))) }
         return (spent_at, line)
       }
       None => {
+        if !lines && !self.has_pool_expiries {
+          let spent_at = spent_until_raw_windows(cj_arr(self.raw_quota, "windows"), k, true, [], now)
+          if is_gemini { self.group_gemini = Some((spent_at, base_codec::Json::Null, None)) } else { self.group_3p = Some((spent_at, base_codec::Json::Null, None)) }
+          return (spent_at, base_codec::Json::Null)
+        }
         let quota = quota_for(self.raw_quota, Some(m))
-        let spent_at = spent_until(quota, now)
+        let spent_at = if self.may_be_spent { spent_until(quota, now) } else { None }
         if lines {
           let line = self.make_line(quota, spent_at, now, lang)
           if is_gemini { self.group_gemini = Some((spent_at, quota, Some(line))) } else { self.group_3p = Some((spent_at, quota, Some(line))) }
@@ -372,8 +462,9 @@ fn ModelAccount::allowance(self : ModelAccount, m : String, keys : Map[String, S
   }
   match self.scoped_cache.get(k) {
     Some((spent_at, _, Some(line))) => return (spent_at, if lines { line } else { base_codec::Json::Null })
-    Some((spent_at, quota, None)) => {
+    Some((spent_at, cached_quota, None)) => {
       if !lines { return (spent_at, base_codec::Json::Null) }
+      let quota = if cj_none(cached_quota) && !cj_none(self.raw_quota) { quota_for(self.raw_quota, Some(m)) } else { cached_quota }
       let line = self.make_line(quota, spent_at, now, lang)
       self.scoped_cache.set(k, (spent_at, quota, Some(line)))
       return (spent_at, line)
@@ -402,8 +493,13 @@ fn ModelAccount::allowance(self : ModelAccount, m : String, keys : Map[String, S
     self.scoped_base.set(k, true)
     return self.base_allowance(now, lang, lines)
   }
+  if !lines && !self.has_pool_expiries {
+    let spent_at = spent_until_raw_windows(cj_arr(self.raw_quota, "windows"), k, self.grouped, cj_arr(self.raw_quota, "scoped"), now)
+    self.scoped_cache.set(k, (spent_at, base_codec::Json::Null, None))
+    return (spent_at, base_codec::Json::Null)
+  }
   let quota = quota_for(self.raw_quota, Some(m))
-  let spent_at = spent_until(quota, now)
+  let spent_at = if self.may_be_spent { spent_until(quota, now) } else { None }
   if lines {
     let line = self.make_line(quota, spent_at, now, lang)
     self.scoped_cache.set(k, (spent_at, quota, Some(line)))
