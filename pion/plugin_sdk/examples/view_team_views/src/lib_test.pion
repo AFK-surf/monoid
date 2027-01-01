@@ -1025,7 +1025,7 @@ test "view_team_views: R2 qMode enter/exit gantt, needsHuman query, summary cros
       ("parallelTags", proto::Json::Arr([proto::obj([("tag", proto::js("alpha")), ("people", proto::ji(2L)), ("chats", proto::ji(2L))])])),
     ])),
   ])))
-  ck(t_sum.contains("\"id\":\"tag:id:alpha\"") && t_sum.contains("\"alert\":\"2 人并行\"") && t_sum.contains("\"badge\":\"0/2\""), "cross-page summary parallel column: " + t_sum)
+  ck(t_sum.contains("\"id\":\"tag:id:alpha\"") && t_sum.contains("\"alert\":\"2 人并行\"") && t_sum.contains("\"count\":2") && !t_sum.contains("\"0/2\"") && !t_sum.contains("\"id\":\"tag:id:alpha\",\"title\":\"#alpha\",\"count\":2,\"badge\":"), "cross-page summary parallel column: " + t_sum)
   ck(t_sum.contains("filter_waiting"), "compact filter popover exposes waiting entry")
 
   // merge_seen priority: active + current page (with rename u0: Lin->Kai) beat 32 old entries and show 32/33
@@ -1242,6 +1242,40 @@ test "view_team_views: Astra fixes (dm, decider pushdown, unknown counts, badge 
   let p_off = proto::json_text(hh_lk.ui_patches[hh_lk.ui_patches.length() - 1])
   let t_off = proto::json_text(hh_lk.ui_trees[hh_lk.ui_trees.length() - 1])
   ck(p_off.contains("\"mineLocked\":false") && !p_off.contains("\"mineOnly\":true") && t_off.contains("lin_card_wu") && t_off.contains("wu_card_lin"), "unlock restores full list: " + p_off + " / " + t_off)
+
+  // R3: cross-page parallel topic in focus="all" omits bogus "0/10" badge while preserving count and alert
+  let d100 : Array[proto::Json] = []
+  for i in 0..<100 {
+    d100.push(proto::obj([("k", proto::js("dn" + i.to_string())), ("st", proto::js("done")), ("t", proto::Json::Arr([proto::ji(0L)]))]))
+  }
+  let t_par10 = parse_tree(render_tree(proto::obj([
+    ("state", proto::obj([("locale", proto::js("zh")), ("groupBy", proto::js("tag")), ("focus", proto::js("all"))])),
+    ("tags", proto::Json::Arr([proto::js("done_tag")])),
+    ("chats", proto::Json::Arr(d100)),
+    ("summary", proto::obj([
+      ("parallelTags", proto::Json::Arr([proto::obj([("tag", proto::js("hot")), ("people", proto::ji(8L)), ("chats", proto::ji(10L))])])),
+    ])),
+  ])))
+  let mut saw_hot = false
+  for col in proto::jarr(find_child_by_type(t_par10, "lanes"), "columns") {
+    if proto::jstr_or(col, "id", "") == "tag:id:hot" {
+      saw_hot = true
+      ck(proto::jint(col, "count") == Some(10L) && proto::jstr_or(col, "badge", "") == "" && proto::jstr_or(col, "alert", "") == "8 人并行", "cross-page hot col must omit 0/10: " + proto::json_text(col))
+    }
+  }
+  ck(saw_hot, "missing cross-page hot column")
+
+  // R3: runtime policy.mineOnly flip clears cursor, sliceOffset, and (on lock) waitSub in ui_patch
+  // Note: plugin_proto forbids ui_query inside OP_UI_DATA (effect_policy.pion:858), so on_data emits ui_patch only.
+  let hh_flip = h()
+  let st_f0 = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("others")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(false)), ("cursor", proto::js("c1:x:1:40")), ("sliceOffset", proto::ji(40L))])
+  ck(hh_flip.call(proto::OP_UI_DATA, proto::obj([("state", st_f0), ("policy", proto::obj([("mineOnly", proto::Json::Bool(true))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "runtime lock on")
+  let pf_on = proto::json_text(hh_flip.ui_patches[hh_flip.ui_patches.length() - 1])
+  ck(pf_on.contains("\"mineLocked\":true") && pf_on.contains("\"waitSub\":\"\"") && pf_on.contains("\"cursor\":\"\"") && pf_on.contains("\"sliceOffset\":0") && hh_flip.ui_queries.length() == 0, "lock flip clears paging and waitSub without OP_UI_DATA ui_query: " + pf_on)
+  let st_f1 = proto::obj([("locale", proto::js("zh")), ("focus", proto::js("waiting")), ("waitSub", proto::js("")), ("mineOnly", proto::Json::Bool(false)), ("mineLocked", proto::Json::Bool(true)), ("cursor", proto::js("c1:y:1:40")), ("sliceOffset", proto::ji(40L))])
+  ck(hh_flip.call(proto::OP_UI_DATA, proto::obj([("state", st_f1), ("policy", proto::obj([("mineOnly", proto::Json::Bool(false))])), ("chats", proto::Json::Arr([c_dm_f, c_dm_t])), ("nowMs", proto::ji(BASE_WEEK))])).is_done(), "runtime lock off")
+  let pf_off = proto::json_text(hh_flip.ui_patches[hh_flip.ui_patches.length() - 1])
+  ck(pf_off.contains("\"mineLocked\":false") && pf_off.contains("\"cursor\":\"\"") && pf_off.contains("\"sliceOffset\":0") && hh_flip.ui_queries.length() == 0, "unlock flip clears paging without OP_UI_DATA ui_query: " + pf_off)
 
   // R2: mineLocked=true stays orthogonal to decider filtering/pushdown/sub-filter buttons
   let c_m_dm_t = proto::obj([("k", proto::js("mine_dm_me")), ("st", proto::js("need_human")), ("m", proto::Json::Bool(true)), ("dm", proto::Json::Bool(true))])

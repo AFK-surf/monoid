@@ -469,8 +469,9 @@ fn w_wsub_btn(sb : StringBuilder, sep : Bool, lbl : String, id : String, on : Bo
 }
 
 fn mk_badge(klen : Int, cnt : Int, act_n : Int, focus : String, zh : Bool) -> String {
+  if klen == 0 { return "" }
   let mixed = focus == "all" && act_n < cnt
-  let trunc = klen > 0 && klen < cnt
+  let trunc = klen < cnt
   if !mixed && !trunc { return "" }
   let b = StringBuilder::new()
   if mixed {
@@ -1678,9 +1679,13 @@ fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   patch_sb.write_byte(123 as Byte)
   let patch_n : Array[Int] = [0]
   let tree = render_with_seen(req, Some(patch_sb), patch_n)
-  if locked != prev_locked { patch_add(patch_sb, patch_n, if locked { "\"mineLocked\":true,\"waitSub\":\"\"" } else { "\"mineLocked\":false" }) }
-  if was_reset && proto::jstr_or(state, CURSOR, "").length() > 0 { patch_add(patch_sb, patch_n, "\"cursor\":\"\"") }
-  if was_reset && proto::jint_or(state, SLICE_OFFSET, 0L) != 0L { patch_add(patch_sb, patch_n, "\"sliceOffset\":0") }
+  let clr_cur = (was_reset || locked != prev_locked) && proto::jstr_or(state, CURSOR, "").length() > 0
+  let clr_off = (was_reset || locked != prev_locked) && proto::jint_or(state, SLICE_OFFSET, 0L) != 0L
+  if locked != prev_locked {
+    patch_add(patch_sb, patch_n, if locked { "\"mineLocked\":true,\"waitSub\":\"\"" } else { "\"mineLocked\":false" })
+  }
+  if clr_cur { patch_add(patch_sb, patch_n, "\"cursor\":\"\"") }
+  if clr_off { patch_add(patch_sb, patch_n, "\"sliceOffset\":0") }
   if patch_n[0] > 0 {
     patch_sb.write_byte(125 as Byte)
     fx.ui_patch(proto::Json::Kept(patch_sb.to_string()))

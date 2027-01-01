@@ -205,3 +205,111 @@ test "astra: P1-3 over-cap (>500) omits needsMe/needsOthers without faking 0 whi
   r9t_must(v_me.page.total == 1 && r18_clp_ids(v_me) == "mine_last" && astra_sum(v_me).needsMe is None, "over 500 decider=me must return mine_last accurately")
   c.stop()
 }
+
+test "astra: P2-5/6 decider reads minimal fields (ignores 1KiB options.detail), batches <=256, and matches full JSON" {
+  let rt = effect::Runtime::new()
+  let (c, sh) = clpt_open_with_shell(rt, "astra-p25", LwStation::new(rt))
+  let st = r12_st()
+  let ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}],\"members\":[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\"},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}]}"
+  let _ = pcb_ok(c.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)]))
+  c.viewer_sub = "u-lin"
+  c.viewer_marks = views::ViewerMarks::{ ..c.viewer_marks, me: "lin@example.com", sub: "u-lin" }
+  let base = 1790000000000L
+  let detail_sb = StringBuilder::new()
+  for _ in 0..<1024 { detail_sb.write_byte(100 as Byte) }
+  let detail_1k = detail_sb.to_string()
+  // 505 cards assigned to Wu with 1 KiB options[0].detail each + 1 card assigned to Lin
+  let sql_seed = "INSERT INTO chat(station,archived,id,ord,session,last_active,created_at,unread,mine,asks,running,waiting,watched,led,json) WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<=504) SELECT ?1,0,'d'||x,-(?2+1000+x),'d'||x,?2+1000+x,?2+x,0,1,1,0,0,0,0,json_object('id','d'||x,'session','d'||x,'createdAt',?2+x,'lastActiveAt',?2+1000+x,'creator',json_object('id','u-lin','email','lin@example.com'),'card',json_object('seq',3,'card',json_object('type','options','assignee','wu@example.com','options',json_array(json_object('label','Yes','detail',?3))))) FROM seq"
+  let _ = pcb_ok(c.db.run(sql_seed, params=[base_codec::json_str(st), base_codec::json_int64(base), base_codec::json_str(detail_1k)]))
+  let big_card_lin = "\"creator\":{\"id\":\"u-wu\",\"email\":\"wu@example.com\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\",\"detail\":\"" + detail_1k + "\"}]}}"
+  astra_seed_need(c, st, "d_lin", base + 600L, base + 50L, 1, big_card_lin)
+  // Parity cases: system card (vault/adb), login card, decision w/ and w/o card, need w/ message+decider, string creator
+  let parity_cases : Array[(String, String)] = [
+    ("p_vault_wu", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"wu@example.com\",\"vault\":{\"request\":\"r1\"}}}"),
+    ("p_vault_anon", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"vault\":{\"request\":\"r2\"}}}"),
+    ("p_adb_ext", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"ext@other.org\",\"adb\":{\"device\":\"d1\"}}}"),
+    ("p_login_ext", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":4,\"card\":{\"type\":\"login\",\"assignee\":\"ext@other.org\"}}"),
+    ("p_dec_card_wu", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"decision\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"wu@example.com\"}}"),
+    ("p_dec_opts", "\"creator\":{\"id\":\"u-wu\",\"email\":\"wu@example.com\"},\"decision\":{\"seq\":5,\"options\":[{\"label\":\"Go\",\"detail\":\"" + detail_1k + "\"}]}"),
+    ("p_need_wu", "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"need\":{\"seq\":6,\"message\":{\"text\":\"hi\"},\"decider\":\"wu@example.com\"}"),
+    ("p_creator_str", "\"creator\":\"wu@example.com\""),
+  ]
+  for i, pc in parity_cases {
+    astra_seed_need(c, st, pc.0, base + 700L + i.to_int64(), base + 60L + i.to_int64(), 1, pc.1)
+  }
+  r12_flush(c.db)
+
+  let sh_before = sh.ran.length()
+  let dm_out : Map[String, Bool] = Map::new()
+  let all_keys : Array[(String, Int, String)] = []
+  for x in 1..=505 { all_keys.push((st, 0, "d" + x.to_string())) }
+  all_keys.push((st, 0, "d_lin"))
+  for pc in parity_cases { all_keys.push((st, 0, pc.0)) }
+  let me_j = c.viewer_marks.me_json()
+  let mem = c.live_members_index(LW_WS)
+  let _ = pcb_ok(clp_fetch_decider_map(c.db, all_keys, me_j, fn() { mem }, dm_out))
+  let sh_after = sh.ran.length()
+  let decider_sql_bytes = clpt_sum_sql_bytes(c, sh, sh_before, sh_after)
+  // 514 keys must split across >= 3 batches (<= 256 per batch) and never read the 506 * 1 KiB detail payload
+  r9t_must(sh_after - sh_before >= 3, "514 keys must batch <=256 per SQL query, ran " + (sh_after - sh_before).to_string())
+  r9t_must(decider_sql_bytes < 120000, "minimal decider fields must skip 1KiB options.detail, got sql_bytes=" + decider_sql_bytes.to_string())
+  for i in sh_before..<sh_after {
+    r9t_must(sh.ran_params[i].length() <= 768, "batch exceeded safe bind-var bound: " + sh.ran_params[i].length().to_string())
+  }
+  for pc in parity_cases {
+    let full_j = nr_json("{" + pc.1 + "}")
+    let want = views::chat_needs_viewer(full_j, me_j, fn() { mem })
+    let got = dm_out.get(clp_decider_map_key(st, 0, pc.0)).unwrap_or(!want)
+    r9t_must(got == want, "parity mismatch for " + pc.0 + ": got=" + got.to_string() + " want=" + want.to_string())
+  }
+  r9t_must(dm_out.get(clp_decider_map_key(st, 0, "d_lin")) == Some(true), "d_lin must be true")
+  r9t_must(dm_out.get(clp_decider_map_key(st, 0, "d1")) == Some(false), "d1 must be false")
+  c.stop()
+  sh.dispose()
+}
+
+test "astra: P2-7 head_entry budget probe computes exact dm bytes with 0-byte drift" {
+  for want_me in [true, false] {
+    let rt = effect::Runtime::new()
+    let (c, st) = astra_setup_core(rt, "astra-p27-" + (if want_me { "me" } else { "oth" }))
+    let assignee = if want_me { "lin@example.com" } else { "wu@example.com" }
+    astra_seed_need(c, st, "one_exact_budget_row", 100L, 200L, 1, "\"creator\":{\"id\":\"u-lin\",\"email\":\"lin@example.com\"},\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"" + assignee + "\"}}")
+    r12_flush(c.db)
+    let full_v = r18_clp_view(c, "{\"scope\":\"all\",\"activeOnly\":true,\"limit\":10}")
+    r9t_must(full_v.chats.items.length() == 1 && full_v.chats.items[0].dm == Some(want_me), "seed dm mismatch")
+    let wire_only = core_bus::TypedChatListPluginDataView::{
+      ..full_v,
+      hostRows: None,
+      qfp: None,
+      snapVer: None,
+      rowCursors: None,
+      startOffset: None,
+      hostSearchApplied: None,
+    }
+    let exact = clp_json_bytes(wire_only)
+    r9t_must(exact > CLP_MIN_MAX_BYTES, "seed exact must exceed CLP_MIN_MAX_BYTES (256), got " + exact.to_string())
+    let eval_at = fn(cap : Int) -> Option[protocol::CoreEvent] {
+      c.evaluate_chat_list_plugin_topic(702L, protocol::Topic::{
+        name: "chatListPluginData",
+        params: [
+          ("scope", base_codec::json_str(LW_WS)),
+          ("includeMeta", base_codec::json_bool(true)),
+          ("maxBytes", base_codec::json_int(cap)),
+          ("query", nr_json("{\"scope\":\"all\",\"activeOnly\":true,\"limit\":10}")),
+        ],
+      })
+    }
+    match eval_at(exact) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatListPluginData(v))) =>
+      r9t_must(v.chats.items.length() == 1 && v.chats.items[0].dm == Some(want_me), "exact budget must fit with true dm")
+      other => panic("exact budget failed for want_me=" + want_me.to_string() + ": " + (match other { Some(protocol::CoreEvent::Err(_, e)) => e.code + " " + e.message; _ => "other" }))
+    }
+    match eval_at(exact - 1) {
+      Some(protocol::CoreEvent::Err(_, e)) if e.code == "payload_too_large" => ()
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatListPluginData(v2))) =>
+      panic("exact-1 returned view! exact=" + exact.to_string() + " v2_bytes=" + clp_json_bytes(v2).to_string() + " has_sum=" + v2.summary.is_some().to_string() + " full_has_sum=" + full_v.summary.is_some().to_string())
+      other => panic("exact-1 must reject with payload_too_large for want_me=" + want_me.to_string() + ": " + (match other { Some(protocol::CoreEvent::Err(_, e)) => e.code; _ => "other" }))
+    }
+    c.stop()
+  }
+}

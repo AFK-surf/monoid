@@ -1046,6 +1046,19 @@ fn ClientCore::evaluate_chat_list_plugin_v2(
     } else {
       None
     }
+    let head_dm : Option[Bool] = if head_wr.status == "need_human" {
+      let hmk = clp_decider_map_key(head_kr.station, head_kr.archived, head_kr.id)
+      if !dm_map.contains(hmk) {
+        match clp_fetch_decider_map(self.db, [(head_kr.station, head_kr.archived, head_kr.id)], viewer_me, get_members, dm_map) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) =>
+          return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
+      }
+      Some(dm_map.get(hmk).unwrap_or(true))
+    } else {
+      None
+    }
     let head_base_entry = core_bus::TypedClpChat::{
       k: head_kr.station + "/" + head_key_id,
       s: head_st_ref,
@@ -1057,7 +1070,7 @@ fn ClientCore::evaluate_chat_list_plugin_v2(
       parent: clp_decode_parent(head_wr.raw_parent, head_kr.station),
       u: head_kr.unread > 0,
       m: head_wr.mine == 1,
-      dm: if head_wr.status == "need_human" { Some(dm_map.get(clp_decider_map_key(head_kr.station, head_kr.archived, head_kr.id)).unwrap_or(false)) } else { None },
+      dm: head_dm,
       pin: head_kr.pinned_at.is_some(),
       f: head_folder,
       title: head_title,

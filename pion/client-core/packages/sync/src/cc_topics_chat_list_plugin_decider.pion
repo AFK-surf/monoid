@@ -25,27 +25,70 @@ fn clp_parse_opt_json(raw : Option[String]) -> Option[base_codec::Json] {
   }
 }
 
+fn clp_sql_is_sys_card(ok : String, pfx : String) -> String {
+  "CASE WHEN " + ok + " AND (" +
+  "substr(c.json -> '" + pfx + ".vault', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".adb', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".rig', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".signin', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".password', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".plugin', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".enroll', 1, 1) IS '{' OR " +
+  "substr(c.json -> '" + pfx + ".folderOrganize', 1, 1) IS '{'" +
+  ") THEN 1 ELSE 0 END"
+}
+
+fn clp_build_card_body(
+  is_obj : Int,
+  typ : Option[String],
+  assignee : Option[String],
+  is_sys : Int,
+) -> Option[base_codec::Json] {
+  if is_obj != 1 { return None }
+  let fs : Array[(String, base_codec::Json)] = []
+  match clp_parse_opt_json(typ) {
+    Some(t) => fs.push(("type", t))
+    None => ()
+  }
+  match clp_parse_opt_json(assignee) {
+    Some(a) => fs.push(("assignee", a))
+    None => ()
+  }
+  if is_sys == 1 {
+    fs.push(("vault", base_codec::json_obj([])))
+  }
+  Some(base_codec::json_obj(fs))
+}
+
 fn clp_build_decider_mini_row(
   card_seq : Option[String],
-  card_body : Option[String],
+  card_is_obj : Int,
+  card_type : Option[String],
+  card_assignee : Option[String],
+  card_is_sys : Int,
   dec_seq : Option[String],
-  dec_body : Option[String],
+  dec_is_obj : Int,
+  dec_type : Option[String],
+  dec_assignee : Option[String],
+  dec_is_sys : Int,
   dec_has_opts : Int,
   need_seq : Option[String],
   need_decider : Option[String],
   need_has_msg : Int,
-  creator_raw : Option[String],
+  creator_str : Option[String],
+  creator_email : Option[String],
+  creator_id : Option[String],
   opener_led : Int,
 ) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = []
-  match (clp_parse_opt_json(card_seq), clp_parse_opt_json(card_body)) {
+  match (clp_parse_opt_json(card_seq), clp_build_card_body(card_is_obj, card_type, card_assignee, card_is_sys)) {
     (Some(sq), Some(cb)) => fs.push(("card", base_codec::json_obj([("seq", sq), ("card", cb)])))
     _ => ()
   }
   match clp_parse_opt_json(dec_seq) {
     Some(sq) => {
       let dfs : Array[(String, base_codec::Json)] = [("seq", sq)]
-      match clp_parse_opt_json(dec_body) {
+      match clp_build_card_body(dec_is_obj, dec_type, dec_assignee, dec_is_sys) {
         Some(db) => dfs.push(("card", db))
         None => if dec_has_opts == 1 { dfs.push(("options", base_codec::json_arr([]))) }
       }
@@ -64,9 +107,20 @@ fn clp_build_decider_mini_row(
     }
     _ => ()
   }
-  match clp_parse_opt_json(creator_raw) {
+  match clp_parse_opt_json(creator_str) {
     Some(cr) => fs.push(("creator", cr))
-    None => ()
+    None => {
+      let cfs : Array[(String, base_codec::Json)] = []
+      match clp_parse_opt_json(creator_email) {
+        Some(em) => cfs.push(("email", em))
+        None => ()
+      }
+      match clp_parse_opt_json(creator_id) {
+        Some(cid) => cfs.push(("id", cid))
+        None => ()
+      }
+      if cfs.length() > 0 { fs.push(("creator", base_codec::json_obj(cfs))) }
+    }
   }
   if opener_led == 1 {
     fs.push(("opener", base_codec::json_obj([("led", base_codec::json_bool(true))])))
@@ -74,7 +128,8 @@ fn clp_build_decider_mini_row(
   base_codec::json_obj(fs)
 }
 
-/// Evaluate `views::chat_needs_viewer` for `keys` in one batched SQLite `->` query and record results into `out`.
+/// Evaluate `views::chat_needs_viewer` for `keys` in batched SQLite `->` queries (<= `CLP_DECIDER_SCAN_BATCH` per call)
+/// reading only the minimal fields required for decision ownership and record results into `out`.
 fn clp_fetch_decider_map(
   db : sql::Sql,
   keys : Array[(String, Int, String)],
@@ -92,36 +147,56 @@ fn clp_fetch_decider_map(
       missing.push(k)
     }
   }
-  if missing.length() > 0 {
+  let j = "c.json"
+  let ok = "json_valid(" + j + ")"
+  let mut off = 0
+  while off < missing.length() {
+    let end = if off + CLP_DECIDER_SCAN_BATCH < missing.length() { off + CLP_DECIDER_SCAN_BATCH } else { missing.length() }
+    let chunk : Array[(String, Int, String)] = Array::with_capacity(end - off)
+    for i in off..<end { chunk.push(missing[i]) }
     let params : Array[sql::SqlParam] = []
-    let j = "c.json"
-    let ok = "json_valid(" + j + ")"
-    let stmt = clp_dedup_keys_cte(missing, params) +
+    let stmt = clp_dedup_keys_cte(chunk, params) +
     " SELECT k.ord," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.card.seq' END," +
-    " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card' END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.card.card', 1, 1) IS '{' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card.type' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.card.card.assignee' END," +
+    " " + clp_sql_is_sys_card(ok, "$.card.card") + "," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.seq' END," +
-    " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card' END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.decision.card', 1, 1) IS '{' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card.type' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.decision.card.assignee' END," +
+    " " + clp_sql_is_sys_card(ok, "$.decision.card") + "," +
     " CASE WHEN " + ok + " AND (" + j + " -> '$.decision.options') IS NOT NULL AND (" + j + " -> '$.decision.options') <> 'null' THEN 1 ELSE 0 END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.need.seq' END," +
     " CASE WHEN " + ok + " THEN " + j + " -> '$.need.decider' END," +
-    " CASE WHEN " + ok + " AND ltrim(coalesce(" + j + " -> '$.need.message', '')) LIKE '{%' THEN 1 ELSE 0 END," +
-    " CASE WHEN " + ok + " THEN " + j + " -> '$.creator' END," +
-    " CASE WHEN " + ok + " AND (" + j + " -> '$.opener.led') = 'true' THEN 1 ELSE 0 END" +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.need.message', 1, 1) IS '{' THEN 1 ELSE 0 END," +
+    " CASE WHEN " + ok + " AND substr(" + j + " -> '$.creator', 1, 1) IS '\"' THEN " + j + " -> '$.creator' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.creator.email' END," +
+    " CASE WHEN " + ok + " THEN " + j + " -> '$.creator.id' END," +
+    " CASE WHEN " + ok + " AND (" + j + " -> '$.opener.led') IS 'true' THEN 1 ELSE 0 END" +
     " FROM kfull AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = k.archived AND c.id = k.id" +
     " ORDER BY k.ord"
     let rows = match store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> (Int, Bool) {
       let row_json = clp_build_decider_mini_row(
         r.col_opt_text(1),
-        r.col_opt_text(2),
+        r.col_int(2),
         r.col_opt_text(3),
         r.col_opt_text(4),
         r.col_int(5),
         r.col_opt_text(6),
-        r.col_opt_text(7),
-        r.col_int(8),
+        r.col_int(7),
+        r.col_opt_text(8),
         r.col_opt_text(9),
         r.col_int(10),
+        r.col_int(11),
+        r.col_opt_text(12),
+        r.col_opt_text(13),
+        r.col_int(14),
+        r.col_opt_text(15),
+        r.col_opt_text(16),
+        r.col_opt_text(17),
+        r.col_int(18),
       )
       (r.col_int(0), views::chat_needs_viewer(row_json, me, members))
     }) {
@@ -129,11 +204,12 @@ fn clp_fetch_decider_map(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     for pair in rows {
-      if pair.0 >= 0 && pair.0 < missing.length() {
-        let mk = clp_decider_map_key(missing[pair.0].0, missing[pair.0].1, missing[pair.0].2)
+      if pair.0 >= 0 && pair.0 < chunk.length() {
+        let mk = clp_decider_map_key(chunk[pair.0].0, chunk[pair.0].1, chunk[pair.0].2)
         out.set(mk, pair.1)
       }
     }
+    off = end
   }
   let mut needs_me = 0
   let mut needs_others = 0
