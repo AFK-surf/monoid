@@ -1085,14 +1085,26 @@ fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[core_bu
   })
 }
 
+fn cd_main_chat(station : String, item : Option[core_bus::TypedConnectView]) -> Option[core_bus::TypedConnectSession] {
+  guard item is Some(v) && v.bound is Some(s) else { return Option::None }
+  // titleText may be the activation instructions copied from the first message.
+  if station != "hub" || (v.onboarding.is_none() && v.connect.mode != "single-session") { return Some(s) }
+  let title = match s.title {
+    Some(name) if name != "" => name
+    _ => sf::t("web-pages.connect.mainSession", args=[("name", v.connect.name)])
+  }
+  Some(core_bus::TypedConnectSession::{ ..s, title_text: title })
+}
+
 ///|
 /// The chat a single session's messages all go into, `item` as it is now: its title, opening it, on one line; none yet, so.
 /// Either under the row's own title, which a chat's name of any length would leave no room beside it.
 fn cd_current_node(s : view::View, core : settings::Core, station : String, item : () -> Option[core_bus::TypedConnectView]) -> Unit {
-  let bound = fn() { match item() { Some(v) => v.bound; Option::None => Option::None } }
+  let bound = fn() { cd_main_chat(station, item()) }
   s.pick(fn() { bound() is Some(_) }, fn(r, has_bound) {
     sf::link_row_node(r, fn() { sf::t("web-pages.connect.current") }, fn() { cd_open_chat(core, station, signals::untracked(bound)) }, note=fn() {
-      match bound() { Some(bv) => bv.title_text; Option::None => sf::t("web-pages.connect.noSession") }
+      guard bound() is Some(bv) else { return sf::t("web-pages.connect.noSession") }
+      bv.title_text
     }, note_cut=has_bound, goes=has_bound, loc="src/sfpages/connect.pion@stillfail")
   }, loc="src/sfpages/connect.pion@stillfail")
 }
@@ -1119,7 +1131,14 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
   let sessions = fn() -> Array[core_bus::TypedConnectSession] {
     let out : Array[core_bus::TypedConnectSession] = []
     match item() {
-      Some(v) => { for s in v.sessions.items { out.push(s) } }
+      Some(v) => {
+        let bound = cd_main_chat(station, Some(v))
+        for s in v.sessions.items {
+          if station == "hub" && bound is Some(main) && s.key == main.key && s.station == main.station {
+            out.push(core_bus::TypedConnectSession::{ ..s, title_text: main.title_text })
+          } else { out.push(s) }
+        }
+      }
       Option::None => ()
     }
     out

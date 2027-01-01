@@ -1,0 +1,558 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// The onboarding's end: the colleague tells what it found (team_onboarding.pion, tob_debrief). From when it is set to work
+// that is one sheet over the whole page, which its report comes to stand on (team_onboarding_report.pion). Where something
+// is to be done first, the column says what, beside what is asked in Slack or the empty room of the brief. Nothing of it is
+// made up but the question asked in Slack, which says so. The Hub keeps how its work stands and the core reads the brief in
+// the thread it was posted in (TypedConnectOnboarding, HubReport); what was just asked for here stands till the Hub's record
+// says it (TobJust).
+
+/// How long the Hub gives a station to take the work, or its creator's choice to be gone on with.
+let tob_brief_due_ms : Double = 90000.0
+
+/// How long a brief is in the writing before it is said that none came.
+let tob_brief_long_ms : Double = 600000.0
+
+/// How its first brief stands. The Hub's first post and the brief itself, its first reply there, are apart.
+#derive(Eq)
+enum TobBrief {
+  /// Not known yet.
+  Quiet
+  OnItsWay
+  Choosing
+  Reading
+  /// There, being read of the station that has it; or that is offline.
+  Loading
+  /// Its station did not hand it over, for long enough to ask again.
+  Unread
+  Away
+  Ready
+  /// None came, or the work was not taken by its station.
+  Silent
+  Untaken
+}
+
+struct TobDebrief {
+  st : TeamOnboardingWs
+  /// Whom it is of, "" nobody yet.
+  id : signals::Computed[String]
+  /// Its connector, as its own page reads it.
+  r : HubReport
+  /// Whether it was set to work by who reads this, on this device: the messages it asks in are theirs.
+  mine : () -> Bool
+  /// What is waited for is late; the brief is being read for long enough to say so.
+  late : signals::Signal[Bool]
+  fetching : signals::Signal[Bool]
+  unread : signals::Signal[Bool]
+  /// How often it was asked for anew here, and how it is.
+  reads : signals::Signal[Int]
+  refresh : (String) -> Unit
+  /// It is set to work again, till the Hub answers, and why it was not.
+  asking : signals::Signal[Bool]
+  fault : signals::Signal[String]
+  face : signals::Computed[TobBrief]
+}
+
+fn tob_debrief_of(src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> TobDebrief {
+  let here = fn() { settings::here_of(core, w.id, w.name) }
+  let kept = fn() { team_onboarding_kept(core, w.id) }
+  // (whom it is of stays while that is not known for a moment: the page stays as it was)
+  let id = signals::computed(fn(was) {
+    if src.read_only { return "" }
+    let now = match kept() {
+      Some(k) => team_onboarding_about(core, here(), st, k, team_onboarding_connects(core, here()))
+      Option::None => Option::None
+    }
+    now.unwrap_or(was.unwrap_or(""))
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+  let r = hub_report_of(core, here, fn() { if id.get() == "" { Option::None } else { sfbase::connect_view_of(settings::connect_read(core, here(), "hub", id.get()).value) } }, true)
+  let (late, fetching, unread) = (signals::signal(false), signals::signal(false), signals::signal(false))
+  TobDebrief::{
+    st,
+    id,
+    r,
+    mine: fn() { id.get() != "" && (kept() == Some("done:" + id.get()) || (st.just.get() is Some(just) && just.id == id.get())) },
+    late,
+    fetching,
+    unread,
+    reads: signals::signal(0),
+    refresh: fn(id) { (src.refresh)("connect", settings::connect_asked(signals::untracked(here), "hub", id)) },
+    asking: signals::signal(false),
+    fault: signals::signal(""),
+    face: signals::computed(fn(was) {
+      let now = tob_brief_of(r, tob_held(st, r, id.get()), late, fetching, unread)
+      let was = was.unwrap_or(TobBrief::Quiet)
+      // (read again for a moment, what was said stays; its report is looked for under what was there)
+      let still = id.get() != "" && (now == TobBrief::Quiet || (now == TobBrief::Loading && r.reporting() && [TobBrief::Reading, .Ready].contains(was)))
+      if still { was } else { now }
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail"),
+  }
+}
+
+/// What was just asked for here, while the record of `id` (`r`) says nothing of it.
+fn tob_held(st : TeamOnboardingWs, r : HubReport, id : String) -> Option[TobJust] {
+  guard st.just.get() is Some(just) && just.id == id else { return Option::None }
+  let now = r.of(Option::None, fn(o) { tob_stamp(Some(o)) })
+  if now is Option::None || now == just.over { Some(just) } else { Option::None }
+}
+
+/// Whether its brief is there, and not yet whether it wrote a report beside it.
+fn HubReport::reporting(self : HubReport) -> Bool {
+  self.of(false, fn(o) { o.brief is Some(b) && b.state == "ready" && b.report_reading == Some(true) })
+}
+
+fn tob_brief_of(r : HubReport, held : Option[TobJust], late : signals::Signal[Bool], fetching : signals::Signal[Bool], unread : signals::Signal[Bool]) -> TobBrief {
+  if held is Some(just) { return if just.choosing { .Choosing } else if late.get() { .Untaken } else { .OnItsWay } }
+  r.of(TobBrief::Quiet, fn(o) {
+    match o.status {
+      "choosing" => TobBrief::Choosing
+      "pending" | "applying" if !late.get() => TobBrief::OnItsWay
+      "delivered" =>
+      match match o.brief { Some(b) => b.state; Option::None => "none" } {
+        // (whether it wrote a report is known in a moment: the sheet is not laid by one thing, then by the other)
+        "ready" => if !r.reporting() || unread.get() { TobBrief::Ready } else if fetching.get() { TobBrief::Loading } else { TobBrief::Quiet }
+        "away" => TobBrief::Away
+        "loading" => if unread.get() { TobBrief::Unread } else if fetching.get() { TobBrief::Loading } else { TobBrief::Quiet }
+        _ => if late.get() || (r.chat() is Some(b) && b.tone == "red") { TobBrief::Silent } else { TobBrief::Reading }
+      }
+      _ => TobBrief::Untaken
+    }
+  })
+}
+
+/// The creator of the colleague `id` was seen to be asked where its brief goes, while the Hub's record was `over`. What of
+/// that record (`stamp`) is waited for since, and when it was first seen.
+struct TobChose {
+  id : String
+  over : Option[(String, String, Int64)]
+  stamp : Option[(String, String, Int64)]
+  at : Double
+}
+
+/// When what is waited for of the work `o` began: the Hub counts from when it was asked for, and its creator may take long
+/// to choose. So what comes after a choice seen here is counted from when it was seen to come, and work it says no time of
+/// from when it was first seen.
+fn TobDebrief::since(self : TobDebrief, o : core_bus::TypedConnectOnboarding) -> Double {
+  let began = if o.triggered_at > 0L { o.triggered_at.to_double() } else { self.first_seen(o) }
+  let stamp = tob_stamp(Some(o))
+  guard self.st.chose.v is Some(chose) && chose.id == self.id.get() && stamp != chose.over else { return began }
+  let at = if chose.stamp == stamp { chose.at } else { (self.r.core.now)() }
+  self.st.chose.v = Some(TobChose::{ ..chose, stamp, at })
+  if at > began { at } else { began }
+}
+
+fn TobDebrief::first_seen(self : TobDebrief, o : core_bus::TypedConnectOnboarding) -> Double {
+  let of = self.id.get() + "\n" + o.report_id + "\n" + o.status
+  if self.st.undated.v is Some(was) && was.0 == of { return was.1 }
+  let now = (self.r.core.now)()
+  self.st.undated.v = Some((of, now))
+  now
+}
+
+/// When what is waited for is late, none where nothing is. Whether its creator is still asked where the brief goes then: a
+/// choice that never comes leaves what the Hub's record says, and what may be done of that.
+fn TobDebrief::due(self : TobDebrief) -> Option[(Double, Bool)] {
+  let id = self.id.get()
+  let asked = fn(over : Option[(String, String, Int64)]) { self.st.chose.v = Some(TobChose::{ id, over, stamp: Option::None, at: 0.0 }) }
+  if tob_held(self.st, self.r, id) is Some(just) {
+    if !just.choosing {
+      self.st.chose.v = Option::None
+      return Some((just.at + tob_brief_due_ms, false))
+    }
+    asked(just.over)
+    return if just.over is Some(was) && was.0 != "choosing" { Some((just.at + tob_brief_long_ms, true)) } else { Option::None }
+  }
+  self.r.of(Option::None, fn(o) {
+    if o.status == "choosing" { asked(tob_stamp(Some(o))) }
+    if o.status == "pending" || o.status == "applying" { return Some((self.since(o) + tob_brief_due_ms, false)) }
+    if o.status == "delivered" && !(o.brief is Some(b) && b.state == "ready") { return Some((self.since(o) + tob_brief_long_ms, false)) }
+    Option::None
+  })
+}
+
+/// Deadlines alone: the core says the rest as it comes.
+fn TobDebrief::watches(self : TobDebrief, v : view::View) -> Unit {
+  let unwait = signals::ref_new(fn() { })
+  v.reacts(fn() { self.due() }, fn(due) {
+    (unwait.v)()
+    unwait.v = fn() { }
+    self.late.set(false)
+    guard due is Some((at, choosing)) else { return }
+    let passes = fn() { if choosing { self.st.just.set(Option::None) } else { self.late.set(true) } }
+    let left = at - (self.r.core.now)()
+    if left > 0.0 { unwait.v = ui::after(v, left, passes, later=true) } else { passes() }
+  })
+  let (cancel, seen) = (signals::ref_new(fn() { }), signals::ref_new(0))
+  v.reacts(fn() { (self.r.reporting() || self.r.of(false, fn(o) { o.brief is Some(b) && b.state == "loading" }), self.reads.get()) }, fn(now) {
+    let (loading, reads) = now
+    (cancel.v)()
+    cancel.v = fn() { }
+    signals::batch(fn() {
+      // (asked for anew by a press: that shows at once)
+      self.fetching.set(loading && reads != seen.v)
+      self.unread.set(false)
+    })
+    seen.v = reads
+    if !loading { return }
+    let shows = ui::after(v, 300.0, fn() { self.fetching.set(true) }, later=true)
+    let ends = ui::after(v, tob_brief_due_ms, fn() { self.unread.set(true) }, later=true)
+    cancel.v = fn() {
+      shows()
+      ends()
+    }
+  })
+  v.reacts(fn() { self.face.get() }, fn(_) { self.fault.set("") }, at_start=false)
+}
+
+// --- What it says -----------------------------------------------------------------------------------------------------------
+
+fn TobDebrief::name(self : TobDebrief) -> String {
+  cd_cv_str(cd_cv_of((self.r.item)()), fn(c) { c.name })
+}
+
+fn TobDebrief::reply(self : TobDebrief) -> Option[core_bus::TypedOnboardingBrief] {
+  self.r.of(Option::None, fn(o) { o.brief })
+}
+
+/// Where it reports, as a sentence has it.
+fn TobDebrief::place(self : TobDebrief) -> String {
+  if self.r.unchosen() { return "Slack" }
+  if self.r.direct() { return sf::t("web-main.onboarding.debrief.place.direct") }
+  let channel = self.r.channel()
+  if channel == "" { "Slack" } else { channel }
+}
+
+/// What it asks, as its card in Slack has it: "" where that says none, none where it asks nothing.
+fn TobDebrief::asks(self : TobDebrief) -> Option[String] {
+  if self.face.get() != TobBrief::Ready { return Option::None }
+  match self.reply() {
+    Some(b) => match b.asks { Some(q) => Some(q.title); Option::None => Option::None }
+    Option::None => Option::None
+  }
+}
+
+fn TobDebrief::title(self : TobDebrief) -> String {
+  sf::t(match self.face.get() {
+    Quiet => return ""
+    OnItsWay => "web-main.onboarding.debrief.starting.title"
+    Choosing => if (self.mine)() { "web-main.onboarding.debrief.choosing.title" } else { "web-main.onboarding.debrief.choosing.otherTitle" }
+    Reading => "web-main.onboarding.debrief.reading.title"
+    Loading => "web-main.onboarding.debrief.loading.title"
+    Unread => "web-main.onboarding.debrief.unread.title"
+    Away => "web-main.onboarding.debrief.away.title"
+    Ready => "web-main.onboarding.debrief.ready.title"
+    Silent => "web-main.onboarding.debrief.silent.title"
+    Untaken => "web-main.onboarding.debrief.untaken.title"
+  })
+}
+
+/// Every title it may have beside the column: one size for them all.
+fn tob_debrief_titles() -> Array[String] {
+  collections::arr_map([
+    "web-main.onboarding.debrief.choosing.title",
+    "web-main.onboarding.debrief.choosing.otherTitle",
+    "web-main.onboarding.debrief.unread.title",
+    "web-main.onboarding.debrief.away.title",
+    "web-main.onboarding.debrief.silent.title",
+    "web-main.onboarding.debrief.untaken.title",
+  ], fn(key) { sf::t(key) })
+}
+
+fn TobDebrief::lead(self : TobDebrief) -> String {
+  let admin = self.r.admin()
+  sf::t(match self.face.get() {
+    Quiet | Ready => return ""
+    OnItsWay => "web-main.onboarding.debrief.starting.lead"
+    Choosing => if (self.mine)() { "web-main.onboarding.debrief.choosing.lead" } else { "web-main.onboarding.debrief.choosing.otherLead" }
+    Reading => "web-main.onboarding.debrief.reading.lead"
+    Loading => "web-main.onboarding.debrief.loading.lead"
+    Unread => "web-main.onboarding.debrief.unread.lead"
+    Away => "web-main.onboarding.debrief.away.lead"
+    Silent => if admin { "web-main.onboarding.debrief.silent.lead" } else { "web-main.onboarding.debrief.silent.ask" }
+    Untaken => if admin { "web-main.onboarding.debrief.untaken.lead" } else { "web-main.onboarding.debrief.untaken.ask" }
+  }, args=[("name", self.name()), ("place", self.place())])
+}
+
+// --- What can be done -------------------------------------------------------------------------------------------------------
+
+/// Where it goes on in Slack: its latest post there, its channel, or the messages between it and who reads this; "" none
+/// that everyone who reads this could open.
+fn TobDebrief::slack_link(self : TobDebrief) -> String {
+  let post = self.r.post_link()
+  if post != "" { return post }
+  let channel = self.r.channel_link()
+  if channel != "" { return channel }
+  if !(self.mine)() { return "" }
+  self.r.of("", fn(o) { if o.mode == "dm" && o.report_channel_id != "" { "https://slack.com/app_redirect?channel=" + o.report_channel_id } else { "" } })
+}
+
+/// The messages it asks in where the brief goes, or Slack where the Hub did not say which they are.
+fn TobDebrief::choice_link(self : TobDebrief) -> String {
+  match self.st.just.get() {
+    Some(just) if just.id == self.id.get() && just.dm != "" => "https://slack.com/app_redirect?channel=" + just.dm
+    _ => "https://app.slack.com/client"
+  }
+}
+
+fn TobDebrief::opens(self : TobDebrief, link : () -> String) -> Unit {
+  let url = signals::untracked(link)
+  if url != "" { (self.r.core.open_link)(url) }
+}
+
+fn TobDebrief::chooses(self : TobDebrief) -> Unit {
+  self.opens(fn() { self.choice_link() })
+}
+
+fn TobDebrief::looks(self : TobDebrief) -> Unit {
+  self.opens(fn() { self.slack_link() })
+}
+
+fn TobDebrief::act(self : TobDebrief) -> TobAct {
+  let looks = if self.slack_link() == "" { TobAct::Rest } else { TobAct::Look }
+  match self.face.get() {
+    Quiet | OnItsWay => Rest
+    Choosing => if (self.mine)() { Choose } else { Rest }
+    Reading | Loading | Away => looks
+    Unread => Reread
+    Ready => if looks == TobAct::Look && self.asks() is Some(_) { Reply } else { looks }
+    Silent | Untaken =>
+    if !self.r.admin() {
+      if self.face.get() == TobBrief::Silent { looks } else { Rest }
+    } else if self.r.of(false, fn(o) { self.resumes(o) || o.signal_channels.items.length() > 0 }) {
+      Again
+    } else {
+      Repick
+    }
+  }
+}
+
+/// Its brief read again of its station, and nothing else: its work is done.
+fn TobDebrief::rereads(self : TobDebrief) -> Unit {
+  let id = self.id.untracked()
+  if id == "" { return }
+  (self.refresh)(id)
+  self.reads.set(self.reads.untracked() + 1)
+}
+
+/// Whether the Hub still has where the brief goes, and may go on from there.
+fn TobDebrief::resumes(self : TobDebrief, o : core_bus::TypedConnectOnboarding) -> Bool {
+  let expired = self.late.get() && (o.status == "applying" || o.status == "pending")
+  (o.status == "retryable" || expired) && (o.mode == "dm" || o.report_channel_id != "")
+}
+
+/// What it was first asked with, as the record of it stands.
+fn TobDebrief::asked_with(self : TobDebrief, o : core_bus::TypedConnectOnboarding) -> Array[(String, codec::Json)] {
+  let params : Array[(String, codec::Json)] = [
+    ("channelIds", codec::Json::Array(collections::arr_map(o.signal_channels.items.to_array(), fn(ch) { settings::str(ch.id) }))),
+    ("startOnboarding", codec::Json::True),
+    ("proactiveLoop", hub_bool(o.proactive_loop)),
+    ("reportId", settings::str(o.report_id)),
+  ]
+  if o.status == "delivered" { params.push(("forceOnboarding", codec::Json::True)) }
+  if o.mode == "public_channel" && o.report_channel_id != "" {
+    params.push(("reportChannel", settings::obj([
+      ("mode", settings::str("existing")),
+      ("channelId", settings::str(o.report_channel_id)),
+      ("inviteUserIds", codec::Json::Array([])),
+    ])))
+  }
+  let email = utf16::trim(signals::untracked(self.r.here).email, chars=" \t\n")
+  if email != "" { params.push(("recipientEmail", settings::str(email))) }
+  params
+}
+
+/// Set to work again: on from where it stopped where the Hub has that, else asked for anew, once, as it was first. What
+/// went wrong is said under the button.
+fn TobDebrief::again(self : TobDebrief) -> Unit {
+  guard signals::untracked(fn() { self.r.of(Option::None, fn(o) { Some(o) }) }) is Some(o) else { return }
+  let id = self.id.untracked()
+  self.fault.set("")
+  let done = fn(r : Result[codec::Json, codec::Json]) {
+    match r {
+      Ok(said) =>
+      match tob_just(id, Some(said), tob_stamp(Some(o)), (self.r.core.now)()) {
+        // (or taken since: the record says so next)
+        Some(just) => if settings::text(Some(said), "reason") != "already_queued" { self.st.just.set(Some(just)) }
+        Option::None => self.fault.set(sf::t("web-main.onboarding.stationFailed"))
+      }
+      Err(e) => self.fault.set(if settings::text(Some(e), "code") == "unavailable" { sf::t("web-main.onboarding.stationFailed") } else { settings::error_text(e) })
+    }
+  }
+  let full = fn() { self.r.asks("joinChannels", self.asked_with(o), self.asking, done) }
+  if !signals::untracked(fn() { self.resumes(o) }) { return full() }
+  // (one asked before there was a choice has none to go on from: only that refusal asks anew)
+  self.r.asks("joinChannels", [], self.asking, fn(r) {
+    if r is Err(e) && settings::text(Some(e), "code") == "invalid" && o.signal_channels.items.length() > 0 {
+      if signals::untracked(fn() { self.r.admin() && self.r.of(false, fn(now) { now == o }) }) { full() }
+    } else {
+      done(r)
+    }
+  })
+}
+
+// --- The column -------------------------------------------------------------------------------------------------------------
+
+let tob_asked_words : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, w=ui::Len::Full)
+
+let tob_channel_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Muted, wrap=false, w=.Cut)
+
+/// What changed while it was looked at comes in; what is only read late just stands.
+fn TobDebrief::part_node(self : TobDebrief, p : view::View, draw : (view::View, TobBrief) -> Unit) -> Unit {
+  let was = signals::ref_new(TobBrief::Quiet)
+  p.pick(fn() { self.face.get() }, at_once=true, fn(b, face) {
+    if ![TobBrief::Quiet, .Loading, .Away].contains(was.v) { tob_comes(b) }
+    was.v = face
+    draw(b, face)
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+}
+
+/// The step in `b`. On a narrow page the sheet is the page itself.
+fn TobPage::debrief_node(self : TobPage, b : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  b.show(fn() { d.face.get() == TobBrief::Quiet }, at_once=true, tob_reading_node, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+  b.pick(fn() { if d.face.get() == TobBrief::Quiet { 0 } else if f.near && d.staged() { 1 } else { 2 } }, at_once=true, fn(all, how) {
+    all.shrink(.Is(0.0)) |> ignore
+    match how {
+      0 => ()
+      1 => self.sheet_node(all, f)
+      _ => self.waits_node(all, f)
+    }
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+}
+
+/// Where something is to be done first: what, the one thing to do, then the channels it is in and what else may be done.
+fn TobPage::waits_node(self : TobPage, all : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  let apart = fn(p : view::View) { p.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore }
+  d.part_node(all, fn(t, _) { tob_heading_node(t, f, tob_debrief_titles, fn() { d.title() }, fn() { d.lead() }) })
+  if f.near {
+    all.box(fn(c) {
+      apart(c)
+      self.brief_node(c, f)
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+  } else {
+    all.show(fn() { self.act() != Rest }, at_once=true, fn(acts) {
+      apart(acts)
+      self.button_node(acts)
+      self.note_node(acts, false)
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+  }
+  self.places_node(all, f)
+}
+
+/// The channels it is in, picked again by who may; and the way to look in Slack where the button does something else.
+fn TobPage::places_node(self : TobPage, b : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  let link = fn(p : view::View, words : () -> String, press : () -> Unit) {
+    sf::link_node(p, words, press, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail").min_height(.Is(if f.near { Some(44.0) } else { None })) |> ignore
+  }
+  let others = fn() { d.r.of(0L, fn(o) { o.restricted_channel_count }) }
+  b.show(fn() { d.r.of(0, fn(o) { o.signal_channels.items.length() }) > 0 || others() > 0L }, at_once=true, fn(s) {
+    s.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))).gap(.Is(2.0)) |> ignore
+    s.box(fn(head) {
+      head.row(.Is(true)).wraps(.Is(Some(0.0))).gap(.Is(16.0)).lines_up(.Is(Some(.Middle))) |> ignore
+      sf::words_node(head, fn() { sf::t("web-pages.connect.report.channels") }, fn() { tob_label_words }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail").grow(.Is(1.0)) |> ignore
+      head.show(fn() { d.r.admin() && self.act() != Repick }, at_once=true, fn(at) {
+        link(at, fn() { sf::t("web-main.onboarding.debrief.change") }, fn() { self.repick() })
+      }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+    s.box(fn(names) {
+      names.row(.Is(true)).wraps(.Is(Some(0.0))).gap(.Is(12.0)) |> ignore
+      names.each(fn() { d.r.of([], fn(o) { o.signal_channels.items.to_array() }) }, fn(ch) { ch.id }, at_once=true, fn(slot, ch) {
+        slot.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        sf::words_node(slot, fn() { "#" + ch.get().name }, fn() { tob_channel_words }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+      names.show(fn() { others() > 0L }, at_once=true, fn(slot) {
+        sf::words_node(slot, fn() { sf::t("web-pages.connect.report.others", args=[("n", others().to_string())]) }, fn() { tob_channel_words }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+      }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+  let looks = fn() { (self.act() == Again || self.act() == Reread) && d.slack_link() != "" }
+  b.show(looks, at_once=true, fn(r) {
+    r.shrink(.Is(0.0)).lines_up(.Is(Some(.Start))).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
+    link(r, fn() { sf::t("web-main.onboarding.debrief.ready.look") }, fn() { d.looks() })
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail")
+}
+
+// --- The brief --------------------------------------------------------------------------------------------------------------
+
+/// How wide the room of the brief is at most.
+let tob_brief_most : Double = 640.0
+
+let tob_kept_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Subtle)
+
+/// Beside the column: the brief in the middle where there is room round it, scrolled where there is not.
+fn TobPage::brief_side_node(self : TobPage, c : view::View, f : TobFrame) -> Unit {
+  ui::scroll_box(c, fn(all) {
+    all.box(fn(at) {
+      at
+      .shrink(.Is(0.0))
+      .min_height(.By(fn() { Some((f.h)() - 24.0) }))
+      .padding(.Is((32.0, 32.0, 32.0, 32.0)))
+      .lines_up(.Is(Some(.Middle)))
+      .lies_along(.Is(.Middle))
+      |> ignore
+      self.brief_node(at, f)
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+}
+
+/// The brief as it stands in Slack, or what is in its place.
+fn TobPage::brief_node(self : TobPage, parent : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  d.part_node(parent, fn(at, face) {
+    at.width_share(.Is(1.0)).max_width(.Is(Some(if face == TobBrief::Choosing { 500.0 } else { tob_brief_most }))).shrink(.Is(0.0)) |> ignore
+    if face == TobBrief::Quiet { return }
+    sf::settings_card_shell_node(at)
+    at.shadow(.By(fn() { sf::comma_shadow_sm() })) |> ignore
+    tob_card_head(at, fn() {
+      let channel = d.r.channel()
+      if face == TobBrief::Choosing || d.r.direct() || channel == "" { sf::t("web-main.onboarding.debrief.card.direct", args=[("name", d.name())]) } else { channel }
+    }, fn(b) { if face == TobBrief::Choosing { tob_sample(b) } })
+    at.box(fn(b) {
+      // (its foot clear of the round corner, whatever ends there)
+      b.padding(.Is((tob_card_pad, 16.0, tob_card_pad, 28.0))) |> ignore
+      match face {
+        Choosing => {
+          b.hides(.Is(true)).points(.Is(false)) |> ignore
+          d.post_node(b, f, fn(t) { tob_choice_node(t) })
+        }
+        _ => sf::words_node(b, fn() { sf::t("web-main.onboarding.debrief.card.empty") }, fn() { tob_kept_words }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+  })
+}
+
+/// A post of the colleague's: its name, then what it says, in line with its name, or on a narrow page under its
+/// face, as wide as the card.
+fn TobDebrief::post_node(self : TobDebrief, p : view::View, f : TobFrame, says : (view::View) -> Unit) -> Unit {
+  let face = if f.near { 28.0 } else { 32.0 }
+  p.box(fn(l) {
+    l.row(.Is(true)).gap(.Is(10.0)).lines_up(.Is(Some(.Middle))) |> ignore
+    tob_mark(l, face)
+    l.box(fn(said) {
+      said.row(.Is(true)).gap(.Is(6.0)).lines_up_baseline(.Is(true)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      sf::words_node(said, fn() { self.name() }, fn() { tob_who_words }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail").shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      tob_app_tag(said)
+    }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+  p.box(fn(t) {
+    t.padding(.Is((if f.near { 0.0 } else { face + 10.0 }, if f.near { 8.0 } else { 2.0 }, 0.0, 0.0))).gap(.Is(12.0)) |> ignore
+    says(t)
+  }, loc="src/sfpages/team_onboarding_debrief.pion@stillfail") |> ignore
+}
+
+/// What it asks in Slack, where the brief goes: a likeness of it, answered there.
+fn tob_choice_node(t : view::View) -> Unit {
+  tob_said_node(t, fn() { sf::t("web-main.onboarding.debrief.card.choose") })
+  tob_chips_node(t, ["web-main.onboarding.debrief.card.toNew", "web-main.onboarding.debrief.card.toOld", "web-main.onboarding.debrief.card.toDirect"])
+}
