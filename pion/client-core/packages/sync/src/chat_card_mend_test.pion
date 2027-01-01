@@ -75,91 +75,32 @@ test "chat card mend: an open page mends an unknown non-system card without anot
   sh.dispose()
 }
 
-test "card compat P1 #1 & #2: legacy cached blank questions card heals in place via SSE thread + chat-shared, decision.reply posts, reconnect is zero-write idempotent, and upgrade restores native card" {
+test "card compat: legacy client receives station-degraded text shared row + entry and decision.reply posts" {
   let rt = effect::Runtime::new()
   let remote = ChStation::new()
   let (db, sh) = oe_db(rt)
   let core = ac_core(rt, remote, db)
-  let q_card = "{\"type\":\"questions\",\"title\":\"Deploy\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"
   let t_card = "{\"type\":\"text\",\"assignee\":\"lin@example.com\",\"placeholder\":\"Reply with answers\"}"
-  let cached_q_entry = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Confirm\",\"card\":" + q_card + ",\"at\":1010}"
-  let healed_t_entry = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Confirm\\n\\n**Deploy**\\n\\n1. Proceed? (single choice)\\n   - Yes\\n   - No\",\"card\":" + t_card + ",\"at\":1010}"
-  let raw_q_row = card_mend_row().replace(
-    "\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]",
-    "\"type\":\"questions\",\"title\":\"Deploy\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Proceed?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]",
-  )
-  let healed_t_row = card_mend_row()
+  let degraded_entry = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Confirm\\n\\n**Deploy**\\n\\n1. Proceed? (single choice)\\n   - Yes\\n   - No\",\"card\":" + t_card + ",\"at\":1010}"
+  let degraded_row = card_mend_row()
   .replace("\"text\":\"Merge it?\"", "\"text\":\"Confirm\\n\\n**Deploy**\\n\\n1. Proceed? (single choice)\\n   - Yes\\n   - No\"")
   .replace(
     "\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]",
     "\"type\":\"text\",\"assignee\":\"lin@example.com\",\"placeholder\":\"Reply with answers\"",
   )
-  let read_entry10 = fn() -> String {
-    match db.all("SELECT json FROM entry WHERE thread = 7 AND n = 10 LIMIT 1", []) {
-      Ok(rows) if rows.length() == 1 && rows[0].length() == 1 => match rows[0][0] { base_codec::Json::Str(s) => s; _ => "" }
-      _ => ""
-    }
-  }
-  let read_chat_row = fn() -> String {
-    match db.all("SELECT json FROM chat WHERE id = 'k1' LIMIT 1", []) {
-      Ok(rows) if rows.length() == 1 && rows[0].length() == 1 => match rows[0][0] { base_codec::Json::Str(s) => s; _ => "" }
-      _ => ""
-    }
-  }
-  let count_sql_writes_since = fn(start : Int) -> Int {
-    let mut writes = 0
-    for i in start..<sh.ran.length() {
-      let s = sh.ran[i].trim()
-      if s.starts_with("INSERT") || s.starts_with("UPDATE") || s.starts_with("DELETE") || s.starts_with("REPLACE") {
-        writes += 1
-      }
-    }
-    writes
-  }
 
-  // 1. Pre-cache BOTH raw questions shared row AND raw questions entry (exact pre-upgrade 0.1.19868 cache state).
-  ac_put(core, raw_q_row)
-  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), cached_q_entry])
+  // Legacy client receives degraded shared row + degraded entry from station.
+  ac_put(core, degraded_row)
+  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), degraded_entry])
   let _ = ac_card(core, 1, 10)
   ac_settle(core)
-  ch_must(read_entry10().contains("\"type\":\"questions\""), "precondition: entry cached as raw questions")
-  ch_must(read_chat_row().contains("\"type\":\"questions\""), "precondition: shared row cached as raw questions")
 
-  // 2. SSE resume delivers id-less event: thread + event: chat-shared with degraded type: "text" -> both heal in place.
-  oe_echo(core, [healed_t_entry])
-  card_mend_push(core, healed_t_row)
-  ac_settle(core)
-  let _ = core.drain_frame()
-  let healed_entry_disk = read_entry10()
-  let healed_row_disk = read_chat_row()
-  ch_must(healed_entry_disk.contains("\"type\":\"text\"") && healed_entry_disk.contains("Proceed?"), "SSE thread must heal cached entry to text card: " + healed_entry_disk)
-  ch_must(healed_row_disk.contains("\"type\":\"text\"") && healed_row_disk.contains("Proceed?"), "SSE chat-shared must heal cached shared row to text card: " + healed_row_disk)
-
-  // 3. decision.reply succeeds via row_asked_card and sends POST /threads/7/messages (no reply_in_chat refusal).
+  // decision.reply succeeds via row_asked_card and sends POST /threads/7/messages (no reply_in_chat refusal).
   let _ = ch_ok(core, 2, "decision.reply", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":10,\"text\":\"1. Yes\"}")
   ac_settle(core)
-  ch_must(remote.count("POST", "/threads/7/messages") == 1, "decision.reply must post message after healed shared row + entry")
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "decision.reply must post message after station-degraded shared row + entry")
   remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
   ac_settle(core)
-  let _ = core.drain_frame()
-
-  // 4. Re-delivering identical degraded SSE frames on reconnect produces ZERO SQLite writes.
-  let sql_start = sh.ran.length()
-  oe_echo(core, [healed_t_entry])
-  card_mend_push(core, healed_t_row)
-  ac_settle(core)
-  let tally_noop = overlay_test_take(core, core.drain_frame())
-  ch_must(!tally_noop.commit, "identical SSE refresh on reconnect must not commit")
-  ch_must(count_sql_writes_since(sql_start) == 0, "identical SSE refresh on reconnect must execute zero SQLite writes")
-
-  // 5. After client upgrades to support questions, SSE delivers native type: "questions" -> restores BOTH entry & shared row.
-  oe_echo(core, [cached_q_entry])
-  card_mend_push(core, raw_q_row)
-  ac_settle(core)
-  let restored_entry = read_entry10()
-  let restored_row = read_chat_row()
-  ch_must(restored_entry.contains("\"type\":\"questions\""), "upgraded SSE must restore native questions entry on disk: " + restored_entry)
-  ch_must(restored_row.contains("\"type\":\"questions\""), "upgraded SSE must restore native questions shared row on disk: " + restored_row)
 
   core.stop()
   sh.dispose()

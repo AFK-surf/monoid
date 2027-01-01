@@ -49,16 +49,6 @@ fn rows_made_with(raw : base_codec::Json) -> String {
   base_codec::json_stringify(base_codec::json_obj([("connects", base_codec::json_arr(connects))]))
 }
 
-let HEAL_DRIP_MS : Int64 = 250L
-let HEAL_DRIP_MAX_BYTES : Int = EVENTS_STREAM_FRAME_MAX / 4
-
-struct PendingCardHeal {
-  chat_id : String
-  thread_id : Int64
-  mut entry_idx : Int
-  mut sent_shared : Bool
-}
-
 struct EventClient {
   mut ask : host_mesh::MemberAsk
   lang : String
@@ -73,8 +63,6 @@ struct EventClient {
   logins : Map[String,String]
   profile_patch : Bool
   compat : RuntimeCompat
-  pending_heals : Array[PendingCardHeal]
-  mut next_heal_at : Int64
 }
 
 struct LocalEventClient {
@@ -153,23 +141,11 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
   match host_http::EventLog::from_kept(screens_scoped_log(base_codec::json_get(handed,"log").unwrap_or(base_codec::json_null())),now) {
     Ok(log) => {
       ev.log = log
-      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" && k != "activeQuestions" { ev.handed.set(k,v) } } }; _ => () }
+      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" && k != "shared" && k != "names" { ev.handed.set(k,v) } } }; _ => () }
       load_handed_names(handed, ev.shared.names)
       match load_handed_shared(handed, now) {
         Some((rows, current)) => {
           ev.shared.told = Some(rows)
-          let has_aq = load_handed_active_questions(handed, ev.shared.active_questions)
-          if !has_aq {
-            for id in rows.keys() {
-              if let Some(raw_row) = rows.get(id) {
-                if raw_row.contains("\"questions\"") {
-                  ev.shared.needs_active_questions_hydrate = true
-                  ev.queue_shared_dirty([], [], true)
-                  break
-                }
-              }
-            }
-          }
           if !current { ev.queue_shared_dirty([], [], true) }
         }
         None => ()
@@ -227,18 +203,13 @@ fn MemberEvents::agent_promoted(self : MemberEvents, token : Int64) -> Unit {
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
 fn MemberEvents::open_doc(self : MemberEvents, ask : host_mesh::MemberAsk, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
   if host_runtime::cancelled(ask.cancel) { return }
-  if self.shared.told.is_some() && !self.shared.needs_active_questions_hydrate {
+  if self.shared.told.is_some() {
     if self.open_ready_doc(ask, true, overview_doc_of, live_host=live_host) { on_opened(ask.token()) }
     return
   }
   self.shared.pending_opens.push(ask)
-  if self.shared.reading {
-    if self.shared.needs_active_questions_hydrate {
-      self.shared.pending_whole = true
-    }
-  } else {
-    let is_baseline = self.shared.told.is_none()
-    match self.submit_shared_job([], [], true, is_baseline) {
+  if !self.shared.reading {
+    match self.submit_shared_job([], [], true, true) {
       LaneAccepted => ()
       _ => {
         let _ = self.shared.pending_opens.pop()
@@ -268,7 +239,7 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
   let client = EventClient::{
     ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, rates, live, live_subs: [],
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
-    profile_patch, compat, pending_heals: [], next_heal_at: 0L,
+    profile_patch, compat,
   }
   if client.running && !client.spare {
     self.flush_all_live_deltas()
@@ -290,7 +261,6 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
     omitted_live = true
     opening_wire = project_sse_piece(compat, fallback.to_string())
   }
-  let (opening_wire, pending_heals) = self.opening_active_questions(ask.viewer, compat, opening_wire)
   let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   if running {
@@ -305,10 +275,6 @@ fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk,
   if !ask.try_stream(200,headers,opening_wire) {
     self.overview_disconnected(overview_key(ask.viewer, lang), events_now())
     return false
-  }
-  if pending_heals.length() > 0 {
-    for h in pending_heals { client.pending_heals.push(h) }
-    client.next_heal_at = events_now() + HEAL_DRIP_MS
   }
   let tok = ask.token()
   self.register_member(tok, client)
@@ -600,201 +566,6 @@ fn MemberEvents::edit_target_cards_for_frame(self : MemberEvents, frame : String
   }
 }
 
-fn build_heal_shared_frame(entry : ActiveQuestionsEntry, compat : RuntimeCompat, max_frame_bytes : Int) -> String {
-  if entry.shared_row_json == "" { return "" }
-  let mut row = match base_codec::json_parse(entry.shared_row_json) {
-    Ok(v) if is_obj(v) => v
-    _ => return ""
-  }
-  if !compat.card.is_full() {
-    row = readops_core::project_shared_row_cards(row, compat.card)
-  }
-  if compat.shared_slim {
-    row = readops_core::shared_slim_row(row)
-  }
-  let mut sf = "event: chat-shared\ndata: " + base_codec::json_stringify(row) + "\n\n"
-  if !compat.full {
-    sf = project_sse_piece(compat, sf)
-  }
-  if sf.to_bytes().length() > max_frame_bytes { "" } else { sf }
-}
-
-// Packs as many entries from `items[start_idx..]` as fit strictly within `max_frame_bytes` after projection.
-// Any single entry whose projected frame alone exceeds `max_frame_bytes` is skipped so an oversized frame is never built.
-fn build_heal_thread_frame(
-  tid : Int64,
-  items : Array[String],
-  start_idx : Int,
-  compat : RuntimeCompat,
-  max_frame_bytes : Int,
-) -> (String, Int) {
-  let n = items.length()
-  let target_cards : Map[Int64, base_codec::Json] = Map::new()
-  if !compat.card.is_full() && n > 0 {
-    if let Ok(first_e) = base_codec::json_parse(items[0]) {
-      let c = prop(first_e, "card")
-      if is_obj(c) {
-        let seq = match prop(first_e, "seq") { Num(v, _) => v.to_int64(); _ => match prop(first_e, "n") { Num(v, _) => v.to_int64(); _ => 0L } }
-        if seq > 0L { target_cards.set(seq, c) }
-      }
-    }
-  }
-  let mut idx = start_idx
-  while idx < n {
-    let raw1 = "event: thread\ndata: {\"id\":" + tid.to_string() + ",\"entries\":[" + items[idx] + "]}\n\n"
-    let proj1 = if compat.full { raw1 } else { project_sse_piece(compat, raw1, target_cards=target_cards) }
-    if proj1.to_bytes().length() > max_frame_bytes {
-      idx += 1
-      continue
-    }
-    let mut best = proj1
-    let mut joined = items[idx]
-    idx += 1
-    while idx < n {
-      let cand_joined = joined + "," + items[idx]
-      let raw_cand = "event: thread\ndata: {\"id\":" + tid.to_string() + ",\"entries\":[" + cand_joined + "]}\n\n"
-      let proj_cand = if compat.full { raw_cand } else { project_sse_piece(compat, raw_cand, target_cards=target_cards) }
-      if proj_cand.to_bytes().length() > max_frame_bytes { break }
-      best = proj_cand
-      joined = cand_joined
-      idx += 1
-    }
-    return (best, idx)
-  }
-  ("", n)
-}
-
-// Appends id-less `event: thread` + `event: chat-shared` frames for active non-archived `questions` cards
-// visible to `viewer` up to `max_bytes`. Any remaining items are returned as `PendingCardHeal` work
-// drained asynchronously by `tick()` via `drip_pending_heals()` (never synchronous `try_more` loops on open).
-fn MemberEvents::opening_active_questions(
-  self : MemberEvents,
-  viewer : host_mesh::Viewer,
-  compat : RuntimeCompat,
-  opening_wire : String,
-  max_bytes~ : Int = EVENTS_STREAM_FRAME_MAX,
-) -> (String, Array[PendingCardHeal]) {
-  if self.shared.active_questions.length() == 0 { return (opening_wire, []) }
-  let chunk_budget = if max_bytes / 2 > 0 { max_bytes / 2 } else { max_bytes }
-  let first = StringBuilder::new()
-  first.write_string(opening_wire)
-  let mut cur_bytes = opening_wire.to_bytes().length()
-  let pending : Array[PendingCardHeal] = []
-  let mut overflowed = false
-  let mut added = false
-  for id in self.shared.active_questions.keys() {
-    let entry = match self.shared.active_questions.get(id) { Some(e) => e; None => continue }
-    if !self.thread_exists_for_viewer(viewer, entry.thread_id) || !sees_ws(viewer, entry.ws) { continue }
-    if overflowed {
-      pending.push(PendingCardHeal::{ chat_id: entry.chat_id, thread_id: entry.thread_id, entry_idx: 0, sent_shared: false })
-      continue
-    }
-    let mut idx = 0
-    while idx < entry.entries_items.length() {
-      let (frame, next_idx) = build_heal_thread_frame(entry.thread_id, entry.entries_items, idx, compat, chunk_budget)
-      if frame == "" {
-        idx = next_idx
-        continue
-      }
-      let fb = frame.to_bytes().length()
-      if cur_bytes + fb > max_bytes {
-        overflowed = true
-        pending.push(PendingCardHeal::{ chat_id: entry.chat_id, thread_id: entry.thread_id, entry_idx: idx, sent_shared: false })
-        break
-      }
-      first.write_string(frame)
-      cur_bytes += fb
-      added = true
-      idx = next_idx
-    }
-    if overflowed { continue }
-    let sf = build_heal_shared_frame(entry, compat, chunk_budget)
-    if sf != "" {
-      let sb = sf.to_bytes().length()
-      if cur_bytes + sb > max_bytes {
-        overflowed = true
-        pending.push(PendingCardHeal::{ chat_id: entry.chat_id, thread_id: entry.thread_id, entry_idx: entry.entries_items.length(), sent_shared: false })
-      } else {
-        first.write_string(sf)
-        cur_bytes += sb
-        added = true
-      }
-    }
-  }
-  if !added { (opening_wire, pending) } else { (first.to_string(), pending) }
-}
-
-fn MemberEvents::cancel_pending_heals_for_thread(self : MemberEvents, tid : Int64) -> Unit {
-  if tid <= 0L { return }
-  for token in self.clients.keys() {
-    let c = self.clients[token]
-    if c.pending_heals.length() == 0 { continue }
-    let kept : Array[PendingCardHeal] = []
-    for h in c.pending_heals {
-      if h.thread_id != tid { kept.push(h) }
-    }
-    if kept.length() != c.pending_heals.length() {
-      c.pending_heals.clear()
-      for h in kept { c.pending_heals.push(h) }
-    }
-  }
-}
-
-fn MemberEvents::drip_pending_heals(self : MemberEvents, now : Int64, max_bytes~ : Int = HEAL_DRIP_MAX_BYTES) -> Unit {
-  for token in self.clients.keys() {
-    let c = self.clients[token]
-    if c.pending_heals.length() == 0 || now < c.next_heal_at { continue }
-    let sb = StringBuilder::new()
-    let mut bytes = 0
-    while c.pending_heals.length() > 0 {
-      let h = c.pending_heals[0]
-      let entry = match self.shared.active_questions.get(h.chat_id) {
-        Some(e) if e.thread_id == h.thread_id && self.thread_exists_for_viewer(c.ask.viewer, e.thread_id) && sees_ws(c.ask.viewer, e.ws) => e
-        _ => {
-          let _ = c.pending_heals.remove(0)
-          continue
-        }
-      }
-      if h.entry_idx < entry.entries_items.length() {
-        let (frame, next_idx) = build_heal_thread_frame(entry.thread_id, entry.entries_items, h.entry_idx, c.compat, max_bytes)
-        if frame == "" {
-          h.entry_idx = next_idx
-          continue
-        }
-        let fb = frame.to_bytes().length()
-        if bytes > 0 && bytes + fb > max_bytes { break }
-        sb.write_string(frame)
-        bytes += fb
-        h.entry_idx = next_idx
-        continue
-      }
-      if !h.sent_shared {
-        let sf = build_heal_shared_frame(entry, c.compat, max_bytes)
-        if sf == "" {
-          h.sent_shared = true
-          let _ = c.pending_heals.remove(0)
-          continue
-        }
-        let fb = sf.to_bytes().length()
-        if bytes > 0 && bytes + fb > max_bytes { break }
-        sb.write_string(sf)
-        bytes += fb
-        h.sent_shared = true
-      }
-      let _ = c.pending_heals.remove(0)
-    }
-    if bytes > 0 {
-      if !c.ask.try_more(sb.to_string(), false) {
-        c.pending_heals.clear()
-        continue
-      }
-    }
-    if c.pending_heals.length() > 0 {
-      c.next_heal_at = now + HEAL_DRIP_MS
-    }
-  }
-}
-
 // Nothing of session `key` in flight (`#live`'s `{type:"clear"}`, its `key` beside it).
 fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}" }
 
@@ -814,7 +585,7 @@ fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::V
     let compat = runtime_compat_from_headers(headers)
     for e in self.log.after(since.unwrap_or("")) {
       if self.replays(viewer,lang,e) {
-        let mut piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
+        let mut piece = e.text
         if !compat.full {
           let edit_targets = if !compat.card.is_full() && piece.contains("event: thread\n") && piece.contains("\"kind\":\"edit\"") {
             self.edit_target_cards_for_frame(piece)
@@ -827,6 +598,7 @@ fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::V
             project_sse_piece(compat, piece)
           }
         }
+        if slim { piece = slim_shared_frame(piece, None) }
         let piece_bytes = piece.to_bytes().length()
         if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX {
           resumes = false
@@ -1057,10 +829,6 @@ fn slim_shared_frame(text : String, live : Option[base_codec::Json]) -> String {
 // Appends what is told to the log and tells it to each stream it is for.
 fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Json, to : base_codec::Json, of : Option[String]) -> Unit {
   self.notify_status()
-  if name == "thread" {
-    let tid = match prop(data, "id") { Num(n, _) => n.to_int64(); _ => 0L }
-    if tid > 0L { self.cancel_pending_heals_for_thread(tid) }
-  }
   let logged = self.log.append(name,base_codec::json_stringify(data),to,events_now(),of)
   let same_members : Array[Int64] = []
   let compact_members : Array[Int64] = []
@@ -1072,6 +840,12 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
     let c = self.clients[token]
     if !self.reaches(c.ask.viewer,c.lang,to) { continue }
     let slim = name == "chat-shared" && c.compat.shared_slim
+    if slim && !c.compat.card.is_full() {
+      let projected = project_sse_piece(c.compat, logged.text)
+      let piece = slim_shared_frame(projected, None)
+      let _ = c.ask.try_more(piece, false)
+      continue
+    }
     if slim && compact == "" { compact = slim_shared_frame(logged.text, Some(data)) }
     let frame = if slim { compact } else { logged.text }
     if may_have_edit && !c.compat.card.is_full() && !edit_targets_loaded {
@@ -1155,21 +929,14 @@ fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
 
 fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {
   if self.shared_has_work() { return 0L }
-  let mut best : Int64 = if self.wants_ping() {
-    if self.next_ping <= now { 0L } else { self.next_ping - now }
-  } else if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L {
+  if self.wants_ping() {
+    return if self.next_ping <= now { 0L } else { self.next_ping - now }
+  }
+  if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L {
     let expire = self.listened + host_http::EVENTS_KEPT_MS
-    if expire <= now { 0L } else { expire - now }
-  } else {
-    -1L
+    return if expire <= now { 0L } else { expire - now }
   }
-  for token in self.clients.keys() {
-    let c = self.clients[token]
-    if c.pending_heals.length() == 0 { continue }
-    let d = if c.next_heal_at <= now { 0L } else { c.next_heal_at - now }
-    if best < 0L || d < best { best = d }
-  }
-  best
+  -1L
 }
 
 fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
@@ -1178,7 +945,6 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   // timer: a deadline (a session's output quiet for `RATE_WINDOW_MS`, live_now.pion)
   self.rates_quiet(now)
   self.tick_throttled(now)
-  self.drip_pending_heals(now)
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
     self.log.clear()
     self.clear_told_overviews()
@@ -1312,34 +1078,6 @@ fn MemberEvents::sees_thread(self : MemberEvents, viewer : host_mesh::Viewer, id
   match found { Some(ws) => sees_ws(viewer, ws); None => viewer.home }
 }
 
-// Like `sees_thread`, but returns `false` when the thread no longer exists (used for active-card healing so deleted threads are never emitted).
-fn MemberEvents::thread_exists_for_viewer(self : MemberEvents, viewer : host_mesh::Viewer, id : Int64) -> Bool {
-  let cache = self.samples.thread_ws
-  let keep = self.db.autocommit()
-  if keep {
-    let gen = sql_db::thread_ws_write_gen()
-    if self.samples.thread_ws_gen != gen {
-      cache.clear()
-      self.samples.thread_ws_gen = gen
-    }
-    match cache.get(id) {
-      Some(Some(ws)) => return sees_ws(viewer, ws)
-      Some(None) => return false
-      None => ()
-    }
-  }
-  let found = match self.db.first("SELECT s.ws FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 LIMIT 1", [sql_db::int64_to_json(id)]) {
-    Ok(Some(row)) => Some(sql_db::row_val(row, "ws"))
-    Ok(None) => None
-    Err(_) => return false
-  }
-  if keep {
-    if cache.length() >= EVENT_WS_LIMIT { cache.clear() }
-    cache.set(id, found)
-  }
-  match found { Some(ws) => sees_ws(viewer, ws); None => false }
-}
-
 fn MemberEvents::sees_job(self : MemberEvents, viewer : host_mesh::Viewer, id : String) -> Bool {
   let cache = self.samples.job_ws
   let keep = self.db.autocommit()
@@ -1406,7 +1144,7 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   // (a session's summary being read or waiting to be: its `session` not in the log yet, so none is written)
   let shared_reading = self.shared.reading
   // A second handover may precede the reader pool. Never stamp unchecked rows with the current version.
-  let shared_pending = self.shared.told.is_some() && (self.shared_has_pending() || self.shared.needs_active_questions_hydrate)
+  let shared_pending = self.shared.told.is_some() && self.shared_has_pending()
   let sessions_reading = self.shared.sessions.reading
   let sessions_pending = self.shared.sessions.pending_at.length()
   let dirty_shared = shared_reading || shared_pending || sessions_reading || sessions_pending > 0
@@ -1448,12 +1186,7 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   fields.push(("overviews",base_codec::json_arr([])))
   if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
   match self.shared.told {
-    Some(told) => {
-      fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))
-      if !self.shared.needs_active_questions_hydrate {
-        fields.push(("activeQuestions", encode_handed_active_questions(self.shared.active_questions)))
-      }
-    }
+    Some(told) => fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))
     None => ()
   }
   match encode_handed_names(self.shared.names) {

@@ -1112,29 +1112,6 @@ fn project_thread_entry_views(
   Ok(readops_core::project_entries_cards(views, compat, target_cards=target_cards))
 }
 
-/// Wire views for a single entry `seq` and all `edit` entries targeting `seq` in `thread_id`,
-/// reusing `entry_views` 1:1 with `thread_entries` for SSE active-card refresh frames.
-pub fn thread_entry_and_edits(
-  db : sql_db::Db,
-  client : builders_core::ShellClient,
-  data : String,
-  sep : String,
-  ask : base_codec::Json,
-  thread_id : Int64,
-  seq : Int64,
-) -> Result[Array[base_codec::Json], readops_core::ReadError] {
-  let known = readops_core::Known::of(db, client, data, sep, ask)
-  let thread = sql_db::int64_to_json(thread_id)
-  let rows = match db.all(
-    "SELECT * FROM entries WHERE thread = ? AND (n = CAST(? AS INTEGER) OR (kind = 'edit' AND target = CAST(? AS INTEGER))) ORDER BY n",
-    [thread, int_text(seq), int_text(seq)],
-  ) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::ReadError::Sql(e))
-  }
-  entry_views(db, known, thread, rows, false)
-}
-
 /// views.ts `letters`.
 pub fn thread_letters(
   db : sql_db::Db,

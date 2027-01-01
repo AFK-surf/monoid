@@ -5,7 +5,6 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "readops_local"
-import "readops_views"
 import "sql_db"
 
 // Shared chat list baseline, incremental diffing (`chat-shared` / `chat-shared-removed`),
@@ -51,74 +50,6 @@ fn SharedOfJob::deliver(self : SharedOfJob, done : SharedOfDone) -> Unit {
   wake()
 }
 
-struct ActiveQuestionsEntry {
-  chat_id : String
-  ws : base_codec::Json
-  thread_id : Int64
-  seq : Int64
-  entries_items : Array[String]
-  shared_row_json : String
-}
-
-fn active_questions_for_rows(
-  conn : ReadConn,
-  data : String,
-  names_map : Map[String, String],
-  body : String,
-) -> String {
-  if !body.contains("\"questions\"") { return body }
-  let parsed = match base_codec::json_parse(body) {
-    Ok(j) => j
-    Err(_) => return body
-  }
-  let rows = match base_codec::json_get(parsed, "rows") {
-    Some(base_codec::Json::Arr(rs)) => rs
-    _ => return body
-  }
-  let found : Array[base_codec::Json] = []
-  let names_pairs : Array[base_codec::Json] = []
-  for k in names_map.keys() {
-    if let Some(v) = names_map.get(k) {
-      names_pairs.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
-    }
-  }
-  let ask_doc = base_codec::json_obj([
-    ("lang", base_codec::json_str("zh")),
-    ("names", base_codec::json_arr(names_pairs)),
-    ("args", base_codec::json_obj([])),
-  ])
-  for row in rows {
-    if prop(row, "archived") is Bool(true) { continue }
-    let card_wrap = prop(row, "card")
-    if !is_obj(card_wrap) { continue }
-    let inner_card = prop(card_wrap, "card")
-    if !is_obj(inner_card) || field(inner_card, "type") != "questions" { continue }
-    let chat_id = field(row, "id")
-    if chat_id == "" { continue }
-    let tid = match prop(row, "thread") { Num(n, _) => n.to_int64(); _ => 0L }
-    let seq = match prop(card_wrap, "seq") { Num(n, _) => n.to_int64(); _ => 0L }
-    if tid <= 0L || seq <= 0L { continue }
-    let entries = match readops_views::thread_entry_and_edits(conn.db, builders_core::ShellClient::new(), data, peer_path_sep(), ask_doc, tid, seq) {
-      Ok(vs) if vs.length() > 0 => vs
-      _ => continue
-    }
-    let ws = match base_codec::json_get(row, "ws") {
-      Some(base_codec::Json::Str(w)) => base_codec::json_str(w)
-      _ => base_codec::json_null()
-    }
-    found.push(base_codec::json_obj([
-      ("id", base_codec::json_str(chat_id)),
-      ("ws", ws),
-      ("thread", sql_db::int64_to_json(tid)),
-      ("seq", sql_db::int64_to_json(seq)),
-      ("entries", base_codec::json_arr(entries)),
-      ("row", row),
-    ]))
-  }
-  if found.length() == 0 { return body }
-  base_codec::json_stringify(with_key(parsed, "activeQuestions", base_codec::json_arr(found)))
-}
-
 // On the members' read lane's connection (`LaneJob::SharedOf`).
 fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bring : Option[BringBudget] = Some(BringBudget::whole())) -> Unit {
   let names_map : Map[String, String] = Map::new()
@@ -140,8 +71,7 @@ fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bri
   }
   let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring)
   let ok = rep.status == 200
-  let body = if ok { active_questions_for_rows(conn, self.data, names_map, rep.body) } else { rep.body }
-  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, status: rep.status, body })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, status: rep.status, body: rep.body })
 }
 
 fn SharedOfJob::refuse(self : SharedOfJob, why : host_http::Reply) -> Unit {
@@ -197,9 +127,6 @@ struct SharedEventsState {
   mut workload_told : Int64
   mut workload_due : Int64
   mut workload_pending : Bool
-  active_questions : Map[String, ActiveQuestionsEntry]
-  evicted_thread_gen : Map[Int64, Int64]
-  mut needs_active_questions_hydrate : Bool
 }
 
 fn SharedEventsState::new() -> SharedEventsState {
@@ -238,9 +165,6 @@ fn SharedEventsState::new() -> SharedEventsState {
     workload_told: -WORKLOAD_EVERY_MS,
     workload_due: -1L,
     workload_pending: false,
-    active_questions: Map::new(),
-    evicted_thread_gen: Map::new(),
-    needs_active_questions_hydrate: false,
   }
 }
 
@@ -415,61 +339,6 @@ fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[Str
     _ => false
   }
   Some((map, current))
-}
-
-fn encode_handed_active_questions(active : Map[String, ActiveQuestionsEntry]) -> base_codec::Json {
-  let items : Array[base_codec::Json] = []
-  for id in active.keys() {
-    let e = match active.get(id) { Some(v) => v; None => continue }
-    let entries : Array[base_codec::Json] = []
-    for raw_e in e.entries_items {
-      if let Ok(v) = base_codec::json_parse(raw_e) { entries.push(v) }
-    }
-    if entries.length() == 0 { continue }
-    let row = match base_codec::json_parse(e.shared_row_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
-    items.push(base_codec::json_obj([
-      ("id", base_codec::json_str(e.chat_id)),
-      ("ws", e.ws),
-      ("thread", sql_db::int64_to_json(e.thread_id)),
-      ("seq", sql_db::int64_to_json(e.seq)),
-      ("entries", base_codec::json_arr(entries)),
-      ("row", row),
-    ]))
-  }
-  base_codec::json_arr(items)
-}
-
-fn load_handed_active_questions(handed : base_codec::Json, active : Map[String, ActiveQuestionsEntry]) -> Bool {
-  match base_codec::json_get(handed, "activeQuestions") {
-    Some(base_codec::Json::Arr(items)) => {
-      active.clear()
-      for item in items {
-        let chat_id = field(item, "id")
-        let tid = match prop(item, "thread") { Num(n, _) => n.to_int64(); _ => 0L }
-        let seq = match prop(item, "seq") { Num(n, _) => n.to_int64(); _ => 0L }
-        let entries_arr = match prop(item, "entries") { Arr(xs) if xs.length() > 0 => xs; _ => continue }
-        if chat_id == "" || tid <= 0L || seq <= 0L { continue }
-        let entries_items : Array[String] = Array::with_capacity(entries_arr.length())
-        for e in entries_arr { entries_items.push(base_codec::json_stringify(e)) }
-        let ws = match base_codec::json_get(item, "ws") {
-          Some(base_codec::Json::Str(w)) => base_codec::json_str(w)
-          _ => base_codec::json_null()
-        }
-        let row_val = prop(item, "row")
-        let shared_row_json = if is_obj(row_val) { base_codec::json_stringify(row_val) } else { "" }
-        active.set(chat_id, ActiveQuestionsEntry::{
-          chat_id,
-          ws,
-          thread_id: tid,
-          seq,
-          entries_items,
-          shared_row_json,
-        })
-      }
-      true
-    }
-    _ => false
-  }
 }
 
 fn load_handed_names(handed : base_codec::Json, names : Map[String, String]) -> Unit {
@@ -686,9 +555,6 @@ fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
   self.clear_shared_pending()
   self.cancel_shared_waiters()
   self.shared.flushed_gen = self.shared.dirty_gen
-  self.shared.active_questions.clear()
-  self.shared.evicted_thread_gen.clear()
-  self.shared.needs_active_questions_hydrate = false
   self.reset_sessions()
   self.drain_pending_opens_503()
 }
@@ -918,68 +784,7 @@ fn MemberEvents::flush_shared(self : MemberEvents) -> Unit {
   }
 }
 
-fn apply_active_questions_from(state : SharedEventsState, read_json : base_codec::Json, clear_all : Bool, touched_ids : Array[String], job_dirty_gen : Int64) -> Unit {
-  if clear_all {
-    state.active_questions.clear()
-    let stale_evictions : Array[Int64] = []
-    for tid in state.evicted_thread_gen.keys() {
-      if let Some(egen) = state.evicted_thread_gen.get(tid) {
-        if egen <= job_dirty_gen { stale_evictions.push(tid) }
-      }
-    }
-    for tid in stale_evictions { let _ = state.evicted_thread_gen.remove(tid) }
-  } else {
-    for id in touched_ids { let _ = state.active_questions.remove(id) }
-  }
-  match base_codec::json_get(read_json, "activeQuestions") {
-    Some(base_codec::Json::Arr(items)) => {
-      for item in items {
-        let chat_id = field(item, "id")
-        let tid = match prop(item, "thread") { Num(n, _) => n.to_int64(); _ => 0L }
-        let seq = match prop(item, "seq") { Num(n, _) => n.to_int64(); _ => 0L }
-        let entries_arr = match prop(item, "entries") { Arr(xs) if xs.length() > 0 => xs; _ => continue }
-        if chat_id == "" || tid <= 0L || seq <= 0L { continue }
-        match state.evicted_thread_gen.get(tid) {
-          Some(egen) if egen > job_dirty_gen => continue
-          _ => ()
-        }
-        let entries_items : Array[String] = Array::with_capacity(entries_arr.length())
-        for e in entries_arr { entries_items.push(base_codec::json_stringify(e)) }
-        let ws = match base_codec::json_get(item, "ws") {
-          Some(base_codec::Json::Str(w)) => base_codec::json_str(w)
-          _ => base_codec::json_null()
-        }
-        let row_val = prop(item, "row")
-        let shared_row_json = if is_obj(row_val) { base_codec::json_stringify(row_val) } else { "" }
-        state.active_questions.set(chat_id, ActiveQuestionsEntry::{
-          chat_id,
-          ws,
-          thread_id: tid,
-          seq,
-          entries_items,
-          shared_row_json,
-        })
-      }
-    }
-    _ => ()
-  }
-}
-
-fn MemberEvents::evict_active_question_thread(self : MemberEvents, tid : Int64) -> Unit {
-  if tid <= 0L { return }
-  self.shared.dirty_gen += 1L
-  self.shared.evicted_thread_gen.set(tid, self.shared.dirty_gen)
-  let drop_ids : Array[String] = []
-  for id in self.shared.active_questions.keys() {
-    if let Some(aq) = self.shared.active_questions.get(id) {
-      if aq.thread_id == tid { drop_ids.push(id) }
-    }
-  }
-  for id in drop_ids { let _ = self.shared.active_questions.remove(id) }
-  self.cancel_pending_heals_for_thread(tid)
-}
-
-fn MemberEvents::apply_shared_baseline(self : MemberEvents, read_json : base_codec::Json, job_dirty_gen~ : Int64 = 0L) -> Map[String, String] {
+fn MemberEvents::apply_shared_baseline(self : MemberEvents, read_json : base_codec::Json) -> Map[String, String] {
   let map : Map[String, String] = Map::new()
   match base_codec::json_get(read_json, "rows") {
     Some(base_codec::Json::Arr(rows)) => {
@@ -991,11 +796,10 @@ fn MemberEvents::apply_shared_baseline(self : MemberEvents, read_json : base_cod
     _ => ()
   }
   self.shared.told = Some(map)
-  apply_active_questions_from(self.shared, read_json, true, [], job_dirty_gen)
   map
 }
 
-fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::Json, job_dirty_gen~ : Int64 = 0L) -> Unit {
+fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::Json) -> Unit {
   let told = match self.shared.told {
     Some(m) => m
     None => return
@@ -1056,20 +860,11 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
   }
   let gone : Array[String] = []
   let gone_set : Map[String, Bool] = Map::new()
-  let mut is_whole_diff = true
-  let touched : Array[String] = []
   match base_codec::json_get(read_json, "scope") {
     Some(base_codec::Json::Arr(ids)) => {
-      is_whole_diff = false
       for item in ids {
         match item {
-          base_codec::Json::Str(id) => {
-            touched.push(id)
-            if !now_map.contains(id) && told.contains(id) && !gone_set.contains(id) {
-              gone_set.set(id, true)
-              gone.push(id)
-            }
-          }
+          base_codec::Json::Str(id) if !now_map.contains(id) && told.contains(id) && !gone_set.contains(id) => { gone_set.set(id, true); gone.push(id) }
           _ => ()
         }
       }
@@ -1082,8 +877,6 @@ fn MemberEvents::apply_shared_diff(self : MemberEvents, read_json : base_codec::
       }
     }
   }
-  for id in now_map.keys() { touched.push(id) }
-  apply_active_questions_from(self.shared, read_json, is_whole_diff, touched, job_dirty_gen)
   for id in gone {
     let old_ws = match told.get(id) {
       Some(prev) => shared_row_ws(prev)
@@ -1152,9 +945,6 @@ fn MemberEvents::shared_read_done_at_doc(
   self.shared.inflight_done = None
   self.shared.inflight_cancel = None
   if !done.ok {
-    if self.shared.needs_active_questions_hydrate {
-      self.drain_pending_opens_503()
-    }
     if !done.is_baseline && !self.shared.draining_handover && self.shared_listening() && is_transient_read_503(done.status, done.body) {
       self.handle_shared_transient_503(now_mono, done.status, done.body)
       return
@@ -1175,7 +965,7 @@ fn MemberEvents::shared_read_done_at_doc(
   self.shared.shared_retry.record_success()
   self.shared.shared_retry_waiting = false
   if done.is_baseline {
-    let _ = self.apply_shared_baseline(read_json, job_dirty_gen=done.dirty_gen)
+    let _ = self.apply_shared_baseline(read_json)
     let waiting : Array[host_mesh::MemberAsk] = []
     for ask in self.shared.pending_opens {
       waiting.push(ask)
@@ -1203,29 +993,7 @@ fn MemberEvents::shared_read_done_at_doc(
       self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
     }
   } else {
-    let is_whole_diff = !(base_codec::json_get(read_json, "scope") is Some(base_codec::Json::Arr(_)))
-    self.apply_shared_diff(read_json, job_dirty_gen=done.dirty_gen)
-    if self.shared.needs_active_questions_hydrate && is_whole_diff {
-      self.shared.needs_active_questions_hydrate = false
-      let waiting : Array[host_mesh::MemberAsk] = []
-      for ask in self.shared.pending_opens {
-        waiting.push(ask)
-      }
-      self.shared.pending_opens.clear()
-      for ask in waiting {
-        if self.open_ready_doc(ask, true, overview_doc_of, live_host=live_host) {
-          on_opened(ask.token())
-        }
-      }
-      let waiting_local : Array[PendingLocalOpen] = []
-      for loc in self.shared.pending_local_opens {
-        waiting_local.push(loc)
-      }
-      self.shared.pending_local_opens.clear()
-      for loc in waiting_local {
-        let _ = loc.ch.send(self.open_local(loc.query, loc.last_id, loc.out, had_shared=true))
-      }
-    }
+    self.apply_shared_diff(read_json)
     if done.dirty_gen > self.shared.flushed_gen { self.shared.flushed_gen = done.dirty_gen }
     self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
     self.flush_shared()
@@ -1328,8 +1096,6 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       }
       Some(base_codec::Json::Str("threadRemoved")) => {
         self.samples.clear_joined_ws()
-        let tid = match base_codec::json_get(c, "id") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
-        self.evict_active_question_thread(tid)
         whole = true
         self.tell("thread-removed", base_codec::json_obj([("id", str(c, "id"))]), sees("ws", str(c, "ws")), None)
       }

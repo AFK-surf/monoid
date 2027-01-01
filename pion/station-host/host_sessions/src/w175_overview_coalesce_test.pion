@@ -60,7 +60,6 @@ test "w175 member events preempt background work only with a listener" (w : Worl
     ask: ar_ask("GET", "/events", "", "owner"), lang: "en", noping: true,
     running: false, spare: false, rates: false, live: [], live_subs: [], host: false,
     logs: [], logins: Map::new(), profile_patch: true, compat: runtime_compat_from_headers("{}"),
-    pending_heals: [], next_heal_at: 0L,
   })
   let start = overview_now()
   ev.overviews.accounts_changed_background(start + 60000L)
