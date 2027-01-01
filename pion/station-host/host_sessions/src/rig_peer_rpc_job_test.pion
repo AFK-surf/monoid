@@ -1,10 +1,14 @@
-// Zero-sleep unit tests for `Job::RigPeerRpc` WaitPool offload and `DEVICES_ACTOR_BUSY_ERR` semantics:
-// - `handle_rig_rpc_request` returns immediately without blocking the caller, handles full/stopped pools,
-//   `devices == None`, `refuse_wait_job`, and `job_kind == "RigPeerRpc"`;
-// - async `rig.describe` completes only after the worker gate channel releases and attaches host metadata;
-// - `check_rig_peer_gate_with` fails closed on `DEVICES_ACTOR_BUSY_ERR`;
-// - `reconcile_rig_jobs` with `rig_running_grant_allows` keeps running jobs on `DEVICES_ACTOR_BUSY_ERR`
-//   and stops them on real permission denial.
+// Zero-sleep unit tests for `Job::RigPeerRpc` WaitPool offload and `DEVICES_ACTOR_BUSY_ERR` /
+// `DEVICES_ACTOR_TIMEOUT_ERR` semantics:
+// - `handle_rig_rpc_request` skips cancelled requests, rejects missing/busy/stopping pools without
+//   leaking slots, enqueues into `DevicesActor` synchronously on the caller thread (FIFO), and
+//   `refuse_wait_job` / `job_kind` match;
+// - async `rig.describe` completes after the worker gate releases and attaches host metadata;
+// - in-flight `RigPeerRpcJob::run` exits within <1s on shutdown (`is_stopping()`);
+// - `check_rig_peer_gate_with` fails closed on both busy and timed-out errors;
+// - `reconcile_rig_jobs_budgeted` keeps started processes (`!queued && pgid.is_some()`) on busy/timeout
+//   while stopping unstarted queued jobs immediately, and aborts remaining queries on transient error
+//   or budget exhaustion with a resumable cursor.
 import "base_codec"
 import "host_devices"
 import "host_mesh"
@@ -12,7 +16,7 @@ import "host_runtime"
 import "station_jobs"
 import "station_sys"
 
-test "handle_rig_rpc_request offloads to WaitPool, rejects busy/stopping/missing, and refuse_wait_job answers stopping" (w : World) {
+test "handle_rig_rpc_request skips cancelled, enqueues FIFO synchronously, rejects busy/stopping/missing, and refuse_wait_job answers stopping" (w : World) {
   station_sys::set_world(w)
   let root = rsd_tmp("rig-peer-rpc-job")
   let db_path = root + "/stillfail.db"
@@ -30,6 +34,7 @@ test "handle_rig_rpc_request offloads to WaitPool, rejects busy/stopping/missing
     "missing devices answers immediately",
   )
 
+  let mut svc_opt : Option[host_devices::DevicesService] = None
   scope(w, fn(s : Scope) -> Unit {
     let stop = host_runtime::CancelToken::new()
     let svc = match host_devices::DevicesService::start(
@@ -41,7 +46,15 @@ test "handle_rig_rpc_request offloads to WaitPool, rejects busy/stopping/missing
       Ok(v) => v
       Err(e) => panic(e)
     }
+    svc_opt = Some(svc.clone())
     let waits = WaitPool::new(1, 1)
+
+    let cancelled_req = make_req()
+    cancelled_req.cancel()
+    handle_rig_rpc_request(Some(svc.clone()), Some(plane), cancelled_req, waits)
+    debug_assert(waits.held.load() == 0, "cancelled request must not reserve a WaitPool slot")
+    debug_assert(plane.recv_next(0L) is Err(_), "cancelled request must not send a reply")
+
     handle_rig_rpc_request(Some(svc.clone()), Some(plane), make_req(), waits)
     debug_assert(waits.held.load() == 1, "queued on WaitPool without blocking caller")
     debug_assert(plane.recv_next(0L) is Err(_), "no reply sent before worker runs")
@@ -61,6 +74,9 @@ test "handle_rig_rpc_request offloads to WaitPool, rejects busy/stopping/missing
 
     match waits.queue.try_recv() {
       Ok(Some(Job::RigPeerRpc(job))) => {
+        // Because the worker never started, receiving an answer here proves `handle_rig_rpc_request`
+        // enqueued into `DevicesActor`'s FIFO mailbox synchronously on the caller thread.
+        debug_assert(job.reply.recv_timeout(2000L) is Ok(Some(Ok("{}"))), "FIFO enqueue happened on caller thread")
         debug_assert(job_kind(Job::RigPeerRpc(job)) == "RigPeerRpc", "job_kind reports RigPeerRpc")
         refuse_wait_job(Job::RigPeerRpc(job))
       }
@@ -72,10 +88,11 @@ test "handle_rig_rpc_request offloads to WaitPool, rejects busy/stopping/missing
     )
     svc.stop()
   })
-  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  match svc_opt { Some(svc) => svc.release(w); None => () }
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(root), "remove temp dir")
 }
 
-test "handle_rig_rpc_request completes rig.describe asynchronously after caller returns and attaches host metadata" (w : World) {
+test "handle_rig_rpc_request completes rig.describe asynchronously after caller returns, attaches host metadata, and stops promptly on shutdown" (w : World) {
   station_sys::set_world(w)
   let root = rsd_tmp("rig-peer-rpc-async")
   let db_path = root + "/stillfail.db"
@@ -91,6 +108,7 @@ test "handle_rig_rpc_request completes rig.describe asynchronously after caller 
   let answers : Channel[(Int, String)] = Channel::new(1)
   let _ = answers.send((200, "{}"))
 
+  let mut svc_opt : Option[host_devices::DevicesService] = None
   scope(w, fn(s : Scope) -> Unit {
     let stop = host_runtime::CancelToken::new()
     let svc = match host_devices::DevicesService::start(
@@ -102,10 +120,11 @@ test "handle_rig_rpc_request completes rig.describe asynchronously after caller 
       Ok(v) => v
       Err(e) => panic(e)
     }
+    svc_opt = Some(svc.clone())
     let waits = WaitPool::new(1, 2, name="waits")
     waits.start(w, s, None, devices=Some(svc.clone()))
     debug_assert(
-      waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate, paths: ["/nonexistent/rig-rpc-gate"].to_imm(), to: ClearAnswer::Chan(answers) })),
+      waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate, paths: [].to_imm(), to: ClearAnswer::Chan(answers) })),
       "hold single worker behind gate channel",
     )
     let req = host_mesh::PeerRequest::local("ws1", "peer-b", "{\"method\":\"rig.describe\"}", plane)
@@ -123,13 +142,35 @@ test "handle_rig_rpc_request completes rig.describe asynchronously after caller 
       Ok(Some(Answered(_, Err(e), _))) => panic("unexpected rig.describe error: " + e)
       _ => panic("timed out waiting for async rig.describe reply")
     }
+
+    // In-flight slice wait exits promptly on shutdown without waiting out RIG_PEER_RPC_TIMEOUT_MS.
+    let never_reply : Channel[Result[String, String]] = Channel::new(1)
+    let stop_flag = AtomicInt::new(0)
+    let done : Channel[Int64] = Channel::new(1)
+    let job = RigPeerRpcJob::{ reply: never_reply, plane: Some(plane), req: host_mesh::PeerRequest::local("ws1", "peer-b", "{\"method\":\"rig.describe\"}", plane) }
+    spawn(s, fn() -> Unit {
+      let t0_ms = clock_monotonic_us() / 1000L
+      job.run(fn() { stop_flag.load() != 0 }, timeout_ms=30000L)
+      let _ = done.send(clock_monotonic_us() / 1000L - t0_ms)
+    })
+    stop_flag.store(1)
+    match done.recv_timeout(1500L) {
+      Ok(Some(elapsed_ms)) => debug_assert(elapsed_ms < 1000L, "shutdown exit took " + elapsed_ms.to_string() + "ms")
+      _ => panic("in-flight RigPeerRpcJob did not exit promptly on shutdown")
+    }
+    debug_assert(
+      plane.recv_next(1000L) is Ok(Some(Answered(_, Err("station stopping"), _))),
+      "shutdown answered station stopping",
+    )
+
     waits.stop()
     svc.stop()
   })
-  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+  match svc_opt { Some(svc) => svc.release(w); None => () }
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(root), "remove temp dir")
 }
 
-test "check_rig_peer_gate fails closed on DEVICES_ACTOR_BUSY_ERR while reconcile_rig_jobs keeps running jobs" (w : World) {
+test "check_rig_peer_gate fails closed on DEVICES_ACTOR_BUSY_ERR and TIMEOUT while reconcile distinguishes started vs queued and respects budget" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("rig-busy-semantics")
   ds_write(
@@ -137,30 +178,113 @@ test "check_rig_peer_gate fails closed on DEVICES_ACTOR_BUSY_ERR while reconcile
     "{\"workspace\":\"w\",\"station\":\"here\",\"rig\":{\"owner\":\"owner\",\"person\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
   )
   let req = base_codec::json_obj([("method", base_codec::json_str("task.run")), ("session", base_codec::json_str("s1"))])
-  let gate_res = check_rig_peer_gate_with(dir, "w", "peer", req, false, fn(_sid, _ws, _peer, _session, _rev) {
+  let gate_busy = check_rig_peer_gate_with(dir, "w", "peer", req, false, fn(_sid, _ws, _peer, _session, _rev) {
     Err(host_devices::DEVICES_ACTOR_BUSY_ERR)
   })
-  debug_assert(gate_res == Err(host_devices::DEVICES_ACTOR_BUSY_ERR), "inbound gate must fail closed with devices actor busy")
+  debug_assert(gate_busy == Err(host_devices::DEVICES_ACTOR_BUSY_ERR), "inbound gate must fail closed on busy")
+  let gate_to = check_rig_peer_gate_with(dir, "w", "peer", req, false, fn(_sid, _ws, _peer, _session, _rev) {
+    Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR)
+  })
+  debug_assert(gate_to == Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR), "inbound gate must fail closed on timeout")
 
   let jobs = activity_test_jobs(dir)
-  for id in ["job-busy", "job-revoked", "job-ok"] {
-    let session = "remote:w:peer:" + id
-    debug_assert(
-      jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), session, state: station_jobs::JobState::Running }),
-      "register " + id,
-    )
-  }
+  // Same session: one started OS process (queued=false, pgid=Some(123)), one unstarted queued job (queued=true, pgid=None).
+  debug_assert(
+    jobs.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("s1-started", None, false),
+      session: "remote:w:peer:s1",
+      state: station_jobs::JobState::Running,
+      queued: false,
+      pgid: Some(123),
+    }),
+    "register s1-started",
+  )
+  debug_assert(
+    jobs.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("s1-queued", None, false),
+      session: "remote:w:peer:s1",
+      state: station_jobs::JobState::Queued,
+      queued: true,
+      pgid: None,
+    }),
+    "register s1-queued",
+  )
+  // Two additional distinct sessions to verify short-circuiting and resumable cursor on transient error.
+  debug_assert(
+    jobs.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("s2-started", None, false),
+      session: "remote:w:peer:s2",
+      state: station_jobs::JobState::Running,
+      queued: false,
+      pgid: Some(456),
+    }),
+    "register s2-started",
+  )
+  debug_assert(
+    jobs.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("s3-revoked", None, false),
+      session: "remote:w:peer:s3",
+      state: station_jobs::JobState::Running,
+      queued: false,
+      pgid: Some(789),
+    }),
+    "register s3-revoked",
+  )
+
+  let queried : Array[String] = []
   let stops : Array[String] = []
-  reconcile_rig_jobs(jobs, fn(_ws, _peer, session) {
-    let res : Result[Unit, String] = if session == "job-busy" {
-      Err(host_devices::DEVICES_ACTOR_BUSY_ERR)
-    } else if session == "job-revoked" {
-      Err("grant revoked")
-    } else {
-      Ok(())
-    }
-    rig_running_grant_allows(res)
-  }, fn(id) { stops.push(id) })
-  debug_assert(stops == ["job-revoked"], "only real denial stops running job; busy timeout keeps job running: " + stops.join(","))
-  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let next1 = reconcile_rig_jobs_budgeted(jobs, fn(_ws, _peer, session, _rem) {
+    queried.push(session)
+    Err(host_devices::DEVICES_ACTOR_BUSY_ERR)
+  }, fn(id) { stops.push(id) }, cursor=0, budget_ms=2000L)
+  debug_assert(queried.length() == 1, "transient error must stop further cross-actor queries in pass: " + queried.join(","))
+  debug_assert(next1 != 0, "transient error advances resumable cursor: " + next1.to_string())
+  if queried[0] == "s1" {
+    debug_assert(stops == ["s1-queued"], "s1 busy keeps started job and stops queued job: " + stops.join(","))
+  } else {
+    debug_assert(stops.length() == 0, "started job kept on busy: " + stops.join(","))
+  }
+
+  // Dedicated pass directly checking same-owner started vs queued on timeout & real denial:
+  let jobs2 = activity_test_jobs(dir)
+  debug_assert(
+    jobs2.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("p-started", None, false),
+      session: "remote:w:peer:same",
+      state: station_jobs::JobState::Running,
+      queued: false,
+      pgid: Some(123),
+    }),
+    "register p-started",
+  )
+  debug_assert(
+    jobs2.load_from_store(station_jobs::JobRecord::{
+      ..d8p_job_record("p-queued", None, false),
+      session: "remote:w:peer:same",
+      state: station_jobs::JobState::Queued,
+      queued: true,
+      pgid: None,
+    }),
+    "register p-queued",
+  )
+  let stops_to : Array[String] = []
+  let _ = reconcile_rig_jobs_budgeted(jobs2, fn(_ws, _peer, _session, _rem) {
+    Err(host_devices::DEVICES_ACTOR_TIMEOUT_ERR)
+  }, fn(id) { stops_to.push(id) }, cursor=0, budget_ms=2000L)
+  debug_assert(stops_to == ["p-queued"], "timeout keeps started process and stops unstarted queued job: " + stops_to.join(","))
+
+  let stops_rev : Array[String] = []
+  let _ = reconcile_rig_jobs_budgeted(jobs2, fn(_ws, _peer, _session, _rem) {
+    Err("grant revoked")
+  }, fn(id) { stops_rev.push(id) }, cursor=0, budget_ms=2000L)
+  debug_assert(stops_rev.length() == 2, "real denial stops both started and queued jobs: " + stops_rev.join(","))
+
+  // Exhausted budget skips all cross-actor queries and returns the resumable cursor.
+  let queried_zero : Array[String] = []
+  let next_zero = reconcile_rig_jobs_budgeted(jobs, fn(_ws, _peer, session, _rem) {
+    queried_zero.push(session)
+    Ok(())
+  }, fn(_id) { () }, cursor=next1, budget_ms=0L)
+  debug_assert(queried_zero.length() == 0 && next_zero == next1, "exhausted budget skips queries and preserves cursor")
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(dir), "remove temp dir")
 }

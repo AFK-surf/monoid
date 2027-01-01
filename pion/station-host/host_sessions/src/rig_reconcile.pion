@@ -1,0 +1,83 @@
+// Budgeted, resumable reconciliation helpers for running remote rig jobs.
+// Distinguishes already-started OS processes (`Running && !queued && pgid.is_some()`) from
+// unstarted queued jobs so transient `DevicesActor` busy/timeout errors keep live processes
+// alive while still failing closed for queued jobs and aborting remaining cross-actor queries.
+import "host_devices"
+import "station_jobs"
+
+let RECONCILE_RIG_PASS_BUDGET_MS : Int64 = 2000L
+let RECONCILE_RIG_ONE_TIMEOUT_MS : Int64 = 1000L
+
+fn rig_job_has_process(j : station_jobs::JobRecord) -> Bool {
+  j.state is Running && !j.queued && j.pgid.is_some()
+}
+
+fn is_devices_transient_err(res : Result[Unit, String]) -> Bool {
+  match res {
+    Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR || e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR => true
+    _ => false
+  }
+}
+
+fn rig_running_grant_allows(res : Result[Unit, String], has_process : Bool) -> Bool {
+  match res {
+    Ok(_) => true
+    Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR || e == host_devices::DEVICES_ACTOR_TIMEOUT_ERR => has_process
+    Err(_) => false
+  }
+}
+
+fn reconcile_rig_jobs_budgeted(
+  jobs : station_jobs::JobManager,
+  check : (String, String, String, Int64) -> Result[Unit, String],
+  stop : (String) -> Unit,
+  cursor~ : Int = 0,
+  budget_ms~ : Int64 = 999999999L,
+  now_ms~ : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
+) -> Int {
+  let list = jobs.active_remote_jobs()
+  let n = list.length()
+  if n == 0 { return 0 }
+  let start = ((cursor % n) + n) % n
+  let deadline_ms = now_ms() + budget_ms
+  let checked : Map[String, Result[Unit, String]] = Map::new()
+  let mut transient_stop = false
+  let mut next_cursor = 0
+  let mut cursor_set = false
+  for step in 0..<n {
+    let idx = (start + step) % n
+    let j = list[idx]
+    // Stopping the previous job may already have ended or replaced this one.
+    if !(j.state is Running || j.state is Queued) { continue }
+    match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
+    let (ws, peer, session) = match parse_remote_job_owner(j.session) {
+      Some(t) => t
+      None => continue
+    }
+    let res = match checked.get(j.session) {
+      Some(v) => v
+      None => {
+        let rem = deadline_ms - now_ms()
+        if transient_stop || rem <= 0L {
+          if !cursor_set {
+            next_cursor = idx
+            cursor_set = true
+          }
+          continue
+        }
+        let r = check(ws, peer, session, rem)
+        checked.set(j.session, r)
+        if is_devices_transient_err(r) {
+          transient_stop = true
+          if !cursor_set {
+            next_cursor = (idx + 1) % n
+            cursor_set = true
+          }
+        }
+        r
+      }
+    }
+    if !rig_running_grant_allows(res, rig_job_has_process(j)) { stop(j.id) }
+  }
+  next_cursor
+}

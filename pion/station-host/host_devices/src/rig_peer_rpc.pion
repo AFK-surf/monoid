@@ -10,10 +10,6 @@ import "rig_signed_proto"
 import "rig_use_proto"
 import "station_rig"
 
-pub let DEVICES_ACTOR_BUSY_ERR : String = "devices actor busy"
-pub let RIG_PEER_RPC_TIMEOUT_MS : Int64 = 30000L
-pub let RIG_SESSION_ACCESS_TIMEOUT_MS : Int64 = 5000L
-
 pub struct RigRpcError {
   pub message : String
   pub refused : Bool
@@ -637,16 +633,6 @@ fn handle_record_rig_command(
   })
 }
 
-fn[T] send_and_recv_rig_reply(mailbox : host_runtime::Mailbox[DeviceCommand], make : (Channel[Result[T, String]]) -> DeviceCommand, timeout_ms : Int64) -> Result[T, String] {
-  let reply : Channel[Result[T, String]] = Channel::new(1)
-  match mailbox.try_send_checked(fn() { make(reply) }) {
-    host_runtime::MailboxTrySend::Sent => ()
-    host_runtime::MailboxTrySend::Full => return Err(DEVICES_ACTOR_BUSY_ERR)
-    host_runtime::MailboxTrySend::Stopped => return Err("devices actor stopped")
-  }
-  match reply.recv_timeout(timeout_ms) { Ok(Some(res)) => res; Ok(None) => Err("devices actor stopped"); Err(_) => Err(DEVICES_ACTOR_BUSY_ERR) }
-}
-
 pub fn DevicesService::handle_rig_peer_rpc(
   self : DevicesService,
   workspace : String,
@@ -655,7 +641,8 @@ pub fn DevicesService::handle_rig_peer_rpc(
   require_person_trust : Bool = false,
   timeout_ms~ : Int64 = RIG_PEER_RPC_TIMEOUT_MS,
 ) -> Result[String, String] {
-  send_and_recv_rig_reply(self.mailbox, fn(reply) { DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, require_person_trust, reply) }, timeout_ms)
+  let reply = self.start_rig_peer_rpc(workspace, peer, req_json, require_person_trust=require_person_trust)?
+  recv_rig_reply_bounded(reply, timeout_ms, fn() { false })
 }
 
 pub fn DevicesService::set_rig_host_bridge(
@@ -762,7 +749,7 @@ pub fn DevicesService::record_rig_command(self : DevicesService, workspace : Str
 }
 
 pub fn DevicesService::on_rig_heard(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Unit {
-  let _ = self.mailbox.send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
+  let _ = self.mailbox.try_send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
 }
 
 pub fn DevicesService::rig_outbox_enqueue_and_flush(

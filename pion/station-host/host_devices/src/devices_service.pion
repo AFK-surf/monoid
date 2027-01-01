@@ -82,7 +82,7 @@ pub fn DevicesService::kick_rig_outbox_peer(self : DevicesService, ws : String, 
   let k = rig_pair_key(ws, peer)
   let has = self.rig_outbox_peers.with_lock(fn(m) { m.contains(k) })
   if has {
-    let _ = self.mailbox.send(DeviceCommand::RigHeard(ws, peer, ""))
+    let _ = self.mailbox.try_send(DeviceCommand::RigHeard(ws, peer, ""))
   }
 }
 

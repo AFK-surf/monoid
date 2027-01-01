@@ -114,6 +114,7 @@ fn check_rig_session_grant_auth(
   touch : Bool,
   peer_rev_seq~ : Int64 = 0L,
   for_running~ : Bool = false,
+  timeout_ms~ : Int64 = host_devices::RIG_SESSION_ACCESS_TIMEOUT_MS,
 ) -> Result[Unit, String] {
   if session.length() == 0 {
     return Err("missing session")
@@ -122,7 +123,7 @@ fn check_rig_session_grant_auth(
     Some(d) => d
     None => return Err("rig devices service unavailable")
   }
-  dev.check_rig_session_access(ws, station_id, peer, session, touch, peer_rev_seq=peer_rev_seq, for_running=for_running)
+  dev.check_rig_session_access(ws, station_id, peer, session, touch, peer_rev_seq=peer_rev_seq, for_running=for_running, timeout_ms=timeout_ms)
 }
 
 /// Authoritative per-request rig-workspace gate shared by whole/mixed hosts and pure rigs.
@@ -223,61 +224,32 @@ fn Remoting::has_active_rig_jobs(self : Remoting) -> Bool {
   self.jobs.has_active_remote_jobs()
 }
 
-fn rig_running_grant_allows(res : Result[Unit, String]) -> Bool {
-  match res {
-    Ok(_) => true
-    Err(e) if e == host_devices::DEVICES_ACTOR_BUSY_ERR => true
-    Err(_) => false
-  }
-}
-
 /// Renew idle grants while tasks are active. The decision is shared only within
-/// this pass and only by jobs with the exact same remote owner.
+/// this pass and only by jobs with the exact same remote owner, capped by a total
+/// wall-clock budget with a resumable cursor so a slow devices actor cannot stall the loop.
 fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   // Keep the workspace role for this pass only. Each session still needs its own grant.
   let roles : Map[String, WorkspaceRole] = Map::new()
-  reconcile_rig_jobs(self.jobs, fn(ws : String, peer : String, session : String) -> Bool {
+  let next = reconcile_rig_jobs_budgeted(self.jobs, fn(ws : String, peer : String, session : String, rem_ms : Int64) -> Result[Unit, String] {
     let role = match roles.get(ws) {
       Some(r) => r
       None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
     }
     match role {
-      WorkspaceRole::OrgOneway(_, _) => true
-      WorkspaceRole::Full(_) => true
-      WorkspaceRole::Unknown(_) => false
-      WorkspaceRole::Rig(station_id) =>
-      rig_running_grant_allows(check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true, for_running=true))
+      WorkspaceRole::OrgOneway(_, _) => Ok(())
+      WorkspaceRole::Full(_) => Ok(())
+      WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
+      WorkspaceRole::Rig(station_id) => {
+        let t = if rem_ms < RECONCILE_RIG_ONE_TIMEOUT_MS { rem_ms } else { RECONCILE_RIG_ONE_TIMEOUT_MS }
+        let call_timeout = if t > 0L { t } else { 1L }
+        check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true, for_running=true, timeout_ms=call_timeout)
+      }
     }
   }, fn(id : String) -> Unit {
     let _ = hosts.jobs.stop(id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-  })
-}
-
-fn reconcile_rig_jobs(
-  jobs : station_jobs::JobManager,
-  allowed : (String, String, String) -> Bool,
-  stop : (String) -> Unit,
-) -> Unit {
-  let checked : Map[String, Bool] = Map::new()
-  for j in jobs.active_remote_jobs() {
-    // Stopping the previous job may already have ended or replaced this one.
-    if !(j.state is Running || j.state is Queued) { continue }
-    match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
-    let (ws, peer, session) = match parse_remote_job_owner(j.session) {
-      Some(t) => t
-      None => continue
-    }
-    let still_ok = match checked.get(j.session) {
-      Some(v) => v
-      None => {
-        let ok = allowed(ws, peer, session)
-        checked.set(j.session, ok)
-        ok
-      }
-    }
-    if !still_ok { stop(j.id) }
-  }
+  }, cursor=self.rig_reconcile_cursor, budget_ms=RECONCILE_RIG_PASS_BUDGET_MS)
+  self.rig_reconcile_cursor = next
 }
 
 fn spawn_rig_spool_checker_worker(

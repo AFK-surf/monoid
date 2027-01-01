@@ -2,6 +2,16 @@ import "base_codec"
 import "station_jobs"
 import "station_sys"
 
+fn reconcile_rig_jobs(
+  jobs : station_jobs::JobManager,
+  allowed : (String, String, String) -> Bool,
+  stop : (String) -> Unit,
+) -> Unit {
+  let _ = reconcile_rig_jobs_budgeted(jobs, fn(ws, peer, session, _rem_ms) {
+    if allowed(ws, peer, session) { Ok(()) } else { Err("denied") }
+  }, stop)
+}
+
 fn activity_test_jobs(dir : String) -> station_jobs::JobManager {
   let backend = station_jobs::ProcBackend::{
     spawn_proc: fn(_ : Int64, _ : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { panic("no spawn") },
