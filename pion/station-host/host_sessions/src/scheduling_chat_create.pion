@@ -385,7 +385,7 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
   let model = field(request, "model")
   let speed = field(request, "speed")
   let world_for = fn(given : base_codec::Json, pol : base_codec::Json) -> base_codec::Json {
-    sched_fair_world(sched_projected(given, runtime=runtime), pol, input, self.ws, request)
+    sched_fair_world(sched_projected(given, runtime=runtime, model~), pol, input, self.ws, request)
   }
   let book = self.shadow.chats_of(self.ws)
   let (outcome, req_with_prefer) : (Result[ChatPlaceDecision, String], base_codec::Json) = book.with_lock(fn(chats) {

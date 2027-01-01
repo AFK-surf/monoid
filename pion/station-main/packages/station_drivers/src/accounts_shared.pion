@@ -345,8 +345,8 @@ pub fn refills_at_for_candidates(
   // (a chat that names no model runs its account's own: accounts.ts `modelQuota`)
   let own_runs = if model is None { own_model } else { model }
   let runs_on = fn(p : Profile) -> Option[String] { if model is None { p.model } else { model } }
-  // (its own account read since the limit with room again: refilled, whatever time was expected)
-  let own_read = match own_health.quota { Some(q) => q.state == "ok" && q.checked_at > since_ms; None => false }
+  // (its own account read since the limit with room again for this model: refilled, whatever time was expected)
+  let own_read = match quota_read_of_model(own_health.quota, own_runs) { Some(q) => q.state == "ok" && q.checked_at > since_ms; None => false }
   let mut best = if own_read && !own_health.spent && profile_signs_in(own_health) && profile_can_run_now(own_health, own_runs, now_ms) { now_ms } else { refill_of_profile(own_health, own_runs, now_ms, since_ms, own_spent_until) }
   let is_disabled = fn(rt : String) -> Bool {
     for d in disabled_runtimes {

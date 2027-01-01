@@ -201,6 +201,8 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
     let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
     if text_column(srow, "runtime") == "grok" && station_drivers::grok_scope_for_model(model) == "grok-3p" { continue }
     if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
+    // (a reading of other models alone is no word that its own account's limit is over; another account it may still choose)
+    if station_drivers::quota_read_of_model(quota, model) is None && session_is_on(db, owner, snap, cfg_opt, id, account, srow) { continue }
     if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
     if refill_wait_sooner(owner, key, ended_at, now_ms, now_mono_ms) { woken += 1 }
   }

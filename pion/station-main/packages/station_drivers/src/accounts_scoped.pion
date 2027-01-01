@@ -104,6 +104,16 @@ pub fn quota_for_model(quota : Option[ProfileQuota], model : Option[String]) -> 
   Some(ProfileQuota::{ ..q, windows })
 }
 
+/// What the reading `quota` proves of `model`'s limit: `quota_for_model`, but nothing where every window it has is
+/// another model's, for it then says no more of this one than no reading does. Whoever ends a limit by a reading asks
+/// this; whoever weighs an account for a chat asks `quota_for_model`, where nothing known counts as half used.
+pub fn quota_read_of_model(quota : Option[ProfileQuota], model : Option[String]) -> Option[ProfileQuota] {
+  match (quota, quota_for_model(quota, model)) {
+    (Some(all), Some(own)) if own.windows.length() == 0 && all.windows.length() + all.scoped.length() > 0 => None
+    (_, own) => own
+  }
+}
+
 fn health_for_model(h : ProfileHealth, p : Profile, model : Option[String]) -> ProfileHealth {
   let eff_model = match model {
     Some(m) if m.length() > 0 => Some(m)

@@ -347,16 +347,15 @@ fn circuit_turn_ended(w : Option[World], db : sql_db::Db, owner : TurnOwner, ses
   account_summary_due()
 }
 
-// How long until any account's circuit lets a turn through by itself (-1: none is open), so the summary that says it
-// open is said again then. 0: one did since `circuits_turned` was last asked (the clock went on between the two).
+// How long until any account's circuit lets a turn through by itself, or the mark of a model group's limit ends (-1: none
+// is open), so the summary that says so is said again then. 0: one did since `circuits_turned` was last asked (the clock
+// went on between the two).
 fn FailoverState::circuits_delay(self : FailoverState, now_ms : Int64) -> Int64 {
   if self.circuits_at > 0L && now_ms >= self.circuits_at { return 0L }
   let mut least = -1L
   let take = fn(left : Int64) -> Unit { if left > 0L && (least < 0L || left < least) { least = left } }
   for key in self.breaker.circuits.keys() { take(self.breaker.held_ms(key, now_ms)) }
   for key in self.spent_at.keys() {
-    // (a model group's mark opens no circuit)
-    if spent_parts(key).1 != "" { continue }
     take(breaker_left(now_ms, self.spent_at[key], self.spent_cooldown_of(key, self.spent_api.get(key).unwrap_or(false)) + 1L))
   }
   least

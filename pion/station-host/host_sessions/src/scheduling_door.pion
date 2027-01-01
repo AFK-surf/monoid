@@ -370,7 +370,7 @@ fn sched_answer_with(plugins : Option[host_plugins::SchedPlugins], simulate : Bo
     let given : Array[(String,form::Json)] = []
     for kv in base { given.push(kv) }
     let input = if live && field(request,"kind") == "compute_task" { sched_task_explained(world) } else { world }
-    given.push(("world",if live { station_rules_bridge::base_to_form(sched_fair_world(sched_projected(input,runtime=field(request,"runtime")),policy,input,ws,request)) } else { fixed }))
+    given.push(("world",if live { station_rules_bridge::base_to_form(sched_fair_world(sched_projected(input,runtime=field(request,"runtime"),model=field(request,"model")),policy,input,ws,request)) } else { fixed }))
     sched_decide_with_plugins(plugins,live,given,request)
   }
   if !simulate {

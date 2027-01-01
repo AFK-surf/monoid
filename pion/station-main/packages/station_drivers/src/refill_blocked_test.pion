@@ -1,4 +1,5 @@
-// What a waiting chat takes an account its provider blocked for: one to look at again later, never one to go on on now.
+// When a chat that waits for an allowance goes on (`refills_at_for_candidates`). An account its provider blocked is one to
+// look at again later, never one to go on on now.
 
 test "refill: an account blocked by its provider is none to go on on now, whatever its windows say is left" {
   let now : Int64 = 1700000000000L
@@ -9,31 +10,59 @@ test "refill: an account blocked by its provider is none to go on on now, whatev
   let window = fn(used : Int, hours : Int64) -> String {
     "{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + hours * hour).to_string() + ",\"minutes\":300}"
   }
-  let health = fn(quota : Option[ProfileQuota]) -> ProfileHealth {
-    ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: ["gemini-4-argon"], checked_at: now }), quota, spent: false, host_unreachable: false }
-  }
   let other = Profile::{ ..make_profile("other", Some(RuntimeKind::Claude), "homes/other", true, false, Some("gemini-4-argon"), AccessKind::Subscription, "", None, None, [], None), models: ["gemini-4-argon"] }
-  let own = health(quota("ok", window(100, 3L)))
+  let own = refill_health(quota("ok", window(100, 3L)), now)
   // (what the other account's quota says; when the chat goes on, its own being back in three hours)
   for item in [
     ("ok", window(10, 2L), 0L), ("ok", window(100, 2L), 2L * hour), ("blocked", window(100, 2L), 2L * hour),
     ("blocked", window(10, 2L), SPENT_FOR_MS), ("blocked", "", SPENT_FOR_MS), ("unavailable", "", SPENT_FOR_MS),
   ] {
     let (state, windows, expected) = item
-    let signals = PoolSignals::{
-      now_ms: now,
-      health_fn: fn(_ : String) -> ProfileHealth { health(quota(state, windows)) },
-      load_fn: fn(_ : String) -> Int { 0 },
-      local_active_fn: fn(_ : String) -> Int { 0 },
-      remote_active_fn: fn(_ : String) -> Int { 0 },
-      last_picked_fn: fn(_ : String) -> Int64 { 0L },
-      max_sessions_fn: fn(_ : String) -> Option[Int] { None },
-    }
     // Of the chat's own runtime, and of another it may go on on.
     for runtime in ["claude", "codex"] {
       let (same, across) = if runtime == "claude" { ([other], []) } else { ([], [other]) }
-      let at = refills_at_for_candidates(own, runtime, Some("gemini-4-argon"), now, now, same, across, signals, [], fn(_, _) -> Bool { false }, fn(_) -> Array[String] { ["claude"] })
+      let at = refills_at_for_candidates(own, runtime, Some("gemini-4-argon"), now, now, same, across, refill_signals(quota(state, windows), now), [], fn(_, _) -> Bool { false }, fn(_) -> Array[String] { ["claude"] })
       if at - now != expected { panic(runtime + " with the other " + state + " " + windows + ": in " + (at - now).to_string()) }
     }
+  }
+}
+
+test "refill: a chat's own account is back by a reading that tells of its model, never by one of other models alone" {
+  let now : Int64 = 1700000000000L
+  let since = now - 60000L
+  let window = fn(whose : String, used : Int) -> String {
+    "{\"label\":\"5h\",\"scope\":\"" + whose + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + (now + 7200000L).to_string() + ",\"minutes\":300}"
+  }
+  let pro = Some("gemini-2.5-pro")
+  // (what was read of it since; when a chat of Gemini 2.5 Pro goes on. Nothing said of Pro: a while after its limit.)
+  for item in [
+    (window("gemini", 20), 0L), (window("gemini", 20) + "," + window("3p", 100), 0L), (window("Pro", 20), 0L), ("", 0L),
+    (window("gemini", 100), 7200000L),
+    (window("3p", 20), SPENT_FOR_MS - 60000L), (window("3p", 100), SPENT_FOR_MS - 60000L), (window("Opus", 20), SPENT_FOR_MS - 60000L),
+  ] {
+    let (windows, expected) = item
+    let read = parse_stored_profile_quota("{\"state\":\"ok\",\"checkedAt\":" + (now - 1000L).to_string() + ",\"windows\":[" + windows + "]}")
+    // It names its model, or runs the one of its account.
+    for named in [true, false] {
+      let at = refills_at_for_candidates(refill_health(read, now), "agy", if named { pro } else { None }, now, since, [], [], refill_signals(None, now), [], fn(_, _) -> Bool { false }, fn(_) -> Array[String] { ["agy"] }, own_model=pro)
+      if at - now != expected { panic((if named { "named" } else { "its account's own" }) + ", read " + windows + ": in " + (at - now).to_string()) }
+    }
+  }
+}
+
+fn refill_health(quota : Option[ProfileQuota], now : Int64) -> ProfileHealth {
+  ProfileHealth::{ check: Some(ProfileCheck::{ state: "ok", detail: "", models: ["gemini-4-argon"], checked_at: now }), quota, spent: false, host_unreachable: false }
+}
+
+// Every other account read with `quota`, none with a session.
+fn refill_signals(quota : Option[ProfileQuota], now : Int64) -> PoolSignals {
+  PoolSignals::{
+    now_ms: now,
+    health_fn: fn(_ : String) -> ProfileHealth { refill_health(quota, now) },
+    load_fn: fn(_ : String) -> Int { 0 },
+    local_active_fn: fn(_ : String) -> Int { 0 },
+    remote_active_fn: fn(_ : String) -> Int { 0 },
+    last_picked_fn: fn(_ : String) -> Int64 { 0L },
+    max_sessions_fn: fn(_ : String) -> Option[Int] { None },
   }
 }

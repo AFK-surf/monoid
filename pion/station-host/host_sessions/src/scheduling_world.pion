@@ -181,13 +181,38 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
   ])
 }
 
-// The world of a projection's input, for a request of `runtime` ("": any; what a station from before is taken to run).
-fn sched_projected(input : base_codec::Json, runtime : String = "") -> base_codec::Json {
+// This station's accounts, each once, and beside it the part of it a limit holds back (null: none): one with such a part
+// is two of them, that part first (account_summary.pion `usable_profiles`), while pion/sched finds an account by its id.
+fn sched_accounts_parts(input : base_codec::Json) -> Array[(base_codec::Json,base_codec::Json)] {
+  let out : Array[(base_codec::Json,base_codec::Json)] = []
+  let at : Map[String,Int] = Map::new()
+  for a in values(prop(input,"accounts")) {
+    let key = field(a,"id") + "\u{0}" + field(a,"runtime")
+    match at.get(key) {
+      Some(i) => { out[i] = (a,out[i].0) }
+      None => { at.set(key,out.length()); out.push((a,base_codec::json_null())) }
+    }
+  }
+  out
+}
+
+// The models a limit holds back on an account here that still runs others.
+fn sched_held_models(input : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for a in sched_accounts_parts(input) { for m in string_items(prop(a.1,"models")) { out.push(m) } }
+  out
+}
+
+// The world of a projection's input, for a request of `runtime` ("": any; what a station from before is taken to run)
+// and `model`: an account stands in it as what it still runs, or as its part held back where that has the model.
+fn sched_projected(input : base_codec::Json, runtime : String = "", model~ : String = "") -> base_codec::Json {
   let given = match input {
-    Obj(fields) if runtime != "" => {
+    Obj(fields) => {
       let more : Array[(String,base_codec::Json)] = []
-      for kv in fields { more.push(kv) }
-      more.push(("requestRuntime",base_codec::json_str(runtime)))
+      let accounts : Array[base_codec::Json] = []
+      for a in sched_accounts_parts(input) { accounts.push(if string_items(prop(a.1,"models")).contains(model) { a.1 } else { a.0 }) }
+      for kv in fields { more.push(if kv.0 == "accounts" { (kv.0,base_codec::json_arr(accounts)) } else { kv }) }
+      if runtime != "" { more.push(("requestRuntime",base_codec::json_str(runtime))) }
       base_codec::json_obj(more)
     }
     _ => input

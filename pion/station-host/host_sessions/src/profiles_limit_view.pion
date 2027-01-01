@@ -4,11 +4,15 @@ import "sql_db"
 
 // Honest account card status projection for active subscription `profile_spent` records (FB-293 PR 2):
 // - Never mutates SQLite `profile_status.quota_json` (preserves original `checkedAt` for `is_spent_key` and scheduling).
+// - A mark is said until its allowance was read with success after it: a whole account's until the account was, a model
+//   group's until that group was. A reading that has the other group's windows alone takes neither the mark away
+//   (`station_drivers::quota_read_of_model`) nor the limit off the card.
 // - Never fabricates `0%`: whole-account limit (`scope == ""`) or dual-group Agy limit (`gemini` + `3p`) with
 //   `spent_at > last_ok_checked_at` projects `state: "limited"`, `windows: []`, `last` (preserving prior unexpired
 //   windows via `with_last_reading`), `limitHitAt`, `limitRefreshState`, and a localized `detail` fallback.
 //   If the stored `state: "ok"` reading already contains an active exhausted window (`usedPercent >= 100` with
-//   future or unset `resetsAt`), keep that live reading untouched so refill countdown chips stay live.
+//   future or unset `resetsAt`), keep that live reading untouched so refill countdown chips stay live (a model group's
+//   own window says so of that group alone).
 // - Single-group limit (Antigravity `"gemini"` or `"3p"` alone) keeps the healthy group in live `windows` (`state: "ok"`),
 //   moves the limited group's windows into `last` (greyed historical style in UI), and annotates `limitHitAt`,
 //   `limitRefreshState`, and `limitScope`. Where the other group has no live window (the account cannot be read, or its
@@ -72,13 +76,29 @@ fn quota_checked_at_of(q : base_codec::Json) -> Int64 {
 
 // Timestamp of the last *successful* (`state == "ok"`) quota reading: when a refresh fails and stores
 // `state: "unavailable"` with a newer `checkedAt`, falls back to `last.checkedAt` so the failed refresh never erases
-// the active limit-hit projection.
-fn quota_last_ok_checked_at(q : base_codec::Json) -> Int64 {
-  if field(q, "state") == "ok" {
-    quota_checked_at_of(q)
-  } else {
-    quota_checked_at_of(prop(q, "last"))
+// the active limit-hit projection. With `group`, 0 where that reading says nothing of that model group.
+fn quota_last_ok_checked_at(q : base_codec::Json, group~ : String = "") -> Int64 {
+  let read = if field(q, "state") == "ok" { q } else { prop(q, "last") }
+  if group != "" && !reading_tells_of(read, group) { 0L } else { quota_checked_at_of(read) }
+}
+
+// Whether the reading `q` tells of model group `group`: it has a window of that group or of every model, or none at all.
+fn reading_tells_of(q : base_codec::Json, group : String) -> Bool {
+  let mut others = false
+  for w in windows_of(q) {
+    if (field(w, "modelScope") == "" && field(w, "scope") == "") || window_matches_group(w, group) { return true }
+    others = true
   }
+  !others
+}
+
+// A reading's windows, those of one model alone (`scoped`) among them.
+fn windows_of(q : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for key in ["windows", "scoped"] {
+    match prop(q, key) { Arr(ws) => { for w in ws { out.push(w) } }; _ => () }
+  }
+  out
 }
 
 fn agy_legacy_scope_group(raw_scope : String) -> String {
@@ -131,21 +151,11 @@ fn window_exhausted_active(w : base_codec::Json, now_ms : Int64) -> Bool {
   }
 }
 
-fn windows_have_active_exhausted(arr : base_codec::Json, now_ms : Int64) -> Bool {
-  match arr {
-    Arr(ws) => {
-      for w in ws {
-        if window_exhausted_active(w, now_ms) { return true }
-      }
-      false
-    }
-    _ => false
-  }
-}
-
-fn quota_has_active_exhausted_window(quota : base_codec::Json, now_ms : Int64) -> Bool {
+// Whether a live reading has an active exhausted window (with `group`, one of that model group).
+fn quota_has_active_exhausted_window(quota : base_codec::Json, now_ms : Int64, group~ : String = "") -> Bool {
   if field(quota, "state") != "ok" { return false }
-  windows_have_active_exhausted(prop(quota, "windows"), now_ms) || windows_have_active_exhausted(prop(quota, "scoped"), now_ms)
+  for w in windows_of(quota) { if window_exhausted_active(w, now_ms) && (group == "" || window_matches_group(w, group)) { return true } }
+  false
 }
 
 fn project_whole_limit_card(
@@ -173,7 +183,8 @@ fn project_whole_limit_card(
   with_last_reading(stored_opt, base, false, now_ms)
 }
 
-// Projects `quota` honestly when an active subscription `profile_spent` mark is newer than `quota_last_ok_checked_at`.
+// Projects `quota` honestly when an active subscription `profile_spent` mark is newer than the last reading of its
+// allowance (`quota_last_ok_checked_at`).
 fn project_quota_with_spent(
   p : base_codec::Json,
   check : base_codec::Json,
@@ -207,34 +218,25 @@ fn project_quota_with_spent(
   }
   if marks.length() == 0 { return quota }
   let last_ok_at = quota_last_ok_checked_at(quota)
-  let mut whole_spent : Option[Int64] = None
-  let mut gemini_spent : Option[Int64] = None
-  let mut third_p_spent : Option[Int64] = None
-  for m in marks {
-    let (group, spent_at, until_at) = m
-    if until_at <= now_ms || spent_at <= last_ok_at { continue }
-    if group == "" || group == "grok" {
-      match whole_spent {
-        Some(prev) if prev >= spent_at => ()
-        _ => whole_spent = Some(spent_at)
-      }
-    } else if group == "gemini" {
-      match gemini_spent {
-        Some(prev) if prev >= spent_at => ()
-        _ => gemini_spent = Some(spent_at)
-      }
-    } else if group == "3p" {
-      match third_p_spent {
-        Some(prev) if prev >= spent_at => ()
-        _ => third_p_spent = Some(spent_at)
-      }
+  // When the newest mark of `groups` was made that stands and is newer than `read_at`.
+  let newest = fn(groups : Array[String], read_at : Int64) -> Option[Int64] {
+    let mut at : Option[Int64] = None
+    for m in marks {
+      let (group, spent_at, until_at) = m
+      if !groups.contains(group) || until_at <= now_ms || spent_at <= read_at { continue }
+      match at { Some(prev) if prev >= spent_at => (); _ => at = Some(spent_at) }
     }
+    at
+  }
+  let whole_spent = newest(["", "grok"], last_ok_at)
+  let groups_spent : Array[(String, Int64)] = []
+  for group in ["gemini", "3p"] {
+    if quota_has_active_exhausted_window(quota, now_ms, group~) { continue }
+    match newest([group], quota_last_ok_checked_at(quota, group~)) { Some(at) => groups_spent.push((group, at)); None => () }
   }
   // Whole-account limit OR both Antigravity groups limited -> project as whole-card limit.
-  let combined_whole : Option[Int64] = match (whole_spent, gemini_spent, third_p_spent) {
-    (Some(w), _, _) => Some(w)
-    (None, Some(g), Some(tp)) => Some(if g >= tp { g } else { tp })
-    _ => None
+  let combined_whole : Option[Int64] = if whole_spent is Some(_) || groups_spent.length() < 2 { whole_spent } else {
+    Some(if groups_spent[0].1 >= groups_spent[1].1 { groups_spent[0].1 } else { groups_spent[1].1 })
   }
   match combined_whole {
     Some(spent_at) => {
@@ -246,44 +248,32 @@ fn project_quota_with_spent(
     }
     None => ()
   }
-  let single_group : Option[(String, Int64)] = match (gemini_spent, third_p_spent) {
-    (Some(g), None) => Some(("gemini", g))
-    (None, Some(tp)) => Some(("3p", tp))
-    _ => None
+  if groups_spent.length() == 0 { return quota }
+  let (group, spent_at) = groups_spent[0]
+  let refresh_state = limit_refresh_state_of(tokens, id, eff_acc, spent_at, now_ms)
+  if field(quota, "state") != "ok" {
+    return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms, group~)
   }
-  match single_group {
-    Some((group, spent_at)) => {
-      let refresh_state = limit_refresh_state_of(tokens, id, eff_acc, spent_at, now_ms)
-      if field(quota, "state") != "ok" {
-        return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms, group~)
-      }
-      let (healthy_wins, limited_wins) = split_windows_by_group(prop(quota, "windows"), group)
-      let (healthy_scoped, limited_scoped) = split_windows_by_group(prop(quota, "scoped"), group)
-      if windows_have_active_exhausted(base_codec::json_arr(limited_wins), now_ms) || windows_have_active_exhausted(base_codec::json_arr(limited_scoped), now_ms) {
-        return quota
-      }
-      if healthy_wins.length() == 0 && healthy_scoped.length() == 0 {
-        return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms, group~)
-      }
-      let last_fields : Array[(String, base_codec::Json)] = [
-        ("checkedAt", sql_db::int64_to_json(if last_ok_at > 0L { last_ok_at } else { spent_at })),
-        ("windows", base_codec::json_arr(limited_wins)),
-      ]
-      if limited_scoped.length() > 0 {
-        last_fields.push(("scoped", base_codec::json_arr(limited_scoped)))
-      }
-      let mut out = with_key(quota, "windows", base_codec::json_arr(healthy_wins))
-      if prop(quota, "scoped") is Arr(_) {
-        out = with_key(out, "scoped", base_codec::json_arr(healthy_scoped))
-      }
-      if limited_wins.length() > 0 || limited_scoped.length() > 0 {
-        out = with_key(out, "last", base_codec::json_obj(last_fields))
-      }
-      out = with_key(out, "limitHitAt", sql_db::int64_to_json(spent_at))
-      out = with_key(out, "limitRefreshState", base_codec::json_str(refresh_state))
-      out = with_key(out, "limitScope", base_codec::json_str(group))
-      return out
-    }
-    None => quota
+  let (healthy_wins, limited_wins) = split_windows_by_group(prop(quota, "windows"), group)
+  let (healthy_scoped, limited_scoped) = split_windows_by_group(prop(quota, "scoped"), group)
+  if healthy_wins.length() == 0 && healthy_scoped.length() == 0 {
+    return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms, group~)
   }
+  let last_fields : Array[(String, base_codec::Json)] = [
+    ("checkedAt", sql_db::int64_to_json(if last_ok_at > 0L { last_ok_at } else { spent_at })),
+    ("windows", base_codec::json_arr(limited_wins)),
+  ]
+  if limited_scoped.length() > 0 {
+    last_fields.push(("scoped", base_codec::json_arr(limited_scoped)))
+  }
+  let mut out = with_key(quota, "windows", base_codec::json_arr(healthy_wins))
+  if prop(quota, "scoped") is Arr(_) {
+    out = with_key(out, "scoped", base_codec::json_arr(healthy_scoped))
+  }
+  if limited_wins.length() > 0 || limited_scoped.length() > 0 {
+    out = with_key(out, "last", base_codec::json_obj(last_fields))
+  }
+  out = with_key(out, "limitHitAt", sql_db::int64_to_json(spent_at))
+  out = with_key(out, "limitRefreshState", base_codec::json_str(refresh_state))
+  with_key(out, "limitScope", base_codec::json_str(group))
 }

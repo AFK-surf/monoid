@@ -833,11 +833,7 @@ fn FailoverState::is_spent(self : FailoverState, profile_id : String, quota : Op
     if self.is_spent_key(k, quota, now_ms) { return true }
   }
   if group != "" {
-    let scoped = match station_drivers::quota_for_model(quota, model) {
-      // (a reading of other models' windows alone says nothing of this one: no room that would end its mark)
-      Some(own) if own.windows.length() == 0 && quota is Some(all) && all.windows.length() + all.scoped.length() > 0 => None
-      own => own
-    }
+    let scoped = station_drivers::quota_read_of_model(quota, model)
     for k in circuit_keys(profile_id, account_key) {
       if self.is_spent_key(spent_key(k, group), scoped, now_ms) { return true }
     }

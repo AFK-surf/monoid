@@ -105,17 +105,23 @@ test "grok account_summary preserves an open account and splits only mixed avail
   let db = ccpp_setup(dir, grok_review_config(true))
   let owner = wt_test_owner(dir)
   let now = OVN_NOW
+  let rows = fn(paid : Bool) -> Array[UsableAccount] { usable_profiles(db, owner, pjson(grok_review_config(paid)), Map::new(), Map::new(), now) }
   let row = fn(paid : Bool) -> UsableAccount {
-    let rows = usable_profiles(db, owner, pjson(grok_review_config(paid)), Map::new(), Map::new(), now)
-    if rows.length() != 1 { panic("lost circuit") }
-    rows[0]
+    let said = rows(paid)
+    if said.length() != 1 { panic("lost circuit") }
+    said[0]
   }
   owner.failover.breaker.trip("g", now)
   if !row(true).circuit.open() || row(true).circuit.spent { panic("account failure") }
   owner.failover.breaker.close("g")
   owner.failover.mark_spent_for_limit(db, "g", false, false, "rate limit", now, group="grok")
   if !row(false).circuit.spent || !row(false).circuit.open() || !account_runs_chat(row(false), "grok", Some("grok-5")) { panic("weekly") }
-  let mixed = row(true)
+  // (the models of the limited pool are out for a while, apart from those the other still runs)
+  let said = rows(true)
+  if said.length() != 2 { panic("pools apart") }
+  let (held, mixed) = (said[0], said[1])
+  if !held.circuit.spent || !held.circuit.open() || held.models != Some(["grok-5"]) || held.spent_models != ["vendor/1"] { panic("limited pool") }
+  if !account_runs_chat(held, "grok", Some("grok-5")) || account_runs_chat(held, "grok", Some("vendor/1")) { panic("a chat may wait for it") }
   if account_runs_chat(mixed, "grok", Some("grok-5")) || !account_runs_chat(mixed, "grok", Some("vendor/1")) { panic("peer admission") }
   if mixed.circuit.open() || mixed.models != Some(["vendor/1"]) || mixed.spent_models != ["grok-5"] { panic("one pool") }
   owner.failover.mark_spent_for_limit(db, "g", false, false, "rate limit", now, group="grok-3p")

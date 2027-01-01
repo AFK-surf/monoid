@@ -263,6 +263,7 @@ test "parity(account_rules): 5. another model's window never weighs on a model, 
     ("one group alone", quota([window("gemini", 100)], []), [("gemini-2.5-pro", 100), ("gemini-2.5-flash", 100), ("claude-opus-4-5", -1)]),
     ("one group, and a model of the other", quota([window("gemini", 78)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", -1)]),
     ("both groups, and a model of one", quota([window("gemini", 78), window("3p", 10)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", 10)]),
+    ("no window", quota([], []), [("gemini-2.5-pro", -1)]),
   ]
   for c in cases {
     let (name, j, models) = c
@@ -275,6 +276,8 @@ test "parity(account_rules): 5. another model's window never weighs on a model, 
       arp_must(quota_used_max(own.quota, now) == (if used < 0 { 50 } else { used }), what + ": what is used of them")
       arp_must(profile_usable(own, now) == (used < 100), what + ": station")
       arp_must(account_rules::quota_exhausted(j, model, now_d) == (used >= 100), what + ": account_rules")
+      // (a reading whose windows are all another model's proves nothing of this one; one with no window is believed)
+      arp_must(quota_read_of_model(parse_profile_quota_json(j), Some(model)) is Some(_) == (used >= 0 || name == "no window"), what + ": whether it tells of the model")
     }
   }
 }

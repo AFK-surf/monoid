@@ -222,7 +222,7 @@ test "scheduling policy compare: a world read once for every key places as one r
     let fair = match d.roll(3) { 0 => "{\"perRequesterMaxShare\":1}"; 1 => "{\"perRequesterMaxShare\":0.2,\"action\":\"limit\"}"; _ => "{\"perRequesterMaxShare\":0.8}" }
     let now = sched_kept(base_codec::json_stringify(with_key(was, "fairShare", sched_j(fair)))).policy()
     let (old, new) = (SchedSide::of(was), SchedSide::of(now))
-    let c = SchedCompare::{ words: spt_words(), plugins: None, ws: "w1", now_ms: 1796600000000L, input: busy, names: Map::new(), unsaid: true, before: (old, old), after: (new, new), worlds: Map::new(), decided: 0 }
+    let c = SchedCompare::{ words: spt_words(), plugins: None, ws: "w1", now_ms: 1796600000000L, input: busy, names: Map::new(), unsaid: true, held: [], before: (old, old), after: (new, new), worlds: Map::new(), decided: 0 }
     for side in [old, new] { for kind in ["chat_placement", "compute_task"] { for who in ["", "lin@example.com", "mo@example.com"] { for project in ["", "atlas"] { for offline in ["", "station-main"] {
       if kind == "compute_task" && project != "" { continue }
       let runtime = if kind == "compute_task" { "" } else { "claude" }
@@ -270,7 +270,7 @@ test "scheduling policy compare: what cannot all be tried is refused before it i
   let job = sct_job(w, sct_stood(split(3)), split(4))
   let (was, now) = (sched_j(sched_kept(split(3)).text), sched_j(sched_kept(split(4)).text))
   let sides = fn(p : base_codec::Json) -> (SchedSide, SchedSide) { (SchedSide::of(p), SchedSide::of(p)) }
-  let c = SchedCompare::{ words: job.words, plugins: None, ws: "w1", now_ms: job.now_ms, input: sched_j(job.input), names: Map::new(), unsaid: true, before: sides(was), after: sides(now), worlds: Map::new(), decided: 0 }
+  let c = SchedCompare::{ words: job.words, plugins: None, ws: "w1", now_ms: job.now_ms, input: sched_j(job.input), names: Map::new(), unsaid: true, held: [], before: sides(was), after: sides(now), worlds: Map::new(), decided: 0 }
   sched_must(!c.report(was, now).whole && c.decided < 100, "decided before it was refused: " + c.decided.to_string())
   match job.made(None) { Err(e) => sched_must(e.contains("several smaller steps"), e); Ok(_) => panic("proposed though not all of it was tried") }
 }

@@ -286,7 +286,7 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
   let makes = !self.ask.viewer.read_only()
   // (with the asker's fair share of the workspace's work where the policy holds people to one: scheduling_fair_share.pion)
   let world = fn(given : base_codec::Json) -> base_codec::Json {
-    let base_w = sched_fair_world(sched_projected(given,runtime=field(request,"runtime")),self.kept.policy(),input,self.ws,request)
+    let base_w = sched_fair_world(sched_projected(given,runtime=field(request,"runtime"),model=field(request,"model")),self.kept.policy(),input,self.ws,request)
     sched_world_intersect_stations(base_w, allowed_stations)
   }
   let r = if mode == "enforce" {
