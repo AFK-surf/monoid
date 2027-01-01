@@ -255,6 +255,36 @@ fn ConnectDriver::next_outbound_rpc_id(self : ConnectDriver) -> Int64 {
   self.next_rpc_id
 }
 
+fn ConnectDriver::register_secret_check(self : ConnectDriver, f : () -> Bool) -> Int64 {
+  self.next_secret_check_id = self.next_secret_check_id + 1L
+  if self.next_secret_check_id <= 0L {
+    self.next_secret_check_id = 1L
+  }
+  let cid = self.next_secret_check_id
+  self.secret_checks.set(cid, f)
+  cid
+}
+
+fn ConnectDriver::remove_secret_checks(self : ConnectDriver, ids : ImmArray[Int64]) -> Unit {
+  for cid in ids {
+    if cid > 0L {
+      let _ = self.secret_checks.remove(cid)
+    }
+  }
+}
+
+fn ConnectDriver::take_outbound_secret_checks(self : ConnectDriver, rpc_id : Int64) -> Unit {
+  match self.outbound_secret_checks.get(rpc_id) {
+    Some(ids) => {
+      let _ = self.outbound_secret_checks.remove(rpc_id)
+      for cid in ids {
+        let _ = self.secret_checks.remove(cid)
+      }
+    }
+    None => ()
+  }
+}
+
 fn ConnectDriver::take_outbound_inflight(self : ConnectDriver, rpc_id : Int64) -> Unit {
   match self.outbound_inflight_counts.get(rpc_id) {
     Some(n) => {
@@ -272,6 +302,7 @@ fn ConnectDriver::abort_all_outbound(self : ConnectDriver, reason : String) -> U
     Some(pending) => {
       self.active_outbound = None
       self.take_outbound_inflight(pending.rpc_id)
+      self.take_outbound_secret_checks(pending.rpc_id)
       host_runtime::cancel(pending.cancel)
       release_unused_staged(self.media_dir, pending.staged_handles, "")
       reply_outbound_err(pending.reply, reason)
@@ -293,6 +324,7 @@ fn ConnectDriver::expire_active_outbound(self : ConnectDriver, bg : Option[Scope
     Some(pending) if self.now() >= pending.deadline => {
       self.active_outbound = None
       self.take_outbound_inflight(pending.rpc_id)
+      self.take_outbound_secret_checks(pending.rpc_id)
       host_runtime::cancel(pending.cancel)
       release_unused_staged(self.media_dir, pending.staged_handles, "")
       reply_outbound_err(pending.reply, "timeout: the plugin's connect did not answer in time")
@@ -474,7 +506,10 @@ fn ConnectDriver::handle_outbound_async_done(
   media_dir : String,
   staged_handles : ImmArray[String],
   job_given : ImmArray[String],
+  check_ids : ImmArray[Int64],
 ) -> Unit {
+  self.remove_secret_checks(check_ids)
+  self.take_outbound_secret_checks(rpc_id)
   let eff_dir = if media_dir != "" { media_dir } else { self.media_dir }
   if gen != self.generation || !self.started || self.quarantined || self.auth_stopped {
     release_staged_media(eff_dir, staged_handles)

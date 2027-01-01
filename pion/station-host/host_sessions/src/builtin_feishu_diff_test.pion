@@ -1469,4 +1469,10 @@ test "builtin_feishu_token_cache_and_config_error" (w : World) {
   fsdiff_ck(cr.is_refreshing() && cr.retry_left_ms(1860L) == 0L, "R3 P1-1 stale record_err did not clear new refresh or add backoff")
   fsdiff_ck(cr.record_ok("tok-fresh", 1900L, ttl_ms=5000L, min_seq=new_seq), "R3 P1-1 new refresh record_ok accepted")
   fsdiff_ck(cr.peek(1900L).0 == "tok-fresh", "R3 P1-1 fresh token served")
+  // R4 P1-1: stale fatal 401/403 from old_seq must NOT auth-stop the newer token; current seq does.
+  cr.record_fatal_auth("401", min_seq=old_seq)
+  fsdiff_ck(!cr.is_auth_stopped() && cr.peek(1900L).0 == "tok-fresh", "R4 P1-1 stale fatal auth ignored")
+  let cur_seq = cr.current_seq()
+  cr.record_fatal_auth("401", min_seq=cur_seq)
+  fsdiff_ck(cr.is_auth_stopped() && cr.peek(1900L).0 == "", "R4 P1-1 current-seq fatal auth stops cache")
 }

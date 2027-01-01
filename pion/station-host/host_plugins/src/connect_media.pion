@@ -363,7 +363,7 @@ pub fn prepare_connect_http_ask(
   clock : () -> Int64,
   media : Option[ConnectMediaHooks],
   max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(),
-) -> Result[AsyncHttpAsk, proto::PolicyError] {
+) -> Result[(AsyncHttpAsk, Option[() -> Bool]), proto::PolicyError] {
   for h in req.headers {
     if proto::ascii_lower(h.name) == "accept-encoding" {
       return Err(proto::policy_err("http_header", "answers come as `identity` alone"))
@@ -422,6 +422,7 @@ pub fn prepare_connect_http_ask(
   let mut final_url = url_of(u)
   let mut final_body = ask_body
   let mut is_url_path_secret = false
+  let mut active_check : Option[() -> Bool] = None
   if req.secret_ref != "" {
     let plan = proto::plan_secret_any(m, req.secret_ref, u)?
     let s = secret(plan.secret_key, u.host)?
@@ -432,6 +433,7 @@ pub fn prepare_connect_http_ask(
     if !s.active() {
       return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
     }
+    active_check = Some(s.active)
     if plan.location == "url_path" {
       is_url_path_secret = true
       final_url = proto::apply_url_path_secret(url_of(u), s.value)?
@@ -459,23 +461,27 @@ pub fn prepare_connect_http_ask(
     Some(b) => Some(b.to_imm())
     None => None
   }
-  Ok(AsyncHttpAsk::{
-    slot,
-    id,
-    method: req.method,
-    url: final_url,
-    ips: ips.to_imm(),
-    proxy,
-    headers: headers.to_imm(),
-    body: body_imm,
-    timeout_ms: budget,
-    stage_media,
-    is_url_path_secret,
-    max_media_bytes: effective_media_limit(max_media_bytes),
-    secret_ref: req.secret_ref,
-    allowed_http: m.capabilities.http.outbound.to_imm(),
-    allow_private_ip: m.capabilities.http.allow_private_ip,
-  })
+  Ok((
+    AsyncHttpAsk::{
+      slot,
+      id,
+      method: req.method,
+      url: final_url,
+      ips: ips.to_imm(),
+      proxy,
+      headers: headers.to_imm(),
+      body: body_imm,
+      timeout_ms: budget,
+      stage_media,
+      is_url_path_secret,
+      max_media_bytes: effective_media_limit(max_media_bytes),
+      secret_ref: req.secret_ref,
+      allowed_http: m.capabilities.http.outbound.to_imm(),
+      allow_private_ip: m.capabilities.http.allow_private_ip,
+      secret_check_id: 0L,
+    },
+    active_check,
+  ))
 }
 
 /// Executes a `v1alpha2` `Effect::ConnectHttp(id, req)` through the plugin egress pipeline.

@@ -131,6 +131,9 @@ pub struct ConnectDriver {
   mut inflight_inbound_async : Int
   mut inflight_outbound_async : Int
   outbound_inflight_counts : Map[Int64, Int]
+  mut next_secret_check_id : Int64
+  secret_checks : Map[Int64, () -> Bool]
+  outbound_secret_checks : Map[Int64, Array[Int64]]
   mut async_stop : host_runtime::CancelToken
   mut run_stop : Option[host_runtime::CancelToken]
   mut async_inbox : Option[ConnectInbox]
@@ -195,6 +198,9 @@ pub fn ConnectDriver::new(
     inflight_inbound_async: 0,
     inflight_outbound_async: 0,
     outbound_inflight_counts: Map::new(),
+    next_secret_check_id: 0L,
+    secret_checks: Map::new(),
+    outbound_secret_checks: Map::new(),
     async_stop: host_runtime::CancelToken::new(),
     run_stop: None,
     async_inbox: None,
@@ -339,6 +345,8 @@ fn ConnectDriver::let_go(self : ConnectDriver) -> Unit {
   self.inflight_inbound_async = 0
   self.inflight_outbound_async = 0
   self.outbound_inflight_counts.clear()
+  self.secret_checks.clear()
+  self.outbound_secret_checks.clear()
   let abort_why = if self.auth_stopped {
     self.stopped_err()
   } else if self.quarantined {

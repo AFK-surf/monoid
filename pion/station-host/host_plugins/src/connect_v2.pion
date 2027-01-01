@@ -507,6 +507,7 @@ fn ConnectDriver::drive_v2_loop_inner(
       }
       j => j
     }
+    self.tools.hear(proto::OP_ASYNC_COMPLETE, next)
     answer = match run.invoke(inst, "monoid_plugin_invoke", [proto::OP_ASYNC_COMPLETE.to_int64()], next) {
       Ok(a) => a
       Err(r) => return V2DriveOutcome::Done(self.finish_op_ran(r))
@@ -547,14 +548,17 @@ fn ConnectDriver::dispatch_long_poll_tail(
   }
   let ask_stop = if rpc_id > 0L { job_stop } else { self.env.stop }
   let asks : Array[AsyncHttpAsk] = []
+  let local_check_ids : Array[Int64] = []
   let mut awaiting = awaiting_in
   let plugin_id = self.id
   let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
   for idx in tail_start..<eff_end {
     if self.auth_stopped {
+      self.remove_secret_checks(local_check_ids.to_imm())
       return LongPollDispatch::Immediate(pre_results, awaiting)
     }
     if rpc_id > 0L && self.is_run_stopped() {
+      self.remove_secret_checks(local_check_ids.to_imm())
       return LongPollDispatch::Aborted("the plugin's connect stopped")
     }
     let e = effects[idx]
@@ -580,34 +584,55 @@ fn ConnectDriver::dispatch_long_poll_tail(
           pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
         }
       } else if rpc_id > 0L && run.deadline - self.now() <= 0L {
+        self.remove_secret_checks(local_check_ids.to_imm())
         return LongPollDispatch::Aborted("timeout: the request took too long")
       } else {
         let slot = if id != 0L { pre_results.length() } else { -1 }
         match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, ask_stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
-          Ok(ask) =>
+          Ok((ask, active_opt)) =>
           if rpc_id > 0L {
             if self.is_run_stopped() {
+              self.remove_secret_checks(local_check_ids.to_imm())
               return LongPollDispatch::Aborted("the plugin's connect stopped")
             }
             let rem = run.deadline - self.now()
             if rem <= 0L {
+              self.remove_secret_checks(local_check_ids.to_imm())
               return LongPollDispatch::Aborted("timeout: the request took too long")
             }
             let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
+            let cid = match active_opt {
+              Some(f) => {
+                let c = self.register_secret_check(f)
+                local_check_ids.push(c)
+                c
+              }
+              None => 0L
+            }
             if id != 0L {
               pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
             }
-            asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
+            asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped, secret_check_id: cid })
           } else {
+            let cid = match active_opt {
+              Some(f) => {
+                let c = self.register_secret_check(f)
+                local_check_ids.push(c)
+                c
+              }
+              None => 0L
+            }
             if id != 0L {
               pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
             }
-            asks.push(ask)
+            asks.push(AsyncHttpAsk::{ ..ask, secret_check_id: cid })
           }
           Err(pe) =>
           if rpc_id > 0L && self.is_run_stopped() {
+            self.remove_secret_checks(local_check_ids.to_imm())
             return LongPollDispatch::Aborted("the plugin's connect stopped")
           } else if rpc_id > 0L && run.deadline - self.now() <= 0L {
+            self.remove_secret_checks(local_check_ids.to_imm())
             return LongPollDispatch::Aborted("timeout: the request took too long")
           } else if id != 0L {
             pre_results.push(proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(self.given, pe.message)))
@@ -620,6 +645,7 @@ fn ConnectDriver::dispatch_long_poll_tail(
           pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
         }
       } else if run.deadline - self.now() <= 0L {
+        self.remove_secret_checks(local_check_ids.to_imm())
         return LongPollDispatch::Aborted("timeout: the request took too long")
       } else {
         let creq = proto::ConnectHttpReq::{
@@ -635,24 +661,36 @@ fn ConnectDriver::dispatch_long_poll_tail(
         }
         let slot = if id != 0L { pre_results.length() } else { -1 }
         match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, ask_stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
-          Ok(ask) => {
+          Ok((ask, active_opt)) => {
             if self.is_run_stopped() {
+              self.remove_secret_checks(local_check_ids.to_imm())
               return LongPollDispatch::Aborted("the plugin's connect stopped")
             }
             let rem = run.deadline - self.now()
             if rem <= 0L {
+              self.remove_secret_checks(local_check_ids.to_imm())
               return LongPollDispatch::Aborted("timeout: the request took too long")
             }
             let capped = if ask.timeout_ms > rem { rem } else { ask.timeout_ms }
+            let cid = match active_opt {
+              Some(f) => {
+                let c = self.register_secret_check(f)
+                local_check_ids.push(c)
+                c
+              }
+              None => 0L
+            }
             if id != 0L {
               pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
             }
-            asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped })
+            asks.push(AsyncHttpAsk::{ ..ask, timeout_ms: capped, secret_check_id: cid })
           }
           Err(pe) =>
           if self.is_run_stopped() {
+            self.remove_secret_checks(local_check_ids.to_imm())
             return LongPollDispatch::Aborted("the plugin's connect stopped")
           } else if run.deadline - self.now() <= 0L {
+            self.remove_secret_checks(local_check_ids.to_imm())
             return LongPollDispatch::Aborted("timeout: the request took too long")
           } else if id != 0L {
             pre_results.push(proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(self.given, pe.message)))
@@ -666,23 +704,28 @@ fn ConnectDriver::dispatch_long_poll_tail(
     }
   }
   if self.auth_stopped {
+    self.remove_secret_checks(local_check_ids.to_imm())
     return LongPollDispatch::Immediate(pre_results, awaiting)
   }
   if rpc_id > 0L {
     if self.is_run_stopped() {
+      self.remove_secret_checks(local_check_ids.to_imm())
       return LongPollDispatch::Aborted("the plugin's connect stopped")
     }
     if run.deadline - self.now() <= 0L {
+      self.remove_secret_checks(local_check_ids.to_imm())
       return LongPollDispatch::Aborted("timeout: the request took too long")
     }
   }
   if asks.length() == 0 {
+    self.remove_secret_checks(local_check_ids.to_imm())
     return LongPollDispatch::Immediate(pre_results, awaiting)
   }
   let req_count = asks.length()
   let deadline_mono_ms = if rpc_id > 0L {
     let rem = run.deadline - self.now()
     if rem <= 0L {
+      self.remove_secret_checks(local_check_ids.to_imm())
       return LongPollDispatch::Aborted("timeout: the request took too long")
     }
     clock_monotonic_us() / 1000L + rem
@@ -719,11 +762,15 @@ fn ConnectDriver::dispatch_long_poll_tail(
         if rpc_id > 0L {
           self.inflight_outbound_async = self.inflight_outbound_async + req_count
           self.outbound_inflight_counts.set(rpc_id, req_count)
+          if local_check_ids.length() > 0 {
+            self.outbound_secret_checks.set(rpc_id, local_check_ids)
+          }
         } else {
           self.inflight_inbound_async = self.inflight_inbound_async + req_count
         }
         LongPollDispatch::Dispatched
       } else {
+        self.remove_secret_checks(local_check_ids.to_imm())
         if rpc_id > 0L {
           self.active_outbound = None
         }
@@ -753,6 +800,9 @@ fn ConnectDriver::dispatch_long_poll_tail(
         if rpc_id > 0L {
           self.inflight_outbound_async = self.inflight_outbound_async + req_count
           self.outbound_inflight_counts.set(rpc_id, req_count)
+          if local_check_ids.length() > 0 {
+            self.outbound_secret_checks.set(rpc_id, local_check_ids)
+          }
         } else {
           self.inflight_inbound_async = self.inflight_inbound_async + req_count
         }
@@ -764,6 +814,7 @@ fn ConnectDriver::dispatch_long_poll_tail(
         LongPollDispatch::Dispatched
       }
       _ => {
+        self.remove_secret_checks(local_check_ids.to_imm())
         for a in asks {
           if a.id != 0L && a.slot >= 0 && a.slot < pre_results.length() {
             pre_results[a.slot] = proto::AsyncResult::Failed(a.id, "network", "async transport unavailable")
@@ -787,11 +838,13 @@ fn ConnectDriver::handle_async_done(
   media_dir~ : String = "",
   staged_handles~ : ImmArray[String] = [].to_imm(),
   job_given~ : ImmArray[String] = [].to_imm(),
+  check_ids~ : ImmArray[Int64] = [].to_imm(),
 ) -> Unit {
   if rpc_id > 0L {
-    self.handle_outbound_async_done(gen, rpc_id, state, results_json, added_given, count, bg, media_dir, staged_handles, job_given)
+    self.handle_outbound_async_done(gen, rpc_id, state, results_json, added_given, count, bg, media_dir, staged_handles, job_given, check_ids)
     return
   }
+  self.remove_secret_checks(check_ids)
   let eff_dir = if media_dir != "" { media_dir } else { self.media_dir }
   if gen != self.generation || !self.started || self.quarantined || self.auth_stopped {
     release_staged_media(eff_dir, staged_handles)

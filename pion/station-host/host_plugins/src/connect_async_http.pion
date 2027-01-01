@@ -20,6 +20,7 @@ pub struct AsyncHttpAsk {
   pub secret_ref : String
   pub allowed_http : ImmArray[String]
   pub allow_private_ip : Bool
+  pub secret_check_id : Int64
 }
 
 /// Send-safe background long-poll batch dispatched by `ConnectDriver::run`.
@@ -67,8 +68,12 @@ pub fn decode_async_results(text : String) -> Array[proto::AsyncResult] {
 pub fn finish_async_http_job(job : AsyncHttpJob, replies : Array[proto::AsyncResult], added_given : ImmArray[String]) -> Unit {
   let results = decode_async_results(job.pre_results_json)
   let staged : Array[String] = []
+  let check_ids : Array[Int64] = []
   let mut ri = 0
   for req in job.requests {
+    if req.secret_check_id > 0L && !check_ids.contains(req.secret_check_id) {
+      check_ids.push(req.secret_check_id)
+    }
     if ri < replies.length() {
       match replies[ri] {
         proto::AsyncResult::MediaStaged(_, _, _, handle, _, _, _) if handle != "" =>
@@ -93,6 +98,7 @@ pub fn finish_async_http_job(job : AsyncHttpJob, replies : Array[proto::AsyncRes
     media_dir=job.media_dir,
     staged_handles=staged.to_imm(),
     job_given=job.given,
+    check_ids=check_ids.to_imm(),
   )
 }
 
@@ -193,6 +199,8 @@ pub fn run_async_http_ask_shell(
   job_deadline_ms~ : Int64 = 0L,
   resolve~ : Option[(String, Int64) -> Result[Array[String], String]] = None,
   send~ : Option[(HttpAsk, String, Int) -> Result[HttpAnswer, String]] = None,
+  check_active~ : Option[(Int64) -> Bool] = None,
+  via~ : Option[(String) -> String] = None,
 ) -> proto::AsyncResult {
   let hs : Array[proto::Header] = []
   for kv in ask_in.headers {
@@ -229,6 +237,13 @@ pub fn run_async_http_ask_shell(
     let _ms = match left(deadline, stop, clock) {
       Ok(ms) => ms
       Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
+    }
+    if ask_in.secret_check_id > 0L {
+      match check_active {
+        Some(f) if !f(ask_in.secret_check_id) =>
+        return proto::AsyncResult::Failed(ask_in.id, "secret_unavailable", "the secret's use ended")
+        _ => ()
+      }
     }
     let a = match (match send { Some(f) => f(ask, ca_pem, wake); None => shell_send(ask, ca_pem, wake) }) {
       Ok(a) => a
@@ -300,7 +315,14 @@ pub fn run_async_http_ask_shell(
         Ok(u) => u
         Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
       }
-      let next_proxy = if next_u.ip.is_some() { "" } else { ask_in.proxy }
+      let next_proxy = if next_u.ip.is_some() {
+        ""
+      } else {
+        match via {
+          Some(f) => f(url_of(next_u))
+          None => ask_in.proxy
+        }
+      }
       let next_ips = match resolve_redirect_ips(rm, next_u, next_proxy, deadline, stop, clock, given, resolve) {
         Ok(ips) => ips
         Err(pe) => return proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
@@ -308,7 +330,6 @@ pub fn run_async_http_ask_shell(
       if h.status == 303 {
         cur_method = "GET"
         cur_body = None
-        again = true
       }
       cur_parsed = Some(next_u)
       cur_url = url_of(next_u)
@@ -367,7 +388,19 @@ pub fn run_async_http_job_shell(job : AsyncHttpJob, ca_pem : String, media_dir :
   }
   let replies : Array[proto::AsyncResult] = []
   for req in job.requests {
-    replies.push(run_async_http_ask_shell(req, given, job.stop, wake, eff_ca, media_dir, job_deadline_ms=job.deadline_mono_ms))
+    replies.push(
+      run_async_http_ask_shell(
+        req,
+        given,
+        job.stop,
+        wake,
+        eff_ca,
+        media_dir,
+        job_deadline_ms=job.deadline_mono_ms,
+        check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "").0 }),
+        via=Some(fn(u) { job.inbox.async_preflight(0L, u).1 }),
+      ),
+    )
   }
   host_runtime::detach_and_close(job.stop, wake)
   finish_async_http_job(job, replies, [].to_imm())

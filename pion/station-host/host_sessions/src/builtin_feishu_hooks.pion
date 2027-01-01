@@ -274,7 +274,18 @@ pub fn builtin_fs_run_async_http_job(
       None => req
     }
     let start_tok_seq = cache.current_seq()
-    let res = host_plugins::run_async_http_ask_shell(eff_req, given, job.stop, wake, eff_ca, media_dir, job_deadline_ms=job.deadline_mono_ms)
+    let has_override = override_origin.is_some()
+    let res = host_plugins::run_async_http_ask_shell(
+      eff_req,
+      given,
+      job.stop,
+      wake,
+      eff_ca,
+      media_dir,
+      job_deadline_ms=job.deadline_mono_ms,
+      check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "").0 }),
+      via=Some(fn(u) { if has_override { "" } else { job.inbox.async_preflight(0L, u).1 } }),
+    )
     let out_res = if path == "/open-apis/bot/v3/info" && req.method == "GET" {
       builtin_fs_bot_info_after(req.id, bot_oid, res)
     } else {
@@ -510,8 +521,9 @@ pub fn BuiltinFsTokenCache::invalidate_if(self : BuiltinFsTokenCache, old_tok : 
   })
 }
 
-pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String) -> Unit {
+pub fn BuiltinFsTokenCache::record_fatal_auth(self : BuiltinFsTokenCache, err : String, min_seq~ : Int64 = -1L) -> Unit {
   self.inner.with_lock(fn(s) {
+    if min_seq >= 0L && min_seq < s.seq { return }
     s.seq = s.seq + 1L
     s.token = ""
     s.expire_ms = 0L
@@ -542,7 +554,7 @@ pub fn builtin_fs_tok_from_auth_body(cache : BuiltinFsTokenCache, status : Int, 
       let _ = cache.record_ok(info.token, now_ms, ttl_ms=info.expire_secs * 1000L, min_seq~)
     }
     Err(err) => if host_connects::feishu_token_is_fatal(err) {
-      cache.record_fatal_auth(err.message)
+      cache.record_fatal_auth(err.message, min_seq~)
     }
   }
 }
@@ -581,11 +593,11 @@ pub fn builtin_fs_fetch_host_token(
       }
     }
     Err(err) => {
-      if host_connects::feishu_token_is_fatal(err) {
-        cache.record_fatal_auth(err.message)
-        return ""
-      }
       let done_now = clock_monotonic_us() / 1000L
+      if host_connects::feishu_token_is_fatal(err) {
+        cache.record_fatal_auth(err.message, min_seq=start_seq)
+        return if cache.is_auth_stopped() { "" } else { cache.peek(done_now).0 }
+      }
       let _ = cache.record_err(done_now, min_seq=start_seq)
       cache.peek(done_now).0
     }

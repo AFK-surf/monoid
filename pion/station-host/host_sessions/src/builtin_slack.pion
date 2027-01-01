@@ -622,7 +622,17 @@ pub fn run_builtin_slack_driver(
               Ok(req)
             }
             let res = match eff_req_res {
-              Ok(eff_req) => host_plugins::run_async_http_ask_shell(eff_req, given_j, job.stop, wake_j, eff_ca, sl_media, job_deadline_ms=job.deadline_mono_ms)
+              Ok(eff_req) => host_plugins::run_async_http_ask_shell(
+                eff_req,
+                given_j,
+                job.stop,
+                wake_j,
+                eff_ca,
+                sl_media,
+                job_deadline_ms=job.deadline_mono_ms,
+                check_active=Some(fn(cid) { job.inbox.async_preflight(cid, "").0 }),
+                via=Some(fn(u) { if is_override { "" } else { job.inbox.async_preflight(0L, u).1 } }),
+              )
               Err(msg) => proto::AsyncResult::Failed(req.id, "egress_denied", msg)
             }
             match res {

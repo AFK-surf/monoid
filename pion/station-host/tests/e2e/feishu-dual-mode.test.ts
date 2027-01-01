@@ -123,20 +123,28 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   let tokenN = 0;
   let refuse: (() => boolean) | null = null;
   let holdToken = false;
+  let holdReply = false;
   let hangStarted = false;
   let hangResolved = false;
   let hangAfterAskedLive = false;
   let activeHeld = 0;
+  let replyHeld = 0;
+  let replyResolved = false;
   let outDir = "";
   const hangReleases: (() => void)[] = [];
+  const replyReleases: (() => void)[] = [];
   const releaseHangs = () => {
     holdToken = false;
     while (hangReleases.length > 0) hangReleases.pop()!();
   };
+  const releaseReplies = () => {
+    holdReply = false;
+    while (replyReleases.length > 0) replyReleases.pop()!();
+  };
   let tokenExpire = () => (kase === "gapmany" || kase === "gapdrop" || kase === "gapstop" || kase === "gaphang" ? 1 : 7200);
   const wsBootTokens = new Set<string>();
   const live = () => feishu.sockets.filter((x) => x.readyState === 1).length;
-  feishu.answer("POST /open-apis/auth/v3/tenant_access_token/internal", async (_seen, req) => {
+  feishu.answer("POST /open-apis/auth/v3/tenant_access_token/internal", async (_seen, _req, res) => {
     tokenN++;
     const mine = tokenN;
     const no = refuse !== null && refuse();
@@ -153,7 +161,9 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
           activeHeld--;
         }
       };
-      req?.on("close", decHeld);
+      res?.on("close", () => {
+        if (!res.writableEnded) decHeld();
+      });
       await new Promise<void>((r) => {
         hangReleases.push(r);
       });
@@ -167,6 +177,32 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     return { code: 0, tenant_access_token: tok, expire: tokenExpire() };
   });
   feishu.answer("GET /open-apis/im/v1/chats", () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } }));
+  if (kase === "gaphang") {
+    const holdOutbound = async (seen: any, _req: any, res: any) => {
+      const isReply = seen.body?.receive_id === "oc_reply" || seen.path.includes("/om_live_reply/reply");
+      if (holdReply && isReply) {
+        let closed = false;
+        replyHeld++;
+        const decReply = () => {
+          if (!closed) {
+            closed = true;
+            replyHeld--;
+          }
+        };
+        res?.on("close", () => {
+          if (!res.writableEnded) decReply();
+        });
+        await new Promise<void>((r) => {
+          replyReleases.push(r);
+        });
+        decReply();
+        replyResolved = true;
+      }
+      return { code: 0, data: { message_id: `om_bot_hold_${Date.now()}` } };
+    };
+    feishu.answer("POST /open-apis/im/v1/messages", holdOutbound);
+    feishu.answer("POST /open-apis/im/v1/messages/om_live_reply/reply", holdOutbound);
+  }
   const { st, out, env } = makeStation(mode, feishu.base);
   outDir = out;
   const peers = [{ id: st.id, name: "mac" }];
@@ -175,7 +211,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
   let s = await launch(st.data, st.app, env);
   const entries = () =>
     rows<any>(st.data, "SELECT e.ts AS ts, t.channel AS channel, t.thread_ts AS thread FROM entries e JOIN threads t ON t.id=e.thread ORDER BY e.thread, e.n");
-  const answers = () => readdirSync(out).filter((f) => f.startsWith("post-"));
+  const answers = () => readdirSync(out).filter((f) => f.startsWith("post-") && !f.endsWith(".tmp"));
   let n = 0;
   const push = (id: string, chat: string, text: string) =>
     feishu.event(
@@ -273,20 +309,29 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
       assert.ok(ackReply !== null && ackReply < 3000, `${mode}/${kase}: om_live_reply acked quickly (${ackReply}ms)`);
       assert.ok((await waitForTrue("fake claude asked-live", () => existsSync(join(out, "asked-live")), s.err, 15_000)) !== null, `${mode}/${kase}: fake claude must emit asked-live`);
       const liveKey = readFileSync(join(out, "asked-live"), "utf8").trim();
+      const liveAskPath = join(out, `ask-${liveKey}.json`);
       const livePostPath = join(out, `post-${liveKey}.json`);
       assert.ok(liveKey.length > 0, `${mode}/${kase}: asked-live must record key`);
+      assert.ok((await waitForTrue("fake claude chat_post request emitted", () => existsSync(liveAskPath), s.err, 15_000)) !== null, `${mode}/${kase}: ask-${liveKey}.json must exist`);
       assert.ok((await waitForTrue("reply token request held", () => hangAfterAskedLive && activeHeld >= 1, s.err, 15_000)) !== null, `${mode}/${kase}: reply token request must actually be held`);
       const sentBefore = feishu.calls("POST", /^\/open-apis\/im\/v1\/messages(\/[^/]+\/reply)?$/).length;
-      const o = live_("om_other", "oc_other", 61, "another group meanwhile");
-      const ackOther = await acked(o, 25_000);
-      assert.ok(ackOther !== null && ackOther < 3000, `${mode}/${kase}: oc_other blocked by hanging token refresh (${ackOther}ms >= 3000ms)`);
-      assert.equal(hangStarted, true, `${mode}/${kase}: token request must actually be held`);
-      assert.equal(existsSync(livePostPath), false, `${mode}/${kase}: om_live_reply chat_post must still be pending before release`);
-      assert.ok(activeHeld >= 1, `${mode}/${kase}: at least one held token request must remain open during om_other ACK`);
-      assert.equal(hangResolved, false, `${mode}/${kase}: ACKs completed while token request remained held`);
+      // Release token holds while holding `oc_reply`'s actual outbound message request so we prove
+      // `oc_reply` outbound itself is held open without blocking `om_other`'s inbound ACK.
+      holdReply = true;
       refuse = null;
       releaseHangs();
-      assert.ok((await waitForTrue("live reply delivered after release", () => existsSync(livePostPath), s.err, 20_000)) !== null, `${mode}/${kase}: live reply must complete after releasing held token request`);
+      assert.ok((await waitForTrue("oc_reply outbound message held", () => replyHeld >= 1, () => `${s.err()} seen=${JSON.stringify(feishu.calls("POST", /^\/open-apis\/im\/v1\/messages/).map((x) => ({ path: x.path, rid: x.body?.receive_id })))}`, 15_000)) !== null, `${mode}/${kase}: oc_reply outbound message must be held`);
+      const replyHeldBeforeOther = replyHeld;
+      assert.equal(existsSync(livePostPath), false, `${mode}/${kase}: om_live_reply chat_post must still be pending before release`);
+      const o = live_("om_other", "oc_other", 61, "another group meanwhile");
+      const ackOther = await acked(o, 25_000);
+      assert.ok(ackOther !== null && ackOther < 3000, `${mode}/${kase}: oc_other blocked by hanging outbound reply (${ackOther}ms >= 3000ms)`);
+      assert.equal(hangStarted, true, `${mode}/${kase}: token request must actually be held`);
+      assert.equal(existsSync(livePostPath), false, `${mode}/${kase}: om_live_reply chat_post must still be pending during om_other ACK`);
+      assert.ok(replyHeld >= replyHeldBeforeOther && replyHeldBeforeOther >= 1, `${mode}/${kase}: oc_reply outbound must remain held during om_other ACK (before=${replyHeldBeforeOther} now=${replyHeld})`);
+      assert.equal(replyResolved, false, `${mode}/${kase}: ACKs completed while oc_reply outbound remained held`);
+      releaseReplies();
+      assert.ok((await waitForTrue("live reply delivered after release", () => existsSync(livePostPath), s.err, 20_000)) !== null, `${mode}/${kase}: live reply must complete after releasing held outbound reply`);
       const livePost = JSON.parse(readFileSync(livePostPath, "utf8"));
       assert.equal(livePost?.error, undefined, `${mode}/${kase}: live reply MCP error: ${JSON.stringify(livePost?.error)}`);
       assert.equal(Boolean(livePost?.result?.isError), false, `${mode}/${kase}: live reply tool error: ${JSON.stringify(livePost?.result)}`);
@@ -338,6 +383,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     assert.doesNotMatch(logText, /memory grew past the manifest|panic|quarantin/i, `${mode}/${kase}: unexpected trap/panic`);
   } finally {
     releaseHangs();
+    releaseReplies();
     await s.stop().catch(() => s.kill());
   }
 }
