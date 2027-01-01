@@ -72,6 +72,7 @@ fn vh_pool_new(w : World, name : String) -> VhPool {
 
 fn vh_pool_close(pool : VhPool) -> Unit {
   pool.engine.close()
+  pool.events.release(pool.w)
   pool.engine_db.close()
   pool.db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(pool.dir)
@@ -86,9 +87,9 @@ fn vh_pool_reopen(w : World, pool : VhPool) -> OoStation {
   owner.failover.owed = pool.engine.owed
   pool.engine.owed.notices = Some(owner.notices)
   let plane = host_mesh::PlaneInbox::new()
-  let remote = open_remoting(w, pool.engine, pool.dir, pool.dir, 0, pool.db, waiting_jobs(pool.dir), owner.notices, Some(plane), owner.box, publication_slot(), None)
+  let remote = open_remoting(w, pool.engine, pool.dir, pool.dir, 0, pool.db, waiting_jobs(pool.dir), owner.notices, Some(plane), owner.box, pool.events, None)
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
-  OoStation::{ name: pool.name, data: pool.dir, db: pool.db, owner, engine: pool.engine, plane, remote }
+  OoStation::{ w, name: pool.name, data: pool.dir, db: pool.db, owner, engine: pool.engine, plane, remote }
 }
 
 struct VhTurn {
@@ -123,7 +124,7 @@ fn vh_run() -> Running { Running::{ ..r2_make_run("cc", "p2", ["cc"]), steerable
 
 // The thread that follows `run` from here on, as `agent` says how its Vibe stood.
 fn vh_follows(a : OoStation, run : Running, marks : Array[String], agent : base_codec::Json) -> (AcpProcess, RunnerInput, Map[String, VibePendingSteer]) {
-  let input = RunnerInput::{ ..warm_input(VH_ID), key: "p", turn: run.turn, inbox: run.input, sessions: a.owner.box }
+  let input = RunnerInput::{ mark: "", compact: false, resume: VH_ID, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, data: "", mid_turn_waits: None, key: "p", turn: run.turn, inbox: run.input, sessions: a.owner.box, events: a.owner.events, stop: host_runtime::CancelToken::new() }
   let p = AcpProcess::new(cl_noop_io(), acp_live_spec(station_drivers::RuntimeKind::Vibe, a.data, None), input, AgyState::unwatched())
   p.take(agent, VH_ID, "", true)
   p.warm.vibe_names = RunnerNames::{
@@ -181,7 +182,8 @@ fn vh_pool_turn(pool : VhPool, others : Int) -> VhTurn {
 }
 
 fn VhTurn::done(self : VhTurn) -> Unit {
-  if self.pool is None { self.a.close() }
+  self.run.input.release(self.w)
+  if self.pool is None { self.a.close() } else { self.a.release_owner() }
 }
 
 fn VhTurn::now(self : VhTurn) -> Int64 { self.at += 10L; self.at }
@@ -284,6 +286,7 @@ fn VhTurn::hands(self : VhTurn) -> ClaimedHandover {
   let runners = station_drivers::runners_dir(a.data, "/")
   sched_must(station_sys::mkdir_p(runners), "runners")
   orp_seed_runner(runners, id, host_shim::pid())
+  if a.owner.warm.get("p") is Some(prev) { prev.box.release(self.w) }
   let slot = WarmRunner::{ ..osr_make_warm("p", "p2"), id }
   a.owner.warm.set("p", slot)
   let _ = slot.told.send(self.p.snapshot(id))
@@ -306,6 +309,8 @@ fn VhTurn::hands(self : VhTurn) -> ClaimedHandover {
 // The station's next process has the turn: as `from` hands it on (adopt_turn.pion), or, with nothing handed over, as the
 // process that holds Vibe says of what was written. `blind`: what was told cannot be read as it starts, and it keeps none.
 fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false) -> Unit {
+  self.run.input.release(self.w)
+  self.a.release_owner()
   let b = match self.pool {
     Some(pool) => vh_pool_reopen(self.w, pool)
     None => { self.a.engine.close(); oo_open(self.w, self.a.name, self.a.data, self.a.db) }
@@ -399,6 +404,7 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
       }
       "idle" => self.idles()
       "next" => {
+        self.run.input.release(self.w)
         r2_seed_turn(self.a.db, "p", "p3", "cc", "input", self.now())
         self.run = Running::{ ..vh_run(), turn: "p3" }
         self.a.owner.active.set("p", self.run)
@@ -442,6 +448,7 @@ fn VhTurn::idles(self : VhTurn) -> Unit {
     Some(pool) => vh_pool_reopen(self.w, pool)
     None => { a.engine.close(); oo_open(self.w, a.name, a.data, a.db) }
   }
+  a.release_owner()
   sched_must(b.owner.notices.keep_in(b.db, stops=from.chat_stops, let_go=from.notices_gone).is_ok(), "what was told")
   reconcile_claimed_handover(b.db, from)
   restore_handed(b.db, b.owner, from, at, at)
@@ -789,7 +796,7 @@ test "vibe handover: what the station had in memory alone goes again at once whe
   sched_must(pt_deliver(w, t.a.db, t.a.owner, "p", [], [], t.now()).is_ok(), "given")
   let raw = wm_taken(t.run)
   sched_must(count_occurrences(raw, "note one") == 1 && count_occurrences(raw, "room one") == 1, raw)
-  t.a.close()
+  t.done()
 }
 
 test "vibe handover: a wake let go of is told no more, though Vibe was written it and has the turn from another station" (w : World) {

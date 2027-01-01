@@ -203,5 +203,5 @@ test "vibe handover: a ring in memory alone is let go of as Vibe reads it, thoug
   t.does("two read")
   sched_must(!o.notices.waits_for("p"), "it waits for nothing")
   let _ = other.close()
-  t.a.close()
+  t.done()
 }

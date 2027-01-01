@@ -8,6 +8,7 @@ import "station_sys"
 let OO_WS : String = "ws-1"
 
 struct OoStation {
+  w : World
   name : String
   data : String
   db : sql_db::Db
@@ -23,9 +24,16 @@ fn oo_open(w : World, name : String, data : String, db : sql_db::Db) -> OoStatio
   owner.failover.owed = engine.owed
   engine.owed.notices = Some(owner.notices)
   let plane = host_mesh::PlaneInbox::new()
-  let remote = open_remoting(w, engine, data, data, 0, db, waiting_jobs(data), owner.notices, Some(plane), owner.box, publication_slot(), None)
+  let remote = open_remoting(w, engine, data, data, 0, db, waiting_jobs(data), owner.notices, Some(plane), owner.box, owner.events, None)
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
-  OoStation::{ name, data, db, owner, engine, plane, remote }
+  OoStation::{ w, name, data, db, owner, engine, plane, remote }
+}
+
+fn OoStation::release_owner(self : OoStation) -> Unit {
+  for k in self.owner.active.keys() { self.owner.active[k].input.release(self.w) }
+  for k in self.owner.warm.keys() { self.owner.warm[k].box.release(self.w) }
+  self.owner.events.release(self.w)
+  self.owner.box.release(self.w)
 }
 
 fn oo_station(w : World, name : String) -> OoStation {
@@ -37,6 +45,7 @@ fn oo_station(w : World, name : String) -> OoStation {
 // The same station's next process: what the one before kept in memory is gone.
 fn OoStation::again(self : OoStation, w : World) -> OoStation {
   self.engine.close()
+  self.release_owner()
   let next = oo_open(w, self.name, self.data, self.db)
   next.remote.tell_owed()
   next
@@ -44,6 +53,7 @@ fn OoStation::again(self : OoStation, w : World) -> OoStation {
 
 fn OoStation::close(self : OoStation) -> Unit {
   self.engine.close()
+  self.release_owner()
   self.db.close()
 }
 
@@ -66,10 +76,13 @@ fn OoStation::opened(self : OoStation, child_station : String, child : String, p
 fn OoStation::ends(self : OoStation, key : String, turn : String, told~ : Bool = true, at~ : Int64 = remote_now()) -> Unit {
   r2_seed_turn(self.db, key, turn, "cc", "input", 1000L)
   jno_must_run(self.db, "UPDATE turns SET declared='all_done',need=?2 WHERE id=?1", [base_codec::json_str(turn), base_codec::json_str("words of " + turn)])
-  self.owner.active.set(key, r2_make_run("cc", turn, ["cc"]))
+  if self.owner.active.get(key) is Some(prev) { prev.input.release(self.w) }
+  let end_run = r2_make_run("cc", turn, ["cc"])
+  self.owner.active.set(key, end_run)
   let tell = self.owner.opener
   if !told { self.owner.opener = Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () }) }
   let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, key, turn, None, self.data, at, 10000L)
+  end_run.input.release(self.w)
   self.owner.opener = tell
 }
 

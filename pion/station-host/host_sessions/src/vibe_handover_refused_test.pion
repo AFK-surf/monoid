@@ -32,7 +32,11 @@ fn VhTurn::next_reads(self : VhTurn, turns : Array[String]) -> String {
 fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
   self.rounds()
   let given = self.next_reads(turns)
-  if given != "" { let _ = actor_handle_ended_with(None, None, self.a.engine, self.a.db, self.a.owner, "p", turns[turns.length() - 1], None, self.a.data, self.now(), 10000L) }
+  if given != "" {
+    let ended = turns[turns.length() - 1]
+    if self.a.owner.active.get("p") is Some(r) && r.turn == ended { r.input.release(self.w) }
+    let _ = actor_handle_ended_with(None, None, self.a.engine, self.a.db, self.a.owner, "p", ended, None, self.a.data, self.now(), 10000L)
+  }
   given
 }
 
@@ -234,7 +238,7 @@ test "vibe handover: one that it may have read begins its next turn as such in t
   sched_must(count_occurrences(given, "words of one") == 1 && given.contains("You may have read this already"), "with it: " + given)
   let has = ot_said(t.a.db, "SELECT written||' '||again AS said FROM opener_owed WHERE child='c' AND stage='owed' AND turn<>''")
   sched_must(has == "0 1", "in the store: " + has)
-  t.a.close()
+  t.done()
 }
 
 test "vibe handover: one told again, and read before the store took note that it was written, is kept as one that it may have read" (w : World) {
@@ -247,7 +251,7 @@ test "vibe handover: one told again, and read before the store took note that it
   t.does("again taken, handed, again read, take")
   let has = ot_said(t.a.db, "SELECT written||' '||again AS said FROM opener_owed WHERE child='c' AND stage='owed' AND turn<>''")
   sched_must(has == "0 1", "in the store: " + has)
-  t.a.close()
+  t.done()
 }
 
 test "vibe handover: a message that it read is not said to be unread while the store takes no note of what came with that" (w : World) {

@@ -48,6 +48,7 @@ fn OoStation::begins(self : OoStation, turn : String) -> String {
 // Station, runner and agent all went in turn `turn` of `p`: the next station, to where its file was read.
 fn OoStation::cut(self : OoStation, w : World, turn : String) -> OoStation {
   self.engine.close()
+  self.release_owner()
   let next = oo_open(w, self.name, self.data, self.db)
   let log = fn(why : String) -> Unit { panic(why) }
   debug_assert(end_cut_off_in_db(self.db, "p", turn, 3000L) is Ok(true))
