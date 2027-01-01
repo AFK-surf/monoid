@@ -429,13 +429,26 @@ fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : Built
   )
 }
 
-fn settle_builtin_weixin_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
-  if !host_connects::weixin_plugin_active() { let _ = drain_builtin_weixin_connects(); return }
-  let wasm_imm = match load_builtin_weixin_wasm() { Ok(b) => b.to_imm(); Err(e) => { io_eprintln(w, "builtin weixin: " + e); return } }
+fn settle_builtin_weixin_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], plugin_owned~ : Bool = false) -> Unit {
+  if !plugin_owned { let _ = drain_builtin_weixin_connects(); return }
+  let wasm_res = load_builtin_weixin_wasm()
+  let wasm_err = match wasm_res {
+    Ok(_) => ""
+    Err(e) => { io_eprintln(w, "builtin weixin: " + e); e }
+  }
+  let failed_ids : Array[String] = []
   let to_spawn = BUILTIN_WX_REGISTRY.settle(
     PLUGIN_CONNECTS_STOP,
     fn() -> Result[Array[BuiltinConnectTarget], String] {
       let cfgs = match host_connects::read_connects_config_path_strict(data) { Ok(list) => list; Err(e) => return Err(e) }
+      if wasm_err != "" {
+        for c in cfgs {
+          if c.kind != "weixin" || !c.enabled || c.weixin_bot_token.trim() == "" || c.weixin_bot_id.trim() == "" { continue }
+          let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+          if in_scope { failed_ids.push(c.id) }
+        }
+        return Ok([])
+      }
       let out : Array[BuiltinConnectTarget] = []
       for c in cfgs {
         if c.kind != "weixin" || !c.enabled || c.weixin_bot_token.trim() == "" || c.weixin_bot_id.trim() == "" { continue }
@@ -448,6 +461,22 @@ fn settle_builtin_weixin_connects(w : World, s : Scope, data : String, tools : h
     data,
     on_log=fn(msg) { io_eprintln(w, msg) },
   )
+  let wasm_imm = match wasm_res {
+    Ok(b) => b.to_imm()
+    Err(_) => {
+      if failed_ids.length() > 0 {
+        let msg = "builtin weixin wasm load failed: " + wasm_err
+        match connects {
+          Some(h) => {
+            for id in failed_ids { let _ = h.apply_socket_event(id, host_connects::SocketEvent::TransientError(msg)) }
+          }
+          None => ()
+        }
+        match on_change { Some(ch) => { let _ = ch.try_send(true) }; None => () }
+      }
+      return
+    }
+  }
   for pair in to_spawn {
     let (run, _tgt) = pair
     let h_opt = match connects { Some(h) => Some(h.clone()); None => None }

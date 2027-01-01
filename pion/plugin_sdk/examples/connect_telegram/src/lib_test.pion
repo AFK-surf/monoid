@@ -948,7 +948,10 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
   // Deterministic host rejections advance offset so a poison event cannot stall polling; transient failures still hold offset.
   let det_ctx = sdk::Ctx::{ now_ms: 1000L, config: proto::obj([]), request: proto::obj([]) }
   let saved_off = ST.offset
-  let saved_pa = ST.pending_ack
+  let saved_ce = ST.cur_eid
+  let saved_cu = ST.cur_uid
+  let saved_cc = ST.cur_chat
+  let saved_cb = ST.cur_cb
   let saved_stopped = ST.stopped
   let saved_auth = ST.auth_stopped
   let saved_ba = ST.backoff_attempts
@@ -956,16 +959,25 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
   ST.auth_stopped = false
   ST.backoff_attempts = 0L
   ST.offset = Some(700L)
-  ST.pending_ack = [AckItem::{ uid: 700L, eid: 1L, chat_id: "", cb: None }, AckItem::{ uid: 701L, eid: 2L, chat_id: "", cb: None }]
-  let det_res = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "connect_event_too_large", "too big"), proto::AsyncResult::Ack(2L)])
+  ST.cur_eid = 1L
+  ST.cur_uid = 700L
+  ST.cur_chat = ""
+  ST.cur_cb = None
+  let det_res = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "connect_event_too_large", "too big")])
   let det_ok = match det_res { proto::InvokeResult::Err(_, _) => false; _ => true }
-  ck(ST.offset == Some(702L) && det_ok, "deterministic reject skipped 700 and committed 702")
+  ck(ST.offset == Some(701L) && det_ok, "deterministic reject skipped 700 and committed 701")
   ST.offset = Some(800L)
-  ST.pending_ack = [AckItem::{ uid: 800L, eid: 1L, chat_id: "", cb: None }]
+  ST.cur_eid = 1L
+  ST.cur_uid = 800L
+  ST.cur_chat = ""
+  ST.cur_cb = None
   let _ = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "delivery_failed", "busy")])
   ck(ST.offset == Some(800L), "transient delivery_failed keeps offset 800")
   ST.offset = saved_off
-  ST.pending_ack = saved_pa
+  ST.cur_eid = saved_ce
+  ST.cur_uid = saved_cu
+  ST.cur_chat = saved_cc
+  ST.cur_cb = saved_cb
   ST.stopped = saved_stopped
   ST.auth_stopped = saved_auth
   ST.backoff_attempts = saved_ba
@@ -1128,4 +1140,570 @@ test "connect_telegram: 3500/3501 paragraph and newline boundary matches native 
   ck(c3.length() == 2 && c3[0].md == h3 && c3[1].md == "d", "tg_markdown_chunks matches tg_next_raw_slice at 3499..3500")
   let c2 = tg_markdown_chunks(nl_at_3500, TG_MAX_CHUNK)
   ck(c2.length() == 2 && c2[0].md == h2 && c2[1].md == "c", "tg_markdown_chunks matches tg_next_raw_slice at 3500")
+}
+
+test "connect_telegram: multi-select per-user isolation, failed toggle overlay, and answered race" {
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555"), proto::js("666")])), ("pairing", proto::js("host"))])
+  let kb = "[[{\"text\":\"☐ Red ⭐\",\"callback_data\":\"sf:r:0:0\"}],[{\"text\":\"☐ Blue\",\"callback_data\":\"sf:m:1:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]"
+  let batch = "{\"ok\":true,\"result\":[" +
+  // 1) User 555 toggles Red (200 OK -> overlay for 555 only).
+  "{\"update_id\":10,\"callback_query\":{\"id\":\"tA\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:r:0:0\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":-10099,\"type\":\"supergroup\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}," +
+  // 2) User 666 clicks Submit on stale empty keyboard -> must NOT submit Alice's Red pick.
+  "{\"update_id\":11,\"callback_query\":{\"id\":\"sB\",\"from\":{\"id\":666,\"first_name\":\"Bob\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":-10099,\"type\":\"supergroup\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}," +
+  // 3) User 555 submits -> sends Red and marks card answered.
+  "{\"update_id\":12,\"callback_query\":{\"id\":\"sA\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":-10099,\"type\":\"supergroup\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}," +
+  // 4) User 666 clicks toggle after card answered -> answeredBefore toast.
+  "{\"update_id\":13,\"callback_query\":{\"id\":\"lateB\",\"from\":{\"id\":666,\"first_name\":\"Bob\"},\"data\":\"sf:m:1:0\",\"message\":{\"message_id\":90,\"date\":3,\"chat\":{\"id\":-10099,\"type\":\"supergroup\"},\"text\":\"Pick any\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}]}"
+  hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, batch)
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":14", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "dual-user multi start")
+  let mut ans_count = 0
+  let mut ans_uid = ""
+  for ev in hh.connect_events {
+    if proto::jstr_or(ev, "type", "") == "card.answered" {
+      ans_count = ans_count + 1
+      ans_uid = proto::jstr_or(ev, "externalUid", "")
+    }
+  }
+  ck(ans_count == 1 && ans_uid == "555", "only Alice's submit answered card, got count=" + ans_count.to_string() + " uid=" + ans_uid)
+  let mut bob_choose = false
+  let mut bob_answered_before = false
+  for s in hh.sent {
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("\"sB\"") && s.body.contains("Choose an option first") { bob_choose = true }
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("\"lateB\"") && s.body.contains("Answered before") { bob_answered_before = true }
+  }
+  ck(bob_choose, "Bob's submit on stale empty keyboard must see Choose an option first")
+  ck(bob_answered_before, "late toggle after card answered must see Answered before")
+
+  // Failed toggle (429 and 500) must NOT write overlay.
+  let hh_f = new_harness()
+  hh_f.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+  let fail_batch = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":20,\"callback_query\":{\"id\":\"t429\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:r:0:0\",\"message\":{\"message_id\":91,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}," +
+  "{\"update_id\":21,\"callback_query\":{\"id\":\"sAfter\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":91,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":" + kb + "}}}}]}"
+  hh_f.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_f.route("POST", tg_url("editMessageReplyMarkup"), 429, "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":5}}")
+  hh_f.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_f.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, fail_batch)
+  hh_f.route_asked("POST", tg_url("getUpdates"), "\"offset\":22", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_f.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "429 toggle start")
+  let mut rl_toast = false
+  let mut submit_empty = false
+  for s in hh_f.sent {
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("\"t429\"") && s.body.contains("wait 5s") { rl_toast = true }
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("\"sAfter\"") && s.body.contains("Choose an option first") { submit_empty = true }
+  }
+  ck(rl_toast && submit_empty, "429 toggle notifies wait and does not persist overlay")
+  ck(picks_get(pick_key(555L, 91L, "555"), 0) == 0, "overlay must remain 0 after failed editMessageReplyMarkup")
+
+  // HTTP 200 with ok:false or malformed JSON must NOT write overlay and must clear stale prior overlay.
+  let hh_bo = new_harness()
+  hh_bo.config = hh_f.config
+  let stale_pk = pick_key(555L, 91L, "555")
+  picks_set(stale_pk, 1)
+  let bad_ok_ctx = sdk::Ctx::{ config: hh_bo.config, now_ms: 1000L, request: proto::obj([]) }
+  ST.bot_id = "1"
+  ST.polling = true
+  ST.edit_uid = 25L
+  ST.edit_req = 1L
+  ST.edit_chat = "555"
+  ST.edit_msg = 91L
+  ST.tog_pk = stale_pk
+  ST.tog_cb = "badOk"
+  ST.tog_mask = 2
+  let _ = resume(bad_ok_ctx, "cb_toggle", [proto::AsyncResult::HttpResponse(1L, 200, [], "{\"ok\":false,\"description\":\"nope\"}")])
+  ck(picks_get(stale_pk, 0) == 0, "HTTP 200 ok:false must clear stale overlay")
+  picks_set(stale_pk, 1)
+  let _ = resume(bad_ok_ctx, "cb_toggle", [proto::AsyncResult::HttpResponse(1L, 200, [], "{bad json")])
+  ck(picks_get(stale_pk, 0) == 0, "malformed JSON must clear stale overlay")
+
+  // Real OP_CONNECT_CARD(ended) marks card answered, clears prior overlay, and late cb_toggle clears keyboard without writing overlay.
+  let hh_r = new_harness()
+  hh_r.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+  ST.bot_id = "1"
+  picks_set(pick_key(555L, 92L, "555"), 1)
+  hh_r.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_r.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  let end_req = proto::obj([
+    ("card", proto::obj([
+      ("action", proto::js("ended")),
+      ("thread", proto::js("tg_555")),
+      ("messageId", proto::js("92")),
+      ("text", proto::js("Session ended")),
+      ("card", proto::obj([("type", proto::js("options"))])),
+    ])),
+  ])
+  ck(hh_r.call(proto::OP_CONNECT_CARD, end_req).is_done(), "OP_CONNECT_CARD(ended) ok")
+  ck(str_contains_elem(ST.answered, card_key(555L, 92L)), "OP_CONNECT_CARD(ended) marked card answered")
+  ck(picks_get(pick_key(555L, 92L, "555"), 0) == 0, "OP_CONNECT_CARD(ended) cleared prior overlay")
+  ST.edit_uid = 30L
+  ST.edit_req = 1L
+  ST.edit_chat = "555"
+  ST.edit_msg = 92L
+  ST.tog_pk = pick_key(555L, 92L, "555")
+  ST.tog_cb = "race1"
+  ST.tog_mask = 1
+  let race_ctx = sdk::Ctx::{ config: hh_r.config, now_ms: 1000L, request: proto::obj([]) }
+  match resume(race_ctx, "cb_toggle", [proto::AsyncResult::HttpResponse(1L, 200, [], "{\"ok\":true,\"result\":true}")]) {
+    proto::InvokeResult::Pending(effs, _) => {
+      let mut saw_clear = false
+      let mut saw_before = false
+      for e in effs {
+        match e {
+          proto::Effect::ConnectHttp(_, req) => {
+            if req.url.contains("editMessageReplyMarkup") && req.body.contains("\"inline_keyboard\":[]") { saw_clear = true }
+            if req.url.contains("answerCallbackQuery") && req.body.contains("Answered before") { saw_before = true }
+          }
+          _ => ()
+        }
+      }
+      ck(saw_clear && saw_before, "in-flight toggle after ended clears keyboard and toasts Answered before")
+    }
+    _ => ck(false, "expected pending poll after race cb_toggle")
+  }
+  ck(picks_get(pick_key(555L, 92L, "555"), 0) == 0, "race toggle must not write overlay")
+}
+
+test "connect_telegram: answered-card edit keeps UTF-16 entities with italic line and retries plain once" {
+  // 1) Non-"message is not modified" rejection triggers exactly one plain-text retry (no entities, no parse_mode).
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+  let cb_u = "{\"ok\":true,\"result\":[{\"update_id\":50,\"callback_query\":{\"id\":\"c1\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:0\",\"message\":{\"message_id\":95,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick 😀 bold\",\"entities\":[{\"type\":\"bold\",\"offset\":8,\"length\":4}],\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}}}}]}"
+  hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh.route("POST", tg_url("editMessageText"), 400, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: ENTITY_BOUNDS_INVALID\"}")
+  hh.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, cb_u)
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":51", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "answered edit retry start")
+  let edits : Array[String] = []
+  for s in hh.sent {
+    if s.url == tg_url("editMessageText") { edits.push(s.body) }
+  }
+  ck(edits.length() == 2, "expected entities edit + 1 plain retry, got " + edits.length().to_string())
+  ck(edits[0].contains("\"entities\"") && edits[0].contains("\"italic\"") && !edits[0].contains("parse_mode"), "first edit carries UTF-16 entities + italic and no parse_mode: " + edits[0])
+  // "Pick 😀 bold" has 12 UTF-16 units (emoji = 2) + "\n\n" (2) => italic offset 14!
+  ck(edits[0].contains("\"offset\":14"), "italic offset accounts for emoji UTF-16 surrogate pair: " + edits[0])
+  ck(!edits[1].contains("\"entities\"") && !edits[1].contains("parse_mode"), "plain retry omits entities and parse_mode: " + edits[1])
+
+  // 2) "message is not modified" and 429 must NOT retry plain text (and stay running);
+  //    401/404/409 MUST halt immediately on the first response (no plain retry, no adv_batch / next getUpdates).
+  let no_retry_cases : Array[(Int, String, String)] = [
+    (400, "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: message is not modified\"}", ""),
+    (429, "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\"}", ""),
+    (401, "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}", "stopped_auth"),
+    (404, "{\"ok\":false,\"error_code\":404,\"description\":\"Not Found\"}", "stopped_auth"),
+    (409, "{\"ok\":false,\"error_code\":409,\"description\":\"Conflict: terminated by other getUpdates\"}", "stopped_conflict"),
+  ]
+  for tc in no_retry_cases {
+    let hh_nm = new_harness()
+    hh_nm.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+    hh_nm.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+    hh_nm.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+    hh_nm.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+    hh_nm.route("POST", tg_url("editMessageText"), tc.0, tc.1)
+    hh_nm.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, cb_u)
+    hh_nm.route_asked("POST", tg_url("getUpdates"), "\"offset\":51", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+    ck(hh_nm.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "no-retry edit start " + tc.0.to_string())
+    let mut nm_edits = 0
+    let mut off51_polls = 0
+    for s in hh_nm.sent {
+      if s.url == tg_url("editMessageText") { nm_edits = nm_edits + 1 }
+      if s.url == tg_url("getUpdates") && s.body.contains("\"offset\":51") { off51_polls = off51_polls + 1 }
+    }
+    ck(nm_edits == 1, "status " + tc.0.to_string() + " must not trigger plain retry, got " + nm_edits.to_string())
+    if tc.2.length() > 0 {
+      ck(ST.auth_stopped && !ST.polling, "cb_edit " + tc.0.to_string() + " must halt immediately")
+      ck(off51_polls == 0, "cb_edit " + tc.0.to_string() + " must not continue to next getUpdates poll")
+      let mut saw_halt = false
+      for ev in hh_nm.connect_events {
+        if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == tc.2 { saw_halt = true }
+      }
+      ck(saw_halt, "cb_edit " + tc.0.to_string() + " must emit " + tc.2)
+    } else {
+      ck(off51_polls == 1, "cb_edit " + tc.0.to_string() + " must continue polling")
+    }
+  }
+  // cb_toggle returning 401/404/409 also halts immediately without advancing offset or polling.
+  let tog_u = "{\"ok\":true,\"result\":[{\"update_id\":60,\"callback_query\":{\"id\":\"ct1\",\"from\":{\"id\":555,\"first_name\":\"Alice\"},\"data\":\"sf:m:0:0\",\"message\":{\"message_id\":96,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"☐ A\",\"callback_data\":\"sf:m:0:0\"}],[{\"text\":\"Submit\",\"callback_data\":\"sf:ok\"}]]}}}}]}"
+  for tc in [(401, "stopped_auth"), (404, "stopped_auth"), (409, "stopped_conflict")] {
+    let hh_t = new_harness()
+    hh_t.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+    hh_t.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+    hh_t.route("POST", tg_url("editMessageReplyMarkup"), tc.0, "{\"ok\":false,\"error_code\":" + tc.0.to_string() + ",\"description\":\"halt\"}")
+    hh_t.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, tog_u)
+    hh_t.route_asked("POST", tg_url("getUpdates"), "\"offset\":61", 200, "{\"ok\":true,\"result\":[]}")
+    ck(hh_t.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "cb_toggle halt start " + tc.0.to_string())
+    ck(ST.auth_stopped && !ST.polling, "cb_toggle " + tc.0.to_string() + " must halt immediately")
+    let mut off61_polls = 0
+    for s in hh_t.sent {
+      if s.url == tg_url("getUpdates") && s.body.contains("\"offset\":61") { off61_polls = off61_polls + 1 }
+    }
+    ck(off61_polls == 0, "cb_toggle " + tc.0.to_string() + " must not poll offset 61")
+    let mut saw_halt = false
+    for ev in hh_t.connect_events {
+      if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == tc.1 { saw_halt = true }
+    }
+    ck(saw_halt, "cb_toggle " + tc.0.to_string() + " must emit " + tc.1)
+  }
+  // Auxiliary answerCallbackQuery returning 401/409 in cb_aux (from cb_toggle) or cb_edit halts immediately without advancing tg:offset.
+  for tc in [(401, "stopped_auth"), (409, "stopped_conflict")] {
+    let hh_a = new_harness()
+    hh_a.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+    hh_a.kv.set("tg:offset", "60")
+    hh_a.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+    hh_a.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+    hh_a.route("POST", tg_url("answerCallbackQuery"), tc.0, "{\"ok\":false,\"error_code\":" + tc.0.to_string() + ",\"description\":\"halt\"}")
+    hh_a.route_asked("POST", tg_url("getUpdates"), "\"offset\":60", 200, tog_u)
+    hh_a.route_asked("POST", tg_url("getUpdates"), "\"offset\":61", 200, "{\"ok\":true,\"result\":[]}")
+    ck(hh_a.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "cb_aux ack halt start " + tc.0.to_string())
+    ck(ST.auth_stopped && !ST.polling, "cb_aux answerCallbackQuery " + tc.0.to_string() + " must halt immediately")
+    ck(hh_a.kv.get("tg:offset") == Some("60"), "cb_aux answerCallbackQuery " + tc.0.to_string() + " must NOT advance tg:offset")
+    let mut off61_polls = 0
+    for s in hh_a.sent {
+      if s.url == tg_url("getUpdates") && s.body.contains("\"offset\":61") { off61_polls = off61_polls + 1 }
+    }
+    ck(off61_polls == 0, "cb_aux answerCallbackQuery " + tc.0.to_string() + " must not poll offset 61")
+    let mut saw_halt = false
+    for ev in hh_a.connect_events {
+      if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == tc.1 { saw_halt = true }
+    }
+    ck(saw_halt, "cb_aux answerCallbackQuery " + tc.0.to_string() + " must emit " + tc.1)
+
+    let hh_ae = new_harness()
+    hh_ae.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+    hh_ae.kv.set("tg:offset", "50")
+    hh_ae.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+    hh_ae.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+    hh_ae.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+    hh_ae.route("POST", tg_url("answerCallbackQuery"), tc.0, "{\"ok\":false,\"error_code\":" + tc.0.to_string() + ",\"description\":\"halt\"}")
+    hh_ae.route_asked("POST", tg_url("getUpdates"), "\"offset\":50", 200, cb_u)
+    hh_ae.route_asked("POST", tg_url("getUpdates"), "\"offset\":51", 200, "{\"ok\":true,\"result\":[]}")
+    ck(hh_ae.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "cb_edit ack halt start " + tc.0.to_string())
+    ck(ST.auth_stopped && !ST.polling, "cb_edit answerCallbackQuery " + tc.0.to_string() + " must halt immediately")
+    ck(hh_ae.kv.get("tg:offset") == Some("50"), "cb_edit answerCallbackQuery " + tc.0.to_string() + " must NOT advance tg:offset")
+    let mut off51_polls = 0
+    for s in hh_ae.sent {
+      if s.url == tg_url("getUpdates") && s.body.contains("\"offset\":51") { off51_polls = off51_polls + 1 }
+    }
+    ck(off51_polls == 0, "cb_edit answerCallbackQuery " + tc.0.to_string() + " must not poll offset 51")
+    let mut saw_halt_e = false
+    for ev in hh_ae.connect_events {
+      if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == tc.1 { saw_halt_e = true }
+    }
+    ck(saw_halt_e, "cb_edit answerCallbackQuery " + tc.0.to_string() + " must emit " + tc.1)
+  }
+}
+
+test "connect_telegram: batch stops before update 32 when 31 fails transiently and retries in order" {
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  let ctx = sdk::Ctx::{ config: hh.config, now_ms: 1000L, request: proto::obj([]) }
+  ST.bot_id = "1"
+  ST.polling = true
+  ST.host_pair = true
+  ST.offset = Some(30L)
+  ST.poll_id = 1L
+  let b30 = "{\"ok\":true,\"result\":[{\"update_id\":30,\"message\":{\"message_id\":10,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"text\":\"zero\"}}]}"
+  let batch = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":31,\"message\":{\"message_id\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"text\":\"first\"}}," +
+  "{\"update_id\":32,\"message\":{\"message_id\":2,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"text\":\"second\"}}]}"
+  // Turn 0: 30 delivered -> dedicated off_kv emits ONLY KvPut(tg:offset=31) -> kv_unavailable rolls back to 30.
+  let eid0 = match resume(ctx, "p", [proto::AsyncResult::HttpResponse(1L, 200, [], b30)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      ck(st == "pa_ack", "30 pa_ack")
+      let mut id = 0L
+      for e in effs { if let proto::Effect::EmitConnectEvent(eid, ev) = e { if proto::jstr_or(ev, "text", "") == "zero" { id = eid } } }
+      id
+    }
+    _ => { ck(false, "expected 30 pending"); return }
+  }
+  let kv_id_fail = match resume(ctx, "pa_ack", [proto::AsyncResult::Ack(eid0)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      ck(st == "off_kv" && ST.offset == Some(31L), "30 ack transitions to isolated off_kv state")
+      ck(effs.length() == 1, "off_kv must emit ONLY KvPut, got " + effs.length().to_string())
+      let mut kid = 0L
+      for e in effs { if let proto::Effect::KvPut(id, k, v) = e { if k == "tg:offset" && v == "31" { kid = id } } }
+      ck(kid != 0L, "kv_put tg:offset=31 emitted")
+      kid
+    }
+    _ => { ck(false, "expected off_kv after 30 ack"); return }
+  }
+  match resume(ctx, "off_kv", [proto::AsyncResult::Failed(kv_id_fail, "kv_unavailable", "disk full")]) {
+    proto::InvokeResult::Pending(_, st) => ck(st == "" && ST.offset == Some(30L), "kv_unavailable rolls back offset to 30 and schedules retry")
+    _ => ck(false, "expected retry timer on kv_unavailable")
+  }
+  // Turn 1: resume polling at offset=31 with [31, 32] -> only 31 is emitted!
+  ST.offset = Some(31L)
+  let (eid1, st1) = match resume(ctx, "p", [proto::AsyncResult::HttpResponse(ST.poll_id, 200, [], batch)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      let mut found_id = 0L
+      let mut ev_count = 0
+      for e in effs {
+        match e {
+          proto::Effect::EmitConnectEvent(id, ev) => {
+            if proto::jstr_or(ev, "type", "") == "message" {
+              ev_count = ev_count + 1
+              ck(proto::jstr_or(ev, "text", "") == "first", "first emitted must be 31")
+              found_id = id
+            }
+          }
+          _ => ()
+        }
+      }
+      ck(ev_count == 1 && found_id != 0L, "must emit exactly 1 event per step, got " + ev_count.to_string())
+      (found_id, st)
+    }
+    _ => { ck(false, "expected pa_ack pending"); return }
+  }
+  ck(st1 == "pa_ack", "expected state pa_ack, got " + st1)
+  // Turn 2: host refuses 31 transiently -> 32 must NOT be emitted, offset stays at 31!
+  match resume(ctx, "pa_ack", [proto::AsyncResult::Failed(eid1, "delivery_failed", "busy")]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      for e in effs {
+        match e {
+          proto::Effect::EmitConnectEvent(_, ev) => ck(proto::jstr_or(ev, "type", "") != "message", "update 32 must NOT be emitted after 31 failed")
+          _ => ()
+        }
+      }
+      ck(st == "" && ST.offset == Some(31L) && ST.batch_upds.length() == 0, "batch cleared and offset held at 31")
+    }
+    _ => ck(false, "expected retry timer after delivery_failed")
+  }
+  // Turn 3: full restart reads persisted tg:offset=31 -> receives 31 then 32 strictly in order once each.
+  let hh_rs = new_harness()
+  hh_rs.config = hh.config
+  hh_rs.kv.set("tg:offset", "31")
+  hh_rs.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_rs.route_asked("POST", tg_url("getUpdates"), "\"offset\":31", 200, batch)
+  hh_rs.route_asked("POST", tg_url("getUpdates"), "\"offset\":33", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_rs.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "restart from offset 31 start")
+  let got_texts : Array[String] = []
+  for ev in hh_rs.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      got_texts.push(proto::jstr_or(ev, "text", ""))
+    }
+  }
+  ck(got_texts.length() == 2 && got_texts[0] == "first" && got_texts[1] == "second", "restart delivered [31, 32] strictly in order once each")
+  ck(hh_rs.kv.get("tg:offset") == Some("33"), "offset persisted as 33 after restart delivery")
+}
+
+test "connect_telegram: typing failure during poll does not roll back offset or spawn second getUpdates" {
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  let ctx = sdk::Ctx::{ config: hh.config, now_ms: 1000L, request: proto::obj([]) }
+  ST.bot_id = "1"
+  ST.polling = true
+  ST.host_pair = true
+  ST.offset = Some(40L)
+  ST.poll_id = 1L
+  // Tail message 40 is acked -> off_kv succeeds -> poll 41 is in flight.
+  let b40 = "{\"ok\":true,\"result\":[{\"update_id\":40,\"message\":{\"message_id\":10,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"first_name\":\"L\"},\"text\":\"hi\"}}]}"
+  let eid = match resume(ctx, "p", [proto::AsyncResult::HttpResponse(1L, 200, [], b40)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      ck(st == "pa_ack", "40 pa_ack")
+      let mut id = 0L
+      for e in effs { if let proto::Effect::EmitConnectEvent(x, _) = e { id = x } }
+      id
+    }
+    _ => { ck(false, "expected 40 pending"); return }
+  }
+  let kid = match resume(ctx, "pa_ack", [proto::AsyncResult::Ack(eid)]) {
+    proto::InvokeResult::Pending(_, st) => { ck(st == "off_kv" && ST.offset == Some(41L), "40 enters off_kv"); ST.off_req }
+    _ => { ck(false, "expected off_kv"); return }
+  }
+  let poll_req = match resume(ctx, "off_kv", [proto::AsyncResult::Ack(kid)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      ck(st == "p" && effs.length() == 1, "off_kv ack sends single getUpdates")
+      ST.poll_id
+    }
+    _ => { ck(false, "expected poll after off_kv ack"); return }
+  }
+  // Interleaved outbound typing returns network failure with effect id 1L.
+  let typ_res = typing(ctx, "tg_42", "tg_42", "typing")
+  match typ_res {
+    proto::InvokeResult::Pending(_, st) => ck(st == "http_ok", "typing waits on http_ok")
+    _ => { ck(false, "expected typing pending"); return }
+  }
+  match resume(ctx, "http_ok", [proto::AsyncResult::Failed(1L, "network", "down")]) {
+    proto::InvokeResult::Err(code, _) => {
+      ck(code == "network", "typing failure must return network Err, got " + code)
+    }
+    _ => ck(false, "expected typing failure Err")
+  }
+  ck(ST.offset == Some(41L) && ST.poll_id == poll_req, "typing #1 failure must NOT roll back offset or start a second getUpdates")
+}
+
+test "connect_telegram: kv_unavailable on message 30 holds card.answered 31 until replay" {
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("555")])), ("pairing", proto::js("host"))])
+  let ctx = sdk::Ctx::{ config: hh.config, now_ms: 1000L, request: proto::obj([]) }
+  ST.bot_id = "1"
+  ST.polling = true
+  ST.host_pair = true
+  ST.offset = Some(30L)
+  ST.poll_id = 1L
+  let batch = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":30,\"message\":{\"message_id\":10,\"chat\":{\"id\":555,\"type\":\"private\"},\"from\":{\"id\":555,\"first_name\":\"A\"},\"text\":\"msg30\"}}," +
+  "{\"update_id\":31,\"callback_query\":{\"id\":\"c31\",\"from\":{\"id\":555,\"first_name\":\"A\"},\"data\":\"sf:0\",\"message\":{\"message_id\":99,\"date\":3,\"chat\":{\"id\":555,\"type\":\"private\"},\"text\":\"Confirm?\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}}}}]}"
+  let eid30 = match resume(ctx, "p", [proto::AsyncResult::HttpResponse(1L, 200, [], batch)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      ck(st == "pa_ack", "30 pa_ack")
+      let mut id = 0L
+      for e in effs { if let proto::Effect::EmitConnectEvent(x, ev) = e { if proto::jstr_or(ev, "type", "") == "message" { id = x } } }
+      ck(id != 0L, "30 message emitted")
+      id
+    }
+    _ => { ck(false, "expected 30 pending"); return }
+  }
+  let kid31 = match resume(ctx, "pa_ack", [proto::AsyncResult::Ack(eid30)]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      ck(st == "off_kv" && effs.length() == 1, "after 30 ack, ONLY KvPut(31) is emitted before 31")
+      for e in effs {
+        match e {
+          proto::Effect::EmitConnectEvent(_, ev) => ck(proto::jstr_or(ev, "type", "") != "card.answered", "31 card.answered must NOT be emitted before kv_put(31) acks")
+          _ => ()
+        }
+      }
+      ST.off_req
+    }
+    _ => { ck(false, "expected off_kv"); return }
+  }
+  match resume(ctx, "off_kv", [proto::AsyncResult::Failed(kid31, "kv_unavailable", "disk full")]) {
+    proto::InvokeResult::Pending(_, st) => {
+      ck(st == "" && ST.offset == Some(30L), "kv_unavailable rolls back to 30")
+      ck(!str_contains_elem(ST.answered, card_key(555L, 99L)), "31 must NOT be marked answered when kv_put(31) failed")
+    }
+    _ => ck(false, "expected retry timer")
+  }
+  // KV recovers and batch replays -> both 30 (message) and 31 (card.answered) complete cleanly.
+  let hh_ok = new_harness()
+  hh_ok.config = hh.config
+  hh_ok.kv.set("tg:offset", "30")
+  hh_ok.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_ok.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_ok.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_ok.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  hh_ok.route_asked("POST", tg_url("getUpdates"), "\"offset\":30", 200, batch)
+  hh_ok.route_asked("POST", tg_url("getUpdates"), "\"offset\":32", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_ok.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "replay start ok")
+  let mut got_msg = 0
+  let mut got_ans = 0
+  for ev in hh_ok.connect_events {
+    let ty = proto::jstr_or(ev, "type", "")
+    if ty == "message" { got_msg = got_msg + 1 }
+    if ty == "card.answered" { got_ans = got_ans + 1 }
+  }
+  ck(got_msg == 1 && got_ans == 1 && hh_ok.kv.get("tg:offset") == Some("32"), "replay delivered both 30 and 31 and persisted offset 32")
+}
+
+test "connect_telegram: album of 10 immediate, max wait 1.5s, and 3-failure quiet degraded recovery" {
+  // 1) Album of 10 items delivers immediately with NO wait timer.
+  let hh10 = new_harness()
+  hh10.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  hh10.kv.set("tg:offset", "100")
+  let items : Array[String] = []
+  for k in 0..<10 {
+    let uid = 100 + k
+    let mid = 1 + k
+    items.push("{\"update_id\":" + uid.to_string() + ",\"message\":{\"message_id\":" + mid.to_string() + ",\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"L\"},\"media_group_id\":\"mg10\",\"photo\":[{\"file_id\":\"p" + k.to_string() + "\",\"file_unique_id\":\"u" + k.to_string() + "\",\"width\":8,\"height\":8,\"file_size\":4}]}}")
+  }
+  let body10 = "{\"ok\":true,\"result\":[" + tg_join_strs(items, ",") + "]}"
+  hh10.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh10.route_asked("POST", tg_url("getUpdates"), "\"offset\":100", 200, body10)
+  hh10.route_asked("POST", tg_url("getUpdates"), "\"offset\":110", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh10.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "album 10 start")
+  let mut got10 = 0
+  for ev in hh10.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" && proto::jarr(ev, "attachments").length() == 10 { got10 = got10 + 1 }
+  }
+  ck(got10 == 1 && hh10.kv.get("tg:offset") == Some("110"), "10-item album delivered immediately with offset 110")
+
+  // 2) Growing album releases at most after 1.5s.
+  let hh_max = new_harness()
+  hh_max.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  hh_max.kv.set("tg:offset", "200")
+  let mk_al = fn(n : Int) -> String {
+    let ps : Array[String] = []
+    for k in 0..<n {
+      ps.push("{\"update_id\":" + (200 + k).to_string() + ",\"message\":{\"message_id\":" + (10 + k).to_string() + ",\"date\":6,\"chat\":{\"id\":42,\"type\":\"private\"},\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"L\"},\"media_group_id\":\"mgmax\",\"photo\":[{\"file_id\":\"m" + k.to_string() + "\",\"file_unique_id\":\"um" + k.to_string() + "\",\"width\":8,\"height\":8,\"file_size\":4}]}}")
+    }
+    "{\"ok\":true,\"result\":[" + tg_join_strs(ps, ",") + "]}"
+  }
+  hh_max.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"b\"}}")
+  hh_max.route_asked("POST", tg_url("getUpdates"), "\"offset\":200", 200, mk_al(1))
+  hh_max.route_asked("POST", tg_url("getUpdates"), "\"offset\":204", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  hh_max.set_now(1000L)
+  ck(hh_max.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "album max start")
+  // Replace route with growing albums at +500ms (2), +1000ms (3), +1500ms (4 -> must release!).
+  let ctx_max = sdk::Ctx::{ config: hh_max.config, now_ms: 1500L, request: proto::obj([]) }
+  match resume(ctx_max, "p", [proto::AsyncResult::HttpResponse(ST.poll_id, 200, [], mk_al(2))]) {
+    proto::InvokeResult::Pending(_, _) => ck(ST.album_count == 2, "held at 500ms")
+    _ => ck(false, "expected hold at 500ms")
+  }
+  let ctx_max2 = sdk::Ctx::{ config: hh_max.config, now_ms: 2000L, request: proto::obj([]) }
+  match resume(ctx_max2, "p", [proto::AsyncResult::HttpResponse(ST.poll_id, 200, [], mk_al(3))]) {
+    proto::InvokeResult::Pending(_, _) => ck(ST.album_count == 3, "held at 1000ms")
+    _ => ck(false, "expected hold at 1000ms")
+  }
+  let ctx_max3 = sdk::Ctx::{ config: hh_max.config, now_ms: 2500L, request: proto::obj([]) }
+  match resume(ctx_max3, "p", [proto::AsyncResult::HttpResponse(ST.poll_id, 200, [], mk_al(4))]) {
+    proto::InvokeResult::Pending(effs, st) => {
+      let mut released = false
+      for e in effs {
+        if let proto::Effect::EmitConnectEvent(_, ev) = e {
+          if proto::jstr_or(ev, "type", "") == "message" && proto::jarr(ev, "attachments").length() == 4 { released = true }
+        }
+      }
+      ck(st == "pa_ack" && released, "growing album released at 1500ms cap")
+    }
+    _ => ck(false, "expected release at 1500ms cap")
+  }
+
+  // 3) Three consecutive network failures stay quiet for 1 & 2, emit degraded on 3, and recover on success.
+  let hh_net = new_harness()
+  hh_net.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")])), ("pairing", proto::js("host"))])
+  let ctx_net = sdk::Ctx::{ config: hh_net.config, now_ms: 1000L, request: proto::obj([]) }
+  ST.bot_id = "1"
+  ST.polling = true
+  ST.last_status = "connected"
+  ST.net_fails = 0
+  ST.poll_id = 1L
+  let has_degraded = fn(effs : Array[proto::Effect]) -> Bool {
+    for e in effs {
+      if let proto::Effect::EmitConnectEvent(_, ev) = e {
+        if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == "degraded" { return true }
+      }
+    }
+    false
+  }
+  match resume(ctx_net, "p", [proto::AsyncResult::Failed(1L, "network", "down")]) {
+    proto::InvokeResult::Pending(es, _) => ck(!has_degraded(es) && ST.net_fails == 1, "fail 1 stays quiet")
+    _ => ck(false, "expected retry 1")
+  }
+  match resume(ctx_net, "p", [proto::AsyncResult::Failed(1L, "network", "down")]) {
+    proto::InvokeResult::Pending(es, _) => ck(!has_degraded(es) && ST.net_fails == 2, "fail 2 stays quiet")
+    _ => ck(false, "expected retry 2")
+  }
+  match resume(ctx_net, "p", [proto::AsyncResult::Failed(1L, "network", "down")]) {
+    proto::InvokeResult::Pending(es, _) => ck(has_degraded(es) && ST.net_fails == 3, "fail 3 emits degraded")
+    _ => ck(false, "expected retry 3")
+  }
+  match resume(ctx_net, "p", [proto::AsyncResult::HttpResponse(1L, 200, [], "{\"ok\":true,\"result\":[]}")]) {
+    proto::InvokeResult::Pending(es, _) => {
+      let mut back = false
+      for e in es {
+        if let proto::Effect::EmitConnectEvent(_, ev) = e {
+          if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == "connected" { back = true }
+        }
+      }
+      ck(back && ST.net_fails == 0, "recovery emits connected and resets net_fails")
+    }
+    _ => ck(false, "expected poll after recovery")
+  }
 }

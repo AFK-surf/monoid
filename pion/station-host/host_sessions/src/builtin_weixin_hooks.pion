@@ -83,6 +83,9 @@ pub fn builtin_wx_kv_hook(data : String, cfg : host_connects::LiveConnectConfig)
         }
       }
       proto::Effect::KvPut(id, k, v) if k == BUILTIN_WX_KEY_STATE => {
+        if host_connects::weixin_config_still_current(data, cfg) is Err(_) {
+          return proto::AsyncResult::Failed(id, "binding_replaced", "weixin binding was replaced")
+        }
         let cur = match host_connects::read_weixin_state(data, cfg) {
           Some(s) => s
           None => return proto::AsyncResult::Failed(id, "kv_unavailable", "weixin-state.json unreadable")

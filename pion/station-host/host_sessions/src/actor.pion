@@ -884,20 +884,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let plugin_connects_started = plugin_connects_will_start(plane.is_some(), plugins.is_some())
       // Latch before spawning `plugin_connects` so `serve_plugin_connects` never races startup toggle resolution.
       let feishu_plugin_on = host_connects::latch_feishu_plugin_startup(w, plugin_connects_started)
+      // Resolve plugin ownership once so native workers and built-in plugin settlers share one source of truth.
+      let plugin_handled_kinds = if plugin_connects_started {
+        active_plugin_handled_kinds(
+          true,
+          host_connects::telegram_plugin_active(w),
+          host_connects::weixin_plugin_active_with_log(w),
+          host_connects::slack_plugin_active(),
+          feishu_plugin_on,
+        )
+      } else {
+        [].to_imm()
+      }
       let start_connects = fn(s : Scope) -> Unit {
-        let plugin_kinds = if plugin_connects_started {
-          active_plugin_handled_kinds(
-            true,
-            host_connects::telegram_plugin_active(w),
-            host_connects::weixin_plugin_active_with_log(w),
-            host_connects::slack_plugin_active(),
-            feishu_plugin_on,
-          )
-        } else {
-          [].to_imm()
-        }
         match connects {
-          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_kinds)
+          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_handled_kinds)
           None => ()
         }
       }
@@ -910,9 +911,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         (Some(m), Some(p)) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit {
           host_upkeep::sessions_pool_job(s, "plugin_connects", "fence", fn(s : Scope) -> Unit { m.fence(w, s, data, p, box) })
           if fenced_first && box.send(Request::ConnectsFenced) { wake() }
-          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m), connects=connects, on_change=Some(overview_dirty)); None => () }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m), connects=connects, on_change=Some(overview_dirty), plugin_handled_kinds=plugin_handled_kinds); None => () }
         }) })
-        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, connects=connects, on_change=Some(overview_dirty)) }) }); None => () }
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connects", fn(s : Scope) -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, connects=connects, on_change=Some(overview_dirty), plugin_handled_kinds=plugin_handled_kinds) }) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects(s) }

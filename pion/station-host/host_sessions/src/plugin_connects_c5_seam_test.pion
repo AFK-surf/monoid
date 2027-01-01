@@ -568,6 +568,8 @@ test "C5 P1-5: real telegram wasm multi-chunk card returns last chunk messageId 
           } else if ask.url.ends_with("/editMessageReplyMarkup") {
             edits.with_lock(fn(xs) { xs.push(body_s) })
             Ok(c5_http_resp(200, "{\"ok\":true,\"result\":true}"))
+          } else if ask.url.ends_with("/editMessageText") {
+            Ok(c5_http_resp(200, "{\"ok\":true,\"result\":true}"))
           } else {
             Ok(c5_http_resp(404, "{\"ok\":false}"))
           }
