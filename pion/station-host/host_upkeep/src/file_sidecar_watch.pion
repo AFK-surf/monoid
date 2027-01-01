@@ -133,22 +133,14 @@ pub struct FileSidecarWatchSet {
   pub mut data_wd : Int
   pub mut capped : Bool
   pub mut last_err : Int
+  pub mut last_drain_n : Int
 }
 
 pub fn FileSidecarWatchSet::open(max_override~ : Int = 0) -> FileSidecarWatchSet {
   let fd = unsafe { hu_file_watch_open() }
   let raw_max = if max_override > 0 { max_override } else { unsafe { hu_file_watch_max_watches() } }
   let max_w = if raw_max > 0 { raw_max } else { 1 }
-  FileSidecarWatchSet::{
-    fd,
-    max_watches: max_w,
-    wd_to_path: Map::new(),
-    wd_extra_paths: Map::new(),
-    path_to_wd: Map::new(),
-    data_wd: -1,
-    capped: fd < 0,
-    last_err: 0,
-  }
+  FileSidecarWatchSet::{ fd, max_watches: max_w, wd_to_path: Map::new(), wd_extra_paths: Map::new(), path_to_wd: Map::new(), data_wd: -1, capped: fd < 0, last_err: 0, last_drain_n: 0 }
 }
 
 pub fn FileSidecarWatchSet::count(self : FileSidecarWatchSet) -> Int {
@@ -340,6 +332,7 @@ pub fn FileSidecarWatchSet::drain(self : FileSidecarWatchSet) -> (Array[String],
   let flags_buf = Bytes::new(FILE_SIDECAR_DRAIN_CAP * 4)
   let ov_buf = Bytes::new(4)
   let n = unsafe { hu_file_watch_drain(self.fd, bytes_data_ptr(wds_buf), bytes_data_ptr(flags_buf), FILE_SIDECAR_DRAIN_CAP, bytes_data_ptr(ov_buf), self.data_wd) }
+  self.last_drain_n = n
   if n < 0 { return (dirty, false, false, true) }
   let q_ov = fsw_read_i32_le(ov_buf, 0) != 0
   let mut cfg_dirty = false
@@ -629,55 +622,58 @@ fn file_sidecar_cfg_roots_checked(data : String, home_override~ : Option[String]
 }
 
 /// Stream `dirs` shallow-first into `ws` without materializing all paths or a full `keep` map.
-fn file_sidecar_sync_watches_from_db(
-  ws : FileSidecarWatchSet,
-  db_path : String,
-  data_path : String,
-  open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None,
-) -> Int {
+fn file_sidecar_sync_watches_from_db(ws : FileSidecarWatchSet, db_path : String, data_path : String, open_db~ : Option[(String, Int, Bool) -> Result[sql_db::Db, sql_db::SqlError]] = None, drain_flags~ : Option[FileSidecarDrainFlags] = None) -> Int {
   let db = match builders_search::open_file_sidecar_reader(db_path, open_db~) {
     Ok(d) => d
-    Err(_) => return 0
+    Err(_) => { ws.capped = true; match drain_flags { Some(fl) => fl.q_ov = true; None => () }; return 0 }
   }
   if ws.path_to_wd.length() > 0 {
     let seen : Map[String, Bool] = Map::new()
-    let _ = db.each_row_args("SELECT path FROM dirs", [], fn(cur : sql_db::RowCursor) -> Unit {
+    match db.each_row_args("SELECT path FROM dirs", [], fn(cur : sql_db::RowCursor) -> Unit {
       let p = cur.raw_str(0)
       if p != "" && ws.path_to_wd.contains(p) { seen.set(p, true) }
-    })
+    }) {
+      Ok(_) => ()
+      Err(_) => {
+        db.close()
+        ws.capped = true
+        match drain_flags { Some(fl) => fl.q_ov = true; None => () }
+        return 0
+      }
+    }
     let drop : Array[String] = []
-    for p in ws.path_to_wd.keys() {
-      if p != data_path && !seen.contains(p) { drop.push(p) }
-    }
-    for p in drop { ws.rm_dir(p) }
+    for p in ws.path_to_wd.keys() { if p != data_path && !seen.contains(p) { drop.push(p) } }
+    let (hd, cd, ov, ft) = file_sidecar_rm_dirs_batched(ws, drop)
+    match drain_flags { Some(fl) => { fl.has_dirty = hd; fl.cfg_dirty = cd; fl.q_ov = ov; fl.fatal = ft }; None => () }
+    if ft { db.close(); return 0 }
   }
-  if ws.fd < 0 {
-    db.close()
-    ws.capped = true
-    return 0
-  }
+  if ws.fd < 0 { db.close(); ws.capped = true; return 0 }
   let mut any_capped = false
+  let mut any_new = false
   if data_path != "" {
-    match ws.ensure(data_path, is_data=true) {
-      EnsureWatch::Capped => any_capped = true
-      _ => ()
-    }
+    match ws.ensure(data_path, is_data=true) { EnsureWatch::Capped => any_capped = true; _ => () }
   }
   let mut total = 0
-  let _ = db.each_row_args("SELECT path FROM dirs ORDER BY depth, dir_id", [], fn(cur : sql_db::RowCursor) -> Unit {
+  let r2 = db.each_row_args("SELECT path FROM dirs ORDER BY depth, dir_id", [], fn(cur : sql_db::RowCursor) -> Unit {
     total = total + 1
     if !any_capped {
       let p = cur.raw_str(0)
       if p != "" {
-        match ws.ensure(p) {
-          EnsureWatch::Capped => any_capped = true
-          _ => ()
-        }
+        match ws.ensure(p) { EnsureWatch::Capped => any_capped = true; EnsureWatch::WatchedNew => any_new = true; _ => () }
       }
     }
   })
   db.close()
-  ws.capped = any_capped
+  match r2 {
+    Ok(_) => {
+      ws.capped = any_capped
+      match drain_flags { Some(fl) => if any_new { fl.has_dirty = true }; None => () }
+    }
+    Err(_) => {
+      ws.capped = true
+      match drain_flags { Some(fl) => { fl.q_ov = true; if any_new { fl.has_dirty = true } }; None => () }
+    }
+  }
   total
 }
 

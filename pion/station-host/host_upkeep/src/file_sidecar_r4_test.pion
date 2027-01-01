@@ -380,7 +380,7 @@ test "file_sidecar PR23C Scenario A watch_capped integrity, no negative cache lo
     let _ = station_sys::write_file_atomic(home + "/full_" + i.to_string() + ".txt", "capfulltok\n".to_bytes())
   }
   let ext_share = root + "/ext_share"
-  let _ = station_sys::mkdir_p(ext_share + "/sub")
+  let _ = station_sys::mkdir_p(ext_share + "/sub/deep")
   let _ = station_sys::write_file_atomic(ext_share + "/sub/ext_seed.txt", "extseedtok\n".to_bytes())
   fst_write_cfg(data, [home, ext_share])
 
@@ -423,7 +423,7 @@ test "file_sidecar PR23C Scenario A watch_capped integrity, no negative cache lo
   pdb.close()
   debug_assert(total == 600 && sizes == [256, 256, 88], "load_dirs_page returns [256,256,88]")
 
-  // Pre-build gen 1 so sync_diff watches `data`, `home`, `d_a`, `d_w` (4 slots) and leaves `d_w/deep` & `ext_share` unwatched.
+  // Pre-build gen 1 (BFS): sync_watches watches `data`, `ext_share`, `home`, `ext_share/sub` (4 slots), leaving `d_w/deep` & `ext_share/sub/deep` unwatched.
   let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
   let stop_prep = host_runtime::CancelToken::new()
   let _ = file_sidecar_build_once(w, gen1, [home, ext_share], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
@@ -511,8 +511,8 @@ test "file_sidecar PR23C Scenario A watch_capped integrity, no negative cache lo
     let (rpre, _, spre) = file_search_finish_preflight(pre, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
     debug_assert(!spre.sidecar_used && spre.sidecar_fallback == "empty_incomplete" && fst_search_has(rpre, unw + "/notes.txt"), "preflight watch_capped inplace edit falls back and finds hit")
 
-    // (c) P1-3: ext_share unwatched subdir new file -> both single-road and parallel fallback find it.
-    let ext_new = ext_share + "/sub/ext_new.txt"
+    // (c) P1-3: ext_share/sub/deep (depth 2, unwatched under BFS cap=4) new file -> both roads fall back and find it.
+    let ext_new = ext_share + "/sub/deep/ext_new.txt"
     let _ = station_sys::write_file_atomic(ext_new, "pr23cexttok\n".to_bytes())
     let (re1, se1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cexttok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
       Ok(x) => x; Err(e) => panic(e)

@@ -419,8 +419,12 @@ pub fn query_file_sidecar(
       return Ok(Some("no_meta"))
     }
     let meta = meta_get_all(db)?
-    if meta.get("format_version") != Some(FILE_SIDECAR_FORMAT_VERSION) {
+    let fv = meta.get("format_version")
+    if fv != Some("2") && fv != Some(FILE_SIDECAR_FORMAT_VERSION) {
       return Ok(Some("format_version"))
+    }
+    if fv == Some("2") {
+      meta_capped = true
     }
     if meta.get("ready") != Some("1") {
       return Ok(Some("not_ready"))

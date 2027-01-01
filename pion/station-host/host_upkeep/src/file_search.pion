@@ -130,7 +130,7 @@ fn file_search_is_noisy(path : String, home : String) -> Bool {
     if FILE_SEARCH_NOISE.contains(p) { return true }
     if p.ends_with(".app") && i < parts.length() - 1 { return true }
   }
-  file_search_under(path, home + "/Library")
+  file_search_under(path, home + "/Library") || file_search_is_go_cache_path(path)
 }
 
 fn file_search_protected_top(dir : String, home : String) -> Option[String] {
@@ -272,7 +272,7 @@ fn walk_files(
     let target = match resolve(clean_top) { Some(p) => p; None => continue }
     if explicit_roots.contains(clean_top) || explicit_roots.contains(target) { continue }
     let st = match stat_of { Some(f) => f(target); None => stat(target) }
-    if st.kind == 1 && !under_protected_root(clean_top, skip) && !under_protected_root(target, skip) {
+    if st.kind == 1 && !under_protected_root(clean_top, skip) && !under_protected_root(target, skip) && !file_search_is_go_cache_path(clean_top) && !file_search_is_go_cache_path(target) {
       explicit_roots.set(clean_top, true)
       explicit_roots.set(target, true)
       queue.push(WalkQueueItem::{ dir: clean_top, dev: st.dev, depth: 0 })
@@ -309,7 +309,7 @@ fn walk_files(
   }
 
   let note_named = fn(path : String, name : String, depth : Int, is_full_name : Bool) -> Unit {
-    if FILE_SEARCH_NOISE.contains(name) || name.ends_with(".app") { return }
+    if FILE_SEARCH_NOISE.contains(name) || name.ends_with(".app") || file_search_is_go_cache_path(path) { return }
     match kept {
       Some(pred) => if !pred(path) { return }
       None => ()
@@ -454,7 +454,7 @@ fn walk_files(
     // Both stat implementations reject links as regular files. Read content relative
     // to this directory with nofollow. The final listable check still resolves each hit.
     let dir = match resolve(item.dir) { Some(p) => p; None => continue }
-    if under_protected_root(dir, skip) { continue }
+    if under_protected_root(dir, skip) || file_search_is_go_cache_path(item.dir) || file_search_is_go_cache_path(dir) { continue }
     let entries : Array[(String, Int)] = match read_dir_of {
       Some(f) => match f(dir) { Some(xs) => xs; None => [] }
       None => match stat_of {
@@ -496,7 +496,7 @@ fn walk_files(
       let st = match stat_of {
         Some(f) => f(path)
         None => match dkind {
-          1 => if !name_matches && (SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app")) {
+          1 => if !name_matches && (SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app") || file_search_is_go_cache_path(path) || (canonical != path && file_search_is_go_cache_path(canonical))) {
             continue
           } else {
             stat(canonical)
@@ -517,7 +517,7 @@ fn walk_files(
             break
           }
         }
-        if SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app") { continue }
+        if SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app") || file_search_is_go_cache_path(path) || (canonical != path && file_search_is_go_cache_path(canonical)) { continue }
         // (another filesystem is not walked into, but what is in this directory is told whatever its device: on
         // overlayfs a file made in a new directory says another device than the directory, walk.ts `walkBounded`)
         if st.dev != item.dev { continue }
