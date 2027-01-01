@@ -244,3 +244,45 @@ fn handover_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)]
   }
   attrs
 }
+
+/// Zero-PII member-door readiness attributes for `station.serving`.
+fn serving_trace_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields { Obj(kvs) => kvs; _ => return attrs }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      ("stillfail.handover", Bool(b)) => Some(BoolAttr(b))
+      (k, Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n &&
+      (k == "stillfail.serving_ms" || k == "stillfail.held_asks") => Some(IntAttr(n.to_int64()))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+fn record_serving_payload(tr : Traces, payload : base_codec::Json) -> Unit {
+  let start_ms = match base_codec::json_get(payload, "startMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int64()
+    _ => (tr.wall_ms)()
+  }
+  let raw_end_ms = match base_codec::json_get(payload, "endMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int64()
+    _ => start_ms
+  }
+  let end_ms = if raw_end_ms < start_ms { start_ms } else { raw_end_ms }
+  let always_keep = base_codec::json_get(payload, "alwaysKeep") is Some(Bool(true))
+  let slow_ms = match base_codec::json_get(payload, "slowMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int()
+    _ => 1000
+  }
+  let eff_slow = if slow_ms >= 1000 { slow_ms } else { 1000 }
+  let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+  tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.serving", serving_trace_attrs(fields), false, always_keep=always_keep, slow_ms=eff_slow)
+}

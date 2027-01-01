@@ -686,6 +686,7 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
     Some(Str("station.message")) => { message = true; (false, false) }
     Some(Str("station.plane.slow_round")) => { slow_round = true; (false, false) }
     Some(Str("station.handover")) => { handover = true; (false, false) }
+    Some(Str("station.serving")) => { record_serving_payload(tr, payload); return }
     Some(Str("station.task.sync")) => (true, false)
     Some(Str("replica.level")) => (false, true)
     _ => return

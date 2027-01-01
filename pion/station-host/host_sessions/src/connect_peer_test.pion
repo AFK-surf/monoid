@@ -273,6 +273,20 @@ test "connect.call validates workspace/connect ownership, server-issued upload o
   cleanup_stale_connect_uploads(data)
   debug_assert(station_sys::read_file_strict(staged_path).is_err(), "startup cleanup removes stale remote-connect-uploads")
 
+  // 3b. Atomic rename + tombstone cleanup must never delete uploads created after rotation.
+  let active_old = data + "/" + REMOTE_CONNECT_UPLOADS_DIR + "/old"
+  let leftover_tomb = data + "/" + REMOTE_CONNECT_UPLOADS_STALE_PREFIX + "999.1/left"
+  debug_assert(station_sys::mkdir_p(active_old) && station_sys::write_file_atomic(active_old + "/stale.bin", "old".to_bytes()), "seed stale active upload")
+  debug_assert(station_sys::mkdir_p(leftover_tomb) && station_sys::write_file_atomic(leftover_tomb + "/old.bin", "left".to_bytes()), "seed leftover tombstone")
+  let rotated = rotate_stale_connect_uploads(data)
+  debug_assert(rotated.is_some(), "active uploads dir rotated to tombstone")
+  let active_new = data + "/" + REMOTE_CONNECT_UPLOADS_DIR + "/new"
+  debug_assert(station_sys::mkdir_p(active_new) && station_sys::write_file_atomic(active_new + "/fresh.bin", "keep-me".to_bytes()), "write fresh active upload after rotation")
+  cleanup_stale_connect_uploads_tombstones(data, current_tomb=rotated)
+  debug_assert(station_sys::lstat_raw(active_old).is_none(), "old rotated upload removed")
+  debug_assert(station_sys::lstat_raw(data + "/" + REMOTE_CONNECT_UPLOADS_STALE_PREFIX + "999.1").is_none(), "leftover tombstone removed")
+  debug_assert(match station_sys::read_file_strict(active_new + "/fresh.bin") { Ok(b) => b.to_string() == "keep-me"; Err(_) => false }, "fresh upload survives tombstone cleanup")
+
   // 4. Known lightweight ops return {result: null}; unsupported optional ops and unknown ops return exact errors.
   match execute_connect_call(None, data, "st-here", Some("ws_home"), "peer-1", "ws_a", None, None, uploads, ping_person) {
     Ok(ans) => debug_assert(prop(ans.json(), "result") is Null, "working returns null result")

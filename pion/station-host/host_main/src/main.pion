@@ -627,8 +627,10 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     start_stuck_part(w, owners, loose)
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token, spawner=Some((main_spawner, main_slot_admin)))
     // Bind plane helpers that do not depend on `sessions_ready` and start `presence` before the rest
-    // of `setup_ms` so `CloudStore::open`, `ways`, `hub_on_change`, and `hub_load_durable_cursor` overlap
-    // both `setup_ms` and `sessions` startup; `inbox.input` stays unopened until `sessions_ready_gate`.
+    // of `setup_ms` so `CloudStore::open` and `ways` overlap both `setup_ms` and `sessions` startup;
+    // `hub_on_change` / `hub_load_durable_cursor` wait until after `sessions_ready_gate` releases so
+    // presence never contends with `host_sessions` on the SQLite write lock. `inbox.input` stays
+    // unopened until post-gate initialization finishes.
     let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
     let _ = plane.member_duplex(duplex_queue)
     let duplex_connects = connects.clone()
@@ -641,15 +643,36 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     let mut sessions_gate_sent = false
     let presence_ready : Channel[Bool] = Channel::new(1)
     let presence_gate = PresenceReadyGate::new()
+    let on_serving : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+    let serving_bg_gate = PresenceReadyGate::new()
+    let wal_ckpt_once = AtomicInt::new(0)
     let presence_seed = host_runtime::shared_bytes(key.seed)
     let presence_id = key.id
     let plane_sessions = sessions
     let plane_handover = control.handover
     let plane_took_over = control.took_over
+    let is_test_host = env_get(w, "STILLFAIL_TEST_HOST") == Some("1")
     spawn(owners, fn() -> Unit {
       tracker.enter("presence_ready_gate")
-      run_presence_ready_fanout(presence_ready, token, wal_ckpt_start, presence_gate, on_settle=fn() -> Unit { vault.allow_recovery() })
+      run_presence_ready_fanout(
+        presence_ready, token, wal_ckpt_start, presence_gate,
+        on_settle=fn() -> Unit { vault.allow_recovery() },
+        defer_wal_ckpt=fn() -> Bool { plane_took_over.load() != 0 },
+        wal_ckpt_once=Some(wal_ckpt_once),
+      )
       tracker.leave("presence_ready_gate")
+    })
+    spawn(owners, fn() -> Unit {
+      tracker.enter("serving_bg_gate")
+      run_serving_bg_fanout(
+        presence_gate, on_serving, token, serving_bg_gate,
+        wal_ckpt_start=Some(wal_ckpt_start),
+        wal_ckpt_once=Some(wal_ckpt_once),
+        grace_ms=fn() -> Int64 {
+          if plane_took_over.load() != 0 && !is_test_host { SERVING_BG_HANDOVER_GRACE_MS } else { 0L }
+        },
+      )
+      tracker.leave("serving_bg_gate")
     })
     spawn(owners,fn() -> Unit {
       tracker.enter("presence")
@@ -666,6 +689,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         async_disk=true,
         on_ready=Some(presence_ready),
         sessions_ready_gate=Some(sessions_ready_gate),
+        member_startup_hold_ms=5000L,
       )
       tracker.leave("presence")
     })
@@ -1015,11 +1039,12 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       if !station_sys::keep_thread_priority() {
         host_upkeep::station_log_warn(w, "sessions", "the sessions thread shares the CPU with the agents' builds")
       }
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began=Some(shutdown_began),mcp_lane=Some(mcp_lane),garden_chat=Some(garden_chat),cmft_carry=Some(frame_tokens),ready_tok=Some(session_ready_tok),startup_db_stop=Some(startup_db_stop_id)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began=Some(shutdown_began),mcp_lane=Some(mcp_lane),garden_chat=Some(garden_chat),cmft_carry=Some(frame_tokens),ready_tok=Some(session_ready_tok),startup_db_stop=Some(startup_db_stop_id),on_serving=Some(on_serving)) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
       session_ready.close()
+      on_serving.close()
       host_runtime::cancel(session_ready_tok)
       sessions.stop()
       mcp_lane.close()
@@ -1071,7 +1096,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       sessions_gate_sent = true
       spawn(loose, fn() -> Unit {
         leavable.enter("usage_maintenance")
-        if presence_gate.wait(token) {
+        if serving_bg_gate.wait(token) {
           if !counts_ready {
             host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token)
           }
@@ -1082,12 +1107,12 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         }
         leavable.leave("usage_maintenance")
       })
-      let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, loose, data + "/stillfail.db", token, false, start_ready=Some(presence_gate.pair()))
+      let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, loose, data + "/stillfail.db", token, false, start_ready=Some(serving_bg_gate.pair()))
       read_indexes_bg = Some(bg)
       if !fresh_schema {
         spawn(loose, fn() -> Unit {
           leavable.enter("remote_runs_backfill")
-          if presence_gate.wait(token) {
+          if serving_bg_gate.wait(token) {
             host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token)
           }
           leavable.leave("remote_runs_backfill")
@@ -1098,7 +1123,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         let name = "cloud_deletes:" + n.to_string()
         spawn(loose, fn() -> Unit {
           leavable.enter(name)
-          if presence_gate.wait(token) {
+          if serving_bg_gate.wait(token) {
             host_upkeep::run_cloud_deletes(w, data, station_id, token)
           }
           leavable.leave(name)
@@ -1109,14 +1134,14 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
       spawn(loose, fn() -> Unit {
         leavable.enter("cloud_back")
-        if presence_gate.wait(token) {
+        if serving_bg_gate.wait(token) {
           host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(leavable), overview_changed=fn() -> Unit { copies.overview_changed() })
         }
         leavable.leave("cloud_back")
       })
       spawn(loose, fn() -> Unit {
         leavable.enter("file_sidecar")
-        if presence_gate.wait(token) {
+        if serving_bg_gate.wait(token) {
           host_upkeep::run_file_sidecar_worker(w, data, token)
         }
         leavable.leave("file_sidecar")
@@ -1351,6 +1376,8 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     if !sessions_gate_sent { let _ = sessions_ready_gate.send(None) }
     sessions_ready_gate.close()
     presence_gate.settle(false)
+    on_serving.close()
+    serving_bg_gate.settle(false)
     host_runtime::cancel(wal_ckpt_stop)
     wal_ckpt_start.close()
     close_power(power)

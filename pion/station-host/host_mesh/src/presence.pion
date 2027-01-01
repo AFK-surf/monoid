@@ -48,6 +48,7 @@ pub enum PlaneMessage {
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)
+  MarkServing
   MemberDuplex(DuplexQueue[MemberDuplexOpen])
   DuplexWrite(Int64,String)
   DuplexPaths(Int64,Channel[String])
@@ -1208,13 +1209,13 @@ fn default_monotonic_ms() -> Int64 {
   clock_monotonic_us() / 1000L
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None,member_startup_hold_ms : Int64 = 0L) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required,on_trace,handover,async_disk,startup=startup,on_ready=on_ready,sessions_ready_gate=sessions_ready_gate)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required,on_trace,handover,async_disk,startup=startup,on_ready=on_ready,sessions_ready_gate=sessions_ready_gate,member_startup_hold_ms=member_startup_hold_ms)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,disk_gate : Option[PlaneDiskGate] = None,cfg_path_override : String = "",startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,disk_gate : Option[PlaneDiskGate] = None,cfg_path_override : String = "",startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None,member_startup_hold_ms : Int64 = 0L,on_pre_gate : Option[Channel[Bool]] = None) -> Unit {
   let t_p0=clock_ms()
   let store=station_cloud::CloudStore::open(data,fs)
   let t_store=clock_ms()
@@ -1245,17 +1246,10 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   match store.cloud_raw_text() { Some(s) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); None => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
-  p.hub.inbox_db_ms=0L
-  let t_hub_change_0=clock_ms()
-  p.hub_on_change(t_hub_change_0,clock_now_ms(w)/1000L)
-  let hub_change_ms=clamp_nonneg_ms(clock_ms()-t_hub_change_0)
-  let inbox_db_ms=clamp_nonneg_ms(p.hub.inbox_db_ms)
-  p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
-  p.rescue_trust_changed(0L)
-  if host_shim::shell_active() && p.hub.settings.is_some() && p.hub.workspaces.length() > 0 && p.hub.key.is_none() {
-    let _ = p.hub_load_key()
-  }
+  p.members.startup_hold_ms = if member_startup_hold_ms > 0L { member_startup_hold_ms } else { 0L }
+  p.members.serving_on_trace = on_trace
   let t_pre_gate=clock_ms()
+  match on_pre_gate { Some(ch) => { let _ = ch.try_send(true) }; None => () }
   let mut eff_startup : Option[StartupTimings] = startup
   let mut t_post_gate=t_pre_gate
   match sessions_ready_gate {
@@ -1272,6 +1266,23 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
     }
     None => ()
+  }
+  match eff_startup {
+    Some(st) => {
+      p.members.startup_start_mono_ms = st.start_mono_ms
+      p.members.startup_handover = st.handover
+    }
+    None => ()
+  }
+  p.hub.inbox_db_ms=0L
+  let t_hub_change_0=clock_ms()
+  p.hub_on_change(t_hub_change_0,clock_now_ms(w)/1000L)
+  let hub_change_ms=clamp_nonneg_ms(clock_ms()-t_hub_change_0)
+  let inbox_db_ms=clamp_nonneg_ms(p.hub.inbox_db_ms)
+  p.members.lock_events.seed(store,clock_now_ms(w)/1000L)
+  p.rescue_trust_changed(0L)
+  if host_shim::shell_active() && p.hub.settings.is_some() && p.hub.workspaces.length() > 0 && p.hub.key.is_none() {
+    let _ = p.hub_load_key()
   }
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
