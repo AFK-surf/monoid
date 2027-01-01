@@ -2972,6 +2972,42 @@ fn files_row_chosen(t : ui::Tester, name : String) -> Bool {
 }
 
 ///|
+test "wide: the drive viewer reuses a CSV until its listed time or size changes" {
+  let base = fixture_app("drive-sub")
+  let reads : Array[String] = []
+  let cell = signals::ref_new("old")
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(op, p, value, done) {
+    if op == "drive.read" && settings::text(Some(p), "path") == "设计稿/one.csv" {
+      reads.push(cell.v)
+      let body = ("x,y\n1," + cell.v + "\n").to_bytes()
+      let total = codec::Json::Number(body.length().to_double(), Option::None)
+      done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", total)])), body)))
+    } else {
+      (base.read_going)(op, p, value, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Drive(at) else { panic("expected the folder") }
+  let check = fn(word : String, mtime : Double, count : Int) {
+    cell.v = word
+    let row = sffixture::fix_entry("one.csv", false, 7 + utf16::len(word), "10/01")
+    let entry = { ..row, mtime }
+    sfpages::open_entry(src, "page", at, entry, [entry], fn(_) { panic("not a folder") })
+    t.run_for(ui::move_most_ms)
+    if t.find(word) is None { panic("missing CSV cell " + word) }
+    if reads.length() != count { panic("unexpected reads: " + reads.join(", ")) }
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if sfbase::viewer.get() is Some(_) { panic("viewer stayed open") }
+  }
+  check("old", 1000.0, 1)
+  check("old", 1000.0, 1)
+  check("new", 2000.0, 2)
+  check("next", 2000.0, 3)
+}
+
+///|
 test "wide: 文件's rows as the core says them (driveBrowse, drive.browse): a press chooses, the arrows move it, a right click chooses that one and opens its menu; a list's head orders it" {
   let calls : Array[Made] = []
   let t = files_dragging(calls, view="columns")

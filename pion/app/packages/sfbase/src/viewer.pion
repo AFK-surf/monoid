@@ -1198,7 +1198,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
   }
   // (one named by its path read anew each time: it may have changed since)
   if !named {
-    v.bytes.set(kept_read(v.id()))
+    v.bytes.set(kept_read(v.whole_read_key()))
   }
   v
 }
@@ -1321,6 +1321,15 @@ fn Viewer::gallery_at(self : Viewer) -> String {
       Option::None => self.at
     }
     _ => self.at
+  }
+}
+
+///|
+/// A drive can list new contents at the same path. Keep the bytes by the same size and modification time as drive.read.
+fn Viewer::whole_read_key(self : Viewer) -> String {
+  match self.drive {
+    Some(d) => self.id() + "\n\{d.size}\n\{d.mtime}"
+    Option::None => self.id()
   }
 }
 
@@ -2547,7 +2556,7 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
           // (a preview is not what a viewer opened again shows at once: the core answers it from the device; nor a
           // big image's whole, too much to hold here)
           if !v.named && !v.previewed.untracked() && v.file.size <= big_file {
-            keep_read(v.id(), bytes)
+            keep_read(v.whole_read_key(), bytes)
           }
         }
         Err(e) => v.read_failed(src, e)
@@ -3798,7 +3807,7 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
                 n.took_whole(src, b)
                 n.bytes.set(Some(b))
                 if !n.previewed.untracked() && n.file.size <= big_file {
-                  keep_read(n.id(), b)
+                  keep_read(n.whole_read_key(), b)
                 }
               }
               Err(e) =>
