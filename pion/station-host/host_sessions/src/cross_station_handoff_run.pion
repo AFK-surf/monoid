@@ -35,6 +35,116 @@ fn refuse_handoff_pool_job(job : HandoffPoolJob) -> Unit {
 }
 
 let HANDOFF_SINGLE_STATION : String = "chat stays on the station it was opened on: only a person moves it"
+let HANDOFF_POOL_FULL_ERR : String = "station connect pool is full; retry shortly"
+// Reserve headroom on `connect_pool` (8 of 32 slots) so `Activate`/`Abort`/`Recover` and live posts are never starved by new handoff starts.
+let HANDOFF_POOL_RESERVED_SLOTS : Int = 8
+
+fn handoff_start_limit(pool : WaitPool) -> Int {
+  if pool.most > HANDOFF_POOL_RESERVED_SLOTS {
+    pool.most - HANDOFF_POOL_RESERVED_SLOTS
+  } else {
+    pool.most
+  }
+}
+
+fn handoff_clear_pool_backpressure(owner : TurnOwner) -> Unit {
+  owner.failover.handoff_pool_backpressured = false
+  owner.inbox_changed = true
+  // During startup catch-up steps, `deliver_pending` clears `inbox_changed` before running the step;
+  // arm `catch_up.again` so skipped sessions get a full rescan once the steps end.
+  if owner.failover.catch_up.on { owner.failover.catch_up.again = true }
+}
+
+fn handoff_poll_pool_wake(owner : TurnOwner) -> Bool {
+  if !owner.failover.handoff_pool_backpressured { return false }
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => return false }
+  let limit = handoff_start_limit(pool)
+  let _ = pool.take_wake_below_fired()
+  if pool.has_room_below(limit) || pool.arm_wake_below(limit) {
+    handoff_clear_pool_backpressure(owner)
+    true
+  } else {
+    false
+  }
+}
+
+fn handoff_pool_start_blocked(owner : TurnOwner) -> Bool {
+  if owner.failover.handoff_pool_pass_blocked { return true }
+  if !owner.failover.handoff_pool_backpressured { return false }
+  match owner.failover.handoff_pool {
+    Some(pool) => {
+      let limit = handoff_start_limit(pool)
+      if pool.has_room_below(limit) {
+        handoff_clear_pool_backpressure(owner)
+        false
+      } else {
+        true
+      }
+    }
+    None => false
+  }
+}
+
+fn handoff_note_start_pool_full(w_opt : Option[World], owner : TurnOwner, pool : WaitPool, key : String, is_auto : Bool) -> Unit {
+  let limit = handoff_start_limit(pool)
+  let was_blocked = owner.failover.handoff_pool_backpressured
+  owner.failover.handoff_pool_backpressured = true
+  if is_auto && owner.failover.handoff_in_deliver_pass {
+    owner.failover.handoff_pool_pass_blocked = true
+  }
+  if !was_blocked {
+    match w_opt {
+      Some(w) => io_eprintln(w, "handoff: connect pool start admission backpressured key=" + key + " held=" + pool.held.load().to_string() + " limit=" + limit.to_string() + " most=" + pool.most.to_string())
+      None => ()
+    }
+  }
+  if pool.arm_wake_below(limit) {
+    handoff_clear_pool_backpressure(owner)
+  }
+}
+
+fn handoff_submit_start(w_opt : Option[World], owner : TurnOwner, pool : WaitPool, key : String, job : Job, is_auto : Bool) -> Bool {
+  let limit = handoff_start_limit(pool)
+  if !pool.try_reserve_below(limit) {
+    handoff_note_start_pool_full(w_opt, owner, pool, key, is_auto)
+    return false
+  }
+  if pool.submit_reserved(job) {
+    return true
+  }
+  handoff_note_start_pool_full(w_opt, owner, pool, key, is_auto)
+  false
+}
+
+fn handoff_peer_ask_timeout_ms(req : base_codec::Json) -> Int64 {
+  if field(req, "method") == CONNECT_DESCRIBE_METHOD {
+    CONNECT_DESCRIBE_TIMEOUT_MS
+  } else {
+    75000L
+  }
+}
+
+// Single-attempt local `describe` deduplication (never a cross-session or cross-attempt negative cache).
+fn handoff_attempt_ask_with_describe_dedup(
+  ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  cache~ : Option[Map[String, Result[base_codec::Json, String]]] = None,
+) -> (String, base_codec::Json) -> Result[base_codec::Json, String] {
+  let seen = match cache { Some(c) => c; None => Map::new() }
+  fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if field(req, "method") != CONNECT_DESCRIBE_METHOD {
+      return ask_fn(dest, req)
+    }
+    let cache_key = dest + "\u{0000}" + field(req, "workspace")
+    match seen.get(cache_key) {
+      Some(res) => res
+      None => {
+        let res = ask_fn(dest, req)
+        seen.set(cache_key, res)
+        res
+      }
+    }
+  }
+}
 
 // Prefer the host's current list over the snapshot sent with the session.
 fn handoff_connect_scope(job : CrossStationHandoffJob) -> Array[String] {
@@ -296,17 +406,22 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
   } else {
     None
   }
+  let describe_cache : Map[String, Result[base_codec::Json, String]] = Map::new()
   let routes = handoff_routes(
     effective_job.data, effective_job.here, effective_job.ws, effective_job.connect,
     HandoffKeeper::{ station: effective_job.connect_host, hub_connect_id: effective_job.hub_connect_id, known_id: effective_job.known_id, known_origin: effective_job.known_origin },
     effective_job.stop, plane, effective_job.box,
+    describe_cache=Some(describe_cache),
   )
   let outcome = execute_cross_station_handoff_with(
     effective_job,
-    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None)
-      match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
-    },
+    handoff_attempt_ask_with_describe_dedup(
+      fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None, timeout_ms=handoff_peer_ask_timeout_ms(req))
+        match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+      },
+      cache=Some(describe_cache),
+    ),
     fn(_ : String, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] { (routes.switch)(ch, tts, station, expected) },
     read_fn=Some(routes.read),
     plugins=sched_plugins,
@@ -324,6 +439,7 @@ fn execute_cross_station_handoff_with(
   read_fn~ : Option[(String, String) -> Result[String, String]] = None,
   wall~ : () -> Int64 = fn() -> Int64 { host_shim::wall_ms() },
 ) -> CrossStationHandoffOutcome {
+  let ask_fn = handoff_attempt_ask_with_describe_dedup(ask_fn)
   let fail_why = fn(err : String, retain : Bool, why : String) -> CrossStationHandoffOutcome {
     CrossStationHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, reason: job.reason, ok: false, retain_in_flight: retain,
@@ -790,7 +906,7 @@ fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let key = field(rec, "session")
   let hid = field(rec, "handoffId")
   let ok = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-    match job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), req, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+    match job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), req, None, timeout_ms=handoff_peer_ask_timeout_ms(req)).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
   }, data=job.data, to_station=field(rec, "to")).is_ok()
   if job.box.send(Request::HandoffActivateDone(key, hid, ok, job.pending_reply)) { wake() }
 }
@@ -849,6 +965,13 @@ fn try_submit_cross_station_handoff(
     }
   }
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => return Err("handoff pool unavailable") }
+  if automatic {
+    if handoff_pool_start_blocked(owner) { return Err(HANDOFF_POOL_FULL_ERR) }
+    if !pool.has_room_below(handoff_start_limit(pool)) {
+      handoff_note_start_pool_full(w_opt, owner, pool, key, true)
+      return Err(HANDOFF_POOL_FULL_ERR)
+    }
+  }
   let plane = match owner.failover.handoff_plane { Some(p) => p; None => return Err("mesh plane unavailable") }
   let cloud = match w_opt { Some(w) => read_cloud_doc(w, owner.data); None => base_codec::json_obj([]) }
   let here = field(cloud, "station")
@@ -921,12 +1044,12 @@ fn try_submit_cross_station_handoff(
     candidates: ImmArray::from_array([]), now_ms, stop: cancel_tok, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, refused, resume_unanswered, jobs_block,
   }
-  if !pool.submit(Job::HandoffWork(HandoffPoolJob::Start(job))) {
+  if !handoff_submit_start(w_opt, owner, pool, key, Job::HandoffWork(HandoffPoolJob::Start(job)), automatic) {
     let _ = owner.failover.handoff_in_flight.remove(key)
     let _ = owner.failover.handoff_probing.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
-    return Err("station connect pool is full; retry shortly")
+    return Err(HANDOFF_POOL_FULL_ERR)
   }
   Ok(token)
 }
