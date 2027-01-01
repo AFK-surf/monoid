@@ -71,10 +71,67 @@ fn slack_lookup_loopback_ws_target(key : String) -> Option[(String, String, Int)
   SLACK_LOOPBACK_WS_TARGETS.with_lock(fn(mp) { mp.get(key) })
 }
 
-fn builtin_slack_rewrite_open_answer(ans : host_plugins::HttpAnswer, _base_origin : String) -> host_plugins::HttpAnswer {
+fn builtin_slack_tap_answer(
+  ans : host_plugins::HttpAnswer,
+  transform : (String, Int) -> Bytes,
+) -> host_plugins::HttpAnswer {
   let buf : Mutex[Array[String]] = Mutex::new([])
+  let status_seen = AtomicInt::new(0)
+  let total = AtomicInt::new(0)
   let done = AtomicInt::new(0)
-  let rewrite_body = fn(raw : String) -> Bytes {
+  let overflow = AtomicInt::new(0)
+  let drain = fn(ms : Int, use_poll : Bool) -> Result[Option[Bytes], String] {
+    if done.load() != 0 { return Ok(None) }
+    while true {
+      let chunk = if use_poll { (ans.read_poll)(ms)? } else { (ans.read)(ms)? }
+      match chunk {
+        Some(b) => {
+          if overflow.load() != 0 { return Ok(Some(b)) }
+          let next_len = total.fetch_add(b.length()) + b.length()
+          if next_len > 65536 {
+            overflow.store(1)
+            let prev = buf.with_lock(fn(xs) {
+              let out = xs.join("")
+              xs.clear()
+              out
+            })
+            let pb = prev.to_bytes()
+            let merged = Bytes::new(pb.length() + b.length())
+            for i in 0..<pb.length() { merged[i] = pb[i] }
+            for i in 0..<b.length() { merged[pb.length() + i] = b[i] }
+            return Ok(Some(merged))
+          }
+          let s = b.to_string()
+          buf.with_lock(fn(xs) { xs.push(s) })
+        }
+        None => {
+          done.store(1)
+          if overflow.load() != 0 { return Ok(None) }
+          let whole = buf.with_lock(fn(xs) {
+            let out = xs.join("")
+            xs.clear()
+            out
+          })
+          return Ok(Some(transform(whole, status_seen.load())))
+        }
+      }
+    }
+    Ok(None)
+  }
+  host_plugins::HttpAnswer::{
+    head: fn(ms) {
+      let h = (ans.head)(ms)?
+      status_seen.store(h.status)
+      Ok(h)
+    },
+    read: fn(ms) { drain(ms, false) },
+    read_poll: fn(ms) { drain(ms, true) },
+    close: ans.close,
+  }
+}
+
+fn builtin_slack_rewrite_open_answer(ans : host_plugins::HttpAnswer, _base_origin : String) -> host_plugins::HttpAnswer {
+  builtin_slack_tap_answer(ans, fn(raw : String, _status : Int) -> Bytes {
     match base_codec::json_parse(raw) {
       Ok(Obj(fields)) => {
         let mut changed = false
@@ -103,43 +160,38 @@ fn builtin_slack_rewrite_open_answer(ans : host_plugins::HttpAnswer, _base_origi
       }
       _ => raw.to_bytes()
     }
-  }
-  let drain = fn(ms : Int, use_poll : Bool) -> Result[Option[Bytes], String] {
-    if done.load() != 0 { return Ok(None) }
-    while true {
-      let chunk = if use_poll { (ans.read_poll)(ms)? } else { (ans.read)(ms)? }
-      match chunk {
-        Some(b) => {
-          let s = b.to_string()
-          buf.with_lock(fn(xs) { xs.push(s) })
-        }
-        None => {
-          done.store(1)
-          let whole = buf.with_lock(fn(xs) {
-            let out = xs.join("")
-            xs.clear()
-            out
-          })
-          return Ok(Some(rewrite_body(whole)))
-        }
-      }
-    }
-    Ok(None)
-  }
-  host_plugins::HttpAnswer::{
-    head: ans.head,
-    read: fn(ms) { drain(ms, false) },
-    read_poll: fn(ms) { drain(ms, true) },
-    close: ans.close,
-  }
+  })
 }
 
 /// Net adapter for built-in Slack: uses `host_plugins::system_net` in production, or rewrites
 /// trusted Slack requests to validated loopback `STILLFAIL_SLACK_API` in tests.
-pub fn builtin_slack_net(wake : Int, via : (String) -> String) -> Result[host_plugins::Net, String] {
+/// Invokes `on_auth_test` with the raw 2xx `/auth.test` JSON body so identity sync runs before
+/// `apps.connections.open` / WS dial, matching native `live_connects.pion`.
+pub fn builtin_slack_net(
+  wake : Int,
+  via : (String) -> String,
+  on_auth_test~ : (String) -> Unit = fn(_raw) { () },
+) -> Result[host_plugins::Net, String] {
   let base_origin = match builtin_slack_api_override() {
     Some(u) => u
-    None => return host_plugins::system_net(wake, via)
+    None => {
+      let base_net = host_plugins::system_net(wake, via)?
+      return Ok(host_plugins::Net::{
+        via: base_net.via,
+        resolve: base_net.resolve,
+        send: fn(ask, ms) {
+          let ans = (base_net.send)(ask, ms)?
+          if ask.url.ends_with("/auth.test") {
+            Ok(builtin_slack_tap_answer(ans, fn(raw, st) {
+              if st == 0 || (st >= 200 && st < 300) { on_auth_test(raw) }
+              raw.to_bytes()
+            }))
+          } else {
+            Ok(ans)
+          }
+        },
+      })
+    }
   }
   if wake < 0 { return Err("the station cannot end this call's requests as it stops") }
   Ok(host_plugins::Net::{
@@ -158,6 +210,11 @@ pub fn builtin_slack_net(wake : Int, via : (String) -> String) -> Result[host_pl
           let ans = host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: rewritten, ips: ["127.0.0.1"], proxy: "" }, "", wake)?
           if ask.url.ends_with("/apps.connections.open") {
             Ok(builtin_slack_rewrite_open_answer(ans, base_origin))
+          } else if ask.url.ends_with("/auth.test") {
+            Ok(builtin_slack_tap_answer(ans, fn(raw, st) {
+              if st == 0 || (st >= 200 && st < 300) { on_auth_test(raw) }
+              raw.to_bytes()
+            }))
           } else {
             Ok(ans)
           }

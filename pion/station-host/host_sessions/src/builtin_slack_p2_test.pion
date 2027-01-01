@@ -522,3 +522,119 @@ test "builtin_slack_p2_host_routed_frame_checks_top_level_type_only" (w : World)
   sb2.write_string("\"}}}")
   sldiff_ck(!slack_is_host_routed_frame(sb2.to_string()), "oversized events_api message mentioning interactive/block_actions must not be host-routed")
 }
+
+test "builtin_slack_p2_auth_test_refreshes_bot_name_when_ws_unreachable" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("p2-auth-sync")
+  sldiff_write_config(dir, "mock-bot")
+  let wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let bot_name_slot : Mutex[SlackStrCell] = Mutex::new(SlackStrCell::{ inner: "Mock Bot" })
+  let read_bot_name = fn() -> String {
+    match station_sys::read_file_strict_capped(dir + "/config.json", 65536L) {
+      Ok(b) => match base_codec::json_parse(b.to_string()) {
+        Ok(j) => match base_codec::json_get(j, "connects") {
+          Some(Arr(cs)) => {
+            let mut got = ""
+            for c in cs {
+              let cid = match base_codec::json_get(c, "id") { Some(Str(v)) => v; _ => "" }
+              if cid == "mock-bot" {
+                match base_codec::json_get(c, "slack") {
+                  Some(sl) => got = match base_codec::json_get(sl, "botName") { Some(Str(v)) => v; _ => "" }
+                  None => ()
+                }
+              }
+            }
+            got
+          }
+          _ => ""
+        }
+        Err(_) => ""
+      }
+      Err(_) => ""
+    }
+  }
+  let wait_bot_name = fn(oc : host_runtime::BoundedChan[Bool], want : String) -> Bool {
+    let until = clock_monotonic_us() / 1000L + 5000L
+    while clock_monotonic_us() / 1000L < until {
+      if read_bot_name() == want { return true }
+      let left = until - clock_monotonic_us() / 1000L
+      if left <= 0L { break }
+      let _ = oc.recv_timeout(left)
+    }
+    read_bot_name() == want
+  }
+  let srv_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    sldiff_ck(lfd >= 0, "listen loopback")
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(srv_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 || host_runtime::cancelled(srv_stop) {
+          if cfd >= 0 { tcp_close(w, cfd) }
+          break
+        }
+        let bname = bot_name_slot.with_lock(fn(c) { c.inner })
+        spawn(s, fn() -> Unit {
+          let req = tcp_read(w, cfd, 8192)
+          let body = if req.contains("/api/auth.test") {
+            "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"url\":\"https://acme.slack.com/\",\"user_id\":\"UBOT\",\"user\":\"bot\",\"bot_id\":\"B1\"}"
+          } else if req.contains("/api/users.info") {
+            "{\"ok\":true,\"user\":{\"real_name\":\"" + bname + "\",\"profile\":{\"display_name\":\"" + bname + "\",\"image_72\":\"https://img/bot.png\"}}}"
+          } else if req.contains("/api/apps.connections.open") {
+            "{\"ok\":true,\"url\":\"ws://127.0.0.1:1/never\"}"
+          } else {
+            "{\"ok\":true}"
+          }
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = tcp_write(w, cfd, resp)
+          tcp_close(w, cfd)
+        })
+      }
+    })
+    let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
+    let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+    let media_dir = dir + "/media"
+    let _ = station_sys::mkdir_p(media_dir)
+    // Run 1: initial startup with unreachable WS (ws://127.0.0.1:1/never) -> botName must still refresh to "Mock Bot".
+    let oc1 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
+    let stop1 = host_runtime::CancelToken::new()
+    let inbox1 = host_plugins::ConnectInbox::new()
+    let done1 : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      match host_connects::read_connects_config_path_strict(dir) {
+        Ok(cs) => run_builtin_slack_driver(w, dir, cs[0], tools, wasm_imm.to_bytes(), None, Some(oc1), inbound, inbox1, stop1, media_dir)
+        Err(e) => sldiff_ck(false, e)
+      }
+      let _ = done1.send(true)
+    })
+    sldiff_ck(wait_bot_name(oc1, "Mock Bot"), "initial auth.test refreshes botName even when WS is unreachable (got '" + read_bot_name() + "')")
+    host_runtime::cancel(stop1)
+    inbox1.nudge()
+    let _ = done1.recv_timeout(5000L)
+    // Run 2: simulate rename + request_builtin_slack_reconnect -> botName must refresh to "Renamed".
+    bot_name_slot.with_lock(fn(c) { c.inner = "Renamed" })
+    let oc2 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
+    let stop2 = host_runtime::CancelToken::new()
+    let inbox2 = host_plugins::ConnectInbox::new()
+    let done2 : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      match host_connects::read_connects_config_path_strict(dir) {
+        Ok(cs) => run_builtin_slack_driver(w, dir, cs[0], tools, wasm_imm.to_bytes(), None, Some(oc2), inbound, inbox2, stop2, media_dir)
+        Err(e) => sldiff_ck(false, e)
+      }
+      let _ = done2.send(true)
+    })
+    sldiff_ck(wait_bot_name(oc2, "Renamed"), "reconnected auth.test refreshes botName to Renamed even when WS is unreachable (got '" + read_bot_name() + "')")
+    host_runtime::cancel(stop2)
+    inbox2.nudge()
+    let _ = done2.recv_timeout(5000L)
+    host_runtime::cancel(srv_stop)
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
+}
