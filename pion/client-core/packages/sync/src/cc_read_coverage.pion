@@ -1414,51 +1414,73 @@ fn ClientCore::settle_parked_waiters_offline(self : ClientCore, st : String) -> 
   for pair in to_deliver { deliver_read_waiters(pair.1, Ok(pair.0), waiting=true) }
 }
 
+fn read_chat_sub_key(t : protocol::Topic) -> String {
+  let s = topic_text(t, "station")
+  let th = match t.param_int64("thread") { Some(n) => n.to_string(); None => "" }
+  let sess = topic_text(t, "session")
+  let k = if sess == "" { topic_text(t, "key") } else { sess }
+  let cid = topic_text(t, "chatId")
+  s.length().to_string() + ":" + s + "|" + th + "|" + k.length().to_string() + ":" + k + "|" + cid.length().to_string() + ":" + cid
+}
+
+fn ClientCore::read_chat_sub_matches(self : ClientCore, id : Int64, t : protocol::Topic, st : String, thread : Int64, push_ids : Array[String], thread_aliases : Array[String], aliases_ok : Bool) -> Bool {
+  let resolved = self.chat_sub_resolved_target_i64(id)
+  if resolved is Some((rst, Some(rth))) && rst == st && rth == thread { return true }
+  let t_st = topic_text(t, "station")
+  if t_st == "" { return true }
+  if t_st != st { return false }
+  if !aliases_ok { return true }
+  if let Some(t_th) = t.param_int64("thread") { if t_th > 0L { return t_th == thread } }
+  let sess = topic_text(t, "session")
+  let k = if sess == "" { topic_text(t, "key") } else { sess }
+  let cid = topic_text(t, "chatId")
+  if k == "" && cid == "" { return true }
+  if k.starts_with("new:") { return true }
+  if (k != "" && (push_ids.contains(k) || thread_aliases.contains(k))) || (cid != "" && (push_ids.contains(cid) || thread_aliases.contains(cid))) { return true }
+  match resolved {
+    Some((rst, Some(rth))) if rst == st && rth > 0L && rth != thread => false
+    _ => true
+  }
+}
+
 fn ClientCore::push_read_affected_subs(self : ClientCore, st : String, ws : String, thread : Int64 = 0L, known_ids : Option[Array[String]] = None, defer_marks_push : Bool = false) -> Unit {
   let push_ids : Array[String] = []
+  let thread_aliases : Array[String] = []
+  let mut thread_aliases_ok = thread <= 0L
   if let Some(kids) = known_ids { for k in kids { if k.length() > 0 && !push_ids.contains(k) { push_ids.push(k) } } }
   if thread > 0L {
-    match store::get_chat_ids_by_thread_i64(self.db, st, thread) {
-      sql::SqlResult::Ok(ids) => {
+    match store::get_chat_ids_and_sessions_by_thread_i64(self.db, st, thread) {
+      sql::SqlResult::Ok((ids, aliases)) => {
+        thread_aliases_ok = true
         for id in ids { if id.length() > 0 && !push_ids.contains(id) { push_ids.push(id) } }
+        for a in aliases { if a.length() > 0 && !thread_aliases.contains(a) { thread_aliases.push(a) } }
       }
       _ => ()
     }
     if thread > 2147483647L || thread < -2147483648L {
       self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + thread.to_string(), "read"))
     }
-    self.workspace_marks_changed(st, push_ids)
-  } else if push_ids.length() > 0 {
-    self.workspace_marks_changed(st, push_ids)
+  }
+  if thread > 0L || push_ids.length() > 0 { self.workspace_marks_changed(st, push_ids) }
+  let matched_chat : Map[String, Bool] = Map::new()
+  if thread > 0L {
+    for pair in self.router.active_subs_named("chat") {
+      if self.read_chat_sub_matches(pair.0, pair.1, st, thread, push_ids, thread_aliases, thread_aliases_ok) {
+        matched_chat.set(read_chat_sub_key(pair.1), true)
+      }
+    }
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     let sc = topic_text(t, "scope")
     let sc_ok = sc == "" || sc == ws || sc == "all"
     ((t.name == "chats" || t.name == "chatListPluginData") && sc_ok) ||
-    (t.name == "chat" && (topic_text(t, "station") == "" || topic_text(t, "station") == st))
-  })
-  if !defer_marks_push {
-    self.push_topic_changes("workspaceMarks")
-  }
+    (t.name == "chat" && (if thread > 0L { matched_chat.contains(read_chat_sub_key(t)) } else { topic_text(t, "station") == "" || topic_text(t, "station") == st }))
+  }, names=Some(["chats", "chatListPluginData", "chat"]))
+  if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
   if push_ids.length() > 0 || thread > 0L {
-    let aliases_loaded : Array[Option[Array[String]]] = [None]
-    let get_aliases = fn() -> Array[String] {
-      match aliases_loaded[0] {
-        Some(xs) => xs
-        None => {
-          let xs : Array[String] = []
-          for k in push_ids { if !xs.contains(k) { xs.push(k) } }
-          if thread > 0L {
-            if let sql::SqlResult::Ok((ids, aliases)) = store::get_chat_ids_and_sessions_by_thread_i64(self.db, st, thread) {
-              for k in ids { if !xs.contains(k) { xs.push(k) } }
-              for a in aliases { if !xs.contains(a) { xs.push(a) } }
-            }
-          }
-          aliases_loaded[0] = Some(xs)
-          xs
-        }
-      }
-    }
+    let row_aliases : Array[String] = []
+    for k in push_ids { if !row_aliases.contains(k) { row_aliases.push(k) } }
+    for a in thread_aliases { if !row_aliases.contains(a) { row_aliases.push(a) } }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       if t.name != "chatRow" { return false }
       if thread > 0L && self.row_may_read_thread_i64(t, st, thread) { return true }
@@ -1466,8 +1488,7 @@ fn ClientCore::push_read_affected_subs(self : ClientCore, st : String, ws : Stri
       let t_sc = topic_text(t, "scope")
       if t_st != "" && t_st != st { return false }
       if t_sc != "" && t_sc != st && t_sc != ws && t_sc != "all" { return false }
-      let row_aliases = get_aliases()
-      if row_aliases.length() == 0 { return true }
+      if !thread_aliases_ok || row_aliases.length() == 0 { return true }
       let s = topic_text(t, "session")
       let k = if s == "" { topic_text(t, "key") } else { s }
       k == "" || row_aliases.contains(k)

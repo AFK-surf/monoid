@@ -235,27 +235,30 @@ test "B5-ck RC3: known_ids and known_thread reuse matches uncached path on singl
   // Seed MarksMemo station cache by reading workspaceMarks once.
   let _ = core.own_workspace_marks()
 
-  // 1. Single-row unread: read_thread_reconciled reuses thread_rec (1 thread read, 0 get_chat_id_by_thread after UPDATE).
+  // 1. Single-row unread: read_thread_reconciled reuses thread_rec (1 thread read, 1 merged id+session chat_thread query, 0 ids-only).
   let s10 = sh.ran.length()
   let _ = core.read_thread_reconciled(OR_ST, 10, 5)
   let th_reads_10 = frhp_count_sub(sh, s10, "FROM thread WHERE station = ? AND id = ?")
-  let chat_id_reads_10 = frhp_count_sub(sh, s10, "SELECT id FROM chat INDEXED BY chat_thread")
+  let chat_id_reads_10 = frhp_count_sub(sh, s10, "SELECT id, session FROM chat INDEXED BY chat_thread")
+  let chat_id_only_10 = frhp_count_sub(sh, s10, "SELECT id FROM chat INDEXED BY chat_thread")
   frhp_must(th_reads_10 == 1, "single-row read_thread_reconciled must query thread once, got " + th_reads_10.to_string())
-  frhp_must(chat_id_reads_10 == 1, "single-row read_thread_reconciled queries all live thread ids once (R19 P1-1), got " + chat_id_reads_10.to_string())
+  frhp_must(chat_id_reads_10 == 1 && chat_id_only_10 == 0, "single-row read_thread_reconciled runs merged id+session query once (W41A), got merged=" + chat_id_reads_10.to_string() + " ids=" + chat_id_only_10.to_string())
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k10' AND unread = 0") == 1, "k10 cleared")
 
-  // 2. Multi-row thread: k20b cleared and merged into known_ids without extra get_chat_id_by_thread.
+  // 2. Multi-row thread: k20b cleared and merged into known_ids with 1 merged id+session query, 0 ids-only.
   let s20 = sh.ran.length()
   let _ = core.read_thread_reconciled(OR_ST, 20, 6)
-  let chat_id_reads_20 = frhp_count_sub(sh, s20, "SELECT id FROM chat INDEXED BY chat_thread")
-  frhp_must(chat_id_reads_20 == 1, "multi-row read_thread_reconciled queries all live thread ids once (R19 P1-1), got " + chat_id_reads_20.to_string())
+  let chat_id_reads_20 = frhp_count_sub(sh, s20, "SELECT id, session FROM chat INDEXED BY chat_thread")
+  let chat_id_only_20 = frhp_count_sub(sh, s20, "SELECT id FROM chat INDEXED BY chat_thread")
+  frhp_must(chat_id_reads_20 == 1 && chat_id_only_20 == 0, "multi-row read_thread_reconciled runs merged id+session query once (W41A), got merged=" + chat_id_reads_20.to_string() + " ids=" + chat_id_only_20.to_string())
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k20b' AND unread = 0") == 1, "k20b cleared")
 
-  // 3. No-row thread: known_ids is None, falls back to get_chat_id_by_thread and invalidates station in MarksMemo.
+  // 3. No-row thread: known_ids is None, runs merged id+session query once, 0 ids-only.
   let s30 = sh.ran.length()
   let _ = core.read_thread_reconciled(OR_ST, 30, 4)
-  let chat_id_reads_30 = frhp_count_sub(sh, s30, "SELECT id FROM chat INDEXED BY chat_thread")
-  frhp_must(chat_id_reads_30 == 1, "no-row thread must fall back to get_chat_id_by_thread once, got " + chat_id_reads_30.to_string())
+  let chat_id_reads_30 = frhp_count_sub(sh, s30, "SELECT id, session FROM chat INDEXED BY chat_thread")
+  let chat_id_only_30 = frhp_count_sub(sh, s30, "SELECT id FROM chat INDEXED BY chat_thread")
+  frhp_must(chat_id_reads_30 == 1 && chat_id_only_30 == 0, "no-row thread must run merged id+session query once (W41A), got merged=" + chat_id_reads_30.to_string() + " ids=" + chat_id_only_30.to_string())
   sh.dispose()
 }
 
@@ -866,5 +869,156 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   frhp_must(prb_count(core2.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k441' AND unread = 1") == 1, "P1-2 detach: explicit undo after transport detach must restore k441 despite disk thread.read=10")
   let _ = held2.pop(); let _ = held2.pop()
   sh2.dispose()
+  sh.dispose()
+}
+
+fn w41_insert_chat_custom(db : sql::Sql, st : String, id : String, th : Int64, sess_col : String, sess_json : String, unread : Int, ord : Int = 0) -> Unit {
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + sess_json + "\",\"thread\":" + th.to_string() +
+  ",\"title\":\"Chat " + id + "\",\"agents\":[{\"key\":\"" + sess_col + "\",\"runtime\":\"claude\"}],\"last\":{\"seq\":5,\"authorKind\":\"agent\",\"author\":\"" +
+  sess_col + "\",\"text\":\"hi\",\"createdAt\":3},\"mine\":true,\"lastActiveAt\":1790000000000}"
+  match db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(ord),
+    base_codec::json_int64(th), base_codec::json_str(sess_col), base_codec::json_null(), base_codec::json_int64(1790000000000L),
+    base_codec::json_null(), base_codec::json_int(unread), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_str("done"),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(doc),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w41 insert chat failed: " + e.message)
+  }
+}
+
+fn w41_count_hits(hits : Map[Int, Int], id : Int) -> Int {
+  hits.get(id).unwrap_or(0)
+}
+
+test "w41 read sub fanout: exact thread/session targeting, SQL merge, and fail-open boundary matrix" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let put_status = [200]
+  let (core, _, _) = frhp_setup_core(rt, sh, "w41-fanout-matrix", put_status)
+  let hits : Map[Int, Int] = Map::new()
+  core.set_wire_sink(fn(txt : String, _b : Option[Bytes]) -> Unit {
+    if let base_codec::JsonParseResult::Ok(j) = base_codec::json_parse(txt) {
+      if let Some(base_codec::Json::Num(n, _)) = base_codec::json_get(j, "id") {
+        let id = n.to_int()
+        hits.set(id, hits.get(id).unwrap_or(0) + 1)
+      }
+    }
+  })
+
+  // Seed 12 threads (700..711) on OR_ST; target 702 has distinct id/session/json.session/chat_agent/thread_member.
+  for i in 0..<12 {
+    let th = 700 + i
+    frhp_insert_thread(core.db, OR_ST, th, 5, 1, 1)
+    if i == 2 {
+      w41_insert_chat_custom(core.db, OR_ST, "id_702", 702L, "sess_702", "drift_702", 1, ord=i)
+    } else {
+      w41_insert_chat_custom(core.db, OR_ST, "id_" + th.to_string(), th.to_int64(), "sess_" + th.to_string(), "sess_" + th.to_string(), 1, ord=i)
+    }
+  }
+  prb_exec(core.db, "INSERT OR REPLACE INTO chat_agent (station, session, archived, id) VALUES ('ws/a', 'agent_sub_702', 0, 'id_702')")
+  prb_exec(core.db, "INSERT OR REPLACE INTO thread_member (station, session, thread) VALUES ('ws/a', 'tm_sub_702', 702)")
+  // Wide Int64 threads (> 2^31 - 1)
+  let wt1 = 4294967297L
+  let wt2 = 4294967298L
+  let wt_doc1 = "{\"id\":4294967297,\"surface\":\"ember\",\"title\":\"W1\",\"last\":5,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":5,\"people\":[]}"
+  let wt_doc2 = "{\"id\":4294967298,\"surface\":\"ember\",\"title\":\"W2\",\"last\":5,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":5,\"people\":[]}"
+  prb_exec(core.db, "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/a', 4294967297, 1, 5, 0, 1, 1000, 1000, 'ember', 'w_id_1', '" + wt_doc1 + "')")
+  prb_exec(core.db, "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/a', 4294967298, 1, 5, 0, 1, 1000, 1000, 'ember', 'w_id_2', '" + wt_doc2 + "')")
+  w41_insert_chat_custom(core.db, OR_ST, "w_id_1", wt1, "w_sess_1", "w_sess_1", 1, ord=20)
+  w41_insert_chat_custom(core.db, OR_ST, "w_id_2", wt2, "w_sess_2", "w_sess_2", 1, ord=21)
+  let _ = core.db.flush_soon()
+
+  // 1. Subscribe all 12 {station, thread} (100..111) and verify exact targeting on thread 702.
+  for i in 0..<12 {
+    let _ = b6e1a_ct_wire(core, "{\"id\":" + (100 + i).to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"thread\":" + (700 + i).to_string() + "}}")
+  }
+  // 2. Real App {station, session} / key / drift / agent / thread_member / new: / wide / fallback / moved matrix.
+  let _ = b6e1a_ct_wire(core, "{\"id\":201,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"id_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":202,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"sess_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":203,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"drift_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":204,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"agent_sub_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":205,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"tm_sub_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":206,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"new:pending-702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":207,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"key\":\"sess_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":208,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"sess_703\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":209,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"key\":\"sess_704\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":210,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":211,\"subscribe\":{\"topic\":\"chat\",\"station\":\"\",\"thread\":705}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":212,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"thread\":4294967297}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":213,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"thread\":4294967298}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":214,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/origin\",\"thread\":55}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":215,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/other\",\"thread\":702}}")
+  // Simulate moved chat target for sub 214 (origin ws/origin:55 -> resolved ws/a:702).
+  core.note_chat_sub_target_i64(214L, OR_ST, Some(702L))
+  // Companion topics: chats, chatListPluginData, workspaceMarks, chatRow.
+  let _ = b6e1a_ct_wire(core, "{\"id\":301,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":302,\"subscribe\":{\"topic\":\"chatListPluginData\",\"scope\":\"ws\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":303,\"subscribe\":{\"topic\":\"workspaceMarks\",\"scope\":\"ws\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":304,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"sess_702\"}}")
+  let _ = b6e1a_ct_wire(core, "{\"id\":305,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"ws/a\",\"session\":\"sess_703\"}}")
+  rhr_pump(rt, 10)
+  hits.clear()
+
+  // Trigger push_read_affected_subs with known_ids=None on thread 702: assert SQL merged (2 -> 1).
+  let s0 = sh.ran.length()
+  core.push_read_affected_subs(OR_ST, "ws", thread=702L)
+  rhr_pump(rt, 10)
+  let mut ct_ids_sql = 0
+  let mut ct_sess_sql = 0
+  for i in s0..<sh.ran.length() {
+    if sh.ran[i] == "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id" { ct_ids_sql += 1 }
+    if sh.ran[i] == "SELECT id, session FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id" { ct_sess_sql += 1 }
+  }
+  frhp_must(ct_ids_sql == 0 && ct_sess_sql == 1, "known_ids=None must execute 0 ids-only and 1 id+session chat_thread query, got ids=" + ct_ids_sql.to_string() + " sess=" + ct_sess_sql.to_string())
+
+  // Verify {station, thread}: only 102 pushed among 100..111.
+  for i in 0..<12 {
+    let expected = if i == 2 { 1 } else { 0 }
+    frhp_must(w41_count_hits(hits, 100 + i) == expected, "sub " + (100 + i).to_string() + " expected " + expected.to_string() + ", got " + w41_count_hits(hits, 100 + i).to_string())
+  }
+  // Verify {station, session}, drift, agent, thread_member, new:, key, fallbacks, moved.
+  // Note: protocol.pion parse_topic drops unknown "key" on "chat" wire subscriptions, so 207 and 209 become selectorless and fail open (1).
+  for sid in [201, 202, 203, 204, 205, 206, 207, 209, 210, 211, 214] {
+    frhp_must(w41_count_hits(hits, sid) == 1, "expected hit on sub " + sid.to_string() + ", got " + w41_count_hits(hits, sid).to_string())
+  }
+  for sid in [208, 212, 213, 215] {
+    frhp_must(w41_count_hits(hits, sid) == 0, "expected skip on sub " + sid.to_string() + ", got " + w41_count_hits(hits, sid).to_string())
+  }
+  // Verify direct read_chat_sub_matches handling for raw Topic carrying legacy "key" / "chatId" (bypassing parse_topic).
+  let raw_key_hit = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OR_ST)), ("key", base_codec::json_str("sess_702"))] }
+  let raw_key_other = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OR_ST)), ("key", base_codec::json_str("sess_704"))] }
+  let raw_cid_hit = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OR_ST)), ("chatId", base_codec::json_str("id_702"))] }
+  let raw_cid_other = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OR_ST)), ("chatId", base_codec::json_str("id_704"))] }
+  core.note_chat_sub_target_i64(9902L, OR_ST, Some(704L))
+  frhp_must(core.read_chat_sub_matches(9901L, raw_key_hit, OR_ST, 702L, ["id_702"], ["sess_702"], true), "raw key matching alias must hit")
+  frhp_must(core.read_chat_sub_matches(9901L, raw_key_other, OR_ST, 702L, ["id_702"], ["sess_702"], true), "raw key unresolved must fail open")
+  frhp_must(!core.read_chat_sub_matches(9902L, raw_key_other, OR_ST, 702L, ["id_702"], ["sess_702"], true), "raw key resolved to thread 704 must skip thread 702")
+  frhp_must(core.read_chat_sub_matches(9901L, raw_cid_hit, OR_ST, 702L, ["id_702"], ["sess_702"], true), "raw chatId matching push_ids must hit")
+  frhp_must(!core.read_chat_sub_matches(9902L, raw_cid_other, OR_ST, 702L, ["id_702"], ["sess_702"], true), "raw chatId resolved to thread 704 must skip thread 702")
+  frhp_must(core.read_chat_sub_matches(9902L, raw_key_other, OR_ST, 702L, ["id_702"], ["sess_702"], false), "aliases_ok=false must fail open")
+  // Verify companion topics zero regression.
+  for sid in [301, 302, 304] {
+    frhp_must(w41_count_hits(hits, sid) >= 1, "expected companion push on sub " + sid.to_string())
+  }
+
+  // Verify wide Int64 thread 4294967297L hits 212 and skips 213 and narrow threads.
+  hits.clear()
+  core.push_read_affected_subs(OR_ST, "ws", thread=wt1)
+  rhr_pump(rt, 10)
+  frhp_must(w41_count_hits(hits, 212) == 1, "wide thread 4294967297 must hit 212")
+  frhp_must(w41_count_hits(hits, 213) == 0, "wide thread 4294967297 must skip 213")
+  frhp_must(w41_count_hits(hits, 102) == 0 && w41_count_hits(hits, 208) == 0, "wide thread must skip narrow subs")
+
+  // Verify thread == 0L with known_ids=Some and known_ids=None preserves station-wide fail-open.
+  hits.clear()
+  core.push_read_affected_subs(OR_ST, "ws", thread=0L, known_ids=Some(["id_702"]))
+  rhr_pump(rt, 10)
+  frhp_must(w41_count_hits(hits, 100) == 1 && w41_count_hits(hits, 102) == 1 && w41_count_hits(hits, 208) == 1, "thread=0L known_ids=Some keeps station fail-open")
+  hits.clear()
+  core.push_read_affected_subs(OR_ST, "ws", thread=0L)
+  rhr_pump(rt, 10)
+  frhp_must(w41_count_hits(hits, 100) == 1 && w41_count_hits(hits, 111) == 1 && w41_count_hits(hits, 211) == 1, "thread=0L known_ids=None keeps station fail-open")
   sh.dispose()
 }
