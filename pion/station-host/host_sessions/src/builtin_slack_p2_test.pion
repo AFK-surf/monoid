@@ -1029,26 +1029,27 @@ test "builtin_slack_r5_stale_conn_late_taken_drops_ack_and_no_retry" (w : World)
   gate.set_live_conn(1L, 1L)
   sldiff_ck(match gate.begin_inbound(1L, 1L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "conn 1 gen 1 dispatches fresh frame")
   let claimed = gate.take_raw_for_submit("env-stale-1")
+  let stale_seq = match claimed { Some((_, _, sq, _)) => sq; None => 0L }
   sldiff_ck(claimed.is_some(), "conn 1 gen 1 claims inflight frame")
   sldiff_ck(!gate.on_wasm_ack(1L, "{\"envelope_id\":\"env-stale-1\"}"), "Wasm never ACKs submitted events_api")
   // Connection 1 drops and reconnects as connection 2 gen 2.
   gate.close_conn(1L, 1L)
   gate.set_live_conn(2L, 2L)
   // Late worker completion from conn 1 gen 1 resolves Taken -> recorded in delivered_eids, NO ACK on dead conn 1.
-  gate.resolve_inflight(1L, 1L, "env-stale-1", true)
+  gate.resolve_inflight(1L, 1L, "env-stale-1", stale_seq, true)
   // Redelivery on conn 2 with the same eid gets AckDelivered (0 duplicate delivery to actor!).
   sldiff_ck(match gate.begin_inbound(2L, 2L, "env-stale-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-stale-1\",\"v\":2}") { SlackInboundGateAction::AckDelivered => true; _ => false }, "conn 2 gen 2 ACKs already-delivered eid without re-delivering")
   // Separate eid: Refused on conn 1 gen 1 -> NOT in delivered_eids -> conn 2 gen 2 re-dispatches cleanly.
   sldiff_ck(match gate.begin_inbound(1L, 1L, "env-ref-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-ref-1\",\"v\":1}") { SlackInboundGateAction::Dispatch => true; _ => false }, "refused eid starts on conn 1")
-  sldiff_ck(gate.take_raw_for_submit("env-ref-1").is_some(), "conn 1 claims refused eid")
-  gate.resolve_inflight(1L, 1L, "env-ref-1", false)
+  let ref1_seq = match gate.take_raw_for_submit("env-ref-1") { Some((_, _, sq, _)) => sq; None => { sldiff_ck(false, "conn 1 claims refused eid"); 0L } }
+  gate.resolve_inflight(1L, 1L, "env-ref-1", ref1_seq, false)
   sldiff_ck(match gate.begin_inbound(2L, 2L, "env-ref-1", "{\"type\":\"events_api\",\"envelope_id\":\"env-ref-1\",\"v\":2}") { SlackInboundGateAction::Dispatch => true; _ => false }, "conn 2 gen 2 re-dispatches after Refused")
   match gate.take_raw_for_submit("env-ref-1") {
-    Some((c, g, raw)) => sldiff_ck(c == 2L && g == 2L && raw.contains("\"v\":2"), "conn 2 gen 2 owns fresh entry cleanly")
+    Some((c, g, _, raw)) => sldiff_ck(c == 2L && g == 2L && raw.contains("\"v\":2"), "conn 2 gen 2 owns fresh entry cleanly")
     None => sldiff_ck(false, "conn 2 gen 2 failed to claim fresh entry")
   }
   // Old gen 1 resolving again must NOT touch conn 2 gen 2's entry!
-  gate.resolve_inflight(1L, 1L, "env-ref-1", false)
+  gate.resolve_inflight(1L, 1L, "env-ref-1", ref1_seq, false)
   sldiff_ck(!gate.on_wasm_ack(2L, "{\"envelope_id\":\"env-ref-1\"}"), "conn 2 gen 2 submitted entry still protected from Wasm ACK and stale gen 1")
   // Also verify unsubmitted entry (ignored event) ACKs immediately.
   sldiff_ck(match gate.begin_inbound(2L, 2L, "env-dup-2", "{\"type\":\"events_api\",\"envelope_id\":\"env-dup-2\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "ignored eid dispatched")
@@ -1392,7 +1393,7 @@ test "builtin_slack_r6_close_conn_preserves_raw_frame_and_source_team_ext_shared
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r6-big-drop", raw_big) { SlackInboundGateAction::Dispatch => true; _ => false }, "dispatch big frame")
   gate.close_conn(1L, 1L)
   match gate.take_raw_for_submit("r6-big-drop") {
-    Some((c, g, got_raw)) => sldiff_ck(c == 1L && g == 1L && got_raw == raw_big, "close_conn preserved full >48KB raw frame for queued event")
+    Some((c, g, _, got_raw)) => sldiff_ck(c == 1L && g == 1L && got_raw == raw_big, "close_conn preserved full >48KB raw frame for queued event")
     None => sldiff_ck(false, "close_conn must not drop queued unsubmitted raw frame")
   }
   // 2. Native slack_classify_ext_shared catches source_team=T2 even when channel was cached internal.
@@ -1429,28 +1430,159 @@ test "builtin_slack_r6_close_conn_preserves_raw_frame_and_source_team_ext_shared
   sldiff_ck(restored.ext_shared, "source_team=T2 must mark ext_shared=true even when channel was cached internal")
 }
 
+fn slr8_leb(out : Array[Int], v : Int) -> Unit {
+  let mut x = v
+  while true {
+    let mut b = x & 0x7F
+    x = x >> 7
+    if x == 0 { out.push(b); return }
+    out.push(b | 0x80)
+  }
+}
+
+fn slr8_sleb_i32(out : Array[Int], v : Int) -> Unit {
+  out.push(0x41)
+  let mut x = v
+  while true {
+    let mut b = x & 0x7F
+    x = x >> 7
+    let done = (x == 0 && (b & 0x40) == 0) || (x == -1 && (b & 0x40) != 0)
+    if !done { b = b | 0x80 }
+    out.push(b)
+    if done { break }
+  }
+}
+
+fn slr8_pair_i64(out : Array[Int], ptr : Int, len : Int) -> Unit {
+  let mut v = (ptr.to_int64() << 32) | (len.to_int64() & 0xFFFFFFFFL)
+  out.push(0x42)
+  while true {
+    let mut b = (v & 0x7FL).to_int()
+    v = v >> 7
+    let done = (v == 0L && (b & 0x40) == 0) || (v == -1L && (b & 0x40) != 0)
+    if !done { b = b | 0x80 }
+    out.push(b)
+    if done { break }
+  }
+}
+
+fn slr8_sec(out : Array[Int], id : Int, content : Array[Int]) -> Unit {
+  out.push(id)
+  slr8_leb(out, content.length())
+  for x in content { out.push(x) }
+}
+
+fn slr8_name(out : Array[Int], s : String) -> Unit {
+  let b = s.to_bytes()
+  slr8_leb(out, b.length())
+  for i in 0..<b.length() { out.push(b[i].to_int()) }
+}
+
+fn slr8_wasm(frame_json : String, trap_on_frame~ : Bool = false) -> Bytes {
+  let data_b : Array[Int] = []
+  let base = 256
+  let add_s = fn(s : String) -> (Int, Int) {
+    let ptr = base + data_b.length()
+    let b = s.to_bytes()
+    for i in 0..<b.length() { data_b.push(b[i].to_int()) }
+    (ptr, b.length())
+  }
+  let (init_p, init_l) = add_s("{\"status\":\"done\",\"data\":{}}")
+  let (start_p, start_l) = add_s("{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://wss-primary.slack.com/link/?t=r8\",\"secretRef\":\"\"}],\"state\":\"s1\"}")
+  let (frame_p, frame_l) = add_s(frame_json)
+  let body : Array[Int] = []
+  slr8_sec(body, 1, [
+    5,
+    0x60, 1, 0x7F, 1, 0x7F,
+    0x60, 1, 0x7F, 0,
+    0x60, 0, 1, 0x7F,
+    0x60, 2, 0x7F, 0x7F, 1, 0x7E,
+    0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E,
+  ])
+  slr8_sec(body, 3, [5, 0, 1, 2, 3, 4])
+  slr8_sec(body, 5, [1, 0, 1])
+  let ex : Array[Int] = []
+  slr8_leb(ex, 6)
+  for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
+    slr8_name(ex, n)
+    ex.push(if i == 0 { 2 } else { 0 })
+    slr8_leb(ex, if i == 0 { 0 } else { i - 1 })
+  }
+  slr8_sec(body, 7, ex)
+  let code : Array[Int] = []
+  slr8_leb(code, 5)
+  let f0 : Array[Int] = [1, 1, 0x7F]
+  f0.push(0x41); f0.push(4); f0.push(0x28); f0.push(2); f0.push(0)
+  f0.push(0x22); f0.push(1); f0.push(0x45); f0.push(0x04); f0.push(0x40)
+  slr8_sleb_i32(f0, 32768); f0.push(0x21); f0.push(1); f0.push(0x0B)
+  f0.push(0x41); f0.push(4); f0.push(0x20); f0.push(1); f0.push(0x20); f0.push(0); f0.push(0x6A); f0.push(0x36); f0.push(2); f0.push(0)
+  f0.push(0x20); f0.push(1); f0.push(0x0B)
+  slr8_leb(code, f0.length()); for x in f0 { code.push(x) }
+  let f1 = [0, 0x0B]
+  slr8_leb(code, f1.length()); for x in f1 { code.push(x) }
+  let f2 = [0, 0x41, 1, 0x0B]
+  slr8_leb(code, f2.length()); for x in f2 { code.push(x) }
+  let f3 : Array[Int] = [0]
+  slr8_pair_i64(f3, init_p, init_l); f3.push(0x0B)
+  slr8_leb(code, f3.length()); for x in f3 { code.push(x) }
+  let f4 : Array[Int] = [0]
+  f4.push(0x20); f4.push(0); slr8_sleb_i32(f4, proto::OP_CONNECT_START); f4.push(0x46); f4.push(0x04); f4.push(0x40)
+  slr8_pair_i64(f4, start_p, start_l); f4.push(0x0F); f4.push(0x0B)
+  f4.push(0x20); f4.push(0); slr8_sleb_i32(f4, proto::OP_CONNECT_WS_FRAME); f4.push(0x46); f4.push(0x04); f4.push(0x40)
+  if trap_on_frame {
+    f4.push(0x00)
+  } else {
+    slr8_pair_i64(f4, frame_p, frame_l); f4.push(0x0F)
+  }
+  f4.push(0x0B)
+  slr8_pair_i64(f4, init_p, init_l); f4.push(0x0B)
+  slr8_leb(code, f4.length()); for x in f4 { code.push(x) }
+  slr8_sec(body, 10, code)
+  let dseg : Array[Int] = [1, 0]
+  slr8_sleb_i32(dseg, base); dseg.push(0x0B)
+  slr8_leb(dseg, data_b.length())
+  for x in data_b { dseg.push(x) }
+  slr8_sec(body, 11, dseg)
+  let out = Bytes::new(8 + body.length())
+  let head = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+  for i in 0..<8 { out[i] = head[i].to_byte() }
+  for i in 0..<body.length() { out[8 + i] = body[i].to_byte() }
+  out
+}
+
 test "builtin_slack_r7_host_only_ack_interleaving_and_seq_eviction" (w : World) {
   station_sys::set_world(w)
   let gate = SlackAckGate::new(-1)
   gate.set_live_conn(1L, 1L)
   // Exact R6 P1-1 interleaving: begin_inbound -> take_raw_for_submit -> resolve_inflight(false) BEFORE Wasm after_event.
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":1}") { SlackInboundGateAction::Dispatch => true; _ => false }, "initial dispatch")
-  sldiff_ck(gate.take_raw_for_submit("r7-race").is_some(), "worker claims frame")
-  gate.resolve_inflight(1L, 1L, "r7-race", false)
-  // Even if a stale Wasm frame ran, verify retry enters Dispatch (NOT AckDelivered / NOT DropDuplicateInflight).
+  let race_seq = match gate.take_raw_for_submit("r7-race") { Some((_, _, sq, _)) => sq; None => { sldiff_ck(false, "worker claims frame"); 0L } }
+  gate.resolve_inflight(1L, 1L, "r7-race", race_seq, false)
+  // Verify retry enters Dispatch (NOT AckDelivered / NOT DropDuplicateInflight).
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-race", "{\"type\":\"events_api\",\"envelope_id\":\"r7-race\",\"v\":2}") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after resolve_inflight(false) re-dispatches cleanly")
-  // Verify seq guard on 512-entry inflight eviction:
-  // Push r7-evict (seq=s1), remove & re-insert r7-evict (seq=s2 > s1), then push 511 more entries so s1 pops.
-  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-evict", "old") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert old seq")
-  gate.remove_inflight("r7-evict")
-  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-evict", "new") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert new seq")
-  for i in 0..<511 {
-    let _ = gate.begin_inbound(1L, 1L, "fill-" + i.to_string(), "f")
+  // Verify stale seq guard on resolve_inflight: same conn/gen/eid, new seq survives old seq resolve(false).
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-seq", "old") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert old seq")
+  let old_seq = match gate.take_raw_for_submit("r8-seq") { Some((_, _, sq, _)) => sq; None => { sldiff_ck(false, "claim old seq"); 0L } }
+  gate.remove_inflight_seq(1L, 1L, "r8-seq", old_seq)
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-seq", "new") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert new seq")
+  gate.resolve_inflight(1L, 1L, "r8-seq", old_seq, false)
+  match gate.take_raw_for_submit("r8-seq") {
+    Some((_, _, new_seq, raw)) => sldiff_ck(new_seq > old_seq && raw == "new", "stale seq resolve_inflight(false) never cleared newer same-gen entry")
+    None => sldiff_ck(false, "stale seq resolve_inflight(false) wrongly removed newer inflight entry")
   }
-  // Old (r7-evict, s1) was evicted without touching (r7-evict, s2).
-  match gate.take_raw_for_submit("r7-evict") {
-    Some((_, _, raw)) => sldiff_ck(raw == "new", "newer inflight entry survived stale seq eviction")
-    None => sldiff_ck(false, "stale seq eviction wrongly removed newer inflight entry")
+  // Verify 512 inflight cap rejects new frames with DropFull and NEVER evicts active A.
+  let cap_gate = SlackAckGate::new(-1)
+  cap_gate.set_live_conn(1L, 1L)
+  sldiff_ck(match cap_gate.begin_inbound(1L, 1L, "r8-active-a", "active-raw-a") { SlackInboundGateAction::Dispatch => true; _ => false }, "insert active A")
+  for i in 0..<511 {
+    sldiff_ck(match cap_gate.begin_inbound(1L, 1L, "fill-" + i.to_string(), "f") { SlackInboundGateAction::Dispatch => true; _ => false }, "fill slot " + i.to_string())
+  }
+  for i in 0..<600 {
+    sldiff_ck(match cap_gate.begin_inbound(1L, 1L, "over-" + i.to_string(), "o") { SlackInboundGateAction::DropFull => true; _ => false }, "overflow " + i.to_string() + " must return DropFull")
+  }
+  match cap_gate.take_raw_for_submit("r8-active-a") {
+    Some((_, _, _, raw)) => sldiff_ck(raw == "active-raw-a", "active A survived 600 overflow frames without eviction")
+    None => sldiff_ck(false, "active A was evicted by overflow frames")
   }
 }
 
@@ -1468,41 +1600,140 @@ test "builtin_slack_r7_inbox_full_and_policy_reject_clear_inflight" (w : World) 
   sldiff_ck(!ok_q, "257th frame rejected by ConnectInbox::try_frame")
   gate.remove_inflight_if(1L, 1L, "r7-full")
   sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-full", "{\"type\":\"events_api\",\"envelope_id\":\"r7-full\"}") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after inbox-full drop dispatches cleanly")
-  // 2. effect_policy rejection before on_event invokes on_event_rejected and clears inflight.
-  let dir = sldiff_tmpdir("r7-pol-rej")
-  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  // 2a. Real ConnectDriver::frame path: effect_policy rejects EmitConnectEvent (empty ref) -> on_frame_done clears inflight.
+  let dir = sldiff_tmpdir("r8-on-frame-done")
   let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
   let stop = host_runtime::CancelToken::new()
   let sent_ws : Mutex[Array[String]] = Mutex::new([])
   let closes = AtomicInt::new(0)
   let net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) }, send: fn(_a, _ms) { sldiff_mock_answer(200, "{\"ok\":true}") } }
-  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-rej", "raw") { SlackInboundGateAction::Dispatch => true; _ => false }, "rejected frame enters gate")
-  let drv = host_plugins::ConnectDriver::new(
+  let on_event_calls = AtomicInt::new(0)
+  let bad_emit_res = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"connect_event\",\"id\":1,\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"externalUid\":\"U1\",\"messageId\":\"1.1\",\"attachments\":[{\"id\":\"F1\",\"name\":\"a.bin\",\"ref\":\"\",\"size\":1}]}}],\"state\":\"s2\"}"
+  let bad_wasm = slr8_wasm(bad_emit_res)
+  let bad_sha = crypto::sha256_hex(bad_wasm)
+  let drv_pol = host_plugins::ConnectDriver::new(
     host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()),
-    SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, bad_sha, bad_wasm,
     sldiff_wire(sent_ws, closes),
     host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
     fn(_m) { () },
-    instance_id="sl-r7-rej",
-    on_event_rejected=Some(fn(ev, _c, _m) {
-      let eid = proto::jstr_or(ev, "envelopeId", "")
-      if eid != "" { gate.remove_inflight(eid) }
+    instance_id="sl-r8-pol",
+    on_event=Some(fn(_ev) { let _ = on_event_calls.fetch_add(1); Ok(()) }),
+    on_frame_done=Some(fn(conn, data, binary) {
+      if !binary {
+        let eid = slack_events_api_eid(data)
+        if eid != "" { gate.finish_unsubmitted(conn, eid) }
+      }
     }),
   )
-  // Empty attachment ref triggers effect_policy rejection before on_event.
-  let bad_ev = proto::obj([
-    ("type", proto::js("message")),
-    ("channel", proto::js("C1")),
-    ("externalUid", proto::js("U1")),
-    ("messageId", proto::js("1.1")),
-    ("envelopeId", proto::js("r7-rej")),
-    ("attachments", proto::Json::Arr([proto::obj([("id", proto::js("F1")), ("name", proto::js("a.bin")), ("ref", proto::js("")), ("size", proto::ji(1L))])])),
-  ])
-  match drv.perform_connect_event(1L, bad_ev) {
-    proto::AsyncResult::Failed(1L, "connect_event", _) => ()
-    other => sldiff_ck(false, "expected connect_event policy rejection")
-  }
-  sldiff_ck(match gate.begin_inbound(1L, 1L, "r7-rej", "raw-retry") { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after pre-on_event policy rejection dispatches cleanly")
+  let bad_raw = "{\"type\":\"events_api\",\"envelope_id\":\"r8-pol-rej\"}"
+  match drv_pol.start() { Ok(_) => (); Err(e) => sldiff_ck(false, "policy-reject driver start failed: " + e) }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-pol-rej", bad_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "policy-reject frame enters gate")
+  sldiff_ck(drv_pol.frame(1L, bad_raw).is_ok(), "driver processes frame through real effect_policy")
+  sldiff_ck(on_event_calls.load() == 0, "effect_policy rejected before on_event")
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-pol-rej", bad_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after real effect_policy reject dispatches cleanly")
+  // 2b. Real ConnectDriver::frame path: Wasm trap (unreachable) -> on_frame_done clears inflight for reconnect retry.
+  let trap_wasm = slr8_wasm("{}", trap_on_frame=true)
+  let trap_sha = crypto::sha256_hex(trap_wasm)
+  let drv_trap = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir + "/trap", host_plugins::SyncBox::new()),
+    SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, trap_sha, trap_wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-r8-trap",
+    on_frame_done=Some(fn(conn, data, binary) {
+      if !binary {
+        let eid = slack_events_api_eid(data)
+        if eid != "" { gate.finish_unsubmitted(conn, eid) }
+      }
+    }),
+  )
+  let trap_raw = "{\"type\":\"events_api\",\"envelope_id\":\"r8-trap-eid\"}"
+  match drv_trap.start() { Ok(_) => (); Err(e) => sldiff_ck(false, "trap driver start failed: " + e) }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-trap-eid", trap_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "trap frame enters gate")
+  sldiff_ck(drv_trap.frame(1L, trap_raw).is_err(), "Wasm trap fails frame")
+  sldiff_ck(match gate.begin_inbound(2L, 2L, "r8-trap-eid", trap_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after Wasm trap dispatches cleanly")
+  // 2c. Real ConnectDriver::frame path: early exit Done without returning envelopeId clears inflight.
+  let early_wasm = slr8_wasm("{\"status\":\"done\",\"data\":{}}")
+  let early_sha = crypto::sha256_hex(early_wasm)
+  let drv_early = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir + "/early", host_plugins::SyncBox::new()),
+    SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, early_sha, early_wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-r8-early",
+    on_frame_done=Some(fn(conn, data, binary) {
+      if !binary {
+        let eid = slack_events_api_eid(data)
+        if eid != "" { gate.finish_unsubmitted(conn, eid) }
+      }
+    }),
+  )
+  let early_raw = "{\"type\":\"events_api\",\"envelope_id\":\"r8-early-eid\"}"
+  match drv_early.start() { Ok(_) => (); Err(e) => sldiff_ck(false, "early-exit driver start failed: " + e) }
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-early-eid", early_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "early-exit frame enters gate")
+  sldiff_ck(drv_early.frame(1L, early_raw).is_ok(), "early-exit frame finishes Done")
+  sldiff_ck(match gate.begin_inbound(1L, 1L, "r8-early-eid", early_raw) { SlackInboundGateAction::Dispatch => true; _ => false }, "retry after early exit without envelopeId dispatches cleanly")
+  // 3. Missing inflight raw frame on run_builtin_slack_driver fails closed (no truncated sync delivery, no ACK).
+  let miss_dir = sldiff_tmpdir("r8-miss-raw")
+  let miss_wasm_imm = match load_builtin_slack_wasm() { Ok(b) => b.to_imm(); Err(e) => { sldiff_ck(false, e); return } }
+  let miss_media = miss_dir + "/media"
+  let _ = station_sys::mkdir_p(miss_media)
+  let miss_stop = host_runtime::CancelToken::new()
+  let miss_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
+  let miss_inbox = host_plugins::ConnectInbox::new()
+  let miss_ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let miss_closes = AtomicInt::new(0)
+  let miss_ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:" + port.to_string() + "/api")
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(miss_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(miss_stop) { tcp_close(w, cfd); break }
+        spawn(s, fn() -> Unit {
+          let req = slp2_read_http_req(w, cfd)
+          if req.contains("/api/auth.test") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+          } else if req.contains("/api/apps.connections.open") {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=miss\"}")
+          } else {
+            sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+          }
+          tcp_close(w, cfd)
+        })
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let miss_wire = host_plugins::Wire::{
+        open: fn(_m, _u, _sr, _g, _d) { let _ = miss_ready.send(true); Ok(1L) },
+        send: fn(_c, payload, _b) { miss_ws_sent.with_lock(fn(xs) { xs.push(payload) }); Ok(()) },
+        close: fn(_c) { let _ = miss_closes.fetch_add(1) },
+      }
+      run_builtin_slack_driver(w, miss_dir, sldiff_cfg("sl-r8-miss"), host_plugins::PluginTools::new(miss_dir, host_plugins::SyncBox::new()), miss_wasm_imm.to_bytes(), None, None, miss_inbound, miss_inbox, miss_stop, miss_media, wire_override=Some(miss_wire))
+    })
+    sldiff_ck(match miss_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "wire_override opened conn 1")
+    // Inject events_api directly via inbox (bypassing begin_inbound -> take_raw_for_submit returns None).
+    sldiff_ck(miss_inbox.try_frame(1L, "{\"type\":\"events_api\",\"envelope_id\":\"r8-miss-eid\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"9.1\",\"user\":\"U1\",\"text\":\"<@U_BOT> lost\"}}}"), "inject frame bypassing gate")
+    match miss_inbound.recv_timeout(500L) {
+      Ok(Some(ev)) => sldiff_ck(false, "missing raw frame must fail closed, got text=" + ev.text)
+      _ => ()
+    }
+    miss_ws_sent.with_lock(fn(xs) {
+      sldiff_ck(xs.length() == 0, "missing raw frame must emit zero ACKs (got " + xs.join(",") + ")")
+    })
+    host_runtime::cancel(miss_stop)
+    miss_inbox.nudge()
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+  })
 }
 
 test "builtin_slack_r7_slim_16_long_urls_and_notice_lossless" (w : World) {

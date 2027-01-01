@@ -550,22 +550,15 @@ fn ConnectDriver::maybe_down(self : ConnectDriver) -> Unit {
   }
 }
 
-pub fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : proto::Json) -> proto::AsyncResult {
+fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : proto::Json) -> proto::AsyncResult {
   let failed = fn(code : String, msg : String) { proto::AsyncResult::Failed(id, code, msg) }
-  let reject = fn(code : String, msg : String) {
-    match self.on_event_rejected {
-      Some(cb) => cb(ev, code, msg)
-      None => ()
-    }
-    failed(code, msg)
-  }
   match proto::check_connect_event(self.m, ev) {
     Ok(_) => ()
-    Err(pe) => return reject(pe.code, pe.message)
+    Err(pe) => return failed(pe.code, pe.message)
   }
   let event_type = proto::jstr_or(ev, "type", "")
   if event_type == "reaction" {
-    return reject("unsupported_event", "reaction events are not supported by this host")
+    return failed("unsupported_event", "reaction events are not supported by this host")
   }
   if event_type == "status" {
     let state = proto::jstr_or(ev, "state", "")
@@ -589,20 +582,20 @@ pub fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev
   let channel = proto::jstr_or(ev, "channel", "")
   match proto::connect_thread(self.m.id, channel) {
     Ok(_) => ()
-    Err(pe) => return reject(pe.code, pe.message)
+    Err(pe) => return failed(pe.code, pe.message)
   }
   let author = match proto::jstr(ev, "externalUid") {
     Some(uid) if uid != "" =>
     match proto::connect_author(self.m.id, uid) {
       Ok(a) => a
-      Err(pe) => return reject(pe.code, pe.message)
+      Err(pe) => return failed(pe.code, pe.message)
     }
     _ => ""
   }
   let rate_now = self.now()
   if !self.can_emit_rate(author, rate_now) {
     (self.said)("a connect's users posted more than they may a minute (" + MAX_EMITS_PER_USER.to_string() + " each, " + MAX_EMITS_PER_CONNECT.to_string() + " in all): refused")
-    return reject("rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user, " + MAX_EMITS_PER_CONNECT.to_string() + " from all")
+    return failed("rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user, " + MAX_EMITS_PER_CONNECT.to_string() + " from all")
   }
   self.emitted = self.emitted + 1
   let msg_id = proto::jstr_or(ev, "messageId", "")

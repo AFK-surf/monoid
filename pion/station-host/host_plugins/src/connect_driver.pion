@@ -117,8 +117,8 @@ pub struct ConnectDriver {
   config : proto::Json
   /// Optional structured event callback (`v1alpha2`). When `None`, `message` events bridge to `emit`.
   on_event : Option[(ConnectEvent) -> Result[Unit, (String, String)]]
-  /// Optional callback invoked when `perform_connect_event` rejects before calling `on_event`.
-  on_event_rejected : Option[(proto::Json, String, String) -> Unit]
+  /// Optional callback invoked at the single exit of `frame_with_bg` for every frame (even on reject/trap).
+  on_frame_done : Option[(Int64, String, Bool) -> Unit]
   /// Optional zero-copy host media hooks (`v1alpha2`).
   media : Option[ConnectMediaHooks]
   // (resident Wasm instance for `v1alpha2` connects, owned strictly by the driver thread)
@@ -159,7 +159,7 @@ pub fn ConnectDriver::new(
   instance_id~ : String = "",
   config~ : proto::Json = proto::obj([]),
   on_event~ : Option[(ConnectEvent) -> Result[Unit, (String, String)]] = None,
-  on_event_rejected~ : Option[(proto::Json, String, String) -> Unit] = None,
+  on_frame_done~ : Option[(Int64, String, Bool) -> Unit] = None,
   media~ : Option[ConnectMediaHooks] = None,
   async_transport~ : Option[Channel[AsyncHttpJob]] = None,
   async_wake~ : Int = -1,
@@ -178,7 +178,7 @@ pub fn ConnectDriver::new(
     instance_id,
     config,
     on_event,
-    on_event_rejected,
+    on_frame_done,
     media,
     inst: None,
     compile_count: 0,
@@ -659,34 +659,37 @@ pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String, b
 }
 
 fn ConnectDriver::frame_with_bg(self : ConnectDriver, conn : Int64, text : String, binary : Bool, bg : Option[Scope]) -> Result[Unit, String] {
-  if self.auth_stopped {
-    return Err(self.stopped_err())
-  }
-  if !self.started || !self.conns.contains(conn) {
-    return Err("the connect is stopped")
-  }
-  if self.chat.is_some() {
-    return self.chat_frame(conn, text, binary)
-  }
-  if binary && !self.is_v2() {
-    return Ok(())
-  }
-  self.frame = text
-  let fs = if self.is_v2() {
-    self.with_instance_id([("conn", proto::ji(conn)), ("frame", proto::js(text)), ("binary", proto::Json::Bool(binary))])
+  let out = if self.auth_stopped {
+    Err(self.stopped_err())
+  } else if !self.started || !self.conns.contains(conn) {
+    Err("the connect is stopped")
+  } else if self.chat.is_some() {
+    self.chat_frame(conn, text, binary)
+  } else if binary && !self.is_v2() {
+    Ok(())
   } else {
-    [("conn", proto::ji(conn)), ("frame", proto::js(text))]
-  }
-  let out = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
-  self.frame = ""
-  match out {
-    Ok(_) => {
-      // (a socket that brought a message the plugin took resets the backoff)
-      self.backoff = BACKOFF_FIRST_MS
-      Ok(())
+    self.frame = text
+    let fs = if self.is_v2() {
+      self.with_instance_id([("conn", proto::ji(conn)), ("frame", proto::js(text)), ("binary", proto::Json::Bool(binary))])
+    } else {
+      [("conn", proto::ji(conn)), ("frame", proto::js(text))]
     }
-    Err(e) => Err(e)
+    let res = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
+    self.frame = ""
+    match res {
+      Ok(_) => {
+        // (a socket that brought a message the plugin took resets the backoff)
+        self.backoff = BACKOFF_FIRST_MS
+        Ok(())
+      }
+      Err(e) => Err(e)
+    }
   }
+  match self.on_frame_done {
+    Some(cb) => cb(conn, text, binary)
+    None => ()
+  }
+  out
 }
 
 /// Socket `conn` ended (close `code` 0 when no close frame was received).

@@ -348,6 +348,41 @@ test "connect_slack classifies mention and notice on full text past 48KB and cap
     }
     _ => slt_ck(false, "huge_frame expected Pending after_event")
   }
+  // Verify allow_raw_ref=false (standalone third-party plugin) NEVER produces raw:<i> sentinels.
+  let base_fs : Array[(String, proto::Json)] = [
+    ("type", proto::js("message")),
+    ("channel", proto::js("C1")),
+    ("threadId", proto::js("3.3")),
+    ("messageId", proto::js("3.3")),
+    ("externalUid", proto::js("U_ALICE")),
+    ("teamId", proto::js("T1")),
+    ("slackKind", proto::js("slack")),
+  ]
+  let raw_atts : Array[proto::Json] = []
+  for fi in 0..<16 {
+    raw_atts.push(proto::obj([
+      ("id", proto::js("FL" + fi.to_string())),
+      ("name", proto::js("f" + fi.to_string() + ".png")),
+      ("ref", proto::js(long_url)),
+      ("thumbUrl", proto::js(long_url)),
+      ("size", proto::ji(10L)),
+    ]))
+  }
+  let ext_ev = sl_fit_bridge_event(base_fs, nl_sb.to_string(), raw_atts, SLACK_MAX_BRIDGE_EVENT_BYTES, allow_raw_ref=false)
+  let ext_sz = proto::json_text(ext_ev).length()
+  slt_ck(ext_sz <= SLACK_MAX_BRIDGE_EVENT_BYTES, "allow_raw_ref=false still fits <= 115KB (got " + ext_sz.to_string() + ")")
+  let ext_atts = proto::jarr(ext_ev, "attachments")
+  slt_ck(ext_atts.length() == 16, "allow_raw_ref=false keeps all 16 attachments")
+  for a in ext_atts {
+    let r = proto::jstr_or(a, "ref", "")
+    slt_ck(r == long_url, "allow_raw_ref=false preserves real downloadable URL (got " + r + ")")
+    slt_ck(proto::jstr_or(a, "thumbUrl", "") == "", "allow_raw_ref=false drops thumbUrl to stay within cap")
+  }
+  let host_ev = sl_fit_bridge_event(base_fs, nl_sb.to_string(), raw_atts, SLACK_MAX_BRIDGE_EVENT_BYTES, allow_raw_ref=true)
+  let host_atts = proto::jarr(host_ev, "attachments")
+  for i, a in host_atts {
+    slt_ck(proto::jstr_or(a, "ref", "") == "raw:" + i.to_string(), "allow_raw_ref=true uses raw:" + i.to_string())
+  }
 }
 
 test "connect_slack host_ack_dedupe never ACKs submitted events_api" {

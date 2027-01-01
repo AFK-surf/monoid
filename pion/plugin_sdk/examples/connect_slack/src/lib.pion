@@ -288,7 +288,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
       return fx.finish()
     }
     // Deliver-before-ACK: only ACK (and record dedup when host_ack_dedupe is false) after the host confirms acceptance in `after_event`.
-    let ev_id = handle_events_api(fx, msg, eid)
+    let ev_id = handle_events_api(fx, msg, eid, host_dedupe)
     if ev_id == 0L {
       if eid != "" {
         let _ = fx.ws_send(conn, sl_ack_json(eid))
@@ -317,7 +317,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
   fx.finish()
 }
 
-fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int64 {
+fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String, allow_raw_ref : Bool) -> Int64 {
   let payload = proto::jget(msg, "payload").unwrap_or(proto::Json::Null)
   let ev = proto::jget(payload, "event").unwrap_or(proto::Json::Null)
   let etype = proto::jstr_or(ev, "type", "")
@@ -442,7 +442,7 @@ fn handle_events_api(fx : sdk::Effects, msg : proto::Json, eid : String) -> Int6
   if ert != "" { fs.push(("explicitRuntime", proto::js(sl_sanitize_id(ert, 64)))) }
   if emd != "" { fs.push(("explicitModel", proto::js(sl_sanitize_id(emd, 128)))) }
   if eid != "" { fs.push(("envelopeId", proto::js(eid))) }
-  fx.connect_event(sl_fit_bridge_event(fs, text, atts, SLACK_MAX_BRIDGE_EVENT_BYTES))
+  fx.connect_event(sl_fit_bridge_event(fs, text, atts, SLACK_MAX_BRIDGE_EVENT_BYTES, allow_raw_ref~))
 }
 
 fn handle_interactive(fx : sdk::Effects, msg : proto::Json, eid : String) -> Unit {

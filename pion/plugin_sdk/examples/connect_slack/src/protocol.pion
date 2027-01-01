@@ -554,6 +554,7 @@ pub fn sl_fit_bridge_event(
   text : String,
   atts : Array[proto::Json],
   max_bytes : Int,
+  allow_raw_ref~ : Bool = false,
 ) -> proto::Json {
   let obj0 = sl_build_bridge_obj(fs_base, text, atts)
   if proto::json_len(obj0) <= max_bytes { return obj0 }
@@ -562,8 +563,8 @@ pub fn sl_fit_bridge_event(
     let obj1 = sl_build_bridge_obj(fs_base, text, atts1)
     if proto::json_len(obj1) <= max_bytes { return obj1 }
   }
-  let atts2 = if atts1.length() > 0 { sl_slim_bridge_atts(atts1, true, true) } else { atts1 }
-  if atts1.length() > 0 {
+  let atts2 = if allow_raw_ref && atts1.length() > 0 { sl_slim_bridge_atts(atts1, true, true) } else { atts1 }
+  if allow_raw_ref && atts1.length() > 0 {
     let obj2 = sl_build_bridge_obj(fs_base, text, atts2)
     if proto::json_len(obj2) <= max_bytes { return obj2 }
   }

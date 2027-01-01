@@ -703,28 +703,23 @@ fn slack_read_live_link(
               let mut forward = true
               let mut tracked_eid = ""
               match ack_gate {
-                Some(g) =>
-                if txt.contains("\"events_api\"") {
-                  match base_codec::json_parse(txt) {
-                    Ok(msg) => {
-                      let mtype = match base_codec::json_get(msg, "type") { Some(Str(s)) => s; _ => "" }
-                      if mtype == "events_api" {
-                        let eid = match base_codec::json_get(msg, "envelope_id") { Some(Str(s)) => s; _ => "" }
-                        if eid != "" {
-                          match g.begin_inbound(conn, conn_gen, eid, txt) {
-                            SlackInboundGateAction::Dispatch => tracked_eid = eid
-                            SlackInboundGateAction::AckDelivered => {
-                              ack_ws(eid, None)
-                              forward = false
-                            }
-                            SlackInboundGateAction::DropDuplicateInflight => {
-                              forward = false
-                            }
-                          }
-                        }
+                Some(g) => {
+                  let eid = slack_events_api_eid(txt)
+                  if eid != "" {
+                    match g.begin_inbound(conn, conn_gen, eid, txt) {
+                      SlackInboundGateAction::Dispatch => tracked_eid = eid
+                      SlackInboundGateAction::AckDelivered => {
+                        ack_ws(eid, None)
+                        forward = false
+                      }
+                      SlackInboundGateAction::DropDuplicateInflight => {
+                        forward = false
+                      }
+                      SlackInboundGateAction::DropFull => {
+                        io_eprintln(w, "builtin slack " + host_ctx.connect_id + ": WARN inflight cap (512) reached, declining ACK for " + eid)
+                        forward = false
                       }
                     }
-                    Err(_) => ()
                   }
                 }
                 None => ()
