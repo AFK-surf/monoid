@@ -1427,8 +1427,12 @@ fn push_atts(atts : Array[proto::Json], seen : Array[String], files : Array[TgFi
 // Async state machine
 // ---------------------------------------------------------------------------
 
+fn has_pipe_tok(list : String, s : String) -> Bool {
+  s.index_of("|") < 0 && list.index_of("|" + s + "|") >= 0
+}
+
 fn is_skip_code(code : String) -> Bool {
-  "|connect_event|message|identity|thread|connect_event_too_large|rate_limited|".index_of("|" + code + "|") >= 0
+  has_pipe_tok("|connect_event|message|identity|thread|connect_event_too_large|rate_limited|", code)
 }
 
 fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
@@ -1437,7 +1441,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
   }
   let stopped = ST.stopped || ST.auth_stopped
   let is_cb = state.starts_with("cb_")
-  if stopped && (is_cb || "|p|u|pa_ack|off_kv|".index_of("|" + state + "|") >= 0) {
+  if stopped && (is_cb || has_pipe_tok("|p|u|pa_ack|off_kv|", state)) {
     return ok_null()
   }
   let fx = sdk::effects()

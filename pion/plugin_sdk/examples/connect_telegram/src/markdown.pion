@@ -814,9 +814,11 @@ fn tg_trim_end_newlines(text : String) -> String {
 pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int, hint~ : String = "") -> Array[TgChunk] {
   let tail = if chunks.length() > 0 { chunks[chunks.length() - 1].md } else { "" }
   let printed_sb = StringBuilder::new()
+  let mut has_printed = false
   for o in options {
     if o.printed {
-      if printed_sb.to_string().length() > 0 { printed_sb.write_string("\n") }
+      if has_printed { printed_sb.write_string("\n") }
+      has_printed = true
       printed_sb.write_string(o.line)
     }
   }
