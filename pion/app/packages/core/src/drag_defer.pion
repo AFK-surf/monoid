@@ -480,9 +480,31 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> DragDeferOutcome {
     return .Proceed
   }
   let allow_bypass = drag_moving(now) || drag_gliding()
-  // A new message between slices must not drain unrelated subscriptions.
+  // A new message between slices must not drain unrelated subscriptions or double-flush a deferred one.
   if !(allow_bypass || drag_quiet(now)) {
     if client.has_drag_deferred() {
+      if bytes is Option::None {
+        match head_of(text) {
+          Some((id, whole)) if client.drag_deferred_of(id) =>
+          match client.drag_later_at(id, whole, text, false) {
+            .Deferred => {
+              if !drag_flush_scheduled.v {
+                schedule_drag_flush_in(0)
+              }
+              return .Deferred
+            }
+            .Dropped => {
+              if !drag_flush_scheduled.v {
+                schedule_drag_flush_in(0)
+              }
+              return .Deferred
+            }
+            .Fallback => ()
+            .Bypass(_) => ()
+          }
+          _ => ()
+        }
+      }
       drag_barrier(text)
       if client.has_drag_deferred() && !drag_flush_scheduled.v {
         schedule_drag_flush_in(0)
