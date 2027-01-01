@@ -46,7 +46,7 @@ pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : core
   let held = match list.body { Some(v) => v; None => return false }
   if !physical_equal(body, held) || !reuse_trusted(db) || list.query.is_none() || list.shape_paging != Some(self.key) ||
   list.window_gen != db.table_generation("chat") || (list.filter.tag.is_some() && list.tag_gen != db.table_generation("chat_tag")) ||
-  list.open_injected || list.open_extra || list.has_pending || list.has_changing || list.had_outbox ||
+  list.open_injected || list.open_extra || list.has_pending || list.changing_blocks_reuse() || list.had_outbox ||
   list.open_chat_thread.is_some() || list.count_gen != db.table_generation("chat") ||
   (list.expires != 0L && now >= list.expires) || list.told.length() > 0 || list.told_overflow { return false }
   let made = match list.made { Some(m) => m; None => return false }

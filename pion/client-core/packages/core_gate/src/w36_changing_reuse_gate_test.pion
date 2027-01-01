@@ -1,0 +1,573 @@
+// Permanent Wave 36 Lane A real 4 KiB WAL gate (`mmap_size=0`, zero test DDL):
+// Proves `has_changing` no longer globally blocks chat-list reuse where `BODY_TABLES`/`DbGuard`
+// already cover `changing` equivalently, while keeping conservative guards for `restore` rows
+// and focus switches touching overlaid chats.
+//
+// All helpers and tests use the `w36c_` prefix to avoid package-level name collisions.
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+import "views"
+
+fn w36c_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { rt_test_puts(str_data_ptr(held)) }
+}
+
+fn w36c_item_line(prefix : String, item : base_codec::Json) -> String {
+  let st = opt_str(item, "station")
+  let id = opt_str(item, "id")
+  let sess = opt_str(item, "session")
+  let th = match base_codec::json_get(item, "thread") {
+    Some(base_codec::Json::Num(_, raw)) => raw
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let pinned = match opt_bool(item, "pinned") { Some(true) => "1"; _ => "0" }
+  let title = opt_str(item, "title")
+  let unread = match opt_bool(item, "unread") { Some(true) => "1"; _ => "0" }
+  let arch = match opt_bool(item, "archived") { Some(true) => "1"; _ => "0" }
+  let hidden = match opt_bool(item, "hidden") { Some(true) => "1"; _ => "0" }
+  prefix + ":" + st + "|" + id + "|" + sess + "|" + th + "|" + pinned + "|" + title + "|" + unread + "|" + arch + "|" + hidden
+}
+
+fn w36c_list_digest(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for day in get_arr(v, "days") {
+    let ago = opt_int(day, "daysAgo").to_string()
+    let lbl = opt_str(day, "label")
+    for item in get_arr(day, "items") {
+      out.push(w36c_item_line("d:" + ago + "/" + lbl, item))
+    }
+  }
+  for g in get_arr(v, "groups") {
+    let gname = opt_str(g, "key")
+    for item in get_arr(g, "items") {
+      out.push(w36c_item_line("g:" + gname, item))
+    }
+  }
+  out.join("\n")
+}
+
+fn w36c_cold_digest(core : sync::ClientCore, sub_json : String) -> String {
+  let cold = sync::ClientCore::new("ws", "ws/s0", core.rt, core.db, noop_transport(), fn() -> Unit {})
+  cold.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let cw = OptWire::new()
+  let cold_v = cw.sub(cold, 1, sub_json, keyed=true)
+  cw.drain(cold)
+  w36c_list_digest(cold_v)
+}
+
+fn w36c_insert_changing(db : sql::Sql, station : String, cid : Int, payload_json : String) -> Unit {
+  let res = db.run("INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, ?, ?)", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(cid),
+    base_codec::json_str(payload_json),
+  ])
+  opt_must(res is sql::SqlResult::Ok(_), "insert changing failed")
+}
+
+fn w36c_build_rename_json(id : String, session : String, thread : Int, title : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("rename")),
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(session)),
+    ("thread", base_codec::json_int(thread)),
+    ("title", base_codec::json_str(title)),
+  ]))
+}
+
+fn w36c_build_archive_json(id : String, session : String, thread : Int, archived : Bool) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("archive")),
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(session)),
+    ("thread", base_codec::json_int(thread)),
+    ("archived", base_codec::json_bool(archived)),
+  ]))
+}
+
+fn w36c_build_hide_json(id : String, session : String, thread : Int, hidden : Bool) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("chat.hide")),
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(session)),
+    ("thread", base_codec::json_int(thread)),
+    ("hidden", base_codec::json_bool(hidden)),
+  ]))
+}
+
+fn w36c_build_restore_json(id : String, session : String, thread : Int, title : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("chat.unarchive")),
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(session)),
+    ("thread", base_codec::json_int(thread)),
+    ("archived", base_codec::json_bool(false)),
+    ("restore", base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("session", base_codec::json_str(session)),
+      ("thread", base_codec::json_int(thread)),
+      ("title", base_codec::json_str(title)),
+      ("archived", base_codec::json_bool(false)),
+    ])),
+  ]))
+}
+
+fn w36c_measure_refresh(
+  ps : PhysSql,
+  core : sync::ClientCore,
+  wire : OptWire,
+  sub_id : Int,
+  sub_json : String,
+  label : String,
+) -> (Int, Int64, Int64, Int64, Int64, Int) {
+  let sql_n = [0]
+  let sqls : Array[String] = []
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    sql_n[0] += 1
+    if sqls.length() < 8 { sqls.push(q.slice(0, if q.length() > 140 { 140 } else { q.length() })) }
+  }, fn() -> Unit {
+    wire.refresh(core, sub_id)
+  })
+  let wall_us = store::md_now_us() - t0
+  let steps = ps.take_vm_steps()
+  let ops = ps.read_ops()
+  let bytes = ps.read_bytes()
+  let cur = w36c_list_digest(wire.current(sub_id))
+  let cold = w36c_cold_digest(core, sub_json)
+  opt_must(cur == cold, label + " digest mismatch vs cold recomputation")
+  w36c_say("W36|" + label + "|sql_n=" + sql_n[0].to_string() + "|steps=" + steps.to_string() + "|ops=" + ops.to_string() + "|bytes=" + bytes.to_string() + "|us=" + wall_us.to_string())
+  (sql_n[0], steps, ops, bytes, wall_us, cur.length())
+}
+
+fn w36c_focus_call(
+  ps : PhysSql,
+  core : sync::ClientCore,
+  wire : OptWire,
+  sub_id : Int,
+  sub_json : String,
+  call_id : Int,
+  station : String,
+  session : String,
+  thread : Option[Int],
+  label : String,
+) -> (Int, Int64, Int64, Int64, Int64, Bool) {
+  let th_field = match thread {
+    Some(t) => ",\"thread\":" + t.to_string()
+    None => ""
+  }
+  let params = "{\"visible\":true,\"focused\":true,\"workspace\":\"ws\",\"chat\":{\"station\":\"" + station + "\",\"session\":\"" + session + "\"" + th_field + "}" + th_field + "}"
+  let topic = match core.router.active_sub_topic(sub_id.to_int64()) {
+    Some(t) => t
+    None => panic(label + " missing active topic")
+  }
+  let sql_n = [0]
+  let kept = [false]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(_ : String) -> Unit { sql_n[0] += 1 }, fn() -> Unit {
+    core.begin_focus_bindings([(station, thread, Some(session))])
+    let _ = core.focus_target_thread((station, thread, Some(session)))
+    let _ = wire.call(core, call_id, "client.focus", params)
+    let source = match core.router.active_sub_view(sub_id.to_int64()) {
+      Some(core_bus::TypedView::Chats(v)) => Some(v)
+      _ => None
+    }
+    let can_keep = match source {
+      Some(v) => core.keep_focus_group(topic, v, core.own_topic_host())
+      None => false
+    }
+    core.end_focus_bindings()
+    kept[0] = can_keep
+    if !can_keep {
+      wire.refresh(core, sub_id)
+    }
+  })
+  let wall_us = store::md_now_us() - t0
+  let steps = ps.take_vm_steps()
+  let ops = ps.read_ops()
+  let bytes = ps.read_bytes()
+  if !kept[0] {
+    opt_must(w36c_list_digest(wire.current(sub_id)) == w36c_cold_digest(core, sub_json), label + " focus refresh mismatch vs cold")
+  }
+  w36c_say("W36|" + label + "|kept=" + (if kept[0] { "1" } else { "0" }) + "|sql_n=" + sql_n[0].to_string() + "|steps=" + steps.to_string() + "|ops=" + ops.to_string() + "|bytes=" + bytes.to_string() + "|us=" + wall_us.to_string())
+  (sql_n[0], steps, ops, bytes, wall_us, kept[0])
+}
+
+fn w36c_focus_refresh_only(
+  ps : PhysSql,
+  core : sync::ClientCore,
+  wire : OptWire,
+  sub_id : Int,
+  sub_json : String,
+  call_id : Int,
+  station : String,
+  session : String,
+  thread : Option[Int],
+  label : String,
+) -> (Int, Int64, Int64, Int64, Int64) {
+  let th_field = match thread {
+    Some(t) => ",\"thread\":" + t.to_string()
+    None => ""
+  }
+  let params = "{\"visible\":true,\"focused\":true,\"workspace\":\"ws\",\"chat\":{\"station\":\"" + station + "\",\"session\":\"" + session + "\"" + th_field + "}" + th_field + "}"
+  let sql_n = [0]
+  ps.reset_meter()
+  let t0 = store::md_now_us()
+  let _ = core.db.with_read_trace(fn(_ : String) -> Unit { sql_n[0] += 1 }, fn() -> Unit {
+    let _ = wire.call(core, call_id, "client.focus", params)
+    wire.refresh(core, sub_id)
+  })
+  let wall_us = store::md_now_us() - t0
+  let steps = ps.take_vm_steps()
+  let ops = ps.read_ops()
+  let bytes = ps.read_bytes()
+  opt_must(w36c_list_digest(wire.current(sub_id)) == w36c_cold_digest(core, sub_json), label + " focus_refresh mismatch vs cold")
+  w36c_say("W36|" + label + "|sql_n=" + sql_n[0].to_string() + "|steps=" + steps.to_string() + "|ops=" + ops.to_string() + "|bytes=" + bytes.to_string() + "|us=" + wall_us.to_string())
+  (sql_n[0], steps, ops, bytes, wall_us)
+}
+
+fn w36c_run_scale(path : String, st_ids : Array[String], tag : String) -> (Int, Int64, Int, Int64, Int, Int64, Int, Int64, Int, Int64) {
+  let sts : Array[OptStation] = []
+  for _ in 0..<st_ids.length() { sts.push(OptStation::new()) }
+  let (ps, core) = match w34_attach(path, st_ids, sts) { Ok(v) => v; Err(e) => panic(e) }
+  core.start()
+  let flat_sub = "{\"topic\":\"chats\",\"scope\":\"ws\"}"
+  let arc_sub = "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}"
+  let wire = OptWire::new()
+
+  // Seed 1 dormant-station archive overlay (`ws/s14/c-14-4`)
+  w36c_insert_changing(core.db, "ws/s14", 9001, w36c_build_archive_json("c-14-4", "c-14-4", 15004, true))
+  let _ = wire.sub(core, 1, flat_sub, keyed=true)
+  let _ = wire.sub(core, 2, arc_sub, keyed=true)
+  wire.drain(core)
+  let _ = core.rt.run_ready()
+
+  // 1) Steady-state repeated `chats` refresh (dormant-station archive changing row): must be 0 SQL / 0 steps / 0 ops
+  let (fda_sql, fda_st, fda_ops, _, _, _) = w36c_measure_refresh(ps, core, wire, 1, flat_sub, "flat_dormant_archive_" + tag)
+  let (ada_sql, ada_st, ada_ops, _, _, _) = w36c_measure_refresh(ps, core, wire, 2, arc_sub, "arc_dormant_archive_" + tag)
+  opt_must(fda_sql == 0 && fda_st == 0L && fda_ops == 0L, tag + " flat_dormant_archive must hit body_again with 0 SQL/steps/ops")
+  opt_must(ada_sql == 0 && ada_st == 0L && ada_ops == 0L, tag + " arc_dormant_archive must hit body_again with 0 SQL/steps/ops")
+
+  // Add optimistic rename on active station `ws/s0/c-0-2` (thread 1002, visible at top of flat & arc)
+  w36c_insert_changing(core.db, "ws/s0", 9002, w36c_build_rename_json("c-0-2", "c-0-2", 1002, "Local Rename"))
+  wire.refresh(core, 1)
+  wire.refresh(core, 2)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-2").unwrap_or(base_codec::json_null()), "title") == "Local Rename", tag + " flat rename must show")
+  let (far_sql, far_st, far_ops, _, _, _) = w36c_measure_refresh(ps, core, wire, 1, flat_sub, "flat_active_rename_" + tag)
+  let (aar_sql, aar_st, aar_ops, _, _, _) = w36c_measure_refresh(ps, core, wire, 2, arc_sub, "arc_active_rename_" + tag)
+  opt_must(far_sql == 0 && far_st == 0L && far_ops == 0L, tag + " flat_active_rename must hit body_again with 0 SQL/steps/ops")
+  opt_must(aar_sql == 0 && aar_st == 0L && aar_ops == 0L, tag + " arc_active_rename must hit body_again with 0 SQL/steps/ops")
+
+  // Pick two plain visible chats on ws/s0 and one on ws/s1
+  let plain_a = ["c-0-4"]
+  let plain_b = ["c-0-5"]
+  let plain_other = ["c-1-4"]
+  let th_a = [1004]
+  let found_s0 : Array[(String, Int)] = []
+  let found_s1 : Array[(String, Int)] = []
+  for g in get_arr(wire.current(2), "groups") {
+    for item in get_arr(g, "items") {
+      let st = opt_str(item, "station")
+      let id = opt_str(item, "id")
+      let th = opt_int(item, "thread")
+      if st == "ws/s0" && id != "c-0-2" && found_s0.length() < 2 {
+        found_s0.push((id, th))
+      } else if st == "ws/s1" && found_s1.length() < 1 {
+        found_s1.push((id, th))
+      }
+    }
+  }
+  if found_s0.length() >= 2 {
+    plain_a[0] = found_s0[0].0
+    th_a[0] = found_s0[0].1
+    plain_b[0] = found_s0[1].0
+  }
+  if found_s1.length() >= 1 {
+    plain_other[0] = found_s1[0].0
+  }
+
+  // 2) Focus switches on grouped arc list (plain-to-plain with changing present, and to overlaid chat)
+  let _ = w36c_focus_call(ps, core, wire, 2, arc_sub, 100, "ws/s0", plain_a[0], None, "focus_keep_plain1_" + tag)
+  let _ = w36c_focus_call(ps, core, wire, 2, arc_sub, 101, "ws/s0", plain_b[0], None, "focus_keep_plain2_" + tag)
+  let _ = w36c_focus_call(ps, core, wire, 2, arc_sub, 102, "ws/s0", "c-0-2", None, "focus_keep_overlaid_" + tag)
+  let (fps_sql, fps_st, _, _, _) = w36c_focus_refresh_only(ps, core, wire, 2, arc_sub, 103, "ws/s0", plain_a[0], None, "focus_ref_plain_same_st_" + tag)
+  let (fpo_sql, fpo_st, _, _, _) = w36c_focus_refresh_only(ps, core, wire, 2, arc_sub, 104, "ws/s1", plain_other[0], None, "focus_ref_plain_other_st_" + tag)
+  let (fov_sql, fov_st, _, _, _) = w36c_focus_refresh_only(ps, core, wire, 2, arc_sub, 105, "ws/s0", "c-0-2", None, "focus_ref_overlaid_" + tag)
+  opt_must(fps_sql <= 1 && fpo_sql <= 2 && fov_sql <= 1, tag + " focus_ref sql ratchet")
+
+  // Switch focus to a chat with changing row on dormant station only (reset s0 changing)
+  let _ = core.db.run("DELETE FROM changing WHERE station = 'ws/s0'")
+  wire.refresh(core, 2)
+  let (fdc1_sql, fdc1_st, fdc1_ops, _, _) = w36c_focus_refresh_only(ps, core, wire, 2, arc_sub, 106, "ws/s0", plain_a[0], None, "focus_ref_dormant_chg_1_" + tag)
+  let (fdc2_sql, fdc2_st, fdc2_ops, _, _) = w36c_focus_refresh_only(ps, core, wire, 2, arc_sub, 107, "ws/s0", plain_b[0], None, "focus_ref_dormant_chg_2_" + tag)
+  let (fdct_sql, fdct_st, fdct_ops, _, _) = w36c_focus_refresh_only(ps, core, wire, 2, arc_sub, 108, "ws/s0", plain_a[0], Some(th_a[0]), "focus_ref_dormant_chg_th_" + tag)
+  opt_must(fdc1_sql == 0 && fdc2_sql == 0 && fdct_sql == 0, tag + " focus_ref_dormant_chg must execute 0 SQL")
+  opt_must(fdc1_ops == 0L && fdc2_ops == 0L && fdct_ops == 0L, tag + " focus_ref_dormant_chg must perform 0 read ops")
+  opt_must(fdc1_st <= 100L && fdc2_st <= 100L && fdct_st <= 100L, tag + " focus_ref_dormant_chg steps ratchet <= 100")
+
+  core.stop()
+  ps.close()
+  (fps_sql, fps_st, fpo_sql, fpo_st, fov_sql, fov_st, fdc1_sql, fdc1_st, fdc2_sql, fdc2_st)
+}
+
+test "w36c_changing_reuse_real_wal_300_and_900" {
+  let dir = phys_test_dir()
+  let p1 = dir + "/w36c_1x.db"
+  let p3 = dir + "/w36c_3x.db"
+  let st1 = match w34_build_db(p1, 15, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let st3 = match w34_build_db(p3, 15, 60) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let r1 = w36c_run_scale(p1, st1, "300")
+  let r3 = w36c_run_scale(p3, st3, "900")
+  // 1x -> 3x O(1) locks
+  opt_must(r1.0 == r3.0 && r1.2 == r3.2 && r1.4 == r3.4 && r1.6 == r3.6 && r1.8 == r3.8, "focus sql_n must stay O(1) from 300 to 900")
+  opt_must(rt_growth_ok(r1.1, r3.1, 10L) && rt_growth_ok(r1.3, r3.3, 10L) && rt_growth_ok(r1.5, r3.5, 10L) && rt_growth_ok(r1.7, r3.7, 10L) && rt_growth_ok(r1.9, r3.9, 10L), "focus vm_steps must stay O(1) (<=10%) from 300 to 900")
+  phys_test_gone(dir)
+}
+
+test "w36c_focus_changing_guards_and_take_visible" {
+  let dir = phys_test_dir()
+  let p = dir + "/w36c_fg.db"
+  let st_ids = ["s0", "s1"]
+  let (ps, core) = match rt_open_core(p, "ws", "ws/s0", [("ws", st_ids)]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.attach_station_transport("ws/s0", noop_transport(), workspace="ws")
+  core.attach_station_transport("ws/s1", noop_transport(), workspace="ws")
+  let now = 1_790_000_000_000L
+  let mk_chat = fn(id : String, sess : String, th : Option[Int], folder : String, at : Int64, origin_th : Option[Int]) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("session", base_codec::json_str(sess)),
+      ("title", base_codec::json_str("Chat " + id)),
+      ("pinFolder", base_codec::json_str(folder)),
+      ("pinFolderAt", base_codec::json_int(1)),
+      ("mine", base_codec::json_bool(true)),
+      ("unread", base_codec::json_bool(false)),
+      ("lastActiveAt", base_codec::json_int64(at)),
+      ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("ag-" + id)), ("process", base_codec::json_str("running"))])])),
+    ]
+    match th { Some(t) => fs.push(("thread", base_codec::json_int(t))); None => () }
+    match origin_th { Some(ot) => fs.push(("origin", base_codec::json_obj([("thread", base_codec::json_int(ot))]))); None => () }
+    base_codec::json_obj(fs)
+  }
+  if let Some(ev) = core.station_events("ws/s0") {
+    let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([
+      mk_chat("a0", "a0", Some(10), "alpha", now - 1000L, None),
+      mk_chat("a1", "a1", Some(11), "alpha", now - 2000L, None),
+      mk_chat("real-alias", "sess-alias", Some(12), "alpha", now - 3000L, None),
+      mk_chat("orig-chat", "orig-chat", None, "alpha", now - 4000L, Some(7777)),
+      mk_chat("hide-chat", "hide-chat", Some(13), "alpha", now - 5000L, None),
+    ]))]))
+  }
+  if let Some(ev) = core.station_events("ws/s1") {
+    let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([
+      mk_chat("b0", "b0", Some(20), "beta", now - 1500L, None),
+    ]))]))
+  }
+  let _ = store::ensure_chat_indexes_later(core.db, fn(_ : String) -> Bool { true })
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"folder.create\",\"params\":{\"scope\":\"ws\",\"id\":\"alpha\",\"name\":\"alpha\"}}")
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"folder.create\",\"params\":{\"scope\":\"ws\",\"id\":\"beta\",\"name\":\"beta\"}}")
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws")), ("groupBy", base_codec::json_str("arc"))] }
+  let host = sync::TopicHost::{ ..core.own_topic_host(), now_ms: now, is_online: Some(fn(_ : String) -> Bool { true }) }
+  let show = fn() -> core_bus::TypedChatsView {
+    match core.answer_chats_topic(1L, topic, host, for_sub=true) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => v
+      _ => panic("w36c_fg expected Chats view")
+    }
+  }
+  let keep = fn(src : core_bus::TypedChatsView, st : String, key : String, th : Option[Int]) -> Bool {
+    core.begin_focus_bindings([(st, th, Some(key))])
+    if th.is_some() { let _ = core.focus_target_thread((st, th, Some(key))) }
+    let ok = core.keep_focus_group(topic, src, host)
+    core.end_focus_bindings()
+    ok
+  }
+
+  // 1) Dormant-station non-restore changing row: `keep_focus_group` (`take_visible`) succeeds
+  w36c_insert_changing(core.db, "ws/s1", 10, w36c_build_rename_json("b0", "b0", 20, "B0 Renamed"))
+  let v1 = show()
+  opt_must(keep(v1, "ws/s0", "a0", Some(10)), "take_visible must allow non-restore changing row on dormant station")
+
+  // 2) Same-station unrelated non-restore changing row: `take_visible` succeeds for plain chats
+  w36c_insert_changing(core.db, "ws/s0", 11, w36c_build_rename_json("a1", "a1", 11, "A1 Renamed"))
+  let v2 = show()
+  opt_must(keep(v2, "ws/s0", "a0", Some(10)), "take_visible must allow plain target alongside same-station unrelated rename")
+
+  // 3) `restore` row must force `take_visible` to fail closed
+  w36c_insert_changing(core.db, "ws/s1", 12, w36c_build_restore_json("b-rest", "b-rest", 99, "Restored"))
+  let v3 = show()
+  opt_must(!keep(v3, "ws/s0", "a0", Some(10)), "take_visible must fail closed when restore row exists")
+  let _ = core.db.run("DELETE FROM changing")
+
+  // 4) Direct `open_holds` checks via `views::project_chats` on grouped list with collapsed folder
+  //    (ensuring `open_extra`/`open_holds` is actively evaluated):
+  let marks = views::ViewerMarks::new("lin@example.com")
+  let memo = views::RowsMemo::new()
+  let briefs = [
+    views::StationBrief::{ address: "ws/s0", id: "s0", name: "S0", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ address: "ws/s1", id: "s1", name: "S1", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+  ]
+  let gf = views::ChatFilter::{ unread: false, project: None, unclassified: false, tag: None, group_by_project: true }
+  let proj_open = fn(open_st : String, open_key : String) -> (Int, Bool, Int) {
+    let pg = views::group_paging_of("", Some((open_st, open_key)), Map::new())
+    let sql_n = [0]
+    let open_row_n = [0]
+    let reused_before = memo.rows_reused
+    let made_before = memo.rows_made
+    let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+      sql_n[0] += 1
+      if q.contains("AND +c.archived = 0 AND c.") {
+        open_row_n[0] += 1
+      }
+    }, fn() -> Unit {
+      match views::project_chats(core.db, "ws", briefs, now, memo, marks, window_limit=20, filter=gf, paging=Some(pg), lang="en") {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => panic(e.to_string())
+      }
+    })
+    let rebuilt = (memo.rows_reused - reused_before) > 0 || (memo.rows_made - made_before) > 0
+    (sql_n[0], rebuilt, open_row_n[0])
+  }
+  // 4a) `id != session` alias: changing targets `id = real-alias`, focus passes `session = sess-alias` -> MUST rebuild (not reuse)
+  w36c_insert_changing(core.db, "ws/s0", 20, base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("rename")),
+    ("id", base_codec::json_str("real-alias")),
+    ("title", base_codec::json_str("Alias Renamed")),
+  ])))
+  let _ = proj_open("ws/s0", "a0")
+  let (alias_sql, alias_reb, _) = proj_open("ws/s0", "sess-alias")
+  opt_must(alias_reb && alias_sql >= 1, "open_holds must reject id!=session alias hit in changing, got sql=" + alias_sql.to_string() + " rebuilt=" + alias_reb.to_string())
+  let _ = core.db.run("DELETE FROM changing")
+
+  // 4b) `origin.thread` match with `raw.thread == None` and focus `open_thread == None` -> MUST rebuild
+  w36c_insert_changing(core.db, "ws/s0", 21, base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("rename")),
+    ("thread", base_codec::json_int(7777)),
+    ("title", base_codec::json_str("Origin Renamed")),
+  ])))
+  let _ = proj_open("ws/s0", "a0")
+  let (orig_sql, orig_reb, _) = proj_open("ws/s0", "orig-chat")
+  opt_must(orig_reb && orig_sql >= 1, "open_holds must reject origin.thread hit when open_thread is None, got sql=" + orig_sql.to_string() + " rebuilt=" + orig_reb.to_string())
+  let _ = core.db.run("DELETE FROM changing")
+
+  // 4c) `chat.hide` overlay on focus target -> MUST rebuild
+  w36c_insert_changing(core.db, "ws/s0", 22, w36c_build_hide_json("hide-chat", "hide-chat", 13, true))
+  let _ = proj_open("ws/s0", "a0")
+  let (hide_sql, hide_reb, _) = proj_open("ws/s0", "hide-chat")
+  opt_must(hide_reb && hide_sql >= 1, "open_holds must reject chat.hide overlaid target, got sql=" + hide_sql.to_string() + " rebuilt=" + hide_reb.to_string())
+  let _ = core.db.run("DELETE FROM changing")
+
+  // 4d) `restore` row on dormant station -> MUST rebuild
+  w36c_insert_changing(core.db, "ws/s1", 23, w36c_build_restore_json("b-rest", "b-rest", 99, "Restored"))
+  let _ = proj_open("ws/s0", "a0")
+  let (rest_sql, rest_reb, _) = proj_open("ws/s0", "a1")
+  opt_must(rest_reb && rest_sql >= 1, "open_holds must reject when restore row exists, got sql=" + rest_sql.to_string() + " rebuilt=" + rest_reb.to_string())
+  let _ = core.db.run("DELETE FROM changing")
+
+  // 4e) Non-restore `changing` row on dormant station -> `open_holds` + `body_again` MUST reuse (0 rebuild SQL, at most 1 indexed open_row lookup)
+  w36c_insert_changing(core.db, "ws/s1", 24, w36c_build_rename_json("b0", "b0", 20, "B0 Dormant"))
+  let _ = proj_open("ws/s0", "a0")
+  let (ok_sql, ok_reb, ok_open_n) = proj_open("ws/s0", "a1")
+  opt_must(!ok_reb && ok_sql <= 1 && ok_open_n == ok_sql, "open_holds must reuse plain switch with dormant-station non-restore changing (got sql=" + ok_sql.to_string() + " rebuilt=" + ok_reb.to_string() + " open_row=" + ok_open_n.to_string() + ")")
+
+  // 4f) Repeated same-target read with dormant-station non-restore changing -> 0 SQL
+  let (rep_sql, rep_reb, _) = proj_open("ws/s0", "a1")
+  opt_must(!rep_reb && rep_sql == 0, "repeated read with dormant-station non-restore changing must issue 0 SQL, got " + rep_sql.to_string())
+
+  core.stop()
+  ps.close()
+  phys_test_gone(dir)
+}
+
+test "w36c_changing_invalidation_and_edge_cases" {
+  let dir = phys_test_dir()
+  let p = dir + "/w36c_inv.db"
+  let st_ids = match w34_build_db(p, 5, 20) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
+  let sts : Array[OptStation] = []
+  for _ in 0..<st_ids.length() { sts.push(OptStation::new()) }
+  let (ps, core) = match w34_attach(p, st_ids, sts) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(e) } }
+  core.start()
+  let flat_sub = "{\"topic\":\"chats\",\"scope\":\"ws\"}"
+  let arc_sub = "{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}"
+  let wire = OptWire::new()
+
+  // Seed rename on c-0-4
+  w36c_insert_changing(core.db, "ws/s0", 1, w36c_build_rename_json("c-0-4", "c-0-4", 1004, "Title V1"))
+  let _ = wire.sub(core, 1, flat_sub, keyed=true)
+  let _ = wire.sub(core, 2, arc_sub, keyed=true)
+  wire.drain(core)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Title V1", "V1 shown")
+
+  // 1. UPDATE changing immediately invalidates
+  let _ = core.db.run("UPDATE changing SET json = ? WHERE station = 'ws/s0' AND id = 1", params=[base_codec::json_str(w36c_build_rename_json("c-0-4", "c-0-4", 1004, "Title V2"))])
+  wire.refresh(core, 1)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Title V2", "V2 shown after UPDATE")
+  opt_must(w36c_list_digest(wire.current(1)) == w36c_cold_digest(core, flat_sub), "UPDATE parity")
+
+  // 2. ROLLBACK TO SAVEPOINT immediately invalidates
+  let _ = core.db.exec("BEGIN IMMEDIATE")
+  let _ = core.db.exec("SAVEPOINT sp1")
+  let _ = core.db.run("UPDATE changing SET json = ? WHERE station = 'ws/s0' AND id = 1", params=[base_codec::json_str(w36c_build_rename_json("c-0-4", "c-0-4", 1004, "Title SP"))])
+  wire.refresh(core, 1)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Title SP", "SP shown")
+  let _ = core.db.exec("ROLLBACK TO SAVEPOINT sp1")
+  let _ = core.db.exec("RELEASE SAVEPOINT sp1")
+  let _ = core.db.exec("COMMIT")
+  wire.refresh(core, 1)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Title V2", "V2 restored after ROLLBACK TO")
+
+  // 3. Full ROLLBACK immediately invalidates
+  let _ = core.db.exec("BEGIN IMMEDIATE")
+  let _ = core.db.run("DELETE FROM changing WHERE station = 'ws/s0' AND id = 1")
+  let _ = core.db.exec("ROLLBACK")
+  wire.refresh(core, 1)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Title V2", "V2 intact after ROLLBACK")
+
+  // 4. DELETE changing immediately invalidates
+  let _ = core.db.run("DELETE FROM changing WHERE station = 'ws/s0' AND id = 1")
+  wire.refresh(core, 1)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Chat c-0-4", "base title restored after DELETE")
+
+  // 5. External SQLite connection write to `changing` + `invalidate_caches()` immediately invalidates
+  let ext = match PhysSql::open(p) { Ok(h) => h; Err(e) => panic("open ext failed: " + e) }
+  let _ = ext.run_sql("INSERT INTO changing (station, id, json) VALUES (?, ?, ?)", [
+    base_codec::json_str("ws/s0"),
+    base_codec::json_int(2),
+    base_codec::json_str(w36c_build_rename_json("c-0-4", "c-0-4", 1004, "Title EXT")),
+  ])
+  ext.close()
+  core.db.invalidate_caches()
+  wire.refresh(core, 1)
+  opt_must(opt_str(opt_chat_item(wire.current(1), "c-0-4").unwrap_or(base_codec::json_null()), "title") == "Title EXT", "external connection write must show immediately")
+  opt_must(w36c_list_digest(wire.current(1)) == w36c_cold_digest(core, flat_sub), "external write parity")
+
+  // 6. chat.hide overlay (not in is_changing_row_kind): row stays in list with hidden=true, and focus/reuse stays exact
+  w36c_insert_changing(core.db, "ws/s0", 3, w36c_build_hide_json("c-0-6", "c-0-6", 1006, true))
+  wire.refresh(core, 1)
+  match opt_chat_item(wire.current(1), "c-0-6") {
+    Some(item) => opt_must(opt_bool(item, "hidden") is Some(true), "chat.hide must set hidden=true on c-0-6")
+    None => opt_must(false, "chat.hide test expected c-0-6 present in flat list with hidden=true")
+  }
+  opt_must(w36c_list_digest(wire.current(1)) == w36c_cold_digest(core, flat_sub), "chat.hide parity")
+  // Repeated refresh with chat.hide active reuses via DbGuard (0 SQL)
+  let (hide_sql, _, _, _, _, _) = w36c_measure_refresh(ps, core, wire, 1, flat_sub, "flat_chat_hide_reuse")
+  opt_must(hide_sql == 0, "flat chat.hide steady refresh expected 0 SQL, got " + hide_sql.to_string())
+
+  // 7. restore row must remain conservative (reads changing each time, never stale across refresh)
+  w36c_insert_changing(core.db, "ws/s0", 4, w36c_build_restore_json("c-0-restore", "c-0-restore", 1999, "Restored Row"))
+  wire.refresh(core, 1)
+  opt_must(opt_chat_item(wire.current(1), "c-0-restore").is_some(), "restore row must appear")
+  let (rest_sql, _, _, _, _, _) = w36c_measure_refresh(ps, core, wire, 1, flat_sub, "flat_with_restore_inv")
+  opt_must(rest_sql >= 1, "restore row must bypass body_again, got sql_n=" + rest_sql.to_string())
+
+  core.stop()
+  ps.close()
+  phys_test_gone(dir)
+}

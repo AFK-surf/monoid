@@ -1470,6 +1470,7 @@ pub fn project_chats(
   list.asking = asking
   list.has_pending = pending_shown > 0
   list.has_changing = changing_by_station.length() > 0
+  list.changing_state = build_changing_state(changing_by_station)
   list.expires = 0L
   for row in day_rows {
     let expiry = row.last_active + 86400000L
