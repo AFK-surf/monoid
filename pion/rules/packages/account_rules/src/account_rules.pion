@@ -615,7 +615,7 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
   // PR 2 live limit-hit projection (`limitHitAt` + optional `limitScope`):
   // - If `limitScope` is set (e.g. Agy `"gemini"` vs `"3p"`), only treat models covered by that scope as exhausted,
   //   preserving healthy sibling model groups.
-  // - Otherwise, when `state == "unavailable"` with `limitHitAt`, the whole account is exhausted.
+  // - Otherwise, when `state == "limited"` (or legacy `"unavailable"`) with `limitHitAt`, the whole account is exhausted.
   match ar_num(quota, "limitHitAt") {
     Some(hit_at) if hit_at > 0.0 => match ar_str(quota, "limitScope") {
       Some(sc) if sc.trim() != "" => {
@@ -625,7 +625,8 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
           return true
         }
       }
-      _ => if ar_str(quota, "state") == Some("unavailable") {
+      // - Otherwise, when `state == "limited"` (or legacy `"unavailable"`) with `limitHitAt`, the whole account is exhausted.
+      _ => if ar_str(quota, "state") == Some("limited") || ar_str(quota, "state") == Some("unavailable") {
         return true
       }
     }

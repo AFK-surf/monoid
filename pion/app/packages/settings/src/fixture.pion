@@ -700,6 +700,7 @@ fn fixture_reset() -> Unit {
   fx_colab_chat.v = false
   fx_long_name.v = false
   fx_profile_states.v = false
+  fx_profile_tiers.v = false
   fx_profile_machine_off.v = false
   fx_profile_machine.v = false
   fx_profile_names.clear()
@@ -1779,6 +1780,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-quota-expiry" => fx.reset_expiry = true
     "settings-profiles-long-name" => fx_long_name.v = true
     "settings-profiles-states" => fx_profile_states.v = true
+    "settings-profiles-tiers" => fx_profile_tiers.v = true
     "settings-profile-quota-kinds" => fx.reset_kinds = true
     "settings-profile-team-limit" => {
       fx_google_profiles.v = true
@@ -2287,7 +2289,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
-    "settings-profiles-states" => "profiles"
+    "settings-profiles-states" | "settings-profiles-tiers" => "profiles"
     "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-mistral" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
@@ -2666,6 +2668,26 @@ fn fx_profiles() -> Array[codec::Json] {
       profiles.push(p)
     }
   }
+  if fx_profile_tiers.v {
+    let blocked = obj([("title", str("服务商拒绝了这个账号")), ("detail", str("账号已被服务商暂停")), ("next", str("在服务商处解除暂停后重新查询额度")), ("action", str("quota")), ("label", str("重新查询额度"))])
+    let login_trouble = obj([("title", str("需要重新登录")), ("detail", str("登录凭证已过期")), ("next", str("重新登录此账号，按下方步骤完成浏览器授权")), ("action", str("login")), ("label", str("重新登录"))])
+    let last_wins = obj([
+      ("ago", str("12 分钟前")),
+      ("windows", codec::Json::Array([
+        obj([("label", str("5 小时")), ("mark", str("5H")), ("left", codec::Json::Number(22.0, Option::None)), ("level", str("old"))]),
+        obj([("label", str("本周")), ("mark", str("W")), ("left", codec::Json::Number(68.0, Option::None)), ("level", str("old"))]),
+      ])),
+    ])
+    let out : Array[codec::Json] = [
+      fx_profile("tier-blocked", "rex@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("rex@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-login", "noah@example.com", "subscription", "amber", "需要登录", "claude", "Claude 订阅", [("email", str("noah@example.com")), ("planText", str("Max 20x")), ("trouble", login_trouble), ("check", obj([("state", str("login")), ("detail", str("登录凭证已过期")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-pool-login", "ora@example.com", "subscription", "amber", "需要登录", "claude", "Claude 订阅", [("email", str("ora@example.com")), ("planText", str("Max 20x")), ("trouble", login_trouble), ("check", obj([("state", str("login")), ("detail", str("登录凭证已过期")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), ("share", obj([("id", str("sh-ora")), ("role", str("user")), ("host", str("pool1")), ("origin", str("pool")), ("poolName", str("Monoid Pool")), ("allow", codec::Json::Null), ("reachable", codec::Json::True)])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-unavail", "mei@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("mei@example.com")), ("planText", str("Max 20x")), ("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))])), ("last", last_wins)])), ("usedBy", codec::Json::Array([str("c1")]))]),
+      fx_profile("tier-limit", "kai@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("kai@example.com")), ("planText", str("Max 20x")), ("quota", obj([("state", str("limited")), ("detail", str("已触及限额")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(1700000000000.0, Option::None)), ("limitHitAt", codec::Json::Number(1700000720000.0, Option::None)), ("limitRefreshState", str("stale")), ("last", last_wins)])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-ok", "lin@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("lin@example.com")), ("planText", str("Max 20x")), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时", "5H", 62, "2 小时后恢复", ""), fx_window("本周", "W", 19, "4 天后恢复", "")])), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("2 分钟前"))]))])), ("usedBy", codec::Json::Array([str("c1")]))]),
+    ]
+    return out
+  }
   if fx.several {
     fx_several(profiles)
   }
@@ -2995,12 +3017,12 @@ fn fx_cc_with(more : Array[(String, codec::Json)]) -> Array[(String, codec::Json
   }
   { let target = more; target.extend(match fx.trouble {
     "quota" =>
-    [issue("额度查询失败", "请求超时，已中止", "查不到额度不代表账号不能用。先重新查询；还是失败，再按返回的原因检查登录或网络。", "quota", "重新查询额度"), ("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
+    [("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
     "limit-refreshing" | "limit-failed" | "limit-stale" => {
       let state = if fx.trouble == "limit-refreshing" { "refreshing" } else if fx.trouble == "limit-failed" { "failed" } else { "stale" }
       let detail = if state == "refreshing" { "已触及限额 · 正在刷新" } else if state == "failed" { "已触及限额 · 暂时无法更新" } else { "已触及限额" }
       [("quota", obj([
-        ("state", str("unavailable")),
+        ("state", str("limited")),
         ("detail", str(detail)),
         ("windows", codec::Json::Array([])),
         ("checkedAt", codec::Json::Number(1700000000000.0, Option::None)),
@@ -3018,7 +3040,7 @@ fn fx_cc_with(more : Array[(String, codec::Json)]) -> Array[(String, codec::Json
     "verify" =>
     [issue("服务商拒绝了这个账号", fx_verify_detail, "按上面的原因到服务商处理（解除停用、完成验证等），处理后重新查询额度", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str(fx_verify_detail)), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("checkText", str("账号被拒"))]
     "blocked" =>
-    [issue("额度已用完", "本周额度已用完", "等额度恢复，或换一个账号。", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
+    [issue("服务商拒绝了这个账号", "本周额度已用完", "等额度恢复，或换一个账号。", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("checkText", str("账号被拒"))]
     "login" =>
     if fx.cc_enabled {
       [issue("需要重新登录", "登录已过期", "", "login", "登录"), ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), ("checkText", str("需要登录"))]
@@ -4954,7 +4976,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
         } else {
           obj([("text", str(text(pv, "checkText"))), ("tone", str(text(pv, "checkTone")))])
         }
-        obj(({ let out : Array[(String, codec::Json)] = []; out.push(("key", str(profile_move_fixture_key("ws1/st1", Some(p))))); out.push(("group", str(text(Some(p), "group")))); out.push(("groupTitle", str(text(Some(p), "groupTitle")))); out.push(("station", str("ws1/st1"))); out.push(// (as the list is sent it: client/core-ts schema.ts WorkspaceProfile, ListedProfile)
+        let key = if fx_profile_tiers.v && text(field(pv, "share"), "origin") == "pool" {
+          "pool:" + text(field(pv, "share"), "id")
+        } else {
+          profile_move_fixture_key("ws1/st1", Some(p))
+        }
+        obj(({ let out : Array[(String, codec::Json)] = []; out.push(("key", str(key))); out.push(("group", str(text(Some(p), "group")))); out.push(("groupTitle", str(text(Some(p), "groupTitle")))); out.push(("station", str("ws1/st1"))); out.push(// (as the list is sent it: client/core-ts schema.ts WorkspaceProfile, ListedProfile)
           ("profile", listed_profile_said(p))); out.push(("title", str(if text(Some(p), "email") == "" { text(Some(p), "name") } else { text(Some(p), "email") }))); out.push(("usable", (if (if has(pv, "usable") { flag(pv, "usable") } else { true }) { codec::Json::True } else { codec::Json::False }))); out.push(("state", state)); out.push(("look", (if look { codec::Json::True } else { codec::Json::False }))); out.push(("where", str(if fx.trouble == "quota-login" && text(pv, "id") == "cx" { "Willow" } else { "Willow 可用" }))); out.push(// (what the list's 多选 reads of it, as views/profiles.ts says it: Willow's own, up, sharing)
           ("shared", (if (field(pv, "share") is Some(codec::Json::Object(_))) { codec::Json::True } else { codec::Json::False }))); out.push(("shareAuto", (if flag(field(pv, "share"), "allowAuto") && !(field(field(pv, "share"), "selector") is Some(codec::Json::Object(_))) { codec::Json::True } else { codec::Json::False }))); match field(field(pv, "share"), "selector") { Some(codec::Json::Object(m)) => out.push(("shareSelector", codec::Json::Object(m))); _ => () }; out.push(("canBatchShare", (if (fx_batch_why(pv) == "") { codec::Json::True } else { codec::Json::False }))); out.push(("batchShareAllowAuto", codec::Json::True)); out.push(("batchShareSelector", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx_batch_why(pv) == "" { [] } else { [("batchShareWhy", str(fx_batch_why(pv)))] }; for item in src { out.push(item) }; out.push(("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True), ("acceptAutoChats", (if fx.accept_auto_chats { codec::Json::True } else { codec::Json::False })), ("labels", if fx.accept_auto_chats { fx_whitelist_labels() } else { obj([]) })]), obj([("id", str("st2")), ("name", str("Maple")), ("online", (if fx.mba_online { codec::Json::True } else { codec::Json::False })), ("acceptAutoChats", codec::Json::True), ("labels", fx_whitelist_labels())])]))); out.push(("members", if fx.profile_hosts && text(pv, "id") == "cc" {
           codec::Json::Array(collections::arr_map(collections::arr_filter(fx_profile_hosts(), fn(m) { !fx.profile_pending || text(Some(m), "stationId") != "st2" }), fn(m) { fields_dropped(m, ["stationName", "profileName", "checkText", "usedBy"]) }))

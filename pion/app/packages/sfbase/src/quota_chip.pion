@@ -78,6 +78,25 @@ pub fn quota_limit_subtext(q : Option[core_bus::TypedProfileQuota]) -> String {
 }
 
 ///|
+/// Compact single-line label for list rows and sidebar sub-lines:
+/// - limit-hit (`limited` / `limitHitAt`): `已触及限额 · 12 分钟前` (or `已触及限额`)
+/// - non-limit quota unavailable: `无法获取额度 · 12 分钟前` (or `无法获取额度`)
+/// - other stale `last` reading: `12 分钟前`
+pub fn quota_row_subtext(q : Option[core_bus::TypedProfileQuota]) -> String {
+  if quota_is_limit_hit(q) || quota_is_scoped_limit_hit(q) {
+    return quota_limit_compact_label(q)
+  }
+  match q {
+    Some(x) if x.state == "unavailable" => {
+      let age = quota_age(q)
+      let base = sf::t("android-settings.quota.unavailable")
+      if age != "" { base + " · " + age } else { base }
+    }
+    _ => quota_age(q)
+  }
+}
+
+///|
 /// Compact single-line label for list rows, sidebar sub-lines, and chips (`已触及限额 · 12 分钟前` when limit-hit,
 /// falling back to `quota_age(q)` otherwise).
 pub fn quota_limit_compact_label(q : Option[core_bus::TypedProfileQuota]) -> String {

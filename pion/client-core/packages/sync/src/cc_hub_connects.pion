@@ -552,7 +552,7 @@ fn ClientCore::hub_decision_models(self : ClientCore, ws : String, id : String, 
       if check_state == "login" || check_state == "failed" { continue }
       let quota = hub_field(p, "quota")
       let q_state = j_str(quota, "state")
-      if q_state == "login" || q_state == "unavailable" { continue }
+      if q_state == "login" || q_state == "unavailable" || q_state == "limited" { continue }
       let mut spent = false
       for win in present::cj_arr(quota, "windows") {
         match present::cj_num(win, "usedPercent") {

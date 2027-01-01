@@ -5,8 +5,10 @@ import "sql_db"
 // Honest account card status projection for active subscription `profile_spent` records (FB-293 PR 2):
 // - Never mutates SQLite `profile_status.quota_json` (preserves original `checkedAt` for `is_spent_key` and scheduling).
 // - Never fabricates `0%`: whole-account limit (`scope == ""`) or dual-group Agy limit (`gemini` + `3p`) with
-//   `spent_at > last_ok_checked_at` projects `state: "unavailable"`, `windows: []`, `last` (preserving prior unexpired
+//   `spent_at > last_ok_checked_at` projects `state: "limited"`, `windows: []`, `last` (preserving prior unexpired
 //   windows via `with_last_reading`), `limitHitAt`, `limitRefreshState`, and a localized `detail` fallback.
+//   If the stored `state: "ok"` reading already contains an active exhausted window (`usedPercent >= 100` with
+//   future or unset `resetsAt`), keep that live reading untouched so refill countdown chips stay live.
 // - Single-group limit (Antigravity `"gemini"` or `"3p"` alone) keeps the healthy group in live `windows` (`state: "ok"`),
 //   moves the limited group's windows into `last` (greyed historical style in UI), and annotates `limitHitAt`,
 //   `limitRefreshState`, and `limitScope`.
@@ -116,6 +118,35 @@ fn split_windows_by_group(arr : base_codec::Json, group : String) -> (Array[base
   (healthy, limited)
 }
 
+fn window_exhausted_active(w : base_codec::Json, now_ms : Int64) -> Bool {
+  let used = match prop(w, "usedPercent") {
+    Num(n, _) if n == n => n
+    _ => return false
+  }
+  if used < 100.0 { return false }
+  match prop(w, "resetsAt") {
+    Num(r, _) if r == r && r > 0.0 && r < 9.0e15 => r.to_int64() > now_ms
+    _ => true
+  }
+}
+
+fn windows_have_active_exhausted(arr : base_codec::Json, now_ms : Int64) -> Bool {
+  match arr {
+    Arr(ws) => {
+      for w in ws {
+        if window_exhausted_active(w, now_ms) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn quota_has_active_exhausted_window(quota : base_codec::Json, now_ms : Int64) -> Bool {
+  if field(quota, "state") != "ok" { return false }
+  windows_have_active_exhausted(prop(quota, "windows"), now_ms) || windows_have_active_exhausted(prop(quota, "scoped"), now_ms)
+}
+
 fn project_whole_limit_card(
   quota : base_codec::Json,
   last_ok_at : Int64,
@@ -125,7 +156,7 @@ fn project_whole_limit_card(
   now_ms : Int64,
 ) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
-    ("state", base_codec::json_str("unavailable")),
+    ("state", base_codec::json_str("limited")),
     ("windows", base_codec::json_arr([])),
     ("detail", base_codec::json_str(limit_hit_detail(lang, refresh_state))),
     ("checkedAt", sql_db::int64_to_json(if last_ok_at > 0L { last_ok_at } else { spent_at })),
@@ -204,6 +235,9 @@ fn project_quota_with_spent(
   }
   match combined_whole {
     Some(spent_at) => {
+      if quota_has_active_exhausted_window(quota, now_ms) {
+        return quota
+      }
       let refresh_state = limit_refresh_state_of(tokens, id, eff_acc, spent_at, now_ms)
       return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms)
     }
@@ -222,6 +256,9 @@ fn project_quota_with_spent(
       }
       let (healthy_wins, limited_wins) = split_windows_by_group(prop(quota, "windows"), group)
       let (healthy_scoped, limited_scoped) = split_windows_by_group(prop(quota, "scoped"), group)
+      if windows_have_active_exhausted(base_codec::json_arr(limited_wins), now_ms) || windows_have_active_exhausted(base_codec::json_arr(limited_scoped), now_ms) {
+        return quota
+      }
       if healthy_wins.length() == 0 && healthy_scoped.length() == 0 {
         return project_whole_limit_card(quota, last_ok_at, spent_at, refresh_state, lang, now_ms)
       }

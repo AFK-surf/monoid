@@ -351,6 +351,9 @@ let fx_long_name : signals::Ref[Bool] = signals::ref_new(false)
 /// Accounts turned off in each way, beside those in use (settings-profiles-states).
 let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
 
+/// All four account status tiers side by side in the Accounts place (place-profiles-tiers).
+let fx_profile_tiers : signals::Ref[Bool] = signals::ref_new(false)
+
 /// A single-workspace station's machine login withheld from `ws1` (`settings-profile-machine-off`).
 let fx_profile_machine_off : signals::Ref[Bool] = signals::ref_new(false)
 
