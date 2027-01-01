@@ -5377,6 +5377,16 @@ let standing_title_was : ui::TextStyle = standing_title.then(ui::text_style(colo
 /// How large a row's icon is in its ring, where it wears no agent's picture.
 let standing_mark : Double = 14.0
 
+/// What a chat needs of the viewer, in its card (need_said_card_node): a step heavier, on its own lines, as far apart as a
+/// message's.
+let need_said_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=true)
+
+/// How far under what it needs 忽略 stands, on a line of its own.
+let need_said_under : Double = 8.0
+
+/// How far a `·` between two parts of a model's name stands from the one before it.
+let model_dot_gap : Double = 4.0
+
 let standing_after : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5)
 
 let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true)

@@ -50,14 +50,17 @@ pub fn agent_since_node(v : view::View, src : sfbase::Source, a : () -> Option[c
 ///|
 /// Where agent `a` stands in `v`, as it says it now: the library's dot of its tone (agent_tone_state) on its first
 /// line, in a box as tall as that line at the system's size of words, never on the middle of two; its words and,
-/// muted, for how long (agent_since_node').
-pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[core_bus::TypedChatAgent]) -> Unit {
+/// muted, for how long (agent_since_node'). `under`: on the lines of what stands over it, how wide that one's mark is,
+/// the dot under the middle of it, and how far after the mark its words start, where these start too.
+pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[core_bus::TypedChatAgent], under? : (Double, Double)) -> Unit {
   v.box(fn(row) {
-    row.row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/agent_status_shared.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_status_shared.pion@stillfail") |> ignore
+    row.row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail").gap(.Is(match under { Some((_, gap)) => gap, Option::None => 6.0 }), loc="src/sfpages/agent_status_shared.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_status_shared.pion@stillfail") |> ignore
     row.box(fn(d) {
       d
+      .width(.Is(match under { Some((side, _)) => Some(side), Option::None => Option::None }), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .height(.By(fn() { Some(sf::node_line(d, ui::tree_theme().text_size(.Meta))) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/agent_status_shared.pion@stillfail")
       |> ignore
@@ -72,7 +75,8 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
         let said = since()
         let runs = [text::span(match a() { Some(x) => x.session.status_text; _ => "" })]
         if said != "" {
-          runs.push(text::span(" · " + said, color=ui::style_ink(agent_since_ink_style)))
+          // (how long kept together: never `6m` alone on a line under `1m 17s /`)
+          runs.push(text::span(" · " + said.split(" ").join("\u{A0}"), color=ui::style_ink(agent_since_ink_style)))
         }
         runs
       }), loc="src/sfpages/agent_status_shared.pion@stillfail")

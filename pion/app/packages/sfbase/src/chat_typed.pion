@@ -560,6 +560,17 @@ pub fn chat_agent_raw(h : Option[core_bus::TypedChatView], key : String) -> Opti
 }
 
 ///|
+/// The folder chat `h`'s agents work in on the station at `address`, as the first of them that says one has it; "" while
+/// none does, and of a chat that is on another (`station`, where it names none).
+pub fn chat_folder(h : Option[core_bus::TypedChatView], station : String, address : String) -> String {
+  guard h is Some(s) && chat_head_raw_station(station, h) == address else { return "" }
+  for a in s.agents.items {
+    if a.session.workspace is Some(w) && w != "" { return w }
+  }
+  ""
+}
+
+///|
 pub fn chat_agent_raw_from_topic(v : Option[codec::Json], key : String) -> Option[core_bus::TypedChatAgent] {
   guard v is Some(raw) else { return Option::None }
   chat_agent_raw(Some(chat_head_raw_of(raw, Option::None)), key)

@@ -623,9 +623,10 @@ fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[core_bus::
     }
     None => ()
   }
+  // (what is left of its account's allowance is its chips', how full its station's disk is its station's card's)
   for a in agent.attention.items {
-    if a.kind == "quota" { continue }
-    attention.push(core_bus::TypedCardNote::{ text: a.text, level: if a.kind == "disk" { "amber" } else { "red" }, kind: Some(a.kind), more: a.more })
+    if a.kind == "quota" || a.kind == "disk" { continue }
+    attention.push(core_bus::TypedCardNote::{ text: a.text, level: "red", kind: Some(a.kind), more: a.more })
   }
   core_bus::TypedAgentCardView::{
     work: work_text(base_codec::json_arr(agent.turns), session, lang),

@@ -79,33 +79,25 @@ test "a chat without screens has no screen button" {
 }
 
 ///|
-test "an agent's card names its station's screen and opens it" {
-  let calls : Array[Made] = []
-  let t = decide_core(calls, "chat-station-screen")
-  open_agent(collections::opt_unwrap(decide_src.v), screens_chat, "s-c1")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("Willow 的桌面") is Some(_)) { panic("assertion failed at chat_screens_wbtest.mbt:71: its row says the display") }
-  t.tap_text("Willow 的桌面")
-  t.run_for(ui::move_most_ms)
-  match sfbase::app.nav.top() {
-    sfbase::Page::Screen(at) => {
-      if !(at.station == "ws1/st1") { panic("assert_eq failed at chat_screens_wbtest.mbt:76") }
-      if !(at.screen == "desktop") { panic("assert_eq failed at chat_screens_wbtest.mbt:77") }
+test "an agent's sheet names none of its station's screens, one of them driven by an agent or not: they are its station's card's, from the other half of the key over the message field" {
+  for mode in ["chat-station-screen", "chat-station-screens"] {
+    let calls : Array[Made] = []
+    let t = decide_core(calls, mode)
+    open_agent(collections::opt_unwrap(decide_src.v), screens_chat, "s-c1")
+    t.run_for(ui::move_most_ms)
+    if t.find("历史") is None { panic("\{mode}: no agent's sheet") }
+    for said in ["屏幕", "Willow 的桌面", "Willow 的屏幕", "agent 正在操作"] {
+      if t.find(said) is Some(_) { panic("\{mode}: \{said} on the agent's sheet") }
     }
-    _ => { panic("abort: fail at chat_screens_wbtest.mbt:79: not its screen") }
   }
-}
-
-///|
-test "an agent's card says an agent drives one of the screens, and its row opens a menu of them" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-station-screens")
-  open_agent(collections::opt_unwrap(decide_src.v), screens_chat, "s-c1")
+  t.click(.Button, label="Willow")
   t.run_for(ui::move_most_ms)
-  t.tap_text("agent 正在操作")
+  t.tap_text("屏幕")
   t.run_for(ui::move_most_ms)
-  if !(t.find("Willow 的桌面") is Some(_)) { panic("assertion failed at chat_screens_wbtest.mbt:91: its display in the menu") }
-  t.tap_text("登录 - GitHub · agent 正在操作")
+  if !(t.find("Willow 的屏幕") is Some(_)) { panic("assertion failed at chat_screens_wbtest.mbt:91: its display in the menu") }
+  t.tap_text("登录 - GitHub · 整理发布清单 · agent 正在操作")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
     sfbase::Page::Screen(at) => { if !(at.screen == "browser:T1") { panic("assert_eq failed at chat_screens_wbtest.mbt:95") } }

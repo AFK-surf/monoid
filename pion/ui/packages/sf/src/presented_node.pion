@@ -452,6 +452,18 @@ fn panel_clear_at_node(v : view::View) -> Double {
 }
 
 ///|
+/// The line of an untitled dialog's close button, for what stands on it in node `v` of a body that heads itself
+/// (panel_nodes' `heads_itself`): how far under the body's top it starts (over it where that is less than none) and how
+/// tall it is; none elsewhere.
+pub fn untitled_line_node(v : view::View) -> Option[(Double, Double)] {
+  if panel_clear_at_node(v) > 0.0 {
+    Some((dialog_corner_key_inset() - dialog_pad(), dialog_corner_key_side))
+  } else {
+    None
+  }
+}
+
+///|
 /// Whether what a node is in is a sheet's foot whose buttons go across it, each its share (foot_fills, as nodes): lent by
 /// sheet_node to its foot's row; read by button_node and foot_spacer_node.
 // kept across runs: what each sheet lends its foot, let go with it

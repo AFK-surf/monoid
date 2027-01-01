@@ -1589,7 +1589,7 @@ test "an iPhone Duo: the chat's … in the system's bars is a menu of the system
 
 ///|
 test "an iPhone Duo: the chat's station's screens a button of the system's bars, a dot on it while an agent drives one; the short column leaves it to the page" {
-  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-agent-screens")
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-station-screens")
   let said = t.nav_said()
   if !(said.contains("page/chat/screen")) { panic("assertion failed at duo_wbtest.mbt:1520: " + said) }
   if !(nav_icon_of(t, "page/chat/screen", field="title") == Some(sf::t("web-pages.chat.screen"))) { panic("assert_eq failed at duo_wbtest.mbt:1521") }
@@ -1597,7 +1597,7 @@ test "an iPhone Duo: the chat's station's screens a button of the system's bars,
   // (none of the page's own)
   if !(said_at(t, sf::t("web-pages.chat.screen")) is Option::None) { panic("assertion failed at duo_wbtest.mbt:1524: expected true") }
   // the short column (the outer screen): no button of its own there, the first row of the chat's …, its dot on that
-  let s = native_chat(466.0, 678.0, true, side=70.0, mode="chat-agent-screens")
+  let s = native_chat(466.0, 678.0, true, side=70.0, mode="chat-station-screens")
   if s.nav_said().contains("\"id\":\"page/chat/screen\"") { panic("assertion failed at duo_wbtest.mbt:1527: expected false") }
   if !(nav_icon_of(s, "page/chat/more/0", field="title") == Some(sf::t("web-pages.chat.screen"))) { panic("assert_eq failed at duo_wbtest.mbt:1528") }
   if !(s.nav_said().contains("\"id\":\"page/chat/more\",\"title\":\"" + sf::t("common.more") + "\",\"icon\":\"" + sf::icon_path("more") + "\",\"dot\":true")) { panic("assertion failed at duo_wbtest.mbt:1529: " + s.nav_said()) }

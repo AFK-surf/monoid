@@ -1,0 +1,296 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfapp"
+import "sfapptest"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "ui"
+import "utf16"
+import "view"
+
+// An agent's sheet laid out (sfapp's sheets.pion): on the narrowest phone as in a wide window's dialog, in every
+// language, in both looks, at a larger size of words, what stands on one line stands on it, what starts or ends under
+// something else does, and nothing in it is cut but where it says so; what it says of its agent's account and history
+// where little is known of them; nothing of the station it runs on.
+
+///|
+/// The agent's sheet of fixture `mode` over its chat, in window `win` (its width, height and platform) in `lang`, in
+/// Comma's look or still.fail's, at rest; its core's answers as `over` has them.
+fn ast_sheet(mode : String, win : (Double, Double, Int), lang? : String, comma? : Bool, over? : (String, sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
+  let (w, h, platform) = win
+  sfapp::new_run()
+  // (its source made as the tester's tree is, after the tester has set up: what it reads of the look then is told)
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      let base = sffixture::fixture(mode)
+      let src = match over {
+        Some(f) => sfbase::Source::{ ..base, topic_read: fn(name, params) { f(name, base.topic(name, params).get().snapshot()) } }
+        None => base
+      }
+      sfapp::open_fixture_over(mode, src)
+      kept.push(src)
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOOK", if comma.unwrap_or(true) { "comma" } else { "stillfail" }), ("STILLFAIL_LOCALE", lang.unwrap_or("zh")), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp_pages_test/agent_sheet_test.pion:42@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfapptest::sheet_rested(t, "sf-present")
+  t
+}
+
+///|
+/// What sheet `t` shows of words (none of its page's, under it): what they say, their left, their top, their width and
+/// their height.
+fn ast_words(t : ui::Tester) -> Array[(String, Double, Double, Double, Double)] {
+  let (sx, sy, sw, sh) = t.get(view::Role::Dialog).rect
+  collections::arr_map(collections::arr_filter(t
+    .words_said(), fn(w) { w.5 > 0.5 && w.1 >= sx && w.1 < sx + sw && w.2 >= sy && w.2 < sy + sh }), fn(w) { (w.0, w.1, w.2, w.3, w.4) })
+}
+
+///|
+/// What is wrong in how the sheet of fixture `chat-agent-first` is laid out in `t`, its words `scale` times their size,
+/// each said after `tag`.
+fn ast_faults(t : ui::Tester, scale : Double, tag : String) -> Array[String] {
+  let faults : Array[String] = []
+  let must = fn(ok : Bool, what : String) { if !ok { faults.push("\{tag}: \{what}") } }
+  let said = ast_words(t)
+  let one = fn(f : (String) -> Bool, what : String) {
+    let found = collections::arr_filter(said, fn(w) { f(w.0) })
+    must(found.length() == 1, "\{what}: \{found.length()} of it in \{collections::arr_map(said, fn(w) { w.0 }).join(" | ")}")
+    if found.is_empty() { ("", 0.0, 0.0, 0.0, 0.0) } else { found[0] }
+  }
+  let only = fn(s : String) { one(fn(w) { w == s }, s) }
+  let (sx, sy, sw, _) = t.get(view::Role::Dialog).rect
+
+  // its head: its name whole on one line (on two at larger words), its stop on the first, clear of it and of a dialog's
+  // own ×, as tall as that; under it instead where larger words leave the name too little beside it
+  let name = only("Gemini 4 Neon · low")
+  let drawn = t.lines_of(name.0)
+  must(drawn.join("") == name.0 && drawn.length() <= (if scale == 1.0 { 1 } else { 2 }), "its name drawn as \{drawn.join(" / ")}")
+  let name_at = name.2 + name.4 / sf::dmax(1.0, drawn.length().to_double()) / 2.0
+  let stop = t.get(view::Role::Button, label=sfbase::tr("android-chat.agent.stop")).rect
+  if scale > 1.0 && stop.1 >= name.2 + name.4 {
+    must(drawn.length() == 1, "its stop under its name, which is drawn as \{drawn.join(" / ")}")
+  } else {
+    must((stop.1 + stop.3 / 2.0 - name_at).abs() <= 1.0, "its stop at \{stop.1 + stop.3 / 2.0}, its name's first line at \{name_at}")
+    must(stop.0 >= name.1 + name.3, "its stop from \{stop.0}, its name to \{name.1 + name.3}")
+  }
+  match t.query(view::Role::Button, label=sf::t("common.close")) {
+    Some(x) => {
+      must(stop.0 + stop.2 + 4.0 <= x.rect.0, "its stop to \{stop.0 + stop.2}, the × from \{x.rect.0}")
+      must((stop.1 - x.rect.1).abs() <= 0.6 && (stop.3 - x.rect.3).abs() <= 0.6, "its stop at \{stop.1}+\{stop.3}, the × at \{x.rect.1}+\{x.rect.3}")
+    }
+    None => must(stop.1 >= sy, "its stop at \{stop.1}, over the sheet's \{sy}")
+  }
+
+  // under its name where it stands, how long with it, then its latest lines, each where its name starts
+  let first = only("进行中 · 22s")
+  let lines = [first, only("读取对话"), only("读取 output.txt"), only("请求中")]
+  must(first.2 >= stop.1 + stop.3 - 1.0, "\{first.0} at \{first.2}, its stop down to \{stop.1 + stop.3}")
+  let mut over = name
+  for l in lines {
+    must((l.1 - name.1).abs() <= 0.6, "\{l.0} from \{l.1}, its name from \{name.1}")
+    must(l.2 >= over.2 + over.4 - 1.0, "\{l.0} at \{l.2}, \{over.0} down to \{over.2 + over.4}")
+    over = l
+  }
+
+  // its rows: what each is about where its name starts, what there is of it at the line's end, its icon and its chevron
+  // on that line
+  let effort = sfpages::effort_text("low")
+  let rows = [
+    ("android-chat.new.model", fn(w : String) { w == "Gemini 4 Neon · " + effort }),
+    ("android-chat.agent.account", fn(w : String) { w.starts_with("lin.") && w != "lin.work2027@example.com" }),
+    ("android-chat.agent.history", fn(_ : String) { false }), ("android-chat.agent.context", fn(_ : String) { false }),
+  ]
+  // (looked for where they stand alone: what its page draws under a dialog is among what is drawn too)
+  let marks = collections::arr_filter(t.shape_boxes(), fn(b) { b.3 > 0.0 && b.3 < 30.0 })
+  let ends : Array[(String, Double)] = []
+  let arrows : Array[Double] = []
+  let icons : Array[Double] = []
+  for row in rows {
+    let label = only(sfbase::tr(row.0))
+    let at = label.2 + label.4 / 2.0
+    must((label.1 - name.1).abs() <= 0.6, "\{label.0} from \{label.1}, its name from \{name.1}")
+    must(label.2 >= over.2 + over.4 - 1.0, "\{label.0} at \{label.2}, \{over.0} down to \{over.2 + over.4}")
+    over = label
+    let on = collections::arr_filter(marks, fn(b) { (b.2 + b.4 / 2.0 - at).abs() <= 1.0 })
+    let before = collections::arr_filter(on, fn(b) { b.1 >= label.1 - 32.0 && b.1 + b.3 <= label.1 })
+    let after = collections::arr_filter(on, fn(b) { b.1 >= sx + sw - 48.0 && b.1 + b.3 <= sx + sw })
+    must(before.length() == 1, "\{label.0}: \{before.length()} icons on its line")
+    must(after.length() == 1, "\{label.0}: \{after.length()} chevrons on its line")
+    if before.length() == 1 { icons.push(before[0].1 + before[0].3 / 2.0) }
+    if after.length() == 1 { arrows.push(after[0].1 + after[0].3) }
+    let value = collections::arr_filter(said, fn(w) { (row.1)(w.0) && w.2 >= label.2 - 2.0 })
+    for v in value {
+      must((v.2 + v.4 / 2.0 - at).abs() <= 1.0, "\{v.0} at \{v.2 + v.4 / 2.0}, \{label.0} at \{at}")
+      must(v.1 >= label.1 + label.3 + 4.0, "\{v.0} from \{v.1}, \{label.0} to \{label.1 + label.3}")
+      if after.length() == 1 { must(v.1 + v.3 + 4.0 <= after[0].1, "\{v.0} to \{v.1 + v.3}, its chevron from \{after[0].1}") }
+      ends.push((v.0, v.1 + v.3))
+    }
+  }
+  must(ends.length() == 2, "its model and its account said: \{ends.length()} of them")
+  for e in ends { must((e.1 - ends[0].1).abs() <= 0.6, "\{e.0} ends at \{e.1}, \{ends[0].0} at \{ends[0].1}") }
+  for a in arrows { must((a - arrows[0]).abs() <= 0.6, "a chevron ends at \{a}, another at \{arrows[0]}") }
+  for i in icons { must((i - icons[0]).abs() <= 0.6, "an icon's middle at \{i}, another's at \{icons[0]}") }
+
+  // what its account is on, first under the account where that starts, then what is left of it, each whole
+  let account = only(sfbase::tr("android-chat.agent.account"))
+  let tier = only("Ultra 20x")
+  must((tier.1 - name.1).abs() <= 0.6 && tier.2 >= account.2 + account.4 - 1.0, "Ultra 20x at \{tier.1}, \{tier.2}")
+  let history = only(sfbase::tr("android-chat.agent.history"))
+  for s in ["5h", "100%", "W", "79%"] {
+    let chip = only(s)
+    must(chip.2 >= account.2 + account.4 - 1.0 && chip.2 + chip.4 <= history.2 + 1.0, "\{s} at \{chip.2}, between \{account.2 + account.4} and \{history.2}")
+  }
+
+  // at its first turn, never that it never ran
+  let never = sfbase::tr("android-chat.agent.history.none")
+  must(!collections::arr_any(said, fn(w) { w.0.contains(never) }), "\{never}, of one at work")
+
+  // of the station it runs on, nothing: its card's, from its own half of the key over the message field
+  let station = ["Willow", "Station", "/Users/lin", sf::t("web-main.skillMenu.source.session"), sf::t("web-pages.stations.move.menu"), sf::t("web-pages.chat.handoff.menu"), sf::t("web-pages.chat.screen")]
+  for s in station { must(!collections::arr_any(said, fn(w) { w.0.contains(s) }), "\{s} in it") }
+
+  // (the card of its chat's page, under it, is looked at with that page)
+  for f in collections::arr_concat(t.audit(), t.words_over_now()) {
+    if !f.contains("options_card_node.pion") { faults.push("\{tag}: \{f}") }
+  }
+  faults
+}
+
+///|
+test "an agent's sheet, on the narrowest phone as in a dialog, in every language and look, at a larger size of words: its name, where it stands, its latest lines and what its rows are about start on one line, what there is of each row ends on one, its stop, its icons and its chevrons on the first line of what they stand beside; nothing cut, nothing of its station" {
+  let faults : Array[String] = []
+  let screens : Array[((Double, Double, Int), String, Bool)] = []
+  for w in [320.0, 346.0, 390.0, 412.0] {
+    for lang in ["zh", "en"] { screens.push(((w, 860.0, 2), lang, true)) }
+  }
+  for lang in ["ja", "ko", "zh-TW"] { screens.push(((346.0, 795.0, 2), lang, true)) }
+  for s in [((320.0, 720.0, 2), "ja", true), ((346.0, 795.0, 2), "zh", false), ((1280.0, 860.0, 0), "zh", true), ((1280.0, 860.0, 0), "en", false)] { screens.push(s) }
+  for s in screens {
+    let (win, lang, comma) = s
+    let t = ast_sheet("chat-agent-first", win, lang=lang, comma=comma)
+    for scale in [1.0, sfapptest::words_large_scale] {
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+      faults.extend(ast_faults(t, scale, "\{win.0} wide, \{lang}, \{if comma { "Comma's look" } else { "still.fail's" }}, words at \{scale}"))
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() { panic("\{faults.length()} of them:\n" + faults.join("\n")) }
+}
+
+///|
+/// A core's answers with its chat's agents as `edit` has them, its agent's card as `card` has it (none: not read yet).
+fn ast_over(edit : (collections::OrderedMap[String, codec::Json]) -> Unit, card : Option[codec::Json]) -> (String, sfbase::Topic) -> sfbase::Topic {
+  fn(name, got) {
+    match (name, got.value) {
+      ("agentCard", _) => sfbase::Topic::{ ..got, value: card }
+      ("chat", Some(codec::Json::Object(chat))) => {
+        let o = chat.copy()
+        o.set("agents", codec::Json::Array(collections::arr_map(settings::items(got.value, "agents"), fn(a) {
+          guard a is codec::Json::Object(m) else { return a }
+          let agent = m.copy()
+          edit(agent)
+          codec::Json::Object(agent)
+        })))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+      }
+      _ => got
+    }
+  }
+}
+
+///|
+test "an agent's history in its sheet: that it never ran is said of one at rest no turn of which began, and only once its card is read" {
+  let read = settings::obj([("latest", codec::Json::Array([])), ("attention", codec::Json::Array([]))])
+  let turn = settings::obj([("kind", settings::str("message")), ("ending", settings::str("all_done"))])
+  let cases = [
+    ("at its first turn", "running", false, Some(read), false), ("at rest, a turn of it over", "idle", true, Some(read), false),
+    ("at rest, none of it begun", "idle", false, Some(read), true), ("its card not read yet", "idle", false, None, false),
+  ]
+  for c in cases {
+    let (what, status, ran, card, said) = c
+    let t = ast_sheet("chat-agent-first", (390.0, 844.0, 2), over=ast_over(fn(agent) {
+      agent.set("status", settings::str(status))
+      guard agent.get("session") is Some(codec::Json::Object(m)) else { return }
+      let session = m.copy()
+      session.set("lastTurn", if ran { turn } else { codec::Json::Null })
+      agent.set("session", codec::Json::Object(session))
+    }, card))
+    let never = sf::t("android-chat.agent.history.none")
+    let found = collections::arr_any(ast_words(t), fn(w) { w.0 == never })
+    if found != said { panic("\{what}: \{never} said \{found}: \{collections::arr_map(ast_words(t), fn(w) { w.0 }).join(" | ")}") }
+    // (read out as it is drawn)
+    let row = collections::arr_filter(t.all(.Button, has=sf::t("android-chat.agent.history")), fn(b) { b.label.starts_with(sf::t("android-chat.agent.history")) })
+    if row.length() != 1 || row[0].label.contains(never) != said { panic("\{what}: read out \{collections::arr_map(row, fn(b) { b.label }).join(" | ")}") }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent's account in its sheet: what it is on first on its allowance's line; on a line alone where nothing is known of that, its allowance alone where it is on nothing known, no line with neither" {
+  let window = fn(label : String, mark : String, left : Double) {
+    settings::obj([("label", settings::str(label)), ("mark", settings::str(mark)), ("left", codec::Json::Number(left, Option::None)), ("level", settings::str("ok")), ("refills", settings::str("3 小时后刷新"))])
+  }
+  let quota = settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([window("5 小时", "5H", 62.0), window("每周", "W", 18.0)]))])
+  for c in [("Max 20x", true), ("Max 20x", false), ("", true), ("", false)] {
+    let (plan, known) = c
+    let what = "\{if plan == "" { "on nothing known" } else { plan }}, its allowance \{if known { "known" } else { "not known" }}"
+    let t = ast_sheet("chat-agent", (390.0, 844.0, 2), over=ast_over(fn(agent) {
+      let account = [("name", settings::str("林的 Max"))]
+      if plan != "" { account.push(("planText", settings::str(plan))) }
+      if known { account.push(("quota", quota)) }
+      agent.set("account", settings::obj(account))
+      agent.set("profile", codec::Json::Null)
+    }, Some(settings::obj([("latest", codec::Json::Array([])), ("attention", codec::Json::Array([]))]))))
+    let words = ast_words(t)
+    let at = fn(s : String) { collections::arr_iter(words).find_first(fn(w) { w.0 == s }) }
+    let (label, next) = match (at(sf::t("android-chat.agent.account")), at(sf::t("android-chat.agent.history"))) {
+      (Some(a), Some(b)) => (a, b)
+      _ => panic("\{what}: its rows")
+    }
+    // its rows a line further apart where there is something of it under it
+    let apart = next.2 - label.2
+    if (plan != "" || known) != (apart > label.4 * 2.9) { panic("\{what}: 历史 \{apart} under 账号") }
+    match at(plan) {
+      _ if plan == "" => ()
+      Some(p) => {
+        if (p.1 - label.1).abs() > 0.6 || p.2 < label.2 + label.4 - 1.0 || p.2 + p.4 > next.2 { panic("\{what}: \{plan} at \{p.1}, \{p.2}") }
+        if known && at("5h").unwrap_or(p).1 <= p.1 + p.3 { panic("\{what}: \{plan} before what is left of it") }
+      }
+      None => panic("\{what}: \{plan}")
+    }
+    for s in ["62%", "18%"] { if at(s) is Some(_) != known { panic("\{what}: \{s}") } }
+    // read out with its row, in that order
+    let read = collections::arr_filter(["账号 林的 Max · 自动", plan, if known { "5h 62% W 18%" } else { "" }], fn(s) { s != "" }).join(" ")
+    if t.query(.Button, label=read) is None { panic("\{what}: read out \{read}: \{t.semantics_dump()}") }
+    if t.squeeze_faults() != [] { panic("\{what}: \{t.squeeze_faults().join("\n")}") }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "an agent's sheet: how long it has stood so is never parted over two lines, at any width" {
+  for w in [320.0, 346.0, 360.0, 375.0, 390.0, 402.0, 412.0, 430.0] {
+    let t = ast_sheet("chat-agent-working", (w, 860.0, 2))
+    for scale in [1.0, sfapptest::words_large_scale] {
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+      let lines = t.lines_of("等待：")
+      let whole = lines.join("")
+      let since = utf16::substr(whole, start=collections::opt_unwrap(utf16::find(whole, " · ")) + 3)
+      if !since.contains("/") { panic("\{w} wide, words at \{scale}: how long: \{whole}") }
+      if !collections::arr_any(lines, fn(l) { l.contains(since) }) { panic("\{w} wide, words at \{scale}: \{since} parted: \{lines.join(" ⏎ ")}") }
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}

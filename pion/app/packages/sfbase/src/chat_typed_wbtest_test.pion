@@ -621,6 +621,23 @@ test "view_mark string head resolves through chat_head_raw_of, chat_head_raw, ch
 }
 
 ///|
+test "chat_folder: the folder of the first of a chat's agents that says one; none said, no chat, or the chat on another station, nothing" {
+  let chat = fn(folders : Array[String], moved : String) {
+    let agents = collections::arr_map(folders, fn(f) { "{\"session\":{\"key\":\"a\",\"runtime\":\"claude\",\"process\":\"idle\",\"pending\":0,\"statusText\":\"\",\"tone\":\"\",\"titleText\":\"\",\"agentText\":\"\",\"runtimeText\":\"\",\"efforts\":[]" + f + "},\"status\":\"idle\",\"attention\":[],\"jobs\":[]}" }).join(",")
+    let on = if moved == "" { "" } else { ",\"threadMoved\":true,\"threadStation\":\"" + moved + "\"" }
+    Some(ct_snap(ct_norm_chat(op_json("{\"title\":\"\",\"agents\":[" + agents + "]" + on + "}"))))
+  }
+  let at = fn(path : String) { ",\"workspace\":\"" + path + "\"" }
+  let of = fn(h : Option[core_bus::TypedChatView]) { chat_folder(h, "ws1/st1", "ws1/st1") }
+  ct_must(of(chat([at("/work/a"), at("/work/b")], "")) == "/work/a", "chat_folder: the first")
+  ct_must(of(chat(["", at(""), at("/work/b")], "")) == "/work/b", "chat_folder: the first that says one")
+  ct_must(of(chat([""], "")) == "" && of(chat([], "")) == "" && of(Option::None) == "", "chat_folder: none")
+  // (a chat moved: its folder is where it went, none of the station its page was opened on)
+  let moved = chat([at("/work/a")], "ws1/st2")
+  ct_must(chat_folder(moved, "ws1/st1", "ws1/st2") == "/work/a" && of(moved) == "", "chat_folder: moved")
+}
+
+///|
 test "chat_moving reads moving directly off a typed chat head without chatRow" {
   let old_lookup = chats_typed_lookup.v
   let moving_chat = ct_norm_chat(op_json(

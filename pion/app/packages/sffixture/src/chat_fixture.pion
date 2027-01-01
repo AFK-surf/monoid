@@ -444,13 +444,15 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_none_shown(rich_chat(f.older))
         } else if f.mode == "chat-need" {
           with_need(rich_chat(f.older))
+        } else if f.mode == "chat-need-long" {
+          with_need(fix_detailed_chat(rich_chat(f.older)), need=need_state_long)
         } else if f.mode == "chat-working" {
           with_working(rich_chat(f.older))
         } else if f.mode == "chat-working-long" || f.mode == "chat-working-stuck" || f.mode == "chat-working-offline" {
           with_working_as(rich_chat(f.older), f.mode)
         } else if f.mode == "chat-update" {
           with_station_update(rich_chat(f.older))
-        } else if f.mode == "chat-station-screen" || f.mode == "chat-station-screens" || f.mode == "chat-agent-screens" {
+        } else if f.mode == "chat-station-screen" || f.mode == "chat-station-screens" {
           with_chat_screens(rich_chat(f.older), f.mode != "chat-station-screen")
         } else if f.mode == "chat-remote" || f.mode == "chat-terminal-side" {
           with_chat_remote(rich_chat(f.older), f.mode == "chat-terminal-side", f.test_channel)
@@ -573,7 +575,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       let away = f.mode.starts_with("chat-handoff") || f.mode.starts_with("chat-cold-deep-") || fixture_moving_step(f) == 3
       let co_st1 = f.mode == "chat-peek-console-only"
       let cm_st1 = f.mode == "chat-peek-console-machine"
-      let st1_pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", codec::Json::String("glyph:desktop")), ("summary", codec::Json::String("Apple M1 Pro · 2 个 agent 在工作")), (// how it is, as the core says it (StationView stateText, problems)
+      let st1_pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", codec::Json::String(if f.mode == "chat-agent-first" { "glyph:color-mini-pc-studio" } else { "glyph:desktop" })), ("summary", codec::Json::String("Apple M1 Pro · 2 个 agent 在工作")), (// how it is, as the core says it (StationView stateText, problems)
         "stateText", if away { codec::Json::String("18 分钟前在线") } else { codec::Json::String("2 个 agent 正在运行") }), ("stateBusy", (if (!away) { codec::Json::True } else { codec::Json::False })), ("problems", codec::Json::Array([])), ("version", codec::Json::String("0.1.4765")), ("online", (if (!away) { codec::Json::True } else { codec::Json::False })), (// its machine and network as its card (settings/station_peek.mbt) and its page (src/sfdesk
         // station_page.mbt) show them
         "host", codec::Json::Object(collections::ordered_map_from_array([("hostname", codec::Json::String("willow.local")), ("os", codec::Json::String("darwin")), ("arch", codec::Json::String("arm64")), ("cpus", codec::Json::Number(10.0, Option::None)), ("cpuModel", codec::Json::String("Apple M1 Pro")), ("load", codec::Json::Number(3.1, Option::None)), ("uptimeSec", codec::Json::Number(1036800.0, Option::None)), ("stationRssBytes", codec::Json::Number(0.0, Option::None)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("summary", codec::Json::String("")), ("line", codec::Json::String("")), ("facts", codec::Json::Array([])), ("usage", codec::Json::String("")), ("stationText", codec::Json::String("")), ("identity", codec::Json::String("MacBook Pro · Apple M1 Pro")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("CPU")), ("short", codec::Json::String("CPU")), ("percent", codec::Json::Number(28.0, Option::None)), ("left", codec::Json::Number(72.0, Option::None)), ("level", codec::Json::String("ok")), ("value", codec::Json::String("")), ("remaining", codec::Json::String("空闲 72%")), ("big", codec::Json::String("72")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 3.1"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("内存")), ("short", codec::Json::String("内存")), ("percent", codec::Json::Number(82.0, Option::None)), ("left", codec::Json::Number(18.0, Option::None)), ("level", codec::Json::String("amber")), ("value", codec::Json::String("")), ("remaining", codec::Json::String("剩 5.8 G")), ("big", codec::Json::String("5.8")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 32 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("磁盘")), ("short", codec::Json::String("磁盘")), ("percent", codec::Json::Number(58.0, Option::None)), ("left", codec::Json::Number(42.0, Option::None)), ("level", codec::Json::String("ok")), ("value", codec::Json::String("")), ("remaining", codec::Json::String("剩 420 G")), ("big", codec::Json::String("420")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 1 TB"))]))])), ("uptimeText", codec::Json::String("已运行 12 天")), ("madeOf", codec::Json::String("Apple M1 Pro · 10 核 · arm64 · macOS 26.1 · willow.local")), ("egressText", codec::Json::String("出口 美国"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("38 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("1.4 MB/s")), ("up", codec::Json::String("96 KB/s")), ("downTotal", codec::Json::String("212 MB")), ("upTotal", codec::Json::String("9.6 MB"))]))), (// (drive-roots: a member's, who browses only the folders it pins)
@@ -3180,9 +3182,11 @@ fn with_unanswered_turn(v : codec::Json, retried : Bool) -> codec::Json {
 }
 
 ///|
-/// The chat `v` ending on an agent's need with no card ("chat-need"): what it asks, waiting for a person, nothing to
-/// pick; what it needs said at the chat's end, let go there (the core's `stateAsk`).
-pub fn with_need(v : codec::Json) -> codec::Json {
+/// The chat `v` ending on an agent's need with no card ("chat-need"; "chat-need-long": in words of several lines, its
+/// agent's model and how hard it thinks told): what it asks, waiting for a person, nothing to pick; what it needs
+/// (`need`) said at the chat's end, let go there (the core's `stateAsk`).
+pub fn with_need(v : codec::Json, need? : (String, String, String)) -> codec::Json {
+  let need = match need { Some(n) => n, None => need_state }
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
@@ -3192,9 +3196,9 @@ pub fn with_need(v : codec::Json) -> codec::Json {
       }
       all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), "你在手机上试一下新的列表，有问题截个图给我。", "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_human"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
-      o.set("stateText", codec::Json::String(need_state.0))
-      o.set("stateLead", codec::Json::String(need_state.1))
-      o.set("stateRest", codec::Json::String(need_state.2))
+      o.set("stateText", codec::Json::String(need.0))
+      o.set("stateLead", codec::Json::String(need.1))
+      o.set("stateRest", codec::Json::String(need.2))
       o.set("stateAsk", codec::Json::Number(12.0, Option::None))
       o.set("askBack", codec::Json::Number(12.0, Option::None))
       codec::Json::Object(o)
@@ -3598,7 +3602,7 @@ pub fn with_flag(v : codec::Json, name : String) -> codec::Json {
 }
 
 ///|
-/// chat-station-screen(s), chat-agent-screens: the screens of the station it runs on (ChatView's `screens`): its
+/// chat-station-screen(s): the screens of the station it runs on (ChatView's `screens`): its
 /// display alone, or with a tab of its browser an agent drives.
 pub fn with_chat_screens(v : codec::Json, more : Bool) -> codec::Json {
   let desktop : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的桌面")), ("line", codec::Json::String("桌面 · 3024×1964"))]))

@@ -85,10 +85,13 @@ pub fn quiet_card_node(parent : view::View, rows : (view::View) -> Unit, last? :
 ///|
 /// A row of a quiet card (info_row's) in `parent`, laid out `look` (quiet_row_middle, or its tile's, its dot's, its
 /// top's), its ground round as a row of the ladder's; what `body` makes in it; pressed (`press`; none: a row that leads
-/// nowhere), `press` done, rippling round its corner, read out a button named `label`. Its node.
+/// nowhere), `press` done, rippling round its corner, read out a button named `label`. `on_first`: one whose words may go
+/// on in lines, its parts on the first of them, which stands as far from the row's top as a row of one line has its own
+/// (so one of one line is on its middle). Its node.
 
-pub fn quiet_row_node(parent : view::View, label : () -> String, body : (view::View) -> Unit, look? : ui::Style, press? : () -> Unit, loc~ : String = "") -> view::View {
+pub fn quiet_row_node(parent : view::View, label : () -> String, body : (view::View) -> Unit, look? : ui::Style, on_first? : Bool, press? : () -> Unit, loc~ : String = "") -> view::View {
   let look = match look { Some(v) => v, None => quiet_row_middle }
+  let on_first = match on_first { Some(v) => v, None => false }
 
   parent.box(made_for=loc, fn(b) {
     let corner = quiet_row_corner_of(b)
@@ -99,7 +102,16 @@ pub fn quiet_row_node(parent : view::View, label : () -> String, body : (view::V
         theme().items.least
       }
     }
-    style_node(b, fn() { look.then(ui::style(min_h=.Fixed(min_h()))) }, loc="src/controls/agent_stats_node.pion@ui")
+    style_node(b, fn() {
+      let least = min_h()
+      let row = look.then(ui::style(min_h=.Fixed(least)))
+      if on_first {
+        let over = dmax((least - node_line(b, (theme().t.ui, theme().t.ui_line))) / 2.0, ui::Space::S1.px())
+        row.then(ui::style(py=inset_room(over), align=.AStart))
+      } else {
+        row
+      }
+    }, loc="src/controls/agent_stats_node.pion@ui")
     b.radius(.Is(corner), loc="src/controls/agent_stats_node.pion@ui") |> ignore
     match press {
       Some(f) => rippled_node(loc=loc, b, f, corner, label)

@@ -223,6 +223,14 @@ fn quota_part_mark(group : String, w : Option[core_bus::TypedPickQuotaWindow]) -
 }
 
 ///|
+/// The one model pool all of `windows` are of, by its group display name (`Gemini`); "" where one is another's, or the
+/// account's own.
+fn quota_one_pool(windows : Array[core_bus::TypedPickQuotaWindow]) -> String {
+  let pool = collections::opt_map(collections::arr_get(windows, 0), quota_group_name).unwrap_or("")
+  if collections::arr_any(windows, fn(w) { quota_group_name(w) != pool }) { "" } else { pool }
+}
+
+///|
 /// The lines an allowance's windows divide into when one line cannot hold them all: two windows stay together (and
 /// wrap only if the line is narrower than a pair); more than two put the account's own windows on the first line (four
 /// unscoped windows balanced two and two), each multi-window model pool (`scope` shared by more than one window, such as

@@ -1174,6 +1174,11 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
           ]))), error: Option::None, version: 1 }
         }
         let snap = base.topic(name, params).get().snapshot()
+        if name == "chatRow" && chat_loaded.get() && snap.value is Some(codec::Json::Object(row)) {
+          let moved = row.copy()
+          moved.set("station", codec::Json::String("ws1/st2"))
+          return sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(moved)) }
+        }
         guard name == "chat" else { return snap }
         if !chat_loaded.get() {
           return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
@@ -1371,22 +1376,25 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
   }
   tm.key(ui::key_escape)
   tm.run_for(ui::move_most_ms)
-  // Phone agent sheet + workspace dir row click must push Drive(ws1/st2, /work).
+  // Phone: the agent's sheet names no folder; its station's card, off its half of the key over the message field, 文件 ›
+  // 工作目录 pressed, must push Drive(ws1/st2, /work).
+  let folder_said = sfbase::tr("web-main.skillMenu.source.session")
   open_agent(m_src, r, "chat-b-21")
   tm.run_for(ui::move_most_ms)
-  match tm.try_click(.Button, label=sfbase::tr("web-main.skillMenu.source.session") + " /work") {
-    Ok(_) => {
-      tm.run_for(ui::move_most_ms)
-      match sfbase::app.nav.top() {
-        sfbase::Page::Drive(d) => if d.station != "ws1/st2" || d.root != Some("/work") { panic("agent workspace must open Drive on ws1/st2 /work, got " + d.station) }
-        _ => panic("agent workspace must push Page::Drive")
-      }
-      sfbase::app.nav.pop()
-      tm.run_for(ui::move_most_ms)
-    }
-    Err(e) => panic("open_agent workspace row not found/clickable: " + e)
-  }
+  if tm.find(folder_said) is Some(_) { panic("the agent's sheet names the folder it works in") }
   tm.key(ui::key_escape)
+  tm.run_for(ui::move_most_ms)
+  tm.click(.Button, label="Oak")
+  tm.run_for(ui::move_most_ms)
+  tm.tap_text(sf::t("android-misc.drive.title"))
+  tm.run_for(ui::move_most_ms)
+  tm.tap_text(folder_said)
+  tm.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    sfbase::Page::Drive(d) => if d.station != "ws1/st2" || d.root != Some("/work") { panic("the chat's folder must open Drive on ws1/st2 /work, got " + d.station) }
+    _ => panic("the chat's folder must push Page::Drive")
+  }
+  sfbase::app.nav.pop()
   tm.run_for(ui::move_most_ms)
   // Clean leave.
   chat_left(m_src, r)

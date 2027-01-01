@@ -55,12 +55,12 @@ test "typed agent_attention covers account, quota levels, resetsAt edges and dis
   let q6 = atp_quota(q[6])
   atp_must(q6.left == 8L && q6.until is None && q[6].more is None, "missing resetsAt")
   atp_must(q[7].kind == "disk", "disk appended last")
-  // Verify card_agent consumes typed attention directly while omitting quota notes.
+  // Verify card_agent consumes typed attention directly while omitting quota and disk notes.
   let raw = session_state::raw_session(pst_parse("{\"key\":\"k\",\"profile\":\"p-q\"}"))
   let card = agent_card(card_agent(ov, raw, c), base_codec::json_obj([]), [], "en", now.to_double())
   let notes = card.attention.items
-  atp_must(notes.length() == 1 && notes[0].kind == Some("disk") && notes[0].level == "amber", "card omits quota, keeps disk amber")
+  atp_must(notes.is_empty(), "card omits its account's quota and its station's disk")
   let fcard = agent_card(card_agent(ov, session_state::raw_session(pst_parse("{\"key\":\"k\",\"profile\":\"p-fail\"}")), c), base_codec::json_obj([]), [], "en", now.to_double())
   let fnotes = fcard.attention.items
-  atp_must(fnotes.length() == 2 && fnotes[0].kind == Some("account") && fnotes[0].level == "red" && fnotes[0].more == Some("net down"), "card keeps account red + more")
+  atp_must(fnotes.length() == 1 && fnotes[0].kind == Some("account") && fnotes[0].level == "red" && fnotes[0].more == Some("net down"), "card keeps account red + more")
 }
