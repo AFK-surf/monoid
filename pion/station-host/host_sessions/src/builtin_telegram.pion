@@ -1,4 +1,4 @@
-// Built-in Telegram connect bridge (default on; set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back to native):
+// Built-in Telegram connect bridge (opt-in via `STILLFAIL_TELEGRAM_PLUGIN=1`; defaults to native):
 // runs the embedded `connect_telegram.wasm` (`builtin_telegram_wasm.pion`, single-binary zero external file
 // dependency; overridable via `STILLFAIL_TELEGRAM_PLUGIN_WASM`) under `ConnectDriver v2` while keeping native
 // routing keys (`kind: "telegram"` / `"telegram-edit"` / `"telegram-pair"`, `connect_id: cfg.id`,
@@ -8,7 +8,7 @@
 // Outbound posts, downloads, typing, reactions, and cross-station card closing route through
 // `connect_telegram.wasm` (`connects_telegram_out.pion`); inbound callback answers/edits run inside
 // `connect_telegram.wasm` directly. Falls back to native `host_connects` only after a 409 conflict stops
-// inbound polling, when re-entrant during inbound ack wait, or when `STILLFAIL_TELEGRAM_PLUGIN=0`.
+// inbound polling, when re-entrant during inbound ack wait, or when `STILLFAIL_TELEGRAM_PLUGIN` is not opted in.
 // Hold-offset album (`media_group_id`) aggregation runs inside `connect_telegram.wasm` (`limit: 10` in host mode,
 // 500ms idle / 1500ms max hold without advancing `tg:offset` until settled and accepted).
 //
@@ -28,7 +28,7 @@
 // `builtin_telegram_parity_test.pion`, and `blackbox-http-telegram.test.ts`):
 // | # | Scenario / Transition                      | Trigger                                   | Expected State / Invariant |
 // |---|--------------------------------------------|-------------------------------------------|----------------------------|
-// | 1 | Default on (`=0` rollback)                 | Unset or `!= "0"`, embedded Wasm OK       | `telegram_plugin_active=true`, `plugin_handled_kinds=["telegram"]`, `getMe` 200 -> `Opened` |
+// | 1 | Opt-in (`=1`/`true`/`TRUE`; default off)   | `STILLFAIL_TELEGRAM_PLUGIN=1` + Wasm OK   | `telegram_plugin_active=true`, `plugin_handled_kinds=["telegram"]`, `getMe` 200 -> `Opened` |
 // | 2 | Startup failure backoff recovery           | Uncancelled startup fail (e.g. net init)  | Retryable exit -> shared `1s -> 2s -> 5s -> 15s -> 30s -> 60s` backoff; fresh `ConnectInbox` per attempt; `stop`/`Reconnect` wakes at once |
 // | 3 | 3 crashes/min backoff recovery             | Driver exits uncancelled (e.g. closed inbox / trap) | Enters same backoff ladder (`1s..60s`) with fresh `ConnectInbox`, resets on `connected` |
 // | 4 | HTTP 409 conflict (inbound stop, out live) | `getUpdates` 409 (`stopped_conflict`)     | Inbound stops (no 409 spam), `conflict_stopped=1`, `AuthFailed` reported; `connects_telegram_out` falls through to native `sendMessage` |

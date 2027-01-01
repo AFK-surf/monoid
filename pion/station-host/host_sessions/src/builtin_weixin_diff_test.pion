@@ -4,7 +4,7 @@
 // `host_connects::builtin_weixin_wasm.pion`.
 //
 // Covers every state transition in `builtin_weixin.pion`:
-// 1. Toggle default on (`0`/`false` rolls back to native) + SHA-256 verified embedded Wasm load + built-in allowPrivateIp
+// 1. Toggle default off (opt-in via `STILLFAIL_WEIXIN_PLUGIN=1`/`true`/`TRUE`) + SHA-256 verified embedded Wasm load + built-in allowPrivateIp
 // 2. Normal text recv/send (context_token echo + Markdown filter + split + 200 validation)
 // 3. Voice transcript inbound parity
 // 4. Quoted reply (`ref_msg`) inbound parity
@@ -364,13 +364,21 @@ fn wxdiff_hex_decode(hex : String) -> Bytes {
 test "builtin_weixin_embedded_wasm_and_kv_hot_toggle" (w : World) {
   station_sys::set_world(w)
   wxdiff_clear_env()
-  wxdiff_ck(host_connects::weixin_plugin_enabled(), "plugin toggle default on")
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "plugin toggle default off")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "")
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN empty disables plugin")
   wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "0")
   wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=0 disables plugin")
   wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "false")
   wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=false disables plugin")
   wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "FALSE")
   wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=FALSE disables plugin")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "custom")
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=custom disables plugin")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "true")
+  wxdiff_ck(host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=true enables plugin")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "TRUE")
+  wxdiff_ck(host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=TRUE enables plugin")
   wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "1")
   wxdiff_ck(host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=1 enables plugin")
   wxdiff_clear_env()

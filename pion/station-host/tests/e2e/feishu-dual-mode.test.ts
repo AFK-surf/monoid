@@ -1,5 +1,5 @@
 // Dual-mode whole-station end-to-end regressions for the built-in Feishu plugin
-// (`STILLFAIL_FEISHU_PLUGIN=0` native worker vs `STILLFAIL_FEISHU_PLUGIN=1` and unset default-ON plugin).
+// (`STILLFAIL_FEISHU_PLUGIN=0` and unset default native worker vs `STILLFAIL_FEISHU_PLUGIN=1` opt-in plugin).
 // Covers: gapmany, gapdrop, gapstop, gaphang (token endpoint held 12s without blocking live ACKs),
 // 12s slow inbound download without blocking other groups, 40 MiB inbound download via native
 // `feishu_download_resource`, 140 KB short-word text/post push (no disconnect + truncation notice),
@@ -106,7 +106,7 @@ function makeStation(mode: PluginMode, feishuBase: string) {
 }
 
 async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapstop" | "gaphang") {
-  const on = mode !== "off";
+  const on = mode === "on";
   const feishu = await FakeFeishu.start();
   closers.push(() => void feishu.close());
   if (on) {
@@ -282,10 +282,10 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
     assert.ok((await waitForTrue("seen position advanced to 70", () => seen() === 70, s.err, 5000)) !== null, `${mode}/${kase}: seen position advanced to 70`);
 
     const logText = [...earlier, ...s.said().split("\n")].join("\n");
-    if (mode === "default" || mode === "on") {
+    if (mode === "on") {
       assert.match(logText, /feishu: built-in plugin mode active/, `${mode}: expected built-in plugin startup log`);
     } else {
-      assert.match(logText, /feishu: built-in plugin mode disabled/, `${mode}: expected rollback startup log`);
+      assert.match(logText, /feishu: built-in plugin mode disabled/, `${mode}: expected native startup log`);
     }
     assert.doesNotMatch(logText, /memory grew past the manifest|panic|quarantin/i, `${mode}/${kase}: unexpected trap/panic`);
   } finally {
@@ -295,7 +295,7 @@ async function runGapCase(mode: PluginMode, kase: "gapmany" | "gapdrop" | "gapst
 }
 
 async function runDownloadCase(mode: PluginMode) {
-  const on = mode !== "off";
+  const on = mode === "on";
   const feishu = await FakeFeishu.start();
   closers.push(() => void feishu.close());
   if (on) {
@@ -394,7 +394,7 @@ async function runDownloadCase(mode: PluginMode) {
 }
 
 async function runLongAndFreshCase(mode: PluginMode) {
-  const on = mode !== "off";
+  const on = mode === "on";
   const feishu = await FakeFeishu.start();
   closers.push(() => void feishu.close());
   if (on) {
@@ -546,6 +546,7 @@ async function runLongAndFreshCase(mode: PluginMode) {
 }
 
 test("feishu dual-mode (default unset): gapmany", { skip, timeout: 170_000 }, () => runGapCase("default", "gapmany"));
+test("feishu dual-mode (on): gapmany", { skip, timeout: 170_000 }, () => runGapCase("on", "gapmany"));
 test("feishu dual-mode (off): gapmany", { skip, timeout: 170_000 }, () => runGapCase("off", "gapmany"));
 test("feishu dual-mode (on): gapdrop", { skip, timeout: 170_000 }, () => runGapCase("on", "gapdrop"));
 test("feishu dual-mode (on): gapstop", { skip, timeout: 170_000 }, () => runGapCase("on", "gapstop"));

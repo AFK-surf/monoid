@@ -180,13 +180,19 @@ fn sldiff_secret_fn(stop : host_runtime::CancelToken) -> (String, String, String
 test "builtin_slack_toggle_and_wasm_verify" (w : World) {
   let _ = w
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
-  sldiff_ck(host_connects::slack_plugin_enabled(), "default toggle is on")
-  sldiff_ck(host_connects::slack_plugin_active(), "default active is true when embedded wasm verifies")
+  sldiff_ck(!host_connects::slack_plugin_enabled(), "default toggle is off")
+  sldiff_ck(!host_connects::slack_plugin_active(), "default active is false when env unset or empty")
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "0")
   sldiff_ck(!host_connects::slack_plugin_enabled(), "toggle off with STILLFAIL_SLACK_PLUGIN=0")
   sldiff_ck(!host_connects::slack_plugin_active(), "active is false with STILLFAIL_SLACK_PLUGIN=0")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "false")
+  sldiff_ck(!host_connects::slack_plugin_enabled(), "toggle off with STILLFAIL_SLACK_PLUGIN=false")
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "custom")
-  sldiff_ck(host_connects::slack_plugin_enabled(), "any non-0 value enables built-in Slack plugin")
+  sldiff_ck(!host_connects::slack_plugin_enabled(), "non-opt-in value keeps built-in Slack plugin off")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "true")
+  sldiff_ck(host_connects::slack_plugin_enabled(), "toggle on with STILLFAIL_SLACK_PLUGIN=true")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "TRUE")
+  sldiff_ck(host_connects::slack_plugin_enabled(), "toggle on with STILLFAIL_SLACK_PLUGIN=TRUE")
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
   let wasm = match load_builtin_slack_wasm() {
     Ok(b) => b

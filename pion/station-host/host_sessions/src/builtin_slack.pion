@@ -1,4 +1,4 @@
-// Built-in Slack Socket Mode connect bridge (default ON; set `STILLFAIL_SLACK_PLUGIN=0` to roll back):
+// Built-in Slack Socket Mode connect bridge (opt-in via `STILLFAIL_SLACK_PLUGIN=1`; defaults to native):
 // runs the embedded `connect_slack.wasm` module (`builtin_slack_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` while reusing `BuiltinConnectRegistry`, `SlackSocketLiveness`,
 // `slack_new_chat.pion`, `slack_file_hydration.pion`, `people_names.pion`, `sync_slack_identity`,
@@ -9,8 +9,8 @@
 // State transition table (built-in Slack plugin mode):
 // | # | State                 | Event / Trigger                              | Guard                              | Next State / Invariant |
 // |---|-----------------------|----------------------------------------------|------------------------------------|------------------------|
-// | 1 | Built-in default      | Unset, `""`, or `!= "0"`                     | Verified embedded Wasm             | Logs `mode=builtin_plugin`; `plugin_handled_kinds` includes `"slack"`; native skipped (`STILLFAIL_SLACK_PLUGIN=0` logs `mode=native` and runs native `run_slack_worker`) |
-// | 2 | Starting -> Auth      | `STILLFAIL_SLACK_PLUGIN != "0"` + Wasm       | Enabled Slack cfg with both tokens | `auth.test` (`bot_token`) |
+// | 1 | Built-in opt-in       | Unset, `""`, or not `1`/`true`/`TRUE`        | Verified embedded Wasm             | Defaults to native `run_slack_worker` (`mode=native`); `STILLFAIL_SLACK_PLUGIN=1`/`true`/`TRUE` logs `mode=builtin_plugin` and adds `"slack"` to `plugin_handled_kinds` |
+// | 2 | Starting -> Auth      | `STILLFAIL_SLACK_PLUGIN=1/true/TRUE` + Wasm  | Enabled Slack cfg with both tokens | `auth.test` (`bot_token`) |
 // | 3 | Auth check            | `auth.test` 200 `{ok:true}`                  | —                                  | Host tap syncs `slack_set_bot_id`, `slack_set_seen`, and waits for first `sync_slack_identity` (`users.info` -> `config.json`) on `connect:slack-bg` BEFORE returning `/auth.test` to Wasm (strictly before `apps.connections.open` / WS dial, matching `live_connects.pion:100`) |
 // | 4 | Auth / Open WS        | Fatal auth error or HTTP 401                 | —                                  | Emits `stopped_auth`; `ConnectDriver.auth_stopped=true`; no retry loop |
 // | 5 | Auth / Open WS        | Transient error / 5xx / network              | —                                  | Emits `error`; supervisor backs off and restarts with fresh inbox |
@@ -27,7 +27,7 @@
 // |16 | Move pause / Drain    | `collect_builtin_slack_runs_for_move_pause` / `drain_builtin_slack_connects` | Shared `PLUGIN_CONNECTS_SETTLING` | Cancels+nudges, waits `ended` within budget |
 // |17 | Toggle 0 <-> 1        | Flip `STILLFAIL_SLACK_PLUGIN`                | Same `config.json`                 | Identical routing keys; `slack_api` tool unaffected |
 //
-// Known differences / intentionally kept native in default-on plugin mode:
+// Known differences / intentionally kept native in opt-in plugin mode:
 // - Host `working`/typing (`slack_models_hook.pion`) stays on native `slack_call_working` so `not_authorized`
 //   app-manifest auto-upgrade and per-session independent `eyes` reactions remain intact (the Wasm plugin's
 //   internal typing path still handles `not_authorized`/`feature_disabled` and cleans lingering `eyes`).
