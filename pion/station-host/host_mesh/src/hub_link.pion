@@ -114,6 +114,10 @@ struct HubRuntime {
   // The workspaces' scheduling policies as they stand here and on the hub (hub_sched.pion).
   sched : HubSched
   inbox_store : HubInboxStore
+  // Tracks whether `hub_load_durable_cursor` has successfully loaded cursor+pending for the current hub/station/store generation.
+  mut durable_cursor_loaded : Bool
+  mut durable_cursor_key : String
+  mut durable_cursor_store_gen : Int64
   // Blocked inbox entries `(ws, seq, msg_id)` whose durable pending barrier failed to persist.
   // Flushed back into `hub_inbox_pending` in `hub_load_durable_cursor` before halt can lift.
   mut unpersisted_blocked : Array[(String, String, Int64, String)]
@@ -160,7 +164,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), durable_cursor_loaded: false, durable_cursor_key: "", durable_cursor_store_gen: -1L, unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms, inbox_db_ms: 0L,
     sync_carried_dirty: false, sync_carried_dirty_secs: 0L, sync_notify_memory: [],
     sync_ways_dirty: false, sync_ways_dirty_now: 0L, sync_ways_dirty_secs: 0L,
@@ -224,7 +228,18 @@ fn Plane::hub_load_durable_cursor(self : Plane) -> Bool {
   ok
 }
 
+fn HubRuntime::durable_cursor_cache_key(self : HubRuntime, station_id : String) -> String {
+  self.hub_effective_id() + "\u{0000}" + station_id
+}
+
+fn HubRuntime::invalidate_durable_cursor(self : HubRuntime) -> Unit {
+  self.durable_cursor_loaded = false
+  self.durable_cursor_key = ""
+  self.durable_cursor_store_gen = -1L
+}
+
 fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
+  self.hub.invalidate_durable_cursor()
   self.hub.cursor_station_id = self.client.key.id
   if !self.hub.inbox_store.is_active() {
     return true
@@ -235,6 +250,8 @@ fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
     return false
   }
   let station_id = self.client.key.id
+  let cache_key = self.hub.durable_cursor_cache_key(station_id)
+  let store_gen = self.hub.inbox_store.generation
   // Flush any in-memory unpersisted pending barriers BEFORE loading durable cursor/pending or lifting halt.
   // Skip frames already past the durable cursor or already receipted so no orphan pending rows are written.
   if self.hub.unpersisted_blocked.length() > 0 {
@@ -291,6 +308,9 @@ fn Plane::hub_load_durable_cursor_inner(self : Plane) -> Bool {
       self.hub.machine.inbox.set_blocked(seqs)
       self.hub.unreplayed = unreplayed
       self.hub.unreplayed_at = 0
+      self.hub.durable_cursor_loaded = true
+      self.hub.durable_cursor_key = cache_key
+      self.hub.durable_cursor_store_gen = store_gen
       true
     }
     Err(e) => {
@@ -511,6 +531,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : 
         h.cursor_path = path
         h.cursor_station_id = station_id
         h.hello_sent_seq = 0L
+        h.invalidate_durable_cursor()
         h.machine = station_mesh::HubLinkMachine::new(cursor)
         if !self.hub_load_durable_cursor() {
           self.said.push("Hub inbox halted on cursor/pending recovery failure")
@@ -532,7 +553,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64, recheck_hub~ : 
         h.described.clear()
       }
     }
-    None => ()
+    None => h.invalidate_durable_cursor()
   }
   self.rosters_changed()
   if h.settings.is_some() && workspaces.length() > 0 {
@@ -578,6 +599,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.asked_nonce = ""
   h.reconfigure_by = 0L
   h.hello_sent_seq = 0L
+  h.invalidate_durable_cursor()
   h.announced = []
   h.memory_loaded.clear()
   h.memory_sync.clear()
@@ -778,10 +800,20 @@ fn Plane::hub_challenge(self : Plane, nonce : String, now : Int64, secs : Int64)
   h.obtaining = self.hub_issue("fetch", args, Some(body.to_bytes()))
 }
 
+fn Plane::hub_ensure_cursor_for_sign(self : Plane) -> Bool {
+  let h = self.hub
+  let cursor_key = h.durable_cursor_cache_key(self.client.key.id)
+  let cursor_cached = h.durable_cursor_loaded && h.durable_cursor_key == cursor_key && h.durable_cursor_store_gen == h.inbox_store.generation && h.unpersisted_blocked.length() == 0 && !h.inbox_store.is_halted()
+  if cursor_cached {
+    return true
+  }
+  self.hub_load_durable_cursor()
+}
+
 fn Plane::hub_sign(self : Plane, workspaces : Array[String]) -> Unit {
   let h = self.hub
   let key = match h.key { Some(k) => k; None => return }
-  if !self.hub_load_durable_cursor() {
+  if !self.hub_ensure_cursor_for_sign() {
     self.hub_disconnect(clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L, "Hub durable inbox recovery failed")
     return
   }

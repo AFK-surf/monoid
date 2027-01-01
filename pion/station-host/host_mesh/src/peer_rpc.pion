@@ -905,11 +905,15 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
     if outside.is_some() { return Err(("peer is not a station of this workspace",false)) }
     return self.pool_ask_closing(q,now)
   }
-  let mut ips = collect_peer_ips(store, wanted, id, secs)
-  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
-  let addr=self.dial_addr(ws,id,secs)
+  let mut ips : Array[String] = []
+  let mut relays : Array[String] = []
+  if self.pool_needs_dial(q) {
+    ips = collect_peer_ips(store, wanted, id, secs)
+    if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
+    relays = self.dial_addr(ws,id,secs).relays
+  }
   let _ = peer
-  self.pool_ask(q,addr.relays,ips,now,secs)
+  self.pool_ask(q,relays,ips,now,secs)
   Ok(())
 }
 
