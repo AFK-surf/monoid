@@ -19,7 +19,11 @@ pub fn slack_seen_of(connect_id : String) -> Option[(String, String)] {
   v
 }
 
-fn slack_set_bot_id(connect_id : String, bot_id : String) -> Unit {
+pub fn slack_set_seen(connect_id : String, url : String, bot_uid : String) -> Unit {
+  SLACK_SEEN.with_lock(fn(seen) { seen.set(connect_id, (url, bot_uid)) })
+}
+
+pub fn slack_set_bot_id(connect_id : String, bot_id : String) -> Unit {
   SLACK_BOT_IDS.with_lock(fn(m) {
     m.set(connect_id, bot_id)
   })

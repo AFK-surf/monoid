@@ -5,23 +5,23 @@ import "host_native"
 import "base_codec"
 import "host_runtime"
 
-let SLACK_PING_MS : Int64 = 5000L
-let SLACK_STALE_MS : Int64 = 20000L
+pub let SLACK_PING_MS : Int64 = 5000L
+pub let SLACK_STALE_MS : Int64 = 20000L
 
-struct SlackSocketLiveness {
+pub struct SlackSocketLiveness {
   mut last_heard_ms : Int64
   mut next_ping_ms : Int64
   ping_ms : Int64
   stale_ms : Int64
 }
 
-enum SlackLivenessAction {
+pub enum SlackLivenessAction {
   Wait(Int)
   SendPing
   StaleDisconnect
 }
 
-fn SlackSocketLiveness::new(now_ms : Int64, ping_ms : Int64 = SLACK_PING_MS, stale_ms : Int64 = SLACK_STALE_MS) -> SlackSocketLiveness {
+pub fn SlackSocketLiveness::new(now_ms : Int64, ping_ms : Int64 = SLACK_PING_MS, stale_ms : Int64 = SLACK_STALE_MS) -> SlackSocketLiveness {
   SlackSocketLiveness::{
     last_heard_ms: now_ms,
     next_ping_ms: now_ms + ping_ms,
@@ -30,11 +30,11 @@ fn SlackSocketLiveness::new(now_ms : Int64, ping_ms : Int64 = SLACK_PING_MS, sta
   }
 }
 
-fn SlackSocketLiveness::on_heard(self : SlackSocketLiveness, now_ms : Int64) -> Unit {
+pub fn SlackSocketLiveness::on_heard(self : SlackSocketLiveness, now_ms : Int64) -> Unit {
   self.last_heard_ms = now_ms
 }
 
-fn SlackSocketLiveness::step(self : SlackSocketLiveness, now_ms : Int64) -> SlackLivenessAction {
+pub fn SlackSocketLiveness::step(self : SlackSocketLiveness, now_ms : Int64) -> SlackLivenessAction {
   if now_ms - self.last_heard_ms >= self.stale_ms {
     return StaleDisconnect
   }
@@ -301,7 +301,7 @@ fn SlackUpgradeTracker::run_for_config(
   false
 }
 
-fn slack_on_connect_opened(w : World, s : Scope, data : String, connect_id : String, bot_uid : String, stop : host_runtime::CancelToken) -> Unit {
+pub fn slack_on_connect_opened(w : World, s : Scope, data : String, connect_id : String, bot_uid : String, stop : host_runtime::CancelToken) -> Unit {
   SLACK_UPGRADE_TRACKER.set_bot_uid(connect_id, bot_uid)
   let _ = SLACK_UPGRADE_TRACKER.spawn_for_config(w, s, data, connect_id, bot_uid, stop)
 }

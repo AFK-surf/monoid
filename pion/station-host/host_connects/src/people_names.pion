@@ -13,7 +13,7 @@ let PERSON_LOOKUP_MS : Int = 800
 
 // What is left of the time a message's platform waits for its answer (`INBOUND_TAKEN_MS`) for the sessions actor to
 // take it, once its author's name was asked from `asked_at` (µs, monotonic): one deadline for both, never more than it.
-fn inbound_taken_left(asked_at : Int64) -> Int64 {
+pub fn inbound_taken_left(asked_at : Int64) -> Int64 {
   let left = INBOUND_TAKEN_MS - (clock_monotonic_us() - asked_at) / 1000L
   if left < 1L { 1L } else { left }
 }
@@ -616,7 +616,7 @@ fn slack_persist_key(place : String, user : String) -> String {
   place + "\u{0000}" + user
 }
 
-fn slack_persist_learned_person(
+pub fn slack_persist_learned_person(
   people : PeopleNames,
   data : String,
   place : String,
@@ -661,7 +661,7 @@ fn slack_persist_learned_person(
 // persist to `slack-names.json` AFTER `slack_ws_ack` without blocking ACK on disk I/O; also retains the pending
 // record (including `bot`) in `people.pending_persist` keyed by `(place, user)` so a redelivery after
 // timeout/rejection still persists without losing fields.
-fn slack_learn_person_mem(
+pub fn slack_learn_person_mem(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,
@@ -759,7 +759,7 @@ fn slack_channel_name_of(answer : base_codec::Json) -> Option[Option[String]] {
 }
 
 // `channel`'s name learned from Slack via `conversations.info` and persisted to `slack-names.json`.
-fn slack_learn_channel(
+pub fn slack_learn_channel(
   w : World,
   stop : host_runtime::CancelToken,
   people : PeopleNames,

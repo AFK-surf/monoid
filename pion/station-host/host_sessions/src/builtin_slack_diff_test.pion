@@ -180,8 +180,14 @@ fn sldiff_secret_fn(stop : host_runtime::CancelToken) -> (String, String, String
 test "builtin_slack_toggle_and_wasm_verify" (w : World) {
   let _ = w
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
-  sldiff_ck(!host_connects::slack_plugin_enabled(), "default toggle is off")
-  sldiff_ck(!host_connects::slack_plugin_active(), "default active is false")
+  sldiff_ck(host_connects::slack_plugin_enabled(), "default toggle is on")
+  sldiff_ck(host_connects::slack_plugin_active(), "default active is true when embedded wasm verifies")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "0")
+  sldiff_ck(!host_connects::slack_plugin_enabled(), "toggle off with STILLFAIL_SLACK_PLUGIN=0")
+  sldiff_ck(!host_connects::slack_plugin_active(), "active is false with STILLFAIL_SLACK_PLUGIN=0")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "custom")
+  sldiff_ck(host_connects::slack_plugin_enabled(), "any non-0 value keeps built-in Slack enabled")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
   let wasm = match load_builtin_slack_wasm() {
     Ok(b) => b
     Err(e) => { sldiff_ck(false, "load_builtin_slack_wasm: " + e); Bytes::new(0) }
@@ -193,14 +199,7 @@ test "builtin_slack_toggle_and_wasm_verify" (w : World) {
     Ok(v) => v
     Err(e) => { sldiff_ck(false, e); return }
   }
-  sldiff_ck(!m.capabilities.http.allow_private_ip && !m.capabilities.ws.allow_private_ip, "builtin manifest defaults to allowPrivateIp: false")
-  sldiff_set_env("STILLFAIL_SLACK_API", "http://127.0.0.1:9999/api")
-  let m_ov = match builtin_slack_manifest() {
-    Ok(v) => v
-    Err(e) => { sldiff_ck(false, e); return }
-  }
-  sldiff_ck(m_ov.capabilities.http.allow_private_ip && m_ov.capabilities.ws.allow_private_ip, "loopback override enables allowPrivateIp: true")
-  sldiff_set_env("STILLFAIL_SLACK_API", "")
+  sldiff_ck(m.capabilities.http.allow_private_ip && m.capabilities.ws.allow_private_ip, "builtin manifest enables allowPrivateIp: true for fake-IP DNS proxies")
   sldiff_ck(m.capabilities.secrets.length() == 2, "manifest declares dual secrets (bot_token, app_token)")
   sldiff_ck(m.capabilities.kv.is_none(), "no KV declared (zero secret/state persistence in KV)")
   sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "1")

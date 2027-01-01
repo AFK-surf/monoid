@@ -82,6 +82,8 @@ struct TypingState {
   mut thread_id : String
   mut message_id : String
   mut status : String
+  mut prev_channel : String
+  mut prev_reacted : String
 }
 
 let TYP : TypingState = TypingState::{
@@ -89,6 +91,24 @@ let TYP : TypingState = TypingState::{
   thread_id: "",
   message_id: "",
   status: "",
+  prev_channel: "",
+  prev_reacted: "",
+}
+
+struct EditState {
+  mut channel : String
+  mut mid : String
+  mut text : String
+  mut first : String
+  mut blocks_json : String
+}
+
+let ED : EditState = EditState::{
+  channel: "",
+  mid: "",
+  text: "",
+  first: "",
+  blocks_json: "",
 }
 
 pub fn reset_state() -> Unit {
@@ -108,6 +128,17 @@ pub fn reset_state() -> Unit {
   ST.pending_ack_eid = ""
   ST.pending_ack_id = 0L
   ST.seen_envelopes.clear()
+  TYP.channel = ""
+  TYP.thread_id = ""
+  TYP.message_id = ""
+  TYP.status = ""
+  TYP.prev_channel = ""
+  TYP.prev_reacted = ""
+  ED.channel = ""
+  ED.mid = ""
+  ED.text = ""
+  ED.first = ""
+  ED.blocks_json = ""
 }
 
 fn schedule_redial(ctx : sdk::Ctx, fx : sdk::Effects, delay_ms : Int64) -> Unit {
@@ -419,7 +450,7 @@ fn handle_interactive(fx : sdk::Effects, msg : proto::Json, eid : String) -> Uni
       for c in choices { cs.push(proto::js(c)) }
       fs.push(("choices", proto::Json::Arr(cs)))
     }
-    if raw_payload.length() <= 40000 {
+    if raw_payload.length() <= 60000 {
       fs.push(("slackPayload", proto::js(raw_payload)))
     }
     let _ = fx.connect_event(proto::obj(fs))
@@ -508,10 +539,24 @@ fn edit(_ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   let mid = proto::jstr_or(msg, "messageId", "")
   let text = proto::jstr_or(msg, "text", "")
   if channel == "" || mid == "" { return sdk::fail("bad_request", "missing channel or messageId") }
+  let blocks_json = match proto::jget(msg, "blocks") {
+    Some(proto::Json::Arr(bs)) if bs.length() > 0 => proto::json_text(proto::Json::Arr(bs))
+    _ => ""
+  }
   let first = sl_update_text(text, SLACK_UPDATE_TEXT_BYTES)
+  ED.channel = channel
+  ED.mid = mid
+  ED.text = text
+  ED.first = first
+  ED.blocks_json = blocks_json
+  let pairs : Array[(String, String)] = [("channel", channel), ("ts", mid), ("text", first)]
+  if blocks_json != "" {
+    pairs.push(("blocks", blocks_json))
+    pairs.push(("unfurl_links", "false"))
+  }
   let fx = sdk::effects()
-  let _ = post_form(fx, "chat.update", [("channel", channel), ("ts", mid), ("text", first)], "bot_token")
-  fx.then("after_simple_ok")
+  let _ = post_form(fx, "chat.update", pairs, "bot_token")
+  fx.then("after_edit")
 }
 
 fn delete_msg(_ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
@@ -782,17 +827,30 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     UP.idx = UP.idx + 1
     return start_next_upload()
   }
+  if state == "after_edit" {
+    let (status, body) = match sdk::http_result(results, 1L) {
+      Some(p) => p
+      None => return match sdk::failure(results, 1L) { Some((c, m)) => sdk::fail(c, m); None => sdk::fail("network", "slack edit failed") }
+    }
+    return match sl_check_api_ok(status, body) {
+      Ok(_) => sdk::done(proto::Json::Null)
+      Err((code, _)) if ED.blocks_json != "" && code.contains("msg_too_long") => {
+        let shorter = sl_update_text(ED.text, SLACK_UPDATE_FALLBACK_BYTES)
+        if shorter == ED.first { return sdk::fail(code, "slack chat.update: " + code) }
+        let fx = sdk::effects()
+        let _ = post_form(fx, "chat.update", [("channel", ED.channel), ("ts", ED.mid), ("text", shorter), ("blocks", ED.blocks_json), ("unfurl_links", "false")], "bot_token")
+        fx.then("after_simple_ok")
+      }
+      Err((code, _)) => sdk::fail(code, "slack chat.update: " + code)
+    }
+  }
   if state == "after_complete_upload" {
     let (status, body) = match sdk::http_result(results, 1L) {
       Some(p) => p
       None => return match sdk::failure(results, 1L) { Some((c, m)) => sdk::fail(c, m); None => sdk::fail("network", "completeUploadExternal failed") }
     }
     return match sl_check_api_ok(status, body) {
-      Ok(j) => {
-        let mut ts = proto::jstr_or(j, "ts", "")
-        if ts == "" && UP.uploaded.length() > 0 { ts = UP.uploaded[0].0 }
-        sdk::connect_post_done(ts)
-      }
+      Ok(j) => sdk::connect_post_done(proto::jstr_or(j, "ts", ""))
       Err((code, _)) => sdk::fail(code, "slack files.completeUploadExternal: " + code)
     }
   }
@@ -802,7 +860,10 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       None => Err("network")
     }
     return match ok {
-      Ok(_) => sdk::done(proto::Json::Null)
+      Ok(_) => {
+        if TYP.status == "" { TYP.prev_reacted = ""; TYP.prev_channel = "" }
+        sdk::done(proto::Json::Null)
+      }
       Err(c) if sl_is_no_status_error(c) => {
         let pairs : Array[(String, String)] = [("channel_id", TYP.channel), ("thread_ts", TYP.thread_id), ("status", TYP.status)]
         if TYP.status != "" { pairs.push(("loading_messages", TYP.status)) }
@@ -819,15 +880,47 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       None => Err("network")
     }
     return match ok {
-      Ok(_) => sdk::done(proto::Json::Null)
-      Err(c) if sl_is_no_status_error(c) && TYP.message_id != "" => {
-        let fx = sdk::effects()
-        let m = if TYP.status != "" { "reactions.add" } else { "reactions.remove" }
-        let _ = post_form(fx, m, [("channel", TYP.channel), ("timestamp", TYP.message_id), ("name", "eyes")], "bot_token")
-        fx.then("after_simple_ok")
+      Ok(_) => {
+        if TYP.status == "" { TYP.prev_reacted = ""; TYP.prev_channel = "" }
+        sdk::done(proto::Json::Null)
+      }
+      Err(c) if sl_is_no_status_error(c) => {
+        if TYP.status != "" {
+          if TYP.message_id != "" && (TYP.prev_reacted != TYP.message_id || TYP.prev_channel != TYP.channel) {
+            if TYP.prev_reacted != "" {
+              let rch = if TYP.prev_channel != "" { TYP.prev_channel } else { TYP.channel }
+              let fx = sdk::effects()
+              let _ = post_form(fx, "reactions.remove", [("channel", rch), ("timestamp", TYP.prev_reacted), ("name", "eyes")], "bot_token")
+              return fx.then("after_typing_remove_prev")
+            }
+            TYP.prev_reacted = TYP.message_id
+            TYP.prev_channel = TYP.channel
+            let fx = sdk::effects()
+            let _ = post_form(fx, "reactions.add", [("channel", TYP.channel), ("timestamp", TYP.message_id), ("name", "eyes")], "bot_token")
+            return fx.then("after_simple_ok")
+          }
+          return sdk::done(proto::Json::Null)
+        }
+        if TYP.prev_reacted != "" {
+          let rch = if TYP.prev_channel != "" { TYP.prev_channel } else { TYP.channel }
+          let prev = TYP.prev_reacted
+          TYP.prev_reacted = ""
+          TYP.prev_channel = ""
+          let fx = sdk::effects()
+          let _ = post_form(fx, "reactions.remove", [("channel", rch), ("timestamp", prev), ("name", "eyes")], "bot_token")
+          return fx.then("after_simple_ok")
+        }
+        sdk::done(proto::Json::Null)
       }
       Err(_) => sdk::done(proto::Json::Null)
     }
+  }
+  if state == "after_typing_remove_prev" {
+    TYP.prev_reacted = TYP.message_id
+    TYP.prev_channel = TYP.channel
+    let fx = sdk::effects()
+    let _ = post_form(fx, "reactions.add", [("channel", TYP.channel), ("timestamp", TYP.message_id), ("name", "eyes")], "bot_token")
+    return fx.then("after_simple_ok")
   }
   if state == "after_download" {
     return match sdk::media_staged_result(results, 1L) {

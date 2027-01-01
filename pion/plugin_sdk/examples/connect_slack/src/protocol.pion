@@ -58,6 +58,8 @@ pub fn sl_is_no_status_error(code : String) -> Bool {
   code.contains("unknown_method") ||
   code.contains("not_allowed_token_type") ||
   code.contains("feature_not_enabled") ||
+  code.contains("feature_disabled") ||
+  code.contains("not_authorized") ||
   code.contains("method_not_supported_for_channel_type") ||
   code.contains("not_in_channel")
 }

@@ -788,18 +788,7 @@ fn execute_connect_call(
     "download" => {
       let url = if args.length() > 0 { field(args[0], "url") } else { "" }
       let body_bytes = match (w_opt, entry.kind) {
-        (Some(w), "slack") => {
-          let plugin_dl = if host_connects::slack_plugin_enabled() {
-            builtin_slack_download_media(local, url, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
-          } else {
-            None
-          }
-          match plugin_dl {
-            Some(Ok(b)) => b
-            Some(Err(e)) => return Err(e)
-            None => host_connects::slack_download_private(w, data, local, workspace, home_str, url)?.to_bytes()
-          }
-        }
+        (Some(w), "slack") => host_connects::slack_download_private(w, data, local, workspace, home_str, url)?.to_bytes()
         (Some(w), "feishu") => host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
         (Some(w), "group") => group_call_download(w, groups, local, workspace, url)?
         (Some(w), "telegram") => telegram_download_file(w, data, local, if args.length() > 0 { field(args[0], "name") } else { "" }, url, peer_stop(stop))?
