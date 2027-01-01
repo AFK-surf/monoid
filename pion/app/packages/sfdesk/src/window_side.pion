@@ -188,7 +188,7 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
       .width(.By(fn() { Some(whole()) }), loc="src/sfdesk/window_side.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/window_side.pion@stillfail")
       |> ignore
-      window_side_panel_node(q, src, r, side, tips, fn() { 0.0 }, close)
+      window_side_panel_node(q, src, r, side, tips, fn() { 0.0 }, close, fn(n) { side_width(n.window_w()) })
       // (its rule against the chat)
       q.box(fn(rule) {
         rule
@@ -215,11 +215,11 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     // drawer_node lays it out (as wide as it is asked, less the window's room after its inset each side, its inset
     // from the window's end), less the room the bar and its title keep before its words, side_bar_look's and
     // side_title_row's)
+    let drawer_w = fn(w : Double) { sf::dmin(spec.width, sf::dmax(0.0, w - 2.0 * spec.inset)) }
     let keys_clear = fn() {
       if ui::window_keys_left_now() {
         let w = pane()
-        let dw = sf::dmin(spec.width, sf::dmax(0.0, w - 2.0 * spec.inset))
-        let left = w - spec.inset - dw
+        let left = w - spec.inset - drawer_w(w)
         sf::dmax(0.0, 72.0 + bar_in - left - ui::Space::S2.px() - ui::Space::S4.px())
       } else {
         0.0
@@ -228,7 +228,7 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     // (where the window's own keys stand at its top end (Windows, Linux), its bar keeps clear of them as the panel's
     // does (side_bar_look's end), its close no longer in the drawer's corner: no room for it there)
     let corner_room = if signals::untracked(ui::window_keys_own_now) { 0.0 } else { drawer_key_room() }
-    window_side_panel_node(d, src, r, side, tips, keys_clear, close, corner_room=corner_room, frame_inset=spec.inset)
+    window_side_panel_node(d, src, r, side, tips, keys_clear, close, fn(n) { drawer_w(n.window_w()) }, corner_room=corner_room, frame_inset=spec.inset)
   }, spec=spec, loc="src/sfdesk/window_side.pion@stillfail")
 }
 
@@ -255,7 +255,7 @@ fn drawer_key_room() -> Double {
 /// A chat window's panel in `q`: its bar (the tab in front's title, its close; `keys_clear` before the title, past a
 /// Mac's three buttons where it comes under them; `corner_room` its close's room from a drawer's corner) over the tab
 /// in front's body.
-fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tips : sf::TipLayer, keys_clear : () -> Double, close : () -> Unit, corner_room? : Double, frame_inset? : Double) -> Unit {
+fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tips : sf::TipLayer, keys_clear : () -> Double, close : () -> Unit, whole : (view::View) -> Double, corner_room? : Double, frame_inset? : Double) -> Unit {
   let corner_room = corner_room.unwrap_or(0.0)
   let frame_inset = frame_inset.unwrap_or(0.0)
   let bar_down = if corner_room > 0.0 {
@@ -304,6 +304,6 @@ fn window_side_panel_node(q : view::View, src : sfbase::Source, r : sfbase::Chat
     .min_height(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail")
     |> ignore
     let (b_src, _) = src.owned_by_parkable(b, auto_park=true)
-    side_tab_body_node(b, src, b_src, r, agent, tips, fn() { side.get().0 }, fn() { true }, fn(n) { side_width(n.window_w()) }, fn() { sf::dmax(0.0, b.window_h() - 2.0 * frame_inset - bar_down - side_bar_h(false)) })
+    side_tab_body_node(b, src, b_src, r, agent, tips, fn() { side.get().0 }, fn() { true }, whole, fn() { sf::dmax(0.0, b.window_h() - 2.0 * frame_inset - bar_down - side_bar_h(false)) })
   }, loc="src/sfdesk/window_side.pion@stillfail")
 }

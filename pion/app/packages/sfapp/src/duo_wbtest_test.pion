@@ -3445,3 +3445,79 @@ test "multi_window_minimize_focus: minimizing main window yields term-2 resize t
   t.dispose()
   sf::set_comma_look(prev_comma)
 }
+
+///|
+test "taped_shell_side_terminal_cols: side terminal matches tape panel width and does not resize on close" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  new_run()
+  let sizes : Array[(String, Int, Int)] = []
+  let base = sffixture::fixture("chat-terminal-side")
+  let rec_size = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      sizes.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec_size("resize", params)
+      }
+      (base.call)(name, params, done)
+    },
+    stream: fn(name, params, bytes, on_val, done) {
+      if name == "terminal.view" {
+        rec_size("view", params)
+      }
+      (base.stream)(name, params, bytes, on_val, done)
+    },
+  }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=700.0, h=844.0, platform=1, nav_able=false, loc="src/sfapp/duo_wbtest_test.pion:3490@stillfail")
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Panel))
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() {
+    fail(t, "700x844: expected taped_shell")
+  }
+  if sizes.is_empty() {
+    fail(t, "taped_shell side terminal did not send terminal.view/resize")
+  }
+  let (box_w, box_h) = tape_remote_terminal_box(t)
+  if box_w < 500.0 || box_h < 400.0 {
+    fail(t, "taped_shell side terminal box missing or too small: \{box_w}x\{box_h}")
+  }
+  let (cw, _, _) = ui::terminal_grid_metrics(12.5)
+  let want_c = if cw > 0.0 { ((box_w - 2.0 * 14.0) / cw).to_int() } else { 80 }
+  let want_r = ((box_h - 2.0 * 10.0) / 19.0).to_int()
+  let first = sizes[0]
+  let last = sizes[sizes.length() - 1]
+  if first.0 != "view" || first.1 != want_c || first.2 != want_r {
+    fail(t, "taped_shell side terminal initial view mismatch: got \{first.0}:\{first.1}x\{first.2} want=view:\{want_c}x\{want_r} (box=\{box_w}x\{box_h})")
+  }
+  if last.1 != want_c || last.2 != want_r {
+    fail(t, "taped_shell side terminal size mismatch: got \{last.0}:\{last.1}x\{last.2} want=\{want_c}x\{want_r} (box=\{box_w}x\{box_h})")
+  }
+  let before_close = sizes.length()
+  t.click(.Button, label=sf::t("web-pages.chat.closePanel"))
+  t.run_for(ui::move_most_ms * 3.0)
+  if sizes.length() > before_close {
+    let extra = sizes[sizes.length() - 1]
+    fail(t, "closing taped_shell side panel sent unexpected \{extra.0}:\{extra.1}x\{extra.2} (count \{before_close}->\{sizes.length()})")
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+}
