@@ -113,14 +113,14 @@
   written any other way but those it lists with why. An entry kept for the app alone (a card's, an agent's word) is
   never posted by default. Why: notices written straight to the store never reached people's Slack or Feishu thread.
 - A connect message is told taken (`ack`) only once kept: written here, or answered by its thread's station (except
-  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1alpha2`: see below)
+  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1.0`/`v1alpha2`: see below)
   and comes again, kept once by its ts. The actor pins and marks (`connect_route_intents`) a thread's first station
   before handover; the mark clears only when taken, refused outright, or tidy sees its pin changed, station gone, or
   too old—never on silence.
 - A Telegram message the actor fails to take is acked false and comes again, silent unless refused for good. It is
   passed (acked true, told once) only when not stopping, 5 own failures starting 10 min ago, no station error
   (`tg_failure_transient`), <5 passed/h, and a non-blocking 64 KiB write probe succeeds (`telegram_passed.pion`).
-- Plugin `v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
+- Plugin `v1.0`/`v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
   `<data>/replica/plugin-inbox/` (`plugin_inbound_spool.pion`: 16 FIFO lanes, backoff, 64/512 caps, adjacent-text
   edit dedup for `v1->v2->v1`) before `on_event` returns `Ok(())`. Unreadable/corrupt spools fail closed untouched;
   dequeue pops only after disk write/unlink succeeds; move refuses non-empty/unreadable spools; delete unlinks.

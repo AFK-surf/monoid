@@ -190,7 +190,7 @@ test "connect v2 compiled wasm (discord): inbound thread, outbound messageId, ed
   let m_text = pcx_file(["../plugin_sdk/examples/connect_discord/manifest.json"]).to_string()
   let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("discord manifest invalid") }
   pcv2w_ck(m.wasm.sha256 == sha, "testdata/connect_discord.wasm sha256 mismatch")
-  pcv2w_ck(proto::connect_v2(m), "discord manifest must be v1alpha2")
+  pcv2w_ck(proto::connect_v2(m), "discord manifest must be connect v2 (v1alpha2 or v1.0)")
   let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
   pcv2w_ck(caps.contains("cards.close"), "discord manifest must declare cards.close")
 
@@ -334,7 +334,7 @@ test "connect v2 compiled wasm (telegram): inbound photo, card answer, cards.clo
   let m_text = pcx_file(["../plugin_sdk/examples/connect_telegram/manifest.json"]).to_string()
   let m = match proto::parse_manifest(m_text) { Ok(v) => v; Err(_) => panic("telegram manifest invalid") }
   pcv2w_ck(m.wasm.sha256 == sha, "testdata/connect_telegram.wasm sha256 mismatch")
-  pcv2w_ck(proto::connect_v2(m), "telegram manifest must be v1alpha2")
+  pcv2w_ck(proto::connect_v2(m), "telegram manifest must be connect v2 (v1alpha2 or v1.0)")
   let caps = match m.contributes.connect { Some(cc) => cc.capabilities.copy(); None => panic("missing connect") }
   pcv2w_ck(caps.contains("cards.close"), "telegram manifest must declare cards.close")
 
