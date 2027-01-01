@@ -195,10 +195,17 @@ test "session volatile usage follows running SSE on card and history until snaps
   after_pending("idle", 6, 95, 1)
   check(95, "red")
   ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "idle clears overlay")
-  after_pending("idle", 7, 40, 1)
+  let _ = c.take_transcripts_touched()
+  after_pending("idle", 7, 40, 0)
+  let (idle_touched, idle_chats, idle_stations) = c.take_transcripts_touched()
+  ssp_must(idle_touched.length() == 1 && idle_chats.length() == 0 && !idle_stations, "idle volatile refreshes only watched transcript topics")
+  ssp_must(c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "idle volatile holds usage overlay")
+  check(40, "ok")
   let before = sh.ran.length()
   let _ = ems_ok(c.events.apply_snapshot(base_codec::json_obj([("sessions", base_codec::json_arr([full("idle", 7, 40)]))])))
-  ssp_must(ssp_puts(sh, before).length() == 0, "snapshot already converged")
+  vs_tally(c)
+  ssp_must(ssp_puts(sh, before).length() == 1 && vs_stored(c) == base_codec::json_stringify(full("idle", 7, 40)), "snapshot persists latest idle summary")
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "snapshot clears idle volatile usage")
   check(40, "ok")
   sh.dispose()
 }
@@ -270,7 +277,7 @@ test "session volatile pure Pion status, live usage, idle and reconnect" {
     }
   }
   step(2, 1, false, 1)
-  step(3, 2, false, 1)
+  step(3, 2, false, 0)
   step(3, 2, true, 1)
   vs_detail(c)
   step(4, 2, true, 0)
@@ -280,7 +287,7 @@ test "session volatile pure Pion status, live usage, idle and reconnect" {
     ssp_must(vs_view(c, name).contains("$95.00"), name)
   }
   step(5, 95, false, 1)
-  step(6, 96, false, 1)
+  step(6, 96, false, 0)
   step(6, 96, true, 1)
   step(7, 97, true, 0)
   let snap = vs_cold(7, 97, true)
@@ -500,9 +507,11 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   // snap:
   let snap_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":3}")
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(snap_j)), moved_sum, true, snap_j)) == "snap:transcriptLength+usage", "snap reason")
-  // idle:transcriptLength+usage
+  // idle:transcriptLength+usage stays volatile without setting run_vol (lastTurn remains durable)
   let idle_j = cue_json("{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":2,\"usage\":3}")
-  ssp_must(vs_durable_reason(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(idle_j), process=Some("idle")), moved_sum, false, idle_j)) == "idle:transcriptLength+usage", "idle reason")
+  ssp_must(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(idle_j), process=Some("idle")), moved_sum, false, idle_j) is VolatileDiff::VolatileOnly(_, false), "idle transcriptLength+usage volatile")
+  let idle_lt_j = cue_json("{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":1,\"usage\":1,\"lastTurn\":5}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(idle_lt_j), process=Some("idle")), moved_sum, false, idle_lt_j)) == "idle:lastTurn", "idle:lastTurn durable")
   // run:workMs and run:lastTurn+workMs
   let work_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"workMs\":99}")
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j)), moved_sum, false, work_j)) == "run:workMs", "run:workMs")
@@ -586,4 +595,110 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
     ssp_must(store::take_session_summary_diffs(c.db) == "", "which messages wait, said again, writes nothing")
   }
   sh.dispose()
+}
+
+test "session volatile idle transcriptLength and usage skip disk writes while keeping durable boundaries" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "volatile-idle-2a", [])
+  let send = fn(j : base_codec::Json, puts : Int) -> Unit {
+    vs_apply(c, sh, ssp_session(base_codec::json_stringify(j)), puts)
+  }
+  let idle_base = fn(len : Int, used : Int) -> base_codec::Json {
+    j_set_field(
+      j_set_field(vs_summary("idle", len, used, pending=2), "waits", cue_json("{\"7\":[3]}")),
+      "turns",
+      base_codec::json_int(4),
+    )
+  }
+  // 1. Seed cold running=true, then stop (running: true -> false) together with transcriptLength/usage change.
+  send(vs_cold(2, 10, true), 1)
+  vs_detail(c)
+  send(vs_cold(3, 20, true), 0)
+  ssp_must(c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "cold running holds volatile usage")
+  send(vs_cold(4, 30, false), 1)
+  ssp_must(vs_stored(c) == base_codec::json_stringify(vs_cold(4, 30, false)), "cold running->false persists with new length/usage")
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "cold running->false clears volatile usage")
+
+  // 2. Idle -> idle: only transcriptLength, only usage, and both skip disk writes and update overlay views.
+  let seed = idle_base(4, 30)
+  send(seed, 1)
+  let _ = tr_wire(c, "{\"id\":21,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"ws/a\",\"key\":\"k\"}}")
+  let _ = tr_wire(c, "{\"id\":22,\"subscribe\":{\"topic\":\"history\",\"station\":\"ws/a\",\"key\":\"k\"}}")
+  let _ = c.take_transcripts_touched()
+  let len_only = idle_base(6, 30)
+  send(len_only, 0)
+  ssp_must(base_codec::json_stringify(store::session_summary(c.db, TS_ST, "k").unwrap_or(base_codec::Json::Null)) == base_codec::json_stringify(len_only), "idle transcriptLength overlay")
+  let (t1, c1, s1) = c.take_transcripts_touched()
+  ssp_must(t1.length() == 0 && c1.length() == 0 && !s1, "idle transcriptLength does not touch chats/stations")
+  let usage_only = idle_base(6, 75)
+  send(usage_only, 0)
+  let (t2, c2, s2) = c.take_transcripts_touched()
+  ssp_must(t2.length() == 1 && c2.length() == 0 && !s2, "idle usage touches only watched transcript")
+  ssp_must(vs_view(c, "agentCard").contains("$75.00") && vs_view(c, "history").contains("$75.00"), "idle usage reflected on card/history")
+  let both = idle_base(9, 88)
+  send(both, 0)
+  ssp_must(base_codec::json_stringify(store::session_summary(c.db, TS_ST, "k").unwrap_or(base_codec::Json::Null)) == base_codec::json_stringify(both), "idle both overlay")
+  ssp_must(vs_view(c, "agentCard").contains("$88.00") && vs_view(c, "history").contains("$88.00"), "idle both reflected on card/history")
+  ssp_must(vs_stored(c) == base_codec::json_stringify(seed), "disk stays at seed before snapshot")
+
+  // 3. Eviction (invalidate_caches) falls back cleanly to disk without losing pending or waits.
+  c.db.invalidate_caches()
+  ssp_must(store::session_volatile_get(c.db, TS_ST, "k") is None, "invalidate_caches drops volatile overlay")
+  let fallback = store::session_summary(c.db, TS_ST, "k").unwrap_or(base_codec::Json::Null)
+  ssp_must(j_opt_u64(fallback, "pending") == Some(2L) && base_codec::json_stringify(base_codec::json_get(fallback, "waits").unwrap_or(base_codec::Json::Null)) == "{\"7\":[3]}", "eviction preserves durable pending and waits")
+
+  // Re-apply idle volatile both, then snapshot persists latest idle value and clears overlay.
+  send(both, 0)
+  let before_snap = sh.ran.length()
+  let _ = ems_ok(c.events.apply_snapshot(base_codec::json_obj([("sessions", base_codec::json_arr([both]))])))
+  vs_tally(c)
+  ssp_must(ssp_puts(sh, before_snap).length() == 1 && vs_stored(c) == base_codec::json_stringify(both), "snapshot persists latest idle summary")
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "snapshot clears idle usage overlay")
+
+  // 4. Idle non-volatile fields (lastTurn, pending, waits, turns) must still persist immediately.
+  let durable_cases : Array[(String, base_codec::Json)] = [
+    ("lastTurn", j_set_field(both, "lastTurn", cue_json("{\"startedAt\":1,\"endedAt\":2}"))),
+    ("pending", j_set_field(both, "pending", base_codec::json_int(0))),
+    ("waits", j_set_field(both, "waits", cue_json("{\"9\":[1]}"))),
+    ("turns", j_set_field(both, "turns", base_codec::json_int(5))),
+  ]
+  for item in durable_cases {
+    let raw_prev = base_codec::json_stringify(both)
+    let moved_sum = ["summary"]
+    let old_row = vs_row(raw_prev, process=Some("idle"))
+    ssp_must(vs_durable_reason(running_summary_diff(old_row, vs_row(base_codec::json_stringify(item.1), process=Some("idle")), moved_sum, false, item.1)) == "idle:" + item.0, "durable reason idle:" + item.0)
+    send(item.1, 1)
+    ssp_must(vs_stored(c) == base_codec::json_stringify(item.1), "idle " + item.0 + " persisted")
+    send(both, 1)
+  }
+  sh.dispose()
+
+  // 5. Idle transcriptLength growth wakes a watched transcript and does not wake an unwatched one.
+  let rt_u = effect::Runtime::new()
+  let st_u = TrStation::new()
+  let (cu, _) = tr_core(rt_u, st_u)
+  let _ = ems_ok(cu.events.apply_sse_batch([ssp_session("{\"key\":\"k1\",\"process\":\"idle\",\"transcriptLength\":3,\"usage\":1}")]))
+  vs_tally(cu)
+  let _ = ems_ok(cu.events.apply_sse_batch([ssp_session("{\"key\":\"k1\",\"process\":\"idle\",\"transcriptLength\":5,\"usage\":1}")]))
+  vs_tally(cu)
+  let _ = rt_u.run_ready()
+  tr_must(cu.transcript_head(tr_st(), "k1") == 4 && st_u.asked.length() == 0, "unwatched idle growth raises head without fetching timeline")
+  cu.stop()
+
+  let rt_w = effect::Runtime::new()
+  let st_w = TrStation::new()
+  let (cw, _) = tr_core(rt_w, st_w)
+  let _ = tr_sub(cw, 1, "history", "k1")
+  let _ = rt_w.run_ready()
+  st_w.answer(TR_LATEST, 200, tr_page(0, 3, 3))
+  let _ = rt_w.run_ready()
+  let _ = ems_ok(cw.events.apply_sse_batch([ssp_session("{\"key\":\"k1\",\"process\":\"idle\",\"transcriptLength\":3,\"usage\":1}")]))
+  vs_tally(cw)
+  let _ = ems_ok(cw.events.apply_sse_batch([ssp_session("{\"key\":\"k1\",\"process\":\"idle\",\"transcriptLength\":5,\"usage\":1}")]))
+  vs_tally(cw)
+  let _ = rt_w.run_ready()
+  let tail_path = "/sessions/k1/timeline?after=2&before=1000000000000000&limit=200&brief=1"
+  tr_must(st_w.count(tail_path) == 1 && cw.transcript_head(tr_st(), "k1") == 4, "watched idle growth fetches timeline tail")
+  cw.stop()
 }

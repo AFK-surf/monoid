@@ -38,7 +38,9 @@ fn running_summary_diff(old : HotSessionRow, written : HotSessionRow, moved : Ar
   if old.listed != written.listed || moved.length() != 1 || moved[0] != "summary" { return VolatileDiff::Durable("") }
   let new_run = summary_is_running(summary, written.process)
   let tag = if snapshot { "snap:" } else if !new_run { "idle:" } else { "run:" }
-  summary_volatile_diff_inner(old.summary, summary, !snapshot && new_run, old.process, can_volatile=!snapshot && new_run, tag=tag)
+  let idle_ok = base_codec::json_get(summary, "running").is_none() || j_opt_bool(summary, "running") == Some(false)
+  let can_volatile = !snapshot && (new_run || idle_ok)
+  summary_volatile_diff_inner(old.summary, summary, !snapshot && new_run, old.process, can_volatile~, tag=tag)
 }
 
 fn summary_volatile_diff(old_json : String, incoming : base_codec::Json) -> VolatileDiff {
