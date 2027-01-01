@@ -543,13 +543,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_del", "chat", "chat_opened_named_was") &&
   (trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_upd", "chat", "chat_opened_named_was") ||
     trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_named_drop_upd_v2", "chat", "chat_opened_named_was"))
+  let moved_trigs_ok =
+  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_ins", "moved", "_was") &&
+  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_upd", "moved", "_was") &&
+  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_del", "moved", "_was")
   let pack_trigs_ok =
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_edge_del", CHAT_OPENED_NAMED, "_was") &&
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_edge_ins", CHAT_OPENED_NAMED, "_was") &&
   trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_edge_upd", CHAT_OPENED_NAMED, "_was") &&
-  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_ins", "moved", "_was") &&
-  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_upd", "moved", "_was") &&
-  trigger_targets_live(names, trigger_owner, trigger_sql, "chat_opened_pack_moved_del", "moved", "_was")
+  moved_trigs_ok
   let named_missing = !has_named || !named_idx_ok || !named_trigs_ok
   let named_legacy_wo = !db.is_read_only() && has_named && sql_has_without_rowid(station_triggers.get(CHAT_OPENED_NAMED).unwrap_or(""))
   let pack_missing = !has_pack || !has_edge || !pack_idx_ok || !edge_parent_ok || !edge_dirty_ok || !pack_trigs_ok
@@ -566,13 +568,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       // Previous parked table(s) have not finished draining yet; defer the entire group with zero synchronous DELETE.
       db.tasks_later.set("opened.layout", true)
     } else {
-      // Park live tables in O(1) without synchronous DELETE. Keep old secondary indexes attached to `*_was` (dropped
-      // asynchronously with the parked tables) and pick globally free index names so partial downgrades never collide.
+      // Empty legacy tables are dropped directly under BEGIN IMMEDIATE (zero *_was residue, zero ALTER TABLE).
+      // Non-empty legacy tables are parked via ALTER TABLE ... RENAME TO *_was wrapped in PRAGMA legacy_alter_table = ON/OFF.
       let named_idx = pick_free_index_name(occupied_names, "chat_opened_named_id", false)
       occupied_names.set(ascii_lower_preserve(named_idx), true)
       index_owner.set(ascii_lower_preserve(named_idx), CHAT_OPENED_NAMED)
-      let mut ddl = sql_drop_chat_opened_named_triggers() + "\n" +
-      sql_park_table_for_drain("chat_opened_named", "chat_opened_named_was", sql_ensure_chat_opened_named_idx(false, named_idx))
+      let tables : Array[(String, String)] = [("chat_opened_named", "chat_opened_named_was")]
+      let mut drop_trigs = sql_drop_present_triggers(trigger_owner, named_trigs) + sql_drop_present_triggers(trigger_owner, edge_trigs)
+      let mut after_ddl = sql_ensure_chat_opened_named_idx(false, named_idx, drop_legacy_upd=false)
       let rebuild_pack_here = has_pack || pack_missing || pack_legacy_wo
       if rebuild_pack_here {
         let pack_idx = pick_free_index_name(occupied_names, "chat_opened_pack_at", !has_pack)
@@ -584,28 +587,22 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let edge_dirty_idx = pick_free_index_name(occupied_names, "chat_opened_edge_dirty", !has_edge)
         occupied_names.set(ascii_lower_preserve(edge_dirty_idx), true)
         index_owner.set(ascii_lower_preserve(edge_dirty_idx), "chat_opened_edge")
-        if !pack_trigs_ok {
-          let drop_moved = sql_drop_present_triggers(trigger_owner, moved_trigs)
-          if drop_moved != "" { ddl = drop_moved + ddl }
+        if !moved_trigs_ok {
+          drop_trigs = drop_trigs + sql_drop_present_triggers(trigger_owner, moved_trigs)
         }
-        if has_pack {
-          ddl = ddl + "\n" + sql_park_table_for_drain("chat_opened_pack", "chat_opened_pack_was", "")
-        }
-        if has_edge {
-          ddl = ddl + "\n" + sql_park_table_for_drain("chat_opened_edge", "chat_opened_edge_was", "")
-        }
-        ddl = ddl + "\n" + sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx)
+        if has_pack { tables.push(("chat_opened_pack", "chat_opened_pack_was")) }
+        if has_edge { tables.push(("chat_opened_edge", "chat_opened_edge_was")) }
+        after_ddl = after_ddl + "\n" + sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx, include_moved_trigs=!moved_trigs_ok)
       }
-      match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) }) {
-        sql::SqlResult::Ok(_) => {
+      match exec_retire_opened_tables(db, tables, drop_trigs, after_ddl) {
+        sql::SqlResult::Ok(parked) => {
           db.verified_tables.set(CHAT_OPENED_NAMED, true)
-          db.tasks_later.set("opened.layout", true)
+          if parked.length() > 0 { db.tasks_later.set("opened.layout", true) }
           if rebuild_pack_here {
-            let had_edge = has_edge
             pack_rebuilt = true
             has_edge = true
-            if has_pack { pack_was = true }
-            if had_edge { edge_was = true }
+            if parked.contains("chat_opened_pack_was") { pack_was = true }
+            if parked.contains("chat_opened_edge_was") { edge_was = true }
             db.verified_tables.set(CHAT_OPENED_PACK, true)
           }
         }
@@ -663,8 +660,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         // Defer pack/edge upgrade while any previous parked pack/edge table is still draining (zero synchronous DELETE).
         db.tasks_later.set("opened.layout", true)
       } else {
-        // Drop `chat_opened_pack_edge_*` before renaming so orphaned edge triggers never block `ALTER TABLE ... RENAME`,
-        // park live tables in O(1) with zero synchronous DELETE, and pick globally free index names.
+        // Drop present `chat_opened_pack_edge_*` (and invalid `moved` triggers) before retiring live pack/edge tables.
         let pack_idx = pick_free_index_name(occupied_names, "chat_opened_pack_at", !has_pack)
         occupied_names.set(ascii_lower_preserve(pack_idx), true)
         index_owner.set(ascii_lower_preserve(pack_idx), CHAT_OPENED_PACK)
@@ -674,18 +670,15 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
         let edge_dirty_idx = pick_free_index_name(occupied_names, "chat_opened_edge_dirty", !has_edge)
         occupied_names.set(ascii_lower_preserve(edge_dirty_idx), true)
         index_owner.set(ascii_lower_preserve(edge_dirty_idx), "chat_opened_edge")
-        let mut ddl = sql_drop_chat_opened_pack_edge_triggers() + "\n" + (if !pack_trigs_ok { sql_drop_present_triggers(trigger_owner, moved_trigs) } else { "" })
-        if has_pack {
-          ddl = ddl + sql_park_table_for_drain("chat_opened_pack", "chat_opened_pack_was", "") + "\n"
-        }
-        if has_edge {
-          ddl = ddl + sql_park_table_for_drain("chat_opened_edge", "chat_opened_edge_was", "") + "\n"
-        }
-        ddl = ddl + sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx)
-        match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(ddl) }) {
-          sql::SqlResult::Ok(_) => {
+        let tables : Array[(String, String)] = []
+        if has_pack { tables.push(("chat_opened_pack", "chat_opened_pack_was")) }
+        if has_edge { tables.push(("chat_opened_edge", "chat_opened_edge_was")) }
+        let drop_trigs = sql_drop_present_triggers(trigger_owner, edge_trigs) + (if !moved_trigs_ok { sql_drop_present_triggers(trigger_owner, moved_trigs) } else { "" })
+        let after_ddl = sql_ensure_chat_opened_pack_idx(false, pack_idx, edge_parent_idx, edge_dirty_idx, include_moved_trigs=!moved_trigs_ok)
+        match exec_retire_opened_tables(db, tables, drop_trigs, after_ddl) {
+          sql::SqlResult::Ok(parked) => {
             db.verified_tables.set(CHAT_OPENED_PACK, true)
-            db.tasks_later.set("opened.layout", true)
+            if parked.length() > 0 { db.tasks_later.set("opened.layout", true) }
           }
           sql::SqlResult::Err(e) => if !is_transient_cache_upgrade_err(e.message) { return sql::SqlResult::Err(e) }
         }
@@ -1041,23 +1034,65 @@ fn sql_drop_present_triggers(trigger_owner : Map[String, String], trigs : Array[
   s
 }
 
-fn sql_drop_chat_opened_pack_edge_triggers() -> String {
-  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd;"
-}
-
-fn sql_drop_chat_opened_named_triggers() -> String {
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_ins;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd_v2;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_key;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_del;\n" +
-  sql_drop_chat_opened_pack_edge_triggers()
-}
-
-fn sql_park_table_for_drain(table : String, was_table : String, create_ddl : String) -> String {
-  "ALTER TABLE " + table + " RENAME TO " + was_table + ";\n" + create_ddl
+/// Retire legacy `WITHOUT ROWID` opened-cache tables (`chat_opened_named`, `chat_opened_pack`, `chat_opened_edge`)
+/// under a `BEGIN IMMEDIATE` write lock.
+/// - Empty tables are dropped directly via `DROP TABLE IF EXISTS main.<table>` (no `ALTER TABLE`, no `*_was` residue).
+/// - Non-empty tables are parked via `ALTER TABLE <table> RENAME TO <was_table>` wrapped in `PRAGMA legacy_alter_table = ON/OFF`
+///   so SQLite skips trigger/view rewriting. Because `legacy_alter_table` is connection-scoped and NOT rolled back by
+///   `ROLLBACK`, any error after attempting `ON` unconditionally resets it back to `OFF` outside the transaction.
+/// Returns the set of `*_was` table names actually parked so callers only enqueue background draining when non-empty.
+fn exec_retire_opened_tables(
+  db : sql::Sql,
+  tables : Array[(String, String)],
+  drop_trigs_ddl : String,
+  after_ddl : String,
+) -> sql::SqlResult[Map[String, Bool]] {
+  let parked : Map[String, Bool] = Map::new()
+  let mut attempted_legacy = false
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    let mut probe_parts : Array[String] = []
+    for pair in tables {
+      probe_parts.push("EXISTS(SELECT 1 FROM main." + pair.0 + " LIMIT 1)")
+    }
+    let mut drop_tables = ""
+    let mut rename_stmts = ""
+    if probe_parts.length() > 0 {
+      let rows = match b.all("SELECT " + probe_parts.join(", ")) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(r) => r
+      }
+      if rows.length() != 1 {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "opened table emptiness probe returned unexpected rows" })
+      }
+      for i in 0..<tables.length() {
+        let pair = tables[i]
+        if sql::col_int(rows[0], i) == 0 {
+          drop_tables = drop_tables + "DROP TABLE IF EXISTS main." + pair.0 + ";\n"
+        } else {
+          rename_stmts = rename_stmts + "ALTER TABLE " + pair.0 + " RENAME TO " + pair.1 + ";\n"
+          parked.set(pair.1, true)
+        }
+      }
+    }
+    let mut ddl = drop_trigs_ddl + drop_tables
+    if rename_stmts != "" {
+      attempted_legacy = true
+      ddl = ddl + "PRAGMA legacy_alter_table = ON;\n" + rename_stmts + "PRAGMA legacy_alter_table = OFF;\n"
+    }
+    ddl = ddl + after_ddl
+    b.exec(ddl)
+  })
+  if attempted_legacy && res is sql::SqlResult::Err(_) {
+    let _ = db.exec("PRAGMA legacy_alter_table = OFF")
+  }
+  match res {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(parked)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// Ensure one canonical `chat` index (`chat_recent`, `chat_client`, `chat_marks`) during open:

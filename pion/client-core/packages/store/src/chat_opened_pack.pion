@@ -58,6 +58,7 @@ fn sql_ensure_chat_opened_pack_idx(
   pack_idx : String,
   edge_parent_idx : String,
   edge_dirty_idx : String,
+  include_moved_trigs~ : Bool = true,
 ) -> String {
   let mut s = sql_create_chat_opened_pack() + "\n" +
   "CREATE INDEX IF NOT EXISTS " + pack_idx + " ON chat_opened_pack (updated_at);\n" +
@@ -68,8 +69,8 @@ fn sql_ensure_chat_opened_pack_idx(
   s +
   "CREATE INDEX IF NOT EXISTS " + edge_parent_idx + " ON chat_opened_edge (parent_station, parent_id);\n" +
   "CREATE INDEX IF NOT EXISTS " + edge_dirty_idx + " ON chat_opened_edge (parent_station, parent_id) WHERE dirty = 1;\n" +
-  sql_create_chat_opened_pack_edge_triggers() + "\n" +
-  sql_create_chat_opened_pack_moved_triggers()
+  sql_create_chat_opened_pack_edge_triggers() +
+  (if include_moved_trigs { "\n" + sql_create_chat_opened_pack_moved_triggers() } else { "" })
 }
 
 let PACK_VERSION_SQL : String = "COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'moved_ver'), 0)"
